@@ -1,0 +1,15 @@
+# Local rollback and recovery
+
+This development build is not a production release. Stop Happy before handling its private data directory; keep access-token private. Back up the entire directory while stopped, together with the exact binary and source commit. Backups contain local credentials: protect them, never include them in CI artifacts.
+
+Configuration snapshots are accessible in job history. Loading one service from a snapshot only fills the form; validation and explicit approval are still required. Newly created service entries can currently be disabled, not removed. There is no automatic compensating rollback and no cross-service restore transaction in this foundation.
+
+Schema 1→2 writes a separate fsynced `state.json.v1.backup` before migration. An interrupted migration resumes only with an identical existing backup. Never rename an old backup over a running service. To restore schema 1, stop the service and restore the saved schema-1 state with its matching previous binary; reverting only the binary is insufficient. Credential rotation, encrypted backups and migration downgrade tooling are pending.
+
+If a job is unknown after interruption, inspect actual services and current configuration first. Unknown is never treated as cancelled or rolled back. No public network/firewall/proprietary-account changes are supported by this milestone.
+
+M09 adds the ipdb configuration kind and private content-addressed files under data/ipdb. An older Happy binary without that kind will reject the saved configuration even though the enclosing schema remains2. Reverting only the binary is unsafe. Keep the entire stopped data directory and matching binary/source commit together; use a separately verified pre-IPDB backup when downgrading to an older build. Do not delete blobs while running or edit stored hashes to bypass validation. Same-object historical IPDB restoration is available through a new explicit preview/approval, provided the retained blob still validates. This creates a new current configuration version and preserves other current objects; missing/corrupt files and conflicting priorities fail explicitly. Retention/GC and source re-download are not automated. Binaries without ipdbPriority support also reject positive-priority saved configurations; keep the stopped data directory and matching binary together.
+
+## Pending local identity transition
+
+Do not delete state.json.identity-pending or the permanent identity-required marker to force an older binary to start. New startup refuses pending identity transactions before any listener restoration. Use the current custody-checked local identity resume procedure in local-identity.md, review the exact saved candidate and confirm with fresh authority. Capacity/source mismatch or corrupt initialized identity is an explicit blocker; retain the private journal/state and use a separately qualified backup procedure. Rolling back a binary is not permission to roll back identity epochs, credentials or completed audit receipts. Never advertise bootstrap fallback for enrolled state.

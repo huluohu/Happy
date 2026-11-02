@@ -1,0 +1,1172 @@
+<script setup lang="ts">
+import {
+  computed,
+  ref,
+  reactive,
+  watch,
+  onMounted,
+  onUnmounted,
+  nextTick,
+} from "vue";
+import {
+  api,
+  APIError,
+  authenticationTransaction,
+  type State,
+  type Job,
+} from "./api";
+import {
+  FrontendTLSApproval,
+  listenerGroups,
+  frontendTLSSetEntries,
+  frontendHTTPHosts,
+  frontendTLSRawDomainDraft,
+  frontendListenerHosts,
+  type FrontendTLSDraft,
+  type FrontendTLSState,
+  type FrontendTLSPlan,
+  type FrontendTLSRecovery,
+} from "./frontend-tls-model";
+import { ReadEpoch } from "./request-gate";
+import ApprovalReview from "./ApprovalReview.vue";
+import { messages, type MessageKey } from "./locales";
+import type { Locale } from "./preferences";
+const props = defineProps<{
+  state: State;
+  locale: Locale;
+  active: boolean;
+  blocked: boolean;
+  recovery: FrontendTLSRecovery | null;
+}>();
+const emit = defineEmits<{
+  "mutation-state": [boolean, boolean, boolean];
+  receipt: [string];
+  recovery: [FrontendTLSRecovery | null];
+  refresh: [];
+  unauthorized: [];
+}>();
+const t = (k: MessageKey) => messages[props.locale][k];
+const hasWildcard = computed(() =>
+  frontendListenerHosts(props.state.services, listen.value).some((host) =>
+    host.startsWith("*."),
+  ),
+);
+const approval = reactive(new FrontendTLSApproval());
+if (props.recovery) approval.restore(props.recovery);
+const status = ref<FrontendTLSState | null>(null),
+  busy = ref(false),
+  reading = ref(false),
+  needsActualReload = ref(false),
+  error = ref(""),
+  notice = ref<MessageKey | null>(null);
+const listen = ref(props.recovery?.plan.tls.listen ?? ""),
+  certificate = ref(""),
+  lock = ref(false),
+  file = ref<HTMLInputElement>();
+type Material = {
+  id: string;
+  certificate: string;
+  version: number;
+  expires: string;
+};
+const materials = reactive(new Map<string, Material>());
+const sni = ref(false),
+  sniRows = ref<{ uid: number; certificate: string; hosts: string }[]>([]);
+const mixed = ref((props.recovery?.plan.tls.httpHosts?.length ?? 0) > 0),
+  httpHostText = ref((props.recovery?.plan.tls.httpHosts ?? []).join(", "));
+const redirectHTTP = ref(
+    (props.recovery?.plan.tls.redirectHosts?.length ?? 0) > 0,
+  ),
+  redirectHostText = ref(
+    (props.recovery?.plan.tls.redirectHosts ?? []).join(", "),
+  );
+let transportListener = props.recovery?.plan.tls.listen ?? "";
+function loadHTTP() {
+  mixed.value = (bound.value?.httpHosts?.length ?? 0) > 0;
+  httpHostText.value = (bound.value?.httpHosts ?? []).join(", ");
+  redirectHTTP.value = (bound.value?.redirectHosts?.length ?? 0) > 0;
+  redirectHostText.value = (bound.value?.redirectHosts ?? []).join(", ");
+  transportListener = listen.value;
+}
+let rowSequence = 0;
+const groups = computed(() => {
+  const result = listenerGroups(props.state.services);
+  for (const item of status.value?.items ?? [])
+    if (!result.some((g) => g.listen === item.listen))
+      result.push({ listen: item.listen, services: [] });
+  return result;
+});
+const certificates = computed(() =>
+  props.state.services.filter((s) => s.kind === "certificate" && s.enabled),
+);
+const bound = computed(() =>
+  status.value?.items.find((i) => i.listen === listen.value),
+);
+const group = computed(() =>
+  groups.value.find((i) => i.listen === listen.value),
+);
+const gate = new ReadEpoch();
+let alive = true,
+  focusEpoch = 0;
+const secure = () => typeof window !== "undefined" && window.isSecureContext;
+const held = computed(
+  () =>
+    !props.active ||
+    props.blocked ||
+    busy.value ||
+    reading.value ||
+    props.state.writeBlocked ||
+    needsActualReload.value ||
+    !status.value?.canManage ||
+    props.state.canManageAccounts !== true,
+);
+function stageFor(name: string) {
+  const value = materials.get(name);
+  return value &&
+    value.version === props.state.version &&
+    Date.parse(value.expires) > Date.now()
+    ? value
+    : null;
+}
+function available(name: string) {
+  return (
+    !!stageFor(name) ||
+    !!(
+      bound.value?.materialAvailable &&
+      (
+        bound.value.certificates ?? [{ certificate: bound.value.certificate }]
+      ).some((c) => c.certificate === name)
+    )
+  );
+}
+function fillSNI() {
+  const rows = bound.value?.certificates;
+  sniRows.value = (
+    rows?.length
+      ? rows
+      : [
+          {
+            certificate: certificate.value,
+            hosts: frontendListenerHosts(props.state.services, listen.value),
+          },
+        ]
+  ).map((c) => ({
+    uid: ++rowSequence,
+    certificate: c.certificate,
+    hosts: c.hosts.join(", "),
+  }));
+}
+async function addSNI() {
+  if (held.value || approval.plan || sniRows.value.length >= 16) return;
+  const uid = ++rowSequence;
+  sniRows.value.push({ uid, certificate: "", hosts: "" });
+  await nextTick();
+  document.getElementById("frontend-tls-sni-cert-" + uid)?.focus();
+}
+async function removeSNI(uid: number) {
+  if (held.value || approval.plan || sniRows.value.length <= 1) return;
+  sniRows.value = sniRows.value.filter((r) => r.uid !== uid);
+  await nextTick();
+  document.getElementById("frontend-tls-sni-add")?.focus();
+}
+function loadSNI() {
+  if (held.value || approval.plan) return;
+  fillSNI();
+}
+const errorText = computed(() =>
+  t(
+    error.value in messages.en
+      ? (error.value as MessageKey)
+      : "frontendTLSFailed",
+  ),
+);
+function request<T>(path: string, body?: unknown) {
+  return authenticationTransaction(
+    () => api<T>("http/tls" + (path ? "/" + path : ""), body),
+    () => alive && props.active,
+  );
+}
+function report(e: unknown) {
+  error.value =
+    e instanceof APIError
+      ? e.code
+      : e instanceof Error
+        ? e.message
+        : "frontendTLSFailed";
+  if (error.value === "unauthorized") emit("unauthorized");
+}
+function clearFile() {
+  if (file.value) file.value.value = "";
+}
+function clearStage() {
+  materials.clear();
+  clearFile();
+}
+function focused(e: FocusEvent) {
+  if (e.target !== document.body) focusEpoch++;
+}
+function lease() {
+  return {
+    epoch: focusEpoch,
+    owned: !!document
+      .getElementById("frontend-tls-review")
+      ?.contains(document.activeElement),
+  };
+}
+async function restore(l: ReturnType<typeof lease>) {
+  await nextTick();
+  if (
+    alive &&
+    props.active &&
+    l.owned &&
+    l.epoch === focusEpoch &&
+    document.activeElement === document.body
+  )
+    document.getElementById("frontend-tls-preview")?.focus();
+}
+async function read() {
+  if (!props.active) return;
+  const epoch = gate.begin();
+  error.value = "";
+  reading.value = true;
+  try {
+    const value = await request<FrontendTLSState>("");
+    if (!alive || !props.active || !gate.accepts(epoch)) return;
+    if (
+      value.mode !== "short-term-sealed-memory" ||
+      value.version !== props.state.version
+    )
+      throw new Error("config_conflict");
+    status.value = value;
+    if (!groups.value.some((g) => g.listen === listen.value))
+      listen.value = groups.value[0]?.listen ?? "";
+    if (!approval.plan && transportListener !== listen.value) loadHTTP();
+    if (needsActualReload.value) {
+      certificate.value =
+        bound.value?.certificate ?? certificates.value[0]?.name ?? "";
+      sni.value = (bound.value?.certificates?.length ?? 0) > 1;
+      sniRows.value = [];
+      if (sni.value) fillSNI();
+      loadHTTP();
+      needsActualReload.value = false;
+    }
+    if (!certificate.value)
+      certificate.value =
+        bound.value?.certificate ?? certificates.value[0]?.name ?? "";
+    if (
+      !approval.plan &&
+      !sniRows.value.length &&
+      (bound.value?.certificates?.length ?? 0) > 1
+    ) {
+      sni.value = true;
+      fillSNI();
+    }
+  } catch (e) {
+    if (alive && gate.accepts(epoch)) report(e);
+  } finally {
+    if (alive && gate.accepts(epoch)) reading.value = false;
+  }
+}
+async function stage() {
+  if (held.value || approval.plan) return;
+  error.value = "";
+  notice.value = null;
+  if (!secure()) {
+    error.value = "frontendTLSInsecure";
+    return;
+  }
+  const selected = file.value?.files?.[0];
+  if (
+    !selected ||
+    selected.size < 1 ||
+    selected.size > Math.min(4096, status.value?.privateKeyMaxBytes ?? 0)
+  ) {
+    error.value = "frontendTLSFileInvalid";
+    file.value?.focus();
+    return;
+  }
+  const epoch = gate.begin(),
+    version = props.state.version,
+    cert = certificate.value;
+  busy.value = true;
+  let bytes: Uint8Array | undefined;
+  let keyPEM: string;
+  try {
+    bytes = new Uint8Array(await selected.arrayBuffer());
+    if (!alive || !props.active || !gate.accepts(epoch)) return;
+    try {
+      keyPEM = new TextDecoder("utf-8", {
+        fatal: true,
+        ignoreBOM: true,
+      }).decode(bytes);
+    } catch {
+      throw new Error("frontendTLSFileInvalid");
+    }
+    const result = await request<{ id: string; expires: string }>("material", {
+      certificate: cert,
+      version,
+      keyPEM,
+    });
+    if (!alive || !props.active || !gate.accepts(epoch)) return;
+    if (
+      !/^[a-f0-9]{48}$/.test(result.id) ||
+      !Number.isFinite(Date.parse(result.expires))
+    )
+      throw new Error("frontendTLSFailed");
+    materials.set(cert, {
+      id: result.id,
+      certificate: cert,
+      version,
+      expires: result.expires,
+    });
+    notice.value = "frontendTLSStaged";
+  } catch (e) {
+    if (alive && gate.accepts(epoch)) report(e);
+  } finally {
+    bytes?.fill(0);
+    // Drop our last string reference; JavaScript does not guarantee memory erasure.
+    // eslint-disable-next-line no-useless-assignment
+    keyPEM = "";
+    clearFile();
+    if (alive) {
+      busy.value = false;
+    }
+  }
+}
+async function preview(enabled = true) {
+  if (held.value || approval.plan) return;
+  error.value = "";
+  notice.value = null;
+  let httpHosts: string[] = [],
+    redirectHosts: string[] = [];
+  if (enabled && mixed.value) {
+    try {
+      httpHosts = frontendHTTPHosts(
+        httpHostText.value,
+        props.state.services,
+        listen.value,
+      );
+    } catch {
+      error.value = "frontendTLSHTTPInvalid";
+      document.getElementById("frontend-tls-http-hosts")?.focus();
+      return;
+    }
+  }
+  if (enabled && redirectHTTP.value) {
+    try {
+      redirectHosts = frontendHTTPHosts(
+        redirectHostText.value,
+        props.state.services,
+        listen.value,
+      );
+    } catch {
+      error.value = "frontendTLSHTTPInvalid";
+      document.getElementById("frontend-tls-redirect-hosts")?.focus();
+      return;
+    }
+  }
+  if (httpHosts.some((host) => redirectHosts.includes(host))) {
+    error.value = "frontendTLSRedirectOverlap";
+    document.getElementById("frontend-tls-redirect-hosts")?.focus();
+    return;
+  }
+  const d: FrontendTLSDraft = {
+    ...(enabled ? { httpHosts, redirectHosts } : {}),
+    listen: listen.value,
+    certificate: enabled ? certificate.value : (bound.value?.certificate ?? ""),
+    version: props.state.version,
+    enabled,
+    lock: !enabled && lock.value,
+    ...(enabled && stageFor(certificate.value)
+      ? { materialId: stageFor(certificate.value)!.id }
+      : {}),
+  };
+  if (enabled && sni.value) {
+    try {
+      d.certificates = frontendTLSSetEntries(
+        sniRows.value,
+        props.state.services,
+        listen.value,
+      ).map((c) => ({
+        ...c,
+        ...(stageFor(c.certificate)
+          ? { materialId: stageFor(c.certificate)!.id }
+          : {}),
+      }));
+      d.certificate = "";
+      delete d.materialId;
+    } catch {
+      error.value = "frontendTLSSetInvalid";
+      document
+        .getElementById("frontend-tls-sni-hosts-" + sniRows.value[0]?.uid)
+        ?.focus();
+      return;
+    }
+    const missing = d.certificates.find((c) => !available(c.certificate));
+    if (missing) {
+      certificate.value = missing.certificate;
+      error.value = "frontendTLSMaterialNeeded";
+      await nextTick();
+      file.value?.focus();
+      return;
+    }
+  }
+  if (!d.listen || (!d.certificate && !d.certificates)) {
+    error.value = "frontendTLSFailed";
+    document
+      .getElementById(
+        !d.listen ? "frontend-tls-listen" : "frontend-tls-certificate",
+      )
+      ?.focus();
+    return;
+  }
+  if (enabled && !sni.value && !available(certificate.value)) {
+    error.value = "frontendTLSMaterialNeeded";
+    file.value?.focus();
+    return;
+  }
+  const epoch = gate.begin();
+  busy.value = true;
+  try {
+    const p = await request<FrontendTLSPlan>(
+      "preview",
+      frontendTLSRawDomainDraft(d, {
+        httpHosts: httpHostText.value,
+        redirectHosts: redirectHostText.value,
+        certificates: sniRows.value.map((row) => row.hosts),
+      }),
+    );
+    if (!alive || !props.active || !gate.accepts(epoch)) return;
+    approval.review(p, crypto.randomUUID(), d);
+    await nextTick();
+    document.getElementById("frontend-tls-review")?.focus();
+  } catch (e) {
+    if (alive && gate.accepts(epoch)) report(e);
+  } finally {
+    if (alive) busy.value = false;
+  }
+}
+function clearApproval() {
+  approval.clear();
+  emit("recovery", null);
+  emit("receipt", "");
+}
+async function cancel() {
+  if (held.value || !approval.plan || approval.unknown) return;
+  const l = lease();
+  let done = false;
+  busy.value = true;
+  try {
+    await request("cancel", { planId: approval.plan.id });
+    if (alive) {
+      clearApproval();
+      done = true;
+    }
+  } catch (e) {
+    if (alive) report(e);
+  } finally {
+    if (alive) {
+      busy.value = false;
+      if (done) await restore(l);
+    }
+  }
+}
+function knownRejection(code: string) {
+  return [
+    "forbidden",
+    "unauthorized",
+    "approval_binding",
+    "plan_expired",
+    "plan_missing",
+    "config_conflict",
+    "invalid_key",
+    "invalid_input",
+    "confirmation_required",
+    "authentication_superseded",
+    "login_unavailable",
+    "identity_uninitialized",
+    "storage_limit",
+    "approval_expired",
+    "cancelled",
+    "capacity",
+    "frontend_tls_material_invalid",
+    "frontend_tls_certificate_unavailable",
+    "frontend_tls_hostname_mismatch",
+    "frontend_tls_listener_missing",
+    "frontend_tls_material_missing",
+    "frontend_tls_locked",
+    "frontend_tls_unavailable",
+    "frontend_tls_state_invalid",
+  ].includes(code);
+}
+function accept(j: Job) {
+  const confirmed = approval.plan?.tls.certificates;
+  const confirmedListen = approval.plan?.tls.listen;
+  const confirmedHTTP = [...(approval.plan?.tls.httpHosts ?? [])];
+  const confirmedRedirect = [...(approval.plan?.tls.redirectHosts ?? [])];
+  if (!approval.resolve(j)) return false;
+  clearApproval();
+  clearStage();
+  if (j.status === "succeeded" && confirmedListen === listen.value) {
+    mixed.value = confirmedHTTP.length > 0;
+    httpHostText.value = confirmedHTTP.join(", ");
+    redirectHTTP.value = confirmedRedirect.length > 0;
+    redirectHostText.value = confirmedRedirect.join(", ");
+    transportListener = listen.value;
+  }
+  if (
+    j.status === "succeeded" &&
+    confirmedListen === listen.value &&
+    confirmed &&
+    confirmed.length > 1
+  ) {
+    sni.value = true;
+    sniRows.value = confirmed.map((c) => ({
+      uid: ++rowSequence,
+      certificate: c.certificate,
+      hosts: c.hosts.join(", "),
+    }));
+  }
+  notice.value = j.status === "succeeded" ? "succeeded" : null;
+  if (j.status === "failed") {
+    error.value = "frontendTLSFailed";
+    needsActualReload.value = true;
+    void nextTick().then(() => {
+      if (alive && props.active) void read();
+    });
+  }
+  emit("refresh");
+  return true;
+}
+async function execute() {
+  if (held.value || !approval.plan || approval.unknown) return;
+  let payload;
+  try {
+    payload = approval.execution();
+  } catch (e) {
+    report(e);
+    if (error.value === "plan_expired") clearApproval();
+    return;
+  }
+  const l = lease();
+  let done = false;
+  approval.submit();
+  emit("recovery", approval.recovery());
+  emit("receipt", payload.planId);
+  busy.value = true;
+  error.value = "";
+  try {
+    const j = await request<Job>("execute", payload);
+    if (!alive) return;
+    if (!accept(j)) {
+      if (
+        j.planId === approval.plan?.id &&
+        j.operation === "http.frontend_tls" &&
+        j.id
+      )
+        approval.jobId = j.id;
+      emit("recovery", approval.recovery());
+      error.value = "outcome_unknown";
+    } else done = true;
+  } catch (e) {
+    if (!alive) return;
+    const code = e instanceof APIError ? e.code : "connection_unknown";
+    if (knownRejection(code)) clearApproval();
+    report(e);
+  } finally {
+    if (alive) {
+      busy.value = false;
+      if (done) await restore(l);
+    }
+  }
+}
+async function check() {
+  if (
+    !alive ||
+    !props.active ||
+    busy.value ||
+    !approval.unknown ||
+    !approval.plan
+  )
+    return;
+  busy.value = true;
+  error.value = "";
+  const l = lease();
+  const epoch = gate.begin();
+  let done = false;
+  try {
+    let id = approval.jobId;
+    if (!id) {
+      const state = await api<State>("state");
+      if (!alive || !props.active || !gate.accepts(epoch)) return;
+      const candidates = state.jobs.filter(
+        (j) =>
+          j.planId === approval.plan?.id && j.operation === "http.frontend_tls",
+      );
+      if (candidates.length === 1) id = candidates[0].id;
+    }
+    if (!id) throw new Error("frontendTLSReceiptMissing");
+    const j = await request<Job>("receipt", { jobId: id });
+    if (!alive || !props.active || !gate.accepts(epoch)) return;
+    if (!accept(j)) {
+      error.value = "frontendTLSReceiptMissing";
+    } else done = true;
+  } catch (e) {
+    if (alive && props.active && gate.accepts(epoch)) report(e);
+  } finally {
+    if (alive) {
+      busy.value = false;
+      if (done) await restore(l);
+    }
+  }
+}
+function stateLabel(s: string): MessageKey {
+  return (
+    (
+      {
+        active: "frontendTLSActive",
+        ready: "frontendTLSReady",
+        locked: "frontendTLSLocked",
+        stopped: "frontendTLSStopped",
+        unknown: "unknown",
+        failed: "frontendTLSFailed",
+      } as Record<string, MessageKey>
+    )[s] ?? "frontendTLSFailed"
+  );
+}
+watch(
+  () => props.blocked,
+  () => {
+    gate.invalidate();
+    clearFile();
+    reading.value = false;
+    if (!approval.unknown) approval.clear();
+    if (!props.blocked && props.active) void read();
+  },
+);
+watch(listen, () => {
+  gate.invalidate();
+  clearStage();
+  sniRows.value = [];
+  loadHTTP();
+  sni.value = (bound.value?.certificates?.length ?? 0) > 1;
+  if (sni.value) fillSNI();
+  notice.value = null;
+  if (!approval.unknown) approval.clear();
+});
+watch(certificate, () => {
+  gate.invalidate();
+  clearFile();
+  notice.value = null;
+  if (!approval.unknown) approval.clear();
+});
+watch([mixed, httpHostText, redirectHTTP, redirectHostText], () => {
+  gate.invalidate();
+  if (!approval.unknown) approval.clear();
+});
+watch(sni, () => {
+  gate.invalidate();
+  if (sni.value && !sniRows.value.length) fillSNI();
+  if (!approval.unknown) approval.clear();
+});
+watch(
+  () => sniRows.value.map((r) => [r.uid, r.certificate, r.hosts]),
+  () => {
+    gate.invalidate();
+    if (!approval.unknown) approval.clear();
+  },
+  { deep: true },
+);
+watch([() => props.state.version, () => props.state.identityVersion], () => {
+  gate.invalidate();
+  clearStage();
+  if (!approval.unknown) approval.clear();
+  if (props.active) void read();
+});
+watch(
+  () => props.active,
+  (active) => {
+    gate.invalidate();
+    reading.value = false;
+    clearFile();
+    if (!active) {
+      materials.clear();
+      if (!approval.unknown) approval.clear();
+    } else void read();
+  },
+);
+watch(
+  () => [busy.value, approval.unknown, !!approval.plan],
+  () => emit("mutation-state", busy.value, approval.unknown, !!approval.plan),
+  { immediate: true, flush: "sync" },
+);
+onMounted(() => {
+  document.addEventListener("focusin", focused);
+  if (props.active) void read();
+});
+onUnmounted(() => {
+  alive = false;
+  gate.invalidate();
+  clearStage();
+  document.removeEventListener("focusin", focused);
+});
+</script>
+<template>
+  <section class="surface" aria-labelledby="frontend-tls-heading">
+    <h2 id="frontend-tls-heading">{{ t("frontendTLSTitle") }}</h2>
+    <p class="muted">{{ t("frontendTLSScope") }}</p>
+    <p v-if="!groups.length">{{ t("frontendTLSEmpty") }}</p>
+    <div class="actions">
+      <button
+        id="frontend-tls-refresh"
+        :disabled="reading || busy || !active"
+        @click="read"
+      >
+        {{ t("refresh") }}
+      </button>
+    </div>
+    <p v-if="bound" class="technical-wrap">
+      {{ t("frontendTLSHTTPHosts") }}:
+      {{ bound.httpHosts?.join(", ") || t("frontendTLSHTTPNone") }}
+    </p>
+    <p v-if="bound" class="technical-wrap">
+      {{ t("frontendTLSRedirectHosts") }}:
+      {{ bound.redirectHosts?.join(", ") || t("none") }}
+    </p>
+    <p
+      v-if="needsActualReload"
+      id="frontend-tls-current-required"
+      class="feedback"
+      role="alert"
+    >
+      {{ t("frontendTLSCurrentRequired") }}
+    </p>
+    <p v-if="reading" role="status">{{ t("pending") }}</p>
+    <p
+      v-if="error"
+      id="frontend-tls-error"
+      class="feedback danger"
+      role="alert"
+    >
+      {{ errorText }}
+    </p>
+    <p v-if="notice" class="feedback" role="status">{{ t(notice) }}</p>
+    <h3>{{ t("frontendTLSDraft") }}</h3>
+    <p id="frontend-domain-help" class="caption" data-orb-avoid>
+      {{ t("domainSafetyHelp") }}
+    </p>
+    <p
+      v-if="hasWildcard"
+      id="frontend-wildcard-help"
+      class="caption"
+      data-orb-avoid
+    >
+      {{ t("wildcardHelp") }}
+    </p>
+    <form
+      v-if="groups.length"
+      novalidate
+      @submit.prevent="preview()"
+      @keydown.enter="$event.isComposing && $event.preventDefault()"
+    >
+      <fieldset :disabled="held || !!approval.plan">
+        <div class="fields">
+          <label for="frontend-tls-listen"
+            >{{ t("frontendTLSListener")
+            }}<select id="frontend-tls-listen" v-model="listen">
+              <option v-for="g in groups" :key="g.listen" :value="g.listen">
+                {{ g.listen }} · {{ g.services.join(", ") }}
+              </option>
+            </select></label
+          >
+          <label for="frontend-tls-certificate"
+            >{{ t("frontendTLSCertificate")
+            }}<select id="frontend-tls-certificate" v-model="certificate">
+              <option value="">—</option>
+              <option v-for="c in certificates" :key="c.name" :value="c.name">
+                {{ c.name }}
+              </option>
+            </select></label
+          >
+        </div>
+        <p v-if="bound" class="technical-wrap">
+          {{ t(stateLabel(bound.status))
+          }}<template v-if="(bound.certificates?.length ?? 0) <= 1">
+            · {{ bound.certificate }} · {{ bound.fingerprint }}</template
+          >
+        </p>
+        <details v-if="(bound?.certificates?.length ?? 0) > 1">
+          <summary>
+            {{ t("frontendTLSSNI") }} · {{ bound!.certificates!.length }}
+          </summary>
+          <p
+            v-for="c in bound!.certificates"
+            :key="c.certificate"
+            class="technical-wrap"
+          >
+            {{ c.certificate }} · {{ c.hosts.join(", ") }}<br />{{
+              c.fingerprint
+            }}
+          </p>
+        </details>
+        <p class="technical-wrap">{{ group?.services.join(" · ") }}</p>
+        <p id="frontend-tls-file-help" class="muted">
+          {{ t("frontendTLSFileInvalid") }}
+        </p>
+        <label for="frontend-tls-file"
+          >{{ t("frontendTLSFile")
+          }}<input
+            id="frontend-tls-file"
+            ref="file"
+            type="file"
+            accept=".pem,.key"
+            aria-describedby="frontend-tls-file-help frontend-tls-error"
+            :aria-invalid="
+              [
+                'frontendTLSFileInvalid',
+                'frontendTLSMaterialNeeded',
+                'frontend_tls_material_invalid',
+              ].includes(error)
+            "
+        /></label>
+        <p v-if="!secure()" class="feedback">{{ t("frontendTLSInsecure") }}</p>
+        <div class="actions">
+          <button
+            id="frontend-tls-stage"
+            type="button"
+            :disabled="!certificate || !secure()"
+            @click="stage"
+          >
+            {{ t("frontendTLSStage") }}
+          </button>
+        </div>
+        <label class="check"
+          ><input
+            id="frontend-tls-sni"
+            v-model="sni"
+            type="checkbox"
+            :disabled="(bound?.certificates?.length ?? 0) > 1"
+          />{{ t("frontendTLSSNI") }}</label
+        >
+        <p id="frontend-tls-sni-help" class="muted">
+          {{ t("frontendTLSSNIHelp") }}
+        </p>
+        <fieldset v-if="sni" aria-describedby="frontend-tls-sni-help">
+          <legend>{{ t("frontendTLSSNI") }}</legend>
+          <p class="muted">{{ t("frontendTLSStageMany") }}</p>
+          <div
+            v-for="(row, index) in sniRows"
+            :key="row.uid"
+            class="tls-sni-row"
+          >
+            <div class="fields">
+              <label :for="'frontend-tls-sni-cert-' + row.uid"
+                >{{ t("frontendTLSCertificate") }} {{ index + 1
+                }}<select
+                  :id="'frontend-tls-sni-cert-' + row.uid"
+                  v-model="row.certificate"
+                >
+                  <option value="">—</option>
+                  <option
+                    v-for="c in certificates"
+                    :key="c.name"
+                    :value="c.name"
+                  >
+                    {{ c.name }}
+                  </option>
+                </select></label
+              >
+              <label :for="'frontend-tls-sni-hosts-' + row.uid"
+                >{{ t("frontendTLSHosts")
+                }}<textarea
+                  class="resize-none"
+                  :id="'frontend-tls-sni-hosts-' + row.uid"
+                  v-model="row.hosts"
+                  rows="2"
+                  spellcheck="false"
+                  aria-describedby="frontend-tls-sni-help frontend-tls-error"
+                  :aria-invalid="error === 'frontendTLSSetInvalid'"
+                />
+              </label>
+            </div>
+            <div class="actions">
+              <p>
+                {{
+                  t(
+                    available(row.certificate)
+                      ? "frontendTLSMaterialReady"
+                      : "frontendTLSMaterialMissing",
+                  )
+                }}
+              </p>
+              <button
+                type="button"
+                :disabled="sniRows.length <= 1"
+                @click="removeSNI(row.uid)"
+              >
+                {{ t("frontendTLSRemoveCertificate") }} {{ index + 1 }}
+              </button>
+            </div>
+          </div>
+          <div class="actions">
+            <button
+              id="frontend-tls-sni-add"
+              type="button"
+              :disabled="sniRows.length >= 16"
+              @click="addSNI"
+            >
+              {{ t("frontendTLSAddCertificate") }}</button
+            ><button id="frontend-tls-sni-load" type="button" @click="loadSNI">
+              {{ t("frontendTLSLoadSet") }}
+            </button>
+          </div>
+        </fieldset>
+
+        <label class="check"
+          ><input id="frontend-tls-mixed" v-model="mixed" type="checkbox" />{{
+            t("frontendTLSMixed")
+          }}</label
+        >
+        <p id="frontend-tls-mixed-help" class="muted" data-orb-avoid>
+          {{ t("frontendTLSMixedHelp") }}
+        </p>
+        <label v-if="mixed" for="frontend-tls-http-hosts"
+          >{{ t("frontendTLSHTTPHosts")
+          }}<textarea
+            id="frontend-tls-http-hosts"
+            v-model="httpHostText"
+            class="resize-none"
+            rows="2"
+            spellcheck="false"
+            aria-describedby="frontend-tls-mixed-help frontend-tls-error"
+            :aria-invalid="error === 'frontendTLSHTTPInvalid'"
+          />
+        </label>
+
+        <label class="check"
+          ><input
+            id="frontend-tls-redirect"
+            v-model="redirectHTTP"
+            type="checkbox"
+          />{{ t("frontendTLSRedirect") }}</label
+        >
+        <p id="frontend-tls-redirect-help" class="muted" data-orb-avoid>
+          {{ t("frontendTLSRedirectHelp") }}
+        </p>
+        <label v-if="redirectHTTP" for="frontend-tls-redirect-hosts"
+          >{{ t("frontendTLSRedirectHosts")
+          }}<textarea
+            id="frontend-tls-redirect-hosts"
+            class="resize-none"
+            v-model="redirectHostText"
+            rows="2"
+            spellcheck="false"
+            aria-describedby="frontend-tls-redirect-help frontend-tls-error"
+            :aria-invalid="
+              ['frontendTLSHTTPInvalid', 'frontendTLSRedirectOverlap'].includes(
+                error,
+              )
+            "
+          />
+        </label>
+        <div class="actions">
+          <button
+            id="frontend-tls-preview"
+            class="primary"
+            type="submit"
+            :disabled="!sni && !certificate"
+          >
+            {{ t("preview") }}
+          </button>
+        </div>
+        <template v-if="bound"
+          ><label
+            ><input v-model="lock" type="checkbox" />{{
+              t("frontendTLSLock")
+            }}</label
+          ><button id="frontend-tls-stop" type="button" @click="preview(false)">
+            {{ t("frontendTLSStop") }}
+          </button></template
+        >
+      </fieldset>
+    </form>
+    <ApprovalReview
+      v-if="approval.plan"
+      review-id="frontend-tls-review"
+      :locale="locale"
+      :busy="busy || held"
+      :uncertain="approval.unknown"
+      :expires="approval.plan.expires"
+      :version="approval.plan.version"
+      :identity-version="state.identityVersion"
+      @cancel="cancel"
+      @execute="execute"
+    >
+      <template #impact
+        ><p>{{ t("frontendTLSImpact") }}</p>
+        <p v-if="approval.plan.tls.redirectHosts?.length" data-orb-avoid>
+          {{ t("frontendTLSRedirectHelp") }}
+        </p>
+        <ul v-if="approval.plan.tls.routes?.length" class="tls-route-review">
+          <li
+            v-for="route in approval.plan.tls.routes"
+            :key="route.service"
+            class="technical-wrap"
+          >
+            {{ route.service }} · {{ route.host }}{{ route.prefix }} ·
+            {{ t(route.enabled ? "enabled" : "stopped") }} ·
+            {{ t("frontendTLSPlaintext") }}:
+            {{
+              t(
+                route.previousPlaintext === "allow"
+                  ? "plaintextAllow"
+                  : route.previousPlaintext === "redirect"
+                    ? "plaintextRedirect"
+                    : "plaintextDeny",
+              )
+            }}
+            →
+            {{
+              t(
+                route.plaintext === "allow"
+                  ? "plaintextAllow"
+                  : route.plaintext === "redirect"
+                    ? "plaintextRedirect"
+                    : "plaintextDeny",
+              )
+            }}
+            ·
+            {{
+              t(route.query === "drop" ? "redirectDrop" : "redirectPreserve")
+            }}
+          </li>
+        </ul>
+        <p class="technical-wrap">
+          {{ approval.plan.tls.listen }} ·
+          {{ approval.plan.tls.hosts.join(", ") }}
+        </p>
+        <p class="technical-wrap">
+          {{ approval.plan.tls.services.join(", ") }}
+        </p></template
+      >
+      <template #diff
+        ><div>
+          <h3>{{ t("frontendTLSBefore") }}</h3>
+          <p class="technical-wrap">
+            {{ t("frontendTLSRedirectHosts") }}:
+            {{
+              approval.plan.tls.previousRedirectHosts?.join(", ") || t("none")
+            }}
+          </p>
+          <p class="technical-wrap">
+            {{ t("frontendTLSHTTPHosts") }}:
+            {{
+              approval.plan.tls.previousMode === "http"
+                ? t("frontendTLSLegacyHTTP")
+                : approval.plan.tls.previousHTTPHosts?.join(", ") ||
+                  t("frontendTLSHTTPNone")
+            }}
+          </p>
+          <p>
+            {{
+              approval.plan.tls.previousMode === "http"
+                ? "HTTP"
+                : t(
+                    approval.plan.tls.previousMode === "https"
+                      ? "frontendTLSActive"
+                      : "frontendTLSStopped",
+                  )
+            }}
+          </p>
+          <p
+            v-if="
+              !approval.plan.tls.previousCertificates?.length &&
+              approval.plan.tls.previousCertificate
+            "
+            class="technical-wrap"
+          >
+            {{ approval.plan.tls.previousCertificate }} ·
+            {{ approval.plan.tls.previousFingerprint }}
+          </p>
+          <p
+            v-for="c in approval.plan.tls.previousCertificates ?? []"
+            :key="c.certificate"
+            class="technical-wrap"
+          >
+            {{ c.certificate }} · {{ c.hosts.join(", ") }}<br />{{
+              c.fingerprint
+            }}
+          </p>
+        </div>
+        <div>
+          <h3>{{ t("frontendTLSAfter") }}</h3>
+          <p class="technical-wrap">
+            {{ t("frontendTLSRedirectHosts") }}:
+            {{ approval.plan.tls.redirectHosts?.join(", ") || t("none") }}
+          </p>
+          <p class="technical-wrap">
+            {{ t("frontendTLSHTTPHosts") }}:
+            {{
+              approval.plan.tls.httpHosts?.join(", ") ||
+              t("frontendTLSHTTPNone")
+            }}
+          </p>
+          <p
+            v-if="
+              approval.plan.tls.enabled && approval.plan.tls.httpHosts?.length
+            "
+            class="feedback"
+            data-orb-avoid
+          >
+            {{ t("frontendTLSMixedHelp") }}
+          </p>
+          <p>
+            {{
+              t(
+                approval.plan.tls.enabled
+                  ? "frontendTLSConfigured"
+                  : approval.plan.tls.lock
+                    ? "frontendTLSLocked"
+                    : "frontendTLSStopped",
+              )
+            }}
+          </p>
+          <p
+            v-if="!approval.plan.tls.certificates?.length"
+            class="technical-wrap"
+          >
+            {{ approval.plan.tls.certificate }} ·
+            {{ approval.plan.tls.fingerprint }}
+          </p>
+          <p
+            v-for="c in approval.plan.tls.certificates ?? []"
+            :key="c.certificate"
+            class="technical-wrap"
+          >
+            {{ c.certificate }} · {{ c.hosts.join(", ") }}<br />{{
+              c.fingerprint
+            }}
+          </p>
+        </div></template
+      >
+      <template #recovery
+        ><p>{{ t("frontendTLSScope") }}</p>
+        <button
+          v-if="approval.unknown"
+          id="frontend-tls-check"
+          :disabled="busy || !active"
+          @click="check"
+        >
+          {{ t("frontendTLSCheck") }}
+        </button></template
+      >
+    </ApprovalReview>
+  </section>
+</template>
+
+<style scoped>
+.tls-sni-row {
+  padding-block: 12px;
+  border-bottom: 1px solid var(--console-divider);
+}
+</style>

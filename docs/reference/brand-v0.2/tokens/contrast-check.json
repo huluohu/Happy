@@ -1,0 +1,190 @@
+{
+  "molin": {
+    "text/surface": {
+      "ratio": 12.49,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "muted/surface": {
+      "ratio": 7.88,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "success/surface": {
+      "ratio": 8.8,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "warning/surface": {
+      "ratio": 8.36,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "danger/surface": {
+      "ratio": 7.91,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "info/surface": {
+      "ratio": 8.53,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "onAccent/accent": {
+      "ratio": 7.96,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "control/surface": {
+      "ratio": 5.09,
+      "minimum": 3,
+      "pass": true
+    },
+    "focus/bg": {
+      "ratio": 9.27,
+      "minimum": 3,
+      "pass": true
+    }
+  },
+  "jize": {
+    "text/surface": {
+      "ratio": 11.99,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "muted/surface": {
+      "ratio": 5.79,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "success/surface": {
+      "ratio": 7.07,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "warning/surface": {
+      "ratio": 6.02,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "danger/surface": {
+      "ratio": 6.63,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "info/surface": {
+      "ratio": 6.99,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "onAccent/accent": {
+      "ratio": 6.11,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "control/surface": {
+      "ratio": 3.86,
+      "minimum": 3,
+      "pass": true
+    },
+    "focus/bg": {
+      "ratio": 6.35,
+      "minimum": 3,
+      "pass": true
+    }
+  },
+  "cangqiu": {
+    "text/surface": {
+      "ratio": 10.18,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "muted/surface": {
+      "ratio": 6.85,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "success/surface": {
+      "ratio": 7.34,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "warning/surface": {
+      "ratio": 7.23,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "danger/surface": {
+      "ratio": 6.66,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "info/surface": {
+      "ratio": 7.52,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "onAccent/accent": {
+      "ratio": 7.36,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "control/surface": {
+      "ratio": 4.94,
+      "minimum": 3,
+      "pass": true
+    },
+    "focus/bg": {
+      "ratio": 10.04,
+      "minimum": 3,
+      "pass": true
+    }
+  },
+  "yaolu": {
+    "text/surface": {
+      "ratio": 10.41,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "muted/surface": {
+      "ratio": 5.32,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "success/surface": {
+      "ratio": 6.51,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "warning/surface": {
+      "ratio": 5.9,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "danger/surface": {
+      "ratio": 6.47,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "info/surface": {
+      "ratio": 6.52,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "onAccent/accent": {
+      "ratio": 5.78,
+      "minimum": 4.5,
+      "pass": true
+    },
+    "control/surface": {
+      "ratio": 3.58,
+      "minimum": 3,
+      "pass": true
+    },
+    "focus/bg": {
+      "ratio": 6.11,
+      "minimum": 3,
+      "pass": true
+    }
+  }
+}

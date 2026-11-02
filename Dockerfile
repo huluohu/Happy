@@ -1,0 +1,39 @@
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS frontend
+WORKDIR /build/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY web/ ./
+COPY .github/workflows/ /build/.github/workflows/
+RUN npm run lint && npm run typecheck && npm test && npm run build
+
+FROM --platform=$BUILDPLATFORM golang:1.27.3-bookworm@sha256:d9b6a1beb9474adc2a1ce842573639b44b2a0dd49b6669f51d3821baf9ec37c9 AS core
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+COPY cmd/ cmd/
+COPY internal/ internal/
+COPY web/embed.go web/embed.go
+COPY --from=frontend /build/web/dist web/dist
+ARG TARGETOS
+ARG TARGETARCH
+RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/happy ./cmd/happy
+RUN mkdir -p /out/runtime/happy && chmod 0700 /out/runtime/happy && chown 10001:10001 /out/runtime/happy
+
+FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+COPY --from=core /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=core /out/happy /usr/local/bin/happy
+COPY --from=core /usr/local/go/LICENSE /usr/share/doc/happy/licenses/Go-BSD.txt
+COPY --from=core --chown=10001:10001 /out/runtime/ /var/lib/
+COPY THIRD_PARTY_NOTICES.md /usr/share/doc/happy/THIRD_PARTY_NOTICES.md
+COPY web/public/brand/licenses/ /usr/share/doc/happy/licenses/brand/
+COPY docs/reference/licenses/ /usr/share/doc/happy/licenses/go/
+COPY web/public/licenses/ip2region-MIT.md /usr/share/doc/happy/licenses/ip2region-MIT.md
+COPY --from=frontend /build/web/node_modules/vue/LICENSE /usr/share/doc/happy/licenses/Vue-MIT.txt
+USER 10001:10001
+WORKDIR /var/lib/happy
+EXPOSE 16666/tcp
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 CMD ["/usr/local/bin/happy", "-healthcheck"]
+ENTRYPOINT ["/usr/local/bin/happy"]
+CMD ["-data", "/var/lib/happy", "-listen", "127.0.0.1:16666", "-container-bind", "0.0.0.0:16666", "-password-policy", "/var/lib/happy/password-policy.json"]

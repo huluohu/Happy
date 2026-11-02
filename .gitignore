@@ -1,0 +1,9 @@
+/node_modules/
+/web/node_modules/
+/web/dist/
+/bin/
+/data/
+/.superpowers/
+/premium-audit.json
+
+/.cache/

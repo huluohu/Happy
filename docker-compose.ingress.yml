@@ -1,0 +1,49 @@
+# Explicit opt-in. Combine with docker-compose.yml AND network-demo.yml.
+# This publishes only a host loopback business port; not the management API.
+services:
+  happy:
+    networks:
+      ingress_transport:
+        ipv4_address: 172.30.86.2
+  ingress:
+    profiles: ["loopback-ingress"]
+    build:
+      context: .
+      dockerfile: docker/ingress/Dockerfile
+    user: "10001:10001"
+    environment:
+      HAPPY_INGRESS_PORT: "${HAPPY_INGRESS_PORT:-18085}"
+    ports:
+      - "127.0.0.1:${HAPPY_INGRESS_PORT:-18085}:${HAPPY_INGRESS_PORT:-18085}"
+    networks:
+      ingress:
+        ipv4_address: 172.30.87.2
+        gw_priority: 1
+      ingress_transport:
+        ipv4_address: 172.30.86.3
+    depends_on:
+      happy:
+        condition: service_healthy
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    mem_limit: 64m
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 5s
+    labels:
+      happy.component: loopback-ingress
+networks:
+  ingress_transport:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.86.0/24
+  ingress:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config:
+        - subnet: 172.30.87.0/24
+          gateway: 172.30.87.1

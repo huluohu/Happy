@@ -1,0 +1,83 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6; verified 2026-10-29
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+        working-directory: web
+      - name: Quality, permissions, recovery and typed account/session boundaries
+        run: sh scripts/check.sh
+      - name: Private synthetic browser fixture directory and ownership contracts
+        run: |
+          mkdir -p bin
+          sh scripts/go.sh test -race scripts/layout-browser-fixture.go scripts/layout-browser-fixture_test.go
+          sh scripts/go.sh build -o bin/m02-journey-fixture scripts/layout-browser-fixture.go
+          sh scripts/go.sh build -o bin/m02-journey-https scripts/m02-https-fixture.go
+          node scripts/check-m02-ownership.cjs
+      - name: Disposable preview confirmation and cleanup
+        run: python3 scripts/check-preview-launcher.py
+      - name: Scanner helper ownership and bounded-child contracts (no Docker)
+        run: python3 scripts/check-scanner-wrapper.py
+      - name: Fragmented HTTP ingress observation regression (owned loopback only)
+        run: python3 scripts/check-publication-probe.py
+      - name: Compile matrix only; no cross-platform runtime claim
+        run: sh scripts/build-matrix.sh
+      - name: Dependency vulnerability gates
+        run: |
+          (cd web && npm audit --audit-level=high)
+          sh scripts/go.sh run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/... ./internal/... ./web
+      - name: Workflow syntax
+        run: sh scripts/go.sh run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes=
+
+  docker-preview:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - run: docker compose config -q
+      - name: Restricted ingress profile and supported runtime preflight
+        run: |
+          python3 scripts/test-ingress-profile.py
+          python3 scripts/check-ingress-profile.py
+      - run: docker build --platform linux/amd64 -t happy-docker-check:amd64 .
+      - name: Private input and cold archive regression
+        run: python3 scripts/check-docker-private-files.py --image happy-docker-check:amd64
+      - name: Live WebSocket fixture contract (native loopback)
+        run: sh scripts/go.sh test -race scripts/business-network-fixture.go scripts/business-network-fixture_test.go
+      - name: Native Linux Docker lifecycle, shared HTTP/redirect/path rules, fixed response headers/CORS/exposure, frontend HTTPS/WSS material lifecycle and isolated STUN
+        run: |
+          mkdir -p bin/network-fixture
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go.sh build -o bin/network-fixture/network-fixture scripts/business-network-fixture.go
+          python3 scripts/check-docker-deployment.py --image happy-docker-check:amd64 --network-fixture bin/network-fixture/network-fixture --loopback-ingress

@@ -1,0 +1,351 @@
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
+import {
+  api,
+  APIError,
+  type Job,
+  type Plan,
+  type Spec,
+  type State,
+} from "./api";
+import { messages, type MessageKey } from "./locales";
+import type { Locale } from "./preferences";
+import { PreviewGate } from "./request-gate";
+import { resolveOutcome } from "./outcome";
+import {
+  fixturePayload,
+  fixtureOutcome,
+  pendingFixtureJobs,
+} from "./ddns-model";
+import ConfigurationReview from "./ConfigurationReview.vue";
+const props = defineProps<{ state: State; locale: Locale; blocked: boolean }>();
+const emit = defineEmits<{
+  refresh: [];
+  unauthorized: [];
+  receipt: [id: string];
+  "mutation-state": [pending: boolean, unknown: boolean, awaiting: boolean];
+}>();
+const t = (key: MessageKey) => messages[props.locale][key];
+const draft = reactive({
+  name: "",
+  endpoint: "127.0.0.1:16674",
+  domain: "",
+  ipv4: "",
+  ipv6: "",
+  ttl: 300,
+});
+const configs = computed(() =>
+  props.state.services.filter((s) => s.kind === "ddns"),
+);
+const pending = computed(() => pendingFixtureJobs(props.state.jobs));
+const busy = ref(false),
+  plan = ref<Plan | null>(null),
+  uncertain = ref(""),
+  error = ref(""),
+  notice = ref("");
+const gate = new PreviewGate();
+let alive = true,
+  key = "";
+const held = computed(
+  () =>
+    props.blocked ||
+    busy.value ||
+    !!uncertain.value ||
+    props.state.writeBlocked ||
+    props.state.canWrite !== true ||
+    pending.value.length > 0,
+);
+const errorText = computed(() =>
+  t(
+    error.value in messages.en
+      ? (error.value as MessageKey)
+      : "ddns_request_failed",
+  ),
+);
+function report(e: unknown) {
+  error.value = e instanceof APIError ? e.code : "ddns_request_failed";
+  if (error.value === "unauthorized") emit("unauthorized");
+}
+function invalidate() {
+  gate.invalidate();
+  if (!uncertain.value) plan.value = null;
+}
+watch(draft, invalidate, { deep: true });
+watch(
+  [() => props.state.version, () => props.state.identityVersion],
+  invalidate,
+);
+watch(
+  [busy, uncertain, plan, pending],
+  () =>
+    emit(
+      "mutation-state",
+      busy.value,
+      !!uncertain.value || pending.value.length > 0,
+      !!plan.value,
+    ),
+  { immediate: true },
+);
+watch(
+  () => props.state.jobs,
+  () => {
+    if (!uncertain.value) return;
+    const status = resolveOutcome(uncertain.value, props.state.jobs);
+    if (status !== "unknown") {
+      uncertain.value = "";
+      plan.value = null;
+      notice.value = status;
+      emit("receipt", "");
+    }
+  },
+);
+function edit(s: Spec) {
+  if (held.value || !s.ddns) return;
+  Object.assign(draft, {
+    name: s.name,
+    endpoint: s.ddns.endpoint,
+    domain: s.ddns.domain,
+    ipv4: s.ddns.ipv4,
+    ipv6: s.ddns.ipv6,
+    ttl: s.ddns.ttl,
+  });
+  document.getElementById("ddns-name")?.focus();
+}
+async function prepare(spec?: Spec, sync = false) {
+  if (held.value) return;
+  error.value = "";
+  notice.value = "";
+  plan.value = null;
+  busy.value = true;
+  const request = gate.begin(props.state.version);
+  try {
+    const result = await api<Plan>(
+      sync ? "ddns/fixture-preview" : "preview",
+      sync ? { name: spec!.name } : (spec ?? fixturePayload(draft)),
+    );
+    if (
+      !alive ||
+      !gate.accepts(request, props.state.version) ||
+      result.version !== props.state.version
+    )
+      return;
+    plan.value = result;
+    key = crypto.randomUUID();
+    await nextTick();
+    document.getElementById("ddns-review")?.focus();
+  } catch (e) {
+    if (alive && gate.accepts(request, props.state.version)) report(e);
+  } finally {
+    if (alive) busy.value = false;
+  }
+}
+async function execute() {
+  if (held.value || !plan.value) return;
+  const id = plan.value.id;
+  busy.value = true;
+  error.value = "";
+  emit("receipt", id);
+  try {
+    const job = await api<Job>("execute", { planId: id, key, confirm: true });
+    if (!alive) return;
+    const status = fixtureOutcome(job);
+    notice.value = status;
+    error.value = job.code ?? "";
+    if (status === "unknown") uncertain.value = id;
+    else {
+      emit("receipt", "");
+      plan.value = null;
+    }
+    emit("refresh");
+  } catch (e) {
+    if (!alive) return;
+    report(e);
+    if (
+      error.value === "connection_unknown" ||
+      error.value === "outcome_unknown"
+    )
+      uncertain.value = id;
+    else {
+      emit("receipt", "");
+      plan.value = null;
+    }
+    emit("refresh");
+  } finally {
+    if (alive) busy.value = false;
+  }
+}
+async function cancel() {
+  if (
+    props.state.canWrite !== true ||
+    busy.value ||
+    !plan.value ||
+    uncertain.value
+  )
+    return;
+  busy.value = true;
+  try {
+    await api("cancel", { planId: plan.value.id });
+    if (alive) plan.value = null;
+  } catch (e) {
+    if (alive) report(e);
+  } finally {
+    if (alive) busy.value = false;
+  }
+}
+async function verify(job: Job) {
+  if (props.state.canWrite !== true || busy.value || props.state.writeBlocked)
+    return;
+  busy.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    const result = await api<Job>("ddns/verify-fixture", { jobId: job.id });
+    if (alive) {
+      notice.value = fixtureOutcome(result);
+      emit("refresh");
+    }
+  } catch (e) {
+    if (alive) report(e);
+  } finally {
+    if (alive) busy.value = false;
+  }
+}
+onUnmounted(() => {
+  alive = false;
+  gate.invalidate();
+});
+</script>
+<template>
+  <div class="ddns-view">
+    <section class="surface">
+      <h2>{{ t("ddns") }}</h2>
+      <p>{{ t("ddnsBoundary") }}</p>
+      <p v-if="!configs.length" class="muted">{{ t("empty") }}</p>
+      <div v-for="s in configs" :key="s.name" class="service-row">
+        <div>
+          <strong>{{ s.name }}</strong>
+          <p>
+            <code>{{ s.ddns?.domain }}</code> ·
+            {{ s.enabled ? t("ddns_fixture_configured") : t("ddnsDisabled") }}
+          </p>
+          <p class="muted">
+            <code
+              >{{ s.ddns?.endpoint }} · A {{ s.ddns?.ipv4 || "—" }} · AAAA
+              {{ s.ddns?.ipv6 || "—" }} · TTL {{ s.ddns?.ttl }}</code
+            >
+          </p>
+        </div>
+        <div class="actions">
+          <button :disabled="held" @click="edit(s)">{{ t("ddnsEdit") }}</button
+          ><button :disabled="held || !s.enabled" @click="prepare(s, true)">
+            {{ t("ddnsSyncPreview") }}</button
+          ><button
+            :disabled="held"
+            @click="prepare({ ...s, enabled: !s.enabled })"
+          >
+            {{ s.enabled ? t("ddnsDisable") : t("ddnsEnable") }}
+          </button>
+        </div>
+      </div>
+    </section>
+    <section v-if="pending.length" class="surface" aria-live="polite">
+      <h2>{{ t("ddnsUnresolved") }}</h2>
+      <p>{{ t("ddnsVerifyBoundary") }}</p>
+      <div v-for="job in pending" :key="job.id" class="service-row">
+        <code>{{ job.id }}</code
+        ><button
+          :disabled="busy || state.writeBlocked || state.canWrite !== true"
+          @click="verify(job)"
+        >
+          {{ t("ddnsVerify") }}
+        </button>
+      </div>
+    </section>
+    <section class="surface">
+      <h2>{{ t("ddnsConfigure") }}</h2>
+      <form novalidate @submit.prevent="prepare()">
+        <fieldset :disabled="held">
+          <div class="fields">
+            <label for="ddns-name"
+              >{{ t("name")
+              }}<input
+                id="ddns-name"
+                v-model="draft.name"
+                required
+                maxlength="48"
+                pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}"
+                autocomplete="off"
+            /></label>
+            <label for="ddns-endpoint"
+              >{{ t("ddnsEndpoint")
+              }}<input
+                id="ddns-endpoint"
+                v-model="draft.endpoint"
+                required
+                maxlength="64"
+                autocomplete="off"
+            /></label>
+            <label for="ddns-domain"
+              >{{ t("ddnsDomain")
+              }}<input
+                id="ddns-domain"
+                v-model="draft.domain"
+                required
+                maxlength="253"
+                autocomplete="off"
+            /></label>
+            <label for="ddns-ttl"
+              >TTL · {{ t("ddnsSeconds")
+              }}<input
+                id="ddns-ttl"
+                v-model.number="draft.ttl"
+                type="number"
+                min="60"
+                max="86400"
+                required
+            /></label>
+            <label for="ddns-ipv4"
+              >A · IPv4<input
+                id="ddns-ipv4"
+                v-model="draft.ipv4"
+                maxlength="64"
+                autocomplete="off"
+            /></label>
+            <label for="ddns-ipv6"
+              >AAAA · IPv6<input
+                id="ddns-ipv6"
+                v-model="draft.ipv6"
+                maxlength="64"
+                autocomplete="off"
+            /></label>
+          </div>
+          <p class="muted">{{ t("ddnsInputHelp") }}</p>
+          <button class="primary" type="submit">
+            {{ busy ? t("pending") : t("preview") }}
+          </button>
+        </fieldset>
+      </form>
+    </section>
+    <p v-if="error" role="alert" class="danger">{{ errorText }}</p>
+    <p v-if="notice" role="status">
+      {{ t(notice in messages.en ? (notice as MessageKey) : "unknown") }}
+    </p>
+    <button
+      v-if="uncertain || pending.length"
+      :disabled="busy"
+      @click="$emit('refresh')"
+    >
+      {{ t("refresh") }}
+    </button>
+    <ConfigurationReview
+      v-if="plan"
+      review-id="ddns-review"
+      :plan="plan"
+      :locale="locale"
+      :busy="held"
+      :uncertain="!!uncertain"
+      @execute="execute"
+      @cancel="cancel"
+    />
+  </div>
+</template>

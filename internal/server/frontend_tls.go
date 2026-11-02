@@ -1,0 +1,103 @@
+package server
+
+import (
+	"happy.local/happy/internal/core"
+	"net/http"
+)
+
+func (s *Server) frontendTLS(w http.ResponseWriter, r *http.Request, p core.Principal) {
+	if r.URL.Path == "/api/http/tls" {
+		if r.Method != "GET" {
+			problem(w, 405, "method")
+			return
+		}
+		state, e := s.gateway.ReadFrontendTLS(p)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, state)
+		return
+	}
+	if r.Method != "POST" {
+		problem(w, 405, "method")
+		return
+	}
+	switch r.URL.Path {
+	case "/api/http/tls/material":
+		var v struct {
+			Certificate string `json:"certificate"`
+			Version     uint64 `json:"version"`
+			KeyPEM      string `json:"keyPEM"`
+		}
+		if !decodeFrontendTLS(w, r, &v) {
+			return
+		}
+		raw := []byte(v.KeyPEM)
+		v.KeyPEM = ""
+		defer clear(raw)
+		material, e := s.gateway.StageFrontendTLSMaterial(p, v.Certificate, v.Version, raw)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, material)
+	case "/api/http/tls/preview":
+		var v core.FrontendTLSDraft
+		if !decodeFrontendTLS(w, r, &v) {
+			return
+		}
+		plan, e := s.gateway.PreviewFrontendTLS(p, v)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, plan)
+	case "/api/http/tls/execute":
+		var v struct {
+			PlanID  string `json:"planId"`
+			Key     string `json:"key"`
+			Confirm bool   `json:"confirm"`
+		}
+		if !decodeFrontendTLS(w, r, &v) {
+			return
+		}
+		if !v.Confirm {
+			problem(w, 400, "confirmation_required")
+			return
+		}
+		job, e := s.gateway.ExecuteFrontendTLS(p, v.PlanID, v.Key)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, job)
+	case "/api/http/tls/cancel":
+		var v struct {
+			PlanID string `json:"planId"`
+		}
+		if !decodeFrontendTLS(w, r, &v) {
+			return
+		}
+		if e := s.gateway.CancelFrontendTLS(p, v.PlanID); e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, map[string]bool{"previewCancelled": true})
+	case "/api/http/tls/receipt":
+		var v struct {
+			JobID string `json:"jobId"`
+		}
+		if !decodeFrontendTLS(w, r, &v) {
+			return
+		}
+		job, e := s.gateway.ReadFrontendTLSReceipt(p, v.JobID)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, job)
+	default:
+		problem(w, 404, "not_found")
+	}
+}

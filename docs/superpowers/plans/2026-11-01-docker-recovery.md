@@ -1,0 +1,8 @@
+# Docker qualification recovery and dependency triage
+
+Scope: only this existing milestone; no new module, daemon/OS restart, host networking, other service stop or global prune.
+
+1. Read exact owned task states and engine/kernel/version; make one bounded cleanup per newly authorized known resource, inspect uncertain outcomes. Record primary environment as OrbStack, affected service inventory and exact recovery permission if required. One clean extracted-source retry is justified only by new evidence (host registry reachable and old scanner removal confirmed); stop at120s if unresolved.
+2. Produce full223-row OS triage with severity/status/fix/source component and exact scanned→derived image relationship. Verify primary Debian advisories. Do not treat source-package mapping, severity or no-fix as reachable Happy bugs/clearance. A supported runtime-base migration needs its own real package/initialization/rollback tests before promotion.
+3. Fix the confirmed minimatch10 preprocessing path with an exact scoped official11.0.1 override, leaving legacy3 API intact; first show bounded small-pattern regression fail. Verify Node compatibility, lock/integrity diff, real lint/TS/unit/build, production/full audits, and new source clean build when Docker recovers. Preserve raw advisory for legacy3 until upstream range is corrected; no forced ESLint downgrade or suppression.
+4. Independent review, updated risk/progress/recovery evidence, clean local commits. Do not replace v0 or call new ZIP deployable until clean-source container qualification passes. If Docker repair needs global restart, return service impact and precise approval question to parent.

@@ -1,0 +1,704 @@
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
+import {
+  api,
+  APIError,
+  type State,
+  type Spec,
+  type Plan,
+  type Job,
+  type CertificateInventoryReport,
+  type CertificateReport as CertificateReportData,
+  exportCertificate,
+  type CertificateArtifact,
+} from "./api";
+import { messages, type MessageKey } from "./locales";
+import type { Locale } from "./preferences";
+import { PreviewGate, ReadEpoch } from "./request-gate";
+import {
+  certificateHistory,
+  certificateDownloadCurrent,
+  type CertificateDownloadToken,
+  type CertificateInspection,
+} from "./certificate-model";
+import { BlobArtifact } from "./download-artifact";
+import { resolveOutcome } from "./outcome";
+import ConfigurationReview from "./ConfigurationReview.vue";
+import {
+  certificateFileInput,
+  type CertificateFormat,
+} from "./certificate-input";
+import CertificateReport from "./CertificateReport.vue";
+const props = defineProps<{
+  state: State;
+  locale: Locale;
+  blocked: boolean;
+  active: boolean;
+}>();
+const emit = defineEmits<{
+  refresh: [];
+  unauthorized: [];
+  receipt: [id: string];
+  "mutation-state": [pending: boolean, unknown: boolean, awaiting: boolean];
+}>();
+const t = (key: MessageKey) => messages[props.locale][key];
+const certificates = computed(() =>
+  props.state.services.filter((s) => s.kind === "certificate"),
+);
+const draft = reactive({
+    name: "",
+    hostname: "",
+    format: "pem" as CertificateFormat,
+  }),
+  file = ref<File | null>(null),
+  selection = reactive({ name: "", hostname: "", version: "" });
+const history = computed(() => certificateHistory(props.state, selection.name));
+const busy = ref(false),
+  reading = ref(false),
+  plan = ref<Plan | null>(null),
+  result = ref<CertificateInspection | null>(null),
+  error = ref(""),
+  notice = ref(""),
+  uncertain = ref(""),
+  tried = ref(false),
+  fileTried = ref(false);
+const previewGate = new PreviewGate(),
+  readGate = new ReadEpoch();
+const exportGate = new PreviewGate(),
+  download = reactive(new BlobArtifact()),
+  artifact = ref<CertificateArtifact | null>(null),
+  downloadToken = ref<CertificateDownloadToken | null>(null),
+  exportBusy = ref("");
+let exportTimer: ReturnType<typeof setTimeout> | undefined;
+function clearExport() {
+  exportGate.invalidate();
+  if (exportTimer) clearTimeout(exportTimer);
+  exportTimer = undefined;
+  download.clear();
+  artifact.value = null;
+  downloadToken.value = null;
+  exportBusy.value = "";
+}
+watch(
+  () => props.active,
+  (active) => {
+    if (!active) clearExport();
+  },
+);
+let alive = true,
+  key = "";
+const validName = computed(() =>
+  /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(draft.name),
+);
+const validFile = computed(
+  () =>
+    !!file.value &&
+    file.value.size > 0 &&
+    file.value.size <= (draft.format === "der" ? 16384 : 65536),
+);
+const errorText = computed(() =>
+  t(
+    error.value in messages.en
+      ? (error.value as MessageKey)
+      : "certificate_request_failed",
+  ),
+);
+function report(e: unknown) {
+  error.value = e instanceof APIError ? e.code : "certificate_request_failed";
+  if (error.value === "unauthorized") emit("unauthorized");
+}
+watch(
+  [busy, uncertain, plan],
+  () => emit("mutation-state", busy.value, !!uncertain.value, !!plan.value),
+  { immediate: true },
+);
+function invalidatePreview() {
+  previewGate.invalidate();
+  if (!uncertain.value) plan.value = null;
+}
+watch(
+  [draft, file, () => selection.name, () => selection.version],
+  invalidatePreview,
+  { deep: true },
+);
+watch(
+  [
+    () => selection.name,
+    () => selection.hostname,
+    file,
+    () => draft.hostname,
+    () => draft.format,
+  ],
+  () => {
+    readGate.invalidate();
+    result.value = null;
+    reading.value = false;
+  },
+);
+watch([() => props.state.version, () => props.state.identityVersion], () => {
+  clearExport();
+  invalidatePreview();
+  readGate.invalidate();
+  result.value = null;
+  reading.value = false;
+});
+watch(
+  () => props.state.jobs,
+  () => {
+    if (!uncertain.value) return;
+    const status = resolveOutcome(uncertain.value, props.state.jobs);
+    if (status !== "unknown") {
+      uncertain.value = "";
+      plan.value = null;
+      notice.value = status;
+      error.value = "";
+      emit("receipt", "");
+    }
+  },
+);
+async function prepare(spec?: Spec, restore = false) {
+  if (
+    props.blocked ||
+    busy.value ||
+    uncertain.value ||
+    props.state.writeBlocked ||
+    props.state.canWrite !== true
+  )
+    return;
+  error.value = "";
+  notice.value = "";
+  plan.value = null;
+  if (!spec && !restore) {
+    tried.value = true;
+    if (!validName.value || !validFile.value) {
+      error.value = !validName.value
+        ? "certificate_invalid"
+        : "certificate_limit";
+      await nextTick();
+      document
+        .getElementById(
+          !validName.value ? "certificate-name" : "certificate-file",
+        )
+        ?.focus();
+      return;
+    }
+  }
+  const request = previewGate.begin(props.state.version);
+  busy.value = true;
+  try {
+    if (
+      restore &&
+      !history.value.some((h) => String(h.version) === selection.version)
+    )
+      throw new APIError("certificate_history_missing");
+    const prepared = restore
+      ? await api<Plan>("certificates/restore-preview", {
+          name: selection.name,
+          version: Number(selection.version),
+        })
+      : await api<Plan>(
+          "certificates/preview",
+          spec
+            ? {
+                name: spec.name,
+                pem: spec.certificatePEM,
+                enabled: spec.enabled,
+              }
+            : {
+                name: draft.name,
+                ...(await certificateFileInput(file.value!, draft.format)),
+                enabled: true,
+              },
+        );
+    if (
+      !alive ||
+      !previewGate.accepts(request, props.state.version) ||
+      prepared.version !== props.state.version
+    )
+      return;
+    plan.value = prepared;
+    key = crypto.randomUUID();
+    await nextTick();
+    document.getElementById("certificate-review")?.focus();
+  } catch (e) {
+    if (alive && previewGate.accepts(request, props.state.version)) report(e);
+  } finally {
+    if (alive) busy.value = false;
+  }
+}
+async function execute() {
+  if (
+    props.state.canWrite !== true ||
+    props.blocked ||
+    busy.value ||
+    !plan.value ||
+    uncertain.value
+  )
+    return;
+  const id = plan.value.id;
+  busy.value = true;
+  error.value = "";
+  emit("receipt", id);
+  try {
+    const job = await api<Job>("execute", { planId: id, key, confirm: true });
+    if (!alive) return;
+    emit("receipt", "");
+    notice.value = job.status;
+    error.value = job.code ?? "";
+    plan.value = null;
+    emit("refresh");
+  } catch (e) {
+    if (!alive) return;
+    report(e);
+    if (
+      error.value === "connection_unknown" ||
+      error.value === "outcome_unknown"
+    )
+      uncertain.value = id;
+    else {
+      emit("receipt", "");
+      plan.value = null;
+    }
+    emit("refresh");
+  } finally {
+    if (alive) busy.value = false;
+  }
+}
+async function cancel() {
+  if (
+    props.state.canWrite !== true ||
+    props.blocked ||
+    busy.value ||
+    !plan.value
+  )
+    return;
+  busy.value = true;
+  try {
+    await api("cancel", { planId: plan.value.id });
+    if (alive) plan.value = null;
+  } catch (e) {
+    if (alive) report(e);
+  } finally {
+    if (alive) busy.value = false;
+  }
+}
+async function inspectFile() {
+  if (reading.value || busy.value) return;
+  fileTried.value = true;
+  if (!validFile.value) {
+    error.value = "certificate_limit";
+    await nextTick();
+    document.getElementById("certificate-file")?.focus();
+    return;
+  }
+  const selected = file.value!,
+    request = readGate.begin();
+  reading.value = true;
+  error.value = "";
+  result.value = null;
+  try {
+    const response = await api<CertificateReportData>("certificates/inspect", {
+      ...(await certificateFileInput(selected, draft.format)),
+      hostname: draft.hostname,
+    });
+    if (alive && readGate.accepts(request)) {
+      result.value = {
+        source: "file",
+        filename: selected.name,
+        report: response,
+      };
+      await nextTick();
+      document.getElementById("certificate-inspection-result")?.focus();
+    }
+  } catch (e) {
+    if (alive && readGate.accepts(request)) report(e);
+  } finally {
+    if (alive && readGate.accepts(request)) reading.value = false;
+  }
+}
+async function inspect() {
+  if (reading.value) return;
+  if (!selection.name) {
+    error.value = "certificate_unavailable";
+    await nextTick();
+    document.getElementById("certificate-selection")?.focus();
+    return;
+  }
+  const request = readGate.begin();
+  reading.value = true;
+  error.value = "";
+  result.value = null;
+  try {
+    const response = await api<CertificateInventoryReport>(
+      "certificates/read",
+      { name: selection.name, hostname: selection.hostname },
+    );
+    if (alive && readGate.accepts(request)) {
+      if (response.version !== props.state.version) {
+        error.value = "config_conflict";
+        emit("refresh");
+      } else result.value = { source: "inventory", ...response };
+    }
+  } catch (e) {
+    if (alive && readGate.accepts(request)) report(e);
+  } finally {
+    if (alive && readGate.accepts(request)) reading.value = false;
+  }
+}
+function selectFile(event: Event) {
+  file.value = (event.target as HTMLInputElement).files?.[0] ?? null;
+}
+async function prepareExport(spec: Spec) {
+  if (
+    !props.active ||
+    props.blocked ||
+    busy.value ||
+    exportBusy.value ||
+    props.state.writeBlocked
+  )
+    return;
+  clearExport();
+  error.value = "";
+  notice.value = "";
+  const request = exportGate.begin(props.state.version),
+    sha = spec.certificateSHA256 ?? "";
+  exportBusy.value = spec.name;
+  try {
+    const response = await exportCertificate(spec.name, request.version, sha);
+    if (
+      !alive ||
+      !props.active ||
+      !exportGate.accepts(request, props.state.version)
+    )
+      return;
+    const token = {
+      name: spec.name,
+      version: request.version,
+      sha256: sha,
+      expiresAt: Date.now() + 60000,
+    };
+    if (
+      !certificateDownloadCurrent(token, props.state, Date.now(), props.active)
+    )
+      return;
+    artifact.value = response;
+    downloadToken.value = token;
+    download.replace(
+      new Blob([response.content], { type: "application/x-pem-file" }),
+    );
+    exportTimer = setTimeout(() => {
+      clearExport();
+      notice.value = "certificateExportExpired";
+    }, 60000);
+  } catch (e) {
+    if (alive && exportGate.accepts(request, props.state.version)) report(e);
+  } finally {
+    if (alive && exportGate.accepts(request, props.state.version))
+      exportBusy.value = "";
+  }
+}
+function downloadClick(event: MouseEvent) {
+  if (
+    !downloadToken.value ||
+    !certificateDownloadCurrent(
+      downloadToken.value,
+      props.state,
+      Date.now(),
+      props.active,
+    )
+  ) {
+    event.preventDefault();
+    clearExport();
+    error.value = "certificateExportExpired";
+  }
+}
+onUnmounted(() => {
+  alive = false;
+  clearExport();
+  previewGate.invalidate();
+  readGate.invalidate();
+});
+</script>
+<template>
+  <div class="certificate-view">
+    <p class="caption">{{ t("certificateHelp") }}</p>
+    <p
+      v-show="error"
+      id="certificate-error"
+      class="feedback danger"
+      role="alert"
+    >
+      {{ errorText }} <code>{{ error }}</code>
+    </p>
+    <p v-if="state.writeBlocked" class="feedback danger" role="alert">
+      {{ t("recovery_required") }}
+    </p>
+    <p class="live" role="status" aria-live="polite">
+      {{
+        busy || reading
+          ? t("pending")
+          : notice
+            ? t(notice in messages.en ? (notice as MessageKey) : "status")
+            : ""
+      }}
+    </p>
+    <section class="surface">
+      <h2>{{ t("certificates") }}</h2>
+      <button :disabled="busy" @click="emit('refresh')">
+        {{ t("refresh") }}
+      </button>
+      <p v-if="!certificates.length" class="muted">
+        {{ t("certificateEmpty") }}
+      </p>
+      <div v-else class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>{{ t("certificateName") }}</th>
+              <th>{{ t("status") }}</th>
+              <th>SHA-256</th>
+              <th>{{ t("certificateActions") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="s in certificates" :key="s.name">
+              <td>{{ s.name }}</td>
+              <td>
+                {{ t(s.enabled ? "certificateStored" : "certificateDisabled") }}
+              </td>
+              <td class="break-value">
+                <code>{{ s.certificateSHA256 }}</code>
+              </td>
+              <td>
+                <button
+                  :disabled="
+                    blocked || busy || !!exportBusy || state.writeBlocked
+                  "
+                  @click="prepareExport(s)"
+                >
+                  {{
+                    t(exportBusy === s.name ? "pending" : "certificateExport")
+                  }}
+                  · {{ s.name }}
+                </button>
+                <button
+                  :disabled="
+                    blocked ||
+                    busy ||
+                    !!uncertain ||
+                    state.writeBlocked ||
+                    state.canWrite !== true
+                  "
+                  @click="prepare({ ...s, enabled: !s.enabled })"
+                >
+                  {{
+                    t(s.enabled ? "certificateDisable" : "certificateEnable")
+                  }}
+                  · {{ s.name }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-if="artifact && downloadToken" class="certificate-download">
+        <h3>{{ t("certificateDownloadReady") }} · {{ downloadToken.name }}</h3>
+        <p>
+          {{ t("version") }} {{ downloadToken.version }} ·
+          {{ t("certificateExportHelp") }}
+        </p>
+        <p class="break-value">
+          <code>SHA-256 {{ downloadToken.sha256 }}</code>
+        </p>
+        <a
+          class="download-link"
+          :href="download.url"
+          :download="artifact.filename"
+          @click="downloadClick"
+          >{{ t("certificateDownload") }} · {{ artifact.filename }}</a
+        >
+      </div>
+    </section>
+    <section class="surface">
+      <h2>{{ t("certificateImport") }}</h2>
+      <form novalidate class="form-grid" @submit.prevent="prepare()">
+        <label for="certificate-name"
+          >{{ t("certificateName")
+          }}<input
+            id="certificate-name"
+            v-model="draft.name"
+            autocomplete="off"
+            maxlength="48"
+            :disabled="busy"
+            :aria-invalid="tried && !validName"
+            aria-describedby="certificate-error certificate-name-help"
+          /><span id="certificate-name-help" class="caption">{{
+            t("certificateNameHelp")
+          }}</span></label
+        >
+        <label for="certificate-format"
+          >{{ t("certificateFormat")
+          }}<select
+            id="certificate-format"
+            v-model="draft.format"
+            :disabled="busy"
+            aria-describedby="certificate-format-help"
+          >
+            <option value="pem">PEM</option>
+            <option value="der">DER</option></select
+          ><span id="certificate-format-help" class="caption">{{
+            t("certificateFormatHelp")
+          }}</span></label
+        >
+        <label for="certificate-file"
+          >{{ t("certificateFile")
+          }}<input
+            id="certificate-file"
+            type="file"
+            accept=".pem,.crt,.cer,.der"
+            :disabled="busy"
+            :aria-invalid="(tried || fileTried) && !validFile"
+            aria-describedby="certificate-error certificate-file-help"
+            @change="selectFile"
+          /><span id="certificate-file-help" class="caption">{{
+            t("certificateFileHelp")
+          }}</span></label
+        >
+        <label for="certificate-file-hostname"
+          >{{ t("certificateHostname")
+          }}<input
+            id="certificate-file-hostname"
+            v-model="draft.hostname"
+            autocomplete="off"
+            maxlength="253"
+            spellcheck="false"
+          /><span class="caption">{{
+            t("certificateHostnameHelp")
+          }}</span></label
+        >
+        <div class="actions">
+          <button
+            type="button"
+            :disabled="reading || busy"
+            @click="inspectFile"
+          >
+            {{ t("certificateInspectFile") }}
+          </button>
+          <button
+            class="primary"
+            :disabled="
+              blocked ||
+              busy ||
+              reading ||
+              !!uncertain ||
+              state.writeBlocked ||
+              state.canWrite !== true
+            "
+          >
+            {{ t("preview") }}
+          </button>
+        </div>
+      </form>
+    </section>
+    <ConfigurationReview
+      v-if="plan"
+      :plan="plan"
+      :locale="locale"
+      :busy="busy || blocked"
+      :uncertain="!!uncertain"
+      review-id="certificate-review"
+      @execute="execute"
+      @cancel="cancel"
+    />
+    <p v-if="uncertain" class="feedback danger" role="alert">
+      {{ t("unknown") }}
+      <button @click="emit('refresh')">{{ t("refresh") }}</button>
+    </p>
+    <section class="surface">
+      <h2>{{ t("certificateInspect") }}</h2>
+      <form novalidate class="form-grid" @submit.prevent="inspect">
+        <label for="certificate-selection"
+          >{{ t("certificates")
+          }}<select id="certificate-selection" v-model="selection.name">
+            <option value="">{{ t("certificateSelect") }}</option>
+            <option v-for="s in certificates" :key="s.name" :value="s.name">
+              {{ s.name }}
+            </option>
+          </select></label
+        >
+        <label for="certificate-hostname"
+          >{{ t("certificateHostname")
+          }}<input
+            id="certificate-hostname"
+            v-model="selection.hostname"
+            autocomplete="off"
+            maxlength="253"
+            spellcheck="false"
+          /><span class="caption">{{
+            t("certificateHostnameHelp")
+          }}</span></label
+        >
+        <div class="actions">
+          <button :disabled="reading || !certificates.length">
+            {{ t("certificateInspect") }}
+          </button>
+        </div>
+      </form>
+      <div
+        v-if="result"
+        id="certificate-inspection-result"
+        class="certificate-report"
+        tabindex="-1"
+      >
+        <h3 v-if="result.source === 'inventory'">
+          {{ result.name }} · {{ t("version") }} {{ result.version }}
+        </h3>
+        <h3 v-else>
+          {{ t("certificateFileInspection") }} · {{ result.filename }}
+        </h3>
+        <p v-if="result.source === 'inventory'">
+          {{ t(result.enabled ? "certificateStored" : "certificateDisabled") }}
+        </p>
+        <p v-else class="caption">{{ t("certificateFileOnly") }}</p>
+        <CertificateReport :report="result.report" :locale="locale" />
+      </div>
+    </section>
+    <section class="surface">
+      <h2>{{ t("certificateRestore") }}</h2>
+      <label for="certificate-revision"
+        >{{ t("version")
+        }}<select
+          id="certificate-revision"
+          v-model="selection.version"
+          :disabled="busy"
+        >
+          <option value="">{{ t("certificateSelect") }}</option>
+          <option
+            v-for="h in history"
+            :key="h.version"
+            :value="String(h.version)"
+          >
+            {{ h.version }} · {{ h.spec.certificateSHA256 }} ·
+            {{
+              t(h.spec.enabled ? "certificateStored" : "certificateDisabled")
+            }}
+          </option>
+        </select></label
+      >
+      <p class="caption">{{ t("certificateRestoreHelp") }}</p>
+      <button
+        :disabled="
+          blocked ||
+          busy ||
+          !!uncertain ||
+          !selection.version ||
+          state.canWrite !== true ||
+          state.writeBlocked
+        "
+        @click="prepare(undefined, true)"
+      >
+        {{ t("preview") }}
+      </button>
+    </section>
+  </div>
+</template>

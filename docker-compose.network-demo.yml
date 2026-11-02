@@ -1,0 +1,30 @@
+# Opt-in private peer network. Review/change this subnet for your environment.
+# No business port is published. The base Compose management mapping stays local.
+services:
+  happy:
+    command:
+      - -data
+      - /var/lib/happy
+      - -listen
+      - 127.0.0.1:${HAPPY_PORT:-16666}
+      - -container-bind
+      - 0.0.0.0:${HAPPY_PORT:-16666}
+      - -container-management-network
+      - 172.30.89.0/24
+      - -password-policy
+      - /var/lib/happy/password-policy.json
+    networks:
+      default:
+        ipv4_address: 172.30.89.2
+      business:
+        ipv4_address: 172.30.88.2
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.89.0/24
+  business:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.88.0/24

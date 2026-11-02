@@ -1,0 +1,691 @@
+<script setup lang="ts">
+import {
+  computed,
+  reactive,
+  ref,
+  watch,
+  onMounted,
+  onUnmounted,
+  nextTick,
+} from "vue";
+import {
+  api,
+  APIError,
+  authenticationTransaction,
+  type Job,
+  type Plan,
+  type Spec,
+  type State,
+} from "./api";
+import {
+  stunHistoryJobs,
+  stunDraft,
+  stunPayload,
+  stunField,
+  stunError,
+  StunApproval,
+  type StunRecovery,
+} from "./stun-model";
+import { PreviewGate } from "./request-gate";
+import ConfigurationReview from "./ConfigurationReview.vue";
+import { messages, type MessageKey } from "./locales";
+import { formatLocale, type Locale } from "./preferences";
+const props = defineProps<{
+  state: State;
+  locale: Locale;
+  blocked: boolean;
+  active: boolean;
+  recovery: StunRecovery | null;
+}>();
+const emit = defineEmits<{
+  "mutation-state": [boolean, boolean, boolean];
+  receipt: [string];
+  recovery: [StunRecovery | null];
+  refresh: [];
+  unauthorized: [];
+}>();
+const t = (k: MessageKey) => messages[props.locale][k];
+const draft = reactive(stunDraft()),
+  approval = reactive(new StunApproval());
+if (props.recovery) approval.restore(props.recovery);
+const busy = ref(false),
+  reading = ref(false),
+  error = ref(""),
+  notice = ref<MessageKey | null>(null),
+  selected = ref(""),
+  tried = ref(false),
+  result = ref<Job | null>(null);
+const configs = computed(() =>
+  props.state.services.filter((s) => s.kind === "stun"),
+);
+const jobs = computed(() =>
+  stunHistoryJobs(
+    props.state.jobs,
+    approval.submitted ? (approval.plan?.id ?? "") : "",
+  ),
+);
+const pending = computed(() =>
+  props.state.jobs.some(
+    (j) => j.operation === "stun.binding" && j.status === "running",
+  ),
+);
+const owner = computed(() => props.state.canWrite === true);
+const held = computed(
+  () =>
+    !props.active ||
+    props.blocked ||
+    busy.value ||
+    approval.submitted ||
+    pending.value ||
+    props.state.writeBlocked ||
+    !owner.value,
+);
+const field = computed(() => (tried.value ? stunField(draft) : null));
+const errorText = computed(() =>
+  t(
+    error.value in messages.en
+      ? (error.value as MessageKey)
+      : stunError(error.value),
+  ),
+);
+const gate = new PreviewGate();
+const resultGate = new PreviewGate();
+let alive = true,
+  timer: ReturnType<typeof setTimeout> | undefined,
+  focusEpoch = 0,
+  launcher = "stun-preview";
+const date = (s: string) =>
+  Number.isFinite(Date.parse(s))
+    ? new Intl.DateTimeFormat(formatLocale(props.locale), {
+        dateStyle: "medium",
+        timeStyle: "medium",
+      }).format(new Date(s))
+    : s;
+const status = (j: Job): MessageKey =>
+  j.status === "running"
+    ? "stunRunning"
+    : j.status === "succeeded"
+      ? "succeeded"
+      : j.status === "failed"
+        ? "failed"
+        : "unknown";
+const described = (n: string) =>
+  field.value === n ? "stun-help stun-error" : "stun-help";
+function request<T>(path: string, body: unknown) {
+  return authenticationTransaction(
+    () => api<T>(path, body),
+    () => alive,
+  );
+}
+function report(e: unknown) {
+  error.value =
+    e instanceof Error
+      ? e instanceof APIError
+        ? e.code
+        : e.message
+      : "stunFailed";
+  if (error.value === "unauthorized") emit("unauthorized");
+}
+function focus(e: FocusEvent) {
+  if (e.target !== document.body) focusEpoch++;
+}
+function lease() {
+  return {
+    epoch: focusEpoch,
+    owned:
+      !!document
+        .getElementById("stun-review")
+        ?.contains(document.activeElement) ||
+      document.activeElement?.id === "stun-receipt",
+  };
+}
+async function restore(l: ReturnType<typeof lease>) {
+  await nextTick();
+  if (
+    alive &&
+    props.active &&
+    l.owned &&
+    l.epoch === focusEpoch &&
+    document.activeElement === document.body
+  )
+    document.getElementById(launcher)?.focus();
+}
+function evidence() {
+  emit("recovery", approval.recovery());
+  emit("receipt", approval.submitted ? (approval.plan?.id ?? "") : "");
+}
+function clear() {
+  approval.clear();
+  emit("recovery", approval.recovery());
+  emit("receipt", "");
+}
+function invalidate() {
+  gate.invalidate();
+  if (!approval.submitted && !busy.value) approval.clear();
+}
+function fresh(s?: Spec, copy = false) {
+  if (held.value || approval.plan) return;
+  Object.assign(
+    draft,
+    s?.stun
+      ? {
+          name: copy ? "" : s.name,
+          enabled: copy ? false : s.enabled,
+          ...s.stun,
+        }
+      : stunDraft(),
+  );
+  selected.value = s && !copy ? s.name : "";
+  tried.value = false;
+  error.value = "";
+  notice.value = null;
+  void nextTick(() => {
+    if (alive && props.active) document.getElementById("stun-name")?.focus();
+  });
+}
+async function prepare(s?: Spec) {
+  if (held.value || approval.plan) return;
+  if (!s) {
+    tried.value = true;
+    if (field.value) {
+      error.value = "stun_invalid";
+      document.getElementById("stun-" + field.value)?.focus();
+      return;
+    }
+  }
+  const spec = s ?? stunPayload(draft),
+    version = props.state.version,
+    identity = props.state.identityVersion ?? 0;
+  launcher = s ? "stun-probe-" + s.name : "stun-preview";
+  const token = gate.begin(version, identity);
+  busy.value = true;
+  error.value = "";
+  notice.value = null;
+  try {
+    const p = await request<Plan>(
+      s ? "stun/probe-preview" : "preview",
+      s ? { name: s.name } : spec,
+    );
+    if (
+      !alive ||
+      !props.active ||
+      !gate.accepts(
+        token,
+        props.state.version,
+        props.state.identityVersion ?? 0,
+      )
+    )
+      return;
+    if (
+      p.version !== version ||
+      p.after.kind !== "stun" ||
+      p.after.name !== spec.name ||
+      !!s !== (p.operation === "stun.binding") ||
+      p.after.stun?.server !== spec.stun?.server ||
+      p.after.stun?.timeoutMs !== spec.stun?.timeoutMs ||
+      p.after.stun?.attempts !== spec.stun?.attempts ||
+      p.after.enabled !== spec.enabled
+    )
+      throw new Error("approval_binding");
+    approval.review(p, crypto.randomUUID());
+    await nextTick();
+    document.getElementById("stun-review")?.focus();
+  } catch (e) {
+    if (
+      alive &&
+      gate.accepts(token, props.state.version, props.state.identityVersion ?? 0)
+    )
+      report(e);
+  } finally {
+    if (alive) busy.value = false;
+  }
+}
+function accept(j: Job) {
+  if (
+    !approval.plan ||
+    !j.id ||
+    j.planId !== approval.plan.id ||
+    j.operation !== approval.plan.operation ||
+    (approval.jobId && approval.jobId !== j.id)
+  )
+    return;
+  result.value = j;
+  if (approval.resolve(j)) {
+    notice.value = status(j);
+    error.value = j.code ?? "";
+    if (j.status === "succeeded" && j.operation !== "stun.binding")
+      selected.value = draft.name;
+    emit("recovery", approval.recovery());
+    emit("receipt", "");
+  } else evidence();
+}
+async function execute() {
+  if (held.value || !approval.plan) return;
+  let payload;
+  try {
+    payload = approval.execution();
+  } catch (e) {
+    report(e);
+    if (error.value === "plan_expired") clear();
+    return;
+  }
+  const identity = props.state.identityVersion,
+    l = lease(),
+    probe = approval.plan.operation === "stun.binding";
+  busy.value = true;
+  error.value = "";
+  approval.submitted = true;
+  evidence();
+  try {
+    const j = await request<Job>(
+      probe ? "stun/probe-execute" : "execute",
+      payload,
+    );
+    if (!alive || identity !== props.state.identityVersion) return;
+    accept(j);
+    emit("refresh");
+  } catch (e) {
+    if (!alive || identity !== props.state.identityVersion) return;
+    const code = e instanceof APIError ? e.code : "";
+    if (
+      [
+        "forbidden",
+        "unauthorized",
+        "approval_binding",
+        "plan_expired",
+        "plan_missing",
+        "config_conflict",
+        "invalid_key",
+        "stun_invalid",
+        "stun_disabled",
+        "stun_busy",
+        "stun_config_changed",
+        "confirmation_required",
+        "authentication_superseded",
+        "login_unavailable",
+      ].includes(code)
+    )
+      clear();
+    report(e);
+    emit("refresh");
+  } finally {
+    if (alive) {
+      busy.value = false;
+      await restore(l);
+      schedulePoll();
+    }
+  }
+}
+async function cancel() {
+  if (
+    !props.active ||
+    !owner.value ||
+    busy.value ||
+    approval.submitted ||
+    !approval.plan
+  )
+    return;
+  const identity = props.state.identityVersion,
+    l = lease();
+  busy.value = true;
+  error.value = "";
+  try {
+    await request("cancel", { planId: approval.plan.id });
+    if (alive && identity === props.state.identityVersion) clear();
+  } catch (e) {
+    if (alive && identity === props.state.identityVersion) report(e);
+  } finally {
+    if (alive) {
+      busy.value = false;
+      await restore(l);
+    }
+  }
+}
+async function check(job?: Job) {
+  if (!props.active || reading.value) return;
+  const id = job?.id ?? approval.jobId,
+    l = lease();
+  const token = resultGate.begin(
+    props.state.version,
+    props.state.identityVersion ?? 0,
+  );
+  const current = () =>
+    alive &&
+    props.active &&
+    resultGate.accepts(
+      token,
+      props.state.version,
+      props.state.identityVersion ?? 0,
+    );
+  reading.value = true;
+  approval.verifiedUnknown = null;
+  error.value = "";
+  try {
+    if (id) {
+      const j = await request<Job>("stun/probe-result", { jobId: id });
+      if (!current()) return;
+      if (j.id !== id) throw new Error("outcome_unknown");
+      const original = props.state.jobs.find((item) => item.id === id);
+      if (original) approval.verifyUnknown(original, j);
+      accept(j);
+    }
+    emit("refresh");
+  } catch (e) {
+    if (current()) report(e);
+  } finally {
+    if (alive) {
+      reading.value = false;
+      await restore(l);
+      schedulePoll();
+    }
+  }
+}
+async function stop(job: Job) {
+  if (!props.active || !owner.value || busy.value || job.status !== "running")
+    return;
+  const identity = props.state.identityVersion;
+  busy.value = true;
+  error.value = "";
+  try {
+    await request("stun/probe-cancel", { jobId: job.id });
+    if (alive && identity === props.state.identityVersion) {
+      notice.value = "stunCancelHelp";
+      await check(job);
+    }
+  } catch (e) {
+    if (alive && identity === props.state.identityVersion) report(e);
+  } finally {
+    if (alive) busy.value = false;
+  }
+}
+const ackBlocked = computed(
+  () =>
+    !props.active ||
+    !owner.value ||
+    props.blocked ||
+    props.state.writeBlocked ||
+    busy.value ||
+    reading.value,
+);
+function acknowledge(job: Job) {
+  if (!approval.acknowledgeUnknown(job, ackBlocked.value)) return;
+  result.value = null;
+  emit("recovery", approval.recovery());
+  emit("receipt", "");
+  notice.value = "stunAcknowledged";
+  void nextTick(() => {
+    if (alive && props.active) document.getElementById("stun-preview")?.focus();
+  });
+}
+function schedulePoll() {
+  clearTimeout(timer);
+  if (
+    !alive ||
+    !props.active ||
+    !approval.submitted ||
+    !approval.jobId ||
+    result.value?.status !== "running"
+  )
+    return;
+  timer = setTimeout(() => void check(), 500);
+}
+function reconcile() {
+  if (!approval.submitted || !approval.plan) return;
+  const j = props.state.jobs.find((j) => j.planId === approval.plan!.id);
+  if (j) accept(j);
+}
+watch(draft, invalidate, { deep: true });
+watch(
+  [
+    () => props.active,
+    () => props.state.version,
+    () => props.state.identityVersion,
+    () => props.state.writeBlocked,
+    () => props.state.canWrite,
+    () => props.blocked,
+  ],
+  () => {
+    resultGate.invalidate();
+    approval.verifiedUnknown = null;
+    invalidate();
+    if (props.active) {
+      reconcile();
+      schedulePoll();
+    } else clearTimeout(timer);
+  },
+);
+watch(
+  () => props.state.jobs,
+  () => {
+    reconcile();
+    schedulePoll();
+  },
+  { deep: true },
+);
+watch(
+  [busy, () => approval.submitted, () => approval.plan, pending],
+  () =>
+    emit(
+      "mutation-state",
+      busy.value,
+      approval.submitted || pending.value,
+      !!approval.plan && !approval.submitted,
+    ),
+  { immediate: true },
+);
+onMounted(() => {
+  document.addEventListener("focusin", focus);
+  reconcile();
+  schedulePoll();
+});
+onUnmounted(() => {
+  alive = false;
+  clearTimeout(timer);
+  gate.invalidate();
+  resultGate.invalidate();
+  document.removeEventListener("focusin", focus);
+});
+</script>
+<template>
+  <div>
+    <section class="surface" data-orb-avoid>
+      <h2>{{ t("stun") }}</h2>
+      <p>{{ t("stunScope") }}</p>
+      <p>{{ t("stunBoundary") }}</p>
+      <p>{{ t("stunConfigImpact") }}</p>
+      <p id="stun-help" class="caption">{{ t("stunLimits") }}</p>
+      <p v-if="error" id="stun-error" class="feedback danger" role="alert">
+        {{ errorText }}
+      </p>
+      <p role="status" aria-live="polite">
+        {{ busy || reading ? t("pending") : notice ? t(notice) : "" }}
+      </p>
+      <p v-if="!configs.length">{{ t("empty") }}</p>
+      <div v-for="s in configs" :key="s.name" class="service-row">
+        <div>
+          <strong>{{ s.name }}</strong>
+          <p class="technical-wrap">
+            {{ s.stun?.server }} · {{ s.stun?.timeoutMs }} ms ·
+            {{ s.stun?.attempts }}
+          </p>
+          <p>{{ t(s.enabled ? "stun_configured" : "stunDisabled") }}</p>
+        </div>
+        <div v-if="owner" class="actions">
+          <button :disabled="held || !!approval.plan" @click="fresh(s)">
+            {{ t("stunEdit") }}</button
+          ><button :disabled="held || !!approval.plan" @click="fresh(s, true)">
+            {{ t("stunCopy") }}</button
+          ><button
+            :id="'stun-probe-' + s.name"
+            :data-stun-probe="s.name"
+            :disabled="held || !!approval.plan || !s.enabled"
+            @click="prepare(s)"
+          >
+            {{ t("stunProbe") }}
+          </button>
+        </div>
+      </div>
+    </section>
+    <section v-if="owner" class="surface">
+      <h3>{{ t("stunEdit") }}</h3>
+      <p>{{ t("scheduleDraftHelp") }}</p>
+      <button :disabled="held || !!approval.plan" @click="fresh()">
+        {{ t("stunNew") }}
+      </button>
+      <form
+        novalidate
+        @keydown.enter="$event.isComposing && $event.preventDefault()"
+        @submit.prevent="prepare()"
+      >
+        <fieldset :disabled="held || !!approval.plan">
+          <div class="fields">
+            <div>
+              <label for="stun-name">{{ t("name") }}</label
+              ><input
+                id="stun-name"
+                v-model="draft.name"
+                :readonly="!!selected"
+                maxlength="48"
+                autocomplete="off"
+                :aria-invalid="field === 'name'"
+                :aria-describedby="described('name')"
+              />
+            </div>
+            <div>
+              <label for="stun-server">{{ t("stunServer") }}</label
+              ><input
+                id="stun-server"
+                v-model="draft.server"
+                maxlength="64"
+                autocomplete="off"
+                :aria-invalid="field === 'server'"
+                :aria-describedby="described('server')"
+              />
+            </div>
+            <div>
+              <label for="stun-timeoutMs">{{ t("stunTimeoutLabel") }}</label
+              ><input
+                id="stun-timeoutMs"
+                v-model.number="draft.timeoutMs"
+                type="number"
+                min="500"
+                max="3000"
+                step="1"
+                :aria-invalid="field === 'timeoutMs'"
+                :aria-describedby="described('timeoutMs')"
+              />
+            </div>
+            <div>
+              <label for="stun-attempts">{{ t("stunAttempts") }}</label
+              ><input
+                id="stun-attempts"
+                v-model.number="draft.attempts"
+                type="number"
+                min="1"
+                max="3"
+                step="1"
+                :aria-invalid="field === 'attempts'"
+                :aria-describedby="described('attempts')"
+              />
+            </div>
+          </div>
+          <label class="check"
+            ><input
+              id="stun-enabled"
+              v-model="draft.enabled"
+              type="checkbox"
+            />{{ t("stunEnabled") }}</label
+          ><button id="stun-preview" class="primary">{{ t("preview") }}</button>
+        </fieldset>
+      </form>
+    </section>
+    <section v-if="approval.submitted" class="surface">
+      <p>{{ t("stunRecovery") }}</p>
+      <p>{{ t("stunCancelHelp") }}</p>
+      <button id="stun-receipt" :disabled="reading || !active" @click="check()">
+        {{ t("accessReceipt") }}</button
+      ><button
+        v-if="owner && result?.status === 'running'"
+        :disabled="busy || !active"
+        :data-stun-cancel="result.id"
+        @click="stop(result)"
+      >
+        {{ t("cancel") }}
+      </button>
+    </section>
+    <ConfigurationReview
+      v-if="approval.plan"
+      review-id="stun-review"
+      :plan="approval.plan"
+      :locale="locale"
+      :busy="held"
+      :uncertain="approval.submitted"
+      @execute="execute"
+      @cancel="cancel"
+    />
+    <section class="surface">
+      <h3>{{ t("stunHistory") }}</h3>
+      <p>{{ t("stunBoundary") }}</p>
+      <p>{{ t("stunCancelHelp") }}</p>
+      <button :disabled="reading || !active" @click="$emit('refresh')">
+        {{ t("refresh") }}
+      </button>
+      <p v-if="!jobs.length">{{ t("empty") }}</p>
+      <div v-for="job in jobs" :key="job.id" class="surface">
+        <p class="technical-wrap">
+          {{ job.id }} · {{ t(status(job)) }} · {{ date(job.at) }}
+        </p>
+        <p v-if="job.code" class="danger">{{ t(stunError(job.code)) }}</p>
+        <template
+          v-if="
+            job.status === 'succeeded' && job.stun?.scope === 'loopback-only'
+          "
+          ><p class="technical-wrap">
+            {{ t("stunServer") }}: {{ job.stun.server }}
+          </p>
+          <p class="technical-wrap">
+            {{ t("stunMapped") }}: {{ job.stun.mapped }}
+          </p>
+          <p>
+            {{ date(job.stun.observedAt) }} · {{ job.stun.elapsedMs }} ms ·
+            {{ job.stun.attempts }}
+          </p>
+          <p>
+            {{ t("stunFingerprint") }}:
+            {{
+              t(
+                job.stun.fingerprint === "valid"
+                  ? "stunFingerprintValid"
+                  : "stunFingerprintAbsent",
+              )
+            }}
+          </p></template
+        >
+        <button
+          v-if="owner && approval.canAcknowledge(job, false)"
+          :id="'stun-acknowledge-' + job.id"
+          :data-stun-acknowledge="job.id"
+          :disabled="ackBlocked"
+          @click="acknowledge(job)"
+        >
+          {{ t("stunAcknowledge") }}
+        </button>
+        <div
+          v-if="job.status === 'running' || job.status === 'unknown'"
+          class="actions"
+        >
+          <button :disabled="reading || !active" @click="check(job)">
+            {{ t("accessReceipt") }}</button
+          ><button
+            v-if="owner && job.status === 'running'"
+            :disabled="busy || !active"
+            :data-stun-cancel="job.id"
+            @click="stop(job)"
+          >
+            {{ t("cancel") }}
+          </button>
+        </div>
+      </div>
+    </section>
+  </div>
+</template>

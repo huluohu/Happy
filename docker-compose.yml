@@ -1,0 +1,45 @@
+services:
+  happy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    user: "10001:10001"
+    init: true
+    command:
+      - -data
+      - /var/lib/happy
+      - -listen
+      - 127.0.0.1:${HAPPY_PORT:-16666}
+      - -container-bind
+      - 0.0.0.0:${HAPPY_PORT:-16666}
+      - -password-policy
+      - /var/lib/happy/password-policy.json
+    ports:
+      - "127.0.0.1:${HAPPY_PORT:-16666}:${HAPPY_PORT:-16666}"
+    volumes:
+      - happy_data:/var/lib/happy
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    restart: unless-stopped
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", "127.0.0.1:${HAPPY_PORT:-16666}"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  happy_data:

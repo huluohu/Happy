@@ -1,0 +1,92 @@
+import { ipv6Prefix } from "./backend-address.ts";
+import type { Spec } from "./api.ts";
+import { domainASCII } from "./domain-name.ts";
+import {
+  backendResolverValid,
+  type NetworkDraft,
+} from "./service-network-model.ts";
+
+export function backendDNSError(
+  draft: Spec,
+  network: NetworkDraft,
+): string | null {
+  if (
+    draft.kind !== "http" ||
+    draft.httpAction === "redirect" ||
+    !draft.backendDNS
+  )
+    return null;
+  const family = draft.backendDNS.family ?? "ipv4";
+  if (
+    !["ipv4", "ipv6", "dual"].includes(family) ||
+    (draft.backendDNS.preferIPv6 && family !== "dual")
+  )
+    return "backend-dns-family";
+  const [name, port, ...extra] = draft.target.split(":");
+  try {
+    if (extra.length || !name || !domainASCII(name)) return "target";
+  } catch {
+    return "target";
+  }
+  const n = Number(port);
+  if (
+    !/^[1-9]\d{0,4}$/.test(port ?? "") ||
+    n > 65535 ||
+    (n < 1024 && ![80, 443].includes(n))
+  )
+    return "target";
+  if (!backendResolverValid(draft.backendDNS.resolver, network.enabled))
+    return "backend-dns-resolver";
+  if (draft.upstreamScheme === "https" && draft.tlsServerName)
+    return "tls-name";
+  return null;
+}
+// Only a placeholder for EXISTING network-form shape validation. Never sent,
+// stored, displayed as resolution, or used for approval/dialing.
+export function backendDNSValidationTarget(
+  draft: Spec,
+  network: NetworkDraft,
+): string {
+  if (
+    draft.kind !== "http" ||
+    draft.httpAction === "redirect" ||
+    !draft.backendDNS
+  )
+    return draft.target;
+  const family = draft.backendDNS.family ?? "ipv4",
+    v6 =
+      family === "ipv6" || (family === "dual" && draft.backendDNS.preferIPv6);
+  const address = network.enabled
+    ? (v6 && family === "dual" ? network.target6 : network.target).split("/")[0]
+    : v6
+      ? "::1"
+      : "127.0.0.1";
+  const range = v6 && family === "dual" ? network.target6 : network.target;
+  const host =
+    v6 && network.enabled && !ipv6Prefix(range)
+      ? "::1"
+      : address || (v6 ? "::1" : "127.0.0.1");
+  return (
+    (host.includes(":") ? `[${host}]` : host) +
+    ":" +
+    (draft.target.split(":")[1] ?? "")
+  );
+}
+export function backendDNSMessage(code: string) {
+  switch (code) {
+    case "backend_dns_invalid":
+    case "backend_dns_address_denied":
+    case "backend_dns_unavailable":
+    case "backend_dns_negative_unverified":
+    case "backend_dns_changed":
+    case "backend_dns_expired":
+    case "backend_dns_pending":
+    case "backend_dns_checked":
+    case "backend_dns_owner_required":
+    case "backend_dns_busy":
+    case "backend_dns_requires_stop":
+      return code;
+    default:
+      return "backend_dns_unavailable";
+  }
+}

@@ -1,0 +1,110 @@
+name: Extended runtime checks
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: extended-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+        working-directory: web
+      - run: sh scripts/check.sh
+      - name: Repeated account approval, credential persistence and revoked-session races
+        run: sh scripts/go.sh test -race -count=10 ./internal/core ./internal/server -run '^(TestRetiringAuthorityReleasesItsPendingIPDBBufferWithoutDroppingAnother|TestFreshAuthenticationWithSameSessionTextCannotUseOldAccountOrServiceApproval|TestSelectiveOthersRequiresExactReviewedMembershipAndPreservesCurrent|TestSelectiveUnknownSaveFencesAllAndReopenNeverReplaysRetirement|TestSelectiveMembershipIsRecheckedAfterPasswordVerification|TestSelectiveSessionsHTTPExactOneOthersAndRetainedAllFamily|TestLocalUnpublishedJournalFailureCreatesNoIdentityAndCannotReplayProof|TestLocalForgedCanonicalJournalCannotAuthorizeIdentityCandidate|TestLocalReviewExpiryCancelAndChangedSourceCannotWrite|TestLocalInitializeRequiresExactUnexpiredOneUseReviewAndAllowsLogin|TestLocalInterruptedTransitionRemainsFencedWithoutIndependentRecoveryProof|TestLocalRepeatedRejectedResumePreservesExactPrivateEvidence|TestConcurrentSessionRevocationsCommitExactlyOnce|TestAccountSessionRevokeUnknownAndRestart|TestLoginSpanningSessionRevocationCannotEstablishAuthority|TestConcurrentScopeAndDemotionCannotRemoveEveryOwner|TestAccountScopeActualServicesCancelConflictAndRecovery|TestConcurrentAccountAccessCannotDisableEveryOwner|TestAccountProfileAmbiguousPersistenceNeverReplaysMutation|TestCredentialUnknownSaveAndRestartNeverReplaySecret|TestCredentialApprovalRechecksAuthorityAfterSecretDerivation|TestProfileHTTPStrictInputAndLogoutBeforeExecution|TestProfilePreviewFailureStillRechecksRevokedSession)$'
+      - name: Repeated read-only recovery boundaries and explicit-empty CLI flags
+        run: sh scripts/go.sh test -race -count=10 ./cmd/happy ./internal/core -run '^TestRecoveryInspection'
+      - name: Custody-only reset denial and independent execute fence
+        run: sh scripts/go.sh test -race -count=10 ./cmd/happy ./internal/core -run '^TestLocal(CustodyCannot|RecoveryFileRefuses|ExecuteRejects|CommandRecoveryRefuses)'
+      - name: Independent proof reservation races and ambiguous persistence
+        run: sh scripts/go.sh test -race -count=10 ./internal/recoveryauth -run '^(TestReserveReplayAndConcurrent|TestPersistenceFaults|TestClockRestartAndRevocation|TestDistinctChallengesCannotBypassFence)$'
+      - name: Bounded private recovery proof codec fuzzing
+        run: sh scripts/go.sh test ./internal/recoveryauth -run '^$' -fuzz '^FuzzProofDecoder$' -fuzztime=10s -parallel=2
+      - name: Native controlling-terminal synthetic identity lifecycle
+        run: |
+          sh scripts/go.sh build -o bin/terminal-check/happy ./cmd/happy
+          python3 scripts/check-local-identity-terminal.py bin/terminal-check/happy
+      - name: Repeated frontend HTTPS material, approval, rotation and durable faults
+        run: sh scripts/go.sh test -race -count=5 ./internal/core ./internal/server -run '^(TestFrontend|TestDomain|TestWildcard|TestBackendDNS|TestBackendIPv6)'
+      - name: Repeated typed scheduler grants, DST, intents and cancellation
+        run: sh scripts/go.sh test -race -count=10 ./internal/core ./internal/server -run '^TestSchedule'
+      - name: Repeated opt-in access metadata rotation and recovery
+        run: sh scripts/go.sh test -race -count=10 ./internal/core ./internal/server -run '^TestAccessLog'
+      - name: Repeated isolated STUN transactions and durable receipts
+        run: sh scripts/go.sh test -race -count=10 ./internal/core ./internal/server ./internal/stunwire -run 'STUN|Binding|ParseResponse'
+      - name: Bounded malformed STUN packet fuzzing (no external STUN)
+        run: sh scripts/go.sh test ./internal/stunwire -run '^$' -fuzz '^FuzzParseResponseNeverPanics$' -fuzztime=10s -parallel=2
+      - name: Bounded malformed XDB fuzzing with synthetic seeds
+        run: sh scripts/go.sh test ./internal/core -run '^$' -fuzz '^FuzzIPDatabaseParser$' -fuzztime=20s -parallel=2
+      - name: Bounded public certificate parsing with synthetic seeds
+        run: sh scripts/go.sh test ./internal/core -run '^$' -fuzz '^FuzzCertificateInspection$' -fuzztime=20s -parallel=2
+  windows-lock-contract:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: Native handle exclusivity only; full Windows support remains blocked
+        shell: bash
+        run: sh scripts/go.sh test ./internal/core -run '^TestWindowsExclusiveHandleReleasedOnClose$' -count=5
+
+  docker-compile-matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        architecture: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Cross-build only; no foreign architecture runtime claim
+        run: docker build --platform linux/${{ matrix.architecture }} -t happy-docker-check:${{ matrix.architecture }} .
+      - name: Build optional fixed ingress adapter (compile only)
+        run: docker build --platform linux/${{ matrix.architecture }} -f docker/ingress/Dockerfile -t happy-ingress-check:${{ matrix.architecture }} .
+      - name: Offline ingress OS-package CVEs; not custom HAProxy C-binary CVE coverage
+        if: matrix.architecture == 'amd64'
+        run: sh scripts/scan-docker-os.sh happy-ingress-check:amd64 os-ingress-amd64.json
+      - name: Offline OS-image CVEs; full report retained in job output workspace
+        if: matrix.architecture == 'amd64'
+        run: sh scripts/scan-docker-os.sh happy-docker-check:amd64 os-image-amd64.json
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always() && matrix.architecture == 'amd64'
+        with:
+          name: os-image-amd64
+          path: |
+            os-image-amd64.json
+            os-ingress-amd64.json
+          retention-days: 14
+          if-no-files-found: error

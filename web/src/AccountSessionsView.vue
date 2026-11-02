@@ -1,0 +1,712 @@
+<script setup lang="ts">
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
+import { api, APIError, type State } from "./api";
+import { ReadEpoch } from "./request-gate";
+import {
+  ProfileGate,
+  profileOutcome,
+  type ProfileAccount,
+} from "./profile-model";
+import { parseAccountsState } from "./account-access-model";
+import {
+  parseSessionsState,
+  sessionRevokePayload,
+  parseSessionPlan,
+  parseSelectiveSessionPlan,
+  selectiveSessionPayload,
+  type SessionMode,
+  type SessionsState,
+  type SessionPlan,
+} from "./account-sessions-model";
+import { resolveOutcome } from "./outcome";
+import ApprovalReview from "./ApprovalReview.vue";
+import { messages, type MessageKey } from "./locales";
+import { formatLocale, type Locale } from "./preferences";
+const props = defineProps<{
+  locale: Locale;
+  state: State;
+  active: boolean;
+  blocked: boolean;
+}>();
+const emit = defineEmits<{
+  "mutation-state": [boolean, boolean, boolean];
+  receipt: [string];
+  refresh: [];
+  unauthorized: [];
+}>();
+const t = (key: MessageKey) => messages[props.locale][key];
+const data = ref<SessionsState | null>(null),
+  options = ref<ProfileAccount[]>([]),
+  ownID = ref(""),
+  selected = ref(""),
+  password = ref(""),
+  showPassword = ref(false),
+  mode = ref<SessionMode>("one"),
+  sessionID = ref(""),
+  reading = ref(false),
+  busy = ref(false),
+  error = ref(""),
+  notice = ref(""),
+  uncertain = ref(""),
+  plan = ref<SessionPlan | null>(null);
+const readGate = new ReadEpoch(),
+  previewGate = new ProfileGate();
+let alive = true,
+  key = "",
+  focusEpoch = 0,
+  reviewReturn = "sessions-mode";
+const target = () => selected.value || ownID.value;
+const selectHeld = computed(
+  () =>
+    !props.active ||
+    props.blocked ||
+    busy.value ||
+    reading.value ||
+    !!uncertain.value ||
+    !!plan.value ||
+    props.state.writeBlocked ||
+    !props.state.canManageAccounts,
+);
+const canOthers = computed(
+  () =>
+    !!data.value &&
+    data.value.account.id === ownID.value &&
+    data.value.sessions.some((s) => s.current) &&
+    data.value.sessions.some((s) => !s.current),
+);
+const selectedEntry = computed(() =>
+  data.value?.sessions.find((s) => s.id === sessionID.value),
+);
+const selectionMissing = computed(() =>
+  mode.value === "one"
+    ? !selectedEntry.value
+    : mode.value === "others" && !canOthers.value,
+);
+const held = computed(
+  () =>
+    !props.active ||
+    props.blocked ||
+    busy.value ||
+    reading.value ||
+    !!uncertain.value ||
+    props.state.writeBlocked ||
+    !props.state.canEditProfile ||
+    !data.value ||
+    data.value.account.id !== target() ||
+    data.value.identityVersion !== props.state.identityVersion,
+);
+const errorText = computed(() =>
+  t(
+    error.value in messages.en
+      ? (error.value as MessageKey)
+      : "account_access_failed",
+  ),
+);
+const date = (value: string) =>
+  new Intl.DateTimeFormat(formatLocale(props.locale), {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(value));
+function report(e: unknown) {
+  error.value =
+    e instanceof APIError
+      ? e.code
+      : e instanceof Error && e.message in messages.en
+        ? e.message
+        : "account_access_failed";
+  if (error.value === "unauthorized") emit("unauthorized");
+}
+function invalidate() {
+  previewGate.invalidate();
+  if (!uncertain.value) plan.value = null;
+}
+function focusChanged(e: FocusEvent) {
+  if (e.target !== document.body) focusEpoch++;
+}
+function focusLease() {
+  return {
+    owned: !!document
+      .getElementById("sessions-review")
+      ?.contains(document.activeElement),
+    epoch: focusEpoch,
+  };
+}
+async function restoreFocus(lease: ReturnType<typeof focusLease>, id: string) {
+  await nextTick();
+  if (
+    alive &&
+    props.active &&
+    lease.owned &&
+    lease.epoch === focusEpoch &&
+    document.activeElement === document.body
+  )
+    document.getElementById(id)?.focus();
+}
+async function read() {
+  if (!props.active || !props.state.canEditProfile) return;
+  const request = readGate.begin(),
+    id = target();
+  reading.value = true;
+  password.value = "";
+  showPassword.value = false;
+  data.value = null;
+  sessionID.value = "";
+  error.value = "";
+  try {
+    const [raw, accounts] = await Promise.all([
+      api<unknown>(
+        "account/sessions" + (id ? "?accountId=" + encodeURIComponent(id) : ""),
+      ),
+      props.state.canManageAccounts
+        ? api<unknown>("account/list")
+        : Promise.resolve(null),
+    ]);
+    if (!alive || !props.active || !readGate.accepts(request)) return;
+    const value = parseSessionsState(raw);
+    if (id && value.account.id !== id) throw new Error("account_access_failed");
+    if (!ownID.value) ownID.value = value.account.id;
+    data.value = value;
+    options.value = accounts
+      ? parseAccountsState(accounts).accounts
+      : [value.account];
+    if (value.identityVersion !== props.state.identityVersion) emit("refresh");
+    const result = uncertain.value
+      ? resolveOutcome(uncertain.value, value.jobs)
+      : "unknown";
+    if (result !== "unknown") {
+      uncertain.value = "";
+      plan.value = null;
+      notice.value = result;
+      emit("receipt", "");
+    }
+  } catch (e) {
+    if (alive && readGate.accepts(request)) report(e);
+  } finally {
+    if (alive && readGate.accepts(request)) reading.value = false;
+  }
+}
+function choose(event: Event) {
+  if (selectHeld.value) return;
+  data.value = null;
+  selected.value = (event.target as HTMLSelectElement).value;
+  mode.value = "one";
+  sessionID.value = "";
+  password.value = "";
+  showPassword.value = false;
+  invalidate();
+  void read();
+}
+function changeSelection(event: Event) {
+  if (held.value || plan.value) return;
+  if ((event.target as HTMLInputElement).name === "sessions-choice")
+    sessionID.value = (event.target as HTMLInputElement).value;
+  else {
+    mode.value = (event.target as HTMLSelectElement).value as SessionMode;
+    sessionID.value = "";
+  }
+  password.value = "";
+  showPassword.value = false;
+  error.value = notice.value = "";
+  invalidate();
+}
+const planRoute = (approval: SessionPlan) =>
+  approval.sessionSelection ? "sessions-selective" : "sessions";
+async function preview() {
+  if (held.value || plan.value || !data.value) return;
+  error.value = notice.value = "";
+  let payload:
+    | ReturnType<typeof sessionRevokePayload>
+    | ReturnType<typeof selectiveSessionPayload>;
+  const source = data.value,
+    chosenMode = mode.value,
+    chosenID = sessionID.value;
+  try {
+    if (selectionMissing.value) throw new Error("session_selection_conflict");
+    payload =
+      chosenMode === "all"
+        ? sessionRevokePayload(source.account.id, password.value)
+        : selectiveSessionPayload(
+            source.account.id,
+            chosenMode,
+            chosenID,
+            password.value,
+          );
+  } catch (e) {
+    report(e);
+    document
+      .getElementById(
+        selectionMissing.value ? "sessions-mode" : "sessions-password",
+      )
+      ?.focus();
+    return;
+  }
+  const before = source.account,
+    request = previewGate.begin(
+      props.state.version,
+      props.state.identityVersion ?? 0,
+      target(),
+    );
+  busy.value = true;
+  showPassword.value = false;
+  try {
+    const value = await api<unknown>(
+      "account/" +
+        (chosenMode === "all" ? "sessions" : "sessions-selective") +
+        "-preview",
+      payload,
+    );
+    if (
+      !alive ||
+      !props.active ||
+      !previewGate.accepts(
+        request,
+        props.state.version,
+        props.state.identityVersion ?? 0,
+        target(),
+      )
+    )
+      return;
+    plan.value =
+      chosenMode === "all"
+        ? parseSessionPlan(
+            value,
+            before,
+            ownID.value,
+            request.version,
+            request.identityVersion,
+          )
+        : parseSelectiveSessionPlan(
+            value,
+            source,
+            ownID.value,
+            request.version,
+            request.identityVersion,
+            chosenMode,
+            chosenID,
+          );
+    reviewReturn =
+      chosenMode === "one" ? "sessions-choice-" + chosenID : "sessions-mode";
+    key = crypto.randomUUID();
+    await nextTick();
+    if (props.active) document.getElementById("sessions-review")?.focus();
+  } catch (e) {
+    if (
+      alive &&
+      previewGate.accepts(
+        request,
+        props.state.version,
+        props.state.identityVersion ?? 0,
+        target(),
+      )
+    )
+      report(
+        e instanceof APIError && e.code === "connection_unknown"
+          ? new APIError("account_access_failed")
+          : e,
+      );
+  } finally {
+    if (alive) {
+      password.value = "";
+      showPassword.value = false;
+      busy.value = false;
+    }
+  }
+}
+async function cancel() {
+  if (held.value || !plan.value) return;
+  const lease = focusLease();
+  busy.value = true;
+  let completed = false;
+  try {
+    await api("account/" + planRoute(plan.value) + "-cancel", {
+      planId: plan.value.id,
+    });
+    if (alive) {
+      plan.value = null;
+      completed = true;
+    }
+  } catch (e) {
+    if (alive) report(e);
+  } finally {
+    if (alive) {
+      busy.value = false;
+      if (completed) await restoreFocus(lease, reviewReturn);
+    }
+  }
+}
+async function execute() {
+  if (held.value || !plan.value) return;
+  const approval = plan.value,
+    lease = focusLease();
+  busy.value = true;
+  error.value = "";
+  emit("receipt", approval.id);
+  let focusTarget = "";
+  try {
+    const job = await api<unknown>(
+      "account/" + planRoute(approval) + "-execute",
+      {
+        planId: approval.id,
+        key,
+        confirm: true,
+      },
+    );
+    if (!alive) return;
+    const result = profileOutcome(approval.id, job);
+    if (result === "unknown") {
+      uncertain.value = approval.id;
+      error.value = "outcome_unknown";
+    } else {
+      notice.value = result;
+      plan.value = null;
+      emit("receipt", "");
+      focusTarget = "sessions-heading";
+      if (
+        result === "succeeded" &&
+        (approval.sessionSelection
+          ? approval.sessionSelection.actorSelected
+          : approval.before.id === ownID.value)
+      ) {
+        emit("unauthorized");
+        return;
+      }
+      await read();
+    }
+    emit("refresh");
+  } catch (e) {
+    if (!alive) return;
+    report(e);
+    if (
+      error.value === "connection_unknown" ||
+      error.value === "outcome_unknown"
+    )
+      uncertain.value = approval.id;
+    else {
+      plan.value = null;
+      emit("receipt", "");
+      focusTarget = reviewReturn;
+    }
+    emit("refresh");
+  } finally {
+    if (alive) {
+      busy.value = false;
+      if (focusTarget) await restoreFocus(lease, focusTarget);
+    }
+  }
+}
+watch(
+  [busy, uncertain, plan],
+  () => emit("mutation-state", busy.value, !!uncertain.value, !!plan.value),
+  { immediate: true },
+);
+watch([() => props.state.version, () => props.state.identityVersion], () => {
+  invalidate();
+  password.value = "";
+  showPassword.value = false;
+  if (props.active) void read();
+});
+watch(
+  () => props.active,
+  (active) => {
+    password.value = "";
+    showPassword.value = false;
+    invalidate();
+    readGate.invalidate();
+    reading.value = false;
+    if (active) void read();
+  },
+);
+watch(
+  () => props.state.jobs,
+  () => {
+    if (!uncertain.value) return;
+    const result = resolveOutcome(uncertain.value, props.state.jobs);
+    if (result !== "unknown") {
+      uncertain.value = "";
+      plan.value = null;
+      notice.value = result;
+      error.value = "";
+      emit("receipt", "");
+      if (props.active) void read();
+    }
+  },
+);
+onMounted(() => {
+  document.addEventListener("focusin", focusChanged);
+  if (props.active) void read();
+});
+onUnmounted(() => {
+  alive = false;
+  readGate.invalidate();
+  previewGate.invalidate();
+  password.value = "";
+  data.value = null;
+  options.value = [];
+  document.removeEventListener("focusin", focusChanged);
+});
+</script>
+<template>
+  <div>
+    <section class="surface">
+      <h2 id="sessions-heading" tabindex="-1">{{ t("sessions") }}</h2>
+      <p>{{ t("accountSessionStorageHelp") }}</p>
+      <p>{{ t("sessionSelectionHelp") }}</p>
+      <p v-if="error" id="sessions-error" class="feedback danger" role="alert">
+        {{ errorText }}
+      </p>
+      <p role="status" aria-live="polite">
+        {{
+          reading
+            ? t("pending")
+            : notice
+              ? t(notice in messages.en ? (notice as MessageKey) : "unknown")
+              : ""
+        }}
+      </p>
+      <button
+        :disabled="busy || reading || !active || (!!plan && !uncertain)"
+        @click="read"
+      >
+        {{ t("refresh") }}
+      </button>
+      <label v-if="state.canManageAccounts" for="sessions-target">{{
+        t("sessionTarget")
+      }}</label>
+      <select
+        v-if="state.canManageAccounts"
+        id="sessions-target"
+        :value="target()"
+        :disabled="selectHeld"
+        @change="choose"
+      >
+        <option v-for="a in options" :key="a.id" :value="a.id">
+          {{ a.displayName }} · {{ a.username }}
+        </option>
+      </select>
+      <p v-if="data">
+        {{ data.account.displayName }} ·
+        <code>{{ data.account.username }}</code>
+      </p>
+      <h3>{{ t("sessionAction") }}</h3>
+      <label for="sessions-mode">{{ t("sessionAction") }}</label>
+      <select
+        id="sessions-mode"
+        :disabled="held || !!plan"
+        :value="mode"
+        @change="changeSelection"
+      >
+        <option value="one">{{ t("sessionRevokeOne") }}</option>
+        <option value="others" :disabled="!canOthers">
+          {{ t("sessionRevokeOthers") }}
+        </option>
+        <option value="all">{{ t("sessionRevokeAll") }}</option>
+      </select>
+      <p v-if="!canOthers" class="muted">{{ t("sessionOtherUnavailable") }}</p>
+      <p v-if="mode === 'one'" class="technical-wrap">
+        {{ selectedEntry ? selectedEntry.id : t("sessionChooseOne") }}
+      </p>
+      <p v-if="mode === 'one' && selectedEntry?.current" class="danger">
+        {{ t("sessionCurrentWarning") }}
+      </p>
+      <p v-if="mode === 'all'" class="danger">
+        {{ t("sessionRevokeSemantics") }}
+      </p>
+      <p v-else>{{ t("sessionSelectedSemantics") }}</p>
+
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>{{ t("sessionSelect") }}</th>
+              <th>{{ t("sessionLabel") }}</th>
+              <th>{{ t("sessionCreated") }}</th>
+              <th>{{ t("accountExpires") }}</th>
+              <th>{{ t("status") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="s in data?.sessions ?? []" :key="s.id">
+              <td>
+                <input
+                  type="radio"
+                  name="sessions-choice"
+                  :id="'sessions-choice-' + s.id"
+                  :value="s.id"
+                  :checked="sessionID === s.id"
+                  :disabled="held || !!plan || mode !== 'one'"
+                  :aria-label="
+                    t('sessionSelect') +
+                    ' ' +
+                    s.id.slice(0, 12) +
+                    ' · ' +
+                    (s.current ? t('accountCurrentSession') : t('sessionOther'))
+                  "
+                  @change="changeSelection"
+                />
+              </td>
+              <td>
+                <details>
+                  <summary>
+                    <code>{{ s.id.slice(0, 12) }}</code>
+                  </summary>
+                  <code class="technical-wrap">{{ s.id }}</code>
+                </details>
+              </td>
+              <td>{{ date(s.createdAt) }}</td>
+              <td>{{ date(s.expiresAt) }}</td>
+              <td>
+                {{ s.current ? t("accountCurrentSession") : t("sessionOther") }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-if="data && !reading && data.sessions.length === 0">
+        {{ t("sessionNone") }}
+      </p>
+      <form novalidate @submit.prevent="preview">
+        <fieldset :disabled="held || !!plan">
+          <label for="sessions-password">{{
+            t("profileCurrentPassword")
+          }}</label
+          ><input
+            id="sessions-password"
+            v-model="password"
+            :type="showPassword ? 'text' : 'password'"
+            :aria-invalid="
+              error === 'reauth_failed' || error === 'profile_password_required'
+            "
+            :aria-describedby="error ? 'sessions-error' : undefined"
+            autocomplete="current-password"
+            maxlength="1024"
+          /><label class="check"
+            ><input type="checkbox" v-model="showPassword" />{{
+              t("authShowPassword")
+            }}</label
+          ><button
+            class="primary"
+            :disabled="held || !!plan || selectionMissing"
+          >
+            {{ t("preview") }}
+          </button>
+        </fieldset>
+      </form>
+      <h3>{{ t("sessionRecent") }}</h3>
+      <ul>
+        <li v-for="job in data?.jobs ?? []" :key="job.id">
+          <time :datetime="job.at">{{ date(job.at) }}</time> ·
+          {{
+            t(
+              job.status in messages.en
+                ? (job.status as MessageKey)
+                : "unknown",
+            )
+          }}
+          · <code>{{ job.planId }}</code>
+          <template v-if="job.sessionSelection">
+            <p>
+              {{
+                t(
+                  job.sessionSelection.mode === "one"
+                    ? "sessionRevokeOne"
+                    : "sessionRevokeOthers",
+                )
+              }}
+            </p>
+            <p>
+              {{ t("sessionTarget") }}:
+              <code class="technical-wrap">{{
+                job.sessionSelection.targetId
+              }}</code>
+            </p>
+            <ul>
+              <li v-for="id in job.sessionSelection.ids" :key="id">
+                <code class="technical-wrap">{{ id }}</code>
+              </li>
+            </ul>
+            <p v-if="job.sessionSelection.actorSelected">
+              {{ t("sessionReceiptActor") }}
+            </p>
+          </template>
+        </li>
+      </ul>
+      <p v-if="data?.more">{{ t("profileMore") }}</p>
+    </section>
+    <ApprovalReview
+      v-if="plan"
+      :locale="locale"
+      :busy="held"
+      :uncertain="!!uncertain"
+      :expires="plan.expires"
+      :version="plan.version"
+      :identity-version="plan.identityVersion"
+      review-id="sessions-review"
+      @execute="execute"
+      @cancel="cancel"
+    >
+      <template #impact
+        ><p class="danger">
+          {{
+            t(
+              plan.sessionSelection
+                ? plan.sessionSelection.mode === "one"
+                  ? "sessionRevokeOne"
+                  : "sessionRevokeOthers"
+                : "sessionRevokeAll",
+            )
+          }}
+        </p>
+        <p>
+          {{ plan.before.displayName }} ·
+          <code>{{ plan.before.username }}</code>
+        </p>
+        <template v-if="plan.sessionSelection">
+          <ul>
+            <li v-for="id in plan.sessionSelection.ids" :key="id">
+              <code class="technical-wrap">{{ id }}</code>
+            </li>
+          </ul>
+          <p class="danger" v-if="plan.sessionSelection.actorSelected">
+            {{ t("sessionCurrentWarning") }}
+          </p>
+          <p>{{ t("sessionSelectedSemantics") }}</p>
+        </template>
+        <template v-else
+          ><p>{{ t("sessionRevokeSemantics") }}</p>
+          <p v-if="plan.before.id === ownID" class="danger">
+            {{ t("sessionCurrentWarning") }}
+          </p></template
+        ></template
+      >
+      >
+      <template #diff
+        ><div>
+          <h3>{{ t("before") }}</h3>
+          <p>
+            {{
+              t(
+                plan.sessionSelection
+                  ? "sessionSelectedBefore"
+                  : "sessionBefore",
+              )
+            }}
+          </p>
+        </div>
+        <div>
+          <h3>{{ t("after") }}</h3>
+          <p>
+            {{
+              t(plan.sessionSelection ? "sessionSelectedAfter" : "sessionAfter")
+            }}
+          </p>
+        </div></template
+      >
+      <template #recovery
+        ><p>{{ t("sessionUnknownHelp") }}</p>
+        <p v-if="plan.sessionSelection">
+          {{ t("sessionFailureBoundary") }}
+        </p></template
+      >
+    </ApprovalReview>
+  </div>
+</template>

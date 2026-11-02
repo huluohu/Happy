@@ -1,0 +1,95 @@
+{
+  "status": "Review samples, not complete translations. Theme brand names user-approved; pronunciation/descriptors and lzh-Hant, fr, eo copy require qualified review.",
+  "locales": {
+    "zh-Hans": {
+      "name": "简体中文",
+      "services": "服务与访问",
+      "needsAttention": "需处理",
+      "confirmChanges": "确认变更",
+      "cancel": "取消",
+      "hideAssistant": "关闭悬浮助手",
+      "timeoutMessage": "相册服务的连接超时。先检查目标主机与端口。",
+      "themeNames": {
+        "molin": "墨麟",
+        "jize": "霁泽",
+        "cangqiu": "苍虬",
+        "yaolu": "瑶鹿"
+      }
+    },
+    "zh-Hant": {
+      "name": "繁體中文",
+      "services": "服務與存取",
+      "needsAttention": "待處理",
+      "confirmChanges": "確認變更",
+      "cancel": "取消",
+      "hideAssistant": "關閉懸浮助手",
+      "timeoutMessage": "相簿服務連線逾時。請先檢查目標主機與連接埠。",
+      "themeNames": {
+        "molin": "墨麟",
+        "jize": "霽澤",
+        "cangqiu": "蒼虯",
+        "yaolu": "瑤鹿"
+      }
+    },
+    "lzh-Hant": {
+      "name": "繁體文言",
+      "services": "服務與存取",
+      "needsAttention": "待理",
+      "confirmChanges": "確認更易",
+      "cancel": "取消",
+      "hideAssistant": "關閉懸浮助手",
+      "timeoutMessage": "相簿連線逾時。請先查目標主機與連接埠。",
+      "themeNames": {
+        "molin": "墨麟",
+        "jize": "霽澤",
+        "cangqiu": "蒼虯",
+        "yaolu": "瑤鹿"
+      }
+    },
+    "en": {
+      "name": "English",
+      "services": "Services & access",
+      "needsAttention": "Needs attention",
+      "confirmChanges": "Confirm changes",
+      "cancel": "Cancel",
+      "hideAssistant": "Hide floating assistant",
+      "timeoutMessage": "The photo service timed out. Check the target host and port first.",
+      "themeNames": {
+        "molin": "墨麟 · Mòlín — Ink-dark qilin",
+        "jize": "霁泽 · Jìzé — Clear skies, Baize",
+        "cangqiu": "苍虬 · Cāngqiú — Deep-blue dragon",
+        "yaolu": "瑶鹿 · Yáolù — Jade-white deer"
+      }
+    },
+    "fr": {
+      "name": "Français",
+      "services": "Services et accès",
+      "needsAttention": "À vérifier",
+      "confirmChanges": "Confirmer les modifications",
+      "cancel": "Annuler",
+      "hideAssistant": "Masquer l’assistant flottant",
+      "timeoutMessage": "Le service photo ne répond pas. Vérifiez d’abord l’hôte et le port de destination.",
+      "themeNames": {
+        "molin": "墨麟 · Mòlín — Qilin, noir d’encre",
+        "jize": "霁泽 · Jìzé — Baize, ciel éclairci",
+        "cangqiu": "苍虬 · Cāngqiú — Dragon, bleu profond",
+        "yaolu": "瑶鹿 · Yáolù — Cerf, blanc de jade"
+      }
+    },
+    "eo": {
+      "name": "Esperanto",
+      "services": "Servoj kaj aliro",
+      "needsAttention": "Kontrolenda",
+      "confirmChanges": "Konfirmi ŝanĝojn",
+      "cancel": "Nuligi",
+      "hideAssistant": "Kaŝi la ŝveban asistanton",
+      "timeoutMessage": "La fotoservo ne respondis ĝustatempe. Unue kontrolu la celan gastiganton kaj pordon.",
+      "themeNames": {
+        "molin": "墨麟 · Mòlín — Inknigra qilino",
+        "jize": "霁泽 · Jìzé — Baize, klara ĉielo",
+        "cangqiu": "苍虬 · Cāngqiú — Malhelblua drako",
+        "yaolu": "瑶鹿 · Yáolù — Jadblanka cervo"
+      }
+    }
+  }
+}

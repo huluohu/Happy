@@ -1,0 +1,37 @@
+{
+  "profile": "product-admin",
+  "sourceRoots": [
+    "web/src"
+  ],
+  "canonicalMap": "UX-CONTRACT.md",
+  "requiredCapabilities": [
+    "Select/Listbox",
+    "Form",
+    "Scrollbar",
+    "Toast",
+    "CRUD",
+    "Date"
+  ],
+  "ownership": {
+    "Select/Listbox": "native",
+    "Date": "native"
+  },
+  "requiredCommands": [
+    "unit",
+    "typecheck",
+    "lint",
+    "build",
+    "format"
+  ],
+  "commands": {
+    "unit": "cd web && npm test",
+    "typecheck": "cd web && npm run typecheck",
+    "lint": "cd web && npm run lint",
+    "build": "cd web && npm run build",
+    "format": "cd web && npm run format"
+  },
+  "evidence": {
+    "crudFullFlow": "docs/verification.md",
+    "failurePaths": "internal/core/gateway_test.go"
+  }
+}
