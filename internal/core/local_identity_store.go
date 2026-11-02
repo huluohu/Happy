@@ -150,7 +150,7 @@ func localDecodeState(raw []byte) (diskState, error) {
 	if d.Decode(&extra) != io.EOF {
 		return diskState{}, fail("local_state_invalid")
 	}
-	if (s.Schema != 1 && s.Schema != 2 && s.Schema != 3 && s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11) || s.AppliedVersion > s.Version || validateServices(s.Services) != nil || !validFrontendTLSPolicies(s) {
+	if (s.Schema != 1 && s.Schema != 2 && s.Schema != 3 && s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11 && s.Schema != 12) || s.AppliedVersion > s.Version || validateServices(s.Services) != nil || !validFrontendTLSPolicies(s) {
 		return diskState{}, fail("local_state_invalid")
 	}
 	if s.Keys == nil {
@@ -249,7 +249,7 @@ func OpenLocalIdentity(path string, policy *identity.PasswordPolicy) (*LocalIden
 		clear(marker)
 		return abort(e)
 	}
-	if marker != nil && string(marker) != identityMarker || marker != nil && state.Identity == nil && pending == nil || (state.Schema == 3 || state.Schema == 4 || state.Schema == 5 || state.Schema == 6 || state.Schema == 7 || state.Schema == 8 || state.Schema == 9 || state.Schema == 10 || state.Schema == 11) && state.Identity == nil {
+	if marker != nil && string(marker) != identityMarker || marker != nil && state.Identity == nil && pending == nil || (state.Schema == 3 || state.Schema == 4 || state.Schema == 5 || state.Schema == 6 || state.Schema == 7 || state.Schema == 8 || state.Schema == 9 || state.Schema == 10 || state.Schema == 11 || state.Schema == 12) && state.Identity == nil {
 		return abort(fail("identity_recovery_required"))
 	}
 	g := &Gateway{accountPolicy: policy, auditKey: sha256.Sum256([]byte(NewID())), path: filepath.Join(directory, "state.json"), state: state, lock: lock, now: time.Now, plans: map[string]Plan{}, accountPlans: map[string]*accountApproval{}}

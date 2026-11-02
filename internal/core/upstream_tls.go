@@ -90,6 +90,9 @@ func upstreamTLSConfig(s Spec) (*tls.Config, error) {
 }
 func preflightTarget(s Spec) error { return preflightTargetContext(context.Background(), s) }
 func preflightTargetContext(ctx context.Context, s Spec) error {
+	if s.BackendPool != nil {
+		return preflightBackendPool(ctx, s)
+	}
 	if e := ctx.Err(); e != nil {
 		return e
 	}

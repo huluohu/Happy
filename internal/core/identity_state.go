@@ -86,15 +86,15 @@ func validateDiskEnvelope(raw []byte) error {
 	if json.Unmarshal(seen["schema"], &schema) != nil {
 		return fail("invalid_state")
 	}
-	if _, exists := seen["tlsListeners"]; exists && schema != 4 && schema != 5 && schema != 6 && schema != 7 && schema != 8 && schema != 9 && schema != 10 && schema != 11 {
+	if _, exists := seen["tlsListeners"]; exists && schema != 4 && schema != 5 && schema != 6 && schema != 7 && schema != 8 && schema != 9 && schema != 10 && schema != 11 && schema != 12 {
 		return fail("invalid_state")
 	}
-	if schema == 4 || schema == 5 || schema == 6 || schema == 7 || schema == 8 || schema == 9 || schema == 10 || schema == 11 {
+	if schema == 4 || schema == 5 || schema == 6 || schema == 7 || schema == 8 || schema == 9 || schema == 10 || schema == 11 || schema == 12 {
 		if value, exists := seen["tlsListeners"]; exists && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return fail("invalid_state")
 		}
 	}
-	if schema == 3 || schema == 4 || schema == 5 || schema == 6 || schema == 7 || schema == 8 || schema == 9 || schema == 10 || schema == 11 {
+	if schema == 3 || schema == 4 || schema == 5 || schema == 6 || schema == 7 || schema == 8 || schema == 9 || schema == 10 || schema == 11 || schema == 12 {
 		for key := range allowed {
 			value, ok := seen[key]
 			if !ok || (key != "runtime" && bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
@@ -111,7 +111,7 @@ func validateIdentityStorage(path string, s diskState) error {
 	marker := path + ".identity-required"
 	info, e := os.Lstat(marker)
 	if os.IsNotExist(e) {
-		if s.Identity != nil || s.Schema == 3 || s.Schema == 4 || s.Schema == 5 || s.Schema == 6 || s.Schema == 7 || s.Schema == 8 || s.Schema == 9 || s.Schema == 10 || s.Schema == 11 {
+		if s.Identity != nil || s.Schema == 3 || s.Schema == 4 || s.Schema == 5 || s.Schema == 6 || s.Schema == 7 || s.Schema == 8 || s.Schema == 9 || s.Schema == 10 || s.Schema == 11 || s.Schema == 12 {
 			return fail("identity_recovery_required")
 		}
 		return nil
@@ -125,7 +125,7 @@ func validateIdentityStorage(path string, s diskState) error {
 	}
 	defer f.Close()
 	raw, e := io.ReadAll(io.LimitReader(f, int64(len(identityMarker)+1)))
-	if e != nil || string(raw) != identityMarker || s.Identity == nil || (s.Schema != 3 && s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11) {
+	if e != nil || string(raw) != identityMarker || s.Identity == nil || (s.Schema != 3 && s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11 && s.Schema != 12) {
 		return fail("identity_recovery_required")
 	}
 	if _, e = s.Identity.MarshalPrivate(); e != nil {

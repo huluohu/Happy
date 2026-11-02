@@ -115,6 +115,9 @@ type FrontendTLSState struct {
 }
 
 func validFrontendTLSPolicies(s diskState) bool {
+	if s.Schema < 12 && stateHasBackendPool(s) {
+		return false
+	}
 	if s.Schema < 11 && stateHasIPv6Backend(s) {
 		return false
 	}
@@ -127,7 +130,7 @@ func validFrontendTLSPolicies(s diskState) bool {
 	if s.Schema < 8 && stateHasWildcards(s) {
 		return false
 	}
-	if s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11 {
+	if s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11 && s.Schema != 12 {
 		return len(s.TLSListeners) == 0 && !protectedFrontendServices(s.Services)
 	}
 	if s.Identity == nil || len(s.TLSListeners) > 64 || s.Version > 9007199254740991 {

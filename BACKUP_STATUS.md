@@ -1,4 +1,6 @@
-# Private source backup — paused 2026-11-02
+# Private WIP source backup — paused 2026-11-02
+
+**CURRENT BRANCH: incomplete multi-backend WIP, not runnable/qualified.** The main branch retains the separately qualified source snapshot.
 
 This repository is a reviewed source snapshot, not a production release. Happy development is paused by the user. GitHub Actions is disabled for this source-only backup; no Pages, release, image publication or deployment is authorized.
 

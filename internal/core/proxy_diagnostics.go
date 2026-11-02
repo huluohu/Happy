@@ -11,14 +11,15 @@ import (
 // An upstream response is not proof of application health. Counters reset with
 // the listener; no traffic and stopped have separate presentation semantics.
 type HTTPDiagnostic struct {
-	BackendDNS *BackendDNSDiagnostic `json:"backendDNS,omitempty"`
-	Requests   uint64                `json:"requests"`
-	Responses  uint64                `json:"responses"`
-	Rejected   uint64                `json:"rejected"`
-	Failures   uint64                `json:"failures"`
-	Code       string                `json:"code"`
-	Status     int                   `json:"status,omitempty"`
-	At         time.Time             `json:"at,omitzero"`
+	BackendPool *BackendPoolView      `json:"backendPool,omitempty"`
+	BackendDNS  *BackendDNSDiagnostic `json:"backendDNS,omitempty"`
+	Requests    uint64                `json:"requests"`
+	Responses   uint64                `json:"responses"`
+	Rejected    uint64                `json:"rejected"`
+	Failures    uint64                `json:"failures"`
+	Code        string                `json:"code"`
+	Status      int                   `json:"status,omitempty"`
+	At          time.Time             `json:"at,omitzero"`
 }
 
 func increment(n *uint64) {
@@ -45,6 +46,9 @@ func (f *forward) httpDiagnostics() HTTPDiagnostic {
 	f.mu.Lock()
 	d := f.httpStats
 	f.mu.Unlock()
+	if f.backendPool != nil {
+		d.BackendPool = f.backendPool.diagnostic()
+	}
 	if f.backendDNS != nil {
 		d.BackendDNS = f.backendDNS.diagnostic()
 	}

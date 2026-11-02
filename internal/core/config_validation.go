@@ -1,9 +1,6 @@
 package core
 
-import (
-	"net"
-	"strconv"
-)
+import ()
 
 func configServices(current []Spec, after Spec) []Spec {
 	out := append([]Spec{}, current...)
@@ -87,15 +84,7 @@ func validateServices(services []Spec) error {
 				return fail("listen_conflict")
 			}
 			listeners[s.Listen] = s
-			target := s.Target
-			if s.BackendDNS != nil {
-				a, p, ok := backendDNSTarget(s)
-				if !ok {
-					return fail("invalid_saved_spec")
-				}
-				target = net.JoinHostPort(a.String(), strconv.Itoa(p))
-			}
-			links[s.Listen] = append(links[s.Listen], target)
+			links[s.Listen] = append(links[s.Listen], backendEdges(s)...)
 		}
 	}
 	color := map[string]int{}

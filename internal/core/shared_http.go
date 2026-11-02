@@ -372,7 +372,7 @@ func (g *Gateway) prepareForward(s Spec, approvedDNS ...bool) (*forward, error) 
 		return nil, fail("backend_dns_invalid")
 	}
 	var dnsFence *backendDNSFence
-	if s.BackendDNS != nil {
+	if hasBackendAuthority(s) {
 		if len(approvedDNS) == 1 && approvedDNS[0] {
 			if g.backendDNSFences == nil {
 				g.backendDNSFences = map[string]*backendDNSFence{}

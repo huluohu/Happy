@@ -39,7 +39,7 @@ func load(path string) (diskState, error) {
 	if d.Decode(&trailing) != io.EOF {
 		return s, fmt.Errorf("invalid trailing state")
 	}
-	if s.Schema != 1 && s.Schema != 2 && s.Schema != 3 && s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11 {
+	if s.Schema != 1 && s.Schema != 2 && s.Schema != 3 && s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11 && s.Schema != 12 {
 		return s, fmt.Errorf("unsupported schema %d", s.Schema)
 	}
 	if !validFrontendTLSPolicies(s) {

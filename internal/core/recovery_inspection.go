@@ -39,7 +39,7 @@ func inspectRecoveryState(raw []byte) StateInspection {
 		return invalid
 	}
 	s, e := localDecodeState(raw)
-	if e != nil || (s.Schema == 3 || s.Schema == 4 || s.Schema == 5 || s.Schema == 6 || s.Schema == 7 || s.Schema == 8 || s.Schema == 9 || s.Schema == 10 || s.Schema == 11) && s.Identity == nil || s.Schema != 3 && s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11 && s.Identity != nil || len(s.Jobs) > 10000 || len(s.Audit) > 20000 || len(s.Snapshots) > 128 || len(s.Keys) > 10000 {
+	if e != nil || (s.Schema == 3 || s.Schema == 4 || s.Schema == 5 || s.Schema == 6 || s.Schema == 7 || s.Schema == 8 || s.Schema == 9 || s.Schema == 10 || s.Schema == 11 || s.Schema == 12) && s.Identity == nil || s.Schema != 3 && s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11 && s.Schema != 12 && s.Identity != nil || len(s.Jobs) > 10000 || len(s.Audit) > 20000 || len(s.Snapshots) > 128 || len(s.Keys) > 10000 {
 		return invalid
 	}
 	for _, snapshot := range s.Snapshots {

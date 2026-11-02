@@ -11,6 +11,7 @@ import (
 
 // Forwarders have bounded concurrency and lifetime. No subprocess or privileged socket.
 type forward struct {
+	backendPool     *backendPoolRuntime
 	backendDNSFence *backendDNSFence
 	backendDNS      *backendDNSRuntime
 	accessLogs      *accessLogStore
@@ -99,6 +100,9 @@ func (f *forward) address() string {
 	return f.l.Addr().String()
 }
 func (f *forward) start() {
+	if f.backendPool != nil {
+		f.backendPool.start()
+	}
 	if f.backendDNS != nil {
 		f.backendDNS.start()
 	}
@@ -183,6 +187,9 @@ func (f *forward) close() {
 		connections = append(connections, c)
 	}
 	f.mu.Unlock()
+	if f.backendPool != nil {
+		f.backendPool.close()
+	}
 	if f.backendDNS != nil {
 		// A transport close at an expired/failed lease cannot erase its service
 		// fence before the asynchronous DNS worker publishes the denial.
@@ -219,5 +226,5 @@ func (f *forward) healthy() bool {
 	f.mu.Lock()
 	open := !f.closed
 	f.mu.Unlock()
-	return open && (f.shared == nil || f.shared.healthy()) && (f.backendDNS == nil || f.backendDNS.healthy())
+	return open && (f.backendPool == nil || !f.backendPool.revoked.Load() && f.backendPool.ctx.Err() == nil) && (f.shared == nil || f.shared.healthy()) && (f.backendDNS == nil || f.backendDNS.healthy())
 }

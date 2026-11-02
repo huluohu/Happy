@@ -7,6 +7,9 @@ import (
 )
 
 type ServiceSummary struct {
+	BackendPoolCount              int                  `json:"backendPoolCount,omitempty"`
+	BackendPoolMode               string               `json:"backendPoolMode,omitempty"`
+	BackendPoolFingerprint        string               `json:"backendPoolFingerprint,omitempty"`
 	HTTPPlaintext                 *HTTPPlaintextPolicy `json:"httpPlaintext,omitempty"`
 	HTTPCORSExposeCount           int                  `json:"httpCORSExposeCount,omitempty"`
 	HTTPCORSFingerprint           string               `json:"httpCORSFingerprint,omitempty"`
@@ -64,6 +67,14 @@ func SummarizeServices(services []Spec) []ServiceSummary {
 		out[len(out)-1].HTTPHost = s.HTTPHost
 		out[len(out)-1].HTTPPreserveHost = s.HTTPPreserveHost
 		if serviceKind(s) == "http" {
+			if s.BackendPool != nil {
+				summary := &out[len(out)-1]
+				summary.BackendPoolCount = 1 + len(s.BackendPool.Targets)
+				summary.BackendPoolMode = s.BackendPool.Mode
+				raw, _ := json.Marshal(s.BackendPool)
+				h := sha256.Sum256(raw)
+				summary.BackendPoolFingerprint = hex.EncodeToString(h[:])
+			}
 			summary := &out[len(out)-1]
 			summary.HTTPAction = httpAction(s)
 			if s.HTTPCORS != nil {

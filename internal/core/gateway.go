@@ -150,7 +150,7 @@ func OpenWithOptions(path string, options OpenOptions) (*Gateway, error) {
 				return nil, e
 			}
 		}
-		if spec.BackendDNS != nil && s.Identity == nil {
+		if hasBackendAuthority(spec) && s.Identity == nil {
 			lock.Close()
 			return nil, fail("backend_dns_owner_required")
 		}
@@ -242,7 +242,7 @@ func OpenWithOptions(path string, options OpenOptions) (*Gateway, error) {
 			g.Close()
 			return nil, fail("invalid_saved_spec")
 		}
-		if s.BackendDNS != nil && unresolvedBackendDNSJob(g.state, s.Name) {
+		if hasBackendAuthority(s) && unresolvedBackendDNSJob(g.state, s.Name) {
 			g.backendDNSFenceLocked(s.Name).block(&BackendDNSDiagnostic{Code: "backend_dns_requires_stop"})
 			g.runtime[s.Name] = "failed"
 			continue
@@ -368,6 +368,9 @@ func endpoint(s string) bool {
 	return e == nil && err == nil && h == "127.0.0.1" && n >= 1024 && n <= 65535 && strconv.Itoa(n) == p
 }
 func validate(s Spec) error {
+	if e := validateBackendPool(s); e != nil {
+		return e
+	}
 	if e := validateBackendDNS(s); e != nil {
 		return e
 	}
@@ -474,7 +477,7 @@ func (g *Gateway) Snapshot(p Principal) (State, error) {
 		}
 	}
 	for _, spec := range g.state.Services {
-		if spec.BackendDNS != nil {
+		if hasBackendAuthority(spec) {
 			if f := g.backendDNSFences[spec.Name]; f != nil && f.reason.Load() != nil {
 				if _, exists := s.HTTPDiagnostics[spec.Name]; !exists {
 					s.HTTPDiagnostics[spec.Name] = HTTPDiagnostic{Code: "no_traffic", BackendDNS: cloneBackendDNSDiagnostic(f.reason.Load())}
@@ -510,9 +513,24 @@ func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, re
 		}
 	}
 	s = copySpec(s)
+	if e := validateBackendPoolShape(s); e != nil {
+		return Plan{}, e
+	}
+	if s.BackendPool != nil {
+		for i := range s.BackendPool.Targets {
+			if dns := s.BackendPool.Targets[i].BackendDNS; dns != nil {
+				dns.Addresses = nil
+				dns.CNAMEChain = nil
+			}
+		}
+	}
 	var dnsObservation *BackendDNSObservation
 	var dnsError error
 	s, dnsObservation, dnsError = g.observeBackendDNS(p, s)
+	if dnsError != nil {
+		return Plan{}, dnsError
+	}
+	s, dnsError = g.observeBackendPool(p, s)
 	if dnsError != nil {
 		return Plan{}, dnsError
 	}
@@ -582,14 +600,14 @@ func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, re
 	if e := validateManagementPort(s, g.managementPort); e != nil {
 		return Plan{}, e
 	}
-	if s.BackendDNS != nil && s.Enabled && !g.backendDNSActivationAllowedLocked(s) {
+	if hasBackendAuthority(s) && s.Enabled && !g.backendDNSActivationAllowedLocked(s) {
 		return Plan{}, fail("backend_dns_requires_stop")
 	}
-	if f := g.forwards[s.Name]; s.BackendDNS != nil && s.Enabled && f != nil && f.backendDNS != nil && !f.backendDNS.healthy() {
+	if f := g.forwards[s.Name]; hasBackendAuthority(s) && s.Enabled && f != nil && f.backendDNS != nil && !f.backendDNS.healthy() {
 		return Plan{}, fail("backend_dns_requires_stop")
 	}
 	for _, old := range g.state.Services {
-		if old.Name == s.Name && old.Enabled && s.Enabled && networkChanged(old, s) {
+		if old.Name == s.Name && old.Enabled && s.Enabled && (networkChanged(old, s) || !sameBackendPool(old, s)) {
 			return Plan{}, fail("network_change_requires_stop")
 		}
 	}
@@ -693,7 +711,7 @@ func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, re
 	if e := validatePrivateManagementChains(configServices(g.state.Services, s), g.managementPort); e != nil {
 		return Plan{}, e
 	}
-	if s.BackendDNS == nil && s.Network == nil && s.Enabled && s.Kind != "static" && !isPassive(s) && httpAction(s) != "redirect" {
+	if !hasBackendAuthority(s) && s.Network == nil && s.Enabled && s.Kind != "static" && !isPassive(s) && httpAction(s) != "redirect" {
 		if e := preflightTarget(s); e != nil {
 			return Plan{}, e
 		}
@@ -839,7 +857,7 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 	if !g.planIdentityMatchesLocked(p, plan) {
 		return Job{}, fail("approval_binding")
 	}
-	if observationOperation(plan.Operation) || plan.After.Network != nil || plan.After.BackendDNS != nil {
+	if observationOperation(plan.Operation) || plan.After.Network != nil || hasBackendAuthority(plan.After) {
 		// A sync or failed private preflight may not increment config version.
 		// Durable job identity, not an ephemeral plan deletion or caller key,
 		// makes the approval single-use, including verified unknown outcomes.
@@ -903,9 +921,9 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 			}
 		}
 	}
-	if (plan.After.Network != nil || plan.After.BackendDNS != nil) && plan.After.Enabled && httpAction(plan.After) != "redirect" {
+	if (plan.After.Network != nil || hasBackendAuthority(plan.After)) && plan.After.Enabled && httpAction(plan.After) != "redirect" {
 		var e error
-		if plan.After.BackendDNS != nil {
+		if hasBackendAuthority(plan.After) {
 			e = g.preflightBackendDNSLocked(p, plan, j.ID)
 		} else {
 			e = preflightTarget(plan.After)
@@ -922,9 +940,9 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 	}
 	var added *forward
 	old := g.forwards[plan.After.Name]
-	if !isPassive(plan.After) && plan.After.Enabled && !(plan.After.BackendDNS != nil && plan.Before != nil && plan.Before.Enabled) && (old == nil || old.address() != plan.After.Listen || !old.healthy()) {
+	if !isPassive(plan.After) && plan.After.Enabled && !(hasBackendAuthority(plan.After) && plan.Before != nil && plan.Before.Enabled) && (old == nil || old.address() != plan.After.Listen || !old.healthy()) {
 		var e error
-		added, e = g.prepareForward(plan.After, plan.After.BackendDNS != nil && (plan.Before == nil || !plan.Before.Enabled))
+		added, e = g.prepareForward(plan.After, hasBackendAuthority(plan.After) && (plan.Before == nil || !plan.Before.Enabled))
 		if e != nil {
 			if plan.After.Kind == "static" {
 				if problem, ok := e.(*Error); ok {
@@ -1048,12 +1066,12 @@ func (g *Gateway) fence(next diskState) {
 	g.state.WriteBlocked = true
 	g.cancelAllBackendPreflightsLocked()
 	for _, s := range g.state.Services {
-		if s.BackendDNS != nil {
+		if hasBackendAuthority(s) {
 			g.backendDNSFenceLocked(s.Name).block(&BackendDNSDiagnostic{Code: "backend_dns_requires_stop"})
 		}
 	}
 	for name, f := range g.forwards {
-		if f.spec.BackendDNS != nil {
+		if hasBackendAuthority(f.spec) {
 			f.close()
 			delete(g.forwards, name)
 			g.runtime[name] = "failed"
@@ -1126,6 +1144,7 @@ func desiredRuntime(s Spec) string {
 
 func copySpec(s Spec) Spec {
 	s.BackendDNS = copyBackendDNS(s.BackendDNS)
+	s.BackendPool = copyBackendPool(s.BackendPool)
 	if s.HTTPPlaintext != nil {
 		p := *s.HTTPPlaintext
 		s.HTTPPlaintext = &p

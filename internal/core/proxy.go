@@ -41,7 +41,7 @@ func (f *forward) httpServer() (*http.Server, error) {
 	}
 	transport := &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 5 * time.Second, DialContext: (&net.Dialer{Timeout: time.Second}).DialContext, ResponseHeaderTimeout: 5 * time.Second, IdleConnTimeout: 30 * time.Second, MaxIdleConns: 4, MaxIdleConnsPerHost: 4, MaxConnsPerHost: 64, MaxResponseHeaderBytes: 32 << 10}
 	f.transport = transport
-	if policy.BackendDNS != nil {
+	if policy.BackendDNS != nil && policy.BackendPool == nil {
 		f.backendDNS = newBackendDNSRuntime(policy, func() {
 			if f.backendDNSFence != nil {
 				f.backendDNSFence.block(f.backendDNS.diagnostic())
@@ -51,7 +51,17 @@ func (f *forward) httpServer() (*http.Server, error) {
 		})
 		transport.DialContext = f.backendDNS.dial
 	}
-	proxy := &httputil.ReverseProxy{Transport: transport, Rewrite: func(p *httputil.ProxyRequest) {
+	var roundTripper http.RoundTripper = transport
+	if policy.BackendPool != nil {
+		transport.CloseIdleConnections()
+		pool, err := newBackendPoolRuntime(policy, f)
+		if err != nil {
+			return nil, err
+		}
+		f.backendPool = pool
+		roundTripper = pool
+	}
+	proxy := &httputil.ReverseProxy{Transport: roundTripper, Rewrite: func(p *httputil.ProxyRequest) {
 		f.mu.Lock()
 		target := f.target
 		scheme := upstreamScheme(f.spec)
@@ -91,8 +101,14 @@ func (f *forward) httpServer() (*http.Server, error) {
 		if policy.HTTPCORS != nil {
 			addCORSVary(w.Header(), "Origin")
 		}
-		f.httpObservation(proxyErrorCode(e), http.StatusBadGateway, false, true)
-		http.Error(w, "upstream_unavailable", http.StatusBadGateway)
+		status := http.StatusBadGateway
+		code := proxyErrorCode(e)
+		if problem, ok := e.(*Error); ok && (problem.Code == "backend_pool_unavailable" || problem.Code == "backend_pool_stopped" || problem.Code == "backend_dns_requires_stop") {
+			status = http.StatusServiceUnavailable
+			code = problem.Code
+		}
+		f.httpObservation(code, status, false, true)
+		http.Error(w, code, status)
 	}, ErrorLog: log.New(io.Discard, "", 0)}
 	return &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.httpRequest()
@@ -107,6 +123,13 @@ func (f *forward) httpServer() (*http.Server, error) {
 		if code, status := validateProxyRequest(policy, authority, r); status != 0 {
 			reject(code, status)
 			return
+		}
+		if f.backendPool != nil {
+			ctx, cancel := context.WithCancel(r.Context())
+			stop := context.AfterFunc(f.backendPool.ctx, cancel)
+			defer cancel()
+			defer stop()
+			r = r.WithContext(ctx)
 		}
 		if f.backendDNS != nil {
 			ctx, cancel := context.WithCancel(r.Context())

@@ -159,6 +159,14 @@ func validateNetwork(s Spec) error {
 	return nil
 }
 func validateManagementPort(s Spec, port int) error {
+	if s.BackendPool != nil {
+		for _, v := range backendSpecs(s) {
+			if e := validateManagementPort(v, port); e != nil {
+				return e
+			}
+		}
+		return nil
+	}
 	if !needsManagementGuard(s) {
 		return nil
 	}
@@ -185,20 +193,22 @@ func validatePrivateManagementChains(services []Spec, management int) error {
 			return false
 		}
 		seen[s.Name] = true
-		_, port, ok := targetEndpoint(s)
-		if !ok {
-			return false
-		}
-		if port == management {
-			return true
-		}
-		for _, next := range services {
-			if !next.Enabled || isPassive(next) {
+		for _, member := range backendSpecs(s) {
+			_, port, ok := targetEndpoint(member)
+			if !ok {
 				continue
 			}
-			_, listen, ok := literalEndpoint(next.Listen)
-			if ok && listen == port && visit(next, seen) {
+			if port == management {
 				return true
+			}
+			for _, next := range services {
+				if !next.Enabled || isPassive(next) {
+					continue
+				}
+				_, listen, ok := literalEndpoint(next.Listen)
+				if ok && listen == port && visit(next, seen) {
+					return true
+				}
 			}
 		}
 		return false
@@ -211,12 +221,15 @@ func validatePrivateManagementChains(services []Spec, management int) error {
 	return nil
 }
 func (g *Gateway) networkOwnerLocked(p Principal, s Spec) error {
+	if e := g.backendPoolManagement(s); e != nil {
+		return e
+	}
 	if e := validateNetworkDeployment(s, g.privateNetworkBlocked, g.managementNetwork); e != nil {
 		return e
 	}
-	required := s.Network != nil || s.BackendDNS != nil || requiresBackendIPv6(s)
+	required := s.Network != nil || hasBackendAuthority(s) || requiresBackendIPv6(s)
 	for _, old := range g.state.Services {
-		if old.Name == s.Name && (old.Network != nil || old.BackendDNS != nil || requiresBackendIPv6(old)) {
+		if old.Name == s.Name && (old.Network != nil || hasBackendAuthority(old) || requiresBackendIPv6(old)) {
 			required = true
 		}
 	}
@@ -226,6 +239,9 @@ func (g *Gateway) networkOwnerLocked(p Principal, s Spec) error {
 	return nil
 }
 func networkChanged(a, b Spec) bool {
+	if a.BackendPool != nil || b.BackendPool != nil {
+		return !sameBackendPool(a, b) || a.Target != b.Target || a.Listen != b.Listen || serviceKind(a) != serviceKind(b) || !reflect.DeepEqual(a.Network, b.Network) || !backendDNSPolicyEqual(a, b)
+	}
 	if requiresBackendIPv6(a) || requiresBackendIPv6(b) {
 		return a.Target != b.Target || a.Listen != b.Listen || serviceKind(a) != serviceKind(b) || !reflect.DeepEqual(a.Network, b.Network) || !backendDNSPolicyEqual(a, b)
 	}

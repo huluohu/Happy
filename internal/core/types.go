@@ -21,6 +21,7 @@ type Principal struct {
 	ServiceNames         map[string]bool
 }
 type Spec struct {
+	BackendPool         *BackendPoolPolicy   `json:"backendPool,omitempty"`
 	BackendDNS          *BackendDNSPolicy    `json:"backendDNS,omitempty"`
 	HTTPPlaintext       *HTTPPlaintextPolicy `json:"httpPlaintext,omitempty"`
 	FrontendProtocol    string               `json:"frontendProtocol,omitempty"`

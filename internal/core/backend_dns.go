@@ -193,6 +193,9 @@ func checkBackendDNSPins(ctx context.Context, s Spec) error {
 	return nil
 }
 func (g *Gateway) backendDNSManagement(s Spec) error {
+	if e := g.backendPoolManagement(s); e != nil {
+		return e
+	}
 	if s.BackendDNS == nil {
 		return nil
 	}
@@ -264,11 +267,13 @@ func (g *Gateway) observeBackendDNS(p Principal, s Spec) (Spec, *BackendDNSObser
 		return s, nil, fail("backend_dns_requires_stop")
 	}
 	if !s.Enabled {
-		for _, old := range g.state.Services {
-			if old.Name == s.Name && old.BackendDNS != nil && old.Target == s.Target && old.BackendDNS.Resolver == s.BackendDNS.Resolver && backendFamily(old.BackendDNS) == backendFamily(s.BackendDNS) && old.BackendDNS.PreferIPv6 == s.BackendDNS.PreferIPv6 {
-				s.BackendDNS = copyBackendDNS(old.BackendDNS)
-				g.mu.Unlock()
-				return s, nil, validateBackendDNS(s)
+		for _, service := range g.state.Services {
+			for _, old := range backendSpecs(service) {
+				if old.Name == s.Name && old.BackendDNS != nil && old.Target == s.Target && old.BackendDNS.Resolver == s.BackendDNS.Resolver && backendFamily(old.BackendDNS) == backendFamily(s.BackendDNS) && old.BackendDNS.PreferIPv6 == s.BackendDNS.PreferIPv6 {
+					s.BackendDNS = copyBackendDNS(old.BackendDNS)
+					g.mu.Unlock()
+					return s, nil, validateBackendDNS(s)
+				}
 			}
 		}
 	}
@@ -327,6 +332,9 @@ func stateHasBackendCNAME(s diskState) bool {
 	return false
 }
 func backendDNSSchema(s *diskState) {
+	if stateHasBackendPool(*s) && s.Schema < 12 {
+		s.Schema = 12
+	}
 	if stateHasIPv6Backend(*s) && s.Schema < 11 {
 		s.Schema = 11
 	}
