@@ -746,28 +746,40 @@
             const label=add(importPanel,"label",t("baiduUploadFile"));
             const picker=add(label,"input");
             picker.type="file";
+            picker.multiple=true;
             picker.dataset.baiduVerifyFileInput="";
-            const output=add(importPanel,"p");
+            const output=add(importPanel,"div");
             output.setAttribute("role","status");
             let selection=0;
-            picker.addEventListener("change",()=>{selection++;delete output.dataset.baiduVerifyFileResult;output.textContent=""});
+            const clearResult=()=>{delete output.dataset.baiduVerifyFileResult;output.replaceChildren()};
+            picker.addEventListener("change",()=>{selection++;clearResult()});
             button(importPanel,t("baiduVerifyFileRun"),async()=>{
               const selected=++selection;
-              delete output.dataset.baiduVerifyFileResult;
-              output.textContent="";
-              const file=picker.files?.[0];
-              if(!file||file.size<1||file.size>16*1024*1024){report(t("baiduUploadLimit"));return}
-              const bytes=new Uint8Array(await file.arrayBuffer());
-              let digest;
-              try {
-                digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
-              } finally {bytes.fill(0)}
+              clearResult();
+              const files=Array.from(picker.files||[]);
+              if(!files.length||files.length>8||files.some(f=>f.size<1||f.size>16*1024*1024)||
+                files.reduce((size,f)=>size+f.size,0)>64*1024*1024){report(t("baiduVerifyFilesLimit"));return}
+              const digests=[];
+              for(const file of files){
+                if(!current()||selected!==selection)return;
+                const bytes=new Uint8Array(await file.arrayBuffer());
+                try {
+                  const sha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+                  digests.push({name:file.name,sha256,size:file.size});
+                } finally {bytes.fill(0)}
+              }
               if(!current()||selected!==selection)return;
-              const {result}=await(await req(provider,"verify-file",{name:file.name,sha256:digest,size:file.size})).json();
+              const isBatch=digests.length>1;
+              const response=await(await req(provider,isBatch?"verify-files":"verify-file",isBatch?{files:digests}:digests[0])).json();
               if(!current()||selected!==selection)return;
-              const status=["equal","conflict","not-visible","unverified"].includes(result)?result:"unverified";
-              output.dataset.baiduVerifyFileResult=status;
-              output.textContent=file.name+" · "+t(status==="equal"?"baiduVerifyFileMatch":"baiduCompare-"+status);
+              const results=isBatch?response.results:[response.result];
+              const valid=Array.isArray(results)&&results.length===files.length;
+              for(const [i,file] of files.entries()){
+                const result=valid?results[i]:"unverified";
+                const status=["equal","conflict","not-visible","unverified"].includes(result)?result:"unverified";
+                if(!isBatch)output.dataset.baiduVerifyFileResult=status;
+                add(output,"p",file.name+" · "+t(status==="equal"?"baiduVerifyFileMatch":"baiduCompare-"+status)).dataset.baiduVerifyRow=status;
+              }
             }).dataset.baiduVerifyFileRun="";
           }).dataset.baiduVerifyFileOpen="";
         }

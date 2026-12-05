@@ -5,25 +5,64 @@ import (
 	"slices"
 )
 
-// VerifyBaiduFile compares one local digest with the authorized remote view.
-// It does not consult or alter an attempt journal, prove which upload created
-// a file, treat an unseen file as absent, or enable another write.
+type BaiduFileDigest struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	Size   int    `json:"size"`
+}
+
+// VerifyBaiduFile keeps the original single-file API. Neither verifier alters
+// an attempt journal, treats an unseen file as absent, or enables a write.
 func (c *BrowserConnection) VerifyBaiduFile(ctx context.Context, owner, name, digest string, size int, live func() bool) (string, error) {
-	if c.provider != "baidu" || c.openDirectory == nil || live == nil || !validBaiduUpload(name, digest, size) {
-		return "", ErrInvalid
+	results, err := c.VerifyBaiduFiles(ctx, owner, []BaiduFileDigest{{Name: name, SHA256: digest, Size: size}}, live)
+	if err != nil {
+		return "", err
+	}
+	return results[0], nil
+}
+
+func baiduVerifyKeys(files []BaiduFileDigest) (map[string]int, error) {
+	if len(files) == 0 || len(files) > 8 {
+		return nil, ErrInvalid
+	}
+	keys := make(map[string]int, len(files))
+	var total int
+	for i, file := range files {
+		if !validBaiduUpload(file.Name, file.SHA256, file.Size) {
+			return nil, ErrInvalid
+		}
+		total += file.Size
+		if total > 64<<20 {
+			return nil, ErrInvalid
+		}
+		key := baiduCompareKey(file.Name)
+		if _, duplicate := keys[key]; duplicate {
+			return nil, ErrInvalid
+		}
+		keys[key] = i
+	}
+	return keys, nil
+}
+
+// VerifyBaiduFiles checks up to eight selected local digests against the
+// authorized directory. Both listings must describe the same requested rows;
+// if any selected row changes, no result from that batch remains conclusive.
+func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner string, files []BaiduFileDigest, live func() bool) ([]string, error) {
+	keys, err := baiduVerifyKeys(files)
+	if err != nil || c.provider != "baidu" || c.openDirectory == nil || live == nil {
+		return nil, ErrInvalid
 	}
 	if !c.archiveBusy.CompareAndSwap(false, true) {
-		return "", ErrIncomplete
+		return nil, ErrIncomplete
 	}
 	defer c.archiveBusy.Store(false)
-	result := "unverified"
-	err := c.run(ctx, owner, func(ctx context.Context, r BinaryReader) error {
+	results := make([]string, len(files))
+	err = c.run(ctx, owner, func(ctx context.Context, r BinaryReader) error {
 		reader, ok := r.(*BaiduApprovedCatalog)
 		if !ok || !live() {
 			return ErrScope
 		}
-		key := baiduCompareKey(name)
-		list := func() ([]Entry, error) {
+		list := func() ([][]Entry, error) {
 			if ctx.Err() != nil || !live() {
 				return nil, ErrScope
 			}
@@ -31,43 +70,32 @@ func (c *BrowserConnection) VerifyBaiduFile(ctx context.Context, owner, name, di
 			if err != nil || catalog.Coverage != AuthorizedSubset {
 				return nil, ErrIncomplete
 			}
-			var hits []Entry
+			hits := make([][]Entry, len(files))
 			for _, item := range catalog.Entries {
-				if baiduCompareKey(item.Name) == key {
-					hits = append(hits, item)
+				if i, found := keys[baiduCompareKey(item.Name)]; found {
+					hits[i] = append(hits[i], item)
 				}
 			}
 			return hits, nil
 		}
-		before, e := list()
-		if e != nil {
-			return e
+		before, err := list()
+		if err != nil {
+			return err
 		}
-		switch {
-		case len(before) == 0:
-			result = "not-visible"
-		case len(before) != 1 || before[0].Name != name || before[0].Kind != KindBinary || before[0].Bytes != int64(size):
-			result = "conflict"
-		default:
+		for i, file := range files {
 			if ctx.Err() != nil || !live() {
 				return ErrScope
 			}
-			got, e := reader.Download(ctx, before[0].ID)
-			defer clear(got.Data)
-			if e == nil && got.Entry == before[0] {
-				if got.SHA256 == digest {
-					result = "equal"
-				} else {
-					result = "conflict"
-				}
+			results[i] = baiduVerifyOne(ctx, reader, before[i], file)
+		}
+		after, err := list()
+		if err != nil {
+			return err
+		}
+		if !slices.EqualFunc(before, after, slices.Equal[[]Entry]) {
+			for i := range results {
+				results[i] = "unverified"
 			}
-		}
-		after, e := list()
-		if e != nil {
-			return e
-		}
-		if !slices.Equal(before, after) {
-			result = "unverified"
 		}
 		if ctx.Err() != nil || !live() {
 			return ErrScope
@@ -75,7 +103,25 @@ func (c *BrowserConnection) VerifyBaiduFile(ctx context.Context, owner, name, di
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return result, nil
+	return results, nil
+}
+
+func baiduVerifyOne(ctx context.Context, reader *BaiduApprovedCatalog, hits []Entry, file BaiduFileDigest) string {
+	if len(hits) == 0 {
+		return "not-visible"
+	}
+	if len(hits) != 1 || hits[0].Name != file.Name || hits[0].Kind != KindBinary || hits[0].Bytes != int64(file.Size) {
+		return "conflict"
+	}
+	got, err := reader.Download(ctx, hits[0].ID)
+	defer clear(got.Data)
+	if err != nil || got.Entry != hits[0] {
+		return "unverified"
+	}
+	if got.SHA256 == file.SHA256 {
+		return "equal"
+	}
+	return "conflict"
 }

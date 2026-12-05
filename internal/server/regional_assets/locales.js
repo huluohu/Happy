@@ -275,6 +275,13 @@ translations["lzh-Hant"].push("核雲盤同名之檔","唯送檔名、長短與�
 translations.en.push("Verify a matching file on Netdisk","Send only the filename, size and digest. This neither uploads content nor identifies which upload created the file.","Verify without writing","Same name and content.");
 translations.fr.push("Vérifier un fichier de même nom","Seuls le nom, la taille et l’empreinte sont envoyés. Aucun fichier n’est envoyé et l’origine du transfert n’est pas déterminée.","Vérifier sans écrire","Même nom et même contenu.");
 translations.eo.push("Kontroli samnoman dosieron","Nur la nomo, grando kaj haketaĵo estas sendataj. Nenio estas alŝutata, kaj la origina alŝuto ne estas identigita.","Nurlege kontroli","Sama nomo kaj enhavo.");
+keys.push("baiduVerifyFilesLimit");
+translations["zh-Hans"].push("最多选 8 个文件，每个不超过 16 MiB，合计不超过 64 MiB。");
+translations["zh-Hant"].push("最多選 8 個檔案，每個不超過 16 MiB，合計不超過 64 MiB。");
+translations["lzh-Hant"].push("至多八檔，各毋逾 16 MiB，共毋逾 64 MiB。");
+translations.en.push("Select up to 8 files, at most 16 MiB each and 64 MiB total.");
+translations.fr.push("Sélectionnez 8 fichiers au maximum, 16 Mio chacun et 64 Mio au total.");
+translations.eo.push("Elektu ĝis 8 dosierojn, po maksimume 16 MiB kaj entute 64 MiB.");
 let locale;
 try { locale = JSON.parse(localStorage.getItem("happy.preferences") || "{}").locale; } catch { /* Use the site default. */ }
 if (!Object.hasOwn(translations,locale)) locale = "zh-Hans";

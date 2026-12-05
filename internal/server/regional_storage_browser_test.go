@@ -3160,7 +3160,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					if(!result.ok)return "pair "+result.status;
 					const {preset}=await result.json(), status=await(await fetch(base+"status",{headers:h})).json();
 					if(!preset?.id||preset.local.name!=="百度定时双向样本"||status.connected||status.baiduScheduleUpload)return "not paused";
-					for(const route of ["pair-preset/save","pair-preset/forget","pair-schedule/start","upload/preview","verify-file"]){
+					for(const route of ["pair-preset/save","pair-preset/forget","pair-schedule/start","upload/preview","verify-file","verify-files"]){
 						const denied=await fetch(base+route,{method:"POST",headers:h,body:JSON.stringify({id:preset.id})});
 						if(denied.status!==404)return route+" "+denied.status;
 					}
@@ -3231,6 +3231,39 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				if js(`window.ownedVerifyPayloads.length===4&&window.ownedVerifyPayloads.every(x=>x[0]==="name,sha256,size"&&Number.isSafeInteger(x[2])&&/^[0-9a-f]{64}$/.test(x[3]))`) != true {
 					t.Fatal("the verifier sent content or omitted the digest")
+				}
+				js(`(()=>{const original=window.fetch.bind(window);window.ownedBatchPayloads=[];
+					window.fetch=(url,init)=>{if(url==="/api/cloud-storage/baidu/verify-files"){
+						const body=JSON.parse(init.body);window.ownedBatchPayloads.push(body);
+					}return original(url,init);};
+					const putFiles=()=>{
+						const d=new DataTransfer();
+						d.items.add(new File([` + strconv.Quote(bBytes) + `],"baidu.txt"));
+						d.items.add(new File(["original"],"not-visible-batch.txt"));
+						const picker=document.querySelector("[data-baidu-verify-file-input]");picker.files=d.files;
+						picker.dispatchEvent(new Event("change",{bubbles:true}));
+					};
+					window.ownedVerifySelectBatch=putFiles;
+					putFiles();
+				})()`)
+				ctrl("只读核对")
+				checkBatch := func(title, want string) {
+					t.Helper()
+					wait(title, func() bool {
+						return js(`[...document.querySelectorAll("[data-baidu-verify-row]")].map(el=>el.dataset.baiduVerifyRow).join(",")===`+strconv.Quote(want)) == true
+					})
+				}
+				checkBatch("completed batch with different verdicts", "equal,not-visible")
+				verifyPages.Store(0)
+				verifyDrift.Store(true)
+				js(`window.ownedVerifySelectBatch()`)
+				ctrl("只读核对")
+				checkBatch("whole batch withheld after roster change", "unverified,unverified")
+				verifyDrift.Store(false)
+				if verifyPages.Load() != 2 || js(`window.ownedBatchPayloads.length===2&&window.ownedBatchPayloads.every(body=>
+					Object.keys(body).join(",")==="files"&&body.files.length===2&&body.files.every(f=>
+					Object.keys(f).sort().join(",")==="name,sha256,size"&&/^[0-9a-f]{64}$/.test(f.sha256)))`) != true {
+					t.Fatal("batch payload or shared roster witness did not match")
 				}
 				if baiduFillWrites.Load() != startWrites ||
 					js(`!!document.querySelector("#provider-baidu [data-baidu-preset-use], #provider-baidu [data-action=baidu-pair-open]")`) != false {

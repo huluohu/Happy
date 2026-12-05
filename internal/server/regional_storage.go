@@ -330,6 +330,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.regionalBaiduFill(w, r, p, c, action == "fill/commit")
 		return
 	}
+	if provider == "baidu" && action == "verify-files" {
+		s.regionalBaiduVerifyFiles(w, r, p, c)
+		return
+	}
 	if provider == "baidu" && action == "verify-file" {
 		s.regionalBaiduVerifyFile(w, r, p, c)
 		return
