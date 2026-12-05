@@ -268,6 +268,13 @@ translations["lzh-Hant"].push("復掃而至原子目，乃允用此所配。");
 translations["en"].push("After scanning again, browse to the original subfolder and confirm this pair.");
 translations["fr"].push("Après un nouveau scan, ouvrez le sous-dossier d’origine et confirmez cette paire.");
 translations["eo"].push("Post nova skanado, malfermu la originan subdosierujon kaj konfirmu ĉi tiun paron.");
+keys.push("baiduVerifyFileOpen","baiduVerifyFileScope","baiduVerifyFileRun","baiduVerifyFileMatch");
+translations["zh-Hans"].push("核对网盘上的同名文件","只发送文件名、大小和摘要。不上传内容，也不判断文件是哪次上传产生的。","只读核对","同名同内容。");
+translations["zh-Hant"].push("核對網盤上的同名檔案","只傳送名稱、大小和摘要。不上傳內容，也不判定檔案來自哪次上傳。","唯讀核對","同名同內容。");
+translations["lzh-Hant"].push("核雲盤同名之檔","唯送檔名、長短與摘要。不傳正文，亦不斷其出於何次。","唯讀而核","同名同文。");
+translations.en.push("Verify a matching file on Netdisk","Send only the filename, size and digest. This neither uploads content nor identifies which upload created the file.","Verify without writing","Same name and content.");
+translations.fr.push("Vérifier un fichier de même nom","Seuls le nom, la taille et l’empreinte sont envoyés. Aucun fichier n’est envoyé et l’origine du transfert n’est pas déterminée.","Vérifier sans écrire","Même nom et même contenu.");
+translations.eo.push("Kontroli samnoman dosieron","Nur la nomo, grando kaj haketaĵo estas sendataj. Nenio estas alŝutata, kaj la origina alŝuto ne estas identigita.","Nurlege kontroli","Sama nomo kaj enhavo.");
 let locale;
 try { locale = JSON.parse(localStorage.getItem("happy.preferences") || "{}").locale; } catch { /* Use the site default. */ }
 if (!Object.hasOwn(translations,locale)) locale = "zh-Hans";

@@ -737,6 +737,40 @@
         if (provider === "baidu") {
           button(actions,t("baiduCompare"),()=>renderBaiduCompare("root"));
         }
+        if (provider === "baidu" && s.directory) {
+          button(actions,t("baiduVerifyFileOpen"),()=>{
+            const generation=++importLoad;
+            const current=()=>generation===importLoad;
+            importPanel.replaceChildren();
+            add(importPanel,"p",t("baiduVerifyFileScope"));
+            const label=add(importPanel,"label",t("baiduUploadFile"));
+            const picker=add(label,"input");
+            picker.type="file";
+            picker.dataset.baiduVerifyFileInput="";
+            const output=add(importPanel,"p");
+            output.setAttribute("role","status");
+            let selection=0;
+            picker.addEventListener("change",()=>{selection++;delete output.dataset.baiduVerifyFileResult;output.textContent=""});
+            button(importPanel,t("baiduVerifyFileRun"),async()=>{
+              const selected=++selection;
+              delete output.dataset.baiduVerifyFileResult;
+              output.textContent="";
+              const file=picker.files?.[0];
+              if(!file||file.size<1||file.size>16*1024*1024){report(t("baiduUploadLimit"));return}
+              const bytes=new Uint8Array(await file.arrayBuffer());
+              let digest;
+              try {
+                digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+              } finally {bytes.fill(0)}
+              if(!current()||selected!==selection)return;
+              const {result}=await(await req(provider,"verify-file",{name:file.name,sha256:digest,size:file.size})).json();
+              if(!current()||selected!==selection)return;
+              const status=["equal","conflict","not-visible","unverified"].includes(result)?result:"unverified";
+              output.dataset.baiduVerifyFileResult=status;
+              output.textContent=file.name+" · "+t(status==="equal"?"baiduVerifyFileMatch":"baiduCompare-"+status);
+            }).dataset.baiduVerifyFileRun="";
+          }).dataset.baiduVerifyFileOpen="";
+        }
         if (provider === "baidu" && s.baiduUpload) {
           if(s.directory&&s.baiduScheduleUpload) {
             button(actions,t("baiduPair"),()=>renderBaiduPair("root",s.folder)).dataset.action="baidu-pair-open";

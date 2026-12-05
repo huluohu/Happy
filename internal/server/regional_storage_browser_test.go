@@ -99,7 +99,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	baiduLifecycle := os.Getenv("HAPPY_TEST_BAIDU_LIFECYCLE") == "1" || baiduTimedUpload
 	baiduTimedPair := os.Getenv("HAPPY_TEST_BAIDU_TIMED_PAIR") == "1"
 	baiduPreset := baiduTimedPair && os.Getenv("HAPPY_TEST_BAIDU_PRESET") == "1"
-	var presetNew, presetWrong atomic.Bool
+	var presetNew, presetWrong, verifyDrift atomic.Bool
+	var verifyPages atomic.Int32
 	const presetFile = "after-restart.txt"
 	const presetBytes = "independent bytes added after isolated archive"
 	baiduPair := os.Getenv("HAPPY_TEST_BAIDU_PAIR") == "1" || baiduTimedPair
@@ -707,6 +708,12 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 						t.Error("unexpected schedule offset")
 						w.WriteHeader(403)
 					}
+					return
+				}
+				if verifyDrift.Load() && verifyPages.Add(1) == 2 {
+					// The authorized roster changed after an exact body read.
+					// The verifier must withhold the apparent match.
+					fmt.Fprint(w, `{"errno":0,"list":[]}`)
 					return
 				}
 				if exportEnabled {
@@ -3153,7 +3160,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					if(!result.ok)return "pair "+result.status;
 					const {preset}=await result.json(), status=await(await fetch(base+"status",{headers:h})).json();
 					if(!preset?.id||preset.local.name!=="百度定时双向样本"||status.connected||status.baiduScheduleUpload)return "not paused";
-					for(const route of ["pair-preset/save","pair-preset/forget","pair-schedule/start","upload/preview"]){
+					for(const route of ["pair-preset/save","pair-preset/forget","pair-schedule/start","upload/preview","verify-file"]){
 						const denied=await fetch(base+route,{method:"POST",headers:h,body:JSON.stringify({id:preset.id})});
 						if(denied.status!==404)return route+" "+denied.status;
 					}
@@ -3174,7 +3181,65 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if local["baidu.txt"] != "kept local namesake" || calls.Load() != startCalls || baiduFillWrites.Load() != startWrites {
 					t.Fatal("read-only visible preset altered data or contacted the provider", local)
 				}
-				t.Log("Baidu read-only independent cold archive: retained owner, files and visible paused pair with no journal or grant; no edit/start controls and four backend mutation routes all refused, zero provider contact")
+				t.Log("Baidu read-only independent cold archive: retained owner, files and visible paused pair with no journal or grant; no edit/start controls and mutation routes and verification without a grant all refused, zero provider contact")
+				ctrl := func(label string) {
+					t.Helper()
+					x := `[...document.querySelectorAll("#provider-baidu button")].find(b=>!b.hidden&&!b.disabled&&b.textContent===` + strconv.Quote(label) + `)`
+					wait(label, func() bool { return js("!!("+x+")") == true })
+					js("(" + x + ").click()")
+				}
+				ctrl("准备目录授权")
+				var authorization string
+				wait("read-only Baidu fresh approval", func() bool {
+					authorization, _ = js(`document.querySelector("#provider-baidu a[target=_blank]")?.href`).(string)
+					return strings.HasPrefix(authorization, "https://pan.baidu.com/")
+				})
+				approval, err := url.Parse(authorization)
+				if err != nil || approval.Host != "pan.baidu.com" {
+					t.Fatal("invalid read-only consent link", err)
+				}
+				call("Page.navigate", map[string]any{"url": strings.Replace(peer.URL, "127.0.0.1", "localhost", 1) + "/owned/baidu-dir?" + approval.RawQuery})
+				wait("owned read-only consent", func() bool { return js(`!!document.querySelector("#approve")`) == true })
+				js(`document.querySelector("#approve").click()`)
+				wait("received read-only authorization", func() bool { return js(`document.body.innerText.includes("Authorization was received")`) == true })
+				call("Page.navigate", map[string]any{"url": view.URL + "/cloud-storage"})
+				ctrl("授权后完成连接")
+				ctrl("核对网盘上的同名文件")
+				js(`(()=>{const original=window.fetch.bind(window);window.ownedVerifyPayloads=[];
+					window.fetch=(url,init)=>{if(url==="/api/cloud-storage/baidu/verify-file"){
+						const body=JSON.parse(init.body);window.ownedVerifyPayloads.push([Object.keys(body).sort().join(","),body.name,body.size,body.sha256]);
+					}return original(url,init);};})()`)
+				for _, item := range []struct{ name, value, want string }{
+					{"baidu.txt", bBytes, "equal"},
+					{"baidu.txt", strings.Repeat("x", len(bBytes)), "conflict"},
+					{"not-visible-in-the-owned-view.txt", bBytes, "not-visible"},
+					{"baidu.txt", bBytes, "unverified"},
+				} {
+					verifyDrift.Store(item.want == "unverified")
+					js(`(()=>{const f=new File([` + strconv.Quote(item.value) + `],` + strconv.Quote(item.name) + `);
+					  const d=new DataTransfer();d.items.add(f);
+					  const field=document.querySelector("[data-baidu-verify-file-input]");field.files=d.files;
+					  field.dispatchEvent(new Event("change",{bubbles:true}));})()`)
+					ctrl("只读核对")
+					wait("read-only exact file verdict "+item.want, func() bool {
+						return js(`document.querySelector("[data-baidu-verify-file-result]")?.dataset.baiduVerifyFileResult===`+strconv.Quote(item.want)) == true
+					})
+				}
+				verifyDrift.Store(false)
+				if verifyPages.Load() != 2 {
+					t.Fatal("changed roster witness did not reach the second listing", verifyPages.Load())
+				}
+				if js(`window.ownedVerifyPayloads.length===4&&window.ownedVerifyPayloads.every(x=>x[0]==="name,sha256,size"&&Number.isSafeInteger(x[2])&&/^[0-9a-f]{64}$/.test(x[3]))`) != true {
+					t.Fatal("the verifier sent content or omitted the digest")
+				}
+				if baiduFillWrites.Load() != startWrites ||
+					js(`!!document.querySelector("#provider-baidu [data-baidu-preset-use], #provider-baidu [data-action=baidu-pair-open]")`) != false {
+					t.Fatal("read-only verifier wrote or unlocked the writer")
+				}
+				ctrl("断开连接")
+				wait("read-only verifier disappears on disconnect", func() bool { return js(`!document.querySelector("[data-baidu-verify-file-open]")`) == true })
+				beforeLocales = calls.Load()
+				t.Log("Baidu cold read-only verification with fresh consent: owned Chromium distinguished exact match, same-length different bytes, unseen name and changed roster; write routes remained off and no upstream mutation")
 			}()
 		}
 		reopenedState := enrolledState
