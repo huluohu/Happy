@@ -2,23 +2,16 @@ package cloudstorage
 
 import (
 	"context"
+	"errors"
 	"slices"
 )
+
+var ErrBaiduRecoveryAccount = errors.New("baidu_recovery_account_unverified")
 
 type BaiduFileDigest struct {
 	Name   string `json:"name"`
 	SHA256 string `json:"sha256"`
 	Size   int    `json:"size"`
-}
-
-// VerifyBaiduFile keeps the original single-file API. Neither verifier alters
-// an attempt journal, treats an unseen file as absent, or enables a write.
-func (c *BrowserConnection) VerifyBaiduFile(ctx context.Context, owner, name, digest string, size int, live func() bool) (string, error) {
-	results, err := c.VerifyBaiduFiles(ctx, owner, []BaiduFileDigest{{Name: name, SHA256: digest, Size: size}}, live)
-	if err != nil {
-		return "", err
-	}
-	return results[0], nil
 }
 
 func baiduVerifyKeys(files []BaiduFileDigest) (map[string]int, error) {
@@ -47,7 +40,8 @@ func baiduVerifyKeys(files []BaiduFileDigest) (map[string]int, error) {
 // VerifyBaiduFiles checks up to eight selected local digests against the
 // authorized directory. Both listings must describe the same requested rows;
 // if any selected row changes, no result from that batch remains conclusive.
-func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner string, files []BaiduFileDigest, live func() bool) ([]string, error) {
+// It never alters an attempt journal or enables a write.
+func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner string, files []BaiduFileDigest, live func() bool, pinned func(string, string) bool) ([]string, error) {
 	keys, err := baiduVerifyKeys(files)
 	if err != nil || c.provider != "baidu" || c.openDirectory == nil || live == nil {
 		return nil, ErrInvalid
@@ -61,6 +55,19 @@ func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner string, 
 		reader, ok := r.(*BaiduApprovedCatalog)
 		if !ok || !live() {
 			return ErrScope
+		}
+		checkAccount := func() error {
+			if pinned == nil {
+				return nil
+			}
+			key, err := reader.baiduAccountBinding(ctx, c.baiduDirectoryApp)
+			if err != nil || !live() || !pinned(reader.folder, key) {
+				return ErrBaiduRecoveryAccount
+			}
+			return nil
+		}
+		if err := checkAccount(); err != nil {
+			return err
 		}
 		list := func() ([][]Entry, error) {
 			if ctx.Err() != nil || !live() {
@@ -90,6 +97,9 @@ func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner string, 
 		}
 		after, err := list()
 		if err != nil {
+			return err
+		}
+		if err := checkAccount(); err != nil {
 			return err
 		}
 		if !slices.EqualFunc(before, after, slices.Equal[[]Entry]) {

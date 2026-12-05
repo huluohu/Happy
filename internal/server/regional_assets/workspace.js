@@ -770,7 +770,15 @@
               }
               if(!current()||selected!==selection)return;
               const isBatch=digests.length>1;
-              const response=await(await req(provider,isBatch?"verify-files":"verify-file",isBatch?{files:digests}:digests[0])).json();
+              let response;
+              try {
+                response=await(await req(provider,isBatch?"verify-files":"verify-file",isBatch?{files:digests}:digests[0])).json();
+              } catch(error) {
+                if(!current()||selected!==selection)return;
+                if(error.status!==412)throw error;
+                add(output,"p",t("baiduVerifyAccountUnverified")).dataset.baiduVerifyAccountUnverified="";
+                return;
+              }
               if(!current()||selected!==selection)return;
               const results=isBatch?response.results:[response.result];
               const valid=Array.isArray(results)&&results.length===files.length;

@@ -59,6 +59,8 @@ type BrowserConnection struct {
 	mu               sync.Mutex
 	lease            *browserLease
 	archiveBusy      atomic.Bool
+
+	baiduDirectoryApp string
 }
 
 type browserLease struct {

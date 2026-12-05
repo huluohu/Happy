@@ -3188,23 +3188,41 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					wait(label, func() bool { return js("!!("+x+")") == true })
 					js("(" + x + ").click()")
 				}
-				ctrl("准备目录授权")
-				var authorization string
-				wait("read-only Baidu fresh approval", func() bool {
-					authorization, _ = js(`document.querySelector("#provider-baidu a[target=_blank]")?.href`).(string)
-					return strings.HasPrefix(authorization, "https://pan.baidu.com/")
-				})
-				approval, err := url.Parse(authorization)
-				if err != nil || approval.Host != "pan.baidu.com" {
-					t.Fatal("invalid read-only consent link", err)
+				authorizeVerify := func() {
+					ctrl("准备目录授权")
+					var authorization string
+					wait("read-only Baidu fresh approval", func() bool {
+						authorization, _ = js(`document.querySelector("#provider-baidu a[target=_blank]")?.href`).(string)
+						return strings.HasPrefix(authorization, "https://pan.baidu.com/")
+					})
+					approval, err := url.Parse(authorization)
+					if err != nil || approval.Host != "pan.baidu.com" {
+						t.Fatal("invalid read-only consent link", err)
+					}
+					call("Page.navigate", map[string]any{"url": strings.Replace(peer.URL, "127.0.0.1", "localhost", 1) + "/owned/baidu-dir?" + approval.RawQuery})
+					wait("owned read-only consent", func() bool { return js(`!!document.querySelector("#approve")`) == true })
+					js(`document.querySelector("#approve").click()`)
+					wait("received read-only authorization", func() bool { return js(`document.body.innerText.includes("Authorization was received")`) == true })
+					call("Page.navigate", map[string]any{"url": view.URL + "/cloud-storage"})
+					ctrl("授权后完成连接")
+					ctrl("核对网盘上的同名文件")
 				}
-				call("Page.navigate", map[string]any{"url": strings.Replace(peer.URL, "127.0.0.1", "localhost", 1) + "/owned/baidu-dir?" + approval.RawQuery})
-				wait("owned read-only consent", func() bool { return js(`!!document.querySelector("#approve")`) == true })
-				js(`document.querySelector("#approve").click()`)
-				wait("received read-only authorization", func() bool { return js(`document.body.innerText.includes("Authorization was received")`) == true })
-				call("Page.navigate", map[string]any{"url": view.URL + "/cloud-storage"})
-				ctrl("授权后完成连接")
-				ctrl("核对网盘上的同名文件")
+				presetWrong.Store(true)
+				authorizeVerify()
+				rejectedAt := calls.Load()
+				js(`(()=>{const d=new DataTransfer();d.items.add(new File([` + strconv.Quote(bBytes) + `],"baidu.txt"));
+					const field=document.querySelector("[data-baidu-verify-file-input]");field.files=d.files;
+					field.dispatchEvent(new Event("change",{bubbles:true}));})()`)
+				ctrl("只读核对")
+				wait("wrong original account shown with no verdict", func() bool {
+					return js(`!!document.querySelector("[data-baidu-verify-account-unverified]")&&!document.querySelector("[data-baidu-verify-row]")`) == true
+				})
+				if calls.Load() != rejectedAt+1 || baiduFillWrites.Load() != startWrites {
+					t.Fatal("wrong account reached the directory or produced a write", calls.Load()-rejectedAt)
+				}
+				ctrl("断开连接")
+				presetWrong.Store(false)
+				authorizeVerify()
 				js(`(()=>{const original=window.fetch.bind(window);window.ownedVerifyPayloads=[];
 					window.fetch=(url,init)=>{if(url==="/api/cloud-storage/baidu/verify-file"){
 						const body=JSON.parse(init.body);window.ownedVerifyPayloads.push([Object.keys(body).sort().join(","),body.name,body.size,body.sha256]);
@@ -3272,7 +3290,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				ctrl("断开连接")
 				wait("read-only verifier disappears on disconnect", func() bool { return js(`!document.querySelector("[data-baidu-verify-file-open]")`) == true })
 				beforeLocales = calls.Load()
-				t.Log("Baidu cold read-only verification with fresh consent: owned Chromium distinguished exact match, same-length different bytes, unseen name and changed roster; write routes remained off and no upstream mutation")
+				t.Log("Baidu cold read-only verification with fresh consent: wrong account with same directory refused before listing, original reauthorization accepted; owned Chromium distinguished exact match, same-length different bytes, unseen name and changed roster; write routes remained off and no upstream mutation")
 			}()
 		}
 		reopenedState := enrolledState

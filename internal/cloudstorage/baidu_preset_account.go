@@ -19,6 +19,17 @@ func (s *BaiduScheduledSource) PresetAccount(ctx context.Context) (string, error
 	}
 	call, cancel := browserOperation(ctx, s.lease.ctx)
 	defer cancel()
+	key, err := c.baiduAccountBinding(call, s.c.baiduUpload.app)
+	if err != nil || !s.Active() || !s.c.baiduUploadReady() {
+		return "", ErrScope
+	}
+	return key, nil
+}
+
+func (c *BaiduApprovedCatalog) baiduAccountBinding(call context.Context, app string) (string, error) {
+	if call.Err() != nil || !providerID.MatchString(app) {
+		return "", ErrScope
+	}
 	q := url.Values{"method": {"uinfo"}, "access_token": {c.token}}
 	req, err := http.NewRequestWithContext(call, http.MethodGet, c.base+"/rest/2.0/xpan/nas?"+q.Encode(), nil)
 	if err != nil {
@@ -33,8 +44,8 @@ func (s *BaiduScheduledSource) PresetAccount(ctx context.Context) (string, error
 		Errno *int  `json:"errno"`
 		UK    int64 `json:"uk"`
 	}
-	if err = readJSON(resp, &out); err != nil || out.Errno == nil || *out.Errno != 0 || out.UK <= 0 || !s.Active() || !s.c.baiduUploadReady() {
+	if err = readJSON(resp, &out); err != nil || out.Errno == nil || *out.Errno != 0 || out.UK <= 0 || call.Err() != nil {
 		return "", ErrScope
 	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte("happy-baidu-preset-v1\x00"+s.c.baiduUpload.app+"\x00"+s.folder+"\x00"+strconv.FormatInt(out.UK, 10)))), nil
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("happy-baidu-preset-v1\x00"+app+"\x00"+c.folder+"\x00"+strconv.FormatInt(out.UK, 10)))), nil
 }

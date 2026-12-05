@@ -51,6 +51,10 @@ func TestBaiduPairPresetBoundAndLocalOnly(t *testing.T) {
 	if e != nil || original == nil || original.ID == "" {
 		t.Fatal("save", original, e)
 	}
+	binding, err := g.BaiduRecoveryBinding(ctx, p)
+	if err != nil || !binding.Pinned() || !binding.Matches("/approved", set.Binding) || binding.Matches("/elsewhere", set.Binding) || binding.Matches("/approved", strings.Repeat("e", 64)) {
+		t.Fatalf("read-only recovery binding did not match the saved application/account/directory: %v", err)
+	}
 	got, e := g.BaiduPairPreset(ctx, p, BaiduPresetChange{Action: "read"})
 	if e != nil || got == nil || *got != *original {
 		t.Fatal("read", got, e)

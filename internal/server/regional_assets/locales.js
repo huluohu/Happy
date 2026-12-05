@@ -282,6 +282,13 @@ translations["lzh-Hant"].push("至多八檔，各毋逾 16 MiB，共毋逾 64 Mi
 translations.en.push("Select up to 8 files, at most 16 MiB each and 64 MiB total.");
 translations.fr.push("Sélectionnez 8 fichiers au maximum, 16 Mio chacun et 64 Mio au total.");
 translations.eo.push("Elektu ĝis 8 dosierojn, po maksimume 16 MiB kaj entute 64 MiB.");
+keys.push("baiduVerifyAccountUnverified");
+translations["zh-Hans"].push("未能确认这是原目录配对使用的百度账号。请断开连接，用原账号重新授权后再核对。");
+translations["zh-Hant"].push("無法確認這是原資料夾配對使用的百度帳號。請中斷連線，以原帳號重新授權後再核對。");
+translations["lzh-Hant"].push("未驗其為原配百度之帳。請斷而以原帳復授，再核。");
+translations.en.push("This could not be verified as the Baidu account used for the saved pair. Disconnect and authorize the original account before checking again.");
+translations.fr.push("Le compte Baidu de la paire enregistrée n’a pas pu être confirmé. Déconnectez-vous et autorisez le compte d’origine avant de réessayer.");
+translations.eo.push("Ne eblis konfirmi la Baidu-konton de la konservita paro. Malkonektu kaj rajtigu la originan konton antaŭ reprovi.");
 let locale;
 try { locale = JSON.parse(localStorage.getItem("happy.preferences") || "{}").locale; } catch { /* Use the site default. */ }
 if (!Object.hasOwn(translations,locale)) locale = "zh-Hans";

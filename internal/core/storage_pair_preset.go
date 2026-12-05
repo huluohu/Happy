@@ -169,6 +169,31 @@ func loadStoragePreset(root *os.Root, file, provider, owner, epoch, store string
 }
 
 func (g *Gateway) readStoragePreset(ctx context.Context, p Principal, file, provider string) (*BaiduPairPreset, error) {
+	saved, err := g.readStoragePresetRecord(ctx, p, file, provider)
+	if err != nil || saved.View.ID == "" {
+		return nil, err
+	}
+	return &saved.View, nil
+}
+
+// BaiduRecoveryBinding is private to the server. It exposes neither the
+// provider identity nor its stored hash to clients.
+type BaiduRecoveryBinding struct {
+	id, remote, hash string
+}
+
+func (b BaiduRecoveryBinding) Pinned() bool { return b.id != "" }
+
+func (b BaiduRecoveryBinding) Matches(remote, hash string) bool {
+	return b.Pinned() && b.remote == remote && b.hash == hash
+}
+
+func (g *Gateway) BaiduRecoveryBinding(ctx context.Context, p Principal) (BaiduRecoveryBinding, error) {
+	saved, err := g.readStoragePresetRecord(ctx, p, baiduPairPresetFile, "")
+	return BaiduRecoveryBinding{saved.View.ID, saved.View.Remote, saved.Binding}, err
+}
+
+func (g *Gateway) readStoragePresetRecord(ctx context.Context, p Principal, file, provider string) (baiduPairPresetRecord, error) {
 	bad := func() error { return fail("baidu_preset_unavailable") }
 	// A read merely describes the frozen preference. Use the private enrollment
 	// manifest, not the file-volume write lock or a retained provider session.
@@ -177,39 +202,39 @@ func (g *Gateway) readStoragePreset(ctx context.Context, p Principal, file, prov
 	dir := filepath.Dir(g.path)
 	g.mu.Unlock()
 	if denied {
-		return nil, bad()
+		return baiduPairPresetRecord{}, bad()
 	}
 	root, e := openLocalPrivateInputRoot(dir)
 	if e != nil {
-		return nil, bad()
+		return baiduPairPresetRecord{}, bad()
 	}
 	defer root.Close()
 	raw, e := localRead(root, ownedFolderRegistrationName, 4096)
 	if e != nil {
-		return nil, bad()
+		return baiduPairPresetRecord{}, bad()
 	}
 	defer clear(raw)
 	if raw == nil {
-		return nil, nil
+		return baiduPairPresetRecord{}, nil
 	}
 	var b fb.FolderBinding
 	if json.Unmarshal(raw, &b) != nil {
-		return nil, bad()
+		return baiduPairPresetRecord{}, bad()
 	}
 	expected, e := json.Marshal(b)
 	if e != nil || !bytes.Equal(raw, expected) || b.Owner != p.Actor || b.Epoch != p.IdentityEpoch || b.Store == "" {
-		return nil, bad()
+		return baiduPairPresetRecord{}, bad()
 	}
 	saved, e := loadStoragePreset(root, file, provider, b.Owner, b.Epoch, b.Store)
 	if e != nil || saved.View.ID == "" {
-		return nil, e
+		return baiduPairPresetRecord{}, e
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if ctx.Err() != nil || g.fileInitializationAuthorityLocked(p) != nil {
-		return nil, bad()
+		return baiduPairPresetRecord{}, bad()
 	}
-	return &saved.View, nil
+	return saved, nil
 }
 
 func syncBaiduPresetRoot(root *os.Root) error {

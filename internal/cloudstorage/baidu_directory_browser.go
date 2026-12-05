@@ -30,7 +30,7 @@ func NewBaiduDirectoryBrowser(id, secret, callback, folder string, audited ...ht
 	}
 	cfg := baiduDirectoryConfig{id, secret, callback, folder}
 	return &BrowserConnection{
-		provider: "baidu", folder: folder, clock: time.Now, reader: reader,
+		provider: "baidu", folder: folder, clock: time.Now, reader: reader, baiduDirectoryApp: id,
 		openDirectory: func(ctx context.Context, owner string) (*baiduDirectorySession, error) {
 			return newBaiduDirectorySession(ctx, cfg, owner, tr)
 		},

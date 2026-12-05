@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -9,58 +10,71 @@ import (
 	"happy.local/happy/internal/core"
 )
 
-type regionalBaiduFileVerifier interface {
-	VerifyBaiduFile(context.Context, string, string, string, int, func() bool) (string, error)
-}
-
-func (s *Server) regionalBaiduVerifyFile(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider) {
-	verify, ok := c.(regionalBaiduFileVerifier)
-	state := c.Status(p.Session)
-	if !ok || !state.Directory || !state.Connected {
-		problem(w, 404, "cloud_storage_unavailable")
-		return
-	}
-	var in struct {
-		Name   string `json:"name"`
-		SHA256 string `json:"sha256"`
-		Size   int    `json:"size"`
-	}
-	if !decodeFrontendTLS(w, r, &in) {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-	defer cancel()
-	result, e := verify.VerifyBaiduFile(ctx, p.Session, in.Name, in.SHA256, in.Size, func() bool {
-		return s.runningBuildAuthority(r, p) == http.StatusOK
-	})
-	if s.regionalAfterProvider(w, r, p, e) {
-		write(w, http.StatusOK, map[string]string{"result": result})
-	}
-}
-
 type regionalBaiduFilesVerifier interface {
-	VerifyBaiduFiles(context.Context, string, []cloudstorage.BaiduFileDigest, func() bool) ([]string, error)
+	VerifyBaiduFiles(context.Context, string, []cloudstorage.BaiduFileDigest, func() bool, func(string, string) bool) ([]string, error)
 }
 
-func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider) {
+func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider, batch bool) {
 	verify, ok := c.(regionalBaiduFilesVerifier)
 	state := c.Status(p.Session)
 	if !ok || !state.Directory || !state.Connected {
 		problem(w, 404, "cloud_storage_unavailable")
 		return
 	}
-	var in struct {
-		Files []cloudstorage.BaiduFileDigest `json:"files"`
+	timeout := 45 * time.Second
+	var files []cloudstorage.BaiduFileDigest
+	if batch {
+		timeout *= 2
+		var in struct {
+			Files []cloudstorage.BaiduFileDigest `json:"files"`
+		}
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		files = in.Files
+	} else {
+		var file cloudstorage.BaiduFileDigest
+		if !decodeFrontendTLS(w, r, &file) {
+			return
+		}
+		files = []cloudstorage.BaiduFileDigest{file}
 	}
-	if !decodeFrontendTLS(w, r, &in) {
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	binding, err := s.gateway.BaiduRecoveryBinding(ctx, p)
+	refuseAccount := func() {
+		if status := s.runningBuildAuthority(r, p); status != 200 {
+			problem(w, status, "cloud_storage_owner_required")
+			return
+		}
+		problem(w, http.StatusPreconditionFailed, "baidu_recovery_account_unverified")
+	}
+	if err != nil {
+		refuseAccount()
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
-	defer cancel()
-	results, err := verify.VerifyBaiduFiles(ctx, p.Session, in.Files, func() bool {
+	var pinned func(string, string) bool
+	if binding.Pinned() {
+		pinned = binding.Matches
+	}
+	results, err := verify.VerifyBaiduFiles(ctx, p.Session, files, func() bool {
 		return s.runningBuildAuthority(r, p) == http.StatusOK
-	})
-	if s.regionalAfterProvider(w, r, p, err) {
+	}, pinned)
+	if errors.Is(err, cloudstorage.ErrBaiduRecoveryAccount) {
+		refuseAccount()
+		return
+	}
+	if !s.regionalAfterProvider(w, r, p, err) {
+		return
+	}
+	latest, err := s.gateway.BaiduRecoveryBinding(ctx, p)
+	if err != nil || latest != binding {
+		refuseAccount()
+		return
+	}
+	if batch {
 		write(w, http.StatusOK, map[string][]string{"results": results})
+	} else {
+		write(w, http.StatusOK, map[string]string{"result": results[0]})
 	}
 }
