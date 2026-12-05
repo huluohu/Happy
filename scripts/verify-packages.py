@@ -1,35 +1,135 @@
 #!/usr/bin/env python3
-"""Validate generated candidate archives; never treats a checksum as scan approval."""
+"""Verify exact candidate artifacts; integrity never claims scan/native approval."""
 import hashlib
+import importlib.util
 import json
+import pathlib
+import re
 import sys
 import tarfile
-from pathlib import Path
+import tempfile
 
-root = Path('bin/packages')
-version = sys.argv[1]
-expected_go = 'go' + Path('.go-version').read_text().strip()
-archives = sorted(root.glob('happy-' + version + '-*.tar.gz'))
-assert len(archives) == 4, 'Expected four Linux/macOS candidates'
-for path in archives:
+sys.dont_write_bytecode = True
+import web_build_sbom
+
+SPEC = importlib.util.spec_from_file_location('native_packages', pathlib.Path(__file__).with_name('native-packages.py'))
+build = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(build)
+require = build.require
+
+
+def verify_checksums(packages, names):
+    entries = {}
+    for line in (packages / 'SHA256SUMS').read_text().splitlines():
+        parts = line.split('  ')
+        require(len(parts) == 2 and bool(build.HASH.fullmatch(parts[0])), 'Invalid checksum line')
+        checksum, name = parts
+        require(name in names and name not in entries, 'Unexpected or duplicate checksum entry')
+        entries[name] = checksum
+    require(set(entries) == set(names), 'Missing checksum entry')
+    for name in names:
+        require(build.digest(packages / name) == entries[name], 'Archive checksum differs: ' + name)
+    return entries
+
+
+def verify_legacy(path):
+    expected_go = 'go' + (build.ROOT / '.go-version').read_text().strip()
+    prefix = path.name.removesuffix('.tar.gz') + '/'
     with tarfile.open(path) as archive:
         members = archive.getmembers()
-        assert not any(Path(m.name).name.startswith('._') for m in members), 'AppleDouble metadata must not enter artifacts'
-        assert all(not Path(m.name).is_absolute() and '..' not in Path(m.name).parts for m in members), 'Unsafe archive path'
-        files = {Path(m.name).name: m for m in members if m.isfile()}
-        packaged_paths = {m.name for m in members if m.isfile()}
-        for name in ('rollback.md', 'local-identity.md', 'password-policy.md'):
-            assert path.name.removesuffix('.tar.gz') + '/' + name not in packaged_paths, 'Stale legacy root documentation: ' + name
-        for name in ('rollback.md', 'local-identity.md', 'password-policy.md'):
-            assert path.name.removesuffix('.tar.gz') + '/docs/' + name in packaged_paths, 'Missing relative documentation path: docs/' + name
-        for name in ('happy', 'README.md', 'rollback.md', 'local-identity.md', 'password-policy.md', 'core.cdx.json', 'web.cdx.json', 'Vue-MIT.txt', 'ip2region-MIT.md', 'go-x-crypto-LICENSE.md', 'go-x-text-LICENSE.md', 'go-x-sys-LICENSE.md'):
-            assert name in files, 'Missing ' + name
-        core = json.loads(archive.extractfile(files['core.cdx.json']).read().decode('utf-8'))
-        web = json.loads(archive.extractfile(files['web.cdx.json']).read().decode('utf-8'))
-        assert any(c.get('name') == 'github.com/lionsoul2014/ip2region/binding/golang' and c.get('version') == 'v0.0.0-20261028042204-6a276cc7c4f9' for c in core['components']), 'Missing pinned XDB dependency'
-        assert core['bomFormat'] == web['bomFormat'] == 'CycloneDX'
-        assert any(c.get('version') == expected_go for c in core['components']), 'Wrong compiler in binary inventory'
-for line in (root / 'SHA256SUMS').read_text().splitlines():
-    digest, name = line.split('  ')
-    assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest, name
-print('Four archives: paths, no metadata, required files, pinned compiler/core+web SBOM and checksums verified')
+        seen = set()
+        files = {}
+        for member in members:
+            name = member.name
+            require(name not in seen, 'Duplicate legacy archive member')
+            seen.add(name)
+            require(name == prefix[:-1] or name.startswith(prefix), 'Wrong legacy root path')
+            require(not pathlib.PurePosixPath(name).is_absolute() and '..' not in pathlib.PurePosixPath(name).parts, 'Unsafe legacy archive path')
+            require(not any(p.startswith('._') or p == '.DS_Store' for p in pathlib.PurePosixPath(name).parts), 'Archive metadata forbidden')
+            require(member.isfile() or member.isdir(), 'Legacy archive special/link member')
+            if member.isfile():
+                files[name[len(prefix):]] = member
+        for name in ['rollback.md', 'local-identity.md', 'password-policy.md']:
+            require(name not in files and 'docs/' + name in files, 'Legacy relative documentation path changed')
+        required = ['happy', 'README.md', 'THIRD_PARTY_NOTICES.md', 'docs/rollback.md', 'docs/local-identity.md', 'docs/password-policy.md', 'core.cdx.json', 'web.cdx.json',
+                    'licenses/Vue-MIT.txt', 'licenses/ip2region-MIT.md', 'licenses/go-x-crypto-LICENSE.md', 'licenses/go-x-text-LICENSE.md', 'licenses/go-x-sys-LICENSE.md']
+        require(all(name in files for name in required), 'Missing legacy payload')
+        for name in ['core.cdx.json', 'web.cdx.json']:
+            require(files[name].size <= 16 << 20, 'SBOM too large')
+        core = json.load(archive.extractfile(files['core.cdx.json']))
+        raw_web = archive.extractfile(files['web.cdx.json']).read()
+        web = web_build_sbom.read_json(raw_web)
+        require(core.get('bomFormat') == 'CycloneDX', 'Expected core CycloneDX SBOM')
+        web_build_sbom.validate(web, (build.ROOT / 'web/package-lock.json').read_bytes())
+        require(raw_web == web_build_sbom.render(web).encode(), 'Noncanonical frontend build SBOM')
+        require(any(c.get('name') == 'github.com/lionsoul2014/ip2region/binding/golang' and c.get('version') == 'v0.0.0-20261028042204-6a276cc7c4f9' for c in core['components']), 'Missing pinned XDB dependency')
+        require(any(c.get('version') == expected_go for c in core['components']), 'Wrong compiler in product SBOM')
+        hashes = {}
+        for name, member in files.items():
+            h = hashlib.sha256()
+            with archive.extractfile(member) as f:
+                for chunk in iter(lambda: f.read(1 << 20), b''):
+                    h.update(chunk)
+            hashes[name] = h.hexdigest()
+        for name in build.OPERATOR_GUIDES:
+            require(name in hashes, 'Missing operator guide: ' + name)
+            require(hashes[name] == build.digest(build.ROOT / name), 'Stale operator guide: ' + name)
+        return hashes
+
+
+def verify_native(root, version, arch, source, legacy_hashes):
+    packages = root / 'bin/packages'
+    path = packages / ('happy-native-' + version + '-linux-' + arch + '.tar.gz')
+    inventory_path = build.evidence_dir(root, version) / (arch + '-inventory.json')
+    actual_inventory = build.closed_json(inventory_path)
+    expected_inventory = build.inventory(root, version, arch, source)
+    require(actual_inventory == expected_inventory, 'Native inventory source/binary/payload/evidence differs')
+    require(actual_inventory['predecessors'] == [] and actual_inventory['compatibilityFiles'] == [], 'Actual Linux compatibility is unavailable; relation must be empty')
+    require(build.digest(path) and path.stat().st_size <= 1 << 30, 'Native compressed archive limit')
+    # Rebuild only the archive from its exact existing binaries. The CLI performs
+    # strict inventory/ELF/manifest/evidence validation plus strict output readback.
+    # Equality also proves the original archive has those exact verified bytes.
+    with tempfile.TemporaryDirectory(prefix='native-reverify-') as temporary:
+        rebuilt = pathlib.Path(temporary) / 'bundle.tar.gz'
+        build.build_bundle(inventory_path, source, rebuilt)
+        require(build.digest(rebuilt) == build.digest(path), 'Native bundle is not deterministic from its exact verified inventory')
+    with tarfile.open(path) as archive:
+        members = archive.getmembers()
+        require(len(members) <= 4096 and all(m.isfile() for m in members), 'Native member budget/type')
+        require([m.name for m in members] == sorted(set(m.name for m in members)), 'Native output must be canonical sorted unique members')
+        manifests = [m for m in members if m.name == 'manifest.json']
+        require(len(manifests) == 1 and manifests[0].size <= 256 << 10, 'Native manifest bounds')
+        raw = archive.extractfile(manifests[0]).read()
+        manifest = json.loads(raw)
+        require(manifest['sourceCommit'] == source['sourceCommit'] and manifest['sourceTree'] == source['sourceTree'], 'Native manifest source differs')
+        require(manifest['releaseId'] == 'candidate-' + source['sourceCommit'] and manifest['releaseSequence'] == 1, 'Native local candidate identity differs')
+        require(manifest['upgradeFrom'] == [], 'Unproven release upgrade relation')
+        records = {entry['path']: entry for entry in manifest['files']}
+        require(records['happy']['sha256'] == legacy_hashes['happy'] == actual_inventory['product']['sha256'], 'Native product differs from exact legacy binary')
+        for name, checksum in legacy_hashes.items():
+            require(name in records and records[name]['sha256'] == checksum, 'Native payload differs from legacy payload: ' + name)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def main():
+    version = sys.argv[1]
+    root = pathlib.Path.cwd()
+    legacy, native = build.archive_names(version)
+    packages = root / 'bin/packages'
+    require(all((packages / name).is_file() and not (packages / name).is_symlink() for name in legacy + native), 'Expected four legacy archives and two native bundles')
+    verify_checksums(packages, legacy + native)
+    source = build.source_identity(root)
+    for name in legacy:
+        hashes = verify_legacy(packages / name)
+        if name.endswith('-linux-amd64.tar.gz') or name.endswith('-linux-arm64.tar.gz'):
+            arch = 'amd64' if name.endswith('-amd64.tar.gz') else 'arm64'
+            verify_native(root, version, arch, source, hashes)
+    require(build.source_identity(root) == source, 'Source changed during package verification')
+    print('Four unchanged legacy layouts plus two native bundles: exact current checksums, inventory/build evidence, shared product bytes and deterministic strict bundles verified. Native lifecycle NOT RUN.')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, tarfile.TarError) as error:
+        raise SystemExit(str(error))

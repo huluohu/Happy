@@ -1,6 +1,68 @@
+> 2026-11-17 最新状态入口：[完整 27 项交付关键路径](delivery-critical-path-20261117.md)。当前为 **0 完成 / 20 部分实现 / 6 计划 / 1 冻结**，不是完整交付。下文保留较早阶段的计划、验收要求和历史证据，不作为本轮实现状态；FTPS、Passkey及四模块统一界面的新结果和未验收限制以最新入口为准。
+
+**历史阶段文档，非当前状态入口。** 当前27模块功能、技术、已实现／剩余与精确源码质量结果统一见[当前项目进度与质量](current-status.md)。以下所有“当前”“本次”“最新”“下一步”、旧计数、schema／原生包装上限以及 Mac／SSD／串行或暂停要求，均只描述各自所列日期和源码，不是2026-11-14的实现结论或新执行指令。原始测试、平台事实、数量和证据链接保留，不移作本轮新结果；旧18上限不改写成未经验证的20升级承诺。
+
+<a id="happy-完整验收与剩余范围"></a>
+
+# Happy 完整验收与剩余范围历史记录
+
+<a id="当前验收基线--2026-11-09"></a>
+
+## 历史验收基线 · 2026-11-09
+
+**完整验收 0 项，部分实现 10 项，计划中 16 项，另有 1 项 STUN 实验代码冻结。** 不计算总完成百分比；原生 Linux 为横切交付能力，不另增第 28 项。
+
+实际受测／构建源码为 `1f720fa8de0cc3652d149ad433387ab53de62a2e`，源码树 `de12357e83c9f886f81626318d9331e68c105f17`，检查及打包期间工作区均 clean。产品修正源码929fb14经独立复审批准，1f720fa仅记录该结论；后续证据／文档提交不替换上述二进制身份。首次 a77b575 完整门禁真实失败及其 RED/GREEN 已保留，未掩盖为一次全绿。
+
+修正后完整 `scripts/check.sh` 一次通过（1838.108 秒），含访客11项、管理前端323项、全部产品 Go 静态与竞态检查、8项合成打包回归，以及原生适配器普通676项／196顶层、竞态676项／196顶层（均0失败／0跳过）。保留20分钟Go及45分钟CI门限，没有额外重复原生总门禁。独立 trimpath 产品构建、六目标18个仅编译产物、实际四个传统包加两个原生包及严格校验／确定性原生归档重建均通过。包版本为 `controlled-wol-20261109-1f720fa`；两个原生包逐字节复用对应 Linux 传统包中的产品二进制。
+
+最终 Go 来源重新构建实际 Gateway／Server 浏览器夹具后，10组流程、六语言×四主题24种组合通过：桌面1440×1000、窄屏390×720，144个内容几何样本均无导航遮挡，另有24个头部位置样本。保存／编辑／停用零发送、显式刷新、预览取消与键盘焦点、一次批准发送、重复点击、丢失响应、显式对账、unknown读取→确认→新预览、退出重登只读恢复、延迟导航与旧名称／同MAC历史均有受限实测。六个发送场景总计六个独立比对的102字节数据报，每次均观察500毫秒无第二包。逻辑192.168.44.3:7或:9仅由构造器合成适配器映射到自有127.0.0.1临时接收器，不是网卡／LAN／设备唤醒证据，未调用生产Interfaces。
+
+最终来源 Premium 严格静态审计0问题；最终 Go 漏洞扫描0可达、0导入包问题，但保留未导入OpenPGP的模块级公告GO-2026-5932，不称全部公告为零。actionlint及npm审计复用a77b575上的已执行结果，已逐字节核验工作流、依赖清单和4064个已安装前端文件完全不变，未谎称重新执行；npm报告0漏洞。832.04kB构建块警告保留，未通过改阈值或改代码掩盖。
+
+WoL因此只从计划中调整为部分实现。真实网卡选择／LAN广播／硬件唤醒、实际Linux安装／权限／终端初始化／服务启停／开机启动及新旧升级兼容均未运行（NOT RUN）。原生声明准确支持1–12/16/17/18，写上限18，CLI profile仍为happy-060bf561-v1；`upgradeFrom`为空，历史unknown即使已确认也仍阻止升级，不宣称支持未来19。严格业务HTTPS浏览器、原生AX／屏幕阅读器、原生弹出菜单、IME、真实浏览器缩放、触摸／真实设备、专业翻译及其他既有资格缺口继续保留。文件浏览器设计在另一个独立工作区，不合并、不计实现；M25仍计划中。
+
+| 编号 | 模块 | 状态 | 技术／协议（区分实际与拟采用） | 已做 | 剩余 | 验证界限 |
+|---|---|---|---|---|---|---|
+| M01 | 动态域名 DDNS | 部分实现 | 已用：Go 标准库 HTTP、地址解析、JSON、A／AAAA 字段、独立回环模拟接口、统一审批和持久回执、Vue 与 TypeScript；拟用：真实提供商 HTTPS 接口，具体开发包待选 | 被动配置、单次模拟更新预览与审批、原回执和独立记录核验、未知结果及重启保护、六语管理界面 | 真实提供商与凭据托管、地址来源、自动更新、更多记录、有效期与限额、重试回调及互操作 | Mac 隔离回环接口、浏览器及竞态测试已过；不是公共 DNS 或真实提供商验收 |
+| M02 | Web 服务与反向代理 | 部分实现 | 已用：Go HTTP／反代、HTTP/1.1、WS／WSS、TLS／SNI、X.509、短期 AES-GCM 材料、受控 DNS 的 A／AAAA／CNAME／SOA 与有界 TCP 回退、国际化域名、私有静态快照、HTTP Basic 基础认证与独立业务会话、配置格式版本 17；生产托管及 HTTP/2、HTTP/3 待完成 | 精确域名与单层通配、同监听多规则和路径匹配、来源与管理面隔离、固定跳转与路径变量、公开响应头和受限跨域策略、实际前端 HTTPS／WSS；原生 IPv6 后端及显式双栈 DNS 绑定审批与变化撤权；2–4 个后端的仅主目标、优先级及健康轮询选择、HEAD 探活、逐成员诊断，不作透明重放且已建立流不迁移；静态索引、目录、单页应用回落、缓存与范围请求；每服务 1–8 组仅存内存的业务凭据、整组替换、独立访客退出与重启锁定；访客六语四主题、受限原路径与原始查询返回；可选普通 HTTP 有界长传输、取消撤权、未知保存关闭保护及原回执核对 | 生产密钥托管与恢复、完整域名／默认路由／跳转／静态导入与专家字段、IPv6 前端与来源配置、更广 DNS 和多目标互操作、完整业务认证资格、HTTP/2 与 HTTP/3、性能及全平台验收 | 多目标、认证／静态、访客返回、长传输及多用户专项有分层程序／管理 HTTP 浏览器证据；当前源码完整门禁通过。严格业务 HTTPS 浏览器及其目标返回、到期、重复提交、多标签会话隔离未验；浏览器断响应两例仍为有限资格。纯内核最终尾部持续阻塞 5 秒未证明，不等于无限流、完整双工或客户端签收。见下方证据索引 |
+| M03 | 端口转发 | 部分实现 | 已用：Go TCP／UDP、连接与会话预算、每服务私网 IPv4 和来源网段审批、可选宿主回环固定 TCP 适配；IPv6 与跨栈待扩展 | 回环与受控私网转发、隔离、空闲回收、资源上限、停用和故障恢复 | IPv6／跨栈、端口范围、完整访问控制与统计、更大合法 UDP 报文、通用 UDP 宿主发布及原生平台验收 | Mac 回环、ARM64 原生容器和 AMD64 模拟容器私网 TCP／UDP 已测；8 KiB 为阶段边界，不是最终规格 |
+| M04 | STUN | 实验代码冻结（未完整验收） | 已用：Go UDP、受限 STUN 绑定请求编解码与事务、超时取消、类型化审批和 Vue 界面；其他协议能力待做 | 保留至 4c717a7 的实验提交；最终未提交测试、浏览器与证据检查点另行暂存备份 | 外部服务器、保活、映射变化、真实网络地址转换与完整生命周期；本模块实验代码仍冻结 | 只有此前隔离回环子集证据；见[冻结记录](PAUSED-M04-2026-11-01.md)，不声称真实网络地址转换通过 |
+| M05 | SSL／ACME 证书 | 部分实现 | 已用：Go 1.27.3 的 X.509／PEM／DER、SHA-256、私有版本化 JSON、审批网关、Vue 与 TypeScript、浏览器加密接口和短期下载；拟用：ACME 与持久私钥托管，具体组件待选 | 公开 PEM 与单张 DER 导入、库存、检查、停用、重启与历史恢复、指纹绑定导出及导入前检查；拒绝私钥混入公开库存；短期受保护配对、实际前端 TLS／SNI／混合协议与跳转子流程；合成受信根下真实 Go TLS 认证与返回回归 | 持久受保护私钥托管与恢复、PKCS7／PFX／路径导入、自动签发续期、部署、信任与撤销 | 公开证书接口、真实管理界面、竞态与模糊测试，以及合成短期材料的实际 TLS 已验；不等于严格业务 HTTPS 浏览器、用户私钥或生产部署资格 |
+| M06 | 计划任务 | 部分实现 | 已用：Go 定时器、内嵌时区、可取消上下文、独立私有原子 JSON、逐次配置审批与限时只读授权；拟用的 cron 组件未选定 | 内置服务状态快照；UTC 间隔与 IANA 每日计划、夏令时及错过处理、并发与超时、停用重启、运行记录及六语四主题界面 | cron／事件、其他受控任务、写动作逐次批准、重试补偿、删除归档、容量与多平台资格 | 完整竞态、十轮专项、真实十秒调度与浏览器偏好检查通过；不执行通用命令或无限制 Shell，非完整调度模块 |
+| M07 | 第三方认证 | 计划中 | 拟用：按提供商核实 OAuth 2.0／OpenID Connect、HTTPS 会话及相关开发包 | 已有本机管理登录与独立业务基础认证／会话，但不计为第三方认证实现 | 提供商接入、会话、退出、异常恢复与互操作 | 尚无第三方提供商认证运行证据 |
+| M08 | 日志中心 | 部分实现 | 已用：Go 白名单 HTTP 处理链、异步有界队列、独立原子 JSON 快照与保留轮转、对象授权、AES-GCM 游标及审计导出 | 默认关闭的审批采集、分页、服务／方法／状态／时间过滤、敏感字段省略、错误及中断回执、六语四主题界面；当前已载入且保留的授权作业每页20条；本地服务／状态精确筛选与ID字面前缀搜索为纯模型已测候选，挂载资格待补，容量与归档边界不变 | 全类型及第三方原始日志、归档索引与容量扩展、更多导出格式、完整账户、已载入作业筛选的挂载／浏览器资格、服务器规模／归档搜索和原生平台资格 | 定向与完整竞态、十轮专项、真实流式／WS／重启、浏览器及隔离容器证据保留；非完整日志中心 |
+| M09 | IP 地址库 | 部分实现 | 已用：固定版本的官方 ip2region Go XDB 绑定、防御性索引校验、受限文件根、SHA-256、版本化 JSON、每地址族顺位和审批恢复网关；其他解析器待选 | IPv4／IPv6 合成标准 XDB 导入校验、版本化查询、空结果回落与停用轨迹、绑定审批的单库历史恢复、对象权限及真实界面 | 其他格式、数据来源与许可核验、自动更新、留存清理、日志与规则联动、大库性能及原生多平台 | Mac 界面／接口／重启、恶意文件、故障、竞态和模糊测试已测；无真实地理数据全兼容结论，Windows 导入不可用 |
+| M10 | 图标库 | 部分实现 | 已用：独立 Go 图标目录、保守被动 SVG 子集、PNG／JPEG 校验后统一重编码为 PNG、哈希寻址、私有 HTTP 接口与原子快照、Vue 与 TypeScript；不远程抓取资源 | 24 个只读内置图标；本地搜索与分类过滤；自定义导入、预览审批、查看、名称标签编辑、软删除与恢复；最多 64 个自定义记录、单件 128 KiB；身份隔离、脏草稿处理和原未知回执只读核对 | 更广格式及容量、完整跨平台运行和模块验收；原生文件选择、弹出菜单、输入法、屏幕阅读器与专业语言资格仍待 | 源码／竞态／实际组件测试及首里程碑真实浏览器导入、渲染、编辑、回收站、恢复、身份切换与六语四主题窄屏子集已过；不是仅品牌 SVG，也不冒称完整图标库验收 |
+| M11 | 嵌入式管理界面 | 部分实现 | 已用：Vue 3、TypeScript、Vite、Go 内嵌资源、HTTP／JSON 接口、CSS 语义令牌；访客端为服务端 HTML 与原生表单，无需常驻 Node 或 Electron | 真实管理登录、账户菜单与会话入口、预览审批及精确回执、四主题六语和品牌精灵球；已接后端池、图标、静态、受控WoL与 1–8 组业务凭据编辑；访客登录、继续、退出、偏好与原位置返回页面 | 全模块界面、完整账户与角色权限管理、全面辅助技术／专业语言／真实设备验收；真实浏览器缩放、往返缓存、密码管理器与脚本加载失败注入仍待 | 当前访客前端 11 项与管理前端 323 项通过；新增WoL真实管理浏览器10组／24偏好组合、144窄屏内容遮挡样本及键盘焦点检查；既有管理 HTTP 浏览器与访客页面呈现证据保留来源标签。静态审计、模拟页面和管理浏览器不替代严格业务 HTTPS 认证、原生输入法或完整无障碍资格 |
+| M12 | 存储管理 | 计划中 | 拟用：Go 受限路径与卷接口、各平台文件系统和挂载适配；驱动及成熟组件待选 | 未实现 | 挂载、路径与凭据权限、容量和重连 | 尚无实现或运行验收 |
+| M13 | FTP | 计划中 | 拟用：FTP／FTPS、TLS、主动与被动数据通道；成熟服务端组件和隔离方式待选 | 未实现 | 服务、主被动传输、认证及隔离 | 尚无实现或运行验收 |
+| M14 | WebDAV | 计划中 | 拟用：HTTP(S) 上的 WebDAV、认证、锁和流式文件接口；成熟组件待选 | 未实现 | 读写、锁、认证、大文件及互操作 | 尚无实现或运行验收 |
+| M15 | 网络唤醒 | 部分实现 | 已用：Go IPv4 UDP 102字节魔术包、纯策略校验及Linux／Darwin适配、类型化审批、耐久意图与单次幂等、条件Schema18、Vue／TypeScript；实际平台网卡与硬件资格待完成 | 被动配置新增／编辑／停用与保存零发送；显式接口刷新、owner会话绑定预览／批准、精确结果、取消及重复点击保护；未知结果显式读取／确认／新预览、丢失响应与只读恢复；最终实际管理浏览器六语四主题及构造器合成回环102字节证据 | 真实网卡／广播／设备唤醒验证、更多平台和网络互操作、远程角色、设备状态及事件集成、完整模块验收；删除／归档和未知历史恢复策略须另行设计 | 纯策略、生产Darwin自有回环和合成适配器浏览器分层记录；生产Interfaces未调用、无LAN或硬件动作，不把socket accepted视为设备在线；历史unknown继续阻止原生升级 |
+| M16 | Web 终端 | 计划中 | 拟用：WebSocket、PTY／ConPTY 平台适配及隔离工作进程；终端组件待选 | 未实现，未开放无限制 Shell | 隔离会话、固定权限、生命周期及审计 | 尚无终端运行证据 |
+| M17 | 通行密钥 Passkey | 计划中 | 拟用：WebAuthn／FIDO2、浏览器凭据接口与安全上下文；服务端组件待选 | 未实现 | 注册认证、设备、恢复及域名迁移 | 尚无实现或运行验收 |
+| M18 | LuckyID 对应能力 | 计划中 | 拟用：自有身份与设备授权、HTTPS 接口；具体协议待核实公开行为 | 未实现，未承诺专有账号兼容 | 自有身份、跨设备能力、公开行为对齐及互操作差距 | 无私有账号兼容证据 |
+| M19 | Web 应用防火墙 | 计划中 | 拟用：Coraza 成熟组件与版本化规则；版本和嵌入／隔离方式待验证 | 未实现 | 规则版本、检测阻断、例外、资源预算及回滚 | 尚无实现或运行验收 |
+| M20 | gRPC 反向代理 | 计划中 | 拟用：gRPC、HTTP/2、Protobuf、流式转发与 TLS；Go 适配组件待选 | 未实现 | 路由、流式、截止时间、请求头和载荷验证 | 尚无实现或运行验收 |
+| M21 | DLNA | 计划中 | 拟用：DLNA／UPnP、SSDP 发现、HTTP 媒体传输；成熟组件及索引方案待选 | 未实现 | 发现、索引、组播及客户端互操作 | 尚无实现或运行验收 |
+| M22 | Cloudflare Tunnel | 计划中 | 拟用：官方 cloudflared 连接器的受管生命周期与 Go 适配；版本、隔离及账号授权待验证 | 未实现 | 官方组件集成、认证、配置、健康及账号限制 | 尚无实现或运行验收 |
+| M23 | FRP | 计划中 | 拟用：成熟 frp 组件、客户端／服务端／访问者协议与 TLS；版本和进程适配待选 | 未实现 | 受管进程、认证、TLS、重连及互操作 | 尚无实现或运行验收 |
+| M24 | SMB | 计划中 | 拟用：SMB 2／3、成熟平台组件、受限访问控制及文件锁适配；组件待选 | 未实现 | 平台集成、访问控制、文件锁、用户映射及互操作 | 尚无实现或运行验收 |
+| M25 | 文件浏览器 | 计划中 | 拟用：Go 受限文件接口、统一 Vue 界面及流式传输；是否复用成熟后端待选 | 独立设计已审，未合并或实现，不计设计完成信用 | 浏览搜索、上传下载、重命名／移动／分享、权限及可恢复删除 | 尚无实现或运行验收 |
+| M26 | Rclone | 计划中 | 拟用：rclone 成熟组件、命令行或受限远程控制接口、各存储后端协议；版本和调用方式待选 | 未实现 | 后端、复制同步、挂载、进度、加密过滤及凭据保护 | 尚无实现或运行验收 |
+| M27 | Docker 受控管理 | 计划中 | 拟用：Docker Engine 接口、Compose 适配及 Go 受限操作代理；开发包与版本待选 | 产品未开放管理套接字或容器管理 | 受控代理、容器／镜像／网络／卷／Compose、终端日志及导入导出 | 开发中用 Docker 运行 Happy 不算本模块实现，不直通无限制管理套接字 |
+
+本表之外的账户、AI／MCP、专家字段、平台和其他完整范围承诺仍有效；公开参考文档不替代精确版本／构建／OS的逐字段基线。没有使用Lucky源码。当前GUI子流程的接受不意味着外部AI／MCP写操作可用。
+
+[本轮证据](evidence/mac-rebuild-20261107/controlled-wol/README.md)
+
+## 历史验收记录（以下旧计数、暂停要求与未实现表述不是当前矩阵）
+
 # Full-scope acceptance ledger
 
-## 最新串行检查点：M02 受控 IPv6 后端与 DNS · 2026-11-02
+<a id="最新串行检查点m02-受控-ipv6-后端与-dns--2026-11-02"></a>
+
+## 历史串行检查点：M02 受控 IPv6 后端与 DNS · 2026-11-02
 
 运行源码 aafa1f2；本轮仅 M02，其他模块暂停。旧乱序 CNAME Minor 已由真实乱序内联/跨报文唯一链专项闭合。原生 ::1 / 显式 fd00::/8 私网目标、IPv6解析器、纯AAAA与显式双栈、完整地址集绑定、确定性所选地址及原Host验证TLS贯通GUI预览/审批/启用/失败说明/停用恢复/重启锁定。连接失败不自动换族；集合或别名变化撤销，映射/作用域/链路本地/特殊及未批准地址拒绝。IPv6仅本轮后端，前端监听/来源管理面仍IPv4；更广IPv6配置仍在完整M02范围，未假称完成。
 
@@ -22,7 +84,7 @@ Baseline: [official build variants](https://lucky666.cn/docs/build-variants/), c
 | M05 | SSL/ACME | Partial: approved public PEM/strict single-DER normalized inventory/import/read/disable/restart/historical restore, snapshot-bound public export/pre-import inspection and actual UI; trust/deployment unverified | Internal synthetic stages and actual short-term protected-source/frontend HTTPS/WSS GUI lifecycle now tested (evidence/m02-frontend-tls); persistent production custody, PKCS7/PFX/controlled path, validation methods, renewal, deployment, old valid cert protection |
 | M06 | Scheduler | Partial: actual read-only service_status builtin, disabled default, interval/IANA daily+DST, approved expiring grant, claim-before-dispatch, missed/overlap/quota/timeout/cancel/close/restart+scoped API/GUI | cron/events, additional controlled task types, per-run sensitive approvals, retries/compensation, deletion/archive/scaling/native platform qualification; no shell or fake production task type |
 | M07 | Third-party authentication | Not implemented | Provider-specific flow, sessions, logout, error recovery |
-| M08 | Log center | Partial: scoped audit pages/export plus opt-in actual Web access metadata, approved retention/capacity compaction, nonblocking queue, scoped stable filtering/pages and fault/restart recovery through actual API/GUI; sensitive request material omitted at capture | Archive/indexed search/capacity expansion, additional export formats, raw third-party logs, full account/RBAC/job-list paging, native platform qualification remain pending; Windows access custody fail-closed |
+| M08 | Log center | Partial: scoped audit pages/export and 20-row client paging of all currently loaded authorized retained jobs; local exact service/status filtering and literal ID-prefix search are a pure-model-tested candidate with mounted qualification pending, plus opt-in actual Web access metadata, approved retention/capacity compaction, nonblocking queue, scoped stable filtering/pages and fault/restart recovery through actual API/GUI; sensitive request material omitted at capture | Archive/indexed search/capacity expansion, additional export formats, raw third-party logs, full account/RBAC, mounted/browser qualification of loaded-job filters, server-scale/archival search and history, native platform qualification remain pending; Windows access custody fail-closed |
 | M09 | IP address database | Partial: defensive pinned XDB import, scoped version/hash lookup, approved per-family order/empty-only fallback/trace, same-object historical restore preserving unrelated config, actual API/UI/native restart and fault/race/fuzz evidence | All other formats/licenses, provenance verification/updates, retention/GC, log/Web/rule integration, large-data and native-platform qualification |
 | M10 | Icon library | Partial: approved brand SVG mapping | Search/import/validation and full icon management |
 | M11 | Embedded management UI | Partial: real auth/API/service config, six keyed locales, four themes, brand/orb | Full module fields, robust session/RBAC administration, all accessibility/locale states |
@@ -60,7 +122,7 @@ For **each M01–M27**, external MCP writes and AI writes are **unavailable** un
 
 Working: local token credential (0600), expiring HttpOnly SameSite cookie, strict host/origin/JSON/body limits, owner/viewer core checks, preview/approval version/session/expiry, actor-scoped idempotency with durable original-plan retry, exclusive state lock on macOS/Linux/FreeBSD, cross-compiled Windows no-sharing handle adapter (runtime unverified), fsynced atomic state, schema1→2 backup/migration, config snapshots, pending-before-apply persistence, unknown recovery + audit, failed runtime convergence visible.
 
-Limits: already-enrolled identity username/password login and actual owner/viewer menu are tested only with isolated synthetic stores; typed profile/access/credential/scope/session management and custody-checked local first initialization/intact-owner recovery are implemented in the account feature branch; protected browser credential submission and full account/RBAC/platform qualification remain open; no hardened HTTPS/Passkey/vault; immutable audit against host administrators is not claimed. Prepared preview can be cancelled; synchronous configuration jobs cannot be cancelled midway. No automatic rollback. TCP connections have a 60-second absolute deadline; TCP/HTTP downstream connections and UDP associations share128 global admission slots; TCP/HTTP cap64 per service, UDP configurable1–32 per service. HTTP timeouts/header budgets and idle upstream pools are bounded; 128 services / 256 ephemeral approvals and bounded state/history prevent unlimited growth (capacity exhaustion is an explicit error). Current historical snapshots cap is 128, jobs cap 10,000, file cap 8 MiB; archival/rotation is pending.
+Limits: already-enrolled identity username/password login and actual owner/viewer menu are tested only with isolated synthetic stores; typed profile/access/credential/scope/session management and custody-checked local first initialization/intact-owner recovery are implemented in the account feature branch; protected browser credential submission and full account/RBAC/platform qualification remain open; no hardened HTTPS/Passkey/vault; immutable audit against host administrators is not claimed. Prepared preview can be cancelled; synchronous configuration jobs cannot be cancelled midway. No automatic rollback. TCP connections have a 60-second absolute deadline; TCP/HTTP downstream connections and UDP associations share128 global admission slots; TCP/HTTP cap64 per service, UDP configurable1–32 per service. HTTP timeouts/header budgets and idle upstream pools are bounded; 128 services / 256 ephemeral approvals and bounded state/history prevent unlimited growth (capacity exhaustion is an explicit error). Ordinary configuration history is capped at128 snapshots. Beyond that, only a freshly approved exact existing-spec enabled-to-disabled transition may append to a stop-only reserve, up to256 total snapshots. New services, activation, no-ops, other edits, restores and frontend-TLS operations cannot borrow this reserve. Each reserve transition retains the full prior snapshot and changes only Enabled, with strict monotonic-tail validation on load/recovery. Jobs and idempotency keys remain capped at10,000, audits at20,000, and the state file at8MiB with the existing16KiB recovery reserve. Exhausted bytes, receipts, authority or disk can still block a stop; this is not a universal emergency-stop bypass. Archival/rotation remains pending.
 
 Release blockers include all incomplete module rows, field-level baseline,  OS/runtime adapters, supported-device/performance/72-hour/security testing, completed localization review, final logo/font/licensing decisions. No product completion or measured performance claim is made.
 
@@ -126,7 +188,9 @@ Correction:4521cb3 local recover required a valid active unrestricted administra
 最终本阶段门禁：314原生Test函数/5fuzz种子目标/61前端，完整race及format/lint/typecheck/build/vet通过；新证明层10轮race与591517次有界fuzz、六目标编译通过。独审发现的Binding诊断泄漏已RED→GREEN修复。Go扫描0可达/0导入包，未导入模块级OpenPGP公告保留；真实生产恢复仍关闭。
 
 
-## 当前交付点 · 2026-11-01 Docker优先预览
+<a id="当前交付点--2026-11-01-docker优先预览"></a>
+
+## 历史交付点 · 2026-11-01 Docker优先预览
 
 只恢复Happy；Docker独立工作树基于整合预览4b1580a。已实现本地构建Dockerfile/Compose、显式容器绑定、无授权副作用的就绪检查、非root私有卷、首次管理员终端确认和私有输入/冷备份脚本。已验证arm64原生容器、amd64构建及模拟运行、初始化/登录/重建持久化/旧会话失效/停止启动；319原生Test函数、5fuzz种子目标、73前端完整门禁通过。未完成：原生x86/NAS/长期断电资格、完整27模块、生产恢复及OS镜像CVE扫描。下一步先交可构建源码包，再按完整台账推进跨容器业务网络与其他实质模块。其他平台与既有六目标CI不取消。证据见[evidence/docker/README.md](evidence/docker/README.md)。
 
@@ -158,7 +222,9 @@ Final full gate140frontend/core330.334s/server20.742s race; real final GUI IDNA 
 M02/M05 remain partial,27total0complete/9partial/18planned. Next ONLY M02 single-label wildcard full flow (exact precedence, apex/deep-label/management boundaries, certificate/SNI/concrete redirect authority and approval/lifecycle/UI), then safe backend DNS/rebinding/multi-target/default/failure, remaining redirects and business authentication. Wildcards remain explicitly rejected today, not completed or deleted. Current restricted IDNA/Unicode compatibility, HTTP2/3, platform/AX/native-popup/language/production protected custody/ACME and full M02 fields remain open. Native NAS/router install/service/upgrade/uninstall/data/CPU/OS/libc/low-resource qualification not replaced by Docker or compilation. Go0reachable/0imported+1unimported module advisory/npm0; old OS43High not rescanned/cleared; Vite632kB warning. No real credentials/trust/public/network/device/old-service or delivery/upload/push/release operation; M04 stash/backup untouched. No current execution/approval blocker.
 
 
-## 最新M02串行：单层通配完整受限闭环 · 2026-11-02
+<a id="最新m02串行单层通配完整受限闭环--2026-11-02"></a>
+
+## 历史M02串行：单层通配完整受限闭环 · 2026-11-02
 
 运行源码 **f0504cd**（主实现af0488b），单层 `*.例.test` 原始输入→规范ASCII审批/Schema8保存→精确优先SNI/Host路由/具体域名跳转→取消、未知原回执、停用、更新和重启锁定/新配对批准已闭合。只匹配一个子标签，根域/深层/公共私有后缀/管理域拒绝；精确域保留整域，停用或路径未中不回落，来源与明文权限不从通配继承。改匹配范围撤销同监听旧请求/WS/WSS，兄弟重连代价已在精确规则审批中提示；取消预览不影响连接。
 
@@ -167,7 +233,9 @@ M02/M05 remain partial,27total0complete/9partial/18planned. Next ONLY M02 single
 M02/M05仍部分，全27仍0完整/9部分/18计划。下一唯一M02项依次为受控固定后端域名解析与重绑定/缓存失败边界→多目标/故障/默认路由→剩余跳转→业务认证与后续完整字段。深层/专家/多域兼容不因本子流程而删除。生产持续托管/ACME/真实凭据/信任/公网、物理设备/安装服务/升级卸载/数据/OS-libc低资源、远端CI/人工AX/语言/原生下拉仍未验。无当前阻塞，无物料上传/推送发布或真实账号网络设备旧服务变化，M04 stash/备份保留。
 
 
-## 最新M02串行：受控后端域名与重绑定防护 · 2026-11-02
+<a id="最新m02串行受控后端域名与重绑定防护--2026-11-02"></a>
+
+## 历史M02串行：受控后端域名与重绑定防护 · 2026-11-02
 
 最终运行源码 **72f1fbe**（主实现529f9f0、GUI23864fd、独审安全修复6b5833c）已闭合受限 IPv4 A/AAAA 流程：指定私网/回环 DNS→服务端地址集合与 SOA/TTL 预览→绑定批准→原域名验证 TLS、实际仅拨批准 IP→变化/失败撤销请求及 WS/WSS→停用、未知原回执、重新批准与重启。DNS 预览不连后端 TCP，不用系统解析。客户端地址不作授权；IPv6/映射/混合/CNAME/截断/越界拒绝，无记录回答须有效 SOA 期限。服务级拒绝跨 TLS 重建保留，旧审批、换键重放及前端 TLS 解锁不能复活未决或失败规则；正常兄弟规则不受牵连。慢 DNS 下状态读取不再等待查询锁。
 

@@ -8,6 +8,12 @@ import (
 
 const ddnsSyncOperation = "ddns.fixture_sync"
 
+// Sharing kind=ddns does not grant the fixture protocol authority over other
+// providers. Check the complete passive fixture shape before any typed intent.
+func isDDNSFixtureSpec(s Spec) bool {
+	return s.Kind == "ddns" && s.DDNS != nil && s.CloudflareDNS == nil && s.DDNS.Provider == "fixture-v1" && validateDDNS(s) == nil
+}
+
 func (g *Gateway) ddnsUnknownLocked(name string) bool {
 	for _, j := range g.state.Jobs {
 		if j.Service == name && j.Operation == ddnsSyncOperation && (j.Status == "unknown" || j.Status == "running") {
@@ -18,7 +24,7 @@ func (g *Gateway) ddnsUnknownLocked(name string) bool {
 }
 func (g *Gateway) ddnsSpecLocked(name string) (Spec, error) {
 	for _, s := range g.state.Services {
-		if s.Name == name && s.Kind == "ddns" {
+		if s.Name == name && isDDNSFixtureSpec(s) {
 			return copySpec(s), nil
 		}
 	}
@@ -112,6 +118,8 @@ func (g *Gateway) finishDDNSLocked(j Job, status, code string, verification bool
 		// Keep the original receipt unresolved; a local readback save is not a new
 		// provider execution. No unrelated historical job is re-labelled unknown.
 		g.state.WriteBlocked = true
+		g.invalidateFileAccessLocked()
+		g.refreshBusinessAuthLocked()
 		g.quarantineSTUNLocked()
 		for i, old := range g.state.Jobs {
 			if old.ID == j.ID {

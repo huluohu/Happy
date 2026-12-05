@@ -36,7 +36,7 @@ func (g *Gateway) backendDNSFenceLocked(name string) *backendDNSFence {
 	return f
 }
 func (g *Gateway) backendDNSActivationAllowedLocked(s Spec) bool {
-	if s.BackendDNS == nil {
+	if !hasBackendAuthority(s) {
 		return true
 	}
 	if unresolvedBackendDNSJob(g.state, s.Name) {
@@ -46,7 +46,7 @@ func (g *Gateway) backendDNSActivationAllowedLocked(s Spec) bool {
 	return f == nil || f.reason.Load() == nil
 }
 func (g *Gateway) backendDNSPlanActivationLocked(plan Plan, jobID string) error {
-	if plan.After.BackendDNS == nil || !plan.After.Enabled || plan.Before == nil || !plan.Before.Enabled {
+	if !hasBackendAuthority(plan.After) || !plan.After.Enabled || plan.Before == nil || !plan.Before.Enabled {
 		return nil
 	}
 	if unresolvedBackendDNSJob(g.state, plan.After.Name, jobID) {
@@ -56,7 +56,7 @@ func (g *Gateway) backendDNSPlanActivationLocked(plan Plan, jobID string) error 
 		return fail("backend_dns_requires_stop")
 	}
 	f := g.forwards[plan.After.Name]
-	if f == nil || f.backendDNS == nil || !f.healthy() {
+	if f == nil || !f.healthy() {
 		return fail("backend_dns_requires_stop")
 	}
 	return nil

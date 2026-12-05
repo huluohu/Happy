@@ -4,12 +4,15 @@ COPY web/package.json web/package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY web/ ./
 COPY .github/workflows/ /build/.github/workflows/
+COPY internal/core/service_bulk_stop.go /build/internal/core/service_bulk_stop.go
+COPY internal/server/oidc_callback_page.go /build/internal/server/oidc_callback_page.go
 RUN npm run lint && npm run typecheck && npm test && npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.3-bookworm@sha256:d9b6a1beb9474adc2a1ce842573639b44b2a0dd49b6669f51d3821baf9ec37c9 AS core
+FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS core
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /build
 COPY go.mod go.sum ./
+COPY third_party/ third_party/
 RUN go mod download && go mod verify
 COPY cmd/ cmd/
 COPY internal/ internal/
@@ -22,12 +25,14 @@ RUN mkdir -p /out/runtime/happy && chmod 0700 /out/runtime/happy && chown 10001:
 
 FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 COPY --from=core /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=core /usr/share/doc/ca-certificates/copyright /usr/share/doc/happy/licenses/ca-certificates-copyright.txt
 COPY --from=core /out/happy /usr/local/bin/happy
 COPY --from=core /usr/local/go/LICENSE /usr/share/doc/happy/licenses/Go-BSD.txt
 COPY --from=core --chown=10001:10001 /out/runtime/ /var/lib/
 COPY THIRD_PARTY_NOTICES.md /usr/share/doc/happy/THIRD_PARTY_NOTICES.md
 COPY web/public/brand/licenses/ /usr/share/doc/happy/licenses/brand/
 COPY docs/reference/licenses/ /usr/share/doc/happy/licenses/go/
+COPY docs/terminal/xterm-LICENSE.txt /usr/share/doc/happy/licenses/xterm-MIT.txt
 COPY web/public/licenses/ip2region-MIT.md /usr/share/doc/happy/licenses/ip2region-MIT.md
 COPY --from=frontend /build/web/node_modules/vue/LICENSE /usr/share/doc/happy/licenses/Vue-MIT.txt
 USER 10001:10001

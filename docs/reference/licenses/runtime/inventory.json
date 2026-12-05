@@ -1,0 +1,285 @@
+{
+  "qualification": "Root upstream notices for linked Go modules; exact binary check required, not legal clearance or full subcomponent review",
+  "modules": {
+    "github.com/corazawaf/coraza/v3": {
+      "version": "v3.8.1",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__corazawaf__coraza__v3@v3.8.1/LICENSE": "aac51bcb84fa282e8214f6301da5948eee11caf9d4699b144fdc3222db7c4de9"
+      }
+    },
+    "github.com/corazawaf/libinjection-go": {
+      "version": "v0.3.3",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__corazawaf__libinjection-go@v0.3.3/LICENSE": "3296b49ab7f460064a220ce0c5b0ea698a9c82a3d72bec5f10d0e0529cce1023"
+      }
+    },
+    "github.com/creack/pty": {
+      "version": "v1.1.24",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__creack__pty@v1.1.24/LICENSE": "a2a1cea59d9c2d71908082f516f86bb560abf857646ecf69d70c121ead14aef4"
+      }
+    },
+    "github.com/fclairamb/ftpserverlib": {
+      "version": "v0.33.2",
+      "source": "./third_party/ftpserverlib (modified; UPSTREAM.md and UPSTREAM.patch retained)",
+      "files": {
+        "github.com__fclairamb__ftpserverlib@v0.33.2/license.txt": "9c14c26364dcaa9d980c716660c772a17ae66f1853203f903e40e791b7801ac5"
+      }
+    },
+    "github.com/fxamacker/cbor/v2": {
+      "version": "v2.9.4",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__fxamacker__cbor__v2@v2.9.4/LICENSE": "78cad457d5ea7318230f3d969d4cdf29cef45524a1fc8ca3a97646da1ad7a841"
+      }
+    },
+    "github.com/go-viper/mapstructure/v2": {
+      "version": "v2.5.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__go-viper__mapstructure__v2@v2.5.0/LICENSE": "22adc4abdece712a737573672f082fd61ac2b21df878efb87ffcff4354a07f26"
+      }
+    },
+    "github.com/go-webauthn/webauthn": {
+      "version": "v0.18.2",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__go-webauthn__webauthn@v0.18.2/LICENSE": "5e0435d30b066b2e518bc6e7b6980147f454044123bdc18fbe6a6c599160531c"
+      }
+    },
+    "github.com/go-webauthn/x": {
+      "version": "v0.3.1",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__go-webauthn__x@v0.3.1/LICENSE": "3b6f3112ab7231f5b47b7c6c2c626d0ed0622b787b508e732d2cecc4e448a463"
+      }
+    },
+    "github.com/goccy/go-json": {
+      "version": "v0.10.5",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__goccy__go-json@v0.10.5/LICENSE": "a707cd425201945d57500566c47c74dc9fb8cd02ef91b9a761abddeb2401e6a7"
+      }
+    },
+    "github.com/goccy/go-yaml": {
+      "version": "v1.19.2",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__goccy__go-yaml@v1.19.2/LICENSE": "43fe703ea9ebe27f0a6e5d2a1f6dd094fbe324251c743498f3ec19986d7349cd"
+      }
+    },
+    "github.com/golang-jwt/jwt/v5": {
+      "version": "v5.3.1",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__golang-jwt__jwt__v5@v5.3.1/LICENSE": "fe26ca41577b9b2b4448050a24b25e5753af66b5d5945d5d36094e7790bfcb2f"
+      }
+    },
+    "github.com/google/go-tpm": {
+      "version": "v0.9.8",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__google__go-tpm@v0.9.8/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      }
+    },
+    "github.com/google/uuid": {
+      "version": "v1.6.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__google__uuid@v1.6.0/LICENSE": "0a8d61ed3cbfd5312326e8126c31ce9c627a283adc99131b56896d29ada04b2d"
+      }
+    },
+    "github.com/gorilla/websocket": {
+      "version": "v1.5.3",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__gorilla__websocket@v1.5.3/LICENSE": "2be1b548b0387ca8948e1bb9434e709126904d15f622cc2d0d8e7f186e4d122d"
+      }
+    },
+    "github.com/gotnospirit/makeplural": {
+      "version": "v0.0.0-20180622080156-a5f48d94d976",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__gotnospirit__makeplural@v0.0.0-20180622080156-a5f48d94d976/LICENSE": "b8c158998cd7b90dc515207de641bfca6ef64b19cc36d8baab3b12617efc56dc"
+      }
+    },
+    "github.com/gotnospirit/messageformat": {
+      "version": "v0.0.0-20221001023931-dfe49f1eb092",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__gotnospirit__messageformat@v0.0.0-20221001023931-dfe49f1eb092/LICENSE": "b8c158998cd7b90dc515207de641bfca6ef64b19cc36d8baab3b12617efc56dc"
+      }
+    },
+    "github.com/kaptinlin/go-i18n": {
+      "version": "v0.1.4",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__kaptinlin__go-i18n@v0.1.4/LICENSE": "40b491cd50bd8ed096161a1fbfa6129619d7d37b322854419d56c5d206ca5796"
+      }
+    },
+    "github.com/kaptinlin/jsonschema": {
+      "version": "v0.4.6",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__kaptinlin__jsonschema@v0.4.6/LICENSE": "5d814ade985a3820b8bafba311ea323ab1929a7d864a5a7c3e6cfeb283cd42c5"
+      }
+    },
+    "github.com/lionsoul2014/ip2region/binding/golang": {
+      "version": "v0.0.0-20261028042204-6a276cc7c4f9",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__lionsoul2014__ip2region__binding__golang@v0.0.0-20261028042204-6a276cc7c4f9/LICENSE.md": "4416735adc725546aea1d352879eac20932e76bc3050a4c81ec9fa6a3a3a125c"
+      }
+    },
+    "github.com/petar-dambovaliev/aho-corasick": {
+      "version": "v0.0.0-20250424160509-463d218d4745",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__petar-dambovaliev__aho-corasick@v0.0.0-20250424160509-463d218d4745/LICENSE": "74966845d68faf110f9b5142c1610392e668d981f500eabe34702aafa86b6825"
+      }
+    },
+    "github.com/philhofer/fwd": {
+      "version": "v1.2.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__philhofer__fwd@v1.2.0/LICENSE.md": "430da36bd967b28fc662f05e9245306da10941e93911052114a20ef10e4410f8"
+      }
+    },
+    "github.com/spf13/afero": {
+      "version": "v1.15.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__spf13__afero@v1.15.0/LICENSE.txt": "5e3400b93bbb099e83e52bab885e7441750673c21f97988ca3f1240639b63283"
+      }
+    },
+    "github.com/tidwall/gjson": {
+      "version": "v1.18.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__tidwall__gjson@v1.18.0/LICENSE": "be83ad53208d03a9fe08c7fac231cabf79422989ef5706bff217bd35104ebf07"
+      }
+    },
+    "github.com/tidwall/match": {
+      "version": "v1.1.1",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__tidwall__match@v1.1.1/LICENSE": "be83ad53208d03a9fe08c7fac231cabf79422989ef5706bff217bd35104ebf07"
+      }
+    },
+    "github.com/tidwall/pretty": {
+      "version": "v1.2.1",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__tidwall__pretty@v1.2.1/LICENSE": "0ca70311227fe097c662dece3f359e3317fa7f9d41f8d29eb45fc5135e216139"
+      }
+    },
+    "github.com/tinylib/msgp": {
+      "version": "v1.6.4",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__tinylib__msgp@v1.6.4/LICENSE": "17df22e31ef6a84f70909eed5185f41443a03dd05b14e8dec319d5c2bd7d7b3b"
+      }
+    },
+    "github.com/valllabh/ocsf-schema-golang": {
+      "version": "v1.0.3",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__valllabh__ocsf-schema-golang@v1.0.3/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      }
+    },
+    "github.com/x448/float16": {
+      "version": "v0.8.4",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__x448__float16@v0.8.4/LICENSE": "a555f1194fdac34da70fb416968f7e2217b02352c26c1eac2fa45fcb4290ae8d"
+      }
+    },
+    "golang.org/x/crypto": {
+      "version": "v0.58.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "golang.org__x__crypto@v0.58.0/LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+      }
+    },
+    "golang.org/x/net": {
+      "version": "v0.62.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "golang.org__x__net@v0.62.0/LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+      }
+    },
+    "golang.org/x/sync": {
+      "version": "v0.24.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "golang.org__x__sync@v0.24.0/LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+      }
+    },
+    "golang.org/x/sys": {
+      "version": "v0.50.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "golang.org__x__sys@v0.50.0/LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+      }
+    },
+    "golang.org/x/text": {
+      "version": "v0.43.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "golang.org__x__text@v0.43.0/LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+      }
+    },
+    "google.golang.org/protobuf": {
+      "version": "v1.36.11",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "google.golang.org__protobuf@v1.36.11/LICENSE": "4835612df0098ca95f8e7d9e3bffcb02358d435dbb38057c844c99d7f725eb20"
+      }
+    },
+    "rsc.io/binaryregexp": {
+      "version": "v0.2.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "rsc.io__binaryregexp@v0.2.0/LICENSE": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067"
+      }
+    },
+    "github.com/go-filesystems/smb": {
+      "version": "v0.22.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__go-filesystems__smb@v0.22.0/LICENSE": "611c06936cab1a8df68e15e49a1d4a50e789c14ac3ca752eed557fd2a2c525be"
+      }
+    },
+    "github.com/go-filesystems/interface": {
+      "version": "v0.6.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__go-filesystems__interface@v0.6.0/LICENSE": "3a7d3f474ccd41d2ec751ba9867e46cb6baa55d14396920177ec2111de600e43"
+      }
+    },
+    "github.com/go-filesystems/hostcopy": {
+      "version": "v0.1.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__go-filesystems__hostcopy@v0.1.0/LICENSE": "a904c1dbc6610df6a5db6a09676f8c231a46bb058aaff99238d5f18a69201ae5"
+      }
+    },
+    "github.com/go-filesystems/inflight": {
+      "version": "v0.6.0",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__go-filesystems__inflight@v0.6.0/LICENSE": "a904c1dbc6610df6a5db6a09676f8c231a46bb058aaff99238d5f18a69201ae5"
+      }
+    },
+    "github.com/quic-go/quic-go": {
+      "version": "v0.64.1",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__quic-go__quic-go@v0.64.1/LICENSE": "77d0b7b53e8abb84cf4dd3f9945a7fdf27044240d2e8023966a721a9a46fe96e"
+      }
+    }
+  }
+}

@@ -1,0 +1,836 @@
+<script setup lang="ts">
+import {
+  computed,
+  reactive,
+  ref,
+  watch,
+  nextTick,
+  onMounted,
+  onUnmounted,
+} from "vue";
+import { APIError, type State } from "./api";
+import ApprovalReview from "./ApprovalReview.vue";
+import ExternalMCPPanel from "./ExternalMCPPanel.vue";
+import { messages, type MessageKey } from "./locales";
+import { mcpMessages } from "./mcp-locales";
+import { formatLocale, type Locale } from "./preferences";
+import { pageSlice } from "./navigation-model";
+import {
+  MCPApproval,
+  decodeMCPList,
+  decodeMCPPlan,
+  decodeMCPReceipt,
+  decodeMCPOutcome,
+  decodeMCPContext,
+  sameMCPContext,
+  type MCPContext,
+  type MCPGrant,
+  type MCPList,
+  type MCPRecoveryState,
+  decodeMCPRecoveryState,
+  mcpRiskEnded,
+  mcpReductionMatches,
+  type MCPRequest,
+  type MCPAction,
+} from "./mcp-model";
+import type { AssistantExternalMode } from "./mcp-external-api";
+
+const props = defineProps<{
+  locale: Locale;
+  state: State;
+  context: MCPContext;
+  active: boolean;
+  blocked: boolean;
+  assistantExternal?: AssistantExternalMode | null;
+  assistantTarget?: HTMLElement | null;
+  recovery: MCPRecoveryState | null;
+  request: MCPRequest;
+  current: () => MCPContext | null;
+}>();
+const emit = defineEmits<{
+  pending: [boolean];
+  recovery: [MCPRecoveryState | null];
+  refresh: [];
+  unauthorized: [];
+}>();
+const copy = computed(() => mcpMessages[props.locale]);
+const t = (k: MessageKey) => messages[props.locale][k];
+const approval = reactive(new MCPApproval()),
+  reduction = reactive(new MCPApproval());
+const history = ref<MCPRecoveryState["history"]>([]);
+if (props.recovery) {
+  const r = decodeMCPRecoveryState(props.recovery);
+  approval.restore(r.pending);
+  reduction.restore(r.reduction);
+  history.value = r.history;
+}
+const reviewer = computed(() => (reduction.canExecute ? reduction : approval));
+
+const list = ref<MCPList | null>(null),
+  selected = ref<string[]>([]),
+  ttl = ref("300"),
+  busy = ref(false),
+  reading = ref(false),
+  tried = ref(false),
+  error = ref(false),
+  notice = ref<
+    "" | "copied" | "copyFailed" | "cleared" | "noCredential" | "confirmed"
+  >(""),
+  secret = ref(""),
+  copying = ref(false),
+  page = ref(1);
+let alive = true,
+  generation = 0,
+  focusEpoch = 0,
+  secretGeneration = 0;
+const owner = computed(() => props.state.canManageMCPGrants === true);
+const externalPanel = ref<InstanceType<typeof ExternalMCPPanel>>();
+function prepareAssistantRead() {
+  return (
+    owner.value &&
+    !props.blocked &&
+    !busy.value &&
+    !copying.value &&
+    !secret.value &&
+    !approval.unknown &&
+    !reduction.unknown &&
+    !reviewer.value.canExecute &&
+    externalPanel.value?.prepareAssistantRead() === true
+  );
+}
+defineExpose({ prepareAssistantRead });
+const current = () =>
+  alive &&
+  props.active &&
+  owner.value &&
+  sameMCPContext(props.context, props.current());
+const held = computed(
+  () =>
+    !current() ||
+    props.blocked ||
+    busy.value ||
+    reading.value ||
+    copying.value ||
+    props.state.writeBlocked ||
+    approval.unknown ||
+    reduction.unknown ||
+    history.value.length >= 63 ||
+    !!secret.value ||
+    list.value?.available !== true ||
+    list.value.configVersion !== props.context.configVersion,
+);
+const names = computed(() => props.state.services.map((s) => s.name).sort());
+const invalid = computed(
+  () =>
+    !selected.value.length ||
+    selected.value.length > 32 ||
+    new Set(selected.value).size !== selected.value.length ||
+    selected.value.some((s) => !names.value.includes(s)) ||
+    !/^\d+$/.test(ttl.value) ||
+    Number(ttl.value) < 60 ||
+    Number(ttl.value) > 600,
+);
+const rows = computed(() => pageSlice(list.value?.items ?? [], page.value, 10));
+const date = (value: string) =>
+  new Intl.DateTimeFormat(formatLocale(props.locale), {
+    dateStyle: "medium",
+    timeStyle: "medium",
+  }).format(new Date(value));
+function clearSecret() {
+  secretGeneration++;
+  secret.value = "";
+  copying.value = false;
+}
+function capture() {
+  return { g: generation, c: decodeMCPContext(props.context) };
+}
+function owns(s: ReturnType<typeof capture>) {
+  return alive && s.g === generation && sameMCPContext(s.c, props.context);
+}
+function valid(s: ReturnType<typeof capture>) {
+  return (
+    s.g === generation && current() && sameMCPContext(s.c, props.current())
+  );
+}
+function publish() {
+  const pending = approval.recovery(),
+    extra = reduction.recovery();
+  emit(
+    "recovery",
+    pending || extra || history.value.length
+      ? decodeMCPRecoveryState({
+          pending,
+          reduction: extra,
+          history: history.value,
+        })
+      : null,
+  );
+}
+const canEndTracking = computed(
+  () =>
+    current() &&
+    !!list.value &&
+    !reading.value &&
+    !busy.value &&
+    history.value.length +
+      [approval.recovery(), reduction.recovery()].filter(Boolean).length <=
+      64 &&
+    [approval.recovery(), reduction.recovery()].filter(Boolean).length > 0 &&
+    [approval.recovery(), reduction.recovery()].every(
+      (r) => !r || mcpRiskEnded(r, list.value!),
+    ),
+);
+function endTracking() {
+  if (!current() || !canEndTracking.value) return;
+  for (const a of [approval, reduction]) {
+    const r = a.recovery();
+    if (r) history.value.push(r);
+    a.rejectKnown();
+  }
+  publish();
+}
+function reduced() {
+  const old = approval.recovery();
+  if (old) {
+    history.value.push(old);
+    approval.rejectKnown();
+  }
+  publish();
+}
+
+function report(e: unknown, s: ReturnType<typeof capture>) {
+  if (!valid(s)) return;
+  error.value = true;
+  if (e instanceof APIError && e.code === "unauthorized") emit("unauthorized");
+}
+function focusEvent(e: FocusEvent) {
+  if (e.target !== document.body) focusEpoch++;
+}
+function lease(container = "mcp-review") {
+  return {
+    epoch: focusEpoch,
+    owned:
+      !!document.getElementById(container)?.contains(document.activeElement) ||
+      document.activeElement?.id === "mcp-check",
+  };
+}
+async function restore(
+  l: ReturnType<typeof lease>,
+  id: string,
+  s: ReturnType<typeof capture>,
+) {
+  await nextTick();
+  if (
+    valid(s) &&
+    l.owned &&
+    l.epoch === focusEpoch &&
+    document.activeElement === document.body
+  )
+    document.getElementById(id)?.focus();
+}
+async function invoke(
+  action: MCPAction,
+  body: unknown,
+  s: ReturnType<typeof capture>,
+  dispatch?: () => void,
+) {
+  if (!valid(s)) throw Error("authentication_superseded");
+  return props.request(action, body, s.c, dispatch);
+}
+async function read() {
+  if (!current() || reading.value || busy.value) return;
+  const s = capture();
+  approval.invalidate();
+  reduction.invalidate();
+  reading.value = true;
+  error.value = false;
+  try {
+    const v = decodeMCPList(await invoke("list", undefined, s));
+    if (valid(s)) {
+      list.value = v;
+      page.value = Math.min(
+        page.value,
+        Math.max(1, Math.ceil(v.items.length / 10)),
+      );
+    }
+  } catch (e) {
+    if (valid(s)) list.value = null;
+    report(e, s);
+  } finally {
+    if (owns(s)) reading.value = false;
+  }
+}
+function choose(name: string, event: Event) {
+  if (held.value || approval.review || approval.revokeGrant) return;
+  const checked = (event.target as HTMLInputElement).checked;
+  selected.value = checked
+    ? [...selected.value, name].sort()
+    : selected.value.filter((n) => n !== name);
+}
+async function preview() {
+  if (held.value || approval.review || approval.revokeGrant) return;
+  tried.value = true;
+  if (invalid.value) {
+    await nextTick();
+    document
+      .getElementById(
+        !selected.value.length || selected.value.length > 32
+          ? "mcp-services"
+          : "mcp-ttl",
+      )
+      ?.focus();
+    return;
+  }
+  const s = capture(),
+    epoch = focusEpoch;
+  busy.value = true;
+  error.value = false;
+  notice.value = "";
+  emit("pending", true);
+  const wanted = [...selected.value].sort(),
+    seconds = Number(ttl.value);
+  try {
+    const plan = decodeMCPPlan(
+      await invoke(
+        "preview",
+        { version: s.c.configVersion, names: wanted, ttlSeconds: seconds },
+        s,
+      ),
+    );
+    if (!valid(s)) return;
+    if (
+      plan.configVersion !== s.c.configVersion ||
+      plan.ttlSeconds !== seconds ||
+      JSON.stringify(plan.names) !== JSON.stringify(wanted)
+    )
+      throw Error("mcp_invalid_response");
+    approval.preview(plan);
+    await nextTick();
+    if (valid(s) && focusEpoch === epoch)
+      document.getElementById("mcp-review")?.focus();
+  } catch (e) {
+    report(e, s);
+  } finally {
+    if (owns(s)) {
+      busy.value = false;
+      emit("pending", false);
+    }
+  }
+}
+function canRevoke(item: MCPGrant) {
+  const r = approval.recovery();
+  return (
+    current() &&
+    !busy.value &&
+    !reading.value &&
+    !copying.value &&
+    !props.blocked &&
+    !props.state.writeBlocked &&
+    !approval.canExecute &&
+    !reduction.canExecute &&
+    !reduction.unknown &&
+    (!r ||
+      (list.value?.processId === r.processId && mcpReductionMatches(r, item)))
+  );
+}
+function prepareRevoke(item: MCPGrant) {
+  if (!canRevoke(item)) return;
+  clearSecret();
+  (approval.unknown ? reduction : approval).revoke(item);
+  error.value = false;
+  notice.value = "";
+  const s = capture(),
+    epoch = focusEpoch;
+  void nextTick(() => {
+    if (valid(s) && focusEpoch === epoch)
+      document.getElementById("mcp-review")?.focus();
+  });
+}
+async function cancel() {
+  const target = reviewer.value;
+  if (!current() || busy.value || target.unknown || !target.canExecute) return;
+  const s = capture(),
+    l = lease(),
+    plan = target.review;
+  busy.value = true;
+  emit("pending", true);
+  try {
+    if (plan) await invoke("cancel", { planId: plan.id }, s);
+    if (valid(s)) target.invalidate();
+  } catch (e) {
+    report(e, s);
+  } finally {
+    if (owns(s)) {
+      busy.value = false;
+      emit("pending", false);
+      void restore(l, "mcp-heading", s);
+    }
+  }
+}
+function knownNonExecution(e: unknown, creating: boolean) {
+  return (
+    e instanceof APIError &&
+    [
+      "mcp_scope_denied",
+      "content_type",
+      "invalid_input",
+      "confirmation_required",
+      "invalid_key",
+      "forbidden",
+      "host_denied",
+      "origin_denied",
+      "approval_binding",
+      "config_conflict",
+      "mcp_unavailable",
+      "mcp_capacity",
+      "mcp_expired",
+      "mcp_invalidated",
+    ]
+      .concat(creating ? ["capacity", "storage_limit"] : [])
+      .includes(e.code)
+  );
+}
+async function execute() {
+  const target = reviewer.value;
+  if (
+    !current() ||
+    props.blocked ||
+    props.state.writeBlocked ||
+    busy.value ||
+    reading.value ||
+    !target.canExecute ||
+    !list.value
+  )
+    return;
+  const s = capture(),
+    l = lease(),
+    plan = target.review,
+    grant = target.revokeGrant,
+    key = crypto.randomUUID().replaceAll("-", "");
+  let dispatched = false,
+    refreshNeeded = false;
+  busy.value = true;
+  emit("pending", true);
+  error.value = false;
+  notice.value = "";
+  const dispatch = () => {
+    if (!valid(s) || props.blocked || props.state.writeBlocked)
+      throw Error("authentication_superseded");
+    target.dispatch(key, list.value!.processId);
+    dispatched = true;
+    publish();
+  };
+  try {
+    const raw = await invoke(
+      plan ? "execute" : "revoke",
+      plan
+        ? { planId: plan.id, key, confirm: true }
+        : { grantId: grant!.id, key, confirm: true },
+      s,
+      dispatch,
+    );
+    if (!valid(s)) return;
+    if (!dispatched) throw Error("mcp_invalid_response");
+    if (plan) {
+      const outcome = decodeMCPOutcome(raw);
+      if (
+        !target.matches(outcome.receipt) ||
+        (outcome.credential && outcome.credential.endpoint !== plan.audience)
+      )
+        throw Error("mcp_invalid_response");
+      if (target.settle(outcome.receipt)) {
+        if (outcome.credential) {
+          secretGeneration++;
+          secret.value = JSON.stringify(outcome.credential);
+        } else notice.value = "noCredential";
+        publish();
+        refreshNeeded = true;
+      }
+    } else {
+      if (target.settle(decodeMCPReceipt(raw))) {
+        notice.value = "confirmed";
+        if (target === reduction) reduced();
+        publish();
+        refreshNeeded = true;
+      }
+    }
+  } catch (e) {
+    if (valid(s) && dispatched && knownNonExecution(e, !!plan)) {
+      target.rejectKnown();
+      publish();
+    }
+    report(e, s);
+  } finally {
+    if (owns(s)) {
+      busy.value = false;
+      emit("pending", false);
+      await restore(l, secret.value ? "mcp-credential" : "mcp-heading", s);
+      if (refreshNeeded && valid(s)) emit("refresh");
+    }
+  }
+}
+async function check(extra = false) {
+  let refreshNeeded = false;
+  const target = extra ? reduction : approval;
+  if (!current() || busy.value || !target.unknown) return;
+  const r = target.recovery()!,
+    s = capture(),
+    l = lease();
+  busy.value = true;
+  emit("pending", true);
+  error.value = false;
+  try {
+    const receipt = decodeMCPReceipt(
+      await invoke(
+        "receipt",
+        {
+          planId: r.operation === "mcp.grant.create" ? r.plan.id : "",
+          key: r.key,
+        },
+        s,
+      ),
+    );
+    if (valid(s) && target.settle(receipt)) {
+      if (target === reduction) reduced();
+      notice.value =
+        r.operation === "mcp.grant.create" ? "noCredential" : "confirmed";
+      publish();
+      refreshNeeded = true;
+    }
+  } catch (e) {
+    report(e, s);
+  } finally {
+    if (owns(s)) {
+      busy.value = false;
+      emit("pending", false);
+      await restore(l, "mcp-heading", s);
+      if (refreshNeeded && valid(s)) emit("refresh");
+    }
+  }
+}
+async function copyCredential() {
+  if (!current() || !secret.value || copying.value) return;
+  const value = secret.value,
+    seq = secretGeneration,
+    s = capture(),
+    l = lease("mcp-secret");
+  copying.value = true;
+  try {
+    if (!navigator.clipboard?.writeText) throw Error();
+    await navigator.clipboard.writeText(value);
+    // Scrubbing a successfully handed-off secret does not need read freshness.
+    // Only the original callback may clear this generation; publication still does.
+    if (owns(s) && seq === secretGeneration) {
+      clearSecret();
+      if (valid(s)) notice.value = "copied";
+      await restore(l, "mcp-heading", s);
+    }
+  } catch {
+    if (valid(s) && seq === secretGeneration) notice.value = "copyFailed";
+  } finally {
+    if (owns(s) && seq === secretGeneration) copying.value = false;
+  }
+}
+async function discard() {
+  if (!current() || copying.value) return;
+  const s = capture(),
+    l = lease("mcp-secret");
+  clearSecret();
+  notice.value = "cleared";
+  await restore(l, "mcp-heading", s);
+}
+watch(
+  () =>
+    JSON.stringify([
+      props.active,
+      props.context.owner,
+      props.context.session,
+      props.context.identityVersion,
+      props.context.configVersion,
+      owner.value,
+    ]),
+  () => {
+    generation++;
+    clearSecret();
+    approval.invalidate();
+    reduction.invalidate();
+    list.value = null;
+    busy.value = false;
+    reading.value = false;
+    error.value = false;
+    notice.value = "";
+    emit("pending", false);
+    if (current()) void read();
+  },
+  { flush: "sync" },
+);
+watch(
+  () => props.blocked || props.state.writeBlocked,
+  (value) => {
+    if (value) {
+      approval.invalidate();
+      reduction.invalidate();
+      clearSecret();
+    }
+  },
+  { flush: "sync" },
+);
+onMounted(() => {
+  document.addEventListener("focusin", focusEvent);
+  void read();
+});
+onUnmounted(() => {
+  alive = false;
+  generation++;
+  clearSecret();
+  document.removeEventListener("focusin", focusEvent);
+  emit("pending", false);
+});
+</script>
+<template>
+  <section
+    class="surface"
+    aria-labelledby="mcp-heading"
+    :inert="!!assistantExternal"
+  >
+    <h2 id="mcp-heading" tabindex="-1">{{ copy.title }}</h2>
+    <p data-orb-avoid>{{ copy.scope }}</p>
+    <p class="muted" data-orb-avoid>{{ copy.availability }}</p>
+    <p v-if="!owner">{{ copy.owner }}</p>
+    <template v-else>
+      <div class="actions">
+        <button
+          id="mcp-refresh"
+          :disabled="!current() || busy || reading"
+          @click="read"
+        >
+          {{ t("refresh") }}</button
+        ><span v-if="reading" role="status">{{ copy.preparing }}</span>
+      </div>
+      <p v-if="error" class="danger" role="alert">{{ copy.failed }}</p>
+      <p v-if="notice" role="status">{{ copy[notice] }}</p>
+      <p v-if="list && !list.available" role="status">{{ copy.unavailable }}</p>
+      <form v-if="list?.available" novalidate @submit.prevent="preview">
+        <fieldset
+          :disabled="held || approval.canExecute || reduction.canExecute"
+        >
+          <legend>{{ copy.names }}</legend>
+          <div
+            id="mcp-services"
+            tabindex="-1"
+            :aria-invalid="tried && invalid"
+            aria-describedby="mcp-rules mcp-validation"
+          >
+            <label v-for="name in names" :key="name"
+              ><input
+                type="checkbox"
+                :checked="selected.includes(name)"
+                @change="choose(name, $event)"
+              />{{ name }}</label
+            >
+          </div>
+          <label for="mcp-ttl">{{ copy.ttl }}</label
+          ><input
+            id="mcp-ttl"
+            v-model="ttl"
+            type="text"
+            inputmode="numeric"
+            maxlength="3"
+            :aria-invalid="tried && invalid"
+            aria-describedby="mcp-rules mcp-validation"
+          />
+          <p id="mcp-rules" data-orb-avoid>{{ copy.rules }}</p>
+          <p
+            id="mcp-validation"
+            :class="tried && invalid ? 'danger' : 'muted'"
+            :role="tried && invalid ? 'alert' : undefined"
+          >
+            {{ tried && invalid ? copy.invalid : "" }}
+          </p>
+          <button id="mcp-preview" class="primary">{{ copy.preview }}</button>
+        </fieldset>
+      </form>
+      <ApprovalReview
+        v-if="reviewer.canExecute"
+        review-id="mcp-review"
+        :locale="locale"
+        :busy="busy || blocked || state.writeBlocked"
+        :uncertain="false"
+        :expires="reviewer.review?.expires ?? reviewer.revokeGrant!.expires"
+        :version="context.configVersion"
+        :execute-label="reviewer.review ? copy.create : copy.revoke"
+        :intent="reviewer.review ? undefined : 'danger'"
+        @execute="execute"
+        @cancel="cancel"
+      >
+        <template #impact
+          ><p data-orb-avoid>
+            {{ reviewer.review ? copy.rules : copy.revokeReview }}
+          </p></template
+        >
+        <template #diff
+          ><dl>
+            <dt>{{ copy.exact }}</dt>
+            <dd class="technical-wrap">
+              {{
+                (reviewer.review?.names ?? reviewer.revokeGrant!.names).join(
+                  ", ",
+                )
+              }}
+            </dd>
+            <template v-if="reviewer.review"
+              ><dt>{{ copy.endpoint }}</dt>
+              <dd class="technical-wrap">
+                {{ reviewer.review.audience }}
+              </dd></template
+            >
+            <dt>{{ copy.grantExpiry }}</dt>
+            <dd>
+              {{
+                date(
+                  reviewer.review?.grantExpires ??
+                    reviewer.revokeGrant!.expires,
+                )
+              }}
+            </dd>
+          </dl></template
+        >
+      </ApprovalReview>
+      <section
+        v-if="approval.unknown || reduction.unknown"
+        class="surface"
+        aria-labelledby="mcp-unknown"
+      >
+        <h3 id="mcp-unknown">{{ copy.unconfirmed }}</h3>
+        <p data-orb-avoid>{{ copy.unknown }}</p>
+        <button
+          v-if="approval.unknown"
+          id="mcp-check"
+          :disabled="!current() || busy"
+          @click="check(false)"
+        >
+          {{ copy.check }}</button
+        ><button
+          v-if="reduction.unknown"
+          id="mcp-revoke-check"
+          :disabled="!current() || busy"
+          @click="check(true)"
+        >
+          {{ copy.check }} · {{ copy.revoke }}
+        </button>
+        <p v-if="canEndTracking" data-orb-avoid>{{ copy.endHelp }}</p>
+        <button
+          v-if="canEndTracking"
+          id="mcp-end-tracking"
+          @click="endTracking"
+        >
+          {{ copy.endTracking }}
+        </button>
+      </section>
+      <p
+        v-if="history.length >= 63"
+        id="mcp-history-limit"
+        role="status"
+        data-orb-avoid
+      >
+        {{ copy.historyLimit }}
+      </p>
+      <details v-if="history.length">
+        <summary>{{ copy.unconfirmed }} ({{ history.length }})</summary>
+        <ul>
+          <li v-for="(record, index) in history" :key="index">
+            <code>{{
+              record.operation === "mcp.grant.create"
+                ? record.plan.id
+                : record.grant.id
+            }}</code>
+            · {{ copy.unconfirmed }}
+          </li>
+        </ul>
+      </details>
+      <section
+        v-if="secret"
+        id="mcp-secret"
+        class="surface"
+        aria-labelledby="mcp-credential"
+      >
+        <h3 id="mcp-credential" tabindex="-1">{{ copy.credential }}</h3>
+        <p data-orb-avoid>{{ copy.secretHelp }}</p>
+        <pre class="evidence">{{ secret }}</pre>
+        <p>{{ copy.connect }}</p>
+        <div class="actions">
+          <button
+            id="mcp-copy"
+            :disabled="copying || !current()"
+            @click="copyCredential"
+          >
+            {{ copy.copy }}</button
+          ><button
+            id="mcp-clear"
+            :disabled="copying || !current()"
+            @click="discard"
+          >
+            {{ copy.discard }}
+          </button>
+        </div>
+      </section>
+      <h3>{{ copy.list }}</h3>
+      <p v-if="list && !list.items.length">{{ copy.empty }}</p>
+      <div v-if="list?.items.length" class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>{{ copy.names }}</th>
+              <th>{{ t("status") }}</th>
+              <th>{{ copy.grantExpiry }}</th>
+              <th>{{ copy.revoke }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in rows.rows" :key="item.id">
+              <td class="technical-wrap">
+                {{ item.names.join(", ") }}<br /><small>{{ item.id }}</small>
+              </td>
+              <td>{{ copy[item.status] }}</td>
+              <td>{{ date(item.expires) }}</td>
+              <td>
+                <button
+                  :id="'mcp-revoke-' + item.id"
+                  :disabled="!canRevoke(item)"
+                  @click="prepareRevoke(item)"
+                >
+                  {{ copy.revoke }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <nav
+        v-if="list && list.items.length > 10"
+        class="inventory-pagination"
+        :aria-label="copy.list"
+      >
+        <button :disabled="rows.page <= 1" @click="page--">
+          {{ t("layoutPrevious") }}</button
+        ><span>{{ rows.page }} / {{ rows.pages }}</span
+        ><button :disabled="rows.page >= rows.pages" @click="page++">
+          {{ t("layoutNext") }}
+        </button>
+      </nav>
+    </template>
+    <Teleport :to="assistantTarget ?? null" :disabled="!assistantExternal">
+      <ExternalMCPPanel
+        ref="externalPanel"
+        :assistant-mode="assistantExternal"
+        :active="active && owner"
+        :blocked="
+          blocked || busy || !!secret || approval.unknown || reduction.unknown
+        "
+        :locale="locale"
+        :context="context"
+        :current="props.current"
+      />
+    </Teleport>
+  </section>
+</template>

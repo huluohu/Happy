@@ -23,6 +23,13 @@ export function safeName(name: string): string {
     .slice(0, 32)
     .join("");
 }
+export function readPreferenceStorage(): string | null {
+  try {
+    return localStorage.getItem("happy.preferences");
+  } catch {
+    return null;
+  }
+}
 export function readPreferences(raw: string | null): Preferences {
   let v: Partial<Preferences> = {};
   try {

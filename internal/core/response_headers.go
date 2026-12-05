@@ -68,7 +68,7 @@ func validateResponseHeaders(s Spec) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	if serviceKind(s) != "http" || httpAction(s) != "proxy" || len(rows) > 8 {
+	if serviceKind(s) != "http" || (httpAction(s) != "proxy" && !isHTTPText(s)) || len(rows) > 8 {
 		return fail("invalid_response_header_policy")
 	}
 	seen := map[string]bool{}

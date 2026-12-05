@@ -1,0 +1,217 @@
+{
+  "head": [
+    "f17848751e11aa36fdf51de294d7b7d90d6f7b5c",
+    "928781e96c7031df4429b66f9707d06112b6d3fd"
+  ],
+  "steps": [
+    {
+      "label": "final-test",
+      "command": [
+        "sh",
+        "scripts/go.sh",
+        "test",
+        "-json",
+        "-count=1",
+        "./packaging/native/linux-systemd/..."
+      ],
+      "environmentOverrides": {},
+      "exit": 0,
+      "wallSeconds": 146.847
+    },
+    {
+      "label": "final-race",
+      "command": [
+        "sh",
+        "scripts/go.sh",
+        "test",
+        "-race",
+        "-json",
+        "-count=1",
+        "-run",
+        "^TestReview|^TestReady|^TestColdBackup|^TestBackupFaults|^TestUpgrade|^TestSettlementSelectionFailure|^TestRetainedReuse|^TestDiagnostics|^TestCLI",
+        "./packaging/native/linux-systemd/..."
+      ],
+      "environmentOverrides": {},
+      "exit": 0,
+      "wallSeconds": 205.704
+    },
+    {
+      "label": "final-vet",
+      "command": [
+        "sh",
+        "scripts/go.sh",
+        "vet",
+        "./packaging/native/linux-systemd/..."
+      ],
+      "environmentOverrides": {},
+      "exit": 0,
+      "wallSeconds": 0.301
+    },
+    {
+      "label": "final-vet-linux-amd64",
+      "command": [
+        "sh",
+        "scripts/go.sh",
+        "vet",
+        "./packaging/native/linux-systemd/..."
+      ],
+      "environmentOverrides": {
+        "GOOS": "linux",
+        "GOARCH": "amd64",
+        "CGO_ENABLED": "0",
+        "GOAMD64": "v1",
+        "GOARM64": "v8.0"
+      },
+      "exit": 0,
+      "wallSeconds": 0.438
+    },
+    {
+      "label": "final-helper-amd64",
+      "command": [
+        "sh",
+        "scripts/go.sh",
+        "build",
+        "-trimpath",
+        "-buildvcs=false",
+        "-o",
+        "/Volumes/ssd/Workspace/Happy-rebuild-20261107/native-linux/.cache/final-fix/happy-native-amd64",
+        "./packaging/native/linux-systemd/cmd/happy-native"
+      ],
+      "environmentOverrides": {
+        "GOOS": "linux",
+        "GOARCH": "amd64",
+        "CGO_ENABLED": "0",
+        "GOAMD64": "v1",
+        "GOARM64": "v8.0"
+      },
+      "exit": 0,
+      "wallSeconds": 0.561
+    },
+    {
+      "label": "final-native-tests-amd64",
+      "command": [
+        "sh",
+        "scripts/go.sh",
+        "test",
+        "-c",
+        "-tags=happy_native_qualification",
+        "-o",
+        "/Volumes/ssd/Workspace/Happy-rebuild-20261107/native-linux/.cache/final-fix/native-amd64.test",
+        "./packaging/native/linux-systemd/internal/native"
+      ],
+      "environmentOverrides": {
+        "GOOS": "linux",
+        "GOARCH": "amd64",
+        "CGO_ENABLED": "0",
+        "GOAMD64": "v1",
+        "GOARM64": "v8.0"
+      },
+      "exit": 0,
+      "wallSeconds": 0.824
+    },
+    {
+      "label": "final-cli-tests-amd64",
+      "command": [
+        "sh",
+        "scripts/go.sh",
+        "test",
+        "-c",
+        "-o",
+        "/Volumes/ssd/Workspace/Happy-rebuild-20261107/native-linux/.cache/final-fix/cli-amd64.test",
+        "./packaging/native/linux-systemd/cmd/happy-native"
+      ],
+      "environmentOverrides": {
+        "GOOS": "linux",
+        "GOARCH": "amd64",
+        "CGO_ENABLED": "0",
+        "GOAMD64": "v1",
+        "GOARM64": "v8.0"
+      },
+      "exit": 0,
+      "wallSeconds": 0.196
+    },
+    {
+      "label": "final-vet-linux-arm64",
+      "command": [
+        "sh",
+        "scripts/go.sh",
+        "vet",
+        "./packaging/native/linux-systemd/..."
+      ],
+      "environmentOverrides": {
+        "GOOS": "linux",
+        "GOARCH": "arm64",
+        "CGO_ENABLED": "0",
+        "GOAMD64": "v1",
+        "GOARM64": "v8.0"
+      },
+      "exit": 0,
+      "wallSeconds": 0.421
+    },
+    {
+      "label": "final-helper-arm64",
+      "command": [
+        "sh",
+        "scripts/go.sh",
+        "build",
+        "-trimpath",
+        "-buildvcs=false",
+        "-o",
+        "/Volumes/ssd/Workspace/Happy-rebuild-20261107/native-linux/.cache/final-fix/happy-native-arm64",
+        "./packaging/native/linux-systemd/cmd/happy-native"
+      ],
+      "environmentOverrides": {
+        "GOOS": "linux",
+        "GOARCH": "arm64",
+        "CGO_ENABLED": "0",
+        "GOAMD64": "v1",
+        "GOARM64": "v8.0"
+      },
+      "exit": 0,
+      "wallSeconds": 0.583
+    },
+    {
+      "label": "final-native-tests-arm64",
+      "command": [
+        "sh",
+        "scripts/go.sh",
+        "test",
+        "-c",
+        "-tags=happy_native_qualification",
+        "-o",
+        "/Volumes/ssd/Workspace/Happy-rebuild-20261107/native-linux/.cache/final-fix/native-arm64.test",
+        "./packaging/native/linux-systemd/internal/native"
+      ],
+      "environmentOverrides": {
+        "GOOS": "linux",
+        "GOARCH": "arm64",
+        "CGO_ENABLED": "0",
+        "GOAMD64": "v1",
+        "GOARM64": "v8.0"
+      },
+      "exit": 0,
+      "wallSeconds": 0.801
+    },
+    {
+      "label": "final-cli-tests-arm64",
+      "command": [
+        "sh",
+        "scripts/go.sh",
+        "test",
+        "-c",
+        "-o",
+        "/Volumes/ssd/Workspace/Happy-rebuild-20261107/native-linux/.cache/final-fix/cli-arm64.test",
+        "./packaging/native/linux-systemd/cmd/happy-native"
+      ],
+      "environmentOverrides": {
+        "GOOS": "linux",
+        "GOARCH": "arm64",
+        "CGO_ENABLED": "0",
+        "GOAMD64": "v1",
+        "GOARM64": "v8.0"
+      },
+      "exit": 0,
+      "wallSeconds": 0.195
+    }
+  ]
+}

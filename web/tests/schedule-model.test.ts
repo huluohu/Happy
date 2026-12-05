@@ -2,11 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ScheduleApproval,
+  sameSchedule,
   scheduleDraft,
   scheduleSpec,
   scheduleField,
   expiryLocal,
+  loadSchedule,
+  editScheduleExpiry,
+  type ScheduleDraft,
   type SchedulePlan,
+  type ScheduleSpec,
 } from "../src/schedule-model.ts";
 const now = Date.parse("2026-11-02T00:00:00Z");
 const draft = () => ({ ...scheduleDraft(now), name: "status", service: "web" });
@@ -247,4 +252,496 @@ test("untouched later DST-fold expiry retains its exact instant; an edited input
     if (previous === undefined) delete process.env.TZ;
     else process.env.TZ = previous;
   }
+});
+
+test("an edited expiry cannot silently move forward across the device's DST gap", () => {
+  const previous = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    const clock = Date.parse("2026-03-07T12:00:00Z");
+    const d = { ...scheduleDraft(clock), name: "status", service: "web" };
+    d.enabled = true;
+
+    editScheduleExpiry(d, "2026-03-08T02:30");
+    assert.equal(scheduleField(d, clock), "until");
+    assert.throws(() => scheduleSpec(d, clock), /invalid_schedule/);
+
+    editScheduleExpiry(d, "2026-03-08T01:30");
+    assert.equal(scheduleSpec(d, clock).until, "2026-03-08T06:30:00.000Z");
+    editScheduleExpiry(d, "2026-03-08T03:30");
+    assert.equal(scheduleSpec(d, clock).until, "2026-03-08T07:30:00.000Z");
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});
+
+const firstRunNow = Date.parse("2026-11-11T00:00:00Z");
+const intervalDraft = () => ({
+  ...scheduleDraft(firstRunNow),
+  name: "status",
+  service: "alpha",
+  enabled: true,
+  everySeconds: 120,
+});
+for (const [minutes, field] of [
+  [1, "until"],
+  [2, "until"],
+  [3, null],
+] as const) {
+  test(`enabled 120-second interval with expiry at +${minutes} minutes reports ${field}`, () => {
+    const d = intervalDraft();
+    d.until = expiryLocal(
+      new Date(firstRunNow + minutes * 60000).toISOString(),
+    );
+    const before = structuredClone(d);
+    assert.equal(scheduleField(d, firstRunNow), field);
+    if (field) {
+      assert.throws(() => scheduleSpec(d, firstRunNow), /invalid_schedule/);
+    } else {
+      assert.deepEqual(scheduleSpec(d, firstRunNow), {
+        name: "status",
+        type: "service_status",
+        service: "alpha",
+        enabled: true,
+        timing: { mode: "interval", zone: "UTC", everySeconds: 120 },
+        until: "2026-11-11T00:03:00.000Z",
+      });
+    }
+    assert.deepEqual(d, before);
+  });
+}
+
+test("enabled maximum interval rejects the untouched default expiry without changing defaults", () => {
+  for (const clock of [firstRunNow, firstRunNow + 45678]) {
+    const d = {
+      ...scheduleDraft(clock),
+      name: "status",
+      service: "alpha",
+      enabled: true,
+      everySeconds: 86400,
+    };
+    assert.equal(d.until, expiryLocal("2026-11-12T00:00:00Z"));
+    assert.equal(d.untilInstant, null);
+    assert.equal(scheduleField(d, clock), "until");
+    assert.throws(() => scheduleSpec(d, clock), /invalid_schedule/);
+    d.enabled = false;
+    assert.equal(scheduleField(d, clock), null);
+    assert.equal(scheduleSpec(d, clock).enabled, false);
+  }
+});
+
+test("disabled intervals retain stale, before-first-run and equal-first-run expiry behavior", () => {
+  for (const until of [
+    "2026-11-10T23:59:00Z",
+    "2026-11-11T00:01:00Z",
+    "2026-11-11T00:02:00Z",
+  ]) {
+    const d = {
+      ...intervalDraft(),
+      enabled: false,
+      until: expiryLocal(until),
+    };
+    assert.equal(scheduleField(d, firstRunNow), null);
+    assert.equal(
+      scheduleSpec(d, firstRunNow).until,
+      new Date(until).toISOString(),
+    );
+  }
+});
+
+test("daily future expiry is not subjected to an interval or daily next-run calculation", () => {
+  const d = {
+    ...intervalDraft(),
+    mode: "daily" as const,
+    at: "09:00",
+    everySeconds: 86401,
+    until: expiryLocal("2026-11-11T00:01:00Z"),
+  };
+  assert.equal(scheduleField(d, firstRunNow), null);
+  assert.deepEqual(scheduleSpec(d, firstRunNow).timing, {
+    mode: "daily",
+    zone: "UTC",
+    at: "09:00",
+  });
+  d.until = expiryLocal("2026-11-11T00:00:00Z");
+  assert.equal(scheduleField(d, firstRunNow), "until");
+});
+
+test("earlier identifier, zone and timing errors retain precedence over first-run expiry", () => {
+  const changes: [Partial<ScheduleDraft>, keyof ScheduleDraft][] = [
+    [{ name: "", service: "", zone: "Local", everySeconds: 9 }, "name"],
+    [{ service: "", zone: "Local", everySeconds: 9 }, "service"],
+    [{ zone: "Local", everySeconds: 9 }, "zone"],
+    [{ zone: "Invalid/Zone", everySeconds: 9 }, "zone"],
+    [{ everySeconds: 9 }, "everySeconds"],
+    [{ everySeconds: 86401 }, "everySeconds"],
+    [{ everySeconds: 10.5 }, "everySeconds"],
+    [{ everySeconds: NaN }, "everySeconds"],
+    [{ mode: "daily", at: "24:00" }, "at"],
+    [{ mode: "weekly" as "interval" }, "at"],
+  ];
+  for (const [change, field] of changes) {
+    const d = {
+      ...intervalDraft(),
+      until: expiryLocal("2026-11-11T00:01:00Z"),
+      ...change,
+    };
+    assert.equal(scheduleField(d, firstRunNow), field);
+    assert.throws(() => scheduleSpec(d, firstRunNow), /invalid_schedule/);
+  }
+});
+
+for (const [everySeconds, equal, after] of [
+  [10, "2026-11-11T00:00:10.000000000Z", "2026-11-11T00:00:10.000000001Z"],
+  [86400, "2026-11-12T00:00:00.000000000Z", "2026-11-12T00:00:00.000000001Z"],
+] as const) {
+  test(`interval bound ${everySeconds} accepts expiry only strictly after its first run`, () => {
+    for (const [until, field] of [
+      [equal, "until"],
+      [after, null],
+    ] as const) {
+      const d = loadSchedule({
+        ...spec(),
+        enabled: true,
+        timing: { mode: "interval", zone: "UTC", everySeconds },
+        until,
+      });
+      assert.equal(scheduleField(d, firstRunNow), field, until);
+      if (field) {
+        assert.throws(() => scheduleSpec(d, firstRunNow), /invalid_schedule/);
+      } else {
+        assert.equal(scheduleSpec(d, firstRunNow).until, until);
+      }
+    }
+  });
+}
+
+for (const [until, field] of [
+  ["2026-11-11T00:02:00.123000001Z", null],
+  ["2026-11-11T00:02:00.123456789Z", null],
+  ["2026-11-11T00:02:00.123000000Z", "until"],
+  ["2026-11-11T00:02:00.123Z", "until"],
+  ["2026-11-11T00:02:00.122999999Z", "until"],
+  ["2026-11-11T05:47:00.123000001+05:45", null],
+  ["2026-11-11T05:47:00.123000000+05:45", "until"],
+  ["2026-11-10T20:32:00.123000001-03:30", null],
+  ["2026-11-10T20:32:00.123000000-03:30", "until"],
+] as const) {
+  test(`retained RFC3339Nano expiry ${until} reports ${field} at the millisecond boundary`, () => {
+    const clock = Date.parse("2026-11-11T00:00:00.123Z");
+    const original = {
+      ...spec(),
+      enabled: true,
+      timing: { mode: "interval" as const, zone: "UTC", everySeconds: 120 },
+      until,
+    };
+    const originalBefore = structuredClone(original);
+    const d = loadSchedule(original);
+    const before = structuredClone(d);
+    Object.freeze(d);
+    assert.equal(scheduleField(d, clock), field);
+    if (field) {
+      assert.throws(() => scheduleSpec(d, clock), /invalid_schedule/);
+    } else {
+      const payload = scheduleSpec(d, clock);
+      assert.equal(payload.until, until);
+      assert.equal("untilInstant" in payload, false);
+      payload.timing.everySeconds = 600;
+      payload.until = "changed";
+    }
+    assert.deepEqual(d, before);
+    assert.deepEqual(original, originalBefore);
+  });
+}
+
+test("editing a retained nanosecond expiry clears its exact value even at the same displayed minute", () => {
+  const until = "2026-11-11T00:02:00.000000001Z";
+  const d = loadSchedule({
+    ...spec(),
+    enabled: true,
+    timing: { mode: "interval", zone: "UTC", everySeconds: 120 },
+    until,
+  });
+  assert.equal(scheduleSpec(d, firstRunNow).until, until);
+  editScheduleExpiry(d, d.until);
+  assert.equal(d.untilInstant, null);
+  assert.equal(scheduleField(d, firstRunNow), "until");
+  assert.throws(() => scheduleSpec(d, firstRunNow), /invalid_schedule/);
+  editScheduleExpiry(d, expiryLocal("2026-11-11T00:03:00Z"));
+  assert.equal(scheduleSpec(d, firstRunNow).until, "2026-11-11T00:03:00.000Z");
+});
+
+test("a changed display ignores a stale exact expiry when validating and building the payload", () => {
+  const d = loadSchedule({
+    ...spec(),
+    enabled: true,
+    timing: { mode: "interval", zone: "UTC", everySeconds: 120 },
+    until: "2026-11-11T00:01:59.999999999Z",
+  });
+  d.until = expiryLocal("2026-11-11T00:03:00Z");
+  assert.equal(scheduleField(d, firstRunNow), null);
+  assert.equal(scheduleSpec(d, firstRunNow).until, "2026-11-11T00:03:00.000Z");
+});
+
+test("the existing seven-day ceiling remains shared by enabled, disabled and daily drafts", () => {
+  for (const change of [{}, { enabled: false }, { mode: "daily" as const }]) {
+    const d = {
+      ...intervalDraft(),
+      ...change,
+      until: expiryLocal("2026-11-18T00:00:00Z"),
+    };
+    assert.equal(scheduleField(d, firstRunNow), null);
+    assert.equal(
+      scheduleSpec(d, firstRunNow).until,
+      "2026-11-18T00:00:00.000Z",
+    );
+    d.until = expiryLocal("2026-11-18T00:01:00Z");
+    assert.equal(scheduleField(d, firstRunNow), "until");
+    assert.throws(() => scheduleSpec(d, firstRunNow), /invalid_schedule/);
+  }
+});
+
+const precisionSpec = (until: string): ScheduleSpec => ({
+  name: "status",
+  type: "service_status",
+  service: "web",
+  enabled: false,
+  timing: { mode: "interval", zone: "UTC", everySeconds: 60 },
+  until,
+});
+const exactExpiry = "2026-11-03T12:34:56.123456789Z";
+const changedExpiry = "2026-11-03T12:34:56.123456790Z";
+
+for (const [left, right] of [
+  [exactExpiry, changedExpiry],
+  ["2026-11-03T12:34:56.123456Z", "2026-11-03T12:34:56.123457Z"],
+  ["2026-11-03T12:34:56.123999999Z", "2026-11-03T12:34:56.124Z"],
+  ["2026-11-03T12:34:56.999999999Z", "2026-11-03T12:34:57Z"],
+  ["2026-11-03T12:34:56Z", "2026-11-03T12:34:57Z"],
+] as const) {
+  test(`schedule equality distinguishes expiry instants ${left} and ${right}`, () => {
+    const a = precisionSpec(left);
+    const b = precisionSpec(right);
+    const before = structuredClone([a, b]);
+    assert.equal(sameSchedule(a, b), false);
+    assert.equal(sameSchedule(b, a), false);
+    assert.deepEqual([a, b], before);
+  });
+}
+
+for (const [left, right] of [
+  ["2026-11-03T12:34:56.123456700Z", "2026-11-03T12:34:56.1234567Z"],
+  ["2026-11-03T12:34:56.123Z", "2026-11-03T12:34:56.123000000Z"],
+  ["2026-11-03T12:34:56.000Z", "2026-11-03T12:34:56Z"],
+  [exactExpiry, "2026-11-03T18:19:56.123456789+05:45"],
+  [exactExpiry, "2026-11-03T09:04:56.123456789-03:30"],
+  ["2026-11-03T02:34:56.123456789Z", "2026-11-02T23:04:56.123456789-03:30"],
+] as const) {
+  test(`approval accepts equivalent expiry spellings ${left} and ${right} without rewriting either`, () => {
+    const expected = {
+      version: 3,
+      configVersion: 2,
+      spec: precisionSpec(left),
+      before: precisionSpec(left),
+    };
+    const returned = {
+      ...plan(),
+      before: precisionSpec(right),
+      after: precisionSpec(right),
+    };
+    const before = structuredClone({ expected, returned });
+    assert.equal(sameSchedule(expected.spec, returned.after), true);
+    assert.equal(sameSchedule(returned.after, expected.spec), true);
+    const a = new ScheduleApproval();
+    a.review(returned, "normalized", expected);
+    assert.deepEqual(a.recovery(), { plan: returned, key: "normalized" });
+    assert.deepEqual({ expected, returned }, before);
+    assert.notEqual(a.plan, returned);
+    assert.notEqual(a.plan!.after, returned.after);
+    assert.notEqual(a.plan!.after.timing, returned.after.timing);
+    assert.notEqual(a.plan!.before, returned.before);
+    assert.notEqual(a.plan!.before!.timing, returned.before.timing);
+    returned.after.until = "changed";
+    returned.after.timing.everySeconds = 600;
+    returned.before.until = "changed";
+    returned.before.timing.everySeconds = 600;
+    const recovery = a.recovery()!;
+    recovery.plan.after.until = "changed";
+    recovery.plan.before!.timing.everySeconds = 600;
+    assert.deepEqual(a.recovery(), {
+      plan: before.returned,
+      key: "normalized",
+    });
+  });
+}
+
+for (const side of ["before", "after"] as const) {
+  for (const sealed of [false, true]) {
+    for (const [expectedUntil, returnedUntil] of [
+      [exactExpiry, changedExpiry],
+      [changedExpiry, exactExpiry],
+    ]) {
+      test(`approval rejects a one-nanosecond ${side} change from ${expectedUntil} with ${sealed ? "sealed" : "empty"} prior state`, () => {
+        const a = new ScheduleApproval();
+        if (sealed) a.review({ ...plan(), id: "prior" }, "prior-key");
+        const priorPlan = a.plan;
+        const prior = a.recovery();
+        const expected = {
+          version: 3,
+          configVersion: 2,
+          spec: precisionSpec(expectedUntil),
+          before: precisionSpec(expectedUntil),
+        };
+        const returned = {
+          ...plan(),
+          id: "rejected",
+          before: precisionSpec(expectedUntil),
+          after: precisionSpec(expectedUntil),
+        };
+        returned[side].until = returnedUntil;
+        const before = structuredClone({ expected, returned });
+        for (const s of [
+          expected.spec,
+          expected.before,
+          returned.after,
+          returned.before,
+        ]) {
+          Object.freeze(s.timing);
+          Object.freeze(s);
+        }
+        Object.freeze(expected);
+        Object.freeze(returned);
+        assert.throws(
+          () => a.review(returned, "rejected-key", expected),
+          /approval_binding/,
+        );
+        assert.equal(a.plan, priorPlan);
+        assert.deepEqual(a.recovery(), prior);
+        assert.equal(a.key, sealed ? "prior-key" : "");
+        assert.equal(a.unknown, false);
+        assert.deepEqual({ expected, returned }, before);
+        if (sealed) {
+          assert.deepEqual(a.execution(now), {
+            planId: "prior",
+            key: "prior-key",
+          });
+        } else {
+          assert.throws(() => a.execution(now), /plan_expired/);
+        }
+      });
+    }
+  }
+}
+
+test("schedule equality retains null and all non-expiry field comparisons", () => {
+  const s = precisionSpec(exactExpiry);
+  assert.equal(sameSchedule(null, null), true);
+  assert.equal(sameSchedule(s, null), false);
+  assert.equal(sameSchedule(null, s), false);
+  assert.equal(sameSchedule(s, structuredClone(s)), true);
+  for (const changed of [
+    { ...s, name: "other" },
+    { ...s, type: "shell" as "service_status" },
+    { ...s, service: "other" },
+    { ...s, enabled: true },
+    { ...s, timing: { ...s.timing, mode: "daily" as const } },
+    { ...s, timing: { ...s.timing, zone: "Asia/Kathmandu" } },
+    { ...s, timing: { ...s.timing, at: "09:00" } },
+    { ...s, timing: { ...s.timing, everySeconds: 120 } },
+  ]) {
+    assert.equal(sameSchedule(s, changed), false);
+    assert.equal(sameSchedule(changed, s), false);
+  }
+});
+
+test("unparseable expiry remains unequal and invalid approval input cannot replace sealed state", () => {
+  const a = new ScheduleApproval();
+  a.review(plan(), "prior-key");
+  const priorPlan = a.plan;
+  const prior = a.recovery();
+  for (const until of ["not-an-instant", "2026-11-03T25:34:56Z", ""]) {
+    const invalid = precisionSpec(until);
+    assert.equal(sameSchedule(invalid, invalid), false);
+    assert.equal(sameSchedule(invalid, precisionSpec(exactExpiry)), false);
+    assert.equal(sameSchedule(precisionSpec(exactExpiry), invalid), false);
+    assert.throws(
+      () => a.review({ ...plan(), after: invalid }, "invalid-key"),
+      /invalid_schedule/,
+    );
+    assert.equal(a.plan, priorPlan);
+    assert.deepEqual(a.recovery(), prior);
+  }
+  const finiteButInvalid = "2026-11-03 12:34:56Z";
+  assert.equal(Number.isFinite(Date.parse(finiteButInvalid)), true);
+  assert.throws(
+    () =>
+      a.review(
+        { ...plan(), after: precisionSpec(finiteButInvalid) },
+        "invalid-key",
+      ),
+    /invalid_schedule/,
+  );
+  assert.equal(a.plan, priorPlan);
+  assert.deepEqual(a.recovery(), prior);
+});
+
+test("approval retains version, configuration and nullable prior-state binding", () => {
+  const a = new ScheduleApproval();
+  a.review(plan(), "prior-key");
+  const priorPlan = a.plan;
+  const prior = a.recovery();
+  const p = { ...plan(), after: precisionSpec(exactExpiry) };
+  const expected = {
+    version: 3,
+    configVersion: 2,
+    spec: precisionSpec(exactExpiry),
+    before: null,
+  };
+  for (const returned of [
+    { ...p, version: 4 },
+    { ...p, configVersion: 4 },
+    { ...p, before: precisionSpec(exactExpiry) },
+  ]) {
+    assert.throws(
+      () => a.review(returned, "rejected-key", expected),
+      /approval_binding/,
+    );
+    assert.equal(a.plan, priorPlan);
+    assert.deepEqual(a.recovery(), prior);
+  }
+  assert.throws(
+    () =>
+      a.review(p, "rejected-key", {
+        ...expected,
+        before: precisionSpec(exactExpiry),
+      }),
+    /approval_binding/,
+  );
+  assert.equal(a.plan, priorPlan);
+  assert.deepEqual(a.recovery(), prior);
+});
+
+test("daily approval retains exact expiry binding without interval timing fields", () => {
+  const daily: ScheduleSpec = {
+    ...precisionSpec(exactExpiry),
+    enabled: true,
+    timing: { mode: "daily", zone: "UTC", at: "09:00" },
+  };
+  const expected = { version: 3, configVersion: 2, spec: daily, before: daily };
+  const a = new ScheduleApproval();
+  a.review({ ...plan(), after: daily, before: daily }, "daily", expected);
+  const prior = a.recovery();
+  assert.equal("everySeconds" in a.plan!.after.timing, false);
+  assert.equal(sameSchedule(daily, { ...daily, until: changedExpiry }), false);
+  assert.throws(
+    () =>
+      a.review(
+        { ...plan(), after: { ...daily, until: changedExpiry }, before: daily },
+        "rejected-key",
+        expected,
+      ),
+    /approval_binding/,
+  );
+  assert.deepEqual(a.recovery(), prior);
 });

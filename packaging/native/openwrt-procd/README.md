@@ -1,0 +1,178 @@
+# OpenWrt procd 适配层（实验候选）
+
+此目录提供手动暂存器、OpenWrt 25.12 x86-64 / ARM64 签名 APK 构建器，以及 OpenWrt 24.10 x86-64 签名 opkg 源构建器；打包时不会修改本机系统或路由器。
+仅准备静态 Linux amd64（x86-64 v1）与 arm64（ARMv8.0）两个候选。支持情况仍需在
+指定固件和设备上验证。旧 32 位设备不在本候选范围内。
+
+## OpenWrt 25.12 的离线签名 APK
+
+已在真正运行固件的 [OpenWrt 25.12.6 x86-64](../../../docs/evidence/openwrt-25.12-x86-native-install.md) 和 [ARM64 参考虚拟机](../../../docs/evidence/openwrt-25.12-arm64-native-install.md) 验证；不代表实体路由器或其他固件版本。
+
+安装器工具只生成和核验归档，不运行 OpenWrt、不接入路由器、不自动启用服务。先从对应
+OpenWrt 25.12 固件的官方目录取得 ImageBuilder，使用官方钥匙环验证签名清单并核对归档
+SHA-256。工具路径应指向已经独立验证的 `staging_dir/host`。下列签名是运营方自己的签名，
+不是 OpenWrt 厂商签名。签名私钥为 0600 普通单链接文件，不能放进分发包：
+
+```sh
+python3 packaging/native/openwrt-procd/build-signed-apk.py \
+  --target linux-amd64 --binary /private/happy-amd64 --sha256 "$APPROVED_SHA256" \
+  --version 1.0.0-r0 --imagebuilder-host /private/imagebuilder/staging_dir/host \
+  --signing-key /private/happy-signing.pem --public-key /private/happy-signing-public.pem \
+  --output /private/output/happy-1.0.0-r0.apk
+```
+
+ARM64 参考平台（OpenWrt `armsr/armv8`）使用 `--target linux-arm64`、ARM64 静态二进制及对应固件的 ImageBuilder。
+包被标记为 `aarch64_generic`，这不含其他固件目标、不同 APK 架构或板型兼容性的承诺。省略 `--target` 仍构建 x86-64。
+
+输出目录须归构建者、权限 0700；工具拒绝覆盖，先使用单独提供的公钥验证签名后才交付
+归档和摘要。不改动系统包、状态或用户。软件包声明 `procd`、`uci`、`coreutils-stat`
+依赖，用 OpenWrt 的配置保护清单保留 `/etc/config/happy`。使用已授权设备时，先从可信
+来源确认并单独导入运营方的公钥和 SHA-256，再使用 `apk verify`、`apk add /absolute/file.apk`。
+不要使用 `--allow-untrusted`。离线端需提前准备同固件、同架构的可信依赖；外置盘模式另外需要 `block-mount`。
+建议构建时去掉调试符号，例如用 Go 的 -ldflags "-s -w"，并在升级前检查固件分区同时容纳新旧程序的空间。新安装默认关闭，安装前置条件见下文。已有实例要先停止服务、冷备份和核对可信新旧版本，
+升级后用原账号登录并核对旧配置，不重新初始化。24.10/IPK 与其他 CPU 不是这一包的范围。
+
+## OpenWrt 24.10 x86-64：离线 IPK 源
+
+实测范围见 [OpenWrt 24.10.8 x86-64 离线签名源验收](../../../docs/evidence/openwrt-24.10-x86-offline-ipk.md)。
+
+在运行 opkg 的 24.10 x86-64 上，不要安装 25.12 的 APK。用经过 OpenWrt 官方签名清单和
+SHA-256 验证的对应 24.10 ImageBuilder，取其 `staging_dir/host`，准备运营方独立保管
+的 `usign` 签名密钥及公钥。私钥必须是 0600 的普通单链接文件。构建示例：
+
+```sh
+python3 packaging/native/openwrt-procd/build-signed-ipk-feed.py \
+  --binary /private/happy-amd64 --sha256 "$APPROVED_SHA256" --version 1.0.0-r0 \
+  --imagebuilder-host /private/imagebuilder/staging_dir/host \
+  --signing-key /private/operator.sec --public-key /private/operator.pub \
+  --output /private/out/happy-feed
+```
+
+在一个新的目录中输出 IPK、`Packages.gz`、`Packages.sig` 和校验清单，不输出私钥。
+签名保护源索引，索引绑定 IPK 的长度和 SHA-256；**不能用 `opkg install ./happy.ipk`
+代替从签名源安装**。在工具所在的本机先独立核对发布方公钥摘要和包：
+
+```sh
+python3 packaging/native/openwrt-procd/build-signed-ipk-feed.py --verify \
+  --feed /private/out/happy-feed \
+  --imagebuilder-host /private/imagebuilder/staging_dir/host \
+  --public-key /private/operator.pub --public-key-sha256 "$APPROVED_KEY_SHA256"
+```
+
+此核验不会联网、写入目标或加载陌生密钥，只验证复制件。管理员独立核对公钥后才在设备上
+导入。用设备已有的 `check_signature` 从授权的离线本地源执行 `opkg update`，核对
+Happy 源显示 `Signature check passed.`；部分 opkg 即使某个源签名验证失败也返回 0，
+**不能只判断退出码**。不使用已有的未知缓存清单。成功后指定从该签名源的包名
+`opkg install happy`，不要跳过签名或强制忽略依赖。离线时暂停原 WAN 源（先备份，
+操作后再恢复，不删除原有官方信任钥匙）；一个自定义 `opkg -f` 文件并不保证系统目录中
+已有的源不会被一并读取。使用同固件、同架构、可由官方钥匙验证的本地依赖源；
+除系统的 procd、uci 外需要 coreutils-stat 及其依赖。不以 Happy 的签名重新签官方依赖。
+
+首装默认关闭；必须由专用非 root 账号完成本机登记并通过下述目录校验后再启动。
+更新已安装版本前停止服务和冷备份，再确认 opkg 选中准确的新版和正确来源。
+`/etc/config/happy` 作为配置文件由 opkg 保护，并保留独立状态目录；升级不可直接覆盖
+现场配置、删除卷或重新登记。24.10 的候选只针对 x86-64，不涵盖 ARM、旧 32 位或第三方固件。
+
+## 生成候选
+
+需要从当前已核验的 Happy 源码构建目标二进制（用项目指定的 Go 版本，CGO=0），
+将已批准二进制的 SHA-256 显式传给暂存器。例如：
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOARM64=v8.0 go build -trimpath -o /private/happy-arm64 ./cmd/happy
+python3 packaging/native/openwrt-procd/stage-openwrt.py \
+  --binary /private/happy-arm64 --sha256 "$APPROVED_SHA256" \
+  --target linux-arm64 --output /private/happy-openwrt-arm64.tar.gz
+```
+
+暂存器核对摘要、ELF 架构、静态可执行格式，并输出只含二进制、procd 脚本、默认关闭的
+UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go version -m` 中的产品路径、
+`GOOS`、`GOARCH`、`CGO_ENABLED`、`vcs.revision` 与 `vcs.modified`；ELF 校验本身
+不证明来源。归档不包含账号、状态、密钥、OpenWrt 固件或发布签名。
+
+## 专用目标的安装前置条件
+
+- 必须是授权的 OpenWrt 设备，管理员核对固件、CPU、持久 overlay、时钟、剩余空间和执行权限。
+- 由目标系统的管理流程预先建立专用非 root 用户及同名组 `happy`。默认保留
+  `storage=overlay`，使用持久目录 `/etc/happy/state`。状态目录归 `happy:happy`、
+  模式 0700，父目录归 `root:root`、模式 0755 或 0711。状态文件、登记标记与
+  `password-policy.json` 应为 `happy:happy` 的 0600 普通单链接文件。把状态当作
+  秘密；不要指向 `/tmp`，也不要无核对地纳入固件或通用升级存档。
+- 在由该账号持有的专用终端里，先完成项目[本机账号初始化](../../../docs/local-identity.md)。
+  适配器不生成口令，不运行首次登记，也不会默认开启服务。仅复制候选文件不等于启用。
+- 程序、init 脚本和 UCI 文件由 root 管理。启用后，脚本仅在已有安全登记状态、
+  专用账号和端口有效时配置 procd。管理地址固定为 `127.0.0.1`，启动输出不会写入
+  procd 日志。单个用户后续自行配置的业务监听不由此约束。没有防火墙开口或远程配置动作。
+- 更新前保存完整状态和旧二进制，按数据格式契约决定能否回滚；停用或撤下服务不删
+  `/etc/happy/state`。不要让旧二进制打开不兼容的状态。
+
+
+## 为现有实例准备只换程序的升级包
+
+已运行本适配方案且 procd 脚本未变更时，不要用首装归档覆盖路由器：首装包含默认关闭的
+UCI 文件。改用同架构的只换程序归档。用此前可信清单里的已安装二进制摘要作为
+`APPROVED_INSTALLED_SHA256`；不把现场未知程序的摘要当成可信版本。
+
+```sh
+python3 packaging/native/openwrt-procd/stage-openwrt.py --binary /private/happy-arm64 \
+  --sha256 "$APPROVED_SHA256" --target linux-arm64 --upgrade-from "$APPROVED_INSTALLED_SHA256" \
+  --output /private/happy-openwrt-arm64-upgrade.tar.gz
+```
+
+归档只含 `payload/happy` 和 `manifest.json`，没有覆盖 `/usr/sbin`、UCI、procd 或状态
+目录的条目。清单绑定原二进制、新二进制及所需的原 procd 脚本摘要，不是发布签名。
+在管理工作站上可先进行不解包的整包核对。把目标正在使用的程序和 init 脚本复制到
+私有目录（不复制业务数据或密钥）。使用批准记录里的**归档**摘要，不用现场重新算出的
+摘要替代。架构应来自已核对的目标信息。
+
+```sh
+python3 packaging/native/openwrt-procd/stage-openwrt.py --verify-upgrade \
+  --archive /private/happy-openwrt-arm64-upgrade.tar.gz \
+  --archive-sha256 "$APPROVED_ARCHIVE_SHA256" --target linux-arm64 \
+  --installed-binary /private/observed-router-happy --installed-init /private/observed-router-init
+```
+
+成功时会输出新旧程序、init 脚本和整个归档的核对摘要。该命令不写文件、不运行程序、不连接
+路由器；它只说明传入的副本相互匹配，不证明目标自取样后未变、没有未保存的配置或可安全回滚。
+
+只在私有暂存目录解包。更新前，仍需在目标只读核对 `sha256sum /usr/sbin/happy /etc/init.d/happy`，
+分别对照清单的 `expectedInstalledBinarySha256` 和 `requiredInitSha256`，另核对暂存
+`payload/happy` 的摘要及设备架构。任一不符时不要替换；新 init 脚本或 UCI 迁移应单独评审。
+确认有停机窗口和完整冷备份后，才由目标管理员换程序；保留 UCI、init 和原状态，不重新登记。
+恢复服务后用原管理员登录并读回已知业务配置。这个归档不安装、不自动回滚，也未在路由器上验收。
+
+## 选用单独的持久盘
+
+1. 在目标上通过 OpenWrt 自己的挂载管理，将为 Happy 准备的可写 ext4 文件系统完整挂载到
+   `/mnt/happy-data`。软件不会格式化、挂载或编辑固件配置。不要在**未挂载**的底层目录
+   预建 `state`；`/mnt` 和挂载根应归 `root:root`、模式 0755 或 0711。
+2. 在已挂载的盘上准备 `/mnt/happy-data/state`，权限同上。新实例在此完成首次账号登记。
+   迁移既有实例时先停止原服务，留完整私有备份，再迁移全部状态、身份标记和策略；
+   不要在新目录重新登记。这个适配器不移动或删除旧状态。
+3. 先独立记下批准使用的 ext4 **文件系统 UUID**，不是硬盘序列号或分区号。要求目标提供
+   OpenWrt 的 `block-mount`（`/sbin/block`）。在目标的 root 终端核对挂载记录和同一
+   来源块设备的 UUID；不要把不认识的盘读取到的 UUID 当作预期值：
+
+   ```sh
+   awk '$5 == "/mnt/happy-data" { print }' /proc/self/mountinfo
+   # 读取上一行显示的实际 /dev 设备节点；DEVICE 必须是刚核对的来源。
+   /sbin/block info "$DEVICE"
+   ```
+
+   这两个读操作必须一致：只有一条目标挂载记录、ext4、可写且实际 UUID 与预存值一致。
+   [OpenWrt 24.10](https://github.com/openwrt/openwrt/blob/openwrt-24.10/package/system/fstools/files/fstab.init)
+   和 [25.12](https://github.com/openwrt/openwrt/blob/openwrt-25.12/package/system/fstools/files/fstab.init)
+   的 fstab 脚本在开机阶段负责批量挂载；普通 `fstab start/restart` 返回成功本身不证明盘
+   已挂上。晚到的 USB 盘应在实际挂载并重新核对后再手动启动 Happy。
+4. 设置 `uci set happy.main.storage=mounted` 和
+   `uci set happy.main.mount_uuid="$APPROVED_UUID"`，再运行 `uci commit happy`。
+   保持 `happy.main.enabled=0` 直到已有数据和挂载均核实；启用并确认旧服务已停止后才
+   执行 `/etc/init.d/happy start`。旧 overlay 用户不用填 UUID。已使用实验版 mounted
+   模式的用户需补填这个字段，宁可拒绝启动也不打开一块未经核对的盘。
+5. 启动时 Happy 交叉核对实际挂载和 UUID；没有确定挂载、只读、叠加、UUID 不符或状态目录下
+   存在其他挂载时拒绝。无盘不会退回内置存储，也不会新建设定。挂载模式不使用 procd 自动
+   重启。卸盘或改挂载前先停止 Happy；这不是运行中断电恢复或热移除保障。实机验收至少含
+   已挂盘冷启动并登录读旧配置、缺盘拒绝、晚挂盘人工启动，以及停机后的冷备份。
+
+[OpenWrt procd 参考](https://openwrt.org/docs/guide-developer/procd-init-scripts)。
+现有主机验证只检查脚本参数、失败保护和可重复归档。上述 x86-64 虚拟机已验证真实 procd、开机关停及一次升级；升级回滚、断电保存、长期负载及实体设备仍不能据此确认。

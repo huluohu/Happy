@@ -20,11 +20,20 @@ func managementCookie(name string) bool {
 }
 
 func (f *forward) httpServer() (*http.Server, error) {
+	if e := validateHTTPText(f.spec); e != nil {
+		return nil, e
+	}
+	if e := validateHTTPTransfer(f.spec); e != nil {
+		return nil, e
+	}
 	if e := validateCORS(f.spec); e != nil {
 		return nil, e
 	}
 	if e := validateResponseHeaders(f.spec); e != nil {
 		return nil, e
+	}
+	if isHTTPText(f.spec) {
+		return f.textHTTPServer(), nil
 	}
 	if httpAction(f.spec) == "redirect" {
 		if e := validateHTTPRedirect(f.spec); e != nil {
@@ -41,17 +50,37 @@ func (f *forward) httpServer() (*http.Server, error) {
 	}
 	transport := &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 5 * time.Second, DialContext: (&net.Dialer{Timeout: time.Second}).DialContext, ResponseHeaderTimeout: 5 * time.Second, IdleConnTimeout: 30 * time.Second, MaxIdleConns: 4, MaxIdleConnsPerHost: 4, MaxConnsPerHost: 64, MaxResponseHeaderBytes: 32 << 10}
 	f.transport = transport
-	if policy.BackendDNS != nil {
+	if policy.BackendDNS != nil && policy.BackendPool == nil {
 		f.backendDNS = newBackendDNSRuntime(policy, func() {
 			if f.backendDNSFence != nil {
 				f.backendDNSFence.block(f.backendDNS.diagnostic())
 			}
 			f.invalidateHTTPRequests()
 			transport.CloseIdleConnections()
+			if f.transferTransport != nil {
+				f.transferTransport.CloseIdleConnections()
+			}
 		})
 		transport.DialContext = f.backendDNS.dial
 	}
-	proxy := &httputil.ReverseProxy{Transport: transport, Rewrite: func(p *httputil.ProxyRequest) {
+	var roundTripper http.RoundTripper = transport
+	if policy.HTTPTransfer != nil && policy.BackendPool == nil {
+		f.transferTransport, e = newHTTPTransferTransport(policy, transport.DialContext, 64)
+		if e != nil {
+			return nil, e
+		}
+		roundTripper = httpTransferRoundTripper{business: transport, transfer: f.transferTransport}
+	}
+	if policy.BackendPool != nil {
+		transport.CloseIdleConnections()
+		pool, err := newBackendPoolRuntime(policy, f)
+		if err != nil {
+			return nil, err
+		}
+		f.backendPool = pool
+		roundTripper = pool
+	}
+	proxy := &httputil.ReverseProxy{Transport: roundTripper, Rewrite: func(p *httputil.ProxyRequest) {
 		f.mu.Lock()
 		target := f.target
 		scheme := upstreamScheme(f.spec)
@@ -63,12 +92,15 @@ func (f *forward) httpServer() (*http.Server, error) {
 			p.Out.URL.Path = path
 			p.Out.URL.RawPath = ""
 		}
+		if httpTransferLeaseFromContext(p.Out.Context()) != nil {
+			p.Out.GetBody = nil
+		}
 		p.Out.URL.Opaque = ""
 		p.Out.URL.User = nil
 		p.Out.Header.Del("Cookie")
 		p.Out.Header.Del("X-Happy-Session")
 		for _, c := range p.In.Cookies() {
-			if !managementCookie(c.Name) {
+			if !managementCookie(c.Name) && !strings.HasPrefix(c.Name, "__Secure-happy-business-") {
 				p.Out.AddCookie(c)
 			}
 		}
@@ -85,17 +117,40 @@ func (f *forward) httpServer() (*http.Server, error) {
 		if r.StatusCode >= 400 {
 			code = "upstream_http_error"
 		}
-		f.httpObservation(code, r.StatusCode, false, false)
+		if d := httpTransferDiagnosticFromContext(r.Request.Context()); d != nil {
+			d.response(code, r.StatusCode)
+			if !httpTransferLeaseFromContext(r.Request.Context()).UploadComplete() {
+				httpTransferLeaseFromContext(r.Request.Context()).Abort("http_transfer_incomplete_upload")
+				return fail("http_transfer_incomplete_upload")
+			}
+		} else {
+			f.httpObservation(code, r.StatusCode, false, false)
+		}
 		return nil
 	}, ErrorHandler: func(w http.ResponseWriter, r *http.Request, e error) {
 		if policy.HTTPCORS != nil {
 			addCORSVary(w.Header(), "Origin")
 		}
-		f.httpObservation(proxyErrorCode(e), http.StatusBadGateway, false, true)
-		http.Error(w, "upstream_unavailable", http.StatusBadGateway)
+		status := http.StatusBadGateway
+		code := proxyErrorCode(e)
+		if problem, ok := e.(*Error); ok && (problem.Code == "backend_pool_unavailable" || problem.Code == "backend_pool_stopped" || problem.Code == "backend_dns_requires_stop") {
+			status = http.StatusServiceUnavailable
+			code = problem.Code
+		}
+		if l := httpTransferLeaseFromContext(r.Context()); l != nil {
+			httpTransferDiagnosticFromContext(r.Context()).errorStatus(status)
+			l.Abort(code)
+		} else {
+			f.httpObservation(code, status, false, true)
+		}
+		http.Error(w, code, status)
 	}, ErrorLog: log.New(io.Discard, "", 0)}
 	return &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.httpRequest()
+		if policy.HTTPAuth != nil {
+			w = businessAuthWriter{w}
+			authCache(w.Header())
+		}
 		reject := func(code string, status int) {
 			if policy.HTTPCORS != nil {
 				addCORSVary(w.Header(), "Origin")
@@ -107,6 +162,25 @@ func (f *forward) httpServer() (*http.Server, error) {
 		if code, status := validateProxyRequest(policy, authority, r); status != 0 {
 			reject(code, status)
 			return
+		}
+		if policy.HTTPAuth != nil {
+			var release func()
+			var ok bool
+			r, release, ok = f.businessAuth.Load().gate(w, r, policy)
+			defer release()
+			if !ok {
+				return
+			}
+		} else if reservedAuthPath(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+		if f.backendPool != nil {
+			ctx, cancel := context.WithCancel(r.Context())
+			stop := context.AfterFunc(f.backendPool.ctx, cancel)
+			defer cancel()
+			defer stop()
+			r = r.WithContext(ctx)
 		}
 		if f.backendDNS != nil {
 			ctx, cancel := context.WithCancel(r.Context())
@@ -160,6 +234,41 @@ func (f *forward) httpServer() (*http.Server, error) {
 			} else {
 				f.httpObservation(code, status, false, false)
 			}
+			return
+		}
+		if policy.HTTPTransfer != nil {
+			// Pool DNS authority used to run at the start of RoundTrip, after local
+			// gates. Keep that admission order, but reject before installing a longer
+			// socket lease. RoundTrip retains its own cached authority check.
+			if f.backendPool != nil {
+				if err := f.backendPool.guardDNS(r.Context()); err != nil {
+					proxy.ErrorHandler(w, r, err)
+					return
+				}
+			}
+			out, lease, err := beginHTTPTransfer(w, r, f, *policy.HTTPTransfer)
+			if err != nil {
+				code := "http_transfer_unavailable"
+				if problem, ok := err.(*Error); ok {
+					code = problem.Code
+				}
+				f.httpObservation(code, http.StatusServiceUnavailable, false, true)
+				http.Error(w, code, http.StatusServiceUnavailable)
+				return
+			}
+			r = f.observeHTTPTransfer(out, lease)
+			completed := false
+			defer func() { lease.FinishHandler(completed) }()
+			proxy.ServeHTTP(w, r)
+			completed = true
+			return
+		}
+		if rt := f.waf.Load(); rt != nil {
+			if rt.engine == nil {
+				http.Error(w, "waf_unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			rt.engine.Wrap(proxy, rt.observe).ServeHTTP(w, r)
 			return
 		}
 		proxy.ServeHTTP(w, r)

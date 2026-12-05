@@ -1,0 +1,27 @@
+{
+  "identityVersion": 1,
+  "id": "2fcd00c4fe52ccd855aa8026b76fd5e0d890d90289f52ee1",
+  "actor": "fc33f739476581e8aaf2ff75722a4345a6603326c0de53b766d2cf1f107d4254",
+  "version": 1,
+  "before": {
+    "udpIdleSeconds": 30,
+    "udpMaxSessions": 2,
+    "kind": "udp",
+    "name": "native-udp",
+    "listen": "127.0.0.1:47021",
+    "target": "127.0.0.1:60077",
+    "enabled": false
+  },
+  "after": {
+    "udpIdleSeconds": 30,
+    "udpMaxSessions": 2,
+    "kind": "udp",
+    "name": "native-udp",
+    "listen": "127.0.0.1:47021",
+    "target": "127.0.0.1:60077",
+    "enabled": true
+  },
+  "expires": "2026-11-18T13:54:41.432673819+08:00",
+  "digest": "7ce9837b74b0f3c1f10b8faa5a234811dac07b3edda12ff855c417427263ca2e",
+  "cancelled": false
+}

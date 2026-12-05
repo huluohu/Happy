@@ -1,0 +1,1073 @@
+"use strict";
+(async () => {
+  const t = window.happyRegionalTranslate || (key => key);
+  const base = {credentials: "same-origin", cache: "no-store", redirect: "error"};
+  const root = document.getElementById("workspace");
+  const feedback = document.getElementById("feedback");
+  const add = (at, tag, text) => {
+    const e = document.createElement(tag);
+    if (text) e.textContent = text;
+    at.append(e);
+    return e;
+  };
+  let stamp;
+  const report = (text) => { feedback.textContent = text; };
+  try {
+    const who = await fetch("/api/state", base);
+    if (!who.ok) throw Error();
+    stamp = (await who.json()).sessionStamp;
+    if (!stamp) throw Error();
+  } catch {
+    report(t("login"));
+    return;
+  }
+  const req = async (provider, action, payload) => {
+    const headers = {"X-Happy-Session": stamp};
+    const init = {...base, headers};
+    if (payload !== undefined) {
+      init.method = "POST";
+      init.body = JSON.stringify(payload);
+      headers["Content-Type"] = "application/json";
+    }
+    const r = await fetch("/api/cloud-storage/" + provider + "/" + action, init);
+    if (!r.ok) throw Object.assign(Error("refused"),{status:r.status});
+    return r;
+  };
+  const saveVerified = async (response, name, mime, stillCurrent) => {
+    const bytes = await response.arrayBuffer();
+    const sum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+      (n) => n.toString(16).padStart(2, "0")).join("");
+    if (sum !== response.headers.get("X-Happy-SHA256")) throw Error();
+    if (!stillCurrent()) return;
+    const local = URL.createObjectURL(new Blob([bytes], {type: mime}));
+    const link = document.createElement("a");
+    link.href = local;
+    link.download = name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(local), 1000);
+    report(t("saved"));
+  };
+  report("");
+  for (const [provider, label, host] of [["google", "Google Drive", "accounts.google.com"], ["baidu", t("baidu"), "openapi.baidu.com"], ["dropbox", "Dropbox", "www.dropbox.com"], ["alipan-reference", t("alipanReference"), ""], ["115-reference", t("reference115"), ""], ["quark-reference", t("quarkOwned"), ""]]) {
+    const pane = add(root, "section");
+    pane.id = "provider-" + provider;
+    const ref115=provider==="115-reference";
+    const ali=provider==="alipan-reference";
+    const quark=provider==="quark-reference";
+    if(provider==="alipan-reference"||ref115||quark)pane.hidden=true;
+    add(pane, "h2", label);
+    const context = add(pane, "p");
+    const actions = add(pane, "div");
+    actions.className = "actions";
+    const alipanLocation = ali ? add(pane, "div") : null;
+    const rows = add(pane, "ul");
+    const exportPanel = add(pane, "div");
+    exportPanel.className = "actions regional-export";
+    const fill = add(pane, "div");
+    fill.className = "dropbox-fill";
+    const button = (at, label, action) => {
+      const b = add(at, "button", label);
+      b.type = "button";
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        try { await action(); }
+        catch { report(t("fail")); }
+        finally { b.disabled = false; }
+      });
+      return b;
+    };
+    const importPanel = add(pane, "div");
+    importPanel.className = "regional-import";
+    let importLoad = 0;
+    let directoryLink = "";
+    const setupSchedule = (mode) => {
+      const pair=mode==="pair", outbound=mode==="outbound";
+      const route=pair?"pair-schedule":outbound?"upload-schedule":"schedule";
+      const schedulePanel = add(pane,"div");
+      schedulePanel.className="regional-import baidu-schedule";
+      schedulePanel.dataset.scheduleDirection=mode;
+      let scheduleEnabled=false, scheduleConnected=false, scheduleFolder="", scheduleSelection="", schedulePick=0;
+      let scheduleStatusBusy=false, scheduleMutation=false;
+      const supportsPreset=(provider==="baidu"||ref115||ali)&&pair;
+      const requireSavedResume=(ref115||ali)&&pair;
+      let preset=null,presetLoaded=false,scheduleActive=false,presetGeneration=0;
+      async function paintPreset(retries=4) {
+        const box=schedulePanel.querySelector("[data-baidu-preset]");
+        if (!supportsPreset||!box) return;
+        let wire;
+        const generation=++presetGeneration;
+        for(let attempt=0;attempt<=retries && box.isConnected && generation===presetGeneration;attempt++) {
+          try { wire=await (await req(provider,"pair-preset")).json(); break; }
+          catch(e) {
+            if(e.status!==409||attempt===retries) return;
+            await new Promise(resolve=>setTimeout(resolve,125));
+          }
+        }
+        if(!box.isConnected||!wire||generation!==presetGeneration)return;
+        preset=wire.preset||null;presetLoaded=true;
+        const choose=schedulePanel.querySelector("[data-schedule-choose]");
+        if(choose&&requireSavedResume)choose.hidden=scheduleActive||!scheduleConnected||!!preset;
+        box.replaceChildren();
+        if(!preset) return;
+        const p=preset;
+        add(box,"p",t("baiduPresetPaused")+" · "+p.local.name+" ↔ "+p.remote).dataset.baiduPresetPaused="";
+        if(scheduleEnabled && scheduleConnected && (!requireSavedResume||!scheduleActive) && (!ali||!!scheduleSelection) && p.remote===scheduleFolder) {
+          button(box,t("baiduPresetUse"),()=>chooseScheduleFolder(p.local.id,schedulePanel.querySelector("[data-schedule-target]"),p)).dataset.baiduPresetUse="";
+        } else if(ali&&scheduleEnabled&&!scheduleActive) {
+          add(box,"p",t("alipanPresetFind"));
+        }
+        if(provider==="baidu"&&!scheduleEnabled){
+          add(box,"p",t("baiduPresetReadOnly")).dataset.baiduPresetReadOnly="";
+          return;
+        }
+        button(box,t("baiduPresetForget"),async()=>{
+          await req(provider,"pair-preset/forget",{id:p.id}); schedulePick++;
+          schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren(); await paintPreset();
+        }).dataset.baiduPresetForget="";
+      }
+
+      async function showScheduledImport() {
+        if(!scheduleEnabled||scheduleStatusBusy||scheduleMutation||document.hidden)return;
+        scheduleStatusBusy=true;
+        try {
+          const generation=pageGeneration;
+          const result=await(await req(provider,route+"/status")).json();
+          if(generation!==pageGeneration)return;
+          const info=schedulePanel.querySelector("[data-schedule-receipt]");
+          if(info) {
+            info.dataset.state=result.state;
+            info.dataset.rounds=result.rounds;
+            info.dataset.copied=result.copied;
+            info.dataset.kept=result.kept;
+            info.dataset.uploaded=result.uploaded;
+            info.dataset.imported=result.imported;
+            if (ali && result.windowEnds) info.dataset.windowEnds=result.windowEnds;
+            else delete info.dataset.windowEnds;
+            if (ali || (quark&&pair)) {
+              info.dataset.totalUploaded=result.totalUploaded;
+              info.dataset.totalImported=result.totalImported;
+            }
+            const label=t(quark&&pair&&result.state==="check-prior"?"quarkPairCheckPrior":quark&&(outbound||pair)&&result.state==="check-remote"?"quarkOwnedOutboundUnknown":ali&&result.state==="alipan-scope-stopped"?"alipanPairScopeStopped":ref115&&result.state==="auth-failed"?"reference115Expired":ref115&&result.state==="check-remote-roster"?"reference115ReadRefused":quark&&result.state==="check-remote-roster"?"quarkOwnedScheduleStopped":"baiduSchedule-"+result.state);
+            info.textContent=result.state==="idle"?"":label+" · "+result.source+(pair?" ↔ ":" → ")+result.destination+
+              (pair?" · "+t(ref115?"reference115Upload":ali?"alipanUpload":"baiduPair-upload")+": "+result.uploaded+" · "+t("baiduPair-import")+": "+result.imported:
+              " · "+t("baiduScheduleAdded")+result.copied)+" · "+t("baiduScheduleKept")+result.kept+
+              ((ali||(quark&&pair))?" · "+t("alipanPairTotals").replace("{up}",result.totalUploaded).replace("{down}",result.totalImported):"")+
+              (result.next?" · "+new Date(result.next).toLocaleTimeString():"")+
+              (ali&&result.windowEnds?" · "+(result.state==="complete"&&!result.active?t("alipanPairWindowFinished"):
+                t("alipanPairWindowEnds").replace("{time}",new Date(result.windowEnds).toLocaleTimeString())):"");
+          }
+          const rows=schedulePanel.querySelector("[data-quark-outbound-rows]");
+          if(rows){
+            rows.replaceChildren();
+            for(const row of Array.isArray(result.rows)?result.rows:[]){
+              const k={verified:"reference115-verified",kept:"reference115-kept",unknown:"fill-unknown","not-started":"fill-not-applied"}[row.state];
+              if(k&&typeof row.name==="string")add(rows,"li",row.name+" · "+t(k)).dataset.outcome=row.state;
+            }
+          }
+          const paired=schedulePanel.querySelector("[data-quark-timed-pair-rows]");
+          if(paired){
+            paired.replaceChildren();
+            for(const row of Array.isArray(result.pairRows)?result.pairRows:[]){
+              const k={verified:"baiduPair-verified",kept:"baiduPair-kept",unknown:"fill-unknown","not-started":"baiduPair-not-started","import-stopped":"quarkPairImportStopped","check-prior":"quarkPairCheckPrior",conflict:"fill-conflict",equal:"fill-equal"}[row.state];
+              const direction=["upload","import"].includes(row.direction)?t("baiduPair-"+row.direction)+" · ":"";
+              if(k&&typeof row.name==="string")add(paired,"li",row.name+" · "+direction+t(k)).dataset.outcome=row.state;
+            }
+          }
+          const before=scheduleActive;
+          scheduleActive=!!result.active;
+          if(requireSavedResume&&preset&&before!==scheduleActive)await paintPreset();
+          const start=schedulePanel.querySelector("[data-schedule-choose]");
+          const stop=schedulePanel.querySelector("[data-schedule-stop]");
+          if(start)start.hidden=result.active||!scheduleConnected||(requireSavedResume&&(!presetLoaded||!!preset));
+          if(stop)stop.hidden=!result.active;
+          if(result.state==="auth-failed"&&scheduleConnected) {
+            const authority=await(await req(provider,"status")).json();
+            if(generation===pageGeneration&&!authority.connected){
+              scheduleConnected=false;
+              await paint();
+            }
+          }
+        }finally{scheduleStatusBusy=false}
+      }
+      function scheduleView(state){
+        schedulePanel.replaceChildren();
+        preset=null;presetLoaded=false;scheduleActive=false;
+        scheduleConnected=!!state.connected;
+        scheduleFolder=state.folder;
+        scheduleSelection="";
+        scheduleEnabled=(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||(pair&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
+        schedulePick++;
+        if(!scheduleEnabled) {
+          if((requireSavedResume||(pair&&provider==="baidu"&&state.directory))&&state.available) {
+            add(schedulePanel,"div").dataset.baiduPreset="";
+            queueMicrotask(()=>paintPreset().catch(()=>{}));
+          }
+          return;
+        }
+        add(schedulePanel,"h3",t(quark&&pair?"quarkTimedPair":quark&&outbound?"quarkOwnedOutbound":pair?"baiduPairSchedule":outbound?"baiduUploadSchedule":"baiduSchedule"));
+        add(schedulePanel,"p",t(quark&&pair?"quarkTimedPairScope":quark&&outbound?"quarkOwnedOutboundScope":quark?"quarkOwnedScheduleScope":pair?"baiduPairScheduleScope":outbound?"baiduUploadScheduleScope":"baiduScheduleScope"));
+        const pick=add(schedulePanel,"div");
+        pick.dataset.scheduleTarget="";
+        if(supportsPreset){add(schedulePanel,"div").dataset.baiduPreset="";queueMicrotask(()=>paintPreset().catch(()=>{}));}
+        const receipt=add(schedulePanel,"p");
+        receipt.setAttribute("role","status");receipt.dataset.scheduleReceipt="";
+        if(quark&&outbound)add(schedulePanel,"ul").dataset.quarkOutboundRows="";
+        if(quark&&pair)add(schedulePanel,"ul").dataset.quarkTimedPairRows="";
+        const choose=button(schedulePanel,t("baiduScheduleChoose"),()=>chooseScheduleFolder("root",pick));
+        choose.dataset.scheduleChoose="";choose.hidden=!scheduleConnected||requireSavedResume;
+        if(ali&&pair) choose.textContent=t("baiduScheduleChoose")+" · "+scheduleFolder;
+        const stop=button(schedulePanel,t(pair?"baiduPairScheduleStop":outbound?"baiduUploadScheduleStop":"baiduScheduleStop"),async()=>{
+          scheduleMutation=true;
+          try{await req(provider,route+"/stop",{});}
+          finally{scheduleMutation=false;await showScheduledImport()}
+        });
+        stop.dataset.scheduleStop="";stop.hidden=true;
+        queueMicrotask(()=>showScheduledImport().catch(()=>{}));
+      }
+      async function chooseScheduleFolder(id,pick,prior=null) {
+        if(!/^(root|d-[a-f0-9]{32})$/.test(id)||!scheduleConnected||scheduleSelection===null)throw Error();
+        const generation=++schedulePick;
+        pick.replaceChildren();
+        add(pick,"p",t("checking"));
+        const response=await fetch("/api/files/folders?parent="+id,{...base,headers:{"X-Happy-Session":stamp}});
+        if(!response.ok)throw Error();
+        const f=await response.json();
+        if(generation!==schedulePick)return;
+        if(f.current?.id!==id||!Array.isArray(f.children)||
+           ![f.current.revision,f.version,f.generation].every(Number.isSafeInteger))throw Error();
+        if(prior&&(f.current.name!==prior.local.name||f.current.parent!==prior.local.parent||prior.remote!==scheduleFolder)){
+          pick.replaceChildren();add(pick,"p",t("baiduPresetDenied"));return;
+        }
+        pick.replaceChildren();
+        add(pick,"p",pair?f.current.name+" ↔ "+scheduleFolder:outbound?f.current.name+" → "+scheduleFolder:scheduleFolder+" → "+f.current.name);
+        if(!prior){
+          if(id!=="root")button(pick,t("rootCompare"),()=>chooseScheduleFolder("root",pick));
+          for(const child of f.children)button(pick,child.name,()=>chooseScheduleFolder(child.id,pick));
+          if(supportsPreset&&(!ali||!!scheduleSelection))button(pick,t("baiduPresetSave"),async()=>{
+            if(generation!==schedulePick||!scheduleConnected)return;
+            const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
+            await req(provider,"pair-preset/save",{id:preset?.id||"",local,...(ali?{remoteFolder:scheduleSelection}:{})});
+            report(t("baiduPresetSaved"));
+            if(requireSavedResume) {schedulePick++;pick.replaceChildren();}
+            await paintPreset();
+          }).dataset.baiduPresetSave="";
+        }
+        button(pick,t(pair?"baiduPairScheduleStart":outbound?"baiduUploadScheduleStart":"baiduScheduleStart"),async()=>{
+          if(generation!==schedulePick||!scheduleConnected)return;
+          scheduleMutation=true;
+          try{
+            const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
+            await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:scheduleSelection||scheduleFolder,localSource:local,...(prior?{presetId:prior.id}:{})}:
+              {confirm:true,sourceFolder:scheduleFolder,destination:local});
+            pick.replaceChildren();schedulePick++;
+          }catch(e){
+            if(!prior)throw e;
+            report(t("baiduPresetDenied"));
+          }finally{scheduleMutation=false;await showScheduledImport()}
+        }).dataset.scheduleStart="";
+        button(pick,t("cancelFill"),()=>{schedulePick++;pick.replaceChildren()});
+      }
+      if(provider==="baidu" || quark || ((ref115||ali)&&pair))window.setInterval(()=>showScheduledImport().catch(()=>{}),1500);
+      scheduleView.selectRemote=(selection,path)=>{
+        if(!ali||!pair)return;
+        scheduleSelection=selection;
+        scheduleFolder=path;
+        schedulePick++;
+        schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+        const choose=schedulePanel.querySelector("[data-schedule-choose]");
+        if(choose){choose.textContent=t("baiduScheduleChoose")+" · "+path; choose.disabled=selection===null;}
+        paintPreset().catch(()=>{});
+      };
+      return scheduleView;
+    };
+    const scheduleView=setupSchedule("inbound");
+    const uploadScheduleView=setupSchedule("outbound");
+    const pairScheduleView=setupSchedule("pair");
+    let alipanQR = null;
+    let alipanQRGeneration = 0;
+    let alipanExpiryTimer;
+    let paintRequest = 0;
+    let folderLoad = 0;
+    let pageGeneration = 0;
+    const renderBaiduPair = async (id, remote, label=remote) => {
+      if (!/^(root|d-[a-f0-9]{32})$/.test(id)) throw Error();
+      const generation = ++folderLoad;
+      const current = () => generation === folderLoad;
+      fill.replaceChildren();
+      add(fill,"h3",t(quark?"quarkOwnedPair":ref115?"reference115Pair":ali?"alipanPair":"baiduPair"));
+      add(fill,"p",t(quark?"quarkOwnedPairScope":"baiduPairBoundary"));
+      const content=add(fill,"div");
+      add(content,"p",t("checking"));
+      const response=await fetch("/api/files/folders?parent="+id,{...base,headers:{"X-Happy-Session":stamp}});
+      if (!response.ok) throw Error();
+      const f=await response.json();
+      if (!current()) return;
+      if (f.current?.id!==id || !Array.isArray(f.children) ||
+          ![f.current.revision,f.version,f.generation].every(Number.isSafeInteger)) throw Error();
+      const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
+      const pairLabel=f.current.name+" ↔ "+label;
+      const close=()=>{folderLoad++;fill.replaceChildren()};
+      content.replaceChildren();
+      add(content,"p",pairLabel);
+      if (id!=="root") button(content,t("rootCompare"),()=>renderBaiduPair("root",remote,label));
+      for (const child of f.children) button(content,child.name,()=>renderBaiduPair(child.id,remote,label)).dataset.pairFolder=child.id;
+      const draw=(result,receipt)=>{
+        content.replaceChildren();
+        add(content,"p",pairLabel);
+        const summary=add(content,"p",receipt ?
+          t(result.stopped?"baiduPairStopped":"baiduPairComplete")+" · "+t(ref115?"reference115Upload":ali?"alipanUpload":"baiduPair-upload")+": "+result.uploaded+" · "+
+          t("baiduPair-import")+": "+result.imported+" · "+t("baiduScheduleKept")+result.kept :
+          t("baiduScheduleKept")+result.kept);
+        summary.setAttribute("role","status");
+        summary.dataset.pairState=receipt?(result.stopped?"stopped":"complete"):"preview";
+        const rows=add(content,"ul");
+        for (const step of result.steps) {
+          if(quark&&!step.direction){
+            const row=add(rows,"li",step.name+" · "+t(step.state==="equal"?"fill-equal":"fill-conflict"));
+            row.dataset.pairDirection="";row.dataset.pairResult=step.state;continue;
+          }
+          const row=add(rows,"li",step.name+" · "+t(step.direction==="upload"&&ref115?"reference115Upload":step.direction==="upload"&&ali?"alipanUpload":"baiduPair-"+step.direction)+" · "+t("baiduPair-"+step.state));
+          row.dataset.pairDirection=step.direction;
+          row.dataset.pairResult=step.state;
+        }
+      };
+      button(content,t("baiduPairPreview"),async()=>{
+        const draft=await(await req(provider,"pair/preview",{local,remote,confirm:false})).json();
+        if (!current()) return;
+        if (!/^[A-Za-z0-9_-]{43}$/.test(draft.review)) throw Error();
+        draw(draft,false);
+        if(quark?draft.steps.some(step=>step.direction):draft.steps.length) button(content,t("baiduPairConfirm"),async()=>{
+          try {
+            const receipt=await(await req(provider,"pair/commit",{local,remote,review:draft.review,confirm:true})).json();
+            if (!current()) return;
+            draw(receipt,true);
+          } catch {
+            if (!current()) return;
+            content.replaceChildren();
+            add(content,"p",t("baiduPairCheck")).setAttribute("role","status");
+          }
+          button(content,t("baiduPairReopen"),()=>renderBaiduPair(id,remote,label));
+          button(content,t("cancelFill"),close);
+        }).dataset.pairConfirm="";
+        button(content,t("cancelFill"),close);
+      }).dataset.pairPreview="";
+      button(content,t("cancelFill"),close);
+    };
+    const renderDropboxFill = async (folder) => {
+      if (!/^(root|d-[a-f0-9]{32})$/.test(folder)) throw Error();
+      const generation = ++folderLoad;
+      fill.replaceChildren();
+      add(fill, "p", t("checking"));
+      const rsp = await fetch("/api/files/folders?parent=" + folder, {...base, headers:{"X-Happy-Session":stamp}});
+      if (!rsp.ok) throw Error();
+      const dir = await rsp.json();
+      if (generation !== folderLoad) return;
+      if (dir.current?.id !== folder || !Array.isArray(dir.children)) throw Error();
+      fill.replaceChildren();
+      add(fill,"h3",t("fill"));
+      add(fill,"p",t("pickLocal") + " " + (dir.current.name || folder));
+      const choices = add(fill,"div");
+      choices.className = "actions";
+      if (folder !== "root") button(choices,t("rootCompare"),()=>renderDropboxFill("root"));
+      for (const child of dir.children) button(choices,child.name,()=>renderDropboxFill(child.id));
+      const showRows = (payload,title) => {
+        fill.replaceChildren();
+        add(fill,"h3",title);
+        const list = add(fill,"ul");
+        for (const row of payload) {
+          const shown = add(list,"li",row.name + " · " + t("fill-" + row.result) +
+            (row.existingName ? " (" + row.existingName + ")" : "") + " · " + row.size + " B · SHA-256 " + row.sha256);
+          shown.dataset.result = row.result;
+        }
+      };
+      button(fill,t("preview"),async()=>{
+        const review = await (await req(provider,"fill/preview",{folder})).json();
+        if (!review.id || !Array.isArray(review.rows)) throw Error();
+        showRows(review.rows,t("review"));
+        add(fill,"p",review.source + " → " + review.destination);
+        add(fill,"p",t("onlyNew"));
+        const controls=add(fill,"div");controls.className="actions";
+        const accept=button(controls,t("confirmFill"),async()=>{
+          reject.disabled=true;
+          try{
+            const receipt=await (await req(provider,"fill/commit",{reviewId:review.id,confirm:true})).json();
+            if(!Array.isArray(receipt.rows))throw Error();
+            showRows(receipt.rows,t("receipt"));
+            button(fill,t("again"),()=>renderDropboxFill(folder));
+          }catch{
+            fill.replaceChildren();
+            add(fill,"p",t("unknownFill"));
+            button(fill,t("again"),()=>renderDropboxFill(folder));
+          }
+        });
+        const reject=button(controls,t("cancelFill"),async()=>{
+          accept.disabled=true;
+          try{await req(provider,"fill/cancel",{reviewId:review.id});await renderDropboxFill(folder);}
+          finally{accept.disabled=false}
+        });
+      });
+    };
+    const renderBaiduCompare = async (folder, write=false) => {
+      if (!/^(root|d-[a-f0-9]{32})$/.test(folder)) throw Error();
+      const generation = ++folderLoad;
+      const current = () => generation === folderLoad;
+      const again = () => renderBaiduCompare(folder,write);
+      const cancel = () => { folderLoad++; fill.replaceChildren(); };
+      fill.replaceChildren();
+      add(fill, "p", t("checking"));
+      const response = await fetch("/api/files/folders?parent="+folder, {...base, headers:{"X-Happy-Session":stamp}});
+      if (!current()) return;
+      fill.replaceChildren();
+      if (!response.ok) { add(fill,"p",t("importUnavailable")); return; }
+      const dir = await response.json();
+      if (!current()) return;
+      if (dir.current?.id !== folder || !Array.isArray(dir.children)) throw Error();
+      add(fill,"h3",t(write?"baiduFill":"baiduCompare"));
+      add(fill,"p",t("pickLocal")+" "+(dir.current.name||folder));
+      const choices=add(fill,"div");
+      choices.className="actions";
+      if(folder!=="root")button(choices,t("rootCompare"),()=>renderBaiduCompare("root",write));
+      for(const child of dir.children)button(choices,child.name,()=>renderBaiduCompare(child.id,write));
+      button(choices,t("cancelFill"),cancel);
+      const statuses=["equal","conflict","not-visible","unverified"];
+      const receiptMap={"stored":"fill-verified","reserved":"fill-fenced","unknown":"fill-unknown","not-attempted":"fill-not-applied"};
+      const draw=(payload,receipt=false)=>{
+        if(!Array.isArray(payload.rows)||payload.rows.length<1||payload.rows.length>(write?4:8)||
+           typeof payload.source!=="string"||typeof payload.destination!=="string")throw Error();
+        for(const row of payload.rows) {
+          if(typeof row.name!=="string"||!(statuses.includes(row.result)||receipt&&Object.hasOwn(receiptMap,row.result))||
+             !Number.isSafeInteger(row.bytes)||row.bytes<0||!/^[a-f0-9]{64}$/.test(row.sha256))throw Error();
+        }
+        fill.replaceChildren();
+        add(fill,"h3",t(receipt?"receipt":write?"baiduFill":"baiduCompare"));
+        add(fill,"p",payload.source+" → "+payload.destination);
+        add(fill,"p",t(write?"baiduFillBoundary":"baiduCompareBoundary"));
+        const listing=add(fill,"ul");
+        for(const row of payload.rows){
+          const key=Object.hasOwn(receiptMap,row.result)?receiptMap[row.result]:write&&row.result==="not-visible"?"fill-conditional-create":"baiduCompare-"+row.result;
+          const line=add(listing,"li",row.name+" · "+t(key)+
+            (row.existingName&&row.existingName!==row.name?" ("+row.existingName+")":"")+
+            (write?" · "+row.bytes+" B · SHA-256 "+row.sha256:""));
+          if(write)line.dataset.baiduFillResult=row.result;
+          else line.dataset.baiduCompareResult=row.result;
+        }
+      };
+      button(choices,t(write?"preview":"baiduCompareRun"),async()=>{
+        if(!current())return;
+        const reply=await(await req(provider,write?"fill/preview":"compare",{folder})).json();
+        if(!current())return;
+        if(write&&(typeof reply.review!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(reply.review)))throw Error();
+        draw(reply);
+        if(write&&reply.rows.some(row=>row.result==="not-visible")){
+          const confirm=button(fill,t("confirmFill"),async()=>{
+            if(!current())return;
+            const waiting=++folderLoad;
+            fill.replaceChildren();
+            add(fill,"p",t("checking"));
+            try{
+              const result=await(await req(provider,"fill/commit",{folder,review:reply.review,confirm:true})).json();
+              if(waiting!==folderLoad)return;
+              draw(result,true);
+            }catch{
+              if(waiting!==folderLoad)return;
+              fill.replaceChildren();add(fill,"p",t("unknownFill"));
+            }
+            button(fill,t("again"),again);
+            button(fill,t("cancelFill"),cancel);
+          });
+          confirm.dataset.action="baidu-fill-commit";
+        }
+        button(fill,t("again"),again);
+        button(fill,t("cancelFill"),cancel);
+      }).dataset.action=write?"baidu-fill-preview":"baidu-compare";
+    };
+    const renderSingleImport = async (folder, lineage, file, listed) => {
+      if (!/^(root|d-[a-f0-9]{32})$/.test(folder) || listed !== pageGeneration) return;
+      const generation = ++importLoad;
+      importPanel.replaceChildren();
+      add(importPanel, "p", t("checking"));
+      const rsp = await fetch("/api/files/folders?parent=" + folder,
+        {...base, headers:{"X-Happy-Session":stamp}});
+      if (generation !== importLoad || listed !== pageGeneration) return;
+      importPanel.replaceChildren();
+      if (!rsp.ok) { add(importPanel,"p",t("importUnavailable")); return; }
+      const dir = await rsp.json();
+      if (generation !== importLoad || listed !== pageGeneration) return;
+      if (dir.current?.id !== folder || !Array.isArray(dir.children) ||
+          ![dir.current.revision,dir.version,dir.generation].every(Number.isSafeInteger)) throw Error();
+      const folderPath = [...lineage, dir.current.name ?? folder];
+      add(importPanel,"h3",t("importTitle"));
+      add(importPanel,"p",file.name + " → " + folderPath.join(" / "));
+      add(importPanel,"p",t("importNoOverwrite"));
+      const choices = add(importPanel,"div");
+      choices.className="actions";
+      if (folder !== "root") button(choices,t("rootCompare"),()=>renderSingleImport("root",[],file,listed));
+      for (const child of dir.children) button(choices,child.name,()=>renderSingleImport(child.id,folderPath,file,listed));
+      button(choices,t("cancelFill"),()=>{importLoad++;importPanel.replaceChildren()});
+      const confirm = button(choices,t("importConfirm"),async()=>{
+        if (generation !== importLoad || listed !== pageGeneration) return;
+        choices.replaceChildren();
+        add(importPanel,"p",t("checking"));
+        try {
+          const item = await (await req(provider,"import",{
+            selected:file,
+            destination:{parent:folder,name:file.name,parentRevision:dir.current.revision,version:dir.version,generation:dir.generation},
+            confirm:true,
+          })).json();
+          if (item.name!==file.name || item.bytes!==file.bytes || !/^[a-f0-9]{64}$/.test(item.sha256)) throw Error();
+          if (generation !== importLoad || listed !== pageGeneration) return;
+          importPanel.replaceChildren();
+          add(importPanel,"p",t("importSuccess") + " " + folderPath.join(" / ") + " / " + item.name);
+          add(importPanel,"p","SHA-256 " + item.sha256);
+        } catch {
+          if (generation !== importLoad || listed !== pageGeneration) return;
+          importPanel.replaceChildren();
+          add(importPanel,"p",t("importCheck"));
+        }
+      });
+      confirm.dataset.action=provider+"-import-confirm";
+    };
+    const renderCloudBatch = async (folder, lineage, selected, listed) => {
+      if (!/^(root|d-[a-f0-9]{32})$/.test(folder) || listed !== pageGeneration) return;
+      const generation = ++importLoad;
+      const current = () => generation === importLoad && listed === pageGeneration;
+      importPanel.replaceChildren();
+      add(importPanel,"p",t("checking"));
+      const res = await fetch("/api/files/folders?parent="+folder,{...base,headers:{"X-Happy-Session":stamp}});
+      if (!current()) return;
+      importPanel.replaceChildren();
+      if (!res.ok) { add(importPanel,"p",t("importUnavailable")); return; }
+      const dir=await res.json();
+      if (!current()) return;
+      if (dir.current?.id!==folder || !Array.isArray(dir.children) ||
+          ![dir.current.revision,dir.version,dir.generation].every(Number.isSafeInteger)) throw Error();
+      const folderPath=[...lineage,dir.current.name || folder];
+      const destination={parent:folder,parentRevision:dir.current.revision,version:dir.version,generation:dir.generation};
+      add(importPanel,"h3",t("batchTitle"));
+      add(importPanel,"p",folderPath.join(" / "));
+      const choices=add(importPanel,"div");
+      choices.className="actions";
+      if(folder!=="root")button(choices,t("rootCompare"),()=>renderCloudBatch("root",[],selected,listed));
+      for(const child of dir.children) button(choices,child.name,()=>renderCloudBatch(child.id,folderPath,selected,listed));
+      const table=(payload,title)=>{
+        if (!Array.isArray(payload.rows) || payload.rows.length!==selected.length) throw Error();
+        importPanel.replaceChildren();
+        add(importPanel,"h3",title);
+        add(importPanel,"p",folderPath.join(" / "));
+        const ul=add(importPanel,"ul");
+        payload.rows.forEach((row,i)=>{
+          if (row.name!==selected[i].name || row.bytes!==selected[i].bytes || !["available","exists","stored","source-unavailable","source-conflict","check-destination","not-run"].includes(row.status)) throw Error();
+          const item=add(ul,"li",row.name+" · "+t("batch-"+row.status)+(row.sha256 ? " · SHA-256 "+row.sha256 : ""));
+          item.dataset.batchStatus=row.status;
+        });
+      };
+      button(choices,t("cancelFill"),()=>{importLoad++;importPanel.replaceChildren()});
+      button(choices,t("batchPreview"),async()=>{
+        if (!current())return;
+        const preview=await(await req(provider,"batch/preview",{selected,destination,confirm:false})).json();
+        if(!current())return;
+        table(preview,t("batchPreview"));
+        add(importPanel,"p",t("batchBoundary"));
+        const controls=add(importPanel,"div");
+        controls.className="actions";
+        if(preview.rows.some(r=>r.status==="available")){
+          button(controls,t("batchCommit"),async()=>{
+            if (!current())return;
+            controls.replaceChildren();
+            add(importPanel,"p",t("checking"));
+            try{
+              const review=provider==="google"||provider==="dropbox";
+              const approval=review ? {selection:preview.selection} : {};
+              if(review && !/^[A-Za-z0-9_-]{43}$/.test(approval.selection))throw Error();
+              const result=await(await req(provider,"batch/commit",{selected,destination,confirm:true,...approval})).json();
+              if (current()) table(result,t(provider==="google"?"googleBatchReceipt":"batchReceipt"));
+            }catch{if(current()) {importPanel.replaceChildren();add(importPanel,"p",t("importCheck"));}}
+          });
+        }
+        button(controls,t("cancelFill"),()=>{importLoad++;importPanel.replaceChildren()});
+      });
+    };
+    const paint = async () => {
+      const paintID = ali ? ++paintRequest : 0;
+      try {
+        const s = await (await req(provider, "status")).json();
+        if (paintID!==paintRequest) return;
+        if (ali) {
+          window.clearTimeout(alipanExpiryTimer);
+          // Refresh only the local status when the proven QR grant ends.
+          // No authorization, file access or schedule is started by this timer.
+          if (s.connected && Number.isSafeInteger(s.alipanGrantMillis) && s.alipanGrantMillis>0 && s.alipanGrantMillis<=900000) {
+            alipanExpiryTimer=window.setTimeout(()=>{
+              if (paintID===paintRequest) paint().catch(()=>{});
+            },s.alipanGrantMillis+75);
+          }
+        }
+        actions.replaceChildren();
+        alipanLocation?.replaceChildren();
+        rows.replaceChildren();
+        exportPanel.replaceChildren();
+        pageGeneration++;
+        importLoad++;
+        importPanel.replaceChildren();
+        folderLoad++;
+        fill.replaceChildren();
+        context.textContent = s.available ? (s.folder ? t("folder") + s.folder : t("wait")) : t("off");
+        if(provider==="alipan-reference"||ref115||quark){pane.hidden=!s.available;}
+        if(provider==="baidu"){scheduleView(s);uploadScheduleView(s);pairScheduleView(s)}
+        if(quark){scheduleView(s);uploadScheduleView(s);pairScheduleView(s);}
+        if(ref115||ali)pairScheduleView(s);
+		if (!s.available) return;
+        if (provider === "google") {
+          const detail=t("google");
+          context.textContent += context.textContent.endsWith("。")&&detail.startsWith("。") ? detail.slice(1) : detail;
+        }
+        if (s.picker && s.authorized) {
+          const mode = s.connected ? "files" : "folder";
+          button(actions, s.connected ? t("files") : t("select"), async () => {
+            location.assign("/cloud-storage/google-picker#" + mode);
+          });
+          if (!s.connected) {
+            button(actions, t("disconnect"), async () => {
+              await req(provider, "disconnect", {});
+              await paint();
+            });
+            return;
+          }
+        }
+        if (provider==="baidu" && s.directory && !s.connected) {
+          add(context,"span"," "+t("baiduDirectoryHint"));
+          if (!s.awaiting) {
+            directoryLink="";
+            button(actions,t("baiduDirectoryBegin"),async()=>{
+              const x=await(await req(provider,"begin",{})).json();
+              const u=new URL(x.url);
+              if(u.origin!=="https://pan.baidu.com" || u.pathname!=="/union/oauth/authorize" ||
+                 u.username || u.password || u.hash || u.searchParams.get("authorization_type")!=="directory")throw Error();
+              directoryLink=u.href;
+              await paint();
+            });
+          } else {
+            if (directoryLink) {
+              const link=add(actions,"a",t("authorize"));
+              link.href=directoryLink;link.target="_blank";link.rel="noopener noreferrer";
+            }
+            button(actions,t("baiduDirectoryFinish"),async()=>{
+              const current=await(await req(provider,"status")).json();
+              if(!current.ready){report(t("baiduDirectoryWaiting"));return}
+              try{await req(provider,"directory/finish",{});}
+              finally{await paint();}
+              directoryLink="";
+            });
+            button(actions,t("disconnect"),async()=>{
+              await req(provider,"disconnect",{});
+              directoryLink="";
+              await paint();
+            });
+          }
+          return;
+        }
+        if (provider==="alipan-reference" && s.alipanQR && !s.connected) {
+          add(context,"span"," "+t(s.alipanWrite?"alipanQRWriteScope":"alipanQRScope"));
+          if (!s.awaiting) {
+            alipanQR = null;
+            button(actions,t("alipanQRBegin"),async()=>{
+              const x=await(await req(provider,"begin",{})).json(), u=new URL(x.url);
+              if(u.origin!==s.alipanQROrigin || u.protocol!=="https:" ||
+                 !["127.0.0.1","localhost"].includes(u.hostname) || u.username || u.password || u.hash ||
+                 !/^[A-Za-z0-9_-]{43}$/.test(x.handle)) {
+                await req(provider,"disconnect",{}); throw Error();
+              }
+              alipanQR={link:u.href,handle:x.handle};
+              await paint();
+            });
+          } else {
+            if(alipanQR) {
+              const link=add(actions,"a",t("alipanQRLink"));
+              link.href=alipanQR.link;link.target="_blank";link.rel="noopener noreferrer";
+              button(actions,t("alipanQRPoll"),async()=>{
+                const generation=alipanQRGeneration;
+                try {
+                  const result=await(await req(provider,"qr/poll",{handle:alipanQR.handle})).json();
+                  if(generation!==alipanQRGeneration)return;
+                  if(result.state==="LoginSuccess"||result.state==="QRCodeExpired"){
+                    alipanQR=null;
+                    await paint();
+                    report(t(result.state==="LoginSuccess"?"alipanQRConnected":"alipanQRExpired"));
+                  }else{
+                    report(t(result.state==="ScanSuccess"?"alipanQRConfirm":"alipanQRWait"));
+                  }
+                }catch{
+                  if(generation===alipanQRGeneration){alipanQR=null;await paint();throw Error();}
+                }
+              });
+            }
+            button(actions,t("cancelFill"),async()=>{
+              ++alipanQRGeneration;
+              alipanQR=null;
+              await req(provider,"disconnect",{});
+              await paint();
+            });
+          }
+          return;
+        }
+        if (quark) {
+          add(context,"span"," "+t(s.quarkOwnedWrite?"quarkOwnedWriteScope":"quarkOwnedScope"));
+          if (!s.connected) {
+            button(actions,t("quarkOwnedConsent"),async()=>{
+              await req(provider,"begin",{});
+              await paint();
+            }).dataset.action="quark-owned-consent";
+            return;
+          }
+        }
+        if (!s.connected) {
+          button(actions, t(ref115?"reference115Consent":provider==="alipan-reference"?"alipanReferenceConsent":"authorize"), async () => {
+            const consent = await (await req(provider, "begin", {})).json();
+            const url = new URL(consent.url);
+            if (url.protocol !== "https:" || url.username || url.password) throw Error();
+            if (provider==="alipan-reference"||ref115) {
+              if (url.origin!==s.referenceOrigin || !["127.0.0.1","localhost"].includes(url.hostname) || url.pathname!==(ref115?"/owned-reference/115/consent":"/owned-reference/consent") || url.hash) throw Error();
+            } else if(url.host!==host) throw Error();
+            location.assign(url.href);
+          });
+          return;
+        }
+        if (provider === "baidu") {
+          button(actions,t("baiduCompare"),()=>renderBaiduCompare("root"));
+        }
+        if (provider === "baidu" && s.baiduUpload) {
+          if(s.directory&&s.baiduScheduleUpload) {
+            button(actions,t("baiduPair"),()=>renderBaiduPair("root",s.folder)).dataset.action="baidu-pair-open";
+          }
+          button(actions,t("baiduFill"),()=>renderBaiduCompare("root",true)).dataset.action="baidu-fill-open";
+          button(actions,t("baiduUploadOpen"),()=>{
+            const generation=++importLoad;
+            const current=()=>generation===importLoad;
+            importPanel.replaceChildren();
+            const label=add(importPanel,"label",t("baiduUploadFile"));
+            const picker=add(label,"input");
+            picker.type="file";
+            button(importPanel,t("baiduUploadReview"),async()=>{
+              const file=picker.files?.[0];
+              if(!file||file.size<1||file.size>16*1024*1024){report(t("baiduUploadLimit"));return}
+              const data=await file.arrayBuffer();
+              const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),x=>x.toString(16).padStart(2,"0")).join("");
+              if(!current()){new Uint8Array(data).fill(0);return}
+              let prepared;
+              try{prepared=await(await req(provider,"upload/preview",{name:file.name,sha256:digest,size:file.size})).json()}
+              catch(e){new Uint8Array(data).fill(0);throw e}
+              if(!current()){new Uint8Array(data).fill(0);return}
+              importPanel.replaceChildren();
+              add(importPanel,"p",file.name+" → "+s.folder);
+              add(importPanel,"p","SHA-256 "+digest);
+              add(importPanel,"p",t("baiduUploadBoundary"));
+              const cancel=button(importPanel,t("cancelFill"),()=>{new Uint8Array(data).fill(0);importLoad++;importPanel.replaceChildren()});
+              button(importPanel,t("baiduUploadConfirm"),async()=>{
+                if(!current())return;
+                cancel.disabled=true;
+                try{
+                  const reply=await fetch("/api/cloud-storage/baidu/upload/commit",{...base,method:"POST",headers:{"X-Happy-Session":stamp,"Content-Type":"application/octet-stream","X-Happy-Upload-Review":prepared.review},body:data});
+                  const result=reply.ok?await reply.json():{status:"unknown"};
+                  if(!current())return;
+                  importPanel.replaceChildren();
+                  if(result.status==="stored") {
+                    add(importPanel,"p",t("baiduUploadStored")+" "+result.name);
+                    add(importPanel,"p","SHA-256 "+result.sha256);
+                  } else add(importPanel,"p",t(result.status==="reserved"?"baiduUploadReserved":"baiduUploadUnknown"));
+                } catch {
+                  if(current()){importPanel.replaceChildren();add(importPanel,"p",t("baiduUploadUnknown"));}
+                } finally {new Uint8Array(data).fill(0);}
+              }).dataset.action="baidu-upload-confirm";
+            });
+          });
+        }
+        if (provider === "google" && s.googleUpload) {
+          button(actions,t("googleUploadOpen"),()=>{
+            const generation=++importLoad;
+            const current=()=>generation===importLoad;
+            importPanel.replaceChildren();
+            const label=add(importPanel,"label",t("baiduUploadFile"));
+            const picker=add(label,"input");
+            picker.type="file";
+            const describe=async()=>{
+              const file=picker.files?.[0];
+              if(!file||file.size<1||file.size>16*1024*1024){report(t("baiduUploadLimit"));return null}
+              const data=await file.arrayBuffer();
+              const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),x=>x.toString(16).padStart(2,"0")).join("");
+              if(!current()){new Uint8Array(data).fill(0);return}
+              return {data, input:{name:file.name,sha256:digest,size:file.size}};
+            };
+            const render=(result, input)=>{
+              importPanel.replaceChildren();
+              const label={stored:"baiduUploadStored",conflict:"fill-conflict",reserved:"googleUploadReserved",unknown:"googleUploadUnknown"};
+              add(importPanel,"p",t(label[result.status]||label.unknown)+(result.name?" "+result.name:""));
+              if (result.status==="stored") add(importPanel,"p","SHA-256 "+result.sha256);
+              else button(importPanel,t("googleUploadCheck"),async()=>{
+                const response=await(await req(provider,"upload/check",input)).json();
+                if(current())render(response,input);
+              });
+            };
+            button(importPanel,t("googleUploadCheck"),async()=>{
+              const item=await describe();
+              if(!item)return;
+              new Uint8Array(item.data).fill(0);
+              const response=await(await req(provider,"upload/check",item.input)).json();
+              if(current())render(response,item.input);
+            });
+            button(importPanel,t("baiduUploadReview"),async()=>{
+              const item=await describe();
+              if(!item)return;
+              const {data,input}=item;
+              let prepared;
+              try{prepared=await(await req(provider,"upload/preview",input)).json()}
+              catch(e){new Uint8Array(data).fill(0);throw e}
+              if(!current()){new Uint8Array(data).fill(0);return}
+              importPanel.replaceChildren();
+              add(importPanel,"p",input.name+" → "+s.folder);
+              add(importPanel,"p","SHA-256 "+input.sha256);
+              add(importPanel,"p",t("googleUploadBoundary"));
+              const cancel=button(importPanel,t("cancelFill"),()=>{new Uint8Array(data).fill(0);importLoad++;importPanel.replaceChildren()});
+              button(importPanel,t("baiduUploadConfirm"),async()=>{
+                if(!current())return;
+                cancel.disabled=true;
+                try{
+                  const reply=await fetch("/api/cloud-storage/google/upload/commit",{...base,method:"POST",headers:{"X-Happy-Session":stamp,"Content-Type":"application/octet-stream","X-Happy-Upload-Review":prepared.review},body:data});
+                  const result=reply.ok?await reply.json():{status:"unknown"};
+                  if(!current())return;
+                  render(result,input);
+                } catch {
+                  if(current())render({status:"unknown"},input);
+                } finally {new Uint8Array(data).fill(0);}
+              }).dataset.action="google-upload-confirm";
+            });
+          });
+        }
+        if (provider==="dropbox" && s.writeAvailable) {
+          if (s.writeAuthorized) button(actions,t("fill"),()=>renderDropboxFill("root"));
+          else button(actions,t("approveWrite"),async()=>{
+            const start=await (await req(provider,"write/begin",{})).json();
+            const url=new URL(start.url);
+            if(url.protocol!=="https:"||url.host!==host||url.username||url.password||url.pathname!=="/oauth2/authorize")throw Error();
+            location.assign(url.href);
+          });
+        }
+        let childUploadTools;
+        const uploadEnabled=(ref115 && s.reference115Write) || s.alipanWrite;
+        const quarkWrite=quark && !!s.quarkOwnedWrite;
+        if (uploadEnabled || quarkWrite || (ali && s.alipanRecovery)) {
+          const mark=(el, action)=>el.setAttribute("data-"+(quarkWrite?"quark-owned":ref115?"reference115":"alipan")+"-"+action,"");
+          if(quarkWrite) button(actions,t("quarkOwnedPair"),()=>renderBaiduPair("root",s.folder)).dataset.action="quark-owned-pair-open";
+          if(uploadEnabled) button(actions,t(ref115?"reference115Pair":"alipanPair"),()=>renderBaiduPair("root",s.folder)).dataset.action=ref115?"115-pair-open":"alipan-pair-open";
+          const receipt=(panel, result, checked=false)=>{
+            panel.replaceChildren();
+            const key=quarkWrite&&result.state==="unknown"?"fill-unknown":quarkWrite&&result.state==="not-started"?"fill-not-applied":ali&&checked?(result.state==="verified"?"alipanCheckVerified":"alipanCheckUnknown"):"reference115-"+result.state;
+            const line=add(panel,"p",t(key)+(result.name?" · "+result.name:""));
+            line.setAttribute("role","status");line.setAttribute("data-"+(quarkWrite?"quark-owned":ref115?"reference115":"alipan")+"-result",result.state);
+          };
+          const uploadAt=(container, selection="", expected=s.folder)=>mark(button(container,t(selection?"alipanUploadChild":quarkWrite?"quarkOwnedWriteOpen":ref115?"reference115Upload":"alipanUpload"),()=>{
+            const generation=pageGeneration, turn=++importLoad;
+            const current=()=>generation===pageGeneration&&turn===importLoad;
+            importPanel.replaceChildren();
+            add(importPanel,"p",t(selection?"alipanChildWriteScope":quarkWrite?"quarkOwnedWriteScope":"reference115WriteScope"));
+            const input=add(importPanel,"input");
+            input.type="file";mark(input,"upload");
+            mark(button(importPanel,t("baiduUploadReview"),async()=>{
+              if(!current())return;
+              const file=input.files?.[0];
+              if(!file || file.size<1 || file.size>16*1024*1024)throw Error();
+              const data=await file.arrayBuffer();
+              try {
+                const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),v=>v.toString(16).padStart(2,"0")).join("");
+                const result=await(await req(provider,"write/preview",{name:file.name,sha256:hash,size:file.size,...(selection?{selection}:{})})).json();
+                if(!current())return;
+                if (!/^[A-Za-z0-9_-]{43}$/.test(result.review) || result.folder!==expected)throw Error();
+                importPanel.replaceChildren();
+                add(importPanel,"p",file.name+" → "+result.folder);
+                const confirm=button(importPanel,t("baiduUploadConfirm"),async()=>{
+                  if(!current())return;
+                  try {
+                    const raw=await fetch("/api/cloud-storage/"+provider+"/write/commit",{...base,method:"POST",headers:{"X-Happy-Session":stamp,"Content-Type":"application/octet-stream","X-Happy-Upload-Review":result.review},body:file});
+                    const out=raw.ok?await raw.json():{state:"unknown",name:file.name};
+                    if(current())receipt(importPanel,out);
+                  } catch {if(current())receipt(importPanel,{state:"unknown",name:file.name});}
+                });
+                mark(confirm,"confirm");
+              } catch {if(current())receipt(importPanel,{state:"not-started",name:file.name});}
+              finally {new Uint8Array(data).fill(0);}
+            }),"preview");
+          }),selection?"child-open":"open");
+          const checkLabel=t(quarkWrite?"quarkOwnedWriteCheck":ref115?"reference115Check":"alipanCheck");
+          const checkAt=(container,selection="")=>mark(button(container,checkLabel,()=>{
+            const generation=pageGeneration, turn=++importLoad;
+            importPanel.replaceChildren();
+            if(quarkWrite || ali)add(importPanel,"p",t(quarkWrite?"quarkOwnedWriteCheckScope":"alipanCheckScope"));
+            const input=add(importPanel,"input");
+            input.type="text";input.maxLength=255;mark(input,"check-name");
+            input.setAttribute("aria-label",checkLabel);
+            mark(button(importPanel,t("checking"),async()=>{
+              const reply=await(await req(provider,"write/check",{name:input.value,...(selection?{selection}:{})})).json();
+              if(generation===pageGeneration&&turn===importLoad)receipt(importPanel,reply,true);
+            }),"check-submit");
+          }),selection?"child-check":"check");
+          if(uploadEnabled || quarkWrite) uploadAt(actions);
+          checkAt(actions);
+          if(ali) childUploadTools=(at,selection,path)=>{
+            if(uploadEnabled) uploadAt(at,selection,path);
+            checkAt(at,selection);
+            if(uploadEnabled) button(at,t("alipanPairChild"),()=>renderBaiduPair("root",selection,path)).dataset.action="alipan-child-pair-open";
+          };
+        }
+        const browse = async (handle="") => {
+          if (quark) report("");
+          const nested = ali && s.alipanQR;
+          const generation = ++pageGeneration;
+          importLoad++;
+          importPanel.replaceChildren();
+          rows.replaceChildren();
+          exportPanel.replaceChildren();
+          if (nested) {
+            pairScheduleView.selectRemote(null,s.folder);
+            alipanLocation.replaceChildren();
+            fill.replaceChildren();
+            folderLoad++;
+            for (const el of actions.querySelectorAll("[data-alipan-open],[data-alipan-check],[data-action=alipan-pair-open]")) el.hidden=true;
+          }
+          const refError=async(e)=>{
+            if(generation!==pageGeneration)return;
+            if(quark){rows.replaceChildren();report(t("quarkOwnedReadRefused"));return;}
+            if(!ref115)throw e;
+            rows.replaceChildren();
+            if(e.status===410){await paint();report(t("reference115Expired"));}
+            else report(t(e.status===503?"reference115Unavailable":"reference115ReadRefused"));
+          };
+          let snapshot;
+          try {snapshot=await (await (nested ? req(provider,"folder/list",{handle}) : req(provider,"list"))).json();}
+          catch(e){await refError(e);return;}
+          if (generation !== pageGeneration) return;
+          if(ref115||quark)report("");
+          if (snapshot.coverage !== "authorized-subset" || !Array.isArray(snapshot.entries)) throw Error();
+          if (nested) {
+            if (!Array.isArray(snapshot.path) || !snapshot.path.every(part=>typeof part==="string") ||
+                typeof snapshot.up!=="string") throw Error();
+            const isChild = snapshot.path.length>0;
+            if (isChild) {
+              report("");
+              const path=[s.folder,...snapshot.path].join(" / ");
+              add(alipanLocation,"p",t("folder")+path);
+              const selectable=!!childUploadTools && /^ali-view\.[A-Za-z0-9_-]{32}$/.test(snapshot.selection||"");
+              add(alipanLocation,"p",t(selectable && uploadEnabled?"alipanChildWriteScope":"alipanChildReadOnly"));
+              if (selectable) {
+                childUploadTools(alipanLocation,snapshot.selection,path);
+                if(uploadEnabled) pairScheduleView.selectRemote(snapshot.selection,path);
+              }
+              button(alipanLocation,t("alipanParent"),()=>generation===pageGeneration&&browse(snapshot.up)).dataset.action="alipan-folder-up";
+            }
+            if (!isChild) pairScheduleView.selectRemote("",s.folder);
+            for (const el of actions.querySelectorAll("[data-alipan-open],[data-alipan-check],[data-action=alipan-pair-open]")) el.hidden=isChild;
+          }
+          if (!snapshot.entries.length) add(rows, "li", t("empty"));
+          const selected = new Map();
+          const checkboxes = [];
+          let busy = false;
+          let exportButton, batchButton, batchScope;
+          const updateSelection = () => {
+            const bytes = [...selected.values()].reduce((total, file) => total + file.bytes, 0);
+            exportButton.disabled = busy || !selected.size || selected.size > 8 || bytes > 32 * 1024 * 1024;
+            exportButton.textContent = t("export") + " (" + selected.size + ")";
+            if(batchButton) {
+              const outsideCurrent=provider==="google" && [...selected.keys()].some(id=>!s.googleImportIds?.includes(id));
+              batchButton.disabled=exportButton.disabled||outsideCurrent;
+              batchButton.textContent=t("batchOpen")+" ("+selected.size+")";
+              if(batchScope)batchScope.hidden=!outsideCurrent;
+            }
+            for (const box of checkboxes) box.disabled = busy;
+          };
+          for (const file of snapshot.entries) {
+            const row = add(rows, "li");
+            if (file.kind === "binary") {
+              const size = file.bytes ?? 0;
+              if (provider!=="alipan-reference" && !ref115 && !quark && Number.isSafeInteger(size) && size >= 0 && size <= 16 * 1024 * 1024) {
+                const label = add(row, "label");
+                const checkbox = add(label, "input");
+                checkbox.type = "checkbox";
+                checkbox.value = file.id;
+                add(label, "span", file.name);
+                checkboxes.push(checkbox);
+                checkbox.addEventListener("change", () => {
+                  if (checkbox.checked) selected.set(file.id, {...file, bytes: size});
+                  else selected.delete(file.id);
+                  updateSelection();
+                });
+                if (provider === "baidu") button(row,t("importChoose"),()=>renderSingleImport("root",[],{...file,bytes:size},generation)).dataset.action="baidu-import-choose";
+              } else add(row, "span", file.name);
+              if((provider==="alipan-reference"||ref115||quark) && file.id && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)
+                button(row,t("importChoose"),()=>renderSingleImport("root",[],{...file,bytes:size},generation)).dataset.action=provider+"-import-choose";
+              if (!quark || file.id) button(row, t("download"), async () => {
+                if (generation !== pageGeneration) return;
+                try {
+                  const response = await req(provider, "download", {id: file.id});
+                  await saveVerified(response, file.name, "application/octet-stream", () => generation === pageGeneration);
+                } catch(e) {await refError(e);}
+              }).dataset.action=provider+"-download";
+            } else {
+              add(row, "span", file.name);
+              if (nested && file.kind === "folder" && file.id) {
+                const open=button(row,t("alipanEnter"),()=>generation===pageGeneration&&browse(file.id));
+                open.dataset.action="alipan-folder-open";
+                open.setAttribute("aria-label",t("alipanEnter")+" "+file.name);
+              }
+              if (provider === "google" && file.kind === "native-document" &&
+                  s.googleImportIds?.includes(file.id) && ["docx", "xlsx", "pptx"].includes(file.documentExport)) {
+                const extension = file.documentExport;
+                button(row, t("download") + " (." + extension + ")", async () => {
+                  if (generation !== pageGeneration) return;
+                  const response = await req(provider, "document-download",
+                    {id: file.id, name: file.name, version: file.version, extension});
+                  await saveVerified(response, file.name + "." + extension, "application/octet-stream", () => generation === pageGeneration);
+                }).dataset.action = "google-document-download";
+              }
+            }
+          }
+          if (checkboxes.length && provider!=="alipan-reference" && !ref115) {
+            add(exportPanel, "p", t("exportLimit"));
+            exportButton = add(exportPanel, "button", t("export"));
+            exportButton.type = "button";
+            exportButton.addEventListener("click", async () => {
+              if (generation !== pageGeneration || busy || exportButton.disabled) return;
+              const files = [...selected.values()];
+              busy = true;
+              updateSelection();
+              try {
+                const response = await req(provider, "export", {selected: files});
+                await saveVerified(response, "Happy-" + provider + "-export.zip", "application/zip", () => generation === pageGeneration);
+              } catch {
+                if (generation === pageGeneration) report(t("exportFail"));
+              } finally {
+                busy = false;
+                updateSelection();
+              }
+            });
+            if (provider==="baidu" || provider==="dropbox" || (provider==="google"&&s.googleImport)) {
+              if(provider==="google"){batchScope=add(exportPanel,"p",t("googleBatchScope")); batchScope.hidden=true;}
+              batchButton=button(exportPanel,t("batchOpen"),
+                ()=>renderCloudBatch("root",[],[...selected.values()],generation));
+            }
+            updateSelection();
+          }
+        };
+        button(actions,t("browse"),()=>browse()).dataset.action=provider+"-browse";
+        button(actions, t("disconnect"), async () => {
+          pageGeneration++;
+          await req(provider, "disconnect", {});
+          await paint();
+          report(t("disconnected").replace("{name}",label));
+        });
+      } catch {
+        if (paintID===paintRequest) context.textContent = t("owner");
+      }
+    };
+    await paint();
+  }
+})();

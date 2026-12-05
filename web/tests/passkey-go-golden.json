@@ -1,0 +1,130 @@
+{
+  "assertion": {
+    "id": "f6222e61304843369cddffd0aaeefa407330dc429d66f432",
+    "options": {
+      "publicKey": {
+        "challenge": "Iq3HXT2AK-9NTKN3MJIp1RTXVcjS9S7nAutJGamjSzQ",
+        "timeout": 120000,
+        "rpId": "happy.example.test",
+        "allowCredentials": [
+          {
+            "type": "public-key",
+            "id": "1D_ntW6_MTnIRLnE7nvB14mLXs5icBq0TB5hS8AkORA",
+            "transports": ["internal"]
+          }
+        ],
+        "userVerification": "required"
+      }
+    }
+  },
+  "job": {
+    "operation": "identity.passkey.enroll",
+    "planId": "a944dd926a3b8e340bcaf7c04182bed938fc8dd27d38874d",
+    "id": "385039b4eea3b105860097629ce5679db42fe618cee4408e",
+    "actor": "actor-89d89ca181d1cd5b588be18d",
+    "digest": "c05ecc4609f3d54fd47dc99a1d3751f0c3f7d415fb215d6c62c4acdc58aa5179",
+    "status": "succeeded",
+    "version": 0,
+    "at": "2026-11-17T11:28:47.097424967Z"
+  },
+  "plan": {
+    "id": "a944dd926a3b8e340bcaf7c04182bed938fc8dd27d38874d",
+    "operation": "identity.passkey.enroll",
+    "actor": "actor-89d89ca181d1cd5b588be18d",
+    "deviceId": "0d8b0731107b8eba4079c03373fd68504b3d8a33126de1e4",
+    "label": "UI &钥",
+    "origin": "https://happy.example.test",
+    "rpId": "happy.example.test",
+    "keyDigest": "4701d30290874cf200b8190f9d7f5196c738323d718c8682d81bad9c1f89e447",
+    "version": 0,
+    "identityVersion": 1,
+    "passkeyVersion": 0,
+    "expires": "2026-11-17T19:30:47.096356767+08:00",
+    "digest": "c05ecc4609f3d54fd47dc99a1d3751f0c3f7d415fb215d6c62c4acdc58aa5179"
+  },
+  "registration": {
+    "id": "1cb25d49ffdad36dd7db6299bf99bad9859928caecfb2119",
+    "options": {
+      "publicKey": {
+        "rp": {
+          "name": "Happy",
+          "id": "happy.example.test"
+        },
+        "user": {
+          "name": "fixture-owner",
+          "displayName": "Fixture owner",
+          "id": "NmQ1OTkzNmViMTAxYzEwNDI3OGEyNDZlZjBiZWFhZjE5ZWQ0OTdlMjk5ODYzOGFmZWYyODlkZmI3YTc5MWE4NQ"
+        },
+        "challenge": "SHyTpTxZ2ox8maWSkTjxFKfdZkm_8f53CO0-49Zde2c",
+        "pubKeyCredParams": [
+          {
+            "type": "public-key",
+            "alg": -7
+          },
+          {
+            "type": "public-key",
+            "alg": -35
+          },
+          {
+            "type": "public-key",
+            "alg": -36
+          },
+          {
+            "type": "public-key",
+            "alg": -257
+          },
+          {
+            "type": "public-key",
+            "alg": -258
+          },
+          {
+            "type": "public-key",
+            "alg": -259
+          },
+          {
+            "type": "public-key",
+            "alg": -37
+          },
+          {
+            "type": "public-key",
+            "alg": -38
+          },
+          {
+            "type": "public-key",
+            "alg": -39
+          },
+          {
+            "type": "public-key",
+            "alg": -8
+          }
+        ],
+        "timeout": 120000,
+        "authenticatorSelection": {
+          "residentKey": "required",
+          "userVerification": "required"
+        },
+        "attestation": "none"
+      }
+    }
+  },
+  "view": {
+    "available": true,
+    "version": 1,
+    "identityVersion": 1,
+    "origin": "https://happy.example.test",
+    "rpId": "happy.example.test",
+    "devices": [
+      {
+        "id": "0d8b0731107b8eba4079c03373fd68504b3d8a33126de1e4",
+        "label": "UI &钥",
+        "origin": "https://happy.example.test",
+        "rpId": "happy.example.test",
+        "active": true,
+        "backupEligible": false,
+        "backupState": false,
+        "created": "2026-11-17T11:28:47.097067162Z",
+        "lastUsed": "0001-01-01T00:00:00Z"
+      }
+    ]
+  }
+}

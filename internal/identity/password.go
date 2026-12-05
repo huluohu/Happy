@@ -71,6 +71,28 @@ func acquire() error {
 	}
 }
 
+// ValidateAdmission applies Hash's normalization and configured policy without
+// acquiring a derivation slot or creating verifier material.
+func (p *Passwords) ValidateAdmission(password string) error {
+	value, err := normalized(password, true)
+	if err != nil {
+		return err
+	}
+	return p.validatePolicy(value)
+}
+func (p *Passwords) validatePolicy(value string) error {
+	if p == nil || p.blocklist == nil {
+		return errors.New("password_policy_unavailable")
+	}
+	blocked, err := p.blocklist(value)
+	if err != nil {
+		return errors.New("password_policy_unavailable")
+	}
+	if blocked {
+		return errors.New("password_blocked")
+	}
+	return nil
+}
 func (p *Passwords) Hash(password string) (Verifier, error) {
 	value, err := normalized(password, true)
 	if err != nil {
@@ -83,13 +105,10 @@ func (p *Passwords) Hash(password string) (Verifier, error) {
 		return Verifier{}, err
 	}
 	defer func() { <-passwordBudget }()
-	blocked, err := p.blocklist(value)
-	if err != nil {
-		return Verifier{}, errors.New("password_policy_unavailable")
+	if err = p.validatePolicy(value); err != nil {
+		return Verifier{}, err
 	}
-	if blocked {
-		return Verifier{}, errors.New("password_blocked")
-	}
+
 	salt := make([]byte, 16)
 	if _, err = rand.Read(salt); err != nil {
 		return Verifier{}, errors.New("password_entropy_failed")

@@ -5,9 +5,17 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"happy.local/happy/internal/filebrowser"
+	"happy.local/happy/internal/iconlibrary"
 	"happy.local/happy/internal/identity"
+	"happy.local/happy/internal/oidcauth"
+	"happy.local/happy/internal/passkey"
+	"happy.local/happy/internal/waf"
+	"happy.local/happy/internal/webdavservice"
+	"happy.local/happy/internal/wolwire"
 	"net"
 	"net/netip"
 	"os"
@@ -19,15 +27,90 @@ import (
 )
 
 type Gateway struct {
-	backendDNSPreflights       map[string]context.CancelFunc
-	backendDNSPreflightWorkers sync.WaitGroup
-	backendDNSFences           map[string]*backendDNSFence
-	backendDNSBudget           chan struct{}
-	frontendTLSProvider        *frontendTLSProvider
-	frontendTLSStages          map[string]frontendTLSStage
-	frontendTLSApprovals       map[string]frontendTLSApproval
-	stunActive                 map[string]*stunRun
-	stunWorkers                sync.WaitGroup
+	enrolledFolderControl sync.Mutex
+	cloudflareDNS         *cloudflareDNSController
+	mcp                   *mcpGrantStore
+	localAI               *localAIController
+	cloudAI               *cloudAIController
+	acme                  *acmeManagementController
+	terminal              *terminalController
+	deviceIdentity        *deviceIdentityRuntime
+	deviceIdentityWorkers sync.WaitGroup
+
+	passkeys           *passkey.Manager
+	passkeyConfig      passkey.Config
+	passkeyAttempts    map[string]passkeyAttempt
+	passkeyPlans       map[string]*passkeyApproval
+	passkeySessions    map[*principalAuthority]string
+	passkeyWorkers     sync.WaitGroup
+	cloudflared        *cloudflaredController
+	cloudflaredWorkers sync.WaitGroup
+	wafLedger          *wafLedger
+	wafLedgerSync      func(*os.File) error
+	wafRestartLocked   map[string]bool
+	wafPreparing       map[string]*waf.Engine
+	wafStages          map[string]wafStage
+	wafApprovals       map[string]wafApproval
+	wafCompiling       int
+	wafWorkers         sync.WaitGroup
+	oidcCredentials    oidcauth.CredentialResolver
+	oidcRoots          *x509.CertPool // in-process TLS trust; nil uses system roots
+	oidcClients        map[string]*oidcRuntime
+	oidcAttempts       map[*oidcAttempt]struct{}
+	oidcPlans          map[string]*oidcApproval
+	oidcSessions       map[*principalAuthority]oidcSessionSource
+	oidcWorkers        sync.WaitGroup
+	dlna               *dlnaController
+	rclone             *RcloneController
+	rcloneOpening      bool
+	rcloneWorkers      sync.WaitGroup
+	docker             *dockerController
+	// Trusted native resource factory; never configuration or HTTP input.
+	webdavCreate                          func(*os.Root, string, webdavservice.Limits) (*webdavservice.PrivateResources, error)
+	webdavResources                       map[string]*webdavservice.PrivateResources
+	webdavInitializationPlans             map[string]webdavInitializationApproval
+	webdavInitializationWorkers           sync.WaitGroup
+	webdavWorkers                         sync.WaitGroup
+	storageCapacity                       storageCapacitySource
+	storageCapacityActive                 bool
+	storageCapacityAdmitted               bool
+	storageCapacityLastAdmission          time.Time
+	storageCapacityWorkers                sync.WaitGroup
+	bulkStops                             map[string]*bulkStopBatch
+	bulkStopActive                        string
+	bulkStopWorkers                       sync.WaitGroup
+	fileOpen                              func(string) (filebrowser.Storage, error)
+	fileBrowser                           *filebrowser.Store
+	fileBrowserOpening, fileBrowserFailed bool
+	fileBrowserWorkers                    sync.WaitGroup
+	fileAccesses                          map[*fileAccess]struct{}
+	fileAccessWorkers                     sync.WaitGroup
+	fileInitializationPlans               map[string]fileInitializationApproval
+	freshFolderReviews                    map[*initialFolderOwnerReview]string
+	freshFolderFlight                     *initialFolderOwnerFlight
+	fileInitializationWorkers             sync.WaitGroup
+	fileCreate                            func(string) (filebrowser.Storage, error)
+	wolAdapter                            wolwire.Adapter
+	wolActive                             map[string]*wolRun
+	wolWorkers                            sync.WaitGroup
+	wolStages                             map[string]wolStage
+	businessAuthRuntimes                  map[string]*businessAuthRuntime
+	businessAuthStages                    map[string]*businessAuthStage
+	businessAuthStagePending              map[*principalAuthority]int
+	iconLibrary                           *iconlibrary.Store
+	backendDNSPreflights                  map[string]context.CancelFunc
+	backendDNSPreflightWorkers            sync.WaitGroup
+	backendDNSFences                      map[string]*backendDNSFence
+	backendDNSBudget                      chan struct{}
+	ftp                                   *ftpController
+	frontendTLSProvider                   *frontendTLSProvider
+	nativeSharedTLS                       *nativeSharedTLS
+	frontendTLSStages                     map[string]frontendTLSStage
+	frontendTLSApprovals                  map[string]frontendTLSApproval
+	stunActive                            map[string]*stunRun
+	stunWorkers                           sync.WaitGroup
+
+	serviceConfigExportBudget chan struct{}
 
 	scheduler *scheduler
 	closeDone chan struct{}
@@ -87,6 +170,15 @@ func NewID() string {
 }
 func Open(path string) (*Gateway, error) { return OpenWithOptions(path, OpenOptions{}) }
 func OpenWithOptions(path string, options OpenOptions) (*Gateway, error) {
+	return OpenWithWOLAdapter(path, options, wolwire.NewSystemAdapter())
+}
+
+// OpenWithWOLAdapter injects an in-process transport at construction only.
+// No configuration, HTTP or environment selector can replace the adapter.
+func OpenWithWOLAdapter(path string, options OpenOptions, adapter wolwire.Adapter) (*Gateway, error) {
+	if adapter == nil {
+		return nil, fail("wol_invalid")
+	}
 	var managementNetwork netip.Prefix
 	if options.ManagementNetwork != "" {
 		var ok bool
@@ -131,12 +223,16 @@ func OpenWithOptions(path string, options OpenOptions) (*Gateway, error) {
 		lock.Close()
 		return nil, e
 	}
+	if _, e = inspectFileCompanion(path, s); e != nil {
+		lock.Close()
+		return nil, e
+	}
 	for _, spec := range s.Services {
 		if e := (&Gateway{managementHost: managementHost, managementPort: managementPort, managementNetwork: managementNetwork}).backendDNSManagement(spec); e != nil {
 			lock.Close()
 			return nil, e
 		}
-		if spec.Network != nil {
+		if spec.Network != nil || grpcPrivateScope(spec) {
 			if e := validateNetworkDeployment(spec, options.PrivateNetworkBlocked, managementNetwork); e != nil {
 				lock.Close()
 				return nil, e
@@ -150,7 +246,7 @@ func OpenWithOptions(path string, options OpenOptions) (*Gateway, error) {
 				return nil, e
 			}
 		}
-		if spec.BackendDNS != nil && s.Identity == nil {
+		if hasBackendAuthority(spec) && s.Identity == nil {
 			lock.Close()
 			return nil, fail("backend_dns_owner_required")
 		}
@@ -170,6 +266,10 @@ func OpenWithOptions(path string, options OpenOptions) (*Gateway, error) {
 	if e := validatePrivateManagementChains(s.Services, managementPort); e != nil {
 		lock.Close()
 		return nil, e
+	}
+	if options.DockerManager != nil && !dockerManagerOwnerValid(options.DockerManager, s.Identity) {
+		lock.Close()
+		return nil, fail("docker_owner_required")
 	}
 	if options.StartupCheck != nil {
 		mode := "bootstrap-token"
@@ -216,21 +316,87 @@ func OpenWithOptions(path string, options OpenOptions) (*Gateway, error) {
 		lock.Close()
 		return nil, e
 	}
-	s.WriteBlocked = false
-	g := &Gateway{managementHost: managementHost, managementPort: managementPort, accountPolicy: options.PasswordPolicy, ddnsReadBudget: make(chan struct{}, 2), certificateBudget: make(chan struct{}, 2), signerPairBudget: make(chan struct{}, 2), signerReferenceBudget: make(chan struct{}, 2), signerReferenceStages: map[string]*signerReferenceStage{}, ipdbPlans: map[string]*ipDatabase{}, ipdbActive: map[string]*ipDatabase{}, ipdbBudget: make(chan struct{}, 2), ipdbReadBudget: make(chan struct{}, 64), auditBudget: make(chan struct{}, 4), exportBudget: make(chan struct{}, 2), auditKey: sha256.Sum256([]byte(NewID())), connectionBudget: make(chan struct{}, 128), writer: fileStateWriter{path}, lock: lock, path: path, state: s, plans: map[string]Plan{}, forwards: map[string]*forward{}, runtime: map[string]string{}, now: time.Now}
-	g.accessLogs, e = openAccessLog(path + ".access.json")
+	// Inert auto evidence recovery is durable before constructing any Gateway.
+	// This does not rearm grants or initialize an automatic network worker.
+	s, e = recoverAutoDNSForOpen(s, time.Now(), fileStateWriter{path})
 	if e != nil {
 		lock.Close()
 		return nil, e
 	}
+	ledger, e := loadWAFLedger(path, s)
+	if e != nil {
+		lock.Close()
+		return nil, e
+	}
+	reserveWAFIntentVersion(&s)
+	s.WriteBlocked = false
+	g := &Gateway{oidcCredentials: options.OIDCCredentials, wolAdapter: adapter, wolActive: map[string]*wolRun{}, wolStages: map[string]wolStage{}, managementHost: managementHost, managementPort: managementPort, accountPolicy: options.PasswordPolicy, ddnsReadBudget: make(chan struct{}, 2), certificateBudget: make(chan struct{}, 2), signerPairBudget: make(chan struct{}, 2), signerReferenceBudget: make(chan struct{}, 2), signerReferenceStages: map[string]*signerReferenceStage{}, ipdbPlans: map[string]*ipDatabase{}, ipdbActive: map[string]*ipDatabase{}, ipdbBudget: make(chan struct{}, 2), ipdbReadBudget: make(chan struct{}, 64), auditBudget: make(chan struct{}, 4), exportBudget: make(chan struct{}, 2), serviceConfigExportBudget: make(chan struct{}, 2), auditKey: sha256.Sum256([]byte(NewID())), connectionBudget: make(chan struct{}, 128), writer: fileStateWriter{path}, lock: lock, path: path, state: s, plans: map[string]Plan{}, forwards: map[string]*forward{}, runtime: map[string]string{}, now: time.Now}
+	g.wafLedger = ledger
+	g.wafRestartLocked = map[string]bool{}
+	if ledger != nil {
+		for _, r := range ledger.Entries {
+			g.wafRestartLocked[r.Service] = true
+		}
+	}
+	if options.OIDCTrustRoots != nil {
+		g.oidcRoots = options.OIDCTrustRoots.Clone()
+	}
+	g.initDLNA()
+	g.accessLogs, e = openAccessLog(path + ".access.json")
+	if e != nil {
+		g.dlna.cancel()
+		g.dlna.workers.Wait()
+		if ledger != nil && ledger.file != nil {
+			ledger.file.Close()
+		}
+		lock.Close()
+		return nil, e
+	}
+	// A ready companion is opened before listeners/startup saves and outside
+	// identity locks, so retained intents are fenced in the first capability.
+	if s.PrivateFiles != nil && s.PrivateFiles.Phase == "ready" {
+		if _, e = g.currentFileBrowser(); e != nil {
+			g.Close()
+			return nil, e
+		}
+	}
+	if e = g.openWebDAVResources(); e != nil {
+		g.Close()
+		return nil, e
+	}
 	g.scheduler = newScheduler(path + ".schedules.json")
+	if e = g.initFTP(); e != nil {
+		g.Close()
+		return nil, e
+	}
+	if options.DockerManager != nil {
+		if e = g.ConfigureDocker(options.DockerManager); e != nil {
+			g.Close()
+			return nil, e
+		}
+	}
 	g.privateNetworkBlocked = options.PrivateNetworkBlocked
 	g.managementNetwork = managementNetwork
 	for i := range g.state.Jobs {
 		if g.state.Jobs[i].Status == "running" {
 			g.state.Jobs[i].Status = "unknown"
 			g.state.Jobs[i].Code = "interrupted"
-			g.state.Audit = append(g.state.Audit, Audit{JobID: g.state.Jobs[i].ID, Actor: g.state.Jobs[i].Actor, Action: "recovery", Digest: g.state.Jobs[i].Digest, Status: "unknown", At: g.now(), Service: g.state.Jobs[i].Service})
+			recoveredAt := g.now()
+			if g.state.Jobs[i].CloudflareDNS != nil {
+				recoveredAt = recoveredAt.UTC()
+			}
+			g.state.Audit = append(g.state.Audit, Audit{CloudflareDNS: copyCloudflareDNSIntent(g.state.Jobs[i].CloudflareDNS), JobID: g.state.Jobs[i].ID, Actor: g.state.Jobs[i].Actor, Action: "recovery", Digest: g.state.Jobs[i].Digest, Status: "unknown", At: recoveredAt, Service: g.state.Jobs[i].Service})
+		}
+	}
+	if stateHasCloudflareDNS(g.state) {
+		if e = validateCloudflareDNSEvidenceState(g.state); e != nil {
+			g.Close()
+			return nil, e
+		}
+		raw, err := json.Marshal(g.state)
+		if err != nil || len(raw) > stateMaxBytes {
+			g.Close()
+			return nil, fail("storage_limit")
 		}
 	}
 	for _, s := range g.state.Services {
@@ -242,9 +408,13 @@ func OpenWithOptions(path string, options OpenOptions) (*Gateway, error) {
 			g.Close()
 			return nil, fail("invalid_saved_spec")
 		}
-		if s.BackendDNS != nil && unresolvedBackendDNSJob(g.state, s.Name) {
+		if hasBackendAuthority(s) && unresolvedBackendDNSJob(g.state, s.Name) {
 			g.backendDNSFenceLocked(s.Name).block(&BackendDNSDiagnostic{Code: "backend_dns_requires_stop"})
 			g.runtime[s.Name] = "failed"
+			continue
+		}
+		if s.Kind == "wol" {
+			g.runtime[s.Name] = "wol_configured"
 			continue
 		}
 		if s.Kind == "stun" {
@@ -252,7 +422,7 @@ func OpenWithOptions(path string, options OpenOptions) (*Gateway, error) {
 			continue
 		}
 		if s.Kind == "ddns" {
-			g.runtime[s.Name] = "ddns_fixture_configured"
+			g.runtime[s.Name] = desiredRuntime(s)
 			continue
 		}
 		if s.Kind == "certificate" {
@@ -289,7 +459,18 @@ func OpenWithOptions(path string, options OpenOptions) (*Gateway, error) {
 		g.Close()
 		return nil, e
 	}
+	g.openIconLibrary()
 	g.startScheduler()
+	// Acquire only at final success: earlier construction failures own no capacity FD.
+	// Failure of this diagnostic never changes original startup success.
+	if directory, err := filepath.Abs(filepath.Dir(g.path)); err == nil {
+		g.storageCapacity = openStorageCapacitySource(directory)
+	} else {
+		g.storageCapacity = failedStorageCapacitySource{capacityObservationFailed}
+	}
+	if options.LocalAI != nil {
+		g.initLocalAI(options.LocalAI)
+	}
 	return g, nil
 }
 func (g *Gateway) Close() {
@@ -303,13 +484,97 @@ func (g *Gateway) Close() {
 		return
 	}
 	g.closed = true
+	g.pruneCloudflareDNSLocked()
+	g.closeLocalAILocked()
+	g.closeCloudAILocked()
+	if g.acme != nil {
+		g.acme.installation.Close()
+		clear(g.acme.plans)
+	}
+	g.closeDockerLocked()
+	g.closeTerminalLocked()
+	g.closeDeviceIdentityLocked()
+	g.cancelCloudflaredLocked()
+	g.closeOIDCLocked()
+	clear(g.passkeyAttempts)
+	for _, a := range g.passkeyPlans {
+		if g.accountIntents != nil {
+			g.accountIntents.Drop(a.reference)
+		}
+	}
+	clear(g.passkeyPlans)
+	g.cancelDLNALocked()
+	g.cancelFTPLocked()
+	g.invalidateFileAccessLocked() // synchronously cancels captured Rclone source authority
+	g.clearWAFStagesLocked()
+	g.closeDone = make(chan struct{})
+	done := g.closeDone
+	for _, b := range g.bulkStops {
+		if b.status.State == "prepared" || b.status.State == "running" {
+			b.status.CancelRequested = true
+		}
+		if b.status.State == "prepared" {
+			g.finishBulkStopLocked(b, "cancelled", "closed")
+		}
+	}
+	g.mu.Unlock()
+	g.joinLocalAI()
+	g.joinCloudAI()
+	if g.cloudflareDNS != nil {
+		g.cloudflareDNS.workers.Wait()
+	}
+	if g.dlna != nil {
+		g.dlna.workers.Wait()
+	}
+	g.closeFTPResources()
+	if g.docker != nil {
+		g.docker.workers.Wait()
+		_ = g.docker.manager.Close(context.Background())
+	}
+	if g.terminal != nil {
+		g.terminal.workers.Wait()
+	}
+	// Registration shares the closed lock; no Add can race this Wait. Do not
+	// close a descriptor borrowed by a synchronous, non-cancellable native probe.
+	g.cloudflaredWorkers.Wait()
+	if g.cloudflared != nil {
+		g.cloudflared.component.Close(context.Background())
+	}
+	g.oidcWorkers.Wait()
+	g.deviceIdentityWorkers.Wait()
+	g.passkeyWorkers.Wait()
+	if g.passkeys != nil {
+		g.passkeys.Close()
+	}
+	g.wafWorkers.Wait()
+	g.storageCapacityWorkers.Wait()
+	if g.storageCapacity != nil {
+		_ = g.storageCapacity.Close()
+	}
+	g.bulkStopWorkers.Wait()
+	if g.nativeSharedTLS != nil {
+		g.nativeSharedTLS.close()
+	}
+	g.mu.Lock()
+
+	g.invalidateFileAccessLocked()
+	rclone := g.rclone
+	files := g.fileBrowser
+	g.fileBrowser = nil
+	for _, b := range g.businessAuthRuntimes {
+		b.close()
+	}
+	clear(g.businessAuthStages)
+	if g.iconLibrary != nil {
+		_ = g.iconLibrary.Close()
+	}
 	g.cancelAllBackendPreflightsLocked()
 	if g.frontendTLSProvider != nil {
 		g.frontendTLSProvider.close()
 	}
 	g.cancelAllSTUNLocked("stun_cancelled")
-	g.closeDone = make(chan struct{})
-	done := g.closeDone
+	g.cancelAllWOLLocked("wol_cancelled")
+	clear(g.wolStages)
 	if g.scheduler != nil {
 		g.scheduler.stopLocked()
 	}
@@ -329,11 +594,27 @@ func (g *Gateway) Close() {
 		g.accessLogs.close()
 	}
 	g.mu.Unlock()
+	if rclone != nil {
+		rclone.Close()
+	}
+	g.rcloneWorkers.Wait()
 	if g.scheduler != nil {
 		g.scheduler.waitClose()
 	}
+	g.webdavInitializationWorkers.Wait()
+	g.closeWebDAVResources()
+	g.fileInitializationWorkers.Wait()
+	g.fileBrowserWorkers.Wait()
+	if files != nil {
+		_ = files.Close()
+	}
+	g.fileAccessWorkers.Wait()
 	g.stunWorkers.Wait()
+	g.wolWorkers.Wait()
 	g.backendDNSPreflightWorkers.Wait()
+	if g.wafLedger != nil && g.wafLedger.file != nil {
+		_ = g.wafLedger.file.Close()
+	}
 	if g.lock != nil {
 		g.lock.Close()
 	}
@@ -368,13 +649,46 @@ func endpoint(s string) bool {
 	return e == nil && err == nil && h == "127.0.0.1" && n >= 1024 && n <= 65535 && strconv.Itoa(n) == p
 }
 func validate(s Spec) error {
+	if s.Kind == "webdav" || s.WebDAV != nil {
+		return validateWebDAVSpec(s)
+	}
+	if s.Kind == "grpc" {
+		return validateGRPCSpec(s)
+	}
+	if s.GRPC != nil {
+		return fail("grpc_policy_invalid")
+	}
+	if e := validateTCPPolicy(s); e != nil {
+		return e
+	}
+	if e := validateHTTPText(s); e != nil {
+		return e
+	}
+	if e := validateWOL(s); e != nil {
+		return e
+	}
+	if s.Kind == "wol" {
+		return nil
+	}
+	if e := validateHTTPTransfer(s); e != nil {
+		return e
+	}
+	if e := validateBusinessAuthPolicy(s); e != nil {
+		return e
+	}
+	if e := validateStaticSitePolicy(s); e != nil {
+		return e
+	}
+	if e := validateBackendPool(s); e != nil {
+		return e
+	}
 	if e := validateBackendDNS(s); e != nil {
 		return e
 	}
 	if e := validateHTTPPlaintext(s); e != nil {
 		return e
 	}
-	if s.FrontendProtocol != "" && (s.FrontendProtocol != "https" || s.Kind != "http") {
+	if s.FrontendProtocol != "" && (s.FrontendProtocol != "https" || !isHTTPService(s)) {
 		return fail("frontend_tls_invalid")
 	}
 	if s.Kind == "stun" {
@@ -402,9 +716,12 @@ func validate(s Spec) error {
 		return e
 	}
 	if s.Kind == "ddns" {
+		if s.CloudflareDNS != nil {
+			return validateCloudflareDNSSpec(s)
+		}
 		return validateDDNS(s)
 	}
-	if s.DDNS != nil {
+	if s.DDNS != nil || s.CloudflareDNS != nil {
 		return fail("ddns_invalid")
 	}
 	if s.Kind == "certificate" {
@@ -431,7 +748,11 @@ func validate(s Spec) error {
 	if s.Kind != "" && s.Kind != "tcp" && s.Kind != "http" && s.Kind != "static" && s.Kind != "udp" {
 		return fail("invalid_spec")
 	}
-	if !namePattern.MatchString(s.Name) || s.Network == nil && !endpoint(s.Listen) {
+	listenOK := endpoint(s.Listen)
+	if isPortForward(s) {
+		listenOK = forwardingLoopbackEndpoint(s.Listen)
+	}
+	if !namePattern.MatchString(s.Name) || s.Network == nil && !listenOK {
 		return fail("invalid_spec")
 	}
 	if s.Kind == "static" {
@@ -440,8 +761,11 @@ func validate(s Spec) error {
 		}
 		return nil
 	}
+	if isHTTPText(s) {
+		return nil
+	}
 	target, _, targetOK := targetEndpoint(s)
-	if s.Site != "" || s.SiteDigest != "" || s.Network == nil && (!targetOK || (!loopbackBackend(target) || serviceKind(s) != "http" && target.Is6())) || s.Listen == s.Target {
+	if s.Site != "" || s.SiteDigest != "" || s.Network == nil && (!targetOK || (!loopbackBackend(target) || serviceKind(s) != "http" && !isPortForward(s) && target.Is6())) || s.Listen == s.Target {
 		return fail("invalid_spec")
 	}
 	_, e := upstreamTLSConfig(s)
@@ -463,18 +787,25 @@ func (g *Gateway) Snapshot(p Principal) (State, error) {
 	}
 	g.refreshRuntimeLocked()
 	s := clone(g.state).State
+	s.FileBrowser = g.fileBrowserCapabilityLocked(p)
 	if g.state.Identity != nil {
 		s.IdentityVersion = g.state.Identity.Version()
 	}
 	s.Runtime = map[string]string{}
 	s.HTTPDiagnostics = map[string]HTTPDiagnostic{}
+	s.ForwardingDiagnostics = map[string]ForwardingDiagnostic{}
 	for name, f := range g.forwards {
+		if f.kind == "tcp" || f.kind == "udp" {
+			if d := f.forwardingObservation(); d != nil {
+				s.ForwardingDiagnostics[name] = d.snapshot()
+			}
+		}
 		if f.kind == "http" {
 			s.HTTPDiagnostics[name] = f.httpDiagnostics()
 		}
 	}
 	for _, spec := range g.state.Services {
-		if spec.BackendDNS != nil {
+		if hasBackendAuthority(spec) {
 			if f := g.backendDNSFences[spec.Name]; f != nil && f.reason.Load() != nil {
 				if _, exists := s.HTTPDiagnostics[spec.Name]; !exists {
 					s.HTTPDiagnostics[spec.Name] = HTTPDiagnostic{Code: "no_traffic", BackendDNS: cloneBackendDNSDiagnostic(f.reason.Load())}
@@ -484,6 +815,15 @@ func (g *Gateway) Snapshot(p Principal) (State, error) {
 	}
 	for k, v := range g.runtime {
 		s.Runtime[k] = v
+	}
+	for _, spec := range g.state.Services {
+		if spec.Enabled && spec.HTTPAuth != nil {
+			b := g.businessAuthRuntimes[spec.Name]
+			if b == nil || b.ctx.Err() != nil || !g.businessBindingLiveLocked(b) {
+				s.Runtime[spec.Name] = "business_auth_locked"
+				s.AppliedVersion = 0
+			}
+		}
 	}
 	return g.scopeState(p, s), nil
 }
@@ -495,6 +835,9 @@ func (g *Gateway) previewWithRestore(p Principal, s Spec, database *ipDatabase, 
 	return g.previewOperation(p, s, database, restore, "")
 }
 func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, restore *objectRestoreApproval, operation string) (Plan, error) {
+	return g.previewOperationAuth(p, s, database, restore, operation, "")
+}
+func (g *Gateway) previewOperationAuth(p Principal, s Spec, database *ipDatabase, restore *objectRestoreApproval, operation, stageID string) (Plan, error) {
 	if e := g.authorizePrincipal(p, true); e != nil {
 		return Plan{}, e
 	}
@@ -509,15 +852,49 @@ func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, re
 			return Plan{}, fail("certificate_busy")
 		}
 	}
+	g.mu.Lock()
+	ownerError := g.wolConfigurationOwnerLocked(p, s)
+	if ownerError == nil {
+		ownerError = g.cloudflareDNSConfigurationOwnerLocked(p, s)
+	}
+	g.mu.Unlock()
+	if ownerError != nil {
+		return Plan{}, ownerError
+	}
 	s = copySpec(s)
+	if e := validateHTTPText(s); e != nil {
+		return Plan{}, e
+	}
+	if s.Kind == "wol" && s.WOL != nil {
+		c, e := normalizeWOL(*s.WOL)
+		if e != nil {
+			return Plan{}, e
+		}
+		s.WOL = &c
+	}
+	if e := validateBackendPoolShape(s); e != nil {
+		return Plan{}, e
+	}
+	if s.BackendPool != nil {
+		for i := range s.BackendPool.Targets {
+			if dns := s.BackendPool.Targets[i].BackendDNS; dns != nil {
+				dns.Addresses = nil
+				dns.CNAMEChain = nil
+			}
+		}
+	}
 	var dnsObservation *BackendDNSObservation
 	var dnsError error
 	s, dnsObservation, dnsError = g.observeBackendDNS(p, s)
 	if dnsError != nil {
 		return Plan{}, dnsError
 	}
+	s, dnsError = g.observeBackendPool(p, s)
+	if dnsError != nil {
+		return Plan{}, dnsError
+	}
 	var domainError error
-	if s.Kind == "http" && s.HTTPHost != "" {
+	if isHTTPService(s) && s.HTTPHost != "" {
 		if authority, e := canonicalBusinessAuthority(s.HTTPHost); e == nil {
 			s.HTTPHost = authority
 		} else {
@@ -545,10 +922,44 @@ func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, re
 	if e := g.authorizeLocked(p, true); e != nil {
 		return Plan{}, e
 	}
+	if e := g.webdavConfigurationLocked(p, s); e != nil {
+		return Plan{}, e
+	}
+	if e := g.grpcConfigurationOwnerLocked(p, s); e != nil {
+		return Plan{}, e
+	}
+	if e := g.cloudflareDNSConfigurationOwnerLocked(p, s); e != nil {
+		return Plan{}, e
+	}
+	if (isHTTPText(s) || s.Kind == "grpc") && g.state.Identity == nil {
+		return Plan{}, fail("identity_uninitialized")
+	}
+	businessAuthUserCount := 0
+	if s.HTTPAuth != nil {
+		if e := g.businessAuthOwnerLocked(p); e != nil {
+			return Plan{}, e
+		}
+		if s.Enabled {
+			stage, e := g.businessAuthStageLocked(p, stageID, s.Name)
+			if e != nil {
+				return Plan{}, e
+			}
+			if e := g.webdavReaderSecretsLocked(s, stage); e != nil {
+				return Plan{}, e
+			}
+			businessAuthUserCount = len(stage.users)
+			if businessAuthUserCount < 1 || businessAuthUserCount > 8 {
+				return Plan{}, fail("approval_binding")
+			}
+		}
+	}
+	if hasRebuildFeatures(configServices(g.state.Services, s)) && g.state.Identity == nil {
+		return Plan{}, fail("identity_uninitialized")
+	}
 	if domainError != nil && !g.unchangedDomainLocked(s) {
 		return Plan{}, domainError
 	}
-	if s.Kind == "http" && s.HTTPHost != "" {
+	if isHTTPService(s) && s.HTTPHost != "" {
 		host, _, _ := net.SplitHostPort(s.HTTPHost)
 		if (host == g.managementHost || isWildcardDomain(host) && domainPatternRank(g.managementHost, host) > 0) && (s.Enabled || !g.unchangedDomainLocked(s)) {
 			return Plan{}, fail("invalid_http_host_policy")
@@ -556,6 +967,9 @@ func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, re
 	}
 	if host, _, _ := net.SplitHostPort(s.HTTPHost); isWildcardDomain(host) && g.state.Identity == nil {
 		return Plan{}, fail("identity_uninitialized")
+	}
+	if e := g.wafSpecLocked(s); e != nil {
+		return Plan{}, e
 	}
 	if e := g.frontendSpecLocked(p, &s); e != nil {
 		return Plan{}, e
@@ -573,6 +987,9 @@ func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, re
 	if e := g.networkOwnerLocked(p, s); e != nil {
 		return Plan{}, e
 	}
+	if operation == "" && g.wolConfigurationRequiredLocked(s) {
+		operation = "wol.configure"
+	}
 	if e := validateRedirectManagementHost(s, g.managementHost); e != nil {
 		return Plan{}, e
 	}
@@ -582,16 +999,27 @@ func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, re
 	if e := validateManagementPort(s, g.managementPort); e != nil {
 		return Plan{}, e
 	}
-	if s.BackendDNS != nil && s.Enabled && !g.backendDNSActivationAllowedLocked(s) {
+	if hasBackendAuthority(s) && s.Enabled && !g.backendDNSActivationAllowedLocked(s) {
 		return Plan{}, fail("backend_dns_requires_stop")
 	}
-	if f := g.forwards[s.Name]; s.BackendDNS != nil && s.Enabled && f != nil && f.backendDNS != nil && !f.backendDNS.healthy() {
+	if f := g.forwards[s.Name]; hasBackendAuthority(s) && s.Enabled && f != nil && f.backendDNS != nil && !f.backendDNS.healthy() {
 		return Plan{}, fail("backend_dns_requires_stop")
 	}
 	for _, old := range g.state.Services {
-		if old.Name == s.Name && old.Enabled && s.Enabled && networkChanged(old, s) {
+		if old.Name == s.Name && grpcChangeRequiresStop(old, s) {
+			return Plan{}, fail("grpc_change_requires_stop")
+		}
+		if old.Name == s.Name && old.Enabled && s.Enabled && (old.HTTPAuth != nil || s.HTTPAuth != nil) && digest(old) != digest(s) {
+			return Plan{}, fail("business_auth_change_requires_stop")
+		}
+	}
+	for _, old := range g.state.Services {
+		if old.Name == s.Name && old.Enabled && s.Enabled && (networkChanged(old, s) || !sameBackendPool(old, s)) {
 			return Plan{}, fail("network_change_requires_stop")
 		}
+	}
+	if e := g.tcpPolicyChangeLocked(s); e != nil {
+		return Plan{}, e
 	}
 	if s.Kind == "ddns" && g.ddnsUnknownLocked(s.Name) {
 		return Plan{}, fail("ddns_reconcile_required")
@@ -631,7 +1059,22 @@ func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, re
 			delete(g.ipdbPlans, id)
 		}
 	}
-	if len(g.plans) >= 256 || len(g.state.Jobs) >= 10000 || !observationOperation(operation) && (len(g.state.Snapshots) >= 128 || len(g.state.Services) >= 128) {
+	// A replacement does not insert a service. Only an exact original-spec
+	// disable can borrow history after ordinary snapshots have filled.
+	exists := false
+	for _, old := range g.state.Services {
+		if old.Name == s.Name {
+			exists = true
+			break
+		}
+	}
+	exactStop := false
+	if restore == nil {
+		if after, ok := g.exactStopLocked(s, operation); ok {
+			s, exactStop = after, true
+		}
+	}
+	if len(g.plans) >= 256 || len(g.state.Jobs) >= 10000 || len(g.state.Keys) >= 10000 || !observationOperation(operation) && (g.state.Version >= configurationMaxVersion || len(g.state.Services) >= 128 && !exists || len(g.state.Snapshots) >= ordinarySnapshotLimit && (!exactStop || len(g.state.Snapshots) >= stopSnapshotLimit)) {
 		return Plan{}, fail("capacity")
 	}
 	if database != nil {
@@ -648,7 +1091,15 @@ func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, re
 		if e != nil {
 			return Plan{}, e
 		}
+		if e := validateStaticPolicySnapshot(snapshot, s.StaticPolicy); e != nil {
+			return Plan{}, e
+		}
 		s.SiteDigest = snapshot.digest
+	}
+	for _, v := range g.state.Services {
+		if v.Name == s.Name && webdavChangeRequiresStop(v, s) {
+			return Plan{}, fail("webdav_change_requires_stop")
+		}
 	}
 	for _, v := range g.state.Services {
 		if v.Name == s.Name && v.Kind != s.Kind && (v.Kind == "ddns" || s.Kind == "ddns") {
@@ -657,7 +1108,7 @@ func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, re
 		if v.Name == s.Name && v.Kind != s.Kind && (v.Kind == "certificate" || s.Kind == "certificate") {
 			return Plan{}, fail("certificate_kind_conflict")
 		}
-		if v.Name == s.Name && v.Listen == s.Listen && v.Enabled && s.Enabled && v.Kind == "static" && s.Kind == "static" && (v.Site != s.Site || v.SiteDigest != s.SiteDigest) {
+		if v.Name == s.Name && v.Enabled && s.Enabled && v.Kind == "static" && s.Kind == "static" && digest(v) != digest(s) {
 			return Plan{}, fail("site_change_requires_restart")
 		}
 	}
@@ -693,14 +1144,14 @@ func (g *Gateway) previewOperation(p Principal, s Spec, database *ipDatabase, re
 	if e := validatePrivateManagementChains(configServices(g.state.Services, s), g.managementPort); e != nil {
 		return Plan{}, e
 	}
-	if s.BackendDNS == nil && s.Network == nil && s.Enabled && s.Kind != "static" && !isPassive(s) && httpAction(s) != "redirect" {
+	if s.Kind != "webdav" && s.Kind != "grpc" && !hasBackendAuthority(s) && s.Network == nil && s.Enabled && s.Kind != "static" && !isHTTPText(s) && !isPassive(s) && httpAction(s) != "redirect" {
 		if e := preflightTarget(s); e != nil {
 			return Plan{}, e
 		}
 	}
 
-	plan := Plan{BackendDNS: dnsObservation, authority: p.authority, IdentityEpoch: p.IdentityEpoch, AuthVersion: p.AuthVersion, Operation: operation, ID: NewID(), Actor: p.Actor, Session: p.Session, Version: g.state.Version, After: s, Expires: g.now().Add(2 * time.Minute), Digest: digest(s)}
-	if s.Kind == "http" && s.HTTPHost != "" {
+	plan := Plan{BusinessAuthUserCount: businessAuthUserCount, businessAuthStage: stageID, BackendDNS: dnsObservation, authority: p.authority, IdentityEpoch: p.IdentityEpoch, AuthVersion: p.AuthVersion, Operation: operation, ID: NewID(), Actor: p.Actor, Session: p.Session, Version: g.state.Version, After: s, Expires: g.now().Add(2 * time.Minute), Digest: digest(s)}
+	if isHTTPService(s) && s.HTTPHost != "" {
 		plan.HTTPDomainMode = "canonical"
 		if domainError != nil {
 			plan.HTTPDomainMode = "legacy-retained"
@@ -758,6 +1209,10 @@ func (g *Gateway) Cancel(p Principal, id string) error {
 	if !g.planIdentityMatchesLocked(p, plan) {
 		return fail("approval_binding")
 	}
+	if e := g.wolConfigurationOwnerLocked(p, plan.After); e != nil {
+		return e
+	}
+	delete(g.businessAuthStages, plan.businessAuthStage)
 	plan.Cancelled = true
 	g.cancelBackendPreflightLocked(id)
 	delete(g.ipdbPlans, id)
@@ -786,11 +1241,17 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 			if j.ID != jid {
 				continue
 			}
-			if j.Operation == stunProbeOperation || j.Operation == frontendTLSOperation {
+			if j.Operation == cloudflareDNSUpdateOperation || j.Operation == wolSendOperation || j.Operation == stunProbeOperation || j.Operation == frontendTLSOperation || j.Operation == wafOperation {
 				return Job{}, fail("typed_operation_required")
 			}
 			if !auditAccess(p, j.Service) {
 				return Job{}, fail("forbidden")
+			}
+			if e := g.wolHistoricalOwnerLocked(p, j); e != nil {
+				return Job{}, e
+			}
+			if e := g.cloudflareDNSHistoricalOwnerLocked(p, j); e != nil {
+				return Job{}, e
 			}
 			if id == j.PlanID {
 				return cloneJob(j), nil
@@ -805,7 +1266,7 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 			if !g.planIdentityMatchesLocked(p, plan) {
 				return Job{}, fail("approval_binding")
 			}
-			if plan.Digest != j.Digest || plan.Operation != j.Operation || plan.RestoreVersion != j.RestoreVersion {
+			if plan.businessAuthStage != "" || plan.Digest != j.Digest || plan.Operation != j.Operation || plan.RestoreVersion != j.RestoreVersion {
 				return Job{}, fail("idempotency_conflict")
 			}
 			return cloneJob(j), nil
@@ -818,11 +1279,55 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 	if !ok {
 		return Job{}, fail("plan_missing")
 	}
-	if plan.Operation == stunProbeOperation || plan.Operation == frontendTLSOperation {
+	return g.executePlanLocked(p, plan, key, index)
+}
+
+// Caller owns g.mu. Private batch children never enter the public plan registry.
+func (g *Gateway) executePlanLocked(p Principal, plan Plan, key, index string) (Job, error) {
+	if e := g.authorizeLocked(p, true); e != nil {
+		return Job{}, e
+	}
+	// A legacy/misclassified RAM plan must not persist a fixture running receipt
+	// for another provider, even if its caller and ordinary config are valid.
+	if plan.Operation == cloudflareDNSUpdateOperation {
+		return Job{}, fail("cloudflare_dns_confirmation_required")
+	}
+	if plan.Operation == ddnsSyncOperation && !isDDNSFixtureSpec(plan.After) {
+		return Job{}, fail("ddns_unavailable")
+	}
+
+	g.refreshRuntimeLocked()
+	if g.closed {
+		return Job{}, fail("closed")
+	}
+	if g.state.WriteBlocked {
+		return Job{}, fail("recovery_required")
+	}
+	if len(key) < 3 || len(key) > 128 || index != p.Actor+":"+key {
+		return Job{}, fail("invalid_key")
+	}
+	if _, exists := g.state.Keys[index]; exists {
+		return Job{}, fail("idempotency_conflict")
+	}
+	id := plan.ID
+
+	if plan.Operation == wolSendOperation || plan.Operation == stunProbeOperation || plan.Operation == frontendTLSOperation || plan.Operation == wafOperation {
 		return Job{}, fail("typed_operation_required")
 	}
 	if !auditAccess(p, plan.After.Name) {
 		return Job{}, fail("forbidden")
+	}
+	if e := g.webdavConfigurationLocked(p, plan.After); e != nil {
+		return Job{}, e
+	}
+	if e := g.grpcConfigurationOwnerLocked(p, plan.After); e != nil {
+		return Job{}, e
+	}
+	if e := g.cloudflareDNSConfigurationOwnerLocked(p, plan.After); e != nil {
+		return Job{}, e
+	}
+	if (isHTTPText(plan.After) || plan.After.Kind == "grpc") && g.state.Identity == nil {
+		return Job{}, fail("identity_uninitialized")
 	}
 	if e := g.sharedHTTPAuthorityLocked(p, plan.After); e != nil {
 		return Job{}, e
@@ -836,10 +1341,28 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 	if e := validateManagementPort(plan.After, g.managementPort); e != nil {
 		return Job{}, e
 	}
+	for _, before := range g.state.Services {
+		if before.Name == plan.After.Name && webdavChangeRequiresStop(before, plan.After) {
+			return Job{}, fail("webdav_change_requires_stop")
+		}
+	}
+	if plan.After.Kind == "grpc" || hasGRPCServices(g.state.Services) {
+		for _, old := range g.state.Services {
+			if old.Name == plan.After.Name && grpcChangeRequiresStop(old, plan.After) {
+				return Job{}, fail("grpc_change_requires_stop")
+			}
+		}
+		if e := validateServices(configServices(g.state.Services, plan.After)); e != nil {
+			return Job{}, e
+		}
+		if e := validatePrivateManagementChains(configServices(g.state.Services, plan.After), g.managementPort); e != nil {
+			return Job{}, e
+		}
+	}
 	if !g.planIdentityMatchesLocked(p, plan) {
 		return Job{}, fail("approval_binding")
 	}
-	if observationOperation(plan.Operation) || plan.After.Network != nil || plan.After.BackendDNS != nil {
+	if plan.Operation == "wol.configure" || observationOperation(plan.Operation) || plan.After.Network != nil || hasBackendAuthority(plan.After) {
 		// A sync or failed private preflight may not increment config version.
 		// Durable job identity, not an ephemeral plan deletion or caller key,
 		// makes the approval single-use, including verified unknown outcomes.
@@ -849,7 +1372,7 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 			}
 		}
 	}
-	if len(g.state.Jobs) >= 10000 || !observationOperation(plan.Operation) && len(g.state.Snapshots) >= 128 {
+	if len(g.state.Jobs) >= 10000 || len(g.state.Keys) >= 10000 {
 		return Job{}, fail("capacity")
 	}
 	if plan.Cancelled {
@@ -861,15 +1384,47 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 	if plan.Version != g.state.Version {
 		return Job{}, fail("config_conflict")
 	}
+	reserveStop := false
+	if !observationOperation(plan.Operation) {
+		if g.state.Version >= configurationMaxVersion {
+			return Job{}, fail("capacity")
+		}
+		if len(g.state.Snapshots) >= ordinarySnapshotLimit {
+			after, ok := g.exactStopLocked(plan.After, plan.Operation)
+			if !ok || plan.RestoreVersion != 0 || plan.Before == nil || digest(after) != plan.Digest || len(g.state.Snapshots) >= stopSnapshotLimit {
+				return Job{}, fail("capacity")
+			}
+			before := copySpec(after)
+			before.Enabled = true
+			if digest(before) != digest(*plan.Before) {
+				return Job{}, fail("config_conflict")
+			}
+			plan.After, reserveStop = after, true
+		}
+	}
 	if e := g.backendDNSPlanActivationLocked(plan, ""); e != nil {
 		return Job{}, e
 	}
 	if plan.After.Kind == "ddns" && g.ddnsUnknownLocked(plan.After.Name) {
 		return Job{}, fail("ddns_reconcile_required")
 	}
+	var authStage *businessAuthStage
+	if plan.After.HTTPAuth != nil && plan.After.Enabled {
+		var e error
+		authStage, e = g.businessAuthStageLocked(p, plan.businessAuthStage, plan.After.Name)
+		if e != nil {
+			return Job{}, e
+		}
+	}
+	if e := g.businessAuthExecuteLiveLocked(p, plan, authStage); e != nil {
+		return Job{}, e
+	}
 	j := Job{Operation: plan.Operation, RestoreVersion: plan.RestoreVersion, Service: plan.After.Name, PlanID: id, ID: NewID(), Actor: p.Actor, Key: key, Digest: plan.Digest, Status: "running", At: g.now(), Version: g.state.Version + 1}
 	if plan.Operation == ddnsSyncOperation {
 		j.Version = g.state.Version
+	}
+	if reserveStop {
+		return g.executeReserveStopLocked(p, plan, j, index)
 	}
 	if e := g.operationCapacity(plan, j, index); e != nil {
 		return Job{}, e
@@ -877,11 +1432,20 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 	next := clone(g.state)
 	next.Jobs = append(next.Jobs, j)
 	next.Keys[index] = j.ID
+	raiseStateFeatureSchema(&next)
 	if e := g.writer.Save(next); e != nil {
-		g.fence(next)
+		g.fencePlan(next, plan)
 		return Job{}, fail("outcome_unknown")
 	}
 	g.state = next
+	g.cloudflaredPruneLocked() // invalidate captured tunnel source authority before runtime publication
+	if e := g.businessAuthExecuteLiveLocked(p, plan, authStage); e != nil {
+		// An intent has been durably saved. Fence this replacement's old
+		// authority just as at the later save boundaries; pre-write validation
+		// failures above remain side-effect free.
+		g.fenceExpiredBusinessApprovalLocked(plan)
+		return g.finishFailure(j, plan, e.Error())
+	}
 	g.cancelInvalidBackendPreflightsLocked()
 	if plan.Operation == ddnsSyncOperation {
 		status, code := runDDNSFixture(*plan.After.DDNS, j)
@@ -892,20 +1456,20 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 		database = g.ipdbPlans[id]
 		if database != nil {
 			if e := g.storeIPDatabase(database); e != nil {
-				return g.finishFailure(j, "ipdb_storage")
+				return g.finishFailure(j, plan, "ipdb_storage")
 			}
 		}
 		if database == nil && plan.After.Enabled {
 			var e error
 			database, e = g.loadIPDatabase(plan.After)
 			if e != nil {
-				return g.finishFailure(j, "ipdb_unavailable")
+				return g.finishFailure(j, plan, "ipdb_unavailable")
 			}
 		}
 	}
-	if (plan.After.Network != nil || plan.After.BackendDNS != nil) && plan.After.Enabled && httpAction(plan.After) != "redirect" {
+	if plan.After.Kind != "webdav" && plan.After.Kind != "grpc" && plan.After.Kind != "static" && !isHTTPText(plan.After) && (plan.After.Network != nil || hasBackendAuthority(plan.After)) && plan.After.Enabled && httpAction(plan.After) != "redirect" {
 		var e error
-		if plan.After.BackendDNS != nil {
+		if hasBackendAuthority(plan.After) {
 			e = g.preflightBackendDNSLocked(p, plan, j.ID)
 		} else {
 			e = preflightTarget(plan.After)
@@ -914,24 +1478,24 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 			if problem, ok := e.(*Error); ok && problem.Code == "outcome_unknown" {
 				return Job{}, e
 			}
-			return g.finishFailure(j, e.Error())
+			return g.finishFailure(j, plan, e.Error())
 		}
 	}
 	if e := g.backendDNSPlanActivationLocked(plan, j.ID); e != nil {
-		return g.finishFailure(j, e.Error())
+		return g.finishFailure(j, plan, e.Error())
 	}
 	var added *forward
 	old := g.forwards[plan.After.Name]
-	if !isPassive(plan.After) && plan.After.Enabled && !(plan.After.BackendDNS != nil && plan.Before != nil && plan.Before.Enabled) && (old == nil || old.address() != plan.After.Listen || !old.healthy()) {
+	if !isPassive(plan.After) && plan.After.Enabled && !(hasBackendAuthority(plan.After) && plan.Before != nil && plan.Before.Enabled) && (old == nil || old.address() != plan.After.Listen || !old.healthy()) {
 		var e error
-		added, e = g.prepareForward(plan.After, plan.After.BackendDNS != nil && (plan.Before == nil || !plan.Before.Enabled))
+		added, e = g.prepareForward(plan.After, hasBackendAuthority(plan.After) && (plan.Before == nil || !plan.Before.Enabled))
 		if e != nil {
 			if plan.After.Kind == "static" {
 				if problem, ok := e.(*Error); ok {
-					return g.finishFailure(j, problem.Code)
+					return g.finishFailure(j, plan, problem.Code)
 				}
 			}
-			return g.finishFailure(j, "listen_failed")
+			return g.finishFailure(j, plan, "listen_failed")
 		}
 	}
 	next = clone(g.state)
@@ -950,22 +1514,32 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 		frontendGroupSchema(&next)
 	}
 	domainPatternSchema(&next)
-	backendDNSSchema(&next)
+	raiseStateFeatureSchema(&next)
+	webdavRetireMissingSubjects(&next, plan.After, authStage)
 	next.Version++
 	// Persist desired state and running job before touching active configuration.
 	if e := g.writer.Save(next); e != nil {
 		if added != nil {
 			added.close()
 		}
-		g.fence(next)
+		g.fencePlan(next, plan)
 		return Job{}, fail("outcome_unknown")
 	}
 	g.state = next
+	g.cloudflaredPruneLocked() // invalidate captured tunnel source authority before runtime publication
+	if e := g.businessAuthExecuteLiveLocked(p, plan, authStage); e != nil {
+		if added != nil {
+			added.close()
+		}
+		g.fenceExpiredBusinessApprovalLocked(plan)
+		return g.finishFailure(j, plan, e.Error())
+	}
 	g.cancelInvalidBackendPreflightsLocked()
 	if !plan.After.Enabled {
 		delete(g.backendDNSFences, plan.After.Name)
 	}
 	g.cancelSTUNServiceLocked(plan.After.Name, "stun_config_changed")
+	g.cancelWOLServiceLocked(plan.After.Name, "wol_config_changed")
 	if old != nil && (added != nil || !plan.After.Enabled || isPassive(plan.After)) {
 		old.close()
 		delete(g.forwards, plan.After.Name)
@@ -1003,19 +1577,26 @@ func (g *Gateway) Execute(p Principal, id, key string) (Job, error) {
 		}
 	}
 	action := serviceKind(plan.After) + ".configure"
-	if plan.Operation == "ipdb.restore" || plan.Operation == "certificate.restore" {
+	if plan.Operation == "wol.configure" || plan.Operation == "ipdb.restore" || plan.Operation == "certificate.restore" {
 		action = plan.Operation
 	}
 	next.Audit = append(next.Audit, Audit{JobID: j.ID, Actor: p.Actor, Action: action, Digest: j.Digest, Status: j.Status, At: g.now(), Service: plan.After.Name})
 	if e := g.writer.Save(next); e != nil {
-		g.fence(next)
+		g.fencePlan(next, plan)
 		return Job{}, fail("outcome_unknown")
 	}
 	g.state = next
+	g.cloudflaredPruneLocked() // invalidate captured tunnel source authority before runtime publication
+	if e := g.businessAuthExecuteLiveLocked(p, plan, authStage); e != nil {
+		g.fenceExpiredBusinessApprovalLocked(plan)
+		return g.finishFailure(j, plan, e.Error())
+	}
+	g.commitBusinessAuthLocked(p, plan.After, authStage)
+	g.refreshBusinessAuthLocked()
 	g.cancelInvalidBackendPreflightsLocked()
 	return cloneJob(j), nil
 }
-func (g *Gateway) finishFailure(j Job, code string) (Job, error) {
+func (g *Gateway) finishFailure(j Job, plan Plan, code string) (Job, error) {
 	next := clone(g.state)
 	j.Status = "failed"
 	j.Code = code
@@ -1026,41 +1607,62 @@ func (g *Gateway) finishFailure(j Job, code string) (Job, error) {
 		}
 	}
 	action := "service.configure"
-	if j.Operation == "ipdb.restore" || j.Operation == "certificate.restore" {
+	if j.Operation == "wol.configure" || j.Operation == "ipdb.restore" || j.Operation == "certificate.restore" {
 		action = j.Operation
 	}
 	next.Audit = append(next.Audit, Audit{JobID: j.ID, Actor: j.Actor, Action: action, Digest: j.Digest, Status: j.Status, At: g.now(), Service: j.Service})
 	if g.writer.Save(next) != nil {
-		g.fence(next)
+		g.fencePlan(next, plan)
 		return Job{}, fail("outcome_unknown")
 	}
 	g.state = next
+	g.cloudflaredPruneLocked() // invalidate captured tunnel source authority before runtime publication
 	g.cancelInvalidBackendPreflightsLocked()
 	return cloneJob(j), nil
 }
 
 // fence preserves observed intent but prohibits new mutations after an ambiguous disk result.
 // Only a subsequent Open can reload persisted state and reconcile listener reality.
-func (g *Gateway) fence(next diskState) {
+func (g *Gateway) fence(next diskState, requested ...Spec) {
+	// Freeze affected runtime evidence before either listener fence deletes it.
+	requested = g.httpTransferFenceEvidenceLocked(g.state.Services, next.Services, requested)
+	g.fenceBusinessAuthListenersLocked(g.state.Services, next.Services, requested)
+	g.fenceHTTPTransferListenersLocked(g.state.Services, next.Services, requested)
+	previousJobs := make(map[string]Job, len(g.state.Jobs))
+	for _, job := range g.state.Jobs {
+		previousJobs[job.ID] = job
+	}
 	g.cancelAllSTUNLocked("stun_cancelled")
+	g.cancelAllWOLLocked("wol_cancelled")
+	clear(g.wolStages)
 	g.state = next
+	g.cloudflaredPruneLocked() // invalidate captured tunnel source authority before runtime publication
 	g.cancelInvalidBackendPreflightsLocked()
 	g.state.WriteBlocked = true
+	if g.nativeSharedTLS != nil {
+		g.nativeSharedTLS.cancel()
+	}
+	g.invalidateFileAccessLocked()
+	g.refreshBusinessAuthLocked()
 	g.cancelAllBackendPreflightsLocked()
 	for _, s := range g.state.Services {
-		if s.BackendDNS != nil {
+		if hasBackendAuthority(s) {
 			g.backendDNSFenceLocked(s.Name).block(&BackendDNSDiagnostic{Code: "backend_dns_requires_stop"})
 		}
 	}
 	for name, f := range g.forwards {
-		if f.spec.BackendDNS != nil {
+		if f.grpc != nil || f.waf.Load() != nil || hasBackendAuthority(f.spec) {
 			f.close()
 			delete(g.forwards, name)
 			g.runtime[name] = "failed"
 		}
 	}
 	for i := range g.state.Jobs {
-		if g.state.Jobs[i].Status == "running" || i == len(g.state.Jobs)-1 {
+		job := g.state.Jobs[i]
+		previous, existed := previousJobs[job.ID]
+		// A concurrent preflight may no longer own the last job. Only a new,
+		// running, or changed outcome belongs to this uncertain state write.
+		if job.Status == "running" || !existed || previous.Status == "running" || previous.Status != job.Status || previous.Code != job.Code {
 			g.state.Jobs[i].Status = "unknown"
 			g.state.Jobs[i].Code = "persistence_uncertain"
 			for n := range g.state.Audit {
@@ -1090,7 +1692,7 @@ func (g *Gateway) fence(next diskState) {
 }
 
 func serviceKind(s Spec) string {
-	if s.Kind == "http" || s.Kind == "static" || s.Kind == "udp" || isPassive(s) {
+	if s.Kind == "webdav" || s.Kind == "grpc" || s.Kind == "http" || s.Kind == "static" || s.Kind == "udp" || isPassive(s) {
 		return s.Kind
 	}
 	return "tcp"
@@ -1109,6 +1711,9 @@ func (g *Gateway) refreshRuntimeLocked() {
 }
 
 func desiredRuntime(s Spec) string {
+	if s.Kind == "wol" && s.Enabled {
+		return "wol_configured"
+	}
 	if !s.Enabled {
 		return "stopped"
 	}
@@ -1116,6 +1721,9 @@ func desiredRuntime(s Spec) string {
 		return "stun_configured"
 	}
 	if s.Kind == "ddns" {
+		if s.CloudflareDNS != nil {
+			return "ddns_cloudflare_locked"
+		}
 		return "ddns_fixture_configured"
 	}
 	if isPassive(s) {
@@ -1125,7 +1733,33 @@ func desiredRuntime(s Spec) string {
 }
 
 func copySpec(s Spec) Spec {
+	if s.CloudflareDNS != nil {
+		c := *s.CloudflareDNS
+		s.CloudflareDNS = &c
+	}
+	if s.WebDAV != nil {
+		c := *s.WebDAV
+		s.WebDAV = &c
+	}
+	s.GRPC = copyGRPCPolicy(s.GRPC)
+	if s.WOL != nil {
+		c := *s.WOL
+		s.WOL = &c
+	}
+	s.HTTPText = copyHTTPText(s.HTTPText)
+	s.HTTPTransfer = copyHTTPTransfer(s.HTTPTransfer)
+	if s.HTTPAuth != nil {
+		p := *s.HTTPAuth
+		p.ExcludedPaths = append([]string(nil), p.ExcludedPaths...)
+		s.HTTPAuth = &p
+	}
+	if s.StaticPolicy != nil {
+		p := *s.StaticPolicy
+		p.IndexFiles = append([]string(nil), p.IndexFiles...)
+		s.StaticPolicy = &p
+	}
 	s.BackendDNS = copyBackendDNS(s.BackendDNS)
+	s.BackendPool = copyBackendPool(s.BackendPool)
 	if s.HTTPPlaintext != nil {
 		p := *s.HTTPPlaintext
 		s.HTTPPlaintext = &p
@@ -1146,4 +1780,32 @@ func copySpec(s Spec) Spec {
 		s.Database = &db
 	}
 	return s
+}
+
+// Reject configuration changes while both versions remain enabled if either is gRPC.
+// An approved disable may also change configuration at ordinary capacity; the
+// reserved stop path separately requires an exact stop.
+func grpcChangeRequiresStop(before, after Spec) bool {
+	return before.Enabled && after.Enabled && (before.Kind == "grpc" || after.Kind == "grpc") && digest(before) != digest(after)
+}
+
+// Password proofs alone cannot configure a gRPC listener. Both preview and
+// execution require a currently issued owner session scoped to this service.
+func (g *Gateway) grpcConfigurationOwnerLocked(p Principal, s Spec) error {
+	required := s.Kind == "grpc"
+	for _, old := range g.state.Services {
+		if old.Name == s.Name && old.Kind == "grpc" {
+			required = true
+		}
+	}
+	if !required {
+		return nil
+	}
+	if g.state.Identity == nil {
+		return fail("identity_uninitialized")
+	}
+	if p.Role != "owner" || !auditAccess(p, s.Name) || !g.liveAuthorityLocked(p) || !p.authority.issued {
+		return fail("forbidden")
+	}
+	return nil
 }

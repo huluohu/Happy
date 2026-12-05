@@ -6,32 +6,52 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // Forwarders have bounded concurrency and lifetime. No subprocess or privileged socket.
 type forward struct {
-	backendDNSFence *backendDNSFence
-	backendDNS      *backendDNSRuntime
-	accessLogs      *accessLogStore
-	shared          *sharedHTTPListener
-	httpCancels     map[context.Context]context.CancelFunc
-	httpStats       HTTPDiagnostic
-	udp             *udpRelay
-	revision        uint64
-	tunnels         map[*websocketTunnel]bool
-	spec            Spec
-	l               net.Listener
-	mu              sync.Mutex
-	target          string
-	closed          bool
-	conns           map[net.Conn]bool
-	kind            string
-	server          *http.Server
-	transport       *http.Transport
+	webdav                 *webdavRuntime
+	waf                    atomic.Pointer[wafRuntime]
+	grpc                   *grpcRuntime
+	businessAuth           atomic.Pointer[businessAuthRuntime]
+	backendPool            *backendPoolRuntime
+	backendDNSFence        *backendDNSFence
+	backendDNS             *backendDNSRuntime
+	accessLogs             *accessLogStore
+	shared                 *sharedHTTPListener
+	httpCancels            map[context.Context]context.CancelFunc
+	httpTransfers          map[*httpTransferLease]struct{}
+	httpStats              HTTPDiagnostic
+	forwardStats           *forwardingObservation
+	httpDiagnosticTransfer *httpTransferDiagnostic
+	udp                    *udpRelay
+	revision               uint64
+	tunnels                map[*websocketTunnel]bool
+	spec                   Spec
+	l                      net.Listener
+	mu                     sync.Mutex
+	target                 string
+	closed                 bool
+	conns                  map[net.Conn]bool
+	kind                   string
+	server                 *http.Server
+	transport              *http.Transport
+	transferTransport      *http.Transport
 }
 
 func newForward(s Spec, global chan struct{}, siteBases ...string) (*forward, error) {
+	if s.Kind == "webdav" {
+		return nil, fail("webdav_requires_gateway")
+	}
+	if s.Kind == "grpc" {
+		rt, e := newGRPCRuntime(s, global)
+		if e != nil {
+			return nil, e
+		}
+		return &forward{grpc: rt, spec: copySpec(s), kind: "grpc", server: rt.server}, nil
+	}
 	s = copySpec(s)
 	if s.Kind == "udp" {
 		u, e := newUDPRelay(s, global)
@@ -40,11 +60,27 @@ func newForward(s Spec, global chan struct{}, siteBases ...string) (*forward, er
 		}
 		return &forward{spec: s, kind: "udp", udp: u}, nil
 	}
-	l, e := net.Listen("tcp4", s.Listen)
+	network := "tcp4"
+	if isPortForward(s) {
+		var err error
+		network, err = forwardingSocketNetwork("tcp", s.Listen)
+		if err != nil {
+			return nil, err
+		}
+	}
+	l, e := net.Listen(network, s.Listen)
 	if e != nil {
 		return nil, e
 	}
-	f := &forward{tunnels: map[*websocketTunnel]bool{}, spec: s, l: &cappedListener{Listener: l, allow: sourceAdmission(s), local: make(chan struct{}, 64), global: global}, target: s.Target, kind: serviceKind(s), conns: map[net.Conn]bool{}}
+	localLimit := 64
+	if serviceKind(s) == "tcp" {
+		localLimit = tcpLimit(s)
+	}
+	f := &forward{tunnels: map[*websocketTunnel]bool{}, spec: s, l: &cappedListener{Listener: l, allow: sourceAdmission(s), local: make(chan struct{}, localLimit), global: global}, target: s.Target, kind: serviceKind(s), conns: map[net.Conn]bool{}}
+	if f.kind == "tcp" {
+		f.forwardStats = newForwardingObservation("tcp")
+		f.l.(*cappedListener).reject = f.forwardingReject
+	}
 	if f.kind == "static" {
 		if len(siteBases) != 1 {
 			l.Close()
@@ -59,7 +95,11 @@ func newForward(s Spec, global chan struct{}, siteBases ...string) (*forward, er
 			l.Close()
 			return nil, fail("site_changed")
 		}
-		f.server = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { snapshot.serveHTTP(w, r, s.Listen) }), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+		if e := validateStaticPolicySnapshot(snapshot, s.StaticPolicy); e != nil {
+			l.Close()
+			return nil, e
+		}
+		f.server = f.staticHTTPServer(snapshot)
 	}
 	if f.kind == "http" {
 		f.server, e = f.httpServer()
@@ -68,11 +108,24 @@ func newForward(s Spec, global chan struct{}, siteBases ...string) (*forward, er
 			return nil, e
 		}
 	}
+	if f.server != nil {
+		configureHTTPTransferConnections(f.server)
+	}
 	return f, nil
 }
 func (f *forward) setSpec(s Spec) {
+	if f.grpc != nil {
+		// Live authority is immutable. Any missed management gate fails closed.
+		if digest(f.grpc.spec) != digest(s) {
+			f.grpc.closeAndWait()
+		}
+		return
+	}
 	s = copySpec(s)
 	f.mu.Lock()
+	if f.kind == "tcp" && digest(f.spec) != digest(s) {
+		f.forwardStats = newForwardingObservation("tcp")
+	}
 	changed := f.target != s.Target || f.spec.WebSocket != s.WebSocket || f.spec.WebSocketMaxSeconds != s.WebSocketMaxSeconds
 	f.target = s.Target
 	f.spec = s
@@ -87,18 +140,33 @@ func (f *forward) setSpec(s Spec) {
 	for _, t := range sessions {
 		t.Close()
 	}
-	if changed && f.transport != nil {
-		f.transport.CloseIdleConnections()
+	if changed {
+		if f.transport != nil {
+			f.transport.CloseIdleConnections()
+		}
+		if f.transferTransport != nil {
+			f.transferTransport.CloseIdleConnections()
+		}
 	}
 }
 
 func (f *forward) address() string {
+	if f.grpc != nil {
+		return f.grpc.address()
+	}
 	if f.udp != nil {
 		return f.udp.conn.LocalAddr().String()
 	}
 	return f.l.Addr().String()
 }
 func (f *forward) start() {
+	if f.grpc != nil {
+		f.grpc.start()
+		return
+	}
+	if f.backendPool != nil {
+		f.backendPool.start()
+	}
 	if f.backendDNS != nil {
 		f.backendDNS.start()
 	}
@@ -117,6 +185,7 @@ func (f *forward) start() {
 		for {
 			c, e := f.l.Accept()
 			if e != nil {
+				f.forwardingObservation().update("listener_failed", nil)
 				return
 			}
 			go f.pipe(c)
@@ -132,10 +201,20 @@ func (f *forward) pipe(c net.Conn) {
 	}
 	f.conns[c] = true
 	target := f.target
+	idle := tcpIdle(f.spec)
+	diagnostic := f.forwardStats
+	diagnostic.update("traffic_observed", func(v *ForwardingDiagnostic) { forwardingAdd(&v.TCP.Accepted, 1); forwardingAdd(&v.TCP.Active, 1) })
 	f.mu.Unlock()
+	defer diagnostic.release()
 	defer func() { f.mu.Lock(); delete(f.conns, c); f.mu.Unlock() }()
-	u, e := net.DialTimeout("tcp4", target, time.Second)
+	network, e := forwardingSocketNetwork("tcp", target)
 	if e != nil {
+		diagnostic.update("dial_failed", func(v *ForwardingDiagnostic) { forwardingAdd(&v.TCP.DialFailures, 1) })
+		return
+	}
+	u, e := net.DialTimeout(network, target, time.Second)
+	if e != nil {
+		diagnostic.update("dial_failed", func(v *ForwardingDiagnostic) { forwardingAdd(&v.TCP.DialFailures, 1) })
 		return
 	}
 	defer u.Close()
@@ -145,31 +224,51 @@ func (f *forward) pipe(c net.Conn) {
 		return
 	}
 	f.conns[u] = true
+	diagnostic.update("traffic_observed", func(v *ForwardingDiagnostic) { forwardingAdd(&v.TCP.Connected, 1) })
 	f.mu.Unlock()
 	defer func() { f.mu.Lock(); delete(f.conns, u); f.mu.Unlock() }()
-	c.SetDeadline(time.Now().Add(time.Minute))
-	u.SetDeadline(time.Now().Add(time.Minute))
+	activity, e := newTCPIdleActivity(c, u, idle)
+	if e != nil {
+		diagnostic.tcpCopyFinished(e)
+		return
+	}
+	clientIO := tcpIdleIO{tcpObservedConn{c, diagnostic, false}, activity}
+	targetIO := tcpIdleIO{tcpObservedConn{u, diagnostic, true}, activity}
 	done := make(chan struct{})
 	go func() {
-		io.Copy(u, c)
+		_, err := io.Copy(targetIO, clientIO)
+		diagnostic.tcpCopyFinished(err)
 		if x, ok := u.(*net.TCPConn); ok {
 			x.CloseWrite()
 		}
 		close(done)
 	}()
-	io.Copy(c, u)
+	_, err := io.Copy(clientIO, targetIO)
+	diagnostic.tcpCopyFinished(err)
 	if x, ok := c.(interface{ CloseWrite() error }); ok {
 		x.CloseWrite()
 	}
 	<-done
 }
 func (f *forward) close() {
+	if old := f.waf.Swap(wafDenyRuntime); old != nil && old.engine != nil {
+		_ = old.engine.Close()
+	}
+	if f.webdav != nil {
+		f.webdav.close()
+	}
+	if f.grpc != nil {
+		f.grpc.closeAndWait()
+		return
+	}
+	f.businessAuth.Load().close()
 	if f.udp != nil {
 		f.udp.close()
 		return
 	}
 	f.mu.Lock()
 	f.closed = true
+	f.forwardStats.stop()
 	cancels := make([]context.CancelFunc, 0, len(f.httpCancels))
 	for _, cancel := range f.httpCancels {
 		cancels = append(cancels, cancel)
@@ -183,6 +282,10 @@ func (f *forward) close() {
 		connections = append(connections, c)
 	}
 	f.mu.Unlock()
+	f.abortHTTPTransfers("http_transfer_aborted")
+	if f.backendPool != nil {
+		f.backendPool.close()
+	}
 	if f.backendDNS != nil {
 		// A transport close at an expired/failed lease cannot erase its service
 		// fence before the asynchronous DNS worker publishes the denial.
@@ -207,17 +310,29 @@ func (f *forward) close() {
 	if f.transport != nil {
 		f.transport.CloseIdleConnections()
 	}
+	if f.transferTransport != nil {
+		f.transferTransport.CloseIdleConnections()
+	}
 	for _, c := range connections {
 		c.Close()
 	}
 }
 
 func (f *forward) healthy() bool {
+	if f.webdav != nil && !f.webdav.healthy() {
+		return false
+	}
+	if rt := f.waf.Load(); rt != nil && rt.engine == nil {
+		return false
+	}
+	if f.grpc != nil {
+		return f.grpc.healthy()
+	}
 	if f.udp != nil {
 		return f.udp.healthy()
 	}
 	f.mu.Lock()
 	open := !f.closed
 	f.mu.Unlock()
-	return open && (f.shared == nil || f.shared.healthy()) && (f.backendDNS == nil || f.backendDNS.healthy())
+	return open && (f.backendPool == nil || !f.backendPool.revoked.Load() && f.backendPool.ctx.Err() == nil) && (f.shared == nil || f.shared.healthy()) && (f.backendDNS == nil || f.backendDNS.healthy())
 }

@@ -70,6 +70,9 @@ func (g *Gateway) cancelAllBackendPreflightsLocked() {
 	}
 }
 func (g *Gateway) cancelInvalidBackendPreflightsLocked() {
+	g.pruneCloudflareDNSLocked()
+	g.localAIPruneLocked() // Shared config-version invalidation, including TLS/WAF publications.
+	g.cloudAIPruneLocked()
 	version := uint64(0)
 	if g.state.Identity != nil {
 		version = g.state.Identity.Version()

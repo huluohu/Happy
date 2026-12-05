@@ -50,7 +50,8 @@ func freeAddress(t *testing.T) string {
 	return a
 }
 func spec(t *testing.T) Spec {
-	return Spec{Name: "album", Listen: freeAddress(t), Target: echo(t), Enabled: true}
+	target := echo(t)
+	return Spec{Name: "album", Listen: freeAddress(t), Target: target, Enabled: true}
 }
 func code(t *testing.T, err error, want string) {
 	t.Helper()

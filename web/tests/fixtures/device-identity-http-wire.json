@@ -1,0 +1,219 @@
+{
+  "note": "Synthetic owned CA-verified HTTPS public responses; semantic JSON re-encoding, not byte-for-byte HTTP. Only ready/review verification code is replaced consistently with legal 2345-6789-ABCD. Original dates, versions, actor, digest and public ceremony options retained. No cookies, password, private key or full registration/assertion proof responses. Top-level origin is fixture transport metadata, not an added HTTP DTO field.",
+  "origin": "https://localhost:46029",
+  "wire": {
+    "approveReview": {
+      "id": "4c0f8f1280c78251c72e82f29c7ecee7a613e2d1cdf7fa8e",
+      "operation": "identity.device.approve",
+      "actor": "actor-99745565a017cd31fd2fa938",
+      "account": "fixture-owner",
+      "deviceId": "dev-d4a6d94099b1e1650d2c07e3708a270c",
+      "requestId": "e7c66f2d2473ca6cecd131b48674acf23122e3ac4cd66de9",
+      "code": "2345-6789-ABCD",
+      "label": "Owned second HTTPS device",
+      "keyDigest": "7aeaedf2fb83b115e8ffb9aa99b2933b6c611b706138522dfae31c430d9b2ced",
+      "role": "owner",
+      "scoped": false,
+      "serviceNames": [],
+      "grantExpires": "2026-11-17T15:09:43Z",
+      "version": 0,
+      "identityVersion": 1,
+      "passkeyVersion": 2,
+      "deviceVersion": 0,
+      "expires": "2026-11-17T14:11:43.65709843Z",
+      "digest": "8f9832a082d0f3e625e999191c898febd647f4a16cd96e8e07080515ed7bc210"
+    },
+    "approved": {
+      "requestId": "e7c66f2d2473ca6cecd131b48674acf23122e3ac4cd66de9",
+      "state": "approved",
+      "expires": "2026-11-17T14:11:43.65709843Z"
+    },
+    "execute": {
+      "operation": "identity.device.approve",
+      "service": "dev-d4a6d94099b1e1650d2c07e3708a270c",
+      "planId": "4c0f8f1280c78251c72e82f29c7ecee7a613e2d1cdf7fa8e",
+      "id": "0cfe53eccda2e490ac5ad4f918cea2a89fbc1ebc41fc4433",
+      "actor": "actor-99745565a017cd31fd2fa938",
+      "digest": "8f9832a082d0f3e625e999191c898febd647f4a16cd96e8e07080515ed7bc210",
+      "status": "succeeded",
+      "version": 0,
+      "at": "2026-11-17T14:09:43.718995331Z"
+    },
+    "mode": {
+      "available": true
+    },
+    "page": {
+      "available": true,
+      "version": 1,
+      "devices": [
+        {
+          "id": "dev-d4a6d94099b1e1650d2c07e3708a270c",
+          "label": "Owned second HTTPS device",
+          "keyDigest": "7aeaedf2fb83b115e8ffb9aa99b2933b6c611b706138522dfae31c430d9b2ced",
+          "role": "owner",
+          "scoped": false,
+          "serviceNames": [],
+          "created": "2026-11-17T14:09:43.69977218Z",
+          "expires": "2026-11-17T15:09:43Z",
+          "active": true,
+          "revoked": false,
+          "revokedAt": "0001-01-01T00:00:00Z"
+        }
+      ],
+      "total": 1,
+      "nextOffset": 0
+    },
+    "proofChallenge": {
+      "requestId": "e7c66f2d2473ca6cecd131b48674acf23122e3ac4cd66de9",
+      "assertion": {
+        "id": "f5e4d440cc5d875a3329fa46edb6a3126815eb87726c0f5f",
+        "options": {
+          "publicKey": {
+            "challenge": "Vcy3n-L5IFNbuJ52Sly2xdQHiyJk1WxDsOZICjYiAH0",
+            "timeout": 120000,
+            "rpId": "localhost",
+            "allowCredentials": [
+              {
+                "type": "public-key",
+                "id": "R7-GQwL2zAwhorfUHZH5mdD-80BpLompvWg_0prcX0U",
+                "transports": ["internal"]
+              }
+            ],
+            "userVerification": "required"
+          }
+        }
+      },
+      "expires": "2026-11-17T14:11:43.65709843Z"
+    },
+    "ready": {
+      "requestId": "e7c66f2d2473ca6cecd131b48674acf23122e3ac4cd66de9",
+      "state": "ready",
+      "code": "2345-6789-ABCD",
+      "keyDigest": "7aeaedf2fb83b115e8ffb9aa99b2933b6c611b706138522dfae31c430d9b2ced",
+      "expires": "2026-11-17T14:11:43.65709843Z"
+    },
+    "receipt": {
+      "operation": "identity.device.approve",
+      "service": "dev-d4a6d94099b1e1650d2c07e3708a270c",
+      "planId": "4c0f8f1280c78251c72e82f29c7ecee7a613e2d1cdf7fa8e",
+      "id": "0cfe53eccda2e490ac5ad4f918cea2a89fbc1ebc41fc4433",
+      "actor": "actor-99745565a017cd31fd2fa938",
+      "digest": "8f9832a082d0f3e625e999191c898febd647f4a16cd96e8e07080515ed7bc210",
+      "status": "succeeded",
+      "version": 0,
+      "at": "2026-11-17T14:09:43.718995331Z"
+    },
+    "registration": {
+      "requestId": "e7c66f2d2473ca6cecd131b48674acf23122e3ac4cd66de9",
+      "registration": {
+        "id": "54443faa3a28cd53caafa7e4e26c8a626186a5303f7f23a0",
+        "options": {
+          "publicKey": {
+            "rp": {
+              "name": "Happy",
+              "id": "localhost"
+            },
+            "user": {
+              "name": "fixture-owner",
+              "displayName": "Happy account",
+              "id": "MTM3MWJkNDFjNGIyODVmYjM4OWU1ZTNmOTljNWM3MGY3NGExMzE3MmQ0ZWE3NzBkMzUzYWIyMzgwMDI4NWY2ZQ"
+            },
+            "challenge": "ZSj_JmY4GfQRd_M027jU7TWTExPheuDdlnulUwtyU7M",
+            "pubKeyCredParams": [
+              {
+                "type": "public-key",
+                "alg": -7
+              },
+              {
+                "type": "public-key",
+                "alg": -35
+              },
+              {
+                "type": "public-key",
+                "alg": -36
+              },
+              {
+                "type": "public-key",
+                "alg": -257
+              },
+              {
+                "type": "public-key",
+                "alg": -258
+              },
+              {
+                "type": "public-key",
+                "alg": -259
+              },
+              {
+                "type": "public-key",
+                "alg": -37
+              },
+              {
+                "type": "public-key",
+                "alg": -38
+              },
+              {
+                "type": "public-key",
+                "alg": -39
+              },
+              {
+                "type": "public-key",
+                "alg": -8
+              }
+            ],
+            "timeout": 120000,
+            "authenticatorSelection": {
+              "residentKey": "required",
+              "userVerification": "required"
+            },
+            "attestation": "none"
+          }
+        }
+      },
+      "expires": "2026-11-17T14:11:43.65709843Z"
+    },
+    "revokeExecute": {
+      "operation": "identity.device.revoke",
+      "service": "dev-d4a6d94099b1e1650d2c07e3708a270c",
+      "planId": "9131eeaebebccc68ebf154e6c5b71ced0a996b9cc263ca39",
+      "id": "bf55d373b298b06ec0c608041d3817552da9bb2578273223",
+      "actor": "actor-99745565a017cd31fd2fa938",
+      "digest": "f3a5426e4a23880b5ff94de552eba229b01f25121a1cde50bfa9c5e2fa4b3044",
+      "status": "succeeded",
+      "version": 0,
+      "at": "2026-11-17T14:09:43.835351992Z"
+    },
+    "revokeReceipt": {
+      "operation": "identity.device.revoke",
+      "service": "dev-d4a6d94099b1e1650d2c07e3708a270c",
+      "planId": "9131eeaebebccc68ebf154e6c5b71ced0a996b9cc263ca39",
+      "id": "bf55d373b298b06ec0c608041d3817552da9bb2578273223",
+      "actor": "actor-99745565a017cd31fd2fa938",
+      "digest": "f3a5426e4a23880b5ff94de552eba229b01f25121a1cde50bfa9c5e2fa4b3044",
+      "status": "succeeded",
+      "version": 0,
+      "at": "2026-11-17T14:09:43.835351992Z"
+    },
+    "revokeReview": {
+      "id": "9131eeaebebccc68ebf154e6c5b71ced0a996b9cc263ca39",
+      "operation": "identity.device.revoke",
+      "actor": "actor-99745565a017cd31fd2fa938",
+      "account": "fixture-owner",
+      "deviceId": "dev-d4a6d94099b1e1650d2c07e3708a270c",
+      "requestId": "",
+      "code": "",
+      "label": "Owned second HTTPS device",
+      "keyDigest": "7aeaedf2fb83b115e8ffb9aa99b2933b6c611b706138522dfae31c430d9b2ced",
+      "role": "owner",
+      "scoped": false,
+      "serviceNames": [],
+      "grantExpires": "2026-11-17T15:09:43Z",
+      "version": 0,
+      "identityVersion": 1,
+      "passkeyVersion": 4,
+      "deviceVersion": 1,
+      "expires": "2026-11-17T14:11:43.822443213Z",
+      "digest": "f3a5426e4a23880b5ff94de552eba229b01f25121a1cde50bfa9c5e2fa4b3044"
+    }
+  }
+}

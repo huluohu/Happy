@@ -1,0 +1,225 @@
+{
+  "qualification": "Unmodified native main; synthetic account initialized through original CLI controllingTTY exact plan approval, trusted owned CA HTTPS with actual cookie/session+owner headers; fixed upper /usr/bin/tr profile start/freshreceipt/stop. No seed, arbitrary shell, WSS ticket or browser qualification.",
+  "sourceHead": "d1ff6152b0f9ba0ed4627909fb9f2ad794aa094f",
+  "observedAt": 1794921488733,
+  "stateBefore": {
+    "forwardingDiagnostics": {},
+    "writeBlocked": false,
+    "snapshots": [],
+    "schema": 3,
+    "version": 0,
+    "appliedVersion": 0,
+    "services": [],
+    "jobs": [
+      {
+        "operation": "identity.local_initialize",
+        "planId": "09f9d773469c7eaa365fa0731a32a54d9c1b046e38762cd7",
+        "id": "025f107ea21d677992b79fb6144fc0a2a4ce830e1c09e16c",
+        "actor": "actor-5967d52d9a1f86cc26c95839",
+        "digest": "962958aecefb2625da82878c6f466a987c0f78ad4ce91b9b550a5aaea0114d6f",
+        "status": "succeeded",
+        "version": 0,
+        "at": "2026-11-17T21:18:08.532067103+08:00"
+      }
+    ],
+    "audit": [],
+    "runtime": {},
+    "fileBrowser": {
+      "available": true,
+      "initialized": false,
+      "blocked": false
+    },
+    "sessionStamp": "9a73cb8919516d6225d1ddd13f6c7b609296ec97775f024f2b85f4d9ca572aca",
+    "ownerStamp": "945c1e0b033c5a114481cfb8dc1944a4d20824f21b186910b93162376709264f",
+    "canWrite": true,
+    "canReadStorageCapacity": true,
+    "identityVersion": 1,
+    "canEditProfile": true,
+    "canManageIcons": true,
+    "canManageSchedules": true,
+    "canManageAccessLog": true,
+    "canManageAccounts": true,
+    "canConfigurePrivateNetwork": true,
+    "canConfigureBackendDNS": true,
+    "privateNetworkBlocked": false
+  },
+  "statusBefore": {
+    "available": true,
+    "version": 0,
+    "profiles": [
+      {
+        "name": "upper",
+        "programSHA256": "38ae5272952eae85558cb902d1b6b3eca5f8106aea901cd9aee3fe2dff1e2b43",
+        "binding": "d002102e8444ca5e1ed97ac6ba8d9e0e4ada49a246ce225e851227449ae58928"
+      }
+    ],
+    "sessions": [],
+    "remaining": 64,
+    "isolation": "fixed-profile-service-uid-not-os-sandbox"
+  },
+  "review": {
+    "id": "d27d7b64315b20d19bf4252a28800c7386d0e6fbfc582cd6",
+    "operation": "terminal.start",
+    "sessionId": "0b242d97e806947b11367e5aa7ec0b6417e4bb3ff4a5105a",
+    "profile": {
+      "name": "upper",
+      "programSHA256": "38ae5272952eae85558cb902d1b6b3eca5f8106aea901cd9aee3fe2dff1e2b43",
+      "binding": "d002102e8444ca5e1ed97ac6ba8d9e0e4ada49a246ce225e851227449ae58928"
+    },
+    "version": 0,
+    "configVersion": 0,
+    "identityVersion": 1,
+    "rows": 24,
+    "cols": 80,
+    "expires": "2026-11-17T13:20:08.732436068Z",
+    "digest": "12de9a40c4917f0544e6212890c9207b7e77109970d6495abc715efdc5098ee4"
+  },
+  "execute": {
+    "operation": "terminal.start",
+    "service": "0b242d97e806947b11367e5aa7ec0b6417e4bb3ff4a5105a",
+    "planId": "d27d7b64315b20d19bf4252a28800c7386d0e6fbfc582cd6",
+    "id": "1b8fe35c5e6ebeebbfaa8bf1bc8eb910e3d8eabdb8af4052",
+    "actor": "actor-c90281b5d90a3fdd2b5b8181",
+    "digest": "12de9a40c4917f0544e6212890c9207b7e77109970d6495abc715efdc5098ee4",
+    "status": "succeeded",
+    "version": 0,
+    "at": "2026-11-17T13:18:08.736157309Z"
+  },
+  "receipt": {
+    "operation": "terminal.start",
+    "service": "0b242d97e806947b11367e5aa7ec0b6417e4bb3ff4a5105a",
+    "planId": "d27d7b64315b20d19bf4252a28800c7386d0e6fbfc582cd6",
+    "id": "1b8fe35c5e6ebeebbfaa8bf1bc8eb910e3d8eabdb8af4052",
+    "actor": "actor-c90281b5d90a3fdd2b5b8181",
+    "digest": "12de9a40c4917f0544e6212890c9207b7e77109970d6495abc715efdc5098ee4",
+    "status": "succeeded",
+    "version": 0,
+    "at": "2026-11-17T13:18:08.736157309Z"
+  },
+  "statusAfter": {
+    "available": true,
+    "version": 1,
+    "profiles": [
+      {
+        "name": "upper",
+        "programSHA256": "38ae5272952eae85558cb902d1b6b3eca5f8106aea901cd9aee3fe2dff1e2b43",
+        "binding": "d002102e8444ca5e1ed97ac6ba8d9e0e4ada49a246ce225e851227449ae58928"
+      }
+    ],
+    "sessions": [
+      {
+        "id": "0b242d97e806947b11367e5aa7ec0b6417e4bb3ff4a5105a",
+        "profile": "upper",
+        "programSHA256": "38ae5272952eae85558cb902d1b6b3eca5f8106aea901cd9aee3fe2dff1e2b43",
+        "binding": "d002102e8444ca5e1ed97ac6ba8d9e0e4ada49a246ce225e851227449ae58928",
+        "phase": "ready",
+        "runtime": "ready"
+      }
+    ],
+    "remaining": 63,
+    "isolation": "fixed-profile-service-uid-not-os-sandbox"
+  },
+  "stateAfter": {
+    "forwardingDiagnostics": {},
+    "writeBlocked": false,
+    "snapshots": [],
+    "schema": 31,
+    "version": 0,
+    "appliedVersion": 0,
+    "services": [],
+    "jobs": [
+      {
+        "operation": "identity.local_initialize",
+        "planId": "09f9d773469c7eaa365fa0731a32a54d9c1b046e38762cd7",
+        "id": "025f107ea21d677992b79fb6144fc0a2a4ce830e1c09e16c",
+        "actor": "actor-5967d52d9a1f86cc26c95839",
+        "digest": "962958aecefb2625da82878c6f466a987c0f78ad4ce91b9b550a5aaea0114d6f",
+        "status": "succeeded",
+        "version": 0,
+        "at": "2026-11-17T21:18:08.532067103+08:00"
+      },
+      {
+        "operation": "terminal.start",
+        "service": "0b242d97e806947b11367e5aa7ec0b6417e4bb3ff4a5105a",
+        "planId": "d27d7b64315b20d19bf4252a28800c7386d0e6fbfc582cd6",
+        "id": "1b8fe35c5e6ebeebbfaa8bf1bc8eb910e3d8eabdb8af4052",
+        "actor": "actor-c90281b5d90a3fdd2b5b8181",
+        "digest": "12de9a40c4917f0544e6212890c9207b7e77109970d6495abc715efdc5098ee4",
+        "status": "succeeded",
+        "version": 0,
+        "at": "2026-11-17T13:18:08.736157309Z"
+      }
+    ],
+    "audit": [],
+    "runtime": {},
+    "fileBrowser": {
+      "available": true,
+      "initialized": false,
+      "blocked": false
+    },
+    "sessionStamp": "9a73cb8919516d6225d1ddd13f6c7b609296ec97775f024f2b85f4d9ca572aca",
+    "ownerStamp": "945c1e0b033c5a114481cfb8dc1944a4d20824f21b186910b93162376709264f",
+    "canWrite": true,
+    "canReadStorageCapacity": true,
+    "identityVersion": 1,
+    "canEditProfile": true,
+    "canManageIcons": true,
+    "canManageSchedules": true,
+    "canManageAccessLog": true,
+    "canManageAccounts": true,
+    "canConfigurePrivateNetwork": true,
+    "canConfigureBackendDNS": true,
+    "privateNetworkBlocked": false
+  },
+  "stopReview": {
+    "id": "ab3a7c23ebcf78533f0c354e2466c399027085a1da9b8f3a",
+    "operation": "terminal.stop",
+    "sessionId": "0b242d97e806947b11367e5aa7ec0b6417e4bb3ff4a5105a",
+    "profile": {
+      "name": "upper",
+      "programSHA256": "38ae5272952eae85558cb902d1b6b3eca5f8106aea901cd9aee3fe2dff1e2b43",
+      "binding": "d002102e8444ca5e1ed97ac6ba8d9e0e4ada49a246ce225e851227449ae58928"
+    },
+    "version": 1,
+    "configVersion": 0,
+    "identityVersion": 1,
+    "rows": 0,
+    "cols": 0,
+    "expires": "2026-11-17T13:20:08.753183436Z",
+    "digest": "c05619c9484dcf02cac23fb11faa57e8d1b3bc7d01cb6288fa0cc5a36dbac0b9"
+  },
+  "stopReceipt": {
+    "operation": "terminal.stop",
+    "service": "0b242d97e806947b11367e5aa7ec0b6417e4bb3ff4a5105a",
+    "planId": "ab3a7c23ebcf78533f0c354e2466c399027085a1da9b8f3a",
+    "id": "2f5c4609144e401b5bfe8959c0d23a0263216baad620ba38",
+    "actor": "actor-c90281b5d90a3fdd2b5b8181",
+    "digest": "c05619c9484dcf02cac23fb11faa57e8d1b3bc7d01cb6288fa0cc5a36dbac0b9",
+    "status": "succeeded",
+    "version": 0,
+    "at": "2026-11-17T13:18:08.756498332Z"
+  },
+  "statusStopped": {
+    "available": true,
+    "version": 2,
+    "profiles": [
+      {
+        "name": "upper",
+        "programSHA256": "38ae5272952eae85558cb902d1b6b3eca5f8106aea901cd9aee3fe2dff1e2b43",
+        "binding": "d002102e8444ca5e1ed97ac6ba8d9e0e4ada49a246ce225e851227449ae58928"
+      }
+    ],
+    "sessions": [
+      {
+        "id": "0b242d97e806947b11367e5aa7ec0b6417e4bb3ff4a5105a",
+        "profile": "upper",
+        "programSHA256": "38ae5272952eae85558cb902d1b6b3eca5f8106aea901cd9aee3fe2dff1e2b43",
+        "binding": "d002102e8444ca5e1ed97ac6ba8d9e0e4ada49a246ce225e851227449ae58928",
+        "phase": "closed",
+        "runtime": "closed"
+      }
+    ],
+    "remaining": 63,
+    "isolation": "fixed-profile-service-uid-not-os-sandbox"
+  }
+}

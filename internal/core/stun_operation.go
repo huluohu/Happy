@@ -31,6 +31,7 @@ func (g *Gateway) cancelAllSTUNLocked(reason string) {
 // A main-state persistence fence cannot leave live observation receipts running.
 // This is RAM-only evidence of uncertainty, never a retry of the failed save.
 func (g *Gateway) quarantineSTUNLocked() {
+	g.quarantineWOLLocked()
 	g.cancelAllSTUNLocked("stun_cancelled")
 	for i := range g.state.Jobs {
 		j := &g.state.Jobs[i]
@@ -122,10 +123,13 @@ func (g *Gateway) ExecuteSTUNProbe(p Principal, id, key string) (Job, error) {
 	if digest(spec) != plan.Digest {
 		return Job{}, fail("config_conflict")
 	}
+	if e = validateSTUN(spec); e != nil {
+		return Job{}, e
+	}
 	if e = validateSTUNManagement(spec, g.managementPort); e != nil {
 		return Job{}, e
 	}
-	if len(g.stunActive) >= 4 || len(g.state.Jobs) >= 10000 {
+	if len(g.stunActive)+len(g.wolActive) >= 4 || len(g.state.Jobs) >= 10000 {
 		return Job{}, fail("stun_busy")
 	}
 	for _, run := range g.stunActive {
@@ -173,7 +177,13 @@ func (g *Gateway) runSTUNProbe(ctx context.Context, job Job, spec Spec, run *stu
 		}
 		return write()
 	}
-	observation, err := stunwire.Probe(ctx, stunwire.Config{Server: spec.STUN.Server, TimeoutMS: spec.STUN.TimeoutMS, Attempts: spec.STUN.Attempts}, guard)
+	var observation stunwire.Observation
+	var err error
+	if spec.STUN.Transport == "tcp" {
+		observation, err = stunwire.ProbeTCPGuarded(ctx, spec.STUN.Server, time.Duration(spec.STUN.TimeoutMS)*time.Millisecond, guard)
+	} else {
+		observation, err = stunwire.Probe(ctx, stunwire.Config{Server: spec.STUN.Server, TimeoutMS: spec.STUN.TimeoutMS, Attempts: spec.STUN.Attempts}, guard)
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	defer delete(g.stunActive, job.ID)
@@ -203,7 +213,7 @@ func (g *Gateway) runSTUNProbe(ctx context.Context, job Job, spec Spec, run *stu
 		if observation.Fingerprint {
 			fingerprint = "valid"
 		}
-		result.STUN = &STUNObservation{Scope: "loopback-only", Server: spec.STUN.Server, Mapped: observation.Mapped.String(), ObservedAt: g.now().UTC(), ElapsedMS: observation.ElapsedMS, Attempts: observation.Attempts, Fingerprint: fingerprint}
+		result.STUN = &STUNObservation{Scope: "loopback-only", Server: spec.STUN.Server, Transport: spec.STUN.Transport, Mapped: observation.Mapped.String(), ObservedAt: g.now().UTC(), ElapsedMS: observation.ElapsedMS, Attempts: observation.Attempts, Fingerprint: fingerprint}
 	}
 	next := clone(g.state)
 	found := false
@@ -293,7 +303,7 @@ func sanitizeSTUNJob(j Job) Job {
 	if valid {
 		_, e := stunwire.Endpoint(o.Server)
 		a, ae := netip.ParseAddrPort(o.Mapped)
-		valid = e == nil && ae == nil && a.String() == o.Mapped && a.Port() > 0 && !a.Addr().IsUnspecified() && !a.Addr().IsMulticast() && !a.Addr().Is4In6() && a.Addr().Zone() == "" && a.Addr() != netip.MustParseAddr("255.255.255.255") && o.Scope == "loopback-only" && !o.ObservedAt.IsZero() && o.ElapsedMS >= 0 && o.ElapsedMS <= 10000 && o.Attempts >= 1 && o.Attempts <= 3 && (o.Fingerprint == "valid" || o.Fingerprint == "absent")
+		valid = e == nil && ae == nil && a.String() == o.Mapped && a.Port() > 0 && !a.Addr().IsUnspecified() && !a.Addr().IsMulticast() && !a.Addr().Is4In6() && a.Addr().Zone() == "" && a.Addr() != netip.MustParseAddr("255.255.255.255") && o.Scope == "loopback-only" && !o.ObservedAt.IsZero() && o.ElapsedMS >= 0 && o.ElapsedMS <= 10000 && validSTUNTransport(o.Transport, o.Attempts) && (o.Fingerprint == "valid" || o.Fingerprint == "absent")
 	}
 	if !valid {
 		j.STUN = nil

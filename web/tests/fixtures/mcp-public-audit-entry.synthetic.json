@@ -1,0 +1,15 @@
+{
+  "mcpGrant": {
+    "grantId": "8ae48583a49a1a0813a2ad24b2ccf94fd027abb7131c5f7c",
+    "names": ["alpha"],
+    "expires": "2026-11-18T06:46:52.793890922Z",
+    "configVersion": 2
+  },
+  "id": "event-0f34d618087937a7427c9103",
+  "jobId": "job-638c143ff7830763beaf09a4",
+  "actor": "actor-2537c21c71ce763c393ae405",
+  "service": "",
+  "action": "mcp.grant.create",
+  "status": "succeeded",
+  "at": "2026-11-18T06:45:52.793989137Z"
+}

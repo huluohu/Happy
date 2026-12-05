@@ -1,0 +1,70 @@
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+REVISION = '1234567890abcdef1234567890abcdef12345678'
+
+
+def render(*args, root=ROOT):
+    return subprocess.run(
+        [sys.executable, str(root / 'scripts/render-nas-compose.py'), *args],
+        capture_output=True, text=True, timeout=5,
+    )
+
+
+class RenderNASCompose(unittest.TestCase):
+    def test_import_uses_local_revision_only_without_weakening_runtime(self):
+        args = ('--revision', REVISION, '--arch', 'arm64', '--port', '16881')
+        result = render(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, render(*args).stdout)
+        for content in (
+            f'    image: happy-private:{REVISION}',
+            '    pull_policy: never', '    platform: linux/arm64',
+            '    user: "10001:10001"', '    read_only: true', '      - ALL',
+            '      - no-new-privileges:true', '      - happy_data:/var/lib/happy',
+            '      - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777',
+            '      - "127.0.0.1:16881:16881"',
+            '      - 0.0.0.0:16881', '      - 127.0.0.1:16881',
+            '-listen", "127.0.0.1:16881"]',
+        ):
+            self.assertIn(content, result.stdout)
+        for content in ('build:', 'Dockerfile', '${', 'privileged:', 'network_mode:', '/var/run/docker.sock', '16666'):
+            self.assertNotIn(content, result.stdout)
+        self.assertEqual(result.stdout.count('      - happy_data:'), 1)
+        self.assertTrue(result.stdout.endswith('volumes:\n  happy_data:\n'))
+
+    def test_forbids_injected_values_and_unsupported_targets(self):
+        for revision, arch, port in (
+            ('latest', 'amd64', '16666'),
+            (REVISION + '\n    privileged: true', 'amd64', '16666'),
+            (REVISION, 'arm/v7', '16666'), (REVISION, 'arm64', '80'),
+            (REVISION, 'amd64', '65536'), (REVISION, 'amd64', '1:2'),
+        ):
+            with self.subTest(arch=arch, port=port):
+                result = render('--revision', revision, '--arch', arch, '--port', port)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, '')
+                self.assertIn('error:', result.stderr)
+
+    def test_changed_default_template_never_emits_a_partial_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            copied = pathlib.Path(temp)
+            (copied / 'scripts').mkdir()
+            shutil.copy(ROOT / 'scripts/render-nas-compose.py', copied / 'scripts')
+            source = (ROOT / 'docker-compose.yml').read_text()
+            (copied / 'docker-compose.yml').write_text(
+                source.replace('127.0.0.1:', '0.0.0.0:')
+            )
+            result = render('--revision', REVISION, '--arch', 'amd64', root=copied)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, '')
+            self.assertIn('reviewed default Compose', result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

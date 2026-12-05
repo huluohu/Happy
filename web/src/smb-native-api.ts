@@ -1,0 +1,196 @@
+import { managementHeaders } from "./api.ts";
+import { parseFileJSON } from "./file-browser-model.ts";
+
+export type NativeSMBStatus = {
+  enabled: boolean;
+  listening: boolean;
+  readOnly: boolean;
+  signingRequired: boolean;
+  encryptionRequired?: true;
+  address?: string;
+  share?: "happy";
+  additionalShares?: string[];
+  writableWorkspace?: string;
+};
+const route = "smb-local/status";
+const stamp = /^[a-f0-9]{64}$/;
+const unusable = () => Error("smb_native_unavailable");
+
+function exactPrivateAddress(host: string): boolean {
+  const parts = host.split(".");
+  if (
+    parts.length !== 4 ||
+    parts.some(
+      (part) => !/^(0|[1-9][0-9]{0,2})$/.test(part) || Number(part) > 255,
+    )
+  )
+    return false;
+  const [first, second] = parts.map(Number);
+  return (
+    first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168)
+  );
+}
+
+export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw unusable();
+  const row = value as Record<string, unknown>;
+  const common = ["enabled", "listening", "readOnly", "signingRequired"];
+  const keys = row.enabled ? [...common, "address", "share"] : common;
+  const hasExtras =
+    row.enabled === true && Object.hasOwn(row, "additionalShares");
+  const hasEncryption =
+    row.enabled === true && Object.hasOwn(row, "encryptionRequired");
+  const hasWorkspace =
+    row.enabled === true && Object.hasOwn(row, "writableWorkspace");
+  if (hasWorkspace) keys.push("writableWorkspace");
+  if (hasExtras) keys.push("additionalShares");
+  if (hasEncryption) keys.push("encryptionRequired");
+  if (
+    Object.keys(row).length !== keys.length ||
+    keys.some((key) => !Object.hasOwn(row, key))
+  )
+    throw unusable();
+  if (
+    row.enabled === false &&
+    row.listening === false &&
+    row.readOnly === false &&
+    row.signingRequired === false
+  )
+    return {
+      enabled: false,
+      listening: false,
+      readOnly: false,
+      signingRequired: false,
+    };
+  const address =
+    typeof row.address === "string"
+      ? /^([0-9.]+):([1-9][0-9]{3,4})$/.exec(row.address)
+      : null;
+  if (
+    row.enabled !== true ||
+    typeof row.listening !== "boolean" ||
+    row.readOnly !== true ||
+    row.signingRequired !== true ||
+    row.share !== "happy" ||
+    typeof row.address !== "string" ||
+    !address ||
+    Number(address[2]) < 1024 ||
+    Number(address[2]) > 65535 ||
+    (hasEncryption
+      ? row.encryptionRequired !== true || !exactPrivateAddress(address[1])
+      : address[1] !== "127.0.0.1")
+  )
+    throw unusable();
+  let additionalShares: string[] | undefined;
+  if (hasExtras) {
+    const names = row.additionalShares;
+    if (
+      !Array.isArray(names) ||
+      names.length < 1 ||
+      names.length > 3 ||
+      new Set(names).size !== names.length ||
+      names.some(
+        (name) =>
+          typeof name !== "string" ||
+          !/^[a-z0-9][a-z0-9_-]{0,23}$/.test(name) ||
+          ["happy", "ipc", "admin", "print"].includes(name),
+      )
+    )
+      throw unusable();
+    additionalShares = [...names];
+  }
+  const workspace = row.writableWorkspace;
+  if (
+    hasWorkspace &&
+    (typeof workspace !== "string" ||
+      !/^[a-z0-9][a-z0-9_-]{0,23}$/.test(workspace) ||
+      ["happy", "ipc", "admin", "print"].includes(workspace) ||
+      additionalShares?.includes(workspace))
+  )
+    throw unusable();
+  return {
+    enabled: true,
+    listening: row.listening,
+    readOnly: true,
+    signingRequired: true,
+    address: row.address,
+    share: "happy",
+    ...(additionalShares ? { additionalShares } : {}),
+    ...(hasEncryption ? { encryptionRequired: true as const } : {}),
+    ...(hasWorkspace && typeof workspace === "string"
+      ? { writableWorkspace: workspace }
+      : {}),
+  };
+}
+
+export async function readNativeSMBStatus(
+  identity: { owner: string; session: string },
+  lifetime: AbortSignal,
+): Promise<NativeSMBStatus> {
+  const headers = managementHeaders(route);
+  if (
+    !stamp.test(identity.owner) ||
+    !stamp.test(identity.session) ||
+    headers["X-Happy-Session"] !== identity.session
+  )
+    throw Error("smb_native_forbidden");
+  const stop = new AbortController();
+  const signal = AbortSignal.any([
+    lifetime,
+    stop.signal,
+    AbortSignal.timeout(8000),
+  ]);
+  try {
+    signal.throwIfAborted();
+    const res = await fetch("/api/" + route, {
+      method: "GET",
+      headers: { ...headers, "X-Happy-Owner": identity.owner },
+      cache: "no-store",
+      credentials: "same-origin",
+      redirect: "error",
+      signal,
+    });
+    signal.throwIfAborted();
+    if (res.status === 401 || res.status === 403)
+      throw Error("smb_native_forbidden");
+    if (res.status === 404) throw Error("smb_native_not_enabled");
+    const raw = res.headers.get("Content-Length") ?? "";
+    if (
+      res.status !== 200 ||
+      res.headers.get("Content-Type") !== "application/json" ||
+      !/^[1-9][0-9]{0,2}$/.test(raw) ||
+      Number(raw) > 512 ||
+      !res.body
+    )
+      throw unusable();
+    const exact = new Uint8Array(Number(raw));
+    const reader = res.body.getReader();
+    let used = 0;
+    try {
+      for (;;) {
+        const r = await reader.read();
+        signal.throwIfAborted();
+        if (r.done) break;
+        if (!r.value.length || r.value.length > exact.length - used)
+          throw unusable();
+        exact.set(r.value, used);
+        used += r.value.length;
+      }
+    } finally {
+      if (used !== exact.length) void reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    if (used !== exact.length) throw unusable();
+    return decodeNativeSMBStatus(
+      parseFileJSON(
+        new TextDecoder("utf-8", { fatal: true }).decode(exact),
+        512,
+      ),
+    );
+  } finally {
+    stop.abort();
+  }
+}

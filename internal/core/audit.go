@@ -1,7 +1,7 @@
 package core
 
 import (
-	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -10,9 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -26,13 +24,14 @@ type AuditQuery struct {
 	Until   string `json:"until,omitempty"`
 }
 type AuditEntry struct {
-	ID      string    `json:"id"`
-	JobID   string    `json:"jobId"`
-	Actor   string    `json:"actor"`
-	Service string    `json:"service"`
-	Action  string    `json:"action"`
-	Status  string    `json:"status"`
-	At      time.Time `json:"at"`
+	MCPGrant *MCPGrantAudit `json:"mcpGrant,omitempty"`
+	ID       string         `json:"id"`
+	JobID    string         `json:"jobId"`
+	Actor    string         `json:"actor"`
+	Service  string         `json:"service"`
+	Action   string         `json:"action"`
+	Status   string         `json:"status"`
+	At       time.Time      `json:"at"`
 }
 type AuditPage struct {
 	Cursor     string       `json:"cursor"`
@@ -42,7 +41,7 @@ type AuditPage struct {
 }
 type AuditExport struct{ Filename, ContentType, Content string }
 
-var auditActions = map[string]bool{frontendTLSOperation: true, "stun.configure": true, stunProbeOperation: true, selectedSelfSessionsOperation: true, selectedAdminSessionsOperation: true, "identity.local_initialize": true, "identity.local_recover": true, "identity.local_resume": true, "identity.sessions.self": true, "identity.sessions.admin": true, "identity.scope": true, "identity.create": true, "identity.password": true, "identity.access": true, "identity.profile": true, "ddns.configure": true, "ddns.fixture_sync": true, "ddns.fixture_verify": true, "certificate.configure": true, "certificate.restore": true, "ipdb.restore": true, "ipdb.configure": true, "tcp.configure": true, "udp.configure": true, "http.configure": true, "static.configure": true, "service.configure": true, "recovery": true}
+var auditActions = map[string]bool{cloudflareDNSUpdateOperation: true, mcpGrantCreateOperation: true, mcpGrantRevokeOperation: true, dockerStartOperation: true, dockerStopOperation: true, cloudflaredPrepareOperation: true, cloudflaredStartOperation: true, cloudflaredStopOperation: true, deviceApproveOperation: true, deviceRevokeOperation: true, terminalStartOperation: true, terminalStopOperation: true, terminalEndOperation: true, passkeyEnrollOperation: true, passkeyDeleteOperation: true, ftpStartOperation: true, ftpStopOperation: true, wafOperation: true, webdavInitializeOperation: true, "webdav.configure": true, rcloneCopyOperation: true, dlnaStartOperation: true, dlnaStopOperation: true, oidcProviderOperation: true, oidcMappingOperation: true, "grpc.configure": true, fileInitializeOperation: true, wolSendOperation: true, "wol.configure": true, frontendTLSOperation: true, "stun.configure": true, stunProbeOperation: true, selectedSelfSessionsOperation: true, selectedAdminSessionsOperation: true, "identity.local_initialize": true, "identity.local_recover": true, "identity.local_resume": true, "identity.sessions.self": true, "identity.sessions.admin": true, "identity.scope": true, "identity.create": true, "identity.password": true, "identity.access": true, "identity.profile": true, "ddns.configure": true, "ddns.fixture_sync": true, "ddns.fixture_verify": true, "certificate.configure": true, "certificate.restore": true, "ipdb.restore": true, "ipdb.configure": true, "tcp.configure": true, "udp.configure": true, "http.configure": true, "static.configure": true, "service.configure": true, "recovery": true}
 var auditStatuses = map[string]bool{"running": true, "succeeded": true, "failed": true, "unknown": true}
 
 type auditCursor struct {
@@ -142,7 +141,7 @@ func (g *Gateway) pseudonym(prefix, value string) string {
 	mac.Write([]byte(prefix + "\x00" + value))
 	return prefix + "-" + hex.EncodeToString(mac.Sum(nil)[:12])
 }
-func (g *Gateway) auditIndexesAt(version uint64, jobUpper int) (map[string]string, map[string]string) {
+func (g *Gateway) auditIndexesAtContext(ctx context.Context, version uint64, jobUpper int) (map[string]string, map[string]string, error) {
 	digests, jobs := map[string]string{}, map[string]string{}
 	add := func(s Spec) {
 		if namePattern.MatchString(s.Name) {
@@ -151,18 +150,30 @@ func (g *Gateway) auditIndexesAt(version uint64, jobUpper int) (map[string]strin
 	}
 	if g.state.Version <= version {
 		for _, s := range g.state.Services {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
 			add(s)
 		}
 	}
 	for _, snap := range g.state.Snapshots {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		if snap.Version > version {
 			continue
 		}
 		for _, s := range snap.Services {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
 			add(s)
 		}
 	}
 	for _, j := range g.state.Jobs[:jobUpper] {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		service := j.Service
 		if !namePattern.MatchString(service) {
 			service = digests[j.Digest]
@@ -174,7 +185,11 @@ func (g *Gateway) auditIndexesAt(version uint64, jobUpper int) (map[string]strin
 			jobs[j.ID] = service
 		}
 	}
-	return digests, jobs
+	return digests, jobs, nil
+}
+func (g *Gateway) auditIndexesAt(version uint64, jobUpper int) (map[string]string, map[string]string) {
+	d, j, _ := g.auditIndexesAtContext(context.Background(), version, jobUpper)
+	return d, j
 }
 func (g *Gateway) auditIndexes() (map[string]string, map[string]string) {
 	return g.auditIndexesAt(g.state.Version, len(g.state.Jobs))
@@ -200,7 +215,7 @@ func (g *Gateway) projectAudit(a Audit, index int, service string) AuditEntry {
 	if !auditStatuses[status] {
 		status = "redacted"
 	}
-	return AuditEntry{ID: g.pseudonym("event", strconv.Itoa(index)+":"+a.JobID), JobID: g.pseudonym("job", a.JobID), Actor: g.pseudonym("actor", a.Actor), Service: service, Action: action, Status: status, At: a.At.UTC()}
+	return AuditEntry{MCPGrant: mcpAuditCopy(a.MCPGrant), ID: g.pseudonym("event", strconv.Itoa(index)+":"+a.JobID), JobID: g.pseudonym("job", a.JobID), Actor: g.pseudonym("actor", a.Actor), Service: service, Action: action, Status: status, At: a.At.UTC()}
 }
 func (g *Gateway) QueryAudit(p Principal, q AuditQuery) (AuditPage, error) {
 	if e := authorize(p, false); e != nil {
@@ -247,12 +262,17 @@ func (g *Gateway) QueryAudit(p Principal, q AuditQuery) (AuditPage, error) {
 		return AuditPage{}, e
 	}
 	digests, jobs := g.auditIndexesAt(c.Version, c.JobUpper)
+	privateJobs := webdavPrivateAuditJobs(g.state.Jobs[:c.JobUpper])
+	g.addDevicePrivateRevocationsLocked(privateJobs)
+	ftpJobs := ftpPrivateAuditJobs(g.state.Jobs[:c.JobUpper])
+	terminalJobs := terminalPrivateAuditJobs(g.state.Jobs[:c.JobUpper])
+	dockerJobs := dockerPrivateAuditJobs(g.state.Jobs[:c.JobUpper])
 	ownJobs := ownAccountJobs(p, g.state.Jobs[:c.JobUpper])
 	last := c.Before
 	for i := c.Before - 1; i >= 0; i-- {
 		a := g.state.Audit[i]
 		service := auditService(a, digests, jobs)
-		if (!auditAccess(p, service) && !ownAccountAudit(p, a, ownJobs)) || q.Service != "" && q.Service != service || q.Action != "" && q.Action != a.Action || q.Status != "" && q.Status != a.Status || !from.IsZero() && a.At.Before(from) || !until.IsZero() && !a.At.Before(until) {
+		if mcpOperation(a.Action) && !auditFullAccess(p) || !webdavPrivateAuditAllowed(p, a, privateJobs) || !ftpPrivateAuditAllowed(p, a, ftpJobs) || !terminalPrivateAuditAllowed(p, a, terminalJobs) || !dockerPrivateAuditAllowed(p, a, dockerJobs) || (!auditAccess(p, service) && !ownAccountAudit(p, a, ownJobs)) || q.Service != "" && q.Service != service || q.Action != "" && q.Action != a.Action || q.Status != "" && q.Status != a.Status || !from.IsZero() && a.At.Before(from) || !until.IsZero() && !a.At.Before(until) {
 			continue
 		}
 		if len(page.Entries) == q.Limit {
@@ -269,6 +289,9 @@ func (g *Gateway) QueryAudit(p Principal, q AuditQuery) (AuditPage, error) {
 	return page, nil
 }
 func (g *Gateway) ExportAudit(p Principal, q AuditQuery, locale string) (AuditExport, error) {
+	return g.ExportAuditAs(p, q, locale, AuditExportMarkdown)
+}
+func (g *Gateway) ExportAuditAs(p Principal, q AuditQuery, locale string, format AuditExportFormat) (AuditExport, error) {
 	if e := authorize(p, false); e != nil {
 		return AuditExport{}, e
 	}
@@ -278,36 +301,44 @@ func (g *Gateway) ExportAudit(p Principal, q AuditQuery, locale string) (AuditEx
 	default:
 		return AuditExport{}, fail("audit_busy")
 	}
-
-	labels := map[string][]string{"en": {"Happy audit export", "Time", "Service", "Action", "Status", "Actor", "Job"}, "zh-Hans": {"大喜审计导出", "时间", "服务", "动作", "状态", "发起者", "作业"}, "zh-Hant": {"大喜稽核匯出", "時間", "服務", "動作", "狀態", "發起者", "作業"}, "lzh-Hant": {"大喜稽察之錄", "時", "服務", "所行", "況", "發起之人", "作業"}, "fr": {"Export d’audit Happy", "Heure", "Service", "Action", "État", "Auteur", "Tâche"}, "eo": {"Happy-revizia eksporto", "Tempo", "Servo", "Ago", "Stato", "Aganto", "Tasko"}}
-	if locale == "" {
-		locale = "en"
-	}
-	header, ok := labels[locale]
-	if !ok {
-		return AuditExport{}, fail("invalid_audit_query")
+	locale, format, e := normalizeAuditExport(locale, format)
+	if e != nil {
+		return AuditExport{}, e
 	}
 	page, e := g.QueryAudit(p, q)
 	if e != nil {
 		return AuditExport{}, e
 	}
-	var b bytes.Buffer
-	fmt.Fprintf(&b, "# %s\n\n%s · %d\n\n| %s | %s | %s | %s | %s | %s |\n|---|---|---|---|---|---|\n", header[0], page.SnapshotAt.Format(time.RFC3339Nano), len(page.Entries), header[1], header[2], header[3], header[4], header[5], header[6])
-	for _, entry := range page.Entries {
-		values := []string{entry.At.Format(time.RFC3339Nano), entry.Service, entry.Action, entry.Status, entry.Actor, entry.JobID}
-		for i, v := range values {
-			values[i] = strings.ReplaceAll(strings.ReplaceAll(v, "|", ""), "\n", "")
-		}
-		fmt.Fprintf(&b, "| %s |\n", strings.Join(values, " | "))
-	}
-	if b.Len() > 64<<10 {
-		return AuditExport{}, fail("audit_export_limit")
-	}
-	return AuditExport{Filename: "happy-audit-" + page.SnapshotAt.Format("20060102T150405") + ".md", ContentType: "text/markdown; charset=utf-8", Content: b.String()}, nil
+	return renderAuditExport(page, locale, format)
 }
 
 // ScopeState is applied before any public state/assistant read can bypass audit ACLs.
 func (g *Gateway) scopeState(p Principal, s State) State {
+	privateJobs := webdavPrivateAuditJobs(s.Jobs)
+	g.addDevicePrivateRevocationsLocked(privateJobs)
+	ftpJobs := ftpPrivateAuditJobs(s.Jobs)
+	terminalJobs := terminalPrivateAuditJobs(s.Jobs)
+	dockerJobs := dockerPrivateAuditJobs(s.Jobs)
+	privateAudits := []Audit{}
+	for _, a := range s.Audit {
+		if (!mcpOperation(a.Action) || auditFullAccess(p)) && webdavPrivateAuditAllowed(p, a, privateJobs) && ftpPrivateAuditAllowed(p, a, ftpJobs) && terminalPrivateAuditAllowed(p, a, terminalJobs) && dockerPrivateAuditAllowed(p, a, dockerJobs) {
+			privateAudits = append(privateAudits, a)
+		}
+	}
+	s.Audit = privateAudits
+	owned := make([]Job, 0, len(s.Jobs))
+	for _, j := range s.Jobs {
+		if mcpOperation(j.Operation) && !auditFullAccess(p) {
+			continue
+		}
+		if owner, private := privateJobs[j.ID]; private && (!auditFullAccess(p) || j.Actor != p.Actor || owner != p.Actor) {
+			continue
+		}
+		if (!dockerOperation(j.Operation) && !cloudflaredOperation(j.Operation) && !deviceOperation(j.Operation) && !terminalOperation(j.Operation) && !ftpOperation(j.Operation) && j.Operation != fileInitializeOperation && j.Operation != rcloneCopyOperation && j.Operation != webdavInitializeOperation) || auditFullAccess(p) && j.Actor == p.Actor {
+			owned = append(owned, j)
+		}
+	}
+	s.Jobs = owned
 	if auditFullAccess(p) {
 		return s
 	}
@@ -315,10 +346,14 @@ func (g *Gateway) scopeState(p Principal, s State) State {
 	services := []Spec{}
 	runtime := map[string]string{}
 	diagnostics := map[string]HTTPDiagnostic{}
+	forwardingDiagnostics := map[string]ForwardingDiagnostic{}
 	for _, v := range s.Services {
 		if auditAccess(p, v.Name) {
 			services = append(services, v)
 			runtime[v.Name] = s.Runtime[v.Name]
+			if d, ok := s.ForwardingDiagnostics[v.Name]; ok {
+				forwardingDiagnostics[v.Name] = d
+			}
 			if d, ok := s.HTTPDiagnostics[v.Name]; ok {
 				diagnostics[v.Name] = d
 			}
@@ -327,6 +362,7 @@ func (g *Gateway) scopeState(p Principal, s State) State {
 	s.Services = services
 	s.Runtime = runtime
 	s.HTTPDiagnostics = diagnostics
+	s.ForwardingDiagnostics = forwardingDiagnostics
 	ownJobs := ownAccountJobs(p, s.Jobs)
 	scopedJobs := []Job{}
 	for _, j := range s.Jobs {
@@ -371,7 +407,7 @@ func (g *Gateway) PublicState(p Principal) (State, error) {
 		} else {
 			s.Jobs[i].STUN = nil
 		}
-		if s.Jobs[i].Operation != frontendTLSOperation && s.Jobs[i].Operation != "ipdb.restore" && s.Jobs[i].Operation != "certificate.restore" && !observationOperation(s.Jobs[i].Operation) && !selfAccountOperation(s.Jobs[i].Operation) && !adminAccountOperation(s.Jobs[i].Operation) && !localIdentityOperation(s.Jobs[i].Operation) {
+		if s.Jobs[i].Operation != cloudflareDNSUpdateOperation && !mcpOperation(s.Jobs[i].Operation) && !dockerOperation(s.Jobs[i].Operation) && !cloudflaredOperation(s.Jobs[i].Operation) && !deviceOperation(s.Jobs[i].Operation) && !terminalOperation(s.Jobs[i].Operation) && !ftpOperation(s.Jobs[i].Operation) && s.Jobs[i].Operation != wafOperation && s.Jobs[i].Operation != webdavInitializeOperation && s.Jobs[i].Operation != dlnaStartOperation && s.Jobs[i].Operation != dlnaStopOperation && s.Jobs[i].Operation != rcloneCopyOperation && s.Jobs[i].Operation != fileInitializeOperation && s.Jobs[i].Operation != "wol.configure" && s.Jobs[i].Operation != wolSendOperation && s.Jobs[i].Operation != frontendTLSOperation && s.Jobs[i].Operation != "ipdb.restore" && s.Jobs[i].Operation != "certificate.restore" && !observationOperation(s.Jobs[i].Operation) && !selfAccountOperation(s.Jobs[i].Operation) && !adminAccountOperation(s.Jobs[i].Operation) && !localIdentityOperation(s.Jobs[i].Operation) && !oidcOperation(s.Jobs[i].Operation) {
 			s.Jobs[i].Operation = ""
 			s.Jobs[i].RestoreVersion = 0
 		}
@@ -380,9 +416,9 @@ func (g *Gateway) PublicState(p Principal) (State, error) {
 			s.Jobs[i].Status = "redacted"
 		}
 		switch s.Jobs[i].Code {
-		case "ddns_receipt_unknown", "ddns_fixture_unavailable", "ddns_fixture_rejected", "ipdb_storage", "ipdb_unavailable", "ipdb_limit", "", "interrupted", "persistence_uncertain", "listen_failed", "site_unavailable", "site_changed", "site_limit", "unsafe_site_entry", "site_platform_unavailable":
+		case "docker_cancelled", "docker_preflight_denied", "docker_outcome_unknown", "terminal_process_unavailable", "ftp_listener_unavailable", "initialization_unconfirmed", "dlna_listener_unavailable", "rclone_outcome_unknown", "ddns_receipt_unknown", "ddns_fixture_unavailable", "ddns_fixture_rejected", "ipdb_storage", "ipdb_unavailable", "ipdb_limit", "", "interrupted", "persistence_uncertain", "listen_failed", "site_unavailable", "site_changed", "site_limit", "unsafe_site_entry", "site_platform_unavailable":
 		default:
-			if !validSTUNCode(s.Jobs[i].Code) && !validFrontendTLSCode(s.Jobs[i].Code) {
+			if !(s.Jobs[i].Operation == cloudflareDNSUpdateOperation && (s.Jobs[i].Code == "ddns_provider_response_verified" || s.Jobs[i].Code == "ddns_provider_unknown")) && !validWOLCode(s.Jobs[i].Code) && !validSTUNCode(s.Jobs[i].Code) && !validFrontendTLSCode(s.Jobs[i].Code) {
 				s.Jobs[i].Code = "redacted"
 			}
 		}

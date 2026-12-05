@@ -1,0 +1,568 @@
+import type { Locale } from "./preferences.ts";
+
+const en = {
+  title: "Folder library",
+  open: "Browse folders",
+  close: "Close folder library",
+  scope: "These folders are separate from your existing files.",
+  root: "Folder library",
+  up: "Parent folder",
+  refresh: "Refresh folder",
+  loading: "Reading folders…",
+  empty: "No subfolders yet.",
+  name: "New folder name",
+  create: "Create folder",
+  creating: "Creating folder…",
+  created: "Folder created.",
+  invalid: "Enter a valid folder name.",
+  conflict:
+    "The folder changed or the name is taken. Refresh before trying again.",
+  unknown:
+    "Creation could not be confirmed. Refresh to see whether the folder exists.",
+  unavailable:
+    "The folder library is unavailable. Verify it is enabled for this instance.",
+};
+export const ownedFolderCopy: Record<Locale, typeof en> = {
+  en,
+  "zh-Hans": {
+    title: "文件夹库",
+    open: "浏览文件夹",
+    close: "关闭文件夹库",
+    scope: "文件夹库和原有文件相互独立。",
+    root: "文件夹库",
+    up: "上一级",
+    refresh: "刷新目录",
+    loading: "正在读取目录…",
+    empty: "还没有子目录。",
+    name: "新文件夹名称",
+    create: "新建文件夹",
+    creating: "正在创建文件夹…",
+    created: "文件夹已创建。",
+    invalid: "请输入有效的文件夹名称。",
+    conflict: "目录已变化或名称已占用。请刷新后再试。",
+    unknown: "无法确认创建结果。请先刷新，查看文件夹是否存在。",
+    unavailable: "文件夹库不可用。请确认此实例已启用文件夹库。",
+  },
+  "zh-Hant": {
+    title: "資料夾庫",
+    open: "瀏覽資料夾",
+    close: "關閉資料夾庫",
+    scope: "資料夾庫與原有檔案相互獨立。",
+    root: "資料夾庫",
+    up: "上一層",
+    refresh: "重新整理目錄",
+    loading: "正在讀取目錄…",
+    empty: "還沒有子資料夾。",
+    name: "新資料夾名稱",
+    create: "新增資料夾",
+    creating: "正在建立資料夾…",
+    created: "資料夾已建立。",
+    invalid: "請輸入有效的資料夾名稱。",
+    conflict: "目錄已變更或名稱已使用。請重新整理後再試。",
+    unknown: "無法確認建立結果。請先重新整理，確認資料夾是否存在。",
+    unavailable: "資料夾庫無法使用。請確認此執行個體已啟用資料夾庫。",
+  },
+  "lzh-Hant": {
+    title: "目庫",
+    open: "覽目",
+    close: "闔目庫",
+    scope: "此庫與舊檔各立。",
+    root: "目庫",
+    up: "上目",
+    refresh: "重覽此目",
+    loading: "方覽諸目…",
+    empty: "尚無子目。",
+    name: "新目之名",
+    create: "立新目",
+    creating: "方立新目…",
+    created: "新目已立。",
+    invalid: "請題合式之名。",
+    conflict: "此目有變，或名已有主。請重覽而後再試。",
+    unknown: "未能驗其成。請重覽，察新目在否。",
+    unavailable: "此目庫不可用，請查其已啟否。",
+  },
+  fr: {
+    title: "Bibliothèque de dossiers",
+    open: "Parcourir les dossiers",
+    close: "Fermer la bibliothèque",
+    scope: "Ces dossiers sont distincts de vos fichiers existants.",
+    root: "Bibliothèque de dossiers",
+    up: "Dossier parent",
+    refresh: "Actualiser le dossier",
+    loading: "Lecture des dossiers…",
+    empty: "Aucun sous-dossier.",
+    name: "Nom du nouveau dossier",
+    create: "Créer un dossier",
+    creating: "Création du dossier…",
+    created: "Dossier créé.",
+    invalid: "Saisissez un nom de dossier valide.",
+    conflict:
+      "Le dossier a changé ou le nom existe déjà. Actualisez avant de réessayer.",
+    unknown:
+      "La création n’a pas pu être confirmée. Actualisez pour vérifier si le dossier existe.",
+    unavailable:
+      "La bibliothèque est indisponible. Vérifiez qu’elle est activée sur cette instance.",
+  },
+  eo: {
+    title: "Dosieruja kolekto",
+    open: "Foliumi dosierujojn",
+    close: "Fermi la kolekton",
+    scope: "Ĉi tiuj dosierujoj estas apartaj de viaj ekzistantaj dosieroj.",
+    root: "Dosieruja kolekto",
+    up: "Patra dosierujo",
+    refresh: "Refreŝigi dosierujon",
+    loading: "Legado de dosierujoj…",
+    empty: "Ankoraŭ neniu subdosierujo.",
+    name: "Nomo de la nova dosierujo",
+    create: "Krei dosierujon",
+    creating: "Kreado de dosierujo…",
+    created: "Dosierujo kreita.",
+    invalid: "Enigu validan dosierujan nomon.",
+    conflict:
+      "La dosierujo ŝanĝiĝis aŭ la nomo jam ekzistas. Refreŝigu antaŭ reprovo.",
+    unknown:
+      "Ne eblis konfirmi la kreadon. Refreŝigu por kontroli ĉu la dosierujo ekzistas.",
+    unavailable:
+      "La dosieruja kolekto ne disponeblas. Kontrolu ĉu ĝi estas ŝaltita.",
+  },
+};
+
+export const ownedMoveCopy: Record<
+  Locale,
+  Record<
+    | "move"
+    | "subject"
+    | "from"
+    | "to"
+    | "choose"
+    | "review"
+    | "confirm"
+    | "cancel"
+    | "moved"
+    | "moveUnknown"
+    | "moving",
+    string
+  >
+> = {
+  en: {
+    move: "Move folder",
+    subject: "Folder",
+    from: "From",
+    to: "To",
+    choose: "Open the destination folder.",
+    review: "Use this destination",
+    confirm: "Confirm move",
+    cancel: "Cancel",
+    moved: "Folder moved.",
+    moveUnknown:
+      "The move could not be confirmed. Refresh and check both folders before trying again.",
+    moving: "Moving folder…",
+  },
+  "zh-Hans": {
+    move: "移动文件夹",
+    subject: "文件夹",
+    from: "原目录",
+    to: "目标目录",
+    choose: "请打开目标目录。",
+    review: "选为目标目录",
+    confirm: "确认移动",
+    cancel: "取消",
+    moved: "文件夹已移动。",
+    moveUnknown: "无法确认移动结果。请先刷新，核对原目录和目标目录。",
+    moving: "正在移动文件夹…",
+  },
+  "zh-Hant": {
+    move: "移動資料夾",
+    subject: "資料夾",
+    from: "原目錄",
+    to: "目標目錄",
+    choose: "請開啟目標目錄。",
+    review: "選為目標目錄",
+    confirm: "確認移動",
+    cancel: "取消",
+    moved: "資料夾已移動。",
+    moveUnknown: "無法確認移動結果。請先重新整理，核對原目錄和目標目錄。",
+    moving: "正在移動資料夾…",
+  },
+  "lzh-Hant": {
+    move: "徙目",
+    subject: "其目",
+    from: "所自",
+    to: "所往",
+    choose: "請啟所往之目。",
+    review: "以此為所往",
+    confirm: "定而徙之",
+    cancel: "罷",
+    moved: "目已徙。",
+    moveUnknown: "未能驗其已徙。請重覽，核其所自所往。",
+    moving: "方徙其目…",
+  },
+  fr: {
+    move: "Déplacer le dossier",
+    subject: "Dossier",
+    from: "Source",
+    to: "Destination",
+    choose: "Ouvrez le dossier de destination.",
+    review: "Choisir cette destination",
+    confirm: "Confirmer le déplacement",
+    cancel: "Annuler",
+    moved: "Dossier déplacé.",
+    moveUnknown:
+      "Déplacement non confirmé. Actualisez et vérifiez les deux dossiers avant de réessayer.",
+    moving: "Déplacement du dossier…",
+  },
+  eo: {
+    move: "Movi dosierujon",
+    subject: "Dosierujo",
+    from: "Fonto",
+    to: "Celo",
+    choose: "Malfermu la celan dosierujon.",
+    review: "Elekti ĉi tiun celon",
+    confirm: "Konfirmi movon",
+    cancel: "Nuligi",
+    moved: "Dosierujo movita.",
+    moveUnknown:
+      "Ne eblis konfirmi la movon. Refreŝigu kaj kontrolu ambaŭ dosierujojn antaŭ reprovo.",
+    moving: "Movado de dosierujo…",
+  },
+};
+
+export const ownedFileCopy: Record<
+  Locale,
+  Record<
+    | "pickFile"
+    | "upload"
+    | "uploading"
+    | "uploaded"
+    | "uploadUnknown"
+    | "uploadInvalid"
+    | "download"
+    | "downloading"
+    | "ready"
+    | "downloadFailed"
+    | "saveFile",
+    string
+  >
+> = {
+  en: {
+    pickFile: "Choose a file (up to 16 MiB)",
+    upload: "Upload to this folder",
+    uploading: "Uploading…",
+    uploaded: "File uploaded.",
+    uploadUnknown:
+      "Upload not confirmed. Refresh and check the folder before trying again.",
+    uploadInvalid: "Choose a file with a valid name, up to 16 MiB.",
+    download: "Download",
+    downloading: "Verifying the download…",
+    ready: "File verified and ready to save.",
+    downloadFailed: "The file could not be verified. No file was prepared.",
+    saveFile: "Save file",
+  },
+  "zh-Hans": {
+    pickFile: "选择文件（不超过 16 MiB）",
+    upload: "上传到此目录",
+    uploading: "正在上传…",
+    uploaded: "文件已上传。",
+    uploadUnknown: "无法确认上传结果。请先刷新并检查此目录。",
+    uploadInvalid: "请选择名称有效且不超过 16 MiB 的文件。",
+    download: "下载",
+    downloading: "正在校验下载文件…",
+    ready: "文件已校验，可以保存。",
+    downloadFailed: "文件校验未通过，未生成保存链接。",
+    saveFile: "保存文件",
+  },
+  "zh-Hant": {
+    pickFile: "選擇檔案（不超過 16 MiB）",
+    upload: "上傳到此目錄",
+    uploading: "正在上傳…",
+    uploaded: "檔案已上傳。",
+    uploadUnknown: "無法確認上傳結果。請先重新整理並檢查此目錄。",
+    uploadInvalid: "請選擇名稱有效且不超過 16 MiB 的檔案。",
+    download: "下載",
+    downloading: "正在驗證下載檔案…",
+    ready: "檔案已驗證，可以儲存。",
+    downloadFailed: "檔案驗證未通過，未建立儲存連結。",
+    saveFile: "儲存檔案",
+  },
+  "lzh-Hant": {
+    pickFile: "擇檔（毋逾 16 MiB）",
+    upload: "納檔於此目",
+    uploading: "方納檔…",
+    uploaded: "檔已納。",
+    uploadUnknown: "未能驗其已納。請重覽而核之。",
+    uploadInvalid: "請擇名合式且不逾 16 MiB 之檔。",
+    download: "取檔",
+    downloading: "方驗所取之檔…",
+    ready: "檔已驗，可存。",
+    downloadFailed: "檔未能驗，無可存之鏈。",
+    saveFile: "存檔",
+  },
+  fr: {
+    pickFile: "Choisir un fichier (16 Mio maximum)",
+    upload: "Téléverser dans ce dossier",
+    uploading: "Téléversement…",
+    uploaded: "Fichier téléversé.",
+    uploadUnknown:
+      "Téléversement non confirmé. Actualisez et vérifiez le dossier avant de réessayer.",
+    uploadInvalid:
+      "Choisissez un fichier de 16 Mio maximum avec un nom valide.",
+    download: "Télécharger",
+    downloading: "Vérification du téléchargement…",
+    ready: "Fichier vérifié, prêt à enregistrer.",
+    downloadFailed: "La vérification a échoué. Aucun fichier n’a été préparé.",
+    saveFile: "Enregistrer le fichier",
+  },
+  eo: {
+    pickFile: "Elekti dosieron (ĝis 16 MiB)",
+    upload: "Alŝuti al ĉi tiu dosierujo",
+    uploading: "Alŝutado…",
+    uploaded: "Dosiero alŝutita.",
+    uploadUnknown:
+      "Alŝuto ne konfirmita. Refreŝigu kaj kontrolu la dosierujon antaŭ reprovo.",
+    uploadInvalid: "Elektu dosieron kun valida nomo, ĝis 16 MiB.",
+    download: "Elŝuti",
+    downloading: "Kontrolado de la elŝuto…",
+    ready: "Dosiero kontrolita kaj preta por konservi.",
+    downloadFailed: "La kontrolo malsukcesis. Neniu dosiero estas preta.",
+    saveFile: "Konservi dosieron",
+  },
+};
+
+export const ownedSingleMoveCopy: Record<
+  Locale,
+  Record<"moveFile" | "fileSubject" | "fileMoving" | "fileMoved", string>
+> = {
+  en: {
+    moveFile: "Move file",
+    fileSubject: "File",
+    fileMoving: "Moving file…",
+    fileMoved: "File moved.",
+  },
+  "zh-Hans": {
+    moveFile: "移动文件",
+    fileSubject: "文件",
+    fileMoving: "正在移动文件…",
+    fileMoved: "文件已移动。",
+  },
+  "zh-Hant": {
+    moveFile: "移動檔案",
+    fileSubject: "檔案",
+    fileMoving: "正在移動檔案…",
+    fileMoved: "檔案已移動。",
+  },
+  "lzh-Hant": {
+    moveFile: "徙檔",
+    fileSubject: "其檔",
+    fileMoving: "方徙其檔…",
+    fileMoved: "檔已徙。",
+  },
+  fr: {
+    moveFile: "Déplacer le fichier",
+    fileSubject: "Fichier",
+    fileMoving: "Déplacement du fichier…",
+    fileMoved: "Fichier déplacé.",
+  },
+  eo: {
+    moveFile: "Movi dosieron",
+    fileSubject: "Dosiero",
+    fileMoving: "Movado de dosiero…",
+    fileMoved: "Dosiero movita.",
+  },
+};
+
+export const ownedRenameCopy: Record<
+  Locale,
+  Record<
+    | "renameFile"
+    | "renameName"
+    | "renameConfirm"
+    | "renameInvalid"
+    | "renaming"
+    | "renamed"
+    | "renameUnknown",
+    string
+  >
+> = {
+  en: {
+    renameFile: "Rename file",
+    renameName: "New file name",
+    renameConfirm: "Confirm rename",
+    renameInvalid: "Enter a different, valid file name.",
+    renaming: "Renaming file…",
+    renamed: "File renamed.",
+    renameUnknown:
+      "Rename not confirmed. Refresh and check the file before trying again.",
+  },
+  "zh-Hans": {
+    renameFile: "重命名文件",
+    renameName: "新文件名",
+    renameConfirm: "确认重命名",
+    renameInvalid: "请输入与原名不同的有效文件名。",
+    renaming: "正在重命名文件…",
+    renamed: "文件已重命名。",
+    renameUnknown: "无法确认重命名结果。请刷新并检查文件后再试。",
+  },
+  "zh-Hant": {
+    renameFile: "重新命名檔案",
+    renameName: "新檔案名稱",
+    renameConfirm: "確認重新命名",
+    renameInvalid: "請輸入與原名不同的有效檔案名稱。",
+    renaming: "正在重新命名檔案…",
+    renamed: "檔案已重新命名。",
+    renameUnknown: "無法確認重新命名結果。請先重新整理並檢查檔案。",
+  },
+  "lzh-Hant": {
+    renameFile: "易檔名",
+    renameName: "新檔之名",
+    renameConfirm: "定其新名",
+    renameInvalid: "請題異於舊名且合式之新名。",
+    renaming: "方易其名…",
+    renamed: "檔名已易。",
+    renameUnknown: "未能驗其更名。請重覽而核之。",
+  },
+  fr: {
+    renameFile: "Renommer le fichier",
+    renameName: "Nouveau nom du fichier",
+    renameConfirm: "Confirmer le nouveau nom",
+    renameInvalid: "Saisissez un nom valide différent du nom actuel.",
+    renaming: "Renommage du fichier…",
+    renamed: "Fichier renommé.",
+    renameUnknown:
+      "Renommage non confirmé. Actualisez et vérifiez le fichier avant de réessayer.",
+  },
+  eo: {
+    renameFile: "Alinomi dosieron",
+    renameName: "Nova dosiernomo",
+    renameConfirm: "Konfirmi alinomadon",
+    renameInvalid: "Enigu validan nomon malsaman ol la nuna.",
+    renaming: "Alinomado de la dosiero…",
+    renamed: "Dosiero alinomita.",
+    renameUnknown:
+      "Alinomado ne konfirmita. Refreŝigu kaj kontrolu la dosieron antaŭ reprovo.",
+  },
+};
+
+const trashKeys = (
+  trashTitle: string,
+  trashFile: string,
+  restoreFile: string,
+  trashed: string,
+  restored: string,
+  trashUnknown: string,
+) => ({ trashTitle, trashFile, restoreFile, trashed, restored, trashUnknown });
+export const ownedTrashCopy: Record<Locale, ReturnType<typeof trashKeys>> = {
+  en: trashKeys(
+    "Recycle bin",
+    "Move to recycle bin",
+    "Restore file",
+    "File moved to the recycle bin.",
+    "File restored.",
+    "Change could not be confirmed. Refresh the folder to check the result.",
+  ),
+  "zh-Hans": trashKeys(
+    "回收站",
+    "移入回收站",
+    "恢复文件",
+    "文件已移入回收站。",
+    "文件已恢复。",
+    "无法确认操作结果。请刷新目录查看。",
+  ),
+  "zh-Hant": trashKeys(
+    "資源回收筒",
+    "移至資源回收筒",
+    "還原檔案",
+    "檔案已移至資源回收筒。",
+    "檔案已還原。",
+    "無法確認操作結果。請重新整理資料夾查看。",
+  ),
+  "lzh-Hant": trashKeys(
+    "藏廢匣",
+    "移入廢匣",
+    "復其檔",
+    "檔已入匣。",
+    "檔已復。",
+    "未能驗其果，請重覽而核之。",
+  ),
+  fr: trashKeys(
+    "Corbeille",
+    "Mettre à la corbeille",
+    "Restaurer le fichier",
+    "Fichier mis à la corbeille.",
+    "Fichier restauré.",
+    "Modification non confirmée. Actualisez le dossier pour vérifier.",
+  ),
+  eo: trashKeys(
+    "Rubujo",
+    "Movi al rubujo",
+    "Restarigi dosieron",
+    "Dosiero movita al rubujo.",
+    "Dosiero restarigita.",
+    "Ŝanĝo ne konfirmita. Refreŝigu la dosierujon por kontroli.",
+  ),
+};
+
+export const ownedDirectoryRenameCopy: Record<
+  Locale,
+  Record<
+    | "renameFolder"
+    | "renameFolderName"
+    | "folderRenameInvalid"
+    | "folderRenaming"
+    | "folderRenamed"
+    | "folderRenameUnknown",
+    string
+  >
+> = {
+  en: {
+    renameFolder: "Rename folder",
+    renameFolderName: "New folder name",
+    folderRenameInvalid: "Enter a different, valid folder name.",
+    folderRenaming: "Renaming folder…",
+    folderRenamed: "Folder renamed.",
+    folderRenameUnknown:
+      "Rename not confirmed. Refresh and check the folder before trying again.",
+  },
+  "zh-Hans": {
+    renameFolder: "重命名文件夹",
+    renameFolderName: "新文件夹名称",
+    folderRenameInvalid: "请输入与原名不同的有效文件夹名称。",
+    folderRenaming: "正在重命名文件夹…",
+    folderRenamed: "文件夹已重命名。",
+    folderRenameUnknown: "无法确认重命名结果。请刷新并检查文件夹后再试。",
+  },
+  "zh-Hant": {
+    renameFolder: "重新命名資料夾",
+    renameFolderName: "新資料夾名稱",
+    folderRenameInvalid: "請輸入與原名不同的有效資料夾名稱。",
+    folderRenaming: "正在重新命名資料夾…",
+    folderRenamed: "資料夾已重新命名。",
+    folderRenameUnknown: "無法確認重新命名結果。請先重新整理並檢查資料夾。",
+  },
+  "lzh-Hant": {
+    renameFolder: "易目錄之名",
+    renameFolderName: "目錄新名",
+    folderRenameInvalid: "請題異於舊名且合式之目錄名。",
+    folderRenaming: "方易目錄之名…",
+    folderRenamed: "目錄之名已易。",
+    folderRenameUnknown: "未能驗目錄更名。請重覽而核之。",
+  },
+  fr: {
+    renameFolder: "Renommer le dossier",
+    renameFolderName: "Nouveau nom du dossier",
+    folderRenameInvalid:
+      "Saisissez un nom de dossier valide, différent du nom actuel.",
+    folderRenaming: "Renommage du dossier…",
+    folderRenamed: "Dossier renommé.",
+    folderRenameUnknown:
+      "Renommage non confirmé. Actualisez et vérifiez le dossier avant de réessayer.",
+  },
+  eo: {
+    renameFolder: "Alinomi dosierujon",
+    renameFolderName: "Nova dosieruja nomo",
+    folderRenameInvalid: "Enigu validan dosierujan nomon malsaman ol la nuna.",
+    folderRenaming: "Alinomado de la dosierujo…",
+    folderRenamed: "Dosierujo alinomita.",
+    folderRenameUnknown:
+      "Alinomado ne konfirmita. Refreŝigu kaj kontrolu la dosierujon antaŭ reprovo.",
+  },
+};

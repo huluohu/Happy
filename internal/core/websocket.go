@@ -111,11 +111,13 @@ type websocketWriter struct {
 
 func (w *websocketWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w *websocketWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	h, ok := w.ResponseWriter.(http.Hijacker)
-	if !ok {
+	// Authentication, response policy and access logging can wrap the
+	// downstream writer. Traverse only their standard ResponseController
+	// Unwrap chain, after all request admission gates have succeeded.
+	c, b, e := http.NewResponseController(w.ResponseWriter).Hijack()
+	if errors.Is(e, http.ErrNotSupported) {
 		return nil, nil, errors.New("hijack_unavailable")
 	}
-	c, b, e := h.Hijack()
 	if e != nil {
 		return nil, nil, e
 	}

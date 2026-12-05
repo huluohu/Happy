@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Build-time native bundle wiring. No input program or native host is executed."""
+import hashlib
+import json
+import os
+import pathlib
+import re
+import struct
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+TARGETS = [('linux', 'amd64'), ('linux', 'arm64'), ('darwin', 'amd64'), ('darwin', 'arm64')]
+ADAPTER = 'packaging/native/linux-systemd'
+HASH = re.compile(r'[0-9a-f]{64}\Z')
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(path):
+    require(path.is_file() and not path.is_symlink(), 'Expected regular build input: ' + str(path))
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def json_bytes(value):
+    return (json.dumps(value, ensure_ascii=True, separators=(',', ':')) + '\n').encode()
+
+
+def closed_json(path):
+    def pairs(values):
+        result = {}
+        for key, value in values:
+            require(key not in result, 'Duplicate JSON key')
+            result[key] = value
+        return result
+    require(path.stat().st_size <= 16 << 20, 'Build metadata too large')
+    return json.loads(path.read_bytes(), object_pairs_hook=pairs)
+
+
+def archive_names(version):
+    require(bool(re.fullmatch(r'[A-Za-z0-9._-]+', version)), 'Invalid package version')
+    legacy = ['happy-' + version + '-' + system + '-' + arch + '.tar.gz' for system, arch in TARGETS]
+    native = ['happy-native-' + version + '-linux-' + arch + '.tar.gz' for arch in ['amd64', 'arm64']]
+    return legacy, native
+
+
+def source_identity(root=ROOT):
+    def git(*args):
+        return subprocess.check_output(['git', '--no-optional-locks', *args], cwd=root, text=True).strip()
+    require(not git('status', '--porcelain=v1', '--untracked-files=normal'), 'Freeze a clean source commit before candidate packaging')
+    commit, tree = git('rev-parse', 'HEAD'), git('rev-parse', 'HEAD^{tree}')
+    require(bool(re.fullmatch(r'[0-9a-f]{40}', commit)) and bool(re.fullmatch(r'[0-9a-f]{40}', tree)), 'Expected exact SHA1 Git source identities')
+    epoch = int(git('show', '-s', '--format=%ct', 'HEAD'))
+    require(0 <= epoch <= (1 << 33) - 1, 'Source epoch outside USTAR range')
+    return {'sourceCommit': commit, 'sourceTree': tree, 'sourceDateEpoch': epoch}
+
+
+def target_environment(system, arch):
+    return {'GOOS': system, 'GOARCH': arch, 'CGO_ENABLED': '0', 'GOAMD64': 'v1', 'GOARM64': 'v8.0'}
+
+
+def build_metadata(program, system, arch, source):
+    output = subprocess.check_output(['sh', 'scripts/go.sh', 'version', '-m', str(program)], cwd=ROOT, text=True)
+    lines = output.splitlines()
+    require(bool(lines) and ': ' in lines[0], 'Missing Go build information')
+    compiler = lines[0].rsplit(': ', 1)[1]
+    require(compiler == 'go' + (ROOT / '.go-version').read_text().strip(), 'Wrong actual compiler')
+    settings = {}
+    for line in lines[1:]:
+        if line.startswith('\tbuild\t'):
+            key, value = line[len('\tbuild\t'):].split('=', 1)
+            require(key not in settings, 'Duplicate build setting')
+            settings[key] = value
+    expected = {'GOOS': system, 'GOARCH': arch, 'CGO_ENABLED': '0', 'GOAMD64' if arch == 'amd64' else 'GOARM64': 'v1' if arch == 'amd64' else 'v8.0'}
+    require(all(settings.get(k) == v for k, v in expected.items()), 'Actual binary target/ISA/CGO differs')
+    require(settings.get('vcs.modified', 'false') == 'false', 'Modified-source binary')
+    require(settings.get('vcs.revision', source['sourceCommit']) == source['sourceCommit'], 'Actual binary source differs')
+    if system == 'linux':
+        with program.open('rb') as f:
+            header = f.read(64)
+        require(len(header) == 64 and header[:6] == b'\x7fELF\x02\x01', 'Expected Linux ELF64 little-endian')
+        require(struct.unpack_from('<H', header, 18)[0] == (62 if arch == 'amd64' else 183), 'Actual ELF machine differs')
+    return compiler, settings
+
+
+def evidence_dir(root, version):
+    archive_names(version)
+    return root / 'bin/packages/native-evidence' / ('happy-' + version)
+
+
+def record_path(root, version, arch, kind):
+    return evidence_dir(root, version) / (arch + '-' + kind + '.json')
+
+
+def build_program(program, system, arch, kind, version):
+    before = source_identity()
+    require((system, arch) in TARGETS and kind in ['product', 'helper'], 'Unsupported build target')
+    package = './cmd/happy' if kind == 'product' else './' + ADAPTER + '/cmd/happy-native'
+    command = ['sh', 'scripts/go.sh', 'build', '-trimpath', '-ldflags', '-s -w', '-o', str(program), package]
+    environment = target_environment(system, arch)
+    subprocess.run(command, cwd=ROOT, env={**os.environ, **environment}, check=True)
+    compiler, settings = build_metadata(program, system, arch, before)
+    require(source_identity() == before, 'Source changed during build')
+    if system == 'linux':
+        record = {'format': 'happy-native-build-verification-v1', 'kind': kind,
+                  'scope': 'compile-and-metadata-only', **before,
+                  'command': command, 'environment': environment, 'exit': 0,
+                  'path': str(program.resolve()), 'sha256': digest(program), 'size': program.stat().st_size,
+                  'goVersion': compiler, 'buildSettings': settings}
+        path = record_path(ROOT, version, arch, kind)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(json_bytes(record))
+    return before
+
+
+def verified_program(root, version, arch, kind, source):
+    path = record_path(root, version, arch, kind)
+    record = closed_json(path)
+    fields = {'format', 'kind', 'scope', 'sourceCommit', 'sourceTree', 'sourceDateEpoch', 'command', 'environment', 'exit', 'path', 'sha256', 'size', 'goVersion', 'buildSettings'}
+    require(set(record) == fields and record['format'] == 'happy-native-build-verification-v1', 'Closed build evidence required')
+    require(record['kind'] == kind and record['scope'] == 'compile-and-metadata-only' and type(record['exit']) is int and record['exit'] == 0, 'Build evidence does not record compile/metadata success')
+    require(all(record.get(k) == value for k, value in source.items()), 'Build evidence source/epoch differs')
+    program = pathlib.Path(record['path'])
+    expected = root / ('bin/packages/happy-' + version + '-linux-' + arch + '/happy' if kind == 'product' else 'bin/native-helper/happy-native-' + version + '-linux-' + arch)
+    require(program == expected.resolve(), 'Build evidence points at another artifact')
+    require(record['sha256'] == digest(program) and type(record['size']) is int and record['size'] == program.stat().st_size, 'Build evidence binary hash/size differs')
+    compiler, settings = build_metadata(program, 'linux', arch, source)
+    require(record['goVersion'] == compiler and record['buildSettings'] == settings, 'Build evidence metadata differs')
+    require(record['environment'] == target_environment('linux', arch), 'Build evidence environment differs')
+    require(isinstance(record['command'], list) and all(isinstance(v, str) for v in record['command']) and record['command'], 'Build command record required')
+    return {'path': str(program), 'sha256': record['sha256'], 'sourceCommit': source['sourceCommit'], 'sourceTree': source['sourceTree'],
+            'goVersion': compiler, 'os': 'linux', 'arch': arch, 'isa': 'v1' if arch == 'amd64' else 'v8.0', 'cgoEnabled': False, 'verificationSHA256': digest(path)}
+
+
+# Pack only these exact maintained documents, not the entire repo docs tree.
+OPERATOR_GUIDES = ('docs/native-operator-guide.md', 'docs/mcp/external-management.md',
+                   'docs/webdav/native-files-source.md', 'docs/acme/native-renewal-preflight.md',
+                   'docs/smb-local-serve.md', 'docs/acme/native-resumed-controller.md', 'docs/grpc-operator.md', 'docs/onedrive-personal-readonly.md', 'docs/onedrive-personal-create-only.md', 'docs/cloud-storage/onedrive-one-way-fill.md', 'docs/cloud-storage/provider-scope.md',
+                   'docs/cloud-storage/baidu-native-profile.md', 'docs/cloud-storage/baidu-directory-oauth.md',
+                   'docs/cloud-storage/baidu-directory-compare.md', 'docs/cloud-storage/baidu-manual-upload.md',
+                   'docs/cloud-storage/baidu-one-way-fill.md', 'docs/cloud-storage/baidu-two-way-fill.md', 'docs/cloud-storage/baidu-scheduled-import.md',
+                   'docs/cloud-storage/alipan-native-read.md', 'docs/cloud-storage/alipan-native-write.md',
+                   'docs/cloud-storage/alipan-official-qualification.md')
+
+
+def copy_operator_guides(directory):
+    require(directory.is_dir() and not directory.is_symlink() and
+            directory.resolve().parent == (ROOT / 'bin/packages').resolve(), 'Invalid package directory')
+    for name in OPERATOR_GUIDES:
+        source, destination = ROOT / name, directory / name
+        require(source.is_file() and not source.is_symlink() and
+                not destination.is_symlink(), 'Invalid operator guide path')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        require(destination.parent.resolve().is_relative_to(directory.resolve()), 'Invalid operator guide directory')
+        with tempfile.TemporaryDirectory(prefix='.operator-guide-', dir=destination.parent) as temporary:
+            staged = pathlib.Path(temporary) / 'guide.md'
+            shutil.copyfile(source, staged)
+            os.replace(staged, destination)
+
+
+def inventory(root, version, arch, source):
+    product = verified_program(root, version, arch, 'product', source)
+    helper = verified_program(root, version, arch, 'helper', source)
+    package = root / ('bin/packages/happy-' + version + '-linux-' + arch)
+    files = [(name, package / name) for name in ['README.md', 'THIRD_PARTY_NOTICES.md', 'docs/rollback.md', 'docs/local-identity.md', 'docs/password-policy.md', 'core.cdx.json', 'web.cdx.json']]
+    files += [(name, package / name) for name in OPERATOR_GUIDES]
+    files += [('licenses/' + p.name, p) for p in sorted((package / 'licenses').iterdir())]
+    files += [('happy.service.in', ROOT / ADAPTER / 'internal/native/assets/happy.service.in'), ('docs/native-linux-systemd.md', ROOT / ADAPTER / 'docs/bundle.md')]
+    payload = [{'path': name, 'sourcePath': str(path.resolve()), 'sha256': digest(path), 'size': path.stat().st_size, 'mode': 0o644} for name, path in sorted(files)]
+    return {'format': 'happy-native-inventory-v1', 'product': product, 'helper': helper, 'payloadFiles': payload,
+            'compatibilityFiles': [], 'sourceDateEpoch': source['sourceDateEpoch'], 'predecessors': []}
+
+
+def build_bundle(inventory_path, source, output):
+    # This is the build-only entrypoint. Foreign Linux input binaries are read,
+    # never run. The command independently strict-verifies its completed bytes.
+    command = ['sh', 'scripts/go.sh', 'run', './' + ADAPTER + '/cmd/happy-native', 'bundle', '--inventory', str(inventory_path),
+               '--release-id', 'candidate-' + source['sourceCommit'], '--release-sequence', '1', '--out', str(output)]
+    subprocess.run(command, cwd=ROOT, check=True)
+
+
+def native_bundles(version):
+    before = source_identity()
+    _, native = archive_names(version)
+    for arch, name in zip(['amd64', 'arm64'], native):
+        helper = ROOT / 'bin/native-helper' / ('happy-native-' + version + '-linux-' + arch)
+        helper.parent.mkdir(parents=True, exist_ok=True)
+        build_program(helper, 'linux', arch, 'helper', version)
+        data = inventory(ROOT, version, arch, before)
+        path = evidence_dir(ROOT, version) / (arch + '-inventory.json')
+        path.write_bytes(json_bytes(data))
+        output = ROOT / 'bin/packages' / name
+        require(not output.is_symlink() and (not output.exists() or output.is_file()), 'Unsafe existing native artifact')
+        with tempfile.TemporaryDirectory(prefix='.native-build-', dir=output.parent) as temporary:
+            built = pathlib.Path(temporary) / name
+            build_bundle(path, before, built)
+            os.replace(built, output)
+
+    require(source_identity() == before, 'Source changed during native packaging')
+
+
+def write_checksums(root, version):
+    legacy, native = archive_names(version)
+    packages = root / 'bin/packages'
+    (packages / 'SHA256SUMS').write_text(''.join(digest(packages / name) + '  ' + name + '\n' for name in sorted(legacy + native)))
+
+
+def main():
+    operation = sys.argv[1]
+    if operation == 'product':
+        version, binary, system, arch = sys.argv[2:]
+        build_program(pathlib.Path(binary).resolve(), system, arch, 'product', version)
+    elif operation == 'operator-guides':
+        copy_operator_guides(pathlib.Path(sys.argv[2]))
+    elif operation == 'native':
+        native_bundles(sys.argv[2])
+    elif operation == 'checksums':
+        write_checksums(ROOT, sys.argv[2])
+    else:
+        raise ValueError('Unknown build operation')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(str(error))

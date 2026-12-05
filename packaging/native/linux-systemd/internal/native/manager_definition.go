@@ -1,0 +1,74 @@
+package native
+
+import (
+	"errors"
+	"strconv"
+	"strings"
+)
+
+// systemd show's exec-command projection is parsed as a closed record; status
+// metadata is never executed. Unknown serialization on a target fails closed.
+const definitionProperties = "NeedDaemonReload,Type,User,Group,DynamicUser,SupplementaryGroups,WorkingDirectory,Restart,KillMode,SendSIGKILL,UMask,LimitCORE,Environment,EnvironmentFiles,ExecStart,ExecStartPre"
+
+func validateLoadedDefinition(raw []byte, r Release, o Owner) error {
+	if len(raw) > 64<<10 || strings.ContainsAny(string(raw), "\x00\r") {
+		return errors.New("manager_definition_invalid")
+	}
+	values := map[string]string{}
+	allowed := map[string]bool{}
+	for _, name := range strings.Split(definitionProperties, ",") {
+		allowed[name] = true
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		v := strings.SplitN(line, "=", 2)
+		if len(v) != 2 || !allowed[v[0]] {
+			return errors.New("manager_definition_unknown")
+		}
+		if _, ok := values[v[0]]; ok {
+			return errors.New("manager_definition_duplicate")
+		}
+		values[v[0]] = v[1]
+	}
+	if len(values) != len(allowed) {
+		return errors.New("manager_definition_missing")
+	}
+	expected := map[string]string{"NeedDaemonReload": "no", "Type": "exec", "User": strconv.FormatUint(uint64(o.UID), 10), "Group": strconv.FormatUint(uint64(o.GID), 10), "DynamicUser": "no", "SupplementaryGroups": "", "WorkingDirectory": "/var/lib/happy", "Restart": "no", "KillMode": "control-group", "SendSIGKILL": "no", "UMask": "0077", "LimitCORE": "0", "Environment": "", "EnvironmentFiles": ""}
+	for name, want := range expected {
+		if values[name] != want {
+			return errors.New("manager_definition_mismatch")
+		}
+	}
+	for name, argv := range map[string]string{"ExecStart": r.Directory + "/happy -listen 127.0.0.1:16666 -data /var/lib/happy -password-policy /var/lib/happy/password-policy.json", "ExecStartPre": r.Directory + "/happy-native service-check"} {
+		text := values[name]
+		if !strings.HasPrefix(text, "{ ") || !strings.HasSuffix(text, " }") {
+			return errors.New("manager_exec_invalid")
+		}
+		fields := strings.Split(strings.TrimSuffix(strings.TrimPrefix(text, "{ "), " }"), " ; ")
+		if len(fields) != 8 {
+			return errors.New("manager_exec_fields")
+		}
+		parsed := map[string]string{}
+		for _, field := range fields {
+			kv := strings.SplitN(field, "=", 2)
+			if len(kv) != 2 {
+				return errors.New("manager_exec_invalid")
+			}
+			if _, ok := parsed[kv[0]]; ok {
+				return errors.New("manager_exec_duplicate")
+			}
+			parsed[kv[0]] = kv[1]
+		}
+		for _, key := range []string{"path", "argv[]", "ignore_errors", "start_time", "stop_time", "pid", "code", "status"} {
+			if _, ok := parsed[key]; !ok {
+				return errors.New("manager_exec_missing")
+			}
+		}
+		if parsed["path"] != strings.Fields(argv)[0] || parsed["argv[]"] != argv || parsed["ignore_errors"] != "no" {
+			return errors.New("manager_exec_mismatch")
+		}
+		if _, e := strconv.ParseUint(parsed["pid"], 10, 32); e != nil {
+			return errors.New("manager_exec_pid_invalid")
+		}
+	}
+	return nil
+}

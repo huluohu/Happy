@@ -3,10 +3,13 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func inspectionFixture(t *testing.T, source, candidate []byte) (string, string) {
@@ -154,11 +157,75 @@ func TestRecoveryInspectionRejectsSourceChangesDuringCandidateRead(t *testing.T)
 		t.Fatal("inspector reverted external change")
 	}
 }
+func waitRecoveryInspectionCallback(entered <-chan struct{}, done <-chan error, timeout time.Duration) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-entered:
+		return nil
+	case err := <-done:
+		return fmt.Errorf("inspection returned before callback: %v", err)
+	case <-timer.C:
+		return fmt.Errorf("inspection callback wait timed out")
+	}
+}
+
+func recoveryInspectionReleaseOnCleanup(t *testing.T, release chan struct{}, finished <-chan struct{}) func() {
+	t.Helper()
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(func() {
+		unblock()
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Error("inspection worker did not finish after release")
+		}
+	})
+	return unblock
+}
+
+func TestRecoveryInspectionCallbackWaitAndCleanup(t *testing.T) {
+	for _, normal := range []bool{false, true} {
+		t.Run(fmt.Sprint(normal), func(t *testing.T) {
+			entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			done := make(chan error, 1)
+			unblock := recoveryInspectionReleaseOnCleanup(t, release, finished)
+			go func() { defer close(finished); close(entered); <-release; done <- nil }()
+			if err := waitRecoveryInspectionCallback(entered, done, time.Second); err != nil {
+				t.Fatal(err)
+			}
+			if normal {
+				unblock()
+				unblock()
+				select {
+				case <-finished:
+				case <-time.After(time.Second):
+					t.Fatal("controlled worker did not finish")
+				}
+			}
+		})
+	}
+	for _, early := range []error{fmt.Errorf("synthetic precheck failure"), nil} {
+		done := make(chan error, 1)
+		done <- early
+		if err := waitRecoveryInspectionCallback(make(chan struct{}), done, time.Second); err == nil || !strings.Contains(err.Error(), fmt.Sprint(early)) {
+			t.Fatal("early completion must report its actual result", err)
+		}
+	}
+	if err := waitRecoveryInspectionCallback(make(chan struct{}), make(chan error), time.Millisecond); err == nil {
+		t.Fatal("missing bounded wait")
+	}
+}
+
 func TestRecoveryInspectionAdmissionIsBoundedAndReleased(t *testing.T) {
 	dir, candidate := inspectionFixture(t, []byte(`{"schema":2}`), []byte(`{"schema":1}`))
 	entered, release := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
+	finished := make(chan struct{})
+	unblock := recoveryInspectionReleaseOnCleanup(t, release, finished)
 	go func() {
+		defer close(finished)
 		_, e := inspectLocalRecovery(dir, candidate, func(path string, limit int) ([]byte, error) {
 			close(entered)
 			<-release
@@ -166,13 +233,20 @@ func TestRecoveryInspectionAdmissionIsBoundedAndReleased(t *testing.T) {
 		})
 		done <- e
 	}()
-	<-entered
+	if err := waitRecoveryInspectionCallback(entered, done, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
 	_, e := InspectLocalRecovery(dir, candidate)
-	close(release)
+	unblock()
 	if e == nil || e.Error() != "recovery_inspection_busy" {
 		t.Fatal("unbounded concurrent inspection", e)
 	}
-	if e = <-done; e != nil {
+	select {
+	case e = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("inspection did not return after release")
+	}
+	if e != nil {
 		t.Fatal(e)
 	}
 	if _, e = InspectLocalRecovery(dir, candidate); e != nil {
@@ -193,5 +267,63 @@ func TestRecoveryInspectionNeverAcceptsLegacyBookOrOversizeCandidate(t *testing.
 	}
 	if _, e = InspectLocalRecovery(dir, candidate); e == nil {
 		t.Fatal("oversize private candidate read")
+	}
+}
+
+func TestRecoveryInspectionCurrentEnrolledSchema(t *testing.T) {
+	book := fixtureIdentity(t)
+	for _, schema := range []int{3, 34, 35, 36, 13, 15, 37} {
+		t.Run(fmt.Sprintf("schema_%d", schema), func(t *testing.T) {
+			owned := diskState{State: State{Schema: schema, Services: []Spec{}, Jobs: []Job{}, Audit: []Audit{}, Snapshots: []ConfigSnapshot{}}, Keys: map[string]string{}, Identity: &book}
+			if schema == 36 {
+				// Schema36 requires its closed, empty metadata domain. This
+				// is pure serialized test data; no Gateway, jobs or provider.
+				owned.AutoDNS = autoFixtureDomain(t)
+			}
+			raw, err := json.Marshal(owned)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recognized := schema == 3 || schema >= 34 && schema <= 36
+			if _, err := localDecodeState(raw); (err == nil) != recognized {
+				t.Fatalf("fixture decoder schema=%d accepted=%t", schema, err == nil)
+			}
+			dir, backup := inspectionFixture(t, raw, raw)
+			path := filepath.Join(dir, "state.json")
+			if err := os.WriteFile(path+".identity-required", []byte(identityMarker), 0600); err != nil {
+				t.Fatal(err)
+			}
+			report, err := InspectLocalRecovery(dir, backup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "enrolled"
+			if !recognized {
+				want = "invalid"
+			}
+			for _, projection := range []StateInspection{report.Source, report.Candidate} {
+				if projection.Format != want || want == "enrolled" && projection.Schema != schema {
+					t.Fatalf("safe projection schema=%d expected=%s got=%s", schema, want, projection.Format)
+				}
+			}
+			if report.Mode != "read-only" || report.GrantIssued || report.ApplyAvailable || !hasInspectionBlocker(report, "independent_authorization_required") || !hasInspectionBlocker(report, "qualified_apply_unavailable") {
+				t.Fatal("lost recovery constraints")
+			}
+			if want == "enrolled" && (!hasInspectionBlocker(report, "candidate_identity_not_authority") || hasInspectionBlocker(report, "source_identity_unverifiable")) {
+				t.Fatal("invalid enrolled diagnostics")
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(after, raw) {
+				t.Fatal("inspection modified source")
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != 2 {
+				t.Fatal("inspection created local state")
+			}
+			safe, err := json.Marshal(report)
+			if err != nil || bytes.Contains(safe, []byte(book.Epoch())) || bytes.Contains(safe, []byte("fixture-owner")) {
+				t.Fatal("private diagnostic disclosure")
+			}
+		})
 	}
 }

@@ -1,0 +1,99 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestNativeSMBProfileCheckOfflineAdmission(t *testing.T) {
+	root := t.TempDir()
+	data, shared, team, secrets := filepath.Join(root, "data"), filepath.Join(root, "share"), filepath.Join(root, "team"), filepath.Join(root, "custody")
+	for _, dir := range []string{data, shared, team, secrets} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	port, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer port.Close() // Preflight must work even while the intended SMB port is occupied.
+	const privateValue = "private-preflight-passphrase-345678901"
+	file := filepath.Join(team, "review.bin")
+	primary, reader, profile := filepath.Join(secrets, "owner"), filepath.Join(secrets, "reader"), filepath.Join(secrets, "profile")
+	write := func(target string, body any) {
+		raw, _ := json.Marshal(body)
+		if err := os.WriteFile(target, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	credential := func(user string) map[string]string {
+		return map[string]string{"username": user, "password": privateValue}
+	}
+	write(primary, credential("owner-reader"))
+	write(reader, credential("team-reviewer"))
+	write(file, "fixture file content")
+	write(filepath.Join(shared, "public.bin"), "fixture file content")
+	write(profile, map[string]any{"version": 1, "port": port.Addr().(*net.TCPAddr).Port, "directory": shared, "credentialFile": primary,
+		"additionalShares": []any{map[string]any{"name": "team-files", "directory": team, "readerCredentialFiles": []string{reader}}}})
+	smbPort := port.Addr().(*net.TCPAddr).Port
+	managementPort := 16666
+	if managementPort == smbPort {
+		managementPort++
+	}
+	args := []string{"smb-profile-check", "--profile=" + profile, "--data=" + data, fmt.Sprintf("--management-listen=127.0.0.1:%d", managementPort)}
+	for _, test := range []struct {
+		name string
+		edit func()
+		ok   bool
+	}{
+		{"valid profile despite occupied port", func() {}, true},
+		{"duplicate account across shares", func() { write(reader, credential("owner-reader")) }, false},
+		{"unsafe file excluded from startup", func() {
+			write(reader, credential("team-reviewer"))
+			if err := os.Chmod(file, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"repaired profile", func() {
+			if err := os.Chmod(file, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			test.edit()
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestRcloneCLIHelperProcess$", "--"}, args...)...)
+			cmd.Env = append(os.Environ(), "HAPPY_TEST_RCLONE_CLI=1")
+			if bin := os.Getenv("HAPPY_NATIVE_SMB_WITNESS_BINARY"); bin != "" {
+				cmd = exec.CommandContext(ctx, bin, args...)
+			}
+			cmd.Dir = root
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != test.ok || test.ok && !bytes.Contains(out, []byte("smb_profile_snapshot_verified shares=2 accounts=2 listeners_not_checked")) ||
+				!test.ok && (!bytes.HasSuffix(bytes.TrimSpace(out), []byte("smb_local_share_unavailable")) || bytes.Contains(out, []byte("smb_profile_snapshot_verified"))) {
+				t.Fatalf("wrong preflight result: %v %q", err, out)
+			}
+			for _, hidden := range []string{root, privateValue, "team-files", "team-reviewer", "owner-reader", "fixture file content"} {
+				if bytes.Contains(out, []byte(hidden)) {
+					t.Fatal("preflight exposed private profile information")
+				}
+			}
+			if entries, err := os.ReadDir(data); err != nil || len(entries) != 0 {
+				t.Fatal("preflight modified the data directory")
+			}
+		})
+	}
+}

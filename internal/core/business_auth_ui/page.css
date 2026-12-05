@@ -1,0 +1,227 @@
+* {
+  box-sizing: border-box;
+}
+html {
+  background: var(--bg);
+  color: var(--text);
+  scrollbar-color: var(--fieldBorder) var(--bg);
+  scrollbar-gutter: stable;
+}
+body {
+  margin: 0;
+  font:
+    var(--bodySize) / var(--bodyLineHeight) -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    "Noto Sans CJK SC",
+    "PingFang SC",
+    system-ui,
+    sans-serif;
+}
+main {
+  width: min(100%, 32rem);
+  margin: 0 auto;
+  padding: var(--space-48) var(--space-20);
+}
+header {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-12);
+  margin-bottom: var(--space-32);
+}
+.wordmark {
+  font:
+    var(--titleSize) / 1.25 "Noto Serif",
+    Georgia,
+    serif;
+}
+header span:last-child,
+.hint,
+.code {
+  color: var(--muted);
+}
+section {
+  border: var(--borderWidth) solid var(--line);
+  border-radius: var(--panelRadius);
+  background: var(--surface);
+  padding: var(--space-24);
+}
+h1 {
+  font-size: var(--titleSize);
+  line-height: 1.25;
+  font-weight: 600;
+  margin: 0 0 var(--space-16);
+  overflow-wrap: anywhere;
+}
+p {
+  margin: 0 0 var(--space-20);
+  overflow-wrap: anywhere;
+}
+form {
+  margin: 0;
+}
+.field {
+  display: grid;
+  gap: var(--space-8);
+  margin-bottom: var(--space-20);
+}
+label {
+  font-weight: 500;
+}
+input,
+select,
+button,
+.action {
+  font: inherit;
+  min-height: var(--touchTarget);
+  border: var(--borderWidth) solid var(--fieldBorder);
+  border-radius: var(--controlRadius);
+  padding: var(--space-8) var(--space-12);
+  color: var(--text);
+  background: var(--surface);
+  max-width: 100%;
+}
+input,
+select {
+  width: 100%;
+  min-width: 0;
+}
+button,
+select,
+.action {
+  cursor: pointer;
+}
+button,
+.action {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+button:hover,
+.action:hover {
+  border-color: var(--accent);
+  background: var(--bg);
+}
+button:active,
+.action:active {
+  background: var(--disabledBg);
+}
+.primary {
+  background: var(--accent);
+  color: var(--onAccent);
+  border-color: var(--accent);
+  width: 100%;
+}
+.primary:hover {
+  background: var(--accentHover);
+  color: var(--onAccent);
+}
+:focus-visible {
+  outline: var(--focusWidth) solid var(--focus);
+  outline-offset: var(--focusOffset);
+}
+button:disabled {
+  cursor: default;
+  background: var(--disabledBg);
+  color: var(--disabledText);
+  border-color: var(--fieldBorder);
+}
+[hidden] {
+  display: none !important;
+}
+.password-control {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+.password-control input {
+  flex: 1 1 12rem;
+}
+.password-control button {
+  flex: 0 1 auto;
+}
+.actions {
+  display: grid;
+  gap: var(--space-12);
+}
+#auth-submit,
+#continue-submit {
+  width: 100%;
+  min-height: calc(var(--touchTarget) + var(--space-8));
+}
+.code {
+  font-family: "SFMono-Regular", Consolas, "Noto Sans Mono", monospace;
+  font-size: 0.85em;
+}
+.preferences {
+  padding: var(--space-24) 0 0;
+}
+.preferences-fields {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-12);
+}
+.preferences .field {
+  margin-bottom: 0;
+}
+.preferences button {
+  margin-top: var(--space-12);
+  width: 100%;
+}
+.hint {
+  font-size: 0.875em;
+  margin: var(--space-20) 0 0;
+}
+::-webkit-scrollbar {
+  width: var(--space-12);
+  height: var(--space-12);
+}
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--fieldBorder);
+  border: var(--borderWidth) solid var(--bg);
+  border-radius: var(--controlRadius);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
+}
+::-webkit-scrollbar-thumb:active {
+  background: var(--focus);
+}
+@media (max-width: 360px) {
+  main {
+    padding: var(--space-24) var(--space-12);
+  }
+  section {
+    padding: var(--space-16);
+  }
+}
+@media (forced-colors: active) {
+  html {
+    scrollbar-color: auto;
+  }
+  section,
+  input,
+  select,
+  button,
+  .action {
+    border-color: CanvasText;
+  }
+  :focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+.field-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 0.875em;
+}
+input[aria-invalid="true"] {
+  border-color: var(--danger);
+}

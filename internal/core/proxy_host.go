@@ -14,11 +14,14 @@ func forwardingMode(s Spec) string {
 	return s.HTTPForwardHeaders
 }
 func validateHTTPHost(s Spec) error {
-	if serviceKind(s) != "http" {
+	if !isHTTPService(s) {
 		if s.HTTPHost != "" || s.HTTPPreserveHost || s.HTTPForwardHeaders != "" {
 			return fail("invalid_http_host_policy")
 		}
 		return nil
+	}
+	if s.Kind == "static" && (s.HTTPPreserveHost || s.HTTPForwardHeaders != "") {
+		return fail("invalid_http_host_policy")
 	}
 	if mode := forwardingMode(s); mode != "strip" && mode != "socket-v1" {
 		return fail("invalid_http_host_policy")
@@ -67,10 +70,10 @@ func effectiveHTTPAuthority(s Spec, fallback string) string {
 	return fallback
 }
 func httpRequestPolicyEqual(a, b Spec) bool {
-	return plaintextEqual(a.HTTPPlaintext, b.HTTPPlaintext) && corsEqual(a.HTTPCORS, b.HTTPCORS) && responseHeadersEqual(a.HTTPResponseHeaders, b.HTTPResponseHeaders) && httpAction(a) == httpAction(b) && a.HTTPRedirectURL == b.HTTPRedirectURL && a.HTTPRedirectStatus == b.HTTPRedirectStatus && a.HTTPRedirectQuery == b.HTTPRedirectQuery && a.HTTPHost == b.HTTPHost && a.HTTPPreserveHost == b.HTTPPreserveHost && forwardingMode(a) == forwardingMode(b)
+	return httpTextEqual(a.HTTPText, b.HTTPText) && httpTransferEqual(a.HTTPTransfer, b.HTTPTransfer) && plaintextEqual(a.HTTPPlaintext, b.HTTPPlaintext) && corsEqual(a.HTTPCORS, b.HTTPCORS) && responseHeadersEqual(a.HTTPResponseHeaders, b.HTTPResponseHeaders) && httpAction(a) == httpAction(b) && a.HTTPRedirectURL == b.HTTPRedirectURL && a.HTTPRedirectStatus == b.HTTPRedirectStatus && a.HTTPRedirectQuery == b.HTTPRedirectQuery && a.HTTPHost == b.HTTPHost && a.HTTPPreserveHost == b.HTTPPreserveHost && forwardingMode(a) == forwardingMode(b)
 }
 func needsManagementGuard(s Spec) bool {
-	return serviceKind(s) == "http" || s.Network != nil || s.HTTPHost != "" || s.HTTPPreserveHost || forwardingMode(s) == "socket-v1"
+	return s.Kind == "grpc" || isHTTPService(s) || forwardingIPv6(s) || s.Network != nil || s.HTTPHost != "" || s.HTTPPreserveHost || forwardingMode(s) == "socket-v1"
 }
 
 // Socket admission and routing never read a client proxy chain. Remove common

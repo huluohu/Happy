@@ -1,0 +1,1430 @@
+<script setup lang="ts">
+import {
+  computed,
+  reactive,
+  ref,
+  watch,
+  onMounted,
+  onUnmounted,
+  nextTick,
+} from "vue";
+import {
+  api,
+  APIError,
+  authenticationTransaction,
+  type State,
+  type Job,
+} from "./api";
+import { SessionReadGate } from "./session-read-gate";
+import { PreviewGate } from "./request-gate";
+import {
+  validateFileRecord,
+  type FileItem,
+  type FileSnapshot,
+} from "./file-browser-model";
+import {
+  dlnaForm,
+  dlnaDetachedReceipt,
+  dlnaCopy,
+  dlnaField,
+  dlnaPayload,
+  decodeDLNAState,
+  decodeDLNAReview,
+  dlnaReceiptJob,
+  dlnaContextSame,
+  dlnaGuessMIME,
+  dlnaMediaCategory,
+  dlnaSavedSourceFreshness,
+  type DLNASelection,
+  type DLNAMediaCategory,
+  restoreDLNARecovery,
+  dlnaEvidenceKey,
+  dlnaEvidenceSame,
+  DLNA_MIMES,
+  type DLNAReview,
+  type DLNAReceipt,
+  type DLNARecovery,
+  type DLNAContext,
+  type DLNAService,
+  type DLNAState,
+  type DLNAEvidenceKey,
+} from "./dlna-model";
+import { dlnaMessages, type DLNAMessageKey } from "./dlna-locales";
+import type { Locale } from "./preferences";
+import ApprovalReview from "./ApprovalReview.vue";
+const props = defineProps<{
+  state: State;
+  locale: Locale;
+  active: boolean;
+  blocked: boolean;
+  enrolled: boolean;
+  canConfigureLAN: boolean;
+  readStatus: string;
+  recovery: DLNARecovery | null;
+  currentContext: () => DLNAContext;
+}>();
+const emit = defineEmits<{
+  "mutation-state": [boolean, boolean, boolean];
+  receipt: [string];
+  receipts: [DLNAEvidenceKey[]];
+  settled: [DLNAEvidenceKey, Job];
+  recovery: [DLNARecovery];
+  refresh: [];
+  unauthorized: [];
+  "open-files": [];
+  dirty: [boolean];
+}>();
+const t = (key: DLNAMessageKey) => dlnaMessages[props.locale][key];
+const draft = reactive(dlnaForm());
+if (typeof crypto.randomUUID === "function")
+  draft.deviceId = crypto.randomUUID();
+let baseline = JSON.stringify(draft),
+  alive = true,
+  generation = 0,
+  readGeneration = 0,
+  previewContext: DLNAContext | null = null,
+  key = "",
+  launcher = "dlna-prepare";
+const mountedContext = { ...props.currentContext() };
+const restored = restoreDLNARecovery(props.recovery),
+  evidence = ref<DLNAReceipt[]>(
+    restored?.filter((r) => r.ownerStamp === mountedContext.owner) ?? [],
+  ),
+  recoveryInvalid = ref(
+    restored === null ||
+      restored.some((r) => r.ownerStamp !== mountedContext.owner),
+  );
+const data = ref<DLNAState | null>(null),
+  items = ref<FileItem[]>([]),
+  catalogCurrent = ref(false),
+  loaded = ref<DLNAService | null>(null),
+  plan = ref<DLNAReview | null>(null),
+  receipt = ref<DLNAReceipt | null>(evidence.value[0] ?? null),
+  result = ref<Job | null>(null);
+const category = ref<"all" | DLNAMediaCategory>("all");
+const visibleItems = computed(() =>
+  !showCatalog.value
+    ? []
+    : category.value === "all"
+      ? items.value
+      : items.value.filter(
+          (item) => dlnaMediaCategory(item.name) === category.value,
+        ),
+);
+const busy = ref(false),
+  checking = ref(false),
+  reading = ref(false),
+  readCurrent = ref(false),
+  filesFailed = ref(false),
+  error = ref(false),
+  tried = ref(false),
+  composing = ref(false),
+  replacement = ref<DLNAService | "new" | null>(null);
+const gate = new PreviewGate(),
+  readGate = new SessionReadGate();
+let readController: AbortController | null = null,
+  expiry: ReturnType<typeof setTimeout> | undefined,
+  poll: ReturnType<typeof setTimeout> | undefined,
+  polls = 0;
+let focusLease: {
+  origin: DLNAContext;
+  review: HTMLElement;
+  launcher: string;
+  ready: boolean;
+} | null = null;
+const reviewIdentity = computed(() => previewContext?.identity);
+const formDirty = computed(() => JSON.stringify(draft) !== baseline);
+const baseAllowed = computed(
+  () =>
+    props.enrolled &&
+    props.state.canWrite === true &&
+    props.currentContext().allowed &&
+    props.currentContext().identity === (props.state.identityVersion ?? 0),
+);
+const showCatalog = computed(
+  () => props.active && baseAllowed.value && catalogCurrent.value,
+);
+function sourceFreshness(selection: DLNASelection) {
+  const freshness = dlnaSavedSourceFreshness(
+    selection,
+    showCatalog.value && readCurrent.value ? items.value : null,
+  );
+  return t(
+    {
+      matches: "savedSourceMatches",
+      changed: "savedSourceChanged",
+      absent: "savedSourceAbsent",
+      unavailable: "savedSourceUnavailable",
+    }[freshness] as DLNAMessageKey,
+  );
+}
+const held = computed(
+  () =>
+    !baseAllowed.value ||
+    !props.active ||
+    props.blocked ||
+    props.readStatus !== "current" ||
+    props.state.writeBlocked ||
+    !readCurrent.value ||
+    busy.value ||
+    reading.value ||
+    checking.value ||
+    evidence.value.length > 0 ||
+    recoveryInvalid.value,
+);
+const policyReadOnly = computed(() => !!loaded.value?.enabled);
+const editingHeld = computed(
+  () => held.value || !!plan.value || policyReadOnly.value,
+);
+const field = computed(() =>
+  tried.value ? dlnaField(draft, items.value, props.canConfigureLAN) : null,
+);
+const staleSelection = computed(() =>
+  draft.selected.some(
+    (s) =>
+      !items.value.some(
+        (i) =>
+          i.id === s.id &&
+          !i.trashed &&
+          i.revision === s.revision &&
+          i.sha256 === s.sha256,
+      ),
+  ),
+);
+function sameOwner() {
+  const c = props.currentContext();
+  return (
+    alive &&
+    c.session === mountedContext.session &&
+    c.owner === mountedContext.owner
+  );
+}
+function current(origin: DLNAContext) {
+  return (
+    sameOwner() &&
+    props.active &&
+    props.readStatus === "current" &&
+    baseAllowed.value &&
+    dlnaContextSame(origin, props.currentContext())
+  );
+}
+function publish() {
+  if (!sameOwner()) return;
+  emit("recovery", { receipts: dlnaCopy(evidence.value) });
+  if (receipt.value) emit("receipt", receipt.value.planId);
+  emit("receipts", evidence.value.map(dlnaEvidenceKey));
+  emit(
+    "mutation-state",
+    busy.value || evidence.value.some((r) => r.state === "pending"),
+    evidence.value.some((r) => r.state === "unknown") || recoveryInvalid.value,
+    !!plan.value && !receipt.value,
+  );
+  emit("dirty", formDirty.value);
+}
+watch([busy, receipt, evidence, plan, formDirty], publish, {
+  deep: true,
+  immediate: true,
+});
+function clearPlan() {
+  gate.invalidate();
+  plan.value = null;
+  key = "";
+  previewContext = null;
+  clearTimeout(expiry);
+}
+function retire(review: DLNAReview | null, origin: DLNAContext | null) {
+  if (!review || !origin) return;
+  void authenticationTransaction(
+    () => api("dlna/cancel", { planId: review.id }),
+    () =>
+      sameOwner() &&
+      origin.session === props.currentContext().session &&
+      origin.owner === props.currentContext().owner,
+  ).catch(() => {});
+}
+function invalidate(retireRemote = true) {
+  const old = plan.value,
+    origin = previewContext;
+  generation++;
+  clearPlan();
+  if (retireRemote) retire(old, origin);
+}
+watch(draft, () => invalidate(), { deep: true, flush: "sync" });
+watch(
+  [
+    () => props.state.version,
+    () => props.state.identityVersion,
+    () => props.active,
+    () => props.readStatus,
+  ],
+  () => {
+    invalidate();
+    readGate.invalidate();
+    readGeneration++;
+    readController?.abort();
+    reading.value = false;
+    readCurrent.value = false;
+    catalogCurrent.value = false;
+    clearTimeout(poll);
+    if (props.active && baseAllowed.value) void refresh();
+    // Our own confirmed write can advance the root configuration. It retires
+    // a draft preview, not the exact read-only receipt retained for that write.
+    scheduleCheck();
+  },
+  { flush: "sync" },
+);
+watch(
+  [() => props.currentContext().session, () => props.currentContext().owner],
+  () => {
+    invalidate(false);
+    readGate.invalidate();
+    readController?.abort();
+    data.value = null;
+    items.value = [];
+    category.value = "all";
+    catalogCurrent.value = false;
+    readCurrent.value = false;
+    evidence.value = [];
+    receipt.value = null;
+    result.value = null;
+    clearTimeout(poll);
+  },
+  { flush: "sync" },
+);
+watch(
+  () => props.recovery,
+  (value) => {
+    if (!sameOwner()) return;
+    const restored = restoreDLNARecovery(value);
+    if (
+      restored === null ||
+      restored.some((r) => r.ownerStamp !== mountedContext.owner)
+    ) {
+      recoveryInvalid.value = true;
+      return;
+    }
+    for (const bound of restored) {
+      if (
+        !evidence.value.some((r) =>
+          dlnaEvidenceSame(dlnaEvidenceKey(r), dlnaEvidenceKey(bound)),
+        )
+      )
+        evidence.value.push(bound);
+    }
+    if (!receipt.value && evidence.value.length)
+      receipt.value = evidence.value[0];
+  },
+  { deep: true },
+);
+function focusChanged(event: FocusEvent) {
+  if (
+    focusLease &&
+    event.target !== document.body &&
+    !focusLease.review.contains(event.target as Node)
+  )
+    focusLease = null;
+}
+function captureFocus(origin: DLNAContext) {
+  const review = document.getElementById("dlna-review");
+  focusLease = review?.contains(document.activeElement)
+    ? { origin: { ...origin }, review, launcher, ready: false }
+    : null;
+}
+async function restoreFocus() {
+  const lease = focusLease;
+  await nextTick();
+  if (
+    !lease ||
+    lease !== focusLease ||
+    !lease.ready ||
+    !current(lease.origin) ||
+    busy.value ||
+    reading.value ||
+    checking.value ||
+    receipt.value ||
+    document.visibilityState === "hidden"
+  )
+    return;
+  if (
+    document.activeElement &&
+    document.activeElement !== document.body &&
+    !lease.review.contains(document.activeElement)
+  ) {
+    focusLease = null;
+    return;
+  }
+  for (const id of [lease.launcher, "dlna-new", "dlna-prepare"]) {
+    const target = document.getElementById(id) as HTMLButtonElement | null;
+    if (
+      target &&
+      !target.disabled &&
+      target.isConnected !== false &&
+      target.getClientRects?.().length !== 0
+    ) {
+      focusLease = null;
+      target.focus();
+      return;
+    }
+  }
+}
+async function refresh() {
+  if (!sameOwner() || !baseAllowed.value || !props.active || reading.value)
+    return;
+  const origin = { ...props.currentContext() },
+    epoch = ++readGeneration;
+  readController?.abort();
+  const controller = new AbortController();
+  readController = controller;
+  reading.value = true;
+  readCurrent.value = false;
+  catalogCurrent.value = false;
+  filesFailed.value = false;
+  await readGate.run(
+    async () => {
+      const values = await authenticationTransaction(
+        () =>
+          Promise.allSettled([
+            api<unknown>("dlna/status", undefined, controller.signal),
+            api<unknown>("files", undefined, controller.signal),
+          ]),
+        () => current(origin),
+      );
+      if (!values) throw Error("superseded");
+      const status = values[0];
+      if (status.status !== "fulfilled") throw status.reason;
+      const decoded = decodeDLNAState(status.value);
+      if (!decoded) throw Error("dlna_invalid");
+      let files: FileSnapshot | null = null,
+        fileError: unknown = null;
+      if (values[1].status === "fulfilled") {
+        try {
+          await validateFileRecord("snapshot", values[1].value, 2);
+          const value = values[1].value as FileSnapshot;
+          if (value.blocked || value.observation !== "current")
+            throw Error("files_unavailable");
+          files = value;
+        } catch (e) {
+          fileError = e;
+        }
+      } else fileError = values[1].reason;
+      return { decoded, files, fileError };
+    },
+    (value) => {
+      if (!current(origin) || epoch !== readGeneration) return;
+      data.value = value.decoded;
+      items.value = value.files?.items.filter((i) => !i.trashed) ?? [];
+      catalogCurrent.value = !!value.files;
+      filesFailed.value = !value.files;
+      readCurrent.value = true;
+      reading.value = false;
+      if (
+        value.fileError instanceof APIError &&
+        value.fileError.code === "unauthorized"
+      )
+        emit("unauthorized");
+      void restoreFocus();
+    },
+    (e) => {
+      if (!current(origin) || epoch !== readGeneration) return;
+      data.value = null;
+      items.value = [];
+      reading.value = false;
+      readCurrent.value = false;
+      filesFailed.value = true;
+      error.value = true;
+      if (e instanceof APIError && e.code === "unauthorized")
+        emit("unauthorized");
+    },
+  );
+}
+function scheduleCheck() {
+  clearTimeout(poll);
+  if (
+    !alive ||
+    !sameOwner() ||
+    !baseAllowed.value ||
+    !props.active ||
+    props.readStatus !== "current" ||
+    receipt.value?.state !== "pending" ||
+    polls >= 30
+  )
+    return;
+  poll = setTimeout(() => {
+    if (document.visibilityState === "hidden") {
+      scheduleCheck();
+      return;
+    }
+    polls++;
+    void checkReceipt(true);
+  }, 1000);
+}
+function acceptFor(bound: DLNAReceipt, value: unknown) {
+  const matched = dlnaReceiptJob(bound, value);
+  if (!matched) return false;
+  const key = dlnaEvidenceKey(bound),
+    active = evidence.value.find((r) =>
+      dlnaEvidenceSame(dlnaEvidenceKey(r), key),
+    );
+  if (!active) return false;
+  active.jobId = matched.id;
+  active.jobAt = matched.at;
+  const selected =
+    receipt.value && dlnaEvidenceSame(dlnaEvidenceKey(receipt.value), key);
+  if (selected) result.value = dlnaCopy(matched);
+  if (matched.status === "succeeded" || matched.status === "failed") {
+    evidence.value = evidence.value.filter(
+      (r) => !dlnaEvidenceSame(dlnaEvidenceKey(r), key),
+    );
+    if (selected) receipt.value = evidence.value[0] ?? null;
+    clearTimeout(poll);
+    if (focusLease) focusLease.ready = true;
+    emit("settled", key, dlnaCopy(matched));
+    publish();
+    void refresh();
+    void restoreFocus();
+  } else {
+    active.state = matched.status === "running" ? "pending" : "unknown";
+    publish();
+    if (matched.status === "running") scheduleCheck();
+  }
+  return true;
+}
+function accept(value: unknown) {
+  return receipt.value ? acceptFor(receipt.value, value) : false;
+}
+function selectEvidence(bound: DLNAReceipt) {
+  if (checking.value || busy.value || !sameOwner()) return;
+  receipt.value = bound;
+  result.value = null;
+  void checkReceipt();
+}
+
+async function checkReceipt(automatic = false) {
+  if (
+    !sameOwner() ||
+    !baseAllowed.value ||
+    !props.active ||
+    !receipt.value ||
+    checking.value
+  )
+    return;
+  if (!automatic) polls = 0;
+  const origin = { ...props.currentContext() },
+    bound = dlnaCopy(receipt.value);
+  checking.value = true;
+  error.value = false;
+  try {
+    const value = await authenticationTransaction(
+      () =>
+        api<unknown>("dlna/receipt", {
+          planId: bound.planId,
+          digest: bound.digest,
+        }),
+      () => current(origin) && receipt.value?.planId === bound.planId,
+    );
+    if (!current(origin) || receipt.value?.planId !== bound.planId) return;
+    if (!accept(value)) {
+      receipt.value.state = "unknown";
+      error.value = true;
+    }
+  } catch (e) {
+    if (current(origin) && receipt.value?.planId === bound.planId) {
+      receipt.value.state = "unknown";
+      error.value = true;
+      if (e instanceof APIError && e.code === "unauthorized")
+        emit("unauthorized");
+    }
+  } finally {
+    if (sameOwner()) {
+      checking.value = false;
+      publish();
+      void restoreFocus();
+    }
+  }
+}
+async function prepare(stop?: DLNAService) {
+  if (held.value || composing.value || !data.value) return;
+  error.value = false;
+  tried.value = true;
+  const origin = { ...props.currentContext() };
+  if (!current(origin)) return;
+  let request;
+  let saved: DLNAService | undefined;
+  if (stop) {
+    saved = data.value.services.find((s) => s.name === stop.name);
+    if (!saved || !saved.enabled) return;
+    request = {
+      name: saved.name,
+      version: data.value.version,
+      selections: dlnaCopy(saved.selections),
+      config: dlnaCopy(saved.config),
+    };
+    launcher = "dlna-stop-" + saved.name;
+  } else {
+    if (
+      !catalogCurrent.value ||
+      dlnaField(draft, items.value, props.canConfigureLAN)
+    ) {
+      await nextTick();
+      if (current(origin))
+        document
+          .getElementById("dlna-" + (field.value ?? "resources"))
+          ?.focus();
+      return;
+    }
+    request = dlnaPayload(
+      draft,
+      items.value,
+      data.value.version,
+      props.canConfigureLAN,
+    );
+    launcher = "dlna-prepare";
+  }
+  invalidate();
+  const ticket = gate.begin(origin.version, origin.identity),
+    epoch = ++generation;
+  busy.value = true;
+  publish();
+  try {
+    const value = await authenticationTransaction(
+      () =>
+        stop
+          ? api<unknown>("dlna/stop-preview", {
+              name: request.name,
+              version: request.version,
+            })
+          : api<unknown>("dlna/preview", request),
+      () =>
+        current(origin) &&
+        !props.blocked &&
+        gate.accepts(
+          ticket,
+          props.currentContext().version,
+          props.currentContext().identity,
+        ),
+    );
+    if (
+      !current(origin) ||
+      epoch !== generation ||
+      !gate.accepts(
+        ticket,
+        props.currentContext().version,
+        props.currentContext().identity,
+      )
+    )
+      return;
+    const decoded = decodeDLNAReview(
+      value,
+      request,
+      origin,
+      data.value!.version,
+      items.value,
+      saved,
+    );
+    if (!decoded) throw Error("dlna_invalid");
+    if (typeof crypto.randomUUID !== "function") throw Error("unavailable");
+    plan.value = decoded;
+    key = crypto.randomUUID();
+    previewContext = origin;
+    expiry = setTimeout(
+      () => invalidate(),
+      Math.max(0, Date.parse(decoded.expires) - Date.now()),
+    );
+    await nextTick();
+    if (
+      current(origin) &&
+      (!document.activeElement ||
+        document.activeElement === document.body ||
+        document.activeElement.id === launcher)
+    )
+      document.getElementById("dlna-review")?.focus();
+  } catch (e) {
+    if (current(origin) && epoch === generation) {
+      error.value = true;
+      if (e instanceof APIError && e.code === "unauthorized")
+        emit("unauthorized");
+    }
+  } finally {
+    if (sameOwner() && epoch === generation) {
+      busy.value = false;
+      publish();
+    }
+  }
+}
+async function execute() {
+  if (held.value || composing.value || !plan.value || !previewContext || !key)
+    return;
+  const origin = previewContext;
+  if (!current(origin) || Date.parse(plan.value.expires) <= Date.now()) {
+    invalidate();
+    return;
+  }
+  captureFocus(origin);
+  const executionKey = key; // volatile closure only, never emitted or recovered
+  const bound = dlnaDetachedReceipt(plan.value, origin);
+  let submitted = false;
+  busy.value = true;
+  polls = 0;
+  publish();
+  try {
+    const value = await authenticationTransaction(
+      () => {
+        // Admission and evidence publication belong to the actual bounded API
+        // dispatch, not to time spent waiting for the shared management lock.
+        submitted = true;
+        receipt.value = dlnaCopy(bound);
+        evidence.value.push(receipt.value);
+        clearPlan();
+        publish();
+        return api<unknown>("dlna/execute", {
+          planId: bound.planId,
+          digest: bound.digest,
+          key: executionKey,
+          confirm: true,
+        });
+      },
+      () => current(origin) && plan.value?.id === bound.planId,
+    );
+    if (!submitted) return;
+    if (!current(origin) || receipt.value?.planId !== bound.planId) {
+      const retained = evidence.value.find(
+        (r) => r.planId === bound.planId && r.digest === bound.digest,
+      );
+      if (sameOwner() && retained) retained.state = "unknown";
+      return;
+    }
+    if (!accept(value)) {
+      receipt.value.state = "unknown";
+      error.value = true;
+    }
+    emit("refresh");
+  } catch (e) {
+    if (!submitted) return;
+    const retained = evidence.value.find(
+      (r) => r.planId === bound.planId && r.digest === bound.digest,
+    );
+    if (sameOwner() && retained) {
+      retained.state = "unknown";
+      error.value = true;
+      if (current(origin) && e instanceof APIError && e.code === "unauthorized")
+        emit("unauthorized");
+    }
+  } finally {
+    if (sameOwner()) {
+      busy.value = false;
+      publish();
+      void restoreFocus();
+    }
+  }
+}
+
+async function cancel() {
+  if (busy.value || !plan.value || !previewContext) return;
+  const origin = previewContext,
+    old = dlnaCopy(plan.value);
+  captureFocus(origin);
+  busy.value = true;
+  try {
+    const value = await authenticationTransaction(
+      () => api<unknown>("dlna/cancel", { planId: old.id }),
+      () => current(origin) && plan.value?.id === old.id,
+    );
+    if (!current(origin) || plan.value?.id !== old.id) return;
+    if (
+      !value ||
+      typeof value !== "object" ||
+      (value as { cancelled?: unknown }).cancelled !== true
+    )
+      throw Error("unverified");
+    clearPlan();
+    if (focusLease) focusLease.ready = true;
+  } catch (e) {
+    if (current(origin)) {
+      error.value = true;
+      if (e instanceof APIError && e.code === "unauthorized")
+        emit("unauthorized");
+    }
+  } finally {
+    if (sameOwner()) {
+      busy.value = false;
+      publish();
+      void restoreFocus();
+    }
+  }
+}
+function choose(item: FileItem) {
+  if (editingHeld.value || !catalogCurrent.value) return;
+  const index = draft.selected.findIndex((s) => s.id === item.id);
+  if (index >= 0) {
+    draft.selected.splice(index, 1);
+    return;
+  }
+  if (draft.selected.length >= 8) return;
+  draft.selected.push({
+    id: item.id,
+    revision: item.revision,
+    sha256: item.sha256,
+    title: item.name,
+    mime: dlnaGuessMIME(item.name),
+  });
+}
+type DraftSource = (typeof draft.selected)[number];
+function sameContentReplacement(selected: DraftSource, item: FileItem) {
+  return (
+    !item.trashed &&
+    item.id === selected.id &&
+    item.sha256 === selected.sha256 &&
+    item.revision > selected.revision
+  );
+}
+const draftSourceRows = computed(() =>
+  draft.selected.map((selected) => ({
+    selected,
+    replacement:
+      showCatalog.value && !editingHeld.value
+        ? (items.value.find((item) => sameContentReplacement(selected, item)) ??
+          null)
+        : null,
+  })),
+);
+async function rebindDraftSource(selected: DraftSource, replacement: FileItem) {
+  const origin = { ...props.currentContext() };
+  if (!current(origin) || !showCatalog.value || editingHeld.value) return;
+  const chosen = draft.selected.find((row) => row === selected);
+  const fresh = items.value.find(
+    (item) => item === replacement && sameContentReplacement(selected, item),
+  );
+  if (!chosen || !fresh) return;
+  const button = document.getElementById("dlna-rebind-" + chosen.id);
+  const focused = document.activeElement;
+  chosen.revision = fresh.revision;
+  if (focused !== button || !button) return;
+  await nextTick();
+  if (
+    current(origin) &&
+    !editingHeld.value &&
+    draft.selected.includes(chosen) &&
+    chosen.revision === fresh.revision &&
+    (document.activeElement === focused ||
+      document.activeElement === document.body)
+  )
+    document.getElementById("dlna-title-" + chosen.id)?.focus();
+}
+function removeSelection(id: string) {
+  if (editingHeld.value) return;
+  draft.selected = draft.selected.filter((s) => s.id !== id);
+}
+function replace(source: DLNAService | "new") {
+  if (held.value || plan.value) return;
+  if (formDirty.value) {
+    replacement.value = source;
+    return;
+  }
+  applyReplacement(source);
+}
+function applyReplacement(source: DLNAService | "new") {
+  if (held.value || plan.value) return;
+  loaded.value = source === "new" ? null : dlnaCopy(source);
+  Object.assign(draft, dlnaForm(source === "new" ? undefined : source));
+  if (source === "new" && typeof crypto.randomUUID === "function")
+    draft.deviceId = crypto.randomUUID();
+  baseline = JSON.stringify(draft);
+  replacement.value = null;
+  tried.value = false;
+  error.value = false;
+  void nextTick(() =>
+    document
+      .getElementById(source === "new" ? "dlna-name" : "dlna-prepare")
+      ?.focus(),
+  );
+}
+function runtime(value: string) {
+  const key = ("runtime_" + value) as DLNAMessageKey;
+  return dlnaMessages[props.locale][key] ?? t("runtime_failed");
+}
+function generateID() {
+  if (editingHeld.value || typeof crypto.randomUUID !== "function") return;
+  draft.deviceId = crypto.randomUUID();
+}
+const basicFields = ["name", "friendlyName", "deviceId", "listen"] as const;
+const networkFields = [
+  "interfaceName",
+  "interfaceIndex",
+  "interfaceAddress",
+  "advertise",
+] as const;
+const budgetFields = [
+  "totalSeconds",
+  "idleSeconds",
+  "maxConcurrent",
+  "maxItems",
+  "maxBytes",
+  "soapBytes",
+] as const;
+
+function described(id: string) {
+  return field.value === id ? "dlna-invalid" : undefined;
+}
+onMounted(() => {
+  document.addEventListener("focusin", focusChanged);
+  if (props.active && baseAllowed.value) void refresh();
+  if (receipt.value?.state === "pending") scheduleCheck();
+});
+onUnmounted(() => {
+  if (evidence.value.length && sameOwner()) {
+    for (const bound of evidence.value) bound.state = "unknown";
+    publish();
+  }
+  alive = false;
+  readGate.invalidate();
+  gate.invalidate();
+  readController?.abort();
+  clearTimeout(expiry);
+  clearTimeout(poll);
+  document.removeEventListener("focusin", focusChanged);
+});
+</script>
+<template>
+  <div id="dlna-management">
+    <section class="surface" aria-labelledby="dlna-title">
+      <h2 id="dlna-title" data-orb-avoid>{{ t("title") }}</h2>
+      <p data-orb-avoid>{{ t("help") }}</p>
+      <p class="caption" data-orb-avoid>{{ t("sourceHelp") }}</p>
+      <p class="caption" data-orb-avoid>{{ t("qualification") }}</p>
+      <p v-if="!baseAllowed" role="status">{{ t("denied") }}</p>
+      <div v-else class="actions">
+        <button
+          id="dlna-refresh"
+          :disabled="reading || busy || !active"
+          @click="refresh"
+        >
+          {{ t("refresh") }}</button
+        ><button
+          id="dlna-new"
+          :disabled="held || !!plan"
+          @click="replace('new')"
+        >
+          {{ t("new") }}</button
+        ><button
+          id="dlna-open-files"
+          :disabled="!!receipt || busy"
+          @click="$emit('open-files')"
+        >
+          {{ t("openFiles") }}
+        </button>
+      </div>
+      <p v-if="reading" role="status">{{ t("reading") }}</p>
+      <p
+        v-if="error || recoveryInvalid"
+        class="danger"
+        role="alert"
+        data-orb-avoid
+      >
+        {{ receipt ? t("receiptUnverified") : t("error") }}
+      </p>
+      <p v-if="receipt" role="status" data-orb-avoid>
+        {{ t(receipt.state === "pending" ? "pending" : "unknown") }}
+      </p>
+      <p v-else-if="result" role="status">
+        {{ t(result.status === "succeeded" ? "success" : "failed") }}
+      </p>
+      <div v-if="evidence.length > 1" class="actions">
+        <button
+          v-for="bound in evidence"
+          :id="'dlna-evidence-' + bound.planId"
+          :key="bound.planId"
+          :disabled="checking || busy || !active"
+          @click="selectEvidence(bound)"
+        >
+          {{ t("check") }} · {{ bound.name }} ·
+          {{ bound.planId.slice(0, 12) }}
+        </button>
+      </div>
+      <button
+        v-if="receipt"
+        id="dlna-check"
+        :disabled="checking || busy || !active || !baseAllowed"
+        @click="checkReceipt()"
+      >
+        {{ t("check") }}
+      </button>
+      <p v-if="held && !receipt && !reading && baseAllowed" class="caption">
+        {{ t("blocked") }}
+      </p>
+    </section>
+    <section
+      v-if="replacement"
+      class="surface"
+      role="group"
+      :aria-label="t('discardPrompt')"
+    >
+      <p>{{ t("discardPrompt") }}</p>
+      <div class="actions">
+        <button id="dlna-keep" @click="replacement = null">
+          {{ t("keepDraft") }}</button
+        ><button
+          id="dlna-replace"
+          :disabled="held"
+          @click="applyReplacement(replacement!)"
+        >
+          {{ t("replaceDraft") }}
+        </button>
+      </div>
+    </section>
+    <form
+      v-if="baseAllowed"
+      id="dlna-form"
+      class="surface"
+      novalidate
+      @submit.prevent="prepare()"
+      @compositionstart="composing = true"
+      @compositionend="composing = false"
+    >
+      <p v-if="tried && field" id="dlna-invalid" class="danger" role="alert">
+        {{ t("invalid") }}
+      </p>
+      <fieldset :disabled="editingHeld">
+        <div class="fields">
+          <label v-for="name in basicFields" :key="name" :for="'dlna-' + name"
+            >{{ t(name)
+            }}<input
+              :id="'dlna-' + name"
+              v-model="draft[name]"
+              :readonly="name === 'name' && !!loaded"
+              :aria-invalid="field === name"
+              :aria-describedby="described(name)"
+              autocomplete="off"
+              maxlength="512"
+          /></label>
+        </div>
+        <button id="dlna-generate-id" type="button" @click="generateID">
+          {{ t("generateId") }}
+        </button>
+      </fieldset>
+      <fieldset
+        id="dlna-resources"
+        :disabled="editingHeld"
+        tabindex="-1"
+        :aria-describedby="described('resources')"
+      >
+        <legend>{{ t("resources") }}</legend>
+        <label for="dlna-group-media">
+          <input
+            id="dlna-group-media"
+            type="checkbox"
+            v-model="draft.groupByMediaType"
+            aria-describedby="dlna-group-media-note"
+          />
+          {{ t("groupMedia") }}
+        </label>
+        <p id="dlna-group-media-note" class="caption">
+          {{ t("groupMediaHelp") }}
+        </p>
+        <p v-if="filesFailed">{{ t("filesError") }}</p>
+        <p v-else-if="showCatalog && !items.length">{{ t("filesEmpty") }}</p>
+        <div v-if="showCatalog && items.length" class="fields">
+          <label for="dlna-media-category">
+            {{ t("mediaCategory") }}
+            <select
+              id="dlna-media-category"
+              v-model="category"
+              aria-describedby="dlna-media-category-help"
+            >
+              <option value="all">{{ t("mediaAll") }}</option>
+              <option value="audio">{{ t("mediaAudio") }}</option>
+              <option value="video">{{ t("mediaVideo") }}</option>
+              <option value="image">{{ t("mediaImage") }}</option>
+              <option value="other">{{ t("mediaOther") }}</option>
+            </select>
+          </label>
+          <p id="dlna-media-category-help" class="muted">
+            {{ t("mediaCategoryHelp") }}
+          </p>
+        </div>
+        <p
+          v-if="showCatalog && items.length && !visibleItems.length"
+          role="status"
+        >
+          {{ t("mediaNoMatches") }}
+        </p>
+        <div class="table-wrap">
+          <table v-if="visibleItems.length">
+            <caption>
+              {{
+                t("resources")
+              }}
+            </caption>
+            <tbody>
+              <tr v-for="item in visibleItems" :key="item.id">
+                <td>
+                  <label :for="'dlna-select-' + item.id"
+                    ><input
+                      :id="'dlna-select-' + item.id"
+                      type="checkbox"
+                      :checked="draft.selected.some((s) => s.id === item.id)"
+                      :disabled="
+                        editingHeld ||
+                        (!draft.selected.some((s) => s.id === item.id) &&
+                          draft.selected.length >= 8)
+                      "
+                      @click="choose(item)"
+                    />{{ item.name }}</label
+                  >
+                </td>
+                <td class="technical-wrap">
+                  {{ item.bytes }} B · {{ t("sourceRevision") }}
+                  {{ item.revision }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>{{ t("selected") }} · {{ draft.selected.length }}/8</h3>
+        <p v-if="staleSelection" class="danger">{{ t("staleSelection") }}</p>
+        <div
+          v-for="{ selected, replacement } in draftSourceRows"
+          :key="selected.id"
+          class="fields"
+        >
+          <label :for="'dlna-title-' + selected.id"
+            >{{ t("resourceTitle")
+            }}<input
+              :id="'dlna-title-' + selected.id"
+              v-model="selected.title"
+              maxlength="512" /></label
+          ><label :for="'dlna-mime-' + selected.id"
+            >{{ t("mime")
+            }}<select :id="'dlna-mime-' + selected.id" v-model="selected.mime">
+              <option value="">—</option>
+              <option v-for="mime in DLNA_MIMES" :key="mime" :value="mime">
+                {{ mime }}
+              </option>
+            </select></label
+          >
+          <p class="technical-wrap">
+            {{ selected.id }} · {{ t("sourceRevision") }}
+            {{ selected.revision }} · SHA-256 {{ selected.sha256 }}
+          </p>
+          <div v-if="replacement">
+            <p :id="'dlna-rebind-note-' + selected.id" class="technical-wrap">
+              <bdi>{{ replacement.name }}</bdi> · {{ t("sourceRevision") }}
+              {{ replacement.revision }} ·
+              {{ t("rebindDraftScope") }}
+            </p>
+            <button
+              :id="'dlna-rebind-' + selected.id"
+              type="button"
+              :aria-describedby="'dlna-rebind-note-' + selected.id"
+              @click="rebindDraftSource(selected, replacement)"
+            >
+              {{ t("rebindDraftSource") }}
+            </button>
+          </div>
+          <button
+            :id="'dlna-remove-' + selected.id"
+            type="button"
+            @click="removeSelection(selected.id)"
+          >
+            {{ t("remove") }}
+          </button>
+        </div>
+      </fieldset>
+      <fieldset
+        id="dlna-network"
+        :disabled="editingHeld"
+        tabindex="-1"
+        :aria-describedby="described('network')"
+      >
+        <legend>{{ t("network") }}</legend>
+        <label for="dlna-mode"
+          >{{ t("mode")
+          }}<select id="dlna-mode" v-model="draft.mode">
+            <option value="loopback">{{ t("loopback") }}</option>
+            <option value="lan" :disabled="!canConfigureLAN">
+              {{ t("lan") }}
+            </option>
+          </select></label
+        >
+        <div v-if="draft.mode === 'lan'" class="fields">
+          <label v-for="name in networkFields" :key="name" :for="'dlna-' + name"
+            >{{ t(name)
+            }}<input
+              :id="'dlna-' + name"
+              v-model="draft[name]"
+              autocomplete="off"
+              maxlength="512"
+          /></label>
+        </div>
+        <label for="dlna-cidrs"
+          >{{ t("cidrs")
+          }}<textarea
+            id="dlna-cidrs"
+            v-model="draft.cidrs"
+            rows="3"
+            maxlength="2048"
+            class="resize-none"
+          /></label
+        ><label for="dlna-eventTargets"
+          >{{ t("eventTargets")
+          }}<textarea
+            id="dlna-eventTargets"
+            v-model="draft.eventTargets"
+            rows="3"
+            maxlength="2048"
+            class="resize-none"
+          />
+        </label>
+        <p v-if="draft.mode === 'lan'" class="warning" data-orb-avoid>
+          {{ t("lanRisk") }}
+        </p>
+      </fieldset>
+      <fieldset
+        id="dlna-ssdp"
+        :disabled="editingHeld"
+        tabindex="-1"
+        :aria-describedby="described('ssdp')"
+      >
+        <legend>SSDP</legend>
+        <label for="dlna-ssdp-enabled"
+          ><input
+            id="dlna-ssdp-enabled"
+            v-model="draft.ssdp"
+            type="checkbox"
+          />{{ t("ssdp") }}</label
+        ><template v-if="draft.ssdp"
+          ><div class="fields">
+            <label for="dlna-ssdpListen"
+              >{{ t("ssdpListen")
+              }}<input
+                id="dlna-ssdpListen"
+                v-model="draft.ssdpListen"
+                autocomplete="off"
+                maxlength="128" /></label
+            ><label for="dlna-maxAge"
+              >{{ t("maxAge")
+              }}<input
+                id="dlna-maxAge"
+                v-model="draft.maxAge"
+                inputmode="numeric"
+                maxlength="8" /></label
+            ><label for="dlna-ttl"
+              >{{ t("ttl")
+              }}<select id="dlna-ttl" v-model="draft.ttl">
+                <option value="1">1</option>
+                <option value="2">2</option>
+              </select></label
+            >
+          </div>
+          <label v-if="draft.mode === 'lan'" for="dlna-multicast"
+            ><input
+              id="dlna-multicast"
+              v-model="draft.multicast"
+              type="checkbox"
+            />{{ t("multicast") }}</label
+          ><label for="dlna-notifyTargets"
+            >{{ t("notifyTargets")
+            }}<textarea
+              id="dlna-notifyTargets"
+              v-model="draft.notifyTargets"
+              rows="3"
+              maxlength="2048"
+              class="resize-none"
+            /></label
+        ></template>
+      </fieldset>
+      <fieldset
+        id="dlna-limits"
+        :disabled="editingHeld"
+        tabindex="-1"
+        :aria-describedby="described('limits')"
+      >
+        <legend>{{ t("limitsTitle") }}</legend>
+        <div class="fields">
+          <label v-for="name in budgetFields" :key="name" :for="'dlna-' + name"
+            >{{ t(name)
+            }}<input
+              :id="'dlna-' + name"
+              v-model="draft[name]"
+              inputmode="numeric"
+              maxlength="16"
+          /></label>
+        </div>
+      </fieldset>
+      <p data-orb-avoid>{{ t("lifecycle") }}</p>
+      <button
+        id="dlna-prepare"
+        class="primary"
+        :disabled="
+          held ||
+          !!plan ||
+          !catalogCurrent ||
+          (draft.mode === 'lan' && !canConfigureLAN)
+        "
+      >
+        {{ t("prepare") }}
+      </button>
+    </form>
+    <ApprovalReview
+      v-if="plan"
+      :locale="locale"
+      :busy="busy || held"
+      :uncertain="false"
+      :expires="plan.expires"
+      :version="plan.version"
+      :identity-version="reviewIdentity"
+      review-id="dlna-review"
+      @execute="execute"
+      @cancel="cancel"
+      ><template #impact
+        ><p data-orb-avoid>
+          {{
+            plan.operation === "dlna.stop" ? t("stopImpact") : t("approveHelp")
+          }}
+        </p>
+        <p data-orb-avoid>{{ t("help") }}</p>
+        <p v-if="plan.config.Network" class="warning" data-orb-avoid>
+          {{ t("lanRisk") }}
+        </p>
+        <p data-orb-avoid>{{ t("lifecycle") }}</p></template
+      ><template #diff
+        ><div>
+          <h3>{{ t("reviewTargets") }}</h3>
+          <p>
+            {{
+              plan.config.GroupByMediaType ? t("groupMedia") : t("flatMedia")
+            }}
+          </p>
+          <pre class="technical-wrap">{{ JSON.stringify(plan, null, 2) }}</pre>
+        </div></template
+      ><template #recovery
+        ><p class="caption" data-orb-avoid>
+          {{ t("qualification") }}
+        </p></template
+      ></ApprovalReview
+    >
+    <section
+      v-if="receipt"
+      id="dlna-review"
+      class="surface review"
+      tabindex="-1"
+      :aria-label="t('check')"
+    >
+      <h2>{{ t("check") }}</h2>
+      <p data-orb-avoid>{{ t("receiptUnverified") }}</p>
+      <pre class="technical-wrap">{{ JSON.stringify(receipt, null, 2) }}</pre>
+      <p class="caption" data-orb-avoid>{{ t("qualification") }}</p>
+    </section>
+    <section v-if="baseAllowed" class="surface">
+      <h2>{{ t("saved") }}</h2>
+      <p v-if="readCurrent && !data?.services.length">{{ t("empty") }}</p>
+      <div v-if="data?.services.length" class="table-wrap">
+        <table>
+          <caption>
+            {{
+              t("saved")
+            }}
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">{{ t("name") }}</th>
+              <th scope="col">{{ t("enabled") }}</th>
+              <th scope="col">{{ t("runtime") }}</th>
+              <th scope="col">{{ t("reviewTargets") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="service in data.services" :key="service.name">
+              <th scope="row" class="technical-wrap">{{ service.name }}</th>
+              <td>{{ service.enabled }}</td>
+              <td>
+                {{ runtime(service.runtime) }}
+                <p>
+                  {{
+                    service.config.GroupByMediaType
+                      ? t("groupMedia")
+                      : t("flatMedia")
+                  }}
+                </p>
+                <p v-if="service.address" class="technical-wrap">
+                  {{ service.address }}
+                </p>
+              </td>
+              <td>
+                <div class="actions">
+                  <button
+                    :id="'dlna-load-' + service.name"
+                    :disabled="
+                      held ||
+                      !!plan ||
+                      service.runtime === 'listening' ||
+                      service.runtime === 'starting' ||
+                      service.runtime === 'stopping'
+                    "
+                    @click="replace(service)"
+                  >
+                    {{ t("load") }}</button
+                  ><button
+                    :id="'dlna-stop-' + service.name"
+                    :disabled="held || !!plan || !service.enabled"
+                    @click="prepare(service)"
+                  >
+                    {{ t("stop") }}
+                  </button>
+                </div>
+                <details
+                  :id="'dlna-saved-sources-' + service.name"
+                  class="service-published"
+                >
+                  <summary>
+                    {{ t("savedSources") }} · {{ service.selections.length }}
+                  </summary>
+                  <p class="muted">{{ t("savedSourcesHelp") }}</p>
+                  <ul>
+                    <li
+                      v-for="selection in service.selections"
+                      :key="selection.fileId"
+                      class="technical-wrap"
+                    >
+                      <strong>{{ selection.title }}</strong> ·
+                      {{ selection.mime }}
+                      <p>
+                        {{ t("sourceRevision") }} {{ selection.revision }} ·
+                        {{ sourceFreshness(selection) }}
+                      </p>
+                    </li>
+                  </ul>
+                </details>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+fieldset {
+  min-inline-size: 0;
+}
+.table-wrap {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-x: auto;
+}
+@media (max-width: 640px) {
+  .table-wrap table {
+    min-width: 0;
+    width: 100%;
+    table-layout: fixed;
+  }
+  .table-wrap :is(th, td) {
+    overflow-wrap: anywhere;
+    padding-inline: 6px;
+  }
+  .table-wrap .actions button {
+    max-inline-size: 100%;
+    white-space: normal;
+  }
+}
+</style>

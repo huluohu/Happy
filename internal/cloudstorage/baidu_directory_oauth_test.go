@@ -1,0 +1,173 @@
+package cloudstorage
+
+import (
+	"context"
+	"crypto/md5"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type baiduDirectoryFixtureTransport func(*http.Request) (*http.Response, error)
+
+func (f baiduDirectoryFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestBaiduDirectoryOwnedLoopbackGrantAndCatalog(t *testing.T) {
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	cfg := baiduDirectoryConfig{"fixture-baidu", "fixture-secret", "http://" + addr + "/baidu/callback", "/工作文档"}
+	var exchange, reads, bodies atomic.Int32
+	const payload = "真实中文文件\n"
+	tr := baiduDirectoryFixtureTransport(func(r *http.Request) (*http.Response, error) {
+		v := r.URL.Query()
+		var body string
+		if (r.URL.Host != "pan.baidu.com" && r.URL.Host != "d.pcs.baidu.com") || r.Method != "GET" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected external request")
+			return nil, ErrProvider
+		}
+		switch r.URL.Path {
+		case "/xpan/oauth/get":
+			exchange.Add(1)
+			if len(v) != 6 || v.Get("method") != "token" || v.Get("client_id") != cfg.clientID || v.Get("client_secret") != cfg.secret ||
+				v.Get("redirect_uri") != cfg.callback || len(v.Get("state")) != 43 || v.Get("code") != "owned-once" {
+				t.Error("directory exchange did not use pinned request")
+				return nil, ErrProvider
+			}
+			body = fmt.Sprintf(`{"errno":0,"data":{"access_token":"fixture-read","refresh_token":"never-retained","scope":"basic,netdisk","authorized_paths":[%q],"expires_in":3600,"redirect_uri":%q}}`, cfg.folder, cfg.callback+"?state="+url.QueryEscape(v.Get("state")))
+		case "/rest/2.0/xpan/file":
+			reads.Add(1)
+			if v.Get("dir") != cfg.folder || v.Get("access_token") != "fixture-read" {
+				t.Error("catalog widened approved grant")
+				return nil, ErrProvider
+			}
+			body = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":42,"path":"/工作文档/明细.txt","server_filename":"明细.txt","isdir":0,"size":%d}]}`, len(payload))
+		case "/rest/2.0/xpan/multimedia":
+			if r.URL.Host != "pan.baidu.com" || v.Get("fsids") != "[42]" || v.Get("access_token") != "fixture-read" {
+				return nil, ErrProvider
+			}
+			body = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":42,"path":"/工作文档/明细.txt","filename":"明细.txt","isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/owned"}]}`, len(payload), md5.Sum([]byte(payload)))
+		case "/file/owned":
+			if r.URL.Host != "d.pcs.baidu.com" || v.Get("access_token") != "fixture-read" {
+				return nil, ErrProvider
+			}
+			bodies.Add(1)
+			body = payload
+		default:
+			return nil, ErrProvider
+		}
+		return &http.Response{StatusCode: 200, ContentLength: int64(len(body)), Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	session, e := newBaiduDirectorySession(ctx, cfg, "owned-browser", tr)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer session.cancel()
+	authorization, _ := url.Parse(session.authorizeURL)
+	q := authorization.Query()
+	if authorization.Scheme+"://"+authorization.Host+authorization.Path != baiduDirectoryAuthorize ||
+		q.Get("authorization_type") != "directory" || q.Get("scope") != "basic,netdisk" || q.Get("redirect_uri") != cfg.callback ||
+		q.Get("client_id") != cfg.clientID || strings.Contains(session.authorizeURL, cfg.secret) {
+		t.Fatal("wrong exact directory authorization request")
+	}
+	cb := func(rawQuery, host string, want int) {
+		r, _ := http.NewRequestWithContext(ctx, "GET", cfg.callback+"?"+rawQuery, nil)
+		if host != "" {
+			r.Host = host
+		}
+		client := &http.Client{Transport: &http.Transport{}, Timeout: time.Second}
+		defer client.CloseIdleConnections()
+		response, e := client.Do(r)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		if response.StatusCode != want || strings.Contains(string(body), "owned-once") || strings.Contains(string(body), q.Get("state")) {
+			t.Fatal("callback mismatch or reflected credential", response.StatusCode)
+		}
+	}
+	correct := url.Values{"state": {q.Get("state")}, "code": {"owned-once"}}.Encode()
+	cb(correct, "localhost:"+authorization.Port(), 400)
+	cb(correct+"&state=other", "", 400)
+	cb("code=owned-once&state=unrelated", "", 400)
+	if exchange.Load() != 0 {
+		t.Fatal("invalid callback caused token request")
+	}
+	cb(correct, "", 200)
+	cb(correct, "", 400)
+	if exchange.Load() != 0 {
+		t.Fatal("callback silently exchanged token")
+	}
+	grant, e := session.wait()
+	if e != nil || grant.token != "fixture-read" || exchange.Load() != 1 {
+		t.Fatalf("directory grant failed: %v", e)
+	}
+	if _, e = session.wait(); e == nil || exchange.Load() != 1 {
+		t.Fatal("replay")
+	}
+	reader, e := newBaiduApprovedCatalog(baiduAPIOrigin, cfg.folder, grant.token, tr)
+	if e != nil {
+		t.Fatal(e)
+	}
+	catalog, e := reader.List(ctx)
+	if e != nil || len(catalog.Entries) != 1 || catalog.Entries[0].Name != "明细.txt" || reads.Load() != 1 {
+		t.Fatalf("list failed: %+v %v", catalog, e)
+	}
+	file, e := reader.Download(ctx, catalog.Entries[0].ID)
+	if e != nil || bodies.Load() != 1 || string(file.Data) != payload || file.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(payload))) {
+		t.Fatalf("byte-exact download failed: %v", e)
+	}
+}
+
+func TestBaiduDirectoryRejectsMissingWrongOrBroadGrants(t *testing.T) {
+	const chosen = "/批准的目录"
+	const cb = "http://localhost:8902/baidu/oauth"
+	const state = "test-state"
+	check := func(body string) error {
+		_, e := readBaiduDirectoryGrant(&http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, chosen, cb, state, time.Now())
+		return e
+	}
+	envelope := func(scope, pathJSON, redirectJSON string) string {
+		return fmt.Sprintf(`{"errno":0,"data":{"access_token":"fixture","scope":%q,"authorized_paths":%s,"redirect_uri":%s,"expires_in":240}}`, scope, pathJSON, redirectJSON)
+	}
+	for _, v := range []string{
+		envelope("basic", `["/批准的目录"]`, `""`),
+		envelope("netdisk", `[]`, `""`),
+		envelope("netdisk", `["/"]`, `""`),
+		envelope("netdisk", `["/批准的目录备份"]`, `""`),
+		envelope("netdisk", `["/批准的目录/更窄"]`, `""`),
+		envelope("netdisk", `["/批准的目录","/另一个"]`, `""`),
+		envelope("netdisk", `["/批准的目录"]`, `"http://localhost:8902/baidu/oauth?state=wrong"`),
+		envelope("netdisk", `["/批准的目录"]`, `"https://elsewhere.test/baidu/oauth?state=test-state"`),
+		envelope("netdisk unknown", `["/批准的目录"]`, `""`),
+		`{"errno":0,"access_token":"fixture","scope":"netdisk","authorized_paths":["/批准的目录"],"expires_in":240}`,
+		`{"errno":0,"data":{"access_token":"fixture","scope":"netdisk","Scope":"basic","authorized_paths":["/批准的目录"],"expires_in":240}}`,
+	} {
+		if check(v) == nil {
+			t.Error("accepted invalid provider response:", v)
+		}
+	}
+	if e := check(envelope("basic,netdisk", `["/批准的目录"]`, `"http://localhost:8902/baidu/oauth?state=test-state"`)); e != nil {
+		t.Fatal(e)
+	}
+	for _, bad := range []string{"https://127.0.0.1:8902/local", "http://0.0.0.0:8902/x", "http://localhost:0/x", "http://localhost:08902/x", "http://localhost:8902/", "http://localhost:8902/%78", "http://localhost:8902/x?q=1", "http://localhost:8902/x#anchor", "http://localhost.example:8902/x"} {
+		if _, _, e := fixedBaiduLoopback(bad); e == nil {
+			t.Error("accepted noncanonical loopback", bad)
+		}
+	}
+}

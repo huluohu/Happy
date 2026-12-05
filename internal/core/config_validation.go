@@ -1,9 +1,6 @@
 package core
 
-import (
-	"net"
-	"strconv"
-)
+import ()
 
 func configServices(current []Spec, after Spec) []Spec {
 	out := append([]Spec{}, current...)
@@ -16,6 +13,12 @@ func configServices(current []Spec, after Spec) []Spec {
 	return append(out, after)
 }
 func validateServices(services []Spec) error {
+	if e := validateCloudflareDNSConfigurations(services); e != nil {
+		return e
+	}
+	if e := validateWOLServices(services); e != nil {
+		return e
+	}
 	if len(services) > 128 {
 		return fail("capacity")
 	}
@@ -40,12 +43,15 @@ func validateServices(services []Spec) error {
 			}
 		}
 		names[s.Name] = true
-		if serviceKind(s) == "http" {
+		if isHTTPService(s) {
 			key := s.Listen + "\x00" + httpRouteAuthority(s) + "\x00" + httpRoutePrefix(s)
 			if bindings[key] {
 				return fail("http_rule_conflict")
 			}
 			bindings[key] = true
+		}
+		if s.Kind == "wol" {
+			continue
 		}
 		if s.Kind == "stun" {
 			stunCount++
@@ -87,15 +93,7 @@ func validateServices(services []Spec) error {
 				return fail("listen_conflict")
 			}
 			listeners[s.Listen] = s
-			target := s.Target
-			if s.BackendDNS != nil {
-				a, p, ok := backendDNSTarget(s)
-				if !ok {
-					return fail("invalid_saved_spec")
-				}
-				target = net.JoinHostPort(a.String(), strconv.Itoa(p))
-			}
-			links[s.Listen] = append(links[s.Listen], target)
+			links[s.Listen] = append(links[s.Listen], backendEdges(s)...)
 		}
 	}
 	color := map[string]int{}

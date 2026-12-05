@@ -1,4 +1,5 @@
-import type { HTTPCORSPolicy } from "./api";
+import { isHTTPProxy } from "./service-http-model.ts";
+import type { HTTPCORSPolicy, Spec } from "./api";
 import {
   publicCORSRequestHeader,
   publicCORSExposeHeader,
@@ -77,10 +78,10 @@ function validOrigin(raw: string): boolean {
 }
 export function corsError(
   draft: CORSDraft,
-  kind?: string,
-  action?: string,
+  kind?: Spec["kind"],
+  action?: Spec["httpAction"],
 ): string | null {
-  if (!draft.enabled || kind !== "http" || action === "redirect") return null;
+  if (!draft.enabled || !isHTTPProxy({ kind, httpAction: action })) return null;
   const p = corsPolicy(draft)!;
   if (
     !p.origins.length ||

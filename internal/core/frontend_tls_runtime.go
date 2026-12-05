@@ -7,6 +7,12 @@ import (
 )
 
 func (g *Gateway) frontendRuntimeLocked(r frontendTLSPolicy) (*frontendTLSRuntime, error) {
+	if n := g.nativeSharedTLS; n != nil && n.listen == r.Listen {
+		if !r.Enabled || r.Pending || r.Revision != n.revision || n.ctx.Err() != nil || !n.pinnedRules(g) {
+			return nil, fail("frontend_tls_locked")
+		}
+		return &frontendTLSRuntime{policy: r, policies: g.frontendPoliciesLocked(r.Listen), native: n}, nil
+	}
 	if !r.Enabled || r.Pending || g.frontendTLSProvider == nil {
 		return nil, fail("frontend_tls_locked")
 	}
@@ -56,7 +62,7 @@ func (g *Gateway) frontendRuntimeLocked(r frontendTLSPolicy) (*frontendTLSRuntim
 		if s.Listen != r.Listen || !s.Enabled {
 			continue
 		}
-		if s.Kind != "http" {
+		if !frontendTLSService(s) {
 			return nil, fail("frontend_tls_protocol_conflict")
 		}
 		host, _, e := net.SplitHostPort(s.HTTPHost)
@@ -69,7 +75,7 @@ func (g *Gateway) frontendRuntimeLocked(r frontendTLSPolicy) (*frontendTLSRuntim
 
 func (g *Gateway) stopFrontendListenerLocked(listen string) {
 	for name, f := range g.forwards {
-		if f.spec.Listen == listen && f.kind == "http" {
+		if f.spec.Listen == listen && (isHTTPService(f.spec) || f.spec.Kind == "grpc") {
 			f.close()
 			delete(g.forwards, name)
 			g.runtime[name] = "stopped"
@@ -81,6 +87,12 @@ func (g *Gateway) stopFrontendListenerLocked(listen string) {
 	}
 }
 func (g *Gateway) stopUnencryptedFrontendLocked(listen string) {
+	for _, f := range g.forwards {
+		if f.spec.Listen == listen && f.grpc != nil && f.grpc.frontend == nil {
+			g.stopFrontendListenerLocked(listen)
+			return
+		}
+	}
 	if h := g.httpListeners[listen]; h != nil && !h.tlsEnabled {
 		g.stopFrontendListenerLocked(listen)
 	}
@@ -100,7 +112,7 @@ func (g *Gateway) applyFrontendTLSLocked(policy frontendTLSPolicy) error {
 	g.stopFrontendListenerLocked(policy.Listen)
 	var failure error
 	for _, s := range g.state.Services {
-		if s.Kind != "http" || s.Listen != policy.Listen || !s.Enabled {
+		if !frontendTLSService(s) || s.Listen != policy.Listen || !s.Enabled {
 			continue
 		}
 		if !g.backendDNSActivationAllowedLocked(s) {

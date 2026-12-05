@@ -34,23 +34,26 @@ func (s *Server) reserveLoginIntent(r *http.Request) (loginLease, bool) {
 	if !ok || !time.Now().Before(intent.expires) || intent.version == ^uint64(0) {
 		return loginLease{}, false
 	}
+	s.revokeOIDCIntentLocked(cookie.Value)
+	s.revokePasskeyIntentLocked(cookie.Value)
+	s.revokeDeviceIntentLocked(cookie.Value)
 	intent.version++
 	s.loginIntents[cookie.Value] = intent
 	return loginLease{data: &loginLeaseData{cookie.Value, intent.version}}, true
 }
 
-func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, p core.Principal, lease loginLease) {
+func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, p core.Principal, lease loginLease) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
 	if lease.data == nil {
 		problem(w, 401, "unauthorized")
-		return
+		return false
 	}
 	intent, ok := s.loginIntents[lease.data.intent]
 	if !ok || intent.version != lease.data.version || !now.Before(intent.expires) || s.gateway.CheckPrincipal(p) != nil {
 		problem(w, 401, "unauthorized")
-		return
+		return false
 	}
 	oldCookie, _ := r.Cookie(core.ManagementCookieName)
 	remove := map[string]bool{}
@@ -61,7 +64,7 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, p core.Pri
 	}
 	if len(s.sessions)-len(remove) >= 32 {
 		problem(w, 429, "session_limit")
-		return
+		return false
 	}
 	expires := now.Add(30 * time.Minute)
 	if p.IdentityEpoch != "" {
@@ -72,7 +75,7 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, p core.Pri
 		issued, e := s.gateway.IssueManagementSession(p, replacements...)
 		if e != nil {
 			s.err(w, e)
-			return
+			return false
 		}
 		expires = issued.ExpiresAt
 	}
@@ -85,8 +88,9 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, p core.Pri
 	s.loginIntents[lease.data.intent] = intent
 	s.sessions[p.Session] = session{p, expires}
 	s.sessionIntents[p.Session] = lease.data.intent
-	http.SetCookie(w, &http.Cookie{Name: core.ManagementCookieName, Value: p.Session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 1800})
+	http.SetCookie(w, &http.Cookie{Name: core.ManagementCookieName, Value: p.Session, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: 1800})
 	write(w, 200, map[string]bool{"ok": true})
+	return true
 }
 
 func (s *Server) establishLoginIntent(w http.ResponseWriter, r *http.Request) bool {
@@ -118,7 +122,7 @@ func (s *Server) establishLoginIntent(w http.ResponseWriter, r *http.Request) bo
 		}
 		s.loginIntents[key] = loginIntent{expires: now.Add(5 * time.Minute)}
 	}
-	http.SetCookie(w, &http.Cookie{Name: loginIntentCookie, Value: key, Path: "/api", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 300})
+	http.SetCookie(w, &http.Cookie{Name: loginIntentCookie, Value: key, Path: "/api", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: 300})
 	return true
 }
 
@@ -126,6 +130,9 @@ func (s *Server) invalidateLoginIntentLocked(key string) {
 	if key == "" {
 		return
 	}
+	s.revokeOIDCIntentLocked(key)
+	s.revokePasskeyIntentLocked(key)
+	s.revokeDeviceIntentLocked(key)
 	delete(s.loginIntents, key)
 	for id, intent := range s.sessionIntents {
 		if intent == key {
@@ -154,7 +161,7 @@ func (s *Server) logoutSession(w http.ResponseWriter, r *http.Request) {
 		s.invalidateLoginIntentLocked(intent.Value)
 	}
 	s.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: core.ManagementCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	http.SetCookie(w, &http.Cookie{Name: loginIntentCookie, Value: "", Path: "/api", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: core.ManagementCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: loginIntentCookie, Value: "", Path: "/api", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
 	write(w, 200, map[string]bool{"ok": true})
 }

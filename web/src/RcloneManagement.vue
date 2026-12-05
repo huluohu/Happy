@@ -1,0 +1,1174 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import ApprovalReview from "./ApprovalReview.vue";
+import { APIError } from "./api";
+import {
+  validateFileRecord,
+  type FileItem,
+  type FileSnapshot,
+} from "./file-browser-model";
+import { formatLocale, type Locale } from "./preferences";
+import { rcloneMessages, type RcloneMessageKey } from "./rclone-locales";
+import {
+  decodeRcloneCapability,
+  decodeRcloneReview,
+  decodeRcloneJob,
+  decodeRcloneRecovery,
+  decodeRcloneProgress,
+  decodeRcloneObservation,
+  recoveryFromReview,
+  readContextFromJob,
+  type RcloneRecordContext,
+  rclonePayload,
+  sameRcloneSource,
+  parseRcloneBandwidth,
+  rcloneRecoveryKey,
+  type RcloneTransport,
+  type RcloneCapability,
+  type RcloneReview,
+  type RcloneRecovery,
+  type RcloneJob,
+  type RcloneProgress,
+  type RcloneObservation,
+} from "./rclone-model";
+const props = defineProps<{
+  active: boolean;
+  canManage: boolean;
+  externallyBlocked: boolean;
+  sessionStamp: string;
+  ownerStamp: string;
+  version: number;
+  identityVersion: number;
+  filesInitialized: boolean;
+  locale: Locale;
+  jobs: unknown[];
+  recoveries: RcloneRecovery[];
+  request: RcloneTransport;
+  loadFiles: (signal?: AbortSignal) => Promise<unknown>;
+  download?: (receipt: RcloneJob, signal: AbortSignal) => Promise<Blob>;
+}>();
+const emit = defineEmits<{
+  "mutation-state": [boolean, boolean, boolean];
+  unresolved: [RcloneRecovery[]];
+  settled: [RcloneRecovery, RcloneJob];
+  refresh: [];
+  unauthorized: [{ session: string; owner: string; identity: number }];
+  "open-files": [];
+}>();
+const t = (key: RcloneMessageKey) => rcloneMessages[props.locale][key];
+const capability = ref<RcloneCapability | null>(null),
+  files = ref<FileItem[]>([]),
+  catalogOwner = ref(""),
+  catalogIDs = ref<string[]>([]),
+  selected = ref(""),
+  selectedSource = ref<FileItem>(),
+  sourceReselect = ref(false),
+  excluded = ref(""),
+  bandwidth = ref(""),
+  review = ref<RcloneReview | null>(null),
+  records = ref<RcloneRecovery[]>([]),
+  observed = ref<Record<string, RcloneJob>>({}),
+  recovery = ref<RcloneRecordContext | null>(null),
+  job = ref<RcloneJob | null>(null),
+  progress = ref<RcloneProgress | null>(null),
+  observation = ref<RcloneObservation | null>(null),
+  busy = ref(false),
+  reading = ref(false),
+  error = ref<RcloneMessageKey | null>(null),
+  notice = ref<RcloneMessageKey | null>(null),
+  tried = ref(false),
+  composing = ref(false),
+  uncertain = ref(false);
+let alive = true,
+  generation = 0,
+  aborter: AbortController | undefined,
+  timer: ReturnType<typeof setTimeout> | undefined,
+  polls = 0,
+  focusGeneration = 0;
+let ambiguousKeys = new Set<string>();
+const downloadLinks = new Map<string, ReturnType<typeof setTimeout>>();
+function clearDownloadLinks() {
+  for (const [url, timer] of downloadLinks) {
+    clearTimeout(timer);
+    URL.revokeObjectURL(url);
+  }
+  downloadLinks.clear();
+}
+const readable = computed(
+  () =>
+    props.active &&
+    props.canManage &&
+    /^[a-f0-9]{64}$/.test(props.sessionStamp) &&
+    /^[a-f0-9]{64}$/.test(props.ownerStamp),
+);
+const ownRecovery = computed(
+  () => !!recovery.value && recovery.value.ownerStamp === props.ownerStamp,
+);
+const running = computed(
+  () =>
+    ownRecovery.value && job.value?.status === "running" && !uncertain.value,
+);
+const unknown = computed(
+  () =>
+    !!recovery.value &&
+    !busy.value &&
+    (!ownRecovery.value ||
+      uncertain.value ||
+      !job.value ||
+      job.value.status === "unknown"),
+);
+const held = computed(
+  () =>
+    !readable.value ||
+    props.externallyBlocked ||
+    busy.value ||
+    reading.value ||
+    records.value.length > 0 ||
+    !!review.value,
+);
+const source = computed(() => {
+  const chosen = selectedSource.value;
+  return (
+    chosen &&
+    files.value.find(
+      (row) => row.id === selected.value && sameRcloneSource(row, chosen),
+    )
+  );
+});
+watch(
+  selected,
+  (id) => {
+    const current = files.value.find((row) => row.id === id);
+    selectedSource.value = current ? { ...current } : undefined;
+    if (current) sourceReselect.value = false;
+  },
+  { flush: "sync" },
+);
+const history = computed(() =>
+  (catalogOwner.value === props.ownerStamp ? props.jobs : [])
+    .flatMap((v) => {
+      try {
+        const j = decodeRcloneJob(v);
+        return catalogIDs.value.includes(j.rclone.source.id) ? [j] : [];
+      } catch {
+        return [];
+      }
+    })
+    .slice()
+    .reverse()
+    .slice(0, 20),
+);
+const number = (n: number) =>
+  new Intl.NumberFormat(formatLocale(props.locale)).format(n);
+const date = (s: string) =>
+  new Intl.DateTimeFormat(formatLocale(props.locale), {
+    dateStyle: "short",
+    timeStyle: "medium",
+  }).format(new Date(s));
+function publish() {
+  emit("unresolved", JSON.parse(JSON.stringify(records.value)));
+  emit(
+    "mutation-state",
+    busy.value ||
+      records.value.some(
+        (r) => observed.value[rcloneRecoveryKey(r)]?.status === "running",
+      ),
+    records.value.some(
+      (r) => observed.value[rcloneRecoveryKey(r)]?.status !== "running",
+    ) && !busy.value,
+    !!review.value && records.value.length === 0,
+  );
+}
+watch(
+  [busy, reading, review, recovery, records, observed, job, uncertain],
+  publish,
+  {
+    deep: true,
+  },
+);
+function updateRecord(value: RcloneRecordContext, proof?: RcloneJob) {
+  if (!("identityVersion" in value)) return;
+  const key = rcloneRecoveryKey(value),
+    index = records.value.findIndex((r) => rcloneRecoveryKey(r) === key);
+  if (index < 0) return;
+  const next = records.value.slice();
+  if (proof) {
+    const original = records.value[index]!;
+    const verified = decodeRcloneJob(proof, original);
+    if (verified.status !== "succeeded") return;
+    emit("settled", JSON.parse(JSON.stringify(original)), verified);
+    next.splice(index, 1);
+  } else next[index] = JSON.parse(JSON.stringify(value));
+  records.value = next;
+}
+const context = () => ({
+  session: props.sessionStamp,
+  owner: props.ownerStamp,
+  identity: props.identityVersion,
+  version: props.version,
+});
+function current(epoch: number, c: ReturnType<typeof context>) {
+  return (
+    alive &&
+    epoch === generation &&
+    readable.value &&
+    c.session === props.sessionStamp &&
+    c.owner === props.ownerStamp &&
+    c.identity === props.identityVersion &&
+    c.version === props.version
+  );
+}
+function stop() {
+  clearDownloadLinks();
+  generation++;
+  aborter?.abort();
+  aborter = undefined;
+  if (timer) clearTimeout(timer);
+  timer = undefined;
+  busy.value = reading.value = false;
+  review.value = null;
+}
+function report(
+  e: unknown,
+  key: RcloneMessageKey,
+  c: ReturnType<typeof context>,
+) {
+  error.value = key;
+  if (e instanceof APIError && e.code === "unauthorized")
+    emit("unauthorized", {
+      session: c.session,
+      owner: c.owner,
+      identity: c.identity,
+    });
+}
+function focusChanged(e: FocusEvent) {
+  if (e.target !== document.body) focusGeneration++;
+}
+function focusLease() {
+  return {
+    owned: !!document
+      .getElementById("rclone-review")
+      ?.contains(document.activeElement),
+    generation: focusGeneration,
+  };
+}
+async function restoreFocus(lease: ReturnType<typeof focusLease>, id: string) {
+  await nextTick();
+  if (
+    alive &&
+    props.active &&
+    lease.owned &&
+    lease.generation === focusGeneration &&
+    document.activeElement === document.body
+  )
+    document.getElementById(id)?.focus();
+}
+async function refresh() {
+  if (!readable.value || reading.value || busy.value) return;
+  const epoch = ++generation,
+    c = context();
+  aborter?.abort();
+  aborter = new AbortController();
+  const signal = aborter.signal;
+  reading.value = true;
+  error.value = null;
+  try {
+    const cap = decodeRcloneCapability(
+      await props.request("capability", undefined, signal),
+    );
+    if (!current(epoch, c)) return;
+    capability.value = cap;
+    if (!cap.available || !props.filesInitialized) {
+      files.value = [];
+      return;
+    }
+    const raw = await props.loadFiles(signal);
+    await validateFileRecord("snapshot", raw, 2);
+    if (!current(epoch, c)) return;
+    const snapshot = raw as FileSnapshot;
+    if (snapshot.observation !== "current" || snapshot.blocked)
+      throw Error("stale");
+    catalogOwner.value = c.owner;
+    catalogIDs.value = snapshot.items.map((f) => f.id);
+    files.value = snapshot.items.filter(
+      (f) =>
+        !f.trashed &&
+        new TextEncoder().encode(f.name).length <= 200 &&
+        !f.name.startsWith("-"),
+    );
+    if (selected.value && !source.value) {
+      selected.value = "";
+      sourceReselect.value = true;
+    }
+    adoptJobs();
+  } catch (e) {
+    if (current(epoch, c)) {
+      files.value = [];
+      report(e, "readFailed", c);
+    }
+  } finally {
+    if (current(epoch, c)) reading.value = false;
+  }
+}
+async function prepare() {
+  if (held.value || !capability.value?.available || composing.value) return;
+  tried.value = true;
+  if (!source.value) {
+    error.value = "chooseSource";
+    await nextTick();
+    document.getElementById("rclone-source")?.focus();
+    return;
+  }
+  const rate = parseRcloneBandwidth(bandwidth.value);
+  if (rate === null) {
+    error.value = "invalidBandwidth";
+    await nextTick();
+    document.getElementById("rclone-bandwidth")?.focus();
+    return;
+  }
+  let payload: ReturnType<typeof rclonePayload>;
+  try {
+    payload = rclonePayload(props.version, source.value, excluded.value, rate);
+  } catch {
+    error.value = "invalidFilter";
+    await nextTick();
+    document.getElementById("rclone-exclude")?.focus();
+    return;
+  }
+  recovery.value = null;
+  job.value = null;
+  observation.value = null;
+  progress.value = null;
+  const file = { ...source.value },
+    excludedAtStart = excluded.value,
+    bandwidthAtStart = bandwidth.value,
+    epoch = ++generation,
+    c = context(),
+    focus = focusGeneration;
+  aborter = new AbortController();
+  busy.value = true;
+  error.value = notice.value = null;
+  try {
+    const parsed = await decodeRcloneReview(
+      await props.request("preview", payload, aborter.signal),
+      {
+        version: c.version,
+        identityVersion: c.identity,
+        file,
+        filter: payload.filter,
+        bytesPerSecond: payload.bytesPerSecond,
+      },
+    );
+    if (
+      !current(epoch, c) ||
+      !source.value ||
+      !sameRcloneSource(source.value, file) ||
+      excluded.value !== excludedAtStart ||
+      bandwidth.value !== bandwidthAtStart
+    )
+      return;
+    review.value = parsed;
+    await nextTick();
+    if (current(epoch, c) && focusGeneration === focus)
+      document.getElementById("rclone-review")?.focus();
+  } catch (e) {
+    if (current(epoch, c)) report(e, "previewFailed", c);
+  } finally {
+    if (current(epoch, c)) busy.value = false;
+  }
+}
+// Draft edits invalidate only their preview, never an admitted receipt.
+watch(
+  [selected, excluded, bandwidth],
+  () => {
+    review.value = null;
+    error.value = null;
+    tried.value = false;
+    if (busy.value && records.value.length === 0) {
+      generation++;
+      aborter?.abort();
+      busy.value = false;
+    }
+  },
+  { flush: "sync" },
+);
+async function cancelReview() {
+  if (!review.value || busy.value || !readable.value) return;
+  const plan = review.value,
+    epoch = ++generation,
+    c = context(),
+    lease = focusLease();
+  busy.value = true;
+  let completed = false;
+  try {
+    const raw = await props.request("review-cancel", { reviewId: plan.id });
+    if (!current(epoch, c)) return;
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      Object.keys(raw).length !== 1 ||
+      !("cancelled" in raw) ||
+      raw.cancelled !== true
+    )
+      throw Error("invalid");
+    review.value = null;
+    error.value = null;
+    completed = true;
+  } catch (e) {
+    if (current(epoch, c)) report(e, "readFailed", c);
+  } finally {
+    if (current(epoch, c)) {
+      busy.value = false;
+      if (completed) await restoreFocus(lease, "rclone-preview");
+    }
+  }
+}
+function adopt(j: RcloneJob) {
+  if (
+    job.value?.id === j.id &&
+    job.value.status !== "running" &&
+    j.status === "running"
+  )
+    return;
+  if (
+    job.value?.id === j.id &&
+    job.value.status === "unknown" &&
+    j.status === "succeeded"
+  ) {
+    error.value = "readFailed";
+    return;
+  }
+  job.value = j;
+  observation.value = null;
+  uncertain.value = false;
+  if (recovery.value) {
+    recovery.value = { ...recovery.value, jobId: j.id, actor: j.actor };
+    observed.value = {
+      ...observed.value,
+      [rcloneRecoveryKey(recovery.value)]: j,
+    };
+    updateRecord(recovery.value, j.status === "succeeded" ? j : undefined);
+  }
+  if (j.status !== "running" && timer) clearTimeout(timer);
+  if (j.status === "succeeded") {
+    notice.value = "succeeded";
+    emit("refresh");
+  } else if (j.status === "unknown") notice.value = null;
+}
+// Public state is only discovery, never exact-owner receipt qualification.
+function adoptJobs() {
+  ambiguousKeys = new Set();
+  for (const record of records.value.slice()) {
+    if (record.ownerStamp !== props.ownerStamp) continue;
+    const key = rcloneRecoveryKey(record);
+    const candidates = props.jobs.filter(
+      (v) =>
+        !!v &&
+        typeof v === "object" &&
+        "planId" in v &&
+        v.planId === record.planId,
+    );
+    if (!candidates.length) continue;
+    try {
+      if (candidates.length !== 1) throw Error("ambiguous");
+      const found = decodeRcloneJob(candidates[0], record);
+      const discovered = { ...record, jobId: found.id };
+      updateRecord(discovered);
+      if (recovery.value && rcloneRecoveryKey(recovery.value) === key)
+        recovery.value = { ...recovery.value, jobId: found.id };
+    } catch {
+      ambiguousKeys.add(key);
+      const next = { ...observed.value };
+      delete next[key];
+      observed.value = next;
+      error.value = "readFailed";
+      if (recovery.value && rcloneRecoveryKey(recovery.value) === key)
+        uncertain.value = true;
+    }
+  }
+}
+async function execute() {
+  const plan = review.value;
+  if (
+    !plan ||
+    busy.value ||
+    !readable.value ||
+    props.externallyBlocked ||
+    records.value.length
+  )
+    return;
+  if (Date.parse(plan.expires) <= Date.now()) {
+    review.value = null;
+    error.value = "expired";
+    return;
+  }
+  const epoch = ++generation,
+    c = context(),
+    lease = focusLease(),
+    evidence = recoveryFromReview(plan, props.ownerStamp);
+  let dispatched = false;
+  busy.value = true;
+  error.value = notice.value = null;
+  polls = 0;
+  aborter = new AbortController();
+  const signal = aborter.signal;
+  const key = "k-" + crypto.randomUUID().replaceAll("-", "");
+  const onDispatch = () => {
+    if (
+      !current(epoch, c) ||
+      signal.aborted ||
+      Date.parse(plan.expires) <= Date.now() ||
+      (records.value.length && !dispatched)
+    )
+      throw Error("rclone_not_dispatched");
+    if (dispatched) return;
+    dispatched = true;
+    recovery.value = evidence;
+    records.value = [...records.value, evidence];
+    uncertain.value = false;
+    job.value = null;
+    progress.value = null;
+    observation.value = null;
+    review.value = null;
+    publish();
+  };
+  try {
+    const value = await props.request(
+      "execute",
+      { reviewId: plan.id, key, confirm: true },
+      signal,
+      onDispatch,
+    );
+    if (!current(epoch, c)) return;
+    if (!dispatched || !recovery.value) throw Error("rclone_dispatch_contract");
+    const accepted = decodeRcloneJob(value, recovery.value);
+    recovery.value = {
+      ...recovery.value,
+      jobId: accepted.id,
+      actor: accepted.actor,
+    };
+    updateRecord(recovery.value);
+    // Even a fast execute response cannot settle: require the dedicated current-owner path.
+    if (accepted.status === "succeeded") {
+      const fresh = await props.request(
+        "receipt",
+        { jobId: accepted.id },
+        signal,
+      );
+      if (!current(epoch, c) || !recovery.value) return;
+      adopt(decodeRcloneJob(fresh, recovery.value));
+    } else adopt(accepted);
+    schedule();
+  } catch (e) {
+    if (current(epoch, c)) {
+      if (dispatched) {
+        uncertain.value = true;
+        report(e, "unknownHelp", c);
+        emit("refresh");
+      } else {
+        review.value = null;
+        report(e, "notSubmitted", c);
+      }
+    }
+  } finally {
+    if (current(epoch, c)) {
+      busy.value = false;
+      await restoreFocus(
+        lease,
+        dispatched ? "rclone-job-heading" : "rclone-preview",
+      );
+    }
+  }
+}
+function schedule() {
+  if (timer) clearTimeout(timer);
+  if (!readable.value || !running.value || polls >= 40) return;
+  timer = setTimeout(() => {
+    polls++;
+    void readOriginal();
+  }, 750);
+}
+async function readOriginal() {
+  if (
+    !readable.value ||
+    !ownRecovery.value ||
+    !recovery.value ||
+    busy.value ||
+    reading.value
+  )
+    return;
+  adoptJobs();
+  if (!recovery.value) return;
+  if (ambiguousKeys.has(rcloneRecoveryKey(recovery.value))) {
+    error.value = "readFailed";
+    return;
+  }
+  if (!recovery.value.jobId) {
+    emit("refresh");
+    return;
+  }
+  const expected = { ...recovery.value },
+    epoch = ++generation,
+    c = context();
+  reading.value = true;
+  error.value = null;
+  aborter = new AbortController();
+  try {
+    const value = await props.request(
+      "receipt",
+      { jobId: expected.jobId },
+      aborter.signal,
+    );
+    if (!current(epoch, c)) return;
+    const j = decodeRcloneJob(value, expected);
+    adopt(j);
+    if (j.status === "running") {
+      const p = decodeRcloneProgress(
+        await props.request("progress", { jobId: j.id }, aborter?.signal),
+        j.id,
+      );
+      if (!current(epoch, c)) return;
+      progress.value = p;
+      schedule();
+    }
+  } catch (e) {
+    if (current(epoch, c)) {
+      uncertain.value = true;
+      report(e, "readFailed", c);
+    }
+  } finally {
+    if (current(epoch, c)) reading.value = false;
+  }
+}
+async function downloadCopy() {
+  const receipt = job.value,
+    download = props.download;
+  if (
+    !download ||
+    !receipt ||
+    !readable.value ||
+    !ownRecovery.value ||
+    busy.value ||
+    reading.value ||
+    uncertain.value ||
+    receipt.status !== "succeeded" ||
+    !receipt.rclone.resultVerified
+  )
+    return;
+  const c = context(),
+    epoch = generation;
+  const request = new AbortController();
+  aborter?.abort();
+  aborter = request;
+  reading.value = true;
+  error.value = null;
+  try {
+    const blob = await download(receipt, request.signal);
+    if (
+      request.signal.aborted ||
+      !current(epoch, c) ||
+      job.value?.id !== receipt.id
+    )
+      return;
+    const url = URL.createObjectURL(blob);
+    downloadLinks.set(
+      url,
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+        downloadLinks.delete(url);
+      }, 60_000),
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = receipt.rclone.source.name;
+    link.rel = "noreferrer";
+    link.click();
+  } catch (e) {
+    if (current(epoch, c)) report(e, "downloadFailed", c);
+  } finally {
+    if (aborter === request) aborter = undefined;
+    if (current(epoch, c)) reading.value = false;
+  }
+}
+async function compare() {
+  if (
+    !readable.value ||
+    !ownRecovery.value ||
+    !recovery.value?.jobId ||
+    running.value ||
+    busy.value ||
+    reading.value
+  )
+    return;
+  const id = recovery.value.jobId,
+    epoch = ++generation,
+    c = context();
+  reading.value = true;
+  error.value = null;
+  aborter = new AbortController();
+  try {
+    const value = decodeRcloneObservation(
+      await props.request("reconcile", { jobId: id }, aborter.signal),
+      id,
+    );
+    if (current(epoch, c)) observation.value = value;
+  } catch (e) {
+    if (current(epoch, c)) report(e, "readFailed", c);
+  } finally {
+    if (current(epoch, c)) reading.value = false;
+  }
+}
+async function cancelJob() {
+  if (
+    !readable.value ||
+    !ownRecovery.value ||
+    !recovery.value?.jobId ||
+    !running.value ||
+    busy.value
+  )
+    return;
+  const id = recovery.value.jobId,
+    epoch = ++generation,
+    c = context();
+  busy.value = true;
+  try {
+    const raw = await props.request("cancel", { jobId: id });
+    if (!current(epoch, c)) return;
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      Object.keys(raw).length !== 1 ||
+      !("cancelled" in raw) ||
+      raw.cancelled !== true
+    )
+      throw Error("invalid");
+    notice.value = "cancelRequested";
+    schedule();
+  } catch (e) {
+    if (current(epoch, c)) report(e, "readFailed", c);
+  } finally {
+    if (current(epoch, c)) busy.value = false;
+  }
+}
+function inspect(j: RcloneJob) {
+  if (!readable.value || busy.value || reading.value || review.value) return;
+  recovery.value =
+    records.value.find(
+      (r) =>
+        r.ownerStamp === props.ownerStamp &&
+        r.planId === j.planId &&
+        r.digest === j.digest &&
+        r.version === j.version,
+    ) ?? readContextFromJob(j, props.ownerStamp);
+  job.value = null;
+  uncertain.value = true;
+  observation.value = null;
+  progress.value = null;
+  void readOriginal();
+}
+function inspectRecovery(value: RcloneRecovery) {
+  if (
+    !readable.value ||
+    value.ownerStamp !== props.ownerStamp ||
+    busy.value ||
+    reading.value ||
+    review.value
+  )
+    return;
+  recovery.value = JSON.parse(JSON.stringify(value));
+  job.value = observed.value[rcloneRecoveryKey(value)] ?? null;
+  uncertain.value = !job.value;
+  observation.value = null;
+  progress.value = null;
+  void readOriginal();
+}
+watch(() => props.jobs, adoptJobs, { deep: true });
+watch(
+  () => props.recoveries,
+  (value) => {
+    try {
+      if (!Array.isArray(value) || value.length > 128) throw Error("invalid");
+      const parsed = value.map(decodeRcloneRecovery);
+      if (new Set(parsed.map(rcloneRecoveryKey)).size !== parsed.length)
+        throw Error("duplicate");
+      if (JSON.stringify(parsed) !== JSON.stringify(records.value)) {
+        records.value = parsed;
+        if (
+          !recovery.value ||
+          !parsed.some(
+            (r) => rcloneRecoveryKey(r) === rcloneRecoveryKey(recovery.value!),
+          )
+        ) {
+          recovery.value =
+            parsed.find((r) => r.ownerStamp === props.ownerStamp) ?? null;
+          job.value = null;
+        }
+        adoptJobs();
+      }
+    } catch {
+      error.value = "readFailed";
+    }
+  },
+  { immediate: true, deep: true },
+);
+let previousOwner = props.ownerStamp,
+  previousSession = props.sessionStamp,
+  previousIdentity = props.identityVersion;
+watch(
+  () => [
+    props.active,
+    props.canManage,
+    props.sessionStamp,
+    props.ownerStamp,
+    props.version,
+    props.identityVersion,
+    props.filesInitialized,
+  ],
+  () => {
+    stop();
+    error.value = notice.value = null;
+    if (previousOwner !== props.ownerStamp) {
+      excluded.value = bandwidth.value = "";
+    }
+    if (
+      previousOwner !== props.ownerStamp ||
+      previousSession !== props.sessionStamp ||
+      previousIdentity !== props.identityVersion
+    ) {
+      selected.value = "";
+      selectedSource.value = undefined;
+      sourceReselect.value = false;
+    }
+    previousOwner = props.ownerStamp;
+    previousSession = props.sessionStamp;
+    previousIdentity = props.identityVersion;
+    capability.value = null;
+    catalogOwner.value = "";
+    catalogIDs.value = [];
+    files.value = [];
+    progress.value = null;
+    observation.value = null;
+    job.value = null;
+    observed.value = {};
+    if (recovery.value) uncertain.value = true;
+    if (readable.value) {
+      void refresh();
+      adoptJobs();
+    }
+  },
+  { immediate: true, flush: "sync" },
+);
+onMounted(() => document.addEventListener("focusin", focusChanged));
+onUnmounted(() => {
+  alive = false;
+  stop();
+  document.removeEventListener("focusin", focusChanged);
+});
+</script>
+<template>
+  <section
+    id="rclone-management"
+    class="surface"
+    aria-labelledby="rclone-heading"
+    :aria-busy="busy || reading"
+  >
+    <div class="service-editor-heading">
+      <h2 id="rclone-heading" tabindex="-1">{{ t("title") }}</h2>
+      <button
+        id="rclone-refresh"
+        :disabled="!readable || busy || reading || !!review"
+        @click="refresh"
+      >
+        {{ reading ? t("loading") : t("refresh") }}
+      </button>
+    </div>
+    <p>{{ t("scope") }}</p>
+    <p class="muted">{{ t("boundary") }}</p>
+    <p v-if="capability && !capability.available" role="status">
+      {{ t("missing") }}
+    </p>
+    <p v-if="capability?.available" class="technical rclone-wrap">
+      {{ capability.component.version }} · {{ capability.component.sha256 }}
+    </p>
+    <p v-if="error" id="rclone-error" class="danger" role="alert">
+      {{ t(error) }}
+    </p>
+    <p v-if="notice" role="status">{{ t(notice) }}</p>
+    <form novalidate @submit.prevent="prepare">
+      <fieldset :disabled="held">
+        <legend>{{ t("source") }}</legend>
+        <label for="rclone-source">{{ t("source") }}</label
+        ><select
+          id="rclone-source"
+          v-model="selected"
+          :aria-invalid="tried && !source"
+          :aria-describedby="tried && !source ? 'rclone-error' : undefined"
+        >
+          <option value="">{{ t("chooseSource") }}</option>
+          <option v-for="f in files" :key="f.id" :value="f.id">
+            {{ f.name }} · {{ number(f.bytes) }}
+          </option>
+        </select>
+        <p
+          v-if="sourceReselect"
+          id="rclone-source-reselect"
+          class="muted"
+          role="status"
+        >
+          {{ t("sourceReselect") }}
+        </p>
+        <dl
+          v-if="source && !reading"
+          id="rclone-source-readiness"
+          class="rclone-evidence"
+        >
+          <dt>{{ t("source") }}</dt>
+          <dd>{{ source.name }}</dd>
+          <dt>{{ t("revision") }}</dt>
+          <dd>{{ number(source.revision) }}</dd>
+          <dt>{{ t("size") }}</dt>
+          <dd>{{ number(source.bytes) }}</dd>
+          <dt>{{ t("hash") }}</dt>
+          <dd class="technical rclone-wrap">{{ source.sha256 }}</dd>
+        </dl>
+        <p v-if="!files.length" class="muted">{{ t("empty") }}</p>
+        <label for="rclone-exclude">{{ t("exclude") }}</label
+        ><textarea
+          id="rclone-exclude"
+          v-model="excluded"
+          class="rclone-patterns resize-none"
+          rows="3"
+          :aria-invalid="error === 'invalidFilter'"
+          :aria-describedby="
+            error === 'invalidFilter'
+              ? 'rclone-exclude-help rclone-error'
+              : 'rclone-exclude-help'
+          "
+          @compositionstart="composing = true"
+          @compositionend="composing = false"
+        />
+        <p id="rclone-exclude-help" class="muted">{{ t("excludeHelp") }}</p>
+        <label for="rclone-bandwidth">{{ t("bandwidth") }}</label>
+        <input
+          id="rclone-bandwidth"
+          v-model="bandwidth"
+          type="text"
+          inputmode="numeric"
+          maxlength="11"
+          autocomplete="off"
+          :aria-invalid="error === 'invalidBandwidth'"
+          :aria-describedby="
+            error === 'invalidBandwidth'
+              ? 'rclone-bandwidth-help rclone-error'
+              : 'rclone-bandwidth-help'
+          "
+          @compositionstart="composing = true"
+          @compositionend="composing = false"
+        />
+        <p id="rclone-bandwidth-help" class="muted">{{ t("bandwidthHelp") }}</p>
+      </fieldset>
+      <div class="actions">
+        <button
+          id="rclone-open-files"
+          type="button"
+          :disabled="busy"
+          @click="emit('open-files')"
+        >
+          {{ t("openFiles") }}</button
+        ><button
+          id="rclone-preview"
+          class="primary"
+          type="submit"
+          :disabled="held || !capability?.available || composing"
+        >
+          {{ t("preview") }}
+        </button>
+      </div>
+    </form>
+    <ApprovalReview
+      v-if="review"
+      :locale="locale"
+      :busy="busy"
+      :uncertain="false"
+      :expires="review.expires"
+      :version="review.version"
+      :identity-version="review.identityVersion"
+      review-id="rclone-review"
+      @execute="execute"
+      @cancel="cancelReview"
+    >
+      <template #impact
+        ><p>{{ t("impact") }}</p></template
+      ><template #diff
+        ><dl class="rclone-evidence">
+          <dt>{{ t("source") }}</dt>
+          <dd>{{ review.file.name }}</dd>
+          <dt>{{ t("revision") }}</dt>
+          <dd>{{ number(review.file.revision) }}</dd>
+          <dt>{{ t("size") }}</dt>
+          <dd>{{ number(review.file.bytes) }}</dd>
+          <dt>{{ t("hash") }}</dt>
+          <dd class="technical rclone-wrap">{{ review.file.sha256 }}</dd>
+          <dt>{{ t("destination") }}</dt>
+          <dd>
+            {{ t("owned") }}<br /><code class="rclone-wrap">{{
+              review.component.request.destination.id
+            }}</code>
+          </dd>
+          <dt>{{ t("bandwidth") }}</dt>
+          <dd>
+            {{
+              review.component.request.bytesPerSecond
+                ? number(review.component.request.bytesPerSecond)
+                : t("noBandwidth")
+            }}
+          </dd>
+          <dt>{{ t("exclude") }}</dt>
+          <dd class="rclone-wrap">
+            {{
+              review.component.request.filter.exclude?.join("\n") ||
+              t("noFilter")
+            }}
+          </dd>
+        </dl></template
+      >
+    </ApprovalReview>
+    <section v-if="records.length" aria-labelledby="rclone-unresolved-heading">
+      <h3 id="rclone-unresolved-heading">{{ t("queue") }}</h3>
+      <ul>
+        <li v-for="record in records" :key="rcloneRecoveryKey(record)">
+          <template v-if="record.ownerStamp === ownerStamp"
+            ><span class="rclone-wrap">{{ record.file.name }}</span>
+            <button
+              :data-rclone-plan="record.planId"
+              :disabled="!readable || busy || reading || !!review"
+              @click="inspectRecovery(record)"
+            >
+              {{ t("readResult") }}
+            </button></template
+          ><span v-else>{{ t("unknownHelp") }}</span>
+        </li>
+      </ul>
+    </section>
+    <section v-if="recovery || job" aria-labelledby="rclone-job-heading">
+      <h3 id="rclone-job-heading" tabindex="-1">{{ t("job") }}</h3>
+      <p id="rclone-job-status" :role="unknown ? 'alert' : 'status'">
+        {{
+          job?.status === "succeeded"
+            ? t("succeeded")
+            : running
+              ? t("running")
+              : busy && !job
+                ? t("submitting")
+                : t("unknown")
+        }}
+      </p>
+      <p v-if="ownRecovery || !recovery" class="technical rclone-wrap">
+        {{ job?.id || recovery?.planId }}
+      </p>
+      <template v-if="ownRecovery"
+        ><p v-if="unknown">{{ t("unknownHelp") }}</p>
+        <progress v-if="running" :aria-label="t('running')" />
+        <p v-if="running && progress">
+          {{ t("bytes") }}: {{ number(progress.bytes) }}
+        </p>
+        <div class="actions">
+          <button
+            v-if="
+              download &&
+              !unknown &&
+              job?.status === 'succeeded' &&
+              job.rclone.resultVerified
+            "
+            id="rclone-download"
+            :disabled="busy || reading || !readable"
+            @click="downloadCopy"
+          >
+            {{ t("downloadCopy") }}
+          </button>
+          <button
+            id="rclone-result"
+            :disabled="busy || reading || !readable"
+            @click="readOriginal"
+          >
+            {{ t("readResult") }}</button
+          ><button
+            id="rclone-compare"
+            :disabled="
+              busy || reading || !readable || running || !recovery?.jobId
+            "
+            @click="compare"
+          >
+            {{ t("compare") }}</button
+          ><button
+            v-if="running"
+            id="rclone-cancel-job"
+            :disabled="busy || !readable"
+            @click="cancelJob"
+          >
+            {{ t("cancelJob") }}
+          </button>
+        </div>
+        <p v-if="observation" id="rclone-observation" role="status">
+          {{ observation.matches ? t("matches") : t("notVerified") }}
+        </p></template
+      >
+    </section>
+    <section aria-labelledby="rclone-history">
+      <h3 id="rclone-history">{{ t("history") }}</h3>
+      <p v-if="!history.length">{{ t("noHistory") }}</p>
+      <ul v-else class="rclone-history">
+        <li v-for="j in history" :key="j.id">
+          <span class="rclone-wrap"
+            >{{ j.rclone.source.name }} · {{ t(j.status) }} ·
+            {{ date(j.at) }}</span
+          ><button
+            :disabled="!readable || busy || reading || !!review"
+            @click="inspect(j)"
+          >
+            {{ t("readResult") }}
+          </button>
+        </li>
+      </ul>
+    </section>
+  </section>
+</template>
+<style scoped>
+.rclone-evidence {
+  display: grid;
+  grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
+  gap: 8px 16px;
+}
+.rclone-evidence dd {
+  margin: 0;
+  min-width: 0;
+  white-space: pre-wrap;
+}
+.rclone-wrap {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.rclone-patterns {
+  min-block-size: 6rem;
+}
+.rclone-history {
+  padding-inline-start: 20px;
+}
+.rclone-history li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-block: 8px;
+}
+@media (max-width: 760px) {
+  .rclone-evidence {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .rclone-evidence dd {
+    margin-block-end: 12px;
+  }
+}
+</style>

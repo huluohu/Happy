@@ -1,0 +1,102 @@
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+
+module = Path(__file__).resolve().parents[1] / "stage-openwrt.py"
+spec = importlib.util.spec_from_file_location("stage", module)
+stage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stage)
+
+
+def executable(machine, kind=1):
+    ident = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+    n = stage.ELF.size + stage.PROGRAM.size
+    header = stage.ELF.pack(ident, 2, machine, 1, 0x400000 + n, stage.ELF.size, 0, 0,
+                           stage.ELF.size, stage.PROGRAM.size, 1, 0, 0, 0)
+    program = stage.PROGRAM.pack(kind, 5, 0, 0x400000, 0, n + 1, n + 1, 4096)
+    return header + program + b"\x01"
+
+
+class Artifacts(unittest.TestCase):
+    def test_stages_nondestructive_and_deterministic_payload(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            binary = root / "binary"
+            binary.write_bytes(executable(183))
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            one, two = root / "one.tar.gz", root / "two.tar.gz"
+            stage.build(binary, digest, "linux-arm64", one)
+            stage.build(binary, digest, "linux-arm64", two)
+            self.assertEqual(one.read_bytes(), two.read_bytes())
+            with self.assertRaises(FileExistsError):
+                stage.build(binary, digest, "linux-arm64", one)
+            with tarfile.open(one) as bundle:
+                self.assertEqual(bundle.getnames(), ["etc/config/happy", "etc/init.d/happy", "usr/sbin/happy", "manifest.json"])
+                manifest = json.load(bundle.extractfile("manifest.json"))
+                self.assertEqual(manifest["deviceQualification"], "not-run")
+                for row in manifest["files"]:
+                    member = bundle.getmember(row["path"])
+                    self.assertEqual(member.uid, 0)
+                    self.assertEqual(format(member.mode, "04o"), row["mode"])
+                    self.assertEqual(hashlib.sha256(bundle.extractfile(member).read()).hexdigest(), row["sha256"])
+
+    def test_upgrade_package_cannot_overwrite_live_router_paths(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            binary, one, two = (root / name for name in ("candidate", "first", "second"))
+            binary.write_bytes(executable(183))
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            old = "e" * 64
+            stage.build(binary, digest, "linux-arm64", one, upgrade_from=old)
+            stage.build(binary, digest, "linux-arm64", two, upgrade_from=old)
+            self.assertEqual(one.read_bytes(), two.read_bytes())
+            with tarfile.open(one, "r:gz") as bundle:
+                self.assertEqual(bundle.getnames(), ["payload/happy", "manifest.json"])
+                manifest = json.load(bundle.extractfile("manifest.json"))
+                self.assertEqual(manifest["format"], "happy-openwrt-procd-binary-upgrade-v1")
+                self.assertEqual(manifest["deviceQualification"], "not-run")
+                self.assertEqual(manifest["target"], "linux-arm64")
+                self.assertEqual(manifest["expectedInstalledBinarySha256"], old)
+                self.assertEqual(manifest["requiredInitSha256"], hashlib.sha256(
+                    (stage.ROOT / "files" / "happy.init").read_bytes()).hexdigest())
+                self.assertEqual(manifest["files"], [
+                    {"path": "payload/happy", "bytes": len(binary.read_bytes()), "mode": "0755", "sha256": digest}])
+                self.assertEqual(bundle.extractfile("payload/happy").read(), binary.read_bytes())
+                self.assertTrue(all(item.isfile() and item.uid == 0 and item.gid == 0 for item in bundle.getmembers()))
+            with self.assertRaises(FileExistsError):
+                stage.build(binary, digest, "linux-arm64", one, upgrade_from=old)
+
+    def test_upgrade_requires_distinct_canonical_approved_predecessor(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            binary, output = root / "binary", root / "out"
+            binary.write_bytes(executable(62))
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            for prior in (digest, "A" * 64, "0" * 63, "z" * 64, ""):
+                with self.subTest(prior=prior):
+                    with self.assertRaises(ValueError):
+                        stage.build(binary, digest, "linux-amd64", output, upgrade_from=prior)
+                    self.assertFalse(output.exists())
+
+    def test_tampering_wrong_arch_and_dynamic_input_fail_closed(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            binary, output = root / "binary", root / "out"
+            for body, target, approved in [
+                (executable(183), "linux-amd64", None),
+                (executable(183, 3), "linux-arm64", None),
+                (executable(183), "linux-arm64", "1" * 64),
+                (b"not an ELF", "linux-arm64", None),
+            ]:
+                binary.write_bytes(body)
+                with self.assertRaises(ValueError):
+                    stage.build(binary, approved or hashlib.sha256(body).hexdigest(), target, output)
+                self.assertFalse(output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

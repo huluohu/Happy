@@ -1,0 +1,278 @@
+import { managementHeaders } from "./api.ts";
+import { parseFileJSON } from "./file-browser-model.ts";
+import { davFolderSegment, strongDAVTag } from "./files-dav-api.ts";
+
+type Authority = { session: string; owner: string };
+export type DAVRecoveryPreview = {
+  backupId: string;
+  sourceId: string;
+  folder: string[];
+  name: string;
+  etag: string;
+  sha256: string;
+  bytes: number;
+  canRestore?: boolean;
+};
+const route = "files/dav-source/write/recovery";
+const maxCopy = 8 * 1024 * 1024;
+const maxPreview = 8192;
+export function validDAVBackupId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+function validPreview(
+  value: unknown,
+  backupId: string,
+): value is DAVRecoveryPreview {
+  if (!value || typeof value !== "object") return false;
+  const p = value as Partial<DAVRecoveryPreview>;
+  if (Object.hasOwn(p, "canRestore")) {
+    if (typeof p.canRestore !== "boolean" || Object.keys(p).length !== 8)
+      return false;
+  } else if (Object.keys(p).length !== 7) return false;
+  return (
+    p.backupId === backupId &&
+    typeof p.sourceId === "string" &&
+    /^dav-[a-f0-9]{32}$/.test(p.sourceId) &&
+    Array.isArray(p.folder) &&
+    p.folder.length <= 8 &&
+    p.folder.every(
+      (part) => typeof part === "string" && davFolderSegment(part),
+    ) &&
+    typeof p.name === "string" &&
+    davFolderSegment(p.name) &&
+    strongDAVTag(p.etag) &&
+    validDAVBackupId(p.sha256) &&
+    typeof p.bytes === "number" &&
+    Number.isSafeInteger(p.bytes) &&
+    p.bytes >= 0 &&
+    p.bytes <= maxCopy
+  );
+}
+
+async function readRecovery(
+  authority: Authority,
+  lifetime: AbortSignal,
+  backupId: string,
+  preview?: DAVRecoveryPreview,
+) {
+  if (!validDAVBackupId(backupId)) throw Error("files_invalid");
+  const headers = managementHeaders(route);
+  if (
+    !validDAVBackupId(authority.session) ||
+    !validDAVBackupId(authority.owner) ||
+    headers["X-Happy-Session"] !== authority.session
+  )
+    throw Error("files_forbidden");
+  const local = new AbortController();
+  const signal = AbortSignal.any([
+    lifetime,
+    local.signal,
+    AbortSignal.timeout(12000),
+  ]);
+  try {
+    signal.throwIfAborted();
+    const response = await fetch("/api/" + route, {
+      method: "POST",
+      body: JSON.stringify({ backupId, download: !!preview }),
+      headers: {
+        ...headers,
+        "X-Happy-Owner": authority.owner,
+        "Content-Type": "application/json",
+      },
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      signal,
+    });
+    signal.throwIfAborted();
+    if (response.status === 403 || response.status === 401)
+      throw Error("files_forbidden");
+    if (response.status === 429) throw Error("files_busy");
+    if (response.status !== 200) throw Error("dav_recovery_invalid");
+    const length = response.headers.get("Content-Length") ?? "";
+    const size = Number(length);
+    if (
+      !/^(?:0|[1-9][0-9]{0,6})$/.test(length) ||
+      size > (preview ? maxCopy : maxPreview) ||
+      response.headers.get("Content-Type") !==
+        (preview ? "application/octet-stream" : "application/json") ||
+      (preview &&
+        (size !== preview.bytes ||
+          response.headers.get("X-Happy-SHA256") !== preview.sha256)) ||
+      (!response.body && size !== 0)
+    )
+      throw Error("dav_recovery_invalid");
+    return await readExactly(response, signal, size);
+  } finally {
+    local.abort();
+  }
+}
+
+async function readExactly(
+  response: Response,
+  signal: AbortSignal,
+  size: number,
+) {
+  const out = new Uint8Array(size);
+  const reader = response.body?.getReader();
+  if (!reader) {
+    if (!size) return out;
+    throw Error("dav_recovery_invalid");
+  }
+  let offset = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      signal.throwIfAborted();
+      if (next.done) break;
+      if (!next.value.byteLength || offset + next.value.byteLength > size)
+        throw Error("dav_recovery_invalid");
+      out.set(next.value, offset);
+      offset += next.value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (offset !== size) throw Error("dav_recovery_invalid");
+  return out;
+}
+
+export async function previewDAVRecovery(
+  authority: Authority,
+  signal: AbortSignal,
+  backupId: string,
+) {
+  const bytes = await readRecovery(authority, signal, backupId);
+  let parsed: unknown;
+  try {
+    parsed = parseFileJSON(
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      maxPreview,
+    );
+  } catch {
+    throw Error("dav_recovery_invalid");
+  }
+  signal.throwIfAborted();
+  if (!validPreview(parsed, backupId)) throw Error("dav_recovery_invalid");
+  return parsed;
+}
+
+export async function downloadDAVRecovery(
+  authority: Authority,
+  signal: AbortSignal,
+  review: DAVRecoveryPreview,
+) {
+  if (!validPreview(review, review.backupId))
+    throw Error("dav_recovery_invalid");
+  const expected = review.sha256;
+  const bytes = await readRecovery(authority, signal, review.backupId, review);
+  const hash = Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("");
+  signal.throwIfAborted();
+  if (hash !== expected) throw Error("dav_recovery_invalid");
+  return new Blob([bytes], { type: "application/octet-stream" });
+}
+
+export function validDAVRecoveryCopyName(name: string, original: string) {
+  return (
+    davFolderSegment(name) &&
+    name === name.trim() &&
+    !name.endsWith(".") &&
+    !/[\uFFFD\p{Cf}\p{Cs}]/u.test(name) &&
+    name === name.normalize("NFC") &&
+    name.toLowerCase() !== original.normalize("NFC").toLowerCase()
+  );
+}
+
+export async function restoreDAVRecovery(
+  authority: Authority,
+  lifetime: AbortSignal,
+  review: DAVRecoveryPreview,
+  copyName?: string,
+) {
+  if (
+    !validPreview(review, review.backupId) ||
+    review.canRestore !== true ||
+    (copyName !== undefined && !validDAVRecoveryCopyName(copyName, review.name))
+  )
+    throw Error("dav_restore_rejected");
+  const restore = route + "/restore";
+  const headers = managementHeaders(restore);
+  if (
+    !validDAVBackupId(authority.session) ||
+    !validDAVBackupId(authority.owner) ||
+    headers["X-Happy-Session"] !== authority.session
+  )
+    throw Error("files_forbidden");
+  const local = new AbortController();
+  const signal = AbortSignal.any([
+    lifetime,
+    local.signal,
+    AbortSignal.timeout(15000),
+  ]);
+  const { backupId, sourceId, sha256 } = review;
+  try {
+    signal.throwIfAborted();
+    const response = await fetch("/api/" + restore, {
+      method: "POST",
+      headers: {
+        ...headers,
+        "X-Happy-Owner": authority.owner,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        backupId,
+        sourceId,
+        sha256,
+        confirm: true,
+        ...(copyName === undefined ? {} : { copyName }),
+      }),
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      signal,
+    });
+    signal.throwIfAborted();
+    if (response.status === 403 || response.status === 401)
+      throw Error("files_forbidden");
+    if (response.status === 429) throw Error("files_busy");
+    if ([400, 404, 409, 412, 413, 415, 424].includes(response.status))
+      throw Error("dav_restore_rejected");
+    if (
+      response.status !== 201 ||
+      response.headers.get("Content-Type") !== "application/json"
+    )
+      throw Error("dav_restore_unconfirmed");
+    const length = response.headers.get("Content-Length") ?? "";
+    const limit = copyName === undefined ? 256 : 2048;
+    if (!/^[1-9][0-9]{0,3}$/.test(length) || Number(length) > limit)
+      throw Error("dav_restore_unconfirmed");
+    const bytes = await readExactly(response, signal, Number(length));
+    const value = parseFileJSON(
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      limit,
+    ) as Record<string, unknown> | null;
+    if (
+      !value ||
+      Object.keys(value).length !== (copyName === undefined ? 3 : 4) ||
+      value.copyName !== copyName ||
+      value.restored !== true ||
+      value.backupId !== backupId ||
+      value.sha256 !== sha256
+    )
+      throw Error("dav_restore_unconfirmed");
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      ["files_forbidden", "files_busy", "dav_restore_rejected"].includes(
+        error.message,
+      )
+    )
+      throw error;
+    throw Error("dav_restore_unconfirmed", { cause: error });
+  } finally {
+    local.abort();
+  }
+}

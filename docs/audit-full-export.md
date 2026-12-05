@@ -1,0 +1,13 @@
+# Full retained audit export
+
+POST `/api/audit/export-all` accepts `{query:{service?,action?,status?,from?,until?},locale?,format?}`. Unlike the existing page export, cursor and limit are not accepted. CSV/Markdown and six locales retain existing formatting; default is English Markdown. The old `/api/audit/export` stays page-oriented and 64 KiB.
+
+The response is one fresh authorized snapshot of currently retained audit records, in reverse retained-array order. It does not reuse a displayed page cursor, include later appends or deleted records, or include access/system log files. Existing scope checks, own-account proven job-chain exception, redaction and HMAC pseudonyms apply. Explicit inaccessible service filters are forbidden.
+
+Retention is limited to20,000 records before filtering. Output is bounded to8 MiB of final UTF-8 bytes including headers, quoting and line endings. An over-limit or failed generation returns no artifact; output is not truncated. CSV has its existing nine columns and snapshot row; formula protection applies to textual cells. Content-Disposition uses a fixed `happy-audit-all-YYYYMMDDTHHMMSS.csv`/`.md` filename. Content-Length is the successful artifact byte count. No additional count headers are provided.
+
+Two export slots are shared with old exports. Four audit-read slots apply only during the atomic locked index/projection. Rendering is outside the gateway lock. Context is checked inside nested history indexing and per-record/row operations. Mutex wait itself cannot be interrupted; cancellation is checked immediately after acquiring it. No entire disk state or identity is copied.
+
+Core principal authority is checked again after rendering; the HTTP handler then rechecks the actual cookie session table, expiry, scope/epoch/version and principal before success headers. Lock order is server then gateway, never held over network I/O. Cancellation or revocation before this boundary discards the file. Bytes already sent over the network cannot be recalled; clients must verify Content-Length and not save cancelled or stale downloads.
+
+A synthetic maximum-count fixture (256 histories ×128 ordinary TCP specs,128 current specs,20,000 audit rows) measured about1.2–1.3 seconds for locked projection under the race detector in this cloud environment. This is not a maximum-field-payload, total-memory, concurrency latency or deployed performance guarantee. The UI may timeout; such a timeout is not an empty successful export. The 8 MiB limit bounds output, not total process RSS (indexes, projected entries, buffer/string and two concurrent requests also consume memory).

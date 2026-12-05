@@ -1,6 +1,7 @@
 package core
 
 import (
+	"happy.local/happy/internal/schedulecron"
 	"strings"
 	"time"
 	_ "time/tzdata" // Container/host locale must not silently change daily schedules.
@@ -11,6 +12,7 @@ type ScheduleTiming struct {
 	Zone         string `json:"zone"`
 	EverySeconds int    `json:"everySeconds,omitempty"`
 	At           string `json:"at,omitempty"`
+	Expression   string `json:"expression,omitempty"`
 }
 
 func timingLocation(t ScheduleTiming) (*time.Location, error) {
@@ -24,6 +26,14 @@ func timingLocation(t ScheduleTiming) (*time.Location, error) {
 	}
 	loc, e := time.LoadLocation(t.Zone)
 	if e != nil {
+		return nil, fail("invalid_schedule")
+	}
+	if t.Mode == "cron" && t.EverySeconds == 0 && t.At == "" {
+		if _, err := schedulecron.Parse(t.Expression); err == nil {
+			return loc, nil
+		}
+	}
+	if t.Expression != "" {
 		return nil, fail("invalid_schedule")
 	}
 	if t.Mode == "interval" && t.EverySeconds >= 10 && t.EverySeconds <= 86400 && t.At == "" {
@@ -66,6 +76,14 @@ func nextSchedule(t ScheduleTiming, after time.Time) (time.Time, error) {
 	loc, e := timingLocation(t)
 	if e != nil {
 		return time.Time{}, e
+	}
+	if t.Mode == "cron" {
+		expr, _ := schedulecron.Parse(t.Expression)
+		next, err := expr.Next(after, loc)
+		if err != nil {
+			return time.Time{}, fail("invalid_schedule")
+		}
+		return next, nil
 	}
 	if t.Mode == "interval" {
 		return after.UTC().Add(time.Duration(t.EverySeconds) * time.Second), nil

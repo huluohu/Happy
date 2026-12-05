@@ -1,3 +1,4 @@
+import { isHTTPTextAction } from "./service-http-model.ts";
 import { ipv6Endpoint, ipv6Prefix, localIPv6 } from "./backend-address.ts";
 import type { BackendDNSPolicy, NetworkPolicy, Spec } from "./api";
 export interface NetworkDraft {
@@ -21,18 +22,27 @@ export function networkPolicy(
   kind: Spec["kind"],
   httpHost = "",
   backendDNS?: BackendDNSPolicy,
+  action?: Spec["httpAction"],
 ): NetworkPolicy | undefined {
-  if (!d.enabled || !["tcp", "http", "udp"].includes(kind ?? "tcp"))
+  if (!d.enabled || !["tcp", "http", "udp", "static"].includes(kind ?? "tcp"))
     return undefined;
   return {
     mode: "private-v1",
     sourceCIDRs: d.sources.split(",").map((s) => s.trim()),
-    targetCIDR: d.target,
-    ...(kind === "http" && backendDNS?.family === "dual" && d.target6
+    targetCIDR:
+      kind === "static" || isHTTPTextAction({ kind, httpAction: action })
+        ? ""
+        : d.target,
+    ...(kind === "http" &&
+    !isHTTPTextAction({ kind, httpAction: action }) &&
+    backendDNS?.family === "dual" &&
+    d.target6
       ? { targetIPv6CIDR: d.target6 }
       : {}),
     httpAuthority:
-      kind === "http" && !httpHost && d.authority ? d.authority : undefined,
+      (kind === "http" || kind === "static") && !httpHost && d.authority
+        ? d.authority
+        : undefined,
   };
 }
 function ipv4(s: string): number | undefined {
@@ -85,17 +95,35 @@ function endpoint(
     return;
   return [n, p];
 }
+// Numeric containment only: no listen/source validation, DNS or draft changes.
+export function backendTargetInCIDR(raw: string, cidr: string): boolean {
+  const a = endpoint(raw, true),
+    a6 = ipv6Endpoint(raw, true),
+    range = prefix(cidr),
+    range6 = ipv6Prefix(cidr);
+  return (
+    (!!a && !!range && a[0] >= range[0] && a[0] < range[0] + range[1]) ||
+    (!!a6 && !!range6 && a6[0] >= range6[0] && a6[0] < range6[0] + range6[1])
+  );
+}
 export function loopbackEndpointsValid(
   kind: Spec["kind"],
   listen: string,
   target: string,
+  action?: Spec["httpAction"],
 ): boolean {
+  if (kind === undefined || kind === "tcp" || kind === "udp") {
+    const local = (raw: string) =>
+      endpoint(raw)?.[0] === 2130706433 || ipv6Endpoint(raw)?.[0] === 1n;
+    return local(listen) && local(target) && listen !== target;
+  }
   const l = endpoint(listen),
     t = endpoint(target, kind === "http");
   return (
     !!l &&
     l[0] === 2130706433 &&
     (kind === "static" ||
+      isHTTPTextAction({ kind, httpAction: action }) ||
       (!!t && t[0] === 2130706433 && listen !== target) ||
       (kind === "http" && ipv6Endpoint(target, true)?.[0] === 1n))
   );
@@ -107,9 +135,11 @@ export function networkValid(
   target: string,
   httpHost = "",
   backendDNS?: BackendDNSPolicy,
+  action?: Spec["httpAction"],
 ): boolean {
   return (
-    networkValidation(d, kind, listen, target, httpHost, backendDNS) === null
+    networkValidation(d, kind, listen, target, httpHost, backendDNS, action) ===
+    null
   );
 }
 export function networkValidation(
@@ -119,34 +149,46 @@ export function networkValidation(
   target: string,
   httpHost = "",
   backendDNS?: BackendDNSPolicy,
+  action?: Spec["httpAction"],
 ): string | null {
-  const p = networkPolicy(d, kind, httpHost, backendDNS);
+  const p = networkPolicy(d, kind, httpHost, backendDNS, action);
   if (!p) return "network-mode";
+  const targetless =
+    kind === "static" || isHTTPTextAction({ kind, httpAction: action });
   const l = endpoint(listen),
-    t = endpoint(target, kind === "http"),
+    t = targetless ? undefined : endpoint(target, kind === "http"),
     range = prefix(p.targetCIDR);
   if (!l || !privateIP(l[0])) return "listen";
-  const t6 = kind === "http" ? ipv6Endpoint(target, true) : undefined;
+  const t6 =
+    kind === "http" && !targetless ? ipv6Endpoint(target, true) : undefined;
   if (
-    (!t && !t6) ||
-    (t && !(privateIP(t[0]) || t[0] === 2130706433)) ||
-    (t6 && !localIPv6(t6[0])) ||
-    listen === target
+    !targetless &&
+    ((!t && !t6) ||
+      (t && !(privateIP(t[0]) || t[0] === 2130706433)) ||
+      (t6 && !localIPv6(t6[0])) ||
+      listen === target)
   )
     return "target";
   if (
+    p.sourceCIDRs.length < 1 ||
     p.sourceCIDRs.length > 8 ||
     new Set(p.sourceCIDRs).size !== p.sourceCIDRs.length ||
     p.sourceCIDRs.some((s) => !prefix(s))
   )
     return "network-sources";
-  const dual = kind === "http" && backendDNS?.family === "dual",
+  const dual =
+      kind === "http" &&
+      !isHTTPTextAction({ kind, httpAction: action }) &&
+      backendDNS?.family === "dual",
     range6 = ipv6Prefix(dual ? (p.targetIPv6CIDR ?? "") : p.targetCIDR);
   if (dual && !range) return "network-target";
   if (dual && !range6) return "network-target6";
-  if (t && (!range || t[0] < range[0] || t[0] >= range[0] + range[1]))
+  if (!targetless && t && !backendTargetInCIDR(target, p.targetCIDR))
     return "network-target";
-  if (t6 && (!range6 || t6[0] < range6[0] || t6[0] >= range6[0] + range6[1]))
+  if (
+    t6 &&
+    !backendTargetInCIDR(target, dual ? (p.targetIPv6CIDR ?? "") : p.targetCIDR)
+  )
     return dual ? "network-target6" : "network-target";
   if (p.httpAuthority) {
     const a = endpoint(p.httpAuthority);
@@ -162,6 +204,19 @@ export function backendResolverValid(
 ): boolean {
   const a = endpoint(raw, false, true);
   const a6 = ipv6Endpoint(raw, false, true);
+  return (
+    (!!a && (a[0] === 2130706433 || (privateNetwork && privateIP(a[0])))) ||
+    (!!a6 && (a6[0] === 1n || (privateNetwork && localIPv6(a6[0]))))
+  );
+}
+
+// Shares the existing literal parser and private/loopback address profile.
+export function backendTargetValid(
+  raw: string,
+  privateNetwork: boolean,
+): boolean {
+  const a = endpoint(raw, true),
+    a6 = ipv6Endpoint(raw, true);
   return (
     (!!a && (a[0] === 2130706433 || (privateNetwork && privateIP(a[0])))) ||
     (!!a6 && (a6[0] === 1n || (privateNetwork && localIPv6(a6[0]))))

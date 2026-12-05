@@ -464,8 +464,12 @@ func TestSharedTLSModelRevocationExpiryLastRuleAndClose(t *testing.T) {
 			case "delete":
 				key.deleted = true
 			case "expiry":
+				// The live scheduler reads the clock under g.mu. Publish this
+				// immutable fake time under the same lock, without stopping it.
+				g.mu.Lock()
 				later := g.now().Add(2 * time.Minute)
 				g.now = func() time.Time { return later }
+				g.mu.Unlock()
 			case "disable-cert":
 				g.state.Services[0].Enabled = false
 			case "last-rule":

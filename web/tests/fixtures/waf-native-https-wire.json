@@ -1,0 +1,360 @@
+{
+  "qualification": "Actual unmodified native main; formal original CLI enrollment with controlling-terminal approval, trusted local CA HTTPS, real cookie/session HTTP and actual Coraza owned requests. Not a browser or production credential/cert qualification.",
+  "sourceHead": "cbdba30afa9fb3481a0239cab6336b5d7f651e0a",
+  "observedAt": 1794919601321,
+  "service": {
+    "kind": "http",
+    "name": "native-protected-http",
+    "listen": "127.0.0.1:33841",
+    "target": "127.0.0.1:45971",
+    "enabled": true
+  },
+  "policy": {
+    "version": "coraza-typed-v1",
+    "mode": "enforce",
+    "rules": [
+      {
+        "id": 1001,
+        "phase": 2,
+        "variable": "ARGS",
+        "operator": "detectSQLi"
+      }
+    ],
+    "maxRequestBytes": 65536,
+    "maxResponseBytes": 65536,
+    "maxHeaderBytes": 8192,
+    "maxConcurrent": 4,
+    "timeoutMillis": 1000
+  },
+  "stateBefore": {
+    "forwardingDiagnostics": {},
+    "httpDiagnostics": {
+      "native-protected-http": {
+        "requests": 0,
+        "responses": 0,
+        "rejected": 0,
+        "failures": 0,
+        "code": "no_traffic"
+      }
+    },
+    "writeBlocked": false,
+    "snapshots": [
+      {
+        "version": 0,
+        "services": []
+      }
+    ],
+    "schema": 3,
+    "version": 1,
+    "appliedVersion": 1,
+    "services": [
+      {
+        "kind": "http",
+        "name": "native-protected-http",
+        "listen": "127.0.0.1:33841",
+        "target": "127.0.0.1:45971",
+        "enabled": true
+      }
+    ],
+    "jobs": [
+      {
+        "operation": "identity.local_initialize",
+        "planId": "f61effdb672b08596977bbce9fd05964e15b41e89dc7f48d",
+        "id": "ff4ad2c31b7d96ce63585d0a4ecba4580b0e5d5488910447",
+        "actor": "actor-ca18590bb590efc0affe6b39",
+        "digest": "97ebcbfa2fef55cb7c18c59c5fb95ee2a9b18c0d3eb8c25573c19fca455dd783",
+        "status": "succeeded",
+        "version": 0,
+        "at": "2026-11-17T20:46:41.061686347+08:00"
+      },
+      {
+        "service": "native-protected-http",
+        "planId": "7aee83b8e48a9a0a5e51aefff4447492a0c15235fd040b15",
+        "id": "1c9370c85c8920ac11a11d1b7c27929c0fcc7c52029023fa",
+        "actor": "actor-c9136c1a12009f08f4058d22",
+        "digest": "fd2b9ff78a4857e7efd3e71c0a775a5e41745937700269101e696fa1a86f389e",
+        "status": "succeeded",
+        "version": 1,
+        "at": "2026-11-17T20:46:41.296963631+08:00"
+      }
+    ],
+    "audit": [],
+    "runtime": {
+      "native-protected-http": "listening"
+    },
+    "fileBrowser": {
+      "available": true,
+      "initialized": false,
+      "blocked": false
+    },
+    "sessionStamp": "7e72c00b03d2dbcd9d7f5a88f0103983a1ba3db31533609d21ce36f48443c7de",
+    "ownerStamp": "5771b1c72d6234ffd1e17b46664ece6739dac8c4d654d7c474054f3fe23631f1",
+    "canWrite": true,
+    "canReadStorageCapacity": true,
+    "identityVersion": 1,
+    "canEditProfile": true,
+    "canManageIcons": true,
+    "canManageSchedules": true,
+    "canManageAccessLog": true,
+    "canManageAccounts": true,
+    "canConfigurePrivateNetwork": true,
+    "canConfigureBackendDNS": true,
+    "privateNetworkBlocked": false
+  },
+  "stateAfter": {
+    "forwardingDiagnostics": {},
+    "httpDiagnostics": {
+      "native-protected-http": {
+        "requests": 0,
+        "responses": 0,
+        "rejected": 0,
+        "failures": 0,
+        "code": "no_traffic"
+      }
+    },
+    "writeBlocked": false,
+    "snapshots": [
+      {
+        "version": 0,
+        "services": []
+      },
+      {
+        "version": 1,
+        "services": [
+          {
+            "kind": "http",
+            "name": "native-protected-http",
+            "listen": "127.0.0.1:33841",
+            "target": "127.0.0.1:45971",
+            "enabled": true
+          }
+        ]
+      }
+    ],
+    "schema": 25,
+    "version": 2,
+    "appliedVersion": 2,
+    "services": [
+      {
+        "kind": "http",
+        "name": "native-protected-http",
+        "listen": "127.0.0.1:33841",
+        "target": "127.0.0.1:45971",
+        "enabled": true
+      }
+    ],
+    "jobs": [
+      {
+        "operation": "identity.local_initialize",
+        "planId": "f61effdb672b08596977bbce9fd05964e15b41e89dc7f48d",
+        "id": "ff4ad2c31b7d96ce63585d0a4ecba4580b0e5d5488910447",
+        "actor": "actor-ca18590bb590efc0affe6b39",
+        "digest": "97ebcbfa2fef55cb7c18c59c5fb95ee2a9b18c0d3eb8c25573c19fca455dd783",
+        "status": "succeeded",
+        "version": 0,
+        "at": "2026-11-17T20:46:41.061686347+08:00"
+      },
+      {
+        "service": "native-protected-http",
+        "planId": "7aee83b8e48a9a0a5e51aefff4447492a0c15235fd040b15",
+        "id": "1c9370c85c8920ac11a11d1b7c27929c0fcc7c52029023fa",
+        "actor": "actor-c9136c1a12009f08f4058d22",
+        "digest": "fd2b9ff78a4857e7efd3e71c0a775a5e41745937700269101e696fa1a86f389e",
+        "status": "succeeded",
+        "version": 1,
+        "at": "2026-11-17T20:46:41.296963631+08:00"
+      },
+      {
+        "operation": "http.waf",
+        "service": "native-protected-http",
+        "planId": "36338cdf243c5f87600ea7b258a43796a99cec4e448bf92e",
+        "id": "219fcb82c399d33a1d54f149d17d7a6320f2b547ae42926f",
+        "actor": "actor-c9136c1a12009f08f4058d22",
+        "digest": "0a34e2c34f3a51578efbff3958443e31160a8fe1207301e2cf07de54f83417a7",
+        "status": "succeeded",
+        "version": 2,
+        "at": "2026-11-17T12:46:41.32498285Z"
+      }
+    ],
+    "audit": [],
+    "runtime": {
+      "native-protected-http": "listening"
+    },
+    "fileBrowser": {
+      "available": true,
+      "initialized": false,
+      "blocked": false
+    },
+    "sessionStamp": "7e72c00b03d2dbcd9d7f5a88f0103983a1ba3db31533609d21ce36f48443c7de",
+    "ownerStamp": "5771b1c72d6234ffd1e17b46664ece6739dac8c4d654d7c474054f3fe23631f1",
+    "canWrite": true,
+    "canReadStorageCapacity": true,
+    "identityVersion": 1,
+    "canEditProfile": true,
+    "canManageIcons": true,
+    "canManageSchedules": true,
+    "canManageAccessLog": true,
+    "canManageAccounts": true,
+    "canConfigurePrivateNetwork": true,
+    "canConfigureBackendDNS": true,
+    "privateNetworkBlocked": false
+  },
+  "viewBefore": {
+    "service": "native-protected-http",
+    "version": 1,
+    "enabled": false,
+    "status": "unconfigured",
+    "digest": "",
+    "engine": "coraza-v3.8.1",
+    "revision": 0,
+    "restartLocked": false,
+    "ledgerRemaining": 16,
+    "historyLimit": 8,
+    "versions": [],
+    "requests": 0,
+    "blocked": 0,
+    "last": {
+      "digest": "",
+      "mode": "",
+      "blocked": false,
+      "matches": null
+    }
+  },
+  "stage": {
+    "id": "e7d67188cd8e3e15759b785001e06014c014d6e9daa158de",
+    "service": "native-protected-http",
+    "digest": "b49953212efd626d919702f6f3380f9e9a4242d718d0c5a6666c4ed1d01aff3b",
+    "version": 1,
+    "expires": "2026-11-17T20:48:41.318573014+08:00"
+  },
+  "plan": {
+    "identityVersion": 1,
+    "operation": "http.waf",
+    "id": "36338cdf243c5f87600ea7b258a43796a99cec4e448bf92e",
+    "actor": "b74b6cb5da98ea4a70fb4819520bd50db20091d61eccd3ed2381d475bdc4083b",
+    "version": 1,
+    "before": {
+      "kind": "http",
+      "name": "native-protected-http",
+      "listen": "127.0.0.1:33841",
+      "target": "127.0.0.1:45971",
+      "enabled": true
+    },
+    "after": {
+      "kind": "http",
+      "name": "native-protected-http",
+      "listen": "127.0.0.1:33841",
+      "target": "127.0.0.1:45971",
+      "enabled": true
+    },
+    "expires": "2026-11-17T20:48:41.321355536+08:00",
+    "digest": "0a34e2c34f3a51578efbff3958443e31160a8fe1207301e2cf07de54f83417a7",
+    "cancelled": false,
+    "waf": {
+      "restartRestore": false,
+      "service": "native-protected-http",
+      "enabled": true,
+      "digest": "b49953212efd626d919702f6f3380f9e9a4242d718d0c5a6666c4ed1d01aff3b",
+      "engine": "coraza-v3.8.1",
+      "mode": "enforce",
+      "rules": 1,
+      "exceptions": 0,
+      "specDigest": "15dc0a1b5b0bf7b30602cbbc0eb001b2ab83a9ccc89f014e9c7a7119ff12ba37",
+      "policy": {
+        "version": "coraza-typed-v1",
+        "mode": "enforce",
+        "rules": [
+          {
+            "id": 1001,
+            "phase": 2,
+            "variable": "ARGS",
+            "operator": "detectSQLi"
+          }
+        ],
+        "maxRequestBytes": 65536,
+        "maxResponseBytes": 65536,
+        "maxHeaderBytes": 8192,
+        "maxConcurrent": 4,
+        "timeoutMillis": 1000
+      }
+    }
+  },
+  "execute": {
+    "operation": "http.waf",
+    "service": "native-protected-http",
+    "planId": "36338cdf243c5f87600ea7b258a43796a99cec4e448bf92e",
+    "id": "219fcb82c399d33a1d54f149d17d7a6320f2b547ae42926f",
+    "actor": "actor-c9136c1a12009f08f4058d22",
+    "digest": "0a34e2c34f3a51578efbff3958443e31160a8fe1207301e2cf07de54f83417a7",
+    "status": "succeeded",
+    "version": 2,
+    "at": "2026-11-17T12:46:41.32498285Z"
+  },
+  "receipt": {
+    "operation": "http.waf",
+    "service": "native-protected-http",
+    "planId": "36338cdf243c5f87600ea7b258a43796a99cec4e448bf92e",
+    "id": "219fcb82c399d33a1d54f149d17d7a6320f2b547ae42926f",
+    "actor": "actor-c9136c1a12009f08f4058d22",
+    "digest": "0a34e2c34f3a51578efbff3958443e31160a8fe1207301e2cf07de54f83417a7",
+    "status": "succeeded",
+    "version": 2,
+    "at": "2026-11-17T12:46:41.32498285Z"
+  },
+  "viewAfter": {
+    "service": "native-protected-http",
+    "version": 2,
+    "enabled": true,
+    "status": "active",
+    "digest": "b49953212efd626d919702f6f3380f9e9a4242d718d0c5a6666c4ed1d01aff3b",
+    "engine": "coraza-v3.8.1",
+    "revision": 2,
+    "restartLocked": false,
+    "ledgerRemaining": 15,
+    "historyLimit": 8,
+    "versions": [
+      {
+        "revision": 2,
+        "digest": "b49953212efd626d919702f6f3380f9e9a4242d718d0c5a6666c4ed1d01aff3b",
+        "specDigest": "15dc0a1b5b0bf7b30602cbbc0eb001b2ab83a9ccc89f014e9c7a7119ff12ba37",
+        "policy": {
+          "version": "coraza-typed-v1",
+          "mode": "enforce",
+          "rules": [
+            {
+              "id": 1001,
+              "phase": 2,
+              "variable": "ARGS",
+              "operator": "detectSQLi"
+            }
+          ],
+          "maxRequestBytes": 65536,
+          "maxResponseBytes": 65536,
+          "maxHeaderBytes": 8192,
+          "maxConcurrent": 4,
+          "timeoutMillis": 1000
+        }
+      }
+    ],
+    "requests": 2,
+    "blocked": 1,
+    "last": {
+      "digest": "b49953212efd626d919702f6f3380f9e9a4242d718d0c5a6666c4ed1d01aff3b",
+      "mode": "enforce",
+      "blocked": true,
+      "matches": [
+        {
+          "ruleID": 1001,
+          "phase": 2
+        }
+      ]
+    }
+  },
+  "observed": {
+    "benignHTTP": 200,
+    "sqliHTTP": 403,
+    "upstreamCalls": 1,
+    "trustedTLS": true,
+    "formalCLI": true
+  }
+}

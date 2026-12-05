@@ -26,6 +26,22 @@ type ddnsReceipt struct {
 
 func recordsFor(c DDNSConfig) ddnsRecords { return ddnsRecords{c.Domain, c.IPv4, c.IPv6, c.TTL} }
 
+// An independent provider may spell the same AAAA address differently. Reuse
+// the configured record's IPv6 rules; no other field or receipt is normalized.
+func ddnsReadbackMatches(actual ddnsRecords, configured DDNSConfig) bool {
+	expected := recordsFor(configured)
+	if actual.IPv6 != expected.IPv6 && actual.IPv6 != "" && expected.IPv6 != "" {
+		sample := configured
+		sample.IPv6 = actual.IPv6
+		canonical, err := canonicalDDNS(sample)
+		if err != nil {
+			return false
+		}
+		actual.IPv6 = canonical.IPv6
+	}
+	return actual == expected
+}
+
 type ddnsWire struct {
 	client    *http.Client
 	base      string
@@ -98,7 +114,7 @@ func (w *ddnsWire) verify(ctx context.Context, c DDNSConfig, j Job) (string, str
 		return "unknown", "ddns_receipt_unknown"
 	}
 	var actual ddnsRecords
-	if w.request(ctx, "GET", "/records/"+url.PathEscape(c.Domain), nil, "", &actual) != nil || actual != recordsFor(c) {
+	if w.request(ctx, "GET", "/records/"+url.PathEscape(c.Domain), nil, "", &actual) != nil || !ddnsReadbackMatches(actual, c) {
 		return "unknown", "ddns_receipt_unknown"
 	}
 	return "succeeded", ""

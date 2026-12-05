@@ -1,0 +1,644 @@
+<script setup lang="ts">
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  nextTick,
+  ref,
+  shallowRef,
+  watch,
+} from "vue";
+import ApprovalReview from "./ApprovalReview.vue";
+import type { Locale } from "./preferences";
+import { localAIText } from "./local-ai-locales";
+import { localAISuggestionText } from "./local-ai-service-suggestion-locales";
+import {
+  localAIStopSuggestion,
+  localAIStopSuggestionQuestion,
+} from "./local-ai-service-suggestion";
+import type { ServiceIntent } from "./assistant-operation-model";
+import {
+  decodeLocalAICapability,
+  LOOPBACK_AI_ID,
+  decodeLocalAIReview,
+  decodeLocalAIStatus,
+  decodeLocalAIResult,
+  validLocalAIQuestion,
+  type LocalAIContext,
+  type LocalAIReview,
+  type LocalAIStatus,
+  type LocalAICapability,
+} from "./local-ai-model";
+import type { localAIRequest } from "./local-ai-api";
+const props = defineProps<{
+  active: boolean;
+  context: LocalAIContext | null;
+  navigationKey: string;
+  locale: Locale;
+  services: readonly { name: string }[];
+  request: typeof localAIRequest;
+  current: () => LocalAIContext | null;
+  liveActive: () => boolean;
+}>();
+const emit = defineEmits<{
+  pending: [boolean];
+  ready: [boolean];
+  unauthorized: [];
+  suggest: [intent: ServiceIntent, context: LocalAIContext];
+}>();
+const t = computed(() => localAIText[props.locale]);
+const suggestionText = computed(() => localAISuggestionText[props.locale]);
+const capability = shallowRef<LocalAICapability | null>(null),
+  review = shallowRef<LocalAIReview | null>(null);
+const approvedInput = ref("");
+const wantsSuggestion = ref(false);
+let reviewSuggestion: string | null = null;
+const selected = ref<string[]>([]),
+  output = ref(""),
+  notice = ref(""),
+  pending = ref(0);
+type Flow = {
+  context: LocalAIContext;
+  planId: string;
+  modelId: string;
+  key: string;
+  jobId: string;
+  status: LocalAIStatus | null;
+  unknown: boolean;
+  dispatched: boolean;
+  retired: boolean;
+  readAttempted: boolean;
+  suggestionTarget: string | null;
+  suggestionUsed: boolean;
+};
+const flow = shallowRef<Flow | null>(null);
+let reviewContext: LocalAIContext | null = null;
+let epoch = 0,
+  draft = 0,
+  disposed = false,
+  timer: ReturnType<typeof setTimeout> | undefined,
+  polls = 0;
+const same = (
+  a: LocalAIContext | null,
+  b: LocalAIContext | null,
+  full = true,
+) =>
+  !!a &&
+  !!b &&
+  a.session === b.session &&
+  a.owner === b.owner &&
+  a.identityVersion === b.identityVersion &&
+  (!full || a.configVersion === b.configVersion);
+const valid = (c: LocalAIContext, e: number) =>
+  !disposed &&
+  e === epoch &&
+  props.active &&
+  props.liveActive() &&
+  same(c, props.current());
+const authority = (c: LocalAIContext) =>
+  !disposed && same(c, props.current(), false);
+const suggestion = computed(() => {
+  const f = flow.value;
+  return f &&
+    f.status?.status === "succeeded" &&
+    !f.retired &&
+    !f.suggestionUsed &&
+    valid(f.context, epoch) &&
+    Date.parse(f.status.expires) > Date.now()
+    ? localAIStopSuggestion(output.value, f.suggestionTarget)
+    : null;
+});
+function reviewSuggestionFromAnswer() {
+  const f = flow.value;
+  const next = suggestion.value;
+  if (
+    !f ||
+    !next ||
+    !valid(f.context, epoch) ||
+    f.suggestionUsed ||
+    Date.parse(f.status?.expires ?? "") <= Date.now()
+  )
+    return;
+  f.suggestionUsed = true;
+  publish(f);
+  emit("suggest", next, { ...f.context });
+}
+const ready = computed(
+  () =>
+    props.active &&
+    !!props.context &&
+    capability.value?.available === true &&
+    !pending.value &&
+    !flow.value,
+);
+watch(ready, (v) => emit("ready", v), { immediate: true });
+watch(pending, (v) => emit("pending", v > 0));
+const terminal = (f: Flow) =>
+  !!f.status &&
+  ["succeeded", "failed", "cancelled"].includes(f.status.status) &&
+  !f.unknown;
+function stopPoll() {
+  if (timer !== undefined) clearTimeout(timer);
+  timer = undefined;
+}
+// Resolve ownership by tuple, not object identity: shallow publication copies metadata.
+function owned(f: Flow) {
+  return (
+    flow.value?.key === f.key && same(flow.value.context, f.context, false)
+  );
+}
+function publish(f: Flow) {
+  if (owned(f)) flow.value = { ...f };
+}
+async function call(
+  action: Parameters<typeof localAIRequest>[0],
+  body: unknown,
+  c: LocalAIContext,
+  dispatch?: () => void,
+) {
+  pending.value++;
+  try {
+    return await props.request(action, body, c, undefined, dispatch);
+  } finally {
+    pending.value--;
+  }
+}
+function error(c: LocalAIContext, e: number, err: unknown) {
+  if (!valid(c, e)) return;
+  notice.value = t.value.requestFailed;
+  if (
+    err &&
+    typeof err === "object" &&
+    (("status" in err && err.status === 401) ||
+      ("code" in err && err.code === "unauthorized"))
+  )
+    emit("unauthorized");
+}
+async function discard(r: LocalAIReview, c: LocalAIContext) {
+  if (!authority(c)) return;
+  try {
+    await call("review-cancel", { planId: r.id }, c);
+  } catch {
+    /* A discarded review is not a cancellation receipt for an admitted job. */
+  }
+}
+let focusEpoch = 0;
+function focusEvent(event: FocusEvent) {
+  if (event.target !== document.body) focusEpoch++;
+}
+function focusLease() {
+  return {
+    focusEpoch,
+    epoch,
+    context: props.context,
+    owned: !!document
+      .getElementById("local-ai-review")
+      ?.contains(document.activeElement),
+  };
+}
+async function restoreFocus(lease: ReturnType<typeof focusLease>) {
+  await nextTick();
+  if (
+    lease.owned &&
+    lease.focusEpoch === focusEpoch &&
+    lease.context &&
+    valid(lease.context, lease.epoch) &&
+    document.activeElement === document.body
+  )
+    document.getElementById("local-ai-heading")?.focus();
+}
+function cancelReview() {
+  const lease = focusLease();
+  invalidateDraft();
+  void restoreFocus(lease);
+}
+onMounted(() => document.addEventListener("focusin", focusEvent));
+function invalidateDraft() {
+  draft++;
+  const r = review.value,
+    c = reviewContext;
+  review.value = null;
+  reviewContext = null;
+  reviewSuggestion = null;
+  if (r && c) void discard(r, { ...c });
+}
+async function availability() {
+  const c = props.context;
+  if (!c || !props.active || pending.value) return;
+  const e = epoch;
+  try {
+    const v = decodeLocalAICapability(await call("descriptor", undefined, c));
+    if (valid(c, e)) capability.value = v;
+  } catch (err) {
+    error(c, e, err);
+  }
+}
+async function prepare(question: string) {
+  if (!ready.value) {
+    notice.value = flow.value ? t.value.busy : t.value.unavailable;
+    return;
+  }
+  const c = props.context!;
+  const target =
+    wantsSuggestion.value && selected.value.length === 1
+      ? (selected.value[0] ?? null)
+      : null;
+  if (target) question = localAIStopSuggestionQuestion(question, target) ?? "";
+  if (!validLocalAIQuestion(question)) {
+    notice.value = t.value.questionInvalid;
+    return;
+  }
+  invalidateDraft();
+  const d = draft,
+    e = epoch,
+    names = [...selected.value].sort(),
+    modelId = capability.value?.model?.ID;
+  notice.value = "";
+  try {
+    const r = decodeLocalAIReview(
+      await call("preview", { question, serviceNames: names }, c),
+      modelId,
+    );
+    if (!valid(c, e) || d !== draft) {
+      void discard(r, c);
+      return;
+    }
+    if (
+      r.question !== question ||
+      r.version !== c.configVersion ||
+      r.identityVersion !== c.identityVersion ||
+      JSON.stringify(r.evidence.map((x) => x.name)) !== JSON.stringify(names)
+    ) {
+      void discard(r, c);
+      notice.value = t.value.reviewStale;
+      return;
+    }
+    reviewContext = { ...c };
+    reviewSuggestion =
+      target && r.evidence.length === 1 && r.evidence[0]?.state === "running"
+        ? target
+        : null;
+    review.value = r;
+  } catch (err) {
+    error(c, e, err);
+  }
+}
+function choose(name: string, event: Event) {
+  const checked = (event.target as HTMLInputElement).checked;
+  if (flow.value || pending.value) return;
+  const next = checked
+    ? [...selected.value, name]
+    : selected.value.filter((n) => n !== name);
+  if (next.length > 8) {
+    notice.value = t.value.selectionLimit;
+    return;
+  }
+  selected.value = next;
+  wantsSuggestion.value = false;
+  invalidateDraft();
+}
+async function result(f: Flow, automatic = false) {
+  if (!owned(f) || f.retired || !valid(f.context, epoch) || pending.value)
+    return;
+  if (automatic && f.readAttempted) return;
+  f.readAttempted = true;
+  publish(f);
+  const e = epoch;
+  try {
+    const r = decodeLocalAIResult(
+      await call("result", { jobId: f.jobId }, f.context),
+      f.modelId,
+    );
+    if (r.jobId !== f.jobId) throw Error("invalid_response");
+    if (!owned(f) || !valid(f.context, e) || f.retired) return;
+    f.status = r;
+    f.unknown = false;
+    publish(f);
+    output.value = r.status === "succeeded" ? r.text! : "";
+  } catch (err) {
+    error(f.context, e, err);
+  }
+}
+function schedule(f: Flow) {
+  stopPoll();
+  if (
+    !owned(f) ||
+    !valid(f.context, epoch) ||
+    f.retired ||
+    terminal(f) ||
+    polls >= 120
+  )
+    return;
+  timer = setTimeout(() => {
+    polls++;
+    void check();
+  }, 1000);
+}
+async function check() {
+  const f = flow.value;
+  if (!f?.jobId || pending.value || !authority(f.context)) return;
+  const e = epoch;
+  try {
+    const s = decodeLocalAIStatus(
+      await call("status", { jobId: f.jobId }, f.context),
+    );
+    if (s.jobId !== f.jobId) throw Error("invalid_response");
+    if (!owned(f) || !authority(f.context)) return;
+    f.status = s;
+    f.unknown = false;
+    publish(f);
+    if (valid(f.context, e) && !f.retired && s.status === "succeeded")
+      await result(f, true);
+    else schedule(f);
+  } catch (err) {
+    if (owned(f)) {
+      f.unknown = true;
+      publish(f);
+    }
+    error(f.context, e, err);
+  }
+}
+async function cancel(f = flow.value) {
+  if (!f?.jobId || !authority(f.context)) return;
+  stopPoll();
+  const e = epoch;
+  try {
+    const s = decodeLocalAIStatus(
+      await call("cancel", { jobId: f.jobId }, f.context, () => {
+        if (!authority(f.context)) throw Error("stale");
+      }),
+    );
+    if (s.jobId !== f.jobId) throw Error("invalid_response");
+    if (!owned(f) || !authority(f.context)) return;
+    f.status = s;
+    f.unknown = false;
+    publish(f);
+    if (valid(f.context, e)) schedule(f);
+  } catch (err) {
+    if (owned(f)) {
+      f.unknown = true;
+      publish(f);
+    }
+    if (valid(f.context, e)) notice.value = t.value.cancelUnknown;
+    error(f.context, e, err);
+  }
+}
+async function execute(recover = false) {
+  if (pending.value) return;
+  let f = flow.value;
+  const c = props.context,
+    e = epoch;
+  if (!c || !valid(c, e)) return;
+  if (recover) {
+    if (!f || !same(f.context, c) || !f.unknown) return;
+  } else {
+    const r = review.value;
+    if (f || !r || !capability.value?.available) return;
+    if (
+      r.version !== c.configVersion ||
+      r.identityVersion !== c.identityVersion
+    )
+      return;
+    f = {
+      context: { ...c },
+      planId: r.id,
+      modelId: r.modelId,
+      key: crypto.randomUUID().replaceAll("-", ""),
+      jobId: "",
+      status: null,
+      unknown: false,
+      dispatched: false,
+      retired: false,
+      readAttempted: false,
+      suggestionTarget: reviewSuggestion,
+      suggestionUsed: false,
+    };
+    const lease = focusLease();
+    approvedInput.value = r.inputText;
+    flow.value = f;
+    review.value = null;
+    void restoreFocus(lease);
+    reviewContext = null;
+    reviewSuggestion = null;
+    draft++;
+    output.value = "";
+    polls = 0;
+  }
+  const original = f!;
+  try {
+    const s = decodeLocalAIStatus(
+      await call(
+        "execute",
+        { planId: original.planId, key: original.key, confirm: true },
+        original.context,
+        () => {
+          if (!valid(original.context, e) || !owned(original))
+            throw Error("stale");
+          original.dispatched = true;
+          publish(original);
+        },
+      ),
+    );
+    if (!owned(original) || !authority(original.context)) return;
+    original.jobId = s.jobId;
+    original.status = s;
+    original.unknown = false;
+    original.retired ||= !valid(original.context, e);
+    publish(original);
+    if (original.retired) {
+      void cancel(original);
+      return;
+    }
+    if (s.status === "succeeded") await result(original, true);
+    else schedule(original);
+  } catch (err) {
+    if (owned(original)) {
+      if (original.dispatched) {
+        original.unknown = true;
+        publish(original);
+      } else {
+        flow.value = null;
+        approvedInput.value = "";
+      }
+    }
+    error(original.context, e, err);
+  }
+}
+function clear() {
+  const f = flow.value;
+  if (f && terminal(f) && !pending.value) {
+    flow.value = null;
+    approvedInput.value = "";
+    output.value = "";
+    notice.value = "";
+  }
+}
+function retire() {
+  epoch++;
+  stopPoll();
+  invalidateDraft();
+  selected.value = [];
+  wantsSuggestion.value = false;
+  approvedInput.value = "";
+  output.value = "";
+  capability.value = null;
+  notice.value = "";
+  const f = flow.value;
+  if (f) {
+    f.retired = true;
+    publish(f);
+    if (f.jobId) void cancel(f);
+  }
+}
+watch(
+  () => [
+    props.active,
+    props.navigationKey,
+    props.context?.session,
+    props.context?.owner,
+    props.context?.identityVersion,
+    props.context?.configVersion,
+  ],
+  () => {
+    retire();
+    if (flow.value && !same(flow.value.context, props.context, false))
+      flow.value = null;
+    if (props.active) void availability();
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  document.removeEventListener("focusin", focusEvent);
+  retire();
+  disposed = true;
+  emit("pending", false);
+  emit("ready", false);
+});
+defineExpose({ prepare, invalidateDraft });
+</script>
+<template>
+  <section
+    v-show="active"
+    class="local-ai-conversation"
+    aria-labelledby="local-ai-heading"
+  >
+    <h3 id="local-ai-heading" tabindex="-1">{{ t.title }}</h3>
+    <p class="muted">{{ t.boundary }}</p>
+    <p v-if="!context">{{ t.owner }}</p>
+    <p v-else-if="capability && !capability.available">{{ t.unavailable }}</p>
+    <button
+      v-if="!capability"
+      :disabled="!!pending || !context"
+      @click="availability"
+    >
+      {{ t.availability }}
+    </button>
+    <fieldset v-if="capability?.available" :disabled="!!pending || !!flow">
+      <legend>{{ t.evidence }}</legend>
+      <p class="muted">{{ t.evidenceHelp }}</p>
+      <label v-for="service in services" :key="service.name"
+        ><input
+          type="checkbox"
+          :checked="selected.includes(service.name)"
+          @change="choose(service.name, $event)"
+        />{{ service.name }}</label
+      >
+      <label v-if="selected.length === 1">
+        <input
+          id="local-ai-opt-in-service-suggestion"
+          v-model="wantsSuggestion"
+          type="checkbox"
+          @change="invalidateDraft"
+        />
+        {{ suggestionText[0] }}
+      </label>
+    </fieldset>
+    <ApprovalReview
+      v-if="review"
+      :locale="locale"
+      :busy="!!pending"
+      :uncertain="false"
+      :expires="review.expires"
+      :version="review.version"
+      :identity-version="review.identityVersion"
+      review-id="local-ai-review"
+      :execute-label="t.run"
+      @execute="execute()"
+      @cancel="cancelReview"
+      ><template #impact
+        ><p>
+          {{
+            t.limits.replace(
+              "{tokens}",
+              String(capability?.model?.MaxGeneratedTokens ?? 128),
+            )
+          }}
+        </p>
+        <p v-if="capability?.model?.ID === LOOPBACK_AI_ID">
+          {{ capability.model.Model }}: {{ t.loopbackNotice }}
+        </p>
+        <p v-else>{{ t.network }}</p>
+        <p>{{ t.budget }}: {{ review.budget.remaining }}</p></template
+      ><template #diff
+        ><h4>{{ t.input }}</h4>
+        <pre>{{ review.inputText }}</pre>
+      </template></ApprovalReview
+    >
+    <p v-if="notice" role="status">{{ notice }}</p>
+    <section v-if="flow">
+      <section v-if="approvedInput" aria-labelledby="local-ai-original-input">
+        <h4 id="local-ai-original-input">{{ t.originalInput }}</h4>
+        <pre>{{ approvedInput }}</pre>
+      </section>
+      <p role="status">
+        {{
+          flow.unknown
+            ? t.unknown
+            : flow.status
+              ? t[flow.status.status]
+              : t.pending
+        }}
+      </p>
+      <p v-if="flow.retired" class="muted">{{ t.resultCleared }}</p>
+      <template v-if="flow.unknown && !flow.jobId"
+        ><p>{{ t.recoverHelp }}</p>
+        <button
+          id="local-ai-recover"
+          :disabled="!!pending || !same(flow.context, context)"
+          @click="execute(true)"
+        >
+          {{ t.recover }}
+        </button></template
+      >
+      <template v-if="flow.jobId"
+        ><button id="local-ai-check" :disabled="!!pending" @click="check">
+          {{ t.check }}</button
+        ><button :disabled="!!pending" @click="cancel()">{{ t.cancel }}</button
+        ><button
+          v-if="flow.status?.status === 'succeeded' && !flow.retired"
+          :disabled="!!pending"
+          @click="result(flow)"
+        >
+          {{ t.read }}
+        </button></template
+      >
+      <button v-if="terminal(flow)" :disabled="!!pending" @click="clear">
+        {{ t.clear }}
+      </button>
+    </section>
+    <section v-if="output" aria-labelledby="local-ai-answer">
+      <h4 id="local-ai-answer">{{ t.result }}</h4>
+      <pre>{{ output }}</pre>
+      <p class="muted">{{ t.finish }}</p>
+      <button
+        v-if="suggestion"
+        id="local-ai-review-service-suggestion"
+        type="button"
+        :disabled="!!pending"
+        @click="reviewSuggestionFromAnswer"
+      >
+        {{ suggestionText[1] }}: <bdi>{{ suggestion.name }}</bdi>
+      </button>
+    </section>
+  </section>
+</template>

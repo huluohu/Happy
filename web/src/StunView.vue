@@ -172,6 +172,7 @@ function fresh(s?: Spec, copy = false) {
           name: copy ? "" : s.name,
           enabled: copy ? false : s.enabled,
           ...s.stun,
+          transport: s.stun.transport ?? "udp",
         }
       : stunDraft(),
   );
@@ -224,6 +225,7 @@ async function prepare(s?: Spec) {
       p.after.stun?.server !== spec.stun?.server ||
       p.after.stun?.timeoutMs !== spec.stun?.timeoutMs ||
       p.after.stun?.attempts !== spec.stun?.attempts ||
+      p.after.stun?.transport !== spec.stun?.transport ||
       p.after.enabled !== spec.enabled
     )
       throw new Error("approval_binding");
@@ -505,7 +507,9 @@ onUnmounted(() => {
         <div>
           <strong>{{ s.name }}</strong>
           <p class="technical-wrap">
-            {{ s.stun?.server }} · {{ s.stun?.timeoutMs }} ms ·
+            {{ s.stun?.server }} ·
+            {{ s.stun?.transport === "tcp" ? "TCP" : "UDP" }} ·
+            {{ s.stun?.timeoutMs }} ms ·
             {{ s.stun?.attempts }}
           </p>
           <p>{{ t(s.enabled ? "stun_configured" : "stunDisabled") }}</p>
@@ -563,6 +567,19 @@ onUnmounted(() => {
               />
             </div>
             <div>
+              <label for="stun-transport">{{ t("protocol") }}</label>
+              <select
+                id="stun-transport"
+                v-model="draft.transport"
+                :aria-invalid="field === 'transport'"
+                :aria-describedby="described('transport')"
+                @change="draft.transport === 'tcp' && (draft.attempts = 1)"
+              >
+                <option value="udp">UDP</option>
+                <option value="tcp">TCP</option>
+              </select>
+            </div>
+            <div>
               <label for="stun-timeoutMs">{{ t("stunTimeoutLabel") }}</label
               ><input
                 id="stun-timeoutMs"
@@ -580,6 +597,7 @@ onUnmounted(() => {
               ><input
                 id="stun-attempts"
                 v-model.number="draft.attempts"
+                :readonly="draft.transport === 'tcp'"
                 type="number"
                 min="1"
                 max="3"
@@ -641,7 +659,8 @@ onUnmounted(() => {
             job.status === 'succeeded' && job.stun?.scope === 'loopback-only'
           "
           ><p class="technical-wrap">
-            {{ t("stunServer") }}: {{ job.stun.server }}
+            {{ t("stunServer") }}: {{ job.stun.server }} ·
+            {{ job.stun.transport === "tcp" ? "TCP" : "UDP" }}
           </p>
           <p class="technical-wrap">
             {{ t("stunMapped") }}: {{ job.stun.mapped }}

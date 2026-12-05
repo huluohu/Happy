@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"happy.local/happy/internal/testfixture"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -356,5 +357,66 @@ func TestDDNSFixtureReceiptFitsWhenAnotherConfigSnapshotDoesNot(t *testing.T) {
 	defer restored.Close()
 	if restored.state.WriteBlocked || restored.state.Jobs[len(restored.state.Jobs)-1].Status != "succeeded" {
 		t.Fatal("receipt store not recoverable")
+	}
+}
+
+func TestDDNSFixtureAAAAReadbackComparesCanonicalAddressIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*ddnsRecords)
+		want   string
+	}{
+		{"expanded uppercase equivalent", func(r *ddnsRecords) { r.IPv6 = "2001:0DB8:0000:0000:0000:0000:0000:0008" }, "succeeded"},
+		{"different valid address", func(r *ddnsRecords) { r.IPv6 = "2001:db8::9" }, "unknown"},
+		{"missing AAAA", func(r *ddnsRecords) { r.IPv6 = "" }, "unknown"},
+		{"different TTL", func(r *ddnsRecords) { r.TTL++ }, "unknown"},
+		{"different domain", func(r *ddnsRecords) { r.Domain = "different.example.test" }, "unknown"},
+		{"different A", func(r *ddnsRecords) { r.IPv4 = "192.0.2.9" }, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := testfixture.NewDDNSProvider()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/happy-ddns-fixture/v1/records/") {
+					provider.ServeHTTP(w, r)
+					return
+				}
+				recorded := httptest.NewRecorder()
+				provider.ServeHTTP(recorded, r)
+				if recorded.Code != http.StatusOK {
+					w.WriteHeader(recorded.Code)
+					return
+				}
+				var records ddnsRecords
+				if json.Unmarshal(recorded.Body.Bytes(), &records) != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				tc.change(&records)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(records)
+			}))
+			t.Cleanup(server.Close)
+			g := openTest(t)
+			p, err := g.Preview(owner, fixtureSpec(strings.TrimPrefix(server.URL, "http://")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = g.Execute(owner, p.ID, "save-fixture"); err != nil {
+				t.Fatal(err)
+			}
+			p, err = g.PreviewDDNSFixture(owner, "fixture-dns")
+			if err != nil || provider.Calls() != 0 {
+				t.Fatalf("preview did not remain passive: %v", err)
+			}
+			j, err := g.Execute(owner, p.ID, "once")
+			if err != nil || j.Status != tc.want {
+				t.Fatalf("got %q want %q: %v", j.Status, tc.want, err)
+			}
+			originalID := j.ID
+			j, err = g.VerifyDDNSFixture(owner, originalID)
+			if err != nil || j.ID != originalID || j.Status != tc.want || provider.Posts() != 1 {
+				t.Fatalf("readback changed receipt identity/outcome or repeated update: %v", err)
+			}
+		})
 	}
 }

@@ -112,7 +112,7 @@ func (g *Gateway) sharedTLSMaterialLocked(p signerReferencePublication, expected
 		if s.Listen != p.Listen {
 			continue
 		}
-		if s.Kind != "http" {
+		if !isHTTPService(s) {
 			return bad()
 		}
 		host, _, e := net.SplitHostPort(s.HTTPHost)

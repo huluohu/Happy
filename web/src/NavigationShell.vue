@@ -10,6 +10,7 @@ import {
 } from "vue";
 import {
   destinations,
+  ownerManagementDestination,
   groups,
   readNavigation,
   revealGroup,
@@ -25,6 +26,7 @@ const props = defineProps<{
   locale: Locale;
   logo: string;
   canManageAccounts: boolean;
+  canManageMCPGrants?: boolean;
 }>();
 const emit = defineEmits<{
   collapsed: [value: boolean];
@@ -43,9 +45,19 @@ const narrow = ref(false),
   aside = ref<HTMLElement>(),
   scrollArea = ref<HTMLElement>(),
   trigger = ref<HTMLButtonElement>();
-const activeGroup = computed(
-  () => destinations.find((d) => d.id === props.route)?.group,
+const visibleDestinations = computed(() =>
+  destinations.filter(
+    (d) =>
+      (!ownerManagementDestination(d.id) || props.canManageAccounts) &&
+      (d.id !== "mcp" || props.canManageMCPGrants === true),
+  ),
 );
+const activeGroup = computed(
+  () => visibleDestinations.value.find((d) => d.id === props.route)?.group,
+);
+const pinned = (group: GroupId) => !rail.value && activeGroup.value === group;
+const expanded = (group: GroupId) =>
+  !rail.value && (pinned(group) || prefs.expanded.includes(group));
 const rail = computed(() => prefs.collapsed && !narrow.value);
 watch(
   prefs,
@@ -62,9 +74,15 @@ watch(
 watch(
   () => [props.route, rail.value],
   () => {
-    prefs.expanded = revealGroup(prefs.expanded, props.route);
     close(false);
     revealCurrent();
+  },
+  { immediate: true },
+);
+watch(
+  activeGroup,
+  (group) => {
+    if (group) prefs.expanded = revealGroup(prefs.expanded, props.route);
   },
   { immediate: true },
 );
@@ -91,6 +109,7 @@ function toggle(group: GroupId) {
     if (!prefs.expanded.includes(group)) prefs.expanded.push(group);
     return;
   }
+  if (pinned(group)) return;
   prefs.expanded = prefs.expanded.includes(group)
     ? prefs.expanded.filter((g) => g !== group)
     : [...prefs.expanded, group];
@@ -235,7 +254,12 @@ onUnmounted(() => {
           class="navigation-group-toggle"
           :class="{ 'active-group': rail && activeGroup === group.id }"
           :aria-label="t(group.label)"
-          :aria-expanded="!rail && prefs.expanded.includes(group.id)"
+          :aria-expanded="expanded(group.id)"
+          :aria-disabled="pinned(group.id) ? 'true' : undefined"
+          :aria-description="
+            pinned(group.id) ? t('navCurrentGroup') : undefined
+          "
+          :title="pinned(group.id) ? t('navCurrentGroup') : undefined"
           :aria-controls="'nav-group-' + group.id"
           @click="toggle(group.id)"
         >
@@ -246,17 +270,14 @@ onUnmounted(() => {
             v-if="!rail"
             name="chevron"
             class="navigation-chevron"
-            :class="{ 'is-expanded': prefs.expanded.includes(group.id) }"
+            :class="{ 'is-expanded': expanded(group.id) }"
           /><span v-if="rail" class="navigation-tooltip">{{
             t(group.label)
           }}</span>
         </button>
-        <ul
-          :id="'nav-group-' + group.id"
-          v-show="!rail && prefs.expanded.includes(group.id)"
-        >
+        <ul :id="'nav-group-' + group.id" v-show="expanded(group.id)">
           <li
-            v-for="destination in destinations.filter(
+            v-for="destination in visibleDestinations.filter(
               (d) => d.group === group.id,
             )"
             :key="destination.id"
@@ -270,9 +291,9 @@ onUnmounted(() => {
                 close();
               "
             >
-              <NavigationIcon :name="destination.icon" /><span>{{
-                t(destination.label)
-              }}</span
+              <NavigationIcon :name="destination.icon" /><span
+                class="navigation-label"
+                >{{ t(destination.label) }}</span
               ><span
                 v-if="destination.module"
                 class="navigation-module"

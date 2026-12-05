@@ -9,6 +9,8 @@ const props = defineProps<{
   version: number;
   identityVersion?: number;
   reviewId?: string;
+  executeLabel?: string;
+  intent?: "danger";
 }>();
 defineEmits<{ execute: []; cancel: [] }>();
 const t = (key: keyof typeof messages.en) => messages[props.locale][key];
@@ -39,8 +41,12 @@ const date = (value: string) =>
     <div v-else class="actions">
       <button :disabled="busy" @click="$emit('cancel')">
         {{ t("cancel") }}</button
-      ><button class="primary" :disabled="busy" @click="$emit('execute')">
-        {{ busy ? t("pending") : t("execute") }}
+      ><button
+        :class="intent === 'danger' ? 'danger' : 'primary'"
+        :disabled="busy"
+        @click="$emit('execute')"
+      >
+        {{ busy ? t("pending") : (executeLabel ?? t("execute")) }}
       </button>
     </div>
   </section>

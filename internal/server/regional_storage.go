@@ -1,0 +1,587 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"happy.local/happy/internal/cloudstorage"
+	"happy.local/happy/internal/core"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+const regionalPrefix = "/api/cloud-storage/"
+
+type regionalStorageProvider interface {
+	Status(string) cloudstorage.BrowserStatus
+	Begin(string) (cloudstorage.BrowserStart, error)
+	Complete(context.Context, string, string, string) error
+	List(context.Context, string) (cloudstorage.Catalog, error)
+	Download(context.Context, string, string) (cloudstorage.Download, error)
+	Disconnect(string)
+}
+
+// ConfigureRegionalStorage is called before the management listener serves.
+// App secrets stay on the local server. No network calls are made at startup.
+func (s *Server) ConfigureRegionalStorage(provider, id, secret, folder string, audited ...http.RoundTripper) error {
+	if !s.requireTLS {
+		return cloudstorage.ErrInvalid
+	}
+	cb := s.origin + regionalPrefix + provider + "/oauth/callback"
+	var c *cloudstorage.BrowserConnection
+	var e error
+	switch provider {
+	case "google":
+		c, e = cloudstorage.NewGoogleBrowser(id, secret, cb, folder, audited...)
+	case "dropbox":
+		c, e = cloudstorage.NewDropboxBrowser(id, secret, cb, folder, audited...)
+	case "baidu":
+		c, e = cloudstorage.NewBaiduBrowser(id, secret, cb, folder, audited...)
+	default:
+		return cloudstorage.ErrInvalid
+	}
+	if e != nil {
+		return e
+	}
+	if s.regionalStorage == nil {
+		s.regionalStorage = map[string]regionalStorageProvider{}
+	}
+	s.regionalStorage[provider] = c
+	return nil
+}
+
+type regionalAlipanQRProvider interface {
+	BeginAlipanQR(context.Context, string) (cloudstorage.BrowserStart, error)
+	PollAlipanQR(context.Context, string, string) (string, error)
+}
+
+type regionalBaiduDirectoryProvider interface {
+	FinishDirectory(context.Context, string) error
+}
+
+func (s *Server) ConfigureRegionalBaiduDirectory(id, secret, folder, callback string, transport ...http.RoundTripper) error {
+	u, e := url.Parse(s.origin)
+	cb, cbErr := url.Parse(callback)
+	if e != nil || cbErr != nil || !s.requireTLS || (u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") || u.Port() == cb.Port() ||
+		s.gateway.AuthenticationMode() != "local-account" {
+		return cloudstorage.ErrInvalid
+	}
+	c, e := cloudstorage.NewBaiduDirectoryBrowser(id, secret, callback, folder, transport...)
+	if e != nil {
+		return e
+	}
+	if s.regionalStorage == nil {
+		s.regionalStorage = map[string]regionalStorageProvider{}
+	}
+	s.regionalStorage["baidu"] = c
+	return nil
+}
+
+type regionalArchiveProvider interface {
+	Export(context.Context, string, []cloudstorage.Entry) (cloudstorage.BrowserArchive, error)
+}
+
+type regionalGoogleDocumentSource interface {
+	GoogleDocument(context.Context, string, string, string, string, string) (cloudstorage.Download, error)
+}
+
+type regionalPickerProvider interface {
+	PickerTicket(string, string) (cloudstorage.GooglePickerInitialization, error)
+	PickerApply(context.Context, string, string, []string) error
+}
+
+func (s *Server) ConfigureRegionalGooglePicker(id, secret, folder, project, apiKey string, audited ...http.RoundTripper) error {
+	if !s.requireTLS {
+		return cloudstorage.ErrInvalid
+	}
+	c, e := cloudstorage.NewGooglePickerBrowser(id, secret, s.origin+regionalPrefix+"google/oauth/callback", folder, project, apiKey, audited...)
+	if e != nil {
+		return e
+	}
+	if s.regionalStorage == nil {
+		s.regionalStorage = map[string]regionalStorageProvider{}
+	}
+	s.regionalStorage["google"] = c
+	return nil
+}
+
+func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
+	if !s.requireTLS || r.TLS == nil {
+		problem(w, 403, "tls_required")
+		return
+	}
+	if r.URL.RawPath != "" || r.URL.ForceQuery {
+		problem(w, 400, "invalid_input")
+		return
+	}
+	name := strings.TrimPrefix(r.URL.Path, regionalPrefix)
+	if r.URL.Path == "/cloud-storage" || r.URL.Path == "/cloud-storage/google-picker" || name == "locales.js" || name == "picker.js" || name == "workspace.js" || name == "workspace.css" || name == "callback.js" || name == "google/oauth/callback" || (name == "115-reference/oauth/callback" && s.regionalStorage[cloudstorage.Reference115Provider] != nil) || (name == "alipan-reference/oauth/callback" && s.regionalStorage["alipan-reference"] != nil) || name == "baidu/oauth/callback" || name == "dropbox/oauth/callback" || name == "dropbox/write/oauth/callback" {
+		serveRegionalStorageAsset(w, r, name)
+		return
+	}
+	p, ok := s.authenticate(r)
+	if !ok || len(r.Header.Values("X-Happy-Session")) != 1 || !s.trackedSessionMatches(r, p) {
+		problem(w, 401, "unauthorized")
+		return
+	}
+	if status := s.runningBuildAuthority(r, p); status != 200 {
+		problem(w, status, "cloud_storage_owner_required")
+		return
+	}
+	if r.URL.RawQuery != "" {
+		problem(w, 400, "invalid_input")
+		return
+	}
+	provider, action, ok := strings.Cut(name, "/")
+	if !ok || (provider != "google" && provider != "baidu" && provider != "dropbox" && provider != "alipan-reference" && provider != cloudstorage.Reference115Provider && provider != cloudstorage.QuarkOwnedProvider) {
+		problem(w, 404, "not_found")
+		return
+	}
+	c := s.regionalStorage[provider]
+	if action == "status" {
+		if r.Method != "GET" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			problem(w, 405, "method")
+			return
+		}
+		if c == nil {
+			write(w, 200, cloudstorage.BrowserStatus{})
+			return
+		}
+		write(w, 200, c.Status(p.Session))
+		return
+	}
+	if c == nil {
+		problem(w, 404, "cloud_storage_unavailable")
+		return
+	}
+	if provider == cloudstorage.QuarkOwnedProvider {
+		if action == "pair-schedule/status" || action == "pair-schedule/start" || action == "pair-schedule/stop" {
+			if !c.Status(p.Session).QuarkOwnedWrite {
+				problem(w, 404, "cloud_storage_unavailable")
+				return
+			}
+			s.storageScheduleRoute(w, r, p, quarkPairSchedule)
+			return
+		}
+		if action == "pair/preview" || action == "pair/commit" {
+			up, ok := c.(*cloudstorage.QuarkOwnedBrowser)
+			st := c.Status(p.Session)
+			if !ok || !st.QuarkOwnedWrite || !st.Connected {
+				problem(w, 404, "cloud_storage_unavailable")
+				return
+			}
+			if r.Method != http.MethodPost {
+				problem(w, 405, "method")
+				return
+			}
+			s.regionalDirectoryPair(w, r, p, st, action == "pair/commit", false, up.QuarkOwnedPair)
+			return
+		}
+		if action == "upload-schedule/status" || action == "upload-schedule/start" || action == "upload-schedule/stop" {
+			if !c.Status(p.Session).QuarkOwnedWrite {
+				problem(w, 404, "cloud_storage_unavailable")
+				return
+			}
+			s.storageScheduleRoute(w, r, p, quarkUploadSchedule)
+			return
+		}
+		if action == "write/preview" || action == "write/commit" || action == "write/check" {
+			if r.Method != http.MethodPost {
+				problem(w, 405, "method")
+				return
+			}
+			s.regionalQuarkUpload(w, r, p, c, action)
+			return
+		}
+		if action == "schedule/status" || action == "schedule/start" || action == "schedule/stop" {
+			s.storageScheduleRoute(w, r, p, provider)
+			return
+		}
+		switch action {
+		case "begin", "list", "download", "disconnect", "import":
+		default:
+			problem(w, 404, "not_found")
+			return
+		}
+	}
+	if provider == "baidu" && (action == "schedule/status" || action == "schedule/start" || action == "schedule/stop") {
+		if !c.Status(p.Session).Directory {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		s.storageScheduleRoute(w, r, p, "baidu")
+		return
+	}
+	if (provider == "baidu" || provider == cloudstorage.Reference115Provider || provider == "alipan-reference") && (action == "pair-preset" || action == "pair-preset/save" || action == "pair-preset/forget") {
+		operation := "read"
+		if action != "pair-preset" {
+			operation = strings.TrimPrefix(action, "pair-preset/")
+		}
+		kind := core.PairPresetBaidu
+		if provider == cloudstorage.Reference115Provider {
+			kind = core.PairPresetReference115
+		} else if provider == "alipan-reference" {
+			kind = core.PairPresetAlipan
+		}
+		s.regionalStoragePreset(w, r, p, c, operation, kind)
+		return
+	}
+	if provider == "baidu" && (action == "pair-schedule/status" || action == "pair-schedule/start" || action == "pair-schedule/stop") {
+		st := c.Status(p.Session)
+		if !st.Directory || !st.BaiduScheduleUpload {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		s.storageScheduleRoute(w, r, p, baiduPairSchedule)
+		return
+	}
+	if provider == "baidu" && (action == "upload-schedule/status" || action == "upload-schedule/start" || action == "upload-schedule/stop") {
+		st := c.Status(p.Session)
+		if !st.Directory || !st.BaiduScheduleUpload {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		s.storageScheduleRoute(w, r, p, baiduUploadSchedule)
+		return
+	}
+	if provider == cloudstorage.Reference115Provider && (action == "write/preview" || action == "write/commit" || action == "write/check") {
+		if r.Method != http.MethodPost {
+			problem(w, 405, "method")
+			return
+		}
+		s.reference115Upload(w, r, p, c, action)
+		return
+	}
+	if provider == cloudstorage.Reference115Provider && (action == "pair/preview" || action == "pair/commit") {
+		if r.Method != http.MethodPost {
+			problem(w, 405, "method")
+			return
+		}
+		s.regionalReference115Pair(w, r, p, c, action == "pair/commit")
+		return
+	}
+	if provider == cloudstorage.Reference115Provider && (action == "pair-schedule/status" || action == "pair-schedule/start" || action == "pair-schedule/stop") {
+		if !c.Status(p.Session).Reference115Write {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		s.storageScheduleRoute(w, r, p, reference115PairSchedule)
+		return
+	}
+	if provider == cloudstorage.Reference115Provider && action != "list" && action != "begin" && action != "complete" && action != "download" && action != "disconnect" && action != "import" {
+		problem(w, 404, "not_found")
+		return
+	}
+	if provider == "alipan-reference" {
+		switch action {
+		case "list", "begin", "complete", "download", "disconnect", "import", "folder/list", "qr/poll", "write/preview", "write/commit", "write/check", "pair/preview", "pair/commit", "pair-schedule/status", "pair-schedule/start", "pair-schedule/stop":
+		default:
+			problem(w, 404, "not_found")
+			return
+		}
+	}
+	if provider == "alipan-reference" && (action == "pair-schedule/status" || action == "pair-schedule/start" || action == "pair-schedule/stop") {
+		if !c.Status(p.Session).AlipanWrite {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		s.storageScheduleRoute(w, r, p, alipanPairSchedule)
+		return
+	}
+	if action == "list" {
+		if r.Method != "GET" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			problem(w, 405, "method")
+			return
+		}
+		cat, e := c.List(r.Context(), p.Session)
+		if !s.regionalAfterProvider(w, r, p, e) {
+			return
+		}
+		write(w, 200, cat)
+		return
+	}
+	if r.Method != "POST" {
+		problem(w, 405, "method")
+		return
+	}
+	if provider == "alipan-reference" && (action == "pair/preview" || action == "pair/commit") {
+		s.regionalAlipanPair(w, r, p, c, action == "pair/commit")
+		return
+	}
+	if provider == "alipan-reference" && (action == "write/preview" || action == "write/commit" || action == "write/check") {
+		s.regionalAlipanUpload(w, r, p, c, action)
+		return
+	}
+	if provider == "dropbox" && (action == "write/begin" || action == "write/complete" || action == "fill/preview" || action == "fill/commit" || action == "fill/cancel") {
+		s.regionalDropboxFill(w, r, p, action, c)
+		return
+	}
+	if (provider == "baidu" || provider == "google" || provider == "dropbox") && (action == "batch/preview" || action == "batch/commit") {
+		s.regionalCloudBatch(w, r, p, provider, c, action == "batch/commit")
+		return
+	}
+	if provider == "baidu" && (action == "pair/preview" || action == "pair/commit") {
+		s.regionalBaiduPair(w, r, p, c, action == "pair/commit")
+		return
+	}
+	if provider == "baidu" && (action == "fill/preview" || action == "fill/commit") {
+		s.regionalBaiduFill(w, r, p, c, action == "fill/commit")
+		return
+	}
+	if provider == "baidu" && action == "compare" {
+		s.regionalBaiduCompare(w, r, p, c)
+		return
+	}
+	if provider == "google" && (action == "upload/preview" || action == "upload/commit" || action == "upload/check") {
+		s.regionalGoogleUpload(w, r, p, c, action)
+		return
+	}
+	if provider == "baidu" && (action == "upload/preview" || action == "upload/commit") {
+		s.regionalBaiduUpload(w, r, p, c, action == "upload/commit")
+		return
+	}
+	if (provider == "baidu" || provider == "alipan-reference" || provider == cloudstorage.Reference115Provider || provider == cloudstorage.QuarkOwnedProvider) && action == "import" {
+		s.regionalSingleImport(w, r, p, provider, c)
+		return
+	}
+	// ServeHTTP already requires exactly one matching Origin for HTTPS POST.
+	switch action {
+	case "folder/list":
+		type folderBrowse interface {
+			ListAlipanFolder(context.Context, string, string) (cloudstorage.AlipanFolderPage, error)
+		}
+		browse, ok := c.(folderBrowse)
+		if provider != "alipan-reference" || !ok || !c.Status(p.Session).AlipanQR {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		var in struct {
+			Handle string `json:"handle"`
+		}
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		page, err := browse.ListAlipanFolder(r.Context(), p.Session, in.Handle)
+		if s.regionalAfterProvider(w, r, p, err) {
+			write(w, 200, page)
+		}
+	case "qr/poll":
+		q, ok := c.(regionalAlipanQRProvider)
+		if provider != "alipan-reference" || !ok || !c.Status(p.Session).AlipanQR {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		var in struct {
+			Handle string `json:"handle"`
+		}
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		state, e := q.PollAlipanQR(r.Context(), p.Session, in.Handle)
+		if s.regionalAfterProvider(w, r, p, e) {
+			write(w, 200, map[string]string{"state": state})
+		} else if state == "LoginSuccess" {
+			c.Disconnect(p.Session)
+		}
+	case "directory/finish":
+		profile, ok := c.(regionalBaiduDirectoryProvider)
+		if provider != "baidu" || !ok || !c.Status(p.Session).Directory {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		var input struct{}
+		if !decodeFrontendTLS(w, r, &input) {
+			return
+		}
+		e := profile.FinishDirectory(r.Context(), p.Session)
+		if s.regionalAfterProvider(w, r, p, e) {
+			write(w, 200, c.Status(p.Session))
+		}
+	case "begin", "disconnect":
+		var in struct{}
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		if action == "disconnect" {
+			c.Disconnect(p.Session)
+			if provider == cloudstorage.QuarkOwnedProvider && (!s.stopStorageSchedule(r.Context(), p.Session, provider) || !s.stopStorageSchedule(r.Context(), p.Session, quarkUploadSchedule) || !s.stopStorageSchedule(r.Context(), p.Session, quarkPairSchedule)) {
+				problem(w, 409, "cloud_storage_busy")
+				return
+			}
+			if provider == "alipan-reference" && !s.stopStorageSchedule(r.Context(), p.Session, alipanPairSchedule) {
+				problem(w, 409, "cloud_storage_busy")
+				return
+			}
+			if provider == cloudstorage.Reference115Provider && !s.stopStorageSchedule(r.Context(), p.Session, reference115PairSchedule) {
+				problem(w, 409, "cloud_storage_busy")
+				return
+			}
+			if provider == "baidu" && (!s.stopStorageSchedule(r.Context(), p.Session, "baidu") || !s.stopStorageSchedule(r.Context(), p.Session, baiduUploadSchedule) || !s.stopStorageSchedule(r.Context(), p.Session, baiduPairSchedule)) {
+				problem(w, 409, "cloud_storage_busy")
+				return
+			}
+			write(w, 200, map[string]bool{"disconnected": true})
+			return
+		}
+		var start cloudstorage.BrowserStart
+		var e error
+		if qr, ok := c.(regionalAlipanQRProvider); provider == "alipan-reference" && ok && c.Status(p.Session).AlipanQR {
+			start, e = qr.BeginAlipanQR(r.Context(), p.Session)
+		} else {
+			start, e = c.Begin(p.Session)
+		}
+		if !s.regionalAfterProvider(w, r, p, e) {
+			if e == nil {
+				c.Disconnect(p.Session)
+			}
+			return
+		}
+		write(w, 200, start)
+	case "complete":
+		var in struct {
+			State string `json:"state"`
+			Code  string `json:"code"`
+		}
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		e := c.Complete(r.Context(), p.Session, in.State, in.Code)
+		if !s.regionalAfterProvider(w, r, p, e) {
+			if e == nil {
+				c.Disconnect(p.Session)
+			}
+			return
+		}
+		write(w, 200, c.Status(p.Session))
+	case "picker-ticket", "picker-apply":
+		picker, ok := c.(regionalPickerProvider)
+		if !ok || provider != "google" {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		if action == "picker-ticket" {
+			var in struct {
+				Mode string `json:"mode"`
+			}
+			if !decodeFrontendTLS(w, r, &in) {
+				return
+			}
+			out, e := picker.PickerTicket(p.Session, in.Mode)
+			if s.regionalAfterProvider(w, r, p, e) {
+				write(w, 200, out)
+			}
+			return
+		}
+		var in struct {
+			Ticket string   `json:"ticket"`
+			Items  []string `json:"items"`
+		}
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		e := picker.PickerApply(r.Context(), p.Session, in.Ticket, in.Items)
+		if s.regionalAfterProvider(w, r, p, e) {
+			write(w, 200, c.Status(p.Session))
+		}
+	case "export":
+		export, supports := c.(regionalArchiveProvider)
+		if !supports {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		var in struct {
+			Selected []cloudstorage.Entry `json:"selected"`
+		}
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		archive, err := export.Export(r.Context(), p.Session, in.Selected)
+		if !s.regionalAfterProvider(w, r, p, err) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "Happy-" + provider + "-export.zip"}))
+		w.Header().Set("Content-Length", strconv.Itoa(len(archive.Data)))
+		w.Header().Set("X-Happy-SHA256", archive.SHA256)
+		_, _ = w.Write(archive.Data)
+	case "document-download":
+		doc, supports := c.(regionalGoogleDocumentSource)
+		if provider != "google" || !supports {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		var in struct {
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			Version   string `json:"version"`
+			Extension string `json:"extension"`
+		}
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		file, e := doc.GoogleDocument(r.Context(), p.Session, in.ID, in.Name, in.Version, in.Extension)
+		defer clear(file.Data)
+		if !s.regionalAfterProvider(w, r, p, e) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Entry.Name}))
+		w.Header().Set("Content-Length", strconv.Itoa(len(file.Data)))
+		w.Header().Set("X-Happy-SHA256", file.SHA256)
+		_, _ = w.Write(file.Data)
+	case "download":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		var file cloudstorage.Download
+		var e error
+		if provider == "alipan-reference" {
+			type onlyReference interface {
+				AlipanReferenceDownload(context.Context, string, string) (cloudstorage.Download, error)
+			}
+			d, ok := c.(onlyReference)
+			if !ok {
+				problem(w, 404, "cloud_storage_unavailable")
+				return
+			}
+			file, e = d.AlipanReferenceDownload(r.Context(), p.Session, in.ID)
+		} else {
+			file, e = c.Download(r.Context(), p.Session, in.ID)
+		}
+		defer clear(file.Data)
+		if !s.regionalAfterProvider(w, r, p, e) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Entry.Name}))
+		w.Header().Set("Content-Length", strconv.Itoa(len(file.Data)))
+		w.Header().Set("X-Happy-SHA256", file.SHA256)
+		w.Write(file.Data)
+	default:
+		problem(w, 404, "not_found")
+	}
+}
+func (s *Server) regionalAfterProvider(w http.ResponseWriter, r *http.Request, p core.Principal, e error) bool {
+	if st := s.runningBuildAuthority(r, p); st != 200 {
+		problem(w, st, "cloud_storage_owner_required")
+		return false
+	}
+	if errors.Is(e, cloudstorage.Err115Unavailable) {
+		problem(w, http.StatusServiceUnavailable, "cloud_storage_provider_unavailable")
+		return false
+	}
+	if errors.Is(e, cloudstorage.Err115Expired) {
+		problem(w, http.StatusGone, "cloud_storage_grant_expired")
+		return false
+	}
+	if e != nil {
+		problem(w, 409, "cloud_storage_operation_refused")
+		return false
+	}
+	return true
+}

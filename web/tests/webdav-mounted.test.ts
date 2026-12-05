@@ -1,0 +1,568 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { harness, flush, click, set, type N } from "./auth-static-harness.ts";
+import { APIError, type State } from "../src/api.ts";
+import { messages } from "../src/locales.ts";
+import type { WebDAVContext } from "../src/webdav-model.ts";
+const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
+const context: WebDAVContext = {
+  sessionStamp: "a".repeat(64),
+  ownerStamp: "b".repeat(64),
+  identityVersion: 4,
+};
+const state = {
+  ...context,
+  version: 0,
+  services: [],
+  snapshots: [],
+  jobs: [],
+  runtime: {},
+  writeBlocked: false,
+  canManageAccounts: true,
+  canWrite: true,
+} as unknown as State;
+const resource = {
+  resourceID: "dav-" + "2".repeat(32),
+  service: "private-dav",
+  phase: "ready",
+  status: "succeeded",
+  code: "",
+  planID: "3".repeat(48),
+  subjects: [
+    {
+      username: "alice",
+      subjectID: "davsub-" + "1".repeat(32),
+      retired: false,
+    },
+  ],
+  limits: {
+    MaxFileBytes: 67108864,
+    MaxTotalBytes: 268435456,
+    MaxEntries: 1024,
+  },
+  blocked: false,
+};
+const init = {
+  id: "3".repeat(48),
+  operation: "webdav.initialize",
+  version: 0,
+  identityVersion: 4,
+  resourceID: resource.resourceID,
+  service: resource.service,
+  subjects: resource.subjects,
+  limits: resource.limits,
+  schemaFloor: 22,
+  expiresAt: new Date(Date.now() + 60000).toISOString(),
+  digest: "5".repeat(64),
+};
+const initJob = {
+  id: "6".repeat(48),
+  planId: init.id,
+  operation: init.operation,
+  service: init.service,
+  actor: "actor-" + "7".repeat(24),
+  digest: init.digest,
+  status: "succeeded",
+  version: 0,
+  at: new Date().toISOString(),
+};
+function label(n: N): string {
+  return (n.text ?? "") + n.children.map(label).join("");
+}
+function confirmation(h: ReturnType<typeof harness>) {
+  const n = h
+    .nodes()
+    .find(
+      (n) => n.type === "button" && label(n).trim() === messages.en.execute,
+    );
+  assert.ok(n);
+  return n;
+}
+async function submit(h: ReturnType<typeof harness>, id: string) {
+  let n: N | undefined = h.id(id);
+  while (n && n.type !== "form") n = n.parent;
+  assert.ok(n);
+  await n.props.onSubmit({ preventDefault() {}, stopPropagation() {} });
+  await flush();
+}
+async function setup() {
+  const calls: { path: string; body: unknown }[] = [],
+    recoveries: unknown[] = [];
+  let live = copy(context),
+    response: ((p: string, b: unknown) => Promise<unknown>) | undefined;
+  let resources: unknown[] = [];
+  let plan: Record<string, unknown> | undefined;
+  const request = async (path: string, body?: unknown) => {
+    calls.push({ path, body: copy(body ?? null) });
+    if (response) return response(path, body);
+    if (path === "webdav/resources") return copy(resources);
+    if (path === "webdav/initialize/preview") return copy(init);
+    if (path === "webdav/initialize/execute") {
+      resources = [resource];
+      return copy(initJob);
+    }
+    if (path === "webdav/initialize/cancel") return { cancelled: true };
+    if (path === "webdav/initialize/receipt") return copy(initJob);
+    if (path === "preview") {
+      plan = {
+        id: "8".repeat(48),
+        actor: "9".repeat(64),
+        digest: "a".repeat(64),
+        version: 0,
+        identityVersion: 4,
+        before: null,
+        after: copy(body),
+        expires: new Date(Date.now() + 60000).toISOString(),
+        cancelled: false,
+      };
+      return copy(plan);
+    }
+    if (path === "execute")
+      return {
+        id: "b".repeat(48),
+        planId: plan!.id,
+        digest: plan!.digest,
+        service: "private-dav",
+        actor: "actor-" + "7".repeat(24),
+        version: 1,
+        status: "succeeded",
+        at: new Date().toISOString(),
+      };
+    return { cancelled: true };
+  };
+  const host = harness(
+    request,
+    async (f, current) => {
+      if (current && !current()) throw new APIError("unauthorized");
+      return f();
+    },
+    {
+      api: { APIError, webdavManagementRequest: request },
+      randomUUID: () => "01234567-89ab-4cde-8fab-0123456789ab",
+    },
+  );
+  const view = host.mount("WebDAVManagement.vue", {
+    locale: "en",
+    state: copy(state),
+    active: true,
+    blocked: false,
+    readStatus: "current",
+    recovery: [],
+    currentContext: () => live,
+    onRecovery: (v: unknown) => recoveries.push(copy(v)),
+  });
+  await flush();
+  return {
+    host,
+    view,
+    calls,
+    recoveries,
+    setLive: (c: WebDAVContext) => {
+      live = c;
+    },
+    respond: (f: typeof response) => {
+      response = f;
+    },
+    resources: (xs: unknown[]) => {
+      resources = xs;
+    },
+  };
+}
+test("mounted WebDAV explicit initialize review shows subject and limits then config uses real generic preview", async () => {
+  const { host, view, calls } = await setup();
+  try {
+    await set(host.id("webdav-init-service"), "private-dav");
+    await set(host.id("webdav-init-users"), "alice");
+    await submit(host, "webdav-init-preview");
+    assert.ok(
+      label(host.id("webdav-review")).includes(resource.subjects[0]!.subjectID),
+    );
+    assert.ok(label(host.id("webdav-review")).includes("67108864"));
+    assert.equal(calls.filter((c) => c.path.includes("/execute")).length, 0);
+    await click(confirmation(host));
+    const execution = calls.find((c) => c.path === "webdav/initialize/execute");
+    assert.deepEqual(execution?.body, {
+      planId: init.id,
+      key: "k-0123456789ab4cde8fab0123456789ab",
+      confirm: true,
+    });
+    await click(host.id("webdav-select-" + resource.resourceID));
+    await submit(host, "webdav-config-preview");
+    const preview = calls.find((c) => c.path === "preview");
+    assert.ok(preview);
+    assert.equal((preview.body as Record<string, unknown>).kind, "webdav");
+    assert.equal(
+      (preview.body as Record<string, unknown>).frontendProtocol,
+      "https",
+    );
+    assert.equal((preview.body as Record<string, unknown>).enabled, false);
+    assert.ok(!JSON.stringify(preview.body).includes("password"));
+    await click(confirmation(host));
+    assert.equal(calls.filter((c) => c.path === "execute").length, 1);
+  } finally {
+    view.app.unmount();
+  }
+});
+test("mounted WebDAV unknown keeps original full tuple, wrong digest cannot clear, no replay after navigation", async () => {
+  const { host, view, calls, recoveries, respond } = await setup();
+  await set(host.id("webdav-init-service"), "private-dav");
+  await set(host.id("webdav-init-users"), "alice");
+  await submit(host, "webdav-init-preview");
+  respond(async (path) => {
+    if (path.endsWith("/execute")) throw new APIError("connection_unknown");
+    return [];
+  });
+  await click(confirmation(host));
+  assert.ok(host.id("webdav-check-" + init.id));
+  assert.ok(JSON.stringify(recoveries).includes(init.digest));
+  view.props.active = false;
+  await flush();
+  view.props.active = true;
+  await flush();
+  view.props.state = {
+    ...state,
+    jobs: [{ ...initJob, digest: "f".repeat(64) }],
+  };
+  await flush();
+  assert.ok(host.id("webdav-check-" + init.id));
+  const sent = calls.filter((c) => c.path.endsWith("/execute")).length;
+  await submit(host, "webdav-init-preview");
+  assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, sent);
+  view.props.state = { ...state, jobs: [initJob] };
+  await flush();
+  assert.ok(
+    host.id("webdav-check-" + init.id),
+    "public jobs cannot replace fresh owner-bound receipt",
+  );
+  respond(async (path) =>
+    path === "webdav/initialize/receipt" ? copy(initJob) : [],
+  );
+  await click(host.id("webdav-check-" + init.id));
+  assert.ok(
+    !host.nodes().some((n) => n.props.id === "webdav-check-" + init.id),
+  );
+  view.app.unmount();
+});
+test("mounted WebDAV root currentContext fences pre-prop stale writes and capability loss clears private subjects", async () => {
+  const { host, view, calls, setLive, resources } = await setup();
+  resources([resource]);
+  await click(host.id("webdav-refresh"));
+  assert.ok(label(host.nodes()[0]!).includes("alice"));
+  await set(host.id("webdav-init-service"), "private-dav");
+  await set(host.id("webdav-init-users"), "alice");
+  const n = calls.length;
+  setLive({ ...context, ownerStamp: "f".repeat(64) });
+  await submit(host, "webdav-init-preview");
+  assert.equal(calls.length, n);
+  view.props.state = { ...state, canManageAccounts: false };
+  await flush();
+  assert.ok(!label(host.nodes()[0]!).includes("davsub-"));
+  assert.ok(!host.nodes().some((n) => n.props.id === "webdav-init-service"));
+  view.app.unmount();
+});
+test("mounted WebDAV inactive pending review is retained and late preview never autoexecutes", async () => {
+  const { host, view, calls, respond } = await setup();
+  let resolve: ((v: unknown) => void) | undefined;
+  respond(async (path) =>
+    path.endsWith("/preview")
+      ? new Promise((ok) => {
+          resolve = ok;
+        })
+      : { cancelled: true },
+  );
+  await set(host.id("webdav-init-service"), "private-dav");
+  await set(host.id("webdav-init-users"), "alice");
+  const pending = submit(host, "webdav-init-preview");
+  await flush();
+  view.props.active = false;
+  await flush();
+  resolve?.(copy(init));
+  await pending;
+  view.props.active = true;
+  await flush();
+  assert.ok(host.id("webdav-review"));
+  assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, 0);
+  const cancel = host
+    .nodes()
+    .find((n) => n.type === "button" && label(n).trim() === messages.en.cancel);
+  assert.ok(cancel);
+  await click(cancel);
+  assert.equal(calls.filter((c) => c.path.endsWith("/cancel")).length, 1);
+  view.app.unmount();
+});
+
+test("mounted WebDAV enabling reuses actual credential editor and keeps its approved stage until explicit execute", async () => {
+  const { host, view, calls, respond } = await setup();
+  let configPlan: Record<string, unknown> | undefined;
+  respond(async (path, body) => {
+    if (path === "webdav/resources") return [copy(resource)];
+    if (path === "http/auth/stage")
+      return {
+        id: "c".repeat(48),
+        expires: new Date(Date.now() + 60000).toISOString(),
+      };
+    if (path === "http/auth/preview") {
+      const v = body as { spec: unknown; stageId: string };
+      assert.equal(v.stageId, "c".repeat(48));
+      configPlan = {
+        id: "d".repeat(48),
+        actor: "9".repeat(64),
+        digest: "e".repeat(64),
+        version: 0,
+        identityVersion: 4,
+        before: null,
+        after: copy(v.spec),
+        expires: new Date(Date.now() + 60000).toISOString(),
+        cancelled: false,
+        businessAuthUserCount: 1,
+      };
+      return copy(configPlan);
+    }
+    if (path === "execute")
+      return {
+        id: "f".repeat(48),
+        planId: configPlan!.id,
+        digest: configPlan!.digest,
+        service: "private-dav",
+        actor: "actor-" + "7".repeat(24),
+        version: 1,
+        status: "succeeded",
+        at: new Date().toISOString(),
+      };
+    return { discarded: true };
+  });
+  await click(host.id("webdav-refresh"));
+  await click(host.id("webdav-select-" + resource.resourceID));
+  const checkbox = host
+    .nodes()
+    .find((n) => n.type === "input" && n.props.type === "checkbox");
+  assert.ok(checkbox);
+  await set(checkbox, true);
+  await set(host.id("business-auth-username"), "alice");
+  await set(
+    host.id("business-auth-password"),
+    "synthetic independent UI secret",
+  );
+  await submit(host, "webdav-config-preview");
+  assert.ok(host.id("webdav-review"));
+  assert.equal(host.id("business-auth-password").value, "");
+  assert.equal(
+    calls.filter((c) => c.path === "http/auth/discard").length,
+    0,
+    "published review must not retire its own auth stage",
+  );
+  assert.ok(host.id("business-auth-local-review"));
+  assert.equal(label(host.id("business-auth-review-names")), "alice");
+  assert.ok(
+    !label(host.id("webdav-review")).includes(
+      "synthetic independent UI secret",
+    ),
+  );
+  await click(confirmation(host));
+  assert.equal(calls.filter((c) => c.path === "execute").length, 1);
+  assert.equal(calls.filter((c) => c.path === "http/auth/stage").length, 1);
+  view.app.unmount();
+});
+
+test("mounted WebDAV same-owner new-session recovery checks original only and locale changes preserve drafts without requests", async () => {
+  const { host, view, calls, setLive } = await setup();
+  await set(host.id("webdav-init-service"), "retained-draft");
+  await set(host.id("webdav-init-users"), "alice");
+  const before = calls.length;
+  for (const locale of ["zh-Hans", "zh-Hant", "lzh-Hant", "en", "fr", "eo"]) {
+    view.props.locale = locale;
+    await flush();
+    assert.equal(host.id("webdav-init-service").value, "retained-draft");
+    assert.equal(calls.length, before);
+  }
+  view.props.locale = "en";
+  const newer = { ...context, sessionStamp: "c".repeat(64) };
+  setLive(newer);
+  view.props.state = { ...state, ...newer };
+  await flush();
+  view.props.recovery = [
+    {
+      module: "webdav",
+      planId: init.id,
+      digest: init.digest,
+      operation: init.operation,
+      version: 0,
+      ownerStamp: context.ownerStamp,
+      identityVersion: 4,
+      service: init.service,
+    },
+  ];
+  await flush();
+  assert.ok(host.id("webdav-check-" + init.id));
+  assert.ok(!host.nodes().some((n) => n.props.id === "webdav-review"));
+  await click(host.id("webdav-check-" + init.id));
+  const check = calls.find((c) => c.path === "webdav/initialize/receipt");
+  assert.deepEqual(check?.body, { planId: init.id });
+  assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, 0);
+  view.app.unmount();
+});
+
+test("mounted WebDAV queued initializer rechecks cross-module block before any API dispatch", async () => {
+  let deferNext = false,
+    release: (() => void) | undefined;
+  const calls: string[] = [];
+  const request = async (path: string) => {
+    calls.push(path);
+    return path === "webdav/resources" ? [] : copy(init);
+  };
+  const host = harness(
+    request,
+    async (action, current) => {
+      if (deferNext) {
+        deferNext = false;
+        await new Promise<void>((ok) => {
+          release = ok;
+        });
+      }
+      if (current && !current()) throw new APIError("unauthorized");
+      return action();
+    },
+    { api: { APIError, webdavManagementRequest: request } },
+  );
+  const view = host.mount("WebDAVManagement.vue", {
+    locale: "en",
+    state: copy(state),
+    active: true,
+    blocked: false,
+    readStatus: "current",
+    recovery: [],
+    currentContext: () => context,
+  });
+  await flush();
+  await set(host.id("webdav-init-service"), "private-dav");
+  await set(host.id("webdav-init-users"), "alice");
+  deferNext = true;
+  const pending = submit(host, "webdav-init-preview");
+  await flush();
+  view.props.blocked = true;
+  await flush();
+  release?.();
+  await pending;
+  assert.equal(calls.filter((p) => p.endsWith("/preview")).length, 0);
+  view.app.unmount();
+});
+
+test("mounted WebDAV canceled queued execute never publishes submitted recovery evidence", async () => {
+  let deferNext = false,
+    release: (() => void) | undefined;
+  const calls: string[] = [],
+    evidence: unknown[] = [];
+  const request = async (path: string) => {
+    calls.push(path);
+    return path === "webdav/resources" ? [] : copy(init);
+  };
+  const host = harness(
+    request,
+    async (action, current) => {
+      if (deferNext) {
+        deferNext = false;
+        await new Promise<void>((ok) => {
+          release = ok;
+        });
+      }
+      if (current && !current()) throw new APIError("unauthorized");
+      return action();
+    },
+    { api: { APIError, webdavManagementRequest: request } },
+  );
+  const view = host.mount("WebDAVManagement.vue", {
+    locale: "en",
+    state: copy(state),
+    active: true,
+    blocked: false,
+    readStatus: "current",
+    recovery: [],
+    currentContext: () => context,
+    onRecovery: (v: unknown) => evidence.push(copy(v)),
+  });
+  await flush();
+  await set(host.id("webdav-init-service"), "private-dav");
+  await set(host.id("webdav-init-users"), "alice");
+  await submit(host, "webdav-init-preview");
+  deferNext = true;
+  const pending = click(confirmation(host));
+  await flush();
+  view.props.blocked = true;
+  await flush();
+  release?.();
+  await pending;
+  assert.equal(calls.filter((p) => p.endsWith("/execute")).length, 0);
+  assert.equal(evidence.flat().length, 0);
+  view.app.unmount();
+});
+
+test("mounted WebDAV refuses malformed recovery props without creating a receipt request capability", async () => {
+  const { host, view, calls } = await setup();
+  view.props.recovery = [
+    {
+      module: "webdav",
+      ownerStamp: context.ownerStamp,
+      planId: "nothex",
+      digest: "x",
+      operation: "webdav.initialize",
+      version: 0,
+      identityVersion: 4,
+      service: "private-dav",
+      extra: "untrusted",
+    },
+  ];
+  await flush();
+  assert.ok(!host.nodes().some((n) => n.props.id === "webdav-check-nothex"));
+  const before = calls.length;
+  await set(host.id("webdav-init-service"), "private-dav");
+  await set(host.id("webdav-init-users"), "alice");
+  await submit(host, "webdav-init-preview");
+  assert.equal(
+    calls.length,
+    before,
+    "invalid recovery cannot silently reopen writes",
+  );
+  view.app.unmount();
+});
+
+test("mounted WebDAV creates a read-only credential bound to the exact writer shown in the review", async () => {
+  const { host, view, calls, respond } = await setup();
+  try {
+    const reader = {
+      username: "reader",
+      subjectID: "davsub-" + "9".repeat(32),
+      retired: false,
+      readOnlyFor: "alice",
+    };
+    respond(async (path) => {
+      if (path.endsWith("/preview"))
+        return { ...init, subjects: [...init.subjects, reader] };
+      if (path.endsWith("/execute")) return initJob;
+      return [];
+    });
+    await set(host.id("webdav-init-service"), "private-dav");
+    await set(host.id("webdav-init-users"), "alice");
+    assert.ok(
+      host.id("webdav-init-readers"),
+      "read-only account field missing",
+    );
+    await set(host.id("webdav-init-readers"), "reader=unknown");
+    await submit(host, "webdav-init-preview");
+    assert.equal(calls.filter((c) => c.path.endsWith("/preview")).length, 0);
+    await set(host.id("webdav-init-readers"), "reader=alice");
+    await submit(host, "webdav-init-preview");
+    const request = calls.find((c) => c.path === "webdav/initialize/preview");
+    assert.deepEqual(request?.body, {
+      version: state.version,
+      service: "private-dav",
+      users: ["alice"],
+      readOnly: [{ username: "reader", owner: "alice" }],
+    });
+    assert.ok(label(host.id("webdav-review")).includes("readOnlyFor"));
+    assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, 0);
+    await click(confirmation(host));
+    assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, 1);
+  } finally {
+    view.app.unmount();
+  }
+});

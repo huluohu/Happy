@@ -13,3 +13,14 @@ M09 adds the ipdb configuration kind and private content-addressed files under d
 ## Pending local identity transition
 
 Do not delete state.json.identity-pending or the permanent identity-required marker to force an older binary to start. New startup refuses pending identity transactions before any listener restoration. Use the current custody-checked local identity resume procedure in local-identity.md, review the exact saved candidate and confirm with fresh authority. Capacity/source mismatch or corrupt initialized identity is an explicit blocker; retain the private journal/state and use a separately qualified backup procedure. Rolling back a binary is not permission to roll back identity epochs, credentials or completed audit receipts. Never advertise bootstrap fallback for enrolled state.
+
+
+## Bounded stop-only history
+
+At128 ordinary snapshots, an exact existing enabled service may still be disabled through a fresh bound review/approval, retaining the full original Spec except Enabled=false and appending the full pre-change snapshot. This tail is capped at256 snapshots and validated as one exact true-to-false transition per consecutive version. There is no history deletion, compaction, new schema or automatic rollback. Inserts, activation, no-ops, arbitrary edits, historical restore and frontend-TLS listener actions cannot borrow the tail.
+
+The reserve transaction first atomically saves disabled desired state, the new full snapshot, version, running receipt and original retry key. Only then does it stop runtime and save the terminal audit/receipt. An uncertain write closes the target runtime and fences new mutations. If the first write never reached disk, reopening can legitimately recover the prior enabled state with no committed stop. Never infer durable success from a stopped RAM listener or automatically replay an unknown operation. Query the original receipt and inspect the actual disk/recovery state.
+
+The8MiB state ceiling,16KiB recovery allowance and10,000-job/key/20,000-audit budgets still apply, including admitted asynchronous completion/recovery records. The stop reserve does not provide capacity when these budgets, disk durability or required authority are unavailable. Shared protected/mixed listener uncertainty may stop siblings too; it is not proof of their continued availability.
+
+Downgrade compatibility is limited: older ordinary readers retain the disabled desired services but do not validate the stop-only tail, and the prior recovery inspector rejects more than128 snapshots. Use the matching binary and complete stopped data directory, not an old recovery tool or a manually shortened history. Schema19 private-file guards remain unchanged. Cloud protocol/codec checks do not qualify native custody, browser workflows or the full private-store identity journey.

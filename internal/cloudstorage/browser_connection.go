@@ -1,0 +1,339 @@
+package cloudstorage
+
+import (
+	"context"
+	"crypto/subtle"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type BrowserStart struct {
+	Handle string `json:"handle,omitempty"`
+	URL    string `json:"url"`
+	Folder string `json:"folder"`
+}
+
+type BrowserStatus struct {
+	QuarkOwnedWrite     bool     `json:"quarkOwnedWrite,omitempty"`
+	AlipanQR            bool     `json:"alipanQR,omitempty"`
+	AlipanGrantMillis   int64    `json:"alipanGrantMillis,omitempty"`
+	AlipanRecovery      bool     `json:"alipanRecovery,omitempty"`
+	AlipanWrite         bool     `json:"alipanWrite,omitempty"`
+	AlipanQROrigin      string   `json:"alipanQROrigin,omitempty"`
+	Reference115Write   bool     `json:"reference115Write,omitempty"`
+	ReferenceOrigin     string   `json:"referenceOrigin,omitempty"`
+	Available           bool     `json:"available"`
+	Connected           bool     `json:"connected"`
+	Authorized          bool     `json:"authorized,omitempty"`
+	BaiduUpload         bool     `json:"baiduUpload,omitempty"`
+	BaiduScheduleUpload bool     `json:"baiduScheduleUpload,omitempty"`
+	WriteAvailable      bool     `json:"writeAvailable,omitempty"`
+	WriteAuthorized     bool     `json:"writeAuthorized,omitempty"`
+	Picker              bool     `json:"picker,omitempty"`
+	Folder              string   `json:"folder,omitempty"`
+	Directory           bool     `json:"directory,omitempty"`
+	Awaiting            bool     `json:"awaiting,omitempty"`
+	Ready               bool     `json:"ready,omitempty"`
+	GoogleUpload        bool     `json:"googleUpload,omitempty"`
+	GoogleImport        bool     `json:"googleImport,omitempty"`
+	GoogleImportIDs     []string `json:"googleImportIds,omitempty"`
+}
+
+type BrowserConnection struct {
+	provider, folder string
+	referenceOrigin  string
+	clock            func() time.Time
+	open             func(string, time.Time) (string, *regionalConsent, error)
+	exchange         func(context.Context, *regionalConsent, string, string, string, time.Time) (ephemeralGoogleGrant, error)
+	reader           func(string) (BinaryReader, error)
+	openDirectory    func(context.Context, string) (*baiduDirectorySession, error)
+	alipanQR         *alipanQRContract
+	alipanWrite      *alipanOwnedWriteConfig
+	alipanRecovery   *alipanRecoveryConfig
+	picker           *googlePickerConfig
+	dropbox          *dropboxBrowserFill
+	baiduUpload      *baiduBrowserUpload
+	googleCreate     *googleBrowserCreate
+	mu               sync.Mutex
+	lease            *browserLease
+	archiveBusy      atomic.Bool
+}
+
+type browserLease struct {
+	owned115PairBinding    string
+	owner                  string
+	alipanPending          *alipanQRPending
+	alipanFolderView       map[string]alipanFolderTarget
+	alipanPolling          bool
+	alipanReview           *alipanUploadReview
+	alipanPairReview       *baiduPairReview
+	directoryPending       *baiduDirectorySession
+	directoryBusy          bool
+	pending                *regionalConsent
+	expires                time.Time
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	reader                 BinaryReader
+	grant                  string
+	folder                 string
+	selection              *googlePickerSelection
+	dropRead, dropWrite    dropboxAccountGrant
+	dropPending            *regionalConsent
+	dropReview             *dropboxFillDraft
+	baiduUploadReview      *baiduUploadReview
+	baiduFillReview        *baiduFillReview
+	reference115PairReview *reference115PairReview
+	reference115Review     *reference115Review
+	baiduPairReview        *baiduPairReview
+	dropboxImportReview    *dropboxImportReview
+	dropBusy               bool
+	googleImportTicket     string
+	googleImportIDs        map[string]bool
+	googleImportReview     *googleImportReview
+	googleCreateReview     *googleCreateReview
+}
+
+func (*BrowserConnection) String() string     { return "[storage browser connection redacted]" }
+func (c *BrowserConnection) GoString() string { return c.String() }
+
+func (l *browserLease) owned(owner string) bool {
+	return l != nil && subtle.ConstantTimeCompare([]byte(l.owner), []byte(owner)) == 1
+}
+
+func (c *BrowserConnection) prune(now time.Time) {
+	if l := c.lease; l != nil && (!now.Before(l.expires) || (l.directoryPending != nil && !l.directoryBusy && l.directoryPending.ctx.Err() != nil)) {
+		c.clear()
+		return
+	}
+	if l := c.lease; l != nil && l.dropReview != nil && !now.Before(l.dropReview.expires) {
+		l.dropReview.erase()
+		l.dropReview = nil
+	}
+}
+func (c *BrowserConnection) clear() {
+	if l := c.lease; l != nil {
+		if l.alipanPending != nil {
+			l.alipanPending.erase()
+		}
+		if l.pending != nil {
+			l.pending.cancel()
+		}
+		if l.directoryPending != nil {
+			l.directoryPending.close()
+		}
+		if l.dropPending != nil {
+			l.dropPending.cancel()
+		}
+		l.dropReview.erase()
+		l.dropReview = nil
+		l.dropRead, l.dropWrite = dropboxAccountGrant{}, dropboxAccountGrant{}
+		l.selection = nil
+		l.googleImportTicket = ""
+		l.googleImportIDs = nil
+		l.googleImportReview = nil
+		l.grant = ""
+		l.cancel()
+		c.lease = nil
+	}
+}
+func (c *BrowserConnection) Begin(owner string) (BrowserStart, error) {
+	if c.alipanQR != nil {
+		return BrowserStart{}, ErrScope
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.clock()
+	c.prune(now)
+	if c.lease != nil && !c.lease.owned(owner) {
+		return BrowserStart{}, ErrScope
+	}
+	if c.openDirectory != nil {
+		// Do not replace a binding that may currently own the registered port.
+		if c.lease != nil {
+			return BrowserStart{}, ErrScope
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		session, e := c.openDirectory(ctx, owner)
+		if e != nil {
+			cancel()
+			return BrowserStart{}, e
+		}
+		c.lease = &browserLease{owner: owner, directoryPending: session, expires: now.Add(5 * time.Minute), ctx: ctx, cancel: cancel}
+		return BrowserStart{URL: session.authorizeURL, Folder: c.folder}, nil
+	}
+	u, h, e := c.open(owner, now)
+	if e != nil {
+		return BrowserStart{}, e
+	}
+	c.clear()
+	ctx, cancel := context.WithCancel(context.Background())
+	c.lease = &browserLease{owner: owner, pending: h, expires: now.Add(5 * time.Minute), ctx: ctx, cancel: cancel}
+	return BrowserStart{URL: u, Folder: c.folder}, nil
+}
+func (c *BrowserConnection) baiduUploadReady() bool {
+	return c.baiduUpload != nil && c.baiduUpload.fence.bound()
+}
+
+func (c *BrowserConnection) Status(owner string) BrowserStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.clock()
+	c.prune(now)
+	s := BrowserStatus{Available: true, ReferenceOrigin: c.referenceOrigin, Picker: c.picker != nil, Directory: c.openDirectory != nil, WriteAvailable: c.dropbox != nil, BaiduScheduleUpload: c.baiduUploadReady(), Folder: c.folder}
+	if c.alipanQR != nil {
+		s.AlipanQR, s.AlipanQROrigin, s.AlipanWrite = true, c.alipanQR.qrOrigin, c.alipanWriteCurrent()
+		s.AlipanRecovery = c.alipanRecovery != nil
+	}
+	if l := c.lease; l.owned(owner) {
+		s.Authorized = l.reader != nil || l.grant != ""
+		s.Connected = l.reader != nil
+		if c.alipanQR != nil && s.Connected {
+			s.AlipanGrantMillis = max(1, l.expires.Sub(now).Milliseconds())
+		}
+		s.BaiduUpload = s.Connected && s.BaiduScheduleUpload
+		s.GoogleUpload = s.Connected && c.googleCreate != nil && l.folder == c.folder
+		s.GoogleImport = l.googleImportTicket != ""
+		if s.GoogleImport {
+			for id := range l.googleImportIDs {
+				s.GoogleImportIDs = append(s.GoogleImportIDs, id)
+			}
+			slices.Sort(s.GoogleImportIDs)
+		}
+		s.Awaiting = l.directoryPending != nil || (c.alipanQR != nil && l.reader == nil)
+		s.Ready = l.directoryPending != nil && !l.directoryBusy && len(l.directoryPending.codes) == 1
+		s.WriteAuthorized = c.dropbox != nil && validDropboxWritePair(l.dropRead, l.dropWrite, c.clock())
+		if l.folder != "" {
+			s.Folder = l.folder
+		}
+	}
+	return s
+}
+func (c *BrowserConnection) Disconnect(owner string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lease.owned(owner) {
+		c.clear()
+	}
+}
+func browserOperation(parent, lease context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(lease, cancel)
+	if lease.Err() != nil {
+		cancel()
+	}
+	return ctx, func() { stop(); cancel() }
+}
+func (c *BrowserConnection) Complete(ctx context.Context, owner, state, code string) error {
+	if c.openDirectory != nil || c.alipanQR != nil {
+		return ErrScope
+	}
+	c.mu.Lock()
+	now := c.clock()
+	c.prune(now)
+	l := c.lease
+	if !l.owned(owner) || l.reader != nil || l.grant != "" {
+		c.mu.Unlock()
+		return ErrInvalid
+	}
+	c.mu.Unlock()
+	ctx, finish := browserOperation(ctx, l.ctx)
+	defer finish()
+	var grant ephemeralGoogleGrant
+	var dGrant dropboxAccountGrant
+	var e error
+	if c.dropbox != nil {
+		dGrant, e = c.dropbox.read.exchangeAccount(ctx, l.pending, owner, state, code, now)
+		if e == nil && !dropboxUserAccount.MatchString(dGrant.account) {
+			e = ErrScope
+		}
+		grant = ephemeralGoogleGrant{token: dGrant.token, expires: dGrant.expires}
+	} else {
+		grant, e = c.exchange(ctx, l.pending, owner, state, code, now)
+	}
+	if e != nil {
+		return e
+	}
+	var reader BinaryReader
+	if c.picker == nil {
+		reader, e = c.reader(grant.token)
+		if e != nil {
+			return e
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lease != l || ctx.Err() != nil || !c.clock().Before(l.expires) || !c.clock().Before(grant.expires) {
+		return ErrScope
+	}
+	l.reader = reader
+	l.owned115PairBinding = grant.owned115PairBinding
+	l.dropRead = dGrant
+	if c.picker != nil {
+		l.grant = grant.token
+	}
+	l.expires = now.Add(30 * time.Minute)
+	if grant.expires.Before(l.expires) {
+		l.expires = grant.expires
+	}
+	return nil
+}
+func (c *BrowserConnection) run(ctx context.Context, owner string, use func(context.Context, BinaryReader) error) error {
+	c.mu.Lock()
+	c.prune(c.clock())
+	l := c.lease
+	if !l.owned(owner) || l.reader == nil {
+		c.mu.Unlock()
+		return ErrScope
+	}
+	reader := l.reader
+	c.mu.Unlock()
+	ctx, finish := browserOperation(ctx, l.ctx)
+	defer finish()
+	if ctx.Err() != nil {
+		return ErrScope
+	}
+	if e := use(ctx, reader); e != nil {
+		return e
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lease != l || ctx.Err() != nil || !c.clock().Before(l.expires) {
+		return ErrScope
+	}
+	return nil
+}
+func (c *BrowserConnection) List(ctx context.Context, owner string) (Catalog, error) {
+	var out Catalog
+	e := c.run(ctx, owner, func(ctx context.Context, r BinaryReader) error {
+		var e error
+		out, e = r.List(ctx)
+		return e
+	})
+	if e != nil {
+		return Catalog{}, e
+	}
+	return out, nil
+}
+func (c *BrowserConnection) Download(ctx context.Context, owner, id string) (Download, error) {
+	var out Download
+	e := c.run(ctx, owner, func(ctx context.Context, r BinaryReader) error {
+		cat, e := r.List(ctx)
+		if e != nil {
+			return e
+		}
+		for _, item := range cat.Entries {
+			if item.ID == id && item.Kind == KindBinary {
+				out, e = r.Download(ctx, id)
+				return e
+			}
+		}
+		return ErrScope
+	})
+	if e != nil {
+		clear(out.Data)
+		return Download{}, e
+	}
+	return out, nil
+}

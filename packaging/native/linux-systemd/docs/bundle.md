@@ -1,0 +1,34 @@
+# Native Linux candidate bundle
+
+This unsigned local candidate contains the exact product binary from the matching legacy Linux archive plus the isolated `happy-native` helper and fixed systemd template. It is not an official trusted release or a native-qualified installer. Obtain and independently check the complete archive SHA256 and helper SHA256 through a trusted channel before a separately authorized installation.
+
+Linux amd64 uses GOAMD64=v1; arm64 uses GOARM64=v8.0; CGO is disabled. The manifest records exact source commit/tree/compiler/ISA and all payload hashes. `upgradeFrom` is empty: this candidate has no demonstrated actual-Linux predecessor compatibility. Sequence 1 is a candidate identifier, not upgrade or recovery authority.
+
+The helper's build-only command is `happy-native bundle --inventory FILE --release-id ID --release-sequence N --out FILE`. It consumes strict closed `happy-native-inventory-v1` JSON (16 MiB maximum), validates actual input bytes/ELF/Go build information, writes deterministic USTAR/gzip and strictly verifies its result. Existing output paths, including symlinks, are refused. No input binary is executed and no controller host is constructed. A failed final directory synchronization can leave a complete published output with exit 5; inspect it rather than blindly retrying or overwriting it.
+
+Build inventory and verification JSON sidecars accompany the archives under `native-evidence/happy-VERSION/`. `verificationSHA256` binds an actual compile-and-metadata record. It does not prove test execution, provenance, binary compatibility, vulnerability-scan approval or native lifecycle qualification. Checksums establish consistency, not authenticity. Source commit time supplies tar mtime; gzip mtime is zero. Fixed identical input bytes produce identical native bundles.
+
+## Later authorized Linux installation
+
+The intended scope is systemd >=255 on native Linux amd64/arm64, local persistent ext4/btrfs/xfs, unified cgroup v2 and a pre-existing dedicated nonroot account with no supplementary groups. The adapter never creates accounts or repairs unknown directories. Fixed paths are `/opt/happy/releases`, `/opt/happy/activation.json`, `/var/lib/happy`, `/var/lib/happy-native` and `/etc/systemd/system/happy.service`; management is `127.0.0.1:16666`.
+
+A separately authorized root operator may use `happy-native preflight --operation install --bundle FILE --bundle-sha256 SHA256 --service-user NAME`, then the same arguments with `install`. Installation ends stopped and disabled. The operator must perform the existing controlling-TTY/private-input initialization as the service UID using [local identity](local-identity.md) and a real [password policy](password-policy.md). The adapter does not generate credentials, initialize identity or grant restoration authority.
+
+Only after successful initialization is an explicit `happy-native start` appropriate; boot enablement requires `--enable-at-boot`. `stop` preserves boot intent. `diagnose` and `reconcile --transaction ID` are read-only; settlement requires the exact transaction and an allowed explicit action. `uninstall` retains all data, backups, provenance and the account. Explicit retained reuse requires its complete original provenance and the existing product lock. There is no purge, downgrade, data restore, marker deletion, identity replay, automatic startup or vendor-NAS/router adapter.
+
+Portable tests, FakeHost/owned temporary-tree tests, Linux cross-compilation and bundle construction are separate from actual Linux install/start/stop/boot/TTY/upgrade/uninstall qualification. Actual lifecycle qualification on both architectures is NOT RUN. OpenWrt procd, Synology and QNAP adapters are unimplemented. Process failures do not establish physical power-loss behavior; no low-resource measurements are claimed.
+
+
+## Controlled WoL capability (Schema18)
+
+New bundles keep CLI profile `happy-060bf561-v1` and declare ordered reads `[1,2,3,4,5,6,7,8,9,10,11,12,16,17,18]` with write ceiling18. The exact predecessor tuple `[1,2,3,4,5,6,7,8,9,10,11,12,16,17]`/ceiling17 remains recognized for compatibility validation. Hybrids, reordered/incomplete sets,13–15, unknown ceilings and changed profiles are refused.
+
+The ceiling is capability, not a mandatory runtime migration. States with no WoL data retain existing schema selection; retained WoL configuration/history requires18. Inspection keys, CLI arguments, disposition and blocker vocabulary are unchanged. Retained running/unknown WoL contributes unresolvedJobs, allows the unchanged same-version restart gate, and refuses upgrade even after acknowledgment or later socket acceptance. No acknowledgment resolves an old unknown. `upgradeFrom` stays empty absent real byte-bound Linux predecessor evidence; synthetic tests and compilation cannot create that qualification.
+
+## Private files capability (Schema19)
+
+New bundles declare the exact ordered reads `[1,2,3,4,5,6,7,8,9,10,11,12,16,17,18,19]` with write ceiling19. Both exact17 and exact18 predecessor tuples remain recognized; hybrids, duplicates, reorderings and13–15 still fail. ABI1 and `happy-060bf561-v1` are unchanged. The prior WoL section describes the18 predecessor capability, not the new bundle ceiling.
+
+Runtime19 is conditional on the private `privateFiles` guard. Without files, existing schema selection remains unchanged. A ready guard requires its matching companion and original succeeded initialization receipt. An initializing guard with absent, safely empty or exact initial companion is unresolved, never automatically adopted or promoted. Broken references, stray entries and missing ready companions are invalid custody. Whole-tree backup and verification retain/hash the guard, index, immutable blobs and all retained trash/intent evidence. A main-only candidate cannot establish companion custody.
+
+Inspection reports the real combined unresolved count, rejects overflow, permits valid unresolved restart and blocks upgrade. Its keys, arguments, disposition and blockers are unchanged. Old product inspection rejects19 without opening listeners or saving state. Old normal startup may briefly bind its management socket before core validation, by existing design; it refuses before service restoration, bootstrap/state writes and HTTP serving. No native Linux compatibility is claimed and `upgradeFrom` remains empty without actual qualified byte-bound evidence.

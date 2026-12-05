@@ -1,0 +1,59 @@
+# 冷备份：恢复到新的私有目录
+
+这是 Linux 上的离线恢复步骤。它不连接 Docker，不停止或替换任何现有实例，不修改现有数据卷。
+
+把备份原件和独立保存的 SHA-256 准备好。选择一个自己的实际绝对目录（0700，不能经由符号链接）。执行：
+
+```sh
+python3 docker/stage-cold-restore.py /private/backup/happy-volume.ABC123 \
+  --sha256 "$EXPECTED_SHA256" --private-parent /private/recovery
+```
+
+校验通过后，会在该目录下生成一个全新的 `happy-restore.*` 子目录，保留受支持的 GNU/USTAR 普通文件、目录和文件精确字节。工具只适用于单段 gzip、至多 1 GiB 解压数据、16384 个成员、最多 32 层的 Happy 冷备份，拒绝链接、扩展头、重复或越界路径和缺少普通 `state.json` 的归档。还原按当前操作系统用户持有、目录 0700／文件 0600；不恢复原 UID、权限特殊位或扩展属性。
+
+只有得到 `restore_stage_ready` 才使用输出目录。先在隔离端口上用对应版本 Happy 验证首次登录、原设置、关键内容及审计；不要把它直接覆写到在线实例。运行失败会清理本次生成的临时目录，不触碰旧数据；断电或 SIGKILL 可能留下未完成目录，须视为不可信。完整 Docker Compose 还原仍需资格核验：拷入**独立新命名卷**，按容器运行 UID 10001 验证、启动并登录，再检查实际业务数据。不要把原数据卷拆掉再试。
+
+## 写入独立 Docker 命名卷
+
+先在 Docker 宿主机执行 `tar --version`，确认 PATH 中的 `tar` 是 GNU tar。
+写入工具用它生成并校验 GNU 格式的归档；仅有 BusyBox tar 的宿主机不能执行这一流程。
+这不是容器内的工具检查，也不影响本页最上方仅用 Python 的离线拆包步骤。
+
+原项目和原卷保持不动。选择本地已有、来源已验证的 Happy 镜像，使用它的不可变 `sha256:…` 镜像 ID（不是标签）；镜像必须声明用户 `10001:10001`。先确认当前 Docker context 是你打算使用的私有测试主机。执行：
+
+```sh
+python3 docker/restore-cold-volume.py /private/backup/happy-volume.ABC123 \
+  --sha256 "$EXPECTED_SHA256" --private-parent /private/recovery \
+  --image "$VERIFIED_IMAGE_ID"
+```
+
+工具创建一个全新的随机命名卷。它只用已存在的镜像、无网络辅助容器写入；如果卷非空即拒绝，不以特权或 root 用户运行。随后用另一个只读辅助容器回读，逐条比较目录、文件名、字节数和 SHA-256。看到 `restore_volume_bytes_verified` 才表明这些字节已写入，不代表应用本身通过启动或验收。该步骤会保留独立的私有暂存目录，避免不明确的结果导致数据被清理。若看到 `restore_volume_unverified`，不要挂卷或直接重试；先核对输出中的候选卷和暂存目录，候选卷可能部分写入，工具不会自动删除它。
+
+拿到已验证的新卷名后，先通过 Docker Engine 核对原 Happy 实例，记下原容器的完整 ID（`SOURCE_ID`）与挂在 `/var/lib/happy` 的命名卷（`SOURCE_VOLUME`）。新卷名来自上一步的成功输出；确认它与原卷名不同、试验项目名没被占用、回环端口空闲，再执行。任何核对失败，都不要启动试验实例。
+
+```sh
+compose_restore() {
+  HAPPY_RESTORE_VOLUME="$VERIFIED_NEW_VOLUME" HAPPY_RESTORE_IMAGE="$VERIFIED_IMAGE_ID" HAPPY_PORT=26666 \
+    docker compose -p happy-restore-check -f docker-compose.yml -f docker-compose.restore.yml "$@"
+}
+check_mount() {
+  python3 docker/verify-restore-mount.py \
+    --source-container "$SOURCE_ID" --source-volume "$SOURCE_VOLUME" \
+    --restore-container "$RESTORE_ID" --restore-volume "$VERIFIED_NEW_VOLUME" \
+    --image "$VERIFIED_IMAGE_ID" --project happy-restore-check --port 26666 --phase "$1"
+}
+(
+  set -eu
+  : "${SOURCE_ID:?}" "${SOURCE_VOLUME:?}" "${VERIFIED_NEW_VOLUME:?}" "${VERIFIED_IMAGE_ID:?}"
+  [ "$SOURCE_VOLUME" != "$VERIFIED_NEW_VOLUME" ]
+  compose_restore create --no-build --pull never happy
+  RESTORE_ID=$(compose_restore ps --all --quiet happy)
+  check_mount created
+  printf 'Restore container ID: %s\n' "$RESTORE_ID"
+  docker container start "$RESTORE_ID"
+)
+```
+
+待健康检查通过后，把启动前打印的完整容器 ID 填入 `RESTORE_ID`，再运行 `check_mount healthy`。工具在两个阶段都只读取 Engine 状态：验证项目、镜像、原卷和新卷；启动后还核对健康及实际发布的回环端口。仅凭两个项目名不同，不能推断实际挂载卷不同。不要在原项目使用恢复覆盖文件，不要自动清理原卷或候选卷。
+
+验收时再用原管理员登录，核对配置、文件和关键功能；重建恢复容器后用新容器 ID 再重复挂载、健康及数据检查。当前仅确认归档校验、跨目录原生恢复、真实 Compose 配置解析，以及使用合成 Engine 响应的挂载核对测试；Docker 数据卷写入、容器恢复启动和升级仍须在有运行时的授权环境验收。

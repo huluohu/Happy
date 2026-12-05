@@ -308,7 +308,7 @@ export class FrontendTLSApproval {
 export function listenerGroups(services: Spec[]) {
   const groups = new Map<string, string[]>();
   for (const s of services) {
-    if (s.kind !== "http") continue;
+    if (s.kind !== "http" && s.kind !== "static") continue;
     const names = groups.get(s.listen) ?? [];
     names.push(s.name);
     groups.set(s.listen, names);
@@ -336,7 +336,10 @@ export function frontendListenerHosts(services: Spec[], listen: string) {
   return [
     ...new Set(
       services
-        .filter((s) => s.kind === "http" && s.listen === listen)
+        .filter(
+          (s) =>
+            (s.kind === "http" || s.kind === "static") && s.listen === listen,
+        )
         .map((s) =>
           (s.httpHost ?? "").slice(0, (s.httpHost ?? "").lastIndexOf(":")),
         ),

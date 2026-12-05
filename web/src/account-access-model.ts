@@ -135,8 +135,20 @@ export function accountRoute<T extends string>(
   capabilities: { canManageAccounts?: boolean; canEditProfile?: boolean },
 ): T | "overview" {
   if (
-    (route === "accounts" && capabilities.canManageAccounts !== true) ||
-    ((route === "profile" || route === "sessions") &&
+    ([
+      "accounts",
+      "auth",
+      "dlna",
+      "webdav",
+      "rclone",
+      "ftp",
+      "terminal",
+      "identity",
+      "docker",
+      "cloudflare",
+    ].includes(route) &&
+      capabilities.canManageAccounts !== true) ||
+    ((route === "profile" || route === "sessions" || route === "passkey") &&
       capabilities.canEditProfile !== true)
   )
     return "overview";

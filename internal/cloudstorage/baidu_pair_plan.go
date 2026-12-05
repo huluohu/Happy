@@ -1,0 +1,82 @@
+package cloudstorage
+
+import (
+	"slices"
+	"strings"
+)
+
+// baiduPairLocal describes custody-verified metadata only. A protected name
+// can be a trash record or child folder, but is never a source for a transfer.
+type baiduPairLocal struct {
+	name, sum string
+	size      int
+	protected bool
+}
+type baiduPairPlan struct {
+	upload  []baiduPairLocal
+	imports []Entry
+	kept    int
+}
+
+// Plan from two complete scoped rosters. A file not visible in either roster
+// is not globally absent. Revalidate both scopes and the exact candidate at
+// commit; the plan alone is never permission to mutate. Protected and ambiguous
+// names are left where they are. There is deliberately no deletion direction.
+func planBaiduPair(local []baiduPairLocal, remote Catalog) (baiduPairPlan, error) {
+	if remote.Coverage != AuthorizedSubset {
+		return baiduPairPlan{}, ErrIncomplete
+	}
+	lNames := map[string]int{}
+	rNames := map[string]int{}
+	valid := func(name string) bool {
+		return safeName(name) && strings.TrimSpace(name) == name && name != "." && name != ".." && !strings.ContainsAny(name, "/\\")
+	}
+	for _, f := range local {
+		if !valid(f.name) {
+			return baiduPairPlan{}, ErrInvalid
+		}
+		lNames[baiduCompareKey(f.name)]++
+	}
+	for _, f := range remote.Entries {
+		if !valid(f.Name) {
+			return baiduPairPlan{}, ErrIncomplete
+		}
+		rNames[baiduCompareKey(f.Name)]++
+	}
+	var out baiduPairPlan
+	outBytes := 0
+	for _, f := range local {
+		key := baiduCompareKey(f.name)
+		if lNames[key] != 1 || rNames[key] != 0 || f.protected {
+			continue
+		}
+		if !validBaiduUpload(f.name, f.sum, f.size) || len(out.upload) >= 4 || outBytes+f.size > BaiduUploadLimit {
+			return baiduPairPlan{}, ErrInvalid
+		}
+		out.upload = append(out.upload, f)
+		outBytes += f.size
+	}
+	inBytes := int64(0)
+	for _, f := range remote.Entries {
+		key := baiduCompareKey(f.Name)
+		if lNames[key] != 0 || rNames[key] != 1 {
+			continue
+		}
+		if f.Kind != KindBinary {
+			continue
+		}
+		if f.Bytes < 0 || f.Bytes > 16<<20 || len(out.imports) >= 8 || inBytes+f.Bytes > 32<<20 {
+			return baiduPairPlan{}, ErrInvalid
+		}
+		out.imports = append(out.imports, f)
+		inBytes += f.Bytes
+	}
+	for k := range lNames {
+		if rNames[k] != 0 {
+			out.kept++
+		}
+	}
+	slices.SortFunc(out.upload, func(a, b baiduPairLocal) int { return strings.Compare(a.name, b.name) })
+	slices.SortFunc(out.imports, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}

@@ -18,7 +18,13 @@ import {
   pendingFixtureJobs,
 } from "./ddns-model";
 import ConfigurationReview from "./ConfigurationReview.vue";
-const props = defineProps<{ state: State; locale: Locale; blocked: boolean }>();
+import { cloudflareDNSReadOnly } from "./cloudflare-dns-locales";
+const props = defineProps<{
+  state: State;
+  locale: Locale;
+  blocked: boolean;
+  currentState?: () => State | null;
+}>();
 const emit = defineEmits<{
   refresh: [];
   unauthorized: [];
@@ -35,8 +41,19 @@ const draft = reactive({
   ttl: 300,
 });
 const configs = computed(() =>
-  props.state.services.filter((s) => s.kind === "ddns"),
+  props.state.services.filter(
+    (s) =>
+      s.kind === "ddns" &&
+      s.ddns?.provider === "fixture-v1" &&
+      !Object.hasOwn(s, "cloudflareDNS"),
+  ),
 );
+const cloudflareConfigs = computed(() =>
+  props.state.services.filter(
+    (s) => s.kind === "ddns" && Object.hasOwn(s, "cloudflareDNS"),
+  ),
+);
+const cloudflareText = computed(() => cloudflareDNSReadOnly[props.locale]);
 const pending = computed(() => pendingFixtureJobs(props.state.jobs));
 const busy = ref(false),
   plan = ref<Plan | null>(null),
@@ -100,7 +117,21 @@ watch(
   },
 );
 function edit(s: Spec) {
-  if (held.value || !s.ddns) return;
+  const current = props.currentState ? props.currentState() : props.state;
+  if (
+    !current ||
+    current.services.some(
+      (row) => row.name === s.name && Object.hasOwn(row, "cloudflareDNS"),
+    )
+  )
+    return;
+  if (
+    held.value ||
+    !s.ddns ||
+    s.ddns.provider !== "fixture-v1" ||
+    Object.hasOwn(s, "cloudflareDNS")
+  )
+    return;
   Object.assign(draft, {
     name: s.name,
     endpoint: s.ddns.endpoint,
@@ -112,7 +143,30 @@ function edit(s: Spec) {
   document.getElementById("ddns-name")?.focus();
 }
 async function prepare(spec?: Spec, sync = false) {
-  if (held.value) return;
+  const current = props.currentState ? props.currentState() : props.state;
+  if (
+    !current ||
+    current.version !== props.state.version ||
+    current.identityVersion !== props.state.identityVersion ||
+    current.sessionStamp !== props.state.sessionStamp ||
+    current.ownerStamp !== props.state.ownerStamp ||
+    current.canWrite !== true ||
+    current.writeBlocked ||
+    current.services.some(
+      (s) =>
+        s.name === (spec?.name ?? draft.name) &&
+        Object.hasOwn(s, "cloudflareDNS"),
+    )
+  )
+    return;
+  if (
+    held.value ||
+    (spec &&
+      (spec.kind !== "ddns" ||
+        spec.ddns?.provider !== "fixture-v1" ||
+        Object.hasOwn(spec, "cloudflareDNS")))
+  )
+    return;
   error.value = "";
   notice.value = "";
   plan.value = null;
@@ -121,12 +175,26 @@ async function prepare(spec?: Spec, sync = false) {
   try {
     const result = await api<Plan>(
       sync ? "ddns/fixture-preview" : "preview",
-      sync ? { name: spec!.name } : (spec ?? fixturePayload(draft)),
+      sync
+        ? { name: spec!.name }
+        : (spec ?? fixturePayload(draft, current.services)),
     );
+    const latest = props.currentState ? props.currentState() : props.state;
     if (
+      !latest ||
+      latest.version !== current.version ||
+      latest.identityVersion !== current.identityVersion ||
+      latest.sessionStamp !== current.sessionStamp ||
+      latest.ownerStamp !== current.ownerStamp ||
       !alive ||
       !gate.accepts(request, props.state.version) ||
-      result.version !== props.state.version
+      result.version !== props.state.version ||
+      !result.after ||
+      Object.hasOwn(result.after, "cloudflareDNS") ||
+      latest.services.some(
+        (s) =>
+          s.name === result.after.name && Object.hasOwn(s, "cloudflareDNS"),
+      )
     )
       return;
     plan.value = result;
@@ -141,6 +209,25 @@ async function prepare(spec?: Spec, sync = false) {
 }
 async function execute() {
   if (held.value || !plan.value) return;
+  const current = props.currentState ? props.currentState() : props.state;
+  if (
+    !current ||
+    current.version !== plan.value.version ||
+    current.identityVersion !== props.state.identityVersion ||
+    current.sessionStamp !== props.state.sessionStamp ||
+    current.ownerStamp !== props.state.ownerStamp ||
+    current.canWrite !== true ||
+    current.writeBlocked ||
+    !plan.value.after ||
+    Object.hasOwn(plan.value.after, "cloudflareDNS") ||
+    current.services.some(
+      (s) =>
+        s.name === plan.value!.after.name && Object.hasOwn(s, "cloudflareDNS"),
+    )
+  ) {
+    invalidate();
+    return;
+  }
   const id = plan.value.id;
   busy.value = true;
   error.value = "";
@@ -245,6 +332,26 @@ onUnmounted(() => {
           >
             {{ s.enabled ? t("ddnsDisable") : t("ddnsEnable") }}
           </button>
+        </div>
+      </div>
+    </section>
+    <section
+      v-if="cloudflareConfigs.length"
+      class="surface"
+      aria-labelledby="cloudflare-dns-readonly"
+    >
+      <h2 id="cloudflare-dns-readonly">{{ cloudflareText.title }}</h2>
+      <p>{{ cloudflareText.boundary }}</p>
+      <div v-for="s in cloudflareConfigs" :key="s.name" class="service-row">
+        <div>
+          <strong>{{ s.name }}</strong>
+          <p>
+            <code
+              >{{ s.cloudflareDNS?.recordName }} ·
+              {{ s.cloudflareDNS?.recordType }} ·
+              {{ s.cloudflareDNS?.content }}</code
+            >
+          </p>
         </div>
       </div>
     </section>

@@ -1,0 +1,372 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- Actual Vue host renderer with bounded owned API fixtures, not browser/server qualification. */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { harness, flush, click, set } from "./auth-static-harness.ts";
+import { mcpMessages } from "../src/mcp-locales.ts";
+const id = "a".repeat(48),
+  grant = "b".repeat(48),
+  pid = "f".repeat(48),
+  expiry = "2099-01-01T00:00:00.123456789Z";
+function setup(opts: any = {}) {
+  const c = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    identityVersion: 1,
+    configVersion: 4,
+  };
+  const calls: any[] = [],
+    recoveries: any[] = [],
+    pending: any[] = [],
+    copied: string[] = [];
+  let release: any;
+  const plan = {
+    id,
+    operation: "mcp.grant.create",
+    configVersion: 4,
+    names: ["alpha"],
+    ttlSeconds: 300,
+    audience: "http://127.0.0.1:16666/api/mcp/read",
+    expires: "2099-01-01T00:00:00Z",
+    grantExpires: expiry,
+  };
+  const receipt = {
+    id: "c".repeat(48),
+    planId: id,
+    grantId: grant,
+    operation: "mcp.grant.create",
+    status: "succeeded",
+    expires: expiry,
+  };
+  const credential = {
+    version: 1,
+    endpoint: plan.audience,
+    token: "d".repeat(64),
+  };
+  let items: any[] = opts.items ?? [];
+  let processId = pid;
+  const host = harness(
+    async () => {
+      throw Error("unexpected generic API");
+    },
+    undefined,
+    {
+      randomUUID: () => "12345678-1234-1234-1234-123456789012",
+      globals: {
+        navigator: {
+          clipboard: {
+            writeText: async (value: string) => {
+              if (opts.copyWait) await new Promise((r) => (release = r));
+              if (opts.copyFail) throw Error();
+              copied.push(value);
+            },
+          },
+        },
+      },
+    },
+  );
+  // Assigned after mount because onMounted invokes current before mount returns.
+  // eslint-disable-next-line prefer-const
+  let mounted: any;
+  const current = () =>
+    (mounted?.props.active ?? true) &&
+    (mounted?.props.state.canManageMCPGrants ?? opts.owner ?? true)
+      ? (mounted?.props.context ?? c)
+      : null;
+  const request = async (action: any, body: any, ctx: any, dispatch: any) => {
+    calls.push({ action, body, ctx });
+    if (opts.queue && action === "execute")
+      await new Promise((r) => (release = r));
+    if (!current() || JSON.stringify(current()) !== JSON.stringify(ctx))
+      throw Error("authentication_superseded");
+    dispatch?.();
+    if (action === "list")
+      return {
+        processId,
+        observedAt: "2026-11-18T00:00:00Z",
+        available: opts.available ?? true,
+        ...(opts.available === false
+          ? { reason: "mcp_native_local_required" }
+          : {}),
+        configVersion: 4,
+        items,
+      };
+    if (action === "preview") return plan;
+    if (action === "cancel") return { previewCancelled: true };
+    if (action === "execute") {
+      if (opts.waitExecute) await new Promise((r) => (release = r));
+      items = [
+        {
+          id: grant,
+          planId: id,
+          names: ["alpha"],
+          expires: expiry,
+          configVersion: 4,
+          status: "active",
+        },
+      ];
+      if (opts.lose) throw Error("lost");
+      return { receipt, credential };
+    }
+    if (action === "receipt") {
+      if (opts.missing) throw Error("mcp_receipt_missing");
+      return receipt;
+    }
+    if (action === "revoke") {
+      items = items.map((i) => ({ ...i, status: "revoked" }));
+      return { ...receipt, planId: "", operation: "mcp.grant.revoke" };
+    }
+    throw Error("unexpected action");
+  };
+  mounted = host.mount("MCPManagement.vue", {
+    locale: "en",
+    state: {
+      services: [{ name: "alpha" }, { name: "beta" }],
+      canManageMCPGrants: opts.owner ?? true,
+      writeBlocked: false,
+    },
+    context: c,
+    active: true,
+    blocked: false,
+    recovery: opts.recovery ?? null,
+    current,
+    request,
+    onRecovery: (v: any) => recoveries.push(v),
+    onPending: (v: any) => pending.push(v),
+  });
+  return {
+    host,
+    mounted,
+    calls,
+    recoveries,
+    pending,
+    copied,
+    credential,
+    plan,
+    receipt,
+    resolve: () => release?.(),
+    setPID: (v: string) => (processId = v),
+  };
+}
+async function review(x: ReturnType<typeof setup>) {
+  await flush();
+  const check = x.host
+    .nodes()
+    .find((n) => n.type === "input" && n.props.type === "checkbox")!;
+  await check.props.onChange({ target: { checked: true } });
+  await flush();
+  const form = x.host.nodes().find((n) => n.type === "form")!;
+  await form.props.onSubmit({ preventDefault() {} });
+  await flush();
+}
+async function execute(x: ReturnType<typeof setup>) {
+  const review = x.host.id("mcp-review");
+  const button = review.children
+    .flatMap((n) => n.children)
+    .find(
+      (n) =>
+        n.type === "button" && ["primary", "danger"].includes(n.props.class),
+    );
+  assert.ok(button);
+  await click(button);
+}
+const text = (x: ReturnType<typeof setup>) =>
+  x.host
+    .nodes()
+    .map((n) => n.text ?? "")
+    .join(" ");
+test("mounted real review emits only safe metadata, reveals/copies one credential then clears it", async () => {
+  const x = setup();
+  await review(x);
+  assert.ok(text(x).includes("alpha"));
+  await execute(x);
+  assert.ok(text(x).includes(x.credential.token));
+  assert.equal(
+    JSON.stringify(x.recoveries).includes(x.credential.token),
+    false,
+  );
+  assert.equal(x.host.storage.length, 0);
+  await click(x.host.id("mcp-copy"));
+  assert.equal(x.copied.length, 1);
+  assert.ok(!text(x).includes(x.credential.token));
+  assert.ok(text(x).includes(mcpMessages.en.copied));
+  x.mounted.app.unmount();
+});
+test("lost response never replays: original receipt confirms but cannot reissue secret", async () => {
+  const x = setup({ lose: true });
+  await review(x);
+  await execute(x);
+  assert.ok(x.host.id("mcp-check"));
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+  await click(x.host.id("mcp-check"));
+  assert.ok(text(x).includes(mcpMessages.en.noCredential));
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+  assert.ok(!text(x).includes(x.credential.token));
+  x.mounted.app.unmount();
+});
+test("late execute after navigation cannot publish secret; queued denied execute makes no recovery", async () => {
+  for (const queue of [false, true]) {
+    const x = setup(queue ? { queue: true } : { waitExecute: true });
+    await review(x);
+    const attempt = execute(x);
+    await flush();
+    x.mounted.props.active = false;
+    await flush();
+    x.resolve();
+    await attempt;
+    assert.ok(!text(x).includes(x.credential.token));
+    if (queue) assert.equal(x.recoveries.length, 0);
+    else assert.ok(x.recoveries.some((r) => r?.pending));
+    x.mounted.app.unmount();
+  }
+});
+test("copy failure is explicit and retains local secret; logout/context clears it", async () => {
+  const x = setup({ copyFail: true });
+  await review(x);
+  await execute(x);
+  await click(x.host.id("mcp-copy"));
+  assert.ok(text(x).includes(mcpMessages.en.copyFailed));
+  assert.ok(text(x).includes(x.credential.token));
+  x.mounted.props.context = {
+    ...x.mounted.props.context,
+    session: "c".repeat(64),
+  };
+  await flush();
+  assert.ok(!text(x).includes(x.credential.token));
+  x.mounted.app.unmount();
+});
+test("viewer and unavailable deployment cannot create; all six locales render safe scope", async () => {
+  for (const locale of Object.keys(mcpMessages)) {
+    const x = setup({ owner: false });
+    x.mounted.props.locale = locale;
+    await flush();
+    assert.ok(
+      text(x).includes(mcpMessages[locale as keyof typeof mcpMessages].owner),
+    );
+    assert.equal(x.calls.length, 0);
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-preview"));
+    x.mounted.app.unmount();
+  }
+  const x = setup({ available: false });
+  await flush();
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-preview"));
+  x.mounted.app.unmount();
+});
+
+test("unknown mint permits exact explicit reduction while keeping delivery history unconfirmed", async () => {
+  const x = setup({ lose: true });
+  await review(x);
+  await execute(x);
+  await click(x.host.id("mcp-refresh"));
+  await click(x.host.id("mcp-revoke-" + grant));
+  await execute(x);
+  const recovery = x.recoveries.at(-1);
+  assert.equal(recovery.pending, null);
+  assert.equal(recovery.reduction, null);
+  assert.equal(recovery.history.length, 1);
+  assert.equal(recovery.history[0].operation, "mcp.grant.create");
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+  assert.equal(x.calls.filter((c) => c.action === "revoke").length, 1);
+  assert.ok(text(x).includes(mcpMessages.en.unconfirmed));
+  x.mounted.app.unmount();
+});
+test("missing receipt/list is not risk proof; fresh process generation permits explicit acknowledgement, not historical success", async () => {
+  const x = setup({ lose: true, missing: true });
+  await review(x);
+  await execute(x);
+  await click(x.host.id("mcp-check"));
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-end-tracking"));
+  x.setPID("e".repeat(48));
+  await click(x.host.id("mcp-refresh"));
+  await click(x.host.id("mcp-end-tracking"));
+  assert.equal(x.recoveries.at(-1).history.length, 1);
+  assert.equal(x.recoveries.at(-1).pending, null);
+  assert.ok(text(x).includes(mcpMessages.en.unconfirmed));
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+  x.mounted.app.unmount();
+});
+
+test("invalid native TTL focuses the field and prevents preview", async () => {
+  const x = setup();
+  await flush();
+  const check = x.host
+    .nodes()
+    .find((n) => n.type === "input" && n.props.type === "checkbox")!;
+  await check.props.onChange({ target: { checked: true } });
+  await set(x.host.id("mcp-ttl"), "0");
+  const form = x.host.nodes().find((n) => n.type === "form")!;
+  await form.props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(x.calls.filter((c) => c.action === "preview").length, 0);
+  assert.equal(x.host.focused, "mcp-ttl");
+  x.mounted.app.unmount();
+});
+
+test("failed refresh invalidates the unsubmitted review and forces fresh review", async () => {
+  const x = setup();
+  await review(x);
+  const original = x.mounted.props.request;
+  x.mounted.props.request = async (...args: any[]) => {
+    if (args[0] === "list") throw Error("offline");
+    return original(...args);
+  };
+  await click(x.host.id("mcp-refresh"));
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-review"));
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+  x.mounted.app.unmount();
+});
+test("local risk history cap explains why mint is paused in all six locales and preserves records", async () => {
+  const plan = {
+    id,
+    operation: "mcp.grant.create",
+    configVersion: 4,
+    names: ["alpha"],
+    ttlSeconds: 300,
+    audience: "http://127.0.0.1:16666/api/mcp/read",
+    expires: "2099-01-01T00:00:00Z",
+    grantExpires: expiry,
+  };
+  const history = Array.from({ length: 63 }, (_, i) => ({
+    operation: "mcp.grant.create",
+    plan: { ...plan, id: i.toString(16).padStart(48, "0") },
+    key: "k".repeat(32),
+    processId: pid,
+  }));
+  const x = setup({ recovery: { pending: null, reduction: null, history } });
+  await flush();
+  for (const locale of ["zh-Hans", "zh-Hant", "lzh-Hant", "en", "fr", "eo"]) {
+    x.mounted.props.locale = locale;
+    await flush();
+    assert.ok(x.host.id("mcp-history-limit"));
+    assert.equal(
+      x.host.nodes().find((n) => n.type === "fieldset")!.props.disabled,
+      true,
+    );
+  }
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+  x.mounted.app.unmount();
+});
+
+test("credential copy and clear safely restore disappearing owned focus", async () => {
+  for (const id of ["mcp-copy", "mcp-clear"]) {
+    const x = setup();
+    await review(x);
+    await execute(x);
+    x.host.id(id).focus();
+    await click(x.host.id(id));
+    assert.equal(x.host.focused, "mcp-heading");
+    x.mounted.app.unmount();
+  }
+});
+test("credential copy never steals newer foreign focus", async () => {
+  const x = setup({ copyWait: true });
+  await review(x);
+  await execute(x);
+  x.host.id("mcp-copy").focus();
+  const copying = click(x.host.id("mcp-copy"));
+  await flush();
+  x.host.id("mcp-refresh").focus();
+  x.resolve();
+  await copying;
+  assert.equal(x.host.focused, "mcp-refresh");
+  x.mounted.app.unmount();
+});

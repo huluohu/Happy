@@ -1,0 +1,75 @@
+{
+  "sourceCommit": "78e4dc6fb5410b71d256587fdd252b7635509926",
+  "sourceTree": "4a351716cb07889e543268e40d4dac864277b0fb",
+  "publicGate": {
+    "exit": 0,
+    "runs": 1,
+    "wallSeconds": 1790.296,
+    "visitorNodePass": 11,
+    "managementNodePass": 251,
+    "packageFixturesPass": 8
+  },
+  "adapter": {
+    "test": {
+      "pass": 658,
+      "fail": 0,
+      "skip": 0,
+      "topLevelPass": 192
+    },
+    "race": {
+      "pass": 658,
+      "fail": 0,
+      "skip": 0,
+      "topLevelPass": 192
+    }
+  },
+  "compileMatrix": {
+    "targets": 6,
+    "artifacts": 18,
+    "exit": 0,
+    "runtime": "NOT RUN"
+  },
+  "standaloneProductBuild": {
+    "exit": 0
+  },
+  "realPackages": {
+    "legacy": 4,
+    "native": 2,
+    "buildExit": 0,
+    "verifyExit": 0,
+    "nativeProductEqualsLegacy": true,
+    "deterministicNativeReconstruction": true,
+    "upgradeFrom": []
+  },
+  "scans": {
+    "npmAudit": {
+      "exit": 0,
+      "vulnerabilities": 0
+    },
+    "govulncheck": {
+      "version": "1.9.0",
+      "exit": 0,
+      "reachable": 0,
+      "importedPackages": 0,
+      "moduleOnly": [
+        "GO-2026-5932"
+      ]
+    },
+    "actionlint": {
+      "version": "1.7.12",
+      "exit": 0
+    },
+    "premiumStatic": {
+      "version": "1.4.0",
+      "exit": 0,
+      "findings": 0
+    }
+  },
+  "nativeLifecycle": "NOT RUN",
+  "strictBrowserDeviceQualification": "NOT RUN",
+  "moduleCounts": {
+    "complete": 0,
+    "partial": 9,
+    "plannedOrFrozen": 18
+  }
+}

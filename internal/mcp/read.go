@@ -52,13 +52,19 @@ func (r Reader) Call(g Grant, name string, args map[string]any) (Result, error) 
 		return Result{}, fmt.Errorf("invalid_arguments")
 	}
 	principal := g.Principal
-	principal.Scoped = true
-	principal.ServiceNames = map[string]bool{}
-	for name, allowed := range g.ServiceNames {
-		if allowed && (!g.Principal.Scoped && g.Principal.ServiceNames == nil || g.Principal.ServiceNames[name]) {
-			principal.ServiceNames[name] = true
+	// Legacy internal callers without enrolled identity retain their historical
+	// explicit grant projection. Never rewrite an issued or recovery principal.
+	if r.Gateway.AuthenticationMode() == "bootstrap-token" {
+		principal.Scoped = true
+		principal.ServiceNames = map[string]bool{}
+		for name, allowed := range g.ServiceNames {
+			if allowed && (!g.Principal.Scoped && g.Principal.ServiceNames == nil || g.Principal.ServiceNames[name]) {
+				principal.ServiceNames[name] = true
+			}
 		}
 	}
+	// Snapshot reauthorizes after the mode observation, so enrollment racing this
+	// legacy branch can only reject it, not grant enrolled authority.
 	s, e := r.Gateway.Snapshot(principal)
 	if e != nil {
 		return Result{}, e

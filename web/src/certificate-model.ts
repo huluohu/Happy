@@ -1,3 +1,4 @@
+import { textBodyBytes } from "./http-text-model.ts";
 import type {
   Spec,
   State,
@@ -29,7 +30,19 @@ export function certificateDownloadCurrent(
   );
 }
 export function configurationEvidence(spec: Spec) {
-  const result = { ...spec };
+  const { httpText, ...rest } = spec;
+  const result = {
+    ...rest,
+    ...(httpText
+      ? {
+          httpText: {
+            version: httpText.version,
+            status: httpText.status,
+            bodyBytes: textBodyBytes(httpText.body),
+          },
+        }
+      : {}),
+  };
   delete result.certificatePEM;
   return result;
 }

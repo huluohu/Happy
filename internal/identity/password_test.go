@@ -177,3 +177,45 @@ func BenchmarkPasswordHash(b *testing.B) {
 		}
 	}
 }
+
+// Rejecting policy or normalization must agree before work is admitted to Argon2.
+func TestPasswordAdmissionMatchesHashPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, password, code string
+		policy               Blocklist
+	}{
+		{"valid", "  cafe\u0301 synthetic password  ", "", allowed},
+		{"short", "short", "password_invalid", allowed},
+		{"normalized-short", strings.Repeat("e\u0301", 14), "password_invalid", allowed},
+		{"normalized-max", strings.Repeat("e\u0301", 128), "", allowed},
+		{"too-long", strings.Repeat("x", 129), "password_invalid", allowed},
+		{"byte-bound", strings.Repeat("x", 1025), "password_invalid", allowed},
+		{"utf8", string([]byte{0xff}), "password_invalid", allowed},
+		{"unavailable", "synthetic admission password", "password_policy_unavailable", nil},
+		{"blocked", "synthetic admission password", "password_blocked", func(string) (bool, error) { return true, nil }},
+		{"private-error", "synthetic admission password", "password_policy_unavailable", func(string) (bool, error) { return false, errors.New("private-secret") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewPasswords(tc.policy)
+			err := p.ValidateAdmission(tc.password)
+			_, hashErr := p.Hash(tc.password)
+			for _, e := range []error{err, hashErr} {
+				if tc.code == "" {
+					if e != nil {
+						t.Fatal(e)
+					}
+				} else if e == nil || e.Error() != tc.code {
+					t.Fatalf("want %s, got %v", tc.code, e)
+				}
+			}
+		})
+	}
+	passwordBudget <- struct{}{}
+	passwordBudget <- struct{}{}
+	defer func() { <-passwordBudget; <-passwordBudget }()
+	var seen string
+	p := NewPasswords(func(s string) (bool, error) { seen = s; return false, nil })
+	if e := p.ValidateAdmission("  cafe\u0301 synthetic password  "); e != nil || seen != "  café synthetic password  " {
+		t.Fatal("admission used budget or changed normalization", e)
+	}
+}

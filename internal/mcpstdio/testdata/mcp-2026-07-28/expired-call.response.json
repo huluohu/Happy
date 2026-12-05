@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"read-1","result":{"resultType":"complete","content":[{"type":"text","text":"MCP authorization unavailable"}],"isError":true}}

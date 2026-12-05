@@ -1,0 +1,1141 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { flush, harness } from "./auth-static-harness.ts";
+
+test("external MCP has no ambient requests, binds review to exact session and does not repeat a revocation", async () => {
+  const endpoint = "https://localhost:19433/mcp";
+  const revocationEndpoint = "https://localhost:19433/revoke";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const seen: string[] = [];
+  const host = harness(
+    async () => {
+      throw Error("no ambient requests");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => {
+            seen.push("status");
+            return seen.includes("revoke")
+              ? { state: "disconnected" }
+              : { state: "connected", endpoint, revocationEndpoint };
+          },
+          previewExternalMCP: async (action: string, target: string) => {
+            seen.push("preview " + action);
+            assert.equal(
+              target,
+              action === "revoke" ? revocationEndpoint : endpoint,
+            );
+            return {
+              id: "c".repeat(48),
+              action,
+              target,
+              expires: "2030-01-01T00:00:00Z",
+            };
+          },
+          executeExternalMCP: async (plan: { action: string }) => {
+            seen.push(plan.action);
+            throw Error("mcp_external_provider_unconfirmed_local_disconnected");
+          },
+        },
+      },
+    },
+  );
+  let currentContext = context;
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    locale: "en",
+    context,
+    current: () => currentContext,
+  });
+  const button = (value: string) =>
+    host
+      .nodes()
+      .find((n) => n.props["data-testid"] === "external-mcp-" + value);
+  const review = () =>
+    host.nodes().find((n) => n.props.id === "mcp-external-review");
+  try {
+    assert.deepEqual(seen, []);
+    await button("check")?.props.onClick();
+    await flush();
+    await button("revoke")?.props.onClick();
+    await flush();
+    assert.deepEqual(seen, ["status", "preview revoke"]);
+    assert.ok(review());
+    assert.ok(host.nodes().some((n) => n.text?.includes(revocationEndpoint)));
+    const approval = host
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          n.props.class === "danger" &&
+          n.text?.includes("Request token revocation"),
+      );
+    assert.ok(approval);
+    await approval.props.onClick();
+    await flush();
+    assert.deepEqual(seen, ["status", "preview revoke", "revoke"]);
+    assert.equal(button("revoke"), undefined);
+    assert.ok(
+      host
+        .nodes()
+        .some(
+          (n) => n.props.role === "alert" && n.text?.includes("unconfirmed"),
+        ),
+    );
+    await button("check")?.props.onClick();
+    await flush();
+    assert.deepEqual(seen, ["status", "preview revoke", "revoke", "status"]);
+    assert.equal(button("revoke"), undefined);
+    assert.equal(review(), undefined);
+    currentContext = { ...context, session: "d".repeat(64) };
+    mounted.props.context = currentContext;
+    await flush();
+    assert.equal(
+      host.nodes().some((n) => n.text?.includes("Locally disconnected")),
+      false,
+    );
+  } finally {
+    mounted.app.unmount();
+  }
+});
+
+test("external MCP discloses its single configured tool and never interprets returned text", async () => {
+  const endpoint = "https://localhost:19433/mcp";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const calls: string[] = [];
+  const result = "<script>not markup</script>";
+  const host = harness(
+    async () => {
+      throw Error("no ambient network");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => ({
+            state: "connected",
+            endpoint,
+            tool: "version_info",
+          }),
+          previewExternalMCP: async (
+            action: string,
+            target: string,
+            _owner: unknown,
+            _signal: AbortSignal,
+            tool: string,
+          ) => {
+            assert.equal(target, endpoint);
+            assert.equal(tool, "version_info");
+            calls.push(action);
+            return {
+              id: "d".repeat(48),
+              action,
+              target,
+              tool,
+              expires: "2030-01-01T00:00:00Z",
+            };
+          },
+          executeExternalMCP: async () => {
+            calls.push("executed");
+            return { state: "called", tool: "version_info", text: result };
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    locale: "en",
+    context,
+    current: () => context,
+  });
+  const button = (value: string) =>
+    host
+      .nodes()
+      .find((n) => n.props["data-testid"] === "external-mcp-" + value);
+  try {
+    assert.equal(button("call"), undefined);
+    await button("check")?.props.onClick();
+    await flush();
+    assert.ok(button("call"));
+    await button("call")?.props.onClick();
+    await flush();
+    assert.deepEqual(calls, ["call"]);
+    assert.ok(host.nodes().some((n) => n.text?.includes("version_info")));
+    const confirm = host
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          n.props.class === "danger" &&
+          n.text?.includes("Run configured tool"),
+      );
+    assert.ok(confirm);
+    await confirm.props.onClick();
+    await flush();
+    assert.deepEqual(calls, ["call", "executed"]);
+    assert.ok(
+      host.nodes().some((n) => n.type === "pre" && n.text?.includes(result)),
+    );
+    assert.equal(
+      host.nodes().some((n) => n.type === "script" || n.props.innerHTML),
+      false,
+    );
+  } finally {
+    mounted.app.unmount();
+  }
+});
+
+test("fixed MCP IPv4 is visible in status and in the exact action review", async () => {
+  const endpoint = "https://mcp.site.test:443/mcp";
+  const privateIP = "192.168.12.36";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const host = harness(
+    async () => {
+      throw Error("no ambient requests");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => ({
+            state: "connected",
+            endpoint,
+            privateIP,
+          }),
+          previewExternalMCP: async (
+            action: string,
+            target: string,
+            _identity: unknown,
+            _signal: AbortSignal,
+            _tool: unknown,
+            expectedIP: string,
+          ) => {
+            assert.equal(target, endpoint);
+            assert.equal(expectedIP, privateIP);
+            return {
+              id: "c".repeat(48),
+              action,
+              target,
+              privateIP,
+              expires: "2030-01-01T00:00:00Z",
+            };
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    locale: "zh-Hans",
+    context,
+    current: () => context,
+  });
+  const button = (kind: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "external-mcp-" + kind);
+  const printedRoutes = () =>
+    host.nodes().filter((n) => n.type === "bdi" && n.text === privateIP).length;
+  try {
+    assert.equal(printedRoutes(), 0);
+    await button("check")?.props.onClick();
+    await flush();
+    assert.equal(printedRoutes(), 1);
+    assert.ok(host.nodes().some((n) => n.text?.includes("内网 IPv4")));
+    await button("list")?.props.onClick();
+    await flush();
+    assert.equal(printedRoutes(), 2);
+  } finally {
+    mounted.app.unmount();
+  }
+});
+
+test("expired MCP access keeps disconnect and revocation controls but hides calls", async () => {
+  const endpoint = "https://localhost:19433/mcp";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const seen: string[] = [];
+  const host = harness(
+    async () => {
+      throw Error("unexpected network");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => ({
+            state: "connected",
+            endpoint,
+            tool: "version_info",
+            revocationEndpoint: "https://localhost:19433/revoke",
+            accessExpired: true,
+          }),
+          previewExternalMCP: async (action: string, target: string) => {
+            seen.push(action);
+            return {
+              action,
+              target,
+              id: "e".repeat(48),
+              expires: "2030-01-01T00:00:00Z",
+            };
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    locale: "en",
+    context,
+    current: () => context,
+  });
+  const button = (kind: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "external-mcp-" + kind);
+  try {
+    await button("check")?.props.onClick();
+    await flush();
+    assert.ok(
+      host
+        .nodes()
+        .some((n) => n.props.role === "status" && n.text?.includes("expired")),
+    );
+    assert.equal(button("list"), undefined);
+    assert.equal(button("call"), undefined);
+    assert.ok(button("disconnect"));
+    assert.ok(button("revoke"));
+    await button("revoke")?.props.onClick();
+    await flush();
+    assert.deepEqual(seen, ["revoke"]);
+    assert.ok(host.nodes().some((n) => n.props.id === "mcp-external-review"));
+  } finally {
+    mounted.app.unmount();
+  }
+});
+
+test("external MCP confirms listing resource metadata and renders names without links", async () => {
+  const endpoint = "https://localhost:19433/mcp";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const seen: string[] = [];
+  const host = harness(
+    async () => {
+      throw Error("no ambient calls");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => {
+            seen.push("status");
+            return { state: "connected", endpoint, resourceNames: true };
+          },
+          previewExternalMCP: async (action: string, target: string) => {
+            seen.push("preview " + action);
+            assert.equal(target, endpoint);
+            return {
+              id: "e".repeat(48),
+              action,
+              target,
+              expires: "2030-01-01T00:00:00Z",
+            };
+          },
+          executeExternalMCP: async (review: { action: string }) => {
+            seen.push("confirm " + review.action);
+            return {
+              state: "resources_listed",
+              names: ["运行说明 Q4"],
+              limited: true,
+            };
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    locale: "zh-Hans",
+    context,
+    current: () => context,
+  });
+  const button = (name: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "external-mcp-" + name);
+  try {
+    assert.equal(button("resources"), undefined);
+    assert.deepEqual(seen, []);
+    await button("check")?.props.onClick();
+    await flush();
+    assert.ok(button("resources"));
+    await button("resources")?.props.onClick();
+    await flush();
+    assert.deepEqual(seen, ["status", "preview resources"]);
+    assert.ok(host.nodes().some((n) => n.text?.includes("不打开资源")));
+    const confirm = host
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          n.props.class === "primary" &&
+          n.text?.includes("查看资源名称"),
+      );
+    assert.ok(confirm);
+    await confirm.props.onClick();
+    await flush();
+    assert.deepEqual(seen, [
+      "status",
+      "preview resources",
+      "confirm resources",
+    ]);
+    assert.ok(
+      host.nodes().some((n) => n.type === "bdi" && n.text === "运行说明 Q4"),
+    );
+    assert.ok(
+      host
+        .nodes()
+        .some(
+          (n) => n.props.role === "status" && n.text?.includes("结果不完整"),
+        ),
+    );
+    assert.equal(
+      host
+        .nodes()
+        .some((n) => n.type === "a" && n.text?.includes("运行说明 Q4")),
+      false,
+    );
+  } finally {
+    mounted.app.unmount();
+  }
+});
+
+test("external MCP reads a selected resource only after two explicit approvals and clears the literal text with the identity", async () => {
+  const endpoint = "https://localhost:19433/mcp";
+  const resource = "项目指南";
+  const resourceURI = "fixture://owned/text";
+  const literal = "<strong>not markup</strong>";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const seen: string[] = [];
+  const host = harness(
+    async () => {
+      throw Error("no ambient fetch");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => ({
+            state: "connected",
+            endpoint,
+            resourceNames: true,
+          }),
+          previewExternalMCP: async (
+            action: string,
+            target: string,
+            _ctx: unknown,
+            _sig: unknown,
+            _tool: unknown,
+            _ip: unknown,
+            name?: string,
+          ) => {
+            seen.push("preview " + action);
+            if (action === "resource-preview") assert.equal(name, resource);
+            return {
+              id: "a".repeat(48),
+              action,
+              target,
+              expires: "2030-01-01T00:00:00Z",
+              ...(name ? { resource: name } : {}),
+            };
+          },
+          executeExternalMCP: async (plan: { action: string }) => {
+            seen.push("execute " + plan.action);
+            if (plan.action === "resources")
+              return {
+                state: "resources_listed",
+                names: [resource],
+                limited: false,
+              };
+            if (plan.action === "resource-preview")
+              return {
+                state: "resource_review",
+                review: {
+                  id: "d".repeat(48),
+                  action: "resource-read",
+                  target: endpoint,
+                  resource,
+                  resourceURI,
+                  expires: "2030-01-01T00:00:00Z",
+                },
+              };
+            assert.equal(plan.action, "resource-read");
+            return { state: "resource_read", resource, text: literal };
+          },
+        },
+      },
+    },
+  );
+  let identity = context;
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    locale: "en",
+    context,
+    current: () => identity,
+  });
+  const button = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === id);
+  const approve = async (label: string) => {
+    const target = host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text === label && !n.props.disabled,
+      );
+    assert.ok(target, label);
+    await target.props.onClick();
+    await flush();
+  };
+  try {
+    assert.deepEqual(seen, []);
+    await button("external-mcp-check")?.props.onClick();
+    await flush();
+    await button("external-mcp-resources")?.props.onClick();
+    await flush();
+    await approve("List resource names");
+    const entry = button("external-mcp-resource-select");
+    assert.ok(entry);
+    await entry.props.onClick();
+    await flush();
+    assert.deepEqual(seen, [
+      "preview resources",
+      "execute resources",
+      "preview resource-preview",
+    ]);
+    await approve("Identify resource");
+    assert.equal(seen.at(-1), "execute resource-preview");
+    assert.ok(host.nodes().some((n) => n.text === resourceURI));
+    assert.equal(
+      host.nodes().some((n) => n.type === "a"),
+      false,
+    );
+    assert.equal(
+      host.nodes().some((n) => n.text === literal),
+      false,
+    );
+    await approve("Read this resource");
+    assert.equal(seen.at(-1), "execute resource-read");
+    assert.ok(host.nodes().some((n) => n.type === "pre" && n.text === literal));
+    assert.equal(
+      host.nodes().some((n) => n.type === "strong" && n.text === "not markup"),
+      false,
+    );
+    identity = { ...context, session: "c".repeat(64) };
+    mounted.props.context = identity;
+    await flush();
+    assert.equal(
+      host.nodes().some((n) => n.text === literal),
+      false,
+    );
+  } finally {
+    mounted.app.unmount();
+  }
+});
+
+test("a protected provider rejection stays distinct, renders safely and never retries", async () => {
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const endpoint = "https://mcp.sdk.test:18571/mcp";
+  const observed: string[] = [];
+  const host = harness(
+    async () => {
+      throw Error("no ambient network");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => {
+            observed.push("read");
+            return { state: "connected", endpoint, tool: "version_info" };
+          },
+          previewExternalMCP: async (action: string, target: string) => {
+            observed.push("preview");
+            return {
+              id: "d".repeat(48),
+              action,
+              target,
+              tool: "version_info",
+              expires: "2030-01-01T00:00:00Z",
+            };
+          },
+          executeExternalMCP: async () => {
+            observed.push("execute");
+            throw Error("mcp_external_provider_credentials_rejected");
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    locale: "en",
+    context,
+    current: () => context,
+  });
+  const button = (name: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "external-mcp-" + name);
+  try {
+    assert.deepEqual(observed, []);
+    await button("check")?.props.onClick();
+    await flush();
+    assert.ok(button("call"));
+    await button("call")?.props.onClick();
+    await flush();
+    const approve = host
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          n.props.class === "danger" &&
+          n.text?.includes("Run configured tool"),
+      );
+    assert.ok(approve);
+    await approve.props.onClick();
+    await flush();
+    assert.deepEqual(observed, ["read", "preview", "execute"]);
+    assert.equal(button("call"), undefined);
+    assert.ok(
+      host
+        .nodes()
+        .some(
+          (n) =>
+            n.props.role === "alert" &&
+            n.text?.includes("provider rejected the current credentials") &&
+            n.text?.includes("did not retry"),
+        ),
+    );
+    assert.ok(!host.nodes().some((n) => n.type === "pre"));
+  } finally {
+    mounted.app.unmount();
+  }
+});
+
+test("a dispatched tool with a lost response is uncertain, never a retry or confirmed failure", async () => {
+  const endpoint = "https://localhost:19433/mcp";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const observed: string[] = [];
+  const host = harness(
+    async () => {
+      throw Error("no ambient network");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => {
+            observed.push("status");
+            return { state: "connected", endpoint, tool: "version_info" };
+          },
+          previewExternalMCP: async () => {
+            observed.push("preview");
+            return {
+              id: "c".repeat(48),
+              action: "call",
+              target: endpoint,
+              tool: "version_info",
+              expires: "2030-01-01T00:00:00Z",
+            };
+          },
+          executeExternalMCP: async () => {
+            observed.push("call");
+            throw Error("mcp_external_call_unconfirmed");
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    locale: "en",
+    context,
+    current: () => context,
+  });
+  const button = (value: string) =>
+    host
+      .nodes()
+      .find((n) => n.props["data-testid"] === "external-mcp-" + value);
+  try {
+    await button("check")?.props.onClick();
+    await flush();
+    await button("call")?.props.onClick();
+    await flush();
+    const approve = host
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          n.props.class === "danger" &&
+          n.text?.includes("Run configured tool"),
+      );
+    assert.ok(approve);
+    await approve.props.onClick();
+    await flush();
+    assert.ok(
+      host
+        .nodes()
+        .some(
+          (n) => n.props.role === "alert" && n.text?.includes("unconfirmed"),
+        ),
+    );
+    assert.ok(!host.nodes().some((n) => n.props.id === "mcp-external-review"));
+    assert.equal(button("call"), undefined);
+    await approve.props.onClick();
+    await button("check")?.props.onClick();
+    await flush();
+    assert.deepEqual(observed, ["status", "preview", "call", "status"]);
+    assert.ok(
+      host
+        .nodes()
+        .some(
+          (n) => n.props.role === "alert" && n.text?.includes("unconfirmed"),
+        ),
+    );
+    assert.ok(button("disconnect"));
+    assert.ok(!host.nodes().some((n) => n.props.id === "mcp-external-review"));
+  } finally {
+    mounted.app.unmount();
+  }
+});
+
+test("assistant presentation limits the existing panel to one read and retires an abandoned review", async () => {
+  const endpoint = "https://localhost:19433/mcp";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const observed: string[] = [];
+  const host = harness(
+    async () => {
+      throw Error("no ambient network");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => {
+            observed.push("status");
+            return {
+              state: "connected",
+              endpoint,
+              tool: "version_info",
+              resourceNames: true,
+              revocationEndpoint: "https://localhost:19433/revoke",
+            };
+          },
+          previewExternalMCP: async (action: string) => {
+            observed.push("preview:" + action);
+            return {
+              id: "c".repeat(48),
+              action,
+              target: endpoint,
+              tool: "version_info",
+              expires: "2030-01-01T00:00:00Z",
+            };
+          },
+          cancelExternalMCP: async (id: string) => {
+            assert.equal(id, "c".repeat(48));
+            observed.push("cancel");
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    assistantMode: "tool",
+    locale: "en",
+    context,
+    current: () => context,
+  });
+  const button = (name: string) =>
+    host
+      .nodes()
+      .find((node) => node.props["data-testid"] === "external-mcp-" + name);
+  try {
+    assert.deepEqual(observed, []);
+    await button("check")?.props.onClick();
+    await flush();
+    for (const action of ["revoke", "disconnect", "resources", "list"])
+      assert.equal(button(action), undefined);
+    await button("call")?.props.onClick();
+    await flush();
+    assert.deepEqual(observed, ["status", "preview:call"]);
+    assert.equal(mounted.exposed.value.prepareAssistantRead(), false);
+    mounted.props.assistantMode = null;
+    await flush();
+    assert.deepEqual(observed, ["status", "preview:call", "cancel"]);
+    assert.equal(
+      host.nodes().some((n) => n.props.id === "mcp-external-review"),
+      false,
+    );
+    assert.ok(button("revoke"));
+    assert.equal(mounted.exposed.value.prepareAssistantRead(), true);
+    assert.deepEqual(observed, ["status", "preview:call", "cancel"]);
+  } finally {
+    mounted.app.unmount();
+  }
+});
+
+test("late external text cannot be inherited by a new assistant visit", async () => {
+  const endpoint = "https://localhost:19433/mcp";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const literalResult = "owned approved result arrived after closing";
+  let complete!: (value: unknown) => void;
+  let calls = 0;
+  const reply = new Promise((resolve) => {
+    complete = resolve;
+  });
+  const host = harness(
+    async () => {
+      throw Error("no ambient network");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => ({
+            state: "connected",
+            endpoint,
+            tool: "version_info",
+          }),
+          previewExternalMCP: async () => ({
+            id: "d".repeat(48),
+            action: "call",
+            target: endpoint,
+            tool: "version_info",
+            expires: "2030-01-01T00:00:00Z",
+          }),
+          executeExternalMCP: async () => {
+            calls++;
+            return reply;
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    assistantMode: "tool",
+    locale: "en",
+    context,
+    current: () => context,
+  });
+  try {
+    const button = (name: string) =>
+      host
+        .nodes()
+        .find((n) => n.props["data-testid"] === "external-mcp-" + name);
+    await button("check")?.props.onClick();
+    await flush();
+    await button("call")?.props.onClick();
+    await flush();
+    const approve = host
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          n.props.class === "danger" &&
+          n.text?.includes("Run configured tool"),
+      );
+    assert.ok(approve);
+    const operation = approve.props.onClick();
+    mounted.props.assistantMode = null;
+    await flush();
+    assert.equal(mounted.exposed.value.prepareAssistantRead(), false);
+    assert.equal(calls, 1);
+    complete({ state: "called", tool: "version_info", text: literalResult });
+    await operation;
+    await flush();
+    assert.equal(
+      host
+        .nodes()
+        .some((n) => n.type === "pre" && n.text?.includes(literalResult)),
+      false,
+    );
+    assert.equal(mounted.exposed.value.prepareAssistantRead(), true);
+    mounted.props.assistantMode = "tool";
+    await flush();
+    assert.equal(
+      host.nodes().some((n) => n.text?.includes(literalResult)),
+      false,
+    );
+    assert.equal(calls, 1);
+  } finally {
+    mounted.app.unmount();
+  }
+});
+
+test("closing resource review retires a second approval arriving after the assistant closes", async () => {
+  const endpoint = "https://localhost:19433/mcp";
+  const ctx = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const resource = "项目指南";
+  const bodyReview = {
+    id: "d".repeat(48),
+    action: "resource-read",
+    target: endpoint,
+    expires: "2030-01-01T00:00:00Z",
+    resource,
+    resourceURI: "fixture://owned/text",
+  };
+  const activity: string[] = [];
+  let finishMetadata!: (result: unknown) => void;
+  const delayed = new Promise((resolve) => {
+    finishMetadata = resolve;
+  });
+  const host = harness(
+    async () => {
+      throw Error("no ambient network");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => ({
+            state: "connected",
+            endpoint,
+            resourceNames: true,
+            tool: "version_info",
+          }),
+          previewExternalMCP: async (action: string) => ({
+            id: "c".repeat(48),
+            action,
+            target: endpoint,
+            resource,
+            expires: bodyReview.expires,
+          }),
+          executeExternalMCP: async (review: { action: string }) => {
+            activity.push(review.action);
+            if (review.action === "resources")
+              return {
+                state: "resources_listed",
+                names: [resource],
+                limited: false,
+              };
+            assert.equal(review.action, "resource-preview");
+            return delayed;
+          },
+          cancelExternalMCP: async (id: string) => {
+            assert.equal(id, bodyReview.id);
+            activity.push("cancel-resource-read");
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    assistantMode: "resource",
+    locale: "en",
+    context: ctx,
+    current: () => ctx,
+  });
+  try {
+    const control = (name: string) =>
+      host
+        .nodes()
+        .find((n) => n.props["data-testid"] === "external-mcp-" + name);
+    function approve(label: string) {
+      const button = host
+        .nodes()
+        .find(
+          (n) =>
+            n.type === "button" &&
+            n.props.class === "primary" &&
+            n.text?.includes(label),
+        );
+      assert.ok(button);
+      return button.props.onClick();
+    }
+    await control("check")?.props.onClick();
+    await flush();
+    assert.equal(control("call"), undefined);
+    await control("resources")?.props.onClick();
+    await flush();
+    await approve("List resource names");
+    await flush();
+    await control("resource-select")?.props.onClick();
+    await flush();
+    const reviewing = approve("Identify resource");
+    mounted.props.assistantMode = null;
+    await flush();
+    assert.equal(mounted.exposed.value.prepareAssistantRead(), false);
+    finishMetadata({ state: "resource_review", review: bodyReview });
+    await reviewing;
+    await flush();
+    assert.deepEqual(activity, [
+      "resources",
+      "resource-preview",
+      "cancel-resource-read",
+    ]);
+    assert.equal(
+      host.nodes().some((n) => n.text?.includes(bodyReview.resourceURI)),
+      false,
+    );
+    assert.equal(mounted.exposed.value.prepareAssistantRead(), true);
+  } finally {
+    mounted.app.unmount();
+  }
+});
+
+test("assistant local disconnect stays local and a late receipt clears the prior connection", async () => {
+  const endpoint = "https://localhost:19433/mcp";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 18,
+    identityVersion: 19,
+  };
+  const seen: string[] = [];
+  let finish!: (r: unknown) => void;
+  const pending = new Promise((resolve) => (finish = resolve));
+  const host = harness(
+    async () => {
+      throw Error("no ambient network");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => ({
+            state: "connected",
+            endpoint,
+            resourceNames: true,
+            tool: "version_info",
+            revocationEndpoint: "https://localhost:19433/revoke",
+          }),
+          previewExternalMCP: async (action: string) => {
+            seen.push("preview:" + action);
+            return {
+              id: "d".repeat(48),
+              action,
+              target: endpoint,
+              expires: "2030-01-01T00:00:00Z",
+            };
+          },
+          executeExternalMCP: async (review: { action: string }) => {
+            seen.push("execute:" + review.action);
+            return pending;
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    assistantMode: "disconnect",
+    locale: "en",
+    context,
+    current: () => context,
+  });
+  const button = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "external-mcp-" + id);
+  try {
+    await button("check")?.props.onClick();
+    await flush();
+    for (const action of [
+      "list",
+      "call",
+      "resources",
+      "revoke",
+      "oauth-preview",
+    ])
+      assert.equal(button(action), undefined);
+    await button("disconnect")?.props.onClick();
+    await flush();
+    assert.deepEqual(seen, ["preview:disconnect"]);
+    const confirm = host
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          n.props.class === "danger" &&
+          n.text?.includes("Disconnect locally"),
+      );
+    assert.ok(confirm);
+    const inFlight = confirm.props.onClick();
+    mounted.props.assistantMode = null;
+    await flush();
+    assert.equal(mounted.exposed.value.prepareAssistantRead(), false);
+    finish({ state: "disconnected" });
+    await inFlight;
+    await flush();
+    assert.deepEqual(seen, ["preview:disconnect", "execute:disconnect"]);
+    assert.equal(button("revoke"), undefined);
+    assert.equal(button("call"), undefined);
+    assert.equal(button("disconnect"), undefined);
+    assert.equal(
+      host.nodes().some((n) => n.text === endpoint),
+      false,
+    );
+  } finally {
+    mounted.app.unmount();
+  }
+});

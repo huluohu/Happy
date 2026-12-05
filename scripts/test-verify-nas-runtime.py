@@ -1,0 +1,90 @@
+import copy
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import os
+
+ROOT = Path(__file__).resolve().parent.parent
+CID, REV, IMAGE = 'a' * 64, 'b' * 40, 'sha256:' + 'c' * 64
+BIND = {'16666/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '16666'}]}
+ARGS = ('--container', CID, '--revision', REV, '--image-id', IMAGE,
+        '--arch', 'amd64', '--project', 'happy-nas', '--volume', 'happy-nas_happy_data')
+CONTAINER = dict(id=CID, image=IMAGE, user='10001:10001', project='happy-nas',
+                 service='happy', mounts=[dict(Type='volume', Name='happy-nas_happy_data',
+                     Destination='/var/lib/happy', RW=True)], status='running', health='healthy',
+                 bindings=BIND, actual={**BIND, '9999/tcp': None},
+                 privileged=False, read_only=True, cap_add=None, cap_drop=['ALL'],
+                 security=['no-new-privileges:true'], network='happy-nas_default', networks={'happy-nas_default': {}},
+                 tmpfs={'/tmp': 'rw,nosuid,nodev,noexec,size=16m,mode=1777'})
+INSPECT_IMAGE = dict(id=IMAGE, os='linux', arch='amd64', revision=REV)
+
+
+class NASRuntime(unittest.TestCase):
+    def run_cli(self, container=CONTAINER, image=INSPECT_IMAGE, args=ARGS):
+        with tempfile.TemporaryDirectory() as directory:
+            docker = Path(directory) / 'docker'
+            docker.write_text(f'#!{sys.executable}\n' + '''
+import os,sys
+kind, action, flag, fmt, identity = sys.argv[1:]
+assert action == "inspect" and flag == "--format"
+assert ".Config.Env" not in fmt and ".State.Health.Log" not in fmt
+if kind == "container":
+    assert identity == os.environ["MOCK_CONTAINER"]
+    assert ".NetworkSettings.Networks" in fmt and ".HostConfig.ReadonlyRootfs" in fmt
+    print(os.environ["CONTAINER_RECORD"])
+elif kind == "image":
+    assert identity == os.environ["MOCK_IMAGE"]
+    assert ".Architecture" in fmt and "org.opencontainers.image.revision" in fmt
+    print(os.environ["IMAGE_RECORD"])
+else:
+    raise AssertionError(kind)
+''')
+            docker.chmod(0o700)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ['PATH'],
+                       CONTAINER_RECORD=json.dumps(container), IMAGE_RECORD=json.dumps(image),
+                       MOCK_CONTAINER=CID, MOCK_IMAGE=IMAGE)
+            return subprocess.run([sys.executable, str(ROOT / 'docker/verify-nas-runtime.py'), *args],
+                                  env=env, text=True, capture_output=True, timeout=5)
+
+    def test_exact_runtime_returns_only_read_only_attestation(self):
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out['status'], 'runtime-inspection-only')
+        self.assertEqual(out['container_id'], CID)
+        self.assertEqual(out['image_id'], IMAGE)
+        self.assertEqual(out['platform'], 'linux/amd64')
+        self.assertEqual(out['management'], '127.0.0.1:16666')
+        self.assertNotIn('authenticated', out)
+
+    def test_refuses_wrong_runtime_or_unexpected_container_access(self):
+        for change in (
+            dict(id='d' * 64), dict(image='sha256:' + 'd' * 64), dict(project='other'),
+            dict(service='other'), dict(user='root'), dict(health='starting'),
+            dict(status='exited'), dict(read_only=False), dict(privileged=True),
+            dict(network='host'), dict(networks={'happy-nas_default': {}, 'extra': {}}), dict(cap_add=['NET_ADMIN']), dict(cap_drop=[]),
+            dict(security=[]), dict(tmpfs={}), dict(tmpfs={'/tmp': 'rw'}),
+            dict(bindings={'16666/tcp': [{'HostIp': '0.0.0.0', 'HostPort': '16666'}]}),
+            dict(actual={**BIND, '4444/tcp': [{'HostIp': '0.0.0.0', 'HostPort': '4444'}]}),
+            dict(mounts=[]), dict(mounts=[*CONTAINER['mounts'],
+                 dict(Type='bind', Destination='/var/run/docker.sock', RW=True)]),
+        ):
+            with self.subTest(change=change):
+                result = self.run_cli(container={**copy.deepcopy(CONTAINER), **change})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, '')
+
+    def test_refuses_wrong_platform_revision_or_id(self):
+        for change in (dict(arch='arm64'), dict(os='windows'), dict(revision='d' * 40),
+                       dict(id='sha256:' + 'd' * 64)):
+            with self.subTest(change=change):
+                result = self.run_cli(image={**INSPECT_IMAGE, **change})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, '')
+
+
+if __name__ == '__main__':
+    unittest.main()

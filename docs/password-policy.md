@@ -10,6 +10,16 @@ Start the built service with an explicitly selected private file:
 
 Omitting this flag disables account creation/password writes. A missing, unreadable, malformed or unsafe configured file also disables these writes and emits only a safe diagnostic; it does not prevent existing enrolled sign-in. Role/profile changes retain their separate permissions and approval contract.
 
+## Check a policy before first initialization
+
+Run the read-only check as the same OS user who will use the policy:
+
+```sh
+happy password-policy-check --file /path/to/private-data/password-policy.json
+```
+
+It uses the startup loader for this one explicitly selected file and checks the same private-file and format rules, including the presence and format of the required source and license declarations. On success it prints a single JSON line containing only `status: "valid"` and `entryCount`. Invalid, missing, or unsupported inputs report only `password_policy_unavailable` and exit nonzero. The command does not open state, initialize an account, start Happy, load the policy into a running process, or verify the declarations, dataset quality, or usage rights.
+
 ## Format and provenance
 
 UTF-8 JSON, exact unique keys, version1, nonempty source/license declarations and1–50,000 string entries. Maximum file4MiB; labels at most256 printable Unicode characters; each entry at most1024 raw UTF-8 bytes and1–128 code points after NFC. Duplicate normalized entries, invalid Unicode escapes, unknown keys and trailing values are rejected. The policy file must be a private regular0600 file without symlinks/hard links; its parent must not be group/world writable. Descriptor/link safety is currently qualified on Linux/macOS only; Windows native security remains unverified.

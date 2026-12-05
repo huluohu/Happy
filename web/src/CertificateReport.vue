@@ -30,6 +30,25 @@ function date(value: string) {
       {{ t("certificateChain") }}:
       {{ t(("certificateChain_" + report.chainStatus) as MessageKey) }}
     </p>
+    <div
+      v-if="report.renewalWindow"
+      data-testid="certificate-renewal-window"
+      :data-status="report.renewalWindow.status"
+    >
+      <p>
+        {{ t("certificateRenewalWindow") }}:
+        <time :datetime="report.renewalWindow.startsAt">{{
+          date(report.renewalWindow.startsAt)
+        }}</time>
+        ·
+        {{
+          t(
+            `certificateRenewalWindow_${report.renewalWindow.status}` as MessageKey,
+          )
+        }}
+      </p>
+      <p class="caption">{{ t("certificateRenewalWindowHint") }}</p>
+    </div>
     <p class="caption">{{ t("certificateNotTrusted") }}</p>
     <p v-if="report.inputFormat === 'der'" class="caption">
       {{ t("certificateDERNormalized") }}

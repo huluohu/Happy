@@ -157,3 +157,53 @@ func TestCertificateInventoryHTTPApprovalReadRestoreAndScope(t *testing.T) {
 		}
 	}
 }
+
+func TestCertificateInspectionReports64DayRenewalWindow(t *testing.T) {
+	s := setup(t)
+	cookie := login(t, s)
+	const day = 24 * time.Hour
+	now := time.Now().UTC().Truncate(time.Second)
+	// A leaf issued 43 days ago is inside the final third of a 64-day lifetime,
+	// but would still be outside a schedule based on two thirds of 90 days.
+	issued := now.Add(-43 * day)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Synthetic root"}, NotBefore: now.Add(-180 * day), NotAfter: now.Add(180 * day), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	leafPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "renew.example.test"}, DNSNames: []string{"renew.example.test"}, NotBefore: issued, NotAfter: issued.Add(64 * day), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, ca, leafPub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := x509.CreateCertificate(rand.Reader, ca, ca, pub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root})...)
+	body, err := json.Marshal(map[string]string{"pem": string(chain), "hostname": "renew.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := request(s, "GET", "/api/state", "", cookie).Body.String()
+	const path = "/api/certificates/inspect"
+	if got := request(s, "POST", path, string(body), nil); got.Code != 401 {
+		t.Fatalf("unauthenticated: %d", got.Code)
+	}
+	w := request(s, "POST", path, string(body), cookie)
+	var report core.CertificateReport
+	if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil || w.Code != 200 {
+		t.Fatalf("%d %v: %s", w.Code, err, w.Body)
+	}
+	expected := issued.Add(42*day + 16*time.Hour)
+	if v := report.RenewalWindow; v == nil || !v.StartsAt.Equal(expected) || v.Status != "due" || report.Trust != "not_checked" || report.Deployment != "not_configured" {
+		t.Fatalf("want read-only due window %v, got %s", expected, w.Body)
+	}
+	if after := request(s, "GET", "/api/state", "", cookie).Body.String(); after != before {
+		t.Fatal("inspection changed state")
+	}
+}

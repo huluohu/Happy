@@ -1,0 +1,45 @@
+# Explicit local-only profile. Default docker-compose.yml stays unchanged.
+services:
+  happy:
+    command:
+      - -data
+      - /var/lib/happy
+      - -listen
+      - 127.0.0.1:${HAPPY_PORT:-16666}
+      - -container-bind
+      - 0.0.0.0:${HAPPY_PORT:-16666}
+      - -container-management-network
+      - ${HAPPY_REGIONAL_MANAGEMENT_CIDR:?choose a private Docker subnet}
+      - -password-policy
+      - /var/lib/happy/password-policy.json
+      - -management-origin
+      - https://localhost:${HAPPY_PORT:-16666}
+      - -management-tls-input
+      - /run/happy-cloud/management-tls.json
+    environment:
+      HAPPY_GOOGLE_DRIVE_CLIENT_ID: ${HAPPY_GOOGLE_DRIVE_CLIENT_ID:-}
+      HAPPY_GOOGLE_DRIVE_CLIENT_SECRET_FILE: ${HAPPY_GOOGLE_DRIVE_CLIENT_SECRET_FILE:-}
+      HAPPY_GOOGLE_DRIVE_FOLDER: ${HAPPY_GOOGLE_DRIVE_FOLDER:-}
+      HAPPY_GOOGLE_DRIVE_PICKER_PROJECT_NUMBER: ${HAPPY_GOOGLE_DRIVE_PICKER_PROJECT_NUMBER:-}
+      HAPPY_GOOGLE_DRIVE_PICKER_BROWSER_KEY: ${HAPPY_GOOGLE_DRIVE_PICKER_BROWSER_KEY:-}
+      HAPPY_BAIDU_NETDISK_CLIENT_ID: ${HAPPY_BAIDU_NETDISK_CLIENT_ID:-}
+      HAPPY_BAIDU_NETDISK_CLIENT_SECRET_FILE: ${HAPPY_BAIDU_NETDISK_CLIENT_SECRET_FILE:-}
+      HAPPY_BAIDU_NETDISK_FOLDER: ${HAPPY_BAIDU_NETDISK_FOLDER:-}
+      HAPPY_DROPBOX_CLIENT_ID: ${HAPPY_DROPBOX_CLIENT_ID:-}
+      HAPPY_DROPBOX_CLIENT_SECRET_FILE: ${HAPPY_DROPBOX_CLIENT_SECRET_FILE:-}
+      HAPPY_DROPBOX_FOLDER: ${HAPPY_DROPBOX_FOLDER:-}
+    volumes:
+      - type: bind
+        source: ${HAPPY_REGIONAL_INPUT:?provide the existing private profile directory}
+        target: /run/happy-cloud
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", "127.0.0.1:${HAPPY_PORT:-16666}", "-management-origin", "https://localhost:${HAPPY_PORT:-16666}", "-management-ca", "/run/happy-cloud/ca.pem"]
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${HAPPY_REGIONAL_MANAGEMENT_CIDR:?choose a private Docker subnet}

@@ -21,6 +21,15 @@ type Principal struct {
 	ServiceNames         map[string]bool
 }
 type Spec struct {
+	CloudflareDNS       *CloudflareDNSConfig `json:"cloudflareDNS,omitempty"`
+	WebDAV              *WebDAVPolicy        `json:"webdav,omitempty"`
+	GRPC                *GRPCPolicy          `json:"grpc,omitempty"`
+	HTTPText            *HTTPTextResponse    `json:"httpText,omitempty"`
+	WOL                 *WOLConfig           `json:"wol,omitempty"`
+	HTTPTransfer        *HTTPTransferPolicy  `json:"httpTransfer,omitempty"`
+	HTTPAuth            *BusinessAuthPolicy  `json:"httpAuth,omitempty"`
+	StaticPolicy        *StaticSitePolicy    `json:"staticPolicy,omitempty"`
+	BackendPool         *BackendPoolPolicy   `json:"backendPool,omitempty"`
 	BackendDNS          *BackendDNSPolicy    `json:"backendDNS,omitempty"`
 	HTTPPlaintext       *HTTPPlaintextPolicy `json:"httpPlaintext,omitempty"`
 	FrontendProtocol    string               `json:"frontendProtocol,omitempty"`
@@ -42,6 +51,8 @@ type Spec struct {
 	CertificatePEM      string               `json:"certificatePEM,omitempty"`
 	IPDBPriority        int                  `json:"ipdbPriority,omitempty"`
 	Database            *IPDatabase          `json:"database,omitempty"`
+	TCPMaxConnections   int                  `json:"tcpMaxConnections,omitempty"`
+	TCPIdleSeconds      int                  `json:"tcpIdleSeconds,omitempty"`
 	UDPIdleSeconds      int                  `json:"udpIdleSeconds,omitempty"`
 	UDPMaxSessions      int                  `json:"udpMaxSessions,omitempty"`
 	Site                string               `json:"site,omitempty"`
@@ -58,69 +69,93 @@ type Spec struct {
 	Enabled             bool                 `json:"enabled"`
 }
 type Plan struct {
-	BackendDNS      *BackendDNSObservation `json:"backendDNS,omitempty"`
-	HTTPDomainMode  string                 `json:"httpDomainMode,omitempty"`
-	authority       *principalAuthority
-	IdentityVersion uint64    `json:"identityVersion,omitempty"`
-	IdentityEpoch   string    `json:"-"`
-	AuthVersion     uint64    `json:"-"`
-	Operation       string    `json:"operation,omitempty"`
-	RestoreVersion  uint64    `json:"restoreVersion,omitempty"`
-	ID              string    `json:"id"`
-	Actor           string    `json:"actor"`
-	Session         string    `json:"-"`
-	Version         uint64    `json:"version"`
-	Before          *Spec     `json:"before"`
-	After           Spec      `json:"after"`
-	Expires         time.Time `json:"expires"`
-	Digest          string    `json:"digest"`
-	Cancelled       bool      `json:"cancelled"`
+	WOL                   *WOLReview `json:"wol,omitempty"`
+	businessAuthStage     string
+	BusinessAuthUserCount int                    `json:"businessAuthUserCount,omitempty"`
+	BackendDNS            *BackendDNSObservation `json:"backendDNS,omitempty"`
+	HTTPDomainMode        string                 `json:"httpDomainMode,omitempty"`
+	authority             *principalAuthority
+	IdentityVersion       uint64    `json:"identityVersion,omitempty"`
+	IdentityEpoch         string    `json:"-"`
+	AuthVersion           uint64    `json:"-"`
+	Operation             string    `json:"operation,omitempty"`
+	RestoreVersion        uint64    `json:"restoreVersion,omitempty"`
+	ID                    string    `json:"id"`
+	Actor                 string    `json:"actor"`
+	Session               string    `json:"-"`
+	Version               uint64    `json:"version"`
+	Before                *Spec     `json:"before"`
+	After                 Spec      `json:"after"`
+	Expires               time.Time `json:"expires"`
+	Digest                string    `json:"digest"`
+	Cancelled             bool      `json:"cancelled"`
 }
 type ConfigSnapshot struct {
 	Version  uint64 `json:"version"`
 	Services []Spec `json:"services"`
 }
 type Job struct {
-	STUN             *STUNObservation  `json:"stun,omitempty"`
-	SessionSelection *SessionSelection `json:"sessionSelection,omitempty"`
-	Operation        string            `json:"operation,omitempty"`
-	RestoreVersion   uint64            `json:"restoreVersion,omitempty"`
-	Service          string            `json:"service,omitempty"`
-	PlanID           string            `json:"planId"`
-	ID               string            `json:"id"`
-	Actor            string            `json:"actor"`
-	Key              string            `json:"-"`
-	Digest           string            `json:"digest"`
-	Status           string            `json:"status"`
-	Code             string            `json:"code,omitempty"`
-	Version          uint64            `json:"version"`
-	At               time.Time         `json:"at"`
+	CloudflareDNS    *CloudflareDNSIntent `json:"cloudflareDNS,omitempty"`
+	MCPGrant         *MCPGrantAudit       `json:"mcpGrant,omitempty"`
+	Rclone           *RcloneIntent        `json:"rclone,omitempty"`
+	WOL              *WOLIntent           `json:"wol,omitempty"`
+	STUN             *STUNObservation     `json:"stun,omitempty"`
+	SessionSelection *SessionSelection    `json:"sessionSelection,omitempty"`
+	Operation        string               `json:"operation,omitempty"`
+	RestoreVersion   uint64               `json:"restoreVersion,omitempty"`
+	Service          string               `json:"service,omitempty"`
+	PlanID           string               `json:"planId"`
+	ID               string               `json:"id"`
+	Actor            string               `json:"actor"`
+	Key              string               `json:"-"`
+	Digest           string               `json:"digest"`
+	Status           string               `json:"status"`
+	Code             string               `json:"code,omitempty"`
+	Version          uint64               `json:"version"`
+	At               time.Time            `json:"at"`
 }
 type Audit struct {
-	JobID   string    `json:"jobId"`
-	Actor   string    `json:"actor"`
-	Action  string    `json:"action"`
-	Digest  string    `json:"digest"`
-	Status  string    `json:"status"`
-	At      time.Time `json:"at"`
-	Service string    `json:"service,omitempty"`
+	CloudflareDNS *CloudflareDNSIntent `json:"cloudflareDNS,omitempty"`
+	MCPGrant      *MCPGrantAudit       `json:"mcpGrant,omitempty"`
+	JobID         string               `json:"jobId"`
+	Actor         string               `json:"actor"`
+	Action        string               `json:"action"`
+	Digest        string               `json:"digest"`
+	Status        string               `json:"status"`
+	At            time.Time            `json:"at"`
+	Service       string               `json:"service,omitempty"`
 }
 type State struct {
-	HTTPDiagnostics map[string]HTTPDiagnostic `json:"httpDiagnostics,omitempty"`
-	IdentityVersion uint64                    `json:"-"`
-	WriteBlocked    bool                      `json:"writeBlocked"`
-	Snapshots       []ConfigSnapshot          `json:"snapshots"`
-	Schema          int                       `json:"schema"`
-	Version         uint64                    `json:"version"`
-	AppliedVersion  uint64                    `json:"appliedVersion"`
-	Services        []Spec                    `json:"services"`
-	Jobs            []Job                     `json:"jobs"`
-	Audit           []Audit                   `json:"audit"`
-	Runtime         map[string]string         `json:"runtime"`
+	ForwardingDiagnostics map[string]ForwardingDiagnostic `json:"forwardingDiagnostics,omitzero"`
+	FileBrowser           FileBrowserCapability           `json:"-"`
+	HTTPDiagnostics       map[string]HTTPDiagnostic       `json:"httpDiagnostics,omitempty"`
+	IdentityVersion       uint64                          `json:"-"`
+	WriteBlocked          bool                            `json:"writeBlocked"`
+	Snapshots             []ConfigSnapshot                `json:"snapshots"`
+	Schema                int                             `json:"schema"`
+	Version               uint64                          `json:"version"`
+	AppliedVersion        uint64                          `json:"appliedVersion"`
+	Services              []Spec                          `json:"services"`
+	Jobs                  []Job                           `json:"jobs"`
+	Audit                 []Audit                         `json:"audit"`
+	Runtime               map[string]string               `json:"runtime"`
 }
 
 // diskState retains idempotency keys without exposing them to API consumers.
 type diskState struct {
+	AutoDNS *privateAutoDNS `json:"autoDNS,omitempty"`
+	DeviceAuthorizations *deviceAuthorizationDisk `json:"deviceAuthorizations,omitempty"`
+	Passkeys             *passkeyDisk             `json:"passkeyData,omitempty"`
+	Terminal             *terminalDisk            `json:"terminal,omitempty"`
+	FTP                  *ftpDisk                 `json:"ftp,omitempty"`
+	WAF                  *wafDisk                 `json:"wafBindings,omitempty"`
+	OIDC                 *oidcDisk                `json:"-"`
+	DLNA                 *dlnaDisk                `json:"dlna,omitempty"`
+	Rclone               *rcloneGuard             `json:"rclone,omitempty"`
+	PrivateFiles         *privateFilesGuard       `json:"privateFiles,omitempty"`
+	WebDAVResources      webdavResourceRegistry   `json:"webdavResources,omitempty"`
+	Cloudflared          *cloudflaredDisk         `json:"cloudflared,omitempty"`
+	Docker               *dockerDisk              `json:"docker,omitempty"`
 	State
 	TLSListeners []frontendTLSPolicy `json:"tlsListeners,omitempty"`
 	Identity     *identity.Book      `json:"-"`

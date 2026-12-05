@@ -1,0 +1,167 @@
+//go:build linux || darwin
+
+package cloudstorage
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"syscall"
+)
+
+type baiduFileFence struct {
+	dir, identity string
+	root          *os.Root
+}
+
+const baiduFenceMarker = "baidu-journal.identity"
+
+type pinnedBaiduFence struct {
+	*baiduFileFence
+	fingerprint string
+}
+
+func openBaiduUploadFence(dir, identity string, pins ...string) (baiduUploadFence, error) {
+	// Reuse the already verified private-root opener; provider markers and
+	// conservative name reservation are separate from Dropbox.
+	f, e := openDropboxCreateFence(dir)
+	if e != nil {
+		return nil, ErrBaiduUploadReserved
+	}
+	j := &baiduFileFence{dir, identity, f.root}
+	if !j.bound() {
+		_ = f.root.Close()
+		return nil, ErrBaiduUploadReserved
+	}
+	if len(pins) == 0 {
+		return j, nil
+	}
+	pinned := &pinnedBaiduFence{j, pins[0]}
+	if !pinned.bound() {
+		_ = f.root.Close()
+		return nil, ErrBaiduUploadReserved
+	}
+	return pinned, nil
+}
+
+// Check the identity against the separately retained operator profile, never
+// generate, replace or adopt it here. An empty replacement fails on restart.
+func (f *baiduFileFence) bound() bool { return f.boundMarker(baiduFenceMarker) }
+
+func (f *baiduFileFence) boundMarker(marker string) bool {
+	if !ValidBaiduUploadJournalIdentity(f.identity) {
+		return false
+	}
+	_, raw := f.markerValue(marker)
+	return subtle.ConstantTimeCompare(raw, []byte(f.identity+"\n")) == 1
+}
+
+func (f *baiduFileFence) markerValue(marker string) (*syscall.Stat_t, []byte) {
+	d, e := f.root.Stat(".")
+	if e != nil || !privateDropboxFenceDir(d) {
+		return nil, nil
+	}
+	visible, e := os.Lstat(f.dir)
+	if e != nil || !os.SameFile(d, visible) || !privateDropboxFenceDir(visible) {
+		return nil, nil
+	}
+	valid := func(st os.FileInfo) bool {
+		if st == nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 ||
+			st.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || st.Size() != 65 {
+			return false
+		}
+		s, ok := st.Sys().(*syscall.Stat_t)
+		return ok && s.Uid == uint32(os.Geteuid()) && s.Nlink == 1
+	}
+	before, e := f.root.Lstat(marker)
+	if e != nil || !valid(before) {
+		return nil, nil
+	}
+	h, e := f.root.OpenFile(marker, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if e != nil {
+		return nil, nil
+	}
+	defer h.Close()
+	after, e := h.Stat()
+	if e != nil || !valid(after) || !os.SameFile(before, after) {
+		return nil, nil
+	}
+	b, e := io.ReadAll(io.LimitReader(h, 66))
+	root, ok := d.Sys().(*syscall.Stat_t)
+	if e != nil || !ok || len(b) != 65 || b[64] != '\n' || !ValidBaiduUploadJournalIdentity(string(b[:64])) {
+		return nil, nil
+	}
+	return root, b
+}
+
+// BaiduUploadJournalFingerprint inspects the existing, privately provisioned
+// original journal without generating or adopting a marker.
+func BaiduUploadJournalFingerprint(dir string) (string, error) {
+	base, err := openDropboxCreateFence(dir)
+	if err != nil {
+		return "", ErrBaiduUploadReserved
+	}
+	defer base.root.Close()
+	f := baiduFileFence{dir: dir, root: base.root}
+	st, raw := f.markerValue(baiduFenceMarker)
+	hash := baiduFingerprint(st, raw)
+	if hash == "" {
+		return "", ErrBaiduUploadReserved
+	}
+	return hash, nil
+}
+
+func baiduFingerprint(st *syscall.Stat_t, raw []byte) string {
+	if st == nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("happy-baidu-original-dir-v1\x00%d\x00%d\x00%s", st.Dev, st.Ino, raw))))
+}
+
+func (f *pinnedBaiduFence) bound() bool {
+	st, raw := f.baiduFileFence.markerValue(baiduFenceMarker)
+	return ValidBaiduUploadJournalIdentity(f.fingerprint) &&
+		subtle.ConstantTimeCompare(raw, []byte(f.identity+"\n")) == 1 &&
+		subtle.ConstantTimeCompare([]byte(f.fingerprint), []byte(baiduFingerprint(st, raw))) == 1
+}
+
+func (f *pinnedBaiduFence) reserveBaidu(app, folder, name, digest string, size int) error {
+	if !f.bound() {
+		return ErrBaiduUploadReserved
+	}
+	if e := f.baiduFileFence.reserveBaidu(app, folder, name, digest, size); e != nil {
+		return e
+	}
+	if !f.bound() {
+		return ErrBaiduUploadReserved
+	}
+	return nil
+}
+
+func (f *baiduFileFence) reserveBaidu(app, folder, name, digest string, size int) error {
+	if !f.bound() {
+		return ErrBaiduUploadReserved
+	}
+	key := sha256.Sum256([]byte(strings.Join([]string{"happy-baidu-upload-v1", app, folder, dropboxFoldName(name)}, "\x00")))
+	out, e := f.root.OpenFile(fmt.Sprintf("baidu-%x.attempt", key), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if e != nil {
+		return ErrBaiduUploadReserved
+	}
+	_, we := fmt.Fprintf(out, "v1 %d %s\n", size, digest)
+	se, ce := out.Sync(), out.Close()
+	if we != nil || se != nil || ce != nil {
+		return ErrBaiduUploadReserved
+	}
+	h, e := f.root.Open(".")
+	if e != nil {
+		return ErrBaiduUploadReserved
+	}
+	se, ce = h.Sync(), h.Close()
+	if se != nil || ce != nil {
+		return ErrBaiduUploadReserved
+	}
+	return nil
+}

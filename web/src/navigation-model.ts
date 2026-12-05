@@ -79,7 +79,7 @@ export const destinations: {
     group: "security",
     icon: "key",
     label: "navAuth",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "history",
@@ -119,7 +119,7 @@ export const destinations: {
     group: "storage",
     icon: "database",
     label: "navStorageManagement",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "ftp",
@@ -127,7 +127,7 @@ export const destinations: {
     group: "storage",
     icon: "folder",
     label: "navFtp",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "webdav",
@@ -135,7 +135,7 @@ export const destinations: {
     group: "storage",
     icon: "folder",
     label: "navWebdav",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "wol",
@@ -143,7 +143,7 @@ export const destinations: {
     group: "devices",
     icon: "power",
     label: "navWol",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "terminal",
@@ -151,7 +151,7 @@ export const destinations: {
     group: "devices",
     icon: "terminal",
     label: "navTerminal",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "passkey",
@@ -159,7 +159,7 @@ export const destinations: {
     group: "security",
     icon: "key",
     label: "navPasskey",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "identity",
@@ -167,7 +167,7 @@ export const destinations: {
     group: "security",
     icon: "key",
     label: "navIdentity",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "waf",
@@ -175,7 +175,7 @@ export const destinations: {
     group: "security",
     icon: "certificate",
     label: "navWaf",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "grpc",
@@ -183,7 +183,7 @@ export const destinations: {
     group: "security",
     icon: "web",
     label: "navGrpc",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "dlna",
@@ -191,7 +191,7 @@ export const destinations: {
     group: "devices",
     icon: "devices",
     label: "navDlna",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "cloudflare",
@@ -199,7 +199,7 @@ export const destinations: {
     group: "network",
     icon: "cloud",
     label: "navCloudflare",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "frp",
@@ -215,7 +215,7 @@ export const destinations: {
     group: "storage",
     icon: "folder",
     label: "navSmb",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "files",
@@ -223,7 +223,7 @@ export const destinations: {
     group: "storage",
     icon: "folder",
     label: "navFiles",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "rclone",
@@ -231,7 +231,7 @@ export const destinations: {
     group: "storage",
     icon: "cloud",
     label: "navRclone",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "docker",
@@ -239,7 +239,7 @@ export const destinations: {
     group: "devices",
     icon: "box",
     label: "navDocker",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "ai",
@@ -255,7 +255,7 @@ export const destinations: {
     group: "automation",
     icon: "link",
     label: "navMcp",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "settings",
@@ -341,4 +341,19 @@ export function pageSlice<T>(items: T[], requested: number, size: number) {
     end: Math.min(page * size, items.length),
     total: items.length,
   };
+}
+
+// Presentation only: route/HTTP authorization remains owned by App and server.
+export function ownerManagementDestination(id: string): boolean {
+  return [
+    "auth",
+    "dlna",
+    "webdav",
+    "rclone",
+    "ftp",
+    "terminal",
+    "identity",
+    "docker",
+    "cloudflare",
+  ].includes(id);
 }

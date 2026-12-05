@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Read only: attest the intended source/restore container and volume, not application data."""
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+
+# Deliberately omit environment, command arguments and health logs.
+# The Engine can omit State.Health entirely before the first start.
+INSPECT = (
+    '{"id":{{json .Id}},"image":{{json .Image}},"user":{{json .Config.User}},'
+    '"project":{{json (index .Config.Labels "com.docker.compose.project")}},'
+    '"service":{{json (index .Config.Labels "com.docker.compose.service")}},'
+    '"mounts":{{json .Mounts}},"status":{{json .State.Status}},'
+    '"health":{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}},'
+    '"bindings":{{json .HostConfig.PortBindings}},"actual":{{json .NetworkSettings.Ports}}}'
+)
+CONTAINER = r"[a-f0-9]{64}"
+VOLUME = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}"
+PROJECT = r"[a-z0-9][a-z0-9_-]{0,127}"
+RESTORE_VOLUME = r"happy-restore-[a-f0-9]{32}"
+
+
+def inspect(identity):
+    proc = subprocess.run(
+        ["docker", "container", "inspect", "--format", INSPECT, identity],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
+    )
+    result = json.loads(proc.stdout)
+    if (not isinstance(result, dict) or result.get("id") != identity
+            or result.get("service") != "happy" or result.get("user") != "10001:10001"
+            or not re.fullmatch(PROJECT, result.get("project") or "")):
+        raise ValueError
+    return result
+
+
+def verify_mount(record, volume):
+    mounts = record["mounts"]
+    if not isinstance(mounts, list):
+        raise ValueError
+    # /tmp is the only permitted non-data mount (Compose declares a tmpfs).
+    data = [
+        mount for mount in mounts
+        if not (mount.get("Type") == "tmpfs" and mount.get("Destination") == "/tmp"
+                and not mount.get("Name") and not mount.get("Source"))
+    ]
+    if len(data) != 1 or len(mounts) > len(data) + 1:
+        raise ValueError
+    mount = data[0]
+    if (mount.get("Type") != "volume" or mount.get("Destination") != "/var/lib/happy"
+            or mount.get("Name") != volume or mount.get("RW") is not True):
+        raise ValueError
+
+
+def await_healthy(probe, *, limit=45):
+    """Poll the exact caller-validated container without relying on Compose wait flags."""
+    if not 0 < limit <= 45:
+        raise ValueError
+    deadline = time.monotonic() + limit
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError
+        status = probe(min(15, remaining))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or status not in ("starting", "healthy"):
+            raise ValueError
+        if status == "healthy":
+            return
+        time.sleep(min(0.5, remaining))
+
+
+def published_ports(record):
+    # An inherited EXPOSE entry is shown as null when no host port is bound.
+    # Only missing bindings may be ignored, not empty or malformed bindings.
+    return {key: binding for key, binding in record["actual"].items() if binding is not None}
+
+
+def verify(args):
+    for pattern, value in (
+        (CONTAINER, args.source_container), (CONTAINER, args.restore_container),
+        (VOLUME, args.source_volume), (RESTORE_VOLUME, args.restore_volume),
+        ("sha256:" + CONTAINER, args.image), (PROJECT, args.project),
+    ):
+        if not re.fullmatch(pattern, value):
+            raise ValueError
+    if (args.source_container == args.restore_container or args.source_volume == args.restore_volume
+            or not 1 <= args.port <= 65535):
+        raise ValueError
+    original = inspect(args.source_container)
+    restored = inspect(args.restore_container)
+    verify_mount(original, args.source_volume)
+    verify_mount(restored, args.restore_volume)
+    if (original["project"] == args.project or restored["project"] != args.project
+            or restored["image"] != args.image):
+        raise ValueError
+    desired = {f"{args.port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(args.port)}]}
+    if restored["bindings"] != desired:
+        raise ValueError
+    if args.phase == "created":
+        if restored["status"] != "created":
+            raise ValueError
+    elif (restored["status"] != "running" or restored["health"] != "healthy"
+          or published_ports(restored) != desired):
+        raise ValueError
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for name in ("source-container", "source-volume", "restore-container", "restore-volume", "image", "project"):
+        parser.add_argument("--" + name, required=True)
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--phase", choices=("created", "healthy"), required=True)
+    args = parser.parse_args()
+    try:
+        verify(args)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        print("restore_mount_refused", file=sys.stderr)
+        return 1
+    print(f"restore_mount_verified phase={args.phase}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

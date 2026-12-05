@@ -1,0 +1,1139 @@
+{
+  "schema": 1,
+  "names": [
+    {
+      "name": "é.txt",
+      "valid": true,
+      "key": "é.txt"
+    },
+    {
+      "name": "é.txt",
+      "valid": false
+    },
+    {
+      "name": "I.txt",
+      "valid": true,
+      "key": "i.txt"
+    },
+    {
+      "name": "İ.txt",
+      "valid": true,
+      "key": "i̇.txt"
+    },
+    {
+      "name": "ı.txt",
+      "valid": true,
+      "key": "ı.txt"
+    },
+    {
+      "name": "Straße.txt",
+      "valid": true,
+      "key": "strasse.txt"
+    },
+    {
+      "name": "文件 😀",
+      "valid": true,
+      "key": "文件 😀"
+    },
+    {
+      "name": "internal space",
+      "valid": true,
+      "key": "internal space"
+    },
+    {
+      "name": "NUL.txt",
+      "valid": false
+    },
+    {
+      "name": "aux",
+      "valid": false
+    },
+    {
+      "name": "COM9.log",
+      "valid": false
+    },
+    {
+      "name": "COM10.log",
+      "valid": true,
+      "key": "com10.log"
+    },
+    {
+      "name": " a",
+      "valid": false
+    },
+    {
+      "name": "a ",
+      "valid": false
+    },
+    {
+      "name": "a b",
+      "valid": false
+    },
+    {
+      "name": "a‍b",
+      "valid": false
+    },
+    {
+      "name": "a﷐b",
+      "valid": false
+    }
+  ],
+  "json": [
+    {
+      "name": "zero-version",
+      "type": "mutation",
+      "raw": "{\"operation\":\"publish\",\"version\":0,\"stageId\":\"s-22222222222222222222222222222222\"}",
+      "valid": true
+    },
+    {
+      "name": "unsafe-version",
+      "type": "mutation",
+      "raw": "{\"operation\":\"publish\",\"version\":9007199254740992,\"stageId\":\"s-22222222222222222222222222222222\"}",
+      "valid": false
+    },
+    {
+      "name": "duplicate-key",
+      "type": "mutation",
+      "raw": "{\"operation\":\"publish\",\"version\":0,\"version\":0,\"stageId\":\"s-22222222222222222222222222222222\"}",
+      "valid": false
+    },
+    {
+      "name": "case-alias",
+      "type": "mutation",
+      "raw": "{\"operation\":\"publish\",\"Version\":0,\"stageId\":\"s-22222222222222222222222222222222\"}",
+      "valid": false
+    },
+    {
+      "name": "branch-mixture",
+      "type": "mutation",
+      "raw": "{\"operation\":\"publish\",\"version\":0,\"stageId\":\"s-22222222222222222222222222222222\",\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1}",
+      "valid": false
+    },
+    {
+      "name": "null-stage",
+      "type": "mutation",
+      "raw": "{\"operation\":\"publish\",\"version\":0,\"stageId\":null}",
+      "valid": false
+    },
+    {
+      "name": "missing-version",
+      "type": "mutation",
+      "raw": "{\"operation\":\"publish\",\"stageId\":\"s-22222222222222222222222222222222\"}",
+      "valid": false
+    },
+    {
+      "name": "trailing-value",
+      "type": "mutation",
+      "raw": "{\"operation\":\"publish\",\"version\":0,\"stageId\":\"s-22222222222222222222222222222222\"}{}",
+      "valid": false
+    },
+    {
+      "name": "fraction",
+      "type": "mutation",
+      "raw": "{\"operation\":\"publish\",\"version\":1.0,\"stageId\":\"s-22222222222222222222222222222222\"}",
+      "valid": false
+    },
+    {
+      "name": "null-name",
+      "type": "reserve",
+      "raw": "{\"name\":null,\"bytes\":0}",
+      "valid": false
+    },
+    {
+      "name": "bad-surrogate",
+      "type": "reserve",
+      "raw": "{\"name\":\"\\ud800\",\"bytes\":0}",
+      "valid": false
+    },
+    {
+      "name": "safe-surrogate",
+      "type": "reserve",
+      "raw": "{\"name\":\"\\ud83d\\ude00\",\"bytes\":0}",
+      "valid": true
+    },
+    {
+      "name": "max-bytes",
+      "type": "reserve",
+      "raw": "{\"name\":\"file\",\"bytes\":16777216}",
+      "valid": true
+    },
+    {
+      "name": "over-bytes",
+      "type": "reserve",
+      "raw": "{\"name\":\"file\",\"bytes\":16777217}",
+      "valid": false
+    },
+    {
+      "name": "valid-item",
+      "type": "item",
+      "raw": "{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false}",
+      "valid": true
+    },
+    {
+      "name": "missing-item-id",
+      "type": "item",
+      "raw": "{\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false}",
+      "valid": false
+    },
+    {
+      "name": "missing-item-name",
+      "type": "item",
+      "raw": "{\"id\":\"f-11111111111111111111111111111111\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false}",
+      "valid": false
+    },
+    {
+      "name": "missing-item-bytes",
+      "type": "item",
+      "raw": "{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false}",
+      "valid": false
+    },
+    {
+      "name": "missing-item-sha256",
+      "type": "item",
+      "raw": "{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"revision\":1,\"trashed\":false}",
+      "valid": false
+    },
+    {
+      "name": "missing-item-revision",
+      "type": "item",
+      "raw": "{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"trashed\":false}",
+      "valid": false
+    },
+    {
+      "name": "missing-item-trashed",
+      "type": "item",
+      "raw": "{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1}",
+      "valid": false
+    },
+    {
+      "name": "extra-item",
+      "type": "item",
+      "raw": "{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false,\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-stage",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":null,\"status\":\"reserved\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "missing-stage-id",
+      "type": "stage",
+      "raw": "{\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":null,\"status\":\"reserved\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-stage-name",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"bytes\":0,\"sha256\":null,\"status\":\"reserved\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-stage-bytes",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"sha256\":null,\"status\":\"reserved\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-stage-sha256",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"status\":\"reserved\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-stage-status",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":null,\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-stage-expiresAt",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":null,\"status\":\"reserved\"}",
+      "valid": false
+    },
+    {
+      "name": "extra-stage",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":null,\"status\":\"reserved\",\"expiresAt\":\"2026-11-09T20:00:00Z\",\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-snapshot",
+      "type": "snapshot",
+      "raw": "{\"schema\":1,\"storeId\":\"fs-44444444444444444444444444444444\",\"version\":0,\"blocked\":false,\"observation\":\"current\",\"items\":[],\"stages\":[],\"receipts\":[],\"limits\":{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}}",
+      "valid": true
+    },
+    {
+      "name": "snapshot-last-verified-unblocked",
+      "type": "snapshot",
+      "raw": "{\"schema\":1,\"storeId\":\"fs-44444444444444444444444444444444\",\"version\":0,\"blocked\":false,\"observation\":\"last_verified\",\"items\":[],\"stages\":[],\"receipts\":[],\"limits\":{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}}",
+      "valid": false
+    },
+    {
+      "name": "valid-snapshot-last-verified-blocked",
+      "type": "snapshot",
+      "raw": "{\"schema\":1,\"storeId\":\"fs-44444444444444444444444444444444\",\"version\":0,\"blocked\":true,\"observation\":\"last_verified\",\"items\":[],\"stages\":[],\"receipts\":[],\"limits\":{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}}",
+      "valid": true
+    },
+    {
+      "name": "missing-snapshot-schema",
+      "type": "snapshot",
+      "raw": "{\"storeId\":\"fs-44444444444444444444444444444444\",\"version\":0,\"blocked\":false,\"observation\":\"current\",\"items\":[],\"stages\":[],\"receipts\":[],\"limits\":{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}}",
+      "valid": false
+    },
+    {
+      "name": "missing-snapshot-storeId",
+      "type": "snapshot",
+      "raw": "{\"schema\":1,\"version\":0,\"blocked\":false,\"observation\":\"current\",\"items\":[],\"stages\":[],\"receipts\":[],\"limits\":{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}}",
+      "valid": false
+    },
+    {
+      "name": "missing-snapshot-version",
+      "type": "snapshot",
+      "raw": "{\"schema\":1,\"storeId\":\"fs-44444444444444444444444444444444\",\"blocked\":false,\"observation\":\"current\",\"items\":[],\"stages\":[],\"receipts\":[],\"limits\":{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}}",
+      "valid": false
+    },
+    {
+      "name": "missing-snapshot-blocked",
+      "type": "snapshot",
+      "raw": "{\"schema\":1,\"storeId\":\"fs-44444444444444444444444444444444\",\"version\":0,\"observation\":\"current\",\"items\":[],\"stages\":[],\"receipts\":[],\"limits\":{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}}",
+      "valid": false
+    },
+    {
+      "name": "missing-snapshot-observation",
+      "type": "snapshot",
+      "raw": "{\"schema\":1,\"storeId\":\"fs-44444444444444444444444444444444\",\"version\":0,\"blocked\":false,\"items\":[],\"stages\":[],\"receipts\":[],\"limits\":{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}}",
+      "valid": false
+    },
+    {
+      "name": "missing-snapshot-items",
+      "type": "snapshot",
+      "raw": "{\"schema\":1,\"storeId\":\"fs-44444444444444444444444444444444\",\"version\":0,\"blocked\":false,\"observation\":\"current\",\"stages\":[],\"receipts\":[],\"limits\":{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}}",
+      "valid": false
+    },
+    {
+      "name": "missing-snapshot-stages",
+      "type": "snapshot",
+      "raw": "{\"schema\":1,\"storeId\":\"fs-44444444444444444444444444444444\",\"version\":0,\"blocked\":false,\"observation\":\"current\",\"items\":[],\"receipts\":[],\"limits\":{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}}",
+      "valid": false
+    },
+    {
+      "name": "missing-snapshot-receipts",
+      "type": "snapshot",
+      "raw": "{\"schema\":1,\"storeId\":\"fs-44444444444444444444444444444444\",\"version\":0,\"blocked\":false,\"observation\":\"current\",\"items\":[],\"stages\":[],\"limits\":{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}}",
+      "valid": false
+    },
+    {
+      "name": "missing-snapshot-limits",
+      "type": "snapshot",
+      "raw": "{\"schema\":1,\"storeId\":\"fs-44444444444444444444444444444444\",\"version\":0,\"blocked\":false,\"observation\":\"current\",\"items\":[],\"stages\":[],\"receipts\":[]}",
+      "valid": false
+    },
+    {
+      "name": "extra-snapshot",
+      "type": "snapshot",
+      "raw": "{\"schema\":1,\"storeId\":\"fs-44444444444444444444444444444444\",\"version\":0,\"blocked\":false,\"observation\":\"current\",\"items\":[],\"stages\":[],\"receipts\":[],\"limits\":{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256},\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-plan",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"version\":0,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"stageId\":\"s-22222222222222222222222222222222\",\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\"}",
+      "valid": true
+    },
+    {
+      "name": "missing-plan-id",
+      "type": "plan",
+      "raw": "{\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"version\":0,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"stageId\":\"s-22222222222222222222222222222222\",\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-plan-operation",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"version\":0,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"stageId\":\"s-22222222222222222222222222222222\",\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-plan-storeId",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"identityVersion\":7,\"version\":0,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"stageId\":\"s-22222222222222222222222222222222\",\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-plan-identityVersion",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"version\":0,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"stageId\":\"s-22222222222222222222222222222222\",\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-plan-version",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"stageId\":\"s-22222222222222222222222222222222\",\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-plan-before",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"version\":0,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"stageId\":\"s-22222222222222222222222222222222\",\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-plan-after",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"version\":0,\"before\":null,\"stageId\":\"s-22222222222222222222222222222222\",\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-plan-stageId",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"version\":0,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-plan-expiresAt",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"version\":0,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"stageId\":\"s-22222222222222222222222222222222\",\"digest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-plan-digest",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"version\":0,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"stageId\":\"s-22222222222222222222222222222222\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "extra-plan",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"version\":0,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"stageId\":\"s-22222222222222222222222222222222\",\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-receipt",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "missing-receipt-id",
+      "type": "receipt",
+      "raw": "{\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-planId",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-operation",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-storeId",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-identityVersion",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-stageId",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-planDigest",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-fileId",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-baseVersion",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-resultVersion",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-before",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-after",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-status",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-receipt-recordedAt",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\"}",
+      "valid": false
+    },
+    {
+      "name": "extra-receipt",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":1,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2026-11-09T20:00:00Z\",\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-initPlan",
+      "type": "initPlan",
+      "raw": "{\"id\":\"666666666666666666666666666666666666666666666666\",\"operation\":\"files.initialize\",\"version\":37,\"identityVersion\":7,\"storeId\":\"fs-44444444444444444444444444444444\",\"schemaFloor\":19,\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"7777777777777777777777777777777777777777777777777777777777777777\"}",
+      "valid": true
+    },
+    {
+      "name": "missing-initPlan-id",
+      "type": "initPlan",
+      "raw": "{\"operation\":\"files.initialize\",\"version\":37,\"identityVersion\":7,\"storeId\":\"fs-44444444444444444444444444444444\",\"schemaFloor\":19,\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"7777777777777777777777777777777777777777777777777777777777777777\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-initPlan-operation",
+      "type": "initPlan",
+      "raw": "{\"id\":\"666666666666666666666666666666666666666666666666\",\"version\":37,\"identityVersion\":7,\"storeId\":\"fs-44444444444444444444444444444444\",\"schemaFloor\":19,\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"7777777777777777777777777777777777777777777777777777777777777777\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-initPlan-version",
+      "type": "initPlan",
+      "raw": "{\"id\":\"666666666666666666666666666666666666666666666666\",\"operation\":\"files.initialize\",\"identityVersion\":7,\"storeId\":\"fs-44444444444444444444444444444444\",\"schemaFloor\":19,\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"7777777777777777777777777777777777777777777777777777777777777777\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-initPlan-identityVersion",
+      "type": "initPlan",
+      "raw": "{\"id\":\"666666666666666666666666666666666666666666666666\",\"operation\":\"files.initialize\",\"version\":37,\"storeId\":\"fs-44444444444444444444444444444444\",\"schemaFloor\":19,\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"7777777777777777777777777777777777777777777777777777777777777777\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-initPlan-storeId",
+      "type": "initPlan",
+      "raw": "{\"id\":\"666666666666666666666666666666666666666666666666\",\"operation\":\"files.initialize\",\"version\":37,\"identityVersion\":7,\"schemaFloor\":19,\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"7777777777777777777777777777777777777777777777777777777777777777\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-initPlan-schemaFloor",
+      "type": "initPlan",
+      "raw": "{\"id\":\"666666666666666666666666666666666666666666666666\",\"operation\":\"files.initialize\",\"version\":37,\"identityVersion\":7,\"storeId\":\"fs-44444444444444444444444444444444\",\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"7777777777777777777777777777777777777777777777777777777777777777\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-initPlan-expiresAt",
+      "type": "initPlan",
+      "raw": "{\"id\":\"666666666666666666666666666666666666666666666666\",\"operation\":\"files.initialize\",\"version\":37,\"identityVersion\":7,\"storeId\":\"fs-44444444444444444444444444444444\",\"schemaFloor\":19,\"digest\":\"7777777777777777777777777777777777777777777777777777777777777777\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-initPlan-digest",
+      "type": "initPlan",
+      "raw": "{\"id\":\"666666666666666666666666666666666666666666666666\",\"operation\":\"files.initialize\",\"version\":37,\"identityVersion\":7,\"storeId\":\"fs-44444444444444444444444444444444\",\"schemaFloor\":19,\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "extra-initPlan",
+      "type": "initPlan",
+      "raw": "{\"id\":\"666666666666666666666666666666666666666666666666\",\"operation\":\"files.initialize\",\"version\":37,\"identityVersion\":7,\"storeId\":\"fs-44444444444444444444444444444444\",\"schemaFloor\":19,\"expiresAt\":\"2026-11-09T20:00:00Z\",\"digest\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-limits",
+      "type": "limits",
+      "raw": "{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}",
+      "valid": true
+    },
+    {
+      "name": "missing-limits-fileBytes",
+      "type": "limits",
+      "raw": "{\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256}",
+      "valid": false
+    },
+    {
+      "name": "missing-limits-ownerFiles",
+      "type": "limits",
+      "raw": "{\"fileBytes\":16777216,\"payloadBytes\":130023424,\"ownerReceipts\":256}",
+      "valid": false
+    },
+    {
+      "name": "missing-limits-payloadBytes",
+      "type": "limits",
+      "raw": "{\"fileBytes\":16777216,\"ownerFiles\":64,\"ownerReceipts\":256}",
+      "valid": false
+    },
+    {
+      "name": "missing-limits-ownerReceipts",
+      "type": "limits",
+      "raw": "{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424}",
+      "valid": false
+    },
+    {
+      "name": "extra-limits",
+      "type": "limits",
+      "raw": "{\"fileBytes\":16777216,\"ownerFiles\":64,\"payloadBytes\":130023424,\"ownerReceipts\":256,\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-stageRequest",
+      "type": "stageRequest",
+      "raw": "{\"stageId\":\"s-22222222222222222222222222222222\"}",
+      "valid": true
+    },
+    {
+      "name": "missing-stageRequest-stageId",
+      "type": "stageRequest",
+      "raw": "{}",
+      "valid": false
+    },
+    {
+      "name": "extra-stageRequest",
+      "type": "stageRequest",
+      "raw": "{\"stageId\":\"s-22222222222222222222222222222222\",\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-planRequest",
+      "type": "planRequest",
+      "raw": "{\"planId\":\"p-33333333333333333333333333333333\"}",
+      "valid": true
+    },
+    {
+      "name": "missing-planRequest-planId",
+      "type": "planRequest",
+      "raw": "{}",
+      "valid": false
+    },
+    {
+      "name": "extra-planRequest",
+      "type": "planRequest",
+      "raw": "{\"planId\":\"p-33333333333333333333333333333333\",\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-execute",
+      "type": "execute",
+      "raw": "{\"planId\":\"p-33333333333333333333333333333333\",\"key\":\"k-88888888888888888888888888888888\"}",
+      "valid": true
+    },
+    {
+      "name": "missing-execute-planId",
+      "type": "execute",
+      "raw": "{\"key\":\"k-88888888888888888888888888888888\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-execute-key",
+      "type": "execute",
+      "raw": "{\"planId\":\"p-33333333333333333333333333333333\"}",
+      "valid": false
+    },
+    {
+      "name": "extra-execute",
+      "type": "execute",
+      "raw": "{\"planId\":\"p-33333333333333333333333333333333\",\"key\":\"k-88888888888888888888888888888888\",\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-download",
+      "type": "download",
+      "raw": "{\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+      "valid": true
+    },
+    {
+      "name": "missing-download-fileId",
+      "type": "download",
+      "raw": "{\"revision\":1,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-download-revision",
+      "type": "download",
+      "raw": "{\"fileId\":\"f-11111111111111111111111111111111\",\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-download-sha256",
+      "type": "download",
+      "raw": "{\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1}",
+      "valid": false
+    },
+    {
+      "name": "extra-download",
+      "type": "download",
+      "raw": "{\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-initialize",
+      "type": "initialize",
+      "raw": "{\"version\":0}",
+      "valid": true
+    },
+    {
+      "name": "missing-initialize-version",
+      "type": "initialize",
+      "raw": "{}",
+      "valid": false
+    },
+    {
+      "name": "extra-initialize",
+      "type": "initialize",
+      "raw": "{\"version\":0,\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-initPlanRequest",
+      "type": "initPlanRequest",
+      "raw": "{\"planId\":\"666666666666666666666666666666666666666666666666\"}",
+      "valid": true
+    },
+    {
+      "name": "missing-initPlanRequest-planId",
+      "type": "initPlanRequest",
+      "raw": "{}",
+      "valid": false
+    },
+    {
+      "name": "extra-initPlanRequest",
+      "type": "initPlanRequest",
+      "raw": "{\"planId\":\"666666666666666666666666666666666666666666666666\",\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-initExecute",
+      "type": "initExecute",
+      "raw": "{\"planId\":\"666666666666666666666666666666666666666666666666\",\"key\":\"k-88888888888888888888888888888888\"}",
+      "valid": true
+    },
+    {
+      "name": "missing-initExecute-planId",
+      "type": "initExecute",
+      "raw": "{\"key\":\"k-88888888888888888888888888888888\"}",
+      "valid": false
+    },
+    {
+      "name": "missing-initExecute-key",
+      "type": "initExecute",
+      "raw": "{\"planId\":\"666666666666666666666666666666666666666666666666\"}",
+      "valid": false
+    },
+    {
+      "name": "extra-initExecute",
+      "type": "initExecute",
+      "raw": "{\"planId\":\"666666666666666666666666666666666666666666666666\",\"key\":\"k-88888888888888888888888888888888\",\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-cancel",
+      "type": "cancel",
+      "raw": "{\"cancelled\":true}",
+      "valid": true
+    },
+    {
+      "name": "missing-cancel-cancelled",
+      "type": "cancel",
+      "raw": "{}",
+      "valid": false
+    },
+    {
+      "name": "extra-cancel",
+      "type": "cancel",
+      "raw": "{\"cancelled\":true,\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "valid-error",
+      "type": "error",
+      "raw": "{\"code\":\"files_storage_uncertain\"}",
+      "valid": true
+    },
+    {
+      "name": "missing-error-code",
+      "type": "error",
+      "raw": "{}",
+      "valid": false
+    },
+    {
+      "name": "extra-error",
+      "type": "error",
+      "raw": "{\"code\":\"files_storage_uncertain\",\"extra\":false}",
+      "valid": false
+    },
+    {
+      "name": "stage-uploading-null",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":null,\"status\":\"uploading\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "stage-ready-digest",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"status\":\"ready\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "stage-discarding-null",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":null,\"status\":\"discarding\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "stage-discarding-digest",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"status\":\"discarding\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "stage-reserved-digest",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"status\":\"reserved\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "stage-uploading-digest",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"status\":\"uploading\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "stage-ready-null",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":null,\"status\":\"ready\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "stage-discarding-bad",
+      "type": "stage",
+      "raw": "{\"id\":\"s-22222222222222222222222222222222\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"malformed\",\"status\":\"discarding\",\"expiresAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": false
+    },
+    {
+      "name": "receipt-not_applied",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":0,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"not_applied\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "receipt-unknown",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-55555555555555555555555555555555\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"stageId\":\"s-22222222222222222222222222222222\",\"planDigest\":\"b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":0,\"resultVersion\":null,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é & 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"status\":\"unknown\",\"recordedAt\":\"2026-11-09T20:00:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "false-cancel",
+      "type": "cancel",
+      "raw": "{\"cancelled\":false}",
+      "valid": false
+    },
+    {
+      "name": "unknown-error",
+      "type": "error",
+      "raw": "{\"code\":\"text from server\"}",
+      "valid": false
+    },
+    {
+      "name": "mixed-init-file-plan",
+      "type": "initExecute",
+      "raw": "{\"planId\":\"p-33333333333333333333333333333333\",\"key\":\"k-88888888888888888888888888888888\"}",
+      "valid": false
+    },
+    {
+      "name": "wrong-init-key",
+      "type": "initExecute",
+      "raw": "{\"planId\":\"666666666666666666666666666666666666666666666666\",\"key\":\"888888888888888888888888888888888888888888888888\"}",
+      "valid": false
+    },
+    {
+      "name": "rename-case-only-request",
+      "type": "mutation",
+      "raw": "{\"operation\":\"rename\",\"version\":1,\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1,\"name\":\"report.txt\"}",
+      "valid": true
+    },
+    {
+      "name": "rename-case-only-plan",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"operation\":\"rename\",\"storeId\":\"fs-22222222222222222222222222222222\",\"identityVersion\":7,\"version\":1,\"before\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"Report.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":1,\"trashed\":false},\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"report.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":2,\"trashed\":false},\"stageId\":null,\"expiresAt\":\"2099-01-01T00:02:00Z\",\"digest\":\"5f7bd7fbac6aee314ac52d833f9ad3d5d9d1b600847eb0adb7d27a18e9f3148f\"}",
+      "valid": true
+    },
+    {
+      "name": "rename-case-only-committed",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-44444444444444444444444444444444\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"rename\",\"storeId\":\"fs-22222222222222222222222222222222\",\"identityVersion\":7,\"stageId\":null,\"planDigest\":\"5f7bd7fbac6aee314ac52d833f9ad3d5d9d1b600847eb0adb7d27a18e9f3148f\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":1,\"resultVersion\":2,\"before\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"Report.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":1,\"trashed\":false},\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"report.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":2,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2099-01-01T00:01:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "rename-case-only-not_applied",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-44444444444444444444444444444444\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"rename\",\"storeId\":\"fs-22222222222222222222222222222222\",\"identityVersion\":7,\"stageId\":null,\"planDigest\":\"5f7bd7fbac6aee314ac52d833f9ad3d5d9d1b600847eb0adb7d27a18e9f3148f\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":1,\"resultVersion\":1,\"before\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"Report.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":1,\"trashed\":false},\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"report.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":2,\"trashed\":false},\"status\":\"not_applied\",\"recordedAt\":\"2099-01-01T00:01:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "rename-case-only-unknown",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-44444444444444444444444444444444\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"rename\",\"storeId\":\"fs-22222222222222222222222222222222\",\"identityVersion\":7,\"stageId\":null,\"planDigest\":\"5f7bd7fbac6aee314ac52d833f9ad3d5d9d1b600847eb0adb7d27a18e9f3148f\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":1,\"resultVersion\":null,\"before\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"Report.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":1,\"trashed\":false},\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"report.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":2,\"trashed\":false},\"status\":\"unknown\",\"recordedAt\":\"2099-01-01T00:01:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "rename-nfc-ampersand-request",
+      "type": "mutation",
+      "raw": "{\"operation\":\"rename\",\"version\":1,\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1,\"name\":\"résumé \\u0026 notes.txt\"}",
+      "valid": true
+    },
+    {
+      "name": "rename-nfc-ampersand-plan",
+      "type": "plan",
+      "raw": "{\"id\":\"p-33333333333333333333333333333333\",\"operation\":\"rename\",\"storeId\":\"fs-22222222222222222222222222222222\",\"identityVersion\":7,\"version\":1,\"before\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":1,\"trashed\":false},\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"résumé \\u0026 notes.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":2,\"trashed\":false},\"stageId\":null,\"expiresAt\":\"2099-01-01T00:02:00Z\",\"digest\":\"b68c674e0c574432bcb1619cd4cb73d36cdd6c8fa2a284fa5bfddb392f87af1b\"}",
+      "valid": true
+    },
+    {
+      "name": "rename-nfc-ampersand-committed",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-44444444444444444444444444444444\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"rename\",\"storeId\":\"fs-22222222222222222222222222222222\",\"identityVersion\":7,\"stageId\":null,\"planDigest\":\"b68c674e0c574432bcb1619cd4cb73d36cdd6c8fa2a284fa5bfddb392f87af1b\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":1,\"resultVersion\":2,\"before\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":1,\"trashed\":false},\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"résumé \\u0026 notes.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":2,\"trashed\":false},\"status\":\"committed\",\"recordedAt\":\"2099-01-01T00:01:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "rename-nfc-ampersand-not_applied",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-44444444444444444444444444444444\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"rename\",\"storeId\":\"fs-22222222222222222222222222222222\",\"identityVersion\":7,\"stageId\":null,\"planDigest\":\"b68c674e0c574432bcb1619cd4cb73d36cdd6c8fa2a284fa5bfddb392f87af1b\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":1,\"resultVersion\":1,\"before\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":1,\"trashed\":false},\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"résumé \\u0026 notes.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":2,\"trashed\":false},\"status\":\"not_applied\",\"recordedAt\":\"2099-01-01T00:01:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "rename-nfc-ampersand-unknown",
+      "type": "receipt",
+      "raw": "{\"id\":\"r-44444444444444444444444444444444\",\"planId\":\"p-33333333333333333333333333333333\",\"operation\":\"rename\",\"storeId\":\"fs-22222222222222222222222222222222\",\"identityVersion\":7,\"stageId\":null,\"planDigest\":\"b68c674e0c574432bcb1619cd4cb73d36cdd6c8fa2a284fa5bfddb392f87af1b\",\"fileId\":\"f-11111111111111111111111111111111\",\"baseVersion\":1,\"resultVersion\":null,\"before\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":1,\"trashed\":false},\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"résumé \\u0026 notes.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":2,\"trashed\":false},\"status\":\"unknown\",\"recordedAt\":\"2099-01-01T00:01:00Z\"}",
+      "valid": true
+    },
+    {
+      "name": "rename-missing-name",
+      "type": "mutation",
+      "raw": "{\"operation\":\"rename\",\"version\":1,\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1}",
+      "valid": false
+    },
+    {
+      "name": "rename-null-name",
+      "type": "mutation",
+      "raw": "{\"operation\":\"rename\",\"version\":1,\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1,\"name\":null}",
+      "valid": false
+    },
+    {
+      "name": "rename-empty-name",
+      "type": "mutation",
+      "raw": "{\"operation\":\"rename\",\"version\":1,\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1,\"name\":\"\"}",
+      "valid": false
+    },
+    {
+      "name": "rename-mixed-stage",
+      "type": "mutation",
+      "raw": "{\"operation\":\"rename\",\"version\":1,\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1,\"name\":\"target.txt\",\"stageId\":\"s-55555555555555555555555555555555\"}",
+      "valid": false
+    },
+    {
+      "name": "rename-non-nfc",
+      "type": "mutation",
+      "raw": "{\"operation\":\"rename\",\"version\":1,\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1,\"name\":\"é.txt\"}",
+      "valid": false
+    },
+    {
+      "name": "rename-path",
+      "type": "mutation",
+      "raw": "{\"operation\":\"rename\",\"version\":1,\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1,\"name\":\"../target\"}",
+      "valid": false
+    },
+    {
+      "name": "rename-device",
+      "type": "mutation",
+      "raw": "{\"operation\":\"rename\",\"version\":1,\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1,\"name\":\"NUL.txt\"}",
+      "valid": false
+    },
+    {
+      "name": "rename-unsafe-version",
+      "type": "mutation",
+      "raw": "{\"operation\":\"rename\",\"version\":9007199254740992,\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1,\"name\":\"target.txt\"}",
+      "valid": false
+    },
+    {
+      "name": "rename-duplicate-name",
+      "type": "mutation",
+      "raw": "{\"operation\":\"rename\",\"version\":1,\"fileId\":\"f-11111111111111111111111111111111\",\"revision\":1,\"name\":\"target.txt\",\"name\":\"other.txt\"}",
+      "valid": false
+    }
+  ],
+  "digests": [
+    {
+      "name": "publish",
+      "plan": {
+        "id": "p-33333333333333333333333333333333",
+        "operation": "publish",
+        "storeId": "fs-44444444444444444444444444444444",
+        "identityVersion": 7,
+        "version": 0,
+        "before": null,
+        "after": {
+          "id": "f-11111111111111111111111111111111",
+          "name": "é & 文件 😀.txt",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "revision": 1,
+          "trashed": false
+        },
+        "stageId": "s-22222222222222222222222222222222",
+        "expiresAt": "2026-11-09T20:00:00Z",
+        "digest": "b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e"
+      },
+      "canonical": "{\"operation\":\"publish\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"version\":0,\"before\":null,\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é \\u0026 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"stageId\":\"s-22222222222222222222222222222222\"}",
+      "digest": "b3ba2fa8d0f0d5413ee7cf73c953f0b33187f3d7bb7fa6a7acd4fac770ee985e"
+    },
+    {
+      "name": "trash",
+      "plan": {
+        "id": "p-33333333333333333333333333333333",
+        "operation": "trash",
+        "storeId": "fs-44444444444444444444444444444444",
+        "identityVersion": 7,
+        "version": 1,
+        "before": {
+          "id": "f-11111111111111111111111111111111",
+          "name": "é & 文件 😀.txt",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "revision": 1,
+          "trashed": false
+        },
+        "after": {
+          "id": "f-11111111111111111111111111111111",
+          "name": "é & 文件 😀.txt",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "revision": 2,
+          "trashed": true
+        },
+        "stageId": null,
+        "expiresAt": "2026-11-09T20:00:00Z",
+        "digest": "91c6da400e0dd879f3dc1a1aee9c8af73b4e0b7fb483c73067c51b7b8efb4837"
+      },
+      "canonical": "{\"operation\":\"trash\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"version\":1,\"before\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é \\u0026 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":1,\"trashed\":false},\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é \\u0026 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":2,\"trashed\":true},\"stageId\":null}",
+      "digest": "91c6da400e0dd879f3dc1a1aee9c8af73b4e0b7fb483c73067c51b7b8efb4837"
+    },
+    {
+      "name": "restore",
+      "plan": {
+        "id": "p-33333333333333333333333333333333",
+        "operation": "restore",
+        "storeId": "fs-44444444444444444444444444444444",
+        "identityVersion": 7,
+        "version": 2,
+        "before": {
+          "id": "f-11111111111111111111111111111111",
+          "name": "é & 文件 😀.txt",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "revision": 2,
+          "trashed": true
+        },
+        "after": {
+          "id": "f-11111111111111111111111111111111",
+          "name": "é & 文件 😀.txt",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "revision": 3,
+          "trashed": false
+        },
+        "stageId": null,
+        "expiresAt": "2026-11-09T20:00:00Z",
+        "digest": "0ac3f990b4f86bc719b4bebdcb5989bb43e5738fdc6d07c8d6b088ad1fc6bc75"
+      },
+      "canonical": "{\"operation\":\"restore\",\"storeId\":\"fs-44444444444444444444444444444444\",\"identityVersion\":7,\"version\":2,\"before\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é \\u0026 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":2,\"trashed\":true},\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é \\u0026 文件 😀.txt\",\"bytes\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"revision\":3,\"trashed\":false},\"stageId\":null}",
+      "digest": "0ac3f990b4f86bc719b4bebdcb5989bb43e5738fdc6d07c8d6b088ad1fc6bc75"
+    },
+    {
+      "name": "rename-case-only",
+      "plan": {
+        "id": "p-33333333333333333333333333333333",
+        "operation": "rename",
+        "storeId": "fs-22222222222222222222222222222222",
+        "identityVersion": 7,
+        "version": 1,
+        "before": {
+          "id": "f-11111111111111111111111111111111",
+          "name": "Report.txt",
+          "bytes": 4,
+          "sha256": "3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d",
+          "revision": 1,
+          "trashed": false
+        },
+        "after": {
+          "id": "f-11111111111111111111111111111111",
+          "name": "report.txt",
+          "bytes": 4,
+          "sha256": "3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d",
+          "revision": 2,
+          "trashed": false
+        },
+        "stageId": null,
+        "expiresAt": "2099-01-01T00:02:00Z",
+        "digest": "5f7bd7fbac6aee314ac52d833f9ad3d5d9d1b600847eb0adb7d27a18e9f3148f"
+      },
+      "canonical": "{\"operation\":\"rename\",\"storeId\":\"fs-22222222222222222222222222222222\",\"identityVersion\":7,\"version\":1,\"before\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"Report.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":1,\"trashed\":false},\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"report.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":2,\"trashed\":false},\"stageId\":null}",
+      "digest": "5f7bd7fbac6aee314ac52d833f9ad3d5d9d1b600847eb0adb7d27a18e9f3148f"
+    },
+    {
+      "name": "rename-nfc-ampersand",
+      "plan": {
+        "id": "p-33333333333333333333333333333333",
+        "operation": "rename",
+        "storeId": "fs-22222222222222222222222222222222",
+        "identityVersion": 7,
+        "version": 1,
+        "before": {
+          "id": "f-11111111111111111111111111111111",
+          "name": "é.txt",
+          "bytes": 4,
+          "sha256": "3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d",
+          "revision": 1,
+          "trashed": false
+        },
+        "after": {
+          "id": "f-11111111111111111111111111111111",
+          "name": "résumé & notes.txt",
+          "bytes": 4,
+          "sha256": "3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d",
+          "revision": 2,
+          "trashed": false
+        },
+        "stageId": null,
+        "expiresAt": "2099-01-01T00:02:00Z",
+        "digest": "b68c674e0c574432bcb1619cd4cb73d36cdd6c8fa2a284fa5bfddb392f87af1b"
+      },
+      "canonical": "{\"operation\":\"rename\",\"storeId\":\"fs-22222222222222222222222222222222\",\"identityVersion\":7,\"version\":1,\"before\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"é.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":1,\"trashed\":false},\"after\":{\"id\":\"f-11111111111111111111111111111111\",\"name\":\"résumé \\u0026 notes.txt\",\"bytes\":4,\"sha256\":\"3cd60d709030df46c972bd9fe1628827993e27a1d46944df0a6dceff5981932d\",\"revision\":2,\"trashed\":false},\"stageId\":null}",
+      "digest": "b68c674e0c574432bcb1619cd4cb73d36cdd6c8fa2a284fa5bfddb392f87af1b"
+    }
+  ]
+}

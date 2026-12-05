@@ -1,0 +1,11 @@
+:root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif}
+body{margin:0;background:Canvas;color:CanvasText}
+main{max-width:1050px;margin:0 auto;padding:clamp(1rem,4vw,3rem)}
+a{color:LinkText}h1{margin:.75rem 0 .4rem}h2{margin:0 0 .45rem}
+.columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:1rem}
+section{min-width:0;padding:1.25rem;border:1px solid color-mix(in srgb,CanvasText 23%,Canvas);border-radius:14px}
+.actions{display:flex;flex-wrap:wrap;gap:.6rem}button{min-height:44px;padding:.4rem .85rem;cursor:pointer}
+button:disabled{cursor:default}li{margin:.45rem 0;overflow-wrap:anywhere}li button{margin-inline-start:.5rem}
+:focus-visible{outline:2px solid LinkText;outline-offset:3px}
+
+.regional-import{overflow-wrap:anywhere}

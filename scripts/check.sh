@@ -3,6 +3,17 @@ set -eu
 sdk_root=$(sh scripts/go.sh env GOROOT)
 unformatted=$("$sdk_root/bin/gofmt" -l cmd internal web/embed.go)
 if [ -n "$unformatted" ]; then printf '%s\n' "$unformatted"; exit 1; fi
+# Visitor resources are independent of the management bundle, but share its gate.
+node scripts/generate-business-auth-theme.mjs --check
+node --test scripts/business-auth-theme.test.mjs scripts/business-auth-page.test.mjs scripts/fixture-go-environment.test.cjs
+node web/node_modules/prettier/bin/prettier.cjs --check \
+  scripts/generate-business-auth-theme.mjs \
+  scripts/business-auth-theme.test.mjs scripts/business-auth-page.test.mjs \
+  scripts/fixture-go-environment.cjs scripts/fixture-go-environment.test.cjs \
+  internal/core/business_auth_ui/page.js internal/core/business_auth_ui/page.css \
+  internal/core/business_auth_ui/messages.json internal/core/business_auth_ui/theme-names.generated.json
+# Generated CSS is byte-checked above. Go-template HTML is parsed/executed by the
+# Go page tests; Prettier's HTML parser does not support its conditional attributes.
 (cd web && npm run format && npm run lint && npm run typecheck && npm test && npm run build)
 dependencies=$(sh scripts/go.sh list -deps ./cmd/... ./internal/... ./web)
 for dependency in $dependencies; do
@@ -14,4 +25,9 @@ for dependency in $dependencies; do
   esac
 done
 sh scripts/go.sh vet ./cmd/... ./internal/... ./web
-sh scripts/go.sh test -race -count=1 ./cmd/... ./internal/... ./web
+sh scripts/go.sh test -race -count=1 -timeout=20m ./cmd/... ./internal/... ./web
+
+# Portable source/owned-tree checks and compile-only Linux artifacts. The native
+# qualification tag is never executed, and no service/account/install runs.
+python3 -B scripts/test-native-packages.py
+sh packaging/native/linux-systemd/check.sh

@@ -13,7 +13,7 @@ func sameHTTPBinding(a, b Spec) bool {
 	return serviceKind(a) == serviceKind(b) && a.Listen == b.Listen && httpRouteAuthority(a) == httpRouteAuthority(b) && httpRoutePrefix(a) == httpRoutePrefix(b)
 }
 func sharedHTTPPair(a, b Spec) bool {
-	return serviceKind(a) == "http" && serviceKind(b) == "http" && a.Listen == b.Listen
+	return isHTTPService(a) && isHTTPService(b) && a.Listen == b.Listen
 }
 
 // Matching edits can shadow or release another rule, including stopped match
@@ -27,15 +27,18 @@ func (g *Gateway) sharedHTTPAuthorityLocked(p Principal, s Spec) error {
 			break
 		}
 	}
+	if n := g.nativeSharedTLS; n != nil && (s.Listen == n.listen || n.rules[s.Name] != ([32]byte{}) || n.certs[s.Name]) {
+		return fail("frontend_acme_native_profile_locked")
+	}
 	if before != nil && sameHTTPBinding(*before, s) {
 		return nil
 	}
 	for _, other := range g.state.Services {
-		if other.Name == s.Name || serviceKind(other) != "http" {
+		if other.Name == s.Name || !isHTTPService(other) {
 			continue
 		}
-		affected := serviceKind(s) == "http" && s.Listen == other.Listen
-		if before != nil && serviceKind(*before) == "http" && before.Listen == other.Listen {
+		affected := isHTTPService(s) && s.Listen == other.Listen
+		if before != nil && isHTTPService(*before) && before.Listen == other.Listen {
 			affected = true
 		}
 		if affected && !auditAccess(p, other.Name) {

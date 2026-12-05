@@ -1,0 +1,116 @@
+package cloudstorage
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+)
+
+// ErrBaiduScheduledWrite stops the schedule. Transient replay is unsafe after
+// reserve or any provider request that may already have created the object.
+var ErrBaiduScheduledWrite = errors.New("baidu scheduled upload needs reconciliation")
+
+type BaiduScheduledUploadRound struct {
+	Added, Kept int
+}
+
+func (c *BrowserConnection) BindBaiduScheduledUpload(session, folder string) (*BaiduScheduledSource, error) {
+	if c.baiduUpload == nil {
+		return nil, ErrScope
+	}
+	return c.BindBaiduScheduledSource(session, folder)
+}
+
+func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduCompareFile, active func() bool, authorize func(context.Context) error) (out BaiduScheduledUploadRound, err error) {
+	c := s.c
+	if c.baiduUpload == nil || !baiduFillInput(files) || active == nil || authorize == nil || !c.archiveBusy.CompareAndSwap(false, true) {
+		return out, ErrScope
+	}
+	defer c.archiveBusy.Store(false)
+	defer func() {
+		if errors.Is(err, ErrBaiduGrant) {
+			s.Revoke()
+		}
+	}()
+	type exactFile struct {
+		BaiduCompareFile
+		sum string
+	}
+	list := make([]exactFile, 0, len(files))
+	names := map[string]bool{}
+	for _, f := range files {
+		sum := sha256.Sum256(f.Data)
+		hexSum := hex.EncodeToString(sum[:])
+		key := baiduCompareKey(f.Name)
+		if !validBaiduUpload(f.Name, hexSum, len(f.Data)) || names[key] {
+			return out, ErrInvalid
+		}
+		names[key] = true
+		list = append(list, exactFile{f, hexSum})
+	}
+	call, finish := browserOperation(ctx, s.lease.ctx)
+	defer finish()
+	check := func(ctx context.Context) error {
+		if !s.c.baiduUploadReady() || ctx.Err() != nil || !s.Active() || !active() || authorize(ctx) != nil {
+			return ErrScope
+		}
+		return nil
+	}
+	// Check owner presence per remote read without repeatedly reopening the
+	// whole local snapshot. The full check still runs at each mutation gate.
+	call = s.Guard(call, active)
+	if check(call) != nil {
+		return out, ErrScope
+	}
+	r, err := s.reader(call)
+	if err != nil {
+		return out, err
+	}
+	cat, ok := r.(*BaiduApprovedCatalog)
+	if !ok || cat.folder != s.folder {
+		return out, ErrScope
+	}
+	view, err := stableBaiduRoster(call, cat)
+	if err != nil {
+		return out, err
+	}
+	if view.Coverage != AuthorizedSubset {
+		return out, ErrIncomplete
+	}
+	kept := map[string]bool{}
+	for _, row := range view.Entries {
+		kept[baiduCompareKey(row.Name)] = true
+	}
+	// Evaluate the original immutable local selection before each possible
+	// mutation. A complete target list is not an atomic remote absence proof;
+	// sendBaiduUpload rechecks and uses only the provider's no-rename mode.
+	for _, f := range list {
+		if kept[baiduCompareKey(f.Name)] {
+			out.Kept++
+			continue
+		}
+		if check(call) != nil {
+			return out, ErrScope
+		}
+		if err := c.baiduUpload.fence.reserveBaidu(c.baiduUpload.app, s.folder, f.Name, f.sum, len(f.Data)); err != nil {
+			return out, ErrBaiduScheduledWrite
+		}
+		receipt, err := cat.sendBaiduUpload(call, f.Name, f.Data, f.sum, true, check)
+		if errors.Is(err, ErrBaiduGrant) {
+			return out, err
+		}
+		if err != nil || check(call) != nil {
+			return out, ErrBaiduScheduledWrite
+		}
+		switch {
+		case receipt.Status == "stored" && receipt.Name == f.Name && receipt.SHA256 == f.sum:
+			out.Added++
+		case receipt.Status == "conflict":
+			out.Kept++
+		default:
+			return out, ErrBaiduScheduledWrite
+		}
+	}
+	return out, nil
+}

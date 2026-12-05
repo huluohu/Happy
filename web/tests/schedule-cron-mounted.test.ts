@@ -1,0 +1,339 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- Owned Vue host and synthetic API, not browser/server qualification. */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { harness, flush, set } from "./auth-static-harness.ts";
+import { messages } from "../src/locales.ts";
+function setup(options: any = {}) {
+  const calls: any[] = [];
+  const pending: any[] = [];
+  let plan: any;
+  const host = harness(
+    async (path, body) => {
+      calls.push({ path, body });
+      if (path === "schedules")
+        return {
+          version: 1,
+          status: "ready",
+          items: options.items ?? [],
+          runs: [],
+        };
+      if (path === "schedules/preview") {
+        if (options.wait) await new Promise((r) => pending.push(r));
+        plan = {
+          id: "cron-plan",
+          version: 1,
+          configVersion: 2,
+          before: null,
+          after: body.spec,
+          expires: new Date(Date.now() + 60000).toISOString(),
+          ...(options.noNext
+            ? {}
+            : { nextAt: options.estimates?.[0] ?? "2026-11-19T01:05:00Z" }),
+          ...(options.estimates ? { estimatedRuns: options.estimates } : {}),
+        };
+        if (options.change)
+          plan.after = {
+            ...plan.after,
+            timing: { ...plan.after.timing, expression: "* * * * *" },
+          };
+        return plan;
+      }
+      if (path === "schedules/execute")
+        return {
+          id: "receipt",
+          planId: plan.id,
+          status: "succeeded",
+          version: 2,
+        };
+      if (path === "schedules/cancel") return { cancelled: true };
+      throw Error(path);
+    },
+    undefined,
+    { components: ["./ApprovalReview.vue"] },
+  );
+  const view = host.mount("ScheduleView.vue", {
+    locale: "en",
+    active: true,
+    blocked: false,
+    recovery: null,
+    state: {
+      version: 2,
+      identityVersion: 1,
+      sessionStamp: "a".repeat(64),
+      canManageSchedules: options.owner !== false,
+      writeBlocked: false,
+      services: [{ name: "web" }],
+    },
+  });
+  return { host, view, calls, pending };
+}
+async function prepare(x: ReturnType<typeof setup>) {
+  await flush();
+  await set(x.host.id("schedule-name"), "cron-status");
+  await set(x.host.id("schedule-service"), "web");
+  await set(x.host.id("schedule-mode"), "cron");
+  await set(x.host.id("schedule-zone"), "Asia/Shanghai");
+  await set(x.host.id("schedule-expression"), " */5  9-17 * * 1-5 ");
+}
+async function submit(x: ReturnType<typeof setup>) {
+  await x.host
+    .nodes()
+    .find((n) => n.type === "form")!
+    .props.onSubmit({ preventDefault() {} });
+  await flush();
+}
+const text = (x: ReturnType<typeof setup>) =>
+  x.host
+    .nodes()
+    .map((n) => n.text)
+    .join(" ");
+test("mounted cron validates, submits exact timing, shows server nextAt and separately executes original plan", async () => {
+  const x = setup();
+  try {
+    await prepare(x);
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "schedule-at"));
+    await submit(x);
+    assert.deepEqual(
+      x.calls.find((c) => c.path === "schedules/preview").body.spec.timing,
+      { mode: "cron", zone: "Asia/Shanghai", expression: "*/5 9-17 * * 1-5" },
+    );
+    assert.ok(text(x).includes("*/5 9-17 * * 1-5"));
+    assert.ok(text(x).includes("Asia/Shanghai"));
+    assert.ok(text(x).includes(messages.en.scheduleNext));
+    const next = x.host
+      .nodes()
+      .find((n) => n.props.datetime === "2026-11-19T01:05:00Z");
+    assert.ok(next);
+    assert.match(next.text, /GMT\+8.*Asia\/Shanghai/);
+    assert.equal(
+      x.calls.filter((c) => c.path === "schedules/execute").length,
+      0,
+    );
+    const button = x.host
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          (n.text === messages.en.execute ||
+            n.children.some((c) => c.text === messages.en.execute)),
+      )!;
+    await button.props.onClick();
+    await flush();
+    assert.deepEqual(
+      JSON.parse(
+        JSON.stringify(
+          x.calls.find((c) => c.path === "schedules/execute").body,
+        ),
+      ),
+      {
+        planId: "cron-plan",
+        key: "root-test-key",
+        confirm: true,
+      },
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("mounted list distinguishes fall-back instants in the configured zone, retaining server datetime", async (t) => {
+  const oldZone = process.env.TZ;
+  process.env.TZ = "UTC";
+  t.after(() => {
+    if (oldZone === undefined) delete process.env.TZ;
+    else process.env.TZ = oldZone;
+  });
+  const rows = [
+    { name: "first-fold", at: "2026-11-01T05:30:00Z", offset: "GMT-4" },
+    { name: "second-fold", at: "2026-11-01T06:30:00Z", offset: "GMT-5" },
+  ];
+  const x = setup({
+    items: rows.map(({ name, at }) => ({
+      spec: {
+        name,
+        service: "web",
+        type: "service_status",
+        enabled: true,
+        timing: { mode: "daily", zone: "America/New_York", at: "01:30" },
+        until: "2026-11-04T08:00:00Z",
+      },
+      revision: 1,
+      condition: "scheduled",
+      nextAt: at,
+    })),
+  });
+  try {
+    await flush();
+    for (const row of rows) {
+      const cell = x.host.nodes().find((n) => n.props.datetime === row.at);
+      assert.ok(cell, "server next timestamp is preserved");
+      assert.match(cell.text, /1:30/);
+      assert.ok(cell.text.includes(row.offset));
+      assert.ok(cell.text.includes("America/New_York"));
+    }
+    assert.deepEqual(
+      x.calls.map((c) => c.path),
+      ["schedules"],
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("mounted no-next explanations reflect existing conditions and do not infer a time", async () => {
+  const conditions = [
+    {
+      condition: "disabled",
+      name: "disabled-job",
+      reason: messages.en.schedule_disabled,
+    },
+    {
+      condition: "blocked",
+      name: "expired-job",
+      code: "grant_expired",
+      reason: messages.en.scheduleReasonGrantExpired,
+    },
+    { condition: "scheduled", name: "unreported-job" },
+  ] as const;
+  const x = setup({
+    noNext: true,
+    items: conditions.map((row) => ({
+      spec: {
+        name: row.name,
+        service: "web",
+        type: "service_status",
+        enabled: row.condition !== "disabled",
+        timing: { mode: "daily", zone: "America/New_York", at: "01:30" },
+        until: "2026-11-04T08:00:00Z",
+      },
+      revision: 1,
+      condition: row.condition,
+      ...("code" in row ? { code: row.code } : {}),
+    })),
+  });
+  try {
+    await prepare(x);
+    const cells = x.host
+      .nodes()
+      .filter((n) => n.type === "span")
+      .map((n) => n.text)
+      .filter((value) => value?.startsWith("No next occurrence"));
+    assert.equal(cells.length, conditions.length);
+    for (const [i, row] of conditions.entries()) {
+      assert.equal(
+        cells[i],
+        "reason" in row
+          ? "No next occurrence · " + row.reason
+          : "No next occurrence",
+      );
+    }
+    assert.equal(x.host.nodes().filter((n) => n.type === "time").length, 0);
+    await submit(x);
+    const disabledExplanations = x.host
+      .nodes()
+      .filter(
+        (n) =>
+          n.type === "span" &&
+          n.text === "No next occurrence · " + messages.en.schedule_disabled,
+      );
+    assert.equal(
+      disabledExplanations.length,
+      2,
+      "disabled preview states why there is no future occurrence",
+    );
+    assert.equal(
+      x.calls.filter((c) => c.path === "schedules/preview").length,
+      1,
+    );
+    assert.equal(
+      x.calls.filter((c) => c.path === "schedules/execute").length,
+      0,
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("mounted invalid cron focuses associated field and preserves draft without sending preview", async () => {
+  const x = setup();
+  try {
+    await prepare(x);
+    await set(x.host.id("schedule-expression"), "@daily");
+    await submit(x);
+    assert.equal(x.host.focused, "schedule-expression");
+    assert.equal(x.host.id("schedule-expression").props["aria-invalid"], true);
+    assert.equal(x.host.id("schedule-expression").value, "@daily");
+    assert.equal(
+      x.calls.filter((c) => c.path === "schedules/preview").length,
+      0,
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("mounted altered cron preview fails binding and never exposes execute", async () => {
+  const x = setup({ change: true });
+  try {
+    await prepare(x);
+    await submit(x);
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "schedule-review"));
+    assert.equal(
+      x.calls.filter((c) => c.path === "schedules/execute").length,
+      0,
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("mounted stale cron preview cannot return after deactivation", async () => {
+  const x = setup({ wait: true });
+  try {
+    await prepare(x);
+    const p = submit(x);
+    await flush();
+    x.view.props.active = false;
+    await flush();
+    x.pending[0]();
+    await p;
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "schedule-review"));
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("mounted viewer has no cron editor", async () => {
+  const x = setup({ owner: false });
+  try {
+    await flush();
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "schedule-mode"));
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("bounded owner review renders server estimates as advisory and does not execute", async () => {
+  const estimates = [1, 2, 3].map((i) =>
+    new Date(Date.now() + i * 60000).toISOString(),
+  );
+  const x = setup({ estimates });
+  try {
+    await prepare(x);
+    await set(
+      x.host
+        .nodes()
+        .find((n) => n.type === "input" && n.props.type === "checkbox")!,
+      true,
+    );
+    await submit(x);
+    assert.ok(x.host.id("schedule-estimated-runs"));
+    for (const dt of estimates)
+      assert.equal(
+        x.host.nodes().filter((node) => node.props.datetime === dt).length,
+        1,
+      );
+    assert.deepEqual(
+      x.calls.map((c) => c.path),
+      ["schedules", "schedules/preview"],
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});

@@ -6,7 +6,7 @@ import (
 )
 
 func isPassive(s Spec) bool {
-	return s.Kind == "ipdb" || s.Kind == "certificate" || s.Kind == "ddns" || s.Kind == "stun"
+	return s.Kind == "wol" || s.Kind == "ipdb" || s.Kind == "certificate" || s.Kind == "ddns" || s.Kind == "stun"
 }
 
 func validateCertificateSpec(s Spec) error {

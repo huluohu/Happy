@@ -1,5 +1,19 @@
 # GitHub workflow baseline
 
+## 2026-11-09 Task6 portable integration wiring
+
+`sh scripts/check.sh` preserves the existing product gates, then runs `python3 -B scripts/test-native-packages.py` and calls `sh packaging/native/linux-systemd/check.sh` exactly once. These are owned-tree/portable tests and Linux cross-compilation, never installation, accounts, service operations or foreign-binary execution. The `happy_native_qualification` tag is used with `go test -c` only; the isolated script refuses it in runtime GOFLAGS.
+
+Candidate packaging retains `sh scripts/package.sh VERSION` and the four legacy names/layouts/build flags. The Linux native bundles consume those exact just-built product files. Additional native names and all six checksum entries are explicit; no stale archive glob is accepted. Build/metadata JSON records and strict inventories accompany the bundles. The verifier checks source/tree/actual compiler/ISA/CGO, actual evidence hashes, legacy/native product equality and deterministic archive reconstruction from existing inputs. It never rebuilds a second product or treats synthetic compatibility as release permission.
+
+The candidate artifact uploader names the exact six archives and six JSON sidecars. The existing source vulnerability command includes the native adapter packages. Shared-check job watchdogs are45minutes because the unchanged public suite plus native normal/race checks exceed the earlier20/25minute budgets; no product, fixture, network deadline or test selection is relaxed. This is YAML/source wiring, not a remote GitHub run.
+
+StageB on reviewed clean78e4dc6/tree4a351716 passed the complete shared check once in1790.296seconds: visitor Node11, management Node251, product vet/race, package fixtures8, native normal/race each658 passes/192 top-level/zero fail/skip. Six-target18-artifact compile matrix, independent product build, actual four legacy plus two native packages and strict deterministic same-product verification passed. All1,264 tracked hashes stayed identical through final scans. Later documentation-only closure is not a new artifact source and does not require a second long gate.
+
+Current formal actionlint1.7.12 and Premium1.4.0 strict static checks pass. Explicitly authorized npm audit reports0 vulnerabilities; govulncheck1.9.0 reports0 reachable/0 imported-package vulnerabilities plus the unimported OpenPGP module advisory GO-2026-5932. Tool source/version/compiler/hash and original logs are retained. No product dependency/toolchain pin changed; locked npm dependencies were installed once offline with ignore-scripts. These are local scans, not remote GitHub or native Linux qualification.
+
+See [Task6 StageB](../packaging/native/linux-systemd/evidence/task6-stage-b/REPORT.md) and [StageA](../packaging/native/linux-systemd/evidence/task6-stage-a/REPORT.md). The controlled build uses stable private regular inventories; the reviewed Lstat/Open FIFO-replacement Minor remains parked. Older entries retain their historical scope.
+
 Local workflow files exist; no GitHub repository, remote push, secrets, release or deployment has been created. Remote workflow execution is unverified.
 
 Exact-domain continuation adds core Host/port/path/header tests, real domainWS and strictOrigin cases, raw duplicateHost refusal, management direct/chain/startup checks and83frontend tests including cross-service omitted-field reset. Existing ingress smoke now tests the same host127 profile with approved businessHost/prefix, canonical upstreamHost, actual adapter-only XFF and httpProto despite forged headers/HTTPS upstream. Outsider probes must send the same valid Host AND /app/fixture path; otherwise a421/404 could hide a source-ACL regression. No new exposed interface or DNS configuration. Local check-proxy-host-browser.cjs is a named variant of the shared browser harness, using HAPPY_FIXTURE_PROXY_HOST_LEGACY=1 to prove actual older configurations omit new fields; it is not a claimed remote browser job. Latest instruction keeps development/evidence but removes routine ZIP/Library deliveries.
@@ -16,11 +30,27 @@ Integrated M02 acceptance adds a local owned-child browser journey (`check-m02-j
 
 ## Ordinary checks
 
-`ci.yml` runs on PR, branch push and manual dispatch. One Ubuntu job avoids runner fan-out. It runs Go format and frontend Prettier enforcement, Go vet, all owned Go packages with race, API/permissions/approval/retry/recovery/migration tests, frontend ESLint, strict TypeScript, unit tests, theme/locale tests and production bundling. Six cross-compiles run sequentially: Linux/macOS/Windows × amd64/arm64. Compilation is not a runtime support claim; Windows has a cross-compiled native handle-lock adapter, but credential ACL/durability and full runtime validation are still incomplete.
+`ci.yml` runs on PR, branch push and manual dispatch. The Ubuntu `checks` job runs Go format and frontend Prettier enforcement, Go vet, all owned Go packages with race, API/permissions/approval/retry/recovery/migration tests, frontend ESLint, strict TypeScript, unit tests, theme/locale tests and production bundling. Six cross-compiles run sequentially: Linux/macOS/Windows × amd64/arm64. Compilation is not a runtime support claim; Windows has a cross-compiled native handle-lock adapter, but credential ACL/durability and full runtime validation are still incomplete.
+
+After `checks` passes, the dependent Docker preview builds the image and runs the existing acceptance checks on all three events. A branch push validates only: it does not export or retain an image. The private one-day preview artifact is produced only after successful acceptance for a PR or explicit manual dispatch. This is workflow configuration, not evidence of a hosted run.
 
 `extended.yml` runs weekly or manually with at most two concurrent runners (Ubuntu and macOS), including10repetitions of17critical account/local-lifecycle cases, bounded parser fuzzing and a real test-owned controlling-terminal check. A separate native Windows job checks only handle-lock release; full Windows runtime, hardware NAS/router tests,72-hour soak and automated full keyboard/screenreader/24-state browser suites remain unqualified. Current browser evidence is the local CUA test in verification.md; CI does not pretend to run that human-environment tool.
 
-`release-candidate.yml` is separate, triggered by version tags or manual dispatch on the default branch. It reruns quality and security gates, builds four unsigned Linux/macOS archives, per-binary Go build-info CycloneDX inventory, npm production CycloneDX inventory, and SHA256SUMS. It uploads review artifacts to Actions retention only. It does not create a GitHub Release, deploy, sign or request write credentials. Publication requires a separately approved workflow, signing identity, release environment protection and configured repository rules.
+`release-candidate.yml` is separate, triggered by version tags or manual dispatch on the default branch. It reruns quality and security gates, builds four unsigned Linux/macOS archives, per-binary Go build-info CycloneDX inventory, installed frontend build-dependency CycloneDX inventory, and SHA256SUMS. It uploads review artifacts to Actions retention only. It does not create a GitHub Release, deploy, sign or request write credentials. Publication requires a separately approved workflow, signing identity, release environment protection and configured repository rules.
+
+### Check one downloaded candidate offline
+
+From the Happy source checkout on Linux, you can compare one explicitly chosen archive against a separately obtained, independently trusted copy of the producer's complete `SHA256SUMS`:
+
+```sh
+python3 -B scripts/verify-release-artifact.py /chosen/SHA256SUMS \
+  --name happy-v0.0.0-linux-amd64.tar.gz \
+  --file /chosen/happy-v0.0.0-linux-amd64.tar.gz
+```
+
+Use the real basename exactly; the other archives need not be present. The helper opens only the two named regular files and never follows a manifest entry, opens an archive member, downloads, installs or restores anything. A missing, mislabeled, malformed or oversized candidate is refused. A checksum match is reported as **unsigned** and only means the selected bytes match that supplied manifest. It does not identify the publisher, prove authenticity or restorability, or replace the full package verifier and platform gates.
+
+If you obtained the expected SHA-256 of `SHA256SUMS` through an independent trusted channel, append `--manifest-sha256 "$EXPECTED_MANIFEST_SHA256"` to either selection form. Use exactly 64 lowercase hexadecimal digits. The helper checks the exact manifest bytes before opening the archive, and reports `manifest_checksum_mismatch` separately. Do not derive this pin from the same untrusted copy you are checking. A pin does not verify a signature or certify the package's publisher, extraction, installation, or runtime.
 
 ## Supply chain and permissions
 
@@ -28,7 +58,7 @@ All actions are official GitHub actions pinned to exact commits verified against
 
 Caches are intentionally disabled in the initial baseline, including setup-node automatic package-manager caching and setup-go caching. Release builds cannot consume PR-poisoned caches. If caching is introduced, keys must include runner OS/architecture, exact Go/Node/npm versions, go.mod/go.sum or package-lock.json hashes, cache schema and trust namespace; PR caches must never be restored by trusted release jobs. Cache paths contain downloads/build output, never credentials or state data.
 
-Dependencies are locked by package-lock.json; npm lifecycle scripts are disabled on install. Go core pins the official ip2region XDB binding; certificate inspection uses standard-library crypto/x509 and encoding/pem. Scanner tooling is pinned to govulncheck v1.9.0 and actionlint v1.7.12 through the Go checksum database. npm audit and govulncheck need outbound access and upstream service availability; failures are blocking, not ignored. The compiler is pinned to the actually tested Go1.27.3. scripts/go.sh selects the exact toolchain only in process-local environment and writable caches. The current govulncheck v1.9.0 source scan passes; future findings block release.
+Dependencies are locked by package-lock.json; npm lifecycle scripts are disabled on install. Go core pins the official ip2region XDB binding; certificate inspection uses standard-library crypto/x509 and encoding/pem. Scanner tooling is pinned to govulncheck v1.9.0 and actionlint v1.7.12 through the Go checksum database. npm audit and govulncheck need outbound access and upstream service availability; failures are blocking, not ignored. The compiler is pinned to Go1.27.4 with the official SDK checksum and matching immutable bookworm builder digest verified. scripts/go.sh selects the exact toolchain only in process-local environment and writable caches. The earlier govulncheck v1.9.0 source scan passed on Go1.27.3; no fresh Go1.27.4 scan or Docker/remote CI run is claimed. Current local gates and limits are recorded in [patch maintenance evidence](evidence/go1274-maintenance.md). Future findings block release.
 
 Review action updates monthly or on advisories, verify upstream release + exact commit, change pins in a reviewed PR, and rerun ordinary and extended checks. No bot/service is enabled here. Future Dependabot/Renovate, CodeQL, dependency-review, signing, attestations and hosted registry publication require repository eligibility/settings verification first.
 
@@ -44,9 +74,9 @@ sh scripts/go.sh run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/... ./intern
 sh scripts/package.sh candidate-local
 ```
 
-Go race and real loopback binds need local execution permission. Shell scripts are POSIX, generated web assets are embedded, and packaged services require no Node runtime. SBOM scope covers Go binary module/runtime build info and npm production dependencies; OS/firmware and third-party workers are not yet inventoried because they are not integrated. SBOM is not a licence or security attestation.
+Go race and real loopback binds need local execution permission. Shell scripts are POSIX, generated web assets are embedded, and packaged services require no Node runtime. SBOM scope covers Go binary module/runtime build info and the actual installed npm frontend build dependencies (including dev tooling, resolved by the pinned npm; not an emitted browser runtime component inventory); OS/firmware and third-party workers are not yet inventoried because they are not integrated. SBOM is not a licence or security attestation.
 
-Scanner selection: v1.9.0 requires Go1.26+, and is now actually tested with the project-isolated Go1.27.3 compiler. The earlier v1.7.0/Go1.25.6 failure is historical evidence.
+Scanner selection: v1.9.0 requires Go1.26+; its recorded validation used the project-isolated Go1.27.3 compiler. Go1.27.4 scanner requalification remains pending. The earlier v1.7.0/Go1.25.6 failure is historical evidence.
 
 The extended workflow also contains a Windows-2025 job running only the native exclusive-handle lock contract. Its presence is not evidence of a remote run or full Windows support. SDK/action/scanner pins are updated together in reviewed changes; no floating latest compiler or vulnerability waiver is used.
 
@@ -289,3 +319,31 @@ M02IPv6backend repeats TestBackendDNS and TestBackendIPv6 under the existing sch
 ## M02 IPv6 本地验证补记（2026-11-02）
 
 新增取消/撤权预检与IPv6边界回归沿用现有race任务，前端151测试；扩展DNS/IPv6重复测试不扩大每提交平台矩阵。离线使用项目隔离Go1.27.3既有SDK完成18+2编译和模块校验，actionlint1.7.12从已缓存官方源码构建后校验（go-run离线启动器拒绝模块元信息查询的原日志保留）。Go公告读取与npm依赖树上传区分：Go固定公开库GET实际扫描0可达/0导入包另1未导入模块公告，npm外部审计因自动审批拒绝尚未运行。不能将本地命令或历史扫描冒称GitHub已通过；远端CI仍未执行。
+
+On the Linux verification host, select a candidate by its intended target without transcribing the expected filename:
+
+```sh
+python3 -B scripts/verify-release-artifact.py ./SHA256SUMS --version VERSION \
+  --target linux/arm64 --flavor systemd --file ./happy-native-VERSION-linux-arm64.tar.gz
+```
+
+Choose `linux/amd64`, `linux/arm64`, `darwin/amd64` or `darwin/arm64` explicitly; `systemd` is only a Linux package flavor, and `portable` is available for all four. Use the trusted expected version and corresponding `SHA256SUMS`, not values guessed from the downloaded filename. The same unsigned checksum result also requires the selected basename and complete manifest to match the generator for that explicit version, target and flavor. It detects neither the target device nor compatibility, and does not start or install anything.
+
+### Optional offline frontend startup proof
+
+From `web/`, using the existing pinned and installed frontend toolchain, run
+`HAPPY_STARTUP_PROOF_FILE=/absolute/existing-private-dir/proof.json HAPPY_STARTUP_PROOF_LOCALE=zh-Hans npm run build -- --config vite.startup-proof.config.ts --outDir /absolute/existing-scratch-parent/dist`.
+Use a disposable build directory: normal Vite output cleanup still applies.
+Place the non-existing report file outside the served output and web source. The
+ordinary config neither runs this reporting plugin nor emits this report.
+
+The report counts unique emitted local module scripts/modulepreloads and
+transitive static JS dependencies; JS reachable only through dynamic edges is
+separate. It uses an emitted gzip sidecar only if decoding matches the
+corresponding identity body. HTML-linked CSS and one selected locale JSON are
+separate from the startup JS total. The report does not measure browser
+requests, session-dependent execution, wall-clock performance, or stability.
+Module ownership uses rendered Rollup lengths, not compressed attribution.
+Recognized installed npm packages must match the package name and version at
+the exact lock path; repository source and unresolved/virtual entries are
+separate. This is not a license inventory or a runtime SBOM.

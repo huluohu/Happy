@@ -1,0 +1,16 @@
+{
+  "mcpGrant": {
+    "grantId": "8ae48583a49a1a0813a2ad24b2ccf94fd027abb7131c5f7c",
+    "names": ["alpha"],
+    "expires": "2026-11-18T06:46:52.793890922Z",
+    "configVersion": 2
+  },
+  "operation": "mcp.grant.create",
+  "planId": "71dc74d16410c88bbf66a222a7479b5e74bcf4e59d51434a",
+  "id": "eda88a1895b0317a73e134149bfd3527f6f2556f67f4e784",
+  "actor": "actor-2537c21c71ce763c393ae405",
+  "digest": "247089d548acc715d23d384401a0bc1f2cc41222ddf515b4d2708ff64dcc25d9",
+  "status": "succeeded",
+  "version": 2,
+  "at": "2026-11-18T06:45:52.793989137Z"
+}

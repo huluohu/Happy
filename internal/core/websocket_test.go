@@ -227,3 +227,56 @@ func TestWebSocketVerifiedTLSAndRestartRecovery(t *testing.T) {
 		}
 	}
 }
+
+type websocketTestHijacker struct {
+	http.ResponseWriter
+	conn  net.Conn
+	calls int
+}
+
+func (w *websocketTestHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.calls++
+	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
+}
+
+func TestWebSocketHijackThroughAuthWriterPreservesRevisionFence(t *testing.T) {
+	for _, scenario := range []string{"active", "stale", "unsupported"} {
+		t.Run(scenario, func(t *testing.T) {
+			one, other := net.Pipe()
+			defer one.Close()
+			defer other.Close()
+			handler := &forward{revision: 2}
+			tunnel := &websocketTunnel{owner: handler, revision: 2}
+			if scenario == "stale" {
+				tunnel.revision = 1
+			}
+			recorder := httptest.NewRecorder()
+			base := &websocketTestHijacker{ResponseWriter: recorder, conn: one}
+			var wrapped http.ResponseWriter = businessAuthWriter{businessAuthWriter{base}}
+			if scenario == "unsupported" {
+				wrapped = businessAuthWriter{recorder}
+			}
+			w := &websocketWriter{ResponseWriter: wrapped, tunnel: tunnel}
+			c, rw, e := w.Hijack()
+			switch scenario {
+			case "active":
+				if e != nil || c != one || rw == nil || base.calls != 1 || tunnel.downstream != one {
+					t.Fatalf("active wrapped upgrade did not retain own downstream: %v", e)
+				}
+				tunnel.Close()
+			case "stale":
+				if e == nil || e.Error() != "websocket_stale" || c != nil || rw != nil || base.calls != 1 || tunnel.downstream != nil {
+					t.Fatalf("stale wrapped upgrade kept authority: %v", e)
+				}
+				_ = other.SetReadDeadline(time.Now().Add(time.Second))
+				if n, e := other.Read(make([]byte, 1)); n != 0 || e != io.EOF {
+					t.Fatalf("stale hijacked connection was not closed: %v", e)
+				}
+			case "unsupported":
+				if e == nil || e.Error() != "hijack_unavailable" || c != nil || rw != nil || base.calls != 0 || tunnel.downstream != nil {
+					t.Fatalf("unsupported upgrade kept authority: %v", e)
+				}
+			}
+		})
+	}
+}

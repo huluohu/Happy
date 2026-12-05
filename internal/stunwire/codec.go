@@ -1,4 +1,4 @@
-// Package stunwire implements a bounded unauthenticated UDP Binding subset.
+// Package stunwire implements a bounded unauthenticated STUN Binding subset.
 // A valid response is peer-reported data, never proof of NAT reachability/trust.
 package stunwire
 

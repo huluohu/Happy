@@ -1,8 +1,10 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 )
@@ -12,23 +14,33 @@ type scheduleActive struct {
 	revision uint64
 	cancel   context.CancelFunc
 }
+type scheduleAdmission struct {
+	name, instance string
+	revision       uint64
+}
 type scheduler struct {
-	store   *schedulerStore
-	plans   map[string]SchedulePlan
-	unknown map[string]ScheduleReceipt
-	active  map[string]scheduleActive
-	stop    chan struct{}
-	done    chan struct{}
-	started bool
-	once    sync.Once
-	runs    sync.WaitGroup
+	store          *schedulerStore
+	plans          map[string]SchedulePlan
+	removalPlans   map[string]ScheduleRemovalPlan
+	removalUnknown map[string]ScheduleRemovalReceipt
+	unknown        map[string]ScheduleReceipt
+	active         map[string]scheduleActive
+	// Oldest to newest, one entry per current item (at most 32). This exact
+	// revision ledger is process-local under Gateway.mu; run rows do not record
+	// revisions and cannot accurately reconstruct admissions after restart.
+	lastAdmissions []scheduleAdmission
+	stop           chan struct{}
+	done           chan struct{}
+	started        bool
+	once           sync.Once
+	runs           sync.WaitGroup
 	// Fixed production implementation; package tests can model a slow/cancelled
 	// built-in without adding any product handler, API task type or shell runner.
 	runner func(context.Context, string) (*ScheduleResult, error)
 }
 
 func newScheduler(path string) *scheduler {
-	return &scheduler{store: openSchedulerStore(path), plans: map[string]SchedulePlan{}, unknown: map[string]ScheduleReceipt{}, active: map[string]scheduleActive{}, stop: make(chan struct{}), done: make(chan struct{})}
+	return &scheduler{store: openSchedulerStore(path), plans: map[string]SchedulePlan{}, removalPlans: map[string]ScheduleRemovalPlan{}, removalUnknown: map[string]ScheduleRemovalReceipt{}, unknown: map[string]ScheduleReceipt{}, active: map[string]scheduleActive{}, stop: make(chan struct{}), done: make(chan struct{})}
 }
 func (s *scheduler) cancelAll() {
 	for _, a := range s.active {
@@ -80,6 +92,49 @@ func (g *Gateway) scheduleGrantCode(item scheduleItem, now time.Time) string {
 	}
 	return "service_missing"
 }
+func (s *scheduler) admissionOrder(items map[string]scheduleItem, now time.Time) []string {
+	s.lastAdmissions = slices.DeleteFunc(s.lastAdmissions, func(a scheduleAdmission) bool {
+		item, ok := items[a.name]
+		return !ok || item.InstanceID != a.instance || item.Revision != a.revision
+	})
+	names := make([]string, 0, len(items))
+	dueCount := 0
+	for name, item := range items {
+		if !item.Spec.Enabled || item.NextAt == nil {
+			continue
+		}
+		names = append(names, name)
+		if !now.Before(*item.NextAt) {
+			dueCount++
+		}
+	}
+	if dueCount == 0 {
+		return names // Grant checks still run for future enabled tasks.
+	}
+	ranks := make(map[string]int, len(s.lastAdmissions))
+	for i, a := range s.lastAdmissions {
+		ranks[a.name] = i + 1 // Missing means this exact revision has never been admitted.
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		if n := items[a].NextAt.Compare(*items[b].NextAt); n != 0 {
+			return n
+		}
+		if n := cmp.Compare(ranks[a], ranks[b]); n != 0 {
+			return n
+		}
+		return cmp.Compare(a, b)
+	})
+	return names
+}
+
+func (s *scheduler) noteAdmission(item scheduleItem) {
+	name := item.Spec.Name
+	s.lastAdmissions = slices.DeleteFunc(s.lastAdmissions, func(a scheduleAdmission) bool {
+		return a.name == name
+	})
+	s.lastAdmissions = append(s.lastAdmissions, scheduleAdmission{name, item.InstanceID, item.Revision})
+}
+
 func (g *Gateway) scheduleTick(now time.Time, startup bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -107,10 +162,8 @@ func (g *Gateway) scheduleTick(now time.Time, startup bool) {
 		run  ScheduleRun
 	}
 	pending := []dispatch{}
-	for name, item := range next.Items {
-		if !item.Spec.Enabled || item.NextAt == nil {
-			continue
-		}
+	for _, name := range s.admissionOrder(next.Items, now) {
+		item := next.Items[name]
 		if startup && item.Condition == "running" {
 			item.Condition = "scheduled"
 			next.Items[name] = item
@@ -122,7 +175,7 @@ func (g *Gateway) scheduleTick(now time.Time, startup bool) {
 			item.Code = code
 			item.NextAt = nil
 			next.Items[name] = item
-			next.Runs = append(next.Runs, ScheduleRun{ID: NewID(), Name: name, Service: item.Spec.Service, DueAt: now, FinishedAt: &now, Status: "blocked", Code: code})
+			next.Runs = append(next.Runs, ScheduleRun{ID: NewID(), InstanceID: item.InstanceID, Name: name, Service: item.Spec.Service, DueAt: now, FinishedAt: &now, Status: "blocked", Code: code})
 			changed = true
 			continue
 		}
@@ -140,7 +193,7 @@ func (g *Gateway) scheduleTick(now time.Time, startup bool) {
 			continue
 		}
 		item.NextAt = &nextDue
-		run := ScheduleRun{ID: NewID(), Name: name, Service: item.Spec.Service, DueAt: due, Status: "running", StartedAt: &now}
+		run := ScheduleRun{ID: NewID(), InstanceID: item.InstanceID, Name: name, Service: item.Spec.Service, DueAt: due, Status: "running", StartedAt: &now}
 		switch {
 		case startup || now.Sub(due) > 5*time.Second:
 			run.Status = "skipped"
@@ -175,6 +228,7 @@ func (g *Gateway) scheduleTick(now time.Time, startup bool) {
 		return
 	}
 	for _, d := range pending {
+		s.noteAdmission(d.item) // The existing durable running intent has committed.
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		s.active[d.item.Spec.Name] = scheduleActive{d.run.ID, d.item.Revision, cancel}
 		s.runs.Add(1)

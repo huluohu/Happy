@@ -6,6 +6,7 @@ import {
   networkValid,
   networkValidation,
   loopbackEndpointsValid,
+  backendTargetInCIDR,
 } from "../src/service-network-model.ts";
 test("standard HTTP targets retain listener, protocol and CIDR boundaries", () => {
   const d = networkDraft();
@@ -78,7 +79,7 @@ test("private policy is explicit, detached and protocol bound", () => {
   draft.sources = "10.77.0.4/32, 10.77.0.5/32";
   draft.target = "10.77.0.0/24";
   draft.authority = "127.0.0.1:18080";
-  assert.equal(networkPolicy(draft, "static"), undefined);
+  assert.equal(networkPolicy(draft, "static")?.targetCIDR, "");
   assert.equal(networkPolicy(draft, "tcp")?.httpAuthority, undefined);
   const policy = networkPolicy(draft, "http")!;
   assert.equal(policy.httpAuthority, draft.authority);
@@ -122,5 +123,136 @@ test("CIDRs are canonical, unique, private and contain the approved target", () 
   assert.equal(
     networkValid(d, "tcp", "10.77.0.2:18080", "10.78.0.3:19090"),
     false,
+  );
+});
+
+test("numeric backend target CIDR membership uses existing admitted canonical prefixes", () => {
+  for (const [target, cidr, want] of [
+    ["10.77.0.0:80", "10.77.0.0/24", true],
+    ["10.77.0.255:443", "10.77.0.0/24", true],
+    ["10.76.255.255:19091", "10.77.0.0/24", false],
+    ["10.77.1.0:19091", "10.77.0.0/24", false],
+    ["10.77.0.5:19091", "10.77.0.5/32", true],
+    ["10.77.0.6:19091", "10.77.0.5/32", false],
+    ["127.0.0.1:443", "127.0.0.1/32", true],
+    ["127.0.0.2:443", "127.0.0.1/32", false],
+    ["10.77.0.5:19091", "10.77.0.1/24", false],
+    ["10.77.0.5:19091", "10.77.0.0/024", false],
+    ["8.8.8.8:443", "8.8.8.8/32", false],
+    ["10.77.0.5:81", "10.77.0.0/24", false],
+    ["10.77.0.5:080", "10.77.0.0/24", false],
+    ["host.test:443", "10.77.0.0/24", false],
+  ] as const)
+    assert.equal(backendTargetInCIDR(target, cidr), want, `${target} ${cidr}`);
+});
+
+test("numeric IPv6 backend containment keeps family host-prefix and safety boundaries", () => {
+  for (const [target, cidr, want] of [
+    ["[fd42:77::]:80", "fd42:77::/64", true],
+    ["[fd42:77::ffff:ffff:ffff:ffff]:443", "fd42:77::/64", true],
+    ["[fd42:77:0:1::]:19091", "fd42:77::/64", false],
+    ["[fd42:77::5]:19091", "fd42:77::5/128", true],
+    ["[fd42:77::6]:19091", "fd42:77::5/128", false],
+    ["[::1]:443", "::1/128", true],
+    ["[fd42:77::5]:19091", "fd42:77::1/64", false],
+    ["[fd42:77::5]:19091", "fd42:77::/129", false],
+    ["[fd42:77::5]:19091", "10.77.0.0/24", false],
+    ["10.77.0.5:19091", "fd42:77::/64", false],
+    ["[fe80::1%lo0]:19091", "fe80::/10", false],
+    ["[fc00::1]:19091", "fc00::/8", false],
+    ["[2001:db8::1]:19091", "2001:db8::/32", false],
+    ["[::ffff:10.77.0.5]:19091", "10.77.0.0/24", false],
+  ] as const)
+    assert.equal(backendTargetInCIDR(target, cidr), want, `${target} ${cidr}`);
+});
+
+test("shared containment preserves main validation order and protocol limits", () => {
+  const d = networkDraft();
+  d.enabled = true;
+  d.sources = "10.77.0.4/32";
+  d.target = "10.77.0.0/24";
+  assert.equal(
+    networkValidation(d, "http", "bad", "10.78.0.3:19090"),
+    "listen",
+  );
+  assert.equal(
+    networkValidation(d, "http", "10.77.0.2:18080", "8.8.8.8:443"),
+    "target",
+  );
+  d.sources = "bad";
+  assert.equal(
+    networkValidation(d, "http", "10.77.0.2:18080", "10.78.0.3:19090"),
+    "network-sources",
+  );
+  d.sources = "10.77.0.4/32";
+  assert.equal(
+    networkValidation(d, "tcp", "10.77.0.2:18080", "10.77.0.3:443"),
+    "target",
+  );
+  assert.equal(networkValidation(d, "static", "10.77.0.2:18080", ""), null);
+  d.target = "fd42:77::/64";
+  assert.equal(
+    networkValidation(d, "http", "10.77.0.2:18080", "[fd42:77::3]:443"),
+    null,
+  );
+  assert.equal(
+    networkValidation(d, "http", "10.77.0.2:18080", "[fd42:78::3]:443"),
+    "network-target",
+  );
+});
+
+test("shared containment preserves dual main target errors without broadening literal policy", () => {
+  const d = networkDraft();
+  d.enabled = true;
+  d.sources = "10.77.0.4/32";
+  d.target = "10.77.0.0/24";
+  d.target6 = "fd42:77::/64";
+  const dns = {
+    family: "dual" as const,
+    resolver: "127.0.0.1:53",
+    addresses: [],
+  };
+  assert.equal(
+    networkValidation(d, "http", "10.77.0.2:18080", "10.77.0.3:443", "", dns),
+    null,
+  );
+  assert.equal(
+    networkValidation(
+      d,
+      "http",
+      "10.77.0.2:18080",
+      "[fd42:77::3]:443",
+      "",
+      dns,
+    ),
+    null,
+  );
+  assert.equal(
+    networkValidation(
+      d,
+      "http",
+      "10.77.0.2:18080",
+      "[fd42:78::3]:443",
+      "",
+      dns,
+    ),
+    "network-target6",
+  );
+  d.target6 = "fd42:77::1/64";
+  assert.equal(
+    networkValidation(d, "http", "10.77.0.2:18080", "10.77.0.3:443", "", dns),
+    "network-target6",
+  );
+  d.target = "10.77.0.1/24";
+  assert.equal(
+    networkValidation(
+      d,
+      "http",
+      "10.77.0.2:18080",
+      "[fd42:77::3]:443",
+      "",
+      dns,
+    ),
+    "network-target",
   );
 });

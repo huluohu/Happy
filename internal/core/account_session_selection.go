@@ -38,6 +38,16 @@ func cloneSessionSelection(s *SessionSelection) *SessionSelection {
 	return &copy
 }
 func cloneJob(j Job) Job {
+	j.CloudflareDNS = copyCloudflareDNSIntent(j.CloudflareDNS)
+	j.MCPGrant = mcpAuditCopy(j.MCPGrant)
+	if j.Rclone != nil {
+		v := *j.Rclone
+		j.Rclone = &v
+	}
+	if j.WOL != nil {
+		c := *j.WOL
+		j.WOL = &c
+	}
 	if j.Operation != stunProbeOperation {
 		j.STUN = nil
 	}

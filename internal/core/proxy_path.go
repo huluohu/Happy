@@ -28,7 +28,7 @@ func validateHTTPPath(s Spec) error {
 	if s.HTTPPathPrefix == "" && !s.HTTPStripPrefix {
 		return nil
 	}
-	if serviceKind(s) != "http" || len(s.HTTPPathPrefix) > 256 || !cleanProxyPath(s.HTTPPathPrefix) || s.HTTPPathPrefix != "/" && strings.HasSuffix(s.HTTPPathPrefix, "/") {
+	if !isHTTPService(s) || len(s.HTTPPathPrefix) > 256 || !cleanProxyPath(s.HTTPPathPrefix) || s.HTTPPathPrefix != "/" && strings.HasSuffix(s.HTTPPathPrefix, "/") {
 		return fail("invalid_http_path_policy")
 	}
 	return nil

@@ -1,0 +1,174 @@
+{
+  "configuredEmpty": {
+    "version": 0,
+    "configVersion": 0,
+    "componentAvailable": true,
+    "component": {
+      "modified": true,
+      "candidateSourceCommit": "9c29d765a3b39d86e0f41da77f1a95aedb0f0bc9",
+      "version": "2026.11.0-happy-localonly.2",
+      "sha256": "f010f0e7cb36798ba8d247dd7c24ccedbde8f80a20a3ee16e7264e89c99397ec",
+      "platform": "linux/amd64",
+      "sourceURL": "https://github.com/cloudflare/cloudflared/releases/tag/2026.11.0",
+      "licenseURL": "https://github.com/cloudflare/cloudflared/blob/2026.11.0/LICENSE",
+      "liveQualified": false
+    },
+    "liveAvailable": true,
+    "blockedReason": "",
+    "services": []
+  },
+  "ownedActive": {
+    "version": 1,
+    "configVersion": 2,
+    "componentAvailable": true,
+    "component": {
+      "modified": true,
+      "candidateSourceCommit": "9c29d765a3b39d86e0f41da77f1a95aedb0f0bc9",
+      "version": "2026.11.0-happy-localonly.2",
+      "sha256": "f010f0e7cb36798ba8d247dd7c24ccedbde8f80a20a3ee16e7264e89c99397ec",
+      "platform": "linux/amd64",
+      "sourceURL": "https://github.com/cloudflare/cloudflared/releases/tag/2026.11.0",
+      "licenseURL": "https://github.com/cloudflare/cloudflared/blob/2026.11.0/LICENSE",
+      "liveQualified": false
+    },
+    "liveAvailable": true,
+    "blockedReason": "",
+    "services": [
+      {
+        "name": "owned-tunnel",
+        "sourceService": "live-owned-http",
+        "definition": {
+          "tunnelID": "4e222215-c633-4a5e-83e4-a193c639c44f",
+          "hostname": "fixture.example",
+          "origin": "http://127.0.0.1:34173",
+          "originHost": "business.test:34173"
+        },
+        "revision": 2,
+        "runtime": "not_connected",
+        "blockedReason": "provider_connectivity_unverified",
+        "planID": "1469e09f928ea731028399a3894e0af5cbf8cd01caa6e704",
+        "jobID": "9dd9dc661dffc1f6a95030e4d551b5c0c0fee2541b7e9e2a",
+        "digest": "c4780e3e0178caaab6f8745c77df1d9b67ac59fc451e23dd17adfc97a28b0193"
+      }
+    ]
+  },
+  "prepareReceipt": {
+    "operation": "cloudflared.prepare",
+    "service": "owned-tunnel",
+    "planId": "1469e09f928ea731028399a3894e0af5cbf8cd01caa6e704",
+    "id": "9dd9dc661dffc1f6a95030e4d551b5c0c0fee2541b7e9e2a",
+    "actor": "actor-ae4c684f5937a63b580266ed",
+    "digest": "c4780e3e0178caaab6f8745c77df1d9b67ac59fc451e23dd17adfc97a28b0193",
+    "status": "succeeded",
+    "version": 1,
+    "at": "2026-11-17T14:27:06.642767424Z"
+  },
+  "prepareReview": {
+    "id": "1469e09f928ea731028399a3894e0af5cbf8cd01caa6e704",
+    "operation": "cloudflared.prepare",
+    "version": 1,
+    "configVersion": 1,
+    "identityVersion": 1,
+    "name": "owned-tunnel",
+    "sourceService": "live-owned-http",
+    "definition": {
+      "tunnelID": "4e222215-c633-4a5e-83e4-a193c639c44f",
+      "hostname": "fixture.example",
+      "origin": "http://127.0.0.1:34173",
+      "originHost": "business.test:34173"
+    },
+    "component": {
+      "modified": true,
+      "candidateSourceCommit": "9c29d765a3b39d86e0f41da77f1a95aedb0f0bc9",
+      "version": "2026.11.0-happy-localonly.2",
+      "sha256": "f010f0e7cb36798ba8d247dd7c24ccedbde8f80a20a3ee16e7264e89c99397ec",
+      "platform": "linux/amd64",
+      "sourceURL": "https://github.com/cloudflare/cloudflared/releases/tag/2026.11.0",
+      "licenseURL": "https://github.com/cloudflare/cloudflared/blob/2026.11.0/LICENSE",
+      "liveQualified": false
+    },
+    "liveAvailable": false,
+    "blockedReason": "remote_origin_scope_unproven",
+    "expires": "2026-11-17T14:29:06.546519752Z",
+    "digest": "c4780e3e0178caaab6f8745c77df1d9b67ac59fc451e23dd17adfc97a28b0193"
+  },
+  "startReceipt": {
+    "operation": "cloudflared.start",
+    "service": "owned-tunnel",
+    "planId": "4dfe545d4c09786cd94a969e42d9b56d71154bbda7bb6e1c",
+    "id": "540f7080922814566fbfe56a9790bcf753f66a8c031f96cc",
+    "actor": "actor-ae4c684f5937a63b580266ed",
+    "digest": "6cf5921e8d4af63d57176659fbac39e1b9760b1b59e5d21bd8ead5a26cbfd71f",
+    "status": "succeeded",
+    "version": 1,
+    "at": "2026-11-17T14:27:06.655841358Z"
+  },
+  "startReview": {
+    "id": "4dfe545d4c09786cd94a969e42d9b56d71154bbda7bb6e1c",
+    "operation": "cloudflared.start",
+    "name": "owned-tunnel",
+    "version": 1,
+    "configVersion": 2,
+    "identityVersion": 1,
+    "sourceService": "live-owned-http",
+    "definition": {
+      "tunnelID": "4e222215-c633-4a5e-83e4-a193c639c44f",
+      "hostname": "fixture.example",
+      "origin": "http://127.0.0.1:34173",
+      "originHost": "business.test:34173"
+    },
+    "componentSHA256": "f010f0e7cb36798ba8d247dd7c24ccedbde8f80a20a3ee16e7264e89c99397ec",
+    "trustSHA256": "8ae703173185c292a77e6d92254a9504fe173d4641d4462ee0b958891b62bb21",
+    "expires": "2026-11-17T14:29:06.654583529Z",
+    "digest": "6cf5921e8d4af63d57176659fbac39e1b9760b1b59e5d21bd8ead5a26cbfd71f"
+  },
+  "stopReceipt": {
+    "operation": "cloudflared.stop",
+    "service": "owned-tunnel",
+    "planId": "d72b991357ee48cd40fc788adfe608496e39676ea4790c99",
+    "id": "793abe21b0993db9d1d65c189f597de0a2dc5caca4566e59",
+    "actor": "actor-ae4c684f5937a63b580266ed",
+    "digest": "61d5aded7b804ebe2c90352b9fa38847e3d6ced6cfdc3d5bfcace327fb9196bf",
+    "status": "succeeded",
+    "version": 1,
+    "at": "2026-11-17T14:27:06.682359875Z"
+  },
+  "stopReview": {
+    "runID": "540f7080922814566fbfe56a9790bcf753f66a8c031f96cc",
+    "id": "d72b991357ee48cd40fc788adfe608496e39676ea4790c99",
+    "operation": "cloudflared.stop",
+    "name": "owned-tunnel",
+    "version": 1,
+    "configVersion": 2,
+    "identityVersion": 1,
+    "sourceService": "live-owned-http",
+    "definition": {
+      "tunnelID": "4e222215-c633-4a5e-83e4-a193c639c44f",
+      "hostname": "fixture.example",
+      "origin": "http://127.0.0.1:34173",
+      "originHost": "business.test:34173"
+    },
+    "componentSHA256": "f010f0e7cb36798ba8d247dd7c24ccedbde8f80a20a3ee16e7264e89c99397ec",
+    "trustSHA256": "8ae703173185c292a77e6d92254a9504fe173d4641d4462ee0b958891b62bb21",
+    "expires": "2026-11-17T14:29:06.681710779Z",
+    "digest": "61d5aded7b804ebe2c90352b9fa38847e3d6ced6cfdc3d5bfcace327fb9196bf"
+  },
+  "unconfigured": {
+    "version": 0,
+    "configVersion": 0,
+    "componentAvailable": true,
+    "component": {
+      "modified": true,
+      "candidateSourceCommit": "9c29d765a3b39d86e0f41da77f1a95aedb0f0bc9",
+      "version": "2026.11.0-happy-localonly.2",
+      "sha256": "f010f0e7cb36798ba8d247dd7c24ccedbde8f80a20a3ee16e7264e89c99397ec",
+      "platform": "linux/amd64",
+      "sourceURL": "https://github.com/cloudflare/cloudflared/releases/tag/2026.11.0",
+      "licenseURL": "https://github.com/cloudflare/cloudflared/blob/2026.11.0/LICENSE",
+      "liveQualified": false
+    },
+    "liveAvailable": false,
+    "blockedReason": "remote_origin_scope_unproven",
+    "services": []
+  }
+}

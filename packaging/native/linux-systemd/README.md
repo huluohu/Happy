@@ -1,0 +1,82 @@
+# Native Linux systemd adapter source
+
+This is lifecycle adapter source, not a native-qualified installation release.
+Linux amd64 (GOAMD64=v1) and arm64 (GOARM64=v8.0), CGO disabled, are the intended targets. macOS entrypoints reject before host effects. No Linux service, account, target directory, network probe or native binary has been operated during Mac verification.
+
+## Implemented boundary
+
+- `preflight --operation install --bundle FILE --bundle-sha256 SHA256 [--service-user NAME]` and `install --bundle FILE --bundle-sha256 SHA256 --service-user NAME` validate a byte-bound bundle and a pre-existing dedicated nonroot account. Install records ownership and transaction intent, stages the immutable release, publishes a blocked gate, installs the exact unit, reloads and observes it, and ends **stopped and disabled** with a selected gate and `installed_initialization_required`. It never creates accounts, policy, passwords, tokens, product state, identity markers or a product lock.
+- `stop` requires the recorded installation, reobserves after acquiring operation custody, records a stop intent bound to the current ready/selected gate and its archived provenance, without changing activation bytes or boot eligibility, and requires inactive/dead, MainPID zero, no pending job, empty cgroup, no product process, and the **existing** product state lock. A lost manager response is an uncertain outcome, not automatically retried; there is no SIGKILL escalation.
+- `service-check` is a separate nonroot, read-only public-file domain. It checks actual UID/GID, no additional groups, its own selected helper inode/hash, public manifest/product/unit bindings and gate authorization, then executes the existing product recovery inspector as itself. It cannot acquire root controller custody, open private receipts/operation locks, create product locks, write records or run systemctl. A primary GID reported again by getgroups is not an additional group.
+- Root inspection executes the verified product descriptor with the recorded nonzero UID/GID and an empty supplementary group vector. Both inspection paths use a small clean environment and only existing product flags. Inspector stdout is exact bounded JSON; stderr is discarded, never interpreted.
+- Restart admission accepts historical running/unknown jobs when the actual inspector projection has matching nonzero unresolved counts. Upgrade admission independently returns `upgrade_unresolved_jobs`. No history, marker or identity is edited to obtain admission.
+- Management readiness requires four matching before/after observations around two successful existing CLI health probes separated by at least 500 ms, with a 15-second overall budget and a 2-second budget per probe. Each tuple binds MainPID/starttime/executable inode+hash, UID/GID, exact cgroup/argv/data, host network namespace, unique loopback LISTEN inode and MainPID fd ownership. Wildcard/IPv6/duplicate port listeners, foreign fd owners, PID reuse, unreadable proc or any tuple change refuse readiness. This is not business health or an adversarial instantaneous same-UID/root socket-swap guarantee.
+
+## Activation and transaction settlement
+
+- `start [--enable-at-boot]` validates the exact owned release/unit and normal restart admission under the existing product lock. It durably records candidateMayHaveRun before publishing a same-boot start-authorized gate, releases the product lock, and issues one start. Ready publication follows exact management readiness, and boot enablement follows ready. A second exact readiness observation after enablement is required before the terminal receipt. Unknown results are never blindly replayed. A health failure blocks execution and attempts bounded disable/stop; `stopStatus` separately reports `not_attempted`, `not_verified`, `unknown`, or `verified_stopped`.
+- `upgrade --bundle FILE --bundle-sha256 SHA256` verifies the byte-bound forward relation and stages before stopping. It records original running/boot intent, blocks execution, disables owned boot links, proves stopped custody, persists the whole-data inventory before both credentialed upgrade inspections, verifies the full cold backup, selects the candidate, and follows the same durable startup boundary. Originally stopped stays stopped. Enabled-but-stopped becomes `boot_restore_pending` until an explicit start or leave-stopped decision. Exact current Install/Upgrade artifacts are reverified no-ops; pending work or mismatched artifacts refuse.
+- `reconcile --transaction ID` uses a dedicated read-only ownership view, takes no locks, writes or repairs nothing, and compares private/public/unit/manager observations plus release verification around its report. Changes yield an unknown observation with no proposed action. It never runs offline product recovery inspection on a live service.
+- `settle --transaction ID --action ACTION` reobserves under operation custody. Available actions are finish-install, finish-uninstall, restore-old-selection, complete-ready, stop-selected, start-selected, and leave-stopped. finish-install requires the same pinned bundle only when verified staging is missing; it never initializes product data. Exact initial journal/transaction provenance is mandatory, including a descriptor lock before the initial operation lock exists. Existing unobserved objects and ownership-only/orphan roots are never adopted.
+- restore-old-selection requires that the candidate was never authorized, the complete held data tree still matches the durable stopped inventory, any completed backup re-verifies, and the exact old release/unit passes normal restart admission. It never restores data, credentials, identity or job history. Once candidateMayHaveRun is true, selecting old code is forbidden, including the gap before the controller start call.
+- complete-ready observes exact current process/socket readiness and boot state, without repeating a successful start or enable. start-selected requires a finished manager job, dead process/cgroup and existing state lock, and retains the previous attempt under a new attempt ID. stop-selected explicitly blocks/disables, unlike ordinary Stop, which preserves its established gate and boot intent. leave-stopped explicitly abandons pending boot restoration. All attempts are bounded, and terminal history is durably retained before the pending pointer is removed. Terminal same-action retries verify actual artifacts/state and perform no repeated manager effects.
+
+`preflight --operation upgrade` is read-only relation/ownership admission; it does not claim the later held-lock cold inspections have passed. `uninstall` and exact-ID `finish-uninstall` block execution, disable owned boot links, prove stopped custody, remove only the exact registered unchanged release/unit, reload and retain data. Immutable retained records bind the exact removal transaction to original removal-intent bytes and original manifest. `install --reuse-retained INSTALL_ID` verifies the full chain and same owner/data identity, accepts only the same or evidenced-forward artifact, and ends stopped without initialization or start. `diagnose` is read-only and never reads product state or runs recovery inspection; product data is `not_assessed`. The build-time `bundle` command and shared candidate packaging consume the strict inventory and exact already-built Linux product artifacts. See [bundle contract](docs/bundle.md). No restore, downgrade, purge, identity replay or arbitrary settle action exists.
+
+## Narrow production assumptions
+
+The root controller uses fixed paths and `/usr/bin/systemctl --system --no-pager --no-ask-password`; no fake transport or arbitrary installation paths are accepted. Before start/enable and after reload, the controller also requires exact loaded execution/UID/GID/working-directory/safety settings and NeedDaemonReload=no. Unsupported systemd show serialization fails closed and still requires native qualification. The >=255 check queries the running manager’s exact `Version` property, not the installed client’s banner. Typed `show --all --property=...` output has a 64 KiB cap and each command a 35-second budget. The systemd v255 source prints an empty Job value for no pending job, and a positive decimal ID otherwise; missing, duplicate, unknown or unsupported values refuse admission.
+
+Task 2 filesystem/NSS restrictions remain unchanged: exclusively local passwd/group/initgroups, persistent dedicated numeric identity, root-owned trusted ancestry, ext4/btrfs/xfs, no mount crossing, no extra ACLs and descriptor verification. The process observer currently requires unified cgroup v2 and readable IPv4/IPv6 proc socket tables. This deliberately fails closed on unsupported layouts; systemd >=255 alone does not imply host eligibility. Existing aliases, masks, vendor/transient definitions, drop-ins, symlinked relationship directories and unrecorded enablement links are refused. Existing files are never repaired by chmod/chown.
+
+## Verification and operator qualification
+
+Mac evidence covers only pure parsing/state-machine tests, FakeHost and owned temporary trees, plus Linux cross-compilation. Linux ACL/fsync/mount/proc/cgroup semantics, descriptor execution and credential drop, unit parser/systemd behavior, real TTY initialization, actual start/stop/boot, dual-start locking, upgrades, retained uninstall/reuse, storage interruption and device resource limits are **NOT RUN**. They require separately authorized amd64 and arm64 target qualification and the later lifecycle tasks.
+
+Existing product initialization remains a separate controlling-TTY/private-input procedure described in the product local-identity and password-policy documentation. The adapter does not manufacture initialization authority or a production password policy.
+
+CLI exit codes are 0 success, 2 usage, 3 refusal/unsupported host, 4 known partial changes, and 5 uncertain effects or durability. Unavailable operations use refusal code 3; uncertainty is propagated by a typed error, never inferred from error text. Outcomes contain no product state, credentials, environment, backup hashes or raw manager stderr.
+
+## Operator command reference
+
+These are instructions for a later separately authorized Linux target, not commands used in Mac development. Obtain a reviewed, hash-pinned bundle and a separately verified helper. Run controller commands as the authorized root operator; the adapter never creates/removes the service account. Replace placeholders with verified values. Bundle creation is build-only and does not authorize any operator action below.
+
+```sh
+happy-native preflight --operation install --bundle RELEASE.tar.gz --bundle-sha256 SHA256 --service-user happy
+happy-native install --bundle RELEASE.tar.gz --bundle-sha256 SHA256 --service-user happy
+```
+
+Install ends selected, stopped and disabled. An operator must prepare the existing product's explicit production password policy and private input file. In the dedicated service user's real controlling terminal, using the exact installed product executable, initialize only a genuinely eligible new installation:
+
+```sh
+/opt/happy/releases/RELEASE_DIRECTORY/happy -data /var/lib/happy -identity-action initialize -identity-input /PRIVATE/OWNER_INPUT.json -password-policy /var/lib/happy/password-policy.json
+```
+
+Review and type the single-use plan ID in that terminal. Input is the existing strict username/displayName/newPassword/confirmPassword JSON contract, maximum 8KiB; never put secrets in argv, environment, logs or screenshots. See [local identity](../../../docs/local-identity.md) and [password policy](../../../docs/password-policy.md). Never delete a marker/pending journal or attempt disabled recover/resume to force startup.
+
+```sh
+happy-native start --enable-at-boot
+happy-native stop
+happy-native preflight --operation upgrade --bundle NEXT.tar.gz --bundle-sha256 NEXT_SHA256
+happy-native upgrade --bundle NEXT.tar.gz --bundle-sha256 NEXT_SHA256
+happy-native diagnose
+happy-native reconcile --transaction EXACT_TRANSACTION_ID
+happy-native settle --transaction EXACT_TRANSACTION_ID --action finish-install --bundle ORIGINAL.tar.gz --bundle-sha256 ORIGINAL_SHA256
+happy-native settle --transaction EXACT_TRANSACTION_ID --action finish-uninstall
+happy-native settle --transaction EXACT_TRANSACTION_ID --action restore-old-selection
+happy-native settle --transaction EXACT_TRANSACTION_ID --action complete-ready
+happy-native settle --transaction EXACT_TRANSACTION_ID --action stop-selected
+happy-native settle --transaction EXACT_TRANSACTION_ID --action start-selected
+happy-native settle --transaction EXACT_TRANSACTION_ID --action leave-stopped
+happy-native uninstall
+happy-native preflight --operation install --reuse-retained ORIGINAL_INSTALL_ID --bundle RELEASE.tar.gz --bundle-sha256 SHA256 --service-user happy
+happy-native install --reuse-retained ORIGINAL_INSTALL_ID --bundle RELEASE.tar.gz --bundle-sha256 SHA256 --service-user happy
+```
+
+Settlement commands are alternatives with distinct preconditions, not a script to run in order. Use only the exact ID and action supported by the current observation. finish-install needs the same pinned bundle only if candidate input is missing; retained finish-install preserves its immutable removal-source marker. Terminal retries verify actual artifacts, source records and stopped/ready/boot observations rather than replay effects.
+
+Partial initial installation is directly cancellable only with complete original resource ownership and the complete verified candidate manifest (or already bound removal intent), no execution, and empty data. Missing/partial staging or incomplete original ownership is manual_recovery_required. Where original ownership is intact, finish-install with the original pinned bundle first, then explicitly uninstall. No successful installed receipt is invented to authorize initial cancellation. Uninstall never purges data, backups, history, tombstones, account or unknown files. Retained reuse requires the existing state lock and does not initialize previously uninitialized data.
+
+Run the isolated check with `sh packaging/native/linux-systemd/check.sh`. See [native qualification](docs/native-qualification.md) for the full NOT RUN checklist and distinctions between portable tests, cross compilation and actual native qualification.
+
+The absent-lock removal exception is limited to a truly empty original data directory with no recorded controller service-start authorization, proven from exact initial-install/activation history. It is never used for a busy, unreadable or uncertain lock. It does not prove that a human never ran initialization manually. Every removal guard rechecks this proof without creating a lock.

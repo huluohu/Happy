@@ -1,0 +1,141 @@
+{
+  "plan": {
+    "identityVersion": 3,
+    "operation": "http.waf",
+    "id": "222222222222222222222222222222222222222222222222",
+    "actor": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "version": 7,
+    "before": {
+      "kind": "http",
+      "name": "protected-http",
+      "listen": "127.0.0.1:18080",
+      "target": "127.0.0.1:19090",
+      "enabled": true
+    },
+    "after": {
+      "kind": "http",
+      "name": "protected-http",
+      "listen": "127.0.0.1:18080",
+      "target": "127.0.0.1:19090",
+      "enabled": true
+    },
+    "expires": "2099-01-01T00:00:00Z",
+    "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "cancelled": false,
+    "waf": {
+      "restartRestore": false,
+      "service": "protected-http",
+      "enabled": true,
+      "digest": "09a9a80bb0270f3922324dae7e575016ea92139affbb1b02c04fb4de1374078f",
+      "engine": "coraza-v3.8.1",
+      "mode": "detect",
+      "rules": 1,
+      "exceptions": 1,
+      "specDigest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "policy": {
+        "version": "coraza-typed-v1",
+        "mode": "detect",
+        "rules": [
+          {
+            "id": 1001,
+            "phase": 2,
+            "variable": "ARGS",
+            "operator": "detectSQLi"
+          }
+        ],
+        "exceptions": [
+          {
+            "method": "POST",
+            "path": "/exact",
+            "ruleIDs": [1001],
+            "reason": "specific endpoint"
+          }
+        ],
+        "maxRequestBytes": 65536,
+        "maxResponseBytes": 65536,
+        "maxHeaderBytes": 8192,
+        "maxConcurrent": 4,
+        "timeoutMillis": 1000
+      }
+    }
+  },
+  "policy": {
+    "version": "coraza-typed-v1",
+    "mode": "detect",
+    "rules": [
+      { "id": 1001, "phase": 2, "variable": "ARGS", "operator": "detectSQLi" }
+    ],
+    "exceptions": [
+      {
+        "method": "POST",
+        "path": "/exact",
+        "ruleIDs": [1001],
+        "reason": "specific endpoint"
+      }
+    ],
+    "maxRequestBytes": 65536,
+    "maxResponseBytes": 65536,
+    "maxHeaderBytes": 8192,
+    "maxConcurrent": 4,
+    "timeoutMillis": 1000
+  },
+  "stage": {
+    "id": "111111111111111111111111111111111111111111111111",
+    "service": "protected-http",
+    "digest": "09a9a80bb0270f3922324dae7e575016ea92139affbb1b02c04fb4de1374078f",
+    "version": 7,
+    "expires": "2099-01-01T00:00:00Z"
+  },
+  "view": {
+    "service": "protected-http",
+    "version": 7,
+    "enabled": true,
+    "status": "active",
+    "digest": "09a9a80bb0270f3922324dae7e575016ea92139affbb1b02c04fb4de1374078f",
+    "engine": "coraza-v3.8.1",
+    "revision": 7,
+    "restartLocked": false,
+    "ledgerRemaining": 16,
+    "historyLimit": 8,
+    "versions": [
+      {
+        "revision": 7,
+        "digest": "09a9a80bb0270f3922324dae7e575016ea92139affbb1b02c04fb4de1374078f",
+        "specDigest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "policy": {
+          "version": "coraza-typed-v1",
+          "mode": "detect",
+          "rules": [
+            {
+              "id": 1001,
+              "phase": 2,
+              "variable": "ARGS",
+              "operator": "detectSQLi"
+            }
+          ],
+          "exceptions": [
+            {
+              "method": "POST",
+              "path": "/exact",
+              "ruleIDs": [1001],
+              "reason": "specific endpoint"
+            }
+          ],
+          "maxRequestBytes": 65536,
+          "maxResponseBytes": 65536,
+          "maxHeaderBytes": 8192,
+          "maxConcurrent": 4,
+          "timeoutMillis": 1000
+        }
+      }
+    ],
+    "requests": 1,
+    "blocked": 0,
+    "last": {
+      "digest": "09a9a80bb0270f3922324dae7e575016ea92139affbb1b02c04fb4de1374078f",
+      "mode": "detect",
+      "blocked": false,
+      "matches": [{ "ruleID": 1001, "phase": 2 }]
+    }
+  }
+}

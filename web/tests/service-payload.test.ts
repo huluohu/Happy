@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { servicePayload } from "../src/service-payload.ts";
+import type { Spec } from "../src/api.ts";
+import {
+  serviceDraft,
+  replaceServiceDraft,
+  servicePayload,
+} from "../src/service-payload.ts";
 test("protocol switching preserves drafts but does not submit hidden TLS/WS policy", () => {
   const draft = {
     kind: "tcp" as const,
@@ -116,4 +121,26 @@ test("typed plaintext route policy is detached and omitted for other protocols",
     httpPlaintext: { mode: "deny", query: "drop" },
   });
   assert.deepEqual(deny.httpPlaintext, { mode: "deny", query: "" });
+});
+
+test("ordinary payload and replacement reject dedicated gRPC without deleting draft", () => {
+  const rpc = {
+    name: "rpc",
+    kind: "grpc",
+    listen: "127.0.0.1:23001",
+    target: "127.0.0.1:23002",
+    enabled: false,
+    grpc: {
+      version: "loopback-h2-v1",
+      maxRPCSeconds: 60,
+      maxConcurrentRPCs: 8,
+      serverName: "localhost",
+    },
+  } as Spec;
+  assert.throws(() => serviceDraft(rpc));
+  assert.throws(() => servicePayload(rpc));
+  const draft = serviceDraft();
+  const before = structuredClone(draft);
+  assert.throws(() => replaceServiceDraft(draft, rpc));
+  assert.deepEqual(draft, before);
 });

@@ -1,0 +1,21 @@
+[Unit]
+Description=Happy local management service
+After=local-fs.target
+[Service]
+Type=exec
+User={{UID}}
+Group={{GID}}
+UMask=0077
+WorkingDirectory=/var/lib/happy
+ExecStartPre={{RELEASE}}/happy-native service-check
+ExecStart={{RELEASE}}/happy -listen 127.0.0.1:16666 -data /var/lib/happy -password-policy /var/lib/happy/password-policy.json
+Restart=no
+KillMode=control-group
+KillSignal=SIGTERM
+SendSIGKILL=no
+TimeoutStopSec=30s
+LimitCORE=0
+StandardOutput=journal
+StandardError=journal
+[Install]
+WantedBy=multi-user.target

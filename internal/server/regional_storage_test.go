@@ -1,0 +1,114 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"happy.local/happy/internal/cloudstorage"
+	"happy.local/happy/internal/identity"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+type regionalRouteFixture struct{ downloads, disconnects int }
+
+func (*regionalRouteFixture) Status(string) cloudstorage.BrowserStatus {
+	return cloudstorage.BrowserStatus{Available: true, Connected: true, Folder: "/approved"}
+}
+func (*regionalRouteFixture) Begin(string) (cloudstorage.BrowserStart, error) {
+	return cloudstorage.BrowserStart{URL: "https://provider.invalid", Folder: "/approved"}, nil
+}
+func (*regionalRouteFixture) Complete(context.Context, string, string, string) error { return nil }
+func (*regionalRouteFixture) List(context.Context, string) (cloudstorage.Catalog, error) {
+	return cloudstorage.Catalog{Coverage: cloudstorage.AuthorizedSubset, Entries: []cloudstorage.Entry{{ID: "42", Kind: cloudstorage.KindBinary, Name: "报告.txt"}}}, nil
+}
+func (f *regionalRouteFixture) Download(_ context.Context, _, id string) (cloudstorage.Download, error) {
+	f.downloads++
+	if id != "42" {
+		return cloudstorage.Download{}, cloudstorage.ErrScope
+	}
+	return cloudstorage.Download{Entry: cloudstorage.Entry{Name: "报告.txt"}, Data: []byte("payload"), SHA256: "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5"}, nil
+}
+func (f *regionalRouteFixture) Disconnect(string) { f.disconnects++ }
+
+func TestRegionalStorageHTTPRequiresHTTPSOwnerAndExactSession(t *testing.T) {
+	s := enrolledFixture(t, identity.Account{Username: "fixture-viewer", DisplayName: "Viewer", Role: "viewer"})
+	logged := func(name string) (*http.Cookie, string) {
+		intent := request(s, "GET", "/api/auth/mode", "", nil).Result().Cookies()[0]
+		q := request(s, "POST", "/api/login", `{"username":"`+name+`","password":"synthetic enrolled server fixture"}`, intent)
+		if q.Code != 200 {
+			t.Fatal(q.Code)
+		}
+		c := q.Result().Cookies()[0]
+		return c, s.sessionStamp(s.sessions[c.Value].principal)
+	}
+	owner, stamp := logged("fixture-owner")
+	viewer, viewerStamp := logged("fixture-viewer")
+	s.requireTLS = true
+	s.origin = "https://127.0.0.1:16666"
+	f := &regionalRouteFixture{}
+	s.regionalStorage = map[string]regionalStorageProvider{"baidu": f}
+	call := func(method, path, body string, c *http.Cookie, marker string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, s.origin+path, strings.NewReader(body))
+		if c != nil {
+			r.AddCookie(c)
+		}
+		if marker != "" {
+			r.Header.Set("X-Happy-Session", marker)
+		}
+		if method == "POST" {
+			r.Header.Set("Origin", s.origin)
+			r.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+	const reference = "/api/cloud-storage/alipan-reference/"
+	if e := s.ConfigureRegionalStorage("alipan-reference", "fixture", "test", "folder"); e == nil {
+		t.Fatal("reference unexpectedly exposed as a runtime connector")
+	}
+	disabled := call("GET", reference+"status", "", owner, stamp)
+	var disabledStatus cloudstorage.BrowserStatus
+	if disabled.Code != 200 || json.Unmarshal(disabled.Body.Bytes(), &disabledStatus) != nil || disabledStatus.Available || disabledStatus.ReferenceOrigin != "" {
+		t.Fatal("reference appears active in the normal runtime")
+	}
+	if denied := call("POST", reference+"begin", "{}", owner, stamp); denied.Code != 404 {
+		t.Fatal("reference activation was exposed", denied.Code)
+	}
+	for _, action := range []string{"write/preview", "write/commit", "write/check", "pair/preview", "pair/commit", "pair-schedule/start"} {
+		if denied := call("POST", reference+action, "{}", owner, stamp); denied.Code != 404 {
+			t.Fatal("reference write unexpectedly exposed", action, denied.Code)
+		}
+	}
+	const endpoint = "/api/cloud-storage/baidu/"
+	page := call("GET", endpoint+"oauth/callback?code=secret&state=secret", "", nil, "")
+	if page.Code != 200 || strings.Contains(page.Body.String(), "secret") {
+		t.Fatal("callback did not stay inert")
+	}
+	for _, v := range []struct {
+		c     *http.Cookie
+		stamp string
+		want  int
+	}{{nil, "", 401}, {owner, "", 401}, {viewer, viewerStamp, 403}, {owner, "bad", 401}} {
+		if got := call("POST", endpoint+"download", `{"id":"42"}`, v.c, v.stamp); got.Code != v.want {
+			t.Fatal("unexpected authorization result", got.Code, v.want)
+		}
+	}
+	if f.downloads != 0 {
+		t.Fatal("unapproved provider call")
+	}
+	w := call("GET", endpoint+"status", "", owner, stamp)
+	var status cloudstorage.BrowserStatus
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &status) != nil || !status.Connected {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	w = call("POST", endpoint+"download", `{"id":"42"}`, owner, stamp)
+	if w.Code != 200 || w.Body.String() != "payload" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment;") || w.Header().Get("X-Happy-SHA256") == "" {
+		t.Fatal(w.Code, w.Header())
+	}
+	if w = call("POST", endpoint+"disconnect", "{}", owner, stamp); w.Code != 200 || f.disconnects != 1 {
+		t.Fatal("disconnect", w.Code)
+	}
+}

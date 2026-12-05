@@ -1,0 +1,1099 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- Synthetic contract responses and mounted Vue host. */
+import assert from "node:assert/strict";
+import test from "node:test";
+import { existsSync, readFileSync } from "node:fs";
+import { harness, flush } from "./auth-static-harness.ts";
+const id = "a".repeat(48),
+  jobId = "b".repeat(48),
+  digest = "d".repeat(64);
+const config = {
+  mac: "02:11:22:33:44:55",
+  interfaceName: "synthetic0",
+  sourceIPv4: "192.168.12.2",
+  subnetCIDR: "192.168.12.0/24",
+  mode: "unicast",
+  destinationIPv4: "192.168.12.3",
+  port: 9,
+} as const;
+const plan = () => ({
+  id,
+  actor: "synthetic-owner",
+  identityVersion: 2,
+  version: 3,
+  operation: "wol.send",
+  before: { kind: "wol", name: "synthetic", enabled: true, wol: { ...config } },
+  after: { kind: "wol", name: "synthetic", enabled: true, wol: { ...config } },
+  expires: "2099-01-01T00:00:00Z",
+  digest,
+  cancelled: false,
+  wol: {
+    target: {
+      config: { ...config },
+      interfaceIndex: 2,
+      payloadBytes: 102,
+      datagrams: 1,
+    },
+    frontier: {
+      ordinal: 0,
+      unknownCount: 0,
+      unknownDigest: digest,
+      latestUnknownJobId: "",
+    },
+    unknownAcknowledged: false,
+  },
+});
+const job = (status = "running", code = "") => ({
+  id: jobId,
+  planId: id,
+  operation: "wol.send",
+  service: "synthetic",
+  actor: "synthetic-owner",
+  digest,
+  version: 3,
+  at: "2026-11-09T00:00:00Z",
+  status,
+  ...(code ? { code } : {}),
+  wol: { review: plan().wol, ordinal: 1 },
+});
+
+import { messages, localeKeys } from "../src/locales.ts";
+import themes from "../src/themes.json" with { type: "json" };
+const cleanups: (() => void)[] = [];
+test.afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+const exists = existsSync(new URL("../src/WOLView.vue", import.meta.url));
+test("management renderer must exist", () => assert.ok(exists));
+function setup(override?: (path: string, body: any) => any) {
+  const calls: { path: string; body: any }[] = [];
+  const props: any = {
+    state: {
+      schema: 18,
+      version: 3,
+      appliedVersion: 3,
+      identityVersion: 2,
+      sessionStamp: "1".repeat(64),
+      ownerStamp: "2".repeat(64),
+      canManageAccounts: true,
+      canEditProfile: true,
+      canManageIcons: true,
+      canManageSchedules: true,
+      canManageAccessLog: true,
+      canConfigurePrivateNetwork: true,
+      canConfigureBackendDNS: true,
+      privateNetworkBlocked: false,
+      audit: [],
+      canWrite: true,
+      writeBlocked: false,
+      services: [plan().after],
+      jobs: [],
+      snapshots: [],
+      runtime: {},
+    },
+    locale: "en",
+    active: true,
+    blocked: false,
+    owner: true,
+    recovery: null,
+  };
+  const h = harness(async (path, body) => {
+    calls.push({ path, body });
+    const r = override?.(path, body);
+    if (r !== undefined) return r;
+    if (path === "wol/send-preview") return plan();
+    if (path === "wol/send-execute") return job();
+    if (path === "wol/send-result")
+      return {
+        job: job("unknown", "interrupted"),
+        deviceState: "unverified",
+        unknownReview: { id: "c".repeat(48), expires: "2099-01-01T00:00:00Z" },
+      };
+    if (path === "wol/unknown-acknowledge")
+      return { id: "e".repeat(48), expires: "2099-01-01T00:00:00Z" };
+    if (path === "state") return props.state;
+    return {};
+  });
+  const v = h.mount("WOLView.vue", props);
+  cleanups.push(() => v.app.unmount());
+  return { h, v, calls, props };
+}
+if (exists) {
+  test("interfaces are explicit; double Execute and preference/navigation changes never replay", async () => {
+    const { h, v, calls } = setup();
+    await flush();
+    assert.equal(calls.length, 0);
+    await h.id("wol-send-synthetic").props.onClick();
+    await flush();
+    assert.ok(h.id("wol-review"));
+    const execute = h
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en.execute)!;
+    assert.ok(execute);
+    const request = execute.props.onClick();
+    execute.props.onClick();
+    await request;
+    await flush();
+    assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 1);
+    v.props.locale = "fr";
+    v.props.active = false;
+    await flush();
+    assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 1);
+  });
+  test("lost response discovery requires typed read and cannot use state alone", async () => {
+    const { h, v, calls } = setup((path) =>
+      path === "wol/send-execute"
+        ? Promise.reject(new Error("lost"))
+        : undefined,
+    );
+    await h.id("wol-send-synthetic").props.onClick();
+    await flush();
+    await h
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en.execute)!
+      .props.onClick();
+    await flush();
+    v.props.state.jobs = [job("succeeded", "wol_socket_accepted")];
+    await flush();
+    assert.ok(h.id("wol-check-original"));
+    await h.id("wol-check-original").props.onClick();
+    await flush();
+    assert.equal(calls.filter((c) => c.path === "wol/send-result").length, 1);
+    assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 1);
+  });
+  test("fresh unknown read, separate acknowledgement, new preview, explicit execute", async () => {
+    const { h, v, calls } = setup();
+    v.props.state.jobs = [job("unknown", "interrupted")];
+    await flush();
+    await h.id("wol-read-" + job().id).props.onClick();
+    await flush();
+    assert.equal(calls.at(-1)?.path, "wol/send-result");
+    await h.id("wol-acknowledge").props.onClick();
+    await flush();
+    assert.equal(calls.at(-1)?.path, "wol/unknown-acknowledge");
+    await h.id("wol-send-synthetic").props.onClick();
+    await flush();
+    assert.equal(calls.at(-1)?.path, "wol/send-preview");
+    assert.equal(calls.at(-1)?.body.acknowledgmentId, "e".repeat(48));
+    assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 0);
+  });
+  test("cancel restores launching focus and retains local draft", async () => {
+    const { h, calls } = setup();
+    await h.id("wol-send-synthetic").props.onClick();
+    await flush();
+    const cancel = h
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en.cancel)!;
+    await cancel.props.onClick();
+    await flush();
+    assert.equal(calls.at(-1)?.path, "cancel");
+    assert.equal(h.focused, "wol-send-synthetic");
+  });
+  test("six locales/four themes render boundary without claiming a device woke", async () => {
+    assert.ok(themes);
+    for (const locale of localeKeys) {
+      for (const theme of Object.keys(themes.themes)) {
+        const { h, v, calls } = setup();
+        v.props.locale = locale;
+        v.props.owner = false;
+        v.props["data-theme"] = theme;
+        await flush();
+        assert.ok(
+          h.nodes().some((n) => n.text === messages[locale].wolReadonly),
+        );
+        assert.equal(calls.length, 0);
+        assert.equal(h.storage.length, 0);
+      }
+    }
+  });
+  test("generic reconciliation explicitly excludes wol.send", () => {
+    const source = readFileSync(
+      new URL("../src/App.vue", import.meta.url),
+      "utf8",
+    );
+    assert.match(source, /j\.operation !== "wol\.send"/);
+  });
+  test("passive save has no interface request and uses generic preview", async () => {
+    const { h, calls } = setup((path, body) =>
+      path === "preview"
+        ? { ...plan(), operation: undefined, wol: undefined, after: body }
+        : undefined,
+    );
+    await h.id("wol-edit-synthetic").props.onClick();
+    await flush();
+    const form = h.nodes().find((n) => n.type === "form")!;
+    await form.props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.deepEqual(
+      calls.map((c) => c.path),
+      ["preview"],
+    );
+    assert.deepEqual(calls[0]!.body.wol, config);
+  });
+}
+if (exists) {
+  test("history inspection remains read-only without abandoning the original receipt", async () => {
+    const { h, v, calls } = setup((path) =>
+      path === "wol/send-execute"
+        ? Promise.reject(new Error("lost"))
+        : undefined,
+    );
+    await h.id("wol-send-synthetic").props.onClick();
+    await flush();
+    await h
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en.execute)!
+      .props.onClick();
+    await flush();
+    const other = {
+      ...job("unknown", "interrupted"),
+      planId: "f".repeat(48),
+      id: "e".repeat(48),
+    };
+    v.props.state.jobs = [other];
+    await flush();
+    assert.equal(h.id("wol-read-" + other.id).props.disabled, false);
+    await h.id("wol-read-" + other.id).props.onClick();
+    await flush();
+    assert.equal(calls.filter((c) => c.path === "wol/send-result").length, 1);
+    assert.ok(h.nodes().some((n) => n.text?.includes(plan().id)));
+  });
+  test("read-only restoration only reads its bound original and cannot send or acknowledge", async () => {
+    const { h, v, calls } = setup();
+    v.app.unmount();
+    cleanups.pop();
+    const recovery = {
+      send: {
+        planId: plan().id,
+        service: "synthetic",
+        version: 3,
+        digest: plan().digest,
+        review: plan().wol,
+        jobId: job().id,
+        at: job().at,
+      },
+      configuration: null,
+    };
+    const mounted = h.mount("WOLView.vue", {
+      ...v.props,
+      owner: false,
+      recovery,
+    });
+    cleanups.push(() => mounted.app.unmount());
+    await flush();
+    assert.equal(h.id("wol-send-synthetic").props.disabled, true);
+    await h.id("wol-check-original").props.onClick();
+    await flush();
+    assert.deepEqual(
+      calls.map((c) => c.path),
+      ["wol/send-result"],
+    );
+    assert.equal(
+      h.nodes().some((n) => n.props.id === "wol-acknowledge"),
+      false,
+    );
+  });
+  test("requested cancellation never relabels running or accepted as not sent", async () => {
+    const { h, calls } = setup((path) =>
+      path === "wol/send-cancel"
+        ? { jobId: job().id, cancelRequested: true }
+        : undefined,
+    );
+    await h.id("wol-send-synthetic").props.onClick();
+    await flush();
+    await h
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en.execute)!
+      .props.onClick();
+    await flush();
+    await h
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en.wolCancelSend)!
+      .props.onClick();
+    await flush();
+    assert.equal(calls.at(-1)?.path, "wol/send-cancel");
+    assert.ok(h.nodes().some((n) => n.text === messages.en.wolCancelRequested));
+    assert.equal(
+      h.nodes().some((n) => n.text === messages.en.wolNotSent),
+      false,
+    );
+  });
+  test("cancellation cannot steal newer focus or restore a navigated review", async () => {
+    let resolve: any;
+    const { h, v } = setup((path) =>
+      path === "cancel" ? new Promise((r) => (resolve = r)) : undefined,
+    );
+    await h.id("wol-send-synthetic").props.onClick();
+    await flush();
+    const p = h
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en.cancel)!
+      .props.onClick();
+    await flush();
+    h.id("wol-mac").focus();
+    resolve({});
+    await p;
+    await flush();
+    assert.equal(h.focused, "wol-mac");
+    v.props.active = false;
+    await flush();
+    assert.equal(
+      h.nodes().some((n) => n.props.id === "wol-review"),
+      false,
+    );
+  });
+  test("known persistence fence has no relogin promise and blocks reads and mutation", async () => {
+    const { h, v, calls } = setup();
+    v.props.state.writeBlocked = true;
+    await flush();
+    assert.ok(h.nodes().some((n) => n.text === messages.en.wolPersistence));
+    assert.equal(h.id("wol-send-synthetic").props.disabled, true);
+    assert.equal(h.id("wol-interface-refresh").props.disabled, true);
+    await h.id("wol-send-synthetic").props.onClick();
+    assert.equal(calls.length, 0);
+  });
+  test("preference changes preserve invalid drafts; first invalid field receives focus", async () => {
+    const { h, v, calls } = setup();
+    h.id("wol-mac").props["onUpdate:modelValue"](" bad value ");
+    await flush();
+    v.props.locale = "fr";
+    v.props["data-theme"] = "yaolu";
+    await flush();
+    assert.equal(h.id("wol-mac").value, " bad value ");
+    const form = h.nodes().find((n) => n.type === "form")!;
+    await form.props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.equal(h.focused, "wol-name");
+    assert.equal(h.id("wol-name").props["aria-invalid"], true);
+    assert.equal(calls.length, 0);
+  });
+}
+if (exists) {
+  test("expired unsubmitted review releases only local approval and preserves the draft", async () => {
+    const { h, calls } = setup((path) =>
+      path === "wol/send-preview"
+        ? { ...plan(), expires: new Date(Date.now() + 1000).toISOString() }
+        : undefined,
+    );
+    await h.id("wol-send-synthetic").props.onClick();
+    await flush();
+    assert.ok(h.id("wol-review"));
+    await new Promise((r) => setTimeout(r, 1100));
+    await flush();
+    assert.equal(
+      h.nodes().some((n) => n.props.id === "wol-review"),
+      false,
+    );
+    assert.equal(h.id("wol-send-synthetic").props.disabled, false);
+    assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 0);
+  });
+}
+if (exists) {
+  test("cancel restores after browser removal returns focus to body", async () => {
+    let resolve: any;
+    const { h } = setup((path) =>
+      path === "cancel" ? new Promise((r) => (resolve = r)) : undefined,
+    );
+    await h.id("wol-send-synthetic").props.onClick();
+    await flush();
+    const request = h
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en.cancel)!
+      .props.onClick();
+    await flush();
+    const doc = h.id("wol-name").getRootNode();
+    doc.activeElement = doc.body;
+    resolve({});
+    await request;
+    await flush();
+    assert.equal(h.focused, "wol-send-synthetic");
+  });
+}
+if (exists) {
+  const tamperedHistory: {
+    name: string;
+    known: boolean;
+    alter: (j: any) => any;
+  }[] = [
+    {
+      name: "digest",
+      known: false,
+      alter: (j) => ({ ...j, digest: "f".repeat(64) }),
+    },
+    {
+      name: "review",
+      known: false,
+      alter: (j) => ({
+        ...j,
+        wol: {
+          ...j.wol,
+          review: {
+            ...j.wol.review,
+            target: { ...j.wol.review.target, interfaceIndex: 3 },
+          },
+        },
+      }),
+    },
+    {
+      name: "service",
+      known: false,
+      alter: (j) => ({ ...j, service: "foreign" }),
+    },
+    { name: "version", known: false, alter: (j) => ({ ...j, version: 4 }) },
+    {
+      name: "known job ID",
+      known: true,
+      alter: (j) => ({ ...j, id: "f".repeat(48) }),
+    },
+    {
+      name: "known job time",
+      known: true,
+      alter: (j) => ({ ...j, at: "2026-11-10T00:00:00Z" }),
+    },
+  ];
+  for (const { name, known, alter } of tamperedHistory) {
+    test(
+      "review I1: same-plan history cannot replace sealed " + name,
+      async () => {
+        const changed = alter(job("succeeded", "wol_socket_accepted"));
+        const { h, v, calls } = setup((path) =>
+          path === "wol/send-execute" && !known
+            ? Promise.reject(new Error("lost response"))
+            : path === "wol/send-result"
+              ? { job: changed, deviceState: "unverified" }
+              : undefined,
+        );
+        let recovery: any;
+        const receipts: string[] = [];
+        v.props.onRecovery = (r: any) => {
+          recovery = r ? JSON.parse(JSON.stringify(r)) : null;
+        };
+        v.props.onReceipt = (r: string) => receipts.push(r);
+        await h.id("wol-send-synthetic").props.onClick();
+        await flush();
+        await h
+          .nodes()
+          .find((n) => n.type === "button" && n.text === messages.en.execute)!
+          .props.onClick();
+        await flush();
+        const original = JSON.parse(JSON.stringify(recovery.send));
+        v.props.state.jobs = [changed];
+        await flush();
+        await h.id("wol-read-" + changed.id).props.onClick();
+        await flush();
+        assert.deepEqual(
+          recovery.send,
+          original,
+          "original authority bindings cannot be replaced by history",
+        );
+        assert.equal(
+          receipts.at(-1),
+          plan().id,
+          "the original mutation receipt remains held",
+        );
+        assert.equal(h.id("wol-send-synthetic").props.disabled, true);
+        assert.equal(
+          calls.filter((c) => c.path === "wol/send-execute").length,
+          1,
+        );
+      },
+    );
+  }
+  test("review I1: same-plan duplicate history rows cannot bypass unique-job discovery", async () => {
+    const { h, v } = setup((path) =>
+      path === "wol/send-result"
+        ? {
+            job: job("succeeded", "wol_socket_accepted"),
+            deviceState: "unverified",
+          }
+        : undefined,
+    );
+    let recovery: any;
+    const receipts: string[] = [];
+    v.props.onRecovery = (r: any) =>
+      (recovery = r ? JSON.parse(JSON.stringify(r)) : null);
+    v.props.onReceipt = (r: string) => receipts.push(r);
+    await h.id("wol-send-synthetic").props.onClick();
+    await flush();
+    await h
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en.execute)!
+      .props.onClick();
+    await flush();
+    const original = JSON.parse(JSON.stringify(recovery.send));
+    v.props.state.jobs = [job(), job()];
+    await flush();
+    await h.id("wol-read-" + job().id).props.onClick();
+    await flush();
+    assert.deepEqual(recovery.send, original);
+    assert.equal(receipts.at(-1), plan().id);
+    assert.equal(h.id("wol-send-synthetic").props.disabled, true);
+  });
+  test("review I2: paged older unknown remains explicitly readable after reload without executing", async () => {
+    const { h, v, calls } = setup();
+    const later = Array.from({ length: 20 }, (_, i) => ({
+      ...job("succeeded", "wol_socket_accepted"),
+      id: (i + 1).toString(16).padStart(48, "0"),
+      planId: (i + 101).toString(16).padStart(48, "0"),
+      service: "other" + i,
+    }));
+    v.props.state.jobs = [job("unknown", "interrupted"), ...later];
+    await flush();
+    assert.equal(calls.length, 0);
+    assert.equal(
+      h
+        .nodes()
+        .filter(
+          (n) =>
+            n.type === "button" &&
+            String(n.props.id ?? "").startsWith("wol-read-"),
+        ).length,
+      20,
+    );
+    await h.id("wol-history-next").props.onClick();
+    await flush();
+    assert.equal(
+      calls.length,
+      0,
+      "paging is local, not an automatic read or send",
+    );
+    assert.equal(
+      h
+        .nodes()
+        .filter(
+          (n) =>
+            n.type === "button" &&
+            String(n.props.id ?? "").startsWith("wol-read-"),
+        ).length,
+      1,
+    );
+    await h.id("wol-read-" + job().id).props.onClick();
+    await flush();
+    assert.equal(calls.at(-1)?.path, "wol/send-result");
+    await h.id("wol-acknowledge").props.onClick();
+    await flush();
+    assert.equal(calls.at(-1)?.path, "wol/unknown-acknowledge");
+    assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 0);
+    await h.id("wol-send-synthetic").props.onClick();
+    await flush();
+    assert.equal(calls.at(-1)?.path, "wol/send-preview");
+    assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 0);
+  });
+  for (const initialName of ["", "new-device"]) {
+    test(
+      "review minor: list toggle leaves unrelated draft name editable: " +
+        (initialName || "blank"),
+      async () => {
+        const { h, calls } = setup((path, body) =>
+          path === "preview"
+            ? { ...plan(), operation: undefined, wol: undefined, after: body }
+            : path === "execute"
+              ? {
+                  ...job("succeeded"),
+                  operation: undefined,
+                  version: 4,
+                  wol: undefined,
+                }
+              : undefined,
+        );
+        h.id("wol-name").props["onUpdate:modelValue"](initialName);
+        await flush();
+        await h
+          .nodes()
+          .find(
+            (n) => n.type === "button" && n.text === messages.en.wolDisable,
+          )!
+          .props.onClick();
+        await flush();
+        await h
+          .nodes()
+          .find((n) => n.type === "button" && n.text === messages.en.execute)!
+          .props.onClick();
+        await flush();
+        assert.equal(h.id("wol-name").value, initialName);
+        assert.equal(h.id("wol-name").props.readonly, false);
+        assert.deepEqual(
+          calls.map((c) => c.path),
+          ["preview", "execute"],
+        );
+      },
+    );
+  }
+}
+
+async function uncertainSend(override?: (path: string, body: any) => any) {
+  const x = setup((path, body) => {
+    if (path === "wol/send-execute") return Promise.reject(new Error("lost"));
+    if (path === "cancel")
+      return override?.(path, body) ?? { status: "cancelled" };
+    return override?.(path, body);
+  });
+  x.h.id("wol-name").props["onUpdate:modelValue"]("preserved-draft");
+  await flush();
+  await x.h.id("wol-send-synthetic").props.onClick();
+  await flush();
+  await x.h
+    .nodes()
+    .find((n) => n.type === "button" && n.text === messages.en.execute)!
+    .props.onClick();
+  await flush();
+  return x;
+}
+
+test("explicit non-admission proof cancels original plan before full state and requires fresh approval", async () => {
+  const { h, v, calls } = await uncertainSend();
+  const before = calls.length;
+  v.props.locale = "fr";
+  await flush();
+  v.props.active = false;
+  await flush();
+  v.props.active = true;
+  await flush();
+  assert.equal(calls.length, before, "no automatic cancellation or read");
+  const button = h.id("wol-cancel-check");
+  assert.ok(
+    button,
+    "uncertain unbound send has explicit cancel-and-check action",
+  );
+  const pending = button.props.onClick();
+  button.props.onClick();
+  await pending;
+  await flush();
+  assert.deepEqual(
+    calls.slice(before).map((c) => c.path),
+    ["cancel", "state"],
+  );
+  assert.equal(calls[before]!.body.planId, id);
+  assert.equal(
+    h.nodes().some((n) => n.props.id === "wol-check-original"),
+    false,
+  );
+  assert.ok(h.nodes().some((n) => n.text === messages.fr.wolNotAdmitted));
+  assert.equal(h.id("wol-name").value, "preserved-draft");
+  assert.equal(h.id("wol-send-synthetic").props.disabled, false);
+  assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 1);
+  assert.equal(calls.filter((c) => c.path === "wol/send-preview").length, 1);
+  await h.id("wol-send-synthetic").props.onClick();
+  await flush();
+  assert.ok(h.id("wol-review"));
+  assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 1);
+});
+
+test("admitted-first cancellation retains original context until sealed typed read", async () => {
+  const { h, v, calls } = await uncertainSend();
+  v.props.state.jobs = [job("unknown", "interrupted")];
+  await flush();
+  await h.id("wol-cancel-check").props.onClick();
+  await flush();
+  assert.deepEqual(
+    calls.slice(-3).map((c) => c.path),
+    ["cancel", "state", "wol/send-result"],
+  );
+  assert.equal(calls.at(-1)!.body.jobId, jobId);
+  assert.ok(h.id("wol-check-original"));
+  assert.ok(h.id("wol-acknowledge"));
+  assert.equal(
+    h.nodes().some((n) => n.text === messages.en.wolNotAdmitted),
+    false,
+  );
+  assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 1);
+});
+
+for (const failure of [
+  "cancel-error",
+  "cancel-timeout",
+  "malformed-cancel",
+  "missing-jobs",
+  "partial-state",
+  "fenced-state",
+  "other-session",
+  "other-owner",
+  "other-identity",
+  "scoped-state",
+  "malformed-job",
+  "same-plan-tampering",
+  "missing-retained-job",
+]) {
+  test("cancel-and-check retains uncertainty on " + failure, async () => {
+    const context: { props?: any } = {};
+    const { h, v, calls } = await uncertainSend((path) => {
+      if (path === "cancel") {
+        if (failure === "cancel-error" || failure === "cancel-timeout")
+          return Promise.reject(new Error(failure));
+        if (failure === "malformed-cancel")
+          return { status: "cancelled", extra: true };
+      }
+      if (path === "state") {
+        const state = structuredClone(context.props.state);
+        if (failure === "missing-jobs") delete state.jobs;
+        if (failure === "partial-state") return { jobs: [] };
+        if (failure === "fenced-state") state.writeBlocked = true;
+        if (failure === "other-session") state.sessionStamp = "3".repeat(64);
+        if (failure === "other-owner") state.ownerStamp = "4".repeat(64);
+        if (failure === "other-identity") state.identityVersion++;
+        if (failure === "scoped-state") state.canManageAccounts = false;
+        if (failure === "malformed-job") state.jobs = [{}];
+        if (failure === "same-plan-tampering")
+          state.jobs = [{ ...job(), digest: "f".repeat(64) }];
+        if (failure === "missing-retained-job") state.jobs = [];
+        return state;
+      }
+    });
+    context.props = v.props;
+    if (failure === "missing-retained-job") {
+      context.props.state.jobs = [job()];
+      await flush();
+    }
+    await h.id("wol-cancel-check").props.onClick();
+    await flush();
+    assert.ok(h.id("wol-check-original"));
+    assert.equal(h.id("wol-send-synthetic").props.disabled, true);
+    assert.equal(
+      h.nodes().some((n) => n.text === messages.en.wolNotAdmitted),
+      false,
+    );
+    assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 1);
+    assert.equal(calls.filter((c) => c.path === "wol/send-result").length, 0);
+    if (failure.startsWith("cancel-") || failure === "malformed-cancel")
+      assert.equal(calls.filter((c) => c.path === "state").length, 0);
+  });
+}
+
+for (const change of ["session", "owner", "identity", "route", "unmount"]) {
+  test(
+    "late cancel-and-check cannot publish or continue after " + change,
+    async () => {
+      let resolve!: (value: any) => void;
+      const waiting = new Promise((r) => (resolve = r));
+      const { h, v, calls } = await uncertainSend((path) =>
+        path === "cancel" ? waiting : undefined,
+      );
+      const pending = h.id("wol-cancel-check").props.onClick();
+      await flush();
+      if (change === "session") v.props.state.sessionStamp = "3".repeat(64);
+      if (change === "owner") v.props.owner = false;
+      if (change === "identity") v.props.state.identityVersion++;
+      if (change === "route") v.props.active = false;
+      if (change === "unmount") v.app.unmount();
+      await flush();
+      resolve({ status: "cancelled" });
+      await pending;
+      await flush();
+      assert.equal(calls.filter((c) => c.path === "state").length, 0);
+      assert.equal(
+        calls.filter((c) => c.path === "wol/send-execute").length,
+        1,
+      );
+      if (change !== "unmount") assert.ok(h.id("wol-check-original"));
+    },
+  );
+}
+
+test("old-profile unknown can be read and acknowledged before new-profile preview with same MAC", async () => {
+  const { h, v, calls } = setup((path) =>
+    path === "wol/send-preview"
+      ? {
+          ...plan(),
+          before: { ...plan().before, name: "current" },
+          after: { ...plan().after, name: "current" },
+          wol: {
+            ...plan().wol,
+            frontier: {
+              ordinal: 1,
+              unknownCount: 1,
+              unknownDigest: digest,
+              latestUnknownJobId: jobId,
+            },
+            unknownAcknowledged: true,
+          },
+        }
+      : undefined,
+  );
+  v.props.state.services = [{ ...plan().after, name: "current" }];
+  v.props.state.jobs = [job("unknown", "interrupted")];
+  await flush();
+  assert.equal(
+    h.nodes().some((n) => n.props.id === "wol-send-synthetic"),
+    false,
+  );
+  await h.id("wol-read-" + jobId).props.onClick();
+  await flush();
+  await h.id("wol-acknowledge").props.onClick();
+  await flush();
+  await h.id("wol-send-current").props.onClick();
+  await flush();
+  assert.ok(h.id("wol-review"));
+  assert.equal(calls.at(-1)!.body.name, "current");
+  assert.equal(calls.at(-1)!.body.acknowledgmentId, "e".repeat(48));
+  assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 0);
+  assert.equal(v.props.state.jobs[0].status, "unknown");
+});
+
+test("full state schema must be an integer, not a numeric string", async () => {
+  const context: { state?: any } = {};
+  const { h, v } = await uncertainSend((path) =>
+    path === "state" ? { ...context.state, schema: "18" } : undefined,
+  );
+  context.state = v.props.state;
+  await h.id("wol-cancel-check").props.onClick();
+  await flush();
+  assert.ok(
+    h.id("wol-check-original"),
+    "malformed schema cannot release original uncertainty",
+  );
+});
+
+for (const step of ["state", "wol/send-result"]) {
+  test(
+    "late " +
+      step +
+      " cannot release original uncertainty after session changes",
+    async () => {
+      let resolve!: (v: any) => void;
+      const wait = new Promise((r) => (resolve = r));
+      const { h, v, calls } = await uncertainSend((path) =>
+        path === step ? wait : undefined,
+      );
+      if (step === "wol/send-result")
+        v.props.state.jobs = [job("unknown", "interrupted")];
+      await flush();
+      const pending = h.id("wol-cancel-check").props.onClick();
+      await flush();
+      v.props.state.sessionStamp = "3".repeat(64);
+      await flush();
+      resolve(
+        step === "state"
+          ? { ...v.props.state, sessionStamp: "1".repeat(64) }
+          : {
+              job: job("succeeded", "wol_socket_accepted"),
+              deviceState: "unverified",
+            },
+      );
+      await pending;
+      await flush();
+      assert.ok(h.id("wol-check-original"));
+      assert.equal(
+        calls.filter((c) => c.path === "wol/send-execute").length,
+        1,
+      );
+      assert.equal(
+        h.nodes().some((n) => n.text === messages.en.wolNotAdmitted),
+        false,
+      );
+    },
+  );
+}
+
+for (const field of ["canManageAccounts", "canWrite", "writeBlocked"]) {
+  test(
+    "transient authority loss cannot restore a pending cancellation proof: " +
+      field,
+    async () => {
+      let resolve!: (v: unknown) => void;
+      const wait = new Promise((r) => (resolve = r));
+      const { h, v, calls } = await uncertainSend((path) =>
+        path === "cancel" ? wait : undefined,
+      );
+      const pending = h.id("wol-cancel-check").props.onClick();
+      await flush();
+      const before = v.props.state[field];
+      v.props.state[field] = !before;
+      await flush();
+      v.props.state[field] = before;
+      await flush();
+      resolve({ status: "cancelled" });
+      await pending;
+      await flush();
+      assert.equal(calls.filter((c) => c.path === "state").length, 0);
+      assert.ok(h.id("wol-check-original"));
+    },
+  );
+}
+
+for (const invalidKind of [false, true]) {
+  test(
+    "fix1 mounted mixed legacy TCP/WoL recovery " +
+      (invalidKind
+        ? "rejects null kind"
+        : "releases only cancelled original context"),
+    async () => {
+      const fixture = JSON.parse(
+        readFileSync(
+          new URL(
+            "./fixtures/wol-cancel-mixed-legacy-state.json",
+            import.meta.url,
+          ),
+          "utf8",
+        ),
+      );
+      // The response bytes stay unchanged; only the synthetic preview clock is
+      // moved forward so a mounted test never relies on the capture's expiry.
+      const preview = { ...fixture.plan, expires: "2099-01-01T00:00:00Z" };
+      const response = structuredClone(fixture.state);
+      if (invalidKind)
+        response.services.find((s: any) => s.name === "legacy-tcp").kind = null;
+      const { h, v, calls } = setup((path) => {
+        if (path === "wol/send-preview") return preview;
+        if (path === "wol/send-execute")
+          return Promise.reject(new Error("lost"));
+        if (path === "cancel") return { status: "cancelled" };
+        if (path === "state") return response;
+      });
+      v.props.state = structuredClone(fixture.state);
+      await flush();
+      h.id("wol-name").props["onUpdate:modelValue"]("preserved-mixed-draft");
+      await h.id("wol-send-sleeping-device").props.onClick();
+      await flush();
+      await h
+        .nodes()
+        .find((n) => n.type === "button" && n.text === messages.en.execute)!
+        .props.onClick();
+      await flush();
+      const before = calls.length;
+      await h.id("wol-cancel-check").props.onClick();
+      await flush();
+      assert.deepEqual(
+        calls.slice(before).map((c) => c.path),
+        ["cancel", "state"],
+      );
+      assert.equal(calls[before]!.body.planId, fixture.plan.id);
+      assert.equal(
+        h.nodes().some((n) => n.props.id === "wol-check-original"),
+        invalidKind,
+      );
+      assert.equal(
+        h.nodes().some((n) => n.text === messages.en.wolNotAdmitted),
+        !invalidKind,
+      );
+      assert.equal(h.id("wol-name").value, "preserved-mixed-draft");
+      assert.equal(
+        h.id("wol-send-sleeping-device").props.disabled,
+        invalidKind,
+      );
+      assert.equal(
+        calls.filter((c) => c.path === "wol/send-preview").length,
+        1,
+      );
+      assert.equal(
+        calls.filter((c) => c.path === "wol/send-execute").length,
+        1,
+      );
+      assert.equal(calls.filter((c) => c.path === "wol/send-result").length, 0);
+    },
+  );
+}
+
+test("authorized history renders recorded pending, unknown and socket acceptance distinctly without claiming device state", async () => {
+  const { h, v, calls } = setup();
+  const running = job();
+  const unknown = {
+    ...job("unknown", "interrupted"),
+    id: "c".repeat(48),
+    planId: "e".repeat(48),
+  };
+  const accepted = {
+    ...job("succeeded", "wol_socket_accepted"),
+    id: "f".repeat(48),
+    planId: "7".repeat(48),
+  };
+  v.props.state.jobs = [running, unknown, accepted];
+  await flush();
+  const text = (n: any): string =>
+    (n.text ?? "") + n.children.map(text).join("");
+  const row = (id: string) => text(h.id("wol-read-" + id).parent);
+  assert.ok(row(running.id).includes(messages.en.wolSending));
+  assert.ok(!row(running.id).includes(messages.en.wolUnknown));
+  assert.ok(row(unknown.id).includes(messages.en.wolUnknown));
+  assert.ok(row(accepted.id).includes(messages.en.wol_socket_accepted));
+  assert.ok(
+    h
+      .nodes()
+      .some((n) =>
+        n.text?.includes("Device state is unverified for every history entry."),
+      ),
+  );
+  assert.deepEqual(calls, []);
+});
+
+test("separate history inspection keeps pending distinct without altering the unresolved original", async () => {
+  const other = { ...job(), planId: "f".repeat(48), id: "e".repeat(48) };
+  const { h, v, calls } = setup((path, body) =>
+    path === "wol/send-result" && body.jobId === other.id
+      ? { job: other, deviceState: "unverified" }
+      : undefined,
+  );
+  v.app.unmount();
+  cleanups.pop();
+  const original = job();
+  const mounted = h.mount("WOLView.vue", {
+    ...v.props,
+    recovery: {
+      send: {
+        planId: original.planId,
+        jobId: original.id,
+        version: original.version,
+        service: original.service,
+        digest: original.digest,
+        at: original.at,
+        review: original.wol.review,
+      },
+      configuration: null,
+    },
+    state: { ...v.props.state, jobs: [other] },
+  });
+  cleanups.push(() => mounted.app.unmount());
+  await flush();
+  await h.id("wol-read-" + other.id).props.onClick();
+  await flush();
+  const section = h
+    .nodes()
+    .find(
+      (n) =>
+        n.type === "section" &&
+        n.children.some((c) => c.text?.includes(other.id)),
+    );
+  assert.ok(section);
+  assert.ok(section.children.some((n) => n.text === messages.en.wolSending));
+  assert.ok(section.children.some((n) => n.text === messages.en.wolUnverified));
+  assert.ok(h.id("wol-check-original"));
+  assert.deepEqual(
+    calls.map((entry) => entry.path),
+    ["wol/send-result"],
+  );
+  assert.equal(calls[0]?.body.jobId, other.id);
+});
+
+test("WoL view filters devices and edits or clears a persistent group without sending a packet", async () => {
+  const { h, v, calls } = setup((path, body) =>
+    path === "preview"
+      ? { ...plan(), operation: undefined, wol: undefined, after: body }
+      : undefined,
+  );
+  const grouped = { ...plan().after, wol: { ...config, group: "家庭实验室" } };
+  const plain = { ...plan().after, name: "plain-device" };
+  v.props.state.services = [grouped, plain];
+  await flush();
+  const filter = h.id("wol-group-filter");
+  filter.props["onUpdate:modelValue"]("家庭实验室");
+  await flush();
+  assert.ok(h.id("wol-edit-synthetic"));
+  assert.ok(!h.nodes().some((n) => n.props.id === "wol-edit-plain-device"));
+  await h.id("wol-edit-synthetic").props.onClick();
+  await flush();
+  assert.equal(h.id("wol-group").value, "家庭实验室");
+  filter.props["onUpdate:modelValue"]("");
+  await flush();
+  await h.id("wol-edit-plain-device").props.onClick();
+  await flush();
+  assert.equal(h.id("wol-group").value, "");
+  h.id("wol-group").props["onUpdate:modelValue"]("书房");
+  await h
+    .nodes()
+    .find((n) => n.type === "form")!
+    .props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["preview"],
+  );
+  assert.equal(calls[0]!.body.wol.group, "书房");
+});

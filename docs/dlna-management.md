@@ -1,0 +1,189 @@
+# DLNA management integration and qualification
+
+## Actual scope, not a completion claim
+
+**2026-12-02:** [Linux 隔离组播、独立媒体读取及真实管理页面验收](evidence/dlna-isolated-linux-multicast.md)已通过。下节开头记录的是较早的开发边界，不是实体客户端、Docker 组播或客户网络验收。
+
+The branch implements a real independent protocol service, Gateway-owned controller,
+owned-file snapshot adapter, typed authenticated management HTTP and standalone
+`DLNAManagement.vue`. It does not certify playback, a DLNA profile or TV/phone
+interoperability. Actual LAN sockets/multicast were deliberately not exercised.
+App mounting and integrated product browser acceptance remain separate work.
+
+Only explicitly selected owned File Browser records are accepted. A selection is
+`fileId/revision/sha256/title/mime`, never a native path. The core adapter resolves
+these through the existing owner ACL and exact-version download, streams/hash-pins
+an anonymous immutable file snapshot and closes all source/active readers on revoke.
+The protocol provider API supports large streams; this adapter intentionally retains
+File Browser's current limit of eight selected records, each at most 16 MiB. No
+folder scan, private-blob access, new arbitrary path input or RAM media copy exists.
+
+Management login authorizes preparing and explicitly confirming a read-only public
+share. It does not authenticate UPnP clients. Anyone in the exact approved client
+CIDR scope can read the approved media while listening. UI review exposes the full
+selected manifest, listeners, advertise URL, interface, client ACLs, callback/notify
+targets, SSDP mode/TTL and limits. There is no transcoding or codec inference.
+
+## Gateway and durable state
+
+`Gateway` owns the only controller. Core API methods are `PreviewDLNA`,
+`PreviewDLNAStop`, `ExecuteDLNA`, `CancelDLNA`, `DLNAStatus`, `DLNAReceipt` and
+strictly read-only `DLNAReadReceipt`.
+Preview imports the exact owned versions but creates no listening socket. Execute
+requires the original session/identity/config/module binding, digest and idempotency
+key. Pending durable state precedes network effects. The two-minute review expires
+and disposes its snapshot; prepare time is bounded to 60 seconds. Core limits four
+active shares, four pending/preparing reviews and sixteen saved share records.
+
+Schema24 stores only opaque selections, resource metadata, complete approved config
+and digests. It never stores media bytes or source filesystem paths. On Gateway
+Close, logout, source authority revocation or cancellation, runtime stops and joins
+readers/workers. Every process reopen leaves saved enabled records `restart_locked`
+with no HTTP/UDP listener. A new exact review and explicit execute are needed.
+Loaded enabled UI policy is read-only until separately reviewed stop; disabled
+saved policy may be edited and reviewed again. Stop itself is a separate approval.
+
+Unknown execution must not be resubmitted. Check the original receipt with its exact
+plan/digest under fresh current authority for the exact original actor; no
+execution key is needed or returned. A running receipt may be polled; missing, contradictory or unknown
+proof remains unresolved. Generic public JSON includes typed sanitized Jobs, not
+source IDs, hashes or the private share config. The central schema feature union
+and recovery classification are integration responsibilities.
+
+## Authenticated HTTP contract
+
+The existing `api` queue supplies the signed-in cookie and `X-Happy-Session`.
+Server enforces enrolled unrestricted owner authority, Host/Origin, strict closed
+UTF-8 JSON, no query/raw-path aliases, 64 KiB body and shared control admission.
+
+| Method / route | Body | Result |
+| --- | --- | --- |
+| GET `/api/dlna/status` | none | `DLNAStatus` |
+| POST `/api/dlna/preview` | `DLNADraft` | `DLNAReview` |
+| POST `/api/dlna/stop-preview` | `{name,version}` | `DLNAReview` |
+| POST `/api/dlna/execute` | `{planId,digest,key,confirm:true}` | exact typed Job |
+| POST `/api/dlna/cancel` | `{planId}` | `{cancelled:true}` |
+| POST `/api/dlna/receipt` | `{planId,digest}` | original exact typed Job |
+
+Execute without literal `confirm:true` is400. Unknown outcomes return their
+nonempty original Job rather than discarding evidence. Network/owned-object ACLs
+remain enforced by core, independent of cookie or button visibility.
+
+## Standalone Vue mounting contract
+
+No global model, App or navigation is changed. Mount within the session-generation
+keyed authenticated workspace. Suggested owner-only navigation label: Media sharing;
+`open-files` should activate the existing File Browser view.
+
+Props:
+
+- `state: State`, `locale: Locale`, `active: boolean`, `readStatus: string`.
+- `blocked: boolean`: other mutation-owner hold, not this component's own hold.
+- `enrolled: boolean`: actual enrollment, not a role label.
+- `canConfigureLAN: boolean`: use server `canConfigurePrivateNetwork` permission.
+- `recovery: DLNARecovery|null` where `DLNARecovery={receipts:DLNAReceipt[]}`.
+- `currentContext:()=>DLNAContext`, returning `{session,owner,identity,version,
+  active,current,allowed,blocked}`. `version` is main config version; identity is
+  current identity-book version; `allowed` is actual owner+write capability.
+
+Events:
+
+- `mutation-state(pending,unknown,awaiting)` and `dirty(boolean)`.
+- `recovery(fullRecovery)` always retains all unresolved original receipts.
+- `receipts(fullEvidenceKeys)` contains complete DLNA keys, including empty array
+  when genuinely all locally resolved. This is not permission to clear other
+  modules or unproven central entries.
+- `settled(exactEvidenceKey,verifiedJob)` only after matching the original
+  detached tuple and terminal Job from the original owner-bound read endpoint.
+  Central code should independently run `dlnaReceiptJob(expected,verifiedJob)`
+  and remove only that exact original key. Arbitrary public-state jobs do not
+  settle these receipts.
+- Legacy `receipt(planId)` emits nonempty IDs only. Never use an empty receipt to
+  clear a module. `refresh`, `unauthorized` and `open-files` have no payload.
+
+`DLNAEvidenceKey` is `{module:'dlna',planId,digest,operation,version,moduleVersion,
+ownerStamp,identityVersion}`.
+`version` is the Job/main config version; `moduleVersion` is the original DLNA
+module version. Each detached receipt seals the original ownerStamp
+(epoch/AuthVersion) and identityVersion at operation creation, scopes all recovery
+to that owner/session generation and preserves that scope across tab remounts.
+The central ledger must retain it.
+Do not infer owner from job display labels or allow a later owner to inherit it.
+
+Recovery receipts are exact closed `{module:'dlna',planId,digest,operation,name,
+version,moduleVersion,ownerStamp,identityVersion,resources,jobId,jobAt,state}`.
+`resources` contains only public immutable metadata. No execute key, complete
+review, config, source selections or approval expiry enters SessionWorkspace.
+`dlnaDetachedReceipt(review,originalContext)` seals these values before sending.
+`restoreDLNARecovery` rejects extra keys or old reusable-plan forms; a different
+ownerStamp is rejected by the component. Original identityVersion is retained even
+if the same owner's current identity-book version has since increased. Restore
+renders only a read-only evidence panel and original-receipt check, never an
+executable ApprovalReview. The current execution key lives only in the volatile
+execute closure and is discarded with that request; it is never emitted.
+
+`decodeDLNAJob(value,publicActor=false):Job|null` is exported for shared proof
+validation. For public state use `(value)=>decodeDLNAJob(value,true)` so actor must
+match `actor-` plus24 lowercase hex characters. The decoder permits only exact
+Job keys, `dlna.start`/`dlna.stop`, valid48hex IDs/64hex digest, a safe integer
+version, a real UTC calendar timestamp and the explicit status/code combinations.
+It returns null for extra fields, malformed actors or contradictory evidence.
+The central framework still must prove unique full tuple and owner scope; a valid
+unrelated typed Job cannot settle a receipt.
+
+The component uses existing `api`, authenticationTransaction, SessionReadGate,
+PreviewGate and shared ApprovalReview. It has no direct fetch, browser storage,
+new auth path, global CSS or replacement theme. Six existing locales are complete.
+Native inputs and existing surface/fields/actions classes inherit the four themes.
+Source updates do not silently rebase captured revisions.
+The media-category picker narrows the current authorized owned-file list using
+filename extensions only. It changes neither selection nor review, reads no
+additional data and does not verify content decoding or playback.
+Saved-share source details compare each already approved item ID, revision and
+SHA-256 with the current complete owned metadata view. An absent active row is
+not a deletion claim. An unavailable or stale catalog produces no comparison
+claim. Opening the details reads no content, sends no request and leaves
+publication and activation unchanged. Unknowns expose only
+check-original, never replay. Late queued callbacks cannot cross auth/route state.
+
+## 在电视或媒体播放器上按类型浏览
+
+新建媒体共享时，选择要共享的确切文件，再勾选「在播放设备上按类型分组」。
+预览会明确显示分组方式；确认开启后，播放设备在共享根目录看到有内容的 Audio、Video
+和 Photos 分类。可在各分类内浏览、排序和搜索，或从根目录跨分类搜索。未选中的文件
+不会出现。分类采用审批时确认的媒体类型，不扫磁盘、不改文件、不转码，也不会扩大访问范围。
+
+已有共享仍使用平铺清单。要修改已有共享，按原流程停止，加载配置后勾选或取消分组，
+重新预览并确认。Happy 重启后配置仍保留，但不会自行重新开放共享。
+
+## Verification and boundaries
+
+Owned loopback tests exercise real UDP discovery/alive/byebye; real HTTP device,
+SCPD, Browse/Search, Range/HEAD/errors; actual file streams above32 MiB in provider
+stress; cancellation/idle/budgets/concurrency; GENA callback servers; socket release;
+Gateway owned publication/share/stop/reopen locked; persistence-before/after failure;
+idempotency/revocation; and authenticated HTTP confirmation/Origin/Host/ACL.
+UI focused tests cover owned selection/review/confirm/stop, unknown check-only,
+queued stale auth, six locales/four theme props, strict public Job decoding and
+multiple unknown original receipts settling only one exact tuple. These are mounted
+Vue tests, not browser-pixel or actual assistive technology acceptance.
+
+Run the separate Linux stock-player check with
+`HAPPY_DLNA_STOCK_PLAYER=1 go test ./internal/server -run TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia -count=1`.
+A local control point discovers the owner-confirmed share through unicast SSDP, follows its
+ContentDirectory advertisement and browses Audio, Video and Photos. Installed FFmpeg
+independently decodes the advertised WAV, lossless H.264 MP4 and PNG, comparing all samples,
+frames and pixels with their original fixtures. The unselected file stays out of the catalog;
+after stop, fresh discovery and playback both fail. This is same-host loopback evidence,
+not real multicast or TV/mobile qualification. FFmpeg with libx264rgb is a verification
+dependency, not a Happy runtime dependency.
+
+No actual LAN multicast membership/send, real TV/phone/control-point playback,
+real network-interface replacement, non-Linux runtime or broad OS qualification
+was performed. Multicast mechanism code is tested only through safe loopback
+packet-info/source-interface sockets and intent-denial tests; it is not wire evidence
+for a real multicast route. IPv6 SSDP, TLS UPnP/SSDP, optional mutating actions,
+dynamic library updates, operator-defined nested folders, playlists, thumbnails and DLNA
+profile/certification are unsupported. HTTPS is rejected rather than downgraded. The stock-player
+test proves only the actual named formats and client used. These remaining qualifications
+prevent claiming the whole M21 complete.

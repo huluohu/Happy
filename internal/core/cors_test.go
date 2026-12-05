@@ -78,6 +78,7 @@ func TestCORSValidation(t *testing.T) {
 func TestCORSRealPreflightAndResponseBoundary(t *testing.T) {
 	var calls atomic.Int32
 	var connections atomic.Int32
+	probeClosed := make(chan struct{}, 1)
 	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -91,12 +92,29 @@ func TestCORSRealPreflightAndResponseBoundary(t *testing.T) {
 		if state == http.StateNew {
 			connections.Add(1)
 		}
+		if state == http.StateClosed {
+			select {
+			case probeClosed <- struct{}{}:
+			default:
+			}
+		}
 	}
 	up.Start()
 	defer up.Close()
 	g := openTest(t)
 	s := corsFields(t, Spec{Name: "cors", Kind: "http", Listen: freeAddress(t), Target: strings.TrimPrefix(up.URL, "http://"), Enabled: true}, corsPolicy())
 	applyShared(t, g, owner, s, "cors-create")
+	// Config preview intentionally makes a TCP reachability check, not an
+	// HTTP request. Dial+Close can return before the target has accepted it.
+	// Drain that exact pre-existing socket before judging the OPTIONS request.
+	select {
+	case <-probeClosed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected setup connection did not close")
+	}
+	if connections.Load() != 1 || calls.Load() != 0 {
+		t.Fatal("unexpected target traffic during setup", connections.Load(), calls.Load())
+	}
 	send := func(method string, headers http.Header) (*http.Response, string) {
 		t.Helper()
 		req, _ := http.NewRequest(method, "http://"+s.Listen+"/", nil)
@@ -114,7 +132,7 @@ func TestCORSRealPreflightAndResponseBoundary(t *testing.T) {
 	tcpBefore := connections.Load()
 	res, body := send("OPTIONS", p)
 	if res.StatusCode != 204 || body != "" || calls.Load() != before || connections.Load() != tcpBefore || res.Header.Get("Access-Control-Allow-Origin") != "https://reader.example" || res.Header.Get("Access-Control-Allow-Credentials") != "" || res.Header.Get("Access-Control-Max-Age") != "0" || res.Header.Get("Cache-Control") != "no-store" {
-		t.Error("invalid preflight", res.Status, res.Header, body, calls.Load())
+		t.Errorf("invalid preflight %v %v body=%q HTTP=%d→%d TCP=%d→%d", res.Status, res.Header, body, before, calls.Load(), tcpBefore, connections.Load())
 	}
 	for _, v := range []string{"Origin", "Access-Control-Request-Method", "Access-Control-Request-Headers"} {
 		if !strings.Contains(strings.ToLower(strings.Join(res.Header.Values("Vary"), ",")), strings.ToLower(v)) {

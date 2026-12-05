@@ -1,0 +1,186 @@
+import type { Locale } from "./preferences.ts";
+const en = {
+  serviceCommands:
+    "One authorized TCP/UDP service; review and confirmation are required.",
+  serviceUnavailable:
+    "No available service operation in the current authorized context.",
+  serviceUnchanged:
+    "The configuration already has the requested enabled state. No change was submitted.",
+  serviceDraft:
+    "Resolve the existing draft in the service editor before review.",
+  serviceRejected:
+    "This preview does not match the requested operation. No execution was authorized.",
+  serviceReverse: "Review reversal",
+  serviceProtectedRestore: "Reauthorize visitors to restore",
+  serviceStatusSelector: "Query an authorized service",
+  serviceStatusUnavailable: "No status is available for this service.",
+  serviceStatusEnabled: "Configured: enabled",
+  serviceStatusDisabled: "Configured: disabled",
+  serviceStatusScope: "Configuration snapshot, not a live connectivity check.",
+  storageChanged:
+    "Stored preferences changed in another page. Reload before reviewing; nothing was applied.",
+  storageUnreadable: "Stored preferences cannot be read. Nothing was applied.",
+  commands: "Supported commands (fill the input only)",
+  local: "Local assistant settings, not your account identity.",
+  review: "Review local preference change",
+  normalized: "The preview shows the final filtered, 32-character name.",
+  confirm: "Apply these local settings",
+  cancel: "Cancel review",
+  applied: "Applied and saved on this device.",
+  unsaved: "Applied in this page, but could not save on this device.",
+  storageUnverified:
+    "Could not verify that the change was saved. This page has not changed.",
+  stale: "This review is no longer current. Submit the command again.",
+};
+export const assistantOperationText: Record<Locale, typeof en> = {
+  en,
+  "zh-Hans": {
+    serviceCommands: "单个已授权TCP/UDP服务，仍须审阅并确认。",
+    serviceUnavailable: "当前授权上下文中没有可用的服务操作。",
+    serviceUnchanged: "配置已处于所要求的启停状态，未提交变更。",
+    serviceDraft: "请先在服务编辑器处理现有草稿，再审阅。",
+    serviceRejected: "预览与所要求的操作不符，未授权执行。",
+    serviceReverse: "审阅反向变更",
+    serviceProtectedRestore: "重新授权访客并恢复",
+    serviceStatusSelector: "查询已授权服务",
+    serviceStatusUnavailable: "无法查看该服务的状态。",
+    serviceStatusEnabled: "已配置：启用",
+    serviceStatusDisabled: "已配置：停用",
+    serviceStatusScope: "这是配置状态，不代表当前连通。",
+    storageChanged: "另一页面已更改本机偏好，请重新载入后审阅；未应用变更。",
+    storageUnreadable: "无法读取本机偏好，未应用变更。",
+    commands: "支持的指令（仅填入输入框）",
+    local: "仅修改本机助手偏好，不修改账户身份。",
+    review: "审阅本机偏好变更",
+    normalized: "预览显示过滤后、最多32个字符的最终名字。",
+    confirm: "应用这些本机设置",
+    cancel: "取消审阅",
+    applied: "已应用并保存到本机。",
+    unsaved: "本页已应用，但无法保存到本机。",
+    storageUnverified: "未能确认变更已保存，本页保持原样。",
+    stale: "此审阅已失效，请重新输入指令。",
+  },
+  "zh-Hant": {
+    serviceCommands: "單一已授權TCP/UDP服務，仍須審閱並確認。",
+    serviceUnavailable: "目前授權情境中沒有可用的服務操作。",
+    serviceUnchanged: "設定已處於要求的啟停狀態，未提交變更。",
+    serviceDraft: "請先在服務編輯器處理現有草稿，再審閱。",
+    serviceRejected: "預覽與要求的操作不符，未授權執行。",
+    serviceReverse: "審閱反向變更",
+    serviceProtectedRestore: "重新授權訪客並恢復",
+    serviceStatusSelector: "查詢已授權服務",
+    serviceStatusUnavailable: "無法查看該服務的狀態。",
+    serviceStatusEnabled: "已設定：啟用",
+    serviceStatusDisabled: "已設定：停用",
+    serviceStatusScope: "這是設定狀態，不代表目前連通。",
+    storageChanged: "另一頁面已更改本機偏好，請重新載入後審閱；未套用變更。",
+    storageUnreadable: "無法讀取本機偏好，未套用變更。",
+    commands: "支援的指令（僅填入輸入框）",
+    local: "僅修改本機助手偏好，不修改帳戶身分。",
+    review: "審閱本機偏好變更",
+    normalized: "預覽顯示過濾後、最多32個字元的最終名字。",
+    confirm: "套用這些本機設定",
+    cancel: "取消審閱",
+    applied: "已套用並儲存至本機。",
+    unsaved: "本頁已套用，但無法儲存至本機。",
+    storageUnverified: "未能確認變更已儲存，本頁維持原樣。",
+    stale: "此審閱已失效，請重新輸入指令。",
+  },
+  "lzh-Hant": {
+    serviceCommands: "單一已授權TCP/UDP服務，猶須審而確認。",
+    serviceUnavailable: "今之授權無可用服務之作。",
+    serviceUnchanged: "設定已如所命，未呈變更。",
+    serviceDraft: "先於服務編輯處置舊稿，再審。",
+    serviceRejected: "預覽不合所命，未授權施行。",
+    serviceReverse: "審其復原",
+    serviceProtectedRestore: "重授訪客而復",
+    serviceStatusSelector: "察已授權之服務",
+    serviceStatusUnavailable: "不得見此服務之態。",
+    serviceStatusEnabled: "所設：啟",
+    serviceStatusDisabled: "所設：停",
+    serviceStatusScope: "此乃設定之態，非測其通。",
+    storageChanged: "他頁已易本機偏好，請重載後審；未施此變。",
+    storageUnreadable: "未能讀本機偏好，未施此變。",
+    commands: "可用之令（唯填輸入欄）",
+    local: "唯易本機助手之偏好，不易帳戶身分。",
+    review: "審本機偏好之變",
+    normalized: "所示乃濾後之名，至多三十二字元。",
+    confirm: "施用此本機設定",
+    cancel: "止審",
+    applied: "已施用並存於本機。",
+    unsaved: "此頁已施用，未能存於本機。",
+    storageUnverified: "未能驗存此變，此頁仍舊。",
+    stale: "此審已失，請重下指令。",
+  },
+  fr: {
+    serviceCommands:
+      "Un service TCP/UDP autorisé ; vérification et confirmation requises.",
+    serviceUnavailable:
+      "Aucune opération de service disponible dans le contexte autorisé actuel.",
+    serviceUnchanged:
+      "La configuration correspond déjà à l’état demandé. Aucun changement soumis.",
+    serviceDraft:
+      "Traitez le brouillon existant dans l’éditeur de service avant la vérification.",
+    serviceRejected:
+      "Cet aperçu ne correspond pas à l’opération demandée. Aucune exécution autorisée.",
+    serviceReverse: "Vérifier le retour à l’état précédent",
+    serviceProtectedRestore: "Réautoriser les visiteurs pour rétablir",
+    serviceStatusSelector: "Consulter un service autorisé",
+    serviceStatusUnavailable: "État indisponible pour ce service.",
+    serviceStatusEnabled: "Configuré : activé",
+    serviceStatusDisabled: "Configuré : désactivé",
+    serviceStatusScope: "État configuré, sans test de connectivité.",
+    storageChanged:
+      "Les préférences enregistrées ont changé dans une autre page. Rechargez avant de vérifier ; rien n’a été appliqué.",
+    storageUnreadable:
+      "Impossible de lire les préférences enregistrées. Rien n’a été appliqué.",
+    commands: "Commandes disponibles (remplir le champ seulement)",
+    local:
+      "Préférences locales de l’assistant, sans modifier votre identité de compte.",
+    review: "Vérifier les préférences locales",
+    normalized: "L’aperçu montre le nom filtré final, limité à 32 caractères.",
+    confirm: "Appliquer ces préférences locales",
+    cancel: "Annuler la vérification",
+    applied: "Appliqué et enregistré sur cet appareil.",
+    unsaved: "Appliqué sur cette page, mais non enregistré sur cet appareil.",
+    storageUnverified:
+      "Impossible de vérifier l’enregistrement. Cette page reste inchangée.",
+    stale:
+      "Cette vérification n’est plus actuelle. Saisissez à nouveau la commande.",
+  },
+  eo: {
+    serviceCommands:
+      "Unu rajtigita TCP/UDP-servo; revizio kaj konfirmo necesas.",
+    serviceUnavailable:
+      "Neniu disponebla serva operacio en la nuna rajtigita kunteksto.",
+    serviceUnchanged:
+      "La agordo jam havas la petitan staton. Neniu ŝanĝo estis sendita.",
+    serviceDraft:
+      "Traktu la ekzistantan malneton en la servoredaktilo antaŭ revizio.",
+    serviceRejected:
+      "Ĉi tiu antaŭvido ne kongruas kun la petita operacio. Neniu plenumo rajtigita.",
+    serviceReverse: "Revizii revenon al la antaŭa stato",
+    serviceProtectedRestore: "Reaŭtorizi vizitantojn por restarigi",
+    serviceStatusSelector: "Kontroli rajtigitan servon",
+    serviceStatusUnavailable: "Statuso ne disponeblas por ĉi tiu servo.",
+    serviceStatusEnabled: "Agordita: ebligita",
+    serviceStatusDisabled: "Agordita: malebligita",
+    serviceStatusScope: "Agorda stato, ne aktuala konekteca testo.",
+    storageChanged:
+      "Konservitaj preferoj ŝanĝiĝis en alia paĝo. Reŝargu antaŭ revizio; nenio estis aplikita.",
+    storageUnreadable:
+      "La konservitaj preferoj ne legeblas. Nenio estis aplikita.",
+    commands: "Subtenataj komandoj (nur plenigi la kampon)",
+    local: "Lokaj agordoj de la asistanto, ne via konta identeco.",
+    review: "Reviziu la lokan preferŝanĝon",
+    normalized:
+      "La antaŭvido montras la filtritan finan nomon de maksimume 32 signoj.",
+    confirm: "Apliki ĉi tiujn lokajn agordojn",
+    cancel: "Nuligi revizion",
+    applied: "Aplikita kaj konservita sur ĉi tiu aparato.",
+    unsaved: "Aplikita en ĉi tiu paĝo, sed ne konservebla sur ĉi tiu aparato.",
+    storageUnverified:
+      "Ne eblis konfirmi la konservadon. Ĉi tiu paĝo restas senŝanĝa.",
+    stale: "Ĉi tiu revizio ne plu aktualas. Reenigu la komandon.",
+  },
+};

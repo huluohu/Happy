@@ -58,7 +58,7 @@ func parseLocalJournal(raw []byte) (localJournalPayload, error) {
 		return bad()
 	}
 	s, e := localDecodeState(p.Candidate)
-	if e != nil || (s.Schema != 3 && s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11) || s.Identity == nil || s.WriteBlocked {
+	if e != nil || (!enrolledStateSchema(s.Schema)) || s.Identity == nil || s.WriteBlocked {
 		return bad()
 	}
 	for _, svc := range s.Services {

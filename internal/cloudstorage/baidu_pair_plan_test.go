@@ -1,0 +1,107 @@
+package cloudstorage
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestBaiduPairPlanPreservesNamesAndLocalTrash(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	local := []baiduPairLocal{
+		{"kept.txt", sum, 1, false}, {"local-only.txt", sum, 1, false},
+		{"trash.txt", "", 0, true}, {"local-parent", "", 0, true},
+		{"Å.txt", sum, 1, false}, {"dup-local.txt", sum, 1, false}, {"DUP-LOCAL.txt", sum, 1, false},
+	}
+	remote := Catalog{Coverage: AuthorizedSubset, Entries: []Entry{
+		{Name: "KEPT.txt", Kind: KindBinary, Bytes: 2}, {Name: "remote-only.txt", Kind: KindBinary, Bytes: 3},
+		{Name: "TRASH.txt", Kind: KindBinary, Bytes: 4}, {Name: "local-parent", Kind: KindBinary, Bytes: 5},
+		{Name: "A\u030a.txt", Kind: KindBinary, Bytes: 6},
+		{Name: "rdup.txt", Kind: KindBinary, Bytes: 7}, {Name: "RDUP.txt", Kind: KindBinary, Bytes: 7},
+		{Name: "directory", Kind: KindFolder},
+	}}
+	x, err := planBaiduPair(local, remote)
+	if err != nil || len(x.upload) != 1 || x.upload[0].name != "local-only.txt" ||
+		len(x.imports) != 1 || x.imports[0].Name != "remote-only.txt" || x.kept != 4 {
+		t.Fatalf("incorrect directional/protected plan: %+v %v", x, err)
+	}
+	remote.Coverage = ""
+	if p, err := planBaiduPair(local, remote); err != ErrIncomplete || len(p.upload)+len(p.imports) != 0 {
+		t.Fatal("incomplete remote roster yielded work")
+	}
+	remote = Catalog{Coverage: AuthorizedSubset}
+	for _, name := range []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt"} {
+		local = append(local, baiduPairLocal{name, sum, 1, false})
+	}
+	if p, err := planBaiduPair(local, remote); err != ErrInvalid || len(p.upload)+len(p.imports) != 0 {
+		t.Fatal("oversized plan should not partially select work")
+	}
+}
+
+func TestBaiduPairReceiptPreservesVerifiedUploadAcrossPartialRun(t *testing.T) {
+	ctx := context.Background()
+	local := []baiduPairLocal{{"only-local.txt", strings.Repeat("a", 64), 1, false}}
+	remote := Catalog{Coverage: AuthorizedSubset, Entries: []Entry{{Name: "only-remote.txt", Kind: KindBinary, Bytes: 1}}}
+	p, err := planBaiduPair(local, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	countUpload, countImport, tryImport := 0, 0, 0
+	auth := func(context.Context) error { return nil }
+	upload := func(_ context.Context, f baiduPairLocal) (string, error) {
+		countUpload++
+		remote.Entries = append(remote.Entries, Entry{Name: f.name, Kind: KindBinary, Bytes: 1})
+		return "verified", nil
+	}
+	save := func(_ context.Context, f Entry) (string, error) {
+		tryImport++
+		if tryImport == 1 {
+			return "not-started", ErrBaiduGrant
+		}
+		countImport++
+		local = append(local, baiduPairLocal{f.Name, strings.Repeat("b", 64), 1, false})
+		return "verified", nil
+	}
+	receipt, err := runBaiduPair(ctx, p, auth, upload, save)
+	if err != ErrBaiduGrant || receipt.Uploaded != 1 || receipt.Imported != 0 || !slices.Equal(receipt.Steps, []baiduPairStep{{"only-local.txt", "upload", "verified"}, {"only-remote.txt", "import", "not-started"}}) {
+		t.Fatalf("partial outcome lost: %+v %v", receipt, err)
+	}
+	p, err = planBaiduPair(local, remote) // Fresh explicit attempt and fresh rosters.
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err = runBaiduPair(ctx, p, auth, upload, save)
+	if err != nil || receipt.Kept != 1 || receipt.Uploaded != 0 || receipt.Imported != 1 || countUpload != 1 || countImport != 1 {
+		t.Fatalf("known upload was repeated or import lost: %+v %v", receipt, err)
+	}
+}
+
+func TestBaiduPairUnknownOutboundStopsInboundAndKeepsVisibleCopy(t *testing.T) {
+	ctx := context.Background()
+	local := []baiduPairLocal{{"only-local.txt", strings.Repeat("a", 64), 1, false}}
+	remote := Catalog{Coverage: AuthorizedSubset, Entries: []Entry{{Name: "only-remote.txt", Kind: KindBinary, Bytes: 1}}}
+	p, err := planBaiduPair(local, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := runBaiduPair(ctx, p, func(context.Context) error { return nil },
+		func(context.Context, baiduPairLocal) (string, error) { return "unknown", ErrBaiduUploadUncertain },
+		func(context.Context, Entry) (string, error) {
+			t.Fatal("starting next direction after unknown write")
+			return "", nil
+		})
+	if err != ErrBaiduUploadUncertain || out.Uploaded != 0 || out.Imported != 0 ||
+		!slices.Equal(out.Steps, []baiduPairStep{{"only-local.txt", "upload", "unknown"}, {"only-remote.txt", "import", "not-started"}}) {
+		t.Fatalf("discarded uncertainty: %+v %v", out, err)
+	}
+	// Without a retained local trash marker, the surviving copy can return.
+	p, err = planBaiduPair(nil, remote)
+	if err != nil || len(p.imports) != 1 {
+		t.Fatal("missing name was not classified as fill")
+	}
+	p, err = planBaiduPair([]baiduPairLocal{{"only-remote.txt", "", 0, true}}, remote)
+	if err != nil || len(p.imports) != 0 || p.kept != 1 {
+		t.Fatal("known local removal was not protected")
+	}
+}

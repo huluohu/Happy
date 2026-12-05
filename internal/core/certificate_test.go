@@ -230,3 +230,54 @@ func FuzzCertificateInspection(f *testing.F) {
 		}
 	})
 }
+
+func TestCertificateRenewalWindowUsesLeafLifetime(t *testing.T) {
+	leaf, root, _, now := certificateFixture(t, false)
+	want := now.Add(20 * time.Second)
+	for _, tc := range []struct {
+		at    time.Time
+		state string
+	}{
+		{want.Add(-time.Nanosecond), "upcoming"}, {want, "due"},
+		{now.Add(time.Minute), "due"}, {now.Add(time.Minute + time.Nanosecond), "expired"},
+	} {
+		report, err := inspectPublicCertificates(append(append([]byte{}, leaf...), root...), "", tc.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Assert the wire shape without coupling this regression to Go's representation.
+		raw, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed struct {
+			RenewalWindow *struct {
+				StartsAt time.Time
+				Status   string
+			}
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		if parsed.RenewalWindow == nil || !parsed.RenewalWindow.StartsAt.Equal(want) || parsed.RenewalWindow.Status != tc.state {
+			t.Fatalf("at %v expected %v/%s; got %+v", tc.at, want, tc.state, parsed.RenewalWindow)
+		}
+	}
+	for _, data := range [][]byte{root, leaf} {
+		at := now
+		if bytes.Equal(data, leaf) {
+			at = now.Add(-2 * time.Minute)
+		}
+		report, err := inspectPublicCertificates(data, "", at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(raw, []byte("renewalWindow")) {
+			t.Fatal("ineligible reminder", string(raw))
+		}
+	}
+}

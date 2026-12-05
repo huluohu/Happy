@@ -1,0 +1,11 @@
+# Use with a verified fresh restore volume and a distinct Compose project.
+# The existing project and its original data volume must not be repointed.
+services:
+  happy:
+    build: !reset null
+    image: "${HAPPY_RESTORE_IMAGE:?set the verified local image ID}"
+    pull_policy: never
+volumes:
+  happy_data:
+    external: true
+    name: "${HAPPY_RESTORE_VOLUME:?set the verified restore volume name}"

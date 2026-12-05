@@ -1,0 +1,186 @@
+<script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from "vue";
+import { mcpOAuthCopy } from "./mcp-browser-oauth-locales";
+import {
+  checkMCPBrowserOAuth,
+  endMCPBrowserOAuth,
+  previewMCPBrowserOAuth,
+  startMCPBrowserOAuth,
+  type BrowserOAuthReview,
+  type ExternalIdentity,
+  type ExternalState,
+} from "./mcp-external-api";
+import { messages } from "./locales";
+import type { Locale } from "./preferences";
+
+const props = defineProps<{
+  locale: Locale;
+  identity: ExternalIdentity;
+  source: ExternalState;
+  blocked: boolean;
+}>();
+const emit = defineEmits<{ connected: [] }>();
+const strings = computed(() => mcpOAuthCopy[props.locale]);
+const common = computed(() => messages[props.locale]);
+const review = ref<BrowserOAuthReview | null>(null);
+const status = ref<
+  "idle" | "preview" | "waiting" | "ready" | "denied" | "expired" | "uncertain"
+>("idle");
+const link = ref("");
+const busy = ref(false);
+let pending: AbortController | null = null;
+function reset() {
+  pending?.abort();
+  pending = null;
+  busy.value = false;
+  review.value = null;
+  status.value = "idle";
+  link.value = "";
+}
+watch(
+  () => [
+    props.identity.owner,
+    props.identity.session,
+    props.source.endpoint,
+    props.source.scope,
+    props.source.issuer,
+  ],
+  reset,
+  { flush: "sync" },
+);
+onUnmounted(reset);
+async function run<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  publish: (value: T) => void,
+) {
+  if (pending || props.blocked) return;
+  const call = new AbortController();
+  pending = call;
+  busy.value = true;
+  try {
+    const r = await operation(call.signal);
+    if (pending === call && !props.blocked && !call.signal.aborted) publish(r);
+  } catch {
+    if (pending === call && !call.signal.aborted) {
+      status.value = "uncertain";
+      link.value = "";
+    }
+  } finally {
+    if (pending === call) {
+      pending = null;
+      busy.value = false;
+    }
+  }
+}
+function preview() {
+  void run(
+    (s) => previewMCPBrowserOAuth(props.source, props.identity, s),
+    (r) => {
+      review.value = r;
+      status.value = "preview";
+    },
+  );
+}
+function start() {
+  const r = review.value;
+  if (!r || status.value !== "preview") return;
+  void run(
+    (s) => startMCPBrowserOAuth(r, window.location.origin, props.identity, s),
+    (value) => {
+      link.value = value;
+      status.value = "waiting";
+    },
+  );
+}
+function check() {
+  void run(
+    (s) => checkMCPBrowserOAuth(props.identity, s),
+    (value) => {
+      status.value = value;
+      if (value !== "waiting") link.value = "";
+    },
+  );
+}
+function done(action: "finish" | "cancel") {
+  const r = review.value;
+  if (!r || (action === "finish" && status.value !== "ready")) return;
+  void run(
+    (s) => endMCPBrowserOAuth(action, r, props.identity, s),
+    () => {
+      reset();
+      if (action === "finish") emit("connected");
+    },
+  );
+}
+</script>
+
+<template>
+  <section aria-labelledby="mcp-oauth-title">
+    <h3 id="mcp-oauth-title">{{ strings[0] }}</h3>
+    <p v-if="busy" role="status">{{ common.pending }}</p>
+    <button
+      v-if="!review"
+      type="button"
+      :disabled="busy || blocked"
+      data-testid="external-mcp-oauth-preview"
+      @click="preview"
+    >
+      {{ strings[1] }}
+    </button>
+    <p v-if="review" class="technical-wrap">
+      <bdi>{{ review.issuer }}</bdi
+      ><br />
+      {{ strings[2] }}: <bdi>{{ review.scope }}</bdi>
+    </p>
+    <div v-if="review" class="actions">
+      <button
+        v-if="status === 'preview'"
+        type="button"
+        :disabled="busy || blocked"
+        data-testid="external-mcp-oauth-start"
+        @click="start"
+      >
+        {{ strings[3] }}
+      </button>
+      <a
+        v-if="status === 'waiting' && link && !busy && !blocked"
+        :href="link"
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="external-mcp-oauth-consent"
+        >{{ strings[4] }}</a
+      >
+      <button
+        v-if="status === 'waiting' || status === 'uncertain'"
+        type="button"
+        :disabled="busy || blocked"
+        data-testid="external-mcp-oauth-status"
+        @click="check"
+      >
+        {{ strings[5] }}
+      </button>
+      <button
+        v-if="status === 'ready'"
+        type="button"
+        :disabled="busy || blocked"
+        data-testid="external-mcp-oauth-finish"
+        @click="done('finish')"
+      >
+        {{ strings[6] }}
+      </button>
+      <button
+        type="button"
+        :disabled="busy || blocked"
+        data-testid="external-mcp-oauth-cancel"
+        @click="done('cancel')"
+      >
+        {{ strings[7] }}
+      </button>
+    </div>
+    <p v-if="status === 'waiting'">{{ strings[8] }}</p>
+    <p v-else-if="status === 'denied' || status === 'expired'" role="status">
+      {{ strings[9] }}
+    </p>
+    <p v-else-if="status === 'uncertain'" role="alert">{{ strings[10] }}</p>
+  </section>
+</template>

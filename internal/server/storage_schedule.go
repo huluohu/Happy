@@ -1,0 +1,669 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"happy.local/happy/internal/cloudstorage"
+	"happy.local/happy/internal/core"
+	fb "happy.local/happy/internal/filebrowser"
+	"happy.local/happy/internal/onedrive"
+)
+
+const storageScheduleInterval = 5 * time.Minute
+const storageScheduleLifetime = 30 * time.Minute
+const oneDrivePairSchedule = "onedrive-pair"
+const quarkPairSchedule = "quark-owned-pair"
+const quarkUploadSchedule = "quark-owned-outbound"
+const baiduUploadSchedule = "baidu-upload"
+const baiduPairSchedule = "baidu-pair"
+const reference115PairSchedule = "115-pair"
+const alipanPairSchedule = "alipan-pair"
+
+func storagePaired(provider string) bool {
+	return provider == oneDrivePairSchedule || provider == quarkPairSchedule || provider == baiduPairSchedule || provider == reference115PairSchedule || provider == alipanPairSchedule
+}
+
+type storageScheduleInput struct {
+	SourceFolder string           `json:"sourceFolder"`
+	Destination  cloudBatchTarget `json:"destination"`
+	Confirm      bool             `json:"confirm"`
+	Preset       string           `json:"-"`
+}
+
+type storageSchedulePairRow struct {
+	Name      string `json:"name"`
+	Direction string `json:"direction"`
+	State     string `json:"state"`
+}
+
+type storageScheduleStatus struct {
+	PairRows      []storageSchedulePairRow              `json:"pairRows,omitempty"`
+	Rows          []cloudstorage.QuarkOwnedUploadResult `json:"rows,omitempty"`
+	Active        bool                                  `json:"active"`
+	State         string                                `json:"state"`
+	Source        string                                `json:"source,omitempty"`
+	Target        string                                `json:"destination,omitempty"`
+	Rounds        int                                   `json:"rounds"`
+	Copied        int                                   `json:"copied"`
+	Uploaded      int                                   `json:"uploaded"`
+	Imported      int                                   `json:"imported"`
+	TotalUploaded int                                   `json:"totalUploaded"`
+	TotalImported int                                   `json:"totalImported"`
+	Kept          int                                   `json:"kept"`
+	Skipped       int                                   `json:"skipped"`
+	Next          *time.Time                            `json:"next,omitempty"`
+	WindowEnds    *time.Time                            `json:"windowEnds,omitempty"`
+}
+
+type scheduledAlipanBinder interface {
+	BindAlipanPairSchedule(context.Context, string, string) (*cloudstorage.AlipanPairSource, error)
+}
+type scheduled115Binder interface {
+	Bind115PairSchedule(string, string) (*cloudstorage.Reference115PairSource, error)
+}
+type scheduledPresetAccount interface {
+	Active() bool
+	PresetAccount(context.Context) (string, error)
+}
+
+type scheduledSourceBinding interface {
+	Context() context.Context
+	Name() string
+	Active() bool
+}
+type scheduledStorageSource interface {
+	scheduledSourceBinding
+	Guard(context.Context, func() bool) context.Context
+	List(context.Context) ([]cloudstorage.Entry, error)
+	Read(context.Context, cloudstorage.Entry) (cloudstorage.Download, error)
+}
+type scheduledBaiduBinder interface {
+	BindBaiduScheduledSource(string, string) (*cloudstorage.BaiduScheduledSource, error)
+}
+type scheduledBaiduUploadBinder interface {
+	BindBaiduScheduledUpload(string, string) (*cloudstorage.BaiduScheduledSource, error)
+}
+type storageScheduleJob struct {
+	provider    string
+	owner       core.Principal
+	source      scheduledSourceBinding
+	localParent string
+	localName   string           // bound display name; changed folders stop before transfer
+	target      cloudBatchTarget // exclusively used by the worker after admission
+	cancel      context.CancelFunc
+	done        chan struct{}
+	status      storageScheduleStatus // all access under storageScheduleMu
+}
+
+func (s *Server) storageScheduleAuthority(p core.Principal) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, active := range s.sessions {
+		if active.principal.Session == p.Session && p.Session != "" &&
+			active.principal.Actor == p.Actor && time.Now().Before(active.expires) {
+			i, e := s.gateway.CurrentIdentity(p)
+			return e == nil && i.Kind == "local-account" && i.Role == "owner" && !i.Scoped
+		}
+	}
+	return false
+}
+
+func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p core.Principal, provider string) {
+	if !s.requireTLS || r.TLS == nil || (provider == oneDrivePairSchedule && (s.oneDrive == nil || s.oneDriveUpload == nil)) || (provider == "onedrive" && s.oneDrive == nil) || ((provider == cloudstorage.QuarkOwnedProvider || provider == quarkUploadSchedule || provider == quarkPairSchedule) && s.regionalStorage[cloudstorage.QuarkOwnedProvider] == nil) || (provider == reference115PairSchedule && s.regionalStorage[cloudstorage.Reference115Provider] == nil) || (provider == alipanPairSchedule && s.regionalStorage["alipan-reference"] == nil) || ((provider == "baidu" || provider == baiduUploadSchedule || provider == baiduPairSchedule) && s.regionalStorage["baidu"] == nil) {
+		problem(w, 404, "cloud_storage_unavailable")
+		return
+	}
+	if r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.TransferEncoding) != 0 || r.Header.Get("Content-Encoding") != "" || len(r.Trailer) != 0 {
+		problem(w, 400, "invalid_input")
+		return
+	}
+	if len(r.Header.Values("X-Happy-Session")) != 1 || !s.trackedSessionMatches(r, p) {
+		problem(w, 401, "unauthorized")
+		return
+	}
+	if st := s.runningBuildAuthority(r, p); st != 200 {
+		problem(w, st, "cloud_storage_owner_required")
+		return
+	}
+	switch r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:] {
+	case "status":
+		if r.Method != "GET" || r.ContentLength != 0 {
+			problem(w, 405, "method")
+			return
+		}
+		s.storageScheduleMu.Lock()
+		state := storageScheduleStatus{State: "idle"}
+		if j := s.storageSchedule; j != nil && j.owner.Session == p.Session && j.provider == provider {
+			state = j.status
+		}
+		s.storageScheduleMu.Unlock()
+		write(w, 200, state)
+	case "stop":
+		if r.Method != "POST" {
+			problem(w, 405, "method")
+			return
+		}
+		var empty struct{}
+		if !decodeFrontendTLS(w, r, &empty) {
+			return
+		}
+		if !s.stopStorageSchedule(r.Context(), p.Session, provider) {
+			problem(w, 409, "cloud_storage_busy")
+			return
+		}
+		write(w, 200, map[string]bool{"stopped": true})
+	case "start":
+		s.storageScheduleMu.Lock()
+		closing := s.storageScheduleClosing
+		s.storageScheduleMu.Unlock()
+		if closing {
+			problem(w, 503, "cloud_storage_shutting_down")
+			return
+		}
+		if r.Method != "POST" {
+			problem(w, 405, "method")
+			return
+		}
+		var in storageScheduleInput
+		if provider == quarkUploadSchedule || provider == baiduUploadSchedule || storagePaired(provider) {
+			var out struct {
+				Remote  string           `json:"remoteFolder"`
+				Local   cloudBatchTarget `json:"localSource"`
+				Confirm bool             `json:"confirm"`
+				Preset  string           `json:"presetId,omitempty"`
+			}
+			if !decodeFrontendTLS(w, r, &out) {
+				return
+			}
+			in = storageScheduleInput{SourceFolder: out.Remote, Destination: out.Local, Confirm: out.Confirm, Preset: out.Preset}
+		} else if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		if (in.Preset != "" && ((provider != baiduPairSchedule && provider != reference115PairSchedule && provider != alipanPairSchedule) || len(in.Preset) > 64)) || !in.Confirm || !folderIDWire.MatchString(in.Destination.Parent) || in.Destination.Revision == 0 || in.Destination.Version == 0 || in.Destination.Generation == 0 {
+			problem(w, 400, "invalid_input")
+			return
+		}
+		if provider == reference115PairSchedule || provider == alipanPairSchedule {
+			// Serialize against replacement/forget so admission cannot use a stale
+			// saved choice or pass as an unsaved start during a save.
+			s.storagePairPresetMu.Lock()
+			defer s.storagePairPresetMu.Unlock()
+		}
+		if provider == alipanPairSchedule && in.Preset == "" {
+			existing, e := s.gateway.StoragePairPreset(r.Context(), p, core.PairPresetAlipan, core.BaiduPresetChange{Action: "read"})
+			if e != nil || existing != nil {
+				problem(w, 409, "alipan_preset_unavailable")
+				return
+			}
+		}
+		var source scheduledSourceBinding
+		var e error
+		if provider == cloudstorage.QuarkOwnedProvider || provider == quarkUploadSchedule || provider == quarkPairSchedule {
+			q, ok := s.regionalStorage[cloudstorage.QuarkOwnedProvider].(*cloudstorage.QuarkOwnedBrowser)
+			if !ok {
+				problem(w, 404, "cloud_storage_unavailable")
+				return
+			}
+			if provider == quarkPairSchedule {
+				source, e = q.BindQuarkOwnedPairSchedule(p.Session, in.SourceFolder)
+			} else if provider == quarkUploadSchedule {
+				source, e = q.BindQuarkOwnedOutbound(p.Session, in.SourceFolder)
+			} else {
+				source, e = q.BindQuarkOwnedSchedule(p.Session, in.SourceFolder)
+			}
+		} else if provider == alipanPairSchedule {
+			b, ok := s.regionalStorage["alipan-reference"].(scheduledAlipanBinder)
+			if !ok {
+				problem(w, 404, "cloud_storage_unavailable")
+				return
+			}
+			source, e = b.BindAlipanPairSchedule(r.Context(), p.Session, in.SourceFolder)
+		} else if provider == reference115PairSchedule {
+			b, ok := s.regionalStorage[cloudstorage.Reference115Provider].(scheduled115Binder)
+			if !ok {
+				problem(w, 404, "cloud_storage_unavailable")
+				return
+			}
+			source, e = b.Bind115PairSchedule(p.Session, in.SourceFolder)
+		} else if provider == baiduUploadSchedule || provider == baiduPairSchedule {
+			b, ok := s.regionalStorage["baidu"].(scheduledBaiduUploadBinder)
+			if !ok {
+				problem(w, 404, "cloud_storage_unavailable")
+				return
+			}
+			source, e = b.BindBaiduScheduledUpload(p.Session, in.SourceFolder)
+		} else if provider == "baidu" {
+			b, ok := s.regionalStorage["baidu"].(scheduledBaiduBinder)
+			if !ok {
+				problem(w, 404, "cloud_storage_unavailable")
+				return
+			}
+			source, e = b.BindBaiduScheduledSource(p.Session, in.SourceFolder)
+		} else if provider == oneDrivePairSchedule {
+			source, e = s.oneDriveUpload.BindScheduledPair(p.Actor, p.Session, in.SourceFolder)
+		} else {
+			source, e = s.oneDrive.BindScheduledSource(p.Actor, p.Session, in.SourceFolder)
+		}
+		if e != nil {
+			problem(w, 409, "cloud_storage_disconnected")
+			return
+		}
+		if in.Preset != "" || provider == reference115PairSchedule {
+			kind, failure, remote := core.PairPresetBaidu, "baidu_preset_unavailable", in.SourceFolder
+			if provider == reference115PairSchedule {
+				kind, failure = core.PairPresetReference115, "115_preset_unavailable"
+			} else if provider == alipanPairSchedule {
+				kind, failure, remote = core.PairPresetAlipan, "alipan_preset_unavailable", source.Name()
+			}
+			pinned, ok := source.(scheduledPresetAccount)
+			if !ok {
+				problem(w, 409, failure)
+				return
+			}
+			key, e := pinned.PresetAccount(r.Context())
+			if e != nil {
+				problem(w, 409, failure)
+				return
+			}
+			x, e := s.gateway.StoragePairPreset(r.Context(), p, kind, core.BaiduPresetChange{
+				Action: "verify", Expected: in.Preset, Remote: remote, Binding: key, Folder: in.Destination.Parent,
+				Revision: in.Destination.Revision, Version: in.Destination.Version, Generation: in.Destination.Generation,
+			})
+			if e != nil || (in.Preset != "" && x == nil) {
+				problem(w, 409, failure)
+				return
+			}
+		}
+		var dest, parent string
+		e = s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
+			f, e := loadCloudBatchTarget(v, a, in.Destination)
+			if e == nil {
+				dest, parent = f.Current.Name, f.Current.Parent
+			}
+			return e
+		})
+		if e != nil {
+			fileInitializationProblem(w, e)
+			return
+		}
+		if !source.Active() || s.runningBuildAuthority(r, p) != 200 || r.Context().Err() != nil {
+			problem(w, 409, "cloud_storage_disconnected")
+			return
+		}
+		s.storageScheduleMu.Lock()
+		if s.storageScheduleClosing {
+			s.storageScheduleMu.Unlock()
+			problem(w, 503, "cloud_storage_shutting_down")
+			return
+		}
+		if j := s.storageSchedule; j != nil {
+			select {
+			case <-j.done:
+			default:
+				s.storageScheduleMu.Unlock()
+				problem(w, 409, "cloud_storage_busy")
+				return
+			}
+		}
+		ends := time.Now().Add(storageScheduleLifetime)
+		if bounded, ok := source.(interface{ Deadline() time.Time }); ok && bounded.Deadline().Before(ends) {
+			ends = bounded.Deadline()
+		}
+		ctx, cancel := context.WithDeadline(source.Context(), ends)
+		from, into := source.Name(), dest
+		if provider == quarkUploadSchedule || provider == baiduUploadSchedule || storagePaired(provider) {
+			from, into = dest, source.Name()
+		}
+		j := &storageScheduleJob{provider: provider, owner: p, source: source, target: in.Destination, localName: dest, localParent: parent, cancel: cancel, done: make(chan struct{}),
+			status: storageScheduleStatus{Active: true, State: "waiting", Source: from, Target: into}}
+		if provider == alipanPairSchedule {
+			// Operator-facing upper bound for this explicit, non-renewing
+			// job. It is not a credential or an automatic restart time.
+			j.status.WindowEnds = &ends
+		}
+		s.storageSchedule = j
+		state := j.status
+		s.storageScheduleMu.Unlock()
+		go s.runStorageSchedule(ctx, j)
+		write(w, 200, state)
+	}
+}
+
+// DrainStorageSchedules closes admission, cancels the running round and waits
+// until the worker releases its storage references. It is safe to call again
+// if the first caller's deadline expires. A provider might still complete a
+// request already sent; the upload's existing durable record remains in force.
+func (s *Server) DrainStorageSchedules(ctx context.Context) error {
+	s.storageScheduleMu.Lock()
+	s.storageScheduleClosing = true
+	j := s.storageSchedule
+	if j == nil {
+		s.storageScheduleMu.Unlock()
+		return nil
+	}
+	j.cancel()
+	s.storageScheduleMu.Unlock()
+	select {
+	case <-j.done:
+		return nil
+	default:
+	}
+	select {
+	case <-j.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Server) stopStorageSchedule(ctx context.Context, session, provider string) bool {
+	s.storageScheduleMu.Lock()
+	j := s.storageSchedule
+	if j == nil || !j.status.Active || j.owner.Session != session || j.provider != provider {
+		s.storageScheduleMu.Unlock()
+		return true
+	}
+	j.cancel()
+	s.storageScheduleMu.Unlock()
+	select {
+	case <-j.done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) {
+	defer close(j.done)
+	defer j.cancel()
+	defer func() { s.storageScheduleMu.Lock(); j.source = nil; s.storageScheduleMu.Unlock() }()
+	set := func(state string, active bool, next *time.Time, result *storageScheduleStatus) {
+		s.storageScheduleMu.Lock()
+		defer s.storageScheduleMu.Unlock()
+		j.status.State, j.status.Active, j.status.Next = state, active, next
+		if result != nil {
+			// A drained, zero-effect Quark pair can expose pending rows
+			// without claiming that another round ran to completion.
+			if !((j.provider == quarkPairSchedule || j.provider == oneDrivePairSchedule) && state == "stopped" && result.Copied == 0 && result.Uploaded == 0 && result.Imported == 0) {
+				j.status.Rounds++
+			}
+			j.status.Rows = result.Rows
+			j.status.PairRows = result.PairRows
+			j.status.Copied, j.status.Kept, j.status.Skipped = result.Copied, result.Kept, result.Skipped
+			j.status.Uploaded, j.status.Imported = result.Uploaded, result.Imported
+			j.status.TotalUploaded += result.Uploaded
+			j.status.TotalImported += result.Imported
+		}
+	}
+	interval := storageScheduleInterval
+	if s.storageScheduleInterval > 0 {
+		interval = s.storageScheduleInterval
+	} // isolated tests only
+	for {
+		if ctx.Err() != nil || !j.source.Active() || !s.storageScheduleAuthority(j.owner) {
+			set("stopped", false, nil, nil)
+			return
+		}
+		set("scanning", true, nil, nil)
+		call, stop := context.WithTimeout(ctx, 2*time.Minute)
+		result, e := s.runStorageScheduleRound(call, j)
+		stop()
+		if errors.Is(e, cloudstorage.ErrBaiduGrant) || errors.Is(e, cloudstorage.Err115Expired) || (j.provider == oneDrivePairSchedule && errors.Is(e, onedrive.ErrProviderGrant)) {
+			if revoker, ok := j.source.(interface{ Revoke() }); ok {
+				revoker.Revoke()
+			}
+			set("auth-failed", false, nil, &result)
+			return
+		}
+		if errors.Is(e, cloudstorage.ErrAlipanPairScope) {
+			set("alipan-scope-stopped", false, nil, nil)
+			return
+		}
+		if errors.Is(e, cloudstorage.ErrQuarkScheduleRoster) {
+			set("check-remote-roster", false, nil, nil)
+			return
+		}
+		if errors.Is(e, onedrive.ErrPairRoster) {
+			set("check-remote-roster", false, nil, &result)
+			return
+		}
+		if errors.Is(e, onedrive.ErrPairPrior) {
+			set("check-prior", false, nil, &result)
+			return
+		}
+		if errors.Is(e, cloudstorage.ErrBaiduRosterChanged) {
+			set("check-remote-roster", false, nil, &result)
+			return
+		}
+		if errors.Is(e, cloudstorage.ErrQuarkPriorDiscrepancy) {
+			set("check-prior", false, nil, &result)
+			return
+		}
+		if errors.Is(e, cloudstorage.ErrQuarkOutboundUncertain) || errors.Is(e, cloudstorage.ErrBaiduScheduledWrite) {
+			set("check-remote", false, nil, &result)
+			return
+		}
+		if ctx.Err() != nil || !j.source.Active() || !s.storageScheduleAuthority(j.owner) {
+			// Keep verified changes from a partially committed round, but
+			// don't replace prior counts or invent a completed round when
+			// cancellation won before the first committed transfer.
+			var partial *storageScheduleStatus
+			if result.Copied > 0 || result.Uploaded > 0 || result.Imported > 0 || len(result.Rows) > 0 || len(result.PairRows) > 0 {
+				partial = &result
+			}
+			set("stopped", false, nil, partial)
+			return
+		}
+		if e != nil && storagePaired(j.provider) {
+			// Combined partial results are shown as such; nothing is replayed
+			// or repeated after a failed/uncertain step without a new start.
+			set("pair-stopped", false, nil, &result)
+			return
+		}
+		state, delay := "complete", interval
+		if e != nil {
+			var limited *onedrive.Throttled
+			var storage *fb.Error
+			switch {
+			case errors.As(e, &limited):
+				state, delay = "throttled", max(interval, limited.Delay)
+			case errors.Is(e, onedrive.ErrProviderGrant), errors.Is(e, onedrive.ErrDisconnected), errors.Is(e, cloudstorage.ErrScope):
+				set("stopped", false, nil, &result)
+				return
+			case errors.As(e, &storage) && storage.Code != "files_busy":
+				set("check-local", false, nil, &result)
+				return
+			case errors.Is(e, errStorageScheduleWrite), j.provider == baiduUploadSchedule && errors.Is(e, cloudstorage.ErrInvalid):
+				set("check-local", false, nil, &result)
+				return
+			default:
+				state = "incomplete"
+			}
+		}
+		next := time.Now().Add(delay)
+		if end, ok := ctx.Deadline(); ok && !next.Before(end) {
+			set(state, false, nil, &result)
+			return
+		}
+		set(state, true, &next, &result)
+		timer := time.NewTimer(delay)
+		// Poll local authority only, never Graph, while waiting. A signed-in
+		// owner can disconnect or revoke this exact management session.
+		check := time.NewTicker(time.Second)
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				break wait
+			case <-timer.C:
+				break wait
+			case <-check.C:
+				if !s.storageScheduleAuthority(j.owner) {
+					j.cancel()
+					break wait
+				}
+			}
+		}
+		check.Stop()
+		timer.Stop()
+	}
+}
+
+var errStorageScheduleWrite = errors.New("onedrive local import result needs checking")
+
+func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageScheduleJob) (out storageScheduleStatus, err error) {
+	if j.provider == oneDrivePairSchedule {
+		bound, ok := j.source.(*onedrive.ScheduledPair)
+		if !ok {
+			return out, cloudstorage.ErrScope
+		}
+		active := func() bool { return ctx.Err() == nil && s.storageScheduleAuthority(j.owner) }
+		work, e := s.buildBaiduPairWork(ctx, j.owner, cloudBatchTarget{Parent: j.target.Parent}, &baiduPairFolderBinding{j.localName, j.localParent}, active)
+		if e != nil {
+			return out, e
+		}
+		round, e := bound.Run(ctx, work)
+		out.Uploaded, out.Imported, out.Kept = round.Uploaded, round.Imported, round.Kept
+		for _, r := range round.Rows {
+			out.PairRows = append(out.PairRows, storageSchedulePairRow{r.Name, r.Direction, r.State})
+		}
+		return out, e
+	}
+	if storagePaired(j.provider) {
+		type pairSource interface {
+			RunPair(context.Context, cloudstorage.BaiduPairWork) (cloudstorage.BaiduPairView, error)
+		}
+		bound, ok := j.source.(pairSource)
+		if !ok {
+			return out, cloudstorage.ErrScope
+		}
+		active := func() bool { return ctx.Err() == nil && s.storageScheduleAuthority(j.owner) }
+		work, e := s.buildBaiduPairWork(ctx, j.owner, cloudBatchTarget{Parent: j.target.Parent}, &baiduPairFolderBinding{j.localName, j.localParent}, active)
+		if e != nil {
+			return out, e
+		}
+		result, e := bound.RunPair(ctx, work)
+		out.Uploaded, out.Imported, out.Kept = result.Uploaded, result.Imported, result.Kept
+		if j.provider == quarkPairSchedule {
+			for _, step := range result.Steps {
+				out.PairRows = append(out.PairRows, storageSchedulePairRow{step.Name, step.Direction, step.State})
+			}
+		}
+		return out, e
+	}
+
+	if j.provider == quarkUploadSchedule {
+		return s.runQuarkOwnedOutbound(ctx, j)
+	}
+	if j.provider == baiduUploadSchedule {
+		return s.runBaiduScheduledUploadRound(ctx, j)
+	}
+	readSource, ok := j.source.(scheduledStorageSource)
+	if !ok {
+		return out, cloudstorage.ErrScope
+	}
+	current := func() bool { return ctx.Err() == nil && j.source.Active() && s.storageScheduleAuthority(j.owner) }
+	if !current() {
+		return out, cloudstorage.ErrScope
+	}
+	existing := map[string]bool{}
+	record := func(f fb.FolderListing) {
+		for _, row := range f.Items {
+			existing[fb.NameKey(row.Name)] = true
+		}
+		for _, row := range f.Trash {
+			existing[fb.NameKey(row.Name)] = true
+		}
+		for _, row := range f.Children {
+			existing[fb.NameKey(row.Name)] = true
+		}
+	}
+	e := s.gateway.WithEnrolledFolderMedia(ctx, j.owner, func(v *fb.FolderMedia, a fb.Access) error {
+		f, e := loadCloudBatchTarget(v, a, j.target)
+		if e == nil {
+			record(f)
+		}
+		return e
+	})
+	if e != nil {
+		return out, e
+	}
+	if !current() {
+		return out, cloudstorage.ErrScope
+	}
+	guarded := readSource.Guard(ctx, func() bool { return s.storageScheduleAuthority(j.owner) })
+	rows, e := readSource.List(guarded)
+	if e != nil {
+		return out, e
+	}
+	present := map[string]int{}
+	for _, row := range rows {
+		present[fb.NameKey(row.Name)]++
+	}
+	files := make([]cloudstorage.Download, 0, 8)
+	defer func() {
+		for _, f := range files {
+			clear(f.Data)
+		}
+	}()
+	var size int64
+	for _, row := range rows {
+		key := fb.NameKey(row.Name)
+		if row.Kind == cloudstorage.KindFolder {
+			continue
+		}
+		if existing[key] {
+			out.Kept++
+			continue
+		}
+		if present[key] != 1 || fb.ValidateName(row.Name) != nil || row.Kind != cloudstorage.KindBinary || row.Bytes < 0 || row.Bytes > 16<<20 || len(files) >= 8 || size+row.Bytes > 32<<20 {
+			out.Skipped++
+			continue
+		}
+		if !current() {
+			return out, cloudstorage.ErrScope
+		}
+		f, e := readSource.Read(guarded, row)
+		if e != nil {
+			return out, e
+		}
+		files = append(files, f)
+		size += row.Bytes
+	}
+	if len(files) == 0 {
+		return out, nil
+	}
+	if !current() {
+		return out, cloudstorage.ErrScope
+	}
+	e = s.gateway.WithEnrolledFolderMedia(ctx, j.owner, func(v *fb.FolderMedia, a fb.Access) error {
+		if _, e := loadCloudBatchTarget(v, a, j.target); e != nil {
+			return e
+		}
+		for _, f := range files {
+			// The media authenticates every mutation, not just its initial open.
+			if !current() {
+				return cloudstorage.ErrScope
+			}
+			item, e := v.Upload(a, fb.FolderUploadRequest{Parent: j.target.Parent, ParentRevision: j.target.Revision, Name: f.Entry.Name, Version: j.target.Version, Generation: j.target.Generation}, f.Data)
+			if e != nil || item.SHA256 != f.SHA256 {
+				return errStorageScheduleWrite
+			}
+			out.Copied++
+			after, e := v.List(a, j.target.Parent)
+			if e != nil {
+				return errStorageScheduleWrite
+			}
+			j.target.Revision, j.target.Version, j.target.Generation = after.Current.Revision, after.Version, after.Generation
+		}
+		return nil
+	})
+	if e != nil && out.Copied > 0 && !errors.Is(e, cloudstorage.ErrScope) {
+		return out, errStorageScheduleWrite
+	}
+	return out, e
+}

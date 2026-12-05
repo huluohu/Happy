@@ -32,11 +32,12 @@ func (w *accessResponse) Write(b []byte) (int, error) {
 	}
 	return w.ResponseWriter.Write(b)
 }
-func (w *accessResponse) Flush() {
+func (w *accessResponse) Flush() { _ = w.FlushError() }
+func (w *accessResponse) FlushError() error {
 	if w.status == 0 {
 		w.WriteHeader(200)
 	}
-	http.NewResponseController(w.ResponseWriter).Flush()
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 func (w *accessResponse) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	c, b, e := http.NewResponseController(w.ResponseWriter).Hijack()

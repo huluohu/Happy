@@ -6,6 +6,8 @@ Only genuine first initialization remains available through the procedure below.
 
 ## First initialization
 
+Before initialization, use [the offline password policy check](password-policy.md#check-a-policy-before-first-initialization) to verify the selected policy file without opening the account store.
+
 Use the OS owner of an existing private0700 directory,0600 regular single-link files and safe ancestry/ACLs. Stop Happy before taking the exclusive store lock. A controlling terminal and exact single-use plan confirmation are required. This is first enrollment, not a forgotten-password authority. Only absent or valid non-enrolled schema2 source with no enrolled marker/pending journal or running/unknown jobs qualifies; schema1, enrolled/corrupt/fenced state cannot initialize. Full malicious same-UID state/binary/memory replacement or deletion resistance is not claimed; filesystem custody does not prove past history after destruction of all evidence.
 
 Prepare exactly username, displayName, newPassword, confirmPassword strings in an explicitly chosen private JSON file, with an explicit local password policy. Do not put secrets in argv, environment, URLs, logs or screenshots. Input bound8KiB, strict Unicode/duplicate/type/field validation; passwords use existing Argon2id/NFC/admission policy. No real user enrollment is performed by development fixtures.
@@ -13,6 +15,14 @@ Prepare exactly username, displayName, newPassword, confirmPassword strings in a
     happy -data DATADIR -identity-action initialize -identity-input INPUTJSON -password-policy POLICYJSON
 
 Review the public plan and type its exact ID in the controlling terminal. Three-minute absolute expiry, one use, cancellation and source-change fences apply. Enabled service configurations remain but are disabled; re-enabling requires normal approval. No management/service listeners or bootstrap token are started/created by this CLI.
+
+## Linux ACL capability evidence
+
+Linux still requires both POSIX ACL attributes to be absent on each held descriptor. The existing ENODATA path is unchanged. Only actual tmpfs descriptors with both attributes returning exactly EOPNOTSUPP may instead use a fresh, bounded proof from the running kernel's built-in configuration that tmpfs POSIX ACL support is compiled out. Positive attributes, mixed errors and other filesystems never receive this exception.
+
+The proof requires genuine proc-root identity, a same-mount restricted open of fixed `/proc/config.gz`, complete descriptor-bound statx mount identity, and a complete single gzip stream. It requires unique built-in IKCONFIG, IKCONFIG_PROC, TMPFS and TMPFS_XATTR and explicit disabled TMPFS_POSIX_ACL. Missing facilities, denied syscalls, unavailable configuration or any incomplete/ambiguous evidence retain the previous refusal. No override or cached source acceptance exists. Each observation still opens and validates the real proc/config descriptors, fully reads the bounded compressed bytes, and revalidates both held descriptors. Only the pure strict parse result may be reused, through one private detached key matched by exact equality of the complete freshly read bytes; read errors, oversized or changed input never borrow a prior success. This trusts the conforming running kernel and privileged host administrator, not a version string or remote attestation. All ownership, modes, links, pathname/descriptor identity, lock, approval, terminal and journal checks remain required.
+
+This compatibility is not native qualification of arbitrary kernels, per-file bind-overmount attacks, Docker runtime delivery or acceptance of the original CLI initialization lifecycle. Those remain separate verification gates. Recovery and resume remain unavailable.
 
 ## Interrupted outcome and diagnostics
 

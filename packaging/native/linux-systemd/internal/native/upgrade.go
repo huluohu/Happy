@@ -1,0 +1,220 @@
+package native
+
+import (
+	"context"
+	"errors"
+	"path"
+)
+
+func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outcome, err error) {
+	out = outcome("upgrade", "refused", "")
+	defer func() { markPartial(&out, &err) }()
+	if b == nil {
+		return out, errors.New("verified_bundle_required")
+	}
+	if e := b.ValidateIdentity(); e != nil {
+		return out, e
+	}
+	c, s, receipt, _, old, e := openEstablished(ctx, h)
+	if e != nil {
+		return out, e
+	}
+	defer closeOperation(c, &out, &err)
+	if e = CheckUpgradeRelation(old.Manifest, b); e != nil {
+		return out, e
+	}
+	next := bundleRelease(b)
+	if releaseIdentity(next) == releaseIdentity(old) {
+		out.Status = "already_installed"
+		out.BootEnabled = s.Unit.UnitFileState == "enabled"
+		return out, nil
+	}
+	unit, e := RenderUnit(next, receipt.Owner)
+	if e != nil {
+		return out, e
+	}
+	tx, e := newTransaction("upgrade", receipt, s)
+	if e != nil {
+		return out, e
+	}
+	tx.NewRelease = releaseIdentity(next)
+	tx.NewUnitSHA256 = digest(unit)
+	if e = writeRecord(c, "transaction.json", tx); e != nil {
+		return out, e
+	}
+	out = transactionOutcome("upgrade", tx)
+	out.BootEnabled = s.Unit.UnitFileState == "enabled"
+	staged, e := c.Stage(b)
+	if e != nil {
+		return out, e
+	}
+	if releaseIdentity(staged) != tx.NewRelease {
+		return out, errors.New("staged_release_mismatch")
+	}
+	tx.Phase = "quiesce_intent"
+	if e = writeRecord(c, "transaction.json", tx); e != nil {
+		return out, e
+	}
+	if e = setGate(c, &tx, receipt.InstallID, s.BootID, "blocked"); e != nil {
+		return out, e
+	}
+	if s.Unit.UnitFileState == "enabled" {
+		if _, e = h.Manager(ctx, ManagerDisable); e != nil {
+			return out, e
+		}
+	}
+	current, e := h.Observe(ctx)
+	if e != nil {
+		return out, uncertainOutcome(e)
+	}
+	out.BootEnabled = current.Unit.UnitFileState == "enabled"
+	if e = validateOwnedUnit(current.Unit); e != nil {
+		return out, e
+	}
+	if current.Unit.UnitFileState != "disabled" {
+		return out, errors.New("maintenance_not_disabled")
+	}
+	if e = validateStoppedObservation(current); e != nil {
+		if current.Unit.Job != "" {
+			return out, errors.New("manager_job_pending")
+		}
+		if _, e = h.Manager(ctx, ManagerStop); e != nil {
+			return out, e
+		}
+	}
+	lease, current, e := lockStopped(ctx, h, c)
+	if e != nil {
+		return out, e
+	}
+	defer func() { err = errors.Join(err, uncertainOutcome(lease.Close())) }()
+	inv, e := c.InventoryData()
+	if e != nil {
+		return out, e
+	}
+	tx.Phase = "stopped"
+	tx.StoppedInventorySHA256 = inv.SHA256
+	// Preserve the whole-tree proof before either read-only product inspection.
+	if e = writeRecord(c, "transaction.json", tx); e != nil {
+		return out, e
+	}
+	for _, r := range []Release{old, next} {
+		inspected, e := h.InspectAsService(ctx, r, tx.Owner)
+		if e != nil {
+			return out, e
+		}
+		if e = AdmitInspection(inspected, UpgradeAdmission); e != nil {
+			if errors.Is(e, errUpgradeUnresolvedJobs) {
+				out.Code = "upgrade_unresolved_jobs"
+			}
+			return out, e
+		}
+	}
+	backup, e := c.Backup(tx.ID, inv)
+	if e != nil {
+		return out, e
+	}
+	tx.BackupReceipt = path.Join("backups", backup.ID, "verified.json")
+	tx.Phase = "backup_verified"
+	if e = writeRecord(c, "transaction.json", tx); e != nil {
+		return out, e
+	}
+	tx.SelectedRelease = tx.NewRelease
+	tx.Phase = "selection_intent"
+	if e = writeRecord(c, "transaction.json", tx); e != nil {
+		return out, e
+	}
+	if e = c.InstallUnit(unit); e != nil {
+		return out, e
+	}
+	if _, e = h.Manager(ctx, ManagerReload); e != nil {
+		return out, e
+	}
+	current, e = h.Observe(ctx)
+	if e != nil {
+		return out, uncertainOutcome(e)
+	}
+	if e = validateStoppedObservation(current); e != nil {
+		return out, e
+	}
+	if e = validateOwnedUnit(current.Unit); e != nil {
+		return out, e
+	}
+	if current.Unit.UnitFileState != "disabled" {
+		return out, errors.New("selected_unit_enabled")
+	}
+	if e = verifySelectedUnit(c, next, tx.Owner, tx.NewUnitSHA256); e != nil {
+		return out, e
+	}
+	receipt.Release = tx.NewRelease
+	receipt.UnitSHA256 = tx.NewUnitSHA256
+	if e = writeRecord(c, "receipt.json", receipt); e != nil {
+		return out, e
+	}
+	if e = setGate(c, &tx, receipt.InstallID, current.BootID, "selected"); e != nil {
+		return out, e
+	}
+	tx.Phase = "selected"
+	if e = writeRecord(c, "transaction.json", tx); e != nil {
+		return out, e
+	}
+	if !tx.DesiredRunning {
+		if tx.DesiredBoot {
+			tx.Phase = "boot_restore_pending"
+			if e = writeRecord(c, "transaction.json", tx); e != nil {
+				return out, e
+			}
+			out.Status = "boot_restore_pending"
+			out.Code = "explicit_start_or_leave_stopped_required"
+			out.AllowedActions = []SettlementAction{StartSelected, LeaveStopped}
+			return out, nil
+		}
+		if e = finishTransaction(c, &tx, "installed_stopped"); e != nil {
+			return out, e
+		}
+		return completedOutcome("upgrade", tx, false), nil
+	}
+	if e = recordAttempt(&tx, StartSelected, "start"); e != nil {
+		return out, e
+	}
+	if e = authorizeAndStart(ctx, h, c, &tx, receipt.InstallID, next, current.BootID, lease); e != nil {
+		return out, e
+	}
+	return completedOutcome("upgrade", tx, tx.DesiredBoot), nil
+}
+
+func preflightUpgrade(ctx context.Context, h ControllerHost, req InstallRequest) (Outcome, error) {
+	out := outcome("preflight", "refused", "")
+	if h == nil {
+		return out, ErrUnavailable
+	}
+	if req.Bundle == nil {
+		return out, errors.New("verified_bundle_required")
+	}
+	if e := req.Bundle.ValidateIdentity(); e != nil {
+		return out, e
+	}
+	_, o, e := observeOwned(ctx, h)
+	if e != nil {
+		return out, e
+	}
+	if req.ServiceUser != "" && req.ServiceUser != o.Name {
+		return out, errors.New("service_user_mismatch")
+	}
+	v, e := h.ReadOwned(ctx, ProductionPaths(), o)
+	if e != nil {
+		return out, e
+	}
+	if e = noPending(v); e != nil {
+		return out, e
+	}
+	_, _, old, e := established(v, o)
+	if e != nil {
+		return out, e
+	}
+	if e = CheckUpgradeRelation(old.Manifest, req.Bundle); e != nil {
+		return out, e
+	}
+	out.Status = "preflight_passed"
+	out.Code = "cold_inspection_still_required"
+	return out, nil
+}

@@ -16,15 +16,17 @@ import (
 )
 
 type httpRoute struct {
-	owner      *sharedHTTPListener
-	generation uint64
-	frontend   *frontendTLSRuntime
-	spec       Spec
-	forward    *forward
-	allow      func(net.Addr) bool
+	owner          *sharedHTTPListener
+	generation     uint64
+	returnRevision uint64
+	frontend       *frontendTLSRuntime
+	spec           Spec
+	forward        *forward
+	allow          func(net.Addr) bool
 }
 type sharedHTTPListener struct {
 	routeGeneration atomic.Uint64
+	returnRevision  uint64 // guarded by mu; independent of transfer generation
 	mu              sync.RWMutex
 	listener        net.Listener
 	server          *http.Server
@@ -60,6 +62,7 @@ func newSharedHTTPListener(address string, budget chan struct{}, configurations 
 	h := &sharedHTTPListener{refs: map[*forward]bool{}}
 	h.listener = &cappedListener{Listener: l, allow: h.admit, local: make(chan struct{}, 64), global: budget}
 	h.server = &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}
+	configureHTTPTransferConnections(h.server)
 	if len(configurations) == 1 {
 		h.server.TLSConfig = configurations[0].Clone()
 		h.server.TLSConfig.NextProtos = []string{"http/1.1"}
@@ -97,6 +100,9 @@ func (h *sharedHTTPListener) publish(routes []httpRoute) {
 	})
 	h.mu.Lock()
 	changed := wildcardRouteScopeChanged(h.routes, routes)
+	if !sameHTTPReturnRoutes(h.routes, routes) {
+		h.returnRevision++
+	}
 	oldForwards := map[*forward]bool{}
 	if changed {
 		h.routeGeneration.Add(1)
@@ -109,6 +115,7 @@ func (h *sharedHTTPListener) publish(routes []httpRoute) {
 	for index := range routes {
 		routes[index].owner = h
 		routes[index].generation = h.routeGeneration.Load()
+		routes[index].returnRevision = h.returnRevision
 	}
 	h.routes = routes
 	start := !h.started && !h.closed && len(h.refs) > 0
@@ -215,6 +222,21 @@ func (h *sharedHTTPListener) failRuntime(expected *frontendTLSRuntime) {
 	}
 }
 func (h *sharedHTTPListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.RLock()
+	protected := false
+	for _, entry := range h.routes {
+		if entry.spec.HTTPAuth != nil {
+			protected = true
+			break
+		}
+	}
+	h.mu.RUnlock()
+	reserved, ambiguous := businessEndpointPath(r)
+	if protected || reserved {
+		w = businessAuthWriter{w}
+		authCache(w.Header())
+	}
+
 	if current := h.frontendTLS.Load(); current != nil && !current.live(time.Now()) {
 		go h.failRuntime(current)
 		http.Error(w, "frontend_tls_locked", 503)
@@ -242,6 +264,10 @@ func (h *sharedHTTPListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "tls_host_not_matched", 421)
 			return
 		}
+		if active := h.frontendTLS.Load(); active != nil && active.native != nil && !active.native.activeHost(host, time.Now()) {
+			http.Error(w, "frontend_acme_host_unavailable", 503)
+			return
+		}
 	}
 
 	h.mu.RLock()
@@ -252,67 +278,20 @@ func (h *sharedHTTPListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rule_unavailable", 503)
 		return
 	}
-	// A single active rule retains its existing validation/status/diagnostic
-	// contract. Multi-rule rejects without one selected owner are not attributed
-	// to an arbitrary sibling.
-	if len(routes) == 1 && routes[0].spec.Enabled && routes[0].forward != nil {
-		entry := routes[0]
-		entry.frontend = h.frontendTLS.Load()
-		serveHTTPRule(w, r, entry)
+	if ambiguous {
+		http.Error(w, "invalid_business_auth_path", 400)
 		return
 	}
-	if r.Method == http.MethodConnect {
-		for _, entry := range routes {
-			if authorityPatternRank(r.Host, httpRouteAuthority(entry.spec)) > 0 && httpAction(entry.spec) == "redirect" {
-				w.Header().Set("Allow", "GET, HEAD")
-				break
-			}
+	entry, code, status, allow := selectSharedHTTPRoute(routes, r)
+	if status != 0 {
+		if allow != "" {
+			w.Header().Set("Allow", allow)
 		}
-		http.Error(w, "connect_unavailable", 405)
+		http.Error(w, code, status)
 		return
 	}
-	if r.URL.IsAbs() || r.URL.Opaque != "" {
-		http.Error(w, "invalid_proxy_request", 400)
-		return
-	}
-	rank := 0
-	for _, entry := range routes {
-		if score := authorityPatternRank(r.Host, httpRouteAuthority(entry.spec)); score > rank {
-			rank = score
-		}
-	}
-	known, strict := false, false
-	for _, entry := range routes {
-		if rank > 0 && authorityPatternRank(r.Host, httpRouteAuthority(entry.spec)) == rank {
-			known = true
-			if httpRoutePrefix(entry.spec) != "/" {
-				strict = true
-			}
-		}
-	}
-	if !known {
-		http.Error(w, "host_not_matched", 421)
-		return
-	}
-	if strict {
-		if _, status := proxyPath(r.URL, "/", false); status != 0 {
-			http.Error(w, "invalid_proxy_path", 400)
-			return
-		}
-	}
-	for _, entry := range routes {
-		if rank == 0 || authorityPatternRank(r.Host, httpRouteAuthority(entry.spec)) != rank {
-			continue
-		}
-		prefix := httpRoutePrefix(entry.spec)
-		if prefix != "/" && r.URL.Path != prefix && !strings.HasPrefix(r.URL.Path, prefix+"/") {
-			continue
-		}
-		entry.frontend = h.frontendTLS.Load()
-		serveHTTPRule(w, r, entry)
-		return
-	}
-	http.Error(w, "path_not_matched", 404)
+	entry.frontend = h.frontendTLS.Load()
+	serveHTTPRule(w, r, entry)
 }
 
 func serveHTTPRule(w http.ResponseWriter, r *http.Request, entry httpRoute) {
@@ -336,6 +315,11 @@ func serveHTTPRuleInner(w http.ResponseWriter, r *http.Request, entry httpRoute)
 		http.Error(w, "rule_unavailable", 503)
 		return
 	}
+	if reservedAuthPath(r.URL.Path) && entry.spec.HTTPAuth == nil {
+		authCache(w.Header())
+		http.NotFound(w, r)
+		return
+	}
 	ctx, done, ok := f.beginSharedRequest(r.Context())
 	if !ok {
 		http.Error(w, "rule_unavailable", 503)
@@ -345,6 +329,15 @@ func serveHTTPRuleInner(w http.ResponseWriter, r *http.Request, entry httpRoute)
 	if entry.owner != nil && entry.generation != entry.owner.routeGeneration.Load() {
 		http.Error(w, "rule_unavailable", 503)
 		return
+	}
+	if h := entry.owner; h != nil {
+		h.mu.RLock()
+		if !h.closed && entry.returnRevision == h.returnRevision && entry.frontend != nil && entry.frontend == h.frontendTLS.Load() && entry.frontend.live(time.Now()) {
+			ctx = context.WithValue(ctx, businessReturnScopeKey{}, businessReturnScope{
+				listener: h, forward: f, frontend: entry.frontend, revision: entry.returnRevision,
+			})
+		}
+		h.mu.RUnlock()
 	}
 	if serveFrontendPlaintext(w, r.WithContext(ctx), entry, entry.frontend) {
 		return
@@ -372,7 +365,7 @@ func (g *Gateway) prepareForward(s Spec, approvedDNS ...bool) (*forward, error) 
 		return nil, fail("backend_dns_invalid")
 	}
 	var dnsFence *backendDNSFence
-	if s.BackendDNS != nil {
+	if hasBackendAuthority(s) {
 		if len(approvedDNS) == 1 && approvedDNS[0] {
 			if g.backendDNSFences == nil {
 				g.backendDNSFences = map[string]*backendDNSFence{}
@@ -383,15 +376,32 @@ func (g *Gateway) prepareForward(s Spec, approvedDNS ...bool) (*forward, error) 
 		}
 		dnsFence = g.backendDNSFenceLocked(s.Name)
 	}
-	if _, exists := g.frontendPolicyLocked(s.Listen); exists && serviceKind(s) != "http" {
+	if s.Kind == "grpc" {
+		return g.prepareGRPCForwardLocked(s)
+	}
+	if _, exists := g.frontendPolicyLocked(s.Listen); exists && !isHTTPService(s) {
 		return nil, fail("frontend_tls_protocol_conflict")
 	}
-	if serviceKind(s) != "http" {
+	if !isHTTPService(s) {
 		f, e := newForward(s, g.connectionBudget, filepath.Join(filepath.Dir(g.path), "sites"))
 		if e == nil && f.server != nil && g.accessLogs != nil {
 			f.server.Handler = g.accessLogs.wrap(s.Name, f.server.Handler)
 		}
 		return f, e
+	}
+	var site *siteSnapshot
+	if s.Kind == "static" {
+		var e error
+		site, e = loadSite(filepath.Join(filepath.Dir(g.path), "sites"), s.Site)
+		if e != nil {
+			return nil, e
+		}
+		if site.digest != s.SiteDigest {
+			return nil, fail("site_changed")
+		}
+		if e = validateStaticPolicySnapshot(site, s.StaticPolicy); e != nil {
+			return nil, e
+		}
 	}
 	if g.httpListeners == nil {
 		g.httpListeners = map[string]*sharedHTTPListener{}
@@ -410,11 +420,21 @@ func (g *Gateway) prepareForward(s Spec, approvedDNS ...bool) (*forward, error) 
 		}
 		g.httpListeners[s.Listen] = h
 	}
-	f := &forward{backendDNSFence: dnsFence, accessLogs: g.accessLogs, shared: h, spec: copySpec(s), target: s.Target, kind: "http", tunnels: map[*websocketTunnel]bool{}, conns: map[net.Conn]bool{}}
+	f := &forward{backendDNSFence: dnsFence, accessLogs: g.accessLogs, shared: h, spec: copySpec(s), target: s.Target, kind: serviceKind(s), tunnels: map[*websocketTunnel]bool{}, conns: map[net.Conn]bool{}}
 	f.l = &httpRuleListener{group: h, owner: f}
 	var e error
-	f.server, e = f.httpServer()
+	if s.Kind == "webdav" {
+		f.server, e = g.newWebDAVServer(f, s)
+	} else if site != nil {
+		f.server = f.staticHTTPServer(site)
+	} else {
+		f.server, e = f.httpServer()
+	}
 	if e != nil {
+		f.close()
+		return nil, e
+	}
+	if e := g.attachWAFLocked(f, s); e != nil {
 		f.close()
 		return nil, e
 	}
@@ -429,6 +449,7 @@ func (g *Gateway) prepareForward(s Spec, approvedDNS ...bool) (*forward, error) 
 	return f, nil
 }
 func (g *Gateway) syncHTTPListenersLocked() {
+	g.syncGRPCFrontendTLSLocked()
 	for address, h := range g.httpListeners {
 		if h.tlsEnabled {
 			policy, ok := g.frontendPolicyLocked(address)
@@ -447,7 +468,7 @@ func (g *Gateway) syncHTTPListenersLocked() {
 		}
 		routes := []httpRoute{}
 		for _, s := range g.state.Services {
-			if serviceKind(s) != "http" || s.Listen != address {
+			if !isHTTPService(s) || s.Listen != address {
 				continue
 			}
 			f := g.forwards[s.Name]
@@ -482,18 +503,19 @@ func wildcardRouteScopeChanged(before, after []httpRoute) bool {
 func (f *forward) invalidateHTTPRequests() {
 	f.mu.Lock()
 	f.revision++
-	cancels := make([]context.CancelFunc, 0, len(f.httpCancels))
+	transfers := f.httpTransferSnapshotLocked()
+	// Cancel before releasing admission. CancelFunc only marks the context and
+	// schedules AfterFunc callbacks; it does not wait for them or close sockets.
+	// A request not yet in the lease snapshot must see cancellation at begin.
 	for _, cancel := range f.httpCancels {
-		cancels = append(cancels, cancel)
+		cancel()
 	}
 	tunnels := make([]*websocketTunnel, 0, len(f.tunnels))
 	for tunnel := range f.tunnels {
 		tunnels = append(tunnels, tunnel)
 	}
 	f.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
-	}
+	f.abortHTTPTransfers("http_transfer_aborted", transfers)
 	for _, tunnel := range tunnels {
 		tunnel.Close()
 	}

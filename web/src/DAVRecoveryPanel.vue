@@ -1,0 +1,346 @@
+<script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from "vue";
+import type { Locale } from "./preferences";
+import { fileMessages } from "./file-browser-locales";
+import { davRecoveryCopy } from "./files-dav-write-locales";
+import {
+  downloadDAVRecovery,
+  previewDAVRecovery,
+  restoreDAVRecovery,
+  validDAVBackupId,
+  validDAVRecoveryCopyName,
+  type DAVRecoveryPreview,
+} from "./files-dav-recovery-api";
+
+const props = defineProps<{
+  active: boolean;
+  session: string;
+  owner: string;
+  locale: Locale;
+  blocked?: boolean;
+  receipt?: string;
+}>();
+const labels = computed(() => davRecoveryCopy[props.locale]);
+const common = computed(() => fileMessages[props.locale]);
+const key = ref("");
+const preview = ref<DAVRecoveryPreview | null>(null);
+const busy = ref(false);
+const failure = ref("");
+const handedOff = ref(false);
+const restoreAck = ref(false);
+const copyName = ref("");
+const validTarget = computed(
+  () =>
+    !copyName.value ||
+    (!!preview.value &&
+      validDAVRecoveryCopyName(copyName.value, preview.value.name)),
+);
+const restoreDone = ref(false);
+const unresolved = ref(new Map<string, string>());
+let pending: AbortController | null = null;
+const links = new Map<string, ReturnType<typeof setTimeout>>();
+const allowed = computed(
+  () => props.active && !props.blocked && !!props.session && !!props.owner,
+);
+function clear(revoke = true) {
+  pending?.abort();
+  pending = null;
+  busy.value = false;
+  preview.value = null;
+  failure.value = "";
+  copyName.value = "";
+  handedOff.value = restoreAck.value = restoreDone.value = false;
+  if (!revoke) return;
+  for (const [url, timer] of links) {
+    clearTimeout(timer);
+    URL.revokeObjectURL(url);
+  }
+  links.clear();
+}
+watch(
+  () => [props.active, props.session, props.owner],
+  () => {
+    clear();
+    key.value = "";
+    unresolved.value = new Map();
+  },
+  { flush: "sync" },
+);
+watch(
+  () => props.blocked,
+  (blocked) => {
+    if (blocked) clear();
+  },
+  { flush: "sync" },
+);
+watch(
+  () => props.receipt,
+  (receipt) => {
+    if (allowed.value && validDAVBackupId(receipt)) key.value = receipt;
+  },
+  { immediate: true, flush: "sync" },
+);
+watch(key, () => clear(false), { flush: "sync" });
+watch(
+  copyName,
+  () => {
+    restoreAck.value = false;
+  },
+  { flush: "sync" },
+);
+onUnmounted(clear);
+function errorText() {
+  if (failure.value === "files_forbidden") return common.value.files_forbidden;
+  if (failure.value === "files_busy") return common.value.files_busy;
+  if (failure.value === "dav_restore_rejected")
+    return labels.value.restoreRejected;
+  return labels.value.invalid;
+}
+async function act(download: boolean) {
+  const id = key.value;
+  if (!allowed.value || pending || !validDAVBackupId(id)) return;
+  const reviewed = preview.value;
+  if (download && reviewed?.backupId !== id) return;
+  if (!download) {
+    preview.value = null;
+    copyName.value = "";
+    restoreAck.value = restoreDone.value = false;
+  }
+  const request = new AbortController();
+  pending = request;
+  busy.value = true;
+  failure.value = "";
+  handedOff.value = false;
+  const authority = { session: props.session, owner: props.owner };
+  const live = () =>
+    pending === request &&
+    !request.signal.aborted &&
+    allowed.value &&
+    key.value === id;
+  try {
+    if (download && reviewed) {
+      const blob = await downloadDAVRecovery(
+        authority,
+        request.signal,
+        reviewed,
+      );
+      if (!live()) return;
+      const url = URL.createObjectURL(blob);
+      links.set(
+        url,
+        setTimeout(() => {
+          URL.revokeObjectURL(url);
+          links.delete(url);
+        }, 60_000),
+      );
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = reviewed.name;
+      anchor.rel = "noreferrer";
+      anchor.click();
+      handedOff.value = true;
+    } else {
+      const result = await previewDAVRecovery(authority, request.signal, id);
+      if (live()) preview.value = result;
+    }
+  } catch (error) {
+    if (live()) {
+      failure.value =
+        error instanceof Error ? error.message : "dav_recovery_invalid";
+      preview.value = null;
+    }
+  } finally {
+    if (pending === request) {
+      pending = null;
+      busy.value = false;
+    }
+  }
+}
+
+async function confirmRestore() {
+  const reviewed = preview.value;
+  if (
+    !allowed.value ||
+    pending ||
+    !restoreAck.value ||
+    !validTarget.value ||
+    !reviewed?.canRestore ||
+    reviewed.backupId !== key.value ||
+    unresolved.value.has(key.value) ||
+    restoreDone.value
+  )
+    return;
+  const id = reviewed.backupId;
+  const request = new AbortController();
+  pending = request;
+  busy.value = true;
+  restoreAck.value = false;
+  failure.value = "";
+  handedOff.value = false;
+  const named = copyName.value || undefined;
+  unresolved.value.set(id, named ?? reviewed.name);
+  const live = () =>
+    pending === request &&
+    !request.signal.aborted &&
+    allowed.value &&
+    key.value === id;
+  try {
+    await restoreDAVRecovery(
+      { session: props.session, owner: props.owner },
+      request.signal,
+      reviewed,
+      named,
+    );
+    if (!live()) return;
+    unresolved.value.delete(id);
+    restoreDone.value = true;
+  } catch (error) {
+    if (
+      live() &&
+      error instanceof Error &&
+      error.message !== "dav_restore_unconfirmed"
+    ) {
+      unresolved.value.delete(id);
+      failure.value = error.message;
+    }
+  } finally {
+    if (pending === request) {
+      pending = null;
+      busy.value = false;
+    }
+  }
+}
+</script>
+
+<template>
+  <details
+    v-if="allowed"
+    class="surface"
+    data-testid="dav-recovery"
+    :open="receipt ? true : undefined"
+  >
+    <summary>{{ labels.title }}</summary>
+    <p>{{ labels.hint }}</p>
+    <label>
+      {{ labels.id }}
+      <input
+        v-model="key"
+        data-testid="dav-recovery-id"
+        type="text"
+        maxlength="64"
+        autocomplete="off"
+        autocapitalize="off"
+        :spellcheck="false"
+      />
+    </label>
+    <div class="actions">
+      <button
+        type="button"
+        data-testid="dav-recovery-preview"
+        :disabled="busy || !validDAVBackupId(key)"
+        @click="act(false)"
+      >
+        {{ labels.preview }}
+      </button>
+    </div>
+    <div v-if="preview" data-testid="dav-recovery-reviewed">
+      <p>
+        <bdi v-if="preview.folder.length" class="technical-wrap">{{
+          preview.folder.join(" / ")
+        }}</bdi>
+        /
+        <bdi class="technical-wrap">{{ preview.name }}</bdi> ·
+        {{ preview.bytes }} B
+      </p>
+      <p>
+        SHA-256: <code class="technical-wrap">{{ preview.sha256 }}</code>
+      </p>
+      <button
+        type="button"
+        data-testid="dav-recovery-download"
+        :disabled="busy"
+        @click="act(true)"
+      >
+        {{ labels.download }}
+      </button>
+    </div>
+    <div v-if="preview?.canRestore">
+      <p>{{ labels.restoreHint }}</p>
+      <label>
+        {{ labels.copyName }}
+        <input
+          v-model="copyName"
+          data-testid="dav-restore-copy-name"
+          type="text"
+          maxlength="255"
+          autocomplete="off"
+          :spellcheck="false"
+          :disabled="busy || unresolved.has(key) || restoreDone"
+          :aria-invalid="!validTarget"
+        />
+      </label>
+      <p v-if="!validTarget" role="alert">{{ labels.copyInvalid }}</p>
+      <label class="dav-restore-approval">
+        <input
+          v-model="restoreAck"
+          data-testid="dav-restore-ack"
+          type="checkbox"
+          :disabled="busy || !validTarget || unresolved.has(key) || restoreDone"
+        />
+        <span>
+          {{ copyName ? labels.copyAck : labels.restoreAck }}
+          <bdi v-if="copyName" class="technical-wrap">{{ copyName }}</bdi>
+        </span>
+      </label>
+      <button
+        type="button"
+        data-testid="dav-restore-confirm"
+        :disabled="
+          busy ||
+          !validTarget ||
+          !restoreAck ||
+          unresolved.has(key) ||
+          restoreDone
+        "
+        @click="confirmRestore"
+      >
+        {{ copyName ? labels.copyAction : labels.restore }}
+      </button>
+    </div>
+    <p v-if="restoreDone" role="status" data-testid="dav-restore-done">
+      {{ labels.restoreDone }}
+    </p>
+    <p
+      v-if="!busy && unresolved.has(key)"
+      role="alert"
+      data-testid="dav-restore-unknown"
+    >
+      {{ labels.restoreUnknown }}
+      <bdi class="technical-wrap">{{ unresolved.get(key) }}</bdi>
+    </p>
+    <p v-if="busy" role="status">{{ common.pending }}</p>
+    <p v-if="handedOff" role="status">{{ common.handedOff }}</p>
+    <p v-if="failure" role="alert">{{ errorText() }}</p>
+  </details>
+</template>
+
+<style scoped>
+.dav-restore-approval {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-block-size: 44px;
+  margin-block: 0.375rem;
+}
+.dav-restore-approval > input[type="checkbox"] {
+  flex: 0 0 20px;
+  inline-size: 20px;
+  min-block-size: 20px;
+  padding: 0;
+  margin: 0;
+}
+.dav-restore-approval > span {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+</style>

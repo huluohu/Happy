@@ -235,3 +235,12 @@ test("bound original interrupted receipt remains visible beyond the recent twent
   assert.equal(rows[0]?.id, "new-29");
   assert.equal(stunHistoryJobs(history, "")[19]?.id, "new-10");
 });
+
+test("TCP STUN is explicit and capped at one send without changing legacy UDP payload", () => {
+  const udp = { ...stunDraft(), name: "local" };
+  assert.equal(stunPayload(udp).stun?.transport, undefined);
+  const tcp = { ...udp, transport: "tcp" as const };
+  assert.equal(stunField(tcp), null);
+  assert.equal(stunPayload(tcp).stun?.transport, "tcp");
+  assert.equal(stunField({ ...tcp, attempts: 2 }), "attempts");
+});

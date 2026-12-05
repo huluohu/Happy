@@ -1,3 +1,6 @@
 * text=auto eol=lf
 *.png binary
 *.pdf binary
+
+# Preserve upstream notice bytes and their recorded checksums.
+docs/reference/licenses/runtime/** -text

@@ -1,3 +1,10 @@
+import { cloudflareConfigText } from "../src/cloudflare-config-locales.ts";
+import { grpcMessages } from "../src/grpc-locales.ts";
+import * as tcpResourceModel from "../src/tcp-resource-model.ts";
+import { harness, flush, click, set } from "./auth-static-harness.ts";
+import * as textModel from "../src/http-text-model.ts";
+import * as httpModel from "../src/service-http-model.ts";
+import * as staticSitePolicy from "../src/static-site-policy.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -10,6 +17,7 @@ let requestHandler: (...args: unknown[]) => Promise<unknown> = async () => {
 };
 import { renderToString } from "@vue/server-renderer";
 import ts from "typescript";
+import * as poolModel from "../src/backend-pool-model.ts";
 import * as model from "../src/frontend-tls-model.ts";
 import * as ddns from "../src/ddns-model.ts";
 import * as certificate from "../src/certificate-model.ts";
@@ -52,6 +60,18 @@ function component(file: string) {
       },
     },
     require: (name: string) => {
+      if (name === "./cloudflare-config-locales")
+        return { cloudflareConfigText };
+      if (name === "./grpc-locales") return { grpcMessages };
+      if (name === "./tcp-resource-model.ts") return tcpResourceModel;
+      if (name === "./HTTPTextReview.vue")
+        return { default: component("HTTPTextReview.vue") };
+      if (name === "./http-text-model") return textModel;
+      if (name === "./service-http-model") return httpModel;
+      if (name === "./static-site-policy") return staticSitePolicy;
+      if (name === "./BackendPoolReview.vue")
+        return { default: component("BackendPoolReview.vue") };
+      if (name === "./backend-pool-model") return poolModel;
       if (name === "vue") return require("vue");
       if (name === "./api")
         return {
@@ -646,5 +666,337 @@ test("backend DNS actual review exposes original target, server pins and six loc
     assert(html.includes("upstream.test:19090"));
     assert(html.includes('id="review-backend-dns-pins"'));
     assert(html.includes("127.0.0.1"));
+  }
+});
+
+test("pool canonical approval renders every member and policy in six locales and four themes", async () => {
+  const Review = component("BackendPoolReview.vue");
+  const Form = component("BackendPoolForm.vue");
+  const spec = {
+    name: "pool",
+    listen: "127.0.0.1:18080",
+    target: "primary.test:19090",
+    enabled: false,
+    kind: "http",
+    upstreamScheme: "https",
+    backendDNS: { resolver: "127.0.0.1:19053", addresses: ["127.0.0.1"] },
+    backendPool: {
+      mode: "priority",
+      healthPath: "/ready",
+      intervalSeconds: 2,
+      timeoutMillis: 100,
+      targets: [
+        {
+          target: "secondary.test:19091",
+          backendDNS: {
+            resolver: "127.0.0.1:19053",
+            family: "ipv4",
+            addresses: ["127.0.0.2"],
+          },
+        },
+      ],
+    },
+  };
+  for (const locale of Object.keys(messages)) {
+    for (const theme of ["molin", "jize", "cangqiu", "yaolu"]) {
+      const html = await renderToString(
+        createSSRApp({
+          render: () =>
+            h("div", { "data-theme": theme }, [h(Review, { spec, locale })]),
+        }),
+      );
+      const formHTML = await renderToString(
+        createSSRApp(Form, { draft: spec, locale, disabled: false }),
+      );
+      for (const id of [
+        "pool-enabled",
+        "pool-mode",
+        "pool-path",
+        "pool-interval",
+        "pool-timeout",
+        "pool-target-0",
+        "pool-resolver-0",
+      ])
+        assert.ok(formHTML.includes(`id="${id}"`), id);
+      assert.ok(formHTML.includes('min="2" max="60"'));
+      assert.ok(formHTML.includes('min="100" max="1000"'));
+      for (const value of [
+        "primary.test:19090",
+        "secondary.test:19091",
+        "127.0.0.1",
+        "127.0.0.2",
+        "HEAD /ready",
+        messages[locale as keyof typeof messages].poolPriority,
+        "100 ms",
+      ])
+        assert.ok(html.includes(value), value);
+      assert.ok(
+        html.includes(messages[locale as keyof typeof messages].poolHealthHelp),
+      );
+    }
+  }
+});
+
+test("pool review states exact transport TLS identity and dual preference; explicit IPv4 stays selected", async () => {
+  const Review = component("BackendPoolReview.vue");
+  const Form = component("BackendPoolForm.vue");
+  const base = {
+    name: "pool",
+    listen: "127.0.0.1:18080",
+    target: "127.0.0.1:19090",
+    enabled: false,
+    kind: "http",
+    upstreamScheme: "https",
+    backendPool: {
+      mode: "priority",
+      healthPath: "/ready",
+      intervalSeconds: 2,
+      timeoutMillis: 100,
+      targets: [
+        {
+          target: "secondary.test:19091",
+          backendDNS: {
+            resolver: "127.0.0.1:19053",
+            addresses: ["127.0.0.1"],
+            family: "dual",
+            preferIPv6: true,
+          },
+        },
+      ],
+    },
+  };
+  const html = await renderToString(
+    createSSRApp(Review, { spec: base, locale: "en" }),
+  );
+  assert.equal(
+    /data-pool-tls="1">([^<]*)<\/span>/.exec(html)?.[1],
+    "secondary.test",
+  );
+  assert.equal(
+    /data-pool-preference="1">([^<]*)<\/span>/.exec(html)?.[1],
+    "Prefer IPv6",
+  );
+  assert.equal(
+    /data-pool-mode>([^<]*)<\/span>/.exec(html)?.[1],
+    messages.en.poolPriority,
+  );
+  for (const [target, override, want] of [
+    ["[::1]:19091", "", "::1"],
+    ["[fd00::1]:19091", "backend.test", "backend.test"],
+    ["127.0.0.1:19091", "", "127.0.0.1"],
+  ]) {
+    const spec = {
+      ...base,
+      backendPool: {
+        ...base.backendPool,
+        targets: [{ target, tlsServerName: override }],
+      },
+    };
+    const rendered = await renderToString(
+      createSSRApp(Review, { spec, locale: "en" }),
+    );
+    assert.equal(/data-pool-tls="1">([^<]*)<\/span>/.exec(rendered)?.[1], want);
+  }
+  const httpHTML = await renderToString(
+    createSSRApp(Review, {
+      spec: { ...base, upstreamScheme: "http" },
+      locale: "en",
+    }),
+  );
+  assert.equal(/data-pool-tls=/.test(httpHTML), false);
+  assert.equal(httpHTML.includes("TLS "), false);
+  for (const family of [undefined, "ipv4"]) {
+    const spec = {
+      ...base,
+      backendPool: {
+        ...base.backendPool,
+        targets: [
+          {
+            ...base.backendPool.targets[0],
+            backendDNS: { ...base.backendPool.targets[0]!.backendDNS, family },
+          },
+        ],
+      },
+    };
+    const form = await renderToString(
+      createSSRApp(Form, { draft: spec, locale: "en", disabled: false }),
+    );
+    assert.equal(
+      /<option value="ipv4" selected>([^<]*)<\/option>/.exec(form)?.[1],
+      messages.en.backendDNSIPv4,
+    );
+  }
+});
+
+test("pool review preference and selection labels are exact in every locale and invalid fields exist in real form", async () => {
+  const Review = component("BackendPoolReview.vue");
+  const Form = component("BackendPoolForm.vue");
+  const base = {
+    name: "pool",
+    listen: "127.0.0.1:18080",
+    target: "127.0.0.1:19090",
+    enabled: false,
+    kind: "http",
+    upstreamScheme: "https",
+    backendPool: {
+      mode: "round-robin",
+      healthPath: "/ready",
+      intervalSeconds: 2,
+      timeoutMillis: 100,
+      targets: [
+        {
+          target: "secondary.test:19091",
+          backendDNS: {
+            resolver: "127.0.0.1:19053",
+            addresses: ["127.0.0.1"],
+            family: "dual",
+            preferIPv6: false,
+          },
+        },
+      ],
+    },
+  };
+  for (const locale of preferences.locales) {
+    for (const preferIPv6 of [false, true]) {
+      const spec = {
+        ...base,
+        backendPool: {
+          ...base.backendPool,
+          targets: [
+            {
+              ...base.backendPool.targets[0],
+              backendDNS: {
+                ...base.backendPool.targets[0]!.backendDNS,
+                preferIPv6,
+              },
+            },
+          ],
+        },
+      };
+      const html = await renderToString(createSSRApp(Review, { spec, locale }));
+      assert.equal(
+        /data-pool-mode>([^<]*)<\/span>/.exec(html)?.[1],
+        messages[locale].poolRoundRobin,
+      );
+      assert.equal(
+        /data-pool-preference="1">([^<]*)<\/span>/.exec(html)?.[1],
+        messages[locale][preferIPv6 ? "poolPrefer6" : "poolPrefer4"],
+      );
+      assert.equal(
+        /data-pool-tls="1">([^<]*)<\/span>/.exec(html)?.[1],
+        "secondary.test",
+      );
+    }
+  }
+  for (const [member, field] of [
+    [{ target: "not-an-endpoint" }, "pool-target-0"],
+    [
+      {
+        target: "secondary.test:19091",
+        backendDNS: { resolver: "not-a-resolver", addresses: [] },
+      },
+      "pool-resolver-0",
+    ],
+    [{ target: "127.0.0.1:19091", tlsServerName: "bad/name" }, "pool-tls-0"],
+  ] as const) {
+    const spec = {
+      ...base,
+      backendPool: { ...base.backendPool, targets: [member] },
+    };
+    assert.equal(poolModel.backendPoolError(spec), field);
+    const html = await renderToString(
+      createSSRApp(Form, { draft: spec, locale: "en", disabled: false }),
+    );
+    assert.ok(html.includes(`id="${field}"`));
+  }
+});
+
+test("actual App pool preview maps invalid path and interval to localized actionable feedback and focus", async () => {
+  for (const locale of preferences.locales) {
+    for (const [value, field] of [
+      ["/bad?query", "pool-path"],
+      [1, "pool-interval"],
+    ] as const) {
+      const calls: string[] = [];
+      const source = {
+        name: "pool",
+        listen: "127.0.0.1:18080",
+        target: "127.0.0.1:19090",
+        enabled: false,
+        kind: "http",
+        backendPool: {
+          mode: "priority",
+          healthPath: "/health",
+          intervalSeconds: 2,
+          timeoutMillis: 100,
+          targets: [{ target: "127.0.0.1:19091" }],
+        },
+      };
+      const host = harness(async (path) => {
+        calls.push(path);
+        if (path === "auth/mode") return { kind: "local-account" };
+        if (path === "state")
+          return {
+            sessionStamp: "a".repeat(64),
+            ownerStamp: "b".repeat(64),
+            version: 3,
+            appliedVersion: 3,
+            identityVersion: 2,
+            canWrite: true,
+            canConfigurePrivateNetwork: true,
+            canConfigureBackendDNS: true,
+            canManageAccounts: true,
+            writeBlocked: false,
+            services: [structuredClone(source)],
+            snapshots: [],
+            jobs: [],
+            audit: [],
+            runtime: {},
+          };
+        throw new Error(`unexpected request: ${path}`);
+      });
+      const mounted = host.mount("App.vue");
+      try {
+        await flush();
+        await click(host.id("nav-web"));
+        await click(host.id("service-edit-pool"));
+        await set(host.id("top-locale"), locale);
+        await set(host.id(field), value);
+        const before = [...calls];
+        const form = host
+          .nodes()
+          .find((n) => n.type === "form" && n.props.onSubmit);
+        assert.ok(form, "actual service editor form");
+        await form.props.onSubmit({ preventDefault() {} });
+        await flush();
+        assert.deepEqual(
+          calls,
+          before,
+          "invalid pool must not issue any request",
+        );
+        assert.equal(host.focused, field);
+        const alert = host.id("error");
+        assert.equal(alert.props.role, "alert");
+        assert.equal(
+          alert.children.find((n) => n.type === "code")?.text,
+          "backend_pool_invalid",
+        );
+        const feedback = alert.children.find((n) => n.type === "strong")?.text;
+        assert.equal(feedback, messages[locale].backend_pool_invalid);
+        assert.notEqual(feedback, messages[locale].error);
+        assert.ok(
+          feedback.includes("2") &&
+            feedback.includes("60") &&
+            feedback.includes("1000"),
+        );
+        assert.equal(
+          host.id(field).value,
+          value,
+          "invalid draft remains editable",
+        );
+      } finally {
+        mounted.app.unmount();
+      }
+    }
   }
 });

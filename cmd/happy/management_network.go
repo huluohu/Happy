@@ -3,11 +3,16 @@ package main
 import (
 	"errors"
 	"happy.local/happy/internal/core"
+	"happy.local/happy/internal/dockermanager"
+	"happy.local/happy/internal/localai"
 	"net"
 	"net/netip"
 )
 
 type managementPolicy struct {
+	localAI          *localai.Runner
+	dockerManager    *dockermanager.Manager
+	oidcCredentials  *core.OIDCCredentials
 	address, network string
 	privateBlocked   bool
 }

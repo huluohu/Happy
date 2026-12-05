@@ -11,8 +11,17 @@ import (
 const sessionAuthorityLifetime = 30 * time.Minute
 const sessionAuthorityLimit = 4096
 
+// Unknown is deliberately the default for shared authentication minting.
+type authoritySource uint8
+
+const (
+	authoritySourceUnknown authoritySource = iota
+	authoritySourceLocalPassword
+)
+
 // Process-local, pointer-bound claims. No raw cookie is retained here or persisted.
 type principalAuthority struct {
+	source           authoritySource
 	id, actor, epoch string
 	sessionDigest    [32]byte
 	authVersion      uint64
@@ -30,7 +39,7 @@ func (g *Gateway) matchesAuthorityLocked(p Principal) bool {
 	return a != nil && g.sessionAuthorities[a.id] == a && a.actor == p.Actor && a.epoch == p.IdentityEpoch && a.authVersion == p.AuthVersion && a.sessionDigest == sha256.Sum256([]byte(p.Session))
 }
 func (g *Gateway) liveAuthorityLocked(p Principal) bool {
-	return g.matchesAuthorityLocked(p) && !p.authority.retired && g.now().Before(p.authority.expires)
+	return g.matchesAuthorityLocked(p) && !p.authority.retired && g.now().Before(p.authority.expires) && g.deviceSourceLiveLocked(p.authority)
 }
 func (g *Gateway) mintAuthorityLocked(p *Principal) error {
 	now := g.now()
@@ -103,7 +112,7 @@ type ManagementSession struct {
 }
 
 func (g *Gateway) activeIssuedAuthorityLocked(a *principalAuthority) bool {
-	if g.closed || g.state.WriteBlocked || g.state.Identity == nil || !a.issued || a.retired || !g.now().Before(a.expires) || a.epoch != g.state.Identity.Epoch() {
+	if g.closed || g.state.WriteBlocked || g.state.Identity == nil || !a.issued || !g.deviceSourceLiveLocked(a) || a.retired || !g.now().Before(a.expires) || a.epoch != g.state.Identity.Epoch() {
 		return false
 	}
 	_, e := g.state.Identity.Resolve(a.actor, a.authVersion)
@@ -141,6 +150,7 @@ func (g *Gateway) IssueManagementSession(p Principal, replacements ...Principal)
 	for old := range replace {
 		old.retired = true
 	}
+	g.invalidateFileAccessLocked()
 	p.authority.issued = true
 	p.authority.label = label
 	return managementSession(p.authority, p.authority), nil

@@ -100,3 +100,42 @@ export class SessionWorkspace<T> {
     };
   }
 }
+
+// Authenticated capability projection, not an independent authority/default source.
+export function fileBrowserCapability(
+  value: unknown,
+  schema: number,
+): {
+  available: boolean;
+  initialized: boolean;
+  blocked: boolean;
+} | null {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    ![
+      3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 31, 32, 33, 34, 35, 36,
+    ].includes(schema)
+  )
+    return null;
+  const record = value as Record<string, unknown>;
+  const keys = ["available", "initialized", "blocked"];
+  if (
+    Object.keys(record).length !== 3 ||
+    !keys.every(
+      (k) => Object.hasOwn(record, k) && typeof record[k] === "boolean",
+    ) ||
+    (record.initialized === true &&
+      ![
+        19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 31, 32, 33, 34, 35, 36,
+      ].includes(schema))
+  )
+    return null;
+  return {
+    available: record.available as boolean,
+    initialized: record.initialized as boolean,
+    blocked: record.blocked as boolean,
+  };
+}

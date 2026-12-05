@@ -1,6 +1,7 @@
 import type { Job, Plan, Spec, STUNConfig } from "./api.ts";
 import type { MessageKey } from "./locales.ts";
 export interface StunDraft extends STUNConfig {
+  transport: "udp" | "tcp";
   name: string;
   enabled: boolean;
 }
@@ -9,6 +10,7 @@ export function stunDraft(): StunDraft {
     name: "",
     enabled: false,
     server: "127.0.0.1:16675",
+    transport: "udp",
     timeoutMs: 1500,
     attempts: 1,
   };
@@ -18,7 +20,12 @@ export function stunPayload(d: StunDraft): Spec {
     kind: "stun",
     name: d.name,
     enabled: d.enabled,
-    stun: { server: d.server, timeoutMs: d.timeoutMs, attempts: d.attempts },
+    stun: {
+      server: d.server,
+      timeoutMs: d.timeoutMs,
+      attempts: d.attempts,
+      ...(d.transport === "tcp" ? { transport: "tcp" } : {}),
+    },
   } as Spec;
 }
 export function stunField(d: StunDraft): keyof StunDraft | null {
@@ -27,7 +34,13 @@ export function stunField(d: StunDraft): keyof StunDraft | null {
   if (!m || Number(m[1]) < 1024 || Number(m[1]) > 65535) return "server";
   if (!Number.isInteger(d.timeoutMs) || d.timeoutMs < 500 || d.timeoutMs > 3000)
     return "timeoutMs";
-  if (!Number.isInteger(d.attempts) || d.attempts < 1 || d.attempts > 3)
+  if (d.transport !== "udp" && d.transport !== "tcp") return "transport";
+  if (
+    (d.transport === "tcp" && d.attempts !== 1) ||
+    !Number.isInteger(d.attempts) ||
+    d.attempts < 1 ||
+    d.attempts > 3
+  )
     return "attempts";
   return null;
 }

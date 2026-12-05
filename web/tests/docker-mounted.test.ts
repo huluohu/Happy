@@ -1,0 +1,741 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- Owned mounted transport fixture, not browser/daemon qualification. */
+import { messages } from "../src/locales.ts";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { harness, flush } from "./auth-static-harness.ts";
+const golden = JSON.parse(
+  readFileSync(new URL("./docker-go-golden.json", import.meta.url), "utf8"),
+);
+function setup(options: any = {}) {
+  const calls: any[] = [],
+    events: any[] = [],
+    settled: any[] = [],
+    mutationStates: any[] = [];
+  const context = {
+    sessionStamp: "1".repeat(64),
+    ownerStamp: "2".repeat(64),
+    identityVersion: golden.startReview.identityVersion,
+    configVersion: golden.startReview.configVersion,
+  };
+  let current: any = context;
+  let dispatched = false;
+  const request = async (
+    action: string,
+    body: any,
+    c: any,
+    signal: any,
+    hook: any,
+  ) => {
+    calls.push({ action, body, c });
+    if (action === "status")
+      return options.off
+        ? golden.defaultOff
+        : (options.statusReply ?? golden.configured);
+    if (action === "inspect") return options.inspectReply ?? golden.snapshot;
+    if (action === "stats") return options.statsReply?.(body, signal);
+    if (action === "preview") {
+      if (options.previewWait) await options.previewWait();
+      return {
+        ...(options.previewReply ?? golden.startReview),
+        expires: new Date(Date.now() + 60000).toISOString(),
+      };
+    }
+    if (action === "execute") {
+      if (options.beforeDispatch) await options.beforeDispatch();
+      hook?.();
+      dispatched = true;
+      if (options.afterDispatch) await options.afterDispatch();
+      if (options.fail) throw Error("outcome_unknown");
+      return options.executeReply ?? golden.startExecute;
+    }
+    if (action === "receipt") {
+      if (options.receiptFail) throw Error("unauthorized");
+      return options.receiptReply ?? golden.startReceipt;
+    }
+    if (action === "cancel") return options.cancelReply ?? { cancelled: true };
+    throw Error(action);
+  };
+  const host = harness(
+    async () => {
+      throw Error("no generic API");
+    },
+    undefined,
+    {
+      randomUUID: () => "12345678-1234-4234-8234-123456789abc",
+      components: ["./ApprovalReview.vue"],
+    },
+  );
+  const view = host.mount("DockerManagement.vue", {
+    locale: "en",
+    active: true,
+    canManage: true,
+    externallyBlocked: false,
+    context,
+    currentContext: () => current,
+    authorityContext: options.authority ? () => current : undefined,
+    request,
+    recoveries: [],
+    jobs: [],
+    onUnresolved: (v: any) => events.push(v),
+    onMutationState: (...v: any[]) => mutationStates.push(v),
+    onSettled: (...v: any[]) => settled.push(v),
+  });
+  return {
+    host,
+    view,
+    calls,
+    events,
+    settled,
+    mutationStates,
+    setCurrent: (c: any) => {
+      current = c;
+    },
+    context,
+    get dispatched() {
+      return dispatched;
+    },
+  };
+}
+async function prepare(x: any) {
+  await flush();
+  await x.host.id("docker-inspect").props.onClick();
+  await flush();
+  await x.host.id("docker-preview").props.onClick();
+  await flush();
+}
+async function execute(x: any) {
+  const review = x.host.id("docker-review");
+  assert.ok(review);
+  const button = x.host
+    .nodes()
+    .find(
+      (n: any) =>
+        n.type === "button" &&
+        (n.text === messages.en.execute ||
+          n.children.some((c: any) => c.text === messages.en.execute)),
+    );
+  assert.ok(button);
+  await button.props.onClick();
+  await flush();
+}
+test("Docker mounted default off never exposes actionable target", async () => {
+  const x = setup({ off: true });
+  try {
+    await flush();
+    assert.equal(
+      x.host.nodes().find((n: any) => n.props.id === "docker-inspect"),
+      undefined,
+    );
+    assert.equal(x.calls.length, 1);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("Docker explicit inspect and review then separate original receipt settle", async () => {
+  const x = setup();
+  try {
+    await prepare(x);
+    assert.equal(
+      x.calls.some((c: any) => c.action === "execute"),
+      false,
+    );
+    await execute(x);
+    assert.equal(x.events.length, 2);
+    assert.equal(x.settled.length, 1);
+    assert.deepEqual(
+      x.calls.map((c: any) => c.action),
+      ["status", "inspect", "preview", "execute", "receipt"],
+    );
+    assert.equal(JSON.stringify(x.events).includes("key"), false);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("Docker dispatched missing receipt retains original unknown", async () => {
+  const x = setup({ receiptFail: true });
+  try {
+    await prepare(x);
+    await execute(x);
+    assert.equal(x.settled.length, 0);
+    assert.equal(x.events.at(-1).length, 1);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("Docker queued owner change prevents dispatch and does not create unknown", async () => {
+  const x: any = setup({
+    beforeDispatch: async () =>
+      x.setCurrent({ ...x.context, ownerStamp: "3".repeat(64) }),
+  });
+  try {
+    await prepare(x);
+    await execute(x);
+    assert.equal(x.dispatched, false);
+    assert.equal(x.events.length, 0);
+    assert.equal(x.settled.length, 0);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
+}
+test("Docker cancellation before actual queue dispatch creates no capsule", async () => {
+  const d = deferred(),
+    x = setup({ beforeDispatch: () => d.promise });
+  try {
+    await prepare(x);
+    const p = execute(x);
+    await flush();
+    await x.host.id("docker-cancel-pending").props.onClick();
+    d.resolve();
+    await p;
+    assert.equal(x.dispatched, false);
+    assert.equal(x.events.length, 0);
+  } finally {
+    d.resolve();
+    x.view.app.unmount();
+  }
+});
+test("Docker cancellation after actual dispatch preserves original capsule and suppresses late reply", async () => {
+  const d = deferred(),
+    x = setup({ afterDispatch: () => d.promise });
+  try {
+    await prepare(x);
+    const p = execute(x);
+    await flush();
+    assert.equal(x.events.length, 1);
+    await x.host.id("docker-cancel-pending").props.onClick();
+    d.resolve();
+    await p;
+    assert.equal(x.events.length, 1);
+    assert.equal(x.settled.length, 0);
+    assert.equal(x.calls.filter((c: any) => c.action === "receipt").length, 0);
+  } finally {
+    d.resolve();
+    x.view.app.unmount();
+  }
+});
+test("Docker late session replacement cannot settle previous execute", async () => {
+  const x: any = setup({
+    afterDispatch: async () =>
+      x.setCurrent({ ...x.context, sessionStamp: "4".repeat(64) }),
+  });
+  try {
+    await prepare(x);
+    await execute(x);
+    assert.equal(x.events.length, 1);
+    assert.equal(x.settled.length, 0);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("Docker wrong receipt and unknown receipt cannot settle original capsule", async () => {
+  for (const receiptReply of [
+    golden.unknownReceipt,
+    {
+      ...golden.startReceipt,
+      job: { ...golden.startReceipt.job, digest: "5".repeat(64) },
+    },
+  ]) {
+    const x = setup({ receiptReply });
+    try {
+      await prepare(x);
+      await execute(x);
+      assert.equal(x.settled.length, 0);
+      assert.equal(x.events.at(-1).length, 1);
+    } finally {
+      x.view.app.unmount();
+    }
+  }
+});
+test("Docker external lock checked at actual dispatch", async () => {
+  const x: any = setup({
+    beforeDispatch: async () => {
+      x.view.props.externallyBlocked = true;
+    },
+  });
+  try {
+    await prepare(x);
+    await execute(x);
+    assert.equal(x.dispatched, false);
+    assert.equal(x.events.length, 0);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("Docker delayed review must not steal moved focus", async () => {
+  const d = deferred(),
+    x = setup({ previewWait: () => d.promise });
+  try {
+    await flush();
+    await x.host.id("docker-inspect").props.onClick();
+    await flush();
+    const p = x.host.id("docker-preview").props.onClick();
+    await flush();
+    x.host.id("docker-target").focus();
+    d.resolve();
+    await p;
+    await flush();
+    assert.equal(x.host.focused, "docker-target");
+  } finally {
+    d.resolve();
+    x.view.app.unmount();
+  }
+});
+
+test("Docker malformed cancel does not discard review", async () => {
+  const x = setup({ cancelReply: { cancelled: false } });
+  try {
+    await prepare(x);
+    const b = x.host
+      .nodes()
+      .find(
+        (n: any) =>
+          n.type === "button" &&
+          (n.text === messages.en.cancel ||
+            n.children.some((c: any) => c.text === messages.en.cancel)),
+      );
+    assert.ok(b);
+    await b.props.onClick();
+    await flush();
+    assert.ok(x.host.id("docker-review"));
+    assert.ok(x.host.id("docker-error"));
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("independent Docker review preview uses canonical pending unknown awaiting event order", async () => {
+  const x = setup();
+  try {
+    await prepare(x);
+    await flush();
+    assert.deepEqual(
+      x.mutationStates.at(-1),
+      [false, false, true],
+      "preview is awaiting approval, not unknown before dispatch",
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("independent Docker review dispatched cancel reports unknown not a fresh awaiting approval", async () => {
+  const d = deferred(),
+    x = setup({ afterDispatch: () => d.promise });
+  try {
+    await prepare(x);
+    const work = execute(x);
+    await flush();
+    await x.host.id("docker-cancel-pending").props.onClick();
+    await flush();
+    assert.deepEqual(
+      x.mutationStates.at(-1),
+      [false, true, false],
+      "dispatched capsule remains unknown after local cancel",
+    );
+    d.resolve();
+    await work;
+  } finally {
+    d.resolve();
+    x.view.app.unmount();
+  }
+});
+test("independent Docker review explicit live authority loss clears private target and review", async () => {
+  const x = setup();
+  try {
+    await prepare(x);
+    assert.ok(x.host.id("docker-target"));
+    assert.ok(x.host.id("docker-review"));
+    x.view.props.authorityContext = () => null;
+    x.view.props.currentContext = () => null;
+    await flush();
+    assert.equal(
+      x.host.nodes().some((n: any) => n.props.id === "docker-target"),
+      false,
+      "private inventory must follow authoritative scope, not only delayed context props",
+    );
+    assert.equal(
+      x.host.nodes().some((n: any) => n.props.id === "docker-review"),
+      false,
+      "revoked authority cannot retain private approval review",
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("Docker same-scope pure reading retains private review but prevents dispatch", async () => {
+  const x = setup({ authority: true });
+  try {
+    await prepare(x);
+    x.view.props.authorityContext = () => ({ ...x.context });
+    x.view.props.currentContext = () => null;
+    await flush();
+    assert.ok(x.host.id("docker-target"));
+    assert.ok(x.host.id("docker-review"));
+    const approve = x.host
+      .nodes()
+      .find((n: any) => n.type === "button" && n.props.class === "primary");
+    assert.ok(approve);
+    assert.equal(approve.props.disabled, true);
+    await approve.props.onClick();
+    await flush();
+    assert.equal(x.dispatched, false);
+    assert.equal(x.events.length, 0);
+    assert.ok(x.host.id("docker-review"));
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("Docker new live owner clears private inventory despite stale props", async () => {
+  const x = setup();
+  try {
+    await prepare(x);
+    x.view.props.authorityContext = () => ({
+      ...x.context,
+      ownerStamp: "8".repeat(64),
+    });
+    x.view.props.currentContext = () => null;
+    await flush();
+    assert.equal(
+      x.host
+        .nodes()
+        .some(
+          (n: any) =>
+            n.props.id === "docker-target" || n.props.id === "docker-review",
+        ),
+      false,
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("Docker authority loss hides recovery target while preserving original capsule", async () => {
+  const x = setup({ receiptFail: true });
+  try {
+    await prepare(x);
+    await execute(x);
+    const original = JSON.stringify(x.events.at(-1));
+    x.view.props.authorityContext = () => null;
+    x.view.props.currentContext = () => null;
+    await flush();
+    assert.equal(
+      x.host.nodes().some((n: any) => n.text === golden.startReview.target),
+      false,
+    );
+    assert.equal(JSON.stringify(x.events.at(-1)), original);
+    assert.equal(x.settled.length, 0);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("Docker settled event includes complete fresh receipt for root revalidation", async () => {
+  const x = setup();
+  try {
+    await prepare(x);
+    await execute(x);
+    assert.equal(x.settled.length, 1);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(x.settled[0][1])),
+      golden.startReceipt,
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("independent Docker review historical capsule is readonly and only fresh original receipt settles", async () => {
+  const options: any = { fail: true, receiptFail: true },
+    x = setup(options);
+  try {
+    await prepare(x);
+    const inspect = x.host.id("docker-inspect").props.onClick,
+      preview = x.host.id("docker-preview").props.onClick;
+    await execute(x);
+    assert.equal(x.settled.length, 0);
+    const original = JSON.parse(JSON.stringify(x.events.at(-1)[0]));
+    const next = {
+      ...x.context,
+      sessionStamp: "3".repeat(64),
+      identityVersion: x.context.identityVersion + 1,
+      configVersion: x.context.configVersion + 1,
+    };
+    x.setCurrent(next);
+    x.view.props.context = next;
+    x.view.props.authorityContext = () => next;
+    x.view.props.recoveries = [original];
+    x.view.props.jobs = [
+      { ...golden.startExecute, actor: "actor-" + "a".repeat(24) },
+    ];
+    await flush();
+    await inspect();
+    await preview();
+    await flush();
+    assert.equal(x.calls.filter((v: any) => v.action === "inspect").length, 1);
+    assert.equal(x.calls.filter((v: any) => v.action === "preview").length, 1);
+    assert.equal(x.calls.filter((v: any) => v.action === "execute").length, 1);
+    assert.equal(
+      x.settled.length,
+      0,
+      "generic matching Job does not prove original outcome",
+    );
+    const label = (n: any): string =>
+      (n.text ?? "") + n.children.map(label).join("");
+    const verify = x.host
+      .nodes()
+      .find(
+        (n: any) =>
+          n.type === "button" && label(n).includes("original receipt"),
+      );
+    assert.ok(verify);
+    x.view.props.currentContext = () => null;
+    await flush();
+    const count = x.calls.filter((v: any) => v.action === "receipt").length;
+    await verify.props.onClick();
+    await flush();
+    assert.equal(
+      x.calls.filter((v: any) => v.action === "receipt").length,
+      count,
+      "same-owner reading authority cannot issue a new receipt read",
+    );
+    options.receiptFail = false;
+    x.view.props.currentContext = () => next;
+    await flush();
+    await verify.props.onClick();
+    await flush();
+    assert.equal(x.settled.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(x.settled[0][0])), original);
+    const request = x.calls.filter((v: any) => v.action === "receipt").at(-1);
+    assert.deepEqual(JSON.parse(JSON.stringify(request.body)), {
+      planId: original.planId,
+      digest: original.digest,
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(request.c)), next);
+    assert.equal(x.calls.filter((v: any) => v.action === "execute").length, 1);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("independent Docker review owned Go stop DTO follows its own explicit review and full original receipt", async () => {
+  const x = setup({
+    statusReply: { ...golden.configured, version: golden.stopReview.version },
+    inspectReply: golden.stopReview.before,
+    previewReply: golden.stopReview,
+    executeReply: golden.stopExecute,
+    receiptReply: golden.stopReceipt,
+  });
+  try {
+    await prepare(x);
+    assert.equal(
+      x.calls.some((v: any) => v.action === "execute"),
+      false,
+    );
+    const draft = x.calls.find((v: any) => v.action === "preview").body;
+    assert.equal(draft.operation, "docker.stop");
+    assert.equal(draft.target, golden.stopReview.target);
+    assert.equal(draft.version, golden.stopReview.version);
+    await execute(x);
+    assert.equal(x.settled.length, 1);
+    const proof = JSON.parse(JSON.stringify(x.settled[0][1]));
+    assert.deepEqual(
+      proof,
+      golden.stopReceipt,
+      "settled carries closed full native receipt, not a generic Job",
+    );
+    assert.equal(x.calls.filter((v: any) => v.action === "execute").length, 1);
+    assert.equal(x.calls.filter((v: any) => v.action === "receipt").length, 1);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("Docker genuine stop distinguishes global configuration version from module version in every locale", async () => {
+  const moduleLabels = {
+    en: "Docker module version",
+    "zh-Hans": "Docker 模块版本",
+    "zh-Hant": "Docker 模組版本",
+    "lzh-Hant": "Docker 模組版次",
+    fr: "Version du module Docker",
+    eo: "Versio de la Docker-modulo",
+  } as const;
+  assert.equal(golden.stopReview.version, 1);
+  assert.equal(golden.stopReview.configVersion, 0);
+  const x = setup({
+    statusReply: { ...golden.configured, version: golden.stopReview.version },
+    inspectReply: golden.stopReview.before,
+    previewReply: golden.stopReview,
+    executeReply: golden.stopExecute,
+    receiptReply: golden.stopReceipt,
+  });
+  const text = (n: any): string =>
+    (n.text ?? "") + n.children.map(text).join("");
+  try {
+    await prepare(x);
+    for (const locale of Object.keys(
+      moduleLabels,
+    ) as (keyof typeof moduleLabels)[]) {
+      x.view.props.locale = locale;
+      await flush();
+      const content = text(x.host.id("docker-review")).replace(/\s+/g, " ");
+      assert.ok(
+        content.includes(
+          messages[locale].version + " " + golden.stopReview.configVersion,
+        ),
+        locale + " global configuration label must bind configVersion",
+      );
+      assert.equal(
+        text(x.host.id("docker-module-version")).replace(/\s+/g, " ").trim(),
+        moduleLabels[locale] + ": " + golden.stopReview.version,
+      );
+    }
+    assert.equal(
+      x.calls.some((c: any) => c.action === "execute"),
+      false,
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("Docker explicit owner inspect shows only exact observed identity, state and time", async () => {
+  const inspectReply = { ...golden.snapshot, status: "created" };
+  const x = setup({ inspectReply });
+  const byID = (id: string) =>
+    x.host.nodes().find((n: any) => n.props.id === id);
+  try {
+    await flush();
+    assert.equal(byID("docker-observation"), undefined);
+    await x.host.id("docker-inspect").props.onClick();
+    await flush();
+    assert.equal(byID("docker-observed-state")?.text, "Observed created");
+    assert.equal(
+      byID("docker-observed-container")?.text,
+      inspectReply.containerId,
+    );
+    assert.equal(byID("docker-observed-image")?.text, inspectReply.imageId);
+    assert.equal(
+      byID("docker-observed-time")?.props.datetime,
+      inspectReply.observedAt,
+    );
+    assert.deepEqual(
+      x.calls.map((c: any) => c.action),
+      ["status", "inspect"],
+    );
+    const refresh = x.host
+      .nodes()
+      .find((n: any) => n.type === "button" && n.text === "Refresh status");
+    assert.ok(refresh);
+    await refresh.props.onClick();
+    await flush();
+    assert.equal(byID("docker-observation"), undefined);
+    assert.deepEqual(
+      x.calls.map((c: any) => c.action),
+      ["status", "inspect", "status"],
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("Docker does not show an inspect response for another container or retain readback after owner change", async () => {
+  const bad = setup({
+    inspectReply: { ...golden.snapshot, containerId: "9".repeat(64) },
+  });
+  const live = setup({ authority: true });
+  const present = (x: any) =>
+    x.host.nodes().some((n: any) => n.props.id === "docker-observation");
+  try {
+    await flush();
+    await bad.host.id("docker-inspect").props.onClick();
+    await live.host.id("docker-inspect").props.onClick();
+    await flush();
+    assert.equal(present(bad), false);
+    assert.equal(present(live), true);
+    live.view.props.authorityContext = () => ({
+      ...live.context,
+      ownerStamp: "9".repeat(64),
+    });
+    await flush();
+    assert.equal(present(live), false);
+    assert.deepEqual(
+      live.calls.map((c: any) => c.action),
+      ["status", "inspect"],
+    );
+  } finally {
+    bad.view.app.unmount();
+    live.view.app.unmount();
+  }
+});
+
+test("Docker resource reads are explicit and hidden when the inspected state no longer matches", async () => {
+  const inspect = { ...golden.snapshot, running: true, status: "running" };
+  let matching = true,
+    reported = true;
+  const x = setup({
+    inspectReply: inspect,
+    statsReply: () => ({
+      target: inspect.target,
+      containerId: inspect.containerId,
+      stateSHA256: matching ? inspect.stateSHA256 : "2".repeat(64),
+      sampledAt: "2026-11-27T17:52:00Z",
+      pids: 0,
+      cpuPercentHundredths: 15000,
+      ...(reported
+        ? {
+            networkRxBytes: 750,
+            networkTxBytes: 0,
+            blockReadBytes: 32,
+            blockWriteBytes: 0,
+          }
+        : {}),
+      healthStatus: "unhealthy",
+    }),
+  });
+  try {
+    await flush();
+    await x.host.id("docker-inspect").props.onClick();
+    await flush();
+    assert.deepEqual(
+      x.calls.map((c: any) => c.action),
+      ["status", "inspect"],
+    );
+    await x.host.id("docker-resource-sample").props.onClick();
+    await flush();
+    assert.equal(x.calls.at(-1).body.target, inspect.target);
+    const text = () =>
+      x.host
+        .nodes()
+        .map((n: any) => n.text ?? "")
+        .join(" ");
+    assert.match(text(), /Not reported/);
+    assert.match(text(), /Process count 0/);
+    assert.match(text(), /CPU usage 150%/);
+    assert.match(text(), /Engine health Unhealthy/);
+    assert.match(text(), /Network received \(bytes\) 750/);
+    assert.match(text(), /Network sent \(bytes\) 0/);
+    assert.match(text(), /Block read \(bytes\) 32/);
+    assert.match(text(), /Block written \(bytes\) 0/);
+    reported = false;
+    await x.host.id("docker-resource-sample").props.onClick();
+    await flush();
+    assert.match(text(), /Network received \(bytes\) Not reported/);
+    assert.match(text(), /Network sent \(bytes\) Not reported/);
+    assert.match(text(), /Block read \(bytes\) Not reported/);
+    assert.match(text(), /Block written \(bytes\) Not reported/);
+    matching = false;
+    await x.host.id("docker-resource-sample").props.onClick();
+    await flush();
+    assert.doesNotMatch(
+      text(),
+      /Process count 0|CPU usage 150%|Engine health Unhealthy|Network received|Network sent/,
+    );
+    assert.match(text(), /Sample not confirmed/);
+  } finally {
+    x.view.app.unmount();
+  }
+});

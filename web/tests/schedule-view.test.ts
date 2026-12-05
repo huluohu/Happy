@@ -119,3 +119,34 @@ test("restored evidence renders checking and unknown review without execute or c
     assert.doesNotMatch(html, new RegExp(">" + messages[locale].cancel + "<"));
   }
 });
+
+test("cron review preserves expression, zone, migration warning and server next time in all six locales", async () => {
+  const d = {
+    ...model.scheduleDraft(),
+    name: "cron-status",
+    service: "owned-web",
+    mode: "cron" as const,
+    zone: "Asia/Shanghai",
+    expression: "*/5 9-17 * * 1-5",
+  };
+  const recovery = {
+    key: "cron-recovery",
+    plan: {
+      id: "cron-plan",
+      version: 1,
+      configVersion: 2,
+      before: null,
+      after: model.scheduleSpec(d),
+      expires: "2020-01-01T00:00:00Z",
+      nextAt: "2026-11-19T01:05:00Z",
+    },
+  };
+  for (const locale of preferences.locales) {
+    const html = await render(locale, true, recovery);
+    assert.ok(html.includes(messages[locale].scheduleCron));
+    assert.ok(html.includes(messages[locale].scheduleCronStorage));
+    assert.ok(html.includes("*/5 9-17 * * 1-5"));
+    assert.ok(html.includes("Asia/Shanghai"));
+    assert.ok(html.includes('datetime="2026-11-19T01:05:00Z"'));
+  }
+});

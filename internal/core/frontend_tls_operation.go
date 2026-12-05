@@ -11,6 +11,9 @@ func (g *Gateway) PreviewFrontendTLS(p Principal, d FrontendTLSDraft) (FrontendT
 	if e := g.frontendTLSOwnerLocked(p); e != nil {
 		return FrontendTLSPlan{}, e
 	}
+	if n := g.nativeSharedTLS; n != nil && n.listen == d.Listen {
+		return FrontendTLSPlan{}, fail("frontend_acme_native_profile_locked")
+	}
 	if d.Version != g.state.Version {
 		return FrontendTLSPlan{}, fail("config_conflict")
 	}
@@ -98,6 +101,9 @@ func (g *Gateway) ExecuteFrontendTLS(p Principal, id, key string) (Job, error) {
 	approval, found := g.frontendTLSApprovals[id]
 	if !ok || !found {
 		return Job{}, fail("plan_missing")
+	}
+	if n := g.nativeSharedTLS; n != nil && n.listen == approval.policy.Listen {
+		return Job{}, fail("frontend_acme_native_profile_locked")
 	}
 	if plan.Operation != frontendTLSOperation || !g.planIdentityMatchesLocked(p, plan) {
 		return Job{}, fail("approval_binding")

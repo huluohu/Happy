@@ -1,0 +1,1381 @@
+<script setup lang="ts">
+import {
+  computed,
+  reactive,
+  ref,
+  watch,
+  onMounted,
+  onUnmounted,
+  nextTick,
+} from "vue";
+import {
+  APIError,
+  authenticationTransaction,
+  type State,
+  type Job,
+} from "./api";
+import {
+  businessAuthUsersError,
+  type BusinessAuthUserDraft,
+} from "./business-auth-model";
+import {
+  ftpForm,
+  ftpField,
+  ftpCopy,
+  ftpPayload,
+  decodeFTPStatus,
+  decodeFTPStage,
+  decodeFTPReview,
+  ftpReceipt,
+  ftpReceiptJob,
+  ftpEvidenceKey,
+  ftpEvidenceSame,
+  ftpContextSame,
+  restoreFTPRecovery,
+  ftpDecodeKey,
+  type FTPRequest,
+  type FTPContext,
+  type FTPStatus,
+  type FTPService,
+  type FTPReview,
+  type FTPReceipt,
+  type FTPRecovery,
+  type FTPEvidenceKey,
+  type FTPStage,
+  type FTPTLSStage,
+  type FTPRecord,
+} from "./ftp-model";
+import { ftpMessages, type FTPMessageKey } from "./ftp-locales";
+import type { Locale } from "./preferences";
+import ApprovalReview from "./ApprovalReview.vue";
+const props = defineProps<{
+  state: State;
+  locale: Locale;
+  active: boolean;
+  blocked: boolean;
+  enrolled: boolean;
+  readStatus: string;
+  recovery: FTPRecovery | null;
+  currentContext: () => FTPContext;
+  request: FTPRequest;
+}>();
+const emit = defineEmits<{
+  "mutation-state": [boolean, boolean, boolean];
+  receipts: [FTPEvidenceKey[]];
+  settled: [FTPEvidenceKey, Job];
+  recovery: [FTPRecovery];
+  refresh: [];
+  unauthorized: [];
+  dirty: [boolean];
+  "open-certificates": [];
+}>();
+const t = (key: FTPMessageKey) => ftpMessages[props.locale][key];
+function displayedPolicy(row: FTPService) {
+  const saved = { ...row };
+  delete saved.occupancy;
+  return JSON.stringify(saved, null, 2);
+}
+const draft = reactive(ftpForm());
+const users = ref<BusinessAuthUserDraft[]>([
+  { key: "0", username: "", password: "", show: false },
+]);
+const mounted = { ...props.currentContext() };
+let alive = true,
+  generation = 0,
+  sequence = 0,
+  key = "",
+  previewContext: FTPContext | null = null,
+  baseline = JSON.stringify(draft),
+  selectedFile: File | null = null,
+  launcher = "ftp-prepare";
+const restored = restoreFTPRecovery(props.recovery);
+const recoveryInvalid = ref(
+  restored === null || !!restored?.some((r) => r.ownerStamp !== mounted.owner),
+);
+const evidence = ref<FTPReceipt[]>(
+  recoveryInvalid.value
+    ? []
+    : (restored ?? []).map((r) => ({ ...r, state: "unknown" })),
+);
+const data = ref<FTPStatus | null>(null),
+  loaded = ref<FTPService | null>(null),
+  plan = ref<FTPReview | null>(null),
+  result = ref<Job | null>(null),
+  credentialStage = ref<FTPStage | null>(null),
+  tlsStage = ref<FTPTLSStage | null>(null);
+let stagedUsers: string[] = [];
+const staging = ref(false);
+const busy = ref(false),
+  checking = ref(false),
+  reading = ref(false),
+  fresh = ref(false),
+  keySelected = ref(false),
+  tried = ref(false),
+  credentialError = ref<{ index: number; field: string } | null>(null),
+  composing = ref(false),
+  replacement = ref<FTPService | "new" | null>(null),
+  error = ref<FTPMessageKey | null>(null),
+  notice = ref<FTPMessageKey | null>(null),
+  page = ref(1);
+let pendingCleanup: (() => void) | null = null;
+const settledPlans = new Set<string>();
+let pending: AbortController | null = null,
+  expiry: ReturnType<typeof setTimeout> | undefined;
+const file = ref<HTMLInputElement>();
+const rowDirty = ref(false);
+let completedName = "";
+const allowed = computed(
+  () =>
+    props.enrolled &&
+    props.state.canWrite === true &&
+    props.currentContext().allowed &&
+    props.state.identityVersion === props.currentContext().identity,
+);
+const secure = () =>
+  typeof window !== "undefined" && window.isSecureContext === true;
+const dirty = computed(
+  () =>
+    JSON.stringify(draft) !== baseline ||
+    keySelected.value ||
+    rowDirty.value ||
+    users.value.some((u) => u.password !== "") ||
+    !!credentialStage.value ||
+    !!tlsStage.value,
+);
+const held = computed(
+  () =>
+    !allowed.value ||
+    !props.active ||
+    props.blocked ||
+    props.readStatus !== "current" ||
+    props.state.writeBlocked ||
+    !fresh.value ||
+    busy.value ||
+    reading.value ||
+    checking.value ||
+    evidence.value.length > 0 ||
+    recoveryInvalid.value,
+);
+const live = computed(
+  () =>
+    !!loaded.value &&
+    ["listening", "starting", "stopping"].includes(loaded.value.runtime),
+);
+const policyReadOnly = computed(() => !!loaded.value?.enabled);
+const editingHeld = computed(
+  () => held.value || !!plan.value || policyReadOnly.value,
+);
+const secretHeld = computed(
+  () =>
+    held.value ||
+    !!plan.value ||
+    live.value ||
+    loaded.value?.phase === "initializing" ||
+    !secure(),
+);
+const field = computed(() => (tried.value ? ftpField(draft) : null));
+const certificates = computed(() =>
+  props.state.services.filter(
+    (s) =>
+      s.kind === "certificate" &&
+      s.enabled &&
+      typeof s.certificateSHA256 === "string" &&
+      /^[a-f0-9]{64}$/.test(s.certificateSHA256),
+  ),
+);
+const pages = computed(() =>
+  Math.max(1, Math.ceil((data.value?.services.length ?? 0) / 10)),
+);
+const rows = computed(
+  () =>
+    data.value?.services.slice((page.value - 1) * 10, page.value * 10) ?? [],
+);
+function sameOwner() {
+  const c = props.currentContext();
+  return alive && c.session === mounted.session && c.owner === mounted.owner;
+}
+function current(origin: FTPContext) {
+  return (
+    sameOwner() &&
+    props.active &&
+    allowed.value &&
+    props.readStatus === "current" &&
+    ftpContextSame(origin, props.currentContext())
+  );
+}
+function publish() {
+  if (!sameOwner()) return;
+  if (!recoveryInvalid.value) {
+    emit("recovery", { receipts: ftpCopy(evidence.value) });
+    emit("receipts", evidence.value.map(ftpEvidenceKey));
+  }
+  emit(
+    "mutation-state",
+    busy.value || evidence.value.some((r) => r.state === "pending"),
+    recoveryInvalid.value || evidence.value.some((r) => r.state === "unknown"),
+    !!plan.value,
+  );
+  emit("dirty", dirty.value);
+}
+watch([evidence, busy, plan, dirty], publish, { deep: true, immediate: true });
+function clearFile() {
+  selectedFile = null;
+  keySelected.value = false;
+  if (file.value) file.value.value = "";
+}
+function clearPasswords() {
+  for (const u of users.value) {
+    u.password = "";
+    u.show = false;
+  }
+}
+function clearStages() {
+  credentialStage.value = null;
+  tlsStage.value = null;
+  stagedUsers = [];
+  clearFile();
+}
+function clearPlan() {
+  plan.value = null;
+  key = "";
+  previewContext = null;
+  clearTimeout(expiry);
+}
+function retire(old: FTPReview | null, origin: FTPContext | null) {
+  if (!old || !origin) return;
+  void authenticationTransaction(
+    () => props.request("ftp/cancel", { planId: old.id }),
+    () =>
+      sameOwner() &&
+      origin.session === props.currentContext().session &&
+      origin.owner === props.currentContext().owner,
+  ).catch(() => {});
+}
+function invalidate(retireRemote = true) {
+  const old = plan.value,
+    origin = previewContext;
+  generation++;
+  pendingCleanup?.();
+  pendingCleanup = null;
+  pending?.abort();
+  pending = null;
+  clearPlan();
+  if (retireRemote) retire(old, origin);
+}
+watch(
+  draft,
+  () => {
+    invalidate();
+    clearStages();
+    error.value = null;
+  },
+  { deep: true, flush: "sync" },
+);
+function credentialEdited() {
+  rowDirty.value = true;
+  credentialStage.value = null;
+  stagedUsers = [];
+  credentialError.value = null;
+  invalidate();
+}
+function publicRecord(s: FTPRecord): FTPRecord {
+  const {
+    name,
+    revision,
+    enabled,
+    phase,
+    ownerId,
+    identityEpoch,
+    resourceId,
+    subjects,
+    limits,
+    config,
+    certificate,
+    certificateSHA256,
+    materialId,
+    materialRevision,
+    leafSHA256,
+    digest,
+  } = s;
+  return ftpCopy({
+    name,
+    revision,
+    enabled,
+    phase,
+    ownerId,
+    identityEpoch,
+    resourceId,
+    subjects,
+    limits,
+    config,
+    certificate,
+    certificateSHA256,
+    materialId,
+    materialRevision,
+    leafSHA256,
+    digest,
+  });
+}
+function report(e: unknown, origin: FTPContext) {
+  error.value = "error";
+  if (
+    e instanceof APIError &&
+    [
+      "unauthorized",
+      "account_session_invalid",
+      "session_changed",
+      "session_missing",
+    ].includes(e.code) &&
+    current(origin)
+  )
+    emit("unauthorized");
+}
+async function read() {
+  if (
+    !sameOwner() ||
+    !props.active ||
+    !allowed.value ||
+    reading.value ||
+    busy.value ||
+    checking.value
+  )
+    return;
+  const origin = { ...props.currentContext() },
+    epoch = generation;
+  reading.value = true;
+  fresh.value = false;
+  error.value = null;
+  const controller = new AbortController();
+  pending = controller;
+  try {
+    const raw = await authenticationTransaction(
+      () => props.request("ftp/status", undefined, controller.signal),
+      () => current(origin) && generation === epoch,
+    );
+    if (!current(origin) || epoch !== generation) return;
+    const status = decodeFTPStatus(raw);
+    if (!status) throw Error("ftp_invalid");
+    data.value = status;
+    page.value = Math.min(page.value, pages.value);
+    fresh.value = true;
+    const saved = status.services.find(
+      (s) => s.name === (loaded.value?.name ?? draft.name),
+    );
+    if (saved && (loaded.value || completedName === saved.name)) {
+      loaded.value = saved;
+      if (completedName === saved.name) {
+        baseline = JSON.stringify(draft);
+        rowDirty.value = false;
+        completedName = "";
+      }
+      if (!credentialStage.value)
+        users.value = saved.subjects.map((u, i) => ({
+          key: String(i),
+          username: u.username,
+          password: "",
+          show: false,
+        }));
+    }
+  } catch (e) {
+    if (current(origin) && epoch === generation) report(e, origin);
+  } finally {
+    if (pending === controller) pending = null;
+    if (sameOwner() && epoch === generation) reading.value = false;
+  }
+}
+function keyChanged(event: Event) {
+  if (secretHeld.value) return;
+  const input = event.target as HTMLInputElement;
+  selectedFile = input.files?.[0] ?? null;
+  input.value = "";
+  keySelected.value = !!selectedFile;
+  tlsStage.value = null;
+  invalidate();
+  error.value = null;
+}
+function focusField(id: string) {
+  void nextTick(() => document.getElementById(id)?.focus());
+}
+async function stageCredentials() {
+  if (secretHeld.value || composing.value) return;
+  credentialError.value = businessAuthUsersError(users.value);
+  if (!credentialError.value) {
+    const index = users.value.findIndex(
+      (u) => u.username.toLowerCase() === "anonymous",
+    );
+    if (index >= 0) credentialError.value = { index, field: "username" };
+  }
+  if (credentialError.value) {
+    error.value = "invalidCredentials";
+    focusField(
+      `ftp-${credentialError.value.field === "username" ? "user" : "password"}-${users.value[credentialError.value.index]?.key ?? "0"}`,
+    );
+    return;
+  }
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(draft.name)) {
+    tried.value = true;
+    error.value = "invalid";
+    focusField("ftp-name");
+    return;
+  }
+  invalidate();
+  const origin = { ...props.currentContext() },
+    epoch = generation;
+  let body: {
+    name: string;
+    users: { username: string; password: string }[];
+  } | null = {
+    name: draft.name,
+    users: users.value.map((u) => ({
+      username: u.username,
+      password: u.password,
+    })),
+  };
+  const names = body.users.map((u) => u.username);
+  const cleanup = () => {
+    if (body) for (const u of body.users) u.password = "";
+    body = null;
+  };
+  pendingCleanup = cleanup;
+  staging.value = true;
+  clearPasswords();
+  const controller = new AbortController();
+  pending = controller;
+  busy.value = true;
+  error.value = null;
+  try {
+    const raw = await authenticationTransaction(
+      () => {
+        if (!body) throw Error("ftp_cancelled");
+        const b = body;
+        // Keep our cleanup handle until cancellation or final settlement.
+        // The strict adapter synchronously snapshots JSON before its first await.
+        return props.request("ftp/stage-credentials", b, controller.signal);
+      },
+      () =>
+        current(origin) && epoch === generation && !controller.signal.aborted,
+    );
+    if (!current(origin) || epoch !== generation) return;
+    const stage = decodeFTPStage(raw);
+    if (!stage) throw Error("ftp_invalid");
+    credentialStage.value = stage;
+    stagedUsers = names;
+    notice.value = "staged";
+  } catch (e) {
+    if (current(origin) && epoch === generation) report(e, origin);
+  } finally {
+    cleanup();
+    if (pendingCleanup === cleanup) pendingCleanup = null;
+    if (pending === controller) pending = null;
+    if (sameOwner() && epoch === generation) {
+      busy.value = false;
+      staging.value = false;
+    }
+  }
+}
+async function stageTLS() {
+  if (secretHeld.value || !selectedFile) return;
+  if (!secure()) {
+    error.value = "insecure";
+    return;
+  }
+  const selected = selectedFile;
+  clearFile();
+  if (selected.size < 1 || selected.size > 4096) {
+    error.value = "invalid";
+    focusField("ftp-key");
+    return;
+  }
+  const cert = certificates.value.find((s) => s.name === draft.certificate);
+  if (!cert) {
+    error.value = "invalid";
+    focusField("ftp-certificate");
+    return;
+  }
+  invalidate();
+  const origin = { ...props.currentContext() },
+    epoch = generation,
+    name = draft.name,
+    certificate = draft.certificate;
+  busy.value = true;
+  error.value = null;
+  let bytes: Uint8Array | undefined,
+    keyPEM = "";
+  const controller = new AbortController();
+  pending = controller;
+  const cleanup = () => {
+    bytes?.fill(0);
+    keyPEM = "";
+  };
+  pendingCleanup = cleanup;
+  staging.value = true;
+  try {
+    bytes = new Uint8Array(await selected.arrayBuffer());
+    if (!current(origin) || epoch !== generation) return;
+    if (bytes.length !== selected.size || bytes.length > 4096)
+      throw Error("ftp_invalid");
+    keyPEM = ftpDecodeKey(bytes);
+    const raw = await authenticationTransaction(
+      () =>
+        props.request(
+          "ftp/stage-tls",
+          { name, certificate, version: origin.version, keyPEM },
+          controller.signal,
+        ),
+      () =>
+        current(origin) && epoch === generation && !controller.signal.aborted,
+    );
+    if (!current(origin) || epoch !== generation) return;
+    const stage = decodeFTPStage(raw, true);
+    if (!stage || !("fingerprint" in stage)) throw Error("ftp_invalid");
+    tlsStage.value = stage;
+    notice.value = "staged";
+  } catch (e) {
+    if (current(origin) && epoch === generation) report(e, origin);
+  } finally {
+    cleanup();
+    if (pendingCleanup === cleanup) pendingCleanup = null;
+    if (epoch === generation) clearFile();
+    if (pending === controller) pending = null;
+    if (sameOwner() && epoch === generation) {
+      busy.value = false;
+      staging.value = false;
+    }
+  }
+}
+function cancelStaging() {
+  if (!busy.value || !staging.value || !pending || evidence.value.length)
+    return;
+  invalidate();
+  clearPasswords();
+  clearStages();
+  busy.value = false;
+  staging.value = false;
+  notice.value = null;
+}
+function add() {
+  if (secretHeld.value || loaded.value || users.value.length >= 8) return;
+  credentialEdited();
+  const id = String(++sequence);
+  users.value.push({ key: id, username: "", password: "", show: false });
+  focusField("ftp-user-" + id);
+}
+function remove(id: string) {
+  if (secretHeld.value || loaded.value || users.value.length <= 1) return;
+  credentialEdited();
+  const index = users.value.findIndex((u) => u.key === id),
+    old = users.value[index];
+  if (old) {
+    old.username = old.password = "";
+    old.show = false;
+  }
+  users.value.splice(index, 1);
+  focusField(
+    "ftp-user-" + users.value[Math.min(index, users.value.length - 1)]!.key,
+  );
+}
+let focusLease: {
+  origin: FTPContext;
+  review: HTMLElement;
+  launcher: string;
+  ready: boolean;
+} | null = null;
+function focusChanged(event: FocusEvent) {
+  if (
+    focusLease &&
+    event.target !== document.body &&
+    !focusLease.review.contains(event.target as Node)
+  )
+    focusLease = null;
+}
+function captureFocus(origin: FTPContext) {
+  const review = document.getElementById("ftp-review");
+  focusLease = review?.contains(document.activeElement)
+    ? { origin: { ...origin }, review, launcher, ready: false }
+    : null;
+}
+async function restoreFocus() {
+  const lease = focusLease;
+  await nextTick();
+  if (
+    !lease ||
+    lease !== focusLease ||
+    !lease.ready ||
+    !current(lease.origin) ||
+    busy.value ||
+    reading.value ||
+    checking.value ||
+    evidence.value.length ||
+    document.visibilityState === "hidden"
+  )
+    return;
+  if (
+    document.activeElement &&
+    document.activeElement !== document.body &&
+    !lease.review.contains(document.activeElement)
+  ) {
+    focusLease = null;
+    return;
+  }
+  for (const id of [lease.launcher, "ftp-new", "ftp-prepare"]) {
+    const target = document.getElementById(id) as HTMLButtonElement | null;
+    if (
+      target &&
+      !target.disabled &&
+      target.isConnected !== false &&
+      target.getClientRects?.().length !== 0
+    ) {
+      focusLease = null;
+      target.focus();
+      return;
+    }
+  }
+}
+async function preview(stop?: FTPService) {
+  if (held.value || plan.value || composing.value || !data.value) return;
+  if (!stop) {
+    tried.value = true;
+    if (ftpField(draft)) {
+      error.value = "invalid";
+      focusField("ftp-" + ftpField(draft));
+      return;
+    }
+    if (
+      live.value ||
+      loaded.value?.phase === "initializing" ||
+      !credentialStage.value ||
+      !tlsStage.value
+    ) {
+      error.value = "invalidCredentials";
+      return;
+    }
+  }
+  invalidate();
+  const origin = { ...props.currentContext() },
+    epoch = generation,
+    existing = stop
+      ? publicRecord(stop)
+      : loaded.value
+        ? publicRecord(loaded.value)
+        : null;
+  const request = stop
+    ? undefined
+    : ftpPayload(
+        draft,
+        data.value.version,
+        credentialStage.value!.id,
+        tlsStage.value!.id,
+      );
+  const certificate = certificates.value.find(
+    (s) => s.name === request?.certificate,
+  );
+  const expected = {
+    context: origin,
+    existing,
+    request,
+    certificateSHA256: certificate?.certificateSHA256,
+    leafSHA256: tlsStage.value?.fingerprint,
+    usernames: [...stagedUsers],
+  };
+  launcher = stop ? "ftp-stop-" + stop.name : "ftp-prepare";
+  busy.value = true;
+  error.value = null;
+  notice.value = null;
+  try {
+    const raw = await authenticationTransaction(
+      () =>
+        props.request(
+          stop ? "ftp/stop-preview" : "ftp/preview",
+          stop ? { name: stop.name, version: data.value!.version } : request,
+        ),
+      () => current(origin) && generation === epoch,
+    );
+    if (!current(origin) || epoch !== generation) return;
+    const review = decodeFTPReview(raw, expected);
+    if (!review || review.version !== data.value?.version)
+      throw Error("ftp_invalid");
+    plan.value = review;
+    previewContext = origin;
+    key = crypto.randomUUID();
+    expiry = setTimeout(
+      () => {
+        if (plan.value?.id === review.id) {
+          invalidate();
+          clearStages();
+        }
+      },
+      Math.max(1, Date.parse(review.expires) - Date.now()),
+    );
+    await nextTick();
+    if (current(origin)) document.getElementById("ftp-review")?.focus();
+  } catch (e) {
+    if (current(origin) && epoch === generation) report(e, origin);
+  } finally {
+    if (sameOwner() && epoch === generation) {
+      busy.value = false;
+      staging.value = false;
+    }
+  }
+}
+function pin(r: FTPReceipt, raw: unknown) {
+  const j = ftpReceiptJob(r, raw);
+  if (!j) return null;
+  r.jobId = j.id;
+  r.jobAt = j.at;
+  r.state = j.status === "unknown" ? "unknown" : "pending";
+  publish();
+  return j;
+}
+// Only the fresh owner-bound receipt endpoint may release original evidence.
+function accept(r: FTPReceipt, raw: unknown) {
+  const j = pin(r, raw);
+  if (!j) return false;
+  if (j.status !== "succeeded" && j.status !== "failed") {
+    r.state = j.status === "running" ? "pending" : "unknown";
+    publish();
+    return true;
+  }
+  result.value = j;
+  settledPlans.add(r.planId);
+  if (j.status === "succeeded" && j.operation === "ftp.start")
+    completedName = r.name;
+  evidence.value = evidence.value.filter((x) => x.planId !== r.planId);
+  emit("settled", ftpEvidenceKey(r), ftpCopy(j));
+  notice.value = j.status === "succeeded" ? "success" : "failed";
+  fresh.value = false;
+  clearStages();
+  if (focusLease) focusLease.ready = true;
+  publish();
+  emit("refresh");
+  return true;
+}
+async function execute() {
+  const review = plan.value,
+    origin = previewContext ? { ...previewContext } : null,
+    executionKey = key;
+  if (
+    !review ||
+    !origin ||
+    held.value ||
+    !current(origin) ||
+    Date.parse(review.expires) <= Date.now() ||
+    !executionKey ||
+    composing.value
+  )
+    return;
+  captureFocus(origin);
+  busy.value = true;
+  const controller = new AbortController();
+  pending = controller;
+  let verified = false;
+  let submitted = false,
+    original: FTPReceipt | null = null;
+  const epoch = generation;
+  error.value = null;
+  try {
+    await authenticationTransaction(
+      async () => {
+        if (!current(origin) || generation !== epoch)
+          throw Error("ftp_cancelled");
+        original = ftpReceipt(review, origin);
+        evidence.value.push(original);
+        clearPlan();
+        publish();
+        submitted = true;
+        const raw = await props.request(
+          "ftp/execute",
+          {
+            planId: review.id,
+            digest: review.digest,
+            key: executionKey,
+            confirm: true,
+          },
+          controller.signal,
+        );
+        if (!current(origin) || generation !== epoch) return;
+        verified = !!pin(original, raw);
+        if (!verified) throw Error("ftp_invalid");
+      },
+      () => current(origin) && generation === epoch,
+    );
+  } catch (e) {
+    if (current(origin) && generation === epoch) report(e, origin);
+  } finally {
+    if (pending === controller) pending = null;
+    if (
+      submitted &&
+      !verified &&
+      original &&
+      evidence.value.some((r) => r.planId === review.id)
+    ) {
+      const r = evidence.value.find((r) => r.planId === review.id)!;
+      r.state = "unknown";
+    }
+    if (sameOwner()) publish();
+    if (sameOwner() && epoch === generation) {
+      busy.value = false;
+      publish();
+      if (
+        verified &&
+        original &&
+        evidence.value.some((r) => r.planId === review.id) &&
+        current(origin)
+      ) {
+        await check(original);
+      } else if (!evidence.value.length && props.active) {
+        await read();
+        void restoreFocus();
+      }
+    }
+  }
+}
+async function check(r: FTPReceipt) {
+  if (
+    !sameOwner() ||
+    !props.active ||
+    !allowed.value ||
+    props.readStatus !== "current" ||
+    busy.value ||
+    checking.value ||
+    r.ownerStamp !== props.currentContext().owner
+  )
+    return;
+  const origin = { ...props.currentContext() },
+    epoch = generation;
+  checking.value = true;
+  const controller = new AbortController();
+  pending = controller;
+  error.value = null;
+  try {
+    const raw = await authenticationTransaction(
+      () =>
+        props.request(
+          "ftp/receipt",
+          { planId: r.planId, digest: r.digest },
+          controller.signal,
+        ),
+      () => current(origin) && generation === epoch,
+    );
+    if (!current(origin) || epoch !== generation) return;
+    if (!accept(r, raw)) throw Error("ftp_invalid");
+  } catch (e) {
+    if (current(origin) && epoch === generation) {
+      r.state = "unknown";
+      publish();
+      report(e, origin);
+    }
+  } finally {
+    if (pending === controller) pending = null;
+    if (sameOwner() && epoch === generation) {
+      checking.value = false;
+      publish();
+      if (!evidence.value.length) {
+        await read();
+        void restoreFocus();
+      }
+    }
+  }
+}
+async function cancelReview() {
+  const review = plan.value,
+    origin = previewContext ? { ...previewContext } : null;
+  if (!review || !origin || busy.value || !current(origin)) return;
+  captureFocus(origin);
+  busy.value = true;
+  const epoch = generation;
+  try {
+    const raw = await authenticationTransaction(
+      () => props.request("ftp/cancel", { planId: review.id }),
+      () => current(origin) && generation === epoch,
+    );
+    if (!current(origin) || epoch !== generation) return;
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      Array.isArray(raw) ||
+      Object.keys(raw).length !== 1 ||
+      (raw as { cancelled?: unknown }).cancelled !== true
+    )
+      throw Error("ftp_invalid");
+    clearPlan();
+    clearStages();
+    if (focusLease) focusLease.ready = true;
+  } catch (e) {
+    if (current(origin) && epoch === generation) report(e, origin);
+  } finally {
+    if (sameOwner() && epoch === generation) {
+      busy.value = false;
+      void restoreFocus();
+    }
+  }
+}
+function replace(target: FTPService | "new") {
+  if (held.value || plan.value) return;
+  if (dirty.value) {
+    replacement.value = target;
+    focusField("ftp-keep");
+    return;
+  }
+  adopt(target);
+}
+function adopt(target: FTPService | "new") {
+  if (held.value || plan.value) return;
+  invalidate();
+  clearPasswords();
+  clearStages();
+  replacement.value = null;
+  loaded.value = target === "new" ? null : target;
+  Object.assign(draft, ftpForm(loaded.value ?? undefined));
+  users.value = loaded.value
+    ? loaded.value.subjects.map((s, i) => ({
+        key: String(i),
+        username: s.username,
+        password: "",
+        show: false,
+      }))
+    : [{ key: String(++sequence), username: "", password: "", show: false }];
+  baseline = JSON.stringify(draft);
+  rowDirty.value = false;
+  tried.value = false;
+  credentialError.value = null;
+  error.value = null;
+  notice.value = null;
+  focusField("ftp-name");
+}
+watch(
+  [
+    () => props.active,
+    () => props.blocked,
+    () => props.state.version,
+    () => props.state.identityVersion,
+    () => props.currentContext().session,
+    () => props.currentContext().owner,
+    () => props.currentContext().identity,
+    () => props.currentContext().version,
+    () => props.currentContext().active,
+    () => props.currentContext().current,
+    () => props.currentContext().allowed,
+    () => props.currentContext().blocked,
+  ],
+  () => {
+    invalidate();
+    clearPasswords();
+    clearStages();
+    focusLease = null;
+    replacement.value = null;
+    fresh.value = false;
+    busy.value = reading.value = checking.value = staging.value = false;
+    for (const r of evidence.value) r.state = "unknown";
+    publish();
+    if (props.active && sameOwner()) void read();
+  },
+  { flush: "sync" },
+);
+watch(
+  () => props.recovery,
+  (v) => {
+    const r = restoreFTPRecovery(v);
+    if (r === null || r.some((e) => e.ownerStamp !== mounted.owner)) {
+      recoveryInvalid.value = true;
+      return;
+    }
+    for (const item of r) {
+      if (settledPlans.has(item.planId)) continue;
+      const old = evidence.value.find((e) => e.planId === item.planId);
+      if (
+        old &&
+        (!ftpEvidenceSame(ftpEvidenceKey(old), ftpEvidenceKey(item)) ||
+          old.actor !== item.actor ||
+          old.name !== item.name ||
+          old.resourceId !== item.resourceId ||
+          old.recordDigest !== item.recordDigest ||
+          (old.jobId && item.jobId && old.jobId !== item.jobId) ||
+          (old.jobAt && item.jobAt && old.jobAt !== item.jobAt))
+      ) {
+        recoveryInvalid.value = true;
+        continue;
+      }
+      if (!old) evidence.value.push({ ...item, state: "unknown" });
+    }
+  },
+  { deep: true },
+);
+onMounted(() => {
+  document.addEventListener("focusin", focusChanged);
+  void read();
+});
+onUnmounted(() => {
+  invalidate();
+  clearPasswords();
+  clearStages();
+  publish();
+  alive = false;
+  focusLease = null;
+  document.removeEventListener("focusin", focusChanged);
+});
+</script>
+<template>
+  <section
+    class="surface"
+    aria-labelledby="ftp-title"
+    @compositionstart="composing = true"
+    @compositionend="composing = false"
+  >
+    <h2 id="ftp-title">{{ t("title") }}</h2>
+    <p data-orb-avoid>{{ t("help") }}</p>
+    <p class="muted">{{ t("boundary") }}</p>
+    <p class="muted" data-orb-avoid>{{ t("lifecycle") }}</p>
+    <p class="muted">{{ t("limits") }}</p>
+    <p v-if="!allowed">{{ t("denied") }}</p>
+    <p v-else-if="held" class="muted">{{ t("blocked") }}</p>
+    <p v-if="!fresh && data" class="danger">{{ t("stale") }}</p>
+    <p v-if="reading" role="status">{{ t("reading") }}</p>
+    <p v-if="error" id="ftp-error" class="danger" role="alert">
+      {{ t(error) }}
+    </p>
+    <p v-if="notice" role="status">{{ t(notice) }}</p>
+    <div class="actions">
+      <button
+        id="ftp-refresh"
+        :disabled="!allowed || !active || reading || busy || checking"
+        @click="read"
+      >
+        {{ t("refresh") }}</button
+      ><button id="ftp-new" :disabled="held || !!plan" @click="replace('new')">
+        {{ t("new") }}
+      </button>
+    </div>
+    <section v-if="replacement" class="surface">
+      <p>{{ t("replaceHelp") }}</p>
+      <div class="actions">
+        <button id="ftp-keep" @click="replacement = null">
+          {{ t("keep") }}</button
+        ><button :disabled="held || !!plan" @click="adopt(replacement!)">
+          {{ t("replace") }}
+        </button>
+      </div>
+    </section>
+    <form novalidate @submit.prevent="!composing && preview()">
+      <fieldset :disabled="editingHeld">
+        <legend>{{ t("policy") }}</legend>
+        <label for="ftp-name"
+          >{{ t("name")
+          }}<input
+            id="ftp-name"
+            v-model="draft.name"
+            :readonly="!!loaded"
+            :aria-invalid="field === 'name'"
+            aria-describedby="ftp-policy-help ftp-error"
+            autocomplete="off"
+            maxlength="48"
+        /></label>
+        <template
+          v-for="item in [
+            'listen',
+            'passiveFirst',
+            'passiveLast',
+            'maxSessions',
+            'idleSeconds',
+            'transferSeconds',
+            'sessionSeconds',
+          ] as const"
+          :key="item"
+          ><label :for="'ftp-' + item"
+            >{{
+              {
+                listen: "ControlListen (IP:port)",
+                passiveFirst: "PassiveFirst",
+                passiveLast: "PassiveLast",
+                maxSessions: "MaxSessions",
+                idleSeconds: "IdleTimeout (s)",
+                transferSeconds: "TransferTimeout (s)",
+                sessionSeconds: "SessionTimeout (s)",
+              }[item]
+            }}<input
+              :id="'ftp-' + item"
+              v-model="draft[item]"
+              :aria-invalid="field === item"
+              aria-describedby="ftp-policy-help ftp-error"
+              autocomplete="off"
+              inputmode="text" /></label
+        ></template>
+        <label for="ftp-cidrs"
+          >AllowedClients (CIDR)<textarea
+            id="ftp-cidrs"
+            class="resize-none"
+            v-model="draft.cidrs"
+            rows="3"
+            :aria-invalid="field === 'cidrs'"
+            aria-describedby="ftp-policy-help ftp-error"
+            spellcheck="false"
+          />
+        </label>
+        <label for="ftp-implicit"
+          ><input
+            id="ftp-implicit"
+            v-model="draft.implicit"
+            type="checkbox"
+          />ImplicitTLS</label
+        >
+        <label for="ftp-certificate"
+          >{{ t("certificate")
+          }}<select
+            id="ftp-certificate"
+            v-model="draft.certificate"
+            :aria-invalid="field === 'certificate'"
+            aria-describedby="ftp-error"
+          >
+            <option value="">—</option>
+            <option v-for="c in certificates" :key="c.name" :value="c.name">
+              {{ c.name }}
+            </option>
+          </select></label
+        >
+      </fieldset>
+      <p id="ftp-policy-help" class="muted">{{ t("budgetHelp") }}</p>
+      <button type="button" @click="emit('open-certificates')">
+        {{ t("openCertificates") }}
+      </button>
+      <p v-if="loaded?.runtime === 'restart_locked'" data-orb-avoid>
+        {{ t("restartLocked") }}
+      </p>
+      <p v-if="loaded?.phase === 'initializing'" class="danger" role="alert">
+        {{ t("initializationUnknown") }}
+      </p>
+      <p v-if="!secure()" class="danger">{{ t("insecure") }}</p>
+      <fieldset :disabled="secretHeld">
+        <legend>{{ t("users") }}</legend>
+        <p id="ftp-users-help" class="muted" data-orb-avoid>
+          {{ t("stageHelp") }}
+        </p>
+        <div v-for="(u, index) in users" :key="u.key" class="business-auth-row">
+          <label :for="'ftp-user-' + u.key"
+            >{{ t("user") }} {{ index + 1
+            }}<input
+              :id="'ftp-user-' + u.key"
+              v-model="u.username"
+              :readonly="!!loaded"
+              autocomplete="off"
+              :aria-invalid="
+                credentialError?.index === index &&
+                credentialError.field === 'username'
+              "
+              aria-describedby="ftp-users-help ftp-error"
+              @input="credentialEdited"
+          /></label>
+          <label :for="'ftp-password-' + u.key"
+            >{{ t("password") }} {{ index + 1
+            }}<input
+              :id="'ftp-password-' + u.key"
+              v-model="u.password"
+              :type="u.show ? 'text' : 'password'"
+              autocomplete="new-password"
+              :aria-invalid="
+                credentialError?.index === index &&
+                credentialError.field === 'password'
+              "
+              aria-describedby="ftp-users-help ftp-error"
+              @input="credentialEdited"
+          /></label>
+          <div class="actions">
+            <button
+              type="button"
+              :aria-pressed="u.show"
+              @click="u.show = !u.show"
+            >
+              {{ t(u.show ? "hide" : "show") }}</button
+            ><button
+              type="button"
+              :disabled="!!loaded || users.length <= 1"
+              @click="remove(u.key)"
+            >
+              {{ t("remove") }}
+            </button>
+          </div>
+        </div>
+        <div class="actions">
+          <button
+            type="button"
+            :disabled="!!loaded || users.length >= 8"
+            @click="add"
+          >
+            {{ t("add") }}</button
+          ><button id="ftp-credentials" type="button" @click="stageCredentials">
+            {{ t("stageUsers") }}
+          </button>
+        </div>
+        <p v-if="credentialStage" class="muted">{{ t("staged") }}</p>
+        <label for="ftp-key"
+          >{{ t("key")
+          }}<input
+            id="ftp-key"
+            ref="file"
+            type="file"
+            accept=".pem"
+            aria-describedby="ftp-key-help ftp-error"
+            @change="keyChanged"
+        /></label>
+        <p id="ftp-key-help" class="muted">{{ t("keyHelp") }}</p>
+        <p v-if="keySelected" role="status">{{ t("keySelected") }}</p>
+        <button
+          id="ftp-tls-stage"
+          type="button"
+          :disabled="!keySelected"
+          @click="stageTLS"
+        >
+          {{ t("stageKey") }}
+        </button>
+        <p v-if="tlsStage" class="muted">{{ t("staged") }}</p>
+      </fieldset>
+      <button
+        v-if="busy && staging && pending && evidence.length === 0"
+        id="ftp-stage-cancel"
+        type="button"
+        @click="cancelStaging"
+      >
+        {{ t("cancelPending") }}
+      </button>
+      <div class="actions">
+        <button
+          id="ftp-prepare"
+          class="primary"
+          type="submit"
+          :disabled="
+            held ||
+            !!plan ||
+            live ||
+            loaded?.phase === 'initializing' ||
+            !credentialStage ||
+            !tlsStage
+          "
+        >
+          {{ t("prepare") }}
+        </button>
+      </div>
+    </form>
+    <ApprovalReview
+      v-if="plan"
+      review-id="ftp-review"
+      :locale="locale"
+      :busy="busy || !active || blocked || !fresh"
+      :uncertain="false"
+      :expires="plan.expires"
+      :version="plan.configVersion"
+      :identity-version="plan.identityVersion"
+      @execute="execute"
+      @cancel="cancelReview"
+      ><template #impact
+        ><p data-orb-avoid>
+          {{ t(plan.operation === "ftp.stop" ? "stopImpact" : "approve") }}
+        </p></template
+      ><template #diff
+        ><h3>{{ t("review") }}</h3>
+        <pre class="technical-wrap">{{
+          JSON.stringify(plan.record, null, 2)
+        }}</pre>
+        <p class="technical-wrap">
+          {{ plan.id }} · SHA-256 {{ plan.digest }}
+        </p></template
+      ></ApprovalReview
+    >
+    <section v-for="r in evidence" :key="r.planId" class="surface">
+      <p :class="r.state === 'unknown' ? 'danger' : 'muted'" role="status">
+        {{ t(r.state === "pending" ? "pending" : "unknown") }}
+      </p>
+      <p class="technical-wrap">
+        {{ r.name }} · {{ r.operation }} · {{ r.planId }} · SHA-256
+        {{ r.digest }}
+      </p>
+      <button
+        :id="'ftp-check-' + r.planId"
+        :disabled="
+          !active || !allowed || busy || checking || readStatus !== 'current'
+        "
+        @click="check(r)"
+      >
+        {{ t("check") }}
+      </button>
+    </section>
+    <p v-if="recoveryInvalid" class="danger" role="alert">{{ t("unknown") }}</p>
+    <section>
+      <h3>{{ t("saved") }}</h3>
+      <p v-if="!data?.services.length">{{ t("empty") }}</p>
+      <div v-else class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>{{ t("name") }}</th>
+              <th>{{ t("enabled") }}</th>
+              <th>{{ t("runtime") }}</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="s in rows" :key="s.name">
+              <td class="technical-wrap">{{ s.name }}</td>
+              <td>{{ String(s.enabled) }}</td>
+              <td class="technical-wrap">
+                {{ s.runtime }}
+                <div v-if="fresh && s.occupancy" class="caption">
+                  <dl>
+                    <dt>{{ t("controlOccupancy") }}</dt>
+                    <dd>
+                      {{ s.occupancy.controlConnections }} /
+                      {{ s.config.MaxSessions }}
+                    </dd>
+                    <dt>{{ t("passiveOccupancy") }}</dt>
+                    <dd>
+                      {{ s.occupancy.passivePortsReserved }} /
+                      {{ s.config.PassiveLast - s.config.PassiveFirst + 1 }}
+                    </dd>
+                  </dl>
+                  <p>{{ t("occupancyScope") }}</p>
+                </div>
+                <p v-if="s.runtime === 'restart_locked'">
+                  {{ t("restartLocked") }}
+                </p>
+                <p v-if="s.phase === 'initializing'">
+                  {{ t("initializationUnknown") }}
+                </p>
+              </td>
+              <td>
+                <div class="actions">
+                  <button
+                    :id="'ftp-load-' + s.name"
+                    :disabled="held || !!plan"
+                    @click="replace(s)"
+                  >
+                    {{ t("load") }}</button
+                  ><button
+                    :id="'ftp-stop-' + s.name"
+                    :disabled="
+                      held ||
+                      !!plan ||
+                      s.phase === 'initializing' ||
+                      (!s.enabled && s.runtime === 'stopped')
+                    "
+                    @click="preview(s)"
+                  >
+                    {{ t("stop") }}
+                  </button>
+                </div>
+                <details class="service-published">
+                  <summary>{{ t("policy") }}</summary>
+                  <pre class="technical-wrap">{{ displayedPolicy(s) }}</pre>
+                </details>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-if="pages > 1" class="inventory-pagination actions">
+        <button :disabled="page <= 1" @click="page--">
+          {{ t("previous") }}</button
+        ><span>{{ t("page") }} {{ page }} / {{ pages }}</span
+        ><button :disabled="page >= pages" @click="page++">
+          {{ t("next") }}
+        </button>
+      </div>
+    </section>
+  </section>
+</template>

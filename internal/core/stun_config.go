@@ -10,12 +10,14 @@ const stunProbeOperation = "stun.binding"
 
 type STUNConfig struct {
 	Server    string `json:"server"`
+	Transport string `json:"transport,omitempty"`
 	TimeoutMS int    `json:"timeoutMs"`
 	Attempts  int    `json:"attempts"`
 }
 type STUNObservation struct {
 	Scope       string    `json:"scope"`
 	Server      string    `json:"server"`
+	Transport   string    `json:"transport,omitempty"`
 	Mapped      string    `json:"mapped"`
 	ObservedAt  time.Time `json:"observedAt"`
 	ElapsedMS   int64     `json:"elapsedMs"`
@@ -31,11 +33,21 @@ func validateSTUN(s Spec) error {
 	if _, e := stunwire.Endpoint(c.Server); e != nil || c.TimeoutMS < 500 || c.TimeoutMS > 3000 || c.Attempts < 1 || c.Attempts > 3 {
 		return fail("stun_invalid")
 	}
+	if !validSTUNTransport(c.Transport, c.Attempts) {
+		return fail("stun_invalid")
+	}
 	if !reflect.DeepEqual(s, Spec{Kind: "stun", Name: s.Name, Enabled: s.Enabled, STUN: &c}) {
 		return fail("stun_invalid")
 	}
 	return nil
 }
+
+// Empty transport is the historical UDP wire format and keeps old state hashes.
+func validSTUNTransport(transport string, attempts int) bool {
+	return (transport == "" || transport == "udp") && attempts >= 1 && attempts <= 3 ||
+		transport == "tcp" && attempts == 1
+}
+
 func observationOperation(operation string) bool {
 	return operation == ddnsSyncOperation || operation == stunProbeOperation
 }

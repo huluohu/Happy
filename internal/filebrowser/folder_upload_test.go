@@ -1,0 +1,153 @@
+package filebrowser_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"testing"
+
+	fb "happy.local/happy/internal/filebrowser"
+	ft "happy.local/happy/internal/filebrowser/filebrowsertest"
+)
+
+func TestEnrolledFolderNativePayloadPlacementAndRecovery(t *testing.T) {
+	a := access("owner", "epoch", "session")
+	b := fb.FolderBinding{Store: testStoreID, Owner: a.OwnerID(), Epoch: a.IdentityEpoch()}
+	raw, err := fb.InitialFolderMedia(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk := ft.NewStorage(image(raw), nil)
+	f, err := fb.OpenFolderMedia(disk, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	list := func(id string) fb.FolderListing {
+		t.Helper()
+		v, e := f.List(a, id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return v
+	}
+	makeDir := func(parent, name string) fb.FolderRecord {
+		t.Helper()
+		v := list(parent)
+		res, e := f.Create(a, fb.FolderCreateRequest{Parent: parent, Name: name, ParentRevision: v.Current.Revision, Version: v.Version, Generation: v.Generation})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return res
+	}
+	src := makeDir("root", "Pending")
+	dst := makeDir("root", "Archive")
+	folder := makeDir(src.ID, "合同")
+	body := []byte{0, 255, 5, 93, 1}
+	spec := func(parent, name string) fb.FolderUploadRequest {
+		v := list(parent)
+		return fb.FolderUploadRequest{Parent: parent, Name: name, ParentRevision: v.Current.Revision, Version: v.Version, Generation: v.Generation}
+	}
+	request := spec(folder.ID, "Note.bin")
+	stored, e := f.Upload(a, request, body)
+	if e != nil || stored.Bytes != int64(len(body)) || stored.SHA256 != fmt.Sprintf("%x", sha256.Sum256(body)) {
+		t.Fatalf("upload: %+v %v", stored, e)
+	}
+	if _, e = f.Upload(a, request, body); e == nil {
+		t.Fatal("replayed old placement")
+	}
+	if _, e = f.Upload(a, spec(folder.ID, "NOTE.BIN"), nil); e == nil {
+		t.Fatal("folded collision")
+	}
+	if _, e = f.Upload(a, spec(dst.ID, "Note.bin"), nil); e != nil {
+		t.Fatalf("same name different folder: %v", e)
+	}
+	srcView := list(src.ID)
+	dstView := list(dst.ID)
+	branch := list(folder.ID)
+	if _, e = f.Move(a, fb.FolderMoveRequest{From: src.ID, To: dst.ID, Folder: folder.ID, FromRevision: srcView.Current.Revision, ToRevision: dstView.Current.Revision, FolderRevision: branch.Current.Revision, Version: branch.Version, Generation: branch.Generation}); e != nil {
+		t.Fatal(e)
+	}
+	disk.FailOnce(ft.PointCreateBlob, errors.New("synthetic missing payload"))
+	if _, e = f.Upload(a, spec(folder.ID, "Interrupted"), body); e == nil {
+		t.Fatal("success on interrupted write")
+	}
+	if e = f.Close(); e != nil {
+		t.Fatal(e)
+	}
+	fresh, e := fb.OpenFolderMedia(disk.Reopen(), b)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer fresh.Close()
+	a2 := access("owner", "epoch", "resumed")
+	items, e := fresh.Files(a2, folder.ID)
+	if e != nil || len(items) != 1 || items[0] != stored {
+		t.Fatalf("placement after recovery: %+v %v", items, e)
+	}
+	after, e := fresh.List(a2, folder.ID)
+	if e != nil || after.Current.Parent != dst.ID {
+		t.Fatalf("moved folder: %+v %v", after, e)
+	}
+	req := fb.DownloadRequest{FileID: stored.ID, Revision: stored.Revision, SHA256: stored.SHA256}
+	if _, e = fresh.ReadFile(a2, dst.ID, req); e == nil {
+		t.Fatal("another folder returned payload")
+	}
+	got, e := fresh.ReadFile(a2, folder.ID, req)
+	if e != nil || !bytes.Equal(got, body) {
+		t.Fatalf("readback %v %v", got, e)
+	}
+}
+
+// A misbehaving medium reports a full successful write, but stores altered bytes.
+type alteredFolderStorage struct{ *ft.Storage }
+type alteredFolderWriter struct{ fb.BlobWriter }
+
+func (s alteredFolderStorage) CreateBlob(id fb.BlobID) (fb.BlobWriter, error) {
+	w, e := s.Storage.CreateBlob(id)
+	if e != nil {
+		return nil, e
+	}
+	return alteredFolderWriter{w}, nil
+}
+func (w alteredFolderWriter) Write(p []byte) (int, error) {
+	clone := bytes.Clone(p)
+	clone[0] ^= 1
+	return w.BlobWriter.Write(clone)
+}
+
+func TestEnrolledFolderPayloadMustVerifyBeforeCatalogPublication(t *testing.T) {
+	a := access("owner", "epoch", "fresh")
+	b := fb.FolderBinding{Store: testStoreID, Owner: a.OwnerID(), Epoch: a.IdentityEpoch()}
+	raw, e := fb.InitialFolderMedia(b)
+	if e != nil {
+		t.Fatal(e)
+	}
+	disk := ft.NewStorage(image(raw), nil)
+	f, e := fb.OpenFolderMedia(alteredFolderStorage{disk}, b)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer f.Close()
+	v, e := f.List(a, "root")
+	if e != nil {
+		t.Fatal(e)
+	}
+	req := fb.FolderUploadRequest{Parent: "root", Name: "upload.bin", ParentRevision: v.Current.Revision, Version: v.Version, Generation: v.Generation}
+	if item, err := f.Upload(a, req, []byte{4, 5}); err == nil || item.ID != "" {
+		t.Fatalf("corrupt bytes reported published: %+v, %v", item, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopen, err := fb.OpenFolderMedia(disk.Reopen(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopen.Close()
+	files, err := reopen.Files(a, "root")
+	if err != nil || len(files) != 0 {
+		t.Fatalf("published corrupt file: %+v %v", files, err)
+	}
+}

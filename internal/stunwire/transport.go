@@ -36,27 +36,53 @@ func contextError(ctx context.Context) error {
 func Probe(parent context.Context, config Config, guard SendGuard) (Observation, error) {
 	var out Observation
 	endpoint, e := Endpoint(config.Server)
-	if e != nil || config.TimeoutMS < 500 || config.TimeoutMS > 3000 || config.Attempts < 1 || config.Attempts > 3 {
+	if e != nil || parent == nil || config.TimeoutMS < 500 || config.TimeoutMS > 3000 || config.Attempts < 1 || config.Attempts > 3 {
 		return out, problem("stun_invalid")
 	}
+	local := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	if endpoint.Addr().Is6() {
+		local = &net.UDPAddr{IP: net.IPv6loopback}
+	}
+	return probeUDP(parent, endpoint, local, config.TimeoutMS, config.Attempts, guard)
+}
+
+func probeUDP(parent context.Context, endpoint netip.AddrPort, local *net.UDPAddr, timeoutMS, attempts int, guard SendGuard) (Observation, error) {
+	var out Observation
 	if parent.Err() != nil {
 		return out, contextError(parent)
 	}
-	ctx, cancel := context.WithTimeout(parent, time.Duration(config.TimeoutMS)*time.Millisecond)
+	ctx, cancel := context.WithTimeout(parent, time.Duration(timeoutMS)*time.Millisecond)
 	defer cancel()
-	deadline, _ := ctx.Deadline()
-	network, local := "udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
-	if endpoint.Addr().Is6() {
-		network = "udp6"
-		local = &net.UDPAddr{IP: net.IPv6loopback}
-	}
-	c, e := net.DialUDP(network, local, net.UDPAddrFromAddrPort(endpoint))
+	c, e := dialUDP(endpoint, local)
 	if e != nil {
-		return out, problem("stun_unavailable")
+		return out, e
 	}
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
+	return exchangeUDP(ctx, c, attempts, guard)
+}
+
+func dialUDP(endpoint netip.AddrPort, local *net.UDPAddr) (*net.UDPConn, error) {
+	network := "udp4"
+	if endpoint.Addr().Is6() {
+		network = "udp6"
+	}
+	c, err := net.DialUDP(network, local, net.UDPAddrFromAddrPort(endpoint))
+	if err != nil {
+		return nil, problem("stun_unavailable")
+	}
+	return c, nil
+}
+
+// exchangeUDP borrows an already connected socket for one transaction.
+// Cancellation and socket lifetime belong to the caller.
+func exchangeUDP(ctx context.Context, c *net.UDPConn, attempts int, guard SendGuard) (Observation, error) {
+	var out Observation
+	deadline, _ := ctx.Deadline()
+	if ctx.Err() != nil {
+		return out, contextError(ctx)
+	}
 	request, id, e := NewRequest()
 	if e != nil {
 		return out, e
@@ -106,7 +132,7 @@ func Probe(parent context.Context, config Config, guard SendGuard) (Observation,
 			return Observation{}, contextError(ctx)
 		}
 		readUntil := deadline
-		if out.Attempts < config.Attempts && nextSend.Before(readUntil) {
+		if out.Attempts < attempts && nextSend.Before(readUntil) {
 			readUntil = nextSend
 		}
 		if e = c.SetReadDeadline(readUntil); e != nil {
@@ -121,7 +147,7 @@ func Probe(parent context.Context, config Config, guard SendGuard) (Observation,
 				return Observation{}, contextError(ctx)
 			}
 			if timeout, ok := e.(net.Error); ok && timeout.Timeout() {
-				if out.Attempts < config.Attempts && !time.Now().Before(nextSend) {
+				if out.Attempts < attempts && !time.Now().Before(nextSend) {
 					if e = send(); e != nil {
 						if ctx.Err() != nil {
 							return Observation{}, contextError(ctx)

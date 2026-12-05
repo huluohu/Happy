@@ -1,0 +1,532 @@
+{
+  "blocked": {
+    "available": true,
+    "version": 3,
+    "runtime": "configured_not_observed",
+    "blocked": true,
+    "descriptor": {
+      "name": "owned-engine",
+      "ownerId": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+      "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+      "apiVersion": "1.53",
+      "targets": [
+        {
+          "Name": "owned-container",
+          "ContainerID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "ImageID": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "RequiredLabels": {
+            "io.happy.control-scope": "owned-fixture"
+          },
+          "SecuritySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9"
+        }
+      ]
+    },
+    "receipts": [
+      {
+        "job": {
+          "operation": "docker.start",
+          "service": "owned-container",
+          "planId": "e509511aade1b97cb40e68bee45138e6305a383f4bde8a56",
+          "id": "24b3d21c8897f488d5a0e977ac327c6bf523c367ab1fcdd4",
+          "actor": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+          "digest": "86c85260ce932ac9ce5841388facea7e0abfa344f1e1349cf0ce45e2cf19e4e4",
+          "status": "succeeded",
+          "version": 0,
+          "at": "2026-11-17T14:30:39.704720574Z"
+        },
+        "target": "owned-container",
+        "moduleVersion": 1,
+        "before": {
+          "target": "owned-container",
+          "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+          "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+          "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+          "running": false,
+          "status": "exited",
+          "observedAt": "2026-11-17T14:30:39.683822468Z"
+        },
+        "after": {
+          "target": "owned-container",
+          "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+          "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+          "stateSHA256": "0c55ac18fb6a8fe083009d4457e136ac8e2fc490eaeb3208591431c003260cb9",
+          "running": true,
+          "status": "running",
+          "observedAt": "2026-11-17T14:30:39.770171834Z"
+        }
+      },
+      {
+        "job": {
+          "operation": "docker.stop",
+          "service": "owned-container",
+          "planId": "619b2b2681f280576ebc84062cd7acd9a3198133e57a35b5",
+          "id": "6d9f957d535e7f517126a6e16f76e92d961306823532525c",
+          "actor": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+          "digest": "e8ac4cf24b09fad657541bd7fc7980e1639e9a5e08f15bdddf989e5cbe89fa88",
+          "status": "succeeded",
+          "version": 0,
+          "at": "2026-11-17T14:30:39.901922605Z"
+        },
+        "target": "owned-container",
+        "moduleVersion": 2,
+        "before": {
+          "target": "owned-container",
+          "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+          "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+          "stateSHA256": "0c55ac18fb6a8fe083009d4457e136ac8e2fc490eaeb3208591431c003260cb9",
+          "running": true,
+          "status": "running",
+          "observedAt": "2026-11-17T14:30:39.819691773Z"
+        },
+        "after": {
+          "target": "owned-container",
+          "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+          "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+          "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+          "running": false,
+          "status": "exited",
+          "observedAt": "2026-11-17T14:30:39.940887709Z"
+        }
+      },
+      {
+        "job": {
+          "operation": "docker.start",
+          "service": "owned-container",
+          "planId": "32a895fa9b55a9aaaa6ec2c67898c4d5168d0a08aba148e2",
+          "id": "042711b4066b08b86b2973c4e1bd10ef6953fdad44870416",
+          "actor": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+          "digest": "6ba5e926822a492d718ed51b60c285300ed0c448a3273e6cbdc24d8c81dbbff3",
+          "status": "unknown",
+          "code": "docker_outcome_unknown",
+          "version": 0,
+          "at": "2026-11-17T14:30:40.00258307Z"
+        },
+        "target": "owned-container",
+        "moduleVersion": 3,
+        "before": {
+          "target": "owned-container",
+          "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+          "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+          "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+          "running": false,
+          "status": "exited",
+          "observedAt": "2026-11-17T14:30:39.967961991Z"
+        }
+      }
+    ]
+  },
+  "configured": {
+    "available": true,
+    "version": 0,
+    "runtime": "configured_not_observed",
+    "blocked": false,
+    "descriptor": {
+      "name": "owned-engine",
+      "ownerId": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+      "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+      "apiVersion": "1.53",
+      "targets": [
+        {
+          "Name": "owned-container",
+          "ContainerID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "ImageID": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "RequiredLabels": {
+            "io.happy.control-scope": "owned-fixture"
+          },
+          "SecuritySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9"
+        }
+      ]
+    },
+    "receipts": []
+  },
+  "defaultOff": {
+    "available": false,
+    "version": 0,
+    "runtime": "restart_locked",
+    "blocked": false,
+    "receipts": []
+  },
+  "failedReceipt": {
+    "job": {
+      "operation": "docker.start",
+      "service": "owned-container",
+      "planId": "afb8cf431515b539dd49eeeff83e423f91dda54a8103c3eb",
+      "id": "5b4d45257e481c666b122fbf5fa95552d137a67a9028fb99",
+      "actor": "5f9a23ea6688f6d8b7456b1916c14ccd782a5d457ef0119c3da16a4010974532",
+      "digest": "e6dcb712cd32dc9081a0d1c3502d6e1751837154726460dfb82eeff59c14aa37",
+      "status": "failed",
+      "code": "docker_cancelled",
+      "version": 0,
+      "at": "2026-11-17T14:30:40.513745447Z"
+    },
+    "target": "owned-container",
+    "moduleVersion": 1,
+    "before": {
+      "target": "owned-container",
+      "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+      "binding": "70b7dabe1e610f4af383a4053d662406c8cfb86bb48df184a2e296fe858b0f78",
+      "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+      "running": false,
+      "status": "exited",
+      "observedAt": "2026-11-17T14:30:40.493078575Z"
+    }
+  },
+  "failedReview": {
+    "id": "afb8cf431515b539dd49eeeff83e423f91dda54a8103c3eb",
+    "operation": "docker.start",
+    "target": "owned-container",
+    "version": 0,
+    "configVersion": 0,
+    "identityVersion": 1,
+    "expires": "2026-11-17T14:32:40.493123933Z",
+    "before": {
+      "target": "owned-container",
+      "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+      "binding": "70b7dabe1e610f4af383a4053d662406c8cfb86bb48df184a2e296fe858b0f78",
+      "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+      "running": false,
+      "status": "exited",
+      "observedAt": "2026-11-17T14:30:40.493078575Z"
+    },
+    "desiredRunning": true,
+    "stopSeconds": 3,
+    "digest": "e6dcb712cd32dc9081a0d1c3502d6e1751837154726460dfb82eeff59c14aa37"
+  },
+  "restartLocked": {
+    "available": false,
+    "version": 3,
+    "runtime": "restart_locked",
+    "blocked": true,
+    "receipts": [
+      {
+        "job": {
+          "operation": "docker.start",
+          "service": "owned-container",
+          "planId": "e509511aade1b97cb40e68bee45138e6305a383f4bde8a56",
+          "id": "24b3d21c8897f488d5a0e977ac327c6bf523c367ab1fcdd4",
+          "actor": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+          "digest": "86c85260ce932ac9ce5841388facea7e0abfa344f1e1349cf0ce45e2cf19e4e4",
+          "status": "succeeded",
+          "version": 0,
+          "at": "2026-11-17T14:30:39.704720574Z"
+        },
+        "target": "owned-container",
+        "moduleVersion": 1,
+        "before": {
+          "target": "owned-container",
+          "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+          "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+          "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+          "running": false,
+          "status": "exited",
+          "observedAt": "2026-11-17T14:30:39.683822468Z"
+        },
+        "after": {
+          "target": "owned-container",
+          "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+          "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+          "stateSHA256": "0c55ac18fb6a8fe083009d4457e136ac8e2fc490eaeb3208591431c003260cb9",
+          "running": true,
+          "status": "running",
+          "observedAt": "2026-11-17T14:30:39.770171834Z"
+        }
+      },
+      {
+        "job": {
+          "operation": "docker.stop",
+          "service": "owned-container",
+          "planId": "619b2b2681f280576ebc84062cd7acd9a3198133e57a35b5",
+          "id": "6d9f957d535e7f517126a6e16f76e92d961306823532525c",
+          "actor": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+          "digest": "e8ac4cf24b09fad657541bd7fc7980e1639e9a5e08f15bdddf989e5cbe89fa88",
+          "status": "succeeded",
+          "version": 0,
+          "at": "2026-11-17T14:30:39.901922605Z"
+        },
+        "target": "owned-container",
+        "moduleVersion": 2,
+        "before": {
+          "target": "owned-container",
+          "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+          "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+          "stateSHA256": "0c55ac18fb6a8fe083009d4457e136ac8e2fc490eaeb3208591431c003260cb9",
+          "running": true,
+          "status": "running",
+          "observedAt": "2026-11-17T14:30:39.819691773Z"
+        },
+        "after": {
+          "target": "owned-container",
+          "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+          "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+          "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+          "running": false,
+          "status": "exited",
+          "observedAt": "2026-11-17T14:30:39.940887709Z"
+        }
+      },
+      {
+        "job": {
+          "operation": "docker.start",
+          "service": "owned-container",
+          "planId": "32a895fa9b55a9aaaa6ec2c67898c4d5168d0a08aba148e2",
+          "id": "042711b4066b08b86b2973c4e1bd10ef6953fdad44870416",
+          "actor": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+          "digest": "6ba5e926822a492d718ed51b60c285300ed0c448a3273e6cbdc24d8c81dbbff3",
+          "status": "unknown",
+          "code": "docker_outcome_unknown",
+          "version": 0,
+          "at": "2026-11-17T14:30:40.00258307Z"
+        },
+        "target": "owned-container",
+        "moduleVersion": 3,
+        "before": {
+          "target": "owned-container",
+          "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+          "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+          "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+          "running": false,
+          "status": "exited",
+          "observedAt": "2026-11-17T14:30:39.967961991Z"
+        }
+      }
+    ]
+  },
+  "snapshot": {
+    "target": "owned-container",
+    "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+    "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+    "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+    "running": false,
+    "status": "exited",
+    "observedAt": "2026-11-17T14:30:39.662358871Z"
+  },
+  "startExecute": {
+    "operation": "docker.start",
+    "service": "owned-container",
+    "planId": "e509511aade1b97cb40e68bee45138e6305a383f4bde8a56",
+    "id": "24b3d21c8897f488d5a0e977ac327c6bf523c367ab1fcdd4",
+    "actor": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+    "digest": "86c85260ce932ac9ce5841388facea7e0abfa344f1e1349cf0ce45e2cf19e4e4",
+    "status": "running",
+    "version": 0,
+    "at": "2026-11-17T14:30:39.704720574Z"
+  },
+  "startReceipt": {
+    "job": {
+      "operation": "docker.start",
+      "service": "owned-container",
+      "planId": "e509511aade1b97cb40e68bee45138e6305a383f4bde8a56",
+      "id": "24b3d21c8897f488d5a0e977ac327c6bf523c367ab1fcdd4",
+      "actor": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+      "digest": "86c85260ce932ac9ce5841388facea7e0abfa344f1e1349cf0ce45e2cf19e4e4",
+      "status": "succeeded",
+      "version": 0,
+      "at": "2026-11-17T14:30:39.704720574Z"
+    },
+    "target": "owned-container",
+    "moduleVersion": 1,
+    "before": {
+      "target": "owned-container",
+      "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+      "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+      "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+      "running": false,
+      "status": "exited",
+      "observedAt": "2026-11-17T14:30:39.683822468Z"
+    },
+    "after": {
+      "target": "owned-container",
+      "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+      "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+      "stateSHA256": "0c55ac18fb6a8fe083009d4457e136ac8e2fc490eaeb3208591431c003260cb9",
+      "running": true,
+      "status": "running",
+      "observedAt": "2026-11-17T14:30:39.770171834Z"
+    }
+  },
+  "startReview": {
+    "id": "e509511aade1b97cb40e68bee45138e6305a383f4bde8a56",
+    "operation": "docker.start",
+    "target": "owned-container",
+    "version": 0,
+    "configVersion": 0,
+    "identityVersion": 1,
+    "expires": "2026-11-17T14:32:39.683863725Z",
+    "before": {
+      "target": "owned-container",
+      "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+      "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+      "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+      "running": false,
+      "status": "exited",
+      "observedAt": "2026-11-17T14:30:39.683822468Z"
+    },
+    "desiredRunning": true,
+    "stopSeconds": 3,
+    "digest": "86c85260ce932ac9ce5841388facea7e0abfa344f1e1349cf0ce45e2cf19e4e4"
+  },
+  "stopExecute": {
+    "operation": "docker.stop",
+    "service": "owned-container",
+    "planId": "619b2b2681f280576ebc84062cd7acd9a3198133e57a35b5",
+    "id": "6d9f957d535e7f517126a6e16f76e92d961306823532525c",
+    "actor": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+    "digest": "e8ac4cf24b09fad657541bd7fc7980e1639e9a5e08f15bdddf989e5cbe89fa88",
+    "status": "running",
+    "version": 0,
+    "at": "2026-11-17T14:30:39.901922605Z"
+  },
+  "stopReceipt": {
+    "job": {
+      "operation": "docker.stop",
+      "service": "owned-container",
+      "planId": "619b2b2681f280576ebc84062cd7acd9a3198133e57a35b5",
+      "id": "6d9f957d535e7f517126a6e16f76e92d961306823532525c",
+      "actor": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+      "digest": "e8ac4cf24b09fad657541bd7fc7980e1639e9a5e08f15bdddf989e5cbe89fa88",
+      "status": "succeeded",
+      "version": 0,
+      "at": "2026-11-17T14:30:39.901922605Z"
+    },
+    "target": "owned-container",
+    "moduleVersion": 2,
+    "before": {
+      "target": "owned-container",
+      "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+      "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+      "stateSHA256": "0c55ac18fb6a8fe083009d4457e136ac8e2fc490eaeb3208591431c003260cb9",
+      "running": true,
+      "status": "running",
+      "observedAt": "2026-11-17T14:30:39.819691773Z"
+    },
+    "after": {
+      "target": "owned-container",
+      "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+      "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+      "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+      "running": false,
+      "status": "exited",
+      "observedAt": "2026-11-17T14:30:39.940887709Z"
+    }
+  },
+  "stopReview": {
+    "id": "619b2b2681f280576ebc84062cd7acd9a3198133e57a35b5",
+    "operation": "docker.stop",
+    "target": "owned-container",
+    "version": 1,
+    "configVersion": 0,
+    "identityVersion": 1,
+    "expires": "2026-11-17T14:32:39.819739053Z",
+    "before": {
+      "target": "owned-container",
+      "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+      "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+      "stateSHA256": "0c55ac18fb6a8fe083009d4457e136ac8e2fc490eaeb3208591431c003260cb9",
+      "running": true,
+      "status": "running",
+      "observedAt": "2026-11-17T14:30:39.819691773Z"
+    },
+    "desiredRunning": false,
+    "stopSeconds": 3,
+    "digest": "e8ac4cf24b09fad657541bd7fc7980e1639e9a5e08f15bdddf989e5cbe89fa88"
+  },
+  "unknownExecute": {
+    "operation": "docker.start",
+    "service": "owned-container",
+    "planId": "32a895fa9b55a9aaaa6ec2c67898c4d5168d0a08aba148e2",
+    "id": "042711b4066b08b86b2973c4e1bd10ef6953fdad44870416",
+    "actor": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+    "digest": "6ba5e926822a492d718ed51b60c285300ed0c448a3273e6cbdc24d8c81dbbff3",
+    "status": "running",
+    "version": 0,
+    "at": "2026-11-17T14:30:40.00258307Z"
+  },
+  "unknownReceipt": {
+    "job": {
+      "operation": "docker.start",
+      "service": "owned-container",
+      "planId": "32a895fa9b55a9aaaa6ec2c67898c4d5168d0a08aba148e2",
+      "id": "042711b4066b08b86b2973c4e1bd10ef6953fdad44870416",
+      "actor": "b87c87dac474a3636a82be846fdcd95c9433c0a655cb92ba216c486ca5330140",
+      "digest": "6ba5e926822a492d718ed51b60c285300ed0c448a3273e6cbdc24d8c81dbbff3",
+      "status": "unknown",
+      "code": "docker_outcome_unknown",
+      "version": 0,
+      "at": "2026-11-17T14:30:40.00258307Z"
+    },
+    "target": "owned-container",
+    "moduleVersion": 3,
+    "before": {
+      "target": "owned-container",
+      "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+      "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+      "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+      "running": false,
+      "status": "exited",
+      "observedAt": "2026-11-17T14:30:39.967961991Z"
+    }
+  },
+  "unknownReview": {
+    "id": "32a895fa9b55a9aaaa6ec2c67898c4d5168d0a08aba148e2",
+    "operation": "docker.start",
+    "target": "owned-container",
+    "version": 2,
+    "configVersion": 0,
+    "identityVersion": 1,
+    "expires": "2026-11-17T14:32:39.968137926Z",
+    "before": {
+      "target": "owned-container",
+      "containerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "securitySHA256": "c126697692bb42fa3313153750c297a3c118c6f8dc61982a89fd33e91a339eb9",
+      "binding": "421d8511d0ab9ac20ac9fe51155c8506d302ba34a942c31d53d66a4ce5ed832b",
+      "stateSHA256": "839ada762759925311b8ab81a088d4c4d7db4db9eb8dd1846eb9382858939329",
+      "running": false,
+      "status": "exited",
+      "observedAt": "2026-11-17T14:30:39.967961991Z"
+    },
+    "desiredRunning": true,
+    "stopSeconds": 3,
+    "digest": "6ba5e926822a492d718ed51b60c285300ed0c448a3273e6cbdc24d8c81dbbff3"
+  }
+}

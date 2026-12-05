@@ -1,3 +1,9 @@
+import { cloudflareConfigText } from "../src/cloudflare-config-locales.ts";
+import * as staticSitePolicy from "../src/static-site-policy.ts";
+import { grpcMessages } from "../src/grpc-locales.ts";
+import * as tcpResourceModel from "../src/tcp-resource-model.ts";
+import * as textModel from "../src/http-text-model.ts";
+import * as httpModel from "../src/service-http-model.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -10,6 +16,7 @@ let requestHandler: (...args: unknown[]) => Promise<unknown> = async () => {
 };
 import { renderToString } from "@vue/server-renderer";
 import ts from "typescript";
+import * as poolModel from "../src/backend-pool-model.ts";
 import * as model from "../src/stun-model.ts";
 import * as ddns from "../src/ddns-model.ts";
 import * as certificate from "../src/certificate-model.ts";
@@ -50,6 +57,18 @@ function component(file: string) {
       },
     },
     require: (name: string) => {
+      if (name === "./cloudflare-config-locales")
+        return { cloudflareConfigText };
+      if (name === "./static-site-policy") return staticSitePolicy;
+      if (name === "./grpc-locales") return { grpcMessages };
+      if (name === "./tcp-resource-model.ts") return tcpResourceModel;
+      if (name === "./HTTPTextReview.vue")
+        return { default: component("HTTPTextReview.vue") };
+      if (name === "./http-text-model") return textModel;
+      if (name === "./service-http-model") return httpModel;
+      if (name === "./BackendPoolReview.vue")
+        return { default: component("BackendPoolReview.vue") };
+      if (name === "./backend-pool-model") return poolModel;
       if (name === "vue") return require("vue");
       if (name === "./api")
         return {
@@ -130,6 +149,7 @@ test("actual STUN editor uses passive defaults, native controls and six locale b
     for (const id of [
       "name",
       "server",
+      "transport",
       "timeoutMs",
       "attempts",
       "enabled",
@@ -137,6 +157,7 @@ test("actual STUN editor uses passive defaults, native controls and six locale b
     ])
       assert.match(html, new RegExp('id="stun-' + id + '"'));
     assert.match(html, /value="127\.0\.0\.1:16675"/);
+    assert.match(html, /<option value="tcp">TCP<\/option>/);
     assert.doesNotMatch(html, /<input[^>]+type="checkbox"[^>]+checked/);
     assert.ok(html.includes("127.0.0.1:23456"));
     assert.ok(html.includes(messages[locale].stunMapped));
@@ -179,6 +200,8 @@ test("actual result callback cannot reverify after config changes, leave-return,
     children: N[];
     parent?: N;
     text?: string;
+    options?: N[];
+    value?: unknown;
     addEventListener?: () => void;
     removeEventListener?: () => void;
   };
@@ -186,6 +209,9 @@ test("actual result callback cannot reverify after config changes, leave-return,
     type,
     props: {},
     children: [],
+    get options() {
+      return this.children.filter((child) => child.type === "option");
+    },
     addEventListener() {},
     removeEventListener() {},
   });
@@ -217,6 +243,7 @@ test("actual result callback cannot reverify after config changes, leave-return,
     },
     patchProp(n, k, _old, v) {
       n.props[k] = v;
+      if (k === "value") n.value = v;
     },
   });
   for (const transition of ["config", "navigation", "blocked"]) {

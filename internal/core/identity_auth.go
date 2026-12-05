@@ -72,6 +72,7 @@ func (g *Gateway) authenticateIdentity(sessionID string, verify func(identity.Bo
 	if e = g.authorizeLocked(p, false); e != nil {
 		return Principal{}, e
 	}
+	p.authority.source = authoritySourceLocalPassword
 	return p, nil
 }
 

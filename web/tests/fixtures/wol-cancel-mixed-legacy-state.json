@@ -1,0 +1,154 @@
+{
+  "state": {
+    "writeBlocked": false,
+    "snapshots": [
+      {
+        "version": 0,
+        "services": []
+      },
+      {
+        "version": 1,
+        "services": [
+          {
+            "name": "legacy-tcp",
+            "listen": "127.0.0.1:28081",
+            "target": "127.0.0.1:28082",
+            "enabled": false
+          }
+        ]
+      }
+    ],
+    "schema": 18,
+    "version": 2,
+    "appliedVersion": 2,
+    "services": [
+      {
+        "name": "legacy-tcp",
+        "listen": "127.0.0.1:28081",
+        "target": "127.0.0.1:28082",
+        "enabled": false
+      },
+      {
+        "wol": {
+          "mac": "02:11:22:33:44:55",
+          "interfaceName": "fixture0",
+          "sourceIPv4": "192.168.44.2",
+          "subnetCIDR": "192.168.44.0/24",
+          "mode": "unicast",
+          "destinationIPv4": "192.168.44.3",
+          "port": 9
+        },
+        "kind": "wol",
+        "name": "sleeping-device",
+        "listen": "",
+        "target": "",
+        "enabled": true
+      }
+    ],
+    "jobs": [
+      {
+        "service": "legacy-tcp",
+        "planId": "d9bfaebca5b07a6aed557f71637bb0707da74cf94171f1ae",
+        "id": "731ce40a5fa92fe614cc500c81651eb0881d7f1fc81fed18",
+        "actor": "actor-d8ad1f1ea24095b1f9562e0b",
+        "digest": "fec7d8bd3364471757ecce0d504134aa9027d955f11320c27f3958ef5368496a",
+        "status": "succeeded",
+        "version": 1,
+        "at": "2026-11-09T23:24:36.297795+08:00"
+      },
+      {
+        "operation": "wol.configure",
+        "service": "sleeping-device",
+        "planId": "2ec6fa4c06934fa19e674bd51458734fc6a01b132e4789f6",
+        "id": "fb8c39af83e08f68816c407f054bbba1eee185fdc6eb6035",
+        "actor": "actor-d8ad1f1ea24095b1f9562e0b",
+        "digest": "bd32531f3e633418ae18d9d55e07dc98aa6c502fa51368f733321970e47f4b7a",
+        "status": "succeeded",
+        "version": 2,
+        "at": "2026-11-09T23:24:36.321153+08:00"
+      }
+    ],
+    "audit": [],
+    "runtime": {
+      "legacy-tcp": "stopped",
+      "sleeping-device": "wol_configured"
+    },
+    "sessionStamp": "2fe0893dedd8f3f6903ace4ab9cef80b5be9314afe21c7a2f37cf45fd9625426",
+    "ownerStamp": "d6b96c36cbfb5609d825701633b280b54a081fa00d24619ec6215dfd675b92e9",
+    "canWrite": true,
+    "identityVersion": 3,
+    "canEditProfile": true,
+    "canManageIcons": true,
+    "canManageSchedules": true,
+    "canManageAccessLog": true,
+    "canManageAccounts": true,
+    "canConfigurePrivateNetwork": true,
+    "canConfigureBackendDNS": true,
+    "privateNetworkBlocked": false
+  },
+  "plan": {
+    "wol": {
+      "target": {
+        "config": {
+          "mac": "02:11:22:33:44:55",
+          "interfaceName": "fixture0",
+          "sourceIPv4": "192.168.44.2",
+          "subnetCIDR": "192.168.44.0/24",
+          "mode": "unicast",
+          "destinationIPv4": "192.168.44.3",
+          "port": 9
+        },
+        "interfaceIndex": 7,
+        "payloadBytes": 102,
+        "datagrams": 1
+      },
+      "frontier": {
+        "ordinal": 0,
+        "unknownCount": 0,
+        "unknownDigest": "e605813a1cc0b07cef5c342e52a5c33848939249b8cfac2bcad920a849260d2e",
+        "latestUnknownJobId": ""
+      },
+      "unknownAcknowledged": false
+    },
+    "identityVersion": 3,
+    "operation": "wol.send",
+    "id": "544f269b533f09aab59d2f2a36221004cc8913904154c664",
+    "actor": "9adab392d2ad74e1199d1ecd930dfaaea836c9ee124ee355f730926637c2d586",
+    "version": 2,
+    "before": {
+      "wol": {
+        "mac": "02:11:22:33:44:55",
+        "interfaceName": "fixture0",
+        "sourceIPv4": "192.168.44.2",
+        "subnetCIDR": "192.168.44.0/24",
+        "mode": "unicast",
+        "destinationIPv4": "192.168.44.3",
+        "port": 9
+      },
+      "kind": "wol",
+      "name": "sleeping-device",
+      "listen": "",
+      "target": "",
+      "enabled": true
+    },
+    "after": {
+      "wol": {
+        "mac": "02:11:22:33:44:55",
+        "interfaceName": "fixture0",
+        "sourceIPv4": "192.168.44.2",
+        "subnetCIDR": "192.168.44.0/24",
+        "mode": "unicast",
+        "destinationIPv4": "192.168.44.3",
+        "port": 9
+      },
+      "kind": "wol",
+      "name": "sleeping-device",
+      "listen": "",
+      "target": "",
+      "enabled": true
+    },
+    "expires": "2026-11-09T15:26:36.344903Z",
+    "digest": "bd32531f3e633418ae18d9d55e07dc98aa6c502fa51368f733321970e47f4b7a",
+    "cancelled": false
+  }
+}

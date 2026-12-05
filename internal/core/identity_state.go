@@ -15,9 +15,12 @@ type plainDiskState diskState
 type privateDiskEnvelope struct {
 	plainDiskState
 	IdentityData json.RawMessage `json:"identity,omitempty"`
+	OIDCData     json.RawMessage `json:"oidcData,omitempty"`
 }
 
 func (s diskState) MarshalJSON() ([]byte, error) {
+	// Runtime observations never enter private state, clones, capacity, or backups.
+	s.ForwardingDiagnostics = nil
 	v := privateDiskEnvelope{plainDiskState: plainDiskState(s)}
 	if s.Identity != nil {
 		raw, e := s.Identity.MarshalPrivate()
@@ -25,6 +28,13 @@ func (s diskState) MarshalJSON() ([]byte, error) {
 			return nil, e
 		}
 		v.IdentityData = raw
+	}
+	if s.OIDC != nil {
+		raw, e := json.Marshal(s.OIDC)
+		if e != nil {
+			return nil, e
+		}
+		v.OIDCData = raw
 	}
 	return json.Marshal(v)
 }
@@ -44,7 +54,14 @@ func (s *diskState) UnmarshalJSON(raw []byte) error {
 		}
 		s.Identity = &book
 	}
-	return nil
+	if len(value.OIDCData) > 0 {
+		d, e := decodeOIDCDisk(value.OIDCData)
+		if e != nil {
+			return e
+		}
+		s.OIDC = d
+	}
+	return validateStateFeatureSchema(*s)
 }
 
 // Legacy schema1/2 files may omit default fields; all keys still have exact
@@ -63,7 +80,7 @@ func validateDiskEnvelope(raw []byte) error {
 			return fail("invalid_state")
 		}
 		key, ok := token.(string)
-		if !ok || (!allowed[key] && key != "tlsListeners") {
+		if !ok || (!allowed[key] && key != "tlsListeners" && key != "privateFiles" && key != "oidcData" && key != "dlna" && key != "rclone" && key != "webdavResources" && key != "wafBindings" && key != "ftp" && key != "passkeyData" && key != "terminal" && key != "deviceAuthorizations" && key != "cloudflared" && key != "docker" && key != "autoDNS") {
 			return fail("invalid_state")
 		}
 		if _, ok := seen[key]; ok {
@@ -86,15 +103,57 @@ func validateDiskEnvelope(raw []byte) error {
 	if json.Unmarshal(seen["schema"], &schema) != nil {
 		return fail("invalid_state")
 	}
-	if _, exists := seen["tlsListeners"]; exists && schema != 4 && schema != 5 && schema != 6 && schema != 7 && schema != 8 && schema != 9 && schema != 10 && schema != 11 {
+	if value, exists := seen["autoDNS"]; exists && (schema != autoDNSSchema || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
+		return fail("auto_state_invalid")
+	}
+	if schema >= 13 && schema <= 15 {
+		return fail("historical_auth_format_unverified")
+	}
+	if _, exists := seen["tlsListeners"]; exists && !tlsStateSchema(schema) {
 		return fail("invalid_state")
 	}
-	if schema == 4 || schema == 5 || schema == 6 || schema == 7 || schema == 8 || schema == 9 || schema == 10 || schema == 11 {
+	if tlsStateSchema(schema) {
 		if value, exists := seen["tlsListeners"]; exists && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return fail("invalid_state")
 		}
 	}
-	if schema == 3 || schema == 4 || schema == 5 || schema == 6 || schema == 7 || schema == 8 || schema == 9 || schema == 10 || schema == 11 {
+	if value, exists := seen["privateFiles"]; exists && ((schema < privateFilesSchema || !supportedStateSchema(schema)) || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
+		return fail("feature_schema_invalid")
+	}
+	if value, exists := seen["webdavResources"]; exists && (schema < webdavFeatureSchema || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
+		return fail("feature_schema_invalid")
+	}
+	if value, exists := seen["docker"]; exists && (schema < dockerFeatureSchema || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
+		return fail("docker_state_invalid")
+	}
+	if value, exists := seen["terminal"]; exists && (schema < terminalFeatureSchema || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
+		return fail("terminal_state_invalid")
+	}
+	if value, exists := seen["ftp"]; exists && (schema < ftpFeatureSchema || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
+		return fail("ftp_state_invalid")
+	}
+	if value, exists := seen["dlna"]; exists && (schema < dlnaFeatureSchema || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
+		return fail("feature_schema_invalid")
+	}
+	if raw, present := seen["passkeyData"]; present && (schema < passkeyFeatureSchema || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))) {
+		return fail("passkey_state_invalid")
+	}
+	if raw, present := seen["wafBindings"]; present && (schema < wafFeatureSchema || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))) {
+		return fail("waf_state_invalid")
+	}
+	if raw, present := seen["oidcData"]; present && (schema < oidcFeatureSchema || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))) {
+		return fail("oidc_state_invalid")
+	}
+	if value, exists := seen["rclone"]; exists && (schema < rcloneFeatureSchema || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
+		return fail("rclone_state_invalid")
+	}
+	if value, exists := seen["deviceAuthorizations"]; exists && (schema < deviceIdentitySchema || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
+		return fail("device_state_invalid")
+	}
+	if value, exists := seen["cloudflared"]; exists && (schema < cloudflaredFeatureSchema || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
+		return fail("cloudflared_state_invalid")
+	}
+	if enrolledStateSchema(schema) {
 		for key := range allowed {
 			value, ok := seen[key]
 			if !ok || (key != "runtime" && bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
@@ -111,7 +170,7 @@ func validateIdentityStorage(path string, s diskState) error {
 	marker := path + ".identity-required"
 	info, e := os.Lstat(marker)
 	if os.IsNotExist(e) {
-		if s.Identity != nil || s.Schema == 3 || s.Schema == 4 || s.Schema == 5 || s.Schema == 6 || s.Schema == 7 || s.Schema == 8 || s.Schema == 9 || s.Schema == 10 || s.Schema == 11 {
+		if s.Identity != nil || enrolledStateSchema(s.Schema) {
 			return fail("identity_recovery_required")
 		}
 		return nil
@@ -125,7 +184,7 @@ func validateIdentityStorage(path string, s diskState) error {
 	}
 	defer f.Close()
 	raw, e := io.ReadAll(io.LimitReader(f, int64(len(identityMarker)+1)))
-	if e != nil || string(raw) != identityMarker || s.Identity == nil || (s.Schema != 3 && s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11) {
+	if e != nil || string(raw) != identityMarker || s.Identity == nil || (!enrolledStateSchema(s.Schema)) {
 		return fail("identity_recovery_required")
 	}
 	if _, e = s.Identity.MarshalPrivate(); e != nil {
@@ -185,19 +244,27 @@ func (g *Gateway) installIdentity(book identity.Book) error {
 	g.identityRequired = true
 	if e := writeIdentityMarker(g.path); e != nil {
 		g.state.WriteBlocked = true
+		g.invalidateFileAccessLocked()
+		g.refreshBusinessAuthLocked()
 		g.cancelAllBackendPreflightsLocked()
 		g.quarantineSTUNLocked()
 		return e
 	}
 	if e := g.writer.Save(next); e != nil {
 		g.state = next
+		g.invalidateFileAccessLocked()
+		g.refreshBusinessAuthLocked()
 		g.cancelInvalidBackendPreflightsLocked()
 		g.state.WriteBlocked = true
+		g.invalidateFileAccessLocked()
+		g.refreshBusinessAuthLocked()
 		g.cancelAllBackendPreflightsLocked()
 		g.quarantineSTUNLocked()
 		return fail("outcome_unknown")
 	}
 	g.state = next
+	g.invalidateFileAccessLocked()
+	g.refreshBusinessAuthLocked()
 	g.cancelInvalidBackendPreflightsLocked()
 	return nil
 }
@@ -258,13 +325,19 @@ func (g *Gateway) applyIdentity(actorID string, expected uint64, change identity
 	}
 	if e = g.writer.Save(next); e != nil {
 		g.state = next
+		g.invalidateFileAccessLocked()
+		g.refreshBusinessAuthLocked()
 		g.cancelInvalidBackendPreflightsLocked()
 		g.state.WriteBlocked = true
+		g.invalidateFileAccessLocked()
+		g.refreshBusinessAuthLocked()
 		g.cancelAllBackendPreflightsLocked()
 		g.quarantineSTUNLocked()
 		return fail("outcome_unknown")
 	}
 	g.state = next
+	g.invalidateFileAccessLocked()
+	g.refreshBusinessAuthLocked()
 	g.cancelInvalidBackendPreflightsLocked()
 	return nil
 }

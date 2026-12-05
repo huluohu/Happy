@@ -223,8 +223,8 @@ func TestBackendIPv6LiteralAndInvalidEndpoints(t *testing.T) {
 	}
 	s := base
 	s.Kind = "tcp"
-	if validate(s) == nil {
-		t.Fatal("IPv6 scope expanded to other module")
+	if err := validate(s); err != nil {
+		t.Fatal("bounded TCP IPv6 rejected", err)
 	}
 	for _, raw := range []string{"fd42:77::1/64", "fc00::/7", "::/0", "fe80::/10", "::ffff:127.0.0.1/128", "fd42:77::/064"} {
 		if _, ok := backendPrivatePrefix(raw); ok {

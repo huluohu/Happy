@@ -1,0 +1,38 @@
+{
+  "zh-Hans": {
+    "molin": "墨麟",
+    "jize": "霁泽",
+    "cangqiu": "苍虬",
+    "yaolu": "瑶鹿"
+  },
+  "zh-Hant": {
+    "molin": "墨麟",
+    "jize": "霽澤",
+    "cangqiu": "蒼虯",
+    "yaolu": "瑤鹿"
+  },
+  "lzh-Hant": {
+    "molin": "墨麟",
+    "jize": "霽澤",
+    "cangqiu": "蒼虯",
+    "yaolu": "瑤鹿"
+  },
+  "en": {
+    "molin": "墨麟 · Mòlín — Ink-dark qilin",
+    "jize": "霁泽 · Jìzé — Clear skies, Baize",
+    "cangqiu": "苍虬 · Cāngqiú — Deep-blue dragon",
+    "yaolu": "瑶鹿 · Yáolù — Jade-white deer"
+  },
+  "fr": {
+    "molin": "墨麟 · Mòlín — Qilin, noir d’encre",
+    "jize": "霁泽 · Jìzé — Baize, ciel éclairci",
+    "cangqiu": "苍虬 · Cāngqiú — Dragon, bleu profond",
+    "yaolu": "瑶鹿 · Yáolù — Cerf, blanc de jade"
+  },
+  "eo": {
+    "molin": "墨麟 · Mòlín — Inknigra qilino",
+    "jize": "霁泽 · Jìzé — Baize, klara ĉielo",
+    "cangqiu": "苍虬 · Cāngqiú — Malhelblua drako",
+    "yaolu": "瑶鹿 · Yáolù — Jadblanka cervo"
+  }
+}

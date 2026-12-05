@@ -1,0 +1,766 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- Real compiled Vue host with a synthetic management transport. */
+import test from "node:test";
+import { reactive } from "vue";
+import assert from "node:assert/strict";
+import { harness, flush, click, set } from "./auth-static-harness.ts";
+import {
+  dlnaForm,
+  dlnaPayload,
+  dlnaDetachedReceipt,
+} from "../src/dlna-model.ts";
+import { dlnaMessages } from "../src/dlna-locales.ts";
+import { messages } from "../src/locales.ts";
+import { FILE_LIMITS } from "../src/file-browser-model.ts";
+import { locales, themes } from "../src/preferences.ts";
+const source = {
+  id: "f-" + "a".repeat(32),
+  name: "owned.wav",
+  bytes: 1024,
+  sha256: "b".repeat(64),
+  revision: 1,
+  trashed: false,
+};
+function setup(options: any = {}) {
+  const state: any = {
+    sessionStamp: "c".repeat(64),
+    ownerStamp: "d".repeat(64),
+    identityVersion: options.identity ?? 3,
+    version: 7,
+    canWrite: true,
+    writeBlocked: false,
+    jobs: [],
+  };
+  const context: any = {
+    session: state.sessionStamp,
+    owner: state.ownerStamp,
+    identity: options.identity ?? 3,
+    version: 7,
+    active: true,
+    current: true,
+    allowed: true,
+    blocked: false,
+  };
+  let module: any = { version: 0, services: [] };
+  let review: any;
+  const calls: any[] = [];
+  const events: any[] = [];
+  const host = harness(
+    async (path, body) => {
+      calls.push({ path, body: structuredClone(body) });
+      if (path === "dlna/status") return structuredClone(module);
+      if (path === "files" && options.filesUnavailable?.())
+        throw Error("owned catalog unavailable");
+      if (path === "files")
+        return {
+          schema: 2,
+          storeId: "fs-" + "1".repeat(32),
+          version: 1,
+          blocked: false,
+          observation: "current",
+          items: structuredClone(options.items ?? [source]),
+          stages: [],
+          receipts: [],
+          limits: FILE_LIMITS,
+        };
+      if (path === "dlna/preview") {
+        if (options.delayPreview) return options.delayPreview(body);
+        const id = "e".repeat(48);
+        review = {
+          id,
+          name: body.name,
+          operation: "dlna.start",
+          version: module.version,
+          configVersion: 7,
+          digest: "f".repeat(64),
+          expires: new Date(Date.now() + 60000).toISOString(),
+          selections: body.selections,
+          resources: [
+            {
+              ID: source.id,
+              Version: source.sha256,
+              Title: source.name,
+              MIME: "audio/wav",
+              Size: source.bytes,
+              ETag: source.sha256,
+              Modified: "0001-01-01T00:00:00Z",
+            },
+          ],
+          config: {
+            ...body.config,
+            ApprovedShareID: "dlna-" + id,
+            ApprovedDigest: "1".repeat(64),
+          },
+        };
+        return structuredClone(review);
+      }
+      if (path === "dlna/stop-preview") {
+        review = {
+          ...review,
+          id: "2".repeat(48),
+          operation: "dlna.stop",
+          version: module.version,
+          digest: "3".repeat(64),
+          expires: new Date(Date.now() + 60000).toISOString(),
+        };
+        return structuredClone(review);
+      }
+      if (path === "dlna/execute") {
+        if (options.lost) throw Error("connection_unknown");
+        module = {
+          version: module.version + 1,
+          services: [
+            {
+              name: review.name,
+              revision: module.version + 1,
+              enabled: review.operation === "dlna.start",
+              runtime:
+                review.operation === "dlna.start" ? "listening" : "stopped",
+              digest: "4".repeat(64),
+              selections: review.selections,
+              config: review.config,
+              ...(review.operation === "dlna.start"
+                ? { address: "http://" + review.config.HTTPListen }
+                : {}),
+            },
+          ],
+        };
+        return job(options.executeStatus ?? "succeeded");
+      }
+      if (path === "dlna/receipt")
+        return typeof options.receipt === "function"
+          ? options.receipt(body)
+          : (options.receipt ?? job("succeeded"));
+      if (path === "dlna/cancel") return { cancelled: true };
+      throw Error(path);
+    },
+    options.transaction,
+    {
+      randomUUID: () => "12345678-1234-1234-1234-123456789abc",
+      components: ["./ApprovalReview.vue"],
+    },
+  );
+  function job(status: string) {
+    return {
+      operation: review.operation,
+      service: review.name,
+      planId: review.id,
+      id: "5".repeat(48),
+      actor: "owner",
+      digest: review.digest,
+      status,
+      version: 7,
+      at: "2026-11-17T12:00:00Z",
+    };
+  }
+  const view = host.mount("DLNAManagement.vue", {
+    state,
+    locale: "en",
+    active: true,
+    blocked: false,
+    enrolled: true,
+    canConfigureLAN: false,
+    readStatus: "current",
+    recovery: options.recovery ?? null,
+    currentContext: () => {
+      options.observe?.();
+      return context;
+    },
+    onRecovery: (v: any) => events.push(v),
+    onSettled: (v: any, job: any) => events.push({ settled: v, job }),
+  });
+  return {
+    host,
+    view,
+    calls,
+    context,
+    state,
+    events,
+    setModule: (v: any) => (module = v),
+    review: () => review,
+  };
+}
+async function fill(x: ReturnType<typeof setup>) {
+  await flush();
+  await set(x.host.id("dlna-name"), "media");
+  await click(x.host.id("dlna-select-" + source.id));
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+}
+test("mounted DLNA selects owned media, reviews exact sharing and separately approves stop", async () => {
+  const x = setup();
+  try {
+    await fill(x);
+    assert.ok(x.host.id("dlna-review"));
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 0);
+    const apply = x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(apply);
+    await click(apply);
+    await flush();
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 1);
+    assert.equal(
+      x.calls.find((c) => c.path === "dlna/execute").body.confirm,
+      true,
+    );
+    assert.ok(
+      x.host.nodes().some((n) => n.text?.includes(dlnaMessages.en.success)),
+    );
+    await click(x.host.id("dlna-stop-media"));
+    assert.ok(x.host.id("dlna-review"));
+    const stop = x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(stop);
+    await click(stop);
+    await flush();
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 2);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("mounted DLNA keeps checking its exact pending receipt after the apply advances root version", async () => {
+  const x = setup({ executeStatus: "running" });
+  try {
+    await fill(x);
+    const apply = x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(apply);
+    await click(apply);
+    assert.ok(x.host.id("dlna-check"));
+    x.context.version = 8;
+    x.view.props.state = { ...x.state, version: 8 };
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    await flush();
+    const checks = x.calls.filter((c) => c.path === "dlna/receipt");
+    assert.deepEqual(
+      checks.map((c) => c.body),
+      [{ planId: x.review().id, digest: x.review().digest }],
+    );
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 1);
+    assert.ok(!x.host.id("dlna-stop-media").props.disabled);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("mounted DLNA unknown execution retains original check-only evidence without replay", async () => {
+  const x = setup({ lost: true });
+  try {
+    await fill(x);
+    const apply = x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(apply);
+    await click(apply);
+    assert.ok(x.host.id("dlna-check"));
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 1);
+    assert.ok(x.host.id("dlna-prepare").props.disabled);
+    assert.ok(
+      x.events.some((e) =>
+        e?.receipts?.some((r: any) => r.planId === x.review().id),
+      ),
+    );
+    await click(x.host.id("dlna-check"));
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 1);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("mounted DLNA stale queued preview and inactive execution cannot cross owner context", async () => {
+  let dispatch: () => Promise<any> = async () => null;
+  const x = setup({
+    transaction: (f: () => Promise<any>, current: () => boolean) =>
+      new Promise((resolve) => {
+        dispatch = async () => resolve(current() ? await f() : undefined);
+      }),
+  });
+  try {
+    await flush();
+    x.context.active = false;
+    x.view.props.active = false;
+    await dispatch();
+    await flush();
+    assert.equal(
+      x.calls.filter(
+        (c) => c.path === "dlna/preview" || c.path === "dlna/execute",
+      ).length,
+      0,
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("mounted six locales and four theme props preserve draft and issue no extra writes", async () => {
+  const x = setup();
+  try {
+    await flush();
+    await set(x.host.id("dlna-name"), "preserved");
+    const before = x.calls.length;
+    for (const locale of locales) {
+      for (const theme of themes) {
+        x.view.props.locale = locale;
+        x.view.props["data-theme"] = theme;
+        await flush();
+        assert.equal(x.host.id("dlna-name").value, "preserved");
+        assert.ok(
+          x.host
+            .nodes()
+            .some((n) => n.text?.includes(dlnaMessages[locale].title)),
+        );
+      }
+    }
+    assert.equal(x.calls.length, before);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("mounted multiple DLNA unknowns retain a full array and settle only the exact original tuple", async () => {
+  const form = dlnaForm();
+  form.name = "first";
+  form.deviceId = "12345678-1234-1234-1234-123456789abc";
+  form.selected = [
+    {
+      id: source.id,
+      revision: source.revision,
+      sha256: source.sha256,
+      title: source.name,
+      mime: "audio/wav",
+    },
+  ];
+  const request = dlnaPayload(form, [source], 0, false);
+  const original: any = {
+    id: "a".repeat(48),
+    name: "first",
+    operation: "dlna.start",
+    version: 0,
+    configVersion: 7,
+    digest: "b".repeat(64),
+    expires: "2026-11-17T12:00:00Z",
+    selections: request.selections,
+    resources: [
+      {
+        ID: source.id,
+        Version: source.sha256,
+        Title: source.name,
+        MIME: "audio/wav",
+        Size: source.bytes,
+        ETag: source.sha256,
+        Modified: "0001-01-01T00:00:00Z",
+      },
+    ],
+    config: {
+      ...request.config,
+      ApprovedShareID: "dlna-" + "a".repeat(48),
+      ApprovedDigest: "c".repeat(64),
+    },
+  };
+  const one = dlnaDetachedReceipt(original, {
+    session: "c".repeat(64),
+    owner: "d".repeat(64),
+    identity: 3,
+    version: 7,
+    active: true,
+    current: true,
+    allowed: true,
+    blocked: false,
+  });
+  const two = structuredClone(one);
+  two.planId = "d".repeat(48);
+  two.name = "second";
+  two.digest = "e".repeat(64);
+  const x = setup({
+    recovery: { receipts: [one, two] },
+    identity: 4,
+    receipt: (body: any) => ({
+      operation: one.operation,
+      service: one.name,
+      planId: one.planId,
+      id: "5".repeat(48),
+      actor: "owner",
+      digest: one.digest,
+      status: body.planId === one.planId ? "succeeded" : "unknown",
+      version: 7,
+      at: "2026-11-17T12:00:00Z",
+      ...(body.planId === one.planId ? {} : { code: "interrupted" }),
+    }),
+  });
+  try {
+    await flush();
+    assert.ok(x.host.id("dlna-evidence-" + two.planId));
+    assert.equal(
+      x.host
+        .nodes()
+        .some(
+          (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+        ),
+      false,
+    );
+    x.view.props.state = {
+      ...x.state,
+      jobs: [
+        {
+          operation: one.operation,
+          service: one.name,
+          planId: one.planId,
+          id: "5".repeat(48),
+          actor: "actor-" + "0".repeat(24),
+          digest: one.digest,
+          status: "succeeded",
+          version: 7,
+          at: "2026-11-17T12:00:00Z",
+        },
+      ],
+    };
+    await flush();
+    assert.equal(
+      x.events.filter((e) => e?.settled).length,
+      0,
+      "generic publicstate cannot settle original detached receipt",
+    );
+
+    await click(x.host.id("dlna-check"));
+    assert.equal(x.events.filter((e) => e?.settled).length, 1);
+    assert.equal(x.events.find((e) => e?.settled).settled.planId, one.planId);
+    const last = x.events.filter((e) => e?.receipts).at(-1);
+    assert.equal(last.receipts.length, 1);
+    assert.equal(last.receipts[0].planId, two.planId);
+    assert.equal(last.receipts[0].identityVersion, 3);
+    assert.equal(x.events.find((e) => e?.settled).job.planId, one.planId);
+    assert.ok(x.host.id("dlna-prepare").props.disabled);
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 0);
+    const checked = x.calls.find((c) => c.path === "dlna/receipt");
+    assert.deepEqual(Object.keys(checked.body).sort(), ["digest", "planId"]);
+    for (const payload of x.events.filter((e) => e?.receipts)) {
+      const raw = JSON.stringify(payload);
+      assert.ok(!raw.includes('"key"'));
+      assert.ok(!raw.includes('"review"'));
+      assert.ok(!raw.includes('"config"'));
+    }
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("queued DLNA execute invalidated before dispatch produces no unknown receipt or write", async () => {
+  let hold = false,
+    release: (() => void) | undefined;
+  const x = setup({
+    transaction: async (
+      action: () => Promise<unknown>,
+      current: () => boolean,
+    ) => {
+      if (hold) {
+        hold = false;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      if (current && !current()) throw Error("cancelled");
+      return action();
+    },
+  });
+  try {
+    await fill(x);
+    hold = true;
+    const apply = x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(apply);
+    const pending = click(apply);
+    await flush();
+    assert.ok(release);
+    x.context.active = false;
+    x.view.props.active = false;
+    await flush();
+    release();
+    await pending;
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 0);
+    assert.ok(
+      x.events
+        .filter((e) => Array.isArray(e.receipts))
+        .every((e) => e.receipts.length === 0),
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("shared root unrelated busy dependency preserves same-owner DLNA review and original receipt", async () => {
+  for (const lost of [false, true]) {
+    const registry = reactive({ busy: false });
+    const x = setup({ lost, observe: () => registry.busy });
+    try {
+      await fill(x);
+      const original = x.review().id;
+      x.view.props.state = structuredClone(x.state);
+      await flush();
+      assert.ok(
+        x.host.nodes().some((n) => n.props.id === "dlna-review"),
+        "same-valued root state publication preserves exact review",
+      );
+      if (lost) {
+        const apply = x.host
+          .nodes()
+          .find((n) => n.type === "button" && n.text === messages.en.execute);
+        assert.ok(apply);
+        await click(apply);
+        assert.ok(x.host.id("dlna-check"));
+      }
+      const calls = x.calls.filter((c) => c.path === "dlna/preview").length;
+      registry.busy = true;
+      x.view.props.blocked = true;
+      await flush();
+      assert.ok(
+        x.host
+          .nodes()
+          .some((n) => n.props.id === (lost ? "dlna-check" : "dlna-review")),
+        "unrelated root busy must not erase original review or receipt",
+      );
+      registry.busy = false;
+      x.view.props.blocked = false;
+      await flush();
+      assert.ok(
+        x.host
+          .nodes()
+          .some((n) => n.props.id === (lost ? "dlna-check" : "dlna-review")),
+      );
+      assert.equal(
+        x.calls.filter((c) => c.path === "dlna/preview").length,
+        calls,
+      );
+      if (lost)
+        assert.ok(
+          x.events
+            .filter((e) => e?.receipts)
+            .at(-1)
+            .receipts.some((r: any) => r.planId === original),
+        );
+      // A genuine owner/session replacement still drops private local views;
+      // the root, not this old component, retains its detached old-owner capsule.
+      x.context.owner = "a".repeat(64);
+      x.context.session = "b".repeat(64);
+      x.view.props.state = {
+        ...structuredClone(x.state),
+        ownerStamp: x.context.owner,
+        sessionStamp: x.context.session,
+      };
+      registry.busy = true;
+      await flush();
+      assert.equal(
+        x.host.nodes().some((n) => n.props.id === "dlna-check"),
+        false,
+      );
+      assert.equal(
+        x.host
+          .nodes()
+          .some(
+            (n) =>
+              n.props.id === "dlna-review" &&
+              n.children.some((c) => c.type === "button"),
+          ),
+        false,
+      );
+    } finally {
+      x.view.app.unmount();
+    }
+  }
+});
+
+test("local media categories filter the current picker without changing an exact owned selection", async () => {
+  const video = { ...source, id: "f-" + "2".repeat(32), name: "owned.mp4" };
+  const other = { ...source, id: "f-" + "3".repeat(32), name: "notes.txt" };
+  const x = setup({ items: [source, video, other] });
+  try {
+    await flush();
+    await click(x.host.id("dlna-select-" + source.id));
+    const n = x.calls.length;
+    await set(x.host.id("dlna-media-category"), "video");
+    assert.ok(x.host.id("dlna-select-" + video.id));
+    assert.ok(
+      !x.host
+        .nodes()
+        .some((row) => row.props.id === "dlna-select-" + source.id),
+    );
+    assert.ok(x.host.id("dlna-title-" + source.id));
+    await set(x.host.id("dlna-media-category"), "image");
+    assert.ok(
+      x.host
+        .nodes()
+        .some((row) =>
+          row.text?.includes("No files match this media category"),
+        ),
+    );
+    await set(x.host.id("dlna-media-category"), "other");
+    assert.ok(x.host.id("dlna-select-" + other.id));
+    await set(x.host.id("dlna-media-category"), "all");
+    assert.equal(x.host.id("dlna-select-" + source.id).props.checked, true);
+    assert.equal(x.calls.length, n);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("saved DLNA sources report matching and changed exact revisions, never live playback", async () => {
+  const initial = setup();
+  await fill(initial);
+  const approved = structuredClone(initial.review());
+  initial.view.app.unmount();
+  const changedFile = {
+    ...source,
+    id: "f-" + "2".repeat(32),
+    name: "changed.wav",
+    revision: 2,
+  };
+  const absentID = "f-" + "3".repeat(32);
+  let unavailable = false;
+  const x = setup({
+    items: [source, changedFile],
+    filesUnavailable: () => unavailable,
+  });
+  try {
+    x.setModule({
+      version: 1,
+      services: [
+        {
+          name: approved.name,
+          revision: 1,
+          enabled: false,
+          runtime: "stopped",
+          digest: "4".repeat(64),
+          config: approved.config,
+          selections: [
+            approved.selections[0],
+            {
+              ...approved.selections[0],
+              fileId: changedFile.id,
+              title: "Approved old title",
+            },
+            {
+              ...approved.selections[0],
+              fileId: absentID,
+              title: "Already approved absent source",
+            },
+          ],
+        },
+      ],
+    });
+    await flush();
+    await click(x.host.id("dlna-refresh"));
+    const section = x.host.id("dlna-saved-sources-media");
+    const shown = () =>
+      x.host
+        .nodes()
+        .filter((n) => section.contains(n))
+        .map((n) => n.text ?? "")
+        .join(" ");
+    assert.ok(shown().includes("Matches approved revision"));
+    assert.ok(shown().includes("Current metadata differs"));
+    assert.ok(shown().includes("Not in the active catalog"));
+    assert.ok(!shown().includes("has been deleted"));
+    const requests = x.calls.length;
+    section.props.open = true;
+    await flush();
+    assert.equal(x.calls.length, requests);
+    unavailable = true;
+    await click(x.host.id("dlna-refresh"));
+    assert.ok(shown().includes("Current catalog unavailable"));
+    assert.ok(!shown().includes("Not in the active catalog"));
+    assert.ok(!x.calls.some((c) => c.path === "dlna/execute"));
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("mounted DLNA explicitly rebinds an unchanged source revision without discarding draft title or MIME", async (t) => {
+  const items = [{ ...source }];
+  const x = setup({ items });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await set(x.host.id("dlna-name"), "media");
+  await click(x.host.id("dlna-select-" + source.id));
+  await set(x.host.id("dlna-title-" + source.id), "My custom title");
+  await set(x.host.id("dlna-mime-" + source.id), "audio/mpeg");
+  assert.equal(
+    x.host.nodes().some((n) => n.props.id === "dlna-rebind-" + source.id),
+    false,
+  );
+  items[0] = { ...source, name: "renamed.wav", revision: 2 };
+  await click(x.host.id("dlna-refresh"));
+  const before = x.calls.length;
+  const rebind = x.host.id("dlna-rebind-" + source.id);
+  rebind.focus();
+  await click(rebind);
+  assert.equal(x.host.focused, "dlna-title-" + source.id);
+  assert.equal(x.host.id("dlna-title-" + source.id).value, "My custom title");
+  assert.equal(x.host.id("dlna-mime-" + source.id).value, "audio/mpeg");
+  assert.equal(
+    x.host.nodes().some((n) => n.props.id === "dlna-rebind-" + source.id),
+    false,
+  );
+  assert.ok(
+    x.host
+      .nodes()
+      .some((n) => n.text?.includes("2 · SHA-256 " + source.sha256)),
+  );
+  assert.equal(x.calls.length, before);
+  assert.equal(
+    x.host.nodes().some((n) => n.props.id === "dlna-review"),
+    false,
+  );
+
+  items[0] = { ...source, revision: 3, sha256: "0".repeat(64) };
+  await click(x.host.id("dlna-refresh"));
+  assert.equal(
+    x.host.nodes().some((n) => n.props.id === "dlna-rebind-" + source.id),
+    false,
+  );
+  await click(rebind);
+  assert.ok(
+    x.host
+      .nodes()
+      .some((n) => n.text?.includes("2 · SHA-256 " + source.sha256)),
+  );
+});
+
+test("mounted DLNA reviews grouped device browsing before publishing any media", async () => {
+  const x = setup();
+  try {
+    await flush();
+    await set(x.host.id("dlna-name"), "media");
+    await click(x.host.id("dlna-select-" + source.id));
+    const toggle = x.host.id("dlna-group-media");
+    assert.ok(toggle);
+    toggle.props["onUpdate:modelValue"](true);
+    await flush();
+    assert.equal(x.calls.filter((c) => c.path === "dlna/preview").length, 0);
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.ok(x.host.id("dlna-review"));
+    assert.equal(x.review().config.GroupByMediaType, true);
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 0);
+    const apply = x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(apply);
+    await click(apply);
+    await flush();
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 1);
+  } finally {
+    x.view.app.unmount();
+  }
+});

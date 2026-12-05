@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="{{.Prefs.Locale}}" data-theme="{{.Prefs.Theme}}" data-kind="{{.Kind}}" data-return-intent="{{.Return.Token}}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{index .Messages .TitleKey}} · Happy</title>
+    <style>{{.CSS}}</style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <span class="wordmark">Happy</span>
+        <span data-i18n="visitor">{{index .Messages "visitor"}}</span>
+      </header>
+      {{$error := and (ne .Kind "login") (ne .Kind "session")}}
+      <section id="auth-message" aria-labelledby="auth-heading"{{if $error}} role="alert"{{end}}>
+        <h1 id="auth-heading" tabindex="-1" aria-describedby="auth-description" data-i18n="{{.TitleKey}}"{{if $error}} autofocus{{end}}>{{index .Messages .TitleKey}}</h1>
+        <p id="auth-description" data-i18n="{{.BodyKey}}">{{index .Messages .BodyKey}}</p>
+        {{if .Code}}<p class="code">{{.Code}}</p>{{end}}
+        {{if .ReturnMessageKey}}<p id="auth-return-message" data-i18n="{{.ReturnMessageKey}}">{{index .Messages .ReturnMessageKey}}</p>{{end}}
+        {{if eq .Kind "login"}}
+        <form id="auth-form" method="post" action="{{.Action}}" data-auth-path="{{.AuthPath}}" data-auth-purpose="login">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          {{if .Return.Token}}<input type="hidden" name="ri" value="{{.Return.Token}}">{{end}}
+          <div class="field">
+            <label for="auth-username" data-i18n="username">{{index .Messages "username"}}</label>
+            <input id="auth-username" name="username" autocomplete="username" maxlength="64" autocapitalize="none" spellcheck="false" required>
+            <p id="auth-username-error" class="field-error" data-i18n="usernameRequired" hidden>{{index .Messages "usernameRequired"}}</p>
+          </div>
+          <div class="field">
+            <label for="auth-password" data-i18n="password">{{index .Messages "password"}}</label>
+            <div class="password-control">
+              <input id="auth-password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+              <button id="auth-password-toggle" type="button" aria-controls="auth-password" aria-pressed="false" hidden>{{index .Messages "showPassword"}}</button>
+            </div>
+            <p id="auth-password-error" class="field-error" data-i18n="passwordRequired" hidden>{{index .Messages "passwordRequired"}}</p>
+          </div>
+          <button id="auth-submit" class="primary" type="submit">{{index .Messages "signIn"}}</button>
+        </form>
+        {{else if eq .Kind "session"}}
+        <div class="actions">
+          {{if .Return.Token}}
+          <form id="continue-form" method="post" action="{{.ContinueAction}}" data-auth-path="{{.LoginPath}}" data-auth-purpose="continue" novalidate>
+            <input type="hidden" name="csrf" value="{{.ContinueCSRF}}">
+            <input type="hidden" name="ri" value="{{.Return.Token}}">
+            <button id="continue-submit" class="primary" type="submit" data-i18n="continueOriginal">{{index .Messages "continueOriginal"}}</button>
+          </form>
+          {{else}}
+          <a class="action primary" href="{{.Mount}}" data-i18n="enterSite">{{index .Messages "enterSite"}}</a>
+          {{end}}
+          <form id="auth-form" method="post" action="{{.Action}}" data-auth-path="{{.AuthPath}}" data-auth-purpose="logout" novalidate>
+            <input type="hidden" name="csrf" value="{{.CSRF}}">
+            {{if .Return.Token}}<input type="hidden" name="ri" value="{{.Return.Token}}">{{end}}
+            <button id="auth-submit" type="submit" data-i18n="signOut">{{index .Messages "signOut"}}</button>
+          </form>
+        </div>
+        {{else if ne .Kind "locked"}}
+        <a id="auth-retry" class="action primary" href="{{.LoginURL}}" data-auth-path="{{.LoginPath}}" data-i18n="{{.RecoveryKey}}">{{index .Messages .RecoveryKey}}</a>
+        {{end}}
+      </section>
+      <form id="auth-preferences" class="preferences" method="get" action="{{.LoginPath}}" aria-labelledby="preferences-heading" novalidate>
+        {{if .Return.Token}}<input type="hidden" name="ri" value="{{.Return.Token}}">{{end}}
+        <p id="preferences-heading" data-i18n="preferences">{{index .Messages "preferences"}}</p>
+        <div class="preferences-fields">
+          <div class="field">
+            <label for="auth-lang" data-i18n="language">{{index .Messages "language"}}</label>
+            <select id="auth-lang" name="lang">
+              {{range .Locales}}
+              <option value="{{.Value}}" lang="{{.Value}}"{{if eq .Value $.Prefs.Locale}} selected{{end}}>{{.Label}}</option>
+              {{end}}
+            </select>
+          </div>
+          <div class="field">
+            <label for="auth-theme" data-i18n="theme">{{index .Messages "theme"}}</label>
+            <select id="auth-theme" name="theme">
+              <option value="system" data-i18n="system"{{if eq .Prefs.Theme "system"}} selected{{end}}>{{index .Messages "system"}}</option>
+              {{range .Themes}}
+              <option value="{{.Value}}" data-theme-name="{{.Value}}"{{if eq .Value $.Prefs.Theme}} selected{{end}}>{{.Label}}</option>
+              {{end}}
+            </select>
+          </div>
+        </div>
+        <button type="submit" data-i18n="apply">{{index .Messages "apply"}}</button>
+        <noscript><p class="hint">{{index .Messages "noScript"}}</p></noscript>
+      </form>
+      <p class="hint" data-i18n="privacy">{{index .Messages "privacy"}}</p>
+    </main>
+    <script id="auth-data" type="application/json">{{.Data}}</script>
+    <script>{{.JS}}</script>
+  </body>
+</html>

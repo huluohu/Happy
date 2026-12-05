@@ -1,0 +1,290 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  dlnaForm,
+  dlnaMediaCategory,
+  dlnaSavedSourceFreshness,
+  dlnaDetachedReceipt,
+  dlnaPayload,
+  dlnaField,
+  decodeDLNAReview,
+  dlnaReceiptJob,
+  type DLNAReview,
+} from "../src/dlna-model.ts";
+const item = {
+  id: "f-" + "a".repeat(32),
+  name: "owned.wav",
+  bytes: 1234,
+  sha256: "b".repeat(64),
+  revision: 1,
+  trashed: false,
+};
+const context = {
+  session: "c".repeat(64),
+  owner: "d".repeat(64),
+  identity: 3,
+  version: 7,
+  active: true,
+  current: true,
+  allowed: true,
+  blocked: false,
+};
+function request(grouped = false) {
+  const form = dlnaForm();
+  form.name = "media";
+  if (grouped) form.groupByMediaType = true;
+  form.deviceId = "12345678-1234-1234-1234-123456789abc";
+  form.selected = [
+    {
+      id: item.id,
+      revision: item.revision,
+      sha256: item.sha256,
+      title: item.name,
+      mime: "audio/wav",
+    },
+  ];
+  return dlnaPayload(form, [item], 0, false);
+}
+function review(): DLNAReview {
+  const req = request();
+  const id = "e".repeat(48);
+  return {
+    id,
+    name: req.name,
+    operation: "dlna.start",
+    version: 0,
+    configVersion: 7,
+    digest: "f".repeat(64),
+    expires: new Date(Date.now() + 60000).toISOString(),
+    selections: req.selections,
+    resources: [
+      {
+        ID: item.id,
+        Version: item.sha256,
+        Title: item.name,
+        MIME: "audio/wav",
+        Size: item.bytes,
+        ETag: item.sha256,
+        Modified: "0001-01-01T00:00:00Z",
+      },
+    ],
+    config: {
+      ...req.config,
+      ApprovedShareID: "dlna-" + id,
+      ApprovedDigest: "a".repeat(64),
+    },
+  };
+}
+test("DLNA payload selects only current owned IDs/revisions/SHA and defaults to no network sends", () => {
+  const req = request();
+  assert.equal(req.selections[0].sha256, item.sha256);
+  assert.equal(req.config.SSDP, null);
+  assert.equal(req.config.Network, null);
+  assert.equal(req.config.ApprovedDigest, "");
+  const form = dlnaForm();
+  form.selected = [
+    {
+      id: "/home/private",
+      revision: 1,
+      sha256: item.sha256,
+      title: "private",
+      mime: "audio/wav",
+    },
+  ];
+  assert.equal(dlnaField(form, [item], false), "name");
+  form.name = "safe";
+  form.deviceId = "12345678-1234-1234-1234-123456789abc";
+  assert.equal(dlnaField(form, [item], false), "resources");
+});
+test("DLNA review must match exact selected resources network and both versions", () => {
+  const r = review();
+  assert.ok(decodeDLNAReview(r, request(), context, 0, [item]));
+  for (const mutate of [
+    (x: DLNAReview) => (x.config.HTTPListen = "127.0.0.1:65530"),
+    (x: DLNAReview) => (x.selections[0].sha256 = "0".repeat(64)),
+    (x: DLNAReview) => x.configVersion++,
+    (x: DLNAReview) => x.resources[0].Size++,
+  ]) {
+    const altered = structuredClone(r);
+    mutate(altered);
+    assert.equal(
+      decodeDLNAReview(altered, request(), context, 0, [item]),
+      null,
+    );
+  }
+});
+test("DLNA original receipt rejects foreign identity or contradictory codes", () => {
+  const r = review();
+  const receipt = dlnaDetachedReceipt(r, context);
+  const job = {
+    operation: r.operation,
+    service: r.name,
+    planId: r.id,
+    id: "1".repeat(48),
+    actor: "owner",
+    digest: r.digest,
+    status: "succeeded",
+    version: 7,
+    at: "2026-11-17T12:00:00Z",
+  };
+  assert.ok(dlnaReceiptJob(receipt, job));
+  assert.equal(
+    dlnaReceiptJob(receipt, { ...job, digest: "0".repeat(64) }),
+    null,
+  );
+  assert.equal(
+    dlnaReceiptJob(receipt, { ...job, code: "persistence_uncertain" }),
+    null,
+  );
+  assert.ok(
+    dlnaReceiptJob(receipt, {
+      ...job,
+      status: "unknown",
+      code: "persistence_uncertain",
+    }),
+  );
+});
+
+test("strict DLNA public Job decoder admits only complete typed pseudonym receipts", async () => {
+  const { decodeDLNAJob } = await import("../src/dlna-model.ts");
+  const base = {
+    operation: "dlna.stop",
+    service: "media",
+    planId: "a".repeat(48),
+    id: "b".repeat(48),
+    actor: "actor-" + "c".repeat(24),
+    digest: "d".repeat(64),
+    status: "succeeded",
+    version: 0,
+    at: "2026-11-17T12:00:00.123456789Z",
+  };
+  assert.ok(decodeDLNAJob(base, true));
+  for (const change of [
+    { actor: "owner" },
+    { operation: "dlna.configure" },
+    { status: "failed" },
+    { code: "" },
+    { version: Number.MAX_SAFE_INTEGER + 1 },
+    { id: "B".repeat(48) },
+    { at: "2026-02-30T12:00:00Z" },
+    { at: "2026-11-17T12:00:00+00:00" },
+    { wol: null },
+  ])
+    assert.equal(decodeDLNAJob({ ...base, ...change }, true), null);
+  assert.ok(
+    decodeDLNAJob(
+      { ...base, status: "failed", code: "dlna_listener_unavailable" },
+      true,
+    ),
+  );
+});
+test("selected source revisions never silently rebase and multiple recovery evidence is complete", async () => {
+  const { restoreDLNARecovery, dlnaEvidenceKey } = await import(
+    "../src/dlna-model.ts"
+  );
+  const d = dlnaForm();
+  d.name = "media";
+  d.deviceId = "12345678-1234-1234-1234-123456789abc";
+  d.selected = [
+    {
+      id: item.id,
+      revision: 1,
+      sha256: item.sha256,
+      title: item.name,
+      mime: "audio/wav",
+    },
+  ];
+  assert.equal(dlnaField(d, [{ ...item, revision: 2 }], false), "resources");
+  const one = dlnaDetachedReceipt(review(), context);
+  const two = structuredClone(one);
+  two.planId = "2".repeat(48);
+  two.name = "other";
+  const all = restoreDLNARecovery({ receipts: [one, two] });
+  assert.equal(all?.length, 2);
+  assert.notDeepEqual(dlnaEvidenceKey(all![0]), dlnaEvidenceKey(all![1]));
+  assert.equal(restoreDLNARecovery({ receipts: [one, one] }), null);
+});
+
+test("detached recovery contains no execution key or reusable approval and preserves original scope", async () => {
+  const model = await import("../src/dlna-model.ts");
+  const detached = model.dlnaDetachedReceipt(review(), context);
+  assert.equal(detached.ownerStamp, context.owner);
+  assert.equal(detached.identityVersion, context.identity);
+  const raw = JSON.stringify(detached);
+  for (const key of [
+    '"key"',
+    '"review"',
+    '"config"',
+    '"selections"',
+    '"expires"',
+  ])
+    assert.ok(!raw.includes(key));
+  assert.ok(model.restoreDLNARecovery({ receipts: [detached] }));
+  assert.equal(
+    model.restoreDLNARecovery({
+      receipts: [{ ...detached, key: "must-not-survive" }],
+    }),
+    null,
+  );
+  assert.equal(
+    model.restoreDLNARecovery({
+      receipts: [{ ...detached, review: review() }],
+    }),
+    null,
+  );
+});
+
+test("media categories use recognized filename extensions without altering MIME approval", () => {
+  assert.equal(dlnaMediaCategory("Fixture.WAV"), "audio");
+  assert.equal(dlnaMediaCategory("fixture.webm"), "video");
+  assert.equal(dlnaMediaCategory("fixture.PNG"), "image");
+  assert.equal(dlnaMediaCategory("wav"), "other");
+  assert.equal(dlnaMediaCategory("fixture.txt"), "other");
+});
+
+test("saved source observations are ID/revision/hash-bound, not name or playback checks", () => {
+  const approved = {
+    fileId: item.id,
+    revision: item.revision,
+    sha256: item.sha256,
+    mime: "audio/wav",
+    title: item.name,
+  };
+  assert.equal(dlnaSavedSourceFreshness(approved, [item]), "matches");
+  assert.equal(
+    dlnaSavedSourceFreshness(approved, [{ ...item, sha256: "f".repeat(64) }]),
+    "changed",
+  );
+  assert.equal(
+    dlnaSavedSourceFreshness(approved, [
+      { ...item, id: "f-" + "c".repeat(32) },
+    ]),
+    "absent",
+  );
+  assert.equal(
+    dlnaSavedSourceFreshness(approved, [{ ...item, trashed: true }]),
+    "absent",
+  );
+  assert.equal(dlnaSavedSourceFreshness(approved, null), "unavailable");
+});
+
+test("DLNA grouping is an exact reviewed option and does not silently alter legacy shares", () => {
+  const r = review();
+  const groupedRequest = request(true);
+  assert.equal(groupedRequest.config.GroupByMediaType, true);
+  assert.equal(r.config.GroupByMediaType, undefined);
+  assert.equal(decodeDLNAReview(r, groupedRequest, context, 0, [item]), null);
+  r.config.GroupByMediaType = true;
+  assert.ok(decodeDLNAReview(r, groupedRequest, context, 0, [item]));
+  assert.equal(decodeDLNAReview(r, request(), context, 0, [item]), null);
+  assert.equal(
+    decodeDLNAReview(
+      { ...r, config: { ...r.config, GroupByMediaType: "true" } },
+      groupedRequest,
+      context,
+      0,
+      [item],
+    ),
+    null,
+  );
+});

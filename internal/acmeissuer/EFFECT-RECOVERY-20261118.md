@@ -1,0 +1,9 @@
+# Effect admission reconstruction
+
+Based on fc71951. fixed_effect.go, fixed_wire.go, challenge.go and three original effect test files are exact recovered bytes matching the historical input SHA256 inventory in fresh-recovery-evidence/exact-protocol-hits.json. This is not restoration of the unavailable original commit/tree. issuer.go and transport.go combine those effect hooks with the accepted bf4936c reconstruction, preserving its explicit checkpoint uncertainty flag, error result clearing, no uncertain-history overwrite, pre-POST fence, and independent eight-phase ACK-loss matrix.
+
+Fresh missing-API compile RED is recorded separately from behavior. New actual official-client/owned TLS and durable disk fixtures enforce the native issue-ledger order from core/acme_issue_ledger.go: Journal intent before initial history CAS; issued history before Journal issued. Both first failed against the reconstructed order, then passed after moving the two steps without weakening authorization/checkpoint checks. The same eight-phase persisted ACK-loss matrix now also runs with the concrete owned effect gate enabled. Original tests were not changed.
+
+Full acmeissuer race suite passed after integration (90s per-package limit, count=1, -p1). No whole-project gate, real native Vault integration, Gateway source execution, production CA, Docker, public route, or restart unlock is claimed. Native runner and source ownership remain separate. The optional effect gate does not turn legacy nil gate calls into admitted capability. Actual request body bytes are validated/frozen; typed-nil lease contexts are rejected and released. CSR, dispatch through response-body completion, and challenge handling retain their explicit leases.
+
+Evidence lives in happy-recovery-20261118/effect-evidence; independent review is required before acceptance.

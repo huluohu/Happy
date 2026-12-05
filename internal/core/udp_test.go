@@ -130,10 +130,14 @@ func TestUDPRequiresApprovalAndIsolatesClients(t *testing.T) {
 	if _, e = a.Read(make([]byte, 100)); e == nil {
 		t.Fatal("non-target source reached client")
 	}
-	up.WriteToUDP(make([]byte, (8<<10)+1), first.peer)
-	a.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-	if _, e = a.Read(make([]byte, 65536)); e == nil {
-		t.Fatal("oversized upstream response reached client")
+	largeReply := bytes.Repeat([]byte{0xB4}, 65507)
+	if _, e = up.WriteToUDP(largeReply, first.peer); e != nil {
+		t.Fatal(e)
+	}
+	a.SetReadDeadline(time.Now().Add(time.Second))
+	response := make([]byte, 65536)
+	if n, err := a.Read(response); err != nil || !bytes.Equal(response[:n], largeReply) {
+		t.Fatalf("full-size upstream response: length %d, error %v", n, err)
 	}
 	s = p.After
 	s.Enabled = false
@@ -194,7 +198,7 @@ func TestUDPRestartAndOccupiedListenFailure(t *testing.T) {
 	udpEcho(t, udpClient(t, s.Listen), []byte("after"))
 }
 
-func TestUDPIdleCapsOversizeAndGlobalBudget(t *testing.T) {
+func TestUDPIdleCapsPayloadLimitAndGlobalBudget(t *testing.T) {
 	up, seen := udpFixture(t)
 	g := openTest(t)
 	s := udpSpec(t, up.LocalAddr().String())
@@ -229,14 +233,18 @@ func TestUDPIdleCapsOversizeAndGlobalBudget(t *testing.T) {
 	}
 	udpEcho(t, c, []byte("reclaimed"))
 	<-seen
-	c.Write(make([]byte, (8<<10)+1))
+	// IPv4 rejects this before transmission. This does not exercise the relay's
+	// defensive oversize branch; no legal IPv4 UDP payload exceeds 65,507 bytes.
+	if _, e = c.Write(make([]byte, 65508)); e == nil {
+		t.Fatal("IPv4 sender accepted an impossible payload")
+	}
 	c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 	if _, e = c.Read(make([]byte, 65536)); e == nil {
-		t.Fatal("oversize datagram forwarded")
+		t.Fatal("rejected sender payload produced a reply")
 	}
 	select {
 	case <-seen:
-		t.Fatal("oversize reached target")
+		t.Fatal("rejected sender payload reached target")
 	default:
 	}
 	g.Close()

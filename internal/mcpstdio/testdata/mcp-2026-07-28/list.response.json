@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":2,"result":{"resultType":"complete","tools":[{"name":"happy.services.read","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}],"ttlMs":0,"cacheScope":"private"}}

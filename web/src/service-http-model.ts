@@ -1,3 +1,4 @@
+import type { Spec } from "./api";
 import { domainAuthorityASCII } from "./domain-name.ts";
 export function httpPathValid(prefix: string, strip: boolean): boolean {
   if (!prefix) return !strip;
@@ -12,6 +13,13 @@ export function httpPathValid(prefix: string, strip: boolean): boolean {
 }
 export function diagnosticMessage(code: string) {
   switch (code) {
+    case "http_transfer_policy_invalid":
+    case "http_transfer_unavailable":
+    case "http_transfer_total_timeout":
+    case "http_transfer_upload_timeout":
+    case "http_transfer_incomplete_upload":
+    case "http_transfer_completion_unverified":
+      return code;
     case "cors_preflight":
       return "corsPreflight";
     case "cors_request_denied":
@@ -94,4 +102,13 @@ function legacyHTTPHostValid(value: string, listen: string): boolean {
       /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label),
     )
   );
+}
+
+export function isHTTPProxy(spec: Pick<Spec, "kind" | "httpAction">): boolean {
+  return spec.kind === "http" && (spec.httpAction ?? "proxy") === "proxy";
+}
+export function isHTTPTextAction(
+  spec: Pick<Spec, "kind" | "httpAction">,
+): boolean {
+  return spec.kind === "http" && spec.httpAction === "text";
 }

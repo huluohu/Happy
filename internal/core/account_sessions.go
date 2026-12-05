@@ -6,6 +6,9 @@ const selfSessionsOperation = "identity.sessions.self"
 const adminSessionsOperation = "identity.sessions.admin"
 
 func selfAccountOperation(op string) bool {
+	if op == passkeyEnrollOperation || op == passkeyDeleteOperation {
+		return true
+	}
 	return op == profileOperation || op == selfSessionsOperation || op == selectedSelfSessionsOperation
 }
 

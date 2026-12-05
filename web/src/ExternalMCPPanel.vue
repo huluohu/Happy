@@ -1,0 +1,562 @@
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+import ApprovalReview from "./ApprovalReview.vue";
+import ExternalMCPOAuthPanel from "./ExternalMCPOAuthPanel.vue";
+import { messages } from "./locales";
+import { davRegistryCopy } from "./dav-registry-locales";
+import {
+  mcpExternalCopy,
+  mcpAssistantCopy,
+  mcpAssistantDisconnectCopy,
+  mcpAssistantResourceCopy,
+  mcpProviderCredentialsRejectedCopy,
+  mcpResourceCopy,
+  mcpResourceReadCopy,
+} from "./mcp-external-locales";
+import { sameMCPContext, type MCPContext } from "./mcp-model";
+import type { Locale } from "./preferences";
+import {
+  cancelExternalMCP,
+  executeExternalMCP,
+  previewExternalMCP,
+  readExternalMCP,
+  type AssistantExternalMode,
+  type ExternalAction,
+  type ExternalResult,
+  type ExternalReview,
+  type ExternalState,
+} from "./mcp-external-api";
+
+const props = defineProps<{
+  active: boolean;
+  blocked: boolean;
+  assistantMode?: AssistantExternalMode | null;
+  locale: Locale;
+  context: MCPContext;
+  current: () => MCPContext | null;
+}>();
+const copy = computed(() => mcpExternalCopy[props.locale]);
+const resourcesCopy = computed(() => mcpResourceCopy[props.locale]);
+const resourceReadCopy = computed(() => mcpResourceReadCopy[props.locale]);
+const privateIPv4Label = computed(() => davRegistryCopy[props.locale].private);
+const common = computed(() => messages[props.locale]);
+const active = computed(
+  () => props.active && sameMCPContext(props.context, props.current()),
+);
+const state = ref<ExternalState | null>(null);
+const review = ref<ExternalReview | null>(null);
+const result = ref<ExternalResult | null>(null);
+const busy = ref(false);
+const uncertain = ref(false);
+const lastReadUnconfirmed = ref(false);
+const notice = ref("");
+const statusButton = ref<HTMLButtonElement | null>(null);
+let pending: AbortController | null = null;
+
+function reset() {
+  pending?.abort();
+  pending = null;
+  state.value = review.value = result.value = null;
+  busy.value = uncertain.value = lastReadUnconfirmed.value = false;
+  notice.value = "";
+}
+watch(
+  () => [
+    active.value,
+    props.context.owner,
+    props.context.session,
+    props.context.identityVersion,
+    props.context.configVersion,
+  ],
+  reset,
+  { flush: "sync" },
+);
+onUnmounted(reset);
+
+function allowsAssistantAction(action: ExternalAction) {
+  if (props.assistantMode === "tool") return action === "call";
+  if (props.assistantMode === "disconnect") return action === "disconnect";
+  if (props.assistantMode === "resource")
+    return (
+      action === "resources" ||
+      action === "resource-preview" ||
+      action === "resource-read"
+    );
+  return true;
+}
+const actions = computed(() =>
+  [
+    ...(!state.value?.accessExpired
+      ? [
+          {
+            action: "list" as const,
+            label: copy.value[3],
+            impact: copy.value[15],
+          },
+        ]
+      : []),
+    ...(!state.value?.accessExpired && state.value?.resourceNames
+      ? [
+          {
+            action: "resources" as const,
+            label: resourcesCopy.value[0],
+            impact: resourcesCopy.value[1],
+          },
+        ]
+      : []),
+    {
+      action: "disconnect" as const,
+      label: copy.value[4],
+      impact: copy.value[13],
+    },
+    ...(!state.value?.accessExpired && state.value?.tool
+      ? [
+          {
+            action: "call" as const,
+            label: copy.value[18],
+            impact: copy.value[19],
+          },
+        ]
+      : []),
+    ...(state.value?.revocationEndpoint
+      ? [
+          {
+            action: "revoke" as const,
+            label: copy.value[5],
+            impact: copy.value[14],
+          },
+        ]
+      : []),
+  ].filter((item) => allowsAssistantAction(item.action)),
+);
+const selected = computed(() => {
+  switch (review.value?.action) {
+    case "resource-preview":
+      return {
+        label: resourceReadCopy.value[0],
+        impact: resourceReadCopy.value[1],
+      };
+    case "resource-read":
+      return {
+        label: resourceReadCopy.value[2],
+        impact: resourceReadCopy.value[3],
+      };
+    default:
+      return actions.value.find((a) => a.action === review.value?.action);
+  }
+});
+const held = computed(
+  () =>
+    !active.value ||
+    props.blocked ||
+    busy.value ||
+    uncertain.value ||
+    !!review.value,
+);
+const resultLabel = computed(() =>
+  result.value?.state === "provider_request_accepted"
+    ? copy.value[11]
+    : result.value?.state === "disconnected"
+      ? copy.value[6]
+      : "",
+);
+const stateLabel = computed(() =>
+  state.value?.state === "disconnected"
+    ? copy.value[6]
+    : state.value?.state === "refresh_unconfirmed"
+      ? copy.value[7]
+      : state.value?.accessExpired
+        ? copy.value[16]
+        : "",
+);
+function start() {
+  if (!active.value || pending) return null;
+  pending = new AbortController();
+  busy.value = true;
+  notice.value = "";
+  return pending;
+}
+function live(op: AbortController) {
+  return pending === op && !op.signal.aborted && active.value;
+}
+function finish(op: AbortController) {
+  if (pending !== op) return;
+  pending = null;
+  busy.value = false;
+}
+function code(error: unknown) {
+  return typeof error === "object" && error && "message" in error
+    ? String(error.message)
+    : "";
+}
+function label(code: string) {
+  if (code === "mcp_external_not_enabled") return copy.value[8];
+  if (code === "mcp_external_access_expired") return copy.value[16];
+  if (code === "mcp_external_provider_credentials_rejected")
+    return mcpProviderCredentialsRejectedCopy[props.locale];
+  return copy.value[17];
+}
+function retainExpiredConnection(error: string) {
+  if (
+    error !== "mcp_external_access_expired" ||
+    state.value?.state !== "connected"
+  )
+    return false;
+  state.value = { ...state.value, accessExpired: true };
+  notice.value = "";
+  return true;
+}
+async function check() {
+  const op = start();
+  if (!op) return;
+  // Only a local, non-mutating status read is offered after uncertainty.
+  review.value = result.value = null;
+  try {
+    const r = await readExternalMCP(props.context, op.signal);
+    if (live(op)) {
+      state.value = r;
+      uncertain.value = false;
+    }
+  } catch (error) {
+    if (live(op)) {
+      state.value = null;
+      notice.value = code(error);
+    }
+  } finally {
+    finish(op);
+  }
+}
+async function preview(
+  action: ExternalAction,
+  event?: MouseEvent,
+  resource?: string,
+) {
+  const target =
+    action === "revoke"
+      ? state.value?.revocationEndpoint
+      : state.value?.endpoint;
+  if (held.value || !target || !allowsAssistantAction(action)) return;
+  const op = start();
+  if (!op) return;
+  const starter = event?.currentTarget;
+  const originMode = props.assistantMode;
+  if (action === "resource-preview") result.value = null;
+  try {
+    const r = await previewExternalMCP(
+      action,
+      target,
+      props.context,
+      op.signal,
+      action === "call" ? state.value?.tool : undefined,
+      state.value?.privateIP,
+      resource,
+    );
+    if (live(op) && originMode && props.assistantMode !== originMode) {
+      // The assistant closed while a local review was being created. Retire
+      // it rather than surfacing an unconfirmed action on another surface.
+      await cancelExternalMCP(r.id, props.context, op.signal);
+    } else if (live(op) && !props.blocked) {
+      review.value = r;
+      void nextTick(() => {
+        if (
+          active.value &&
+          review.value?.id === r.id &&
+          starter &&
+          document.activeElement === starter
+        )
+          document.getElementById("mcp-external-review")?.focus();
+      });
+    }
+  } catch (error) {
+    if (live(op)) {
+      notice.value = code(error);
+      if (retainExpiredConnection(notice.value)) return;
+      if (
+        notice.value === "mcp_external_review_required" ||
+        notice.value === "mcp_external_unconfirmed"
+      )
+        state.value = null;
+    }
+  } finally {
+    finish(op);
+  }
+}
+async function execute() {
+  const approved = review.value;
+  if (
+    !approved ||
+    !active.value ||
+    props.blocked ||
+    uncertain.value ||
+    !allowsAssistantAction(approved.action)
+  )
+    return;
+  const op = start();
+  if (!op) return;
+  const originMode = props.assistantMode;
+  result.value = null;
+  try {
+    const r = await executeExternalMCP(approved, props.context, op.signal);
+    if (live(op)) {
+      if (originMode && props.assistantMode !== originMode) {
+        // Metadata approval can create a second, still-unused local approval
+        // after the assistant is closed. Retire it too. Do not surface results
+        // from a closed visit.
+        if (r.state === "resource_review")
+          await cancelExternalMCP(r.review.id, props.context, op.signal);
+        if (r.state === "disconnected") state.value = { state: "disconnected" };
+        return;
+      }
+      if (r.state === "resource_review") {
+        review.value = r.review;
+        void nextTick(() => {
+          if (active.value && review.value?.id === r.review.id)
+            document.getElementById("mcp-external-review")?.focus();
+        });
+        return;
+      }
+      result.value = r;
+      if (r.state === "called" || r.state === "resource_read")
+        lastReadUnconfirmed.value = false;
+      if (r.state === "disconnected" || r.state === "provider_request_accepted")
+        state.value = { state: "disconnected" };
+    }
+  } catch (error) {
+    if (live(op)) {
+      notice.value = code(error);
+      if (retainExpiredConnection(notice.value)) return;
+      state.value = null;
+      if (
+        notice.value === "mcp_external_provider_unconfirmed_local_disconnected"
+      )
+        state.value = { state: "disconnected" };
+      if (
+        notice.value === "mcp_external_unconfirmed" ||
+        notice.value === "mcp_external_call_unconfirmed" ||
+        notice.value === "mcp_external_resource_unconfirmed" ||
+        notice.value ===
+          "mcp_external_provider_unconfirmed_local_disconnected" ||
+        !notice.value.startsWith("mcp_external_")
+      ) {
+        uncertain.value = true;
+        if (approved.action === "call" || approved.action === "resource-read")
+          lastReadUnconfirmed.value = true;
+      }
+    }
+  } finally {
+    if (live(op) && approved.id === review.value?.id) review.value = null;
+    finish(op);
+  }
+}
+async function cancelReview() {
+  const approved = review.value;
+  if (!approved) return;
+  const op = start();
+  if (!op) return;
+  const session = props.context.session;
+  try {
+    await cancelExternalMCP(approved.id, props.context, op.signal);
+  } catch (error) {
+    if (live(op)) {
+      notice.value = code(error);
+      state.value = null;
+    }
+  } finally {
+    if (live(op)) review.value = null;
+    finish(op);
+  }
+  void nextTick(() => {
+    if (
+      active.value &&
+      session === props.context.session &&
+      document.activeElement === document.body
+    )
+      statusButton.value?.focus();
+  });
+}
+function prepareAssistantRead() {
+  if (
+    busy.value ||
+    review.value ||
+    uncertain.value ||
+    lastReadUnconfirmed.value ||
+    state.value?.state === "oauth_pending" ||
+    props.blocked
+  )
+    return false;
+  // A new assistant visit never inherits a previous call's payload.
+  state.value = result.value = null;
+  notice.value = "";
+  return true;
+}
+defineExpose({ prepareAssistantRead });
+watch(
+  () => props.assistantMode,
+  (mode, previousMode) => {
+    if (previousMode && mode !== previousMode) {
+      result.value = null;
+      if (review.value && !busy.value) void cancelReview();
+    }
+  },
+  { flush: "sync" },
+);
+</script>
+
+<template>
+  <section
+    v-if="active"
+    class="surface"
+    aria-labelledby="mcp-external-title"
+    data-testid="external-mcp"
+  >
+    <h2 id="mcp-external-title" tabindex="-1">{{ copy[0] }}</h2>
+    <p>
+      {{
+        assistantMode === "resource"
+          ? mcpAssistantResourceCopy[locale][1]
+          : assistantMode === "tool"
+            ? mcpAssistantCopy[locale][1]
+            : assistantMode === "disconnect"
+              ? mcpAssistantDisconnectCopy[locale][1]
+              : copy[1]
+      }}
+    </p>
+    <div class="actions">
+      <button
+        ref="statusButton"
+        type="button"
+        :disabled="busy || !!review"
+        data-testid="external-mcp-check"
+        @click="check"
+      >
+        {{ copy[2] }}
+      </button>
+      <template v-if="state?.state === 'connected'">
+        <button
+          v-for="a in actions"
+          :key="a.action"
+          type="button"
+          :disabled="held"
+          :data-testid="'external-mcp-' + a.action"
+          @click="preview(a.action, $event)"
+        >
+          {{ a.label }}
+        </button>
+      </template>
+    </div>
+    <p v-if="busy" role="status">{{ common.pending }}</p>
+    <p v-if="state?.endpoint" class="technical-wrap">
+      <bdi>{{ state.endpoint }}</bdi>
+      <span v-if="state.privateIP">
+        · {{ privateIPv4Label }}: <bdi>{{ state.privateIP }}</bdi></span
+      >
+    </p>
+    <ExternalMCPOAuthPanel
+      v-if="!assistantMode && state?.state === 'oauth_pending'"
+      :locale="locale"
+      :identity="context"
+      :source="state"
+      :blocked="blocked || busy"
+      @connected="check"
+    />
+    <p v-if="notice && !uncertain" role="alert">{{ label(notice) }}</p>
+    <!-- Reading local connection status cannot confirm a provider's result. -->
+    <p v-if="uncertain || lastReadUnconfirmed" role="alert">{{ copy[12] }}</p>
+    <p v-if="resultLabel || stateLabel" role="status">
+      {{ resultLabel || stateLabel }}
+    </p>
+    <template v-if="result?.state === 'listed'">
+      <p v-if="result.limited" role="status">{{ copy[10] }}</p>
+      <p v-if="!result.names.length" role="status">{{ copy[9] }}</p>
+      <ul v-else>
+        <li v-for="name in result.names" :key="name" class="technical-wrap">
+          <bdi>{{ name }}</bdi>
+        </li>
+      </ul>
+    </template>
+    <section
+      v-if="result?.state === 'resources_listed'"
+      aria-labelledby="mcp-external-resources-result"
+    >
+      <h3 id="mcp-external-resources-result">{{ resourcesCopy[2] }}</h3>
+      <p v-if="result.limited" role="status">{{ resourcesCopy[3] }}</p>
+      <p v-if="!result.names.length" role="status">{{ resourcesCopy[4] }}</p>
+      <ul v-else>
+        <li v-for="name in result.names" :key="name" class="technical-wrap">
+          <button
+            v-if="!result.limited"
+            type="button"
+            :disabled="held"
+            data-testid="external-mcp-resource-select"
+            @click="preview('resource-preview', $event, name)"
+          >
+            <bdi>{{ name }}</bdi>
+          </button>
+          <bdi v-else>{{ name }}</bdi>
+        </li>
+      </ul>
+    </section>
+    <section
+      v-if="result?.state === 'resource_read'"
+      aria-labelledby="mcp-external-text-result"
+    >
+      <h3 id="mcp-external-text-result">
+        {{ resourceReadCopy[4] }} <bdi>{{ result.resource }}</bdi>
+      </h3>
+      <pre class="technical-wrap external-mcp-text">{{ result.text }}</pre>
+    </section>
+    <section
+      v-if="result?.state === 'called'"
+      aria-labelledby="mcp-external-tool-result"
+    >
+      <h3 id="mcp-external-tool-result">
+        {{ copy[20] }} <bdi>{{ result.tool }}</bdi>
+      </h3>
+      <pre class="technical-wrap external-mcp-text">{{ result.text }}</pre>
+    </section>
+    <ApprovalReview
+      v-if="review && selected"
+      :key="review.id"
+      :locale="locale"
+      :busy="busy || blocked"
+      :uncertain="false"
+      :expires="review.expires"
+      :version="context.configVersion"
+      :identity-version="context.identityVersion"
+      :execute-label="selected.label"
+      :intent="
+        review.action === 'list' ||
+        review.action === 'resources' ||
+        review.action === 'resource-preview' ||
+        review.action === 'resource-read'
+          ? undefined
+          : 'danger'
+      "
+      review-id="mcp-external-review"
+      @execute="execute"
+      @cancel="cancelReview"
+    >
+      <template #impact
+        ><p>{{ selected.impact }}</p></template
+      >
+      <template #diff
+        ><p class="technical-wrap">
+          <bdi>{{ review.target }}</bdi>
+          <bdi v-if="review.tool"> · {{ review.tool }}</bdi>
+          <bdi v-if="review.resource"> · {{ review.resource }}</bdi>
+          <bdi v-if="review.resourceURI">{{ review.resourceURI }}</bdi>
+          <span v-if="review.privateIP">
+            · {{ privateIPv4Label }}: <bdi>{{ review.privateIP }}</bdi></span
+          >
+        </p></template
+      >
+    </ApprovalReview>
+  </section>
+</template>
+
+<style scoped>
+.external-mcp-text {
+  max-inline-size: 100%;
+  white-space: pre-wrap;
+}
+</style>

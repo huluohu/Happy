@@ -35,6 +35,14 @@ const emit = defineEmits<{
   unauthorized: [];
 }>();
 const t = (key: MessageKey) => messages[props.locale][key];
+const returnToOwnText: Record<Locale, string> = {
+  "zh-Hans": "返回我的会话",
+  "zh-Hant": "返回我的工作階段",
+  "lzh-Hant": "返觀己之會話",
+  en: "Return to my sessions",
+  fr: "Revenir à mes sessions",
+  eo: "Reveni al miaj seancoj",
+};
 const data = ref<SessionsState | null>(null),
   options = ref<ProfileAccount[]>([]),
   ownID = ref(""),
@@ -66,6 +74,20 @@ const selectHeld = computed(
     !!plan.value ||
     props.state.writeBlocked ||
     !props.state.canManageAccounts,
+);
+const viewingOther = computed(
+  () =>
+    props.state.canManageAccounts === true &&
+    !!ownID.value &&
+    !!selected.value &&
+    selected.value !== ownID.value,
+);
+const currentOther = computed(
+  () =>
+    viewingOther.value &&
+    props.state.canEditProfile === true &&
+    data.value?.account.id === target() &&
+    data.value.identityVersion === props.state.identityVersion,
 );
 const canOthers = computed(
   () =>
@@ -185,16 +207,41 @@ async function read() {
     if (alive && readGate.accepts(request)) reading.value = false;
   }
 }
-function choose(event: Event) {
+function changeAccountTarget(id: string) {
   if (selectHeld.value) return;
   data.value = null;
-  selected.value = (event.target as HTMLSelectElement).value;
+  selected.value = id;
   mode.value = "one";
   sessionID.value = "";
   password.value = "";
   showPassword.value = false;
   invalidate();
   void read();
+}
+function choose(event: Event) {
+  changeAccountTarget((event.target as HTMLSelectElement).value);
+}
+async function returnToOwn(event: MouseEvent) {
+  if (!currentOther.value || selectHeld.value) return;
+  const origin = event.target;
+  const originOwned = document.activeElement === origin;
+  const epoch = focusEpoch;
+  const identity = props.state.identityVersion;
+  const own = ownID.value;
+  changeAccountTarget("");
+  await nextTick();
+  if (
+    alive &&
+    props.active &&
+    props.state.canManageAccounts &&
+    props.state.identityVersion === identity &&
+    target() === own &&
+    originOwned &&
+    epoch === focusEpoch &&
+    (document.activeElement === origin ||
+      document.activeElement === document.body)
+  )
+    document.getElementById("sessions-heading")?.focus();
 }
 function changeSelection(event: Event) {
   if (held.value || plan.value) return;
@@ -483,6 +530,15 @@ onUnmounted(() => {
           {{ a.displayName }} · {{ a.username }}
         </option>
       </select>
+      <button
+        v-if="viewingOther"
+        id="sessions-return-own"
+        type="button"
+        :disabled="selectHeld || !currentOther"
+        @click="returnToOwn"
+      >
+        {{ returnToOwnText[locale] }}
+      </button>
       <p v-if="data">
         {{ data.account.displayName }} ·
         <code>{{ data.account.username }}</code>

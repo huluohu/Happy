@@ -2,6 +2,8 @@
 !Dockerfile
 !go.mod
 !go.sum
+!third_party/
+!third_party/**
 !cmd/
 !cmd/**
 !internal/
@@ -13,6 +15,8 @@
 !docs/reference/
 !docs/reference/licenses/
 !docs/reference/licenses/**
+!docs/terminal/
+!docs/terminal/xterm-LICENSE.txt
 web/node_modules
 web/dist
 **/.env

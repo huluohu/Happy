@@ -1,3 +1,4 @@
+import { isHTTPProxy, isHTTPTextAction } from "./service-http-model.ts";
 import type { Spec } from "./api";
 const reserved =
   /^(?:x-happy|x-forwarded|x-original|x-rewrite|x-real-ip|x-client-ip|x-auth|x-api-key|x-csrf|x-xsrf|x-accel|x-sendfile|x-reproxy|x-xss-protection|x-cookie|x-set-cookie|x-content-length|x-content-encoding|x-host|x-url|x-redirect)/;
@@ -12,7 +13,7 @@ const standard: Record<string, readonly string[]> = {
   ],
 };
 export function responseHeaderError(draft: Spec): string | null {
-  if (draft.kind !== "http" || draft.httpAction === "redirect") return null;
+  if (!isHTTPProxy(draft) && !isHTTPTextAction(draft)) return null;
   const rows = draft.httpResponseHeaders ?? [];
   if (rows.length > 8) return "response-header-add";
   const seen = new Set<string>();

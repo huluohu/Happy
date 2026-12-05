@@ -1,0 +1,1172 @@
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from "vue";
+import type { Locale } from "./preferences.ts";
+import { validFileName, type FileItem } from "./file-browser-model.ts";
+import { BlobArtifact } from "./download-artifact.ts";
+import { MAX_FOLDER_UPLOAD_BYTES } from "./owned-folders-model.ts";
+import type {
+  Folder,
+  FolderCreate,
+  FolderMove,
+  FolderMoveFile,
+  FolderRename,
+  FolderRenameFile,
+  FolderTrashFile,
+  FolderView,
+} from "./owned-folders-model.ts";
+import {
+  ownedFolderCopy,
+  ownedMoveCopy,
+  ownedFileCopy,
+  ownedSingleMoveCopy,
+  ownedRenameCopy,
+  ownedDirectoryRenameCopy,
+  ownedTrashCopy,
+} from "./owned-folders-locales.ts";
+
+const props = defineProps<{
+  locale: Locale;
+  scope: string;
+  canCreate: boolean;
+  list: (id: string, scope: string, signal: AbortSignal) => Promise<FolderView>;
+  create: (
+    input: FolderCreate,
+    scope: string,
+    signal: AbortSignal,
+  ) => Promise<Folder>;
+  move: (
+    input: FolderMove,
+    name: string,
+    scope: string,
+    signal: AbortSignal,
+  ) => Promise<Folder>;
+  moveFile: (
+    input: FolderMoveFile,
+    current: FileItem,
+    scope: string,
+    signal: AbortSignal,
+  ) => Promise<FileItem>;
+  renameFolder: (
+    input: FolderRename,
+    scope: string,
+    signal: AbortSignal,
+  ) => Promise<Folder>;
+  renameFile: (
+    input: FolderRenameFile,
+    current: FileItem,
+    scope: string,
+    signal: AbortSignal,
+  ) => Promise<FileItem>;
+  setFileTrashed?: (
+    input: FolderTrashFile,
+    current: FileItem,
+    toTrash: boolean,
+    scope: string,
+    signal: AbortSignal,
+  ) => Promise<FileItem>;
+  upload: (
+    input: FolderCreate,
+    file: File,
+    scope: string,
+    signal: AbortSignal,
+  ) => Promise<FileItem>;
+  download: (
+    parent: string,
+    item: FileItem,
+    scope: string,
+    signal: AbortSignal,
+  ) => Promise<Blob>;
+}>();
+const copy = computed(() => ({
+  ...ownedFolderCopy[props.locale],
+  ...ownedMoveCopy[props.locale],
+  ...ownedFileCopy[props.locale],
+  ...ownedSingleMoveCopy[props.locale],
+  ...ownedRenameCopy[props.locale],
+  ...ownedDirectoryRenameCopy[props.locale],
+  ...ownedTrashCopy[props.locale],
+}));
+const opened = ref(false),
+  target = ref("root");
+const view = ref<FolderView | null>(null),
+  name = ref("");
+const working = ref<"read" | "write" | "">("");
+const status = ref<keyof typeof copy.value | "">("");
+const needsRead = ref(false);
+const trashItem = shallowRef<FileItem | null>(null);
+const trashConfirm = ref<HTMLButtonElement>();
+type RenameChoice =
+  | { kind: "folder"; row: Folder }
+  | { kind: "file"; row: FileItem };
+const renameChoice = shallowRef<RenameChoice | null>(null);
+const renameItem = computed(() => renameChoice.value?.row);
+const renameFolderChosen = computed(
+  () => renameChoice.value?.kind === "folder",
+);
+const renameName = ref("");
+const renameInput = ref<HTMLInputElement>();
+function clearRename() {
+  renameChoice.value = null;
+  renameName.value = "";
+}
+function selectRename(item: FileItem) {
+  return selectRenameEntry({ kind: "file", row: item });
+}
+async function selectRenameEntry(choice: RenameChoice) {
+  if (
+    !opened.value ||
+    !(choice.kind === "folder"
+      ? view.value?.children.includes(choice.row)
+      : view.value?.items.includes(choice.row)) ||
+    working.value ||
+    needsRead.value ||
+    picked.value ||
+    trashItem.value ||
+    renameItem.value ||
+    !props.canCreate
+  )
+    return;
+  clearPayloadUI();
+  status.value = "";
+  renameChoice.value = choice;
+  renameName.value = choice.row.name;
+  await nextTick();
+  if (renameChoice.value === choice)
+    renameInput.value?.focus({ preventScroll: true });
+}
+async function cancelRename() {
+  if (working.value || !renameItem.value) return;
+  clearRename();
+  status.value = "";
+  await nextTick();
+  if (opened.value) heading.value?.focus({ preventScroll: true });
+}
+const uploadFile = shallowRef<File | null>(null);
+const artifact = new BlobArtifact();
+const save = ref<{ url: string; name: string } | null>(null);
+function clearPayloadUI() {
+  artifact.clear();
+  save.value = null;
+  uploadFile.value = null;
+}
+function selectFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (
+    !opened.value ||
+    !view.value ||
+    working.value ||
+    needsRead.value ||
+    picked.value ||
+    trashItem.value ||
+    renameItem.value ||
+    !props.canCreate
+  )
+    return;
+  uploadFile.value = null;
+  if (!file) return;
+  if (!validFileName(file.name) || file.size > MAX_FOLDER_UPLOAD_BYTES) {
+    status.value = "uploadInvalid";
+    return;
+  }
+  uploadFile.value = file;
+  status.value = "";
+}
+type MoveChoice =
+  | { kind: "folder"; row: Folder }
+  | { kind: "file"; row: FileItem };
+const picked = ref<(MoveChoice & { from: FolderView }) | null>(null);
+const reviewing = ref(false);
+const moveSubject = ref<HTMLElement>();
+const destinationSummary = ref<HTMLElement>();
+const reviewButton = ref<HTMLButtonElement>();
+const canReview = computed(
+  () =>
+    !!view.value &&
+    !!picked.value &&
+    view.value.current.id !== picked.value.from.current.id &&
+    view.value.current.id !== picked.value.row.id &&
+    view.value.version === picked.value.from.version &&
+    view.value.generation === picked.value.from.generation,
+);
+const title = (folder: Folder) =>
+  folder.id === "root" ? copy.value.root : folder.name;
+function clearMove() {
+  picked.value = null;
+  reviewing.value = false;
+}
+async function pickMove(choice: MoveChoice) {
+  if (
+    working.value ||
+    !props.canCreate ||
+    !view.value ||
+    needsRead.value ||
+    picked.value ||
+    renameItem.value
+  )
+    return;
+  clearPayloadUI();
+  picked.value = { ...choice, from: view.value };
+  await nextTick();
+  if (picked.value?.row === choice.row)
+    moveSubject.value?.focus({ preventScroll: true });
+}
+async function reviewMove() {
+  if (!canReview.value || working.value || needsRead.value || !props.canCreate)
+    return;
+  reviewing.value = true;
+  await nextTick();
+  if (reviewing.value) destinationSummary.value?.focus({ preventScroll: true });
+}
+async function cancelReview() {
+  reviewing.value = false;
+  await nextTick();
+  reviewButton.value?.focus({ preventScroll: true });
+}
+const heading = ref<HTMLElement>(),
+  input = ref<HTMLInputElement>(),
+  toggleButton = ref<HTMLButtonElement>();
+let flight: AbortController | null = null;
+
+function reset() {
+  flight?.abort();
+  flight = null;
+  working.value = "";
+  view.value = null;
+  name.value = "";
+  status.value = "";
+  needsRead.value = false;
+  target.value = "root";
+  clearRename();
+  trashItem.value = null;
+  clearMove();
+  clearPayloadUI();
+}
+watch(
+  () => props.scope,
+  () => {
+    opened.value = false;
+    reset();
+  },
+  { flush: "sync" },
+);
+onUnmounted(reset);
+
+function current(run: AbortController, scope: string) {
+  return (
+    opened.value &&
+    flight === run &&
+    scope === props.scope &&
+    !run.signal.aborted
+  );
+}
+function code(error: unknown): string {
+  if (typeof error !== "object" || error === null) return "";
+  if ("code" in error && typeof error.code === "string") return error.code;
+  return error instanceof Error ? error.message : "";
+}
+async function load(
+  id: string,
+  focus = false,
+  saved:
+    | ""
+    | "created"
+    | "moved"
+    | "uploaded"
+    | "fileMoved"
+    | "renamed"
+    | "folderRenamed"
+    | "trashed"
+    | "restored" = "",
+  expected?: FileItem | Folder,
+) {
+  const scope = props.scope;
+  if (!scope || !opened.value || working.value) return;
+  reviewing.value = false;
+  trashItem.value = null;
+  clearRename();
+  clearPayloadUI();
+  if (target.value !== id && !saved) name.value = "";
+  target.value = id;
+  const run = new AbortController();
+  flight = run;
+  working.value = "read";
+  view.value = null;
+  status.value = "loading";
+  try {
+    const next = await props.list(id, scope, run.signal);
+    if (!current(run, scope)) return;
+    view.value = next;
+    needsRead.value = false;
+    status.value =
+      saved || (next.children.length || next.items.length ? "" : "empty");
+    if (
+      expected &&
+      !("parent" in expected
+        ? next.children.some(
+            (folder) =>
+              folder.id === expected.id &&
+              folder.parent === expected.parent &&
+              folder.name === expected.name &&
+              folder.revision === expected.revision,
+          )
+        : (expected.trashed ? (next.trash ?? []) : next.items).some(
+            (item) =>
+              item.id === expected.id &&
+              item.name === expected.name &&
+              item.bytes === expected.bytes &&
+              item.sha256 === expected.sha256 &&
+              item.revision === expected.revision,
+          ))
+    ) {
+      status.value =
+        saved === "fileMoved"
+          ? "moveUnknown"
+          : saved === "renamed"
+            ? "renameUnknown"
+            : saved === "folderRenamed"
+              ? "folderRenameUnknown"
+              : saved === "trashed" || saved === "restored"
+                ? "trashUnknown"
+                : "uploadUnknown";
+      needsRead.value = true;
+    }
+    if (
+      picked.value &&
+      (next.version !== picked.value.from.version ||
+        next.generation !== picked.value.from.generation)
+    ) {
+      clearMove();
+      status.value = "conflict";
+    }
+    if (focus) {
+      await nextTick();
+      if (current(run, scope)) heading.value?.focus({ preventScroll: true });
+    }
+  } catch {
+    if (current(run, scope)) status.value = "unavailable";
+  } finally {
+    if (flight === run) {
+      flight = null;
+      working.value = "";
+    }
+  }
+}
+async function toggle() {
+  if (opened.value) {
+    opened.value = false;
+    reset();
+    await nextTick();
+    toggleButton.value?.focus({ preventScroll: true });
+    return;
+  }
+  opened.value = true;
+  await load("root");
+}
+async function submit() {
+  const latest = view.value;
+  const scope = props.scope;
+  if (
+    !latest ||
+    !scope ||
+    !opened.value ||
+    working.value ||
+    needsRead.value ||
+    picked.value ||
+    trashItem.value ||
+    renameItem.value ||
+    !props.canCreate
+  )
+    return;
+  if (!validFileName(name.value)) {
+    status.value = "invalid";
+    await nextTick();
+    input.value?.focus({ preventScroll: true });
+    return;
+  }
+  const run = new AbortController();
+  flight = run;
+  working.value = "write";
+  status.value = "creating";
+  let created = false;
+  try {
+    await props.create(
+      {
+        parent: latest.current.id,
+        parentRevision: latest.current.revision,
+        name: name.value,
+        version: latest.version,
+        generation: latest.generation,
+      },
+      scope,
+      run.signal,
+    );
+    if (current(run, scope)) {
+      name.value = "";
+      created = true;
+    }
+  } catch (error) {
+    if (current(run, scope)) {
+      const c = code(error);
+      needsRead.value = true;
+      status.value =
+        c === "files_conflict" || c === "files_name_conflict"
+          ? "conflict"
+          : "unknown";
+    }
+  } finally {
+    if (flight === run) {
+      working.value = "";
+      flight = null;
+    }
+  }
+  if (created && scope === props.scope && opened.value)
+    await load(latest.current.id, false, "created");
+}
+async function confirmMove() {
+  const choice = picked.value,
+    destination = view.value,
+    scope = props.scope;
+  if (
+    !choice ||
+    !destination ||
+    !scope ||
+    !opened.value ||
+    !reviewing.value ||
+    !canReview.value ||
+    working.value ||
+    needsRead.value ||
+    !props.canCreate
+  )
+    return;
+  const run = new AbortController();
+  flight = run;
+  working.value = "write";
+  status.value = choice.kind === "folder" ? "moving" : "fileMoving";
+  let saved = false;
+  let movedFile: FileItem | undefined;
+  try {
+    const common = {
+      from: choice.from.current.id,
+      to: destination.current.id,
+      fromRevision: choice.from.current.revision,
+      toRevision: destination.current.revision,
+      version: destination.version,
+      generation: destination.generation,
+    };
+    if (choice.kind === "file") {
+      movedFile = await props.moveFile(
+        {
+          ...common,
+          fileId: choice.row.id,
+          fileRevision: choice.row.revision,
+        },
+        choice.row,
+        scope,
+        run.signal,
+      );
+    } else {
+      await props.move(
+        {
+          ...common,
+          folder: choice.row.id,
+          folderRevision: choice.row.revision,
+        },
+        choice.row.name,
+        scope,
+        run.signal,
+      );
+    }
+    if (current(run, scope)) {
+      clearMove();
+      saved = true;
+    }
+  } catch (error) {
+    if (current(run, scope)) {
+      needsRead.value = true;
+      const c = code(error);
+      clearMove();
+      status.value = c === "files_conflict" ? "conflict" : "moveUnknown";
+    }
+  } finally {
+    if (flight === run) {
+      working.value = "";
+      flight = null;
+    }
+  }
+  if (saved && scope === props.scope && opened.value)
+    await load(
+      destination.current.id,
+      true,
+      movedFile ? "fileMoved" : "moved",
+      movedFile,
+    );
+}
+async function confirmUpload() {
+  const pickedFile = uploadFile.value,
+    latest = view.value,
+    scope = props.scope;
+  if (
+    !pickedFile ||
+    !latest ||
+    !scope ||
+    !opened.value ||
+    working.value ||
+    needsRead.value ||
+    picked.value ||
+    trashItem.value ||
+    renameItem.value ||
+    !props.canCreate
+  )
+    return;
+  uploadFile.value = null;
+  const run = new AbortController();
+  flight = run;
+  working.value = "write";
+  status.value = "uploading";
+  let stored: FileItem | undefined;
+  try {
+    stored = await props.upload(
+      {
+        parent: latest.current.id,
+        parentRevision: latest.current.revision,
+        name: pickedFile.name,
+        version: latest.version,
+        generation: latest.generation,
+      },
+      pickedFile,
+      scope,
+      run.signal,
+    );
+    if (!current(run, scope)) stored = undefined;
+  } catch {
+    if (current(run, scope)) {
+      needsRead.value = true;
+      status.value = "uploadUnknown";
+    }
+  } finally {
+    if (flight === run) {
+      flight = null;
+      working.value = "";
+    }
+  }
+  if (stored && scope === props.scope && opened.value)
+    await load(latest.current.id, false, "uploaded", stored);
+}
+async function confirmRename() {
+  const choice = renameChoice.value,
+    latest = view.value,
+    scope = props.scope;
+  if (
+    !choice ||
+    !latest ||
+    !scope ||
+    !opened.value ||
+    working.value ||
+    needsRead.value ||
+    picked.value ||
+    !props.canCreate
+  )
+    return;
+  const item = choice.row,
+    isFolder = choice.kind === "folder";
+  if (!validFileName(renameName.value) || renameName.value === item.name) {
+    status.value = isFolder ? "folderRenameInvalid" : "renameInvalid";
+    return;
+  }
+  const run = new AbortController();
+  flight = run;
+  working.value = "write";
+  status.value = isFolder ? "folderRenaming" : "renaming";
+  let renamed: FileItem | Folder | undefined;
+  try {
+    const input = {
+      parent: latest.current.id,
+      parentRevision: latest.current.revision,
+      name: renameName.value,
+      version: latest.version,
+      generation: latest.generation,
+    };
+    renamed =
+      choice.kind === "folder"
+        ? await props.renameFolder(
+            {
+              ...input,
+              folder: choice.row.id,
+              folderRevision: choice.row.revision,
+            },
+            scope,
+            run.signal,
+          )
+        : await props.renameFile(
+            {
+              ...input,
+              fileId: choice.row.id,
+              fileRevision: choice.row.revision,
+            },
+            choice.row,
+            scope,
+            run.signal,
+          );
+    if (!current(run, scope)) renamed = undefined;
+  } catch (error) {
+    if (current(run, scope)) {
+      const c = code(error);
+      needsRead.value = true;
+      status.value =
+        c === "files_conflict" || c === "files_name_conflict"
+          ? "conflict"
+          : isFolder
+            ? "folderRenameUnknown"
+            : "renameUnknown";
+    }
+  } finally {
+    if (flight === run) {
+      flight = null;
+      working.value = "";
+    }
+  }
+  if (renamed && scope === props.scope && opened.value)
+    await load(
+      latest.current.id,
+      true,
+      isFolder ? "folderRenamed" : "renamed",
+      renamed,
+    );
+}
+async function selectTrash(item: FileItem) {
+  if (
+    !props.setFileTrashed ||
+    working.value ||
+    needsRead.value ||
+    picked.value ||
+    trashItem.value ||
+    renameItem.value ||
+    !props.canCreate
+  )
+    return;
+  clearPayloadUI();
+  trashItem.value = item;
+  await nextTick();
+  if (trashItem.value === item)
+    trashConfirm.value?.focus({ preventScroll: true });
+}
+async function cancelTrash() {
+  if (working.value || !trashItem.value) return;
+  trashItem.value = null;
+  await nextTick();
+  if (opened.value) heading.value?.focus({ preventScroll: true });
+}
+async function confirmTrash() {
+  const item = trashItem.value,
+    latest = view.value,
+    scope = props.scope;
+  if (
+    !item ||
+    !latest ||
+    !scope ||
+    !opened.value ||
+    working.value ||
+    needsRead.value ||
+    picked.value ||
+    renameItem.value ||
+    !props.canCreate ||
+    !props.setFileTrashed ||
+    !(item.trashed ? (latest.trash ?? []) : latest.items).includes(item)
+  )
+    return;
+  const run = new AbortController();
+  flight = run;
+  working.value = "write";
+  status.value = "";
+  let changed: FileItem | undefined;
+  try {
+    changed = await props.setFileTrashed(
+      {
+        parent: latest.current.id,
+        parentRevision: latest.current.revision,
+        fileId: item.id,
+        fileRevision: item.revision,
+        version: latest.version,
+        generation: latest.generation,
+      },
+      item,
+      !item.trashed,
+      scope,
+      run.signal,
+    );
+    if (!current(run, scope)) changed = undefined;
+  } catch (error) {
+    if (current(run, scope)) {
+      needsRead.value = true;
+      status.value =
+        code(error) === "files_conflict" ? "conflict" : "trashUnknown";
+    }
+  } finally {
+    if (flight === run) {
+      flight = null;
+      working.value = "";
+      trashItem.value = null;
+    }
+  }
+  if (changed && scope === props.scope && opened.value)
+    await load(
+      latest.current.id,
+      true,
+      changed.trashed ? "trashed" : "restored",
+      changed,
+    );
+}
+async function prepareDownload(item: FileItem) {
+  const latest = view.value,
+    scope = props.scope;
+  if (
+    !latest ||
+    !scope ||
+    !opened.value ||
+    working.value ||
+    needsRead.value ||
+    picked.value ||
+    trashItem.value ||
+    renameItem.value ||
+    !latest.items.includes(item)
+  )
+    return;
+  artifact.clear();
+  save.value = null;
+  const run = new AbortController();
+  flight = run;
+  working.value = "read";
+  status.value = "downloading";
+  try {
+    const verified = await props.download(
+      latest.current.id,
+      item,
+      scope,
+      run.signal,
+    );
+    if (!current(run, scope)) return;
+    artifact.replace(verified);
+    save.value = { url: artifact.url, name: item.name };
+    status.value = "ready";
+  } catch {
+    if (current(run, scope)) status.value = "downloadFailed";
+  } finally {
+    if (flight === run) {
+      flight = null;
+      working.value = "";
+    }
+  }
+}
+</script>
+
+<template>
+  <section
+    class="owned-folders"
+    aria-labelledby="owned-folders-title"
+    :lang="locale"
+  >
+    <h2 id="owned-folders-title">{{ copy.title }}</h2>
+    <p class="muted">{{ copy.scope }}</p>
+    <button
+      id="owned-folders-toggle"
+      ref="toggleButton"
+      type="button"
+      :aria-expanded="opened"
+      aria-controls="owned-folders-content"
+      @click="toggle"
+    >
+      {{ opened ? copy.close : copy.open }}
+    </button>
+    <div v-if="opened" id="owned-folders-content" class="owned-folder-content">
+      <p v-if="status" role="status" aria-live="polite">{{ copy[status] }}</p>
+      <button type="button" :disabled="!!working" @click="load(target)">
+        {{ copy.refresh }}
+      </button>
+      <div v-if="picked" class="owned-folder-move">
+        <p ref="moveSubject" tabindex="-1">
+          <strong
+            >{{
+              picked.kind === "folder" ? copy.subject : copy.fileSubject
+            }}:</strong
+          >
+          <bdi>{{ picked.row.name }}</bdi>
+        </p>
+        <p>
+          <strong>{{ copy.from }}:</strong>
+          <bdi>{{ title(picked.from.current) }}</bdi>
+        </p>
+        <p v-if="!reviewing">{{ copy.choose }}</p>
+        <template v-if="reviewing && view">
+          <p ref="destinationSummary" tabindex="-1">
+            <strong>{{ copy.to }}:</strong> <bdi>{{ title(view.current) }}</bdi>
+          </p>
+          <button
+            id="owned-folder-confirm"
+            type="button"
+            :disabled="!!working || !canCreate"
+            @click="confirmMove"
+          >
+            {{ copy.confirm }}
+          </button>
+          <button
+            id="owned-folder-cancel"
+            type="button"
+            :disabled="!!working"
+            @click="cancelReview"
+          >
+            {{ copy.cancel }}
+          </button>
+        </template>
+        <template v-else>
+          <button
+            id="owned-folder-review"
+            ref="reviewButton"
+            type="button"
+            :disabled="!canReview || !!working || !canCreate"
+            @click="reviewMove"
+          >
+            {{ copy.review }}
+          </button>
+          <button type="button" :disabled="!!working" @click="clearMove">
+            {{ copy.cancel }}
+          </button>
+        </template>
+      </div>
+      <template v-if="view">
+        <h3 ref="heading" tabindex="-1">
+          <bdi>{{
+            view.current.id === "root" ? copy.root : view.current.name
+          }}</bdi>
+        </h3>
+        <button
+          v-if="view.current.parent"
+          type="button"
+          :disabled="!!working"
+          @click="load(view.current.parent, true)"
+        >
+          {{ copy.up }}
+        </button>
+        <ul v-if="view.children.length" class="owned-folder-list">
+          <li v-for="row in view.children" :key="row.id">
+            <button
+              type="button"
+              :disabled="!!working || picked?.row.id === row.id"
+              @click="load(row.id, true)"
+            >
+              <bdi>{{ row.name }}</bdi>
+            </button>
+            <button
+              v-if="!picked"
+              :id="'owned-folder-pick-' + row.id"
+              type="button"
+              :aria-label="copy.move + ': ' + row.name"
+              :disabled="
+                !!working ||
+                needsRead ||
+                !!renameItem ||
+                !!trashItem ||
+                !canCreate
+              "
+              @click="pickMove({ kind: 'folder', row })"
+            >
+              {{ copy.move }}
+            </button>
+            <button
+              v-if="!picked"
+              :id="'owned-folder-rename-dir-' + row.id"
+              type="button"
+              :aria-label="copy.renameFolder + ': ' + row.name"
+              :disabled="
+                !!working ||
+                needsRead ||
+                !!renameItem ||
+                !!trashItem ||
+                !canCreate
+              "
+              @click="selectRenameEntry({ kind: 'folder', row })"
+            >
+              {{ copy.renameFolder }}
+            </button>
+          </li>
+        </ul>
+        <ul v-if="view.items.length" class="owned-folder-list">
+          <li v-for="file in view.items" :key="file.id">
+            <bdi>{{ file.name }}</bdi>
+            <button
+              :id="'owned-folder-download-' + file.id"
+              type="button"
+              :aria-label="copy.download + ': ' + file.name"
+              :disabled="
+                !!working ||
+                needsRead ||
+                !!picked ||
+                !!renameItem ||
+                !!trashItem
+              "
+              @click="prepareDownload(file)"
+            >
+              {{ copy.download }}
+            </button>
+            <button
+              v-if="!picked"
+              :id="'owned-folder-move-file-' + file.id"
+              type="button"
+              :aria-label="copy.moveFile + ': ' + file.name"
+              :disabled="
+                !!working ||
+                needsRead ||
+                !!renameItem ||
+                !!trashItem ||
+                !canCreate
+              "
+              @click="pickMove({ kind: 'file', row: file })"
+            >
+              {{ copy.moveFile }}
+            </button>
+            <button
+              v-if="!picked && !renameItem && !trashItem"
+              :id="'owned-folder-rename-file-' + file.id"
+              type="button"
+              :aria-label="copy.renameFile + ': ' + file.name"
+              :disabled="!!working || needsRead || !canCreate"
+              @click="selectRename(file)"
+            >
+              {{ copy.renameFile }}
+            </button>
+            <button
+              v-if="setFileTrashed && !picked && !renameItem && !trashItem"
+              :id="'owned-folder-trash-file-' + file.id"
+              type="button"
+              :aria-label="copy.trashFile + ': ' + file.name"
+              :disabled="!!working || needsRead || !canCreate"
+              @click="selectTrash(file)"
+            >
+              {{ copy.trashFile }}
+            </button>
+          </li>
+        </ul>
+        <details v-if="setFileTrashed && view.trash?.length" open>
+          <summary>{{ copy.trashTitle }} ({{ view.trash.length }})</summary>
+          <ul class="owned-folder-list">
+            <li v-for="file in view.trash" :key="file.id">
+              <bdi>{{ file.name }}</bdi>
+              <button
+                :id="'owned-folder-restore-file-' + file.id"
+                type="button"
+                :aria-label="copy.restoreFile + ': ' + file.name"
+                :disabled="
+                  !!working ||
+                  needsRead ||
+                  !!picked ||
+                  !!renameItem ||
+                  !!trashItem ||
+                  !canCreate
+                "
+                @click="selectTrash(file)"
+              >
+                {{ copy.restoreFile }}
+              </button>
+            </li>
+          </ul>
+        </details>
+        <form
+          v-if="trashItem"
+          id="owned-folder-trash-confirm"
+          class="owned-folder-create"
+          @submit.prevent="confirmTrash"
+        >
+          <p>
+            <strong
+              >{{
+                trashItem.trashed ? copy.restoreFile : copy.trashFile
+              }}:</strong
+            >
+            <bdi>{{ trashItem.name }}</bdi>
+          </p>
+          <button
+            ref="trashConfirm"
+            type="submit"
+            :disabled="!!working || needsRead || !canCreate"
+          >
+            {{ copy.confirm }}
+          </button>
+          <button type="button" :disabled="!!working" @click="cancelTrash">
+            {{ copy.cancel }}
+          </button>
+        </form>
+        <form
+          v-if="renameItem"
+          id="owned-folder-rename-form"
+          class="owned-folder-create"
+          @submit.prevent="confirmRename"
+        >
+          <p>
+            <strong
+              >{{
+                renameFolderChosen ? copy.renameFolder : copy.renameFile
+              }}:</strong
+            >
+            <bdi>{{ renameItem.name }}</bdi>
+          </p>
+          <label for="owned-folder-rename-name">{{
+            renameFolderChosen ? copy.renameFolderName : copy.renameName
+          }}</label>
+          <input
+            id="owned-folder-rename-name"
+            ref="renameInput"
+            v-model="renameName"
+            type="text"
+            maxlength="120"
+            :aria-invalid="
+              status === 'renameInvalid' || status === 'folderRenameInvalid'
+                ? 'true'
+                : undefined
+            "
+            :disabled="!!working || needsRead"
+            autocomplete="off"
+          />
+          <button
+            type="submit"
+            :disabled="
+              !renameName ||
+              renameName === renameItem.name ||
+              !!working ||
+              needsRead ||
+              !canCreate
+            "
+          >
+            {{ copy.renameConfirm }}
+          </button>
+          <button
+            id="owned-folder-rename-cancel"
+            type="button"
+            :disabled="!!working"
+            @click="cancelRename"
+          >
+            {{ copy.cancel }}
+          </button>
+        </form>
+        <a
+          v-if="save"
+          id="owned-folder-save"
+          :href="save.url"
+          :download="save.name"
+          >{{ copy.saveFile }}: <bdi>{{ save.name }}</bdi></a
+        >
+        <div class="owned-folder-create">
+          <label for="owned-folder-upload-input">{{ copy.pickFile }}</label>
+          <input
+            id="owned-folder-upload-input"
+            type="file"
+            :disabled="
+              !!working || needsRead || !!picked || !!renameItem || !canCreate
+            "
+            @change="selectFile"
+          />
+          <bdi v-if="uploadFile">{{ uploadFile.name }}</bdi>
+          <button
+            id="owned-folder-upload"
+            type="button"
+            :disabled="
+              !uploadFile ||
+              !!working ||
+              needsRead ||
+              !!picked ||
+              !!renameItem ||
+              !canCreate
+            "
+            @click="confirmUpload"
+          >
+            {{ copy.upload }}
+          </button>
+        </div>
+        <form
+          id="owned-folder-form"
+          class="owned-folder-create"
+          @submit.prevent="submit"
+        >
+          <label for="owned-folder-name">{{ copy.name }}</label>
+          <input
+            id="owned-folder-name"
+            ref="input"
+            v-model="name"
+            type="text"
+            maxlength="120"
+            :aria-invalid="status === 'invalid' ? 'true' : undefined"
+            :disabled="!!working"
+            autocomplete="off"
+          />
+          <button
+            type="submit"
+            :disabled="
+              !name ||
+              !!working ||
+              needsRead ||
+              !!picked ||
+              !!renameItem ||
+              !canCreate
+            "
+          >
+            {{ copy.create }}
+          </button>
+        </form>
+      </template>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.owned-folders {
+  margin-block: 1rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--control);
+}
+.owned-folder-content {
+  margin-block-start: 0.75rem;
+}
+.owned-folder-list {
+  display: grid;
+  gap: 0.5rem;
+  list-style: none;
+  padding-inline-start: 0;
+}
+.owned-folder-list li {
+  display: flex;
+  align-items: center;
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.owned-folder-move {
+  margin-block: 0.75rem;
+  padding-block: 0.5rem;
+  border-block: 1px solid var(--control);
+  overflow-wrap: anywhere;
+}
+.owned-folder-move button {
+  margin-inline-end: 0.5rem;
+  margin-block-end: 0.25rem;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+.owned-folder-list button {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.owned-folder-create {
+  display: grid;
+  gap: 0.5rem;
+  max-inline-size: 24rem;
+  margin-block-start: 0.75rem;
+}
+.owned-folder-create input {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.owned-folder-create button {
+  justify-self: start;
+}
+</style>

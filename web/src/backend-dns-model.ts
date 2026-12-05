@@ -1,3 +1,4 @@
+import { isHTTPProxy } from "./service-http-model.ts";
 import { ipv6Prefix } from "./backend-address.ts";
 import type { Spec } from "./api.ts";
 import { domainASCII } from "./domain-name.ts";
@@ -10,12 +11,7 @@ export function backendDNSError(
   draft: Spec,
   network: NetworkDraft,
 ): string | null {
-  if (
-    draft.kind !== "http" ||
-    draft.httpAction === "redirect" ||
-    !draft.backendDNS
-  )
-    return null;
+  if (!isHTTPProxy(draft) || !draft.backendDNS) return null;
   const family = draft.backendDNS.family ?? "ipv4";
   if (
     !["ipv4", "ipv6", "dual"].includes(family) ||
@@ -47,12 +43,7 @@ export function backendDNSValidationTarget(
   draft: Spec,
   network: NetworkDraft,
 ): string {
-  if (
-    draft.kind !== "http" ||
-    draft.httpAction === "redirect" ||
-    !draft.backendDNS
-  )
-    return draft.target;
+  if (!isHTTPProxy(draft) || !draft.backendDNS) return draft.target;
   const family = draft.backendDNS.family ?? "ipv4",
     v6 =
       family === "ipv6" || (family === "dual" && draft.backendDNS.preferIPv6);

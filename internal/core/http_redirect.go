@@ -48,7 +48,7 @@ func redirectQueryValid(raw string) bool {
 }
 func validateHTTPRedirect(s Spec) error {
 	action := httpAction(s)
-	if action != "proxy" && action != "redirect" {
+	if action != "proxy" && action != "redirect" && action != "text" {
 		return fail("invalid_http_redirect_policy")
 	}
 	if serviceKind(s) != "http" || action != "redirect" {

@@ -1,0 +1,126 @@
+package server
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"happy.local/happy/internal/cloudstorage"
+	"happy.local/happy/internal/core"
+	fb "happy.local/happy/internal/filebrowser"
+)
+
+type regionalBaiduSource interface {
+	WithBaiduImportSource(context.Context, string, cloudstorage.Entry, func(context.Context, cloudstorage.Download) error) error
+}
+
+type regionalAlipanReferenceImportSource interface {
+	WithAlipanReferenceImportSource(context.Context, string, cloudstorage.Entry, func(context.Context, cloudstorage.Download) error) error
+}
+
+func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p core.Principal, providerName string, provider regionalStorageProvider) {
+	// The caller binds the concrete provider before any local or remote work.
+	var source func(context.Context, string, cloudstorage.Entry, func(context.Context, cloudstorage.Download) error) error
+	if providerName == "baidu" {
+		if impl, ok := provider.(regionalBaiduSource); ok {
+			source = impl.WithBaiduImportSource
+		}
+	}
+	if providerName == "alipan-reference" {
+		if impl, ok := provider.(regionalAlipanReferenceImportSource); ok {
+			source = impl.WithAlipanReferenceImportSource
+		}
+	}
+	if providerName == cloudstorage.Reference115Provider {
+		type referenceSource interface {
+			With115ReferenceImportSource(context.Context, string, cloudstorage.Entry, func(context.Context, cloudstorage.Download) error) error
+		}
+		if impl, ok := provider.(referenceSource); ok {
+			source = impl.With115ReferenceImportSource
+		}
+	}
+	if providerName == cloudstorage.QuarkOwnedProvider {
+		if impl, ok := provider.(*cloudstorage.QuarkOwnedBrowser); ok {
+			source = impl.WithQuarkOwnedImportSource
+		}
+	}
+	if source == nil {
+		problem(w, 404, "cloud_storage_unavailable")
+		return
+	}
+	var in struct {
+		Selected    cloudstorage.Entry     `json:"selected"`
+		Destination fb.FolderUploadRequest `json:"destination"`
+		Confirm     bool                   `json:"confirm"`
+	}
+	if r.Header.Get("Content-Encoding") != "" || len(r.Trailer) > 0 || len(r.TransferEncoding) > 0 {
+		problem(w, 415, "content_type")
+		return
+	}
+	if !decodeFrontendTLS(w, r, &in) {
+		return
+	}
+	if !in.Confirm || !folderIDWire.MatchString(in.Destination.Parent) || in.Destination.Name != in.Selected.Name ||
+		fb.ValidateName(in.Destination.Name) != nil || in.Destination.ParentRevision == 0 ||
+		in.Destination.Version == 0 || in.Destination.Generation == 0 {
+		problem(w, 400, "invalid_input")
+		return
+	}
+	deadline := time.Now().Add(65 * time.Second)
+	writer := http.NewResponseController(w)
+	_ = writer.SetWriteDeadline(deadline)
+	defer writer.SetWriteDeadline(time.Time{})
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
+	defer cancel()
+
+	// Read the exact destination before spending a provider download. A new
+	// mutation at any point is checked again by the atomically guarded Upload.
+	e := s.gateway.WithEnrolledFolderMedia(ctx, p, func(v *fb.FolderMedia, a fb.Access) error {
+		info, e := v.List(a, in.Destination.Parent)
+		if e != nil {
+			return e
+		}
+		if info.Current.Revision != in.Destination.ParentRevision || info.Version != in.Destination.Version || info.Generation != in.Destination.Generation {
+			return &fb.Error{Code: "files_conflict"}
+		}
+		for _, x := range append(info.Items, info.Trash...) {
+			if fb.NameKey(x.Name) == fb.NameKey(in.Destination.Name) {
+				return &fb.Error{Code: "files_conflict"}
+			}
+		}
+		for _, x := range info.Children {
+			if fb.NameKey(x.Name) == fb.NameKey(in.Destination.Name) {
+				return &fb.Error{Code: "files_conflict"}
+			}
+		}
+		return nil
+	})
+	if e != nil {
+		fileInitializationProblem(w, e)
+		return
+	}
+	var imported fb.Item
+	var localFailure error
+	e = source(ctx, p.Session, in.Selected, func(call context.Context, file cloudstorage.Download) error {
+		if s.runningBuildAuthority(r, p) != 200 || call.Err() != nil {
+			return cloudstorage.ErrScope
+		}
+		localFailure = s.gateway.WithEnrolledFolderMedia(call, p, func(v *fb.FolderMedia, a fb.Access) error {
+			var uploadErr error
+			imported, uploadErr = v.Upload(a, in.Destination, file.Data)
+			if uploadErr == nil && imported.SHA256 != file.SHA256 {
+				return &fb.Error{Code: "files_storage_uncertain"}
+			}
+			return uploadErr
+		})
+		return localFailure
+	})
+	if localFailure != nil {
+		fileInitializationProblem(w, localFailure)
+		return
+	}
+	if !s.regionalAfterProvider(w, r, p, e) {
+		return
+	}
+	write(w, 201, imported)
+}

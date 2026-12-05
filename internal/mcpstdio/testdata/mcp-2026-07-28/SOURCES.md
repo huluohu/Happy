@@ -1,0 +1,16 @@
+# Wire fixture provenance
+
+Read 2026-11-18. These small synthetic examples are authored for Happy from the normative fields below, NOT captured interoperability results or copied SDK tests. No dependencies installed, network listener started or official schema-validation run. Source URLs are versioned paths; upstream main schema is mutable, not a pinned code artifact.
+
+- https://modelcontextprotocol.io/specification/2026-07-28/basic/index : Requests/Responses and _meta sections. protocolVersion/clientCapabilities required; clientInfo optional. Fixtures deliberately omit optional clientInfo. JSON-RPC resultType required.
+- https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning : no initialization handshake, unknown version -32022 with supported/requested. Unsupported fixture uses synthetic requested version.
+- https://modelcontextprotocol.io/specification/2026-07-28/server/discover : server/discover params._meta, supportedVersions, capabilities, serverInfo.
+- https://modelcontextprotocol.io/specification/2026-07-28/server/tools : tools/list/inputSchema; tools/call structuredContent plus text; protocol errors versus isError result. Unknown tool -32602. Happy output fields are this design's own contract, not fields mandated by MCP.
+- https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching : complete discover/list requires ttlMs and cacheScope. Chosen 0/private prevents a permission-bearing public cache claim.
+- https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio : single newline-framed UTF-8 JSON-RPC, stdout protocol only, no server requests, EOF shutdown.
+- https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation : cancel requestId, optional reason, unknown/completed IDs ignored. Happy does not log user-supplied reason.
+- https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization : HTTP authorization requirements are not implemented/claimed by this standard stdio design and its private local bridge.
+
+Source-of-truth schema linked by official overview: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/schema/2026-07-28/schema.ts . Initial browser retrieval showed the GitHub wrapper rather than usable symbol content. Independent design reviewer subsequently read https://raw.githubusercontent.com/modelcontextprotocol/modelcontextprotocol/main/schema/2026-07-28/schema.ts and confirmed the relevant message contracts; this is still mutable main, not a pinned artifact, and no schema validator was run. Before advertising conformance, reviewer must verify exact message types against official schema/SDK without installing unapproved dependencies. Protocol fixtures here freeze the documented minimal fields, not a claim of whole MCP conformance.
+
+Negative fixtures additionally required at implementation: missing version/capabilities; clientInfo absent valid; unsupported version; null/fraction/duplicate in-flight IDs; duplicate JSON keys; invalid UTF-8; batch; extra business arguments; unknown tool; cancelled request receives no later output; out-of-order independent requests; overlong lines; EOF during read; arbitrary remote endpoint denied before dial. String and integer IDs must remain distinct.

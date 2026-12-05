@@ -1,0 +1,397 @@
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"net"
+	"net/url"
+	"reflect"
+	"sort"
+	"strconv"
+	"time"
+)
+
+type mcpReview struct {
+	plan            MCPGrantPlan
+	principal       Principal
+	identityVersion uint64
+	specs           []Spec
+}
+type mcpRecord struct {
+	retainUntil     time.Time
+	view            MCPGrantView
+	principal       Principal
+	identityVersion uint64
+	specs           []Spec
+	audience        string
+	token           [32]byte
+	revokeKey       string
+	revokeReceipt   MCPGrantReceipt
+}
+type mcpReceipt struct {
+	receipt MCPGrantReceipt
+	until   time.Time
+}
+type mcpGrantStore struct {
+	processID string
+	plans     map[string]mcpReview
+	grants    map[string]*mcpRecord
+	receipts  map[string]mcpReceipt
+}
+
+func mcpOperation(op string) bool {
+	return op == mcpGrantCreateOperation || op == mcpGrantRevokeOperation
+}
+func validMCPAudience(raw string) bool {
+	u, e := url.Parse(raw)
+	if e != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "/api/mcp/read" || u.RawPath != "" {
+		return false
+	}
+	h, p, e := net.SplitHostPort(u.Host)
+	n, ne := strconv.Atoi(p)
+	return e == nil && ne == nil && h == "127.0.0.1" && n >= 1024 && n <= 65535 && strconv.Itoa(n) == p && raw == "http://"+u.Host+"/api/mcp/read"
+}
+func (g *Gateway) mcpOwnerLocked(p Principal) error {
+	if e := g.authorizeLocked(p, false); e != nil {
+		return e
+	}
+	if g.state.Identity == nil || p.authority == nil || !p.authority.issued || !auditFullAccess(p) {
+		return fail("forbidden")
+	}
+	return nil
+}
+func (g *Gateway) CheckMCPGrantOwner(p Principal) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.mcpOwnerLocked(p)
+}
+func (g *Gateway) mcpStoreLocked() *mcpGrantStore { return g.mcpStoreAtLocked(g.now().UTC()) }
+func (g *Gateway) mcpStoreAtLocked(now time.Time) *mcpGrantStore {
+	if g.mcp == nil {
+		g.mcp = &mcpGrantStore{processID: NewID(), plans: map[string]mcpReview{}, grants: map[string]*mcpRecord{}, receipts: map[string]mcpReceipt{}}
+	}
+	for id, r := range g.mcp.plans {
+		if !now.Before(r.plan.Expires) {
+			delete(g.mcp.plans, id)
+		}
+	}
+	for id, r := range g.mcp.grants {
+		if !now.Before(r.view.Expires) && r.view.Status == "active" {
+			r.view.Status = "expired"
+		}
+		if !now.Before(r.retainUntil) {
+			delete(g.mcp.grants, id)
+		}
+	}
+	for id, r := range g.mcp.receipts {
+		if !now.Before(r.until) {
+			delete(g.mcp.receipts, id)
+		}
+	}
+	return g.mcp
+}
+func mcpReceiptKey(p Principal, key string) string { return p.Actor + ":" + p.authority.id + ":" + key }
+func mcpValidKey(key string) bool                  { return len(key) >= 3 && len(key) <= 128 }
+func (g *Gateway) mcpSpecsLocked(names []string) ([]Spec, error) {
+	out := []Spec{}
+	for _, name := range names {
+		found := false
+		for _, s := range g.state.Services {
+			if s.Name == name {
+				out = append(out, copySpec(s))
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fail("mcp_scope_denied")
+		}
+	}
+	return out, nil
+}
+func cloneMCPPlan(p MCPGrantPlan) MCPGrantPlan { p.Names = append([]string{}, p.Names...); return p }
+func (g *Gateway) PreviewMCPGrant(p Principal, req MCPGrantRequest, audience string) (MCPGrantPlan, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if e := g.mcpOwnerLocked(p); e != nil {
+		return MCPGrantPlan{}, e
+	}
+	if !validMCPAudience(audience) {
+		return MCPGrantPlan{}, fail("mcp_unavailable")
+	}
+	if req.Version != g.state.Version {
+		return MCPGrantPlan{}, fail("config_conflict")
+	}
+	if req.TTLSeconds < 60 || req.TTLSeconds > 600 || len(req.Names) < 1 || len(req.Names) > 32 {
+		return MCPGrantPlan{}, fail("invalid_input")
+	}
+	names := append([]string{}, req.Names...)
+	sort.Strings(names)
+	for i, n := range names {
+		if !namePattern.MatchString(n) || i > 0 && names[i-1] == n {
+			return MCPGrantPlan{}, fail("invalid_input")
+		}
+	}
+	specs, e := g.mcpSpecsLocked(names)
+	if e != nil {
+		return MCPGrantPlan{}, e
+	}
+	store := g.mcpStoreLocked()
+	if len(store.plans) >= 128 {
+		return MCPGrantPlan{}, fail("mcp_capacity")
+	}
+	now := g.now().UTC()
+	expires := now.Add(time.Duration(req.TTLSeconds) * time.Second)
+	if p.authority.expires.Before(expires) {
+		expires = p.authority.expires.UTC()
+	}
+	reviewExpiry := now.Add(120 * time.Second)
+	if expires.Before(reviewExpiry) {
+		reviewExpiry = expires
+	}
+	plan := MCPGrantPlan{ID: NewID(), Operation: mcpGrantCreateOperation, ConfigVersion: req.Version, Names: names, TTLSeconds: req.TTLSeconds, Audience: audience, Expires: reviewExpiry, GrantExpires: expires}
+	store.plans[plan.ID] = mcpReview{plan: plan, principal: p, identityVersion: g.state.Identity.Version(), specs: specs}
+	return cloneMCPPlan(plan), nil
+}
+func (g *Gateway) mcpLiveLocked(r *mcpRecord) bool {
+	if r.view.Status != "active" {
+		return false
+	}
+	if !g.now().Before(r.view.Expires) {
+		r.view.Status = "expired"
+		return false
+	}
+	if g.authorizeLocked(r.principal, false) != nil || g.state.Identity == nil || g.state.Identity.Version() != r.identityVersion || g.state.Version != r.view.ConfigVersion {
+		r.view.Status = "invalidated"
+		return false
+	}
+	s, e := g.mcpSpecsLocked(r.view.Names)
+	if e != nil || !reflect.DeepEqual(s, r.specs) {
+		r.view.Status = "invalidated"
+		return false
+	}
+	return true
+}
+func mcpAuditCopy(m *MCPGrantAudit) *MCPGrantAudit {
+	if m == nil {
+		return nil
+	}
+	c := *m
+	c.Names = append([]string{}, m.Names...)
+	return &c
+}
+func (g *Gateway) mcpNextAuditLocked(p Principal, planID, op string, m *MCPGrantAudit) (diskState, Job) {
+	raw, _ := json.Marshal(m)
+	d := sha256.Sum256(raw)
+	job := Job{ID: NewID(), PlanID: planID, Actor: p.Actor, Operation: op, Digest: hex.EncodeToString(d[:]), Status: "succeeded", Version: g.state.Version, At: g.now().UTC(), MCPGrant: mcpAuditCopy(m)}
+	next := clone(g.state)
+	if next.Schema < mcpGrantAuditSchema {
+		next.Schema = mcpGrantAuditSchema
+	}
+	next.Jobs = append(next.Jobs, job)
+	next.Audit = append(next.Audit, Audit{JobID: job.ID, Actor: p.Actor, Action: op, Digest: job.Digest, Status: job.Status, At: job.At, MCPGrant: mcpAuditCopy(m)})
+	return next, job
+}
+func (g *Gateway) ExecuteMCPGrant(p Principal, id, key, audience string) (MCPGrantOutcome, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if e := g.mcpOwnerLocked(p); e != nil {
+		return MCPGrantOutcome{}, e
+	}
+	if !mcpValidKey(key) {
+		return MCPGrantOutcome{}, fail("invalid_key")
+	}
+	store := g.mcpStoreLocked()
+	rk := mcpReceiptKey(p, key)
+	if old, ok := store.receipts[rk]; ok {
+		if old.receipt.PlanID != id || old.receipt.Operation != mcpGrantCreateOperation {
+			return MCPGrantOutcome{}, fail("idempotency_conflict")
+		}
+		return MCPGrantOutcome{Receipt: old.receipt}, nil
+	}
+	review, ok := store.plans[id]
+	if !ok {
+		return MCPGrantOutcome{}, fail("plan_missing")
+	}
+	if review.principal.authority != p.authority || review.principal.Actor != p.Actor || review.plan.Audience != audience {
+		return MCPGrantOutcome{}, fail("approval_binding")
+	}
+	if review.plan.ConfigVersion != g.state.Version || review.identityVersion != g.state.Identity.Version() {
+		return MCPGrantOutcome{}, fail("config_conflict")
+	}
+	active := 0
+	for _, r := range store.grants {
+		if g.mcpLiveLocked(r) {
+			active++
+		}
+	}
+	if active >= 64 || len(store.grants) >= 256 || len(store.receipts)+len(store.grants)+2 > 256 {
+		return MCPGrantOutcome{}, fail("mcp_capacity")
+	}
+	specs, e := g.mcpSpecsLocked(review.plan.Names)
+	if e != nil || !reflect.DeepEqual(specs, review.specs) {
+		return MCPGrantOutcome{}, fail("config_conflict")
+	}
+	m := &MCPGrantAudit{GrantID: NewID(), Names: append([]string{}, review.plan.Names...), Expires: review.plan.GrantExpires, ConfigVersion: g.state.Version}
+	next, job := g.mcpNextAuditLocked(p, id, mcpGrantCreateOperation, m)
+	if e = stateCapacity(next); e != nil {
+		return MCPGrantOutcome{}, e
+	}
+	var random [32]byte
+	if _, e = rand.Read(random[:]); e != nil {
+		return MCPGrantOutcome{}, fail("mcp_unavailable")
+	}
+	secret := []byte(hex.EncodeToString(random[:]))
+	clear(random[:])
+	defer clear(secret)
+	token := sha256.Sum256(secret)
+	delete(store.plans, id)
+	receipt := MCPGrantReceipt{ID: job.ID, PlanID: id, GrantID: m.GrantID, Operation: job.Operation, Status: "succeeded", Expires: m.Expires}
+	if e = g.writer.Save(next); e != nil {
+		g.fence(next)
+		receipt.Status = "unknown"
+		store.receipts[rk] = mcpReceipt{receipt: receipt, until: g.now().Add(15 * time.Minute)}
+		return MCPGrantOutcome{}, fail("outcome_unknown")
+	}
+	g.state = next
+	store.grants[m.GrantID] = &mcpRecord{retainUntil: m.Expires.Add(15 * time.Minute), view: MCPGrantView{PlanID: id, ID: m.GrantID, Names: append([]string{}, m.Names...), Expires: m.Expires, ConfigVersion: m.ConfigVersion, Status: "active"}, principal: p, identityVersion: review.identityVersion, specs: specs, audience: audience, token: token}
+	store.receipts[rk] = mcpReceipt{receipt: receipt, until: g.now().Add(15 * time.Minute)}
+	return MCPGrantOutcome{Receipt: receipt, Secret: &MCPGrantSecret{value: append([]byte{}, secret...)}}, nil
+}
+func (g *Gateway) CancelMCPGrant(p Principal, id string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if e := g.mcpOwnerLocked(p); e != nil {
+		return e
+	}
+	s := g.mcpStoreLocked()
+	r, ok := s.plans[id]
+	if !ok {
+		return fail("plan_missing")
+	}
+	if r.principal.authority != p.authority {
+		return fail("approval_binding")
+	}
+	delete(s.plans, id)
+	return nil
+}
+func (g *Gateway) MCPGrantReceipt(p Principal, id, key string) (MCPGrantReceipt, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if e := g.mcpOwnerLocked(p); e != nil {
+		return MCPGrantReceipt{}, e
+	}
+	r, ok := g.mcpStoreLocked().receipts[mcpReceiptKey(p, key)]
+	if !ok || r.receipt.PlanID != id {
+		return MCPGrantReceipt{}, fail("mcp_receipt_missing")
+	}
+	return r.receipt, nil
+}
+func (g *Gateway) ListMCPGrants(p Principal) (MCPGrantList, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if e := g.mcpOwnerLocked(p); e != nil {
+		return MCPGrantList{}, e
+	}
+	now := g.now().UTC()
+	s := g.mcpStoreAtLocked(now)
+	out := MCPGrantList{ObservedAt: now, ProcessID: s.processID, Available: true, ConfigVersion: g.state.Version, Items: []MCPGrantView{}}
+	for _, r := range s.grants {
+		if r.principal.Actor != p.Actor {
+			continue
+		}
+		g.mcpLiveLocked(r)
+		v := r.view
+		v.Names = append([]string{}, v.Names...)
+		out.Items = append(out.Items, v)
+	}
+	sort.Slice(out.Items, func(i, j int) bool { return out.Items[i].ID < out.Items[j].ID })
+	return out, nil
+}
+func (g *Gateway) RevokeMCPGrant(p Principal, id, key string) (MCPGrantReceipt, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if e := g.mcpOwnerLocked(p); e != nil {
+		return MCPGrantReceipt{}, e
+	}
+	if !mcpValidKey(key) {
+		return MCPGrantReceipt{}, fail("invalid_key")
+	}
+	s := g.mcpStoreLocked()
+	rk := mcpReceiptKey(p, key)
+	if old, ok := s.receipts[rk]; ok {
+		if old.receipt.Operation != mcpGrantRevokeOperation || old.receipt.GrantID != id {
+			return MCPGrantReceipt{}, fail("idempotency_conflict")
+		}
+		return old.receipt, nil
+	}
+	r, ok := s.grants[id]
+	if !ok || r.principal.Actor != p.Actor {
+		return MCPGrantReceipt{}, fail("mcp_grant_missing")
+	}
+	if r.revokeKey != "" {
+		return MCPGrantReceipt{}, fail("idempotency_conflict")
+	}
+	r.view.Status = "revoked"
+	r.retainUntil = g.now().Add(15 * time.Minute)
+	r.revokeKey = rk
+	m := &MCPGrantAudit{GrantID: id, Names: append([]string{}, r.view.Names...), Expires: r.view.Expires, ConfigVersion: r.view.ConfigVersion}
+	next, job := g.mcpNextAuditLocked(p, "", mcpGrantRevokeOperation, m)
+	receipt := MCPGrantReceipt{ID: job.ID, PlanID: "", GrantID: id, Operation: job.Operation, Status: "succeeded", Expires: m.Expires}
+	var saveErr error
+	if e := stateCapacity(next); e != nil {
+		g.fence(clone(g.state))
+		saveErr = fail("audit_unavailable")
+	} else if e = g.writer.Save(next); e != nil {
+		g.fence(next)
+		saveErr = fail("outcome_unknown")
+	} else {
+		g.state = next
+	}
+	if saveErr != nil {
+		receipt.Status = "unknown"
+	}
+	r.revokeReceipt = receipt
+	s.receipts[rk] = mcpReceipt{receipt: receipt, until: g.now().Add(15 * time.Minute)}
+	return receipt, saveErr
+}
+func (g *Gateway) ReadMCPGrant(ctx context.Context, token, audience string) (MCPReadResult, error) {
+	if ctx.Err() != nil {
+		return MCPReadResult{}, ctx.Err()
+	}
+	if len(token) != 64 {
+		return MCPReadResult{}, fail("unauthorized")
+	}
+	hash := sha256.Sum256([]byte(token))
+	// Never enqueue read goroutines behind durable writer I/O. A busy reader
+	// retries as a new bounded request; no detached waiter survives cancellation.
+	if !g.mu.TryLock() {
+		return MCPReadResult{}, fail("mcp_busy")
+	}
+	defer g.mu.Unlock()
+	if g.mcp == nil || g.closed {
+		return MCPReadResult{}, fail("unauthorized")
+	}
+	var found *mcpRecord
+	for _, r := range g.mcp.grants {
+		if subtle.ConstantTimeCompare(r.token[:], hash[:]) == 1 {
+			found = r
+			break
+		}
+	}
+	if found == nil || found.audience != audience || !g.mcpLiveLocked(found) {
+		return MCPReadResult{}, fail("unauthorized")
+	}
+	if ctx.Err() != nil {
+		return MCPReadResult{}, ctx.Err()
+	}
+	out := MCPReadResult{ConfigVersion: g.state.Version, Services: []MCPReadService{}, EvidenceAt: g.now().UTC()}
+	for _, s := range found.specs {
+		out.Services = append(out.Services, MCPReadService{Name: s.Name, Kind: serviceKind(s), Enabled: s.Enabled, Runtime: g.runtime[s.Name]})
+	}
+	return out, nil
+}

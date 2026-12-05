@@ -1,0 +1,1380 @@
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+import type { Locale } from "./preferences";
+import {
+  davCopy,
+  davQuotaCopy,
+  davVersionChangedCopy,
+  davSnapshotCopy,
+  davTreeSnapshotCopy,
+} from "./files-dav-locales";
+import {
+  createDAVDirectory,
+  loadDAVMkdir,
+  loadDAVUpload,
+  loadDAVRename,
+  loadDAVDelete,
+  deleteDAVFile,
+  DAVDeleteUnconfirmed,
+  renameDAVFile,
+  uploadDAVFile,
+} from "./files-dav-write-api";
+import {
+  davMkdirCopy,
+  davUploadCopy,
+  davRenameCopy,
+  davMoveCopy,
+  davDeleteCopy,
+} from "./files-dav-write-locales";
+import DAVRegistrationPanel from "./DAVRegistrationPanel.vue";
+import DAVCatalogPanel from "./DAVCatalogPanel.vue";
+import DAVRecoveryPanel from "./DAVRecoveryPanel.vue";
+import DAVSyncPanel from "./DAVSyncPanel.vue";
+import { davCatalogCopy } from "./files-dav-catalog-locales";
+import { fileMessages } from "./file-browser-locales";
+import { validFileName } from "./file-browser-model";
+import {
+  davFolderSegment,
+  downloadFilesDAV,
+  downloadDAVSnapshot,
+  listFilesDAV,
+  quotaFilesDAV,
+  type DAVFile,
+  type DAVQuota,
+} from "./files-dav-api";
+
+const props = defineProps<{
+  active: boolean;
+  authorized: boolean;
+  session: string;
+  owner?: string;
+  blocked?: boolean;
+  locale: Locale;
+}>();
+const enabled = computed(
+  () => props.active && props.authorized && !!props.session,
+);
+const labels = computed(() => davCopy[props.locale]);
+const quotaLabels = computed(() => davQuotaCopy[props.locale]);
+const numberFormat = computed(
+  () =>
+    new Intl.NumberFormat(props.locale === "lzh-Hant" ? "zh-TW" : props.locale),
+);
+function byteLabel(bytes: string) {
+  return numberFormat.value.format(BigInt(bytes)) + " B";
+}
+
+const copy = computed(() => fileMessages[props.locale]);
+const refreshButton = ref<HTMLButtonElement | null>(null);
+const entries = ref<DAVFile[] | null>(null);
+const folder = ref<string[]>([]);
+const source = ref<string | null | undefined>();
+const listedSource = ref<string>();
+const snapshotLabels = computed(() => davSnapshotCopy[props.locale]);
+const treeSnapshotLabels = computed(() => davTreeSnapshotCopy[props.locale]);
+const phase = ref<
+  | "idle"
+  | "list"
+  | "download"
+  | "quota"
+  | "mkdir"
+  | "upload"
+  | "rename"
+  | "delete"
+>("idle");
+const listError = ref("");
+const downloadError = ref("");
+const quotaError = ref("");
+const quota = ref<DAVQuota | null>(null);
+const handedOff = ref(false);
+const mkdirLabels = computed(() => davMkdirCopy[props.locale]);
+const mkdirID = ref("");
+const mkdirName = ref("");
+const mkdirError = ref("");
+const mkdirCreated = ref(false);
+const mkdirInput = ref<HTMLInputElement | null>(null);
+const mkdirOpen = ref<HTMLButtonElement | null>(null);
+function clearMkdir() {
+  mkdirID.value = mkdirName.value = mkdirError.value = "";
+  mkdirCreated.value = false;
+}
+function cancelMkdir() {
+  clearMkdir();
+  void nextTick(() => mkdirOpen.value?.focus());
+}
+const canMkdir = computed(
+  () =>
+    enabled.value &&
+    !!props.owner &&
+    !props.blocked &&
+    folder.value.length < 8 &&
+    source.value !== null,
+);
+const canUpload = computed(
+  () =>
+    enabled.value &&
+    !!props.owner &&
+    !props.blocked &&
+    folder.value.length <= 8 &&
+    source.value !== null,
+);
+const uploadLabels = computed(() => davUploadCopy[props.locale]);
+const uploadTarget = ref<{ sourceId: string; maxBytes: number } | null>(null);
+const uploadFile = ref<File | null>(null);
+const uploadError = ref("");
+const uploadCreated = ref(false);
+const uploadInput = ref<HTMLInputElement | null>(null);
+const uploadOpen = ref<HTMLButtonElement | null>(null);
+const uploadUnconfirmed = ref<string[] | null>(null);
+let uploadInFlight: string[] | null = null;
+function clearUpload() {
+  uploadTarget.value = null;
+  uploadFile.value = null;
+  uploadError.value = "";
+  uploadCreated.value = false;
+}
+function cancelUpload() {
+  clearUpload();
+  void nextTick(() => uploadOpen.value?.focus());
+}
+const renameLabels = computed(() => davRenameCopy[props.locale]);
+const moveLabels = computed(() => davMoveCopy[props.locale]);
+const renamePlan = ref<{
+  entry: DAVFile;
+  sourceId: string;
+  tag: string;
+} | null>(null);
+const renameName = ref("");
+const renameDestinationPath = ref("");
+const renameMovedTo = ref<{ folder: string[]; name: string } | null>(null);
+const renameError = ref("");
+const renameDone = ref(false);
+const renameInput = ref<HTMLInputElement | null>(null);
+type MoveReview = {
+  from: string[];
+  to: string[];
+  oldName: string;
+  newName: string;
+  remaining: string[][];
+};
+const renameUnconfirmed = ref<MoveReview | null>(null);
+let renameInFlight: MoveReview | null = null;
+function clearRename() {
+  renamePlan.value = null;
+  renameName.value = renameError.value = "";
+  renameDone.value = false;
+  renameDestinationPath.value = "";
+  renameMovedTo.value = null;
+}
+const deleteLabels = computed(() => davDeleteCopy[props.locale]);
+const deletePlan = ref<{
+  entry: DAVFile;
+  sourceId: string;
+  tag: string;
+} | null>(null);
+const deleteAck = ref(false);
+const deleteCheckbox = ref<HTMLInputElement | null>(null);
+const deleteError = ref("");
+const deleteReceipt = ref<{
+  backupId: string;
+  deleted: boolean;
+  name: string;
+} | null>(null);
+const deleteWarning = ref<{ folder: string[]; name: string } | null>(null);
+let deleteInFlight: { folder: string[]; name: string } | null = null;
+function clearDelete() {
+  deletePlan.value = null;
+  deleteAck.value = false;
+  deleteError.value = "";
+}
+function sameFolder(a: string[], b: string[]) {
+  return a.length === b.length && a.every((part, i) => part === b[i]);
+}
+watch(
+  () => props.blocked,
+  (blocked) => {
+    if (!blocked) return;
+    if (
+      (phase.value === "mkdir" ||
+        phase.value === "upload" ||
+        phase.value === "rename" ||
+        phase.value === "delete") &&
+      pending
+    ) {
+      const request = pending;
+      request.abort();
+      finish(request);
+    }
+    clearMkdir();
+    clearUpload();
+    clearRename();
+    clearDelete();
+    if (deleteInFlight) deleteWarning.value = deleteInFlight;
+    deleteInFlight = null;
+    if (renameInFlight) renameUnconfirmed.value = renameInFlight;
+    renameInFlight = null;
+    if (uploadInFlight) uploadUnconfirmed.value = uploadInFlight;
+    uploadInFlight = null;
+  },
+  { flush: "sync" },
+);
+let pending: AbortController | null = null;
+const links = new Map<string, ReturnType<typeof setTimeout>>();
+function reset() {
+  clearMkdir();
+  clearUpload();
+  clearRename();
+  clearDelete();
+  deleteWarning.value = deleteInFlight = deleteReceipt.value = null;
+  renameUnconfirmed.value = renameInFlight = null;
+  uploadUnconfirmed.value = uploadInFlight = null;
+  pending?.abort();
+  pending = null;
+  entries.value = null;
+  listedSource.value = undefined;
+  folder.value = [];
+  phase.value = "idle";
+  listError.value = downloadError.value = quotaError.value = "";
+  quota.value = null;
+  handedOff.value = false;
+  for (const [url, timer] of links) {
+    clearTimeout(timer);
+    URL.revokeObjectURL(url);
+  }
+  links.clear();
+}
+function resetAuthority() {
+  source.value = undefined;
+  reset();
+}
+function setSource(id: string | null) {
+  const next = id === "" ? undefined : id;
+  if (source.value === next) return;
+  reset();
+  source.value = next;
+}
+watch(
+  () => [props.active, props.authorized, props.session, props.owner],
+  resetAuthority,
+  {
+    flush: "sync",
+  },
+);
+onUnmounted(reset);
+function begin(
+  next:
+    | "list"
+    | "download"
+    | "quota"
+    | "mkdir"
+    | "upload"
+    | "rename"
+    | "delete",
+) {
+  if (!enabled.value || pending || source.value === null) return null;
+  phase.value = next;
+  pending = new AbortController();
+  return pending;
+}
+function live(request: AbortController) {
+  return pending === request && !request.signal.aborted && enabled.value;
+}
+function finish(request: AbortController) {
+  if (pending !== request) return;
+  pending = null;
+  phase.value = "idle";
+}
+function errorCode(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error &&
+    "message" in error &&
+    typeof error.message === "string"
+  )
+    return error.message;
+  return "offline";
+}
+function message(code: string) {
+  if (code === "dav_source_not_configured") return labels.value[4];
+  if (code === "dav_source_unavailable") return labels.value[3];
+  if (code === "dav_source_quota_unavailable")
+    return quotaLabels.value.notReported;
+  if (code === "dav_source_access_denied") return labels.value[7];
+  if (code === "dav_source_snapshot_ineligible") return snapshotLabels.value[2];
+  if (code === "dav_source_revision_changed")
+    return davVersionChangedCopy[props.locale];
+  if (code === "files_forbidden") return copy.value.files_forbidden;
+  if (code === "files_busy") return copy.value.files_busy;
+  if (code === "files_invalid") return copy.value.files_invalid;
+  return copy.value.offline;
+}
+function canOpen(entry: DAVFile) {
+  return folder.value.length < 8 && davFolderSegment(entry.name);
+}
+function canDownload(entry: DAVFile) {
+  return (
+    validFileName(entry.name) &&
+    (folder.value.length === 0 || davFolderSegment(entry.name))
+  );
+}
+async function navigate(to: string[], event?: MouseEvent) {
+  const session = props.session;
+  const restoreFocus =
+    event?.currentTarget && document.activeElement === event.currentTarget;
+  await refresh(to);
+  if (
+    restoreFocus &&
+    enabled.value &&
+    props.session === session &&
+    document.activeElement === document.body
+  )
+    refreshButton.value?.focus();
+}
+async function refresh(to: string[] = folder.value) {
+  const request = begin("list");
+  if (!request) return;
+  clearMkdir();
+  clearUpload();
+  clearRename();
+  clearDelete();
+  folder.value = [...to];
+  entries.value = null;
+  listedSource.value = undefined;
+  listError.value = downloadError.value = quotaError.value = "";
+  quota.value = null;
+  handedOff.value = false;
+  try {
+    let observed: string | undefined;
+    const items = await listFilesDAV(
+      props.session,
+      request.signal,
+      [...folder.value],
+      source.value ?? undefined,
+      (id) => {
+        observed = id;
+      },
+    );
+    if (live(request)) {
+      listedSource.value = observed;
+      entries.value = items;
+      if (uploadUnconfirmed.value && sameFolder(uploadUnconfirmed.value, to))
+        uploadUnconfirmed.value = null;
+      if (renameUnconfirmed.value) {
+        const review = renameUnconfirmed.value;
+        const remaining = review.remaining.filter(
+          (path) => !sameFolder(path, to),
+        );
+        renameUnconfirmed.value = remaining.length
+          ? { ...review, remaining }
+          : null;
+      }
+      if (deleteWarning.value && sameFolder(deleteWarning.value.folder, to))
+        deleteWarning.value = null;
+    }
+  } catch (error) {
+    if (live(request)) {
+      const code = errorCode(error);
+      if (code === "dav_source_changed") setSource(null);
+      else listError.value = code;
+    }
+  } finally {
+    finish(request);
+  }
+}
+async function checkQuota() {
+  const request = begin("quota");
+  if (!request) return;
+  quota.value = null;
+  quotaError.value = "";
+  try {
+    const result = await quotaFilesDAV(
+      props.session,
+      request.signal,
+      [...folder.value],
+      source.value ?? undefined,
+    );
+    if (live(request)) quota.value = result;
+  } catch (error) {
+    if (live(request)) {
+      const code = errorCode(error);
+      if (code === "dav_source_changed") setSource(null);
+      else quotaError.value = code;
+    }
+  } finally {
+    finish(request);
+  }
+}
+function mkdirMessage(code: string) {
+  if (code === "dav_mkdir_disabled") return mkdirLabels.value[5];
+  if (code === "dav_mkdir_rejected") return mkdirLabels.value[6];
+  if (code === "dav_mkdir_changed" || code === "dav_mkdir_unconfirmed")
+    return mkdirLabels.value[7];
+  return message(code);
+}
+async function openMkdir() {
+  if (!canMkdir.value || !props.owner) return;
+  const req = begin("mkdir");
+  if (!req) return;
+  clearMkdir();
+  clearUpload();
+  clearRename();
+  clearDelete();
+  try {
+    const id = await loadDAVMkdir(
+      { session: props.session, owner: props.owner },
+      req.signal,
+    );
+    if (!live(req) || !canMkdir.value) return;
+    if (source.value && id !== source.value) {
+      mkdirError.value = "dav_mkdir_changed";
+      return;
+    }
+    mkdirID.value = id;
+    void nextTick(() => {
+      if (canMkdir.value && mkdirID.value === id) mkdirInput.value?.focus();
+    });
+  } catch (e) {
+    if (live(req)) mkdirError.value = errorCode(e);
+  } finally {
+    finish(req);
+  }
+}
+async function confirmMkdir() {
+  if (
+    !canMkdir.value ||
+    !props.owner ||
+    !mkdirID.value ||
+    !davFolderSegment(mkdirName.value)
+  )
+    return;
+  const req = begin("mkdir");
+  if (!req) return;
+  const id = mkdirID.value;
+  const target = [...folder.value];
+  const owner = props.owner;
+  const session = props.session;
+  const name = mkdirName.value;
+  clearMkdir();
+  let created = false;
+  try {
+    await createDAVDirectory({ session, owner }, req.signal, id, target, name);
+    created = live(req);
+  } catch (e) {
+    if (live(req)) {
+      const code = errorCode(e);
+      mkdirError.value = [
+        "dav_mkdir_disabled",
+        "dav_mkdir_rejected",
+        "dav_mkdir_changed",
+        "files_forbidden",
+        "files_busy",
+        "files_invalid",
+      ].includes(code)
+        ? code
+        : "dav_mkdir_unconfirmed";
+    }
+  } finally {
+    finish(req);
+  }
+  if (created) {
+    await refresh(target);
+    if (
+      canMkdir.value &&
+      props.session === session &&
+      props.owner === owner &&
+      folder.value.length === target.length &&
+      folder.value.every((part, i) => part === target[i])
+    ) {
+      mkdirCreated.value = true;
+      void nextTick(() => {
+        if (document.activeElement === document.body) mkdirOpen.value?.focus();
+      });
+    }
+  }
+}
+function uploadMessage(code: string) {
+  if (code === "dav_upload_disabled") return uploadLabels.value[4];
+  if (code === "dav_upload_size") return uploadLabels.value[5];
+  if (code === "dav_upload_exists") return uploadLabels.value[6];
+  if (code === "dav_upload_unconfirmed") return uploadLabels.value[7];
+  if (code === "dav_upload_changed") return davVersionChangedCopy[props.locale];
+  return message(code);
+}
+async function openUpload() {
+  if (!canUpload.value || !props.owner || uploadUnconfirmed.value) return;
+  const req = begin("upload");
+  if (!req) return;
+  clearUpload();
+  clearMkdir();
+  clearRename();
+  clearDelete();
+  try {
+    const status = await loadDAVUpload(
+      { session: props.session, owner: props.owner },
+      req.signal,
+    );
+    if (!live(req) || !canUpload.value) return;
+    if (source.value && source.value !== status.sourceId) {
+      uploadError.value = "dav_upload_changed";
+      return;
+    }
+    uploadTarget.value = status;
+    void nextTick(() => uploadInput.value?.focus());
+  } catch (error) {
+    if (live(req)) uploadError.value = errorCode(error);
+  } finally {
+    finish(req);
+  }
+}
+function selectUpload(event: Event) {
+  uploadFile.value = null;
+  uploadError.value = "";
+  const files = (event.target as HTMLInputElement | null)?.files;
+  if (!canUpload.value || !uploadTarget.value || files?.length !== 1) return;
+  const file = files[0];
+  if (!file || !davFolderSegment(file.name))
+    uploadError.value = "files_invalid";
+  else if (file.size > uploadTarget.value.maxBytes)
+    uploadError.value = "dav_upload_size";
+  else uploadFile.value = file;
+}
+async function confirmUpload() {
+  const selected = uploadFile.value;
+  const capability = uploadTarget.value;
+  const viewedSource = source.value;
+  const session = props.session;
+  const owner = props.owner;
+  if (
+    !canUpload.value ||
+    !owner ||
+    !selected ||
+    !capability ||
+    uploadUnconfirmed.value
+  )
+    return;
+  const req = begin("upload");
+  if (!req) return;
+  const target = [...folder.value];
+  uploadInFlight = target;
+  clearUpload();
+  let stored = false;
+  try {
+    await uploadDAVFile(
+      { session, owner },
+      req.signal,
+      capability.sourceId,
+      target,
+      selected,
+      capability.maxBytes,
+    );
+    stored = live(req);
+  } catch (error) {
+    if (live(req)) {
+      const code = errorCode(error);
+      if (
+        [
+          "dav_upload_disabled",
+          "dav_upload_changed",
+          "dav_upload_exists",
+          "dav_upload_size",
+          "files_forbidden",
+          "files_busy",
+          "files_invalid",
+        ].includes(code)
+      )
+        uploadError.value = code;
+      else uploadUnconfirmed.value = target;
+    }
+  } finally {
+    if (uploadInFlight === target) uploadInFlight = null;
+    finish(req);
+  }
+  if (stored) {
+    await refresh(target);
+    if (
+      canUpload.value &&
+      props.session === session &&
+      props.owner === owner &&
+      source.value === viewedSource &&
+      sameFolder(folder.value, target)
+    ) {
+      uploadCreated.value = true;
+      void nextTick(() => {
+        if (document.activeElement === document.body) uploadOpen.value?.focus();
+      });
+    }
+  }
+}
+function mayRename(entry: DAVFile) {
+  return (
+    canUpload.value &&
+    !renameUnconfirmed.value &&
+    !entry.directory &&
+    !!entry.etag &&
+    davFolderSegment(entry.name)
+  );
+}
+const renameDestination = computed(() => {
+  const path = renameDestinationPath.value;
+  if (path === "") return folder.value;
+  if (path === "/") return [];
+  if (!path.startsWith("/") || path.length > 2048) return null;
+  const segments = path.slice(1).split("/");
+  return segments.length <= 8 &&
+    segments.every(
+      (part) =>
+        davFolderSegment(part) &&
+        part === part.trim() &&
+        !part.endsWith(".") &&
+        part.normalize("NFC") === part &&
+        !/\p{Cf}/u.test(part),
+    )
+    ? segments
+    : null;
+});
+const renamingAcrossFolders = computed(
+  () =>
+    renameDestination.value !== null &&
+    !sameFolder(renameDestination.value, folder.value),
+);
+function pathWithFile(path: string[], name: string) {
+  return "/" + [...path, name].join("/");
+}
+const renameValid = computed(() => {
+  const plan = renamePlan.value;
+  const next = renameName.value;
+  return (
+    !!plan &&
+    mayRename(plan.entry) &&
+    renameDestination.value !== null &&
+    davFolderSegment(next) &&
+    next === next.trim() &&
+    !next.endsWith(".") &&
+    next.normalize("NFC") === next &&
+    !/\p{Cf}/u.test(next) &&
+    (renamingAcrossFolders.value ||
+      plan.entry.name.toUpperCase() !== next.toUpperCase())
+  );
+});
+function renameMessage(code: string) {
+  if (code === "dav_rename_disabled") return renameLabels.value[4];
+  if (code === "dav_rename_conflict") return renameLabels.value[5];
+  return message(code);
+}
+async function openRename(entry: DAVFile) {
+  if (
+    !mayRename(entry) ||
+    !entry.etag ||
+    !props.owner ||
+    !entries.value?.includes(entry)
+  )
+    return;
+  const req = begin("rename");
+  if (!req) return;
+  clearMkdir();
+  clearUpload();
+  clearRename();
+  clearDelete();
+  try {
+    const sourceId = await loadDAVRename(
+      { session: props.session, owner: props.owner },
+      req.signal,
+    );
+    if (!live(req) || !mayRename(entry) || !entry.etag) return;
+    if (source.value && source.value !== sourceId) {
+      renameError.value = "dav_source_revision_changed";
+      return;
+    }
+    renamePlan.value = { entry, sourceId, tag: entry.etag };
+    renameName.value = entry.name;
+    void nextTick(() => renameInput.value?.focus());
+  } catch (error) {
+    if (live(req)) renameError.value = errorCode(error);
+  } finally {
+    finish(req);
+  }
+}
+async function confirmRename() {
+  const plan = renamePlan.value;
+  const owner = props.owner;
+  const session = props.session;
+  const viewedSource = source.value;
+  const destination = renameDestination.value;
+  if (
+    !plan ||
+    !owner ||
+    destination === null ||
+    !renameValid.value ||
+    !entries.value?.includes(plan.entry)
+  )
+    return;
+  const req = begin("rename");
+  if (!req) return;
+  const target = [...folder.value];
+  const to = renameName.value;
+  const cross = !sameFolder(destination, target);
+  const destinationFolder = [...destination];
+  const review: MoveReview = {
+    from: target,
+    to: destinationFolder,
+    oldName: plan.entry.name,
+    newName: to,
+    remaining: cross ? [target, destinationFolder] : [target],
+  };
+  renameInFlight = review;
+  clearRename();
+  let completed = false;
+  try {
+    await renameDAVFile({ session, owner }, req.signal, {
+      sourceId: plan.sourceId,
+      viewedSource: viewedSource ?? undefined,
+      folder: target,
+      from: plan.entry.name,
+      to,
+      ...(cross ? { destinationFolder } : {}),
+      ifMatch: plan.tag,
+    });
+    completed = live(req);
+  } catch (error) {
+    if (live(req)) {
+      const code = errorCode(error);
+      if (code === "dav_rename_unconfirmed") renameUnconfirmed.value = review;
+      else renameError.value = code;
+    }
+  } finally {
+    if (renameInFlight === review) renameInFlight = null;
+    finish(req);
+  }
+  if (completed) {
+    await refresh(target);
+    if (
+      canUpload.value &&
+      props.session === session &&
+      props.owner === owner &&
+      source.value === viewedSource &&
+      sameFolder(folder.value, target)
+    ) {
+      renameDone.value = true;
+      renameMovedTo.value = cross
+        ? { folder: destinationFolder, name: to }
+        : null;
+      void nextTick(() => {
+        if (document.activeElement === document.body)
+          refreshButton.value?.focus();
+      });
+    }
+  }
+}
+function mayDelete(entry: DAVFile) {
+  return (
+    canUpload.value &&
+    !deleteWarning.value &&
+    !entry.directory &&
+    !!entry.etag &&
+    davFolderSegment(entry.name)
+  );
+}
+function deleteMessage(code: string) {
+  if (code === "dav_delete_disabled") return deleteLabels.value[7];
+  if (
+    code === "dav_source_recovery_unavailable" ||
+    code === "dav_source_recovery_full"
+  )
+    return deleteLabels.value[8];
+  if (code === "dav_source_changed") return davVersionChangedCopy[props.locale];
+  return message(code);
+}
+async function openDelete(entry: DAVFile) {
+  if (
+    !mayDelete(entry) ||
+    !entry.etag ||
+    !props.owner ||
+    !entries.value?.includes(entry)
+  )
+    return;
+  const req = begin("delete");
+  if (!req) return;
+  clearMkdir();
+  clearUpload();
+  clearRename();
+  clearDelete();
+  try {
+    const sourceId = await loadDAVDelete(
+      { session: props.session, owner: props.owner },
+      req.signal,
+    );
+    if (!live(req) || !mayDelete(entry) || !entry.etag) return;
+    if (source.value && source.value !== sourceId) {
+      deleteError.value = "dav_source_changed";
+      return;
+    }
+    deletePlan.value = { entry, sourceId, tag: entry.etag };
+    void nextTick(() => deleteCheckbox.value?.focus());
+  } catch (error) {
+    if (live(req)) deleteError.value = errorCode(error);
+  } finally {
+    finish(req);
+  }
+}
+async function confirmDelete() {
+  const plan = deletePlan.value;
+  const owner = props.owner;
+  const session = props.session;
+  const viewedSource = source.value;
+  if (
+    !plan ||
+    !owner ||
+    !deleteAck.value ||
+    !mayDelete(plan.entry) ||
+    !entries.value?.includes(plan.entry)
+  )
+    return;
+  const req = begin("delete");
+  if (!req) return;
+  const target = { folder: [...folder.value], name: plan.entry.name };
+  deleteInFlight = target;
+  clearDelete();
+  let receipt: string | null = null;
+  try {
+    const backup = await deleteDAVFile({ session, owner }, req.signal, {
+      sourceId: plan.sourceId,
+      viewedSource: viewedSource ?? undefined,
+      folder: target.folder,
+      name: target.name,
+      ifMatch: plan.tag,
+    });
+    if (live(req)) receipt = backup;
+  } catch (error) {
+    if (live(req)) {
+      const code = errorCode(error);
+      if (code === "dav_delete_unconfirmed") {
+        deleteWarning.value = target;
+        if (error instanceof DAVDeleteUnconfirmed && error.backupId)
+          deleteReceipt.value = {
+            backupId: error.backupId,
+            deleted: false,
+            name: target.name,
+          };
+      } else deleteError.value = code;
+    }
+  } finally {
+    if (deleteInFlight === target) deleteInFlight = null;
+    finish(req);
+  }
+  if (receipt) {
+    deleteReceipt.value = {
+      backupId: receipt,
+      deleted: true,
+      name: target.name,
+    };
+    await refresh(target.folder);
+    if (
+      canUpload.value &&
+      props.session === session &&
+      props.owner === owner &&
+      source.value === viewedSource &&
+      sameFolder(folder.value, target.folder)
+    ) {
+      void nextTick(() => {
+        if (document.activeElement === document.body)
+          refreshButton.value?.focus();
+      });
+    }
+  }
+}
+function handOff(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const release = () => {
+    URL.revokeObjectURL(url);
+    links.delete(url);
+  };
+  links.set(url, setTimeout(release, 60_000));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noreferrer";
+  anchor.click();
+  handedOff.value = true;
+}
+
+async function exportFolder(tree = false) {
+  const id = listedSource.value;
+  if (!id || !entries.value) return;
+  const request = begin("download");
+  if (!request) return;
+  downloadError.value = "";
+  handedOff.value = false;
+  try {
+    const blob = await downloadDAVSnapshot(
+      props.session,
+      request.signal,
+      [...folder.value],
+      id,
+      tree,
+    );
+    if (live(request) && listedSource.value === id)
+      handOff(blob, tree ? "happy-webdav-tree.zip" : "happy-webdav.zip");
+  } catch (error) {
+    if (!live(request)) return;
+    const code = errorCode(error);
+    if (code === "dav_source_changed") setSource(null);
+    else downloadError.value = code;
+  } finally {
+    finish(request);
+  }
+}
+async function download(entry: DAVFile, event?: MouseEvent) {
+  const opener = event?.currentTarget;
+  const originalSession = props.session;
+  if (entry.directory || !canDownload(entry) || !entries.value?.includes(entry))
+    return;
+  const request = begin("download");
+  if (!request) return;
+  downloadError.value = "";
+  handedOff.value = false;
+  try {
+    const blob = await downloadFilesDAV(
+      entry.name,
+      props.session,
+      request.signal,
+      [...folder.value],
+      source.value ?? undefined,
+      entry.etag,
+    );
+    if (!live(request)) return;
+    handOff(blob, entry.name);
+  } catch (error) {
+    if (live(request)) {
+      const code = errorCode(error);
+      if (code === "dav_source_changed") {
+        setSource(null);
+        return;
+      }
+      downloadError.value = code;
+      if (
+        code === "dav_source_access_denied" ||
+        code === "dav_source_revision_changed"
+      ) {
+        const restoreFocus = opener && document.activeElement === opener;
+        entries.value = null;
+        if (restoreFocus)
+          void nextTick(() => {
+            if (
+              enabled.value &&
+              props.session === originalSession &&
+              document.activeElement === document.body
+            )
+              refreshButton.value?.focus();
+          });
+      }
+    }
+  } finally {
+    finish(request);
+  }
+}
+</script>
+
+<template>
+  <details v-if="enabled" class="surface" data-testid="dav-files">
+    <summary>{{ labels[0] }}</summary>
+    <p>{{ labels[1] }}</p>
+    <DAVRegistrationPanel
+      :locale="locale"
+      :active="enabled"
+      :session="session"
+    />
+    <DAVCatalogPanel
+      v-if="owner"
+      :locale="locale"
+      :active="enabled"
+      :session="session"
+      :owner="owner"
+      :blocked="blocked"
+      @source="setSource"
+    />
+    <DAVSyncPanel
+      v-if="owner"
+      :locale="locale"
+      :active="enabled"
+      :session="session"
+      :owner="owner"
+      :blocked="blocked"
+    />
+    <p v-if="source === null" role="status">{{ davCatalogCopy[locale][13] }}</p>
+    <div class="actions">
+      <button
+        ref="refreshButton"
+        type="button"
+        data-testid="dav-files-refresh"
+        :disabled="phase !== 'idle' || source === null"
+        @click="refresh()"
+      >
+        {{ copy.refresh }}
+      </button>
+      <button
+        type="button"
+        data-testid="dav-files-quota"
+        :disabled="phase !== 'idle' || source === null"
+        @click="checkQuota"
+      >
+        {{ quotaLabels.query }}
+      </button>
+      <button
+        v-if="entries && listedSource"
+        type="button"
+        data-testid="dav-folder-export"
+        :disabled="phase !== 'idle'"
+        :title="snapshotLabels[1]"
+        @click="exportFolder(false)"
+      >
+        {{ snapshotLabels[0] }}
+      </button>
+      <button
+        v-if="entries && listedSource"
+        type="button"
+        data-testid="dav-tree-export"
+        :disabled="phase !== 'idle'"
+        :title="treeSnapshotLabels[1]"
+        @click="exportFolder(true)"
+      >
+        {{ treeSnapshotLabels[0] }}
+      </button>
+      <button
+        v-if="folder.length"
+        type="button"
+        data-testid="dav-folder-parent"
+        :disabled="phase !== 'idle'"
+        @click="navigate(folder.slice(0, -1), $event)"
+      >
+        {{ labels[9] }}
+      </button>
+      <button
+        v-if="canMkdir && !mkdirID && mkdirError !== 'dav_mkdir_unconfirmed'"
+        ref="mkdirOpen"
+        data-testid="dav-mkdir-open"
+        type="button"
+        :disabled="phase !== 'idle'"
+        @click="openMkdir"
+      >
+        {{ mkdirLabels[0] }}
+      </button>
+      <button
+        v-if="canUpload && !uploadTarget && !uploadUnconfirmed"
+        ref="uploadOpen"
+        data-testid="dav-upload-open"
+        type="button"
+        :disabled="phase !== 'idle'"
+        @click="openUpload"
+      >
+        {{ uploadLabels[0] }}
+      </button>
+    </div>
+    <p v-if="folder.length" class="technical-wrap">
+      <bdi>{{ folder.join(" / ") }}</bdi>
+    </p>
+    <div v-if="mkdirID && canMkdir" class="surface">
+      <p>
+        {{ mkdirLabels[8] }}:
+        <bdi class="technical-wrap">{{
+          folder.length ? folder.join(" / ") : "/"
+        }}</bdi>
+      </p>
+      <label>
+        {{ mkdirLabels[1] }}
+        <input
+          ref="mkdirInput"
+          v-model="mkdirName"
+          data-testid="dav-mkdir-name"
+          type="text"
+          maxlength="255"
+          autocomplete="off"
+        />
+      </label>
+      <div class="actions">
+        <button
+          class="primary"
+          type="button"
+          data-testid="dav-mkdir-confirm"
+          :disabled="phase !== 'idle' || !davFolderSegment(mkdirName)"
+          @click="confirmMkdir"
+        >
+          {{ mkdirLabels[2] }}
+        </button>
+        <button type="button" @click="cancelMkdir">{{ mkdirLabels[3] }}</button>
+      </div>
+    </div>
+    <div v-if="uploadTarget && canUpload" class="surface">
+      <p>
+        {{ mkdirLabels[8] }}:
+        <bdi class="technical-wrap">{{
+          folder.length ? folder.join(" / ") : "/"
+        }}</bdi>
+        · {{ byteLabel(String(uploadTarget.maxBytes)) }}
+      </p>
+      <label>
+        {{ uploadLabels[1] }}
+        <input
+          ref="uploadInput"
+          type="file"
+          data-testid="dav-upload-file"
+          @change="selectUpload"
+        />
+      </label>
+      <p v-if="uploadFile">
+        <bdi class="technical-wrap">{{ uploadFile.name }}</bdi> ·
+        {{ byteLabel(String(uploadFile.size)) }}
+      </p>
+      <div class="actions">
+        <button
+          class="primary"
+          type="button"
+          data-testid="dav-upload-confirm"
+          :disabled="phase !== 'idle' || !uploadFile"
+          @click="confirmUpload"
+        >
+          {{ uploadLabels[2] }}
+        </button>
+        <button type="button" @click="cancelUpload">
+          {{ mkdirLabels[3] }}
+        </button>
+      </div>
+    </div>
+    <p
+      v-if="uploadUnconfirmed"
+      role="alert"
+      data-testid="dav-upload-unconfirmed"
+    >
+      {{ uploadLabels[7] }}
+      <bdi class="technical-wrap">{{
+        uploadUnconfirmed.length ? uploadUnconfirmed.join(" / ") : "/"
+      }}</bdi>
+    </p>
+    <p v-else-if="uploadError" role="alert">{{ uploadMessage(uploadError) }}</p>
+    <p v-if="uploadCreated" role="status" data-testid="dav-upload-created">
+      {{ uploadLabels[3] }}
+    </p>
+    <p v-if="mkdirError" role="alert">{{ mkdirMessage(mkdirError) }}</p>
+    <p v-if="mkdirCreated" role="status" data-testid="dav-mkdir-created">
+      {{ mkdirLabels[4] }}
+    </p>
+    <div v-if="renamePlan && canUpload" class="surface">
+      <p>
+        {{ mkdirLabels[8] }}:
+        <bdi class="technical-wrap">{{
+          folder.length ? folder.join(" / ") : "/"
+        }}</bdi>
+      </p>
+      <p>
+        <bdi class="technical-wrap">{{ renamePlan.entry.name }}</bdi>
+      </p>
+      <label>
+        {{ renameLabels[1] }}
+        <input
+          ref="renameInput"
+          v-model="renameName"
+          type="text"
+          maxlength="255"
+          autocomplete="off"
+          data-testid="dav-rename-name"
+        />
+      </label>
+      <label>
+        {{ moveLabels[1] }}
+        <input
+          v-model="renameDestinationPath"
+          type="text"
+          maxlength="2048"
+          autocomplete="off"
+          aria-describedby="dav-rename-destination-help"
+          data-testid="dav-rename-destination"
+        />
+      </label>
+      <p id="dav-rename-destination-help">{{ moveLabels[2] }}</p>
+      <p
+        v-if="renameValid && renameDestination"
+        data-testid="dav-rename-preview"
+      >
+        <bdi class="technical-wrap">{{
+          pathWithFile(renameDestination, renameName)
+        }}</bdi>
+      </p>
+      <div class="actions">
+        <button
+          class="primary"
+          type="button"
+          data-testid="dav-rename-confirm"
+          :disabled="phase !== 'idle' || !renameValid"
+          @click="confirmRename"
+        >
+          {{ renamingAcrossFolders ? moveLabels[3] : renameLabels[2] }}
+        </button>
+        <button type="button" @click="clearRename">{{ mkdirLabels[3] }}</button>
+      </div>
+    </div>
+    <p
+      v-if="renameUnconfirmed"
+      role="alert"
+      data-testid="dav-rename-unconfirmed"
+    >
+      {{
+        sameFolder(renameUnconfirmed.from, renameUnconfirmed.to)
+          ? renameLabels[6]
+          : moveLabels[6]
+      }}
+      <bdi class="technical-wrap">{{
+        pathWithFile(renameUnconfirmed.from, renameUnconfirmed.oldName)
+      }}</bdi>
+      →
+      <bdi class="technical-wrap">{{
+        pathWithFile(renameUnconfirmed.to, renameUnconfirmed.newName)
+      }}</bdi>
+      <button
+        v-if="!sameFolder(renameUnconfirmed.from, renameUnconfirmed.to)"
+        type="button"
+        :disabled="phase !== 'idle'"
+        @click="navigate(renameUnconfirmed.to, $event)"
+      >
+        {{ moveLabels[5] }}
+      </button>
+    </p>
+    <p v-else-if="renameError" role="alert">{{ renameMessage(renameError) }}</p>
+    <p v-if="renameDone" role="status" data-testid="dav-rename-done">
+      {{ renameMovedTo ? moveLabels[4] + ": " : renameLabels[3] }}
+      <bdi v-if="renameMovedTo" class="technical-wrap">{{
+        pathWithFile(renameMovedTo.folder, renameMovedTo.name)
+      }}</bdi>
+      <button
+        v-if="renameMovedTo"
+        type="button"
+        :disabled="phase !== 'idle'"
+        data-testid="dav-move-open-destination"
+        @click="navigate(renameMovedTo.folder, $event)"
+      >
+        {{ moveLabels[5] }}
+      </button>
+    </p>
+    <div v-if="deletePlan && canUpload" class="surface">
+      <p>
+        {{ mkdirLabels[8] }}:
+        <bdi class="technical-wrap">{{
+          folder.length ? folder.join(" / ") : "/"
+        }}</bdi>
+      </p>
+      <p>
+        <bdi class="technical-wrap">{{ deletePlan.entry.name }}</bdi>
+      </p>
+      <p>{{ deleteLabels[1] }}</p>
+      <label>
+        <input
+          ref="deleteCheckbox"
+          v-model="deleteAck"
+          type="checkbox"
+          data-testid="dav-delete-ack"
+        />
+        {{ deleteLabels[2] }}
+      </label>
+      <div class="actions">
+        <button
+          type="button"
+          class="danger"
+          data-testid="dav-delete-confirm"
+          :disabled="phase !== 'idle' || !deleteAck"
+          @click="confirmDelete"
+        >
+          {{ deleteLabels[3] }}
+        </button>
+        <button type="button" @click="clearDelete">{{ mkdirLabels[3] }}</button>
+      </div>
+    </div>
+    <p v-if="deleteWarning" role="alert" data-testid="dav-delete-unconfirmed">
+      {{ deleteLabels[6] }}
+      <bdi class="technical-wrap">{{
+        [...deleteWarning.folder, deleteWarning.name].join(" / ")
+      }}</bdi>
+    </p>
+    <p v-else-if="deleteError" role="alert">{{ deleteMessage(deleteError) }}</p>
+    <p v-if="deleteReceipt" role="status" data-testid="dav-delete-receipt">
+      <span v-if="deleteReceipt.deleted">{{ deleteLabels[4] }} </span>
+      <bdi class="technical-wrap">{{ deleteReceipt.name }}</bdi> ·
+      {{ deleteLabels[5] }}:
+      <code class="technical-wrap">{{ deleteReceipt.backupId }}</code>
+    </p>
+    <DAVRecoveryPanel
+      v-if="owner"
+      :active="enabled"
+      :session="session"
+      :owner="owner"
+      :locale="locale"
+      :blocked="blocked"
+      :receipt="deleteReceipt?.backupId"
+    />
+    <p v-if="phase !== 'idle'" role="status">{{ copy.pending }}</p>
+    <p v-if="listError" role="alert">{{ message(listError) }}</p>
+    <p v-if="downloadError" role="alert">{{ message(downloadError) }}</p>
+    <p v-if="quotaError" role="alert">{{ message(quotaError) }}</p>
+    <div v-if="quota" role="status" data-testid="dav-quota-result">
+      <p>{{ quotaLabels.hint }}</p>
+      <dl>
+        <dt>{{ quotaLabels.used }}</dt>
+        <dd>
+          <bdi class="technical-wrap">{{ byteLabel(quota.usedBytes) }}</bdi>
+        </dd>
+        <dt>{{ quotaLabels.available }}</dt>
+        <dd v-if="quota.availableBytes !== undefined">
+          <bdi class="technical-wrap">{{
+            byteLabel(quota.availableBytes)
+          }}</bdi>
+        </dd>
+        <dd v-else>{{ quotaLabels[quota.availableState] }}</dd>
+      </dl>
+    </div>
+    <p v-if="handedOff" role="status">{{ copy.handedOff }}</p>
+    <p v-if="entries?.length === 0" role="status">{{ labels[2] }}</p>
+    <ul v-else-if="entries?.length">
+      <li v-for="entry in entries" :key="entry.name">
+        <bdi class="technical-wrap">{{ entry.name }}</bdi>
+        <button
+          v-if="entry.directory && canOpen(entry)"
+          type="button"
+          data-testid="dav-folder-open"
+          :disabled="phase !== 'idle'"
+          :aria-label="labels[8] + ': ' + entry.name"
+          @click="navigate([...folder, entry.name], $event)"
+        >
+          {{ labels[8] }}
+        </button>
+        <span v-else-if="entry.directory"> ({{ labels[5] }})</span>
+        <span v-else-if="!canDownload(entry)"> ({{ labels[6] }})</span>
+        <button
+          v-else
+          type="button"
+          :disabled="phase !== 'idle'"
+          :aria-label="copy.download + ': ' + entry.name"
+          @click="download(entry, $event)"
+        >
+          {{ copy.download }}
+        </button>
+        <button
+          v-if="mayRename(entry) && !renamePlan"
+          type="button"
+          data-testid="dav-rename-open"
+          :disabled="phase !== 'idle'"
+          :aria-label="moveLabels[0] + ': ' + entry.name"
+          @click="openRename(entry)"
+        >
+          {{ moveLabels[0] }}
+        </button>
+        <button
+          v-if="mayDelete(entry) && !deletePlan"
+          type="button"
+          data-testid="dav-delete-open"
+          :disabled="phase !== 'idle'"
+          :aria-label="deleteLabels[0] + ': ' + entry.name"
+          @click="openDelete(entry)"
+        >
+          {{ deleteLabels[0] }}
+        </button>
+      </li>
+    </ul>
+  </details>
+</template>

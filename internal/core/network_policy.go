@@ -26,11 +26,25 @@ func PrivateNetworkPrefix(raw string) (netip.Prefix, bool) {
 	return p, ok && privateIPv4(p.Addr())
 }
 func validateNetworkDeployment(s Spec, blocked bool, management netip.Prefix) error {
-	if s.Network == nil {
+	if s.Network == nil && !grpcPrivateScope(s) {
 		return nil
 	}
 	if blocked {
 		return fail("network_management_policy_required")
+	}
+	if management.IsValid() && grpcPrivateScope(s) {
+		listen, _, _ := literalEndpoint(s.Listen)
+		if management.Contains(listen) || grpcPrivatePrefix(s.GRPC.UpstreamCIDR).Overlaps(management) {
+			return fail("network_management_network_reserved")
+		}
+		for _, source := range s.GRPC.FrontendSourceCIDRs {
+			if grpcPrivatePrefix(source).Overlaps(management) {
+				return fail("network_management_network_reserved")
+			}
+		}
+	}
+	if s.Network == nil {
+		return nil
 	}
 	if management.IsValid() {
 		for _, raw := range []string{s.Listen, s.Target} {
@@ -106,6 +120,9 @@ func targetEndpoint(s Spec) (netip.Addr, int, bool) {
 		return backendDNSTarget(s)
 	}
 	a, p, ok := parseLiteralEndpoint(s.Target)
+	if isPortForward(s) {
+		a, p, ok = parseBackendEndpoint(s.Target)
+	}
 	if serviceKind(s) == "http" && httpAction(s) == "proxy" {
 		a, p, ok = parseBackendEndpoint(s.Target)
 	}
@@ -116,32 +133,38 @@ func validateNetwork(s Spec) error {
 	if n == nil {
 		return nil
 	}
-	if (s.Kind != "" && s.Kind != "tcp" && s.Kind != "http" && s.Kind != "udp") || n.Mode != "private-v1" || len(n.SourceCIDRs) < 1 || len(n.SourceCIDRs) > 8 {
+	if (s.Kind != "" && s.Kind != "tcp" && s.Kind != "http" && s.Kind != "udp" && s.Kind != "static" && s.Kind != "webdav") || n.Mode != "private-v1" || len(n.SourceCIDRs) < 1 || len(n.SourceCIDRs) > 8 {
 		return fail("network_invalid")
 	}
 	listen, port, ok := literalEndpoint(s.Listen)
 	if !ok || !privateIPv4(listen) {
 		return fail("network_invalid")
 	}
-	target, _, ok := targetEndpoint(s)
-	if !ok || (!privateBackendAddress(target) || serviceKind(s) != "http" && target.Is6()) {
-		return fail("network_invalid")
-	}
-	targetRange, ok := privatePrefix(n.TargetCIDR)
-	if s.Kind == "http" {
-		targetRange, ok = backendPrivatePrefix(n.TargetCIDR)
-	}
-	if n.TargetIPv6CIDR != "" && (s.Kind != "http" || s.BackendDNS == nil || backendFamily(s.BackendDNS) != "dual") {
-		return fail("network_invalid")
-	}
-	if s.BackendDNS != nil && backendFamily(s.BackendDNS) == "dual" {
-		extra, valid := backendPrivatePrefix(n.TargetIPv6CIDR)
-		if !ok || !targetRange.Addr().Is4() || !valid || !extra.Addr().Is6() {
+	if s.Kind == "webdav" || s.Kind == "static" || isHTTPText(s) && validateHTTPText(s) == nil {
+		if s.Target != "" || n.TargetCIDR != "" || n.TargetIPv6CIDR != "" {
 			return fail("network_invalid")
 		}
-	}
-	if !ok || !backendTargetNetwork(s, target) {
-		return fail("network_invalid")
+	} else {
+		target, _, ok := targetEndpoint(s)
+		if !ok || (!privateBackendAddress(target) || serviceKind(s) != "http" && target.Is6()) {
+			return fail("network_invalid")
+		}
+		targetRange, ok := privatePrefix(n.TargetCIDR)
+		if s.Kind == "http" {
+			targetRange, ok = backendPrivatePrefix(n.TargetCIDR)
+		}
+		if n.TargetIPv6CIDR != "" && (s.Kind != "http" || s.BackendDNS == nil || backendFamily(s.BackendDNS) != "dual") {
+			return fail("network_invalid")
+		}
+		if s.BackendDNS != nil && backendFamily(s.BackendDNS) == "dual" {
+			extra, valid := backendPrivatePrefix(n.TargetIPv6CIDR)
+			if !ok || !targetRange.Addr().Is4() || !valid || !extra.Addr().Is6() {
+				return fail("network_invalid")
+			}
+		}
+		if !ok || !backendTargetNetwork(s, target) {
+			return fail("network_invalid")
+		}
 	}
 	seen := map[string]bool{}
 	for _, source := range n.SourceCIDRs {
@@ -152,19 +175,33 @@ func validateNetwork(s Spec) error {
 	}
 	if n.HTTPAuthority != "" {
 		a, p, ok := literalEndpoint(n.HTTPAuthority)
-		if s.Kind != "http" || !ok || p != port || (!privateIPv4(a) && a.String() != "127.0.0.1") {
+		if !isHTTPService(s) || !ok || p != port || (!privateIPv4(a) && a.String() != "127.0.0.1") {
 			return fail("network_invalid")
 		}
 	}
 	return nil
 }
 func validateManagementPort(s Spec, port int) error {
+	if s.BackendPool != nil {
+		for _, v := range backendSpecs(s) {
+			if e := validateManagementPort(v, port); e != nil {
+				return e
+			}
+		}
+		return nil
+	}
 	if !needsManagementGuard(s) {
 		return nil
 	}
-	_, listen, ok := literalEndpoint(s.Listen)
+	listen, ok := managementLiteralEndpoint(s.Listen)
 	if !ok {
 		return fail("network_invalid")
+	}
+	if s.Kind == "webdav" || s.Kind == "static" || isHTTPText(s) && validateHTTPText(s) == nil {
+		if listen == port {
+			return fail("network_management_port_reserved")
+		}
+		return nil
 	}
 	_, target, ok := targetEndpoint(s)
 	if !ok {
@@ -173,7 +210,32 @@ func validateManagementPort(s Spec, port int) error {
 	if listen == port || target == port {
 		return fail("network_management_port_reserved")
 	}
+	if s.Kind == "grpc" && s.GRPC != nil {
+		for _, route := range s.GRPC.ServiceRoutes {
+			_, target, ok := literalEndpoint(route.Target)
+			if !ok {
+				return fail("network_invalid")
+			}
+			if target == port {
+				return fail("network_management_port_reserved")
+			}
+		}
+	}
 	return nil
+}
+
+// Include every approved named gRPC route in the same conservative
+// management-port graph, not just the route's main configured target.
+func managementGuardBackends(s Spec) []Spec {
+	out := backendSpecs(s)
+	if s.Kind == "grpc" && s.GRPC != nil {
+		for _, route := range s.GRPC.ServiceRoutes {
+			member := s
+			member.Target = route.Target
+			out = append(out, member)
+		}
+	}
+	return out
 }
 
 // Match ports conservatively across local IP aliases. Check the resulting whole
@@ -185,20 +247,22 @@ func validatePrivateManagementChains(services []Spec, management int) error {
 			return false
 		}
 		seen[s.Name] = true
-		_, port, ok := targetEndpoint(s)
-		if !ok {
-			return false
-		}
-		if port == management {
-			return true
-		}
-		for _, next := range services {
-			if !next.Enabled || isPassive(next) {
+		for _, member := range managementGuardBackends(s) {
+			_, port, ok := targetEndpoint(member)
+			if !ok {
 				continue
 			}
-			_, listen, ok := literalEndpoint(next.Listen)
-			if ok && listen == port && visit(next, seen) {
+			if port == management {
 				return true
+			}
+			for _, next := range services {
+				if !next.Enabled || isPassive(next) {
+					continue
+				}
+				listen, ok := managementLiteralEndpoint(next.Listen)
+				if ok && listen == port && visit(next, seen) {
+					return true
+				}
 			}
 		}
 		return false
@@ -211,12 +275,18 @@ func validatePrivateManagementChains(services []Spec, management int) error {
 	return nil
 }
 func (g *Gateway) networkOwnerLocked(p Principal, s Spec) error {
+	if e := g.wolConfigurationOwnerLocked(p, s); e != nil {
+		return e
+	}
+	if e := g.backendPoolManagement(s); e != nil {
+		return e
+	}
 	if e := validateNetworkDeployment(s, g.privateNetworkBlocked, g.managementNetwork); e != nil {
 		return e
 	}
-	required := s.Network != nil || s.BackendDNS != nil || requiresBackendIPv6(s)
+	required := s.Network != nil || grpcPrivateScope(s) || hasBackendAuthority(s) || requiresBackendIPv6(s)
 	for _, old := range g.state.Services {
-		if old.Name == s.Name && (old.Network != nil || old.BackendDNS != nil || requiresBackendIPv6(old)) {
+		if old.Name == s.Name && (old.Network != nil || grpcPrivateScope(old) || hasBackendAuthority(old) || requiresBackendIPv6(old)) {
 			required = true
 		}
 	}
@@ -226,6 +296,9 @@ func (g *Gateway) networkOwnerLocked(p Principal, s Spec) error {
 	return nil
 }
 func networkChanged(a, b Spec) bool {
+	if a.BackendPool != nil || b.BackendPool != nil {
+		return !sameBackendPool(a, b) || a.Target != b.Target || a.Listen != b.Listen || serviceKind(a) != serviceKind(b) || !reflect.DeepEqual(a.Network, b.Network) || !backendDNSPolicyEqual(a, b)
+	}
 	if requiresBackendIPv6(a) || requiresBackendIPv6(b) {
 		return a.Target != b.Target || a.Listen != b.Listen || serviceKind(a) != serviceKind(b) || !reflect.DeepEqual(a.Network, b.Network) || !backendDNSPolicyEqual(a, b)
 	}

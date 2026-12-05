@@ -83,7 +83,7 @@ func (g *Gateway) frontendRuleNamesLocked(listen string) ([]string, []string, Sp
 		if s.Listen != listen {
 			continue
 		}
-		if s.Kind != "http" || s.HTTPHost == "" {
+		if !frontendTLSService(s) || s.HTTPHost == "" {
 			return nil, nil, first, fail("frontend_tls_host_required")
 		}
 		host, _, e := net.SplitHostPort(s.HTTPHost)
@@ -147,6 +147,11 @@ func (g *Gateway) frontendTLSProposalSetLocked(p Principal, d FrontendTLSDraft) 
 	}
 	if e != nil {
 		rules = []string{}
+	}
+	for _, service := range g.state.Services {
+		if service.Listen == d.Listen && isGRPCFrontendTLS(service) && (len(d.HTTPHosts)+len(d.RedirectHosts) != 0) {
+			return nil, review, first, fail("frontend_tls_protocol_conflict")
+		}
 	}
 	if d.Enabled {
 		d, e = canonicalFrontendDomainDraft(d, hosts)
@@ -282,7 +287,7 @@ func (g *Gateway) frontendTLSProposalSetLocked(p Principal, d FrontendTLSDraft) 
 		review.PreviousMode = "unbound"
 	}
 	for _, spec := range g.state.Services {
-		if spec.Kind != "http" || spec.Listen != d.Listen {
+		if !frontendTLSService(spec) || spec.Listen != d.Listen {
 			continue
 		}
 		old := "deny"

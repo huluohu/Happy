@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { decodeNativeSMBStatus } from "../src/smb-native-api.ts";
+
+test("native SMB status accepts only explicit disabled or exact signed local read-only metadata", () => {
+  const disabled = {
+    enabled: false,
+    listening: false,
+    readOnly: false,
+    signingRequired: false,
+  };
+  assert.deepEqual(decodeNativeSMBStatus(disabled), disabled);
+  const signed = {
+    enabled: true,
+    listening: true,
+    address: "127.0.0.1:14445",
+    share: "happy",
+    readOnly: true,
+    signingRequired: true,
+  };
+  assert.deepEqual(decodeNativeSMBStatus(signed), signed);
+  const extras = { ...signed, additionalShares: ["team-files", "archive"] };
+  assert.deepEqual(decodeNativeSMBStatus(extras), extras);
+  assert.deepEqual(decodeNativeSMBStatus({ ...signed, listening: false }), {
+    ...signed,
+    listening: false,
+  });
+  for (const rejected of [
+    { ...signed, address: "0.0.0.0:14445" },
+    { ...signed, address: "127.0.0.1:04445" },
+    { ...signed, readOnly: false },
+    { ...signed, signingRequired: false },
+    { ...signed, directory: "/private/shared" },
+    { ...signed, additionalShares: [] },
+    { ...signed, additionalShares: ["team", "team"] },
+    { ...signed, additionalShares: ["happy"] },
+    { ...signed, additionalShares: ["../private"] },
+    { ...signed, additionalShares: ["one", "two", "three", "four"] },
+    { ...disabled, listening: true },
+  ])
+    assert.throws(
+      () => decodeNativeSMBStatus(rejected),
+      /smb_native_unavailable/,
+    );
+});
+
+test("native SMB accepts an exact private bind only with mandatory encryption", () => {
+  const receipt = {
+    enabled: true,
+    listening: true,
+    address: "192.168.57.10:14445",
+    share: "happy",
+    readOnly: true,
+    signingRequired: true,
+    encryptionRequired: true,
+  };
+  assert.deepEqual(decodeNativeSMBStatus(receipt), receipt);
+  for (const rejected of [
+    { ...receipt, encryptionRequired: false },
+    { ...receipt, address: "127.0.0.1:14445" },
+    { ...receipt, address: "192.168.57.999:14445" },
+    { ...receipt, address: "192.168.57.010:14445" },
+    { ...receipt, address: "172.32.0.10:14445" },
+    { ...receipt, address: "8.8.8.8:14445" },
+    { ...receipt, client: "192.168.57.21" },
+  ])
+    assert.throws(
+      () => decodeNativeSMBStatus(rejected),
+      /smb_native_unavailable/,
+    );
+  const unsigned: Record<string, unknown> = { ...receipt };
+  delete unsigned.encryptionRequired;
+  assert.throws(
+    () => decodeNativeSMBStatus(unsigned),
+    /smb_native_unavailable/,
+  );
+});
+
+test("SMB keeps the snapshot read-only and exposes a separate workspace with the same transport restrictions", () => {
+  const row = {
+    enabled: true,
+    listening: true,
+    address: "127.0.0.1:14445",
+    share: "happy",
+    readOnly: true,
+    signingRequired: true,
+    additionalShares: ["archive"],
+    writableWorkspace: "team-files",
+  };
+  assert.deepEqual(decodeNativeSMBStatus(row), row);
+  const encrypted = {
+    ...row,
+    address: "192.168.57.10:14445",
+    encryptionRequired: true,
+  };
+  assert.deepEqual(decodeNativeSMBStatus(encrypted), encrypted);
+  for (const value of [
+    { ...row, writableWorkspace: "archive" },
+    { ...row, writableWorkspace: "happy" },
+    { ...row, writableWorkspace: "../private" },
+    {
+      ...row,
+      writableWorkspace: { name: "team-files", username: "not-public" },
+    },
+    { ...row, address: "192.168.57.10:14445", encryptionRequired: false },
+  ])
+    assert.throws(() => decodeNativeSMBStatus(value), /smb_native_unavailable/);
+});

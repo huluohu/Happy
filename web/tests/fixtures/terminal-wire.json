@@ -1,0 +1,95 @@
+{
+  "receipt": {
+    "operation": "terminal.start",
+    "service": "9c1f76d11f93c68a9d16836af10f063394e1fa7f03fe3932",
+    "planId": "063643d894e56e146ef3f7529f2e24989f10b44297c3961d",
+    "id": "6256471ec295a78ee0e3dff4df755519a920836fb400fb49",
+    "actor": "actor-bdd26feb9e056f59b6036611",
+    "digest": "39781e1a3d8e5e2cbf0ca50ba4cf3fa3ea4829c34f0ce3f581ae7793e51be4e2",
+    "status": "succeeded",
+    "version": 0,
+    "at": "2026-11-17T13:00:51.04891845Z"
+  },
+  "review": {
+    "id": "063643d894e56e146ef3f7529f2e24989f10b44297c3961d",
+    "operation": "terminal.start",
+    "sessionId": "9c1f76d11f93c68a9d16836af10f063394e1fa7f03fe3932",
+    "profile": {
+      "name": "upper",
+      "programSHA256": "38ae5272952eae85558cb902d1b6b3eca5f8106aea901cd9aee3fe2dff1e2b43",
+      "binding": "edbc1ed711806f6b16eecdc1657527be53f953ef6fe42295954902789dfb8661"
+    },
+    "version": 0,
+    "configVersion": 0,
+    "identityVersion": 3,
+    "rows": 24,
+    "cols": 80,
+    "expires": "2026-11-17T13:02:51.044706502Z",
+    "digest": "39781e1a3d8e5e2cbf0ca50ba4cf3fa3ea4829c34f0ce3f581ae7793e51be4e2"
+  },
+  "state": {
+    "forwardingDiagnostics": {},
+    "writeBlocked": false,
+    "snapshots": [],
+    "schema": 31,
+    "version": 0,
+    "appliedVersion": 0,
+    "services": [],
+    "jobs": [
+      {
+        "operation": "terminal.start",
+        "service": "9c1f76d11f93c68a9d16836af10f063394e1fa7f03fe3932",
+        "planId": "063643d894e56e146ef3f7529f2e24989f10b44297c3961d",
+        "id": "6256471ec295a78ee0e3dff4df755519a920836fb400fb49",
+        "actor": "actor-bdd26feb9e056f59b6036611",
+        "digest": "39781e1a3d8e5e2cbf0ca50ba4cf3fa3ea4829c34f0ce3f581ae7793e51be4e2",
+        "status": "succeeded",
+        "version": 0,
+        "at": "2026-11-17T13:00:51.04891845Z"
+      }
+    ],
+    "audit": [],
+    "runtime": {},
+    "fileBrowser": {
+      "available": true,
+      "initialized": false,
+      "blocked": false
+    },
+    "sessionStamp": "fe9f6fddec2b291adc63aa81dd12a34e9b1b09de0c7340bb89919fd45e1d46df",
+    "ownerStamp": "4326a7bcdcefe0479e2bfc6ba2e0c82db2dc6a9395a2af067784ea8cb58a2899",
+    "canWrite": true,
+    "canReadStorageCapacity": true,
+    "identityVersion": 3,
+    "canEditProfile": true,
+    "canManageIcons": true,
+    "canManageSchedules": true,
+    "canManageAccessLog": true,
+    "canManageAccounts": true,
+    "canConfigurePrivateNetwork": true,
+    "canConfigureBackendDNS": true,
+    "privateNetworkBlocked": false
+  },
+  "status": {
+    "available": true,
+    "version": 1,
+    "profiles": [
+      {
+        "name": "upper",
+        "programSHA256": "38ae5272952eae85558cb902d1b6b3eca5f8106aea901cd9aee3fe2dff1e2b43",
+        "binding": "edbc1ed711806f6b16eecdc1657527be53f953ef6fe42295954902789dfb8661"
+      }
+    ],
+    "sessions": [
+      {
+        "id": "9c1f76d11f93c68a9d16836af10f063394e1fa7f03fe3932",
+        "profile": "upper",
+        "programSHA256": "38ae5272952eae85558cb902d1b6b3eca5f8106aea901cd9aee3fe2dff1e2b43",
+        "binding": "edbc1ed711806f6b16eecdc1657527be53f953ef6fe42295954902789dfb8661",
+        "phase": "ready",
+        "runtime": "ready"
+      }
+    ],
+    "remaining": 63,
+    "isolation": "fixed-profile-service-uid-not-os-sandbox"
+  }
+}

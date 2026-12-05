@@ -159,19 +159,29 @@
 .reference-shell .navigation-destination {
   position: relative;
   width: 100%;
-  display: flex;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  text-align: left;
   border: 0;
   padding: 10px 10px 10px 28px;
   min-height: 44px;
   border-radius: 6px;
-  gap: 9px;
+  column-gap: 9px;
+  row-gap: 3px;
   font-size: 13px;
   line-height: 1.45;
   color: var(--text);
 }
-.navigation-destination > span:first-of-type {
-  flex: 1;
+.navigation-destination > .navigation-label {
+  grid-column: 2;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.navigation-destination > .navigation-module {
+  grid-column: 2;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .reference-shell nav button.active {
   background: var(--selected);
@@ -721,6 +731,7 @@
 @media (max-width: 760px) {
   .reference-shell,
   .reference-shell.reference-rail {
+    position: relative;
     display: block;
   }
   .reference-shell .grouped-navigation {
@@ -736,7 +747,7 @@
   }
   .reference-shell .navigation-mobile-trigger {
     display: inline-flex;
-    position: fixed;
+    position: absolute;
     left: 4px;
     top: 2px;
     z-index: 70;
@@ -935,4 +946,81 @@
 .backend-dns-fields {
   display: grid;
   gap: 8px;
+}
+
+/* Visitor rows follow the existing SNI native-row rhythm, without nested cards. */
+.business-auth-row {
+  padding-block: 12px;
+  border-bottom: 1px solid var(--console-divider);
+  min-inline-size: 0;
+}
+.business-auth-row input {
+  inline-size: 100%;
+  box-sizing: border-box;
+}
+
+#business-auth-review-names li {
+  white-space: break-spaces;
+}
+
+/* Restored service inventory: document-owned layout; only evidence scrolls. */
+.service-inventory-filters {
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+  margin-bottom: 20px;
+}
+.service-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.service-search input {
+  min-width: 0;
+  flex: 1;
+}
+.services > li > div {
+  min-width: min(200px, 100%);
+}
+.service-published {
+  min-width: 0;
+  margin: 8px 0;
+}
+.service-published summary {
+  cursor: pointer;
+  color: var(--text);
+  border-radius: 6px;
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+.service-published summary:hover {
+  color: var(--accent);
+}
+.service-published summary:active {
+  background: var(--surface);
+}
+.service-configuration {
+  max-height: 360px;
+  max-width: 100%;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  margin: 12px 0;
+  white-space: pre-wrap;
+}
+@media (max-width: 760px) {
+  .service-inventory-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .service-search {
+    flex-wrap: wrap;
+  }
+}
+
+/* One selected saved-service context, separate from the draft below it. */
+.service-saved-details {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.service-saved-details:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
 }

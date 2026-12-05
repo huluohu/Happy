@@ -1,0 +1,50 @@
+--- a/driver.go
++++ b/driver.go
+@@ -399,3 +399,9 @@
+ 	// that address. Only the address is taken from it, the port still follows ActiveTransferPortNon20.
+ 	ActiveTransferLocalIPResolver ActiveTransferLocalIPResolver
+ }
++
++// MainDriverExtensionPassiveClientWrapper binds passive lifecycle and TLS identity
++// to the exact control session, before TLS wrapping. Local tracked extension.
++type MainDriverExtensionPassiveClientWrapper interface {
++	WrapPassiveListenerForClient(ClientContext, net.Listener) (net.Listener, error)
++}
+--- a/transfer_pasv.go
++++ b/transfer_pasv.go
+@@ -125,7 +125,7 @@
+ 	candidates := getPassivePortCandidates(portMapping)
+ 
+ 	for _, candidate := range candidates {
+-		laddr, errResolve := net.ResolveTCPAddr("tcp", fmt.Sprintf("0.0.0.0:%d", candidate.listenedPort))
++		laddr, errResolve := net.ResolveTCPAddr("tcp", net.JoinHostPort(c.LocalAddr().(*net.TCPAddr).IP.String(), fmt.Sprint(candidate.listenedPort)))
+ 
+ 		if errResolve != nil {
+ 			c.logger.Error("Problem resolving local port", "err", errResolve, "port", candidate.listenedPort)
+@@ -178,7 +178,13 @@
+ 	// A multiplexed reservation comes from a shared listener that was already wrapped
+ 	_, multiplexed := listener.(*passiveReservationListener)
+ 
+-	if wrapper, ok := c.server.driver.(MainDriverExtensionPassiveWrapper); ok && !multiplexed {
++	if wrapper, ok := c.server.driver.(MainDriverExtensionPassiveClientWrapper); ok && !multiplexed {
++		listener, err = wrapper.WrapPassiveListenerForClient(c, listener)
++		if err != nil {
++			return err
++		}
++		toClose = listener
++	} else if wrapper, ok := c.server.driver.(MainDriverExtensionPassiveWrapper); ok && !multiplexed {
+ 		listener, err = wrapper.WrapPassiveListener(listener)
+ 		if err != nil {
+ 			c.logger.Error("Could not wrap passive connection", "err", err)
+@@ -249,7 +255,10 @@
+ 		return c.server.passiveListeners.reserve(controlConnIP, portMapping)
+ 	}
+ 
+-	addr, _ := net.ResolveTCPAddr("tcp", ":0")
++	addr, errAddr := net.ResolveTCPAddr("tcp", net.JoinHostPort(c.LocalAddr().(*net.TCPAddr).IP.String(), "0"))
++	if errAddr != nil {
++		return 0, nil, nil, errAddr
++	}
+ 	var (
+ 		exposedPort int
+ 		tcpListener *net.TCPListener

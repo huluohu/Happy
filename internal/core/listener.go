@@ -7,7 +7,8 @@ import (
 
 // Admission is bounded before a worker/HTTP connection goroutine is created.
 type cappedListener struct {
-	allow func(net.Addr) bool
+	allow  func(net.Addr) bool
+	reject func(string)
 	net.Listener
 	local, global chan struct{}
 }
@@ -25,12 +26,18 @@ func (l *cappedListener) Accept() (net.Conn, error) {
 			return nil, e
 		}
 		if l.allow != nil && !l.allow(c.RemoteAddr()) {
+			if l.reject != nil {
+				l.reject("source_rejected")
+			}
 			c.Close()
 			continue
 		}
 		select {
 		case l.local <- struct{}{}:
 		default:
+			if l.reject != nil {
+				l.reject("local_budget_rejected")
+			}
 			c.Close()
 			continue
 		}
@@ -38,6 +45,9 @@ func (l *cappedListener) Accept() (net.Conn, error) {
 		case l.global <- struct{}{}:
 			return &cappedConn{Conn: c, release: func() { <-l.local; <-l.global }}, nil
 		default:
+			if l.reject != nil {
+				l.reject("global_budget_rejected")
+			}
 			<-l.local
 			c.Close()
 		}

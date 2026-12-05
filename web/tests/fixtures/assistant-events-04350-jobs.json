@@ -1,0 +1,75 @@
+{
+  "source": "04350d899c3f650d856b59c6eee631c18a3c5b89",
+  "jobs": [
+    {
+      "operation": "identity.local_initialize",
+      "planId": "2fc84c1481edd215c0c58387273eec678cd4d4b8da0c927b",
+      "id": "864303d5a1441fa83e3f81d6a86ee3b79839377c1f703d24",
+      "actor": "actor-74e49e88b1eb47281ca94063",
+      "digest": "6647922d530e9ab565efd3f36fac0635cc35fb631461d8b65af81c53a5f4f7b7",
+      "status": "succeeded",
+      "version": 0,
+      "at": "2026-11-18T16:20:23.725360774+08:00"
+    },
+    {
+      "service": "owned-tcp",
+      "planId": "1cdb00e50dbb43b92cdb0c6556a27329003a7944b4084a62",
+      "id": "8091a52d5e1a6b9fe841732f2ce0fd2d9176d8475beb0441",
+      "actor": "actor-cc840efc3c03b265444b4c6e",
+      "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+      "status": "succeeded",
+      "version": 1,
+      "at": "2026-11-18T16:20:23.898249365+08:00"
+    },
+    {
+      "service": "owned-tcp",
+      "planId": "cb3fb360eca6694e734ceb92c95a75f060049a14c99ac966",
+      "id": "f003531aed09a0df679fe2d254eb088ef44b48a6db10689b",
+      "actor": "actor-cc840efc3c03b265444b4c6e",
+      "digest": "0024a16a4f553025bb5a4f6fd465abbfdbc918353a4efe952928c84190750082",
+      "status": "succeeded",
+      "version": 2,
+      "at": "2026-11-18T16:20:24.260806424+08:00"
+    },
+    {
+      "service": "owned-tcp",
+      "planId": "d694dc2ff3e7d2e6caf8d3014c61a97b55257728f65dbdc4",
+      "id": "8a0fafe6a2dd6e372d4c4a9e4a3aa29db34b0ad40bfbb6ba",
+      "actor": "actor-cc840efc3c03b265444b4c6e",
+      "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+      "status": "succeeded",
+      "version": 3,
+      "at": "2026-11-18T16:20:24.273917009+08:00"
+    },
+    {
+      "service": "owned-udp",
+      "planId": "67155e4098836fdc92e4f35de26d008ebcdac058de33a89e",
+      "id": "f8e0a8ba1bf6619f50f944b3023d02ce5dda0dad0c707764",
+      "actor": "actor-cc840efc3c03b265444b4c6e",
+      "digest": "fee14e640a9180faf2119c9ab1a3f1015723f214c0630b42657db2298606c81c",
+      "status": "succeeded",
+      "version": 4,
+      "at": "2026-11-18T16:20:24.653866843+08:00"
+    },
+    {
+      "service": "owned-udp",
+      "planId": "7cafd19add0e0cb69f439b9ac4964e001fa9bcbbc36051d1",
+      "id": "6411f1aab6cf52fcfbe932c8e5d665f7361ef55f618cd25b",
+      "actor": "actor-cc840efc3c03b265444b4c6e",
+      "digest": "e41e0b0607163b7a8e0ce59c4434a086388caf5a26393c7abb671ae496ecae03",
+      "status": "succeeded",
+      "version": 5,
+      "at": "2026-11-18T16:20:25.018956354+08:00"
+    },
+    {
+      "service": "owned-udp",
+      "planId": "3d5dc2613a90c47138103c24af4989e6f4223ec4c2fccf5a",
+      "id": "b887c058b79cd0a96ed53070d5ece7a11a10e4b4a8be364c",
+      "actor": "actor-cc840efc3c03b265444b4c6e",
+      "digest": "fee14e640a9180faf2119c9ab1a3f1015723f214c0630b42657db2298606c81c",
+      "status": "succeeded",
+      "version": 6,
+      "at": "2026-11-18T16:20:25.035581535+08:00"
+    }
+  ]
+}

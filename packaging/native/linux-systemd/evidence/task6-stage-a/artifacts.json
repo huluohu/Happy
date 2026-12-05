@@ -1,0 +1,38 @@
+[
+  {
+    "name": "frozen-cli-linux-amd64.test",
+    "sha256": "864c3cb5501c5cc1a14bcc3fd7a5653448895145444aad31b57fda922eeba1e5",
+    "size": 8489038,
+    "scope": "compile-only; not executed"
+  },
+  {
+    "name": "frozen-cli-linux-arm64.test",
+    "sha256": "778973ecfe976429166500c1aecad1de6615074eb7cc04002eff846cbbf6d097",
+    "size": 7830698,
+    "scope": "compile-only; not executed"
+  },
+  {
+    "name": "frozen-happy-native-linux-amd64",
+    "sha256": "097ed62a0a74b8c87b1d1956c0635fcff9434224812c1b0523d34b7df43be37c",
+    "size": 5214368,
+    "scope": "compile-only; not executed"
+  },
+  {
+    "name": "frozen-happy-native-linux-arm64",
+    "sha256": "673c6007819e6b94a9164be0df30238778a10ce3f3e53e4ae4e3ea4330c10d7e",
+    "size": 4849824,
+    "scope": "compile-only; not executed"
+  },
+  {
+    "name": "frozen-native-linux-amd64.test",
+    "sha256": "fb0b4ede4d5e5fac40e73bc0761c2651363668d8314ddd2987d5eed304e0eeb8",
+    "size": 9610321,
+    "scope": "compile-only; not executed"
+  },
+  {
+    "name": "frozen-native-linux-arm64.test",
+    "sha256": "84a1ae43fbf531848a3cc8cf3b98e25470163f2aae0152d410b415be0c5f8319",
+    "size": 8876965,
+    "scope": "compile-only; not executed"
+  }
+]

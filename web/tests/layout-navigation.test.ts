@@ -20,6 +20,24 @@ test("reference navigation covers seven groups and every module once", () => {
     destinations.length,
   );
 });
+test("file browser is represented as partial implementation", () => {
+  const files = destinations.filter(
+    (destination) => destination.id === "files",
+  );
+  assert.equal(files.length, 1);
+  assert.equal(files[0]?.module, "M25");
+  assert.equal(files[0]?.status, "partial");
+});
+test("storage has exactly one M12 destination with partial implementation", () => {
+  const storage = destinations.filter(
+    (destination) =>
+      destination.id === "storage" || destination.module === "M12",
+  );
+  assert.equal(storage.length, 1);
+  assert.equal(storage[0]?.id, "storage");
+  assert.equal(storage[0]?.module, "M12");
+  assert.equal(storage[0]?.status, "partial");
+});
 test("navigation persists only allowlisted presentation state", () => {
   assert.deepEqual(
     readNavigation(
@@ -45,4 +63,47 @@ test("list paging clamps after a smaller dataset and stays bounded", () => {
     end: 0,
     total: 0,
   });
+});
+
+test("10000 retained jobs have exact terminal page bounds without mutating append order", () => {
+  const source = Array.from({ length: 10000 }, (_, index) => ({
+    id: `job-${String(index).padStart(8, "0")}-authorized`,
+  }));
+  const originalOrder = source.map((job) => job.id);
+  const reversed = [...source].reverse();
+  const terminal = pageSlice(reversed, 500, 20);
+  assert.equal(terminal.start, 9981);
+  assert.equal(terminal.end, 10000);
+  assert.equal(terminal.total, 10000);
+  assert.equal(terminal.page, 500);
+  assert.equal(terminal.pages, 500);
+  assert.equal(
+    terminal.page === terminal.pages,
+    true,
+    "native next disabled condition; this is not a mounted-button assertion",
+  );
+  assert.equal(terminal.rows.length, 20);
+  assert.deepEqual(terminal.rows, source.slice(0, 20).reverse());
+  assert.equal(terminal.rows.at(-1)!.id, source[0]!.id);
+  assert.deepEqual(pageSlice(reversed, 501, 20), terminal);
+  assert.deepEqual(
+    source.map((job) => job.id),
+    originalOrder,
+  );
+});
+test("owner-only management destinations are hidden without confusing self-service passkeys", async () => {
+  const m = await import("../src/navigation-model.ts");
+  for (const id of [
+    "auth",
+    "dlna",
+    "webdav",
+    "rclone",
+    "ftp",
+    "terminal",
+    "identity",
+    "docker",
+  ])
+    assert.equal(m.ownerManagementDestination(id), true);
+  for (const id of ["passkey", "profile", "sessions", "overview"])
+    assert.equal(m.ownerManagementDestination(id), false);
 });

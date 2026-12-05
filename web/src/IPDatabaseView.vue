@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  reactive,
+  ref,
+  watch,
+} from "vue";
 import {
   api,
   APIError,
@@ -13,12 +21,22 @@ import {
 import { messages, type MessageKey } from "./locales";
 import type { Locale } from "./preferences";
 import { resolveOutcome } from "./outcome";
-import { IPDBReadEpoch, IPDBPreviewGate } from "./ipdb-model";
+import {
+  IPDBReadEpoch,
+  IPDBPreviewGate,
+  comparisonIPDBAddress,
+  comparisonIPDBInputs,
+} from "./ipdb-model";
 import { ipdbHistory } from "./ipdb-history";
 import ConfigurationReview from "./ConfigurationReview.vue";
 import { pageSlice } from "./navigation-model";
 import NavigationIcon from "./NavigationIcon.vue";
-const props = defineProps<{ state: State; locale: Locale; blocked: boolean }>();
+const props = defineProps<{
+  state: State;
+  locale: Locale;
+  blocked: boolean;
+  active: boolean;
+}>();
 const emit = defineEmits<{
   refresh: [];
   unauthorized: [];
@@ -56,14 +74,51 @@ const file = ref<File | null>(null),
   error = ref(""),
   notice = ref(""),
   uncertain = ref("");
-const query = reactive({ name: "", address: "" });
+const query = reactive({
+  name: "",
+  address: "",
+  compare: false,
+  addresses: "",
+});
 const priorityDraft = reactive<Record<string, number>>({});
 const restoreDraft = reactive({ name: "", version: "" });
 const history = computed(() => ipdbHistory(props.state, restoreDraft.name));
 const previewEpoch = new IPDBPreviewGate();
-const result = ref<IPDBResolution | null>(null),
+const importEpoch = new IPDBReadEpoch();
+const approvalFocusScope = new IPDBReadEpoch();
+let focusEpoch = 0;
+let approvalFocus: {
+  planId: string;
+  launcher: string;
+  target: HTMLElement;
+  scope: number;
+} | null = null;
+function focusChanged(event: FocusEvent) {
+  if (event.target !== document.body) focusEpoch++;
+}
+watch(
+  [
+    draft,
+    file,
+    () => props.active,
+    () => props.state.version,
+    () => props.state.identityVersion,
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
+    () => props.state.canWrite,
+    () => props.state.writeBlocked,
+  ],
+  () => {
+    importEpoch.invalidate();
+    approvalFocusScope.invalidate();
+    approvalFocus = null;
+  },
+  { deep: true, flush: "sync" },
+);
+const results = ref<IPDBResolution[]>([]),
   queryBusy = ref(false);
 const epoch = new IPDBReadEpoch();
+let lookupRequest: AbortController | null = null;
 let alive = true,
   key = "",
   reader: FileReader | null = null;
@@ -91,20 +146,43 @@ watch(
   },
   { deep: true },
 );
+function invalidateLookup() {
+  epoch.invalidate();
+  lookupRequest?.abort();
+  lookupRequest = null;
+  results.value = [];
+  queryBusy.value = false;
+}
 watch(
   query,
   () => {
-    epoch.invalidate();
-    result.value = null;
-    queryBusy.value = false;
+    invalidateLookup();
+    if (
+      error.value === "ipdb_compare_invalid" ||
+      error.value === "ipdb_compare_stale"
+    )
+      error.value = "";
   },
-  { deep: true },
+  { deep: true, flush: "sync" },
 );
-watch([() => props.state.version, () => props.state.identityVersion], () => {
-  epoch.invalidate();
-  result.value = null;
-  queryBusy.value = false;
-});
+watch(
+  () => props.blocked,
+  (blocked) => {
+    if (blocked && query.compare) invalidateLookup();
+  },
+  { flush: "sync" },
+);
+watch(
+  [
+    () => props.active,
+    () => props.state.version,
+    () => props.state.identityVersion,
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
+  ],
+  invalidateLookup,
+  { flush: "sync" },
+);
 watch(
   () => props.state.jobs,
   () => {
@@ -143,12 +221,20 @@ function selectFile(event: Event) {
 }
 function readFile(selected: File): Promise<string> {
   return new Promise((resolve, reject) => {
-    reader = new FileReader();
-    reader.onerror = reader.onabort = () =>
+    const currentReader = new FileReader();
+    reader = currentReader;
+    const release = () => {
+      if (reader === currentReader) reader = null;
+    };
+    currentReader.onerror = currentReader.onabort = () => {
+      release();
       reject(new APIError("ipdb_request_failed"));
-    reader.onload = () =>
-      resolve(String(reader?.result ?? "").split(",")[1] ?? "");
-    reader.readAsDataURL(selected);
+    };
+    currentReader.onload = () => {
+      release();
+      resolve(String(currentReader.result ?? "").split(",")[1] ?? "");
+    };
+    currentReader.readAsDataURL(selected);
   });
 }
 const importTried = ref(false),
@@ -174,8 +260,13 @@ const validFile = computed(
     file.value.size >= 524544 &&
     file.value.size <= 16 * 1024 * 1024,
 );
-async function prepare(spec?: Spec, restore = false) {
+async function prepare(
+  spec?: Spec,
+  restore = false,
+  launcher = restore ? "ipdb-restore-preview" : "ipdb-import-preview",
+) {
   if (
+    !props.active ||
     props.blocked ||
     busy.value ||
     uncertain.value ||
@@ -216,6 +307,13 @@ async function prepare(spec?: Spec, restore = false) {
     return;
   }
   const generation = previewEpoch.begin(props.state.version);
+  const focusScope = approvalFocusScope.begin();
+  const target = document.getElementById(launcher);
+  const importTicket = !spec && !restore ? importEpoch.begin() : null;
+  const current = () =>
+    alive &&
+    previewEpoch.accepts(generation, props.state.version) &&
+    (importTicket === null || importEpoch.accepts(importTicket));
   busy.value = true;
   try {
     if (
@@ -225,30 +323,35 @@ async function prepare(spec?: Spec, restore = false) {
     ) {
       throw new APIError("ipdb_history_missing");
     }
-    const prepared = restore
-      ? await api<Plan>("ipdb/restore-preview", {
-          name: restoreDraft.name,
-          version: Number(restoreDraft.version),
-        })
-      : spec
-        ? await api<Plan>("preview", spec)
-        : await api<Plan>("ipdb/preview", {
-            ...draft,
-            data: await readFile(file.value!),
-          });
-    if (
-      !alive ||
-      !previewEpoch.accepts(generation, props.state.version) ||
-      prepared.version !== props.state.version
-    )
-      return;
+    let prepared: Plan;
+    if (restore) {
+      prepared = await api<Plan>("ipdb/restore-preview", {
+        name: restoreDraft.name,
+        version: Number(restoreDraft.version),
+      });
+    } else if (spec) {
+      prepared = await api<Plan>("preview", spec);
+    } else {
+      const selectedFile = file.value!;
+      const submittedDraft = { ...draft };
+      const data = await readFile(selectedFile);
+      // Reading the browser file is asynchronous. Do not submit it from a
+      // previous selection, route, configuration or authenticated owner.
+      // props.blocked is not rechecked here: our own pending state sets it.
+      if (!current()) return;
+      prepared = await api<Plan>("ipdb/preview", { ...submittedDraft, data });
+    }
+    if (!current() || prepared.version !== props.state.version) return;
+    approvalFocus =
+      target && approvalFocusScope.accepts(focusScope)
+        ? { planId: prepared.id, launcher, target, scope: focusScope }
+        : null;
     plan.value = prepared;
     key = crypto.randomUUID();
     await nextTick();
     document.getElementById("ipdb-review")?.focus();
   } catch (e) {
-    if (alive && previewEpoch.accepts(generation, props.state.version))
-      report(e);
+    if (current()) report(e);
   } finally {
     if (alive) busy.value = false;
   }
@@ -301,52 +404,140 @@ async function cancel() {
     busy.value
   )
     return;
+  const reviewed = plan.value;
+  const id = reviewed.id;
+  const launch = approvalFocus?.planId === id ? approvalFocus : null;
+  const leased = !!document
+    .getElementById("ipdb-review")
+    ?.contains(document.activeElement);
+  const focus = focusEpoch;
+  let closed = false;
   busy.value = true;
   try {
-    await api("cancel", { planId: plan.value.id });
-    if (alive) plan.value = null;
+    await api("cancel", { planId: id });
+    if (alive) {
+      closed = plan.value === reviewed;
+      plan.value = null;
+      approvalFocus = null;
+    }
   } catch (e) {
     if (alive) report(e);
   } finally {
     if (alive) busy.value = false;
   }
+  if (!closed || !launch || !leased) return;
+  await nextTick();
+  const target = document.getElementById(launch.launcher);
+  if (
+    alive &&
+    props.active &&
+    !plan.value &&
+    approvalFocusScope.accepts(launch.scope) &&
+    focus === focusEpoch &&
+    document.activeElement === document.body &&
+    target === launch.target &&
+    target.isConnected &&
+    !(target as HTMLButtonElement).disabled &&
+    !target.matches?.(":disabled")
+  )
+    target.focus();
 }
 async function lookup() {
+  if (
+    !props.active ||
+    queryBusy.value ||
+    busy.value ||
+    props.blocked ||
+    uncertain.value
+  )
+    return;
   queryTried.value = true;
-  if (!query.name || !query.address) {
-    epoch.invalidate();
-    result.value = null;
-    error.value = "ipdb_address";
+  const compare = query.compare;
+  const addresses = compare
+    ? comparisonIPDBInputs(query.addresses)
+    : query.address
+      ? [query.address]
+      : null;
+  const selected =
+    !!query.name &&
+    (!compare ||
+      query.name === "@priority" ||
+      databases.value.some((db) => db.name === query.name));
+  if (!selected || !addresses) {
+    invalidateLookup();
+    error.value = selected && compare ? "ipdb_compare_invalid" : "ipdb_address";
     await nextTick();
     document
-      .getElementById(!query.name ? "ipdb-query-name" : "ipdb-address")
+      .getElementById(
+        !selected
+          ? "ipdb-query-name"
+          : compare
+            ? "ipdb-compare-addresses"
+            : "ipdb-address",
+      )
       ?.focus();
     return;
   }
   const generation = epoch.begin();
+  const controller = new AbortController();
+  lookupRequest = controller;
+  const { name } = query;
+  const version = props.state.version;
+  const current = () => alive && props.active && epoch.accepts(generation);
   queryBusy.value = true;
-  result.value = null;
+  results.value = [];
   error.value = "";
   try {
-    const found =
-      query.name === "@priority"
-        ? await api<IPDBResolution>("ipdb/resolve", { address: query.address })
-        : await api<IPDBLookup>("ipdb/query", { ...query });
-    if (alive && epoch.accepts(generation))
-      result.value =
+    const resolved: IPDBResolution[] = [];
+    for (const address of addresses) {
+      if (!current()) return;
+      const found =
+        name === "@priority"
+          ? await api<IPDBResolution>(
+              "ipdb/resolve",
+              { address },
+              controller.signal,
+            )
+          : await api<IPDBLookup>(
+              "ipdb/query",
+              { name, address },
+              controller.signal,
+            );
+      if (!current()) return;
+      const row =
         "steps" in found
           ? found
           : { ...found, matched: found.region !== "", steps: [] };
+      if (
+        compare &&
+        (row.version !== version ||
+          comparisonIPDBAddress(row.address) !== address ||
+          (name !== "@priority" && row.name !== name) ||
+          !Array.isArray(row.steps) ||
+          row.steps.length > 4)
+      ) {
+        error.value = "ipdb_compare_stale";
+        return;
+      }
+      resolved.push(row);
+    }
+    if (current()) results.value = resolved;
   } catch (e) {
-    if (alive && epoch.accepts(generation)) report(e);
+    if (current()) report(e);
   } finally {
-    if (alive && epoch.accepts(generation)) queryBusy.value = false;
+    if (current()) {
+      lookupRequest = null;
+      queryBusy.value = false;
+    }
   }
 }
+onMounted(() => document.addEventListener("focusin", focusChanged));
 onUnmounted(() => {
   alive = false;
+  approvalFocus = null;
+  document.removeEventListener("focusin", focusChanged);
   previewEpoch.invalidate();
-  epoch.invalidate();
+  invalidateLookup();
   reader?.abort();
 });
 </script>
@@ -405,7 +596,7 @@ onUnmounted(() => {
               </option>
             </select>
           </div>
-          <div>
+          <div v-if="!query.compare">
             <label for="ipdb-address">{{ t("ipdbAddress") }}</label
             ><input
               id="ipdb-address"
@@ -423,7 +614,36 @@ onUnmounted(() => {
               autocomplete="off"
             />
           </div>
+          <div v-else>
+            <label for="ipdb-compare-addresses">{{
+              t("ipdbCompareAddresses")
+            }}</label>
+            <textarea
+              id="ipdb-compare-addresses"
+              v-model="query.addresses"
+              class="resize-none"
+              rows="4"
+              maxlength="261"
+              spellcheck="false"
+              autocomplete="off"
+              :aria-invalid="error === 'ipdb_compare_invalid'"
+              :aria-describedby="
+                error ? 'ipdb-compare-help ipdb-error' : 'ipdb-compare-help'
+              "
+            />
+            <p id="ipdb-compare-help" class="muted">
+              {{ t("ipdbCompareHelp") }}
+            </p>
+          </div>
         </div>
+        <button
+          id="ipdb-compare-toggle"
+          type="button"
+          :aria-pressed="query.compare"
+          @click="query.compare = !query.compare"
+        >
+          {{ t("ipdbCompare") }}
+        </button>
         <button
           :disabled="
             queryBusy || busy || blocked || !!uncertain || !databases.length
@@ -452,7 +672,12 @@ onUnmounted(() => {
           <NavigationIcon name="close" />
         </button>
       </div>
-      <div v-if="result" class="feedback" role="status">
+      <div
+        v-for="result in results"
+        :key="result.address"
+        class="feedback"
+        role="status"
+      >
         <strong>{{ result.region || t("ipdbNotFound") }}</strong>
         <p>
           <code>{{ result.address }}</code> · {{ t("version") }}
@@ -556,6 +781,7 @@ onUnmounted(() => {
               </td>
               <td class="inventory-actions">
                 <button
+                  :id="'ipdb-order-preview-' + s.name"
                   :disabled="
                     blocked ||
                     busy ||
@@ -564,16 +790,21 @@ onUnmounted(() => {
                     state.canWrite !== true
                   "
                   @click="
-                    prepare({
-                      ...s,
-                      ipdbPriority:
-                        priorityDraft[s.name] ?? s.ipdbPriority ?? 0,
-                    })
+                    prepare(
+                      {
+                        ...s,
+                        ipdbPriority:
+                          priorityDraft[s.name] ?? s.ipdbPriority ?? 0,
+                      },
+                      false,
+                      'ipdb-order-preview-' + s.name,
+                    )
                   "
                 >
                   {{ t("ipdbOrderPreview") }}
                 </button>
                 <button
+                  :id="'ipdb-enable-preview-' + s.name"
                   :disabled="
                     blocked ||
                     busy ||
@@ -581,7 +812,13 @@ onUnmounted(() => {
                     state.writeBlocked ||
                     state.canWrite !== true
                   "
-                  @click="prepare({ ...s, enabled: !s.enabled })"
+                  @click="
+                    prepare(
+                      { ...s, enabled: !s.enabled },
+                      false,
+                      'ipdb-enable-preview-' + s.name,
+                    )
+                  "
                 >
                   {{ s.enabled ? t("ipdbDisable") : t("ipdbEnable") }}
                 </button>
@@ -683,7 +920,7 @@ onUnmounted(() => {
             autocomplete="off"
           />
           <p class="caption">{{ t("ipdbDeclaration") }}</p>
-          <button class="primary">
+          <button id="ipdb-import-preview" class="primary">
             {{ busy ? t("pending") : t("preview") }}
           </button>
         </fieldset>
@@ -732,6 +969,7 @@ onUnmounted(() => {
             {{ t("ipdbHistoryEmpty") }}
           </p>
           <button
+            id="ipdb-restore-preview"
             class="primary"
             :disabled="!restoreDraft.name || !restoreDraft.version"
           >

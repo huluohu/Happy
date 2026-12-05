@@ -1,0 +1,1956 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- Mounted Vue host and adversarial synthetic wire fixtures. */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { proxyRefs } from "vue";
+import { harness, flush, click, set } from "./auth-static-harness.ts";
+import { MutationRegistry } from "../src/mutation-registry.ts";
+import { FileBrowserController } from "../src/file-browser-model.ts";
+import { messages } from "../src/locales.ts";
+import { locales, themes } from "../src/preferences.ts";
+import corpus from "./fixtures/file-browser-contracts.json" with { type: "json" };
+const shared: any = await import("../src/api.ts");
+const mainState = () => ({
+  schema: 18,
+  version: 37,
+  appliedVersion: 31,
+  identityVersion: 7,
+  sessionStamp: "a".repeat(64),
+  ownerStamp: "b".repeat(64),
+  canWrite: true,
+  canManageAccounts: true,
+  canManageIcons: true,
+  writeBlocked: false,
+  snapshots: [],
+  services: [],
+  jobs: [],
+  audit: [],
+  runtime: {},
+  fileBrowser: { available: true, initialized: false, blocked: false },
+});
+const initPlan = () => ({
+  id: "6".repeat(48),
+  operation: "files.initialize",
+  version: 37,
+  identityVersion: 7,
+  storeId: "fs-" + "3".repeat(32),
+  schemaFloor: 19,
+  expiresAt: new Date(Date.now() + 90000).toISOString(),
+  digest: "7".repeat(64),
+});
+const initJob = (patch = {}) => ({
+  id: "8".repeat(48),
+  planId: initPlan().id,
+  actor: "synthetic-owner",
+  operation: "files.initialize",
+  digest: initPlan().digest,
+  version: 37,
+  status: "succeeded",
+  at: "2026-11-09T20:00:00Z",
+  ...patch,
+});
+const filePlan = () => ({
+  ...structuredClone(corpus.digests[0]!.plan),
+  expiresAt: new Date(Date.now() + 90000).toISOString(),
+});
+const snapshot = () => ({
+  schema: 1,
+  storeId: filePlan().storeId,
+  version: 0,
+  blocked: false,
+  observation: "current",
+  items: [],
+  stages: [],
+  receipts: [],
+  limits: {
+    fileBytes: 16777216,
+    ownerFiles: 64,
+    payloadBytes: 130023424,
+    ownerReceipts: 256,
+  },
+});
+function deferred<T = any>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: any) => void;
+  const promise = new Promise<T>((a, b) => {
+    resolve = a;
+    reject = b;
+  });
+  return { promise, resolve, reject };
+}
+function setup(
+  t: any,
+  override?: (path: string, body: any, init: RequestInit) => any,
+  components: string[] = [],
+) {
+  const current: any = mainState(),
+    calls: any[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const path = String(url),
+      body = typeof init.body === "string" ? JSON.parse(init.body) : init.body;
+    calls.push({ path, body, signal: init.signal, headers: init.headers });
+    let value = override?.(path, body, init);
+    if (value !== undefined) value = await value;
+    else if (path === "/api/auth/mode") value = { kind: "local-account" };
+    else if (path === "/api/state") value = structuredClone(current);
+    else if (path === "/api/files/initialize/preview") value = initPlan();
+    else if (
+      path === "/api/files/initialize/execute" ||
+      path === "/api/files/initialize/receipt"
+    )
+      value = initJob();
+    else if (path.endsWith("/cancel")) value = { cancelled: true };
+    else if (path === "/api/files") value = snapshot();
+    else value = {};
+    return value instanceof Response
+      ? value
+      : new Response(JSON.stringify(value), {
+          headers: { "Content-Type": "application/json" },
+        });
+  };
+  const h = harness(shared.api, undefined, {
+    components: ["./FileBrowserView.vue", ...components],
+    routes: ["files", "icons", "wol", "schedule"],
+    accountActions: ["profile", "sessions", "accounts", "preferences"],
+    api: {
+      ...shared,
+      authenticationTransaction: (f: any, current?: any) =>
+        !current || current() ? f() : undefined,
+    },
+  });
+  const mounted = h.mount("App.vue");
+  t.after(() => {
+    try {
+      mounted.app.unmount();
+    } finally {
+      globalThis.fetch = original;
+      shared.setExpectedSession("");
+    }
+  });
+  function find(v: any, file: string): any {
+    if (!v) return null;
+    if (v.component?.type === h.component(file)) return v.component;
+    if (v.component) {
+      const found = find(v.component.subTree, file);
+      if (found) return found;
+    }
+    for (const child of Array.isArray(v.children) ? v.children : []) {
+      const found = find(child, file);
+      if (found) return found;
+    }
+    return null;
+  }
+  const componentView = (file: string) => {
+    const instance = find(mounted.app._instance!.subTree, file);
+    assert.ok(instance, "App mounts actual FileBrowserView");
+    return {
+      vm: proxyRefs(instance.exposed ?? {}) as any,
+      props: instance.props,
+      emit: instance.emit,
+    };
+  };
+  const file = () => componentView("FileBrowserView.vue");
+  const button = (label: string) => {
+    const n = h
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          (n.text === label || n.children.some((c) => c.text === label)),
+      );
+    assert.ok(n, label);
+    return n;
+  };
+  return {
+    ...h,
+    get focused() {
+      return h.focused;
+    },
+    calls,
+    current,
+    file,
+    componentView,
+    button,
+    refresh: async () => {
+      await click(button(messages["zh-Hans"].refresh));
+      await flush();
+    },
+    login: async () => {
+      if (!h.nodes().some((n) => n.props.id === "login-username"))
+        await click(h.id("nav-overview"));
+      await set(h.id("login-username"), "owner");
+      await set(h.id("login-password"), "fixture-only");
+      const form = h.nodes().find((n) => n.type === "form" && n.props.onSubmit);
+      assert.ok(form);
+      await form.props.onSubmit({ preventDefault() {} });
+      await flush();
+    },
+  };
+}
+
+test("literal absolute files injection preserves the shared whitelist, session headers and abort", async (t) => {
+  assert.equal(
+    typeof shared.fileManagementRequest,
+    "function",
+    "canonical API wrapper exists",
+  );
+  const original = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = original;
+    shared.setExpectedSession("");
+  });
+  const calls: any[] = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify(snapshot()), {
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  shared.setExpectedSession("a".repeat(64));
+  await shared.fileManagementRequest("/api/files");
+  assert.equal(calls[0].url, "/api/files");
+  assert.equal(calls[0].init.headers["X-Happy-Session"], "a".repeat(64));
+  for (const path of [
+    "files",
+    "/API/files",
+    "//api/files",
+    "https://management.test/api/files",
+    "/api/%66iles",
+    "/api/files/../state",
+    "/api/state",
+    "/api/files?x=1",
+    "/api/files/",
+  ])
+    await assert.rejects(
+      () => shared.fileManagementRequest(path),
+      undefined,
+      path,
+    );
+  assert.equal(calls.length, 1);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(() =>
+    shared.fileManagementRequest("/api/files", undefined, controller.signal),
+  );
+  assert.equal(calls.length, 1);
+});
+
+test("registry typed file receipts cannot be reconciled by a same-ID generic core Job", () => {
+  const r = new MutationRegistry();
+  (r.receipt as any)("files", initPlan().id, "file");
+  r.state("files", true, true, false);
+  r.signedOut();
+  assert.equal(r.unknown, true);
+  assert.equal(
+    r.reconcile([{ planId: initPlan().id, status: "succeeded" }]),
+    "",
+  );
+  assert.equal(r.unknown, true);
+  assert.equal(r.modules.files!.receipt, initPlan().id);
+  r.receipt("certificate", "other");
+  r.reconcile([{ planId: "other", status: "succeeded" }]);
+  assert.equal(r.unknown, true);
+  r.receipt("files", "");
+  r.state("files", false, false, false);
+  assert.equal(r.unknown, false);
+});
+
+test("mounted App passes canonical locale, main version and exact authenticated capability", async (t) => {
+  const h = setup(t);
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file();
+  assert.equal(f.props.active, true);
+  assert.equal(f.props.mainVersion, 37);
+  assert.equal(f.props.locale, "zh-Hans");
+  assert.equal(f.props.canManage, true);
+  assert.equal(f.props.initialized, false);
+  await click(h.id("file-initialize"));
+  assert.deepEqual(
+    h.calls.find((c) => c.path.endsWith("initialize/preview")).body,
+    { version: 37 },
+  );
+  const id = f.vm.c.initPlan.id;
+  for (const locale of locales)
+    for (const theme of themes) {
+      await set(h.id("top-locale"), locale);
+      await set(h.id("top-theme"), theme);
+      assert.equal(f.vm.c.initPlan.id, id);
+      assert.equal(f.props.locale, locale);
+    }
+  assert.equal(
+    h.calls.filter((c) => c.path.endsWith("initialize/preview")).length,
+    1,
+  );
+  await set(h.id("top-locale"), "zh-Hans");
+  h.current.version = 38;
+  await h.refresh();
+  assert.equal(f.vm.c.initPlan, null);
+  for (const bad of [
+    undefined,
+    null,
+    {},
+    { available: true, initialized: false, blocked: "false" },
+    { available: true, initialized: false, blocked: false, extra: true },
+  ]) {
+    h.current.fileBrowser = bad;
+    await h.refresh();
+    assert.equal(f.props.canManage, false);
+    assert.equal(f.props.externallyBlocked, true);
+  }
+});
+
+test("owner-keyed detached initializer recovery retains original V across logout, other owner and main advances", async (t) => {
+  const h = setup(t, (path) =>
+    path.endsWith("initialize/execute")
+      ? Promise.reject(Error("lost"))
+      : undefined,
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  const first = h.file();
+  await click(h.id("file-initialize"));
+  await first.vm.c.initializeApprove();
+  await flush();
+  assert.equal(first.vm.c.unknown, true);
+  const originalReference = first.vm.c.recovery;
+  const recovery = JSON.parse(JSON.stringify(originalReference));
+  assert.deepEqual(Object.keys(recovery).sort(), [
+    "digest",
+    "jobId",
+    "kind",
+    "planId",
+    "version",
+  ]);
+  h.current.version = 51;
+  h.current.jobs = [initJob()];
+  await h.refresh();
+  assert.equal(first.vm.c.recovery.version, 37);
+  assert.equal(first.vm.c.unknown, true);
+  await click(h.id("account-signout"));
+  assert.equal(first.vm.c.selected, null);
+  assert.equal(first.vm.c.snapshot, null);
+  originalReference.version = 99; // Even the old controller's actual object cannot mutate owner RAM.
+  h.current.sessionStamp = "c".repeat(64);
+  h.current.ownerStamp = "d".repeat(64);
+  await h.login();
+  assert.equal(h.file().vm.c.recovery, null);
+  assert.equal(h.file().vm.c.selected, null);
+  first.emit("state", {
+    pending: false,
+    unknown: false,
+    awaiting: false,
+    dirty: false,
+    recovery: null,
+  });
+  await flush();
+  await click(h.id("account-signout"));
+  h.current.sessionStamp = "e".repeat(64);
+  h.current.ownerStamp = "b".repeat(64);
+  await h.login();
+  const restored = h.file();
+  assert.equal(restored.vm.c.recovery.version, 37);
+  assert.equal(restored.vm.c.initPlan, null);
+  assert.equal(restored.vm.c.plan, null);
+  await restored.vm.c.initializeApprove();
+  assert.equal(
+    h.calls.filter((c) => c.path.endsWith("initialize/execute")).length,
+    1,
+  );
+  await restored.vm.c.initializeCheckReceipt();
+  await flush();
+  assert.equal(restored.vm.c.recovery, null);
+  assert.equal(
+    h.calls.filter((c) => c.path.endsWith("initialize/receipt")).length,
+    1,
+  );
+  assert.equal(restored.props.mainVersion, 51);
+});
+
+test("mounted shared navigation asks existing inline discard and does not treat dirty=false as confirmation", async (t) => {
+  const h = setup(t);
+  h.current.schema = 19;
+  h.current.fileBrowser.initialized = true;
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file();
+  f.vm.name = "unuploaded.txt";
+  f.vm.c.select(new File([], "unuploaded.txt"), "unuploaded.txt");
+  await flush();
+  h.id("nav-settings").focus();
+  await click(h.id("nav-settings"));
+  assert.equal(f.props.active, true);
+  assert.equal(h.focused, "file-discard-keep");
+  h.id("file-discard-confirm");
+  f.emit("dirty", false);
+  await flush();
+  assert.equal(f.props.active, true);
+  await click(h.id("file-discard-keep"));
+  assert.equal(f.vm.c.name, "unuploaded.txt");
+  assert.equal(f.props.active, true);
+  await click(h.id("nav-settings"));
+  await click(h.id("file-discard-confirm"));
+  assert.equal(f.props.active, false);
+  assert.equal(f.vm.c.selected, null);
+  await click(h.id("nav-files"));
+  assert.equal(f.props.active, true);
+  assert.equal(f.vm.c.name, "");
+});
+
+test("route hide cancels staged work and drops uploaded bytes while true unuploaded drafts survive", async () => {
+  const calls: string[] = [];
+  const c = new FileBrowserController(
+    {
+      json: async <T>(p: string) => {
+        calls.push(p);
+        return { cancelled: true } as T;
+      },
+      upload: async () => {
+        throw Error("unused");
+      },
+      download: async () => new Blob(),
+    },
+    () => {},
+  );
+  c.setAuthority("a".repeat(64), 7);
+  c.configure(true, true, false);
+  const f = new File([], "draft.txt");
+  c.select(f, "draft.txt");
+  c.setActive(false);
+  assert.equal(c.selected, f);
+  c.setActive(true);
+  c.stageRecord = {
+    id: filePlan().stageId!,
+    name: "draft.txt",
+    bytes: 0,
+    sha256: filePlan().after.sha256,
+    status: "ready",
+    expiresAt: filePlan().expiresAt,
+  };
+  c.setActive(false);
+  assert.equal(c.selected, null);
+  assert.equal(c.name, "");
+  assert.equal(c.stageRecord, null);
+  assert.ok(calls.includes("/api/files/stages/cancel"));
+  c.dispose();
+});
+
+test("mounted identity and display-name refresh keep owner recovery but never execution authority", async (t) => {
+  let receipt = initJob({ version: 38 });
+  const h = setup(t, (path) =>
+    path.endsWith("initialize/execute")
+      ? Promise.reject(Error("lost"))
+      : path.endsWith("initialize/receipt")
+        ? receipt
+        : undefined,
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file();
+  await click(h.id("file-initialize"));
+  await f.vm.c.initializeApprove();
+  await flush();
+  h.current.version = 38;
+  h.current.identityVersion = 8;
+  h.current.displayName = "Changed synthetic label";
+  await h.refresh();
+  assert.equal(h.file().vm.c, f.vm.c);
+  assert.equal(f.vm.c.recovery.version, 37);
+  assert.equal(f.vm.c.unknown, true);
+  await f.vm.c.initializeCheckReceipt();
+  assert.equal(f.vm.c.unknown, true);
+  assert.equal(f.vm.c.error, "files_invalid");
+  receipt = initJob();
+  await f.vm.c.initializeCheckReceipt();
+  await flush();
+  assert.equal(f.vm.c.unknown, false);
+  assert.equal(
+    h.calls.filter((c) => c.path.endsWith("initialize/execute")).length,
+    1,
+  );
+});
+
+test("mounted mutation recovery is exact receipt-only and survives generic jobs and owner return", async (t) => {
+  const h = setup(t, (path) =>
+    path === "/api/files/preview"
+      ? filePlan()
+      : path === "/api/files/execute"
+        ? Promise.reject(Error("lost"))
+        : undefined,
+  );
+  h.current.schema = 19;
+  h.current.fileBrowser.initialized = true;
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file();
+  const p = filePlan();
+  f.vm.c.select(new File([], p.after.name), p.after.name);
+  f.vm.name = p.after.name;
+  f.vm.c.stageRecord = {
+    id: p.stageId,
+    name: p.after.name,
+    bytes: 0,
+    sha256: p.after.sha256,
+    status: "ready",
+    expiresAt: p.expiresAt,
+  };
+  await f.vm.c.previewPublish();
+  await f.vm.c.approve();
+  await flush();
+  assert.equal(f.vm.c.unknown, true);
+  const expected = JSON.parse(JSON.stringify(f.vm.c.recovery));
+  assert.equal(expected.kind, "mutation");
+  assert.deepEqual(Object.keys(expected).sort(), [
+    "baseVersion",
+    "bytes",
+    "expectedRevision",
+    "fileId",
+    "kind",
+    "operation",
+    "planDigest",
+    "planId",
+    "sha256",
+    "storeId",
+  ]);
+  h.current.jobs = [{ planId: expected.planId, status: "succeeded" }];
+  await h.refresh();
+  assert.equal(f.vm.c.unknown, true);
+  await click(h.id("nav-settings"));
+  assert.equal(f.vm.c.selected, null);
+  assert.equal(f.vm.c.name, "");
+  assert.deepEqual(JSON.parse(JSON.stringify(f.vm.c.recovery)), expected);
+  await click(h.id("account-signout"));
+  h.current.sessionStamp = "c".repeat(64);
+  await h.login();
+  await click(h.id("nav-files"));
+  const returned = h.file();
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(returned.vm.c.recovery)),
+    expected,
+  );
+  assert.equal(returned.vm.c.selected, null);
+  assert.equal(returned.vm.c.plan, null);
+  await returned.vm.c.approve();
+  assert.equal(
+    h.calls.filter((c) => c.path === "/api/files/execute").length,
+    1,
+  );
+  assert.ok(
+    h.storage.every(
+      (v) => !v.includes(expected.planId) && !v.includes(p.after.name),
+    ),
+  );
+});
+
+test("a newer navigation or session invalidates the old explicit discard result", async (t) => {
+  const h = setup(t);
+  h.current.schema = 19;
+  h.current.fileBrowser.initialized = true;
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file();
+  f.vm.name = "draft.txt";
+  f.vm.c.select(new File([], "draft.txt"), "draft.txt");
+  await flush();
+  const ids: number[] = [];
+  const request = f.vm.requestDiscard;
+  f.vm.requestDiscard = (id: number) => {
+    ids.push(id);
+    return request(id);
+  };
+  await click(h.id("nav-settings"));
+  const original = ids.at(-1)!;
+  await click(h.id("nav-overview"));
+  f.emit("discard-result", "discard", original);
+  await flush();
+  assert.equal(f.props.active, true);
+  await click(h.id("nav-files"));
+  const superseded = ids.at(-1);
+  f.vm.c.selected = null;
+  f.vm.c.name = "";
+  f.vm.name = "";
+  await flush();
+  f.emit("discard-result", "discard", superseded);
+  await flush();
+  assert.equal(
+    f.props.active,
+    true,
+    "stay on files supersedes old leave intent",
+  );
+  await click(h.id("account-expiry"));
+  h.current.sessionStamp = "c".repeat(64);
+  await h.login();
+  f.emit("discard-result", "discard", original);
+  await flush();
+  assert.equal(h.file().props.active, true);
+  assert.equal(h.file().vm.c.selected, null);
+});
+
+test("route hiding during upload aborts, drops body and rejects late stage before returning", async () => {
+  const upload = deferred();
+  let signal: AbortSignal | undefined;
+  const p = filePlan(),
+    calls: string[] = [];
+  const c = new FileBrowserController(
+    {
+      json: async <T>(path: string) => {
+        calls.push(path);
+        return (
+          path.endsWith("cancel")
+            ? { cancelled: true }
+            : {
+                id: p.stageId,
+                name: p.after.name,
+                bytes: 0,
+                sha256: null,
+                status: "reserved",
+                expiresAt: p.expiresAt,
+              }
+        ) as T;
+      },
+      upload: async (_id, _file, s) => {
+        signal = s;
+        return upload.promise;
+      },
+      download: async () => new Blob(),
+    },
+    () => {},
+  );
+  c.setAuthority("a".repeat(64), 7);
+  c.configure(true, true, false);
+  c.select(new File([], p.after.name), p.after.name);
+  const staged = c.stage();
+  await flush();
+  assert.equal(c.phase, "uploading");
+  c.setActive(false);
+  assert.equal(signal?.aborted, true);
+  assert.equal(c.selected, null);
+  assert.equal(c.name, "");
+  assert.equal(c.pending, false);
+  c.setActive(true);
+  upload.resolve({
+    id: p.stageId,
+    name: p.after.name,
+    bytes: 0,
+    sha256: p.after.sha256,
+    status: "ready",
+    expiresAt: p.expiresAt,
+  });
+  await staged;
+  assert.equal(c.stageRecord, null);
+  assert.equal(c.plan, null);
+  assert.equal(c.selected, null);
+  assert.equal(c.unknown, false);
+  assert.equal(calls.filter((p) => p.endsWith("cancel")).length, 1);
+  c.dispose();
+});
+
+test("mounted pending initializer cancel is bounded and late state reads cannot cross a session", async (t) => {
+  const preview = deferred(),
+    read = deferred();
+  let holdState = false;
+  const h = setup(t, (path) =>
+    path.endsWith("initialize/preview")
+      ? preview.promise
+      : path === "/api/state" && holdState
+        ? read.promise
+        : undefined,
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file();
+  const pending = f.vm.c.initializePreview(37);
+  await flush();
+  const call = h.calls.find((c) => c.path.endsWith("initialize/preview"));
+  assert.equal(f.vm.c.pending, true);
+  assert.equal(h.id("file-cancel").props.disabled, false);
+  await click(h.id("file-cancel"));
+  await pending;
+  assert.equal(call.signal.aborted, true);
+  assert.equal(f.vm.c.pending, false);
+  assert.equal(f.vm.c.initPlan, null);
+  preview.resolve(initPlan());
+  await flush();
+  assert.equal(f.vm.c.initPlan, null);
+  holdState = true;
+  const refreshing = h.refresh();
+  await flush();
+  await click(h.id("account-expiry"));
+  holdState = false;
+  h.current.sessionStamp = "c".repeat(64);
+  h.current.ownerStamp = "d".repeat(64);
+  await h.login();
+  read.resolve(mainState());
+  await refreshing;
+  assert.equal(h.file().props.sessionStamp, "c".repeat(64));
+});
+
+test("mounted shared mutation registry blocks files and sibling/root writes in both directions", async (t) => {
+  const h = setup(
+    t,
+    (path) =>
+      path.endsWith("initialize/execute")
+        ? Promise.reject(Error("lost"))
+        : undefined,
+    ["./IconLibraryView.vue", "./ScheduleView.vue", "./WOLView.vue"],
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file();
+  await click(h.id("file-initialize"));
+  assert.equal(f.vm.c.awaiting, true);
+  for (const name of ["IconLibraryView.vue", "ScheduleView.vue", "WOLView.vue"])
+    assert.equal(h.componentView(name).props.blocked, true, name);
+  await f.vm.c.initializeApprove();
+  await flush();
+  await click(h.id("nav-forwarding"));
+  assert.equal(h.id("root-preview").parent!.props.disabled, true);
+  await click(h.id("nav-files"));
+  await f.vm.c.initializeCheckReceipt();
+  await flush();
+  const schedule = h.componentView("ScheduleView.vue");
+  for (const flags of [
+    [true, false, false],
+    [false, true, false],
+    [false, false, true],
+  ]) {
+    schedule.emit("mutation-state", ...flags);
+    await flush();
+    assert.equal(f.props.externallyBlocked, true);
+    const before = h.calls.length;
+    await f.vm.c.initializePreview(37);
+    assert.equal(h.calls.length, before);
+    schedule.emit("mutation-state", false, false, false);
+    await flush();
+    assert.equal(f.props.externallyBlocked, false);
+  }
+});
+
+test("successful initializer requires fresh state capability and preference changes preserve a local draft", async (t) => {
+  const h = setup(t);
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file();
+  await f.vm.c.initializePreview(37);
+  await f.vm.c.initializeApprove();
+  await flush();
+  assert.equal(f.vm.c.unknown, false);
+  assert.equal(f.props.initialized, false);
+  assert.ok(h.calls.filter((c) => c.path === "/api/state").length >= 2);
+  h.current.schema = 19;
+  h.current.fileBrowser.initialized = true;
+  await h.refresh();
+  assert.equal(f.props.initialized, true);
+  f.vm.name = "untouched.txt";
+  f.vm.query = "search";
+  const body = new File([], "untouched.txt");
+  f.vm.c.select(body, "untouched.txt");
+  await flush();
+  const requests = h.calls.length;
+  for (const locale of locales)
+    for (const theme of themes) {
+      await set(h.id("top-locale"), locale);
+      await set(h.id("top-theme"), theme);
+      assert.equal(f.vm.c.selected, body);
+      assert.equal(f.vm.name, "untouched.txt");
+      assert.equal(f.vm.query, "search");
+    }
+  assert.equal(h.calls.length, requests);
+  assert.ok(
+    h.storage.every(
+      (v) => !v.includes("untouched.txt") && !v.includes("search"),
+    ),
+  );
+});
+
+test("old JSON and binary adapters cannot send with a new owner's shared headers", async (t) => {
+  const h = setup(t);
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file(),
+    transport = f.props.transport;
+  await click(h.id("account-expiry"));
+  h.current.sessionStamp = "c".repeat(64);
+  h.current.ownerStamp = "d".repeat(64);
+  await h.login();
+  const before = h.calls.length;
+  await assert.rejects(() => transport.json("/api/files"), /cancelled/);
+  await assert.rejects(
+    () =>
+      transport.upload(
+        filePlan().stageId,
+        new File([], "fixture.txt"),
+        new AbortController().signal,
+      ),
+    /cancelled/,
+  );
+  await assert.rejects(
+    () => transport.download(filePlan().after, new AbortController().signal),
+    /cancelled/,
+  );
+  assert.equal(h.calls.length, before);
+  await h.file().props.transport.json("/api/files");
+  assert.equal(h.calls.at(-1).headers["X-Happy-Session"], "c".repeat(64));
+});
+
+test("fix1 uploaded selection cannot survive invalidation then a pending catalog read and route hide", async (t) => {
+  const p = filePlan(),
+    read = deferred();
+  let hold = false;
+  const stage = {
+    id: p.stageId,
+    name: p.after.name,
+    bytes: 0,
+    sha256: null,
+    status: "reserved",
+    expiresAt: p.expiresAt,
+  };
+  const h = setup(t, (path) =>
+    path === "/api/files/stages"
+      ? new Response(JSON.stringify(stage), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        })
+      : path === "/api/files/stages/body"
+        ? { ...stage, sha256: p.after.sha256, status: "ready" }
+        : path === "/api/files" && hold
+          ? read.promise
+          : undefined,
+  );
+  t.after(() => read.resolve(snapshot()));
+  h.current.schema = 19;
+  h.current.fileBrowser.initialized = true;
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file();
+  f.vm.name = p.after.name;
+  f.vm.c.select(new File([], p.after.name), p.after.name);
+  await f.vm.c.stage();
+  await flush();
+  assert.equal(f.vm.c.stageRecord.status, "ready");
+  hold = true;
+  h.current.fileBrowser.blocked = true;
+  await h.refresh();
+  assert.equal(f.vm.c.stageRecord, null);
+  assert.equal(f.vm.c.phase, "loading");
+  assert.equal(f.vm.c.pending, true);
+  const pendingRead = h.calls.filter((c) => c.path === "/api/files").at(-1);
+  await click(h.id("nav-settings"));
+  assert.equal(f.props.active, false);
+  assert.equal(f.vm.c.selected, null);
+  assert.equal(f.vm.c.name, "");
+  assert.equal(f.vm.name, "");
+  assert.equal(pendingRead.signal.aborted, true);
+  read.resolve(snapshot());
+  await flush();
+  assert.equal(f.vm.c.selected, null);
+  assert.equal(f.vm.c.stageRecord, null);
+  assert.equal(f.vm.c.plan, null);
+  assert.equal(f.vm.c.unknown, false);
+});
+
+test("fix1 inline Keep restores its launcher and does not steal newer focus", async (t) => {
+  const h = setup(t);
+  h.current.schema = 19;
+  h.current.fileBrowser.initialized = true;
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file();
+  f.vm.name = "draft.txt";
+  f.vm.c.select(new File([], "draft.txt"), "draft.txt");
+  await flush();
+  h.id("nav-settings").focus();
+  await click(h.id("nav-settings"));
+  assert.equal(h.focused, "file-discard-keep");
+  await click(h.id("file-discard-keep"));
+  assert.equal(h.focused, "nav-settings");
+  assert.equal(f.props.active, true);
+  assert.equal(f.vm.c.name, "draft.txt");
+  h.id("nav-settings").focus();
+  await click(h.id("nav-settings"));
+  const keeping = h.id("file-discard-keep").props.onClick();
+  h.id("nav-overview").focus();
+  await keeping;
+  await flush();
+  assert.equal(h.focused, "nav-overview");
+});
+
+for (const [action, component, target] of [
+  ["profile", "ProfileView.vue", "profile-heading"],
+  ["sessions", "AccountSessionsView.vue", "sessions-heading"],
+]) {
+  test(
+    "fix1 deferred discard preserves canonical " +
+      action +
+      " destination focus",
+    async (t) => {
+      const h = setup(t, undefined, ["./" + component]);
+      h.current.canEditProfile = true;
+      h.current.schema = 19;
+      h.current.fileBrowser.initialized = true;
+      await flush();
+      await click(h.id("nav-files"));
+      const f = h.file();
+      f.vm.name = "draft.txt";
+      f.vm.c.select(new File([], "draft.txt"), "draft.txt");
+      await flush();
+      h.id("account-" + action).focus();
+      await click(h.id("account-" + action));
+      assert.equal(h.focused, "file-discard-keep");
+      assert.equal(f.props.active, true);
+      h.id("file-discard-confirm").focus();
+      await click(h.id("file-discard-confirm"));
+      assert.equal(f.props.active, false);
+      assert.equal(h.focused, target);
+      assert.equal(h.componentView(component).props.active, true);
+    },
+  );
+}
+
+test("fix1 deferred departure and Keep cannot restore focus into a replacement session", async (t) => {
+  const h = setup(t, undefined, ["./ProfileView.vue"]);
+  h.current.canEditProfile = true;
+  h.current.schema = 19;
+  h.current.fileBrowser.initialized = true;
+  await flush();
+  await click(h.id("nav-files"));
+  let f = h.file();
+  f.vm.name = "draft.txt";
+  f.vm.c.select(new File([], "draft.txt"), "draft.txt");
+  await flush();
+  h.id("account-profile").focus();
+  await click(h.id("account-profile"));
+  h.id("file-discard-confirm").focus();
+  const leaving = h.id("file-discard-confirm").props.onClick();
+  h.id("account-expiry").focus();
+  h.id("account-expiry").props.onClick();
+  await leaving;
+  await flush();
+  assert.equal(h.focused, "account-expiry");
+  h.current.sessionStamp = "c".repeat(64);
+  await h.login();
+  await click(h.id("nav-files"));
+  f = h.file();
+  f.vm.name = "new.txt";
+  f.vm.c.select(new File([], "new.txt"), "new.txt");
+  await flush();
+  h.id("nav-settings").focus();
+  await click(h.id("nav-settings"));
+  const keeping = h.id("file-discard-keep").props.onClick();
+  h.id("account-expiry").focus();
+  h.id("account-expiry").props.onClick();
+  await keeping;
+  await flush();
+  assert.equal(h.focused, "account-expiry");
+});
+
+test("fix1 upload provenance survives cancel/read but resets for a genuinely new selection", async () => {
+  const p = filePlan();
+  const stage = {
+    id: p.stageId!,
+    name: p.after.name,
+    bytes: 0,
+    sha256: null,
+    status: "reserved",
+    expiresAt: p.expiresAt,
+  };
+  const c = new FileBrowserController(
+    {
+      json: async <T>(path: string) =>
+        (path === "/api/files/stages"
+          ? stage
+          : path === "/api/files"
+            ? snapshot()
+            : { cancelled: true }) as T,
+      upload: async () => ({
+        ...stage,
+        sha256: p.after.sha256,
+        status: "ready" as const,
+      }),
+      download: async () => new Blob(),
+    },
+    () => {},
+  );
+  c.setAuthority("a".repeat(64), 7);
+  c.configure(true, true, false);
+  c.select(new File([], p.after.name), p.after.name);
+  await c.stage();
+  await c.cancel();
+  await c.load();
+  assert.equal(c.stageRecord, null);
+  assert.equal(c.phase, "idle");
+  c.setActive(false);
+  assert.equal(c.selected, null);
+  assert.equal(c.name, "");
+  c.setActive(true);
+  const local = new File([], "fresh.txt");
+  c.select(local, "fresh.txt");
+  await c.load();
+  c.setActive(false);
+  assert.equal(c.selected, local);
+  assert.equal(c.name, "fresh.txt");
+  c.setAuthority("b".repeat(64), 8);
+  assert.equal(c.selected, null);
+  c.dispose();
+});
+
+test("fix1 deferred focus cannot overwrite a newer route and explicit focus destination", async (t) => {
+  const h = setup(t, undefined, ["./ProfileView.vue"]);
+  h.current.canEditProfile = true;
+  h.current.schema = 19;
+  h.current.fileBrowser.initialized = true;
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file();
+  f.vm.name = "draft.txt";
+  f.vm.c.select(new File([], "draft.txt"), "draft.txt");
+  await flush();
+  h.id("account-profile").focus();
+  await click(h.id("account-profile"));
+  h.id("file-discard-confirm").focus();
+  const leaving = h.id("file-discard-confirm").props.onClick();
+  h.id("nav-settings").focus();
+  h.id("nav-settings").props.onClick({ target: h.id("nav-settings") });
+  await leaving;
+  await flush();
+  assert.equal(h.focused, "nav-settings");
+  assert.equal(h.componentView("ProfileView.vue").props.active, false);
+});
+
+for (const departure of ["keep", "discard"] as const) {
+  test(`mounted rename draft departure ${departure} uses App's explicit inline result`, async (t) => {
+    const item = filePlan().after;
+    const h = setup(t, (path) =>
+      path === "/api/files"
+        ? { ...snapshot(), schema: 2, version: 3, items: [item] }
+        : undefined,
+    );
+    h.current.schema = 19;
+    h.current.fileBrowser.initialized = true;
+    await flush();
+    await click(h.id("nav-files"));
+    const f = h.file();
+    await click(h.id("file-rename-" + item.id));
+    await set(h.id("file-rename-name"), "Unsaved rename.txt");
+    assert.equal(f.vm.c.name, "");
+    h.id("nav-settings").focus();
+    const count = h.calls.length;
+    await click(h.id("nav-settings"));
+    assert.equal(f.props.active, true);
+    assert.equal(h.focused, "file-discard-keep");
+    f.emit("dirty", false);
+    await flush();
+    assert.equal(
+      f.props.active,
+      true,
+      "dirty=false never authorizes departure",
+    );
+    await click(
+      h.id(departure === "keep" ? "file-discard-keep" : "file-discard-confirm"),
+    );
+    assert.equal(
+      h.calls.length,
+      count,
+      "departure sends no mutation or preview",
+    );
+    if (departure === "keep") {
+      assert.equal(f.props.active, true);
+      assert.equal(f.vm.c.renameDraft.name, "Unsaved rename.txt");
+      assert.equal(h.focused, "nav-settings");
+    } else {
+      assert.equal(f.props.active, false);
+      assert.equal(f.vm.c.renameDraft, null);
+      assert.equal(f.vm.c.snapshot.items[0].name, item.name);
+    }
+  });
+}
+
+test("mounted App rename uses the real management transport and preserves review across all preferences", async (t) => {
+  const { createHash } = await import("node:crypto");
+  const original = { ...filePlan().after, name: "Original.txt", revision: 1 };
+  let catalog: any = {
+    ...snapshot(),
+    schema: 2,
+    version: 3,
+    items: [original],
+  };
+  let plan: any;
+  let originalReceipt: any;
+  const h = setup(t, (path, body) => {
+    if (path === "/api/files") return catalog;
+    if (path === "/api/files/preview") {
+      plan = {
+        ...filePlan(),
+        operation: "rename",
+        version: 3,
+        before: original,
+        after: { ...original, name: body.name, revision: 2 },
+        stageId: null,
+      };
+      const raw = JSON.stringify({
+        operation: plan.operation,
+        storeId: plan.storeId,
+        identityVersion: 7,
+        version: 3,
+        before: original,
+        after: plan.after,
+        stageId: null,
+      });
+      plan.digest = createHash("sha256").update(raw).digest("hex");
+      return plan;
+    }
+    if (path === "/api/files/execute") {
+      originalReceipt = {
+        id: "r-" + "4".repeat(32),
+        planId: plan.id,
+        operation: "rename",
+        storeId: plan.storeId,
+        identityVersion: 7,
+        stageId: null,
+        planDigest: plan.digest,
+        fileId: original.id,
+        baseVersion: 3,
+        resultVersion: 4,
+        before: original,
+        after: plan.after,
+        status: "committed",
+        recordedAt: "2026-11-13T00:00:00Z",
+      };
+      catalog = {
+        ...catalog,
+        version: 4,
+        items: [plan.after],
+        receipts: [originalReceipt],
+      };
+      return originalReceipt;
+    }
+    return undefined;
+  });
+  h.current.schema = 19;
+  h.current.fileBrowser.initialized = true;
+  await flush();
+  await click(h.id("nav-files"));
+  await set(h.id("top-locale"), "en");
+  const f = h.file();
+  await click(h.id("file-rename-" + original.id));
+  await set(h.id("file-rename-name"), "Été 文件.txt");
+  let count = h.calls.length;
+  for (const locale of locales)
+    for (const theme of themes) {
+      await set(h.id("top-locale"), locale);
+      await set(h.id("top-theme"), theme);
+      assert.equal(f.vm.c.renameDraft.name, "Été 文件.txt");
+      assert.equal(
+        h.calls.length,
+        count,
+        "preferences never dispatch rename requests",
+      );
+    }
+  await set(h.id("top-locale"), "en");
+  await h.id("file-rename-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  const digest = f.vm.c.plan.digest;
+  const request = h.calls
+    .filter((call) => call.path === "/api/files/preview")
+    .at(-1);
+  assert.deepEqual(request.body, {
+    operation: "rename",
+    version: 3,
+    fileId: original.id,
+    revision: 1,
+    name: "Été 文件.txt",
+  });
+  assert.equal(
+    new Headers(request.headers).get("X-Happy-Session"),
+    h.current.sessionStamp,
+  );
+  count = h.calls.length;
+  for (const locale of locales)
+    for (const theme of themes) {
+      await set(h.id("top-locale"), locale);
+      await set(h.id("top-theme"), theme);
+      assert.equal(f.vm.c.plan.digest, digest);
+      assert.equal(f.vm.c.plan.before.name, "Original.txt");
+      assert.equal(f.vm.c.plan.after.name, "Été 文件.txt");
+      assert.equal(h.calls.length, count);
+    }
+  await set(h.id("top-locale"), "en");
+  h.id("file-review").focus();
+  await click(h.button(messages.en.execute));
+  const deadline = Date.now() + 2000;
+  while (
+    (f.vm.c.snapshot.version !== 4 || f.vm.c.pending) &&
+    Date.now() < deadline
+  )
+    await flush();
+  assert.equal(f.vm.c.snapshot.version, 4);
+  assert.equal(f.vm.c.snapshot.items[0].name, "Été 文件.txt");
+  assert.equal(f.vm.c.snapshot.items[0].sha256, original.sha256);
+  assert.equal(f.vm.c.unknown, false);
+  assert.equal(
+    h.calls.filter((call) => call.path === "/api/files/execute").length,
+    1,
+  );
+  assert.equal(h.focused, "file-rename-" + original.id);
+  assert.ok(!h.storage.some((value) => value.includes("Été 文件.txt")));
+});
+
+test("mounted App can explicitly discard and leave a rename draft after storage becomes blocked", async (t) => {
+  const item = filePlan().after;
+  let blocked = false;
+  const h = setup(t, (path) =>
+    path === "/api/files"
+      ? {
+          ...snapshot(),
+          schema: 2,
+          version: 3,
+          items: [item],
+          blocked,
+          observation: blocked ? "last_verified" : "current",
+        }
+      : undefined,
+  );
+  h.current.schema = 19;
+  h.current.fileBrowser.initialized = true;
+  await flush();
+  await click(h.id("nav-files"));
+  const f = h.file();
+  await click(h.id("file-rename-" + item.id));
+  await set(h.id("file-rename-name"), "Unsaved rename.txt");
+  blocked = true;
+  await click(h.id("file-refresh"));
+  assert.equal(f.vm.c.locked, true);
+  const calls = h.calls.length;
+  h.id("nav-settings").focus();
+  await click(h.id("nav-settings"));
+  assert.equal(f.props.active, true);
+  await click(h.id("file-discard-keep"));
+  assert.equal(f.vm.c.renameDraft.name, "Unsaved rename.txt");
+  assert.equal(f.props.active, true);
+  await click(h.id("nav-settings"));
+  await click(h.id("file-discard-confirm"));
+  assert.equal(
+    f.props.active,
+    false,
+    "explicit discard must finish the pending departure",
+  );
+  assert.equal(f.vm.c.renameDraft, null);
+  assert.equal(f.vm.c.dirty, false);
+  assert.equal(f.vm.c.snapshot.items[0].name, item.name);
+  assert.equal(
+    h.calls.length,
+    calls,
+    "departure remains local, without cancel/preview/execute",
+  );
+});
+
+test("mounted Files lets the owner list, create and enter enrolled folders without replacing flat files", async (t) => {
+  const parent = "d-" + "1".repeat(32);
+  const child = "d-" + "2".repeat(32);
+  const root = { id: "root", parent: "", name: "root", revision: 2 };
+  const projects = {
+    id: parent,
+    parent: "root",
+    name: "Projects",
+    revision: 1,
+  };
+  const invoices = { id: child, parent, name: "Invoices", revision: 1 };
+  let created = false;
+  const h = setup(
+    t,
+    (path, body, init) => {
+      if (path === "/api/files/folders?parent=root")
+        return {
+          version: 2,
+          generation: 2,
+          current: root,
+          children: [projects],
+        };
+      if (path === "/api/files/folders?parent=" + parent)
+        return {
+          version: created ? 3 : 2,
+          generation: created ? 3 : 2,
+          current: { ...projects, revision: created ? 2 : 1 },
+          children: created ? [invoices] : [],
+        };
+      if (path === "/api/files/folders/create") {
+        assert.equal(init.method, "POST");
+        assert.equal(
+          new Headers(init.headers).get("X-Happy-Session"),
+          "a".repeat(64),
+        );
+        assert.equal(
+          new Headers(init.headers).has("X-Happy-File-Protocol"),
+          false,
+        );
+        assert.deepEqual(body, {
+          parent,
+          parentRevision: 1,
+          name: "Invoices",
+          version: 2,
+          generation: 2,
+        });
+        created = true;
+        return new Response(JSON.stringify(invoices), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+    },
+    ["./OwnedFoldersPane.vue"],
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  assert.ok(h.file(), "flat files remain");
+  assert.equal(
+    h.calls.some((c) => c.path.includes("/folders")),
+    false,
+  );
+  await click(h.id("owned-folders-toggle"));
+  await h.button("Projects").props.onClick();
+  await flush();
+  await set(h.id("owned-folder-name"), "Invoices");
+  await h.id("owned-folder-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(created, true);
+  assert.ok(h.button("Invoices"));
+  await click(h.id("nav-overview"));
+  assert.equal(
+    h.nodes().some((node) => node.props.id === "owned-folders-toggle"),
+    false,
+  );
+});
+
+test("owned folder conflicts preserve the draft and never auto-repeat a create; late data is dropped", async (t) => {
+  let post = 0;
+  const pending = deferred();
+  let reads = 0;
+  const h = setup(
+    t,
+    (path) => {
+      if (path === "/api/files/folders?parent=root") {
+        if (++reads > 1) return pending.promise;
+        return {
+          version: 1,
+          generation: 1,
+          current: { id: "root", parent: "", name: "root", revision: 1 },
+          children: [],
+        };
+      }
+      if (path === "/api/files/folders/create") {
+        post++;
+        return new Response('{"code":"files_conflict"}', {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+    },
+    ["./OwnedFoldersPane.vue"],
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  await click(h.id("owned-folders-toggle"));
+  await set(h.id("owned-folder-name"), "Invoices");
+  const form = h.id("owned-folder-form");
+  await form.props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(post, 1);
+  assert.equal(reads, 1, "no internal re-dispatch");
+  assert.match(
+    h
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" "),
+    /请刷新/,
+  );
+  await form.props.onSubmit({ preventDefault() {} });
+  assert.equal(post, 1);
+  const refresh = h.button("刷新目录").props.onClick();
+  await flush();
+  const read = h.calls.findLast(
+    (c) => c.path === "/api/files/folders?parent=root",
+  );
+  assert.ok(read && !read.signal.aborted);
+  await click(h.id("nav-overview"));
+  assert.ok(read.signal.aborted, "cancelled on route exit");
+  pending.resolve({
+    version: 2,
+    generation: 2,
+    current: { id: "root", parent: "", name: "root", revision: 2 },
+    children: [
+      {
+        id: "d-" + "1".repeat(32),
+        parent: "root",
+        name: "Stale private result",
+        revision: 1,
+      },
+    ],
+  });
+  await refresh;
+  await flush();
+  assert.equal(
+    h.nodes().some((n) => n.text === "Stale private result"),
+    false,
+  );
+});
+
+test("mounted Files stages a folder move, requires explicit destination confirmation, and reads back revised folders", async (t) => {
+  const from = "d-" + "1".repeat(32);
+  const to = "d-" + "2".repeat(32);
+  const child = "d-" + "3".repeat(32);
+  const source = { id: from, parent: "root", name: "Pending", revision: 2 };
+  const target = { id: to, parent: "root", name: "Archive", revision: 1 };
+  const folder = { id: child, parent: from, name: "合同归档", revision: 1 };
+  const moved = { ...folder, parent: to, revision: 2 };
+  let writes = 0;
+  let unknownWrites = 0;
+  const h = setup(
+    t,
+    (path, body, init) => {
+      const version = 4 + writes;
+      const listing = (
+        current: typeof source,
+        children: (typeof source)[],
+      ) => ({
+        current,
+        children,
+        version,
+        generation: version,
+      });
+      if (path === "/api/files/folders?parent=root")
+        return listing({ id: "root", name: "root", parent: "", revision: 3 }, [
+          source,
+          target,
+        ]);
+      if (path === "/api/files/folders?parent=" + from)
+        return listing(
+          { ...source, revision: 2 + writes },
+          writes ? [] : [folder],
+        );
+      if (path === "/api/files/folders?parent=" + to)
+        return listing(
+          { ...target, revision: 1 + writes },
+          writes ? [moved] : [],
+        );
+      if (path === "/api/files/folders/move") {
+        assert.equal(init.method, "POST");
+        if (writes) {
+          unknownWrites++;
+          return new Response('{"code":"files_storage_uncertain"}', {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        assert.deepEqual(body, {
+          from,
+          to,
+          folder: child,
+          fromRevision: 2,
+          toRevision: 1,
+          folderRevision: 1,
+          version: 4,
+          generation: 4,
+        });
+        writes++;
+        return moved;
+      }
+    },
+    ["./OwnedFoldersPane.vue"],
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  await click(h.id("owned-folders-toggle"));
+  await click(h.button("Pending"));
+  await click(h.id("owned-folder-pick-" + child));
+  await click(h.button("上一级"));
+  await click(h.button("Archive"));
+  await click(h.id("owned-folder-review"));
+  assert.equal(writes, 0);
+  assert.match(
+    h
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" "),
+    /合同归档/,
+  );
+  await click(h.id("owned-folder-cancel"));
+  assert.equal(writes, 0);
+  assert.ok(!h.nodes().some((n) => n.props.id === "owned-folder-confirm"));
+  await click(h.id("owned-folder-review"));
+  await click(h.id("owned-folder-confirm"));
+  await flush();
+  assert.equal(writes, 1);
+  assert.ok(h.button("合同归档"));
+  await click(h.button("上一级"));
+  await click(h.button("Pending"));
+  assert.ok(
+    !h.nodes().some((n) => n.props.id === "owned-folder-pick-" + child),
+  );
+  await click(h.button("上一级"));
+  await click(h.button("Archive"));
+  await click(h.id("owned-folder-pick-" + child));
+  await click(h.button("上一级"));
+  await click(h.button("Pending"));
+  await click(h.id("owned-folder-review"));
+  const confirm = h.id("owned-folder-confirm").props.onClick;
+  await confirm();
+  await flush();
+  assert.equal(unknownWrites, 1);
+  assert.match(
+    h
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" "),
+    /无法确认移动结果/,
+  );
+  assert.ok(!h.nodes().some((n) => n.props.id === "owned-folder-confirm"));
+  await confirm();
+  assert.equal(unknownWrites, 1);
+});
+
+test("mounted Files uploads into the selected folder and prepares only verified bytes for saving", async (t) => {
+  const id = "d-" + "4".repeat(32);
+  const bin = new Uint8Array([0, 255, 7]);
+  const file = new File([bin], "验收.bin");
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bin));
+  const sha256 = Array.from(digest, (v) =>
+    v.toString(16).padStart(2, "0"),
+  ).join("");
+  const item = {
+    id: "f-" + "a".repeat(32),
+    name: file.name,
+    bytes: file.size,
+    sha256,
+    revision: 1,
+    trashed: false,
+  };
+  let writes = 0;
+  let downloads = 0;
+  let accepted = 0;
+  let offsetReadbacks = 0;
+  let chunkRequests = 0;
+  const resumeID = "b".repeat(32);
+  const h = setup(
+    t,
+    (path, body, init) => {
+      const row = {
+        id,
+        name: "Evidence",
+        parent: "root",
+        revision: 1 + writes,
+      };
+      if (path === "/api/files/folders?parent=root")
+        return {
+          version: 2 + writes,
+          generation: 2 + 2 * writes,
+          current: { id: "root", name: "root", parent: "", revision: 2 },
+          children: [row],
+        };
+      if (path === "/api/files/folders?parent=" + id)
+        return {
+          version: 2 + writes,
+          generation: 2 + 2 * writes,
+          current: row,
+          children: [],
+          ...(writes ? { items: [item] } : {}),
+        };
+      if (path === "/api/files/folders/upload-resume") {
+        const m = new Headers(init.headers).get("X-Happy-Folder-Resume")!;
+        const request = JSON.parse(Buffer.from(m, "base64url").toString());
+        const reply = (status: number, payload = {}) =>
+          new Response(
+            JSON.stringify({
+              id: resumeID,
+              size: file.size,
+              offset: accepted,
+              ...payload,
+            }),
+            { status, headers: { "Content-Type": "application/json" } },
+          );
+        switch (request.action) {
+          case "start":
+            assert.equal(request.sha256, sha256);
+            assert.deepEqual(request.upload, {
+              parent: id,
+              name: file.name,
+              parentRevision: 1,
+              version: 2,
+              generation: 2,
+            });
+            return reply(201);
+          case "chunk":
+            return body.arrayBuffer().then((raw: ArrayBuffer) => {
+              assert.equal(request.id, resumeID);
+              assert.equal(request.offset, accepted);
+              assert.deepEqual(new Uint8Array(raw), bin);
+              chunkRequests++;
+              accepted = bin.length;
+              // The server accepted this chunk, but its response never reached the browser.
+              throw new TypeError("synthetic lost chunk receipt");
+            });
+          case "status":
+            assert.equal(request.id, resumeID);
+            offsetReadbacks++;
+            return reply(200);
+          case "finish":
+            assert.equal(request.id, resumeID);
+            assert.equal(accepted, bin.length);
+            writes++;
+            return reply(201, { item });
+          default:
+            throw Error("unexpected action " + request.action);
+        }
+      }
+      if (path === "/api/files/folders/download") {
+        assert.deepEqual(body, {
+          parent: id,
+          fileId: item.id,
+          revision: 1,
+          sha256,
+        });
+        downloads++;
+        return new Response(
+          downloads === 1 ? new Uint8Array([0, 255, 6]) : bin,
+          {
+            headers: {
+              "Content-Type": "application/octet-stream",
+              "Content-Length": String(bin.length),
+              "Content-Disposition": 'attachment; filename="untrusted.bin"',
+              "Cache-Control": "no-store",
+              "X-Content-Type-Options": "nosniff",
+              "Referrer-Policy": "no-referrer",
+              "Content-Security-Policy": "default-src 'none'; sandbox",
+            },
+          },
+        );
+      }
+    },
+    ["./OwnedFoldersPane.vue"],
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  await click(h.id("owned-folders-toggle"));
+  await click(h.button("Evidence"));
+  await h
+    .id("owned-folder-upload-input")
+    .props.onChange({ target: { files: [file], value: "fixture" } });
+  assert.equal(writes, 0);
+  await click(h.id("owned-folder-upload"));
+  assert.equal(writes, 1);
+  assert.equal(offsetReadbacks, 1);
+  assert.equal(chunkRequests, 1);
+  await click(h.id("owned-folder-download-" + item.id));
+  assert.equal(downloads, 1);
+  assert.ok(!h.nodes().some((n) => n.props.id === "owned-folder-save"));
+  await click(h.id("owned-folder-download-" + item.id));
+  assert.equal(downloads, 2);
+  assert.equal(h.id("owned-folder-save").props.download, file.name);
+  await click(h.button("上一级"));
+  assert.ok(!h.nodes().some((n) => n.props.id === "owned-folder-save"));
+});
+
+test("mounted Files independently moves one file after review, with verified destination readback", async (t) => {
+  const from = "d-" + "1".repeat(32);
+  const to = "d-" + "2".repeat(32);
+  const file = {
+    id: "f-" + "a".repeat(32),
+    name: "记录.bin",
+    bytes: 1,
+    sha256: "b".repeat(64),
+    revision: 1,
+    trashed: false,
+  };
+  const moved = { ...file, revision: 2 };
+  let writes = 0;
+  const h = setup(
+    t,
+    (path, body, init) => {
+      const state = {
+        version: 4 + writes,
+        generation: 5 + writes,
+        children: [],
+      };
+      const parent = {
+        id: from,
+        name: "Source",
+        parent: "root",
+        revision: 2 + writes,
+      };
+      const target = {
+        id: to,
+        name: "Destination",
+        parent: "root",
+        revision: 1 + writes,
+      };
+      if (path === "/api/files/folders?parent=root")
+        return {
+          ...state,
+          current: { id: "root", name: "root", parent: "", revision: 3 },
+          children: [parent, target],
+        };
+      if (path === "/api/files/folders?parent=" + from)
+        return {
+          ...state,
+          current: parent,
+          ...(!writes ? { items: [file] } : {}),
+        };
+      if (path === "/api/files/folders?parent=" + to)
+        return {
+          ...state,
+          current: target,
+          ...(writes ? { items: [moved] } : {}),
+        };
+      if (path === "/api/files/folders/move-file") {
+        assert.equal(init.method, "POST");
+        assert.deepEqual(body, {
+          from,
+          to,
+          fileId: file.id,
+          fileRevision: 1,
+          fromRevision: 2,
+          toRevision: 1,
+          version: 4,
+          generation: 5,
+        });
+        writes++;
+        return moved;
+      }
+    },
+    ["./OwnedFoldersPane.vue"],
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  await click(h.id("owned-folders-toggle"));
+  await click(h.button("Source"));
+  await click(h.id("owned-folder-move-file-" + file.id));
+  await click(h.button("上一级"));
+  await click(h.button("Destination"));
+  await click(h.id("owned-folder-review"));
+  assert.equal(writes, 0);
+  await click(h.id("owned-folder-confirm"));
+  assert.equal(writes, 1);
+  assert.ok(h.id("owned-folder-download-" + file.id));
+  await click(h.button("上一级"));
+  await click(h.button("Source"));
+  assert.ok(
+    !h.nodes().some((n) => n.props.id === "owned-folder-download-" + file.id),
+  );
+});
+
+test("mounted Files renames only after explicit submit and confirms the renamed file readback", async (t) => {
+  const parent = "d-" + "1".repeat(32);
+  const item = {
+    id: "f-" + "2".repeat(32),
+    name: "旧名.bin",
+    bytes: 5,
+    sha256: "b".repeat(64),
+    revision: 1,
+    trashed: false,
+  };
+  const renamed = { ...item, name: "审阅完成.bin", revision: 2 };
+  let writes = 0;
+  const h = setup(
+    t,
+    (path, body, init) => {
+      const listing = { version: 3 + writes, generation: 4 + writes };
+      const directory = {
+        id: parent,
+        name: "Evidence",
+        parent: "root",
+        revision: 2 + writes,
+      };
+      if (path === "/api/files/folders?parent=root")
+        return {
+          ...listing,
+          current: { id: "root", name: "root", parent: "", revision: 2 },
+          children: [directory],
+        };
+      if (path === "/api/files/folders?parent=" + parent)
+        return {
+          ...listing,
+          current: directory,
+          children: [],
+          items: [writes ? renamed : item],
+        };
+      if (path === "/api/files/folders/rename-file") {
+        assert.equal(init.method, "POST");
+        assert.deepEqual(body, {
+          parent,
+          fileId: item.id,
+          fileRevision: 1,
+          parentRevision: 2,
+          version: 3,
+          generation: 4,
+          name: renamed.name,
+        });
+        writes++;
+        return renamed;
+      }
+    },
+    ["./OwnedFoldersPane.vue"],
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  await click(h.id("owned-folders-toggle"));
+  await click(h.button("Evidence"));
+  await click(h.id("owned-folder-rename-file-" + item.id));
+  await set(h.id("owned-folder-rename-name"), renamed.name);
+  assert.equal(writes, 0);
+  await h
+    .id("owned-folder-rename-form")
+    .props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(writes, 1);
+  assert.match(
+    String(h.id("owned-folder-download-" + item.id).props["aria-label"]),
+    /审阅完成\.bin/,
+  );
+});
+
+test("mounted Files moves a file to recycle bin only after confirmation, then restores it", async (t) => {
+  const item = {
+    id: "f-" + "2".repeat(32),
+    name: "合同.bin",
+    bytes: 5,
+    sha256: "b".repeat(64),
+    revision: 1,
+    trashed: false,
+  };
+  let writes = 0;
+  const current = () => ({
+    ...item,
+    revision: 1 + writes,
+    trashed: writes === 1,
+  });
+  const h = setup(
+    t,
+    (path, body, transport) => {
+      if (path === "/api/files/folders?parent=root")
+        return {
+          version: 2 + writes,
+          generation: 2 + writes,
+          current: {
+            id: "root",
+            name: "root",
+            parent: "",
+            revision: 2 + writes,
+          },
+          children: [],
+          ...(writes === 1 ? { trash: [current()] } : { items: [current()] }),
+        };
+      if (
+        path === "/api/files/folders/trash-file" ||
+        path === "/api/files/folders/restore-file"
+      ) {
+        assert.equal(transport.method, "POST");
+        assert.equal(
+          path.split("/").pop(),
+          writes === 0 ? "trash-file" : "restore-file",
+        );
+        assert.deepEqual(body, {
+          parent: "root",
+          fileId: item.id,
+          fileRevision: 1 + writes,
+          parentRevision: 2 + writes,
+          version: 2 + writes,
+          generation: 2 + writes,
+        });
+        writes++;
+        return current();
+      }
+    },
+    ["./OwnedFoldersPane.vue"],
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  await click(h.id("owned-folders-toggle"));
+  await click(h.id("owned-folder-trash-file-" + item.id));
+  assert.equal(writes, 0);
+  const submit = () =>
+    h.id("owned-folder-trash-confirm").props.onSubmit({ preventDefault() {} });
+  await submit();
+  await flush();
+  assert.equal(writes, 1);
+  assert.throws(() => h.id("owned-folder-download-" + item.id));
+  await click(h.id("owned-folder-restore-file-" + item.id));
+  assert.equal(writes, 1);
+  await submit();
+  await flush();
+  assert.equal(writes, 2);
+  assert.match(
+    String(h.id("owned-folder-download-" + item.id).props["aria-label"]),
+    /合同\.bin/,
+  );
+});
+
+test("mounted Files renames a populated folder only after confirmation and verifies exact readback", async (t) => {
+  const folder = {
+    id: "d-" + "1".repeat(32),
+    name: "合同",
+    parent: "root",
+    revision: 2,
+  };
+  const child = {
+    id: "d-" + "2".repeat(32),
+    name: "发票",
+    parent: folder.id,
+    revision: 1,
+  };
+  const renamed = { ...folder, name: "已归档合同", revision: 3 };
+  let writes = 0;
+  const h = setup(
+    t,
+    (path, body, init) => {
+      const listing = { version: 3 + writes, generation: 3 + writes };
+      if (path === "/api/files/folders?parent=root")
+        return {
+          ...listing,
+          current: {
+            id: "root",
+            name: "root",
+            parent: "",
+            revision: 2 + writes,
+          },
+          children: [writes ? renamed : folder],
+        };
+      if (path === "/api/files/folders?parent=" + folder.id)
+        return {
+          ...listing,
+          current: writes ? renamed : folder,
+          children: [child],
+        };
+      if (path === "/api/files/folders/rename") {
+        assert.equal(init.method, "POST");
+        assert.deepEqual(body, {
+          parent: "root",
+          folder: folder.id,
+          name: renamed.name,
+          parentRevision: 2,
+          folderRevision: 2,
+          version: 3,
+          generation: 3,
+        });
+        writes++;
+        return renamed;
+      }
+    },
+    ["./OwnedFoldersPane.vue"],
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  await click(h.id("owned-folders-toggle"));
+  await click(h.id("owned-folder-rename-dir-" + folder.id));
+  await set(h.id("owned-folder-rename-name"), "未提交");
+  await click(h.id("owned-folder-rename-cancel"));
+  assert.equal(writes, 0);
+  await click(h.id("owned-folder-rename-dir-" + folder.id));
+  await set(h.id("owned-folder-rename-name"), renamed.name);
+  assert.equal(writes, 0);
+  await h
+    .id("owned-folder-rename-form")
+    .props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(writes, 1);
+  await click(h.button(renamed.name));
+  assert.ok(h.button(child.name));
+});

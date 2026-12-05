@@ -1,0 +1,551 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- Actual compiled Vue host renderer with bounded controlled transport fixtures. */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { harness, flush, set, click, type N } from "./auth-static-harness.ts";
+import { file, fixture, receipt, capability } from "./rclone-fixture.ts";
+import { FILE_LIMITS } from "../src/file-browser-model.ts";
+import { recoveryFromReview, type RcloneReview } from "../src/rclone-model.ts";
+import { rcloneMessages } from "../src/rclone-locales.ts";
+import { messages } from "../src/locales.ts";
+import { locales } from "../src/preferences.ts";
+import { APIError } from "../src/api.ts";
+const text = (n: N): string => (n.text ?? "") + n.children.map(text).join("");
+async function until(f: () => boolean) {
+  for (let i = 0; i < 60 && !f(); i++) await flush();
+  assert.ok(f(), "bounded mounted state reached");
+}
+function setup(t: test.TestContext, patch: any = {}) {
+  const calls: { action: string; body: any; signal?: AbortSignal }[] = [],
+    events: any[][] = [],
+    settled: { e: any; j: any }[] = [];
+  let respond = async (action: string): Promise<unknown> =>
+    action === "capability"
+      ? structuredClone(capability)
+      : action === "review-cancel" || action === "cancel"
+        ? { cancelled: true }
+        : action === "preview"
+          ? fixture()
+          : action === "execute"
+            ? receipt(await fixture())
+            : action === "reconcile"
+              ? {
+                  jobId: "4".repeat(48),
+                  originalStatus: "unknown",
+                  matches: true,
+                  observationStatus: "matches",
+                  exitCode: 0,
+                  observationOnly: true,
+                }
+              : receipt(await fixture(), "unknown");
+  const h = harness(async () => ({}), undefined, {
+    components: ["./ApprovalReview.vue"],
+    api: { APIError },
+    randomUUID: () => "abababab-abab-abab-abab-abababababab",
+  });
+  const v = h.mount("RcloneManagement.vue", {
+    active: true,
+    canManage: true,
+    externallyBlocked: false,
+    sessionStamp: "a".repeat(64),
+    ownerStamp: "b".repeat(64),
+    version: 2,
+    identityVersion: 3,
+    filesInitialized: true,
+    locale: "en",
+    jobs: [],
+    recoveries: [],
+    request: async (
+      action: string,
+      body: any,
+      signal?: AbortSignal,
+      onDispatch?: () => void,
+    ) => {
+      calls.push({
+        action,
+        body: body ? structuredClone(body) : undefined,
+        signal,
+      });
+      if (action === "execute") onDispatch?.();
+      return respond(action);
+    },
+    loadFiles: async () => ({
+      schema: 2,
+      storeId: "fs-" + "c".repeat(32),
+      version: 1,
+      blocked: false,
+      observation: "current",
+      items: [file],
+      stages: [],
+      receipts: [],
+      limits: FILE_LIMITS,
+    }),
+    onUnresolved: (rows: any[]) => events.push(structuredClone(rows)),
+    onSettled: (e: any, j: any) =>
+      settled.push({ e: structuredClone(e), j: structuredClone(j) }),
+    ...patch,
+  });
+  t.after(() => v.app.unmount());
+  return {
+    h,
+    v,
+    calls,
+    events,
+    settled,
+    respond: (f: typeof respond) => {
+      respond = f;
+    },
+    has: (id: string) => h.nodes().some((n) => n.props.id === id),
+    async prepare() {
+      await until(() =>
+        h.nodes().some((n) => n.type === "option" && n.props.value === file.id),
+      );
+      await set(h.id("rclone-source"), file.id);
+      h.id("rclone-preview").focus();
+      const form = h.nodes().find((n) => n.type === "form")!;
+      await form.props.onSubmit({ preventDefault() {} });
+      await until(() => h.nodes().some((n) => n.props.id === "rclone-review"));
+    },
+    reviewButton(key: "execute" | "cancel") {
+      const frame = h.id("rclone-review");
+      const walk = (n: N): N[] => [n, ...n.children.flatMap(walk)];
+      const b = walk(frame).find(
+        (n) => n.type === "button" && text(n) === messages.en[key],
+      );
+      assert.ok(b);
+      return b;
+    },
+  };
+}
+test("actual Rclone Vue uses shared review, explicit single execution, stable focus and six locale drafts", async (t) => {
+  const x = setup(t);
+  await x.prepare();
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+  const cancel = x.reviewButton("cancel");
+  cancel.focus();
+  await click(cancel);
+  await until(() => !x.has("rclone-review"));
+  assert.equal(x.h.focused, "rclone-preview");
+  const approved = await fixture();
+  x.respond(async (action) =>
+    action === "execute" || action === "receipt"
+      ? receipt(approved)
+      : action === "capability"
+        ? structuredClone(capability)
+        : action === "preview"
+          ? approved
+          : { cancelled: true },
+  );
+  await x.prepare();
+  const plan = x.calls.filter((c) => c.action === "preview");
+  assert.equal(plan.length, 2);
+  const execute = x.reviewButton("execute");
+  execute.focus();
+  await click(execute);
+  await until(() => x.has("rclone-job-status"));
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+  assert.equal(x.calls.find((c) => c.action === "execute")!.body.confirm, true);
+  assert.match(text(x.h.id("rclone-job-status")), /verified/);
+  assert.equal(x.events.at(-1)!.length, 0);
+  assert.equal(x.settled.length, 1);
+  assert.equal(x.settled[0]!.e.identityVersion, 3);
+  assert.equal(x.settled[0]!.j.status, "succeeded");
+  for (const locale of locales) {
+    x.v.props.locale = locale;
+    await flush();
+    assert.equal(text(x.h.id("rclone-heading")), rcloneMessages[locale].title);
+    assert.equal(x.h.id("rclone-source").value, file.id);
+  }
+});
+test("late cross-session preview is cancelled and cannot install a review or issue execute", async (t) => {
+  const x = setup(t);
+  let resolve!: (v: RcloneReview) => void;
+  const delayed = new Promise<RcloneReview>((yes) => {
+    resolve = yes;
+  });
+  x.respond(async (action) =>
+    action === "capability"
+      ? structuredClone(capability)
+      : action === "preview"
+        ? delayed
+        : { cancelled: true },
+  );
+  await until(() =>
+    x.h.nodes().some((n) => n.type === "option" && n.props.value === file.id),
+  );
+  await set(x.h.id("rclone-source"), file.id);
+  const form = x.h.nodes().find((n) => n.type === "form")!;
+  const work = form.props.onSubmit({ preventDefault() {} });
+  await flush();
+  const old = x.calls.find((c) => c.action === "preview")!;
+  x.v.props.sessionStamp = "c".repeat(64);
+  await flush();
+  assert.equal(old.signal?.aborted, true);
+  resolve(await fixture());
+  await work;
+  await flush();
+  assert.equal(x.has("rclone-review"), false);
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+});
+test("lost execution reply retains its exact unknown, reads only, and a match never becomes success", async (t) => {
+  const x = setup(t);
+  const approved = await fixture();
+  x.respond(async (action) =>
+    action === "capability"
+      ? structuredClone(capability)
+      : action === "preview"
+        ? approved
+        : action === "execute"
+          ? Promise.reject(new APIError("connection_unknown"))
+          : action === "reconcile"
+            ? {
+                jobId: "4".repeat(48),
+                originalStatus: "unknown",
+                matches: true,
+                observationStatus: "matches",
+                exitCode: 0,
+                observationOnly: true,
+              }
+            : receipt(approved, "unknown"),
+  );
+  await x.prepare();
+  await click(x.reviewButton("execute"));
+  await flush();
+  assert.equal(x.events.at(-1)!.length, 1);
+  assert.equal(x.events.at(-1)![0].planId, approved.id);
+  assert.equal(x.events.at(-1)![0].identityVersion, 3);
+  x.v.props.jobs = [receipt(approved, "unknown")];
+  await flush();
+  await click(x.h.id("rclone-compare"));
+  assert.match(text(x.h.id("rclone-observation")), /not a new success/);
+  assert.equal(x.events.at(-1)!.length, 1);
+  assert.match(text(x.h.id("rclone-job-status")), /unknown/);
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+});
+test("complete unresolved arrays preserve another unknown when exactly one running original succeeds", async (t) => {
+  const a = await fixture(),
+    b = await fixture("b");
+  const r1 = {
+      ...recoveryFromReview(a, "b".repeat(64)),
+      jobId: "4".repeat(48),
+    },
+    r2 = { ...recoveryFromReview(b, "b".repeat(64)), jobId: "7".repeat(48) };
+  const x = setup(t, {
+    recoveries: [r1, r2],
+    jobs: [receipt(a, "running"), receipt(b, "unknown")],
+  });
+  x.respond(async (action) =>
+    action === "capability"
+      ? structuredClone(capability)
+      : receipt(a, "succeeded"),
+  );
+  await until(
+    () => x.has("rclone-result") && !x.h.id("rclone-result").props.disabled,
+  );
+  await click(x.h.id("rclone-result"));
+  await until(() => x.events.at(-1)?.length === 1);
+  assert.equal(x.events.at(-1)![0].planId, b.id);
+  assert.equal(x.settled.length, 1);
+  assert.equal(x.settled[0]!.e.planId, a.id);
+  assert.equal(x.settled[0]!.j.digest, a.digest);
+  assert.ok(x.events.every((rows) => rows.some((r) => r.planId === b.id)));
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+});
+
+test("an admitted UI submission cannot display success before a terminal receipt arrives", async (t) => {
+  const x = setup(t),
+    approved = await fixture();
+  let resolve!: (v: unknown) => void;
+  const pending = new Promise<unknown>((yes) => {
+    resolve = yes;
+  });
+  x.respond(async (action) => {
+    if (action === "execute")
+      assert.ok(
+        x.events.some((rows) => rows.some((r) => r.planId === approved.id)),
+        "root ledger populated before dispatch",
+      );
+    return action === "capability"
+      ? structuredClone(capability)
+      : action === "preview"
+        ? approved
+        : pending;
+  });
+  await x.prepare();
+  const work = click(x.reviewButton("execute"));
+  await until(() => x.has("rclone-job-status"));
+  try {
+    assert.doesNotMatch(text(x.h.id("rclone-job-status")), /verified/);
+    assert.match(text(x.h.id("rclone-job-status")), /Submitting/);
+    assert.equal(x.settled.length, 0);
+  } finally {
+    resolve(receipt(approved));
+    await work;
+  }
+});
+
+test("owner change hides stale generic-state private filenames until the new owner catalog proves ownership", async (t) => {
+  const approved = await fixture();
+  const x = setup(t, { jobs: [receipt(approved)] });
+  await until(() =>
+    x.h.nodes().some((n) => n.type === "li" && text(n).includes(file.name)),
+  );
+  x.v.props.loadFiles = async () => ({
+    schema: 2,
+    storeId: "fs-" + "c".repeat(32),
+    version: 1,
+    blocked: false,
+    observation: "current",
+    items: [],
+    stages: [],
+    receipts: [],
+    limits: FILE_LIMITS,
+  });
+  x.v.props.ownerStamp = "c".repeat(64);
+  x.v.props.sessionStamp = "d".repeat(64);
+  await flush();
+  await flush();
+  assert.ok(
+    !x.h.nodes().some((n) => n.type === "li" && text(n).includes(file.name)),
+  );
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+});
+
+test("generic state only discovers one exact job id; success needs fresh owner receipt qualification", async (t) => {
+  const approved = await fixture(),
+    record = recoveryFromReview(approved, "b".repeat(64));
+  const x = setup(t, { recoveries: [record], jobs: [receipt(approved)] });
+  x.respond(async (action) =>
+    action === "capability" ? structuredClone(capability) : receipt(approved),
+  );
+  await until(
+    () => x.has("rclone-result") && !x.h.id("rclone-result").props.disabled,
+  );
+  assert.equal(
+    x.settled.length,
+    0,
+    "generic succeeded cannot settle an actor-unsealed lost reply",
+  );
+  assert.equal(x.events.at(-1)!.length, 1);
+  assert.equal(x.calls.filter((c) => c.action === "receipt").length, 0);
+  await click(x.h.id("rclone-result"));
+  assert.equal(x.calls.filter((c) => c.action === "receipt").length, 1);
+  assert.equal(x.settled.length, 1);
+  assert.equal(x.settled[0]!.e.planId, approved.id);
+});
+test("duplicate or conflicting public plan candidates cannot discover or settle an original", async (t) => {
+  const approved = await fixture(),
+    record = recoveryFromReview(approved, "b".repeat(64));
+  const good = receipt(approved),
+    duplicate = { ...receipt(approved), id: "8".repeat(48) };
+  const x = setup(t, { recoveries: [record], jobs: [good, duplicate] });
+  await until(
+    () => x.has("rclone-result") && !x.h.id("rclone-result").props.disabled,
+  );
+  assert.equal(x.settled.length, 0);
+  assert.equal(x.events.at(-1)!.length, 1);
+  assert.equal(x.events.at(-1)![0].jobId, null);
+  await click(x.h.id("rclone-result"));
+  assert.equal(x.calls.filter((c) => c.action === "receipt").length, 0);
+  assert.equal(x.settled.length, 0);
+});
+test("late previous-session dedicated receipt cannot settle the current unresolved ledger", async (t) => {
+  const approved = await fixture(),
+    record = {
+      ...recoveryFromReview(approved, "b".repeat(64)),
+      jobId: "4".repeat(48),
+    };
+  const x = setup(t, { recoveries: [record] });
+  let resolve!: (v: unknown) => void;
+  const delayed = new Promise<unknown>((yes) => {
+    resolve = yes;
+  });
+  x.respond(async (action) =>
+    action === "capability" ? structuredClone(capability) : delayed,
+  );
+  await until(
+    () => x.has("rclone-result") && !x.h.id("rclone-result").props.disabled,
+  );
+  const work = click(x.h.id("rclone-result"));
+  await flush();
+  x.v.props.sessionStamp = "c".repeat(64);
+  await flush();
+  resolve(receipt(approved));
+  await work;
+  await flush();
+  assert.equal(x.settled.length, 0);
+  assert.equal(x.events.at(-1)!.length, 1);
+});
+
+test("queued approval creates evidence only at actual dispatch, never for a cancelled route or session", async (t) => {
+  for (const changed of ["route", "session"])
+    await t.test(changed, async (t) => {
+      const approved = await fixture();
+      let release!: () => void;
+      const queue = new Promise<void>((yes) => {
+        release = yes;
+      });
+      let sent = 0;
+      const x = setup(t, {
+        request: async (
+          action: string,
+          _body: unknown,
+          signal?: AbortSignal,
+          onDispatch?: () => void,
+        ) => {
+          if (action === "capability") return structuredClone(capability);
+          if (action === "preview") return approved;
+          if (action === "execute") {
+            await queue;
+            if (signal?.aborted) throw new APIError("connection_unknown");
+            onDispatch?.();
+            sent++;
+            return receipt(approved);
+          }
+          return receipt(approved);
+        },
+      });
+      await x.prepare();
+      const work = click(x.reviewButton("execute"));
+      await flush();
+      assert.equal(
+        x.events.at(-1)?.length ?? 0,
+        0,
+        "waiting for auth queue is not submission",
+      );
+      if (changed === "route") x.v.props.active = false;
+      else x.v.props.sessionStamp = "c".repeat(64);
+      await flush();
+      release();
+      await work;
+      await flush();
+      assert.equal(sent, 0);
+      assert.equal(x.settled.length, 0);
+      assert.ok(x.events.every((rows) => rows.length === 0));
+    });
+});
+
+test("copy review exposes and binds the operator-selected rate without executing", async (t) => {
+  const x = setup(t);
+  const review = await fixture("a", 32768);
+  x.respond(async (action) =>
+    action === "capability" ? structuredClone(capability) : review,
+  );
+  await until(() =>
+    x.h.nodes().some((n) => n.type === "option" && n.props.value === file.id),
+  );
+  await set(x.h.id("rclone-source"), file.id);
+  await set(x.h.id("rclone-bandwidth"), "32768");
+  await x.h
+    .nodes()
+    .find((n) => n.type === "form")!
+    .props.onSubmit({ preventDefault() {} });
+  await until(() => x.has("rclone-review"));
+  assert.equal(
+    x.calls.find((c) => c.action === "preview")?.body.bytesPerSecond,
+    32768,
+  );
+  assert.ok(text(x.h.id("rclone-review")).includes("32,768"));
+  assert.equal(
+    x.calls.some((c) => c.action === "execute"),
+    false,
+  );
+});
+
+for (const rebinding of [undefined, 32769]) {
+  test(`a requested copy rate cannot be omitted or changed in a sealed return: ${rebinding}`, async (t) => {
+    const x = setup(t);
+    const review = await fixture("a", rebinding);
+    x.respond(async (action) =>
+      action === "capability" ? structuredClone(capability) : review,
+    );
+    await until(() =>
+      x.h.nodes().some((n) => n.type === "option" && n.props.value === file.id),
+    );
+    await set(x.h.id("rclone-source"), file.id);
+    await set(x.h.id("rclone-bandwidth"), "32768");
+    await x.h
+      .nodes()
+      .find((n) => n.type === "form")!
+      .props.onSubmit({ preventDefault() {} });
+    await until(
+      () => x.h.id("rclone-error").text === rcloneMessages.en.previewFailed,
+    );
+    assert.equal(x.has("rclone-review"), false);
+    assert.equal(
+      x.calls.some((c) => c.action === "execute"),
+      false,
+    );
+  });
+}
+
+test("invalid rate dispatches no request and valid editing retires the old review", async (t) => {
+  const x = setup(t);
+  await x.prepare();
+  assert.equal(
+    Object.hasOwn(
+      x.calls.find((c) => c.action === "preview")!.body,
+      "bytesPerSecond",
+    ),
+    false,
+  );
+  assert.ok(
+    text(x.h.id("rclone-review")).includes(rcloneMessages.en.noBandwidth),
+  );
+  await set(x.h.id("rclone-bandwidth"), "1073741825");
+  assert.equal(x.has("rclone-review"), false);
+  const count = x.calls.length;
+  await x.h
+    .nodes()
+    .find((n) => n.type === "form")!
+    .props.onSubmit({ preventDefault() {} });
+  assert.equal(x.h.id("rclone-error").text, rcloneMessages.en.invalidBandwidth);
+  assert.equal(x.h.focused, "rclone-bandwidth");
+  assert.equal(x.calls.length, count);
+});
+
+test("a current catalog revision change won't silently substitute the selected copy source", async (t) => {
+  const x = setup(t);
+  await until(() =>
+    x.h.nodes().some((n) => n.type === "option" && n.props.value === file.id),
+  );
+  await set(x.h.id("rclone-source"), file.id);
+  assert.match(
+    text(x.h.id("rclone-source-readiness")),
+    new RegExp(file.sha256),
+  );
+  await click(x.h.id("rclone-refresh"));
+  assert.equal(x.h.id("rclone-source").value, file.id);
+  assert.equal(x.has("rclone-source-reselect"), false);
+  const revised = {
+    ...file,
+    revision: file.revision + 1,
+    sha256: "6".repeat(64),
+    name: "revised.txt",
+    bytes: file.bytes + 1,
+  };
+  x.v.props.loadFiles = async () => ({
+    schema: 2,
+    storeId: "fs-" + "c".repeat(32),
+    version: 2,
+    blocked: false,
+    observation: "current",
+    items: [revised],
+    stages: [],
+    receipts: [],
+    limits: FILE_LIMITS,
+  });
+  await click(x.h.id("rclone-refresh"));
+  assert.equal(x.h.id("rclone-source").value, "");
+  assert.ok(x.has("rclone-source-reselect"));
+  assert.equal(x.has("rclone-source-readiness"), false);
+  const form = x.h.nodes().find((n) => n.type === "form")!;
+  await form.props.onSubmit({ preventDefault() {} });
+  assert.equal(x.calls.filter((c) => c.action === "preview").length, 0);
+  await set(x.h.id("rclone-source"), revised.id);
+  assert.equal(x.has("rclone-source-reselect"), false);
+  assert.match(
+    text(x.h.id("rclone-source-readiness")),
+    new RegExp(revised.sha256),
+  );
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+});

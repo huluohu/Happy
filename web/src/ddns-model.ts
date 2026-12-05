@@ -7,11 +7,23 @@ export interface FixtureDraft {
   ipv6: string;
   ttl: number;
 }
-export function fixturePayload(draft: FixtureDraft): Spec {
+export function fixturePayload(
+  draft: FixtureDraft,
+  currentServices: readonly Spec[] = [],
+): Spec {
+  if (
+    currentServices.some(
+      (s) => s.name === draft.name && Object.hasOwn(s, "cloudflareDNS"),
+    )
+  )
+    throw Error("cloudflare_dns_readonly");
+  const current = currentServices.find(
+    (service) => service.name === draft.name && service.kind === "ddns",
+  );
   return {
     kind: "ddns",
     name: draft.name,
-    enabled: true,
+    enabled: current?.enabled ?? true,
     listen: "",
     target: "",
     ddns: {

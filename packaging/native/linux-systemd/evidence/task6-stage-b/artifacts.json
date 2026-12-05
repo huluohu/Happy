@@ -1,0 +1,179 @@
+[
+  {
+    "path": "bin/happy-stageb-78e4dc6",
+    "size": 19707794,
+    "sha256": "2d4dd04dfa6d2ee0b486c54a0cd6a9184d1ea933d4a40f045c0b7131c9a62172",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/happy-stageb-78e4dc6: go1.27.3\n\tpath\thappy.local/happy/cmd/happy\n\tmod\thappy.local/happy\tv0.0.0-20261109114025-78e4dc6fb541\t\n\tdep\tgithub.com/lionsoul2014/ip2region/binding/golang\tv0.0.0-20261028042204-6a276cc7c4f9\th1:X3M/RlLEQd7XAR2Y/EnKpObVwdI1HWs+a+pT/2pQwrM=\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/net\tv0.62.0\th1:18ELalfM5+XNRwzM2nYqXsZQ9ByS1uhj2O/U7+5jqRY=\n\tdep\tgolang.org/x/sys\tv0.49.0\th1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\t-trimpath=true\n\tbuild\tCGO_ENABLED=1\n\tbuild\tGOARCH=arm64\n\tbuild\tGOOS=darwin\n\tbuild\tGOARM64=v8.0\n\tbuild\tvcs=git\n\tbuild\tvcs.revision=78e4dc6fb5410b71d256587fdd252b7635509926\n\tbuild\tvcs.time=2026-11-09T11:40:25Z\n\tbuild\tvcs.modified=false\n"
+  },
+  {
+    "path": "bin/compile-only/happy-darwin-amd64",
+    "size": 21003664,
+    "sha256": "00e43a51c8eecc41259a1f77b7ffed259a6d610a29b77afa51906f93919e3a22",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/happy-darwin-amd64: go1.27.3\n\tpath\thappy.local/happy/cmd/happy\n\tmod\thappy.local/happy\tv0.0.0-20261109114025-78e4dc6fb541\t\n\tdep\tgithub.com/lionsoul2014/ip2region/binding/golang\tv0.0.0-20261028042204-6a276cc7c4f9\th1:X3M/RlLEQd7XAR2Y/EnKpObVwdI1HWs+a+pT/2pQwrM=\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/net\tv0.62.0\th1:18ELalfM5+XNRwzM2nYqXsZQ9ByS1uhj2O/U7+5jqRY=\n\tdep\tgolang.org/x/sys\tv0.49.0\th1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\t-trimpath=true\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=amd64\n\tbuild\tGOOS=darwin\n\tbuild\tGOAMD64=v1\n\tbuild\tvcs=git\n\tbuild\tvcs.revision=78e4dc6fb5410b71d256587fdd252b7635509926\n\tbuild\tvcs.time=2026-11-09T11:40:25Z\n\tbuild\tvcs.modified=false\n"
+  },
+  {
+    "path": "bin/compile-only/happy-darwin-arm64",
+    "size": 19707794,
+    "sha256": "43d18e80fe8ac1787bad832cf19bd296cfd360d70efa2eb834944447f072c9f9",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/happy-darwin-arm64: go1.27.3\n\tpath\thappy.local/happy/cmd/happy\n\tmod\thappy.local/happy\tv0.0.0-20261109114025-78e4dc6fb541\t\n\tdep\tgithub.com/lionsoul2014/ip2region/binding/golang\tv0.0.0-20261028042204-6a276cc7c4f9\th1:X3M/RlLEQd7XAR2Y/EnKpObVwdI1HWs+a+pT/2pQwrM=\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/net\tv0.62.0\th1:18ELalfM5+XNRwzM2nYqXsZQ9ByS1uhj2O/U7+5jqRY=\n\tdep\tgolang.org/x/sys\tv0.49.0\th1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\t-trimpath=true\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=arm64\n\tbuild\tGOOS=darwin\n\tbuild\tGOARM64=v8.0\n\tbuild\tvcs=git\n\tbuild\tvcs.revision=78e4dc6fb5410b71d256587fdd252b7635509926\n\tbuild\tvcs.time=2026-11-09T11:40:25Z\n\tbuild\tvcs.modified=false\n"
+  },
+  {
+    "path": "bin/compile-only/happy-linux-amd64",
+    "size": 20649157,
+    "sha256": "016bb00c173a8c21e46859b46c5fd467dbac34abd2bc9c9b20861f0ec9a88932",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/happy-linux-amd64: go1.27.3\n\tpath\thappy.local/happy/cmd/happy\n\tmod\thappy.local/happy\tv0.0.0-20261109114025-78e4dc6fb541\t\n\tdep\tgithub.com/lionsoul2014/ip2region/binding/golang\tv0.0.0-20261028042204-6a276cc7c4f9\th1:X3M/RlLEQd7XAR2Y/EnKpObVwdI1HWs+a+pT/2pQwrM=\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/net\tv0.62.0\th1:18ELalfM5+XNRwzM2nYqXsZQ9ByS1uhj2O/U7+5jqRY=\n\tdep\tgolang.org/x/sys\tv0.49.0\th1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\t-trimpath=true\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=amd64\n\tbuild\tGOOS=linux\n\tbuild\tGOAMD64=v1\n\tbuild\tvcs=git\n\tbuild\tvcs.revision=78e4dc6fb5410b71d256587fdd252b7635509926\n\tbuild\tvcs.time=2026-11-09T11:40:25Z\n\tbuild\tvcs.modified=false\n"
+  },
+  {
+    "path": "bin/compile-only/happy-linux-arm64",
+    "size": 19198851,
+    "sha256": "8cca3931074a81ef541f34929440b81f54cb8347320e2226ae1880d1cf5ad975",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/happy-linux-arm64: go1.27.3\n\tpath\thappy.local/happy/cmd/happy\n\tmod\thappy.local/happy\tv0.0.0-20261109114025-78e4dc6fb541\t\n\tdep\tgithub.com/lionsoul2014/ip2region/binding/golang\tv0.0.0-20261028042204-6a276cc7c4f9\th1:X3M/RlLEQd7XAR2Y/EnKpObVwdI1HWs+a+pT/2pQwrM=\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/net\tv0.62.0\th1:18ELalfM5+XNRwzM2nYqXsZQ9ByS1uhj2O/U7+5jqRY=\n\tdep\tgolang.org/x/sys\tv0.49.0\th1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\t-trimpath=true\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=arm64\n\tbuild\tGOOS=linux\n\tbuild\tGOARM64=v8.0\n\tbuild\tvcs=git\n\tbuild\tvcs.revision=78e4dc6fb5410b71d256587fdd252b7635509926\n\tbuild\tvcs.time=2026-11-09T11:40:25Z\n\tbuild\tvcs.modified=false\n"
+  },
+  {
+    "path": "bin/compile-only/happy-windows-amd64.exe",
+    "size": 20617728,
+    "sha256": "4207f696e5eee6dc677f4de06eb7a50822f2002e1b666218163f4fdf9cd6b09d",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/happy-windows-amd64.exe: go1.27.3\n\tpath\thappy.local/happy/cmd/happy\n\tmod\thappy.local/happy\tv0.0.0-20261109114025-78e4dc6fb541\t\n\tdep\tgithub.com/lionsoul2014/ip2region/binding/golang\tv0.0.0-20261028042204-6a276cc7c4f9\th1:X3M/RlLEQd7XAR2Y/EnKpObVwdI1HWs+a+pT/2pQwrM=\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/net\tv0.62.0\th1:18ELalfM5+XNRwzM2nYqXsZQ9ByS1uhj2O/U7+5jqRY=\n\tdep\tgolang.org/x/sys\tv0.49.0\th1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\t-trimpath=true\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=amd64\n\tbuild\tGOOS=windows\n\tbuild\tGOAMD64=v1\n\tbuild\tvcs=git\n\tbuild\tvcs.revision=78e4dc6fb5410b71d256587fdd252b7635509926\n\tbuild\tvcs.time=2026-11-09T11:40:25Z\n\tbuild\tvcs.modified=false\n"
+  },
+  {
+    "path": "bin/compile-only/happy-windows-arm64.exe",
+    "size": 18963456,
+    "sha256": "c7be1741c3597d3882f4f00c12a81bbf5b8a0f376546b22d77187cddaf926fcb",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/happy-windows-arm64.exe: go1.27.3\n\tpath\thappy.local/happy/cmd/happy\n\tmod\thappy.local/happy\tv0.0.0-20261109114025-78e4dc6fb541\t\n\tdep\tgithub.com/lionsoul2014/ip2region/binding/golang\tv0.0.0-20261028042204-6a276cc7c4f9\th1:X3M/RlLEQd7XAR2Y/EnKpObVwdI1HWs+a+pT/2pQwrM=\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/net\tv0.62.0\th1:18ELalfM5+XNRwzM2nYqXsZQ9ByS1uhj2O/U7+5jqRY=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\t-trimpath=true\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=arm64\n\tbuild\tGOOS=windows\n\tbuild\tGOARM64=v8.0\n\tbuild\tvcs=git\n\tbuild\tvcs.revision=78e4dc6fb5410b71d256587fdd252b7635509926\n\tbuild\tvcs.time=2026-11-09T11:40:25Z\n\tbuild\tvcs.modified=false\n"
+  },
+  {
+    "path": "bin/compile-only/identity-darwin-amd64.test",
+    "size": 7339776,
+    "sha256": "952e96d6d715d902d3dd7203e571ee08ea35e91e79fedb6c7d08e3813c29f346",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/identity-darwin-amd64.test: go1.27.3\n\tpath\thappy.local/happy/internal/identity.test\n\tmod\thappy.local/happy\t(devel)\t\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/sys\tv0.49.0\th1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=amd64\n\tbuild\tGOOS=darwin\n\tbuild\tGOAMD64=v1\n"
+  },
+  {
+    "path": "bin/compile-only/identity-darwin-arm64.test",
+    "size": 6827698,
+    "sha256": "ea66ab7a5d7bc02c96e212cf624bac103c1c1badeff208320b449c884727a816",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/identity-darwin-arm64.test: go1.27.3\n\tpath\thappy.local/happy/internal/identity.test\n\tmod\thappy.local/happy\t(devel)\t\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=arm64\n\tbuild\tGOOS=darwin\n\tbuild\tGOARM64=v8.0\n"
+  },
+  {
+    "path": "bin/compile-only/identity-linux-amd64.test",
+    "size": 7344105,
+    "sha256": "81d649b3a15b71a5255c5ef074b4baab6f31243210cfb46323387ec958e6ade3",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/identity-linux-amd64.test: go1.27.3\n\tpath\thappy.local/happy/internal/identity.test\n\tmod\thappy.local/happy\t(devel)\t\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/sys\tv0.49.0\th1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=amd64\n\tbuild\tGOOS=linux\n\tbuild\tGOAMD64=v1\n"
+  },
+  {
+    "path": "bin/compile-only/identity-linux-arm64.test",
+    "size": 6875302,
+    "sha256": "eecc728cb75e88d797f381fd6e3cd61b73674811e9fbe3d63ecd2e5becb7d105",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/identity-linux-arm64.test: go1.27.3\n\tpath\thappy.local/happy/internal/identity.test\n\tmod\thappy.local/happy\t(devel)\t\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=arm64\n\tbuild\tGOOS=linux\n\tbuild\tGOARM64=v8.0\n"
+  },
+  {
+    "path": "bin/compile-only/identity-windows-amd64.test.exe",
+    "size": 7531520,
+    "sha256": "6697865c2354593680671d8fc7e7cdf769612906327b6cd7c6a04225eb049a9b",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/identity-windows-amd64.test.exe: go1.27.3\n\tpath\thappy.local/happy/internal/identity.test\n\tmod\thappy.local/happy\t(devel)\t\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/sys\tv0.49.0\th1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=amd64\n\tbuild\tGOOS=windows\n\tbuild\tGOAMD64=v1\n"
+  },
+  {
+    "path": "bin/compile-only/identity-windows-arm64.test.exe",
+    "size": 6843392,
+    "sha256": "28882308f76e89bcd74313f01133b8079e50db8aa6c7343c33e962071a0f18c3",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/identity-windows-arm64.test.exe: go1.27.3\n\tpath\thappy.local/happy/internal/identity.test\n\tmod\thappy.local/happy\t(devel)\t\n\tdep\tgolang.org/x/crypto\tv0.58.0\th1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=\n\tdep\tgolang.org/x/text\tv0.43.0\th1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=arm64\n\tbuild\tGOOS=windows\n\tbuild\tGOARM64=v8.0\n"
+  },
+  {
+    "path": "bin/compile-only/recovery-proof-darwin-amd64.test",
+    "size": 6974528,
+    "sha256": "77f462154cf67b22acb0bc2a7b4482ac36028f87a2b90286350367fc6db0e64a",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/recovery-proof-darwin-amd64.test: go1.27.3\n\tpath\thappy.local/happy/internal/recoveryauth.test\n\tmod\thappy.local/happy\t(devel)\t\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=amd64\n\tbuild\tGOOS=darwin\n\tbuild\tGOAMD64=v1\n"
+  },
+  {
+    "path": "bin/compile-only/recovery-proof-darwin-arm64.test",
+    "size": 6570386,
+    "sha256": "d9fc8df15c486b990ac81f0cd4257be784e0b5d61d3933c69842486846eb9dbe",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/recovery-proof-darwin-arm64.test: go1.27.3\n\tpath\thappy.local/happy/internal/recoveryauth.test\n\tmod\thappy.local/happy\t(devel)\t\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=arm64\n\tbuild\tGOOS=darwin\n\tbuild\tGOARM64=v8.0\n"
+  },
+  {
+    "path": "bin/compile-only/recovery-proof-linux-amd64.test",
+    "size": 6972568,
+    "sha256": "bfa2d663886a7d7e4854082a35f2aed6cad8a67cae8808a8bbcc89e529a7efac",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/recovery-proof-linux-amd64.test: go1.27.3\n\tpath\thappy.local/happy/internal/recoveryauth.test\n\tmod\thappy.local/happy\t(devel)\t\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=amd64\n\tbuild\tGOOS=linux\n\tbuild\tGOAMD64=v1\n"
+  },
+  {
+    "path": "bin/compile-only/recovery-proof-linux-arm64.test",
+    "size": 6565434,
+    "sha256": "007a454048ca0a3bfebe6d653471e4319a9ad870773bdb924848aec67f7b3426",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/recovery-proof-linux-arm64.test: go1.27.3\n\tpath\thappy.local/happy/internal/recoveryauth.test\n\tmod\thappy.local/happy\t(devel)\t\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=arm64\n\tbuild\tGOOS=linux\n\tbuild\tGOARM64=v8.0\n"
+  },
+  {
+    "path": "bin/compile-only/recovery-proof-windows-amd64.test.exe",
+    "size": 7162368,
+    "sha256": "b85159a709a724edb016e30777d57eae5535e91865f03446758c4a21d574c579",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/recovery-proof-windows-amd64.test.exe: go1.27.3\n\tpath\thappy.local/happy/internal/recoveryauth.test\n\tmod\thappy.local/happy\t(devel)\t\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=amd64\n\tbuild\tGOOS=windows\n\tbuild\tGOAMD64=v1\n"
+  },
+  {
+    "path": "bin/compile-only/recovery-proof-windows-arm64.test.exe",
+    "size": 6574592,
+    "sha256": "98288e3ce1175ef17ef5e01f2aaf150592659905516a234687e2a9641f20ea09",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/compile-only/recovery-proof-windows-arm64.test.exe: go1.27.3\n\tpath\thappy.local/happy/internal/recoveryauth.test\n\tmod\thappy.local/happy\t(devel)\t\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=arm64\n\tbuild\tGOOS=windows\n\tbuild\tGOARM64=v8.0\n"
+  },
+  {
+    "path": "bin/packages/happy-native-stageb-78e4dc6-linux-amd64.tar.gz",
+    "size": 8222834,
+    "sha256": "9ef3c883dc96e2ec7d61a9532eeddd9db48e7dcf7bbc5d0651eb1d6f8c170e2b"
+  },
+  {
+    "path": "bin/packages/happy-native-stageb-78e4dc6-linux-arm64.tar.gz",
+    "size": 7483413,
+    "sha256": "ffe801385321a38e3887e23287d592bab6913d862f818077361b2463d8e23acd"
+  },
+  {
+    "path": "bin/packages/happy-stageb-78e4dc6-darwin-amd64.tar.gz",
+    "size": 5851075,
+    "sha256": "23d3552bf9609c11b302e74b993bee3896eaa57bca6636c292153ed2443f6582"
+  },
+  {
+    "path": "bin/packages/happy-stageb-78e4dc6-darwin-arm64.tar.gz",
+    "size": 5438252,
+    "sha256": "c7110438780798b2b1eaf10b20219302c5528ef0024e8ea69fa651582e5eec21"
+  },
+  {
+    "path": "bin/packages/happy-stageb-78e4dc6-linux-amd64.tar.gz",
+    "size": 5762355,
+    "sha256": "5d5bbccac4dbaa40bdeb321035f22a3e2c37dd602046678832f1bd6ef02e1f41"
+  },
+  {
+    "path": "bin/packages/happy-stageb-78e4dc6-linux-arm64.tar.gz",
+    "size": 5241990,
+    "sha256": "7f580b0fabc7a2bd5e0dd644e6e079d4bca97488a5b3e9befb66613bd0745eb7"
+  },
+  {
+    "path": "bin/native-helper/happy-native-stageb-78e4dc6-linux-amd64",
+    "size": 5214368,
+    "sha256": "097ed62a0a74b8c87b1d1956c0635fcff9434224812c1b0523d34b7df43be37c",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/native-helper/happy-native-stageb-78e4dc6-linux-amd64: go1.27.3\n\tpath\thappy.local/happy/packaging/native/linux-systemd/cmd/happy-native\n\tmod\thappy.local/happy\tv0.0.0-20261109114025-78e4dc6fb541\t\n\tdep\tgolang.org/x/sys\tv0.49.0\th1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\t-trimpath=true\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=amd64\n\tbuild\tGOOS=linux\n\tbuild\tGOAMD64=v1\n\tbuild\tvcs=git\n\tbuild\tvcs.revision=78e4dc6fb5410b71d256587fdd252b7635509926\n\tbuild\tvcs.time=2026-11-09T11:40:25Z\n\tbuild\tvcs.modified=false\n"
+  },
+  {
+    "path": "bin/native-helper/happy-native-stageb-78e4dc6-linux-arm64",
+    "size": 4849824,
+    "sha256": "673c6007819e6b94a9164be0df30238778a10ce3f3e53e4ae4e3ea4330c10d7e",
+    "metadataExit": 0,
+    "goBuildInfo": "/Volumes/ssd/Workspace/Happy-rebuild-20261107/combined-integration/bin/native-helper/happy-native-stageb-78e4dc6-linux-arm64: go1.27.3\n\tpath\thappy.local/happy/packaging/native/linux-systemd/cmd/happy-native\n\tmod\thappy.local/happy\tv0.0.0-20261109114025-78e4dc6fb541\t\n\tdep\tgolang.org/x/sys\tv0.49.0\th1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=\n\tbuild\t-buildmode=exe\n\tbuild\t-compiler=gc\n\tbuild\t-trimpath=true\n\tbuild\tCGO_ENABLED=0\n\tbuild\tGOARCH=arm64\n\tbuild\tGOOS=linux\n\tbuild\tGOARM64=v8.0\n\tbuild\tvcs=git\n\tbuild\tvcs.revision=78e4dc6fb5410b71d256587fdd252b7635509926\n\tbuild\tvcs.time=2026-11-09T11:40:25Z\n\tbuild\tvcs.modified=false\n"
+  }
+]

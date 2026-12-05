@@ -1,0 +1,42 @@
+export const scheduleCronRows = {
+  scheduleCron: [
+    "Cron 日历",
+    "Cron 日曆",
+    "Cron 曆時",
+    "Cron calendar",
+    "Calendrier cron",
+    "Cron-kalendaro",
+  ],
+  scheduleExpression: [
+    "Cron 表达式",
+    "Cron 表達式",
+    "Cron 式",
+    "Cron expression",
+    "Expression cron",
+    "Cron-esprimo",
+  ],
+  scheduleCronHelp: [
+    "五个数字字段：分 时 日 月 星期。例如 */5 9-17 * * 1-5。支持 *、列表、范围及范围步长；不支持名称、秒或前导零。请填写明确 IANA 时区；下次时间以服务器预览为准。",
+    "五個數字欄位：分 時 日 月 星期。例如 */5 9-17 * * 1-5。支援 *、清單、範圍及範圍步長；不支援名稱、秒或前導零。請填明確 IANA 時區；下次時間以伺服器預覽為準。",
+    "數字五欄：分、時、日、月、週。如 */5 9-17 * * 1-5。許 *、列、範圍與步長；禁名稱、秒、前置零。須明 IANA 區；次時從伺服器預覽。",
+    "Five numeric fields: minute hour day month weekday. Example: */5 9-17 * * 1-5. Supports *, lists, ranges and range steps; no names, seconds or leading zeroes. Use an explicit IANA zone; the server preview determines the next occurrence.",
+    "Cinq champs numériques : minute heure jour mois jour de semaine. Exemple : */5 9-17 * * 1-5. Accepte *, listes, plages et pas de plage ; ni noms, secondes ni zéros initiaux. Indiquez un fuseau IANA explicite ; le serveur détermine la prochaine exécution.",
+    "Kvin nombraj kampoj: minuto horo tago monato semajntago. Ekzemplo: */5 9-17 * * 1-5. Akceptas *, listojn, intervalojn kaj intervalajn paŝojn; ne nomojn, sekundojn aŭ komencajn nulojn. Uzu eksplicitan IANA-zonon; la servila antaŭvido determinas la sekvan okazon.",
+  ],
+  scheduleCronRules: [
+    "星期 0/7 均为周日。日期与星期均非通配时满足其一即可；任一为 * 或 */n 时须同时满足。夏令时不存在的分钟跳过，重复分钟只取首次；不补跑。",
+    "星期 0/7 均為週日。日期與星期均非萬用時滿足其一即可；任一為 * 或 */n 時須同時滿足。夏令時不存在的分鐘略過，重複分鐘僅取首次；不補跑。",
+    "週 0/7 皆日。日與週俱非通配，合其一即行；有 * 或 */n 則須俱合。缺分略，重分取初；不補行。",
+    "Weekdays 0/7 both mean Sunday. Restricted day and weekday fields match either; if either is * or */n, both must match. Missing DST minutes are skipped, repeated minutes use only the earliest occurrence; no catch-up.",
+    "0/7 désignent dimanche. Jour et jour de semaine restreints : l’un suffit ; si l’un est * ou */n, les deux doivent correspondre. Minutes absentes ignorées, minutes répétées au premier passage seulement ; aucun rattrapage.",
+    "0/7 ambaŭ signifas dimanĉon. Limigitaj tago kaj semajntago kongruas per unu aŭ la alia; kun * aŭ */n ambaŭ devas kongrui. Mankantaj minutoj estas preterlasataj, ripetitaj uzas nur la unuan okazon; neniu postkuro.",
+  ],
+  scheduleCronStorage: [
+    "首次保存 Cron 将定时任务存储升级至架构 2，旧版不能读取；移除 Cron 不会降级。回退须恢复已验证的完整兼容备份。仅查询服务状态，不执行命令。",
+    "首次儲存 Cron 將排程儲存升至結構 2，舊版無法讀取；移除 Cron 不會降級。回復舊版須還原已驗證的完整相容備份。僅查詢服務狀態，不執行命令。",
+    "初存 Cron 升排程儲存為結構 2，舊版拒讀；除 Cron 不降版。退版須還已驗全備份。惟查服務狀態，不行命令。",
+    "First saving cron upgrades scheduler storage to schema 2, unreadable by older versions; removing cron does not downgrade it. Rollback requires a verified complete compatible backup. Only service status is queried; no commands run.",
+    "Le premier enregistrement cron passe le stockage des tâches au schéma 2, illisible par les anciennes versions ; retirer cron ne le rétrograde pas. Le retour arrière exige une sauvegarde complète compatible vérifiée. Seul l’état du service est consulté, sans commande.",
+    "La unua konservo de cron ĝisdatigas taskan stokadon al skemo 2, nelegebla por malnovaj versioj; forigo de cron ne malaltigas ĝin. Reveno bezonas kontrolitan kompletan kongruan sekurkopion. Nur serva stato estas legata; neniu komando ruliĝas.",
+  ],
+} as const;

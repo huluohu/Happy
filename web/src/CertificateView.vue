@@ -29,11 +29,13 @@ import {
   type CertificateFormat,
 } from "./certificate-input";
 import CertificateReport from "./CertificateReport.vue";
+import CertificateCompare from "./CertificateCompare.vue";
 const props = defineProps<{
   state: State;
   locale: Locale;
   blocked: boolean;
   active: boolean;
+  readStatus?: string;
 }>();
 const emit = defineEmits<{
   refresh: [];
@@ -44,6 +46,35 @@ const emit = defineEmits<{
 const t = (key: MessageKey) => messages[props.locale][key];
 const certificates = computed(() =>
   props.state.services.filter((s) => s.kind === "certificate"),
+);
+const certificateQuery = ref("");
+const certificateConfigured = ref<"all" | "enabled" | "disabled">("all");
+const visibleCertificates = computed(() => {
+  const query = certificateQuery.value.trim().slice(0, 64).toLowerCase();
+  return certificates.value.filter((row) => {
+    const stateMatches =
+      certificateConfigured.value === "all" ||
+      row.enabled === (certificateConfigured.value === "enabled");
+    return (
+      stateMatches &&
+      (!query ||
+        row.name.toLowerCase().includes(query) ||
+        row.certificateSHA256?.toLowerCase().includes(query))
+    );
+  });
+});
+watch(
+  () => [
+    props.active,
+    props.state.sessionStamp,
+    props.state.ownerStamp,
+    props.state.identityVersion,
+  ],
+  () => {
+    certificateQuery.value = "";
+    certificateConfigured.value = "all";
+  },
+  { flush: "sync" },
 );
 const draft = reactive({
     name: "",
@@ -450,8 +481,47 @@ onUnmounted(() => {
       <p v-if="!certificates.length" class="muted">
         {{ t("certificateEmpty") }}
       </p>
-      <div v-else class="table-scroll">
-        <table>
+      <div v-if="certificates.length" class="fields">
+        <div>
+          <label for="certificate-inventory-search">{{
+            t("certificateInventorySearch")
+          }}</label>
+          <input
+            id="certificate-inventory-search"
+            v-model="certificateQuery"
+            type="search"
+            maxlength="64"
+          />
+        </div>
+        <div>
+          <label for="certificate-inventory-configured">{{
+            t("certificateInventoryState")
+          }}</label>
+          <select
+            id="certificate-inventory-configured"
+            v-model="certificateConfigured"
+          >
+            <option value="all">{{ t("auditAll") }}</option>
+            <option value="enabled">
+              {{ t("certificateInventoryEnabled") }}
+            </option>
+            <option value="disabled">{{ t("certificateDisabled") }}</option>
+          </select>
+        </div>
+      </div>
+      <p
+        v-if="certificates.length && !visibleCertificates.length"
+        class="muted"
+        role="status"
+      >
+        {{ t("layoutNoResults") }}
+      </p>
+      <div
+        v-if="certificates.length"
+        v-show="visibleCertificates.length"
+        class="table-scroll"
+      >
+        <table id="certificate-inventory">
           <thead>
             <tr>
               <th>{{ t("certificateName") }}</th>
@@ -461,7 +531,7 @@ onUnmounted(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="s in certificates" :key="s.name">
+            <tr v-for="s in visibleCertificates" :key="s.name">
               <td>{{ s.name }}</td>
               <td>
                 {{ t(s.enabled ? "certificateStored" : "certificateDisabled") }}
@@ -501,6 +571,15 @@ onUnmounted(() => {
           </tbody>
         </table>
       </div>
+      <CertificateCompare
+        :state="state"
+        :visible="visibleCertificates"
+        :active="active"
+        :read-status="readStatus ?? 'unavailable'"
+        :locale="locale"
+        :blocked="blocked || busy || reading || !!plan"
+        @unauthorized="emit('unauthorized')"
+      />
       <div v-if="artifact && downloadToken" class="certificate-download">
         <h3>{{ t("certificateDownloadReady") }} · {{ downloadToken.name }}</h3>
         <p>

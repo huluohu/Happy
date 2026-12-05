@@ -486,3 +486,69 @@ func TestSchedulerStartupSkipsEvenRecentMissedOccurrence(t *testing.T) {
 		t.Fatal(state, e)
 	}
 }
+
+func TestSchedulePreviewEstimatesStayBoundedAndOutOfStoredPlan(t *testing.T) {
+	g, p := schedulerFixture(t)
+	anchor := time.Date(2026, 11, 22, 1, 0, 0, 314, time.UTC)
+	setSchedulerClock(g, anchor)
+	state, err := g.ReadSchedules(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		end     time.Duration
+		enabled bool
+		count   int
+	}{
+		{"capped", time.Minute, true, 3},
+		{"expiry_is_exclusive", 30 * time.Second, true, 2},
+		{"disabled_omits", time.Minute, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := schedulerSpec()
+			spec.Enabled = tc.enabled
+			spec.Until = anchor.Add(tc.end).Format(time.RFC3339Nano)
+			plan, err := g.PreviewSchedule(p, state.Version, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decode := func(p SchedulePlan) []time.Time {
+				t.Helper()
+				buf, err := json.Marshal(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var projected struct {
+					EstimatedRuns []time.Time `json:"estimatedRuns"`
+				}
+				if err := json.Unmarshal(buf, &projected); err != nil {
+					t.Fatal(err)
+				}
+				return projected.EstimatedRuns
+			}
+			rows := decode(plan)
+			if len(rows) != tc.count {
+				t.Fatalf("estimated runs = %d, want %d", len(rows), tc.count)
+			}
+			for i, got := range rows {
+				if want := anchor.Add(time.Duration(i+1) * 10 * time.Second); !got.Equal(want) {
+					t.Fatalf("estimate %d = %v, want %v", i, got, want)
+				}
+			}
+			if tc.enabled && (plan.NextAt == nil || !plan.NextAt.Equal(rows[0])) {
+				t.Fatal("estimate did not preserve nextAt")
+			}
+			g.mu.Lock()
+			saved := g.scheduler.plans[plan.ID]
+			g.mu.Unlock()
+			if len(decode(saved)) != 0 {
+				t.Fatal("advisory metadata entered stored approval")
+			}
+		})
+	}
+	after, err := g.ReadSchedules(p)
+	if err != nil || len(after.Runs) != 0 || len(after.Items) != 0 || after.Version != state.Version {
+		t.Fatal("preview changed durable schedule state", after, err)
+	}
+}

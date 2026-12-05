@@ -14,7 +14,7 @@ func markFrontendHTTPS(services []Spec, listen string) []Spec {
 	out := make([]Spec, len(services))
 	for i, s := range services {
 		out[i] = copySpec(s)
-		if s.Kind == "http" && s.Listen == listen {
+		if frontendTLSService(s) && s.Listen == listen {
 			out[i].FrontendProtocol = "https"
 		}
 	}
@@ -39,7 +39,7 @@ func (g *Gateway) frontendSpecLocked(p Principal, s *Spec) error {
 			return fail("http_plaintext_policy_required")
 		}
 		if old.Name == s.Name && old.FrontendProtocol == "https" {
-			if s.Kind != "http" {
+			if !isHTTPService(*s) && s.Kind != "grpc" {
 				return fail("frontend_tls_protocol_conflict")
 			}
 			s.FrontendProtocol = "https"
@@ -50,7 +50,12 @@ func (g *Gateway) frontendSpecLocked(p Principal, s *Spec) error {
 		s.FrontendProtocol = "https"
 	}
 	if exists {
-		if s.Kind != "http" {
+		// A plaintext gRPC service must never inherit TLS implicitly. Its exact
+		// approved hostname/port pair is a required, explicit service intent.
+		if s.Kind == "grpc" && !isGRPCFrontendTLS(*s) {
+			return fail("frontend_tls_protocol_conflict")
+		}
+		if !isHTTPService(*s) && s.Kind != "grpc" {
 			if s.Enabled {
 				return fail("frontend_tls_protocol_conflict")
 			}

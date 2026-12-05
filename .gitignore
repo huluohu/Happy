@@ -7,3 +7,11 @@
 /premium-audit.json
 
 /.cache/
+
+# Never track macOS Finder metadata in this cross-platform repository.
+.DS_Store
+
+# Locally generated pinned install configuration
+/docker-compose.local-*.yml
+/docker-install.local-*.json
+/docker-restore-start.local-*.json

@@ -1,5 +1,14 @@
 # Happy · 大喜
 
+如手头是下载的原生候选压缩包，请先打开[离线操作手册](docs/native-operator-guide.md)；Compose 安装使用独立源码安装包。
+
+> **2026-11-17更新：** 当前完整分类见[27项功能状态](docs/current-state-20261117.md)：0完整／13部分／13计划／1 STUN冻结。M12为只读管理数据文件系统容量首纵切，M20为本机有界首纵切，均非发布完成；下文旧测试数字和11／15分类只属于其原阶段。
+
+## 重建组合检查点 · 2026-11-14
+
+当前功能源码是重新组合的 HTTP 固定文本与私有文件重命名，**不是找回历史最终 b9a450f**。当前27模块的功能、技术、已实现／剩余与质量结果统一见[当前项目进度与质量](docs/current-status.md)；组合来源、主状态 schema20 与文件独立格式边界见[重建说明](docs/evidence/functional-recombination-20261114.md)。精确 d9422dbf 源码的管理前端1487／1487、访客16／16及类型／lint／格式／构建检查已通过，后端选定1002项已全部终态：1001通过／1失败／0跳过，另199项明确排除；后续 DNS 测试隔离修正已通过局部竞态检查和独立审查，初始为待整合候选；现已与审查通过的文档在本地串行合并。功能回归资格仍绑定d942，测试修正资格单列，原跑次结果不改写。d942的真实 Go 构建与自有进程烟测通过，但不宣称完整门禁通过或具备发布资格。下方旧证据只代表其原日期和源码。该重建阶段的历史分类为全27模块0完整／11部分／15计划／1 STUN冻结，尚未推送、部署或发布。
+
+
 
 Docker优先开发预览：完整部署、首次管理员、持久化、健康、升级/回滚及远程访问说明见[docs/docker.md](docs/docker.md)。在本目录本地构建，无已发布镜像，无默认密码：
 
@@ -11,15 +20,15 @@ docker compose up -d --wait
 默认仅发布Docker主机127.0.0.1:16666；远程用户需已有授权SSH/VPN或在自己的Docker主机运行。Linuxarm64容器已原生验收，amd64已构建并模拟验收；不是原生x86资格。其他平台和完整27模块计划保留；当前不是全功能正式版。
 
 
-Independent network-management product in development. This foundation implements authenticated local TCP/UDP/HTTP/static configuration, scoped audit pages, offline XDB lookup, approved public-certificate inventory/inspection/restore/export and a real GUI; it is **not the full 27-module product**. Full scope and gaps: [acceptance ledger](docs/acceptance.md). Approved design and implementation plan: [design summary](docs/design-summary.md), [foundation plan](docs/superpowers/plans/2026-10-29-happy-foundation.md).
+Independent network-management product in development. This foundation implements authenticated local TCP/UDP/HTTP/static configuration, scoped audit pages, offline XDB lookup, approved public-certificate inventory/inspection/restore/export and a real GUI; it is **not the full 27-module product**. Current full scope, implemented slices and gaps: [current status](docs/current-status.md). Historical acceptance evidence: [acceptance ledger](docs/acceptance.md). Approved design and implementation plan: [design summary](docs/design-summary.md), [foundation plan](docs/superpowers/plans/2026-10-29-happy-foundation.md).
 
 ## Current security checkpoint
 
-The earlier Go1.25.6 standard-library findings have been cleared using an isolated official Go1.27.3 SDK, verified SHA256 and an actual fresh govulncheck v1.9.0 source scan (exit0). Global Go/Homebrew/PATH are unchanged. This clears that scan gate, not the full product release: module coverage, platform/runtime, security hardening and language review remain open. See [progress](docs/progress.md) and [compiler provenance](docs/evidence/toolchain.md).
+The compiler is pinned to official Go 1.27.4, released 2026-11-10 with net/http and build-tooling security fixes. Its SDK hash and matching immutable bookworm Docker builder digest were independently verified; local qualification is recorded in [patch maintenance evidence](docs/evidence/go1274-maintenance.md). The earlier Go1.25.6 findings were cleared by a Go1.27.3/govulncheck v1.9.0 source scan (exit0), preserved as [historical compiler provenance](docs/evidence/toolchain.md). That scan was not rerun for Go1.27.4, and full product release gates remain open. Global Go/Homebrew/PATH are unchanged.
 
 ## Build and local development
 
-Requires the pinned Go1.27.3 development SDK, the pinned Node24.22.2 LTS and its bundled npm for building only (verified in the immutable Docker builder). A release must use a patched, scanned Go compiler. No Node/Electron runtime is needed by the built service.
+Requires the pinned Go1.27.4 development SDK, the pinned Node24.22.2 LTS and its bundled npm for building only (verified in the immutable Docker builder). A release must use a patched, scanned Go compiler. No Node/Electron runtime is needed by the built service.
 
 ```sh
 cd web
@@ -44,11 +53,13 @@ sh scripts/build-matrix.sh
 
 All tests require permission to bind random loopback ports. Cross-compilation is separate from runtime validation; Windows runtime remains unverified and blocked by remaining OS adapters. No system network or firewall setting is changed.
 
-Themes are 墨麟 / 霁泽 / 苍虬 / 瑶鹿 using source tokens. All currently implemented UI messages have keys in six locales; full language/linguistic review remains open. Both brand candidates remain selectable previews. Floating assistant can be hidden/restored and moved by pointer or keyboard/position control; it does not cancel approved work. AI is a visibly labelled **test-readonly** adapter, not a real model. Cloud transmission is off. Internal MCP read contract is tested; no external MCP endpoint is exposed.
+Themes are 墨麟 / 霁泽 / 苍虬 / 瑶鹿 using source tokens. All currently implemented UI messages have keys in six locales; full language/linguistic review remains open. Both brand candidates remain selectable previews. Floating assistant can be hidden/restored and moved by pointer or keyboard/position control; it does not cancel approved work. AI is a visibly labelled **test-readonly** adapter, not a real model. Cloud transmission is off. Internal MCP read contract is tested; no external MCP endpoint is exposed. Separately, the [local MCP catalog preview](docs/mcp-local-catalog.md) can list bounded metadata from one explicitly chosen same-device catalog.
 
 Configuration is an exclusively locked, atomically persisted JSON store (SQLite remains an evaluated future option). Schema migration, snapshots and recovery are explicit; [rollback limits](docs/rollback.md) apply. Credentials are not encrypted backups. No arbitrary shell or Docker socket path exists.
 
 GitHub workflows are local files only; [CI plan and gates](docs/ci.md). No remote repository, push, Release or deployment was performed. Product licence/distribution, final symbol, outlined wordmark and qualified language review remain decisions before release. Third-party font/Vue/XDB notices are retained; the source design documents remain under docs/reference.
+
+Browser-fixture Go commands also use the project pin and caller PATH, with optional absolute `HAPPY_GO_BIN`, `GOMODCACHE` and `GOCACHE` overrides. This does not make the existing platform-specific browser/Node/temp paths portable.
 
 Project Go commands use `sh scripts/go.sh`; if the exact SDK is absent, Go downloads it only into the selected writable module cache with checksum-database validation. No global installation or persistent PATH change is required.
 
@@ -68,9 +79,11 @@ Stop closes listeners, upstream sockets and workers and releases admission. Rest
 
 ## Scoped audit query and current-page export
 
-History now queries actual gateway audit records through /api/audit/query and /api/audit/export. Filters are service/action/status and device-local start/end, with an inclusive start and exclusive end. Pages default25, max100; previous/next/export retain one immutable snapshot, while explicit search refresh includes newly appended records. Cursors expire after10 minutes and become invalid on logout/session/scope changes or restart; refresh to recover. Only current-page redacted Markdown is available, <=64KiB. Actor/job IDs are process-specific pseudonyms; service identifiers remain authorized display identifiers. No raw headers, payloads, keys or credentials are exported.
+History now queries actual gateway audit records through /api/audit/query and /api/audit/export. Filters are service/action/status and device-local start/end, with an inclusive start and exclusive end. Pages default25, max100; previous/next/export retain one immutable snapshot, while explicit search refresh includes newly appended records. Cursors expire after10 minutes and become invalid on logout/session/scope changes or restart; refresh to recover. Current-page redacted Markdown and CSV are available, <=65,536 encoded bytes. Markdown remains the default. CSV is UTF-8 without BOM with CRLF records, fixed English column IDs and UTC timestamps; its one snapshot metadata row precedes the authorized entries, including on empty pages. Actor/job IDs are process-specific pseudonyms; service identifiers remain authorized display identifiers. No raw headers, payloads, keys or credentials are exported.
 
-Unprovable legacy attribution is visible only to the full owner; explicit per-object scope is rechecked for reads and writes. Enrolled private accounts can use username/password login and change their own display name through current-password verification and explicit approval. The bootstrap access-token flow remains available only before enrollment; typed account administration and custody-checked local initialization/intact-owner recovery now exist in the account feature branch; full account/RBAC/platform qualification remains open. Sessions live in RAM for30 minutes and end on restart. Query resources cap20,000 records/four in-flight requests and two exports. Retention/rotation, indexed search, additional formats, third-party raw logs and job-list pagination remain pending. Export generation does not assert a file was saved: preview it and use Download Markdown. Only isolated synthetic fixtures were used for current export verification.
+Unprovable legacy attribution is visible only to the full owner; explicit per-object scope is rechecked for reads and writes. Enrolled private accounts can use username/password login and change their own display name through current-password verification and explicit approval. The bootstrap access-token flow remains available only before enrollment; typed account administration and custody-checked local initialization/intact-owner recovery now exist in the account feature branch; full account/RBAC/platform qualification remains open. Sessions live in RAM for30 minutes and end on restart. Query resources cap20,000 records/four in-flight requests and two exports. Retention/rotation, indexed search, formats beyond Markdown/CSV, third-party raw logs and complete job filtering/search/archive remain pending. This is one partial M08 addition. Export generation does not assert a file was saved: preview it and use the selected format’s download link. Format/locale changes, audit query/page refresh, history-subview departure, navigation, session/identity changes and unmount discard pending exports and revoke prepared links. Theme-only changes retain the prepared artifact. Identity-context changes also clear audit pages and require an explicit new search. CSV rendering, real RAM gateway authorization, private handler contracts and mounted-App transport are covered by isolated synthetic tests, not persistent-server or native-download qualification. See [CSV export evidence](docs/evidence/audit-csv-export.md).
+
+Job history in the same audit subview now pages every job in the currently loaded authorized retained state, newest append first, with 20 rows per page. The range/total describes only that received array. Same-session refresh preserves a valid page and retains a clamped page after shrink; refresh may change page membership, unlike frozen audit cursor snapshots. Session/owner/identity changes reset the page; ordinary navigation, history-subview, locale and theme changes preserve it. Job page buttons make no request and do not change audit cursors, committed filters or a prepared audit download. This is client presentation only: no smaller server payload, larger capacity, job filtering/search/archive or full M08 acceptance is claimed. See [job paging scope and evidence](docs/evidence/job-history-paging.md).
 
 ## Offline IP databases (partial M09)
 
@@ -91,3 +104,9 @@ Unrestricted owners have typed account creation/password APIs and GUI forms gate
 First administrator initialization, intact-owner credential recovery and interrupted-transaction completion use a custody-checked offline CLI, not a remote setup/reset endpoint. It requires the private data-directory OS owner, actual modes/ACLs/inodes, exclusive lock, private exact JSON/policy files and a controlling-terminal exact-plan confirmation with absolute3minute single-use authority. Enabled services retain configuration but are disabled; global epoch rotation invalidates old sessions/approvals. The private journal and permanent marker fence startup until an exact fresh resume completes. See [procedure and limits](docs/local-identity.md) and [evidence](docs/evidence/local-identity.md).
 
 All current account evidence uses isolated synthetic identities. General corrupt/missing identity/qualified backup recovery, schema1 local enrollment migration, native Linux/Windows qualification, self password, deletion, full RBAC, third-party authentication, Passkey/vault/management HTTPS and full product acceptance remain unfinished. This feature branch has not changed user real credentials or published a release; stable and visual-pilot integration are separate.
+
+### Check an installed binary
+
+Run `happy version` (or `happy version --json` for scripts) without starting Happy or opening its state. This reports the binary's operating system, CPU architecture, Go toolchain, and embedded Git revision and source status. `modified` means the stamp records local changes beyond the reported revision; `unknown` means the corresponding build metadata was absent or unrecognized (for example, a build from a source archive). A `clean` stamp describes the build checkout, not signature verification or qualification on the target device.
+
+An enrolled unrestricted owner can also open Settings → Running server build and choose Read running build. This reads the same five facts from the server currently answering management requests, not the browser's frontend version. It is not polled, does not change state, and remains a build stamp rather than proof of authenticity, package qualification or deployment suitability.

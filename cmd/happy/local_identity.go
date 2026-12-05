@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"happy.local/happy/internal/core"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 func executeLocalIdentity(ctx context.Context, directory, action, input, policyPath string, output io.Writer, confirm func(context.Context, core.LocalIdentityPlan) bool) error {
@@ -58,6 +60,9 @@ func executeLocalIdentity(ctx context.Context, directory, action, input, policyP
 // input or custody. The injected opener/confirmation exist only in private
 // command functions for native synthetic tests, never flags/HTTP/config.
 func localIdentityWithTerminal(ctx context.Context, directory, action, input, policy string, output io.Writer, open func() (*os.File, error)) error {
+	if action == "initialize-interactive" && input != "" {
+		return errors.New("local_interactive_input_conflict")
+	}
 	if action == "recover" || action == "resume" {
 		return errors.New("local_recovery_authorization_required")
 	}
@@ -70,10 +75,59 @@ func localIdentityWithTerminal(ctx context.Context, directory, action, input, po
 	if e != nil || info.Mode()&os.ModeCharDevice == 0 {
 		return errors.New("local_terminal_required")
 	}
+	if action == "initialize-interactive" {
+		return runLocalInteractive(ctx, directory, policy, output, terminal)
+	}
 	return executeLocalIdentity(ctx, directory, action, input, policy, output, func(ctx context.Context, p core.LocalIdentityPlan) bool {
 		return confirmLocalTerminal(ctx, terminal, p)
 	})
 }
 func runLocalIdentity(ctx context.Context, directory, action, input, policy string, output io.Writer) error {
+	if action == "initialize-interactive" {
+		conflict := flag.NArg() != 0
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name != "identity-action" && f.Name != "data" && f.Name != "password-policy" {
+				conflict = true
+			}
+		})
+		if conflict {
+			return errors.New("local_interactive_configuration_invalid")
+		}
+	}
 	return localIdentityWithTerminal(ctx, directory, action, input, policy, output, openLocalTerminal)
+}
+
+// Recognize only this reserved action, even after a positional or --. Other
+// modes keep their parser behavior; duplicate flags cannot erase this intent.
+func localInteractiveArgv(args []string) (requested bool, count int) {
+	for i, arg := range args {
+		value := ""
+		switch {
+		case arg == "-identity-action" || arg == "--identity-action":
+			count++
+			if i+1 < len(args) {
+				value = args[i+1]
+			}
+		case strings.HasPrefix(arg, "-identity-action="):
+			count++
+			value = strings.TrimPrefix(arg, "-identity-action=")
+		case strings.HasPrefix(arg, "--identity-action="):
+			count++
+			value = strings.TrimPrefix(arg, "--identity-action=")
+		}
+		requested = requested || value == "initialize-interactive"
+	}
+	return
+}
+func admitLocalInteractive(fs *flag.FlagSet, action string, count int) error {
+	conflict := action != "initialize-interactive" || count != 1 || fs.NArg() != 0
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name != "identity-action" && f.Name != "data" && f.Name != "password-policy" {
+			conflict = true
+		}
+	})
+	if conflict {
+		return errors.New("local_interactive_configuration_invalid")
+	}
+	return nil
 }

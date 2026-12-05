@@ -3,11 +3,15 @@ package server
 import (
 	"encoding/json"
 	"happy.local/happy/internal/core"
+	"happy.local/happy/internal/managementorigin"
+	"happy.local/happy/internal/onedrive"
+	"happy.local/happy/internal/staticassets"
 	"io"
 	"io/fs"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -16,26 +20,91 @@ type session struct {
 	expires   time.Time
 }
 type Server struct {
-	loginIntents      map[string]loginIntent
-	sessionIntents    map[string]string
-	stampKey          [32]byte
-	loginBuckets      map[string]int
-	certificateBudget chan struct{}
-	importBudget      chan struct{}
-	gateway           *core.Gateway
-	token, host       string
-	mu                sync.Mutex
-	sessions          map[string]session
-	attempts          int
-	window            time.Time
-	static            http.Handler
+	regionalStorage  map[string]regionalStorageProvider
+	oneDriveUpload   *onedrive.UploadWorkflow
+	oneDrive         *onedrive.Connection
+	oneDriveControls chan struct{}
+
+	storagePairPresetMu     sync.Mutex
+	storageScheduleMu       sync.Mutex
+	storageSchedule         *storageScheduleJob
+	storageScheduleClosing  bool
+	storageScheduleInterval time.Duration
+
+	mcpNativeLocalAvailable bool
+	mcpControls             chan struct{}
+	mcpReadMu               sync.Mutex
+	mcpReadActive           map[[32]byte]bool
+	mcpExternal             *core.ExternalMCPProfile
+	mcpExternalSlot         chan struct{}
+	mcpExternalIntent       *mcpExternalIntent
+	mcpBrowserOAuth         *mcpBrowserOAuthIntent
+	nativeSMBStatus         func() core.NativeSMBStatus
+	nativeFRPStatus         func() core.NativeFRPLocalStatus
+	acmeControls            chan struct{}
+	acmeInstallations       map[string]*core.ACMEInstallation
+	terminalSockets         chan struct{}
+	terminalControls        chan struct{}
+	deviceRequests          map[string]deviceRequestIntent
+	deviceRates             map[string]deviceRateWindow
+	deviceControls          chan struct{}
+	passkeyLogins           map[string]passkeyLoginIntent
+	passkeyControls         chan struct{}
+	cloudflaredControls     chan struct{}
+	oidcLogins              map[string]oidcLoginIntent
+	rcloneControls          chan struct{}
+	webdavControls          chan struct{}
+	davMkdir                atomic.Pointer[davMkdirBinding]
+	davCreate               atomic.Pointer[davMkdirBinding]
+	davSync                 *davSyncHandler
+	davRename               atomic.Pointer[davMkdirBinding]
+	davDelete               atomic.Pointer[davDeleteBinding]
+	davFiles                atomic.Pointer[davFilesSource]
+	davRegistry             *core.NativeDAVRegistry
+	davRegistryMu           sync.Mutex
+	davRegistryIntent       *davRegistrationIntent
+	davCatalogIntent        *davCatalogIntent
+	davCredentialDirectory  *core.NativeDAVCredentialDirectory
+	davRegistryUncertain    bool
+	files                   http.Handler
+	fileControls            chan struct{}
+	folderResume            folderResumeState
+	icons                   http.Handler
+	loginIntents            map[string]loginIntent
+	sessionIntents          map[string]string
+	stampKey                [32]byte
+	loginBuckets            map[string]int
+	certificateBudget       chan struct{}
+	importBudget            chan struct{}
+	gateway                 *core.Gateway
+	token, host             string
+	origin                  string
+	requireTLS              bool
+	mu                      sync.Mutex
+	sessions                map[string]session
+	attempts                int
+	window                  time.Time
+	static                  http.Handler
+	dockerControls          chan struct{}
 }
 
 func New(g *core.Gateway, token, host string, assets fs.FS) *Server {
-	s := &Server{stampKey: newStampKey(), loginIntents: map[string]loginIntent{}, sessionIntents: map[string]string{}, loginBuckets: map[string]int{}, certificateBudget: make(chan struct{}, 1), importBudget: make(chan struct{}, 1), gateway: g, token: token, host: host, sessions: map[string]session{}, window: time.Now()}
-	if assets != nil {
-		s.static = http.FileServer(http.FS(assets))
+	return newWithOrigin(g, token, host, "http://"+host, false, assets)
+}
+func NewWithOrigin(g *core.Gateway, token, origin string, assets fs.FS) (*Server, error) {
+	u, e := managementorigin.Parse(origin)
+	if e != nil {
+		return nil, e
 	}
+	return newWithOrigin(g, token, u.Host, origin, true, assets), nil
+}
+func newWithOrigin(g *core.Gateway, token, host, origin string, required bool, assets fs.FS) *Server {
+	s := &Server{mcpControls: make(chan struct{}, 4), acmeControls: make(chan struct{}, 2), dockerControls: make(chan struct{}, 2), cloudflaredControls: make(chan struct{}, 2), deviceControls: make(chan struct{}, 2), terminalSockets: make(chan struct{}, 2), terminalControls: make(chan struct{}, 2), origin: origin, requireTLS: required, passkeyControls: make(chan struct{}, 2), webdavControls: make(chan struct{}, 8), rcloneControls: make(chan struct{}, 2), fileControls: make(chan struct{}, 8), stampKey: newStampKey(), loginIntents: map[string]loginIntent{}, sessionIntents: map[string]string{}, loginBuckets: map[string]int{}, certificateBudget: make(chan struct{}, 1), importBudget: make(chan struct{}, 1), gateway: g, token: token, host: host, sessions: map[string]session{}, window: time.Now()}
+	if assets != nil {
+		s.static = staticassets.New(assets)
+	}
+	s.files, _ = g.NewFileBrowserHandler(origin, s.fileAccess)
+	s.icons, _ = g.NewIconLibraryHandler(origin, s.iconLease)
 	return s
 }
 func write(w http.ResponseWriter, status int, v any) {
@@ -76,6 +145,91 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
+	if s.requireTLS && r.TLS == nil {
+		fileServerProblem(w, 403, "tls_required")
+		return
+	}
+	if r.Host != s.host {
+		fileServerProblem(w, 403, "host_denied")
+		return
+	}
+	origins := r.Header.Values("Origin")
+	if s.requireTLS && (len(origins) > 1 || len(origins) == 1 && origins[0] != s.origin || r.Method != "GET" && len(origins) != 1) {
+		fileServerProblem(w, 403, "origin_denied")
+		return
+	}
+	if r.URL.Path == managedFRPLocalStatusPath {
+		s.serveNativeFRPLocalStatus(w, r)
+		return
+	}
+	if r.URL.Path == managedSMBStatusPath {
+		s.serveNativeSMBStatus(w, r)
+		return
+	}
+	if mcpBrowserOAuthPath(r.URL.Path) {
+		s.serveMCPBrowserOAuth(w, r)
+		return
+	}
+	if r.URL.Path == mcpExternalPath || r.URL.Path == mcpExternalPath+"/preview" || r.URL.Path == mcpExternalPath+"/execute" || r.URL.Path == mcpExternalPath+"/cancel" {
+		s.serveExternalMCP(w, r)
+		return
+	}
+	if r.URL.Path == "/api/onedrive/upload/oauth/callback" {
+		s.oneDriveUploadCallback(w, r)
+		return
+	}
+	if r.URL.Path == "/api/onedrive/oauth/callback" {
+		s.oneDriveCallback(w, r)
+		return
+	}
+	if r.URL.Path == "/cloud-storage" || r.URL.Path == "/cloud-storage/google-picker" || strings.HasPrefix(r.URL.Path, regionalPrefix) {
+		s.regionalStorageRoute(w, r)
+		return
+	}
+	if r.URL.Path == "/api/mcp/read" {
+		s.serveMCPRead(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/acme") {
+		s.acmeManagement(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/cloudflared") {
+		s.serveCloudflaredManagement(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/terminal") {
+		s.terminalManagement(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/device-identity") {
+		s.serveDeviceIdentity(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/passkey") {
+		s.servePasskey(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/webdav") {
+		s.serveWebDAVManagement(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/files") {
+		s.serveFiles(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/docker") {
+		s.dockerManagement(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/ftp") {
+		s.ftpManagement(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/dlna") {
+		s.serveDLNA(w, r)
+		return
+	}
 	if r.Host != s.host {
 		problem(w, 403, "host_denied")
 		return
@@ -85,7 +239,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !strings.HasPrefix(r.URL.Path, "/api/") {
-		if r.URL.Path == "/mcp" || r.Method != "GET" {
+		if r.URL.Path == "/mcp" || r.Method != "GET" && r.Method != "HEAD" {
 			http.NotFound(w, r)
 			return
 		}
@@ -96,8 +250,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.static.ServeHTTP(w, r)
 		return
 	}
-	if r.Method != "GET" && r.Header.Get("Origin") != "http://"+s.host {
+	if r.Method != "GET" && r.Header.Get("Origin") != s.origin {
 		problem(w, 403, "origin_denied")
+		return
+	}
+	if r.URL.Path == "/api/oidc/callback" {
+		serveOIDCCallbackPage(w, r)
+		return
+	}
+	if r.URL.Path == "/api/oidc/callback-script" {
+		serveOIDCCallbackScript(w, r)
+		return
+	}
+	if r.URL.Path == "/api/oidc/providers" || r.URL.Path == "/api/oidc/begin" || r.URL.Path == "/api/oidc/complete" || r.URL.Path == "/api/oidc/cancel" {
+		s.oidcLogin(w, r)
 		return
 	}
 	if r.URL.Path == "/api/logout" {
@@ -122,6 +288,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/api/ddns/cloudflare/descriptor", "/api/ddns/cloudflare/preview", "/api/ddns/cloudflare/execute", "/api/ddns/cloudflare/receipt", "/api/ddns/cloudflare/read-current":
+		s.cloudflareDNS(w, r, p)
+	case "/api/assistant/local/descriptor", "/api/assistant/local/preview", "/api/assistant/local/execute", "/api/assistant/local/status", "/api/assistant/local/result", "/api/assistant/local/cancel", "/api/assistant/local/review-cancel":
+		s.localAI(w, r, p)
+	case cloudAssistantPrefix + "descriptor", cloudAssistantPrefix + "preview", cloudAssistantPrefix + "execute", cloudAssistantPrefix + "result", cloudAssistantPrefix + "cancel":
+		s.cloudAI(w, r, p)
+	case "/api/http/waf", "/api/http/waf/stage", "/api/http/waf/preview", "/api/http/waf/execute", "/api/http/waf/cancel", "/api/http/waf/receipt":
+		s.waf(w, r, p)
+	case "/api/oidc/configuration", "/api/oidc/provider-preview", "/api/oidc/mapping-preview", "/api/oidc/execute", "/api/oidc/cancel-change":
+		s.oidcManagement(w, r, p)
+	case "/api/onedrive/upload/status", "/api/onedrive/upload/connect", "/api/onedrive/upload/advance", "/api/onedrive/upload/disconnect", "/api/onedrive/upload/preview", "/api/onedrive/upload/commit", "/api/onedrive/upload/cancel", "/api/onedrive/upload/fill/preview", "/api/onedrive/upload/fill/commit", "/api/onedrive/upload/fill/cancel":
+		s.oneDriveUploadManagement(w, r, p)
+	case "/api/onedrive/pair-schedule/status", "/api/onedrive/pair-schedule/start", "/api/onedrive/pair-schedule/stop":
+		s.storageScheduleRoute(w, r, p, oneDrivePairSchedule)
+	case "/api/onedrive/schedule/status", "/api/onedrive/schedule/start", "/api/onedrive/schedule/stop":
+		s.storageScheduleRoute(w, r, p, "onedrive")
+	case "/api/onedrive/import/preview", "/api/onedrive/import/commit":
+		s.oneDriveImport(w, r, p)
+	case "/api/onedrive/status", "/api/onedrive/connect", "/api/onedrive/confirm", "/api/onedrive/disconnect", "/api/onedrive/list", "/api/onedrive/download", "/api/onedrive/narrow", "/api/onedrive/export":
+		s.oneDriveManagement(w, r, p)
+	case "/api/rclone/capability", "/api/rclone/preview", "/api/rclone/execute", "/api/rclone/review-cancel", "/api/rclone/receipt", "/api/rclone/progress", "/api/rclone/cancel", "/api/rclone/reconcile", "/api/rclone/download":
+		s.rclone(w, r)
+	case "/api/http/auth/stage", "/api/http/auth/discard", "/api/http/auth/preview":
+		s.businessAuth(w, r, p)
+	case "/api/icons", "/api/icons/image", "/api/icons/preview-image", "/api/icons/preview", "/api/icons/execute", "/api/icons/cancel", "/api/icons/receipt":
+		s.icons.ServeHTTP(w, r)
 	case "/api/http/tls", "/api/http/tls/material", "/api/http/tls/preview", "/api/http/tls/execute", "/api/http/tls/cancel", "/api/http/tls/receipt":
 		s.frontendTLS(w, r, p)
 	case "/api/account/sessions-selective-preview", "/api/account/sessions-selective-execute", "/api/account/sessions-selective-cancel", "/api/account/sessions-preview", "/api/account/sessions-execute", "/api/account/sessions-cancel", "/api/account/scope-preview", "/api/account/scope-execute", "/api/account/scope-cancel", "/api/account/credential-preview", "/api/account/credential-execute", "/api/account/credential-cancel", "/api/account/list", "/api/account/access-preview", "/api/account/access-execute", "/api/account/access-cancel", "/api/account/profile", "/api/account/profile-preview", "/api/account/profile-execute", "/api/account/profile-cancel":
@@ -136,6 +328,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.inspectCertificate(w, r, p)
 	case "/api/certificates/preview", "/api/certificates/read", "/api/certificates/restore-preview", "/api/certificates/export":
 		s.certificateInventory(w, r, p)
+	case "/api/management/build":
+		s.runningBuild(w, r, p)
+	case "/api/grpc/upstream-health":
+		s.serveGRPCUpstreamHealth(w, r, p)
+	case "/api/storage/capacity":
+		s.serveStorageCapacity(w, r, p, s.gateway.ReadStorageCapacity)
+	case "/api/mcp/grants", "/api/mcp/grants/preview", "/api/mcp/grants/execute", "/api/mcp/grants/receipt", "/api/mcp/grants/cancel", "/api/mcp/grants/revoke":
+		s.serveMCPGrants(w, r, p)
 	case "/api/state":
 		if r.Method != "GET" {
 			problem(w, 405, "method")
@@ -148,21 +348,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		write(w, 200, struct {
 			core.State
-			SessionStamp               string `json:"sessionStamp"`
-			OwnerStamp                 string `json:"ownerStamp"`
-			CanWrite                   bool   `json:"canWrite"`
-			IdentityVersion            uint64 `json:"identityVersion"`
-			CanEditProfile             bool   `json:"canEditProfile"`
-			CanManageSchedules         bool   `json:"canManageSchedules"`
-			CanManageAccessLog         bool   `json:"canManageAccessLog"`
-			CanManageAccounts          bool   `json:"canManageAccounts"`
-			CanConfigurePrivateNetwork bool   `json:"canConfigurePrivateNetwork"`
-			CanConfigureBackendDNS     bool   `json:"canConfigureBackendDNS"`
-			PrivateNetworkBlocked      bool   `json:"privateNetworkBlocked"`
-		}{state, s.sessionStamp(p), s.ownerStamp(p), writeCapability(p), state.IdentityVersion, state.IdentityVersion > 0 && !state.WriteBlocked, state.IdentityVersion > 0 && !state.WriteBlocked && p.Role == "owner" && !p.Scoped, !state.WriteBlocked && p.Role == "owner" && !p.Scoped, state.IdentityVersion > 0 && !state.WriteBlocked && p.Role == "owner" && !p.Scoped, s.gateway.CanConfigurePrivateNetwork(p), state.IdentityVersion > 0 && !state.WriteBlocked && p.Role == "owner" && !p.Scoped, s.gateway.PrivateNetworkBlocked()})
+			FileBrowser                core.FileBrowserCapability `json:"fileBrowser"`
+			SessionStamp               string                     `json:"sessionStamp"`
+			OwnerStamp                 string                     `json:"ownerStamp"`
+			CanWrite                   bool                       `json:"canWrite"`
+			CanReadStorageCapacity     bool                       `json:"canReadStorageCapacity"`
+			CanProbeGRPCUpstream       bool                       `json:"canProbeGRPCUpstream"`
+			IdentityVersion            uint64                     `json:"identityVersion"`
+			CanEditProfile             bool                       `json:"canEditProfile"`
+			CanManageIcons             bool                       `json:"canManageIcons"`
+			CanManageSchedules         bool                       `json:"canManageSchedules"`
+			CanManageAccessLog         bool                       `json:"canManageAccessLog"`
+			CanManageMCPGrants         bool                       `json:"canManageMCPGrants"`
+			CanManageAccounts          bool                       `json:"canManageAccounts"`
+			CanConfigurePrivateNetwork bool                       `json:"canConfigurePrivateNetwork"`
+			CanConfigureBackendDNS     bool                       `json:"canConfigureBackendDNS"`
+			PrivateNetworkBlocked      bool                       `json:"privateNetworkBlocked"`
+		}{state, state.FileBrowser, s.sessionStamp(p), s.ownerStamp(p), writeCapability(p), p.Role == "owner" && !p.Scoped, s.requireTLS && state.IdentityVersion > 0 && p.Role == "owner" && !p.Scoped, state.IdentityVersion, state.IdentityVersion > 0 && !state.WriteBlocked, s.gateway.CanManageIcons(p), state.IdentityVersion > 0 && !state.WriteBlocked && p.Role == "owner" && !p.Scoped, !state.WriteBlocked && p.Role == "owner" && !p.Scoped, s.gateway.CheckMCPGrantOwner(p) == nil, state.IdentityVersion > 0 && !state.WriteBlocked && p.Role == "owner" && !p.Scoped, s.gateway.CanConfigurePrivateNetwork(p), state.IdentityVersion > 0 && !state.WriteBlocked && p.Role == "owner" && !p.Scoped, s.gateway.PrivateNetworkBlocked()})
+	case "/api/wol/interfaces", "/api/wol/send-preview", "/api/wol/send-execute", "/api/wol/send-result", "/api/wol/unknown-acknowledge", "/api/wol/send-cancel":
+		s.wol(w, r, p)
 	case "/api/stun/probe-preview", "/api/stun/probe-execute", "/api/stun/probe-result", "/api/stun/probe-cancel":
 		s.stun(w, r, p)
-	case "/api/schedules", "/api/schedules/preview", "/api/schedules/execute", "/api/schedules/cancel", "/api/schedules/receipt":
+	case "/api/schedules", "/api/schedules/preview", "/api/schedules/execute", "/api/schedules/cancel", "/api/schedules/receipt", "/api/schedules/remove-preview", "/api/schedules/remove-execute", "/api/schedules/remove-cancel", "/api/schedules/remove-receipt":
 		s.schedules(w, r, p)
 	case "/api/access-log/policy", "/api/access-log/query", "/api/access-log/preview", "/api/access-log/execute", "/api/access-log/cancel", "/api/access-log/receipt":
 		s.accessLog(w, r, p)
@@ -181,27 +388,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		write(w, 200, page)
+	case "/api/services/bulk-stop/preview", "/api/services/bulk-stop/execute", "/api/services/bulk-stop/status", "/api/services/bulk-stop/cancel", "/api/services/bulk-stop/receipts":
+		s.serveBulkStop(w, r, p)
+	case "/api/services/export":
+		s.serveServiceConfigExport(w, r, p, s.gateway.ExportServiceConfiguration)
+	case "/api/audit/export-all":
+		s.serveAuditFullExport(w, r, p, s.gateway.ExportAllAuditAs)
 	case "/api/audit/export":
-		if r.Method != "POST" {
-			problem(w, 405, "method")
-			return
-		}
-		var v struct {
-			Query  core.AuditQuery `json:"query"`
-			Locale string          `json:"locale"`
-		}
-		if !decode(w, r, &v) {
-			return
-		}
-		artifact, e := s.gateway.ExportAudit(p, v.Query, v.Locale)
-		if e != nil {
-			s.err(w, e)
-			return
-		}
-		w.Header().Set("Content-Type", artifact.ContentType)
-		w.Header().Set("Content-Disposition", "attachment; filename=\""+artifact.Filename+"\"")
-		w.WriteHeader(200)
-		io.WriteString(w, artifact.Content)
+		s.serveAuditExport(w, r, p, s.gateway.ExportAuditAs)
 	case "/api/ipdb/preview":
 		if r.Method != "POST" {
 			problem(w, 405, "method")
@@ -394,13 +588,15 @@ func (s *Server) err(w http.ResponseWriter, e error) {
 	switch code {
 	case "unauthorized":
 		status = 401
-	case "forbidden", "approval_binding", "network_owner_required", "network_management_policy_required":
+	case "wol_owner_required", "wol_network_blocked", "forbidden", "approval_binding", "network_owner_required", "network_management_policy_required":
 		status = 403
-	case "network_change_requires_stop", "approval_family", "session_selection_conflict", "approval_consumed", "ddns_reconcile_required", "config_conflict", "identity_conflict", "idempotency_conflict":
+	case "wol_unavailable":
+		status = 404
+	case "wol_frontier_conflict", "wol_ack_required", "wol_ack_stale", "wol_ack_expired", "wol_interface_changed", "network_change_requires_stop", "approval_family", "session_selection_conflict", "approval_consumed", "ddns_reconcile_required", "config_conflict", "identity_conflict", "idempotency_conflict":
 		status = 409
-	case "frontend_tls_busy", "stun_busy", "schedule_busy", "access_log_busy", "ddns_busy", "password_busy", "rate_limited", "intent_capacity", "session_capacity":
+	case "storage_capacity_busy", "wol_busy", "wol_stage_capacity", "frontend_tls_busy", "stun_busy", "schedule_busy", "access_log_busy", "ddns_busy", "password_busy", "rate_limited", "intent_capacity", "session_capacity":
 		status = 429
-	case "schedule_blocked", "schedule_storage_unknown", "access_log_blocked", "access_log_unknown", "intent_key_exhausted", "storage_failed", "outcome_unknown", "recovery_required", "audit_busy", "audit_capacity":
+	case "wol_platform_unsupported", "wol_interface_unavailable", "wol_interface_limit", "wol_receipt_invalid", "schedule_blocked", "schedule_storage_unknown", "access_log_blocked", "access_log_unknown", "intent_key_exhausted", "storage_failed", "outcome_unknown", "recovery_required", "audit_busy", "audit_capacity":
 		status = 503
 	}
 	problem(w, status, code)

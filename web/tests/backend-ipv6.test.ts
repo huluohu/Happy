@@ -17,7 +17,7 @@ test("native HTTP IPv6 endpoints keep IPv4 frontends and refuse special/mapped/s
   );
   assert.equal(
     loopbackEndpointsValid("tcp", "127.0.0.1:18080", "[::1]:19090"),
-    false,
+    true,
   );
   assert.equal(backendResolverValid("[::1]:53", false), true);
   assert.equal(backendResolverValid("[fd42:77::1]:53", true), true);

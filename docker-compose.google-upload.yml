@@ -1,0 +1,14 @@
+# Third overlay, after docker-compose.yml and docker-compose.regional-https.yml.
+# This dedicated journal is never mounted by the default/read-only profiles.
+services:
+  happy:
+    environment:
+      HAPPY_GOOGLE_DRIVE_UPLOAD_JOURNAL_DIR: /run/happy-google-journal
+      HAPPY_GOOGLE_DRIVE_COMPOSE_UPLOAD_BINDING: ${HAPPY_GOOGLE_DRIVE_COMPOSE_UPLOAD_BINDING:?enroll the original Google upload journal first}
+    volumes:
+      - type: bind
+        source: ${HAPPY_GOOGLE_DRIVE_COMPOSE_JOURNAL:?provide the original private journal directory}
+        target: /run/happy-google-journal
+        read_only: false
+        bind:
+          create_host_path: false

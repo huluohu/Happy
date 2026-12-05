@@ -1,0 +1,199 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"time"
+
+	fb "happy.local/happy/internal/filebrowser"
+)
+
+type LocalFolderEnrollmentPlan struct {
+	ID        string    `json:"id"`
+	Operation string    `json:"operation"`
+	Expires   time.Time `json:"expires"`
+}
+
+// EnrollOwnedFolders is offline-only. OpenLocalIdentity holds the same state
+// lock as the normal service. No server, handler or remote client can call
+// this path, and the existing root/flat catalog are never rewritten.
+func (c *LocalIdentity) EnrollOwnedFolders(ctx context.Context, ownerInput string, confirm func(LocalFolderEnrollmentPlan) bool) error {
+	if c == nil || c.localIdentityData == nil || confirm == nil || ctx.Err() != nil {
+		return fail("folders_enrollment_cancelled")
+	}
+	g := c.g
+	check := func() error {
+		if e := c.checkLocked(); e != nil {
+			return e
+		}
+		if c.pending != nil || string(c.marker) != identityMarker || g.state.Identity == nil || g.state.WriteBlocked {
+			return fail("folders_enrollment_unavailable")
+		}
+		for _, name := range []string{ownedFolderRegistrationName, ownedFolderRootName} {
+			if _, e := c.root.Lstat(name); !os.IsNotExist(e) {
+				return fail("folders_enrollment_existing_or_incomplete")
+			}
+		}
+		return nil
+	}
+	g.mu.Lock()
+	err := check()
+	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	raw, err := readLocalPrivateInput(ownerInput, 4096)
+	if err != nil {
+		return fail("folders_owner_input_unavailable")
+	}
+	keys := []string{"username", "password"}
+	fields, parseErr := wolExactObject(raw, keys, keys)
+	clear(raw)
+	if parseErr != nil || len(fields) != 2 {
+		return fail("folders_owner_input_invalid")
+	}
+	var username, password string
+	nameErr := json.Unmarshal(fields["username"], &username)
+	passErr := json.Unmarshal(fields["password"], &password)
+	clear(fields["username"])
+	clear(fields["password"])
+	if nameErr != nil || passErr != nil || username == "" || password == "" {
+		return fail("folders_owner_input_invalid")
+	}
+	p, err := g.AuthenticateIdentity(username, password, NewID())
+	password = ""
+	if err != nil || p.Role != "owner" || p.Scoped || p.IdentityEpoch == "" {
+		return fail("folders_owner_required")
+	}
+	b := fb.FolderBinding{Store: "fs-" + NewID()[:32], Owner: p.Actor, Epoch: p.IdentityEpoch}
+	seed, err := fb.InitialFolderMedia(b)
+	if err != nil {
+		return fail("folders_enrollment_unavailable")
+	}
+	defer clear(seed)
+	manifest, err := json.Marshal(b)
+	if err != nil {
+		return fail("folders_enrollment_unavailable")
+	}
+	defer clear(manifest)
+	plan := LocalFolderEnrollmentPlan{ID: NewID(), Operation: "files.folders.enroll", Expires: minTime(g.now().Add(90*time.Second), c.expires)}
+	if ctx.Err() != nil || !confirm(plan) || ctx.Err() != nil {
+		return fail("folders_enrollment_cancelled")
+	}
+
+	g.mu.Lock()
+	err = check()
+	if err == nil && (ctx.Err() != nil || !g.now().Before(plan.Expires) || g.fileInitializationAuthorityLocked(p) != nil) {
+		err = fail("folders_enrollment_cancelled")
+	}
+	if err == nil {
+		c.spent = true
+	}
+	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return c.publishNewFolderVolume(ctx, b, seed, manifest)
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func (c *LocalIdentity) publishNewFolderVolume(ctx context.Context, b fb.FolderBinding, seed, manifest []byte) error {
+	uncertain := func() error { return fail("folders_enrollment_incomplete") }
+	if ctx.Err() != nil {
+		return fail("folders_enrollment_cancelled")
+	}
+	if err := c.root.Mkdir(ownedFolderRootName, 0700); err != nil {
+		return uncertain()
+	}
+	if err := c.syncDirectory(); err != nil {
+		return uncertain()
+	}
+	p := filepath.Join(c.directory, ownedFolderRootName, privateFileRootName)
+	media, err := CreatePrivateFileStorage(p)
+	if err != nil {
+		return uncertain()
+	}
+	r, err := media.Commit(fb.ImageIdentity{}, seed)
+	ce := media.Close()
+	if err != nil || ce != nil || !r.Durable || !r.MayHavePublished || ctx.Err() != nil {
+		return uncertain()
+	}
+	reopened, err := OpenPrivateFileStorage(p)
+	if err != nil {
+		return uncertain()
+	}
+	im, err := reopened.Load()
+	if err != nil || !bytes.Equal(im.Raw, seed) {
+		_ = reopened.Close()
+		return uncertain()
+	}
+	store, err := fb.OpenFolderMedia(reopened, b)
+	if err != nil {
+		_ = reopened.Close()
+		return uncertain()
+	}
+	if err := store.Close(); err != nil || ctx.Err() != nil {
+		return uncertain()
+	}
+	if err := c.publishFolderRegistration(manifest); err != nil {
+		return uncertain()
+	}
+	return nil
+}
+
+// A temporary single-link file is synced before publishing. Link refuses a
+// pre-existing destination. Readers require exactly one link, so interruption
+// between link and remove never creates usable registration.
+func (c *LocalIdentity) publishFolderRegistration(raw []byte) error {
+	tmp := ".folders-enrollment-" + NewID()
+	f, err := c.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	linked := false
+	defer func() {
+		if !linked {
+			_ = c.root.Remove(tmp)
+		}
+	}()
+	info, err := f.Stat()
+	if err != nil || !localPrivateFile(f, info) {
+		return fail("local_file_unsafe")
+	}
+	n, err := f.Write(raw)
+	if err != nil || n != len(raw) {
+		return fail("local_file_unsafe")
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = c.root.Link(tmp, ownedFolderRegistrationName); err != nil {
+		return err
+	}
+	linked = true
+	if err = c.root.Remove(tmp); err != nil {
+		return err
+	}
+	if err = c.syncDirectory(); err != nil {
+		return err
+	}
+	now, err := localRead(c.root, ownedFolderRegistrationName, 4096)
+	defer clear(now)
+	if err != nil || !bytes.Equal(now, raw) {
+		return fail("local_file_unsafe")
+	}
+	return nil
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"happy.local/happy/internal/jsonbound"
 	"os"
+	"path/filepath"
 	"unicode/utf8"
 )
 
@@ -39,7 +40,7 @@ func inspectRecoveryState(raw []byte) StateInspection {
 		return invalid
 	}
 	s, e := localDecodeState(raw)
-	if e != nil || (s.Schema == 3 || s.Schema == 4 || s.Schema == 5 || s.Schema == 6 || s.Schema == 7 || s.Schema == 8 || s.Schema == 9 || s.Schema == 10 || s.Schema == 11) && s.Identity == nil || s.Schema != 3 && s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11 && s.Identity != nil || len(s.Jobs) > 10000 || len(s.Audit) > 20000 || len(s.Snapshots) > 128 || len(s.Keys) > 10000 {
+	if e != nil || (enrolledStateSchema(s.Schema)) && s.Identity == nil || !enrolledStateSchema(s.Schema) && s.Identity != nil || len(s.Jobs) > 10000 || len(s.Audit) > 20000 || len(s.Keys) > 10000 {
 		return invalid
 	}
 	for _, snapshot := range s.Snapshots {
@@ -48,12 +49,12 @@ func inspectRecoveryState(raw []byte) StateInspection {
 		}
 	}
 	out := StateInspection{Schema: s.Schema, Services: len(s.Services)}
-	switch s.Schema {
-	case 1:
+	switch {
+	case s.Schema == 1:
 		out.Format = "schema1"
-	case 2:
+	case s.Schema == 2:
 		out.Format = "schema2"
-	case 3, 4, 5, 6, 7, 8, 9, 10, 11:
+	case enrolledStateSchema(s.Schema):
 		out.Format = "enrolled"
 	default:
 		return invalid
@@ -116,11 +117,17 @@ func inspectLocalRecovery(directory, candidatePath string, readCandidate func(st
 		return RecoveryInspection{}, e
 	}
 	defer root.Close()
+	firstInfo, firstInfoErr := root.Lstat("state.json")
 	first, e := readRecoveryObservation(root)
 	if e != nil {
 		return RecoveryInspection{}, e
 	}
 	defer clearObservation(first)
+	sourceState, sourceErr := localDecodeState(first[0])
+	var companionFirst fileCompanionObservation
+	if sourceErr == nil {
+		companionFirst, sourceErr = inspectFileCompanion(filepath.Join(directory, "state.json"), sourceState)
+	}
 	candidate, e := readCandidate(candidatePath, stateMaxBytes)
 	if e != nil {
 		return RecoveryInspection{}, e
@@ -131,6 +138,16 @@ func inspectLocalRecovery(directory, candidatePath string, readCandidate func(st
 		return RecoveryInspection{}, e
 	}
 	defer clearObservation(second)
+	if sourceErr == nil {
+		companionSecond, ce := inspectFileCompanion(filepath.Join(directory, "state.json"), sourceState)
+		if ce != nil || !sameFileCompanion(companionFirst, companionSecond) {
+			return failReport("recovery_source_changed")
+		}
+	}
+	lastInfo, lastInfoErr := root.Lstat("state.json")
+	if (firstInfoErr == nil) != (lastInfoErr == nil) || firstInfoErr == nil && !os.SameFile(firstInfo, lastInfo) {
+		return failReport("recovery_source_changed")
+	}
 	for i := range first {
 		if !bytes.Equal(first[i], second[i]) || (first[i] == nil) != (second[i] == nil) {
 			return failReport("recovery_source_changed")
@@ -145,6 +162,23 @@ func inspectLocalRecovery(directory, candidatePath string, readCandidate func(st
 		return RecoveryInspection{}, e
 	}
 	report := RecoveryInspection{Mode: "read-only", Source: inspectRecoveryState(first[0]), Candidate: inspectRecoveryState(candidate), EnrolledFence: first[1] != nil, PendingJournal: first[2] != nil, Blockers: []string{"independent_authorization_required", "qualified_apply_unavailable"}}
+	if sourceErr != nil {
+		report.Source = StateInspection{Format: "invalid"}
+	} else {
+		report.Source, e = aggregateFileCompanion(report.Source, companionFirst)
+		if e != nil {
+			return RecoveryInspection{}, e
+		}
+	}
+	if candidateState, ce := localDecodeState(candidate); ce == nil && candidateState.PrivateFiles != nil {
+		candidateInfo, cErr := os.Lstat(candidatePath)
+		sourceInfo, sErr := root.Stat("state.json")
+		if sourceErr != nil || cErr != nil || sErr != nil || candidateInfo.Mode()&os.ModeSymlink != 0 || !os.SameFile(candidateInfo, sourceInfo) || !bytes.Equal(candidate, first[0]) {
+			report.Candidate = StateInspection{Format: "invalid"}
+		} else {
+			report.Candidate = report.Source
+		}
+	}
 	if report.Source.Format == "enrolled" {
 		report.EnrolledFence = true
 		if first[1] == nil {

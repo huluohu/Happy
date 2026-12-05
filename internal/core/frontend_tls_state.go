@@ -115,6 +115,12 @@ type FrontendTLSState struct {
 }
 
 func validFrontendTLSPolicies(s diskState) bool {
+	if validateStateFeatureSchema(s) != nil {
+		return false
+	}
+	if s.Schema < 12 && stateHasBackendPool(s) {
+		return false
+	}
 	if s.Schema < 11 && stateHasIPv6Backend(s) {
 		return false
 	}
@@ -127,7 +133,7 @@ func validFrontendTLSPolicies(s diskState) bool {
 	if s.Schema < 8 && stateHasWildcards(s) {
 		return false
 	}
-	if s.Schema != 4 && s.Schema != 5 && s.Schema != 6 && s.Schema != 7 && s.Schema != 8 && s.Schema != 9 && s.Schema != 10 && s.Schema != 11 {
+	if !tlsStateSchema(s.Schema) {
 		return len(s.TLSListeners) == 0 && !protectedFrontendServices(s.Services)
 	}
 	if s.Identity == nil || len(s.TLSListeners) > 64 || s.Version > 9007199254740991 {
@@ -286,13 +292,16 @@ func (g *Gateway) ReadFrontendTLS(p Principal) (FrontendTLSState, error) {
 		} else if available {
 			activeRules := false
 			for _, spec := range g.state.Services {
-				if spec.Kind == "http" && spec.Listen == r.Listen && spec.Enabled {
+				if frontendTLSService(spec) && spec.Listen == r.Listen && spec.Enabled {
 					activeRules = true
 				}
 			}
 			status = "ready"
 			if activeRules {
 				status = "failed"
+				if g.grpcFrontendTLSActiveLocked(r) {
+					status = "active"
+				}
 				if h := g.httpListeners[r.Listen]; h != nil && h.tlsEnabled && h.healthy() {
 					if current := h.frontendTLS.Load(); current != nil && current.policy.Revision == r.Revision {
 						status = "active"
@@ -319,9 +328,13 @@ type frontendTLSRuntime struct {
 	policies           []frontendTLSPolicy
 	policy             frontendTLSPolicy
 	provider           *frontendTLSProvider
+	native             *nativeSharedTLS
 }
 
 func (r *frontendTLSRuntime) live(now time.Time) bool {
+	if r.native != nil {
+		return r.native.ctx.Err() == nil
+	}
 	if !r.expires.IsZero() && (!now.Before(r.expires) || now.Before(r.validFrom)) {
 		return false
 	}
@@ -348,6 +361,9 @@ func (r *frontendTLSRuntime) live(now time.Time) bool {
 func (r *frontendTLSRuntime) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if hello.Context().Err() != nil || !r.live(time.Now()) {
 		return nil, fail("frontend_tls_unavailable")
+	}
+	if r.native != nil {
+		return r.native.certificate(hello)
 	}
 	rows := r.policies
 	if len(rows) == 0 {

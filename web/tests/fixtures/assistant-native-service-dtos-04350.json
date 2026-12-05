@@ -1,0 +1,1057 @@
+{
+  "source": "04350d899c3f650d856b59c6eee631c18a3c5b89",
+  "binarySHA256": "3fa0ee0782d8c04a35c1448279d1936d72adf7a2b1d8783bdf13a41bcb29c11f",
+  "sanitization": "Only state.sessionStamp and state.ownerStamp replaced with equal-length ASCII zero strings; no field removed. All Plan/receipt bytes semantically unmodified, own synthetic names and loopback endpoints retained.",
+  "transitions": [
+    {
+      "label": "tcp-create-disabled",
+      "plan": {
+        "identityVersion": 1,
+        "id": "1cdb00e50dbb43b92cdb0c6556a27329003a7944b4084a62",
+        "actor": "fc080ee7b482ddfdf8d94703b2494fefd1edbcdeb97829e4893f3c12732605f0",
+        "version": 0,
+        "before": null,
+        "after": {
+          "kind": "tcp",
+          "name": "owned-tcp",
+          "listen": "127.0.0.1:50379",
+          "target": "127.0.0.1:59193",
+          "enabled": false
+        },
+        "expires": "2026-11-18T16:22:23.896745807+08:00",
+        "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+        "cancelled": false
+      },
+      "receipt": {
+        "service": "owned-tcp",
+        "planId": "1cdb00e50dbb43b92cdb0c6556a27329003a7944b4084a62",
+        "id": "8091a52d5e1a6b9fe841732f2ce0fd2d9176d8475beb0441",
+        "actor": "fc080ee7b482ddfdf8d94703b2494fefd1edbcdeb97829e4893f3c12732605f0",
+        "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+        "status": "succeeded",
+        "version": 1,
+        "at": "2026-11-18T16:20:23.898249365+08:00"
+      },
+      "state": {
+        "forwardingDiagnostics": {},
+        "writeBlocked": false,
+        "snapshots": [
+          {
+            "version": 0,
+            "services": []
+          }
+        ],
+        "schema": 3,
+        "version": 1,
+        "appliedVersion": 1,
+        "services": [
+          {
+            "kind": "tcp",
+            "name": "owned-tcp",
+            "listen": "127.0.0.1:50379",
+            "target": "127.0.0.1:59193",
+            "enabled": false
+          }
+        ],
+        "jobs": [
+          {
+            "operation": "identity.local_initialize",
+            "planId": "2fc84c1481edd215c0c58387273eec678cd4d4b8da0c927b",
+            "id": "864303d5a1441fa83e3f81d6a86ee3b79839377c1f703d24",
+            "actor": "actor-74e49e88b1eb47281ca94063",
+            "digest": "6647922d530e9ab565efd3f36fac0635cc35fb631461d8b65af81c53a5f4f7b7",
+            "status": "succeeded",
+            "version": 0,
+            "at": "2026-11-18T16:20:23.725360774+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "1cdb00e50dbb43b92cdb0c6556a27329003a7944b4084a62",
+            "id": "8091a52d5e1a6b9fe841732f2ce0fd2d9176d8475beb0441",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+            "status": "succeeded",
+            "version": 1,
+            "at": "2026-11-18T16:20:23.898249365+08:00"
+          }
+        ],
+        "audit": [],
+        "runtime": {
+          "owned-tcp": "stopped"
+        },
+        "fileBrowser": {
+          "available": true,
+          "initialized": false,
+          "blocked": false
+        },
+        "sessionStamp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "ownerStamp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "canWrite": true,
+        "canReadStorageCapacity": true,
+        "identityVersion": 1,
+        "canEditProfile": true,
+        "canManageIcons": true,
+        "canManageSchedules": true,
+        "canManageAccessLog": true,
+        "canManageMCPGrants": true,
+        "canManageAccounts": true,
+        "canConfigurePrivateNetwork": true,
+        "canConfigureBackendDNS": true,
+        "privateNetworkBlocked": false
+      }
+    },
+    {
+      "label": "tcp-enable",
+      "plan": {
+        "identityVersion": 1,
+        "id": "cb3fb360eca6694e734ceb92c95a75f060049a14c99ac966",
+        "actor": "fc080ee7b482ddfdf8d94703b2494fefd1edbcdeb97829e4893f3c12732605f0",
+        "version": 1,
+        "before": {
+          "kind": "tcp",
+          "name": "owned-tcp",
+          "listen": "127.0.0.1:50379",
+          "target": "127.0.0.1:59193",
+          "enabled": false
+        },
+        "after": {
+          "kind": "tcp",
+          "name": "owned-tcp",
+          "listen": "127.0.0.1:50379",
+          "target": "127.0.0.1:59193",
+          "enabled": true
+        },
+        "expires": "2026-11-18T16:22:24.259060239+08:00",
+        "digest": "0024a16a4f553025bb5a4f6fd465abbfdbc918353a4efe952928c84190750082",
+        "cancelled": false
+      },
+      "receipt": {
+        "service": "owned-tcp",
+        "planId": "cb3fb360eca6694e734ceb92c95a75f060049a14c99ac966",
+        "id": "f003531aed09a0df679fe2d254eb088ef44b48a6db10689b",
+        "actor": "fc080ee7b482ddfdf8d94703b2494fefd1edbcdeb97829e4893f3c12732605f0",
+        "digest": "0024a16a4f553025bb5a4f6fd465abbfdbc918353a4efe952928c84190750082",
+        "status": "succeeded",
+        "version": 2,
+        "at": "2026-11-18T16:20:24.260806424+08:00"
+      },
+      "state": {
+        "forwardingDiagnostics": {
+          "owned-tcp": {
+            "version": 1,
+            "protocol": "tcp",
+            "instance": "08ebd89c5d811cb637c407e747c6ec0c9706b20a41dc4695",
+            "startedAt": "2026-11-18T08:20:24.264436992Z",
+            "sampledAt": "2026-11-18T08:20:24.271052619Z",
+            "code": "no_traffic",
+            "tcp": {
+              "accepted": 0,
+              "connected": 0,
+              "active": 0,
+              "bytesToTarget": 0,
+              "bytesToClient": 0,
+              "dialFailures": 0,
+              "transferFailures": 0,
+              "sourceRejected": 0,
+              "localRejected": 0,
+              "globalRejected": 0
+            }
+          }
+        },
+        "writeBlocked": false,
+        "snapshots": [
+          {
+            "version": 0,
+            "services": []
+          },
+          {
+            "version": 1,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": false
+              }
+            ]
+          }
+        ],
+        "schema": 3,
+        "version": 2,
+        "appliedVersion": 2,
+        "services": [
+          {
+            "kind": "tcp",
+            "name": "owned-tcp",
+            "listen": "127.0.0.1:50379",
+            "target": "127.0.0.1:59193",
+            "enabled": true
+          }
+        ],
+        "jobs": [
+          {
+            "operation": "identity.local_initialize",
+            "planId": "2fc84c1481edd215c0c58387273eec678cd4d4b8da0c927b",
+            "id": "864303d5a1441fa83e3f81d6a86ee3b79839377c1f703d24",
+            "actor": "actor-74e49e88b1eb47281ca94063",
+            "digest": "6647922d530e9ab565efd3f36fac0635cc35fb631461d8b65af81c53a5f4f7b7",
+            "status": "succeeded",
+            "version": 0,
+            "at": "2026-11-18T16:20:23.725360774+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "1cdb00e50dbb43b92cdb0c6556a27329003a7944b4084a62",
+            "id": "8091a52d5e1a6b9fe841732f2ce0fd2d9176d8475beb0441",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+            "status": "succeeded",
+            "version": 1,
+            "at": "2026-11-18T16:20:23.898249365+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "cb3fb360eca6694e734ceb92c95a75f060049a14c99ac966",
+            "id": "f003531aed09a0df679fe2d254eb088ef44b48a6db10689b",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "0024a16a4f553025bb5a4f6fd465abbfdbc918353a4efe952928c84190750082",
+            "status": "succeeded",
+            "version": 2,
+            "at": "2026-11-18T16:20:24.260806424+08:00"
+          }
+        ],
+        "audit": [],
+        "runtime": {
+          "owned-tcp": "listening"
+        },
+        "fileBrowser": {
+          "available": true,
+          "initialized": false,
+          "blocked": false
+        },
+        "sessionStamp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "ownerStamp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "canWrite": true,
+        "canReadStorageCapacity": true,
+        "identityVersion": 1,
+        "canEditProfile": true,
+        "canManageIcons": true,
+        "canManageSchedules": true,
+        "canManageAccessLog": true,
+        "canManageMCPGrants": true,
+        "canManageAccounts": true,
+        "canConfigurePrivateNetwork": true,
+        "canConfigureBackendDNS": true,
+        "privateNetworkBlocked": false
+      }
+    },
+    {
+      "label": "tcp-disable",
+      "plan": {
+        "identityVersion": 1,
+        "id": "d694dc2ff3e7d2e6caf8d3014c61a97b55257728f65dbdc4",
+        "actor": "fc080ee7b482ddfdf8d94703b2494fefd1edbcdeb97829e4893f3c12732605f0",
+        "version": 2,
+        "before": {
+          "kind": "tcp",
+          "name": "owned-tcp",
+          "listen": "127.0.0.1:50379",
+          "target": "127.0.0.1:59193",
+          "enabled": true
+        },
+        "after": {
+          "kind": "tcp",
+          "name": "owned-tcp",
+          "listen": "127.0.0.1:50379",
+          "target": "127.0.0.1:59193",
+          "enabled": false
+        },
+        "expires": "2026-11-18T16:22:24.272427706+08:00",
+        "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+        "cancelled": false
+      },
+      "receipt": {
+        "service": "owned-tcp",
+        "planId": "d694dc2ff3e7d2e6caf8d3014c61a97b55257728f65dbdc4",
+        "id": "8a0fafe6a2dd6e372d4c4a9e4a3aa29db34b0ad40bfbb6ba",
+        "actor": "fc080ee7b482ddfdf8d94703b2494fefd1edbcdeb97829e4893f3c12732605f0",
+        "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+        "status": "succeeded",
+        "version": 3,
+        "at": "2026-11-18T16:20:24.273917009+08:00"
+      },
+      "state": {
+        "forwardingDiagnostics": {},
+        "writeBlocked": false,
+        "snapshots": [
+          {
+            "version": 0,
+            "services": []
+          },
+          {
+            "version": 1,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": false
+              }
+            ]
+          },
+          {
+            "version": 2,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": true
+              }
+            ]
+          }
+        ],
+        "schema": 3,
+        "version": 3,
+        "appliedVersion": 3,
+        "services": [
+          {
+            "kind": "tcp",
+            "name": "owned-tcp",
+            "listen": "127.0.0.1:50379",
+            "target": "127.0.0.1:59193",
+            "enabled": false
+          }
+        ],
+        "jobs": [
+          {
+            "operation": "identity.local_initialize",
+            "planId": "2fc84c1481edd215c0c58387273eec678cd4d4b8da0c927b",
+            "id": "864303d5a1441fa83e3f81d6a86ee3b79839377c1f703d24",
+            "actor": "actor-74e49e88b1eb47281ca94063",
+            "digest": "6647922d530e9ab565efd3f36fac0635cc35fb631461d8b65af81c53a5f4f7b7",
+            "status": "succeeded",
+            "version": 0,
+            "at": "2026-11-18T16:20:23.725360774+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "1cdb00e50dbb43b92cdb0c6556a27329003a7944b4084a62",
+            "id": "8091a52d5e1a6b9fe841732f2ce0fd2d9176d8475beb0441",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+            "status": "succeeded",
+            "version": 1,
+            "at": "2026-11-18T16:20:23.898249365+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "cb3fb360eca6694e734ceb92c95a75f060049a14c99ac966",
+            "id": "f003531aed09a0df679fe2d254eb088ef44b48a6db10689b",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "0024a16a4f553025bb5a4f6fd465abbfdbc918353a4efe952928c84190750082",
+            "status": "succeeded",
+            "version": 2,
+            "at": "2026-11-18T16:20:24.260806424+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "d694dc2ff3e7d2e6caf8d3014c61a97b55257728f65dbdc4",
+            "id": "8a0fafe6a2dd6e372d4c4a9e4a3aa29db34b0ad40bfbb6ba",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+            "status": "succeeded",
+            "version": 3,
+            "at": "2026-11-18T16:20:24.273917009+08:00"
+          }
+        ],
+        "audit": [],
+        "runtime": {
+          "owned-tcp": "stopped"
+        },
+        "fileBrowser": {
+          "available": true,
+          "initialized": false,
+          "blocked": false
+        },
+        "sessionStamp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "ownerStamp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "canWrite": true,
+        "canReadStorageCapacity": true,
+        "identityVersion": 1,
+        "canEditProfile": true,
+        "canManageIcons": true,
+        "canManageSchedules": true,
+        "canManageAccessLog": true,
+        "canManageMCPGrants": true,
+        "canManageAccounts": true,
+        "canConfigurePrivateNetwork": true,
+        "canConfigureBackendDNS": true,
+        "privateNetworkBlocked": false
+      }
+    },
+    {
+      "label": "udp-create-disabled",
+      "plan": {
+        "identityVersion": 1,
+        "id": "67155e4098836fdc92e4f35de26d008ebcdac058de33a89e",
+        "actor": "fc080ee7b482ddfdf8d94703b2494fefd1edbcdeb97829e4893f3c12732605f0",
+        "version": 3,
+        "before": null,
+        "after": {
+          "udpIdleSeconds": 30,
+          "udpMaxSessions": 2,
+          "kind": "udp",
+          "name": "owned-udp",
+          "listen": "127.0.0.1:33208",
+          "target": "127.0.0.1:46756",
+          "enabled": false
+        },
+        "expires": "2026-11-18T16:22:24.651608606+08:00",
+        "digest": "fee14e640a9180faf2119c9ab1a3f1015723f214c0630b42657db2298606c81c",
+        "cancelled": false
+      },
+      "receipt": {
+        "service": "owned-udp",
+        "planId": "67155e4098836fdc92e4f35de26d008ebcdac058de33a89e",
+        "id": "f8e0a8ba1bf6619f50f944b3023d02ce5dda0dad0c707764",
+        "actor": "fc080ee7b482ddfdf8d94703b2494fefd1edbcdeb97829e4893f3c12732605f0",
+        "digest": "fee14e640a9180faf2119c9ab1a3f1015723f214c0630b42657db2298606c81c",
+        "status": "succeeded",
+        "version": 4,
+        "at": "2026-11-18T16:20:24.653866843+08:00"
+      },
+      "state": {
+        "forwardingDiagnostics": {},
+        "writeBlocked": false,
+        "snapshots": [
+          {
+            "version": 0,
+            "services": []
+          },
+          {
+            "version": 1,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": false
+              }
+            ]
+          },
+          {
+            "version": 2,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": true
+              }
+            ]
+          },
+          {
+            "version": 3,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": false
+              }
+            ]
+          }
+        ],
+        "schema": 3,
+        "version": 4,
+        "appliedVersion": 4,
+        "services": [
+          {
+            "kind": "tcp",
+            "name": "owned-tcp",
+            "listen": "127.0.0.1:50379",
+            "target": "127.0.0.1:59193",
+            "enabled": false
+          },
+          {
+            "udpIdleSeconds": 30,
+            "udpMaxSessions": 2,
+            "kind": "udp",
+            "name": "owned-udp",
+            "listen": "127.0.0.1:33208",
+            "target": "127.0.0.1:46756",
+            "enabled": false
+          }
+        ],
+        "jobs": [
+          {
+            "operation": "identity.local_initialize",
+            "planId": "2fc84c1481edd215c0c58387273eec678cd4d4b8da0c927b",
+            "id": "864303d5a1441fa83e3f81d6a86ee3b79839377c1f703d24",
+            "actor": "actor-74e49e88b1eb47281ca94063",
+            "digest": "6647922d530e9ab565efd3f36fac0635cc35fb631461d8b65af81c53a5f4f7b7",
+            "status": "succeeded",
+            "version": 0,
+            "at": "2026-11-18T16:20:23.725360774+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "1cdb00e50dbb43b92cdb0c6556a27329003a7944b4084a62",
+            "id": "8091a52d5e1a6b9fe841732f2ce0fd2d9176d8475beb0441",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+            "status": "succeeded",
+            "version": 1,
+            "at": "2026-11-18T16:20:23.898249365+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "cb3fb360eca6694e734ceb92c95a75f060049a14c99ac966",
+            "id": "f003531aed09a0df679fe2d254eb088ef44b48a6db10689b",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "0024a16a4f553025bb5a4f6fd465abbfdbc918353a4efe952928c84190750082",
+            "status": "succeeded",
+            "version": 2,
+            "at": "2026-11-18T16:20:24.260806424+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "d694dc2ff3e7d2e6caf8d3014c61a97b55257728f65dbdc4",
+            "id": "8a0fafe6a2dd6e372d4c4a9e4a3aa29db34b0ad40bfbb6ba",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+            "status": "succeeded",
+            "version": 3,
+            "at": "2026-11-18T16:20:24.273917009+08:00"
+          },
+          {
+            "service": "owned-udp",
+            "planId": "67155e4098836fdc92e4f35de26d008ebcdac058de33a89e",
+            "id": "f8e0a8ba1bf6619f50f944b3023d02ce5dda0dad0c707764",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "fee14e640a9180faf2119c9ab1a3f1015723f214c0630b42657db2298606c81c",
+            "status": "succeeded",
+            "version": 4,
+            "at": "2026-11-18T16:20:24.653866843+08:00"
+          }
+        ],
+        "audit": [],
+        "runtime": {
+          "owned-tcp": "stopped",
+          "owned-udp": "stopped"
+        },
+        "fileBrowser": {
+          "available": true,
+          "initialized": false,
+          "blocked": false
+        },
+        "sessionStamp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "ownerStamp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "canWrite": true,
+        "canReadStorageCapacity": true,
+        "identityVersion": 1,
+        "canEditProfile": true,
+        "canManageIcons": true,
+        "canManageSchedules": true,
+        "canManageAccessLog": true,
+        "canManageMCPGrants": true,
+        "canManageAccounts": true,
+        "canConfigurePrivateNetwork": true,
+        "canConfigureBackendDNS": true,
+        "privateNetworkBlocked": false
+      }
+    },
+    {
+      "label": "udp-enable",
+      "plan": {
+        "identityVersion": 1,
+        "id": "7cafd19add0e0cb69f439b9ac4964e001fa9bcbbc36051d1",
+        "actor": "fc080ee7b482ddfdf8d94703b2494fefd1edbcdeb97829e4893f3c12732605f0",
+        "version": 4,
+        "before": {
+          "udpIdleSeconds": 30,
+          "udpMaxSessions": 2,
+          "kind": "udp",
+          "name": "owned-udp",
+          "listen": "127.0.0.1:33208",
+          "target": "127.0.0.1:46756",
+          "enabled": false
+        },
+        "after": {
+          "udpIdleSeconds": 30,
+          "udpMaxSessions": 2,
+          "kind": "udp",
+          "name": "owned-udp",
+          "listen": "127.0.0.1:33208",
+          "target": "127.0.0.1:46756",
+          "enabled": true
+        },
+        "expires": "2026-11-18T16:22:25.015075712+08:00",
+        "digest": "e41e0b0607163b7a8e0ce59c4434a086388caf5a26393c7abb671ae496ecae03",
+        "cancelled": false
+      },
+      "receipt": {
+        "service": "owned-udp",
+        "planId": "7cafd19add0e0cb69f439b9ac4964e001fa9bcbbc36051d1",
+        "id": "6411f1aab6cf52fcfbe932c8e5d665f7361ef55f618cd25b",
+        "actor": "fc080ee7b482ddfdf8d94703b2494fefd1edbcdeb97829e4893f3c12732605f0",
+        "digest": "e41e0b0607163b7a8e0ce59c4434a086388caf5a26393c7abb671ae496ecae03",
+        "status": "succeeded",
+        "version": 5,
+        "at": "2026-11-18T16:20:25.018956354+08:00"
+      },
+      "state": {
+        "forwardingDiagnostics": {
+          "owned-udp": {
+            "version": 1,
+            "protocol": "udp",
+            "instance": "97170c8adaf22e5f66e5d4524bb954cec9e949934492ae14",
+            "startedAt": "2026-11-18T08:20:25.02443626Z",
+            "sampledAt": "2026-11-18T08:20:25.031519707Z",
+            "code": "no_traffic",
+            "udp": {
+              "received": 0,
+              "forwarded": 0,
+              "replied": 0,
+              "active": 0,
+              "bytesToTarget": 0,
+              "bytesToClient": 0,
+              "sourceRejected": 0,
+              "oversized": 0,
+              "sessionRejected": 0,
+              "globalRejected": 0,
+              "dialFailures": 0,
+              "writeFailures": 0,
+              "readFailures": 0,
+              "replyFailures": 0,
+              "replyOversized": 0
+            }
+          }
+        },
+        "writeBlocked": false,
+        "snapshots": [
+          {
+            "version": 0,
+            "services": []
+          },
+          {
+            "version": 1,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": false
+              }
+            ]
+          },
+          {
+            "version": 2,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": true
+              }
+            ]
+          },
+          {
+            "version": 3,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": false
+              }
+            ]
+          },
+          {
+            "version": 4,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": false
+              },
+              {
+                "udpIdleSeconds": 30,
+                "udpMaxSessions": 2,
+                "kind": "udp",
+                "name": "owned-udp",
+                "listen": "127.0.0.1:33208",
+                "target": "127.0.0.1:46756",
+                "enabled": false
+              }
+            ]
+          }
+        ],
+        "schema": 3,
+        "version": 5,
+        "appliedVersion": 5,
+        "services": [
+          {
+            "kind": "tcp",
+            "name": "owned-tcp",
+            "listen": "127.0.0.1:50379",
+            "target": "127.0.0.1:59193",
+            "enabled": false
+          },
+          {
+            "udpIdleSeconds": 30,
+            "udpMaxSessions": 2,
+            "kind": "udp",
+            "name": "owned-udp",
+            "listen": "127.0.0.1:33208",
+            "target": "127.0.0.1:46756",
+            "enabled": true
+          }
+        ],
+        "jobs": [
+          {
+            "operation": "identity.local_initialize",
+            "planId": "2fc84c1481edd215c0c58387273eec678cd4d4b8da0c927b",
+            "id": "864303d5a1441fa83e3f81d6a86ee3b79839377c1f703d24",
+            "actor": "actor-74e49e88b1eb47281ca94063",
+            "digest": "6647922d530e9ab565efd3f36fac0635cc35fb631461d8b65af81c53a5f4f7b7",
+            "status": "succeeded",
+            "version": 0,
+            "at": "2026-11-18T16:20:23.725360774+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "1cdb00e50dbb43b92cdb0c6556a27329003a7944b4084a62",
+            "id": "8091a52d5e1a6b9fe841732f2ce0fd2d9176d8475beb0441",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+            "status": "succeeded",
+            "version": 1,
+            "at": "2026-11-18T16:20:23.898249365+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "cb3fb360eca6694e734ceb92c95a75f060049a14c99ac966",
+            "id": "f003531aed09a0df679fe2d254eb088ef44b48a6db10689b",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "0024a16a4f553025bb5a4f6fd465abbfdbc918353a4efe952928c84190750082",
+            "status": "succeeded",
+            "version": 2,
+            "at": "2026-11-18T16:20:24.260806424+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "d694dc2ff3e7d2e6caf8d3014c61a97b55257728f65dbdc4",
+            "id": "8a0fafe6a2dd6e372d4c4a9e4a3aa29db34b0ad40bfbb6ba",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+            "status": "succeeded",
+            "version": 3,
+            "at": "2026-11-18T16:20:24.273917009+08:00"
+          },
+          {
+            "service": "owned-udp",
+            "planId": "67155e4098836fdc92e4f35de26d008ebcdac058de33a89e",
+            "id": "f8e0a8ba1bf6619f50f944b3023d02ce5dda0dad0c707764",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "fee14e640a9180faf2119c9ab1a3f1015723f214c0630b42657db2298606c81c",
+            "status": "succeeded",
+            "version": 4,
+            "at": "2026-11-18T16:20:24.653866843+08:00"
+          },
+          {
+            "service": "owned-udp",
+            "planId": "7cafd19add0e0cb69f439b9ac4964e001fa9bcbbc36051d1",
+            "id": "6411f1aab6cf52fcfbe932c8e5d665f7361ef55f618cd25b",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "e41e0b0607163b7a8e0ce59c4434a086388caf5a26393c7abb671ae496ecae03",
+            "status": "succeeded",
+            "version": 5,
+            "at": "2026-11-18T16:20:25.018956354+08:00"
+          }
+        ],
+        "audit": [],
+        "runtime": {
+          "owned-tcp": "stopped",
+          "owned-udp": "listening"
+        },
+        "fileBrowser": {
+          "available": true,
+          "initialized": false,
+          "blocked": false
+        },
+        "sessionStamp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "ownerStamp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "canWrite": true,
+        "canReadStorageCapacity": true,
+        "identityVersion": 1,
+        "canEditProfile": true,
+        "canManageIcons": true,
+        "canManageSchedules": true,
+        "canManageAccessLog": true,
+        "canManageMCPGrants": true,
+        "canManageAccounts": true,
+        "canConfigurePrivateNetwork": true,
+        "canConfigureBackendDNS": true,
+        "privateNetworkBlocked": false
+      }
+    },
+    {
+      "label": "udp-disable",
+      "plan": {
+        "identityVersion": 1,
+        "id": "3d5dc2613a90c47138103c24af4989e6f4223ec4c2fccf5a",
+        "actor": "fc080ee7b482ddfdf8d94703b2494fefd1edbcdeb97829e4893f3c12732605f0",
+        "version": 5,
+        "before": {
+          "udpIdleSeconds": 30,
+          "udpMaxSessions": 2,
+          "kind": "udp",
+          "name": "owned-udp",
+          "listen": "127.0.0.1:33208",
+          "target": "127.0.0.1:46756",
+          "enabled": true
+        },
+        "after": {
+          "udpIdleSeconds": 30,
+          "udpMaxSessions": 2,
+          "kind": "udp",
+          "name": "owned-udp",
+          "listen": "127.0.0.1:33208",
+          "target": "127.0.0.1:46756",
+          "enabled": false
+        },
+        "expires": "2026-11-18T16:22:25.032892762+08:00",
+        "digest": "fee14e640a9180faf2119c9ab1a3f1015723f214c0630b42657db2298606c81c",
+        "cancelled": false
+      },
+      "receipt": {
+        "service": "owned-udp",
+        "planId": "3d5dc2613a90c47138103c24af4989e6f4223ec4c2fccf5a",
+        "id": "b887c058b79cd0a96ed53070d5ece7a11a10e4b4a8be364c",
+        "actor": "fc080ee7b482ddfdf8d94703b2494fefd1edbcdeb97829e4893f3c12732605f0",
+        "digest": "fee14e640a9180faf2119c9ab1a3f1015723f214c0630b42657db2298606c81c",
+        "status": "succeeded",
+        "version": 6,
+        "at": "2026-11-18T16:20:25.035581535+08:00"
+      },
+      "state": {
+        "forwardingDiagnostics": {},
+        "writeBlocked": false,
+        "snapshots": [
+          {
+            "version": 0,
+            "services": []
+          },
+          {
+            "version": 1,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": false
+              }
+            ]
+          },
+          {
+            "version": 2,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": true
+              }
+            ]
+          },
+          {
+            "version": 3,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": false
+              }
+            ]
+          },
+          {
+            "version": 4,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": false
+              },
+              {
+                "udpIdleSeconds": 30,
+                "udpMaxSessions": 2,
+                "kind": "udp",
+                "name": "owned-udp",
+                "listen": "127.0.0.1:33208",
+                "target": "127.0.0.1:46756",
+                "enabled": false
+              }
+            ]
+          },
+          {
+            "version": 5,
+            "services": [
+              {
+                "kind": "tcp",
+                "name": "owned-tcp",
+                "listen": "127.0.0.1:50379",
+                "target": "127.0.0.1:59193",
+                "enabled": false
+              },
+              {
+                "udpIdleSeconds": 30,
+                "udpMaxSessions": 2,
+                "kind": "udp",
+                "name": "owned-udp",
+                "listen": "127.0.0.1:33208",
+                "target": "127.0.0.1:46756",
+                "enabled": true
+              }
+            ]
+          }
+        ],
+        "schema": 3,
+        "version": 6,
+        "appliedVersion": 6,
+        "services": [
+          {
+            "kind": "tcp",
+            "name": "owned-tcp",
+            "listen": "127.0.0.1:50379",
+            "target": "127.0.0.1:59193",
+            "enabled": false
+          },
+          {
+            "udpIdleSeconds": 30,
+            "udpMaxSessions": 2,
+            "kind": "udp",
+            "name": "owned-udp",
+            "listen": "127.0.0.1:33208",
+            "target": "127.0.0.1:46756",
+            "enabled": false
+          }
+        ],
+        "jobs": [
+          {
+            "operation": "identity.local_initialize",
+            "planId": "2fc84c1481edd215c0c58387273eec678cd4d4b8da0c927b",
+            "id": "864303d5a1441fa83e3f81d6a86ee3b79839377c1f703d24",
+            "actor": "actor-74e49e88b1eb47281ca94063",
+            "digest": "6647922d530e9ab565efd3f36fac0635cc35fb631461d8b65af81c53a5f4f7b7",
+            "status": "succeeded",
+            "version": 0,
+            "at": "2026-11-18T16:20:23.725360774+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "1cdb00e50dbb43b92cdb0c6556a27329003a7944b4084a62",
+            "id": "8091a52d5e1a6b9fe841732f2ce0fd2d9176d8475beb0441",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+            "status": "succeeded",
+            "version": 1,
+            "at": "2026-11-18T16:20:23.898249365+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "cb3fb360eca6694e734ceb92c95a75f060049a14c99ac966",
+            "id": "f003531aed09a0df679fe2d254eb088ef44b48a6db10689b",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "0024a16a4f553025bb5a4f6fd465abbfdbc918353a4efe952928c84190750082",
+            "status": "succeeded",
+            "version": 2,
+            "at": "2026-11-18T16:20:24.260806424+08:00"
+          },
+          {
+            "service": "owned-tcp",
+            "planId": "d694dc2ff3e7d2e6caf8d3014c61a97b55257728f65dbdc4",
+            "id": "8a0fafe6a2dd6e372d4c4a9e4a3aa29db34b0ad40bfbb6ba",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "f4e45a4af4fed8a95064d253f0dad910d8e3080eb8365cfc4b25987172f8dbcc",
+            "status": "succeeded",
+            "version": 3,
+            "at": "2026-11-18T16:20:24.273917009+08:00"
+          },
+          {
+            "service": "owned-udp",
+            "planId": "67155e4098836fdc92e4f35de26d008ebcdac058de33a89e",
+            "id": "f8e0a8ba1bf6619f50f944b3023d02ce5dda0dad0c707764",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "fee14e640a9180faf2119c9ab1a3f1015723f214c0630b42657db2298606c81c",
+            "status": "succeeded",
+            "version": 4,
+            "at": "2026-11-18T16:20:24.653866843+08:00"
+          },
+          {
+            "service": "owned-udp",
+            "planId": "7cafd19add0e0cb69f439b9ac4964e001fa9bcbbc36051d1",
+            "id": "6411f1aab6cf52fcfbe932c8e5d665f7361ef55f618cd25b",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "e41e0b0607163b7a8e0ce59c4434a086388caf5a26393c7abb671ae496ecae03",
+            "status": "succeeded",
+            "version": 5,
+            "at": "2026-11-18T16:20:25.018956354+08:00"
+          },
+          {
+            "service": "owned-udp",
+            "planId": "3d5dc2613a90c47138103c24af4989e6f4223ec4c2fccf5a",
+            "id": "b887c058b79cd0a96ed53070d5ece7a11a10e4b4a8be364c",
+            "actor": "actor-cc840efc3c03b265444b4c6e",
+            "digest": "fee14e640a9180faf2119c9ab1a3f1015723f214c0630b42657db2298606c81c",
+            "status": "succeeded",
+            "version": 6,
+            "at": "2026-11-18T16:20:25.035581535+08:00"
+          }
+        ],
+        "audit": [],
+        "runtime": {
+          "owned-tcp": "stopped",
+          "owned-udp": "stopped"
+        },
+        "fileBrowser": {
+          "available": true,
+          "initialized": false,
+          "blocked": false
+        },
+        "sessionStamp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "ownerStamp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "canWrite": true,
+        "canReadStorageCapacity": true,
+        "identityVersion": 1,
+        "canEditProfile": true,
+        "canManageIcons": true,
+        "canManageSchedules": true,
+        "canManageAccessLog": true,
+        "canManageMCPGrants": true,
+        "canManageAccounts": true,
+        "canConfigurePrivateNetwork": true,
+        "canConfigureBackendDNS": true,
+        "privateNetworkBlocked": false
+      }
+    }
+  ]
+}

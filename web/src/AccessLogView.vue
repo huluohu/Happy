@@ -63,7 +63,9 @@ const status = ref<AccessStatus | null>(null),
   notice = ref("");
 const gate = new ReadEpoch();
 let alive = true,
-  focusEpoch = 0;
+  focusEpoch = 0,
+  cancelGeneration = 0;
+let cancelOwner: symbol | null = null;
 const held = computed(
   () =>
     !props.active ||
@@ -96,10 +98,14 @@ const date = (s: string) =>
   }).format(new Date(s));
 const number = (n: number) =>
   new Intl.NumberFormat(formatLocale(props.locale)).format(n);
-function request<T>(path: string, body?: unknown) {
+function request<T>(
+  path: string,
+  body?: unknown,
+  current = () => alive && props.active,
+) {
   return authenticationTransaction(
     () => api<T>("access-log/" + path, body),
-    () => alive && props.active,
+    current,
   );
 }
 function compositionEnter(e: KeyboardEvent) {
@@ -125,11 +131,16 @@ function lease() {
       ?.contains(document.activeElement),
   };
 }
-async function restore(l: ReturnType<typeof lease>, id: string) {
+async function restore(
+  l: ReturnType<typeof lease>,
+  id: string,
+  current = () => true,
+) {
   await nextTick();
   if (
     alive &&
     props.active &&
+    current() &&
     l.owned &&
     l.epoch === focusEpoch &&
     document.activeElement === document.body
@@ -229,23 +240,58 @@ async function preview() {
 }
 async function cancel() {
   if (held.value || !approval.plan) return;
-  const l = lease();
-  const identity = props.state.identityVersion;
+  const l = lease(),
+    plan = approval.plan,
+    key = approval.key,
+    identity = props.state.identityVersion,
+    version = props.state.version,
+    session = props.state.sessionStamp,
+    generation = cancelGeneration,
+    token = Symbol();
+  const sameContext = () =>
+    alive &&
+    props.active &&
+    generation === cancelGeneration &&
+    identity === props.state.identityVersion &&
+    version === props.state.version &&
+    session === props.state.sessionStamp;
+  const owns = () => sameContext() && cancelOwner === token;
+  const current = () =>
+    owns() &&
+    approval.plan === plan &&
+    approval.key === key &&
+    !approval.unknown;
+  cancelOwner = token;
   busy.value = true;
   error.value = "";
   let done = false;
+  const dismiss = () => {
+    approval.clear();
+    notice.value = "";
+    done = true;
+  };
   try {
-    await request("cancel", { planId: approval.plan.id });
-    if (alive && identity === props.state.identityVersion) {
-      approval.clear();
-      done = true;
-    }
+    await request("cancel", { planId: plan.id }, current);
+    if (current()) dismiss();
   } catch (e) {
-    if (alive) report(e);
+    if (current()) {
+      if (e instanceof APIError && e.code === "plan_missing") dismiss();
+      else report(e);
+    }
   } finally {
-    if (alive) {
+    if (owns()) {
+      cancelOwner = null;
       busy.value = false;
-      if (done) await restore(l, "access-preview");
+      if (done)
+        await restore(
+          l,
+          "access-preview",
+          () =>
+            sameContext() &&
+            cancelOwner === null &&
+            !approval.plan &&
+            !held.value,
+        );
     }
   }
 }
@@ -363,11 +409,32 @@ watch(
   () => emit("mutation-state", busy.value, approval.unknown, !!approval.plan),
   { immediate: true },
 );
+// Cancellation owns only its ordinary review/busy state, never submitted evidence.
+// A distinct generation survives read refreshes and rejects leave/return callbacks.
 watch(
   [
     () => props.active,
     () => props.state.version,
     () => props.state.identityVersion,
+    () => props.state.sessionStamp,
+  ],
+  () => {
+    cancelGeneration++;
+    if (cancelOwner !== null) {
+      cancelOwner = null;
+      if (!approval.unknown) approval.clear();
+      busy.value = false;
+      error.value = "";
+    }
+  },
+  { flush: "sync" },
+);
+watch(
+  [
+    () => props.active,
+    () => props.state.version,
+    () => props.state.identityVersion,
+    () => props.state.sessionStamp,
   ],
   () => {
     gate.invalidate();
@@ -389,6 +456,8 @@ onMounted(() => {
 });
 onUnmounted(() => {
   alive = false;
+  cancelGeneration++;
+  cancelOwner = null;
   gate.invalidate();
   pager.reset();
   document.removeEventListener("focusin", focused);

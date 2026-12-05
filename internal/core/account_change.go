@@ -429,11 +429,14 @@ func (g *Gateway) ExecuteAccountChangeInFamily(p Principal, id, key, family stri
 		return Job{}, fail("outcome_unknown")
 	}
 	g.state = next
+	g.discardStaleOIDCProofsLocked()
+	g.refreshBusinessAuthLocked()
 	if selectedSessionsOperation(plan.Operation) {
 		for _, a := range approval.selection.authorities {
 			a.retired = true
 		}
 	}
+	g.invalidateFileAccessLocked()
 	g.cancelInvalidBackendPreflightsLocked()
 	// Any other identity-version-bound approval is now stale. Discard all sealed
 	// material while retaining bounded records for explicit conflict responses.
@@ -463,6 +466,13 @@ func (g *Gateway) RevokeAccountSession(p Principal) {
 	defer g.mu.Unlock()
 	if g.matchesAuthorityLocked(p) {
 		p.authority.retired = true
+	}
+	g.retireOIDCApprovalAuthorityLocked(p.authority)
+	g.invalidateFileAccessLocked()
+	for id, stage := range g.businessAuthStages {
+		if stage.principal.authority == p.authority {
+			delete(g.businessAuthStages, id)
+		}
 	}
 	for id, plan := range g.plans {
 		if plan.authority == p.authority && plan.Actor == p.Actor && plan.Session == p.Session {

@@ -1,7 +1,11 @@
 package core
 
 import (
+	"crypto/x509"
+	"happy.local/happy/internal/dockermanager"
 	"happy.local/happy/internal/identity"
+	"happy.local/happy/internal/localai"
+	"happy.local/happy/internal/oidcauth"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +15,15 @@ import (
 // A policy is immutable for the process lifetime; changing it requires restart,
 // which invalidates every RAM session and pending sealed approval.
 type OpenOptions struct {
+	// LocalAI is trusted native custody; caller closes on failed Open.
+	LocalAI *localai.Runner
+	// DockerManager is explicit operator custody, never discovered from HTTP/env.
+	// Ownership transfers on configuration; caller closes it if Open fails.
+	DockerManager *dockermanager.Manager
+	// OIDCCredentials is a trusted protected-secret resolver, never HTTP/config data.
+	OIDCCredentials oidcauth.CredentialResolver
+	// OIDCTrustRoots is trusted startup TLS policy; nil uses system roots. Never an HTTP field.
+	OIDCTrustRoots *x509.CertPool
 	// Deployment guards are immutable trusted CLI settings, never API data.
 	PrivateNetworkBlocked bool
 	ManagementNetwork     string

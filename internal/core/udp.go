@@ -6,21 +6,25 @@ import (
 	"time"
 )
 
-const udpMaxDatagram = 8 << 10
+// Maximum IPv4 UDP payload: 65,535-byte IP packet minus the minimum 20-byte
+// IPv4 header and 8-byte UDP header. Keep this conservative common limit for
+// both native socket families; IPv6 jumbograms are not supported.
+const udpMaxDatagram = 65507
 
 type udpRelay struct {
-	allow    func(net.Addr) bool
-	conn     *net.UDPConn
-	target   *net.UDPAddr
-	idle     time.Duration
-	limit    int
-	inFlight int
-	budget   chan struct{}
-	mu       sync.Mutex
-	closed   bool
-	failed   bool
-	sessions map[string]*udpAssociation
-	workers  sync.WaitGroup
+	diagnostic *forwardingObservation
+	allow      func(net.Addr) bool
+	conn       *net.UDPConn
+	target     *net.UDPAddr
+	idle       time.Duration
+	limit      int
+	inFlight   int
+	budget     chan struct{}
+	mu         sync.Mutex
+	closed     bool
+	failed     bool
+	sessions   map[string]*udpAssociation
+	workers    sync.WaitGroup
 }
 type udpAssociation struct {
 	owner  *udpRelay
@@ -45,19 +49,27 @@ func udpLimit(s Spec) int {
 	return n
 }
 func newUDPRelay(s Spec, budget chan struct{}) (*udpRelay, error) {
-	listen, e := net.ResolveUDPAddr("udp4", s.Listen)
+	listenNetwork, e := forwardingSocketNetwork("udp", s.Listen)
 	if e != nil {
 		return nil, e
 	}
-	target, e := net.ResolveUDPAddr("udp4", s.Target)
+	targetNetwork, e := forwardingSocketNetwork("udp", s.Target)
 	if e != nil {
 		return nil, e
 	}
-	c, e := net.ListenUDP("udp4", listen)
+	listen, e := net.ResolveUDPAddr(listenNetwork, s.Listen)
 	if e != nil {
 		return nil, e
 	}
-	return &udpRelay{allow: sourceAdmission(s), conn: c, target: target, idle: udpIdle(s), limit: udpLimit(s), budget: budget, sessions: map[string]*udpAssociation{}}, nil
+	target, e := net.ResolveUDPAddr(targetNetwork, s.Target)
+	if e != nil {
+		return nil, e
+	}
+	c, e := net.ListenUDP(listenNetwork, listen)
+	if e != nil {
+		return nil, e
+	}
+	return &udpRelay{diagnostic: newForwardingObservation("udp"), allow: sourceAdmission(s), conn: c, target: target, idle: udpIdle(s), limit: udpLimit(s), budget: budget, sessions: map[string]*udpAssociation{}}, nil
 }
 func (u *udpRelay) start() {
 	u.mu.Lock()
@@ -76,7 +88,13 @@ func (u *udpRelay) start() {
 				u.stop(true)
 				return
 			}
-			if n > udpMaxDatagram || u.allow != nil && !u.allow(client) || u.allow == nil && !client.IP.Equal(net.ParseIP("127.0.0.1")) {
+			u.diagnostic.update("traffic_observed", func(v *ForwardingDiagnostic) { forwardingAdd(&v.UDP.Received, 1) })
+			if n > udpMaxDatagram {
+				u.diagnostic.update("datagram_oversized", func(v *ForwardingDiagnostic) { forwardingAdd(&v.UDP.Oversized, 1) })
+				continue
+			}
+			if u.allow != nil && !u.allow(client) || u.allow == nil && !client.IP.Equal(net.ParseIP("127.0.0.1")) && !client.IP.Equal(net.ParseIP("::1")) {
+				u.diagnostic.update("source_rejected", func(v *ForwardingDiagnostic) { forwardingAdd(&v.UDP.SourceRejected, 1) })
 				continue
 			}
 			session := u.association(client)
@@ -84,8 +102,18 @@ func (u *udpRelay) start() {
 				continue
 			}
 			session.conn.SetWriteDeadline(time.Now().Add(time.Second))
-			if _, e = session.conn.Write(buffer[:n]); e != nil {
+			if written, err := session.conn.Write(buffer[:n]); err != nil || written != n {
+				u.mu.Lock()
+				if !u.closed && !session.closed {
+					u.diagnostic.update("upstream_write_failed", func(v *ForwardingDiagnostic) { forwardingAdd(&v.UDP.WriteFailures, 1) })
+				}
+				u.mu.Unlock()
 				session.close()
+			} else {
+				u.diagnostic.update("traffic_observed", func(v *ForwardingDiagnostic) {
+					forwardingAdd(&v.UDP.Forwarded, 1)
+					forwardingAdd(&v.UDP.BytesToTarget, uint64(written))
+				})
 			}
 		}
 	}()
@@ -103,21 +131,29 @@ func (u *udpRelay) association(client *net.UDPAddr) *udpAssociation {
 		return s
 	}
 	if u.inFlight >= u.limit {
+		u.diagnostic.update("session_budget_rejected", func(v *ForwardingDiagnostic) { forwardingAdd(&v.UDP.SessionRejected, 1) })
 		return nil
 	}
 	select {
 	case u.budget <- struct{}{}:
 	default:
+		u.diagnostic.update("global_budget_rejected", func(v *ForwardingDiagnostic) { forwardingAdd(&v.UDP.GlobalRejected, 1) })
 		return nil
 	}
-	c, e := net.DialUDP("udp4", nil, u.target)
+	network := "udp6"
+	if u.target.IP.To4() != nil {
+		network = "udp4"
+	}
+	c, e := net.DialUDP(network, nil, u.target)
 	if e != nil {
+		u.diagnostic.update("dial_failed", func(v *ForwardingDiagnostic) { forwardingAdd(&v.UDP.DialFailures, 1) })
 		<-u.budget
 		return nil
 	}
 	s := &udpAssociation{owner: u, conn: c, client: client, last: time.Now()}
 	u.sessions[key] = s
 	u.inFlight++
+	u.diagnostic.update("", func(v *ForwardingDiagnostic) { forwardingAdd(&v.UDP.Active, 1) })
 	c.SetReadDeadline(s.last.Add(u.idle))
 	u.workers.Add(1)
 	go s.replies()
@@ -148,10 +184,17 @@ func (s *udpAssociation) replies() {
 				if active {
 					continue
 				}
+			} else {
+				u.mu.Lock()
+				if !u.closed && !s.closed {
+					u.diagnostic.update("upstream_read_failed", func(v *ForwardingDiagnostic) { forwardingAdd(&v.UDP.ReadFailures, 1) })
+				}
+				u.mu.Unlock()
 			}
 			return
 		}
 		if n > udpMaxDatagram {
+			u.diagnostic.update("reply_oversized", func(v *ForwardingDiagnostic) { forwardingAdd(&v.UDP.ReplyOversized, 1) })
 			continue
 		}
 		u.mu.Lock()
@@ -163,8 +206,18 @@ func (s *udpAssociation) replies() {
 		s.conn.SetReadDeadline(s.last.Add(u.idle))
 		u.mu.Unlock()
 		u.conn.SetWriteDeadline(time.Now().Add(time.Second))
-		if _, e = u.conn.WriteToUDP(buffer[:n], s.client); e != nil {
+		if written, err := u.conn.WriteToUDP(buffer[:n], s.client); err != nil || written != n {
+			u.mu.Lock()
+			if !u.closed && !s.closed {
+				u.diagnostic.update("client_write_failed", func(v *ForwardingDiagnostic) { forwardingAdd(&v.UDP.ReplyFailures, 1) })
+			}
+			u.mu.Unlock()
 			return
+		} else {
+			u.diagnostic.update("traffic_observed", func(v *ForwardingDiagnostic) {
+				forwardingAdd(&v.UDP.Replied, 1)
+				forwardingAdd(&v.UDP.BytesToClient, uint64(written))
+			})
 		}
 	}
 }
@@ -197,6 +250,7 @@ func (s *udpAssociation) finishClose() {
 	u := s.owner
 	u.mu.Lock()
 	u.inFlight--
+	u.diagnostic.release()
 	u.mu.Unlock()
 	<-u.budget
 }
@@ -209,6 +263,10 @@ func (u *udpRelay) stop(failed bool) {
 		u.mu.Unlock()
 		return
 	}
+	if failed {
+		u.diagnostic.update("listener_failed", nil)
+	}
+	u.diagnostic.stop()
 	u.closed = true
 	u.failed = failed
 	all := make([]*udpAssociation, 0, len(u.sessions))

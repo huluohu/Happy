@@ -26,7 +26,7 @@ func validateHTTPPlaintext(s Spec) error {
 	if s.HTTPPlaintext == nil {
 		return nil
 	}
-	if s.Kind != "http" || s.HTTPHost == "" {
+	if !isHTTPService(s) || s.HTTPHost == "" {
 		return fail("invalid_http_plaintext_policy")
 	}
 	switch s.HTTPPlaintext.Mode {
@@ -107,7 +107,11 @@ func serveFrontendPlaintext(w http.ResponseWriter, r *http.Request, entry httpRo
 		return true
 	}
 	authority := httpRouteAuthority(entry.spec)
-	if code, status := validateProxyRequest(entry.spec, authority, r); status != 0 {
+	validateRequest := validateProxyRequest
+	if serviceKind(entry.spec) == "static" {
+		validateRequest = validateStaticRequest
+	}
+	if code, status := validateRequest(entry.spec, authority, r); status != 0 {
 		reject(code, status)
 		return true
 	}
@@ -120,7 +124,11 @@ func serveFrontendPlaintext(w http.ResponseWriter, r *http.Request, entry httpRo
 		reject("wss_required", 426)
 		return true
 	}
-	if _, status := proxyPath(r.URL, "/", false); status != 0 {
+	path := proxyPath
+	if serviceKind(entry.spec) == "static" {
+		path = staticMappedPath
+	}
+	if _, status := path(r.URL, "/", false); status != 0 {
 		reject("invalid_proxy_path", 400)
 		return true
 	}

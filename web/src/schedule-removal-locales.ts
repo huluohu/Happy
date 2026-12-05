@@ -1,0 +1,42 @@
+export const scheduleRemovalRows = {
+  scheduleRemove: [
+    "移除计划",
+    "移除計畫",
+    "除計畫",
+    "Remove schedule",
+    "Retirer la tâche",
+    "Forigi planon",
+  ],
+  scheduleRemovalImpact: [
+    "仅移除已停用计划及其授权，释放一个配置槽；保留现有有界历史与回执，不停止或删除服务。",
+    "僅移除已停用計畫及其授權，釋放一個設定槽；保留現有有界歷史與回執，不停止或刪除服務。",
+    "惟除已停計畫及授權，還一設定位；留有限舊錄及回執，不停亦不除服務。",
+    "Remove only this disabled definition and its grant, freeing one configuration slot. Keep existing bounded history and receipts; do not stop or delete the service.",
+    "Retire uniquement cette tâche désactivée et son autorisation, libérant un emplacement. Conserve l’historique limité et les reçus existants, sans arrêter ni supprimer le service.",
+    "Forigas nur ĉi tiun malŝaltitan difinon kaj ĝian rajtigon, liberigante unu agordan lokon. Konservas la ekzistantajn limigitajn historion kaj kvitancojn; ne haltigas aŭ forigas la servon.",
+  ],
+  scheduleRemovalFormat: [
+    "首次移除将升级计划存储格式。备份及恢复须使用匹配版本，不能降级。同名重建会有新的实例身份。",
+    "首次移除將升級計畫儲存格式。備份及還原須使用相符版本，不能降級。同名重建會有新的實例身分。",
+    "初除則升儲存式。備存復原須版本相合，不可降級。同名再建，實例另立。",
+    "The first removal upgrades schedule storage. Backup and restore require a matching release; no downgrade. Recreating the same name creates a new instance.",
+    "Le premier retrait met à niveau le stockage. Sauvegarde et restauration exigent une version compatible, sans retour à une ancienne version. Recréer le même nom crée une nouvelle instance.",
+    "La unua forigo ĝisdatigas la planan stokformaton. Sekurkopio kaj restarigo postulas kongruan eldonon; malplialtigo ne eblas. Rekreo de la sama nomo kreas novan instancon.",
+  ],
+  scheduleLegacy: [
+    "旧记录：无实例身份",
+    "舊紀錄：無實例身分",
+    "舊錄：無實例識",
+    "Legacy: no instance identity",
+    "Ancien : sans identité d’instance",
+    "Malnova: sen instanca identeco",
+  ],
+  scheduleInstance: [
+    "实例",
+    "實例",
+    "實例",
+    "Instance",
+    "Instance",
+    "Instanco",
+  ],
+};

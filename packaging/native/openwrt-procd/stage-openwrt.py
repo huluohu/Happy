@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Build a manual OpenWrt adapter payload. Never installs or starts anything."""
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import struct
+import tarfile
+import tempfile
+import zlib
+
+ROOT = Path(__file__).resolve().parent
+MAX_BINARY = 64 * 1024 * 1024
+MAX_ARCHIVE = MAX_BINARY + 256 * 1024
+MAX_INIT = 16384
+MAX_MANIFEST = 4096
+UPGRADE_FORMAT = "happy-openwrt-procd-binary-upgrade-v1"
+ELF = struct.Struct("<16sHHIQQQIHHHHHH")
+PROGRAM = struct.Struct("<IIQQQQQQ")
+MACHINES = {"linux-amd64": 62, "linux-arm64": 183}
+SHA256 = re.compile(r"[a-f0-9]{64}")
+
+
+def read_input(path, limit):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            raise ValueError("input is not a bounded regular file")
+        content = stream.read(limit + 1)
+        if len(content) != info.st_size:
+            raise ValueError("input changed during read")
+        return content
+
+
+def check_elf(content, target):
+    if len(content) < ELF.size:
+        raise ValueError("ELF truncated")
+    field = ELF.unpack_from(content)
+    ident, kind, machine, version, entry, start = field[:6]
+    ehsize, phsize, phcount = field[8:11]
+    if (ident[:7] != b"\x7fELF\x02\x01\x01" or kind != 2 or machine != MACHINES[target]
+            or version != 1 or ehsize != ELF.size or phsize != PROGRAM.size or not 1 <= phcount <= 128
+            or start < ELF.size or start + phcount * phsize > len(content)):
+        raise ValueError("ELF is not the requested static executable")
+    executable_entry = False
+    for i in range(phcount):
+        kind, flags, offset, address, _, filesz, memsz, _ = PROGRAM.unpack_from(content, start + i * phsize)
+        if kind in (2, 3):
+            raise ValueError("dynamic executable is not supported")
+        if kind != 1:
+            continue
+        if filesz > memsz or offset + filesz > len(content):
+            raise ValueError("invalid ELF segment")
+        executable_entry |= bool(flags & 1 and address <= entry < address + filesz)
+    if not executable_entry:
+        raise ValueError("ELF entry is not in a loaded executable segment")
+
+
+def archive_member(name, mode, size):
+    item = tarfile.TarInfo(name)
+    item.size, item.mode = size, mode
+    return item
+
+
+def manifest_bytes(kind, target, rows):
+    manifest = {
+        **kind,
+        "target": target,
+        "deviceQualification": "not-run",
+        "files": [{"path": name, "mode": format(mode, "04o"), "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
+                  for name, mode, raw in rows],
+    }
+    return (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+
+
+def upgrade_kind(prior, init_digest):
+    return {"format": UPGRADE_FORMAT, "expectedInstalledBinarySha256": prior,
+            "requiredInitSha256": init_digest}
+
+
+def verify_upgrade(archive, approved_archive, target, installed_binary, installed_init):
+    """Check copied, explicitly supplied artifacts. Never extract or write them."""
+    if not SHA256.fullmatch(approved_archive):
+        raise ValueError("invalid approved archive SHA-256")
+    packed = read_input(archive, MAX_ARCHIVE)
+    if hashlib.sha256(packed).hexdigest() != approved_archive:
+        raise ValueError("archive SHA-256 does not match the independently approved value")
+
+    block = tarfile.BLOCKSIZE
+    cursor = 0
+
+    def member(stream, name, mode, limit):
+        nonlocal cursor
+        header = stream.read(block)
+        item = tarfile.TarInfo.frombuf(header, "utf-8", "strict")
+        if (not 0 < item.size <= limit
+                or header != archive_member(name, mode, item.size).tobuf(format=tarfile.USTAR_FORMAT)):
+            raise ValueError("archive member does not match the permitted upgrade layout")
+        body = stream.read(item.size)
+        padding = (-item.size) % block
+        if len(body) != item.size or stream.read(padding) != bytes(padding):
+            raise ValueError("archive member is truncated or malformed")
+        cursor += block + item.size + padding
+        return body
+
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(packed), mode="rb") as stream:
+            payload = member(stream, "payload/happy", 0o755, MAX_BINARY)
+            raw = member(stream, "manifest.json", 0o644, MAX_MANIFEST)
+            end = 2 * block + (-(cursor + 2 * block)) % tarfile.RECORDSIZE
+            if stream.read(end + 1) != bytes(end):
+                raise ValueError("archive has extra members or an invalid terminator")
+    except (tarfile.TarError, EOFError, gzip.BadGzipFile, zlib.error) as error:
+        raise ValueError("invalid OpenWrt upgrade archive") from error
+
+    try:
+        metadata = json.loads(raw)
+    except (UnicodeError, ValueError, RecursionError) as error:
+        raise ValueError("invalid OpenWrt upgrade manifest") from error
+    if not isinstance(metadata, dict):
+        raise ValueError("invalid OpenWrt upgrade manifest")
+    old = metadata.get("expectedInstalledBinarySha256")
+    init = metadata.get("requiredInitSha256")
+    new = hashlib.sha256(payload).hexdigest()
+    if (not isinstance(old, str) or not SHA256.fullmatch(old) or old == new
+            or not isinstance(init, str) or not SHA256.fullmatch(init)
+            or raw != manifest_bytes(upgrade_kind(old, init), target, [("payload/happy", 0o755, payload)])):
+        raise ValueError("upgrade manifest does not match package or expected target")
+    check_elf(payload, target)
+    installed = read_input(installed_binary, MAX_BINARY)
+    if hashlib.sha256(installed).hexdigest() != old:
+        raise ValueError("installed binary does not match the expected predecessor")
+    check_elf(installed, target)
+    if hashlib.sha256(read_input(installed_init, MAX_INIT)).hexdigest() != init:
+        raise ValueError("installed init script does not match the required version")
+    return {"archiveSha256": approved_archive, "target": target, "installedBinarySha256": old,
+            "installedInitSha256": init, "replacementBinarySha256": new, "deviceQualification": "not-run"}
+
+
+def build(binary, approved, target, output, *, upgrade_from=None):
+    if not SHA256.fullmatch(approved):
+        raise ValueError("invalid approved SHA-256")
+    if upgrade_from is not None and (not SHA256.fullmatch(upgrade_from) or upgrade_from == approved):
+        raise ValueError("upgrade needs a distinct approved installed binary SHA-256")
+    payload = read_input(binary, MAX_BINARY)
+    if hashlib.sha256(payload).hexdigest() != approved:
+        raise ValueError("binary SHA-256 does not match")
+    check_elf(payload, target)
+    init = read_input(ROOT / "files" / "happy.init", MAX_INIT)
+    if upgrade_from is None:
+        rows = [
+            ("etc/config/happy", 0o644, read_input(ROOT / "files" / "happy.config", 4096)),
+            ("etc/init.d/happy", 0o755, init),
+            ("usr/sbin/happy", 0o755, payload),
+        ]
+        kind = {"format": "happy-openwrt-procd-staging-v1"}
+    else:
+        # Upgrade archives are staging inputs, not overlays. Even extracting
+        # the archive cannot overwrite an installed binary, UCI or procd.
+        rows = [("payload/happy", 0o755, payload)]
+        kind = upgrade_kind(upgrade_from, hashlib.sha256(init).hexdigest())
+    rows.append(("manifest.json", 0o644, manifest_bytes(kind, target, rows)))
+    parent = output.parent
+    with tempfile.NamedTemporaryFile(dir=parent, prefix=".happy-openwrt-", mode="w+b") as tmp:
+        with gzip.GzipFile(fileobj=tmp.file, filename="", mode="wb", mtime=0) as zipped:
+            with tarfile.open(fileobj=zipped, mode="w|", format=tarfile.USTAR_FORMAT) as tar:
+                for path, mode, data in rows:
+                    tar.addfile(archive_member(path, mode, len(data)), io.BytesIO(data))
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        # Never replace an existing output or follow an output symlink.
+        os.link(tmp.name, output)
+
+
+def verify_main(argv):
+    parser = argparse.ArgumentParser(description="Verify an OpenWrt upgrade and copied installed files without extracting.",
+                                     prog="stage-openwrt.py --verify-upgrade")
+    parser.add_argument("--archive", required=True, type=Path)
+    parser.add_argument("--archive-sha256", required=True)
+    parser.add_argument("--target", required=True, choices=sorted(MACHINES))
+    parser.add_argument("--installed-binary", required=True, type=Path)
+    parser.add_argument("--installed-init", required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        result = verify_upgrade(args.archive, args.archive_sha256, args.target, args.installed_binary, args.installed_init)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"OpenWrt upgrade verification rejected: {error}\n")
+    print(json.dumps(result, sort_keys=True))
+
+
+def main():
+    import sys
+    if sys.argv[1:2] == ["--verify-upgrade"]:
+        verify_main(sys.argv[2:])
+        return
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--target", required=True, choices=sorted(MACHINES))
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--upgrade-from", metavar="INSTALLED_BINARY_SHA256",
+                        help="stage only the replacement binary for this already approved installed binary")
+    args = parser.parse_args()
+    try:
+        build(args.binary, args.sha256, args.target, args.output, upgrade_from=args.upgrade_from)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"OpenWrt staging rejected: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

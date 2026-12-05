@@ -30,21 +30,27 @@ type CertificateInfo struct {
 	TimeStatus         string    `json:"timeStatus"`
 }
 
+type CertificateRenewalWindow struct {
+	StartsAt time.Time `json:"startsAt"`
+	Status   string    `json:"status"`
+}
+
 // These are observations, not a TLS deployment or a trust decision. In particular,
 // a root supplied by the caller is never installed or treated as a trusted root.
 type CertificateReport struct {
-	InputFormat    string            `json:"inputFormat,omitempty"`
-	InputSHA256    string            `json:"inputSHA256,omitempty"`
-	SHA256         string            `json:"sha256"`
-	ObservedAt     time.Time         `json:"observedAt"`
-	Certificates   []CertificateInfo `json:"certificates"`
-	HostnameStatus string            `json:"hostnameStatus"`
-	ChainStatus    string            `json:"chainStatus"`
-	CurrentlyValid bool              `json:"currentlyValid"`
-	Trust          string            `json:"trust"`
-	Revocation     string            `json:"revocation"`
-	KeyPossession  string            `json:"keyPossession"`
-	Deployment     string            `json:"deployment"`
+	InputFormat    string                    `json:"inputFormat,omitempty"`
+	InputSHA256    string                    `json:"inputSHA256,omitempty"`
+	SHA256         string                    `json:"sha256"`
+	ObservedAt     time.Time                 `json:"observedAt"`
+	Certificates   []CertificateInfo         `json:"certificates"`
+	HostnameStatus string                    `json:"hostnameStatus"`
+	ChainStatus    string                    `json:"chainStatus"`
+	CurrentlyValid bool                      `json:"currentlyValid"`
+	Trust          string                    `json:"trust"`
+	Revocation     string                    `json:"revocation"`
+	KeyPossession  string                    `json:"keyPossession"`
+	Deployment     string                    `json:"deployment"`
+	RenewalWindow  *CertificateRenewalWindow `json:"renewalWindow,omitempty"`
 }
 
 func certificateHash(data []byte) string {
@@ -176,6 +182,7 @@ func inspectPublicCertificates(data []byte, hostname string, now time.Time) (Cer
 		}
 		r.Certificates = append(r.Certificates, info)
 	}
+	r.RenewalWindow = observedCertificateRenewalWindow(certificates[0], now)
 	last := certificates[len(certificates)-1]
 	if bytes.Equal(last.RawIssuer, last.RawSubject) {
 		if last.CheckSignature(last.SignatureAlgorithm, last.RawTBSCertificate, last.Signature) != nil {

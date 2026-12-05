@@ -1,0 +1,322 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"net"
+	"net/http"
+	"net/textproto"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"happy.local/happy/internal/core"
+	"happy.local/happy/internal/dlnaservice"
+)
+
+// A stock player must decode the bytes advertised by the authenticated
+// product's Browse result, not a manually assembled /media URL or a direct
+// filesystem fixture. Only three generated media files are published on loopback.
+func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
+	if os.Getenv("HAPPY_DLNA_STOCK_PLAYER") != "1" {
+		t.Skip("set HAPPY_DLNA_STOCK_PLAYER=1 for the separate FFmpeg playback witness")
+	}
+	player, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Fatal("requested independent playback witness needs FFmpeg")
+	}
+	var pcm bytes.Buffer
+	for i := 0; i < 16000; i++ {
+		binary.Write(&pcm, binary.LittleEndian, int16((i*907)%65521-32760))
+	}
+	var wav bytes.Buffer
+	wav.WriteString("RIFF")
+	binary.Write(&wav, binary.LittleEndian, uint32(36+pcm.Len()))
+	wav.WriteString("WAVEfmt ")
+	for _, n := range []any{uint32(16), uint16(1), uint16(1), uint32(8000), uint32(16000), uint16(2), uint16(16)} {
+		binary.Write(&wav, binary.LittleEndian, n)
+	}
+	wav.WriteString("data")
+	binary.Write(&wav, binary.LittleEndian, uint32(pcm.Len()))
+	wav.Write(pcm.Bytes())
+
+	const width, height = 32, 24
+	photo := image.NewRGBA(image.Rect(0, 0, width, height))
+	var expectedPhoto, expectedVideo []byte
+	for frame := range 2 {
+		for y := range height {
+			for x := range width {
+				r, g, b := byte(x*7+frame*43), byte(y*9+frame*37), byte(x*3+y*5)
+				expectedVideo = append(expectedVideo, r, g, b)
+				if frame == 0 {
+					expectedPhoto = append(expectedPhoto, r, g, b)
+					photo.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+				}
+			}
+		}
+	}
+	var pngBytes bytes.Buffer
+	if err := png.Encode(&pngBytes, photo); err != nil {
+		t.Fatal(err)
+	}
+	encodeCtx, cancelEncode := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancelEncode()
+	encoder := exec.CommandContext(encodeCtx, player, "-nostdin", "-v", "error", "-protocol_whitelist", "pipe",
+		"-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "32x24", "-framerate", "2", "-i", "pipe:0",
+		"-frames:v", "2", "-c:v", "libx264rgb", "-crf", "0", "-threads", "1",
+		"-movflags", "+frag_keyframe+empty_moov", "-f", "mp4", "pipe:1")
+	encoder.Stdin = bytes.NewReader(expectedVideo)
+	var diagnostics bytes.Buffer
+	encoder.Stderr = &diagnostics
+	mp4, err := encoder.Output()
+	if err != nil || len(mp4) == 0 {
+		t.Fatalf("generate lossless MP4 fixture: %v %s", err, diagnostics.String())
+	}
+
+	var f *fileServerFixture
+	if binary := os.Getenv("HAPPY_DLNA_WITNESS_BINARY"); binary != "" {
+		f = nativeDLNAPlayerFixture(t, binary)
+	} else {
+		f = fileManagementServer(t, nil)
+	}
+	f.initialize(t)
+	audioFile := f.publish(t, "selected PCM.wav", wav.Bytes(), "k-"+strings.Repeat("a", 32))
+	videoFile := f.publish(t, "selected lossless.mp4", mp4, "k-"+strings.Repeat("b", 32))
+	photoFile := f.publish(t, "selected still.png", pngBytes.Bytes(), "k-"+strings.Repeat("c", 32))
+	unselected := f.publish(t, "unselected PCM.wav", wav.Bytes(), "k-"+strings.Repeat("d", 32))
+	selections := []core.DLNASelection{
+		{FileID: audioFile.ID, Revision: audioFile.Revision, SHA256: audioFile.SHA256, Title: "Owned sample WAV", MIME: "audio/wav"},
+		{FileID: videoFile.ID, Revision: videoFile.Revision, SHA256: videoFile.SHA256, Title: "Owned sample MP4", MIME: "video/mp4"},
+		{FileID: photoFile.ID, Revision: photoFile.Revision, SHA256: photoFile.SHA256, Title: "Owned sample PNG", MIME: "image/png"},
+	}
+
+	socket, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := socket.Addr().String()
+	socket.Close()
+	ssdpReservation, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssdpAddress := ssdpReservation.LocalAddr().(*net.UDPAddr)
+	ssdpReservation.Close()
+	draft := core.DLNADraft{
+		Name:       "decode-stock-player",
+		Selections: selections,
+		Config: dlnaservice.Config{DeviceID: "23456789-1234-1234-1234-123456789abc", FriendlyName: "Owned sample", HTTPListen: address, GroupByMediaType: true,
+			SSDP: &dlnaservice.SSDPConfig{Listen: ssdpAddress.String()}},
+	}
+	approved := func(path string, body any) core.DLNAReview {
+		t.Helper()
+		var p core.DLNAReview
+		if r := f.json(t, path, body); r.status != 200 || json.Unmarshal(r.body, &p) != nil {
+			t.Fatalf("%s: %d %s", path, r.status, r.body)
+		}
+		return p
+	}
+	execute := func(p core.DLNAReview, key string) {
+		t.Helper()
+		if r := f.json(t, "/api/dlna/execute", map[string]any{"planId": p.ID, "digest": p.Digest, "key": key, "confirm": true}); r.status != 200 {
+			t.Fatalf("execute: %d %s", r.status, r.body)
+		}
+	}
+	p := approved("/api/dlna/preview", draft)
+	if !p.Config.GroupByMediaType {
+		t.Fatal("preview omitted approved media catalog layout")
+	}
+	if conn, e := net.DialTimeout("tcp", address, 250*time.Millisecond); e == nil {
+		conn.Close()
+		t.Fatal("preview published media before the owner confirmed")
+	}
+	execute(p, "approved-stock-playback")
+	started := dlnaHTTPStatus(t, f, draft.Name, "listening")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	client := &http.Client{
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	base := "http://" + address
+	discover := func(wait time.Duration) (string, error) {
+		probe, err := net.DialUDP("udp4", nil, ssdpAddress)
+		if err != nil {
+			return "", err
+		}
+		defer probe.Close()
+		if err := probe.SetDeadline(time.Now().Add(wait)); err != nil {
+			return "", err
+		}
+		const mediaServer = "urn:schemas-upnp-org:device:MediaServer:1"
+		if _, err := fmt.Fprintf(probe, "M-SEARCH * HTTP/1.1\r\nHOST: %s\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: %s\r\n\r\n", ssdpAddress, mediaServer); err != nil {
+			return "", err
+		}
+		packet := make([]byte, 8192)
+		n, err := probe.Read(packet)
+		if err != nil {
+			return "", err
+		}
+		reader := textproto.NewReader(bufio.NewReader(bytes.NewReader(packet[:n])))
+		line, err := reader.ReadLine()
+		if err != nil || line != "HTTP/1.1 200 OK" {
+			return "", fmt.Errorf("invalid SSDP response line: %q, %v", line, err)
+		}
+		headers, err := reader.ReadMIMEHeader()
+		if err != nil || headers.Get("ST") != mediaServer || !strings.HasPrefix(headers.Get("USN"), "uuid:"+draft.Config.DeviceID+"::") {
+			return "", fmt.Errorf("invalid SSDP identity: %v, %v", headers, err)
+		}
+		locations := headers.Values("Location")
+		if len(locations) != 1 || locations[0] != base+"/description.xml" {
+			return "", fmt.Errorf("unexpected SSDP location: %q", locations)
+		}
+		return locations[0], nil
+	}
+	descriptionURL, err := discover(2 * time.Second)
+	if err != nil {
+		t.Fatal("media control point did not discover the approved share", err)
+	}
+	read := func(method, destination, urn string, body io.Reader) []byte {
+		t.Helper()
+		r, err := http.NewRequestWithContext(ctx, method, destination, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if urn != "" {
+			r.Header.Set("Content-Type", "text/xml; charset=utf-8")
+			r.Header.Set("SOAPAction", "\""+urn+"#Browse\"")
+		}
+		resp, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("media metadata: %d %q %v", resp.StatusCode, data, err)
+		}
+		return data
+	}
+	const urn = "urn:schemas-upnp-org:service:ContentDirectory:1"
+	var description struct {
+		Services []struct {
+			Type    string `xml:"serviceType"`
+			Control string `xml:"controlURL"`
+		} `xml:"device>serviceList>service"`
+	}
+	if err := xml.Unmarshal(read("GET", descriptionURL, "", nil), &description); err != nil {
+		t.Fatal(err)
+	}
+	var control string
+	for _, service := range description.Services {
+		if service.Type == urn {
+			control = service.Control
+		}
+	}
+	if control != "/upnp/control/content" {
+		t.Fatal("ContentDirectory is not advertised", control)
+	}
+	type object struct {
+		ID     string `xml:"id,attr"`
+		Parent string `xml:"parentID,attr"`
+		Title  string `xml:"title"`
+		Media  struct {
+			URL      string `xml:",chardata"`
+			Protocol string `xml:"protocolInfo,attr"`
+		} `xml:"res"`
+	}
+	browse := func(id string) ([]object, []object) {
+		t.Helper()
+		body := fmt.Sprintf(`<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:Browse xmlns:u="%s"><ObjectID>%s</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>0</StartingIndex><RequestedCount>8</RequestedCount><SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>`, urn, id)
+		var response struct {
+			Result string `xml:"Body>BrowseResponse>Result"`
+			Count  int    `xml:"Body>BrowseResponse>TotalMatches"`
+		}
+		if err := xml.Unmarshal(read("POST", base+control, urn, strings.NewReader(body)), &response); err != nil {
+			t.Fatal(err)
+		}
+		var catalog struct {
+			Groups []object `xml:"container"`
+			Items  []object `xml:"item"`
+		}
+		if err := xml.Unmarshal([]byte(response.Result), &catalog); err != nil || response.Count != len(catalog.Groups)+len(catalog.Items) ||
+			strings.Contains(response.Result, unselected.ID) {
+			t.Fatalf("invalid or overbroad media catalog for %s: %+v, %v", id, catalog, err)
+		}
+		return catalog.Groups, catalog.Items
+	}
+	groups, items := browse("0")
+	if len(groups) != 3 || len(items) != 0 {
+		t.Fatal("root must contain exactly the three approved media types", groups, items)
+	}
+	decode := func(stream string, video bool) ([]byte, error) {
+		// A stock player follows the published local HTTP URI; it never opens the source.
+		args := []string{"-nostdin", "-v", "error", "-protocol_whitelist", "http,tcp,pipe",
+			"-rw_timeout", "2000000", "-threads", "1", "-i", stream}
+		if video {
+			args = append(args, "-map", "0:v:0", "-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1")
+		} else {
+			args = append(args, "-map", "0:a:0", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1")
+		}
+		c := exec.CommandContext(ctx, player, args...)
+		c.Env = append(c.Environ(), "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1")
+		var messages bytes.Buffer
+		c.Stderr = &messages
+		out, e := c.Output()
+		if e != nil {
+			return out, fmt.Errorf("%w: %s", e, messages.String())
+		}
+		return out, nil
+	}
+	expected := [][]byte{pcm.Bytes(), expectedVideo, expectedPhoto}
+	groupIDs := []string{"group:audio", "group:video", "group:image"}
+	var streams []string
+	for i, group := range groups {
+		if group.ID != groupIDs[i] || group.Parent != "0" {
+			t.Fatal("unexpected media folder", group)
+		}
+		g, rows := browse(group.ID)
+		if len(g) != 0 || len(rows) != 1 {
+			t.Fatal("folder must contain precisely its one approved media item", group.ID, rows)
+		}
+		got, want := rows[0], selections[i]
+		if got.ID != want.FileID || got.Parent != group.ID || got.Title != want.Title || got.Media.Protocol != "http-get:*:"+want.MIME+":*" {
+			t.Fatal("incorrect DIDL resource", got)
+		}
+		stream, err := url.Parse(got.Media.URL)
+		if err != nil || stream.Scheme != "http" || stream.Host != address || stream.User != nil ||
+			stream.Path != "/media/"+got.ID || stream.RawQuery != "" || stream.Fragment != "" {
+			t.Fatal("unrecognized local advertised media URL", got.Media.URL)
+		}
+		streams = append(streams, stream.String())
+		decoded, err := decode(stream.String(), i != 0)
+		if err != nil || !bytes.Equal(decoded, expected[i]) {
+			t.Fatalf("stock client did not decode exact %s content: got %d bytes, want %d; %v", want.MIME, len(decoded), len(expected[i]), err)
+		}
+	}
+
+	stop := approved("/api/dlna/stop-preview", map[string]any{"name": draft.Name, "version": started.Version})
+	execute(stop, "retire-stock-playback")
+	dlnaHTTPStatus(t, f, draft.Name, "stopped")
+	if location, err := discover(350 * time.Millisecond); err == nil || location != "" {
+		t.Fatalf("a fresh control point discovered a stopped share: %s, %v", location, err)
+	}
+	for i, stream := range streams {
+		if decoded, err := decode(stream, i != 0); err == nil || len(decoded) != 0 {
+			t.Fatalf("an independent decoder opened retired stream %d: %d bytes, %v", i, len(decoded), err)
+		}
+	}
+}
