@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" role="img" aria-labelledby="t d">
+<title id="t">一个管理台，三类日常工作</title>
+<desc id="d">浏览器连接自托管的大喜，集中管理网络与站点、文件与存储、设备与自动化。</desc>
+<rect width="1200" height="320" rx="28" fill="#edf2ed"/>
+<g fill="none" stroke="#789488" stroke-width="2.5">
+<path d="M268 160H350M650 160H738M738 67V253M738 67H802M738 160H802M738 253H802"/>
+</g>
+<g fill="#789488">
+<circle cx="738" cy="67" r="5"/><circle cx="738" cy="160" r="5"/><circle cx="738" cy="253" r="5"/>
+</g>
+<rect x="36" y="107" width="232" height="106" rx="18" fill="#fafcf9" stroke="#c7d5cd"/>
+<rect x="350" y="84" width="300" height="152" rx="22" fill="#25433a"/>
+<g fill="#fafcf9" stroke="#c7d5cd">
+<rect x="802" y="30" width="360" height="74" rx="16"/><rect x="802" y="123" width="360" height="74" rx="16"/><rect x="802" y="216" width="360" height="74" rx="16"/>
+</g>
+<g font-family="system-ui,-apple-system,'Noto Sans CJK SC','PingFang SC','Microsoft YaHei',sans-serif">
+<text x="152" y="155" text-anchor="middle" font-size="25" font-weight="700" fill="#25433a">浏览器</text>
+<text x="152" y="184" text-anchor="middle" font-size="16" fill="#516c62">一个管理入口</text>
+<text x="500" y="153" text-anchor="middle" font-size="36" font-weight="700" fill="#fffaf0">Happy · 大喜</text>
+<text x="500" y="188" text-anchor="middle" font-size="17" fill="#dbe8df">部署在自己的设备上</text>
+<g fill="#25433a" font-size="22" font-weight="700">
+<text x="836" y="62">网络与站点</text><text x="836" y="155">文件与存储</text><text x="836" y="248">设备与自动化</text>
+</g>
+<g fill="#516c62" font-size="16">
+<text x="836" y="86">端口转发、反向代理、静态站点</text><text x="836" y="179">本地文件、共享、授权网盘目录</text><text x="836" y="272">网络唤醒、证书、任务与操作记录</text>
+</g></g></svg>
