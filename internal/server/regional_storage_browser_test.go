@@ -1385,6 +1385,15 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if auth.Scheme != "https" || auth.Host != "pan.baidu.com" || auth.Path != "/union/oauth/authorize" {
 					t.Fatal("wrong auth URL")
 				}
+				oldDocument := js(`performance.timeOrigin`)
+				call("Page.reload", map[string]any{"ignoreCache": true})
+				wait("same owner can reopen the exact pending authorization after refresh", func() bool {
+					return js(`performance.timeOrigin`) != oldDocument && js(`document.querySelector("#provider-baidu a[target=_blank]")?.href`) == auth.String()
+				})
+				statusPolicy := js(`(async()=>{const auth=await(await fetch("/api/account/me")).json();const status=await fetch("/api/cloud-storage/baidu/status",{headers:{"X-Happy-Session":auth.session.stamp}});const denied=await fetch("/api/cloud-storage/baidu/status",{headers:{"X-Happy-Session":"unrelated-session"}});return status.headers.get("Cache-Control")+":"+denied.status})()`)
+				if statusPolicy != "no-store:401" {
+					t.Fatalf("pending authorization status policy: %v", statusPolicy)
+				}
 				click("授权后完成连接")
 				wait("finish waits for callback", func() bool {
 					return js(`document.querySelector("#feedback")?.textContent.includes("尚未收到回调")`) == true
@@ -1406,6 +1415,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					t.Fatal("callback listener remained reachable before management approval")
 				}
 				call("Page.navigate", map[string]any{"url": app.URL + "/cloud-storage"})
+				wait("consumed authorization link stays hidden", func() bool {
+					return js(`[...document.querySelectorAll("#provider-baidu button")].some(b=>b.textContent==="授权后完成连接") && !document.querySelector("#provider-baidu a[target=_blank]")`) == true
+				})
 				click("授权后完成连接")
 				wait("native directory code exchanged in management", func() bool { return directoryExchanges.Load() == expectExchanges })
 			}
@@ -1416,7 +1428,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			})
 			directoryNarrow.Store(false)
 			proof(2)
-			t.Log("Baidu directory: actual Chromium used fixed loopback; callback port closed before management approval; same-session finish required; lookalike provider grant refused")
+			t.Log("Baidu directory: actual Chromium recovered the same pending link after refresh, then used fixed loopback; callback port closed before management approval; same-session finish required; lookalike provider grant refused")
 		} else {
 			click("前往官方授权")
 			wait("owned "+p.name+" provider approval", func() bool { return js(`!!document.querySelector("#approve")`) == true })

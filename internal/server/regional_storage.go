@@ -141,6 +141,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	c := s.regionalStorage[provider]
 	if action == "status" {
+		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != "GET" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			problem(w, 405, "method")
 			return

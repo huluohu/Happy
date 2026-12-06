@@ -81,7 +81,6 @@
     const importPanel = add(pane, "div");
     importPanel.className = "regional-import";
     let importLoad = 0;
-    let directoryLink = "";
     const setupSchedule = (mode) => {
       const pair=mode==="pair", outbound=mode==="outbound";
       const route=pair?"pair-schedule":outbound?"upload-schedule":"schedule";
@@ -639,30 +638,26 @@
         if (provider==="baidu" && s.directory && !s.connected) {
           add(context,"span"," "+t("baiduDirectoryHint"));
           if (!s.awaiting) {
-            directoryLink="";
             button(actions,t("baiduDirectoryBegin"),async()=>{
-              const x=await(await req(provider,"begin",{})).json();
-              const u=new URL(x.url);
-              if(u.origin!=="https://pan.baidu.com" || u.pathname!=="/union/oauth/authorize" ||
-                 u.username || u.password || u.hash || u.searchParams.get("authorization_type")!=="directory")throw Error();
-              directoryLink=u.href;
+              await req(provider,"begin",{});
               await paint();
             });
           } else {
-            if (directoryLink) {
+            if (s.baiduPendingUrl) {
+              const u=new URL(s.baiduPendingUrl);
+              if(u.origin!=="https://pan.baidu.com" || u.pathname!=="/union/oauth/authorize" ||
+                 u.username || u.password || u.hash || u.searchParams.get("authorization_type")!=="directory")throw Error();
               const link=add(actions,"a",t("authorize"));
-              link.href=directoryLink;link.target="_blank";link.rel="noopener noreferrer";
+              link.href=u.href;link.target="_blank";link.rel="noopener noreferrer";
             }
             button(actions,t("baiduDirectoryFinish"),async()=>{
               const current=await(await req(provider,"status")).json();
               if(!current.ready){report(t("baiduDirectoryWaiting"));return}
               try{await req(provider,"directory/finish",{});}
               finally{await paint();}
-              directoryLink="";
             });
             button(actions,t("disconnect"),async()=>{
               await req(provider,"disconnect",{});
-              directoryLink="";
               await paint();
             });
           }

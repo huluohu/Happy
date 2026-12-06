@@ -25,15 +25,15 @@
 
 ## 快速试用
 
-在装有 Docker Engine 和 Compose v2 的主机上，从完整源码目录启动：
+在 Linux 上使用 Docker Engine 28.0 或更新版本及 Compose v2，从完整源码目录启动：
 
 ```sh
 docker compose build
 docker compose up -d --wait
 ```
 
-在 Docker 主机打开 <http://127.0.0.1:16666>。没有默认密码，按 [首次管理员初始化](docs/docker.md#首次管理员初始化) 登记账号。管理端默认只向 Docker 主机本机开放，不要直接暴露到公网。
+在 Docker 主机打开 <http://127.0.0.1:16666>。没有默认密码，按 [首次管理员初始化](docs/docker.md#首次管理员初始化) 登记账号。默认配置将管理端绑定到主机回环地址，不要直接暴露到公网。[旧版 Docker 的端口限制](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)另见官方说明。
 
 ## 当前支持范围
 
-这是开发预览，不是完整发行版。Linux Docker Compose 的首装、升级和备份恢复已有隔离环境验收；NAS、OpenWrt 和跨设备兼容性仍待实机验收。网盘功能按平台和权限逐项验证，[网盘支持表](docs/cloud-storage/provider-scope.md) 区分自建环境与正式服务；瑞兽和 MCP 仅覆盖部分操作。
+这是开发预览，不是完整发行版。首装、升级和备份恢复已在 Linux Docker Engine 28.5.2 的隔离环境验收；NAS、OpenWrt 和跨设备兼容性仍待实机验收。网盘功能按平台和权限逐项验证，[网盘支持表](docs/cloud-storage/provider-scope.md) 区分自建环境与正式服务；瑞兽和 MCP 仅覆盖部分操作。

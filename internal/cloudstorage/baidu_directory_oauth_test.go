@@ -77,6 +77,13 @@ func TestBaiduDirectoryOwnedLoopbackGrantAndCatalog(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer session.cancel()
+	connection := &BrowserConnection{clock: time.Now, lease: &browserLease{owner: "owned-browser", directoryPending: session, expires: time.Now().Add(time.Minute), ctx: ctx, cancel: cancel}}
+	if got := connection.Status("owned-browser").BaiduPendingURL; got != session.authorizeURL {
+		t.Fatal("original session lost its unused authorization link")
+	}
+	if got := connection.Status("other-admin-session").BaiduPendingURL; got != "" {
+		t.Fatal("unrelated administrator session received an authorization link")
+	}
 	authorization, _ := url.Parse(session.authorizeURL)
 	q := authorization.Query()
 	if authorization.Scheme+"://"+authorization.Host+authorization.Path != baiduDirectoryAuthorize ||
@@ -109,6 +116,9 @@ func TestBaiduDirectoryOwnedLoopbackGrantAndCatalog(t *testing.T) {
 		t.Fatal("invalid callback caused token request")
 	}
 	cb(correct, "", 200)
+	if got := connection.Status("owned-browser").BaiduPendingURL; got != "" {
+		t.Fatal("consumed link was recoverable")
+	}
 	closed, err := net.DialTimeout("tcp4", addr, time.Second)
 	if err == nil {
 		closed.Close()
