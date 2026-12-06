@@ -54,3 +54,14 @@ happy stun-diagnose --scope=private --transport=udp \
 
 周期性请求可能保持该特定 UDP 路径有流量，但此观测不证明公网设备能回连，
 也不识别 NAT 类型或完成穿透。退出会关闭套接字，不后台驻留、不保存状态。
+
+## 多地址设备：选定诊断使用的源 IP
+
+在指定服务的参数后加 `--source=本机IP`，可让 TCP、UDP 单次探测或 UDP 连续观察固定从该本机地址发出。地址必须属于本机，且与服务的 IP 版本一致。除标准回环地址外，如果系统不允许读取本机地址列表，命令会拒绝；不会尝试绑定其他地址。不可用时命令直接失败，不会改用另一个源地址。
+
+```sh
+happy stun-diagnose --scope=private --transport=udp \
+  --server="$TRUSTED_STUN_IP_PORT" --source="$LOCAL_IP" --count=3 --interval=3s
+```
+
+指定源 IP 时，JSON 另有 `local`（本机实际套接字的 IP 和端口）；`mapped` 仍是服务端观察到的地址。两者不同表示这个对端观察到地址或端口不同，不表示公网能回连。选定源 IP 不等于强制某块网卡，流量仍按系统路由发送。

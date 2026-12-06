@@ -16,6 +16,10 @@ import (
 // ErrAlipanPairScope marks a stopped owned job without looking for a replacement.
 var ErrAlipanPairScope = errors.New("selected Aliyun folder is no longer in scope")
 
+// ErrAlipanPairUploadUnknown is not permission to retry. Some remote
+// mutation may already have landed, even when the transfer has no receipt.
+var ErrAlipanPairUploadUnknown = errors.New("isolated Aliyun upload result requires reconciliation")
+
 // AlipanPairSource is bound to the current owned QR lease and exact folder chain.
 // Restart or disconnect drops the work; no provider credentials are persisted.
 type AlipanPairSource struct {
@@ -330,6 +334,9 @@ func (c *BrowserConnection) alipanPair(ctx context.Context, owner, remote, nonce
 				}
 				return w.journal.bind(a, read.owner, b)
 			})
+			if result.State == "unknown" {
+				return result.State, ErrAlipanPairUploadUnknown
+			}
 			return result.State, nil
 		}
 		down := func(ctx context.Context, f Entry) (string, error) {

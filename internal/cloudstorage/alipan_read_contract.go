@@ -3,23 +3,24 @@ package cloudstorage
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
 
-// Aliyun Drive Personal OpenSDK contract only. The application has not been
-// admitted by the provider. Production configuration and web OAuth are not
-// implemented; validation below always needs an explicitly supplied transport.
+// Aliyun Drive Personal catalog shared by distinct owned-test and official read adapters.
 type alipanReadContract struct {
 	api, content, token, drive, folder string
 	clock                              func() time.Time
 	http                               *http.Client
+	pinnedBody                         *http.Client // only the official read adapter has a separate public-origin body client
 	ownedWrite                         bool
 	owner, expectedAccount             string
 	folderRoot                         string
@@ -93,7 +94,7 @@ func (c *alipanReadContract) grantIdentity(ctx context.Context) (string, error) 
 	if err := c.call(ctx, http.MethodGet, "/oauth/users/scopes", nil, &grant); err != nil {
 		return "", err
 	}
-	if !providerID.MatchString(grant.ID) || (c.owner != "" && grant.ID != c.owner) {
+	if !providerID.MatchString(grant.ID) || (c.owner != "" && grant.ID != c.owner) || (c.pinnedBody != nil && c.expectedAccount != "" && grant.ID != c.expectedAccount) {
 		return "", ErrScope
 	}
 	scopes := map[string]bool{}
@@ -125,6 +126,15 @@ func (c *alipanReadContract) grantIdentity(ctx context.Context) (string, error) 
 func (c *alipanReadContract) checkGrant(ctx context.Context) error {
 	if _, e := c.grantIdentity(ctx); e != nil {
 		return e
+	}
+	if c.pinnedBody != nil {
+		var root alipanFile
+		if err := c.call(ctx, http.MethodPost, "/adrive/v1.0/openFile/get", map[string]string{"drive_id": c.drive, "file_id": c.folder}, &root); err != nil {
+			return err
+		}
+		if root.Drive != c.drive || root.ID != c.folder || root.Type != "folder" || !providerID.MatchString(root.Parent) || root.Parent == root.ID {
+			return ErrScope
+		}
 	}
 	return c.checkFolderChain(ctx)
 }
@@ -166,6 +176,23 @@ func (c *alipanReadContract) project(f alipanFile) (Entry, error) {
 }
 
 func (c *alipanReadContract) List(ctx context.Context) (Catalog, error) {
+	if c.pinnedBody == nil {
+		return c.scan(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	before, err := c.scan(ctx)
+	if err != nil {
+		return Catalog{}, err
+	}
+	after, err := c.scan(ctx)
+	if err != nil || ctx.Err() != nil || !slices.Equal(before.Entries, after.Entries) {
+		return Catalog{}, ErrIncomplete
+	}
+	return after, nil
+}
+
+func (c *alipanReadContract) scan(ctx context.Context) (Catalog, error) {
 	if e := c.checkGrant(ctx); e != nil {
 		return Catalog{}, e
 	}
@@ -197,7 +224,7 @@ func (c *alipanReadContract) List(ctx context.Context) (Catalog, error) {
 			out.Entries = append(out.Entries, x)
 		}
 		if page.Next == "" {
-			if len(c.folderChain) > 0 {
+			if len(c.folderChain) > 0 || c.pinnedBody != nil {
 				if err := c.checkGrant(ctx); err != nil {
 					return Catalog{}, err
 				}
@@ -251,6 +278,12 @@ func (c *alipanReadContract) downloadChecked(ctx context.Context, id string, exp
 	if expected != nil && (f.Drive != expected.Drive || f.Parent != expected.Parent || x.Name != expected.Name || x.Bytes != int64(expected.Size)) {
 		return Download{}, ErrScope
 	}
+	if c.pinnedBody != nil {
+		checksum, err := hex.DecodeString(f.Hash)
+		if err != nil || len(checksum) != sha1.Size || x.Version == "" {
+			return Download{}, ErrIncomplete
+		}
+	}
 	if x.Bytes > maxBinary {
 		return Download{}, ErrUnsupported
 	}
@@ -290,7 +323,7 @@ func (c *alipanReadContract) downloadChecked(ctx context.Context, id string, exp
 			}
 		}
 	}
-	if len(c.folderChain) > 0 {
+	if len(c.folderChain) > 0 || c.pinnedBody != nil {
 		if err := c.checkGrant(ctx); err != nil {
 			return Download{}, err
 		}
@@ -304,7 +337,11 @@ func (c *alipanReadContract) downloadChecked(ctx context.Context, id string, exp
 		return Download{}, ErrProvider
 	}
 	req.Header.Set("Accept-Encoding", "identity")
-	resp, e := c.http.Do(req)
+	bodyClient := c.http
+	if c.pinnedBody != nil {
+		bodyClient = c.pinnedBody
+	}
+	resp, e := bodyClient.Do(req)
 	if e != nil {
 		return Download{}, ErrProvider
 	}
@@ -315,7 +352,15 @@ func (c *alipanReadContract) downloadChecked(ctx context.Context, id string, exp
 	}
 	b, e := bounded(resp.Body, x.Bytes)
 	if e != nil || int64(len(b)) != x.Bytes {
+		clear(b)
 		return Download{}, ErrIncomplete
+	}
+	if c.pinnedBody != nil {
+		sum := sha1.Sum(b)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), f.Hash) {
+			clear(b)
+			return Download{}, ErrIncomplete
+		}
 	}
 	resp.Body.Close()
 	after, y, e := c.file(ctx, id)

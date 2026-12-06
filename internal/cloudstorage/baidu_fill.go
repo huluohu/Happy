@@ -31,7 +31,7 @@ type BaiduFillResult struct {
 
 func (c *BrowserConnection) baiduFillWork(owner string) (*browserLease, *BaiduApprovedCatalog, error) {
 	l := c.lease
-	if !l.owned(owner) || c.baiduUpload == nil {
+	if !l.owned(owner) || !c.baiduBatchWritable() {
 		return nil, nil, ErrScope
 	}
 	cat, ok := l.reader.(*BaiduApprovedCatalog)

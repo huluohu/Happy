@@ -22,7 +22,7 @@ type regionalConsent struct {
 
 // pkce is selected by the provider adapter, never by the incoming request.
 func newRegionalConsent(provider, owner string, now time.Time, pkce bool) (state, challenge string, h *regionalConsent, err error) {
-	if (provider != "google" && provider != "baidu" && provider != "dropbox" && provider != "dropbox-write" && provider != alipanReferenceProvider && provider != Reference115Provider) || !safeName(owner) || now.IsZero() {
+	if (provider != "google" && provider != "baidu" && provider != "dropbox" && provider != "dropbox-write" && provider != alipanReferenceProvider && provider != OfficialAlipanProvider && provider != Reference115Provider && provider != Official115Provider) || !safeName(owner) || now.IsZero() {
 		return "", "", nil, ErrInvalid
 	}
 	h = &regionalConsent{provider: provider, owner: owner, created: now}

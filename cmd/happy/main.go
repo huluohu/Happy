@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -94,6 +95,9 @@ func bootstrapCredentialMode(mode, directory string) (string, string, error) {
 }
 
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == baiduDataFingerprintCommand {
+		return runBaiduDataFingerprint(os.Args[2:], os.Stdout)
+	}
 	if len(os.Args) > 1 && os.Args[1] == alipanJournalCommand {
 		return runAlipanJournal(os.Args[2:], os.Stdout)
 	}
@@ -407,6 +411,7 @@ func run() error {
 	managementACMEAuto := flag.String("management-acme-renew-http01", "", "explicit bounded automatic native ACME renewal; fixed IPv4 loopback HTTP-01 bind")
 	managementACMEWatch := flag.Bool("management-acme-watch", false, "watch the pinned recovery manifest for one sealed result; never request an order")
 	managementTLSInput := flag.String("management-tls-input", "", "owner-private TLS JSON file; never key bytes in arguments")
+	frpPeerStatusDir := flag.String("frp-peer-status-dir", "", "opt-in same-host read-only STCP role status directory for enrolled Linux HTTPS management")
 	frpNativeLocalPath := flag.String("frp-native-local-profile", "", "owner-private profile for the native signed loopback FRP supervisor")
 	smbNativeProfile := flag.String("smb-native-profile", "", "owner-private profile for native localhost-only signed read-only SMB")
 	mcpExternalTool := flag.String("mcp-external-approved-tool", "", "one explicitly enrolled zero-argument tool for HTTPS external MCP, optional")
@@ -438,6 +443,8 @@ func run() error {
 	alipanReadProfile := flag.String("alipan-read-profile", "", "opt in: private native Alipan read-only owned-reference profile")
 	baiduProfile := flag.String("baidu-profile", "", "opt in: owner-private Baidu directory profile")
 	baiduRelay := flag.String("baidu-compose-relay", "", "opt in: read-only Baidu socket relay on the qualified local HTTPS Compose profile")
+	baiduComposeSync := flag.Bool("baidu-compose-sync", false, "opt in: time-limited add-only Baidu synchronization with the pinned original Compose data and journal")
+	baiduManualPin := flag.String("baidu-compose-manual-pin", "", "opt in: manual add-only Baidu writes with original Compose data and journal")
 	oneDriveProfile := flag.String("onedrive-profile", "", "opt in: owner-private OneDrive Personal read-only startup profile")
 	oneDriveCreateProfile := flag.String("onedrive-create-profile", "", "separate opt-in: OneDrive Personal create-only upload profile")
 	rcloneBinary := flag.String("rclone-binary", "", "explicit trusted rclone absolute binary path; no PATH fallback")
@@ -1139,7 +1146,7 @@ func run() error {
 		}
 	}
 
-	if e = configureRegionalStorageStartup(h, managementTLS != nil && mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork), googleComposeUploadAdmission(*listen, *containerBind, *managementNetwork, *managementOrigin, *managementTLSInput, managementTLS != nil), *data, *baiduProfile, *baiduRelay); e != nil {
+	if e = configureRegionalStorageStartup(h, managementTLS != nil && mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork), googleComposeUploadAdmission(*listen, *containerBind, *managementNetwork, *managementOrigin, *managementTLSInput, managementTLS != nil), *data, *baiduProfile, *baiduRelay, *baiduManualPin, *baiduComposeSync); e != nil {
 		return e
 	}
 	h.ConfigureMCPNativeLocal(mcpNativeAvailable(*listen, l.Addr().String(), *containerBind, *managementNetwork, managementTLS != nil))
@@ -1168,6 +1175,20 @@ func run() error {
 		}
 	}
 
+	if *frpPeerStatusDir != "" {
+		if runtime.GOOS != "linux" || identityRequested || flag.NArg() != 0 || dockerContainerRequested || managementTLS == nil ||
+			g.AuthenticationMode() != "local-account" || !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
+			return fmt.Errorf("frp_peer_status_requires_enrolled_https")
+		}
+		root, e := core.OpenFRPPeerStatusRoot(*frpPeerStatusDir)
+		if e != nil {
+			return e
+		}
+		defer root.Close()
+		if e = h.ConfigureFRPPeerStatus(func() core.FRPPeerStatus { return core.ReadFRPPeerStatus(root, time.Now()) }); e != nil {
+			return e
+		}
+	}
 	if frpNativeRequested {
 		if managementTLS == nil || g.AuthenticationMode() != "local-account" || !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
 			return fmt.Errorf("frp_native_local_requires_enrolled_https")

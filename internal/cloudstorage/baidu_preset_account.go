@@ -9,7 +9,39 @@ import (
 	"strconv"
 )
 
-// PresetAccount is only called for an explicit save or resume. The numeric
+// WithWriteAccount is called before publishing a write schedule. The copy
+// keeps the account immutable and scoped to this particular job and lease.
+func (s *BaiduScheduledSource) WithWriteAccount(ctx context.Context) (*BaiduScheduledSource, error) {
+	if s.c.baiduUpload == nil {
+		return nil, ErrScope
+	}
+	if s.c.baiduUpload.currentData == nil {
+		return s, nil
+	}
+	key, err := s.PresetAccount(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pinned := *s
+	pinned.writeAccount = key
+	return &pinned, nil
+}
+
+func (s *BaiduScheduledSource) verifyWriteAccount(ctx context.Context) error {
+	if !s.c.baiduBatchWritable() {
+		return ErrScope
+	}
+	if s.c.baiduUpload.currentData == nil {
+		return nil
+	}
+	if s.writeAccount == "" {
+		return ErrScope
+	}
+	_, err := s.PresetAccount(ctx)
+	return err
+}
+
+// PresetAccount is called for an explicit save, resume or account-bound write job. The numeric
 // identifier is minimized to a hash scoped to this app and configured path.
 func (s *BaiduScheduledSource) PresetAccount(ctx context.Context) (string, error) {
 	r, err := s.reader(ctx)
@@ -20,7 +52,7 @@ func (s *BaiduScheduledSource) PresetAccount(ctx context.Context) (string, error
 	call, cancel := browserOperation(ctx, s.lease.ctx)
 	defer cancel()
 	key, err := c.baiduAccountBinding(call, s.c.baiduUpload.app)
-	if err != nil || !s.Active() || !s.c.baiduUploadReady() {
+	if err != nil || !s.Active() || !s.c.baiduUploadReady() || (s.writeAccount != "" && key != s.writeAccount) {
 		return "", ErrScope
 	}
 	return key, nil

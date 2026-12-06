@@ -16,7 +16,7 @@ type BaiduScheduledUploadRound struct {
 }
 
 func (c *BrowserConnection) BindBaiduScheduledUpload(session, folder string) (*BaiduScheduledSource, error) {
-	if c.baiduUpload == nil {
+	if !c.baiduBatchWritable() {
 		return nil, ErrScope
 	}
 	return c.BindBaiduScheduledSource(session, folder)
@@ -24,7 +24,7 @@ func (c *BrowserConnection) BindBaiduScheduledUpload(session, folder string) (*B
 
 func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduCompareFile, active func() bool, authorize func(context.Context) error) (out BaiduScheduledUploadRound, err error) {
 	c := s.c
-	if c.baiduUpload == nil || !baiduFillInput(files) || active == nil || authorize == nil || !c.archiveBusy.CompareAndSwap(false, true) {
+	if !c.baiduBatchWritable() || !baiduFillInput(files) || active == nil || authorize == nil || !c.archiveBusy.CompareAndSwap(false, true) {
 		return out, ErrScope
 	}
 	defer c.archiveBusy.Store(false)
@@ -60,7 +60,7 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 	// Check owner presence per remote read without repeatedly reopening the
 	// whole local snapshot. The full check still runs at each mutation gate.
 	call = s.Guard(call, active)
-	if check(call) != nil {
+	if check(call) != nil || s.verifyWriteAccount(call) != nil {
 		return out, ErrScope
 	}
 	r, err := s.reader(call)

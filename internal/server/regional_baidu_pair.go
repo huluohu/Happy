@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -101,32 +102,65 @@ func (s *Server) regionalDirectoryPair(w http.ResponseWriter, r *http.Request, p
 	}
 }
 
-type baiduPairFolderBinding struct{ name, parent string }
+type baiduPairFolderBinding struct {
+	name, parent          string
+	waitForLocalAdmission bool
+}
+
+// A scheduled Alipan round can briefly contend with a foreground folder
+// read. Wait only for admission, never rerun an action that might have
+// written. The original context and separate active check still apply.
+func pairFolderAdmission(ctx context.Context, wait bool, attempt func() (entered bool, err error)) error {
+	until := time.Now().Add(time.Second)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entered, err := attempt()
+		var local *fb.Error
+		if !wait || entered || !errors.As(err, &local) || local.Code != "files_busy" || !time.Now().Before(until) {
+			return err
+		}
+		timer := time.NewTimer(min(20*time.Millisecond, time.Until(until)))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
 
 func (s *Server) buildBaiduPairWork(ctx context.Context, p core.Principal, target cloudBatchTarget, binding *baiduPairFolderBinding, active func() bool) (cloudstorage.BaiduPairWork, error) {
 	localItems := map[string]fb.Item{}
 	withCurrent := func(call context.Context, fn func(*fb.FolderMedia, fb.Access, fb.FolderListing) error) error {
-		if !active() || call.Err() != nil {
-			return cloudstorage.ErrScope
-		}
-		return s.gateway.WithEnrolledFolderMedia(call, p, func(v *fb.FolderMedia, a fb.Access) error {
-			var current fb.FolderListing
-			var e error
-			if target.Revision == 0 && binding != nil {
-				current, e = v.List(a, target.Parent)
-				if e == nil {
-					if current.Current.Name != binding.name || current.Current.Parent != binding.parent {
-						return &fb.Error{Code: "files_conflict"}
+		wait := binding != nil && binding.waitForLocalAdmission
+		return pairFolderAdmission(call, wait, func() (bool, error) {
+			if !active() || call.Err() != nil {
+				return false, cloudstorage.ErrScope
+			}
+			entered := false
+			err := s.gateway.WithEnrolledFolderMedia(call, p, func(v *fb.FolderMedia, a fb.Access) error {
+				entered = true
+				var current fb.FolderListing
+				var e error
+				if target.Revision == 0 && binding != nil {
+					current, e = v.List(a, target.Parent)
+					if e == nil {
+						if current.Current.Name != binding.name || current.Current.Parent != binding.parent {
+							return &fb.Error{Code: "files_conflict"}
+						}
+						target = cloudBatchTarget{Parent: target.Parent, Revision: current.Current.Revision, Version: current.Version, Generation: current.Generation}
 					}
-					target = cloudBatchTarget{Parent: target.Parent, Revision: current.Current.Revision, Version: current.Version, Generation: current.Generation}
+				} else {
+					current, e = loadCloudBatchTarget(v, a, target)
 				}
-			} else {
-				current, e = loadCloudBatchTarget(v, a, target)
-			}
-			if e != nil {
-				return e
-			}
-			return fn(v, a, current)
+				if e != nil {
+					return e
+				}
+				return fn(v, a, current)
+			})
+			return entered, err
 		})
 	}
 	work := cloudstorage.BaiduPairWork{

@@ -50,13 +50,15 @@
     report(t("saved"));
   };
   report("");
-  for (const [provider, label, host] of [["google", "Google Drive", "accounts.google.com"], ["baidu", t("baidu"), "openapi.baidu.com"], ["dropbox", "Dropbox", "www.dropbox.com"], ["alipan-reference", t("alipanReference"), ""], ["115-reference", t("reference115"), ""], ["quark-reference", t("quarkOwned"), ""]]) {
+  for (const [provider, label, host] of [["google", "Google Drive", "accounts.google.com"], ["baidu", t("baidu"), "openapi.baidu.com"], ["dropbox", "Dropbox", "www.dropbox.com"], ["alipan-reference", t("alipanReference"), ""], ["alipan-open", t("alipanOpen"), "openapi.alipan.com"], ["115-open", t("official115"), "passportapi.115.com"], ["115-reference", t("reference115"), ""], ["quark-reference", t("quarkOwned"), ""]]) {
     const pane = add(root, "section");
     pane.id = "provider-" + provider;
     const ref115=provider==="115-reference";
+    const openAli=provider==="alipan-open";
+    const open115=provider==="115-open";
     const ali=provider==="alipan-reference";
     const quark=provider==="quark-reference";
-    if(provider==="alipan-reference"||ref115||quark)pane.hidden=true;
+    if(provider==="alipan-reference"||openAli||open115||ref115||quark)pane.hidden=true;
     add(pane, "h2", label);
     const context = add(pane, "p");
     const actions = add(pane, "div");
@@ -148,7 +150,7 @@
               info.dataset.totalUploaded=result.totalUploaded;
               info.dataset.totalImported=result.totalImported;
             }
-            const label=t(quark&&pair&&result.state==="check-prior"?"quarkPairCheckPrior":quark&&(outbound||pair)&&result.state==="check-remote"?"quarkOwnedOutboundUnknown":ali&&result.state==="alipan-scope-stopped"?"alipanPairScopeStopped":ref115&&result.state==="auth-failed"?"reference115Expired":ref115&&result.state==="check-remote-roster"?"reference115ReadRefused":quark&&result.state==="check-remote-roster"?"quarkOwnedScheduleStopped":"baiduSchedule-"+result.state);
+            const label=t(quark&&pair&&result.state==="check-prior"?"quarkPairCheckPrior":quark&&(outbound||pair)&&result.state==="check-remote"?"quarkOwnedOutboundUnknown":ali&&result.state==="alipan-scope-stopped"?"alipanPairScopeStopped":ali&&result.state==="alipan-upload-unknown"?"alipanPairUploadUnknown":ref115&&result.state==="auth-failed"?"reference115Expired":(ref115||open115)&&result.state==="check-remote-roster"?"reference115ReadRefused":quark&&result.state==="check-remote-roster"?"quarkOwnedScheduleStopped":"baiduSchedule-"+result.state);
             info.textContent=result.state==="idle"?"":label+" · "+result.source+(pair?" ↔ ":" → ")+result.destination+
               (pair?" · "+t(ref115?"reference115Upload":ali?"alipanUpload":"baiduPair-upload")+": "+result.uploaded+" · "+t("baiduPair-import")+": "+result.imported:
               " · "+t("baiduScheduleAdded")+result.copied)+" · "+t("baiduScheduleKept")+result.kept+
@@ -165,13 +167,16 @@
               if(k&&typeof row.name==="string")add(rows,"li",row.name+" · "+t(k)).dataset.outcome=row.state;
             }
           }
-          const paired=schedulePanel.querySelector("[data-quark-timed-pair-rows]");
+          const paired=schedulePanel.querySelector("[data-quark-timed-pair-rows], [data-alipan-timed-pair-rows]");
           if(paired){
             paired.replaceChildren();
             for(const row of Array.isArray(result.pairRows)?result.pairRows:[]){
               const k={verified:"baiduPair-verified",kept:"baiduPair-kept",unknown:"fill-unknown","not-started":"baiduPair-not-started","import-stopped":"quarkPairImportStopped","check-prior":"quarkPairCheckPrior",conflict:"fill-conflict",equal:"fill-equal"}[row.state];
               const direction=["upload","import"].includes(row.direction)?t("baiduPair-"+row.direction)+" · ":"";
-              if(k&&typeof row.name==="string")add(paired,"li",row.name+" · "+direction+t(k)).dataset.outcome=row.state;
+              if(k&&typeof row.name==="string"){
+                const line=add(paired,"li",row.name+" · "+direction+t(k));
+                line.dataset.outcome=row.state;line.dataset.direction=row.direction;
+              }
             }
           }
           const before=scheduleActive;
@@ -196,7 +201,7 @@
         scheduleConnected=!!state.connected;
         scheduleFolder=state.folder;
         scheduleSelection="";
-        scheduleEnabled=(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||(pair&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
+        scheduleEnabled=(open115&&!pair&&!outbound&&state.available)||(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||(pair&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
         schedulePick++;
         if(!scheduleEnabled) {
           if((requireSavedResume||(pair&&provider==="baidu"&&state.directory))&&state.available) {
@@ -205,8 +210,8 @@
           }
           return;
         }
-        add(schedulePanel,"h3",t(quark&&pair?"quarkTimedPair":quark&&outbound?"quarkOwnedOutbound":pair?"baiduPairSchedule":outbound?"baiduUploadSchedule":"baiduSchedule"));
-        add(schedulePanel,"p",t(quark&&pair?"quarkTimedPairScope":quark&&outbound?"quarkOwnedOutboundScope":quark?"quarkOwnedScheduleScope":pair?"baiduPairScheduleScope":outbound?"baiduUploadScheduleScope":"baiduScheduleScope"));
+        add(schedulePanel,"h3",t(open115?"official115Schedule":quark&&pair?"quarkTimedPair":quark&&outbound?"quarkOwnedOutbound":pair?"baiduPairSchedule":outbound?"baiduUploadSchedule":"baiduSchedule"));
+        add(schedulePanel,"p",t(open115?"official115ScheduleScope":quark&&pair?"quarkTimedPairScope":quark&&outbound?"quarkOwnedOutboundScope":quark?"quarkOwnedScheduleScope":pair?"baiduPairScheduleScope":outbound?"baiduUploadScheduleScope":"baiduScheduleScope"));
         const pick=add(schedulePanel,"div");
         pick.dataset.scheduleTarget="";
         if(supportsPreset){add(schedulePanel,"div").dataset.baiduPreset="";queueMicrotask(()=>paintPreset().catch(()=>{}));}
@@ -214,6 +219,7 @@
         receipt.setAttribute("role","status");receipt.dataset.scheduleReceipt="";
         if(quark&&outbound)add(schedulePanel,"ul").dataset.quarkOutboundRows="";
         if(quark&&pair)add(schedulePanel,"ul").dataset.quarkTimedPairRows="";
+        if(ali&&pair)add(schedulePanel,"ul").dataset.alipanTimedPairRows="";
         const choose=button(schedulePanel,t("baiduScheduleChoose"),()=>chooseScheduleFolder("root",pick));
         choose.dataset.scheduleChoose="";choose.hidden=!scheduleConnected||requireSavedResume;
         if(ali&&pair) choose.textContent=t("baiduScheduleChoose")+" · "+scheduleFolder;
@@ -268,7 +274,7 @@
         }).dataset.scheduleStart="";
         button(pick,t("cancelFill"),()=>{schedulePick++;pick.replaceChildren()});
       }
-      if(provider==="baidu" || quark || ((ref115||ali)&&pair))window.setInterval(()=>showScheduledImport().catch(()=>{}),1500);
+      if(provider==="baidu" || (open115&&!pair&&!outbound) || quark || ((ref115||ali)&&pair))window.setInterval(()=>showScheduledImport().catch(()=>{}),1500);
       scheduleView.selectRemote=(selection,path)=>{
         if(!ali||!pair)return;
         scheduleSelection=selection;
@@ -285,6 +291,7 @@
     const uploadScheduleView=setupSchedule("outbound");
     const pairScheduleView=setupSchedule("pair");
     let alipanQR = null;
+    let official115Device=null;
     let alipanQRGeneration = 0;
     let alipanExpiryTimer;
     let paintRequest = 0;
@@ -613,11 +620,14 @@
         folderLoad++;
         fill.replaceChildren();
         context.textContent = s.available ? (s.folder ? t("folder") + s.folder : t("wait")) : t("off");
-        if(provider==="alipan-reference"||ref115||quark){pane.hidden=!s.available;}
+        if(provider==="alipan-reference"||openAli||open115||ref115||quark){pane.hidden=!s.available;}
         if(provider==="baidu"){scheduleView(s);uploadScheduleView(s);pairScheduleView(s)}
         if(quark){scheduleView(s);uploadScheduleView(s);pairScheduleView(s);}
+        if(open115)scheduleView(s);
         if(ref115||ali)pairScheduleView(s);
 		if (!s.available) return;
+        if (provider === "115-open") add(context,"span"," "+t("official115Scope"));
+        if (openAli) add(context,"span"," "+t("alipanOpenScope"));
         if (provider === "google") {
           const detail=t("google");
           context.textContent += context.textContent.endsWith("。")&&detail.startsWith("。") ? detail.slice(1) : detail;
@@ -660,6 +670,69 @@
               await req(provider,"disconnect",{});
               await paint();
             });
+          }
+          return;
+        }
+        if (open115 && s.official115Device && !s.connected) {
+          if (!s.awaiting) {
+            official115Device=null;
+            const start=button(actions,t("official115DeviceStart"),async()=>{
+              const x=await(await req(provider,"begin",{})).json();
+              if(!/^[A-Za-z0-9_-]{43}$/.test(x.handle)||typeof x.qrPng!=="string"||
+                 x.qrPng.length>16384||!/^iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(x.qrPng)){
+                await req(provider,"disconnect",{});throw Error();
+              }
+              official115Device={handle:x.handle,png:x.qrPng,state:"wait",polling:false};
+              await paint();
+            });
+            start.dataset.action="115-device-start";
+          } else {
+            const view=official115Device;
+            if(view){
+              const card=add(actions,"div");
+              card.className="official115Device";
+              const image=add(card,"img");
+              image.alt=t("official115DeviceScan");
+              image.width=240;image.height=240;
+              image.src="data:image/png;base64,"+view.png;
+              const detail=add(card,"p",t(view.state==="scanned"?"official115DeviceConfirm":"official115DeviceScan"));
+              detail.setAttribute("role","status");
+              detail.dataset.action="115-device-status";
+              if(!view.polling){
+                view.polling=true;
+                const poll=async()=>{
+                  if(official115Device!==view)return;
+                  try {
+                    const result=await(await req(provider,"device/poll",{handle:view.handle})).json();
+                    if(official115Device!==view)return;
+                    if(result.state==="connected"||result.state==="expired"){
+                      official115Device=null;
+                      await paint();
+                      if(result.state==="expired")report(t("official115DeviceExpired"));
+                      return;
+                    }
+                    if(result.state!=="wait"&&result.state!=="scanned")throw Error();
+                    if(view.state!==result.state){ view.state=result.state; await paint(); }
+                    if(official115Device===view)setTimeout(poll,2200);
+                  }catch{
+                    if(official115Device===view){
+                      official115Device=null;
+                      try{await paint();}catch{}
+                      report(t("official115DeviceExpired"));
+                    }
+                  }
+                };
+                setTimeout(poll,0);
+              }
+            }else{
+              add(actions,"p",t("official115DeviceRestart"));
+            }
+            const cancel=button(actions,t("cancelFill"),async()=>{
+              official115Device=null;
+              await req(provider,"disconnect",{});
+              await paint();
+            });
+            cancel.dataset.action="115-device-cancel";
           }
           return;
         }
@@ -724,7 +797,7 @@
             if (url.protocol !== "https:" || url.username || url.password) throw Error();
             if (provider==="alipan-reference"||ref115) {
               if (url.origin!==s.referenceOrigin || !["127.0.0.1","localhost"].includes(url.hostname) || url.pathname!==(ref115?"/owned-reference/115/consent":"/owned-reference/consent") || url.hash) throw Error();
-            } else if(url.host!==host) throw Error();
+            } else if(url.host!==host || (open115 && (url.pathname!=="/open/authorize" || url.hash)) || (openAli && (url.pathname!=="/oauth/authorize" || url.hash))) throw Error();
             location.assign(url.href);
           });
           return;
@@ -789,8 +862,8 @@
         if (provider === "baidu" && s.baiduUpload) {
           if(s.directory&&s.baiduScheduleUpload) {
             button(actions,t("baiduPair"),()=>renderBaiduPair("root",s.folder)).dataset.action="baidu-pair-open";
+            button(actions,t("baiduFill"),()=>renderBaiduCompare("root",true)).dataset.action="baidu-fill-open";
           }
-          button(actions,t("baiduFill"),()=>renderBaiduCompare("root",true)).dataset.action="baidu-fill-open";
           button(actions,t("baiduUploadOpen"),()=>{
             const generation=++importLoad;
             const current=()=>generation===importLoad;
@@ -811,7 +884,7 @@
               importPanel.replaceChildren();
               add(importPanel,"p",file.name+" → "+s.folder);
               add(importPanel,"p","SHA-256 "+digest);
-              add(importPanel,"p",t("baiduUploadBoundary"));
+              add(importPanel,"p",t(s.baiduScheduleUpload&&!s.baiduAddOnly?"baiduUploadBoundary":"onlyNew"));
               const cancel=button(importPanel,t("cancelFill"),()=>{new Uint8Array(data).fill(0);importLoad++;importPanel.replaceChildren()});
               button(importPanel,t("baiduUploadConfirm"),async()=>{
                 if(!current())return;
@@ -824,7 +897,7 @@
                   if(result.status==="stored") {
                     add(importPanel,"p",t("baiduUploadStored")+" "+result.name);
                     add(importPanel,"p","SHA-256 "+result.sha256);
-                  } else add(importPanel,"p",t(result.status==="reserved"?"baiduUploadReserved":"baiduUploadUnknown"));
+                  } else add(importPanel,"p",t(result.status==="reserved"?"baiduUploadReserved":result.status==="conflict"?"fill-conflict":"baiduUploadUnknown"));
                 } catch {
                   if(current()){importPanel.replaceChildren();add(importPanel,"p",t("baiduUploadUnknown"));}
                 } finally {new Uint8Array(data).fill(0);}
@@ -985,7 +1058,7 @@
           }
           const refError=async(e)=>{
             if(generation!==pageGeneration)return;
-            if(quark){rows.replaceChildren();report(t("quarkOwnedReadRefused"));return;}
+            if(quark||openAli){rows.replaceChildren();report(t(openAli?"alipanOpenReadRefused":"quarkOwnedReadRefused"));return;}
             if(!ref115)throw e;
             rows.replaceChildren();
             if(e.status===410){await paint();report(t("reference115Expired"));}
@@ -995,7 +1068,7 @@
           try {snapshot=await (await (nested ? req(provider,"folder/list",{handle}) : req(provider,"list"))).json();}
           catch(e){await refError(e);return;}
           if (generation !== pageGeneration) return;
-          if(ref115||quark)report("");
+          if(ref115||quark||openAli)report("");
           if (snapshot.coverage !== "authorized-subset" || !Array.isArray(snapshot.entries)) throw Error();
           if (nested) {
             if (!Array.isArray(snapshot.path) || !snapshot.path.every(part=>typeof part==="string") ||
@@ -1037,7 +1110,7 @@
             const row = add(rows, "li");
             if (file.kind === "binary") {
               const size = file.bytes ?? 0;
-              if (provider!=="alipan-reference" && !ref115 && !quark && Number.isSafeInteger(size) && size >= 0 && size <= 16 * 1024 * 1024) {
+              if (provider!=="alipan-reference" && !openAli && !open115 && !ref115 && !quark && Number.isSafeInteger(size) && size >= 0 && size <= 16 * 1024 * 1024) {
                 const label = add(row, "label");
                 const checkbox = add(label, "input");
                 checkbox.type = "checkbox";
@@ -1051,9 +1124,9 @@
                 });
                 if (provider === "baidu") button(row,t("importChoose"),()=>renderSingleImport("root",[],{...file,bytes:size},generation)).dataset.action="baidu-import-choose";
               } else add(row, "span", file.name);
-              if((provider==="alipan-reference"||ref115||quark) && file.id && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)
+              if((provider==="alipan-reference"||openAli||open115||ref115||quark) && file.id && Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)
                 button(row,t("importChoose"),()=>renderSingleImport("root",[],{...file,bytes:size},generation)).dataset.action=provider+"-import-choose";
-              if (!quark || file.id) button(row, t("download"), async () => {
+              if ((!quark || file.id) && (!openAli || Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)) button(row, t("download"), async () => {
                 if (generation !== pageGeneration) return;
                 try {
                   const response = await req(provider, "download", {id: file.id});

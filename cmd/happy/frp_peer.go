@@ -31,11 +31,12 @@ type frpPeer struct {
 	ip                                      netip.Addr
 	control, relay, target, visitor, stun   int
 	standardLink                            bool
+	statusDir, probeSHA                     string
 }
 
 func parseFRPPeer(args []string) (frpPeer, error) {
 	var p frpPeer
-	if len(args) < 7 || len(args) > 11 {
+	if len(args) < 7 || len(args) > 13 {
 		return p, errFRPPeerUsage
 	}
 	pairs := make(map[string]string, len(args))
@@ -45,7 +46,7 @@ func parseFRPPeer(args []string) (frpPeer, error) {
 			return p, errFRPPeerUsage
 		}
 		switch k {
-		case "--role", "--binary", "--sha256", "--control-ip", "--control-port", "--relay-port", "--target-port", "--credentials", "--mode", "--visitor-port", "--link-health", "--stun-port":
+		case "--role", "--binary", "--sha256", "--control-ip", "--control-port", "--relay-port", "--target-port", "--credentials", "--mode", "--visitor-port", "--link-health", "--stun-port", "--status-dir", "--probe-sha256":
 			pairs[k] = v
 		default:
 			return p, errFRPPeerUsage
@@ -71,6 +72,11 @@ func parseFRPPeer(args []string) (frpPeer, error) {
 		return filepath.IsAbs(v) && filepath.Clean(v) == v && len(v) <= 4096 && !strings.ContainsAny(v, "\x00\r\n")
 	}
 	if !absolutePath(p.binary) || !absolutePath(p.credentials) || !frpLocalDigest.MatchString(p.digest) {
+		return p, errFRPPeerUsage
+	}
+	p.statusDir, p.probeSHA = pairs["--status-dir"], pairs["--probe-sha256"]
+	if (p.statusDir != "" && (p.mode != "stcp" || !absolutePath(p.statusDir) || p.statusDir == p.credentials)) ||
+		(p.probeSHA != "" && (p.statusDir == "" || p.role != "visitor" || !frpLocalDigest.MatchString(p.probeSHA))) {
 		return p, errFRPPeerUsage
 	}
 	var err error
@@ -203,6 +209,13 @@ func runFRPPeer(ctx context.Context, args []string, out io.Writer) error {
 	if ctx.Err() != nil {
 		return nil
 	}
+	reporter, err := openFRPPeerReporter(peer)
+	if err != nil {
+		return err
+	}
+	defer reporter.close()
+	endState := "stopped"
+	defer func() { reporter.status(endState) }()
 	materials, err := core.ReadFRPPeerMaterial(peer.credentials, peer.privateVisitor() && peer.role != "relay")
 	if err != nil {
 		return errFRPPeerMaterial
@@ -265,6 +278,8 @@ func runFRPPeer(ctx context.Context, args []string, out io.Writer) error {
 	if !watch.current() {
 		return errFRPPeerMaterialRevoked
 	}
+	releaseThread := pinFRPPeerChild(cmd)
+	defer releaseThread()
 	if err = cmd.Start(); err != nil {
 		return errors.New("frp_peer_start_failed")
 	}
@@ -279,5 +294,9 @@ func runFRPPeer(ctx context.Context, args []string, out io.Writer) error {
 		_ = cmd.Wait()
 		return err
 	}
-	return waitFRPPeer(ctx, cmd, watch)
+	err = waitFRPPeer(ctx, cmd, watch, reporter)
+	if errors.Is(err, errFRPPeerMaterialRevoked) {
+		endState = "revoked"
+	}
+	return err
 }

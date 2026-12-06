@@ -17,7 +17,7 @@ type regionalBaiduFillSource interface {
 
 func (s *Server) regionalBaiduFill(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider, commit bool) {
 	source, ok := c.(regionalBaiduFillSource)
-	if !ok || !c.Status(p.Session).BaiduUpload {
+	if !ok || !c.Status(p.Session).BaiduScheduleUpload {
 		problem(w, 404, "cloud_storage_unavailable")
 		return
 	}

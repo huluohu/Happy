@@ -11,11 +11,13 @@ import (
 
 type BrowserStart struct {
 	Handle string `json:"handle,omitempty"`
-	URL    string `json:"url"`
+	URL    string `json:"url,omitempty"`
+	QRPNG  string `json:"qrPng,omitempty"`
 	Folder string `json:"folder"`
 }
 
 type BrowserStatus struct {
+	Official115Device   bool     `json:"official115Device,omitempty"`
 	QuarkOwnedWrite     bool     `json:"quarkOwnedWrite,omitempty"`
 	AlipanQR            bool     `json:"alipanQR,omitempty"`
 	AlipanGrantMillis   int64    `json:"alipanGrantMillis,omitempty"`
@@ -29,6 +31,7 @@ type BrowserStatus struct {
 	Authorized          bool     `json:"authorized,omitempty"`
 	BaiduUpload         bool     `json:"baiduUpload,omitempty"`
 	BaiduScheduleUpload bool     `json:"baiduScheduleUpload,omitempty"`
+	BaiduAddOnly        bool     `json:"baiduAddOnly,omitempty"`
 	WriteAvailable      bool     `json:"writeAvailable,omitempty"`
 	WriteAuthorized     bool     `json:"writeAuthorized,omitempty"`
 	Picker              bool     `json:"picker,omitempty"`
@@ -43,23 +46,24 @@ type BrowserStatus struct {
 }
 
 type BrowserConnection struct {
-	provider, folder string
-	referenceOrigin  string
-	clock            func() time.Time
-	open             func(string, time.Time) (string, *regionalConsent, error)
-	exchange         func(context.Context, *regionalConsent, string, string, string, time.Time) (ephemeralGoogleGrant, error)
-	reader           func(string) (BinaryReader, error)
-	openDirectory    func(context.Context, string) (*baiduDirectorySession, error)
-	alipanQR         *alipanQRContract
-	alipanWrite      *alipanOwnedWriteConfig
-	alipanRecovery   *alipanRecoveryConfig
-	picker           *googlePickerConfig
-	dropbox          *dropboxBrowserFill
-	baiduUpload      *baiduBrowserUpload
-	googleCreate     *googleBrowserCreate
-	mu               sync.Mutex
-	lease            *browserLease
-	archiveBusy      atomic.Bool
+	provider, folder  string
+	referenceOrigin   string
+	clock             func() time.Time
+	open              func(string, time.Time) (string, *regionalConsent, error)
+	exchange          func(context.Context, *regionalConsent, string, string, string, time.Time) (ephemeralGoogleGrant, error)
+	reader            func(string) (BinaryReader, error)
+	openDirectory     func(context.Context, string) (*baiduDirectorySession, error)
+	alipanQR          *alipanQRContract
+	official115Device *official115DeviceContract
+	alipanWrite       *alipanOwnedWriteConfig
+	alipanRecovery    *alipanRecoveryConfig
+	picker            *googlePickerConfig
+	dropbox           *dropboxBrowserFill
+	baiduUpload       *baiduBrowserUpload
+	googleCreate      *googleBrowserCreate
+	mu                sync.Mutex
+	lease             *browserLease
+	archiveBusy       atomic.Bool
 
 	baiduDirectoryApp string
 }
@@ -68,6 +72,10 @@ type browserLease struct {
 	owned115PairBinding    string
 	owner                  string
 	alipanPending          *alipanQRPending
+	official115Pending     *official115DevicePending
+	official115Polling     bool
+	official115Next        time.Time
+	official115Scanned     bool
 	alipanFolderView       map[string]alipanFolderTarget
 	alipanPolling          bool
 	alipanReview           *alipanUploadReview
@@ -136,13 +144,14 @@ func (c *BrowserConnection) clear() {
 		l.googleImportTicket = ""
 		l.googleImportIDs = nil
 		l.googleImportReview = nil
+		l.official115Pending = nil
 		l.grant = ""
 		l.cancel()
 		c.lease = nil
 	}
 }
 func (c *BrowserConnection) Begin(owner string) (BrowserStart, error) {
-	if c.alipanQR != nil {
+	if c.alipanQR != nil || c.official115Device != nil {
 		return BrowserStart{}, ErrScope
 	}
 	c.mu.Lock()
@@ -176,7 +185,11 @@ func (c *BrowserConnection) Begin(owner string) (BrowserStart, error) {
 	return BrowserStart{URL: u, Folder: c.folder}, nil
 }
 func (c *BrowserConnection) baiduUploadReady() bool {
-	return c.baiduUpload != nil && c.baiduUpload.fence.bound()
+	return c.baiduUpload != nil && (c.baiduUpload.currentData == nil || c.baiduUpload.currentData()) && c.baiduUpload.fence.bound()
+}
+
+func (c *BrowserConnection) baiduBatchWritable() bool {
+	return c.baiduUploadReady() && !c.baiduUpload.manualOnly
 }
 
 func (c *BrowserConnection) Status(owner string) BrowserStatus {
@@ -184,7 +197,7 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 	defer c.mu.Unlock()
 	now := c.clock()
 	c.prune(now)
-	s := BrowserStatus{Available: true, ReferenceOrigin: c.referenceOrigin, Picker: c.picker != nil, Directory: c.openDirectory != nil, WriteAvailable: c.dropbox != nil, BaiduScheduleUpload: c.baiduUploadReady(), Folder: c.folder}
+	s := BrowserStatus{Available: true, Official115Device: c.official115Device != nil, ReferenceOrigin: c.referenceOrigin, Picker: c.picker != nil, Directory: c.openDirectory != nil, WriteAvailable: c.dropbox != nil, BaiduScheduleUpload: c.baiduBatchWritable(), Folder: c.folder}
 	if c.alipanQR != nil {
 		s.AlipanQR, s.AlipanQROrigin, s.AlipanWrite = true, c.alipanQR.qrOrigin, c.alipanWriteCurrent()
 		s.AlipanRecovery = c.alipanRecovery != nil
@@ -195,7 +208,8 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 		if c.alipanQR != nil && s.Connected {
 			s.AlipanGrantMillis = max(1, l.expires.Sub(now).Milliseconds())
 		}
-		s.BaiduUpload = s.Connected && s.BaiduScheduleUpload
+		s.BaiduUpload = s.Connected && c.baiduUploadReady()
+		s.BaiduAddOnly = s.BaiduUpload && c.baiduUpload.currentData != nil
 		s.GoogleUpload = s.Connected && c.googleCreate != nil && l.folder == c.folder
 		s.GoogleImport = l.googleImportTicket != ""
 		if s.GoogleImport {
@@ -204,7 +218,7 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 			}
 			slices.Sort(s.GoogleImportIDs)
 		}
-		s.Awaiting = l.directoryPending != nil || (c.alipanQR != nil && l.reader == nil)
+		s.Awaiting = l.directoryPending != nil || ((c.alipanQR != nil || c.official115Device != nil) && l.reader == nil)
 		s.Ready = l.directoryPending != nil && !l.directoryBusy && len(l.directoryPending.codes) == 1
 		// Only the same tracked management session may reopen an unused
 		// consent link. Do not return callback data or a consumed URL.
@@ -234,7 +248,7 @@ func browserOperation(parent, lease context.Context) (context.Context, func()) {
 	return ctx, func() { stop(); cancel() }
 }
 func (c *BrowserConnection) Complete(ctx context.Context, owner, state, code string) error {
-	if c.openDirectory != nil || c.alipanQR != nil {
+	if c.openDirectory != nil || c.alipanQR != nil || c.official115Device != nil {
 		return ErrScope
 	}
 	c.mu.Lock()
@@ -284,6 +298,17 @@ func (c *BrowserConnection) Complete(ctx context.Context, owner, state, code str
 	l.expires = now.Add(30 * time.Minute)
 	if grant.expires.Before(l.expires) {
 		l.expires = grant.expires
+	}
+	if c.provider == OfficialAlipanProvider {
+		timer := time.AfterFunc(l.expires.Sub(c.clock()), func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.lease == l {
+				c.clear()
+			}
+		})
+		cancel := l.cancel
+		l.cancel = func() { timer.Stop(); cancel() }
 	}
 	return nil
 }

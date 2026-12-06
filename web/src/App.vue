@@ -330,6 +330,7 @@ import type {
 } from "./owned-folders-model.ts";
 import FileBrowserView from "./FileBrowserView.vue";
 import SMBNativePanel from "./SMBNativePanel.vue";
+import FRPPeerPanel from "./FRPPeerPanel.vue";
 import { createFileTransport } from "./file-browser-api";
 import type {
   FileRecovery,
@@ -7162,6 +7163,12 @@ onUnmounted(() => {
             }}
           </h2>
           <p>{{ t("navBoundary") }}</p>
+          <FRPPeerPanel
+            v-if="placeholder === 'frp' && authenticated && authMode === 'local-account' && state.canManageAccounts === true"
+            :locale="prefs.locale"
+            :owner="state.ownerStamp ?? ''"
+            :session="sessionStamp"
+          />
           <SMBNativePanel
             v-if="
               placeholder === 'smb' &&

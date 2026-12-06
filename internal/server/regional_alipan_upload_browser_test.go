@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ type alipanFixtureUpload struct {
 	id, name, parent string
 	size             int
 	parts            [][]byte
+	confirmed        bool
 	data             []byte
 }
 type alipanUploadFixture struct {
@@ -32,7 +34,7 @@ type alipanUploadFixture struct {
 	files                                     map[string]*alipanFixtureUpload
 	revoke                                    atomic.Bool
 	hideMissing                               atomic.Bool
-	created, put, complete                    atomic.Int32
+	created, put, complete, roster            atomic.Int32
 	childCreated, childPut, childComplete     atomic.Int32
 	childMoveAfterComplete                    atomic.Bool
 	childCompleteReceived, childAllowComplete chan struct{}
@@ -144,7 +146,7 @@ func (a *alipanBrowserFixture) enableWrite(t *testing.T, start func(http.Handler
 				if upload.name == "revoked.bin" {
 					f.revoke.Store(true)
 				}
-				w.Header().Set("ETag", "\"owned-part\"")
+				w.Header().Set("ETag", alipanFixtureETag(b))
 				w.WriteHeader(200)
 				return
 			}
@@ -156,9 +158,13 @@ func (a *alipanBrowserFixture) enableWrite(t *testing.T, start func(http.Handler
 	a.writeFixture = f
 }
 
+func alipanFixtureETag(b []byte) string {
+	return fmt.Sprintf(`"%x"`, sha256.Sum256(b))
+}
+
 func (f *alipanUploadFixture) metadata(w http.ResponseWriter, r *http.Request, moveChild func()) bool {
 	base := "/adrive/v1.0/openFile/"
-	if r.URL.Path != base+"create" && r.URL.Path != base+"complete" {
+	if r.URL.Path != base+"create" && r.URL.Path != base+"complete" && r.URL.Path != base+"listUploadedParts" {
 		return false
 	}
 	f.mu.Lock()
@@ -168,6 +174,7 @@ func (f *alipanUploadFixture) metadata(w http.ResponseWriter, r *http.Request, m
 		Parent string `json:"parent_file_id"`
 		File   string `json:"file_id"`
 		Upload string `json:"upload_id"`
+		Marker string `json:"part_number_marker"`
 		Type   string `json:"type"`
 		Name   string `json:"name"`
 		Mode   string `json:"check_name_mode"`
@@ -227,6 +234,43 @@ func (f *alipanUploadFixture) metadata(w http.ResponseWriter, r *http.Request, m
 	}
 	up := f.files[b.File]
 	if up == nil || b.Upload != "u-"+b.File || up.data != nil {
+		return fail()
+	}
+	if r.URL.Path == base+"listUploadedParts" {
+		f.roster.Add(1)
+		n := 0
+		if b.Marker != "" {
+			if count, err := fmt.Sscanf(b.Marker, "part-%d", &n); err != nil || count != 1 ||
+				b.Marker != fmt.Sprintf("part-%d", n) {
+				return fail()
+			}
+		}
+		if n < 0 || n >= len(up.parts) || len(up.parts[n]) == 0 {
+			return fail()
+		}
+		part := map[string]any{"part_number": n + 1, "part_size": len(up.parts[n]), "etag": alipanFixtureETag(up.parts[n])}
+		reply := map[string]any{"drive_id": b.Drive, "upload_id": b.Upload, "parallelUpload": true, "uploaded_parts": []any{part}}
+		if n+1 < len(up.parts) {
+			reply["next_part_number_marker"] = fmt.Sprintf("part-%d", n+1)
+		}
+		switch up.name {
+		case "part-roster-mismatch.bin", "child-02-roster-uncertain.bin":
+			if n == len(up.parts)-1 {
+				part["etag"] = `"different-receipt"`
+			}
+		case "part-roster-incomplete.bin":
+			delete(reply, "next_part_number_marker")
+		case "part-roster-cross-session.bin":
+			reply["upload_id"] = "not-the-held-session"
+		default:
+			if n+1 == len(up.parts) {
+				up.confirmed = true
+			}
+		}
+		out.Encode(reply)
+		return true
+	}
+	if !up.confirmed || b.Marker != "" {
 		return fail()
 	}
 	for i, part := range up.parts {

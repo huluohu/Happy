@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"happy.local/happy/internal/cloudstorage"
 	"happy.local/happy/internal/core"
+	fb "happy.local/happy/internal/filebrowser"
 	"happy.local/happy/internal/identity"
 	"happy.local/happy/internal/staticassets"
 	"happy.local/happy/web"
@@ -59,6 +60,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	if bin == "" {
 		t.Skip("set HAPPY_REGIONAL_CHROMIUM to an installed Chromium")
 	}
+	official115 := os.Getenv("HAPPY_TEST_115_OFFICIAL") == "1"
+	var official115Fixture *official115OwnedFixture
+	officialAlipan := os.Getenv("HAPPY_TEST_ALIPAN_OPEN") == "1"
+	var officialAlipanFixture *ownedAlipanOpen
 	googleImport := os.Getenv("HAPPY_TEST_GOOGLE_IMPORT") == "1"
 	googleUpload := os.Getenv("HAPPY_TEST_GOOGLE_UPLOAD") == "1"
 	pickerEnabled := os.Getenv("HAPPY_REGIONAL_TEST_PICKER") == "1" || googleImport || googleUpload
@@ -101,6 +106,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	baiduLifecycle := os.Getenv("HAPPY_TEST_BAIDU_LIFECYCLE") == "1" || baiduTimedUpload
 	baiduTimedPair := os.Getenv("HAPPY_TEST_BAIDU_TIMED_PAIR") == "1"
 	baiduPreset := baiduTimedPair && os.Getenv("HAPPY_TEST_BAIDU_PRESET") == "1"
+	baiduSyncRelay := os.Getenv("HAPPY_TEST_BAIDU_SYNC_RELAY") == "1"
+	if baiduSyncRelay && (runtime.GOOS != "linux" || (!baiduTimedUpload && !baiduTimedPair)) {
+		t.Fatal("select a Linux Baidu scheduled-write fixture for sync relay validation")
+	}
 	baiduRelay := os.Getenv("HAPPY_TEST_BAIDU_RELAY") == "1"
 	baiduRelayBinary := os.Getenv("HAPPY_TEST_BAIDU_RELAY_BINARY")
 	if baiduRelay && (!baiduPreset || runtime.GOOS != "linux") {
@@ -178,7 +187,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	var s *Server
 	var alipanStaleJournal, quarkTarget string
 	var enrolledState, importedTarget, batchTarget, googleTarget, dropboxTarget, baiduCompareTarget, alipanTarget, baiduFillUnknownTarget string
-	if fillEnabled || baiduImport || googleImport || dropboxImport || alipanReference || ref115Enabled || baiduCompare || baiduFill || googleUpload || baiduSchedule || quarkEnabled {
+	if officialAlipan || official115 || fillEnabled || baiduImport || googleImport || dropboxImport || alipanReference || ref115Enabled || baiduCompare || baiduFill || googleUpload || baiduSchedule || quarkEnabled {
 		s, enrolledState = regionalEnrolledFiles(t)
 	} else {
 		s = enrolledFixture(t)
@@ -286,7 +295,24 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	}
 	const bBytes = "exact Baidu Netdisk fixture bytes"
 	const bExtra = "another selected Baidu file, independently verified"
+	if official115 {
+		official115Fixture = configureOwnedOfficial115(t, s)
+		if os.Getenv("HAPPY_TEST_115_OFFICIAL_SCHEDULE") == "1" {
+			s.storageScheduleInterval = 4 * time.Second
+		}
+	}
+	if officialAlipan {
+		officialAlipanFixture = configureOwnedAlipanOpen(t, s)
+	}
 	peer := startHTTPS(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if officialAlipan && r.URL.Path == "/owned/alipan-open" {
+			officialAlipanFixture.consent(t, r, w)
+			return
+		}
+		if official115 && r.URL.Path == "/owned/115-open" {
+			official115Fixture.consent(t, r, w)
+			return
+		}
 		q := r.URL.Query()
 		w.Header().Set("Content-Type", "application/json")
 		provider := ""
@@ -550,7 +576,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			}
 			switch r.URL.Path {
 			case "/rest/2.0/xpan/nas":
-				if !baiduPreset || r.Method != "GET" || q.Get("method") != "uinfo" {
+				if (!baiduPreset && !baiduSyncRelay) || r.Method != "GET" || q.Get("method") != "uinfo" {
 					t.Error("unexpected Baidu account lookup")
 					w.WriteHeader(403)
 					return
@@ -1107,6 +1133,52 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	var syncRelay string
+	if baiduSyncRelay {
+		var e error
+		syncRelay, e = os.MkdirTemp("", "bdsync.")
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer os.RemoveAll(syncRelay)
+		relayContext, stop := context.WithCancel(context.Background())
+		relayDone := make(chan error, 1)
+		go func() { relayDone <- cloudstorage.RunBaiduCallbackRelay(relayContext, syncRelay, loopback) }()
+		defer func() {
+			stop()
+			select {
+			case e := <-relayDone:
+				if e != nil {
+					t.Error(e)
+				}
+			case <-time.After(3 * time.Second):
+				t.Error("sync relay failed to exit")
+			}
+		}()
+		raw, e := url.Parse(loopback)
+		if e != nil {
+			t.Fatal(e)
+		}
+		ready := false
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+			conn, e := net.DialTimeout("tcp4", raw.Host, 100*time.Millisecond)
+			if e == nil {
+				conn.Close()
+				ready = true
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !ready {
+			t.Fatal("sync relay did not bind")
+		}
+	}
+	configureBaiduWriter := func(target *Server) error {
+		if baiduSyncRelay {
+			return target.ConfigureRegionalBaiduRelayedSync("ownedBaidu", "owned-baidu-secret", "/approved", loopback, syncRelay, baiduJournal, baiduJournalIdentity, baiduJournalFingerprint, func() bool { return true }, transport)
+		}
+		return target.ConfigureRegionalBaiduUpload("ownedBaidu", "owned-baidu-secret", "/approved", loopback, baiduJournal, baiduJournalIdentity, baiduJournalFingerprint, transport)
+	}
 	if baiduUpload || baiduFill {
 		baiduJournal = filepath.Join(t.TempDir(), "journal")
 		if e := os.Mkdir(baiduJournal, 0700); e != nil {
@@ -1120,8 +1192,15 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		if fingerprintErr != nil {
 			t.Fatal(fingerprintErr)
 		}
-		if e := s.ConfigureRegionalBaiduUpload("ownedBaidu", "owned-baidu-secret", "/approved", loopback, baiduJournal, baiduJournalIdentity, baiduJournalFingerprint, transport); e != nil {
+		if e := configureBaiduWriter(s); e != nil {
 			t.Fatal(e)
+		}
+		if baiduSyncRelay {
+			c := s.regionalStorage["baidu"]
+			if _, e := c.Begin("synthetic-relay-preflight"); e != nil {
+				t.Fatalf("relayed writer callback socket unavailable: %v", e)
+			}
+			c.Disconnect("synthetic-relay-preflight")
 		}
 	} else if baiduDirectory {
 		if e := s.ConfigureRegionalBaiduDirectory("ownedBaidu", "owned-baidu-secret", "/approved", loopback, transport); e != nil {
@@ -1312,6 +1391,12 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if e == nil && u.Scheme == "https" && u.Host == "www.dropbox.com" && u.Path == "/oauth2/authorize" {
 					provider = "dropbox"
 				}
+				if official115 && e == nil && u.Scheme == "https" && u.Host == "passportapi.115.com" && u.Path == "/open/authorize" {
+					provider = "115-open"
+				}
+				if officialAlipan && e == nil && u.Scheme == "https" && u.Host == alipanOpenAPIHost && u.Path == "/oauth/authorize" {
+					provider = "alipan-open"
+				}
 				if provider == "" {
 					t.Fatal("unknown third-party browser request")
 				}
@@ -1348,7 +1433,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	browserProbe = func() any {
 		return js(`({origin:location.origin,path:location.pathname,text:document.body?.innerText.slice(0,500)})`)
 	}
-	call("Fetch.enable", map[string]any{"patterns": []map[string]string{{"urlPattern": "https://accounts.google.com/o/oauth2/v2/auth*"}, {"urlPattern": "https://openapi.baidu.com/oauth/2.0/authorize*"}, {"urlPattern": "https://apis.google.com/js/api.js"}, {"urlPattern": "https://www.dropbox.com/oauth2/authorize*"}}})
+	call("Fetch.enable", map[string]any{"patterns": []map[string]string{{"urlPattern": "https://accounts.google.com/o/oauth2/v2/auth*"}, {"urlPattern": "https://openapi.baidu.com/oauth/2.0/authorize*"}, {"urlPattern": "https://apis.google.com/js/api.js"}, {"urlPattern": "https://www.dropbox.com/oauth2/authorize*"}, {"urlPattern": "https://passportapi.115.com/open/authorize*"}, {"urlPattern": "https://openapi.alipan.com/oauth/authorize*"}}})
 	call("Browser.setDownloadBehavior", map[string]any{"behavior": "allow", "downloadPath": download})
 	t.Logf("navigate: %s", call("Page.navigate", map[string]any{"url": app.URL + "/cloud-storage"}))
 	wait("Happy workspace", func() bool { return js(`!!document.querySelector("#workspace")`) == true })
@@ -1367,6 +1452,12 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	js(`[...document.querySelectorAll("#nav-group-storage button .navigation-label")].find(x=>x.textContent==="文件管理")?.closest("button")?.click()`)
 	wait("Happy file manager cloud-drive entry", func() bool { return js(`!!document.querySelector('a[href="/cloud-storage"]')`) == true })
 	js(`document.querySelector('a[href="/cloud-storage"]').click()`)
+	if officialAlipan {
+		runOwnedAlipanOpen(t, officialAlipanFixture, download, js, wait)
+	}
+	if official115 {
+		runOwnedOfficial115Browser(t, official115Fixture, download, js, wait)
+	}
 	for _, p := range []struct{ name, file, data string }{{"google", "google.txt", gBytes}, {"baidu", "baidu.txt", bBytes}, {"dropbox", "dropbox.txt", dBytes}} {
 		selectButton := `[...document.querySelectorAll("#provider-` + p.name + ` button")]`
 		click := func(label string) {
@@ -1417,7 +1508,17 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if check, err := net.DialTimeout("tcp", registered.Host, time.Second); err == nil {
+				if baiduSyncRelay {
+					// The helper keeps listening; the one-shot backend has closed.
+					response, err := (&http.Client{Timeout: time.Second}).Get(registered.String() + "?state=consumed")
+					if err != nil {
+						t.Fatal(err)
+					}
+					response.Body.Close()
+					if response.StatusCode != http.StatusServiceUnavailable {
+						t.Fatalf("consumed callback still routed: %d", response.StatusCode)
+					}
+				} else if check, err := net.DialTimeout("tcp", registered.Host, time.Second); err == nil {
 					check.Close()
 					t.Fatal("callback listener remained reachable before management approval")
 				}
@@ -1912,6 +2013,19 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Log("Baidu live browser: copied marker cannot authorize upload; read consent survives and no provider calls were made")
+
+			if baiduSyncRelay {
+				start(folder)
+				check("complete", 1, 0, 0)
+				before := baiduFillWrites.Load()
+				presetWrong.Store(true)
+				check("pair-stopped", 2, 0, 0)
+				presetWrong.Store(false)
+				if baiduFillWrites.Load() != before {
+					t.Fatal("relayed job made a write after account drift")
+				}
+				t.Log("relayed Chromium sync: a changed account after arming stops the job")
+			}
 
 			// Re-arm the successful pair so the standard disconnect occurs
 			// while a real schedule is live, not only after it had expired.
@@ -2695,6 +2809,24 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			if !bytes.Equal(got, bytes.Repeat([]byte(pattern), reps)) || f.created.Load() != 1 || f.put.Load() != 2 || f.complete.Load() != 1 {
 				t.Fatal("multipart success did not reach independent exact readback")
 			}
+			if os.Getenv("HAPPY_TEST_ALIPAN_PART_ROSTER") == "1" {
+				if f.roster.Load() != 2 {
+					t.Fatal("successful upload did not read both receipt pages")
+				}
+				for _, tc := range []struct {
+					name  string
+					pages int32
+				}{{"part-roster-mismatch.bin", 2}, {"part-roster-incomplete.bin", 1}, {"part-roster-cross-session.bin", 1}} {
+					c, p, v := f.created.Load(), f.put.Load(), f.roster.Load()
+					runAlipanUpload(tc.name, pattern, reps, "unknown")
+					runAlipanUpload(tc.name, pattern, reps, "unknown")
+					if f.created.Load() != c+1 || f.put.Load() != p+2 || f.roster.Load() != v+tc.pages || f.complete.Load() != 1 {
+						t.Fatal("receipt uncertainty finalized or replayed a staged upload", tc.name)
+					}
+				}
+				t.Log("Alipan owned Chromium: complete only after two exact receipt pages; the wrong ETag, missing next page and wrong upload session stay unknown, no complete or repeat mutation")
+				return
+			}
 			runAlipanUpload("new.bin", "would overwrite original", 1, "kept")
 			if f.created.Load() != 1 || f.put.Load() != 2 || f.complete.Load() != 1 {
 				t.Fatal("same-name upload escaped local check")
@@ -3031,7 +3163,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	if calls.Load() != beforeLocales {
 		t.Fatal("reopening localized disconnected workspace contacted a provider")
 	}
-	if baiduImport || googleImport || dropboxImport || alipanReference || ref115Enabled || baiduCompare || baiduFill || googleUpload || baiduSchedule || quarkEnabled {
+	if officialAlipan || official115 || baiduImport || googleImport || dropboxImport || alipanReference || ref115Enabled || baiduCompare || baiduFill || googleUpload || baiduSchedule || quarkEnabled {
 		if alipanWrite {
 			got := js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();const h={"X-Happy-Session":sessionStamp,"Content-Type":"application/json"};const p=await fetch("/api/preview",{method:"POST",headers:h,body:JSON.stringify({name:"alipan-cold-marker",listen:"127.0.0.1:28081",target:"127.0.0.1:28082",enabled:false})});if(!p.ok)return p.status;const plan=await p.json();return (await fetch("/api/execute",{method:"POST",headers:h,body:JSON.stringify({planId:plan.id,key:"alipan-cold-marker",confirm:true})})).status})()`)
 			if got != float64(200) {
@@ -3383,7 +3515,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			}()
 		}
 		reopenedState := enrolledState
-		if quarkCold || quarkProcessEnabled || ref115Write || baiduPreset || alipanPreset || alipanProfile {
+		if officialAlipan || official115 || quarkCold || quarkProcessEnabled || ref115Write || baiduPreset || alipanPreset || alipanProfile {
 			reopenedState = stageOwnedColdCopy(t, enrolledState)
 		}
 		if quarkCold {
@@ -3399,6 +3531,14 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		defer replacement.Close()
 		fresh.host, fresh.origin, fresh.requireTLS = replacement.Listener.Addr().String(), replacement.URL, true
 		fresh.static = staticassets.New(assets)
+		var coldOfficial115 *official115OwnedFixture
+		var coldAlipanOpen *ownedAlipanOpen
+		if officialAlipan {
+			coldAlipanOpen = configureOwnedAlipanOpen(t, fresh)
+		}
+		if official115 {
+			coldOfficial115 = configureOwnedOfficial115(t, fresh)
+		}
 		if ref115Write || alipanWrite {
 			fresh.storageScheduleInterval = 4 * time.Second
 		}
@@ -3406,7 +3546,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			fresh.storageScheduleInterval = 4 * time.Second
 		}
 		if baiduFill {
-			if e := fresh.ConfigureRegionalBaiduUpload("ownedBaidu", "owned-baidu-secret", "/approved", loopback, baiduJournal, baiduJournalIdentity, baiduJournalFingerprint, transport); e != nil {
+			if e := configureBaiduWriter(fresh); e != nil {
 				t.Fatal(e)
 			}
 		} else if baiduDirectory {
@@ -3420,6 +3560,47 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		wait("restarted management TLS", func() bool {
 			return js(`document.querySelector("#workspace")!==null && location.origin===`+strconv.Quote(replacement.URL)) == true
 		})
+		if officialAlipan {
+			cold := js(`(async()=>{
+	await fetch("/api/auth/mode");
+	const login=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:"fixture-owner",password:"synthetic enrolled server fixture"})});
+	if(!login.ok)return login.status;
+	const {sessionStamp}=await(await fetch("/api/state")).json();
+	const headers={"X-Happy-Session":sessionStamp,"Content-Type":"application/json"};
+	const status=await(await fetch("/api/cloud-storage/alipan-open/status",{headers})).json();
+	const file=await fetch("/api/cloud-storage/alipan-open/download",{method:"POST",headers,body:JSON.stringify({id:"owned-file"})});
+	return status.connected+":"+file.status
+})()`)
+			snapshot, _ := js(ownedBaiduScheduleSnapshotJS("root")).(map[string]any)
+			if cold != "false:409" || snapshot[alipanOpenFile] != alipanOpenBody || coldAlipanOpen.calls.Load() != 0 {
+				t.Fatal("Alipan restore lost data or restored a grant", cold, snapshot)
+			}
+			t.Log("Alipan independent restore kept imported data only; authorization and provider requests stayed off")
+		}
+		if official115 {
+			cold := js(`(async()=>{
+    await fetch("/api/auth/mode");
+    const login=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:"fixture-owner",password:"synthetic enrolled server fixture"})});
+    if(!login.ok)return login.status;
+    const {sessionStamp}=await(await fetch("/api/state")).json();
+    const headers={"X-Happy-Session":sessionStamp,"Content-Type":"application/json"};
+    const status=await(await fetch("/api/cloud-storage/115-open/status",{headers})).json();
+    const file=await fetch("/api/cloud-storage/115-open/download",{method:"POST",headers,body:JSON.stringify({id:"51"})});
+    return status.connected+":"+file.status
+   })()`)
+			snapshot, _ := js(ownedBaiduScheduleSnapshotJS("root")).(map[string]any)
+			if cold != "false:409" || snapshot[test115OfficialFile] != test115OfficialBody || coldOfficial115.calls.Load() != 0 {
+				t.Fatal("115 independent restore revived authorization or lost imported bytes", cold, snapshot)
+			}
+			if id := official115Fixture.scheduledTarget; id != "" {
+				saved, _ := js(ownedBaiduScheduleSnapshotJS(id)).(map[string]any)
+				state := js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();const r=await fetch("/api/cloud-storage/115-open/schedule/status",{headers:{"X-Happy-Session":sessionStamp}});return (await r.json()).state})()`)
+				if saved[test115ScheduledFile] != test115ScheduledBody || state != "idle" || coldOfficial115.calls.Load() != 0 {
+					t.Fatal("cold restore lost scheduled import or revived job", saved, state)
+				}
+			}
+			t.Log("115 independent restored state retained exact imported bytes without restoring grants or requesting provider")
+		}
 		if quarkProcessEnabled {
 			quarkProcess.checkRestart(t, fresh, js, wait)
 		} else if quarkEnabled {
@@ -4119,13 +4300,58 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				pairClick(timed + " [data-schedule-choose]")
 				t.Log("Alipan child pair: opening timed child pair")
 				wait("child schedule exact local folder", func() bool { return js("!!("+childPicker+")") == true })
-				js("(" + childPicker + ").click()")
 				cadenceStart := time.Now()
+				alipanPairReceipt := os.Getenv("HAPPY_TEST_ALIPAN_PAIR_RECEIPT") == "1"
+				alipanLocalBusy := os.Getenv("HAPPY_TEST_ALIPAN_PAIR_LOCAL_BUSY") == "1"
 				if alipanWallCadence {
 					fresh.storageScheduleInterval = 0
 					wallCadenceArmed = true
 					t.Log("Alipan owned wall-clock cadence started", cadenceStart.UTC().Format(time.RFC3339))
+				} else if alipanPairReceipt || alipanLocalBusy {
+					fresh.storageScheduleInterval = 8 * time.Second // Allow browser staging and the real local admission overlap.
 				}
+				stageChild := func(name, data string) {
+					t.Helper()
+					result := js(`(async()=>{const parent=` + strconv.Quote(childLocal) + `;const name=` + strconv.Quote(name) + `, data=` + strconv.Quote(data) + `;const {sessionStamp}=await(await fetch("/api/state")).json();const headers={"X-Happy-Session":sessionStamp};const f=await(await fetch("/api/files/folders?parent="+parent,{headers})).json();const token=btoa(JSON.stringify({parent,name,parentRevision:f.current.revision,version:f.version,generation:f.generation})).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");return (await fetch("/api/files/folders/upload",{method:"POST",headers:{...headers,"Content-Type":"application/octet-stream","X-Happy-Folder-Upload":token},body:data})).status})()`)
+					if result != float64(201) {
+						t.Fatal("child local staging", result)
+					}
+				}
+				if alipanPairReceipt {
+					const clean = "child-01-roster-verified.bin"
+					const held = "child-02-roster-uncertain.bin"
+					const pending = "child-03-roster-pending.bin"
+					const inbound = "child-inbound-pending.bin"
+					c, p, f0, v := f.childCreated.Load(), f.childPut.Load(), f.childComplete.Load(), f.roster.Load()
+					stageChild(clean, "confirmed before the next upload stopped the round")
+					stageChild(held, "staged once with a wrong part receipt")
+					stageChild(pending, "must remain queued and untouched")
+					f.mu.Lock()
+					f.files["pending-child-inbound"] = &alipanFixtureUpload{id: "pending-child-inbound", name: inbound, parent: "grandchild-folder", data: []byte(inbound)}
+					f.mu.Unlock()
+					js("(" + childPicker + ").click()")
+					pairClick(timed + " [data-schedule-start]")
+					want := clean + ":upload:verified," + held + ":upload:unknown," + pending + ":upload:not-started," + inbound + ":import:not-started"
+					receiptQ := "#provider-alipan-reference [data-schedule-direction=pair] [data-schedule-receipt]"
+					rowsQ := "#provider-alipan-reference [data-alipan-timed-pair-rows] li"
+					wait("Alipan stopped with named receipts and completed changes retained", func() bool {
+						return js(`(()=>{const r=document.querySelector(`+strconv.Quote(receiptQ)+`);return r?.dataset.state==="alipan-upload-unknown"&& +r.dataset.totalUploaded===1&& +r.dataset.totalImported===0&& r.textContent.includes("不会自动重传")&&[...document.querySelectorAll(`+strconv.Quote(rowsQ)+`)].map(x=>x.textContent.split(" · ")[0]+":"+x.dataset.direction+":"+x.dataset.outcome).join(",")===`+strconv.Quote(want)+`})()`) == true
+					})
+					snapshot, _ = readChildLocal().(map[string]any)
+					good, _ := ali.file(fmt.Sprintf("child-file-%d", c+1))
+					if f.childCreated.Load() != c+2 || f.childPut.Load() != p+2 || f.childComplete.Load() != f0+1 || f.roster.Load() != v+2 ||
+						string(good) != "confirmed before the next upload stopped the round" || snapshot[inbound] != nil || snapshot["child-good.bin"] != "exact selected child payload" {
+						t.Fatal("stopped round lost a confirmed transfer or touched another file", snapshot)
+					}
+					callsAfterStop := ali.calls.Load()
+					time.Sleep(8500 * time.Millisecond)
+					if ali.calls.Load() != callsAfterStop || f.childComplete.Load() != f0+1 {
+						t.Fatal("stopped round resumed or finalized a held upload")
+					}
+					t.Log("Alipan real Chromium timed pair: retained earlier verified transfers, identified the uncertain upload and untouched later steps, stopped without another provider call")
+					return
+				}
+				js("(" + childPicker + ").click()")
 				pairClick(timed + " [data-schedule-start]")
 				waitTimed(1, 0, 0)
 				if receipt := js(`(()=>{const r=document.querySelector("#provider-alipan-reference [data-schedule-direction=pair] [data-schedule-receipt]");return !!r?.dataset.windowEnds&&Date.parse(r.dataset.windowEnds)>Date.now()&&r.textContent.includes("到期不会自动续跑")})()`); receipt != true {
@@ -4140,13 +4366,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				t.Log("Alipan child pair: viewed sibling without changing scheduled pair")
 				const childTimedData = "later local appendix intended for original child"
 				const childRemoteData = "later provider appendix from original child"
-				stageChild := func(name, data string) {
-					t.Helper()
-					result := js(`(async()=>{const parent=` + strconv.Quote(childLocal) + `;const name=` + strconv.Quote(name) + `, data=` + strconv.Quote(data) + `;const {sessionStamp}=await(await fetch("/api/state")).json();const headers={"X-Happy-Session":sessionStamp};const f=await(await fetch("/api/files/folders?parent="+parent,{headers})).json();const token=btoa(JSON.stringify({parent,name,parentRevision:f.current.revision,version:f.version,generation:f.generation})).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");return (await fetch("/api/files/folders/upload",{method:"POST",headers:{...headers,"Content-Type":"application/octet-stream","X-Happy-Folder-Upload":token},body:data})).status})()`)
-					if result != float64(201) {
-						t.Fatal("child local staging", result)
-					}
-				}
+
 				stageChild("child-timed.bin", childTimedData)
 				f.mu.Lock()
 				f.files["child-external"] = &alipanFixtureUpload{id: "child-external", name: "child-external.bin", parent: "grandchild-folder", size: len(childRemoteData), data: []byte(childRemoteData)}
@@ -4171,6 +4391,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					f.created.Load() != 9 || f.childCreated.Load() != 4+alipanPresetWrites {
 					t.Fatal("sibling navigation retargeted job or copied wrong bytes", snapshot)
 				}
+
 				if alipanWallCadence {
 					wallCadenceArmed = false
 					status := `(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();const h={"X-Happy-Session":sessionStamp};const b="/api/cloud-storage/alipan-reference/";const c=await(await fetch(b+"status",{headers:h})).json();const s=await(await fetch(b+"pair-schedule/status",{headers:h})).json();return [!!c.connected,s.state,!!s.active,s.rounds].join(":")})()`
@@ -4234,7 +4455,42 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					return
 				}
 				controlBefore, bytesBefore, rootBefore := ali.childControlVisits.Load(), ali.transfers.Load(), f.created.Load()
-				ali.childMoved.Store(true)
+				if alipanLocalBusy {
+					var next time.Time
+					var owner core.Principal
+					for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+						fresh.storageScheduleMu.Lock()
+						job := fresh.storageSchedule
+						if job != nil && job.status.Active && job.status.Next != nil && time.Until(*job.status.Next) >= 450*time.Millisecond {
+							next, owner = *job.status.Next, job.owner
+						}
+						fresh.storageScheduleMu.Unlock()
+						if !next.IsZero() {
+							break
+						}
+					}
+					if next.IsZero() {
+						t.Fatal("no future paired round available for a controlled local-admission overlap")
+					}
+					// Hold the real local admission gate until the next round
+					// starts. Only the original scheduled role may proceed after
+					// release; the selected child has already moved by then.
+					if err := fresh.gateway.WithEnrolledFolderMedia(t.Context(), owner, func(*fb.FolderMedia, fb.Access) error {
+						ali.childMoved.Store(true)
+						timer := time.NewTimer(time.Until(next.Add(150 * time.Millisecond)))
+						defer timer.Stop()
+						select {
+						case <-timer.C:
+							return nil
+						case <-t.Context().Done():
+							return t.Context().Err()
+						}
+					}); err != nil {
+						t.Fatal("could not hold owned folder admission", err)
+					}
+				} else {
+					ali.childMoved.Store(true)
+				}
 				scheduleStatus := `document.querySelector("#provider-alipan-reference [data-schedule-direction=pair] [data-schedule-receipt]")`
 				wait("visible scope stopped with prior cumulative proof", func() bool {
 					return js(`(()=>{const r=`+scheduleStatus+`;return r?.dataset.state==="alipan-scope-stopped"&& +r.dataset.totalUploaded===1&& +r.dataset.totalImported===1&& +r.dataset.rounds>=3&&r.textContent.includes("原目录已移出授权范围")})()`) == true
@@ -4474,7 +4730,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			}
 			id := strconv.Quote(baiduFillUnknownTarget)
 			check := js(`(async()=>{await fetch("/api/auth/mode");let me=await fetch("/api/account/me");if(!me.ok){const l=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:"fixture-owner",password:"synthetic enrolled server fixture"})});if(!l.ok)return l.status;me=await fetch("/api/account/me")}const {session}=await me.json();const h={"X-Happy-Session":session.stamp,"Content-Type":"application/json"};const r=await fetch("/api/cloud-storage/baidu/fill/preview",{method:"POST",headers:h,body:JSON.stringify({folder:` + id + `})});return r.status})()`)
-			if check != float64(404) || calls.Load() != beforeLocales {
+			// The writer is still configured, but its authorization is gone.
+			// Only a disabled writer (not this fixture) reports unavailable.
+			if check != float64(409) || calls.Load() != beforeLocales {
 				t.Fatal("Baidu cold start used stale grant", check)
 			}
 			begin := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const r=await fetch("/api/cloud-storage/baidu/begin",{method:"POST",headers:{"X-Happy-Session":session.stamp,"Content-Type":"application/json"},body:"{}"});return r.ok?(await r.json()).url:r.status})()`)
@@ -4536,6 +4794,12 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		wantCallbacks += 2
 	}
 	if ref115Write {
+		wantCallbacks++
+	}
+	if official115 && !official115Fixture.deviceMode {
+		wantCallbacks++
+	}
+	if officialAlipan {
 		wantCallbacks++
 	}
 	if crossSiteCallbacks.Load() != wantCallbacks {

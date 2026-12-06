@@ -105,11 +105,14 @@ func TestAlipanNativeProfilesActualProcess(t *testing.T) {
 	}
 	const token = "owned-native-test-access-ONLY"
 	const original = "approved fixture object for native Alipan"
-	type stored struct{ name, id, parts, value string }
+	type stored struct {
+		name, id, parts, value string
+		confirmed              bool
+	}
 	var box sync.Mutex
 	files := map[string]*stored{}
 	var writer atomic.Bool
-	var creates, puts, completes atomic.Int32
+	var creates, puts, completes, roster atomic.Int32
 	writes := func() [3]int32 { return [3]int32{creates.Load(), puts.Load(), completes.Load()} }
 	upload := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pieces := strings.Split(r.URL.Path, "/")
@@ -129,7 +132,7 @@ func TestAlipanNativeProfilesActualProcess(t *testing.T) {
 		}
 		f.parts = string(raw)
 		puts.Add(1)
-		w.Header().Set("ETag", "isolated-part")
+		w.Header().Set("ETag", `"isolated-part"`)
 	}))
 	var apiCalls, mediaCalls, decoyCalls atomic.Int32
 	var locatorMode atomic.Int32
@@ -339,6 +342,8 @@ func TestAlipanNativeProfilesActualProcess(t *testing.T) {
 					file = "Uncertain"
 				case "cross-window.bin":
 					file = "CrossWindow"
+				case "roster-drift.bin":
+					file = "RosterDrift"
 				}
 				if file == "" || files[file] != nil {
 					deny()
@@ -347,6 +352,27 @@ func TestAlipanNativeProfilesActualProcess(t *testing.T) {
 				files[file] = &stored{name: name, id: file}
 				creates.Add(1)
 				enc.Encode(map[string]any{"drive_id": "owned-drive", "file_id": file, "parent_file_id": "owned-folder", "file_name": name, "upload_id": "owned-part", "part_info_list": []map[string]any{{"part_number": 1, "upload_url": upload.URL + "/parts/" + file + "/owned-part/1?fixture_sig=owned"}}})
+			case "/adrive/v1.0/openFile/listUploadedParts":
+				var in map[string]string
+				if !writer.Load() || json.NewDecoder(r.Body).Decode(&in) != nil || in["drive_id"] != "owned-drive" ||
+					in["upload_id"] != "owned-part" || in["part_number_marker"] != "" {
+					deny()
+					return
+				}
+				f := files[in["file_id"]]
+				if f == nil || f.parts == "" || f.value != "" {
+					deny()
+					return
+				}
+				roster.Add(1)
+				tag := `"isolated-part"`
+				if f.id == "RosterDrift" {
+					tag = `"different-part"`
+				} else {
+					f.confirmed = true
+				}
+				enc.Encode(map[string]any{"drive_id": "owned-drive", "upload_id": "owned-part",
+					"uploaded_parts": []any{map[string]any{"part_number": 1, "part_size": len(f.parts), "etag": tag}}})
 			case "/adrive/v1.0/openFile/complete":
 				in := map[string]string{}
 				if !writer.Load() || json.NewDecoder(r.Body).Decode(&in) != nil || in["drive_id"] != "owned-drive" || in["upload_id"] != "owned-part" {
@@ -354,7 +380,7 @@ func TestAlipanNativeProfilesActualProcess(t *testing.T) {
 					return
 				}
 				f := files[in["file_id"]]
-				if f == nil || f.parts == "" || f.value != "" {
+				if f == nil || !f.confirmed || f.parts == "" || f.value != "" {
 					deny()
 					return
 				}
@@ -562,7 +588,7 @@ func TestAlipanNativeProfilesActualProcess(t *testing.T) {
 		if st.Connected || st.AlipanWrite != (path == writerProfile) || st.Available != (path != "") {
 			t.Fatal("unexpected default/read-only state", st)
 		}
-		if step != 1 && step != 4 && step != 5 && step != 6 && step != 7 && step != 8 {
+		if step != 1 && step != 4 && step != 5 && step != 6 && step != 7 && step != 8 && step != 9 && step != 10 {
 			want := 404
 			if path != "" {
 				want = 409
@@ -630,7 +656,7 @@ func TestAlipanNativeProfilesActualProcess(t *testing.T) {
 			t.Log("Native browser API cancelled a held HTTPS download body at grant expiry without a separate poll or delivering content.")
 			return
 		}
-		if step == 4 || step == 5 || step == 8 {
+		if step == 4 || step == 5 || step == 8 || step == 9 || step == 10 {
 			knownPayload, lostPayload := "exact newly written native bytes", "exact committed bytes but missing provider reply"
 			uploadOne := func(name, payload, want string) {
 				t.Helper()
@@ -662,6 +688,18 @@ func TestAlipanNativeProfilesActualProcess(t *testing.T) {
 				if e != nil || res.StatusCode != 200 || out.State != want {
 					t.Fatal("unexpected upload result", name, res.StatusCode, out.State, want, e)
 				}
+			}
+			if step >= 9 {
+				const payload = "bytes staged but the server reports a different part receipt"
+				uploadOne("roster-drift.bin", payload, "unknown")
+				box.Lock()
+				f := files["RosterDrift"]
+				held := f != nil && f.parts == payload && !f.confirmed && f.value == ""
+				box.Unlock()
+				if !held || writes() != [3]int32{4, 4, 3} || roster.Load() != 4 {
+					t.Fatal("staged mismatch was committed or was replayed across process restart", held, writes(), roster.Load())
+				}
+				return
 			}
 			if step == 8 {
 				httpc.Timeout = 5 * time.Second
@@ -872,6 +910,9 @@ func TestAlipanNativeProfilesActualProcess(t *testing.T) {
 	run(profile, 1)
 	run(profile, 2)
 	run(writerProfile, 8)
+	run(writerProfile, 9)
+	run(writerProfile, 10)
+	t.Log("Native write profile withheld a mismatched part receipt from finalization and sent no second create, part, roster, or completion after a new process and explicit authorization.")
 	if previous != "" {
 		t.Log("Upgraded native process restored into an independent data directory with the original offline. Original owner retained, stale archive and copied writer journal denied, default/reader non-writing, original journal reconciled without replay.")
 	}

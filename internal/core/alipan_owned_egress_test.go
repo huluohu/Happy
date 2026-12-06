@@ -78,9 +78,10 @@ func TestAlipanOwnedEgressRefusesBeforeReachableWire(t *testing.T) {
 	check(policy, makeReq("POST", api.URL+"/oauth/authorize/qrcode", false), true)
 	check(policy, makeReq("GET", api.URL+"/oauth/qrcode/owned-SID/status", false), true)
 	check(policy, makeReq("POST", api.URL+"/adrive/v1.0/openFile/list", true), true)
+	check(policy, makeReq("POST", api.URL+"/adrive/v1.0/openFile/listUploadedParts", true), true)
 	check(policy, makeReq("GET", media.URL+"/file?owned_sig=1", false), true)
 	check(policy, makeReq("PUT", parts.URL+"/parts/a/b/1?fixture_sig=one", false), true)
-	if apiHits.Load() != 3 || mediaHits.Load() != 1 || partHits.Load() != 1 {
+	if apiHits.Load() != 4 || mediaHits.Load() != 1 || partHits.Load() != 1 {
 		t.Fatal("approved control routes did not reach the distinct owned peers")
 	}
 	before := attempts.Load()
@@ -105,9 +106,10 @@ func TestAlipanOwnedEgressRefusesBeforeReachableWire(t *testing.T) {
 	}
 	readOnly := alipanOwnedEgress{api: api.URL, media: media.URL, wire: wire}
 	check(readOnly, makeReq("POST", api.URL+"/adrive/v1.0/openFile/create", true), false)
+	check(readOnly, makeReq("POST", api.URL+"/adrive/v1.0/openFile/listUploadedParts", true), false)
 	check(readOnly, makeReq("PUT", parts.URL+"/parts/a/b/1", false), false)
 	if attempts.Load() != before || rejectedDestinationDials.Load() != 2 || decoyHits.Load() != 2 ||
-		apiHits.Load() != 3 || mediaHits.Load() != 1 || partHits.Load() != 1 {
+		apiHits.Load() != 4 || mediaHits.Load() != 1 || partHits.Load() != 1 {
 		t.Fatal("refused requests reached a dialer or an owned listener")
 	}
 	t.Log("Owned approved API/download/write controls passed; deliberately reachable decoy and cross-role refusals reached neither dialer nor server.")

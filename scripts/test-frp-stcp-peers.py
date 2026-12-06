@@ -23,17 +23,18 @@ import time
 def run_trial():
     visits = []
     release_held_request = threading.Event()
+    release_rotation_request = threading.Event()
 
     class Target(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             visits.append(self.path)
-            if self.path == "/hold-open":
+            if self.path in ("/hold-open", "/hold-before-rotation"):
                 self.send_response(200)
                 self.send_header("Content-Length", "16")
                 self.end_headers()
                 self.wfile.write(b"x")
                 self.wfile.flush()
-                release_held_request.wait(8)
+                (release_held_request if self.path == "/hold-open" else release_rotation_request).wait(8)
                 return
             body = b"STCP separate visitor \x00\xff " + self.path.encode()
             self.send_response(200)
@@ -52,7 +53,7 @@ def run_trial():
         runtime.mkdir(mode=0o700)
         target_thread = threading.Thread(target=target.serve_forever, daemon=True)
         target_thread.start()
-        token, shared_secret = secrets.token_hex(32), secrets.token_hex(32)
+        token, shared_secret, next_secret = (secrets.token_hex(32) for _ in range(3))
         roles = ("relay", "connector", "visitor", "bad-secret", "legacy-client")
         dirs = {}
         for label in roles:
@@ -105,7 +106,14 @@ exec {shlex.quote(base.FRPC)} "$@"
                 p.send_signal(signal.SIGTERM)
             output, errors = p.communicate(timeout=4)
             assert p.returncode == 0 and "process started" in output and not errors, (output, errors)
-            assert all(x not in output for x in (token, shared_secret))
+            assert all(x not in output for x in (token, shared_secret, next_secret))
+
+        def replace_secret(path, secret):
+            # Same private directory makes the replacement one rename.
+            with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as staged:
+                os.fchmod(staged.fileno(), 0o600)
+                staged.write(secret)
+            Path(staged.name).replace(path)
 
         def request(nonce):
             path = "/" + nonce
@@ -183,6 +191,49 @@ exec {shlex.quote(base.FRPC)} "$@"
             stop(wrong_mode)
             assert request("same-authority-still-live")
             assert not base.can_connect(base.CONTROL_IP, visitor)
+
+            # Rotation at the connector excludes old visitor installations,
+            # not just the one that locally withdrew its credential above.
+            connector_key = dirs["connector"] / "visitor-secret"
+            held = http.client.HTTPConnection(base.HOST, visitor, timeout=5)
+            try:
+                held.request("GET", "/hold-before-rotation")
+                response = held.getresponse()
+                assert response.status == 200 and response.read(1) == b"x"
+                replace_secret(connector_key, next_secret)
+                completed, errors = connector.communicate(timeout=4)
+                assert connector.returncode != 0 and "frp_peer_credentials_revoked" in errors
+                assert all(key not in completed + errors for key in (token, shared_secret, next_secret))
+                try:
+                    data = response.read()
+                except (ConnectionError, http.client.IncompleteRead):
+                    pass
+                else:
+                    assert len(data) < 15, "old key completed its outstanding request after rotation"
+            finally:
+                held.close()
+                release_rotation_request.set()
+            assert relay.poll() is None and primary.poll() is None
+            assert not request("connector-awaiting-explicit-restart")
+            connector = start("connector", "connector")
+            # First prove readiness of the new key, then exercise the old one
+            # against a known-live connector in a separate Visitor instance.
+            stop(primary)
+            replace_secret(original, next_secret)
+            primary = start("visitor", "visitor")
+            base.eventually(lambda: request("new-credential-ready"), 12)
+            stop(primary)
+            replace_secret(original, shared_secret)
+            old = start("visitor", "visitor")
+            base.eventually(lambda: base.can_connect(base.HOST, visitor), 6)
+            for _ in range(4):
+                assert not request("old-credential-after-rotation")
+            assert "/old-credential-after-rotation" not in visits
+            assert "/connector-awaiting-explicit-restart" not in visits
+            stop(old)
+            replace_secret(original, next_secret)
+            primary = start("visitor", "visitor")
+            base.eventually(lambda: request("rotated-authority-live"), 12)
             stop(relay)
             assert not request("relay-stopped") and "/relay-stopped" not in visits
             replacement = start("relay", "relay")
@@ -195,10 +246,11 @@ exec {shlex.quote(base.FRPC)} "$@"
             for port, host in ((ctl, base.CONTROL_IP), (visitor, base.HOST), (forbidden_data, base.HOST)):
                 assert not base.can_connect(host, port)
             assert not list(runtime.iterdir())
-            assert (dirs["connector"] / "visitor-secret").read_text() == shared_secret
-            print("three separate STCP roles; wrong Visitor secret and ordinary TCP registration refused; payload via Visitor only; existing Visitor stream closed when credentials withdrawn; fresh request after explicit restarts")
+            assert (dirs["connector"] / "visitor-secret").read_text() == next_secret
+            print("three separate STCP roles; wrong Visitor secret and ordinary TCP registration refused; payload via Visitor only; existing Visitor stream closed when credentials withdrawn; connector key rotation closes old stream and excludes old key; fresh request after explicit restarts")
         finally:
             release_held_request.set()
+            release_rotation_request.set()
             for p in seen:
                 if p.poll() is None:
                     p.send_signal(signal.SIGTERM)

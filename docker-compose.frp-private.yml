@@ -1,0 +1,108 @@
+# Standalone, opt-in Linux project. Do not merge into the management Compose file.
+x-frp-role: &frp-role
+  image: "${HAPPY_FRP_IMAGE:?set the verified local Happy image ID}"
+  pull_policy: never
+  user: "10001:10001"
+  init: true
+  read_only: true
+  restart: "no"
+  environment:
+    TMPDIR: /run/happy-frp-runtime
+  # Only the staged, hash-verified FRP program needs an executable scratch area.
+  tmpfs:
+    - /run/happy-frp-runtime:rw,exec,nosuid,nodev,size=64m,mode=0700,uid=10001,gid=10001
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 96
+  mem_limit: 192m
+  stop_grace_period: 8s
+  healthcheck:
+    disable: true
+
+x-frpc-input: &frpc-input
+  type: bind
+  source: "${HAPPY_FRPC_BINARY:?provide the verified frpc file}"
+  target: /run/happy-frp-binary
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  frp-relay:
+    <<: *frp-role
+    command:
+      - frp-peer
+      - --role=relay
+      - --mode=stcp
+      - --binary=/run/happy-frp-binary
+      - --sha256=${HAPPY_FRPS_SHA256:?provide the verified frps SHA-256}
+      - --credentials=/run/happy-frp-credentials
+      - --control-ip=172.29.89.11
+      - --control-port=17441
+    volumes:
+      - type: bind
+        source: "${HAPPY_FRPS_BINARY:?provide the verified frps file}"
+        target: /run/happy-frp-binary
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${HAPPY_FRP_RELAY_CREDENTIALS:?provide the private relay credential directory}"
+        target: /run/happy-frp-credentials
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      stcp:
+        ipv4_address: 172.29.89.11
+
+  frp-connector:
+    <<: *frp-role
+    command:
+      - frp-peer
+      - --role=connector
+      - --mode=stcp
+      - --binary=/run/happy-frp-binary
+      - --sha256=${HAPPY_FRPC_SHA256:?provide the verified frpc SHA-256}
+      - --credentials=/run/happy-frp-credentials
+      - --control-ip=172.29.89.11
+      - --control-port=17441
+      - --target-port=${HAPPY_FRP_TARGET_PORT:-17443}
+    volumes:
+      - *frpc-input
+      - type: bind
+        source: "${HAPPY_FRP_CONNECTOR_CREDENTIALS:?provide the private connector credential directory}"
+        target: /run/happy-frp-credentials
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [stcp]
+
+  frp-visitor:
+    <<: *frp-role
+    command:
+      - frp-peer
+      - --role=visitor
+      - --mode=stcp
+      - --binary=/run/happy-frp-binary
+      - --sha256=${HAPPY_FRPC_SHA256:?provide the verified frpc SHA-256}
+      - --credentials=/run/happy-frp-credentials
+      - --control-ip=172.29.89.11
+      - --control-port=17441
+      - --visitor-port=17444
+    volumes:
+      - *frpc-input
+      - type: bind
+        source: "${HAPPY_FRP_VISITOR_CREDENTIALS:?provide the private visitor credential directory}"
+        target: /run/happy-frp-credentials
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [stcp]
+
+networks:
+  stcp:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.89.0/24

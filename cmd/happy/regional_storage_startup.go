@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"happy.local/happy/internal/cloudstorage"
 	"happy.local/happy/internal/core"
 	"happy.local/happy/internal/server"
 	"io"
@@ -20,7 +21,13 @@ func googleComposeUploadAdmission(listen, containerBind, network, origin, tlsInp
 		dockerDeploymentAdmission(listen, containerBind, network, origin, tlsInput, true) == nil
 }
 
-func configureRegionalStorageStartup(h *server.Server, allowSameDevice, googleCompose bool, dataPath, baiduProfile, baiduRelay string) error {
+func configureRegionalStorageStartup(h *server.Server, allowSameDevice, googleCompose bool, dataPath, baiduProfile, baiduRelay, baiduManualPin string, baiduComposeSync bool) error {
+	if baiduComposeSync && (baiduManualPin == "" || baiduProfile == "") {
+		return errors.New("baidu Compose sync requires the original-volume pin and a bound profile")
+	}
+	if baiduManualPin != "" && (baiduRelay == "" || !cloudstorage.ValidBaiduUploadJournalIdentity(baiduManualPin)) {
+		return errors.New("baidu manual Compose requires a valid original-volume pin and relay")
+	}
 	if baiduRelay != "" && (!googleCompose || allowSameDevice || baiduRelay != "/run/happy-baidu-callback" || baiduProfile != "/run/happy-cloud/baidu.json") {
 		return errors.New("baidu relay requires the qualified local HTTPS Compose profile")
 	}
@@ -44,10 +51,29 @@ func configureRegionalStorageStartup(h *server.Server, allowSameDevice, googleCo
 			if re != nil || de != nil || ie != nil || os.SameFile(relay, data) || os.SameFile(relay, inputs) || os.SameFile(data, inputs) {
 				return errors.New("baidu local Compose relay, inputs and data must be separate directories")
 			}
-			if profile.UploadJournal != "" {
-				return errors.New("baidu local Compose relay is read-only")
+			if baiduManualPin == "" {
+				if profile.UploadJournal != "" {
+					return errors.New("baidu local Compose relay is read-only")
+				}
+				e = h.ConfigureRegionalBaiduRelayedDirectory(profile.ClientID, profile.Secret, profile.Folder, profile.Callback, baiduRelay)
+			} else {
+				journal, je := os.Stat(profile.UploadJournal)
+				if profile.UploadJournal != "/run/happy-baidu-journal" || je != nil || os.SameFile(journal, relay) || os.SameFile(journal, data) || os.SameFile(journal, inputs) {
+					return errors.New("baidu Compose manual upload requires an independent original journal")
+				}
+				currentData := func() bool {
+					fingerprint, err := baiduComposeDataFingerprint(dataPath)
+					return err == nil && fingerprint == baiduManualPin
+				}
+				if !currentData() {
+					return errors.New("baidu Compose manual upload refuses a changed data volume")
+				}
+				configure := h.ConfigureRegionalBaiduRelayedManualUpload
+				if baiduComposeSync {
+					configure = h.ConfigureRegionalBaiduRelayedSync
+				}
+				e = configure(profile.ClientID, profile.Secret, profile.Folder, profile.Callback, baiduRelay, profile.UploadJournal, profile.JournalIdentity, profile.JournalFingerprint, currentData)
 			}
-			e = h.ConfigureRegionalBaiduRelayedDirectory(profile.ClientID, profile.Secret, profile.Folder, profile.Callback, baiduRelay)
 		} else if profile.UploadJournal != "" {
 			e = h.ConfigureRegionalBaiduUpload(profile.ClientID, profile.Secret, profile.Folder, profile.Callback, profile.UploadJournal, profile.JournalIdentity, profile.JournalFingerprint)
 		} else {
@@ -55,6 +81,53 @@ func configureRegionalStorageStartup(h *server.Server, allowSameDevice, googleCo
 		}
 		if e != nil {
 			return errors.New("baidu profile cannot open the selected directory mode")
+		}
+	}
+	id115, secret115 := os.Getenv("HAPPY_115_OPEN_CLIENT_ID"), os.Getenv("HAPPY_115_OPEN_CLIENT_SECRET_FILE")
+	folder115, origin115 := os.Getenv("HAPPY_115_OPEN_FOLDER"), os.Getenv("HAPPY_115_OPEN_DOWNLOAD_ORIGIN")
+	mode115 := os.Getenv("HAPPY_115_OPEN_AUTH_MODE")
+	if id115 != "" || secret115 != "" || folder115 != "" || origin115 != "" || mode115 != "" {
+		if id115 == "" || folder115 == "" || origin115 == "" {
+			return errors.New("115 Open requires an app ID, configured folder and exact download origin")
+		}
+		switch mode115 {
+		case "device":
+			if secret115 != "" || h.ConfigureRegionalOfficial115Device(id115, folder115, origin115) != nil {
+				return errors.New("115 Open device authorization requires local-account HTTPS and no client-secret file")
+			}
+		case "", "callback":
+			invalid := errors.New("115 Open callback requires a registered HTTPS callback and private client secret")
+			if secret115 == "" || !outsideMCPManagementData(secret115, dataPath) {
+				return invalid
+			}
+			key, err := privateRegionalSecret(secret115)
+			if err != nil || h.ConfigureRegionalOfficial115(id115, key, folder115, origin115) != nil {
+				return invalid
+			}
+		default:
+			return errors.New("115 Open authorization mode must be device or callback")
+		}
+	}
+	keysAlipan := []string{"CLIENT_ID", "CLIENT_SECRET_FILE", "ACCOUNT", "DRIVE", "FOLDER", "DOWNLOAD_ORIGIN"}
+	configAlipan := make([]string, len(keysAlipan))
+	activeAlipan := false
+	for i, k := range keysAlipan {
+		configAlipan[i] = os.Getenv("HAPPY_ALIPAN_OPEN_" + k)
+		activeAlipan = activeAlipan || configAlipan[i] != ""
+	}
+	if activeAlipan {
+		rejected := errors.New("Alipan Open read requires a registered HTTPS callback, private app secret, fixed account/drive/folder and download origin")
+		for _, v := range configAlipan {
+			if v == "" {
+				return rejected
+			}
+		}
+		if !outsideMCPManagementData(configAlipan[1], dataPath) {
+			return rejected
+		}
+		secret, err := privateRegionalSecret(configAlipan[1])
+		if err != nil || h.ConfigureRegionalOfficialAlipan(configAlipan[0], secret, configAlipan[2], configAlipan[3], configAlipan[4], configAlipan[5]) != nil {
+			return rejected
 		}
 	}
 	composeBinding := os.Getenv("HAPPY_GOOGLE_DRIVE_COMPOSE_UPLOAD_BINDING")

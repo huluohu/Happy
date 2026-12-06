@@ -2,6 +2,7 @@ package stunwire
 
 import (
 	"context"
+	"net"
 	"net/netip"
 	"time"
 )
@@ -18,6 +19,7 @@ type UDPMonitorSample struct {
 }
 
 type UDPMonitorResult struct {
+	Local          string             `json:"local,omitempty"`
 	Samples        []UDPMonitorSample `json:"samples"`
 	Observed       int                `json:"observed"`
 	TimedOut       int                `json:"timedOut"`
@@ -29,6 +31,10 @@ type UDPMonitorResult struct {
 // transaction with one datagram and a two-second response deadline. The
 // returned observations describe only what the selected peer reported.
 func MonitorUDP(ctx context.Context, scope, server string, count int, interval time.Duration) (UDPMonitorResult, error) {
+	return MonitorUDPFrom(ctx, scope, server, "", count, interval)
+}
+
+func MonitorUDPFrom(ctx context.Context, scope, server, source string, count int, interval time.Duration) (UDPMonitorResult, error) {
 	endpoint, err := diagnosticEndpoint(scope, server)
 	if err != nil || ctx == nil || count < 2 || count > 6 ||
 		interval < 2*time.Second || interval > 30*time.Second || interval%time.Second != 0 {
@@ -37,7 +43,11 @@ func MonitorUDP(ctx context.Context, scope, server string, count int, interval t
 	if ctx.Err() != nil {
 		return UDPMonitorResult{}, contextError(ctx)
 	}
-	c, err := dialUDP(endpoint, nil)
+	src, err := diagnosticSource(scope, endpoint, source)
+	if err != nil {
+		return UDPMonitorResult{}, err
+	}
+	c, err := dialUDP(endpoint, diagnosticUDPLocal(src))
 	if err != nil {
 		return UDPMonitorResult{}, err
 	}
@@ -45,6 +55,9 @@ func MonitorUDP(ctx context.Context, scope, server string, count int, interval t
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	out := UDPMonitorResult{Samples: make([]UDPMonitorSample, 0, count)}
+	if src.IsValid() {
+		out.Local = canonicalLocal(c.LocalAddr().(*net.UDPAddr).AddrPort()).String()
+	}
 	var last netip.AddrPort
 	for i := 1; i <= count; i++ {
 		if ctx.Err() != nil {

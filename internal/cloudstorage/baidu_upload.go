@@ -33,8 +33,10 @@ type baiduUploadFence interface {
 	reserveBaidu(app, folder, name, digest string, size int) error
 }
 type baiduBrowserUpload struct {
-	app   string
-	fence baiduUploadFence
+	app         string
+	fence       baiduUploadFence
+	manualOnly  bool
+	currentData func() bool
 }
 type baiduUploadReview struct {
 	ticket       [32]byte
@@ -72,7 +74,34 @@ func NewBaiduDirectoryUploadBrowser(id, secret, callback, folder, journal, journ
 	if e != nil {
 		return nil, e
 	}
-	c.baiduUpload = &baiduBrowserUpload{id, f}
+	c.baiduUpload = &baiduBrowserUpload{app: id, fence: f}
+	return c, nil
+}
+
+// NewBaiduRelayedManualUploadBrowser enables only explicit add-only uploads.
+func NewBaiduRelayedManualUploadBrowser(id, secret, callback, folder, relay, journal, journalIdentity, fingerprint string, currentData func() bool, audited ...http.RoundTripper) (*BrowserConnection, error) {
+	return newBaiduRelayedUploadBrowser(id, secret, callback, folder, relay, journal, journalIdentity, fingerprint, currentData, false, audited...)
+}
+
+// NewBaiduRelayedSyncBrowser is an explicit additional opt-in. All relayed
+// uploads remain add-only, including individual uploads in the sync profile.
+func NewBaiduRelayedSyncBrowser(id, secret, callback, folder, relay, journal, journalIdentity, fingerprint string, currentData func() bool, audited ...http.RoundTripper) (*BrowserConnection, error) {
+	return newBaiduRelayedUploadBrowser(id, secret, callback, folder, relay, journal, journalIdentity, fingerprint, currentData, true, audited...)
+}
+
+func newBaiduRelayedUploadBrowser(id, secret, callback, folder, relay, journal, journalIdentity, fingerprint string, currentData func() bool, sync bool, audited ...http.RoundTripper) (*BrowserConnection, error) {
+	if currentData == nil || !currentData() {
+		return nil, ErrScope
+	}
+	c, err := NewBaiduRelayedDirectoryBrowser(id, secret, callback, folder, relay, audited...)
+	if err != nil {
+		return nil, err
+	}
+	f, err := openBaiduUploadFence(journal, journalIdentity, fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	c.baiduUpload = &baiduBrowserUpload{app: id, fence: f, manualOnly: !sync, currentData: currentData}
 	return c, nil
 }
 
@@ -143,7 +172,7 @@ func (c *BrowserConnection) CommitBaiduUpload(ctx context.Context, owner, key st
 		}
 		return BaiduUploadReceipt{}, e
 	}
-	result, e := reader.sendBaiduUpload(holder, review.name, data, review.digest, false, func(ctx context.Context) error {
+	result, e := reader.sendBaiduUpload(holder, review.name, data, review.digest, c.baiduUpload.currentData != nil, func(ctx context.Context) error {
 		if !c.baiduUploadReady() {
 			return ErrScope
 		}

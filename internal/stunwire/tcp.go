@@ -24,6 +24,10 @@ func ProbeTCPGuarded(parent context.Context, server string, timeout time.Duratio
 }
 
 func probeTCP(parent context.Context, endpoint netip.AddrPort, timeout time.Duration, guard SendGuard) (Observation, error) {
+	return probeTCPFrom(parent, endpoint, timeout, guard, nil)
+}
+
+func probeTCPFrom(parent context.Context, endpoint netip.AddrPort, timeout time.Duration, guard SendGuard, local *net.TCPAddr) (Observation, error) {
 	if parent.Err() != nil {
 		return Observation{}, contextError(parent)
 	}
@@ -45,6 +49,9 @@ func probeTCP(parent context.Context, endpoint netip.AddrPort, timeout time.Dura
 	}
 	start := time.Now()
 	var dial net.Dialer
+	if local != nil {
+		dial.LocalAddr = local
+	}
 	if guard != nil {
 		if err := guard(func() error { return ctx.Err() }); err != nil {
 			if ctx.Err() != nil {
@@ -112,5 +119,5 @@ func probeTCP(parent context.Context, endpoint netip.AddrPort, timeout time.Dura
 	if ctx.Err() != nil || !time.Now().Before(deadline) {
 		return Observation{}, failIO(nil)
 	}
-	return Observation{Mapped: packet.Mapped, Fingerprint: packet.Fingerprint, Attempts: 1, ElapsedMS: time.Since(start).Milliseconds()}, nil
+	return Observation{Mapped: packet.Mapped, Local: canonicalLocal(conn.LocalAddr().(*net.TCPAddr).AddrPort()), Fingerprint: packet.Fingerprint, Attempts: 1, ElapsedMS: time.Since(start).Milliseconds()}, nil
 }

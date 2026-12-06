@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -235,7 +236,18 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				problem(w, 404, "cloud_storage_unavailable")
 				return
 			}
-			source, e = b.BindBaiduScheduledUpload(p.Session, in.SourceFolder)
+			var bound *cloudstorage.BaiduScheduledSource
+			bound, e = b.BindBaiduScheduledUpload(p.Session, in.SourceFolder)
+			if e == nil {
+				source, e = bound.WithWriteAccount(r.Context())
+			}
+		} else if provider == cloudstorage.Official115Provider {
+			c, ok := s.regionalStorage[provider].(*cloudstorage.BrowserConnection)
+			if !ok {
+				problem(w, 404, "cloud_storage_unavailable")
+				return
+			}
+			source, e = c.BindOfficial115ScheduledRead(p.Session, in.SourceFolder)
 		} else if provider == "baidu" {
 			b, ok := s.regionalStorage["baidu"].(scheduledBaiduBinder)
 			if !ok {
@@ -423,6 +435,10 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) 
 			set("alipan-scope-stopped", false, nil, nil)
 			return
 		}
+		if j.provider == alipanPairSchedule && errors.Is(e, cloudstorage.ErrAlipanPairUploadUnknown) {
+			set("alipan-upload-unknown", false, nil, &result)
+			return
+		}
 		if errors.Is(e, cloudstorage.ErrQuarkScheduleRoster) {
 			set("check-remote-roster", false, nil, nil)
 			return
@@ -435,7 +451,8 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) 
 			set("check-prior", false, nil, &result)
 			return
 		}
-		if errors.Is(e, cloudstorage.ErrBaiduRosterChanged) {
+		if errors.Is(e, cloudstorage.ErrBaiduRosterChanged) ||
+			(j.provider == cloudstorage.Official115Provider && (errors.Is(e, cloudstorage.ErrIncomplete) || errors.Is(e, cloudstorage.ErrProvider))) {
 			set("check-remote-roster", false, nil, &result)
 			return
 		}
@@ -522,7 +539,7 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			return out, cloudstorage.ErrScope
 		}
 		active := func() bool { return ctx.Err() == nil && s.storageScheduleAuthority(j.owner) }
-		work, e := s.buildBaiduPairWork(ctx, j.owner, cloudBatchTarget{Parent: j.target.Parent}, &baiduPairFolderBinding{j.localName, j.localParent}, active)
+		work, e := s.buildBaiduPairWork(ctx, j.owner, cloudBatchTarget{Parent: j.target.Parent}, &baiduPairFolderBinding{name: j.localName, parent: j.localParent}, active)
 		if e != nil {
 			return out, e
 		}
@@ -542,13 +559,13 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			return out, cloudstorage.ErrScope
 		}
 		active := func() bool { return ctx.Err() == nil && s.storageScheduleAuthority(j.owner) }
-		work, e := s.buildBaiduPairWork(ctx, j.owner, cloudBatchTarget{Parent: j.target.Parent}, &baiduPairFolderBinding{j.localName, j.localParent}, active)
+		work, e := s.buildBaiduPairWork(ctx, j.owner, cloudBatchTarget{Parent: j.target.Parent}, &baiduPairFolderBinding{name: j.localName, parent: j.localParent, waitForLocalAdmission: j.provider == alipanPairSchedule}, active)
 		if e != nil {
 			return out, e
 		}
 		result, e := bound.RunPair(ctx, work)
 		out.Uploaded, out.Imported, out.Kept = result.Uploaded, result.Imported, result.Kept
-		if j.provider == quarkPairSchedule {
+		if j.provider == quarkPairSchedule || (j.provider == alipanPairSchedule && result.Stopped) {
 			for _, step := range result.Steps {
 				out.PairRows = append(out.PairRows, storageSchedulePairRow{step.Name, step.Direction, step.State})
 			}
@@ -636,6 +653,15 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 	}
 	if len(files) == 0 {
 		return out, nil
+	}
+	if j.provider == cloudstorage.Official115Provider {
+		confirmed, e := readSource.List(guarded)
+		if e != nil {
+			return out, e
+		}
+		if !slices.Equal(rows, confirmed) {
+			return out, cloudstorage.ErrIncomplete
+		}
 	}
 	if !current() {
 		return out, cloudstorage.ErrScope

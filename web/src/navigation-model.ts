@@ -207,7 +207,7 @@ export const destinations: {
     group: "network",
     icon: "link",
     label: "navFrp",
-    status: "unimplemented",
+    status: "partial",
   },
   {
     id: "smb",

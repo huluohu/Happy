@@ -7,7 +7,7 @@
   try {
     const provider = location.pathname.split("/")[3];
     const phase = provider === "dropbox" && location.pathname.split("/")[4] === "write" ? "write/" : "";
-    if (!["google", "baidu", "dropbox", "115-reference", "alipan-reference"].includes(provider)) throw Error();
+    if (!["google", "baidu", "dropbox", "115-reference", "115-open", "alipan-reference", "alipan-open"].includes(provider)) throw Error();
     for (const key of query.keys()) {
       if (!["state", "code", "scope", "authuser", "prompt", "error", "error_description", "iss"].includes(key) ||
           query.getAll(key).length !== 1) throw Error();

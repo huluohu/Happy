@@ -1,0 +1,273 @@
+package server
+
+import (
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const alipanOpenAPIHost = "openapi.alipan.com"
+const alipanOpenBodyHost = "files-alipan.example"
+const alipanOpenFile = "alipan-open.txt"
+const alipanOpenBody = "owned alipan personal exact bytes"
+const alipanOpenFolder = "owned-folder"
+const alipanOpenDrive = "owned-drive"
+const alipanOpenAccount = "owned-account"
+
+type alipanOpenTransport struct {
+	dst       string
+	transport http.RoundTripper
+}
+
+func (a alipanOpenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host != alipanOpenAPIHost && r.URL.Host != alipanOpenBodyHost {
+		return nil, fmt.Errorf("not an owned Alipan origin")
+	}
+	out := r.Clone(r.Context())
+	out.Host = r.URL.Host
+	out.URL.Host = a.dst
+	return a.transport.RoundTrip(out)
+}
+
+type ownedAlipanOpen struct {
+	calls, bytes, exchanges                                                            atomic.Int32
+	wrongAccount, wrongScope, badPage, badBody, badOrigin, missingHash, movedAfterBody atomic.Bool
+	mu                                                                                 sync.Mutex
+	challenges                                                                         map[string]string
+	callback                                                                           string
+}
+
+func (f *ownedAlipanOpen) consent(t *testing.T, r *http.Request, w http.ResponseWriter) {
+	q := r.URL.Query()
+	if q.Get("redirect_uri") != f.callback || q.Get("scope") != "user:base,file:all:read" || q.Get("client_id") != "owned-alipan" ||
+		q.Get("response_type") != "code" || len(q.Get("state")) != 43 || len(q.Get("code_challenge")) != 43 || q.Get("code_challenge_method") != "S256" || len(q) != 7 {
+		t.Error("bad Alipan consent wire")
+		w.WriteHeader(400)
+		return
+	}
+	code := "owned-" + q.Get("state")[:12]
+	f.mu.Lock()
+	f.challenges[code] = q.Get("code_challenge")
+	f.mu.Unlock()
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	params := url.Values{"state": {q.Get("state")}, "code": {code}}
+	fmt.Fprintf(w, `<!doctype html><a id="owned-alipan-open-approve" href="%s">Approve isolated personal drive</a>`, html.EscapeString(f.callback+"?"+params.Encode()))
+}
+func configureOwnedAlipanOpen(t *testing.T, s *Server) *ownedAlipanOpen {
+	t.Helper()
+	f := &ownedAlipanOpen{challenges: map[string]string{}, callback: s.origin + "/api/cloud-storage/alipan-open/oauth/callback"}
+	hash := fmt.Sprintf("%x", sha1.Sum([]byte(alipanOpenBody)))
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.calls.Add(1)
+		response := func(v any) { w.Header().Set("Content-Type", "application/json"); _ = json.NewEncoder(w).Encode(v) }
+		fail := func() { t.Errorf("unexpected owned Alipan request %s %s", r.Method, r.URL.Path); w.WriteHeader(400) }
+		if r.Header.Get("Cookie") != "" {
+			fail()
+			return
+		}
+		if r.Host == alipanOpenBodyHost {
+			if r.Method != "GET" || r.URL.Path != "/exact" || r.URL.Query().Get("signature") != "owned" || r.Header.Get("Authorization") != "" || r.Header.Get("Referer") != "" || r.Header.Get("Accept-Encoding") != "identity" {
+				fail()
+				return
+			}
+			f.bytes.Add(1)
+			body := alipanOpenBody
+			if f.badBody.Load() {
+				body = "!" + body[1:]
+			}
+			if f.movedAfterBody.Load() {
+				f.badPage.Store(true)
+			}
+			io.WriteString(w, body)
+			return
+		}
+		if r.Host != alipanOpenAPIHost {
+			fail()
+			return
+		}
+		var in map[string]any
+		if r.ContentLength > 0 && json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&in) != nil {
+			fail()
+			return
+		}
+		if r.URL.Path == "/oauth/access_token" {
+			code, _ := in["code"].(string)
+			verifier, _ := in["code_verifier"].(string)
+			sum := sha256.Sum256([]byte(verifier))
+			f.mu.Lock()
+			challenge := f.challenges[code]
+			delete(f.challenges, code)
+			f.mu.Unlock()
+			if r.Method != "POST" || len(in) != 5 || in["client_id"] != "owned-alipan" || in["client_secret"] != "owned-alipan-secret" || in["grant_type"] != "authorization_code" ||
+				r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Authorization") != "" || challenge == "" || base64.RawURLEncoding.EncodeToString(sum[:]) != challenge {
+				fail()
+				return
+			}
+			f.exchanges.Add(1)
+			response(map[string]any{"token_type": "Bearer", "access_token": "owned-alipan-token", "expires_in": 7200, "refresh_token": "must-not-retain"})
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer owned-alipan-token" {
+			fail()
+			return
+		}
+		account := alipanOpenAccount
+		if f.wrongAccount.Load() {
+			account = "other-account"
+		}
+		file := func() map[string]any {
+			parent := alipanOpenFolder
+			if f.badPage.Load() {
+				parent = "other-folder"
+			}
+			h := hash
+			if f.missingHash.Load() {
+				h = ""
+			}
+			return map[string]any{"drive_id": alipanOpenDrive, "file_id": "owned-file", "parent_file_id": parent, "type": "file", "name": alipanOpenFile, "size": len(alipanOpenBody), "content_hash": h, "updated_at": "2026-12-06T00:00:00.000Z"}
+		}
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/oauth/users/scopes":
+			scopes := []map[string]string{{"scope": "user:base"}, {"scope": "file:all:read"}}
+			if f.wrongScope.Load() {
+				scopes = append(scopes, map[string]string{"scope": "file:all:write"})
+			}
+			response(map[string]any{"id": account, "scopes": scopes})
+		case r.Method == "POST" && r.URL.Path == "/adrive/v1.0/user/getDriveInfo":
+			response(map[string]any{"user_id": account, "default_drive_id": alipanOpenDrive})
+		case r.Method == "POST" && r.URL.Path == "/adrive/v1.0/openFile/list":
+			if in["drive_id"] != alipanOpenDrive || in["parent_file_id"] != alipanOpenFolder {
+				fail()
+				return
+			}
+			switch in["marker"] {
+			case nil:
+				response(map[string]any{"items": []any{map[string]any{"drive_id": alipanOpenDrive, "file_id": "owned-child", "parent_file_id": alipanOpenFolder, "type": "folder", "name": "second-page-anchor"}}, "next_marker": "owned-next"})
+			case "owned-next":
+				response(map[string]any{"items": []any{file()}, "next_marker": ""})
+			default:
+				fail()
+			}
+		case r.Method == "POST" && r.URL.Path == "/adrive/v1.0/openFile/get":
+			if in["drive_id"] != alipanOpenDrive {
+				fail()
+				return
+			}
+			switch in["file_id"] {
+			case alipanOpenFolder:
+				response(map[string]any{"drive_id": alipanOpenDrive, "file_id": alipanOpenFolder, "parent_file_id": "root", "type": "folder", "name": "approved"})
+			case "owned-file":
+				response(file())
+			default:
+				fail()
+			}
+		case r.Method == "POST" && r.URL.Path == "/adrive/v1.0/openFile/getDownloadUrl":
+			if in["drive_id"] != alipanOpenDrive || in["file_id"] != "owned-file" || in["expire_sec"] != float64(120) {
+				fail()
+				return
+			}
+			host := alipanOpenBodyHost
+			if f.badOrigin.Load() {
+				host = "foreign.invalid"
+			}
+			response(map[string]any{"url": "https://" + host + "/exact?signature=owned", "expiration": time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339Nano), "method": "GET"})
+		default:
+			fail()
+		}
+	}))
+	t.Cleanup(peer.Close)
+	dst, _ := url.Parse(peer.URL)
+	if err := s.ConfigureRegionalOfficialAlipan("owned-alipan", "owned-alipan-secret", alipanOpenAccount, alipanOpenDrive, alipanOpenFolder, "https://"+alipanOpenBodyHost, alipanOpenTransport{dst.Host, peer.Client().Transport}); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func runOwnedAlipanOpen(t *testing.T, f *ownedAlipanOpen, dir string, js func(string) any, wait func(string, func() bool)) {
+	t.Helper()
+	click := func(label string) {
+		q := fmt.Sprintf(`[...document.querySelectorAll("#provider-alipan-open button")].find(x=>x.textContent===%q)`, label)
+		wait(label, func() bool { return js(`!!(`+q+`)`) == true })
+		js(`(` + q + `).click()`)
+	}
+	approve := func() {
+		click("前往官方授权")
+		wait("owned Alipan authorization page", func() bool { return js(`!!document.querySelector("#owned-alipan-open-approve")`) == true })
+		js(`document.querySelector("#owned-alipan-open-approve").click()`)
+	}
+	approve()
+	click("浏览目录")
+	wait("two complete Alipan pages", func() bool {
+		return js(`(()=>{const p=document.querySelector("#provider-alipan-open");return p.innerText.includes("alipan-open.txt")&&p.innerText.includes("second-page-anchor")})()`) == true
+	})
+	if f.exchanges.Load() != 1 {
+		t.Fatal("Alipan authorization code exchanged more than once")
+	}
+	route := func(name, body string) any {
+		return js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();const args=` + body + `;const headers={"X-Happy-Session":sessionStamp};if(args)headers["Content-Type"]="application/json";return (await fetch("/api/cloud-storage/alipan-open/` + name + `",args?{method:"POST",headers,body:JSON.stringify(args)}:{headers})).status})()`)
+	}
+	for _, flag := range []*atomic.Bool{&f.wrongAccount, &f.wrongScope, &f.badPage, &f.badOrigin, &f.missingHash, &f.badBody, &f.movedAfterBody} {
+		flag.Store(true)
+		start := f.bytes.Load()
+		if got := route("download", `{id:"owned-file"}`); got != float64(409) {
+			t.Fatal("invalid Alipan bytes escaped", got)
+		}
+		want := int32(0)
+		if flag == &f.badBody || flag == &f.movedAfterBody {
+			want = 1
+		}
+		if f.bytes.Load() != start+want {
+			t.Fatal("Alipan contacted an unauthorized or unverified bytes source")
+		}
+		flag.Store(false)
+		f.badPage.Store(false)
+	}
+	if got := route("download", `{id:"foreign-file"}`); got != float64(409) {
+		t.Fatal("out-of-scope file accepted", got)
+	}
+	js(`document.querySelector('[data-action="alipan-open-download"]').click()`)
+	wait("real browser reads exact bytes", func() bool {
+		b, e := os.ReadFile(filepath.Join(dir, alipanOpenFile))
+		return e == nil && string(b) == alipanOpenBody
+	})
+	for attempt := 0; attempt < 2; attempt++ {
+		before := f.bytes.Load()
+		js(`document.querySelector('[data-action="alipan-open-import-choose"]').click()`)
+		click("确认存入此文件夹")
+		if attempt == 0 {
+			wait("exact local Alipan import", func() bool {
+				m, _ := js(ownedBaiduScheduleSnapshotJS("root")).(map[string]any)
+				return m[alipanOpenFile] == alipanOpenBody
+			})
+		} else {
+			time.Sleep(350 * time.Millisecond)
+			if f.bytes.Load() != before {
+				t.Fatal("same-name import contacted provider")
+			}
+		}
+	}
+	for _, r := range []string{"write/preview", "pair/preview", "schedule/status"} {
+		if code := route(r, `{}`); code != float64(404) {
+			t.Fatal("out-of-scope mutation route", r, code)
+		}
+	}
+	click("断开连接")
+	start := f.calls.Load()
+	if got := route("download", `{id:"owned-file"}`); got != float64(409) || f.calls.Load() != start {
+		t.Fatal("disconnected Alipan contacted provider", got)
+	}
+	t.Log("official Alipan UI via actual Chromium and owned HTTPS: account/scope/pagination, exact download and import, duplicate denied, no provider requests after disconnect")
+}

@@ -11,6 +11,14 @@
 
 经管理界面登录并由选定的测试账号完成二维码确认后，才能选择文件预览和确认。两向补齐须另外选目录并确认，只新增缺件，不覆盖或删除；原目录、盘和当前账号在各次操作前后核验。独立文件和分片服务不收到管理 Cookie 或网盘访问令牌。结果不明的上传保留记录，重启后核对原文件而非重投，备份副本不重新授予写权限。重新授权不会自动运行旧任务。
 
+### 提交前核对分片
+
+全部分片通过独立上传来源接收后，Happy 用原 `drive_id`、`file_id`、`upload_id` 向隔离 API 分页查询 `listUploadedParts`。每个分片的编号、长度和 ETag 必须与本次 PUT 的回执一一匹配，最后一页明确结束后才发送完成请求。ETag 不是文件内容校验；完成后仍按原文件 ID 下载，对照本地 SHA-256。回执错配、缺页或查询异常时，保留“结果不明”，不提交、不重传；核对只读原文件，不由分片清单重新启用写入。
+
+现有自建测试服务若没有实现这个查询，升级后不会继续提交分片。更新自建服务的测试接口，不要清除原上传日志。复验：`scripts/interop/alipan/owned-part-roster.sh /absolute/path/to/chromium`。
+
+定时双向补齐遇到结果不明的上传会停止，回执列明本轮已核对、不明与未执行的文件，保留之前轮次的累计数量。若要核对，回到原配对目录使用“核对阿里云盘上传结果”；自动任务不代替核对或重传。使用 `scripts/interop/alipan/owned-pair-receipt.sh /absolute/path/to/chromium` 复验停轮、分项回执和已成功文件保留。
+
 隔离复验：`scripts/interop/alipan/owned-write-profile.sh /absolute/path/to/chromium`。原生进程验证：`go test ./cmd/happy -run TestAlipanNativeProfilesActualProcess -count=1`。这只证明 Happy 的隔离流程，未证明正式阿里云盘的创建、分片和发布合同，也未使用真实账号。
 
 ## 升级和独立冷恢复

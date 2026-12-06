@@ -24,7 +24,7 @@ func serveRegionalStorageAsset(w http.ResponseWriter, r *http.Request, name stri
 		file, typ = name, "text/javascript; charset=utf-8"
 	case "workspace.css":
 		file, typ = name, "text/css; charset=utf-8"
-	case "115-reference/oauth/callback", "alipan-reference/oauth/callback", "google/oauth/callback", "baidu/oauth/callback", "dropbox/oauth/callback", "dropbox/write/oauth/callback":
+	case "115-open/oauth/callback", "115-reference/oauth/callback", "alipan-reference/oauth/callback", "alipan-open/oauth/callback", "google/oauth/callback", "baidu/oauth/callback", "dropbox/oauth/callback", "dropbox/write/oauth/callback":
 		file, typ = "callback.html", "text/html; charset=utf-8"
 	default:
 		problem(w, 404, "not_found")
@@ -35,6 +35,9 @@ func serveRegionalStorageAsset(w http.ResponseWriter, r *http.Request, name stri
 		return
 	}
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	if file == "workspace.html" {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	}
 	if file == "picker.html" {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' https://apis.google.com; style-src 'self'; connect-src 'self' https://apis.google.com https://www.googleapis.com https://content.googleapis.com; frame-src https://docs.google.com https://accounts.google.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		w.Header().Set("Referrer-Policy", "strict-origin")

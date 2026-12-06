@@ -21,10 +21,11 @@ func baiduScheduledAllowed(ctx context.Context) bool {
 // Only the explicit directory-grant mode can arm an unattended import.
 // The mode used for broad, remote browser consent is deliberately ineligible.
 type BaiduScheduledSource struct {
-	c       *BrowserConnection
-	lease   *browserLease
-	folder  string
-	expires time.Time
+	c            *BrowserConnection
+	lease        *browserLease
+	folder       string
+	expires      time.Time
+	writeAccount string // pinned only for a relayed, explicitly started write schedule
 }
 
 func (c *BrowserConnection) BindBaiduScheduledSource(session, folder string) (*BaiduScheduledSource, error) {
@@ -35,13 +36,16 @@ func (c *BrowserConnection) BindBaiduScheduledSource(session, folder string) (*B
 	if c.provider != "baidu" || c.openDirectory == nil || folder == "" || folder != c.folder || !l.owned(session) || l.reader == nil {
 		return nil, ErrScope
 	}
-	return &BaiduScheduledSource{c, l, folder, l.expires}, nil
+	return &BaiduScheduledSource{c: c, lease: l, folder: folder, expires: l.expires}, nil
 }
 
 func (s *BaiduScheduledSource) Context() context.Context { return s.lease.ctx }
 func (s *BaiduScheduledSource) Deadline() time.Time      { return s.expires }
 func (s *BaiduScheduledSource) Name() string             { return s.folder }
 func (s *BaiduScheduledSource) Active() bool {
+	if s.writeAccount != "" && !s.c.baiduBatchWritable() {
+		return false
+	}
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
 	s.c.prune(s.c.clock())

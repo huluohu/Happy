@@ -53,7 +53,7 @@ def fixture(server, family, protocol, case):
     return f"[{peer[0]}]:{peer[1]}" if family == socket.AF_INET6 else f"{peer[0]}:{peer[1]}"
 
 
-def exchange(binary, folder, family, protocol, case, ip, scope):
+def exchange(binary, folder, family, protocol, case, ip, scope, pin=False):
     sock_type = socket.SOCK_STREAM if protocol == "tcp" else socket.SOCK_DGRAM
     with socket.socket(family, sock_type) as server, ThreadPoolExecutor(max_workers=1) as pool:
         server.bind((ip, 0))
@@ -64,6 +64,8 @@ def exchange(binary, folder, family, protocol, case, ip, scope):
         endpoint = f"[{ip}]:{port}" if family == socket.AF_INET6 else f"{ip}:{port}"
         peer = pool.submit(fixture, server, family, protocol, case)
         cmd = [binary, "stun-diagnose", f"--scope={scope}", f"--transport={protocol}", f"--server={endpoint}"]
+        if pin:
+            cmd.append(f"--source={ip}")
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=4, cwd=folder)
         target = peer.result(timeout=4)
         if case == "good":
@@ -71,6 +73,7 @@ def exchange(binary, folder, family, protocol, case, ip, scope):
             observed = json.loads(result.stdout)
             assert observed["mapped"] == target and observed["attempts"] == 1 and observed["fingerprint"] is True
             assert observed["transport"] == protocol and observed["scope"] == scope
+            assert (observed.get("local") == target) if pin else ("local" not in observed)
         else:
             expected = {"redirect": "stun_redirect_unsupported", "bad-fingerprint": "stun_protocol", "stall": "stun_timeout"}[case]
             assert result.returncode != 0 and not result.stdout and expected in result.stderr, result
@@ -138,6 +141,7 @@ def main():
         for family, ip in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
             for protocol in ("udp", "tcp"):
                 exchange(binary, folder, family, protocol, "good", ip, "loopback")
+                exchange(binary, folder, family, protocol, "good", ip, "loopback", pin=True)
         for protocol in ("udp", "tcp"):
             for case in ("redirect", "bad-fingerprint"):
                 exchange(binary, folder, socket.AF_INET, protocol, case, "127.0.0.1", "loopback")
@@ -146,7 +150,9 @@ def main():
                 ["--scope=public", "--transport=tcp", "--server=127.0.0.1:3478"],
                 ["--scope=private", "--transport=udp", "--server=169.254.169.254:3478"],
                 ["--scope=public", "--transport=tcp", "--server=example.invalid:3478"],
-                ["--scope=loopback", "--transport=udp", "--transport=tcp"]):
+                ["--scope=loopback", "--transport=udp", "--transport=tcp"],
+                ["--scope=loopback", "--transport=udp", "--server=127.0.0.1:3478", "--source=::1"],
+                ["--scope=loopback", "--transport=tcp", "--server=127.0.0.1:3478", "--source=10.0.0.3"]):
             r = subprocess.run([binary, "stun-diagnose", *tail], capture_output=True, text=True, timeout=3, cwd=folder)
             assert r.returncode and not r.stdout and ("stun_invalid" in r.stderr or "stun_diagnose_usage" in r.stderr), r
         monitor_exchange(binary, folder, socket.AF_INET, "127.0.0.1", changed=True)

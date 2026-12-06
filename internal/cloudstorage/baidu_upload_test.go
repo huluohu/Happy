@@ -32,7 +32,7 @@ func TestBaiduUploadIntentBytesAndRestartFence(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	c := &BrowserConnection{provider: "baidu", clock: time.Now, baiduUpload: &baiduBrowserUpload{"approved-app", f}}
+	c := &BrowserConnection{provider: "baidu", clock: time.Now, baiduUpload: &baiduBrowserUpload{app: "approved-app", fence: f}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c.lease = &browserLease{owner: "owner", ctx: ctx, cancel: cancel, reader: &BaiduApprovedCatalog{folder: "/approved"}, expires: time.Now().Add(time.Minute)}

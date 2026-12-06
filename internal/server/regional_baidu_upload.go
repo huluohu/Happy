@@ -11,12 +11,37 @@ import (
 )
 
 func (s *Server) ConfigureRegionalBaiduUpload(id, secret, folder, callback, journal, journalIdentity, fingerprint string, tr ...http.RoundTripper) error {
+	return s.configureBaiduUpload(id, secret, folder, callback, "", journal, journalIdentity, fingerprint, nil, false, tr...)
+}
+
+func (s *Server) ConfigureRegionalBaiduRelayedManualUpload(id, secret, folder, callback, relay, journal, journalIdentity, fingerprint string, currentData func() bool, tr ...http.RoundTripper) error {
+	if relay == "" || currentData == nil {
+		return cloudstorage.ErrInvalid
+	}
+	return s.configureBaiduUpload(id, secret, folder, callback, relay, journal, journalIdentity, fingerprint, currentData, false, tr...)
+}
+
+func (s *Server) ConfigureRegionalBaiduRelayedSync(id, secret, folder, callback, relay, journal, journalIdentity, fingerprint string, currentData func() bool, tr ...http.RoundTripper) error {
+	if relay == "" || currentData == nil {
+		return cloudstorage.ErrInvalid
+	}
+	return s.configureBaiduUpload(id, secret, folder, callback, relay, journal, journalIdentity, fingerprint, currentData, true, tr...)
+}
+
+func (s *Server) configureBaiduUpload(id, secret, folder, callback, relay, journal, journalIdentity, fingerprint string, currentData func() bool, sync bool, tr ...http.RoundTripper) error {
 	u, e := url.Parse(s.origin)
 	cb, ce := url.Parse(callback)
 	if e != nil || ce != nil || !s.requireTLS || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") || u.Port() == cb.Port() || s.gateway.AuthenticationMode() != "local-account" {
 		return cloudstorage.ErrInvalid
 	}
-	c, e := cloudstorage.NewBaiduDirectoryUploadBrowser(id, secret, callback, folder, journal, journalIdentity, fingerprint, tr...)
+	var c *cloudstorage.BrowserConnection
+	if relay == "" {
+		c, e = cloudstorage.NewBaiduDirectoryUploadBrowser(id, secret, callback, folder, journal, journalIdentity, fingerprint, tr...)
+	} else if sync {
+		c, e = cloudstorage.NewBaiduRelayedSyncBrowser(id, secret, callback, folder, relay, journal, journalIdentity, fingerprint, currentData, tr...)
+	} else {
+		c, e = cloudstorage.NewBaiduRelayedManualUploadBrowser(id, secret, callback, folder, relay, journal, journalIdentity, fingerprint, currentData, tr...)
+	}
 	if e != nil {
 		return e
 	}

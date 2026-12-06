@@ -14,6 +14,7 @@ type Config struct {
 }
 type Observation struct {
 	Mapped      netip.AddrPort
+	Local       netip.AddrPort
 	Fingerprint bool
 	Attempts    int
 	ElapsedMS   int64
@@ -195,8 +196,13 @@ func exchangeUDP(ctx context.Context, c *net.UDPConn, attempts int, guard SendGu
 			return Observation{}, problem("stun_timeout")
 		}
 		out.Mapped = packet.Mapped
+		out.Local = canonicalLocal(c.LocalAddr().(*net.UDPAddr).AddrPort())
 		out.Fingerprint = packet.Fingerprint
 		out.ElapsedMS = time.Since(start).Milliseconds()
 		return out, nil
 	}
+}
+
+func canonicalLocal(addr netip.AddrPort) netip.AddrPort {
+	return netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())
 }

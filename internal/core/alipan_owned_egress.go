@@ -57,7 +57,7 @@ func (p alipanOwnedEgress) RoundTrip(r *http.Request) (*http.Response, error) {
 			needBearer, allowed = true, r.Method == http.MethodGet
 		case "/adrive/v1.0/user/getDriveInfo", "/adrive/v1.0/openFile/list", "/adrive/v1.0/openFile/get", "/adrive/v1.0/openFile/getDownloadUrl":
 			needBearer, allowed = true, r.Method == http.MethodPost
-		case "/adrive/v1.0/openFile/create", "/adrive/v1.0/openFile/complete":
+		case "/adrive/v1.0/openFile/create", "/adrive/v1.0/openFile/complete", "/adrive/v1.0/openFile/listUploadedParts":
 			needBearer, allowed = true, p.upload != "" && r.Method == http.MethodPost
 		default:
 			allowed = r.Method == http.MethodGet && alipanOwnedQRStatusPath.MatchString(u.Path)

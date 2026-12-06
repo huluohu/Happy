@@ -18,7 +18,7 @@ const stunDiagnoseCommand = "stun-diagnose"
 var errSTUNDiagnoseUsage = errors.New("stun_diagnose_usage")
 
 func runSTUNDiagnose(ctx context.Context, args []string, stdout io.Writer) error {
-	if len(args) != 3 && len(args) != 5 || ctx == nil || stdout == nil {
+	if len(args) < 3 || len(args) > 6 || ctx == nil || stdout == nil {
 		return errSTUNDiagnoseUsage
 	}
 	values := make(map[string]string, len(args))
@@ -28,13 +28,16 @@ func runSTUNDiagnose(ctx context.Context, args []string, stdout io.Writer) error
 			return errSTUNDiagnoseUsage
 		}
 		switch key {
-		case "--scope", "--transport", "--server", "--count", "--interval":
+		case "--scope", "--transport", "--server", "--count", "--interval", "--source":
 			values[key] = val
 		default:
 			return errSTUNDiagnoseUsage
 		}
 	}
-	if len(args) == 5 {
+	if values["--scope"] == "" || values["--transport"] == "" || values["--server"] == "" {
+		return errSTUNDiagnoseUsage
+	}
+	if values["--count"] != "" || values["--interval"] != "" {
 		countText, intervalText := values["--count"], values["--interval"]
 		count, cErr := strconv.Atoi(countText)
 		seconds, sErr := strconv.Atoi(strings.TrimSuffix(intervalText, "s"))
@@ -43,7 +46,7 @@ func runSTUNDiagnose(ctx context.Context, args []string, stdout io.Writer) error
 			count < 2 || count > 6 || seconds < 2 || seconds > 30 {
 			return errSTUNDiagnoseUsage
 		}
-		out, err := stunwire.MonitorUDP(ctx, values["--scope"], values["--server"], count, time.Duration(seconds)*time.Second)
+		out, err := stunwire.MonitorUDPFrom(ctx, values["--scope"], values["--server"], values["--source"], count, time.Duration(seconds)*time.Second)
 		if err != nil {
 			return err
 		}
@@ -54,14 +57,11 @@ func runSTUNDiagnose(ctx context.Context, args []string, stdout io.Writer) error
 			stunwire.UDPMonitorResult
 		}{values["--scope"], "udp", seconds, out})
 	}
-	if values["--count"] != "" || values["--interval"] != "" {
-		return errSTUNDiagnoseUsage
-	}
-	result, err := stunwire.Diagnose(ctx, values["--scope"], values["--transport"], values["--server"])
+	result, err := stunwire.DiagnoseFrom(ctx, values["--scope"], values["--transport"], values["--server"], values["--source"])
 	if err != nil {
 		return err
 	}
-	return encodeSTUNObservation(stdout, values["--scope"], values["--transport"], result)
+	return encodeSTUNObservation(stdout, values["--scope"], values["--transport"], result, values["--source"] != "")
 }
 
 func runSTUNTCPLocal(ctx context.Context, args []string, stdout io.Writer) error {
@@ -72,16 +72,21 @@ func runSTUNTCPLocal(ctx context.Context, args []string, stdout io.Writer) error
 	if err != nil {
 		return err
 	}
-	return encodeSTUNObservation(stdout, "loopback-only", "tcp", result)
+	return encodeSTUNObservation(stdout, "loopback-only", "tcp", result, false)
 }
 
-func encodeSTUNObservation(stdout io.Writer, scope, transport string, result stunwire.Observation) error {
+func encodeSTUNObservation(stdout io.Writer, scope, transport string, result stunwire.Observation, includeLocal bool) error {
+	var local string
+	if includeLocal {
+		local = result.Local.String()
+	}
 	return json.NewEncoder(stdout).Encode(struct {
 		Scope       string `json:"scope"`
 		Transport   string `json:"transport"`
 		Mapped      string `json:"mapped"`
+		Local       string `json:"local,omitempty"`
 		Attempts    int    `json:"attempts"`
 		ElapsedMS   int64  `json:"elapsedMs"`
 		Fingerprint bool   `json:"fingerprint"`
-	}{scope, transport, result.Mapped.String(), result.Attempts, result.ElapsedMS, result.Fingerprint})
+	}{scope, transport, result.Mapped.String(), local, result.Attempts, result.ElapsedMS, result.Fingerprint})
 }

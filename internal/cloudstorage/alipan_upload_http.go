@@ -108,34 +108,97 @@ func (p *alipanOwnedHTTP) target(b alipanUploadBinding, part alipanCreatePart) (
 	return u, nil
 }
 
-func (p *alipanOwnedHTTP) putPart(ctx context.Context, b alipanUploadBinding, part alipanCreatePart, data []byte) error {
+// ETags bind a PUT receipt to a server-side part record. They are opaque
+// strong validators, not hashes of the transferred bytes.
+func alipanETag(s string) bool {
+	if len(s) < 3 || len(s) > 130 || s[0] != '"' || s[len(s)-1] != '"' {
+		return false
+	}
+	for i := 1; i < len(s)-1; i++ {
+		if s[i] < 0x21 || s[i] > 0x7e || s[i] == '"' {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *alipanOwnedHTTP) putPart(ctx context.Context, b alipanUploadBinding, part alipanCreatePart, data []byte) (alipanPartReceipt, error) {
 	u, err := p.target(b, part)
 	if err != nil || len(data) == 0 || len(data) > alipanOwnedPartBytes {
-		return ErrScope
+		return alipanPartReceipt{}, ErrScope
 	}
 	if err := p.authorize(ctx); err != nil {
-		return err
+		return alipanPartReceipt{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), bytes.NewReader(data))
 	if err != nil {
-		return ErrInvalid
+		return alipanPartReceipt{}, ErrInvalid
 	}
 	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("Content-Length", strconv.Itoa(len(data)))
+	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := p.reader.http.Do(req)
 	if err != nil {
-		return ErrProvider
+		return alipanPartReceipt{}, ErrProvider
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || strings.TrimSpace(resp.Header.Get("ETag")) == "" {
-		return ErrProvider
+	tags := resp.Header.Values("ETag")
+	if resp.StatusCode != http.StatusOK || len(tags) != 1 || !alipanETag(tags[0]) {
+		return alipanPartReceipt{}, ErrProvider
 	}
 	_, err = io.CopyN(io.Discard, resp.Body, 1)
 	if err != io.EOF {
-		return ErrProvider
+		return alipanPartReceipt{}, ErrProvider
 	}
-	return nil
+	return alipanPartReceipt{part.Number, int64(len(data)), tags[0]}, nil
+}
+
+func (p *alipanOwnedHTTP) verifyParts(ctx context.Context, b alipanUploadBinding, want []alipanPartReceipt) error {
+	if !p.binding(b) || len(want) < 1 || len(want) > maxBinary/alipanOwnedPartBytes {
+		return ErrScope
+	}
+	marker := ""
+	seen := make(map[int]bool, len(want))
+	cursors := make(map[string]bool, len(want))
+	for range want {
+		if e := p.authorize(ctx); e != nil {
+			return e
+		}
+		in := struct {
+			alipanUploadBinding
+			Marker string `json:"part_number_marker,omitempty"`
+		}{b, marker}
+		var out struct {
+			Drive  string              `json:"drive_id"`
+			Upload string              `json:"upload_id"`
+			Parts  []alipanPartReceipt `json:"uploaded_parts"`
+			Cursor string              `json:"next_part_number_marker"`
+		}
+		if e := p.reader.call(ctx, http.MethodPost, "/adrive/v1.0/openFile/listUploadedParts", in, &out); e != nil {
+			return e
+		}
+		if out.Drive != b.Drive || out.Upload != b.Upload || len(out.Parts) == 0 || len(out.Parts) > len(want)-len(seen) {
+			return ErrIncomplete
+		}
+		for _, row := range out.Parts {
+			if row.Number < 1 || row.Number > len(want) || seen[row.Number] || row != want[row.Number-1] {
+				return ErrIncomplete
+			}
+			seen[row.Number] = true
+		}
+		if out.Cursor == "" {
+			if len(seen) == len(want) {
+				return nil
+			}
+			return ErrIncomplete
+		}
+		if len(seen) == len(want) || !providerID.MatchString(out.Cursor) || cursors[out.Cursor] {
+			return ErrIncomplete
+		}
+		cursors[out.Cursor], marker = true, out.Cursor
+	}
+	return ErrIncomplete
 }
 
 func (p *alipanOwnedHTTP) complete(ctx context.Context, b alipanUploadBinding) error {

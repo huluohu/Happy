@@ -43,9 +43,16 @@ type AlipanUploadReceipt struct {
 	Name   string `json:"name"`
 	SHA256 string `json:"sha256,omitempty"`
 }
+type alipanPartReceipt struct {
+	Number int    `json:"part_number"`
+	Size   int64  `json:"part_size"`
+	ETag   string `json:"etag"`
+}
+
 type alipanWritePeer interface {
 	createAbsent(context.Context, alipanUploadIntent, int) (alipanCreateFileReply, error)
-	putPart(context.Context, alipanUploadBinding, alipanCreatePart, []byte) error
+	putPart(context.Context, alipanUploadBinding, alipanCreatePart, []byte) (alipanPartReceipt, error)
+	verifyParts(context.Context, alipanUploadBinding, []alipanPartReceipt) error
 	complete(context.Context, alipanUploadBinding) error
 	readback(context.Context, string) (Download, error)
 }
@@ -128,13 +135,22 @@ func runAlipanOwnedCreate(ctx context.Context, a alipanUploadIntent, prior []Ent
 	case "parts":
 		parts := slices.Clone(reply.Parts)
 		slices.SortFunc(parts, func(a, b alipanCreatePart) int { return a.Number - b.Number })
+		got := make([]alipanPartReceipt, 0, len(parts))
 		for _, p := range parts {
 			offset := (p.Number - 1) * alipanOwnedPartBytes
-			if ctx.Err() != nil || peer.putPart(ctx, tuple, p, data[offset:min(offset+alipanOwnedPartBytes, len(data))]) != nil {
+			chunk := data[offset:min(offset+alipanOwnedPartBytes, len(data))]
+			if ctx.Err() != nil {
 				return out
 			}
+			ack, err := peer.putPart(ctx, tuple, p, chunk)
+			if err != nil || ack.Number != p.Number || ack.Size != int64(len(chunk)) || !alipanETag(ack.ETag) {
+				return out
+			}
+			got = append(got, ack)
 		}
-		if ctx.Err() != nil || peer.complete(ctx, tuple) != nil {
+		// A successful PUT and an opaque ETag are insufficient to complete an
+		// upload. The same session must report one exact receipt for each part.
+		if ctx.Err() != nil || peer.verifyParts(ctx, tuple, got) != nil || ctx.Err() != nil || peer.complete(ctx, tuple) != nil {
 			return out
 		}
 	case "readback":

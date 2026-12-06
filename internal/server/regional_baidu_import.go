@@ -31,12 +31,28 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 			source = impl.WithAlipanReferenceImportSource
 		}
 	}
+	if providerName == cloudstorage.OfficialAlipanProvider {
+		type officialAlipanSource interface {
+			WithOfficialAlipanImportSource(context.Context, string, cloudstorage.Entry, func(context.Context, cloudstorage.Download) error) error
+		}
+		if impl, ok := provider.(officialAlipanSource); ok {
+			source = impl.WithOfficialAlipanImportSource
+		}
+	}
 	if providerName == cloudstorage.Reference115Provider {
 		type referenceSource interface {
 			With115ReferenceImportSource(context.Context, string, cloudstorage.Entry, func(context.Context, cloudstorage.Download) error) error
 		}
 		if impl, ok := provider.(referenceSource); ok {
 			source = impl.With115ReferenceImportSource
+		}
+	}
+	if providerName == cloudstorage.Official115Provider {
+		type officialSource interface {
+			WithOfficial115ImportSource(context.Context, string, cloudstorage.Entry, func(context.Context, cloudstorage.Download) error) error
+		}
+		if impl, ok := provider.(officialSource); ok {
+			source = impl.WithOfficial115ImportSource
 		}
 	}
 	if providerName == cloudstorage.QuarkOwnedProvider {

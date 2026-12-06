@@ -1,0 +1,114 @@
+package cloudstorage
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+const OfficialAlipanProvider = "alipan-open"
+const officialAlipanOrigin = "https://openapi.alipan.com"
+const officialAlipanReadScope = "user:base,file:all:read"
+
+// NewOfficialAlipanBrowser only supports an approved self-hosted read app.
+// The OAuth scopes are account-wide; Happy enforces the configured account,
+// drive and directory independently, and never refreshes the in-memory grant.
+func NewOfficialAlipanBrowser(id, secret, account, drive, folder, callback, origin string, audit ...http.RoundTripper) (*BrowserConnection, error) {
+	cb, err := url.Parse(callback)
+	if err != nil || !isFixedHTTPSPath(cb, "/api/cloud-storage/"+OfficialAlipanProvider+"/oauth/callback") ||
+		cb.Hostname() == "" || !providerID.MatchString(id) || !providerID.MatchString(account) ||
+		!providerID.MatchString(drive) || !providerID.MatchString(folder) || folder == "root" || !safeName(secret) ||
+		len(audit) > 1 {
+		return nil, ErrInvalid
+	}
+	content, err := validPinnedDownloadOrigin(origin, officialAlipanOrigin, "https://www.alipan.com", "https://www.aliyundrive.com")
+	if err != nil {
+		return nil, err
+	}
+	var tr http.RoundTripper
+	if len(audit) == 1 {
+		tr = audit[0]
+	}
+	meta, body := providerHTTP(tr), newPinnedPublicBodyHTTP(content, tr)
+	now := time.Now
+	mk := func(token string) *alipanReadContract {
+		return &alipanReadContract{api: officialAlipanOrigin, content: content, token: token, drive: drive, folder: folder,
+			clock: now, http: meta, pinnedBody: body, expectedAccount: account}
+	}
+	c := &BrowserConnection{provider: OfficialAlipanProvider, folder: folder, clock: now}
+	c.reader = func(token string) (BinaryReader, error) { return mk(token), nil }
+	c.open = func(owner string, stamp time.Time) (string, *regionalConsent, error) {
+		state, challenge, proof, err := newRegionalConsent(OfficialAlipanProvider, owner, stamp, true)
+		if err != nil {
+			return "", nil, err
+		}
+		q := url.Values{"client_id": {id}, "redirect_uri": {callback}, "scope": {officialAlipanReadScope},
+			"response_type": {"code"}, "state": {state}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}}
+		return officialAlipanOrigin + "/oauth/authorize?" + q.Encode(), proof, nil
+	}
+	c.exchange = func(ctx context.Context, proof *regionalConsent, owner, state, code string, stamp time.Time) (ephemeralGoogleGrant, error) {
+		if proof == nil || len(code) > 2048 || !bearer.MatchString(code) {
+			return ephemeralGoogleGrant{}, ErrScope
+		}
+		verifier, ok := proof.consume(OfficialAlipanProvider, owner, state, stamp)
+		if !ok || verifier == "" {
+			return ephemeralGoogleGrant{}, ErrScope
+		}
+		ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		defer cancel()
+		payload, err := json.Marshal(map[string]string{"client_id": id, "client_secret": secret, "grant_type": "authorization_code", "code": code, "code_verifier": verifier})
+		if err != nil {
+			return ephemeralGoogleGrant{}, ErrInvalid
+		}
+		defer clear(payload)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, officialAlipanOrigin+"/oauth/access_token", bytes.NewReader(payload))
+		if err != nil {
+			return ephemeralGoogleGrant{}, ErrInvalid
+		}
+		req.GetBody = nil
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept-Encoding", "identity")
+		resp, err := meta.Do(req)
+		if err != nil {
+			return ephemeralGoogleGrant{}, ErrProvider
+		}
+		var grant struct {
+			Type    string `json:"token_type"`
+			Access  string `json:"access_token"`
+			Seconds int64  `json:"expires_in"`
+		}
+		if readJSON(resp, &grant) != nil || grant.Type != "Bearer" || len(grant.Access) > 16384 || !bearer.MatchString(grant.Access) || grant.Seconds < 1 {
+			return ephemeralGoogleGrant{}, ErrScope
+		}
+		expires := stamp.Add(time.Duration(min(grant.Seconds, 1800)) * time.Second)
+		if mk(grant.Access).checkGrant(ctx) != nil || ctx.Err() != nil || !now().Before(expires) {
+			return ephemeralGoogleGrant{}, ErrScope
+		}
+		return ephemeralGoogleGrant{token: grant.Access, expires: expires}, nil
+	}
+	return c, nil
+}
+
+func (c *BrowserConnection) WithOfficialAlipanImportSource(ctx context.Context, owner string, selected Entry, save func(context.Context, Download) error) error {
+	if c.provider != OfficialAlipanProvider || selected.Kind != KindBinary || selected.Version == "" || save == nil {
+		return ErrScope
+	}
+	return c.run(ctx, owner, func(call context.Context, r BinaryReader) error {
+		reader, ok := r.(*alipanReadContract)
+		if !ok || reader.pinnedBody == nil {
+			return ErrScope
+		}
+		f, err := reader.downloadChecked(call, selected.ID, nil, &selected)
+		defer clear(f.Data)
+		if err != nil {
+			return err
+		}
+		if call.Err() != nil || f.Entry != selected {
+			return ErrIncomplete
+		}
+		return save(call, f)
+	})
+}

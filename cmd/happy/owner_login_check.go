@@ -34,8 +34,14 @@ func (r ownerTCPRule) valid() bool {
 }
 
 func ownerTCPRuleMatches(state []byte, expected ownerTCPRule) bool {
+	if !expected.valid() {
+		return false
+	}
 	var inventory struct {
-		Services []ownerTCPRule `json:"services"`
+		Services []struct {
+			ownerTCPRule
+			ReportedKind json.RawMessage `json:"kind"`
+		} `json:"services"`
 	}
 	if json.Unmarshal(state, &inventory) != nil {
 		return false
@@ -45,6 +51,13 @@ func ownerTCPRuleMatches(state []byte, expected ownerTCPRule) bool {
 		if row.Name != expected.Name {
 			continue
 		}
+		// Legacy TCP records omit kind in the authenticated state response.
+		// Accept only omission or explicit TCP here; the requested rule still
+		// must explicitly say TCP. Do not normalize a null or another kind.
+		if row.ReportedKind != nil && string(row.ReportedKind) != `"tcp"` {
+			return false
+		}
+		row.ownerTCPRule.Kind = "tcp"
 		if found || !row.valid() || row.Listen != expected.Listen || row.Target != expected.Target ||
 			*row.Enabled != *expected.Enabled {
 			return false

@@ -14,6 +14,8 @@ type alipanWriteCase struct {
 	reply                                            alipanCreateFileReply
 	actual                                           Download
 	createCount, partCount, completeCount, readCount int
+	verifyCount                                      int
+	invalidPartReceipt                               bool
 	lost                                             bool
 	tuple                                            alipanUploadBinding
 }
@@ -22,11 +24,18 @@ func (p *alipanWriteCase) createAbsent(context.Context, alipanUploadIntent, int)
 	p.createCount++
 	return p.reply, nil
 }
-func (p *alipanWriteCase) putPart(_ context.Context, k alipanUploadBinding, part alipanCreatePart, b []byte) error {
+func (p *alipanWriteCase) putPart(_ context.Context, k alipanUploadBinding, part alipanCreatePart, b []byte) (alipanPartReceipt, error) {
 	if p.tuple != k || part.Number != p.partCount+1 || len(b) == 0 {
-		return ErrScope
+		return alipanPartReceipt{}, ErrScope
 	}
 	p.partCount++
+	return alipanPartReceipt{part.Number, int64(len(b)), `"test-tag"`}, nil
+}
+func (p *alipanWriteCase) verifyParts(_ context.Context, k alipanUploadBinding, got []alipanPartReceipt) error {
+	p.verifyCount++
+	if p.tuple != k || p.invalidPartReceipt || len(got) != p.partCount {
+		return ErrIncomplete
+	}
 	return nil
 }
 func (p *alipanWriteCase) complete(_ context.Context, k alipanUploadBinding) error {
@@ -126,6 +135,30 @@ func TestAlipanOwnedCreateStopsBeforeBytesWhenIdentityCannotBeRecorded(t *testin
 		got := runAlipanOwnedCreate(t.Context(), a, nil, data, reserve, p, remember)
 		if got.State != "unknown" || !attempted || p.createCount != 1 || p.partCount != 0 || p.completeCount != 0 || p.readCount != 0 {
 			t.Fatal("unbound upload was sent or replayed", got, p)
+		}
+	}
+}
+
+func TestAlipanOwnedCreateNeverCompletesOnUnconfirmedPartRoster(t *testing.T) {
+	data := []byte("the server must confirm this exact part receipt")
+	a := alipanUploadIntent{"Drive", "Approved", "named.txt", len(data), fmt.Sprintf("%x", sha256.Sum256(data))}
+	p := &alipanWriteCase{
+		reply: alipanCreateFileReply{Drive: a.Drive, Parent: a.Parent, Name: a.Name, File: "File",
+			Upload: "Session", Parts: []alipanCreatePart{{1, "https://owned/1"}}},
+		tuple: alipanUploadBinding{"Drive", "File", "Session"}, invalidPartReceipt: true,
+	}
+	begun := false
+	reserve := func(alipanUploadIntent) error {
+		if begun {
+			return ErrScope
+		}
+		begun = true
+		return nil
+	}
+	for range 2 {
+		got := runAlipanOwnedCreate(t.Context(), a, nil, data, reserve, p, func(alipanUploadIntent, alipanUploadBinding) error { return nil })
+		if got.State != "unknown" || p.createCount != 1 || p.partCount != 1 || p.verifyCount != 1 || p.completeCount != 0 || p.readCount != 0 {
+			t.Fatalf("unconfirmed upload was finalized or replayed: %v %+v", got, p)
 		}
 	}
 }

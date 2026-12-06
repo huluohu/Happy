@@ -64,7 +64,7 @@ func (s *BaiduScheduledSource) RunPair(ctx context.Context, in BaiduPairWork) (B
 
 func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduPairWork, scheduled bool) (out BaiduPairView, err error) {
 	c, remote := s.c, s.folder
-	if c.baiduUpload == nil || in.Active == nil || in.Check == nil || in.Read == nil || in.Save == nil || in.ValidateImport == nil || !c.archiveBusy.CompareAndSwap(false, true) {
+	if !c.baiduBatchWritable() || in.Active == nil || in.Check == nil || in.Read == nil || in.Save == nil || in.ValidateImport == nil || !c.archiveBusy.CompareAndSwap(false, true) {
 		return out, ErrScope
 	}
 	defer c.archiveBusy.Store(false)
@@ -95,6 +95,9 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 	}
 	if err = check(call); err != nil {
 		return out, err
+	}
+	if scheduled && s.verifyWriteAccount(call) != nil {
+		return out, ErrScope
 	}
 	reader, err := s.reader(call)
 	if err != nil {

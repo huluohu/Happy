@@ -66,11 +66,32 @@ func (w *frpPeerMaterialWatch) current() bool {
 
 // Own the single Wait call on every exit, including revocation, so the
 // controller doesn't return until the child and its established sockets end.
-func waitFRPPeer(ctx context.Context, child *exec.Cmd, watch *frpPeerMaterialWatch) error {
+func waitFRPPeer(ctx context.Context, child *exec.Cmd, watch *frpPeerMaterialWatch, reporter *frpPeerReporter) error {
 	result := make(chan error, 1)
 	go func() { result <- child.Wait() }()
 	ticker := time.NewTicker(frpPeerMaterialWatchInterval)
 	defer ticker.Stop()
+	// The deliberately bounded HTTP observation runs separately so slow target
+	// responses cannot delay the existing credential revocation watcher.
+	if reporter != nil {
+		statusCtx, stopStatus := context.WithCancel(ctx)
+		statusDone := make(chan struct{})
+		go func() {
+			defer close(statusDone)
+			reporter.status("running")
+			interval := time.NewTicker(time.Second)
+			defer interval.Stop()
+			for {
+				select {
+				case <-statusCtx.Done():
+					return
+				case <-interval.C:
+					reporter.observe(statusCtx)
+				}
+			}
+		}()
+		defer func() { stopStatus(); <-statusDone }()
+	}
 	for {
 		select {
 		case err := <-result:

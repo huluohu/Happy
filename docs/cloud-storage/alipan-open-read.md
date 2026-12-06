@@ -1,0 +1,22 @@
+# 阿里云盘个人版：指定目录只读
+
+此入口默认关闭，独立于 Happy 的阿里云盘自建测试入口。只支持已获准的自有应用和本地管理员 HTTPS；不使用网页私有接口、公共授权中转、云 PDS 或其他应用凭据。
+
+1. 在[个人版开放平台](https://www.alipan.com/developer/f)确认应用获准，登记精确 HTTPS 回调：`<Happy 管理地址>/api/cloud-storage/alipan-open/oauth/callback`。管理页和回调须在操作者浏览器可达；若获准部署方式不允许本机地址，不要为了回调对外暴露管理端口。
+2. 在私有启动环境里设置下表。Linux 原生版密钥文件权限为 0600，放在 Happy 数据和备份之外；Compose 使用[本机 HTTPS 配置](compose-regional-https.md)，密钥位于私有只读输入挂载内。
+3. 登录 Happy 的本地管理员，打开文件管理 → 网盘 → 阿里云盘个人版（官方接口），明确授权后浏览配置目录。可以下载并保存到 Happy；本地同名文件不覆盖。单次下载或导入上限 16 MiB。
+
+| 启动环境变量 | 值 |
+| --- | --- |
+| `HAPPY_ALIPAN_OPEN_CLIENT_ID` | 获准的自有 AppID |
+| `HAPPY_ALIPAN_OPEN_CLIENT_SECRET_FILE` | 应用密钥文件的绝对路径 |
+| `HAPPY_ALIPAN_OPEN_ACCOUNT` | 授权必须匹配的账号 ID |
+| `HAPPY_ALIPAN_OPEN_DRIVE` | 固定网盘 ID |
+| `HAPPY_ALIPAN_OPEN_FOLDER` | 固定文件夹 ID；不允许整个网盘根目录 |
+| `HAPPY_ALIPAN_OPEN_DOWNLOAD_ORIGIN` | 已核准的单一 HTTPS 签名下载来源，只填来源，不含路径或查询 |
+
+应用请求 `user:base,file:all:read`，授权并非服务商限定的单文件夹权限。Happy 另查实际授权权限、账号、网盘和文件夹身份；只列该目录当前一层。依次取完各页后复验，发现不同或异常时不显示部分结果。下载只连接已配置的精确来源且不带网盘授权，核对服务商摘要与长度；成功后再生成本地 SHA-256 供浏览器和导入核对。没有稳定快照时，重复核对不能证明两次观察之间没有短暂变动。
+
+授权仅在当前管理会话内有效，最长 30 分钟，不保存或使用刷新令牌。已断开、重启或恢复备份时，必须重新授权才会访问网盘。本模块未开放远端写入、双向同步或后台续期。参见[正式运行验收边界](alipan-official-qualification.md)；自建隔离验收不代表实际服务商审批、签名下载来源或联通通过。
+
+接口依据：[官方 SDK（授权与文件接口）](https://github.com/alibaba/aliyunpan-ios-sdk/tree/main/Sources/AliyunpanSDK/AliyunpanScope)。

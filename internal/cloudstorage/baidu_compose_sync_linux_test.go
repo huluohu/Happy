@@ -1,0 +1,98 @@
+//go:build linux
+
+package cloudstorage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestBaiduComposeSyncRequiresOriginalPinsAndStableWriteAccount(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the relay profile requires a non-root service UID")
+	}
+	relay, err := os.MkdirTemp("", "bdsync-mode.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(relay)
+	journal := filepath.Join(t.TempDir(), "journal")
+	if err := os.Mkdir(journal, 0700); err != nil {
+		t.Fatal(err)
+	}
+	identity := strings.Repeat("7", 64)
+	if err := os.WriteFile(filepath.Join(journal, "baidu-journal.identity"), []byte(identity+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, err := BaiduUploadJournalFingerprint(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const callback = "http://127.0.0.1:17391/baidu/oauth"
+	const folder = "/approved"
+	current := true
+	data := func() bool { return current }
+	id, checks := 1234, 0
+	peer := baiduDirectoryFixtureTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.Path != "/rest/2.0/xpan/nas" || r.URL.Query().Get("method") != "uinfo" {
+			t.Fatalf("account gate accessed more than identity: %s %s", r.Method, r.URL.Path)
+		}
+		checks++
+		body := fmt.Sprintf(`{"errno":0,"uk":%d}`, id)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	manual, err := NewBaiduRelayedManualUploadBrowser("fixtureBaidu", "owned-secret", callback, folder, relay, journal, identity, fingerprint, data, peer)
+	if err != nil || !manual.baiduUploadReady() {
+		t.Fatalf("manual profile not usable: %v", err)
+	}
+	if _, err := manual.BindBaiduScheduledUpload("owner", folder); !errors.Is(err, ErrScope) || manual.Status("owner").BaiduScheduleUpload {
+		t.Fatal("manual profile exposed timed writes")
+	}
+	sync, err := NewBaiduRelayedSyncBrowser("fixtureBaidu", "owned-secret", callback, folder, relay, journal, identity, fingerprint, data, peer)
+	if err != nil || !sync.Status("owner").BaiduScheduleUpload || checks != 0 {
+		t.Fatalf("expected opt-in capability without provider traffic: %v; calls %d", err, checks)
+	}
+	if _, err := sync.BindBaiduScheduledUpload("owner", folder); !errors.Is(err, ErrScope) {
+		t.Fatal("timed write bound without owner grant")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reader, err := sync.reader("fixture-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sync.lease = &browserLease{owner: "owner", ctx: ctx, cancel: cancel, reader: reader, expires: time.Now().Add(time.Minute)}
+	unbound, err := sync.BindBaiduScheduledUpload("owner", folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unbound.verifyWriteAccount(ctx); !errors.Is(err, ErrScope) || checks != 0 {
+		t.Fatal("unbound timed write did not fail before contacting peer")
+	}
+	bound, err := unbound.WithWriteAccount(ctx)
+	if err != nil || bound == unbound || !bound.Active() || checks != 1 {
+		t.Fatalf("expected new account-bound job: %v; calls %d", err, checks)
+	}
+	if err := bound.verifyWriteAccount(ctx); err != nil || checks != 2 {
+		t.Fatalf("original account not recognized: %v; calls %d", err, checks)
+	}
+	id++
+	if err := bound.verifyWriteAccount(ctx); !errors.Is(err, ErrScope) || checks != 3 {
+		t.Fatalf("changed account did not stop timed write: %v; calls %d", err, checks)
+	}
+	if _, err := bound.PresetAccount(ctx); !errors.Is(err, ErrScope) || checks != 4 {
+		t.Fatal("saved-pair verifier accepted a different account than the armed write job")
+	}
+	current = false
+	if bound.Active() || !errors.Is(bound.verifyWriteAccount(ctx), ErrScope) || checks != 4 {
+		t.Fatal("changed volume did not stop without a provider call")
+	}
+}
