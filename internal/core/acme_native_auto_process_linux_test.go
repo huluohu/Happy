@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,6 +85,13 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 		defer upstream.Close()
 	}
 	budget := 40 * time.Second
+	startup, waitForOrder := 4*time.Second, 22*time.Second
+	composeWitness := shared && os.Getenv("HAPPY_NATIVE_ACME_COMPOSE_WITNESS") == "1"
+	// Keep the pre-due checks observable even through a cold container start.
+	// Only the test certificate lifetime and test wait budget change.
+	if composeWitness {
+		budget, startup, waitForOrder = 95*time.Second, 12*time.Second, 55*time.Second
+	}
 	if rolling {
 		budget = 130 * time.Second
 	}
@@ -104,6 +112,9 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 	f.mu.Lock()
 	f.distinctOrders = true
 	f.firstLifetime = 111 * time.Second
+	if composeWitness {
+		f.firstLifetime = 135 * time.Second
+	}
 	f.omitRenewedRoot = true
 	if rolling {
 		// The first enrolled leaf expires before the second due window;
@@ -231,8 +242,15 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 	siteFile := filepath.Join(root, "website.json")
 	sharedListen := address()
 	var witness *sharedNativeACMEWitness
+	mapping := ""
+	if shared && os.Getenv("HAPPY_NATIVE_ACME_MAPPING_WITNESS") == "1" {
+		mapping = filepath.Join(root, "consumer")
+		if e = os.Mkdir(mapping, 0700); e != nil {
+			t.Fatal(e)
+		}
+	}
 	if shared {
-		witness = seedSharedNativeACMEWitness(t, filepath.Join(data, "state.json"), sharedListen, inputPath, policyPath, http01, pemChain.String(), pk, f, result.Fingerprint, siteFile)
+		witness = seedSharedNativeACMEWitness(t, filepath.Join(data, "state.json"), sharedListen, inputPath, policyPath, http01, pemChain.String(), pk, f, result.Fingerprint, siteFile, mapping)
 	}
 
 	if site {
@@ -334,7 +352,10 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 	contacts := func() int { f.mu.Lock(); defer f.mu.Unlock(); return f.n }
 	beforeContact := contacts()
 	stop := start()
-	wait("original HTTPS did not start", 4*time.Second, func() bool { return observe() == result.Fingerprint })
+	wait("original HTTPS did not start", startup, func() bool { return observe() == result.Fingerprint })
+	if mapping != "" {
+		wait("initial mapped pair unavailable", 4*time.Second, func() bool { return readMappedFixturePair(mapping) == result.Fingerprint })
+	}
 	origLeaf, e := x509.ParseCertificate(result.Chain[0])
 	if e != nil {
 		t.Fatal(e)
@@ -366,10 +387,13 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 		return
 	}
 	if mode == "acknowledgement-lost" || mode == "website-unknown" || mode == "shared-unknown" {
-		wait("real Happy never submitted due order", 22*time.Second, func() bool { _, o, _ := counts(); return o == 2 })
+		wait("real Happy never submitted due order", waitForOrder, func() bool { _, o, _ := counts(); return o == 2 })
 		time.Sleep(450 * time.Millisecond)
 		if observe() != result.Fingerprint {
 			t.Fatal("unknown order changed served leaf")
+		}
+		if mapping != "" && (readMappedFixturePair(mapping) != result.Fingerprint || mappedFixtureGenerations(mapping) != 1) {
+			t.Fatal("unknown order changed the mapped pair or produced another generation")
 		}
 		stop()
 		status, e := exec.CommandContext(ctx, binary, "acme-renewal-outcome", "--policy", policyPath).Output()
@@ -378,11 +402,14 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 		}
 		stop = start()
 		defer stop()
-		wait("restart did not retain predecessor", 4*time.Second, func() bool { return observe() == result.Fingerprint })
+		wait("restart did not retain predecessor", startup, func() bool { return observe() == result.Fingerprint })
 		time.Sleep(time.Second)
 		a, o, c := counts()
 		if a != 1 || o != 2 || c != 1 {
 			t.Fatal("unknown original order was replayed", a, o, c)
+		}
+		if mapping != "" && (readMappedFixturePair(mapping) != result.Fingerprint || mappedFixtureGenerations(mapping) != 1) {
+			t.Fatal("restart changed the mapped pair after an unknown order")
 		}
 		if shared {
 			stop()
@@ -391,19 +418,33 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 		return
 	}
 	var renewed string
-	wait("Happy process did not serve the renewed leaf", 22*time.Second, func() bool { renewed = observe(); return renewed != "" && renewed != result.Fingerprint })
+	wait("Happy process did not serve the renewed leaf", waitForOrder, func() bool { renewed = observe(); return renewed != "" && renewed != result.Fingerprint })
 	a, o, c := counts()
 	if a != 1 || o != 2 || c != 2 {
 		t.Fatal("expected one existing-account renewal and one actual HTTP-01", a, o, c)
 	}
+	if mapping != "" {
+		wait("approved renewed leaf and key were not mapped", 4*time.Second, func() bool { return readMappedFixturePair(mapping) == renewed })
+		oldDir := filepath.Join(mapping, "pair-"+result.Fingerprint)
+		old, oldErr := tls.LoadX509KeyPair(filepath.Join(oldDir, "fullchain.pem"), filepath.Join(oldDir, "privkey.pem"))
+		if oldErr != nil || certificateHash(old.Certificate[0]) != result.Fingerprint || mappedFixtureGenerations(mapping) != 2 {
+			t.Fatal("existing mapped reader lost the previous pair")
+		}
+	}
 	stop()
 	stop = start()
 	defer stop()
-	wait("restart did not serve the committed renewed leaf", 4*time.Second, func() bool { return observe() == renewed })
+	wait("restart did not serve the committed renewed leaf", startup, func() bool { return observe() == renewed })
 	time.Sleep(time.Second)
 	a, o, c = counts()
 	if a != 1 || o != 2 || c != 2 {
 		t.Fatal("completed order was replayed", a, o, c)
+	}
+	if mapping != "" {
+		wait("restart did not retain the approved mapped pair", 4*time.Second, func() bool { return readMappedFixturePair(mapping) == renewed })
+		if mappedFixtureGenerations(mapping) != 2 {
+			t.Fatal("completed mapping added another generation on restart")
+		}
 	}
 	if !rolling {
 		if shared {
@@ -546,7 +587,7 @@ func (w *sharedNativeACMEWitness) observe() string {
 	}
 	return w.fresh("owned.test", "renewing-site-bytes")
 }
-func seedSharedNativeACMEWitness(t *testing.T, state, listen, tlsA, policy, http01, chainA string, pkA []byte, f *freshWireFixture, aLeaf, profile string) *sharedNativeACMEWitness {
+func seedSharedNativeACMEWitness(t *testing.T, state, listen, tlsA, policy, http01, chainA string, pkA []byte, f *freshWireFixture, aLeaf, profile, mapping string) *sharedNativeACMEWitness {
 	t.Helper()
 	g, e := Open(state)
 	if e != nil {
@@ -616,8 +657,12 @@ func seedSharedNativeACMEWitness(t *testing.T, state, listen, tlsA, policy, http
 		t.Fatal(j, e)
 	}
 	bLeaf := certificateHash(der)
+	siteA := map[string]string{"host": "owned.test", "leafSHA256": aLeaf, "tlsInput": tlsA, "renewalPolicy": policy, "http01": http01}
+	if mapping != "" {
+		siteA["mappingDirectory"] = mapping
+	}
 	raw, _ = json.Marshal(map[string]any{"version": 1, "listen": listen, "sites": []map[string]string{
-		{"host": "owned.test", "leafSHA256": aLeaf, "tlsInput": tlsA, "renewalPolicy": policy, "http01": http01},
+		siteA,
 		{"host": "neighbor.test", "leafSHA256": bLeaf, "tlsInput": tlsB},
 	}})
 	if e = os.WriteFile(profile, raw, 0600); e != nil {
@@ -640,4 +685,38 @@ func (w *sharedNativeACMEWitness) checkNoProfile(t *testing.T, state string) {
 		c.Close()
 		t.Fatal("ordinary restart opened a listener without native readmission")
 	}
+}
+
+func readMappedFixturePair(dir string) string {
+	raw, err := os.ReadFile(filepath.Join(dir, "current.json"))
+	if err != nil {
+		return ""
+	}
+	var p struct {
+		Leaf string `json:"leafSHA256"`
+		Pair string `json:"pair"`
+	}
+	if json.Unmarshal(raw, &p) != nil || !frontendHex(p.Leaf, 32) || p.Pair != "pair-"+p.Leaf {
+		return ""
+	}
+	base := filepath.Join(dir, p.Pair)
+	pair, err := tls.LoadX509KeyPair(filepath.Join(base, "fullchain.pem"), filepath.Join(base, "privkey.pem"))
+	if err != nil || certificateHash(pair.Certificate[0]) != p.Leaf {
+		return ""
+	}
+	return p.Leaf
+}
+
+func mappedFixtureGenerations(dir string) int {
+	rows, err := os.ReadDir(dir)
+	if err != nil {
+		return -1
+	}
+	n := 0
+	for _, row := range rows {
+		if row.IsDir() && strings.HasPrefix(row.Name(), "pair-") {
+			n++
+		}
+	}
+	return n
 }

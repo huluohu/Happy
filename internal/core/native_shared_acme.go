@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"path/filepath"
 	"runtime"
@@ -24,6 +25,7 @@ type nativeSharedACMESite struct {
 	TLSInput string `json:"tlsInput"`
 	Renewal  string `json:"renewalPolicy,omitempty"`
 	HTTP01   string `json:"http01,omitempty"`
+	Mapping  string `json:"mappingDirectory,omitempty"`
 }
 type nativeSharedSite struct {
 	config nativeSharedACMESite
@@ -68,7 +70,7 @@ func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte,
 	renewals := 0
 	for _, item := range input.Sites {
 		var v nativeSharedACMESite
-		if strictObject(item, map[string]bool{"host": true, "leafSHA256": true, "tlsInput": true, "renewalPolicy": true, "http01": true}, &v) != nil ||
+		if strictObject(item, map[string]bool{"host": true, "leafSHA256": true, "tlsInput": true, "renewalPolicy": true, "http01": true, "mappingDirectory": true}, &v) != nil ||
 			!frontendHex(v.Leaf, 32) || !abs(v.TLSInput) || files[v.TLSInput] || names[v.Host] {
 			return bad()
 		}
@@ -84,7 +86,10 @@ func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte,
 			}
 			files[v.Renewal] = true
 			renewals++
-		} else if v.HTTP01 != "" {
+			if v.Mapping != "" && (!abs(v.Mapping) || v.Mapping == "/") {
+				return bad()
+			}
+		} else if v.HTTP01 != "" || v.Mapping != "" {
 			return bad()
 		}
 		sites = append(sites, v)
@@ -164,6 +169,25 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 	for _, site := range sites {
 		if !outside(site.TLSInput) || (site.Renewal != "" && !outside(site.Renewal)) {
 			return fail("frontend_acme_profile_invalid")
+		}
+	}
+	for _, selected := range sites {
+		if selected.Mapping == "" {
+			continue
+		}
+		// A consumer of the mapping must not gain access to any of the
+		// original settings, data, credentials, or other site's key.
+		within := func(p string) bool {
+			return p == selected.Mapping || strings.HasPrefix(p, selected.Mapping+string(filepath.Separator))
+		}
+		resolved, mappingErr := filepath.EvalSymlinks(selected.Mapping)
+		if mappingErr != nil || resolved != selected.Mapping || !outside(selected.Mapping) || within(path) || within(g.path) {
+			return fail("frontend_acme_mapping_refused")
+		}
+		for _, v := range sites {
+			if within(v.TLSInput) || (v.Renewal != "" && within(v.Renewal)) {
+				return fail("frontend_acme_mapping_refused")
+			}
 		}
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -249,7 +273,8 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 				return fail("frontend_acme_approval_invalid")
 			}
 			for _, store := range []NativeACMERenewalStoreRef{incoming.policy.Predecessor, incoming.policy.Renewal} {
-				if !outside(store.Vault) || !outside(store.Master) {
+				if !outside(store.Vault) || !outside(store.Master) ||
+					(v.Mapping != "" && (pathsOverlapForACMEMapping(v.Mapping, store.Vault) || pathsOverlapForACMEMapping(v.Mapping, store.Master))) {
 					return fail("frontend_acme_approval_invalid")
 				}
 			}
@@ -295,11 +320,36 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 		}
 	}()
 	for _, site := range n.sites {
-		if site.renew == nil {
+		if site.renew == nil && site.config.Mapping == "" {
 			continue
 		}
 		n.workers.Add(1)
-		go func(s *nativeSharedSite) { defer n.workers.Done(); _, _ = s.renew.Run(ctx, s.tls) }(site)
+		go func(s *nativeSharedSite) {
+			defer n.workers.Done()
+			mapActive := func() {
+				if s.config.Mapping == "" {
+					return
+				}
+				allowed := func() bool {
+					_, _, now, err := readNativeSharedTLS(path)
+					return err == nil && now == n.digest
+				}
+				if err := publishNativeACMEPair(ctx, s.config.Mapping, s.config.TLSInput, s.config.Host, s.config.Leaf, s.tls, allowed); err != nil {
+					log.Printf("Private frontend certificate mapping: %s", err.Error())
+				}
+			}
+			mapActive()
+			if s.renew != nil {
+				changed, err := s.renew.Run(ctx, s.tls)
+				if err == nil && changed {
+					mapActive()
+				}
+			}
+		}(site)
 	}
 	return nil
+}
+
+func pathsOverlapForACMEMapping(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+string(filepath.Separator)) || strings.HasPrefix(b, a+string(filepath.Separator))
 }

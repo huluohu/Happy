@@ -1,0 +1,13 @@
+# Optional separate holder. It neither contacts a CA nor publishes any ports.
+services:
+  namespace:
+    image: "${HAPPY_ACME_NAMESPACE_IMAGE:?set a verified local BusyBox-compatible image ID}"
+    pull_policy: never
+    container_name: happy-acme-loopback
+    network_mode: none
+    user: "10001:10001"
+    read_only: true
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: ["/bin/busybox", sleep, "2147483647"]

@@ -295,6 +295,14 @@ func run() error {
 	if slices.Contains(os.Args[1:], frpPeerCommand) {
 		return errFRPPeerUsage
 	}
+	if len(os.Args) > 1 && os.Args[1] == acmeDNSCheckCommand {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runACMEDNSCheck(ctx, os.Args[2:], os.Stdout)
+	}
+	if slices.Contains(os.Args[1:], acmeDNSCheckCommand) {
+		return errACMEDNSCheckUsage
+	}
 	if len(os.Args) > 1 && os.Args[1] == stunDiagnoseCommand {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
