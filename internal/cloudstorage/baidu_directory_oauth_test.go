@@ -109,7 +109,11 @@ func TestBaiduDirectoryOwnedLoopbackGrantAndCatalog(t *testing.T) {
 		t.Fatal("invalid callback caused token request")
 	}
 	cb(correct, "", 200)
-	cb(correct, "", 400)
+	closed, err := net.DialTimeout("tcp4", addr, time.Second)
+	if err == nil {
+		closed.Close()
+		t.Fatal("callback listener stayed available after consuming the state")
+	}
 	if exchange.Load() != 0 {
 		t.Fatal("callback silently exchanged token")
 	}

@@ -1397,6 +1397,14 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if directoryExchanges.Load() != expectExchanges-1 {
 					t.Fatal("callback exchanged without management approval")
 				}
+				registered, err := url.Parse(loopback)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if check, err := net.DialTimeout("tcp", registered.Host, time.Second); err == nil {
+					check.Close()
+					t.Fatal("callback listener remained reachable before management approval")
+				}
 				call("Page.navigate", map[string]any{"url": app.URL + "/cloud-storage"})
 				click("授权后完成连接")
 				wait("native directory code exchanged in management", func() bool { return directoryExchanges.Load() == expectExchanges })
@@ -1408,7 +1416,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			})
 			directoryNarrow.Store(false)
 			proof(2)
-			t.Log("Baidu directory: actual Chromium used fixed loopback; same-session finish required; lookalike provider grant refused")
+			t.Log("Baidu directory: actual Chromium used fixed loopback; callback port closed before management approval; same-session finish required; lookalike provider grant refused")
 		} else {
 			click("前往官方授权")
 			wait("owned "+p.name+" provider approval", func() bool { return js(`!!document.querySelector("#approve")`) == true })

@@ -33,6 +33,7 @@ type baiduDirectorySession struct {
 	server              *http.Server
 	codes               chan string
 	used                atomic.Bool
+	sealed              atomic.Bool
 	http                *http.Client
 }
 
@@ -113,6 +114,11 @@ func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, ow
 			http.Error(w, "Invalid callback", 400)
 			return
 		}
+		// A valid callback consumes the state before the browser explicitly
+		// completes the exchange. Stop accepting connections immediately
+		// without closing this response or canceling the separate exchange.
+		s.sealed.Store(true)
+		_ = listener.Close()
 		if denied {
 			_, _ = w.Write([]byte("Authorization was not granted. Return to Happy."))
 			if f, ok := w.(http.Flusher); ok {
@@ -127,8 +133,9 @@ func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, ow
 		}
 		s.codes <- code
 	}), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10}
+	s.server.SetKeepAlivesEnabled(false)
 	go func() {
-		if e := s.server.Serve(listener); !errors.Is(e, http.ErrServerClosed) {
+		if e := s.server.Serve(listener); !errors.Is(e, http.ErrServerClosed) && !(errors.Is(e, net.ErrClosed) && s.sealed.Load()) {
 			s.cancel()
 		}
 	}()
