@@ -100,6 +100,12 @@ func run() error {
 	if slices.Contains(os.Args[1:], alipanJournalCommand) {
 		return fmt.Errorf("alipan_upload_journal_expected_fingerprint")
 	}
+	if len(os.Args) > 1 && os.Args[1] == baiduRelayCommand {
+		return runBaiduRelay(os.Args[2:])
+	}
+	if slices.Contains(os.Args[1:], baiduRelayCommand) {
+		return fmt.Errorf("baidu_callback_relay_expected_directory_and_callback")
+	}
 	if len(os.Args) > 1 && os.Args[1] == baiduJournalCommand {
 		return runBaiduJournal(os.Args[2:], os.Stdout)
 	}
@@ -430,7 +436,8 @@ func run() error {
 	passkeyRPID := flag.String("passkey-rp-id", "", "explicit WebAuthn RP ID; native development currently only localhost")
 	alipanWriteProfile := flag.String("alipan-write-profile", "", "opt in: separately enrolled native Alipan owned-reference writing profile")
 	alipanReadProfile := flag.String("alipan-read-profile", "", "opt in: private native Alipan read-only owned-reference profile")
-	baiduProfile := flag.String("baidu-profile", "", "opt in: owner-private native Baidu directory profile")
+	baiduProfile := flag.String("baidu-profile", "", "opt in: owner-private Baidu directory profile")
+	baiduRelay := flag.String("baidu-compose-relay", "", "opt in: read-only Baidu socket relay on the qualified local HTTPS Compose profile")
 	oneDriveProfile := flag.String("onedrive-profile", "", "opt in: owner-private OneDrive Personal read-only startup profile")
 	oneDriveCreateProfile := flag.String("onedrive-create-profile", "", "separate opt-in: OneDrive Personal create-only upload profile")
 	rcloneBinary := flag.String("rclone-binary", "", "explicit trusted rclone absolute binary path; no PATH fallback")
@@ -1132,7 +1139,7 @@ func run() error {
 		}
 	}
 
-	if e = configureRegionalStorageStartup(h, managementTLS != nil && mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork), googleComposeUploadAdmission(*listen, *containerBind, *managementNetwork, *managementOrigin, *managementTLSInput, managementTLS != nil), *data, *baiduProfile); e != nil {
+	if e = configureRegionalStorageStartup(h, managementTLS != nil && mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork), googleComposeUploadAdmission(*listen, *containerBind, *managementNetwork, *managementOrigin, *managementTLSInput, managementTLS != nil), *data, *baiduProfile, *baiduRelay); e != nil {
 		return e
 	}
 	h.ConfigureMCPNativeLocal(mcpNativeAvailable(*listen, l.Addr().String(), *containerBind, *managementNetwork, managementTLS != nil))

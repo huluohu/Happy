@@ -28,7 +28,7 @@ func TestBaiduDirectoryOwnedLoopbackGrantAndCatalog(t *testing.T) {
 	}
 	addr := l.Addr().String()
 	l.Close()
-	cfg := baiduDirectoryConfig{"fixture-baidu", "fixture-secret", "http://" + addr + "/baidu/callback", "/工作文档"}
+	cfg := baiduDirectoryConfig{clientID: "fixture-baidu", secret: "fixture-secret", callback: "http://" + addr + "/baidu/callback", folder: "/工作文档"}
 	var exchange, reads, bodies atomic.Int32
 	const payload = "真实中文文件\n"
 	tr := baiduDirectoryFixtureTransport(func(r *http.Request) (*http.Response, error) {

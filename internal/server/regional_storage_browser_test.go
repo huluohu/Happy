@@ -25,10 +25,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -99,6 +101,11 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	baiduLifecycle := os.Getenv("HAPPY_TEST_BAIDU_LIFECYCLE") == "1" || baiduTimedUpload
 	baiduTimedPair := os.Getenv("HAPPY_TEST_BAIDU_TIMED_PAIR") == "1"
 	baiduPreset := baiduTimedPair && os.Getenv("HAPPY_TEST_BAIDU_PRESET") == "1"
+	baiduRelay := os.Getenv("HAPPY_TEST_BAIDU_RELAY") == "1"
+	baiduRelayBinary := os.Getenv("HAPPY_TEST_BAIDU_RELAY_BINARY")
+	if baiduRelay && (!baiduPreset || runtime.GOOS != "linux") {
+		t.Fatal("select the Baidu restore fixture on Linux for relay validation")
+	}
 	var presetNew, presetWrong, verifyDrift atomic.Bool
 	var verifyPages atomic.Int32
 	const presetFile = "after-restart.txt"
@@ -3161,7 +3168,59 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				defer view.Close()
 				safe.host, safe.origin, safe.requireTLS = view.Listener.Addr().String(), view.URL, true
 				safe.static = staticassets.New(assets)
-				if err := safe.ConfigureRegionalBaiduDirectory("ownedBaidu", "owned-baidu-secret", "/approved", loopback, transport); err != nil {
+				if baiduRelay {
+					dir, err := os.MkdirTemp("", "happy-baidu-relay.")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer os.RemoveAll(dir)
+					relayContext, stop := context.WithCancel(context.Background())
+					relayDone := make(chan error, 1)
+					if baiduRelayBinary == "" {
+						go func() { relayDone <- cloudstorage.RunBaiduCallbackRelay(relayContext, dir, loopback) }()
+					} else {
+						if !filepath.IsAbs(baiduRelayBinary) {
+							t.Fatal("use an absolute path to the built owned relay helper")
+						}
+						child := exec.CommandContext(relayContext, baiduRelayBinary, "baidu-callback-relay", dir, loopback)
+						child.Cancel = func() error { return child.Process.Signal(syscall.SIGTERM) }
+						child.WaitDelay = 3 * time.Second
+						if err := child.Start(); err != nil {
+							stop()
+							t.Fatal(err)
+						}
+						go func() {
+							err := child.Wait()
+							if child.ProcessState != nil && child.ProcessState.Success() {
+								err = nil
+							}
+							relayDone <- err
+						}()
+					}
+					defer func() {
+						stop()
+						select {
+						case err := <-relayDone:
+							if err != nil {
+								t.Error("callback relay:", err)
+							}
+						case <-time.After(5 * time.Second):
+							t.Error("callback relay did not stop")
+						}
+					}()
+					wait("host loopback relay running", func() bool {
+						callback, _ := url.Parse(loopback)
+						conn, err := net.DialTimeout("tcp", callback.Host, 100*time.Millisecond)
+						if err != nil {
+							return false
+						}
+						conn.Close()
+						return true
+					})
+					if err := safe.ConfigureRegionalBaiduRelayedDirectory("ownedBaidu", "owned-baidu-secret", "/approved", loopback, dir, transport); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := safe.ConfigureRegionalBaiduDirectory("ownedBaidu", "owned-baidu-secret", "/approved", loopback, transport); err != nil {
 					t.Fatal(err)
 				}
 				startCalls, startWrites := calls.Load(), baiduFillWrites.Load()
@@ -3309,6 +3368,16 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				ctrl("断开连接")
 				wait("read-only verifier disappears on disconnect", func() bool { return js(`!document.querySelector("[data-baidu-verify-file-open]")`) == true })
+				if baiduRelay {
+					callback, _ := url.Parse(loopback)
+					c := &http.Client{Timeout: time.Second}
+					res, err := c.Get(callback.String() + "?state=inactive")
+					if err != nil || res.StatusCode != 503 {
+						t.Fatalf("inactive relay did not refuse: %v", err)
+					}
+					res.Body.Close()
+					t.Log("Host Chromium used fixed IPv4 loopback through its private Unix socket; callback relay refused after disconnect.")
+				}
 				beforeLocales = calls.Load()
 				t.Log("Baidu cold read-only verification with fresh consent: wrong account with same directory refused before listing, original reauthorization accepted; owned Chromium distinguished exact match, same-length different bytes, unseen name and changed roster; write routes remained off and no upstream mutation")
 			}()

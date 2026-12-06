@@ -62,13 +62,29 @@ type regionalBaiduDirectoryProvider interface {
 }
 
 func (s *Server) ConfigureRegionalBaiduDirectory(id, secret, folder, callback string, transport ...http.RoundTripper) error {
+	return s.configureRegionalBaiduDirectory(id, secret, folder, callback, "", transport...)
+}
+
+func (s *Server) ConfigureRegionalBaiduRelayedDirectory(id, secret, folder, callback, relayDir string, transport ...http.RoundTripper) error {
+	if relayDir == "" {
+		return cloudstorage.ErrInvalid
+	}
+	return s.configureRegionalBaiduDirectory(id, secret, folder, callback, relayDir, transport...)
+}
+
+func (s *Server) configureRegionalBaiduDirectory(id, secret, folder, callback, relayDir string, transport ...http.RoundTripper) error {
 	u, e := url.Parse(s.origin)
 	cb, cbErr := url.Parse(callback)
 	if e != nil || cbErr != nil || !s.requireTLS || (u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") || u.Port() == cb.Port() ||
 		s.gateway.AuthenticationMode() != "local-account" {
 		return cloudstorage.ErrInvalid
 	}
-	c, e := cloudstorage.NewBaiduDirectoryBrowser(id, secret, callback, folder, transport...)
+	var c *cloudstorage.BrowserConnection
+	if relayDir == "" {
+		c, e = cloudstorage.NewBaiduDirectoryBrowser(id, secret, callback, folder, transport...)
+	} else {
+		c, e = cloudstorage.NewBaiduRelayedDirectoryBrowser(id, secret, callback, folder, relayDir, transport...)
+	}
 	if e != nil {
 		return e
 	}

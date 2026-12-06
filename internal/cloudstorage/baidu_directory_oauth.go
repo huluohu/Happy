@@ -22,6 +22,7 @@ const baiduDirectoryToken = "https://pan.baidu.com/xpan/oauth/get"
 
 type baiduDirectoryConfig struct {
 	clientID, secret, callback, folder string
+	relayDir                           string
 }
 
 type baiduDirectorySession struct {
@@ -55,6 +56,16 @@ func fixedBaiduLoopback(raw string) (*url.URL, string, error) {
 	return u, net.JoinHostPort(host, port), nil
 }
 
+func baiduCallbackLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	return err == nil && net.ParseIP(host).IsLoopback()
+}
+
+func baiduCallbackRequest(r *http.Request, callback *url.URL) bool {
+	return r.Host == callback.Host && r.URL.Path == callback.Path && r.URL.EscapedPath() == callback.Path &&
+		!r.URL.IsAbs() && r.Method == "GET" && r.ContentLength == 0 && len(r.TransferEncoding) == 0 && len(r.URL.RawQuery) <= 12000
+}
+
 func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, owner string, tr http.RoundTripper) (*baiduDirectorySession, error) {
 	if parent == nil || parent.Err() != nil || !providerID.MatchString(c.clientID) || len(c.secret) > 4096 || !bearer.MatchString(c.secret) {
 		return nil, ErrInvalid
@@ -70,7 +81,16 @@ func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, ow
 	if e != nil {
 		return nil, e
 	}
-	listener, e := (&net.ListenConfig{}).Listen(parent, "tcp", bind)
+	var listener net.Listener
+	if c.relayDir != "" {
+		if callback.Hostname() != "127.0.0.1" {
+			consent.cancel()
+			return nil, ErrInvalid
+		}
+		listener, e = openBaiduRelaySocket(c.relayDir)
+	} else {
+		listener, e = (&net.ListenConfig{}).Listen(parent, "tcp", bind)
+	}
 	if e != nil {
 		consent.cancel()
 		return nil, ErrProvider
@@ -82,9 +102,7 @@ func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, ow
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-		remoteAddr, _, splitErr := net.SplitHostPort(r.RemoteAddr)
-		if splitErr != nil || !net.ParseIP(remoteAddr).IsLoopback() || r.Host != callback.Host || r.URL.Path != callback.Path || r.URL.EscapedPath() != callback.Path || r.URL.IsAbs() || r.Method != "GET" ||
-			r.ContentLength != 0 || len(r.TransferEncoding) > 0 || len(r.URL.RawQuery) > 12000 || s.ctx.Err() != nil {
+		if (c.relayDir == "" && !baiduCallbackLoopback(r.RemoteAddr)) || !baiduCallbackRequest(r, callback) || s.ctx.Err() != nil {
 			http.Error(w, "Invalid callback", 400)
 			return
 		}
@@ -120,6 +138,9 @@ func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, ow
 		s.sealed.Store(true)
 		_ = listener.Close()
 		if denied {
+			if c.relayDir != "" {
+				w.WriteHeader(http.StatusForbidden)
+			}
 			_, _ = w.Write([]byte("Authorization was not granted. Return to Happy."))
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()

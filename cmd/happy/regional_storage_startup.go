@@ -20,9 +20,12 @@ func googleComposeUploadAdmission(listen, containerBind, network, origin, tlsInp
 		dockerDeploymentAdmission(listen, containerBind, network, origin, tlsInput, true) == nil
 }
 
-func configureRegionalStorageStartup(h *server.Server, allowSameDevice, googleCompose bool, dataPath, baiduProfile string) error {
+func configureRegionalStorageStartup(h *server.Server, allowSameDevice, googleCompose bool, dataPath, baiduProfile, baiduRelay string) error {
+	if baiduRelay != "" && (!googleCompose || allowSameDevice || baiduRelay != "/run/happy-baidu-callback" || baiduProfile != "/run/happy-cloud/baidu.json") {
+		return errors.New("baidu relay requires the qualified local HTTPS Compose profile")
+	}
 	if baiduProfile != "" {
-		if !allowSameDevice {
+		if !allowSameDevice && baiduRelay == "" {
 			return errors.New("baidu profile requires native same-device HTTPS")
 		}
 		for _, key := range []string{"CLIENT_ID", "CLIENT_SECRET_FILE", "FOLDER", "DIRECTORY_CALLBACK", "UPLOAD_JOURNAL_DIR", "UPLOAD_JOURNAL_IDENTITY", "UPLOAD_JOURNAL_FINGERPRINT"} {
@@ -34,7 +37,18 @@ func configureRegionalStorageStartup(h *server.Server, allowSameDevice, googleCo
 		if e != nil {
 			return e
 		}
-		if profile.UploadJournal != "" {
+		if baiduRelay != "" {
+			relay, re := os.Stat(baiduRelay)
+			data, de := os.Stat(dataPath)
+			inputs, ie := os.Stat(filepath.Dir(baiduProfile))
+			if re != nil || de != nil || ie != nil || os.SameFile(relay, data) || os.SameFile(relay, inputs) || os.SameFile(data, inputs) {
+				return errors.New("baidu local Compose relay, inputs and data must be separate directories")
+			}
+			if profile.UploadJournal != "" {
+				return errors.New("baidu local Compose relay is read-only")
+			}
+			e = h.ConfigureRegionalBaiduRelayedDirectory(profile.ClientID, profile.Secret, profile.Folder, profile.Callback, baiduRelay)
+		} else if profile.UploadJournal != "" {
 			e = h.ConfigureRegionalBaiduUpload(profile.ClientID, profile.Secret, profile.Folder, profile.Callback, profile.UploadJournal, profile.JournalIdentity, profile.JournalFingerprint)
 		} else {
 			e = h.ConfigureRegionalBaiduDirectory(profile.ClientID, profile.Secret, profile.Folder, profile.Callback)

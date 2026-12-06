@@ -9,6 +9,19 @@ import (
 // NewBaiduDirectoryBrowser is an explicit same-device profile; it never
 // silently changes an existing remote HTTPS profile and performs no I/O.
 func NewBaiduDirectoryBrowser(id, secret, callback, folder string, audited ...http.RoundTripper) (*BrowserConnection, error) {
+	return newBaiduDirectoryBrowser(id, secret, callback, folder, "", audited...)
+}
+
+// NewBaiduRelayedDirectoryBrowser accepts only a private Linux callback socket.
+func NewBaiduRelayedDirectoryBrowser(id, secret, callback, folder, relayDir string, audited ...http.RoundTripper) (*BrowserConnection, error) {
+	u, _, err := fixedBaiduLoopback(callback)
+	if err != nil || u.Hostname() != "127.0.0.1" || !validBaiduRelayDir(relayDir) {
+		return nil, ErrInvalid
+	}
+	return newBaiduDirectoryBrowser(id, secret, callback, folder, relayDir, audited...)
+}
+
+func newBaiduDirectoryBrowser(id, secret, callback, folder, relayDir string, audited ...http.RoundTripper) (*BrowserConnection, error) {
 	if len(audited) > 1 {
 		return nil, ErrInvalid
 	}
@@ -28,7 +41,7 @@ func NewBaiduDirectoryBrowser(id, secret, callback, folder string, audited ...ht
 	if _, e := reader("validation"); e != nil {
 		return nil, e
 	}
-	cfg := baiduDirectoryConfig{id, secret, callback, folder}
+	cfg := baiduDirectoryConfig{clientID: id, secret: secret, callback: callback, folder: folder, relayDir: relayDir}
 	return &BrowserConnection{
 		provider: "baidu", folder: folder, clock: time.Now, reader: reader, baiduDirectoryApp: id,
 		openDirectory: func(ctx context.Context, owner string) (*baiduDirectorySession, error) {
