@@ -8,7 +8,7 @@ import path from "node:path";
 const [origin, issuer, mode, stage, home, chrome, certutil, ca] = process.argv.slice(2);
 const resourceModes = ["resource-result", "resource-mixed-result", "resource-replaced-result", "resource-lost-result"];
 assert(/^https:\/\/localhost:\d{4,5}$/.test(origin) && /^https:\/\/127\.0\.0\.1:\d{4,5}$/.test(issuer));
-assert(["provider","local","dropped-result","tool-result","assistant-local-disconnect",...resourceModes].includes(mode) && ["initial","restart"].includes(stage));
+assert(["provider","local","dropped-result","tool-result","assistant-local-disconnect","happy-approval",...resourceModes].includes(mode) && ["initial","restart","disconnected"].includes(stage));
 const credential=process.env.OWNED_MCP_TEST_PASSWORD;
 const username=process.env.OWNED_MCP_TEST_USERNAME??"terminal-owner";
 assert(["terminal-owner","mcp-dashboard"].includes(username));
@@ -83,7 +83,63 @@ try {
      'Content-Type':'application/json','X-Happy-Session':state.sessionStamp,'X-Happy-Owner':state.ownerStamp,
     },body:JSON.stringify({planId:${JSON.stringify(id)},confirm:true})})).status;})()`);
  }
- if(mode==="assistant-local-disconnect"){
+ if(mode==="happy-approval"){
+  const observed=async()=>await (await fetch(issuer+"/fixture-managed-observation")).json();
+  const verify=(tools,requests)=>observed().then(row=>assert.deepEqual(row,{tools,requests}));
+  const pending="document.querySelector('[data-testid=external-mcp-authorize]')";
+  const button=(action)=>`!!document.querySelector(${JSON.stringify(t(action))})`;
+  if(throughAssistant && stage==="initial") await openAssistantMCP();
+  else await openMCPPage();
+  await main.click(t("check"));
+  if(stage==="disconnected"){
+   await until(()=>main.js("[...document.querySelectorAll('[data-testid=external-mcp] [role=status]')].some(x=>/断开|disconnected/i.test(x.textContent))"),"restart revived disconnected profile");
+   assert.equal(await main.js(button("authorize")),false);
+   assert.equal(await main.js(button("call")),false);
+   await verify(1,5);
+   console.log("PASS managed enrollment remains disconnected after a second process restart; no new SDK request");
+  } else {
+   await until(()=>main.js("!!"+pending),"native profile was silently authorized");
+   assert.equal(await main.js(button("call")),false);
+   assert.equal(await main.js(`(async()=>{const state=await(await fetch('/api/state')).json();
+    return (await fetch('/api/mcp/external/preview',{method:'POST',headers:{'Content-Type':'application/json',
+     'X-Happy-Session':state.sessionStamp,'X-Happy-Owner':state.ownerStamp},body:'{"action":"call"}'})).status;})()`),409);
+   await verify(stage==="initial"?0:1,stage==="initial"?0:5);
+   await main.js(`(()=>{const original=fetch.bind(window);window.ownedIds={};
+     window.fetch=async(...args)=>{const r=await original(...args);
+       if(args[0]==='/api/mcp/external/preview'&&r.status===200){const p=await r.clone().json();window.ownedIds[p.action]=p.id;}
+       return r;
+     };return true})()`);
+   await main.click(t("authorize"));
+   await until(()=>main.js("!!document.getElementById('mcp-external-review')"),"no source review");
+   assert(await main.js(`document.getElementById('mcp-external-review').innerText.includes(${JSON.stringify(issuer+"/mcp")})`));
+   await verify(stage==="initial"?0:1,stage==="initial"?0:5);
+   const enrollment=await main.js("window.ownedIds.authorize");
+   await main.click("#mcp-external-review button.danger");
+   await until(()=>main.js(button("call")),"authorized source did not expose tool");
+   assert.equal(await approveFromFixture(enrollment),409);
+   await verify(stage==="initial"?0:1,stage==="initial"?0:5);
+   await main.click(t("call"));
+   await until(()=>main.js("document.getElementById('mcp-external-review')?.innerText.includes('version_info')"),"no exact second review");
+   const call=await main.js("window.ownedIds.call");
+   if(stage==="initial"){
+    await verify(0,0);
+    await main.click("#mcp-external-review button.danger");
+    await until(()=>main.js("document.querySelector('#mcp-external-tool-result + pre')?.textContent.includes('Owned SDK confirmed one version read')"),"approved tool never returned the owned result");
+    assert.equal(await approveFromFixture(call),409);
+    await verify(1,5);
+    console.log("PASS Happy/RuiShou requires separate source and single-use read approval; one exact SDK tool call; no provider access before it");
+   } else {
+    await main.click("#mcp-external-review button:not(.danger)");
+    await until(()=>main.js("!document.getElementById('mcp-external-review')"),"review was not cancelled");
+    await main.click(t("disconnect"));
+    await main.click("#mcp-external-review button.danger");
+    await until(()=>main.js(button("authorize")+"===false && "+button("call")+"===false"),"disconnect left action enabled");
+    assert.equal(await approveFromFixture(call),409);
+    await verify(1,5);
+    console.log("PASS first restart did not carry authorization; local disconnect retired all calls without contacting provider");
+   }
+  }
+ } else if(mode==="assistant-local-disconnect"){
   assert(throughAssistant && stage==="initial");
   const observed=async()=>assert.deepEqual(await (await fetch(issuer+"/fixture-tool-observation")).json(),{tools:0,requests:0});
   const slot="#assistant-external-mcp-slot";

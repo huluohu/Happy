@@ -5,6 +5,7 @@ import { parseFileJSON } from "./file-browser-model.ts";
 import { validPrivateIPv4 } from "./private-ipv4.ts";
 
 export type ExternalAction =
+  | "authorize"
   | "list"
   | "resources"
   | "resource-preview"
@@ -13,7 +14,12 @@ export type ExternalAction =
   | "revoke"
   | "call";
 export type ExternalState = {
-  state: "connected" | "disconnected" | "refresh_unconfirmed" | "oauth_pending";
+  state:
+    | "connected"
+    | "disconnected"
+    | "refresh_unconfirmed"
+    | "oauth_pending"
+    | "approval_required";
   issuer?: string;
   scope?: string;
   endpoint?: string;
@@ -35,7 +41,7 @@ export type ExternalReview = {
 };
 export type ExternalResult =
   | { state: "listed" | "resources_listed"; names: string[]; limited: boolean }
-  | { state: "disconnected" | "provider_request_accepted" }
+  | { state: "disconnected" | "provider_request_accepted" | "authorized" }
   | { state: "called"; tool: string; text: string }
   | { state: "resource_review"; review: ExternalReview }
   | { state: "resource_read"; resource: string; text: string };
@@ -192,6 +198,19 @@ export async function readExternalMCP(
       endpoint: body.endpoint,
       issuer: body.issuer,
       scope: body.scope,
+    };
+  if (
+    body.state === "approval_required" &&
+    endpoint(body.endpoint) &&
+    (body.privateIP === undefined || validPrivateIPv4(body.privateIP)) &&
+    (body.accessExpired === undefined || body.accessExpired === true) &&
+    hasOnly(body, ["state", "endpoint", "privateIP", "accessExpired"])
+  )
+    return {
+      state: body.state,
+      endpoint: body.endpoint,
+      ...(body.privateIP !== undefined ? { privateIP: body.privateIP } : {}),
+      ...(body.accessExpired === true ? { accessExpired: true } : {}),
     };
   if (
     body.state === "connected" &&
@@ -405,7 +424,8 @@ export async function executeExternalMCP(
   if (
     ((review.action === "revoke" &&
       body.state === "provider_request_accepted") ||
-      (review.action === "disconnect" && body.state === "disconnected")) &&
+      (review.action === "disconnect" && body.state === "disconnected") ||
+      (review.action === "authorize" && body.state === "authorized")) &&
     hasOnly(body, ["state"])
   )
     return { state: body.state };

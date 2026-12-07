@@ -6,6 +6,7 @@ import { messages } from "./locales";
 import { davRegistryCopy } from "./dav-registry-locales";
 import {
   mcpExternalCopy,
+  mcpOwnerActivationCopy,
   mcpAssistantCopy,
   mcpAssistantDisconnectCopy,
   mcpAssistantResourceCopy,
@@ -36,6 +37,7 @@ const props = defineProps<{
   current: () => MCPContext | null;
 }>();
 const copy = computed(() => mcpExternalCopy[props.locale]);
+const activationCopy = computed(() => mcpOwnerActivationCopy[props.locale]);
 const resourcesCopy = computed(() => mcpResourceCopy[props.locale]);
 const resourceReadCopy = computed(() => mcpResourceReadCopy[props.locale]);
 const privateIPv4Label = computed(() => davRegistryCopy[props.locale].private);
@@ -74,6 +76,7 @@ watch(
 onUnmounted(reset);
 
 function allowsAssistantAction(action: ExternalAction) {
+  if (action === "authorize") return props.assistantMode !== "disconnect";
   if (props.assistantMode === "tool") return action === "call";
   if (props.assistantMode === "disconnect") return action === "disconnect";
   if (props.assistantMode === "resource")
@@ -84,8 +87,26 @@ function allowsAssistantAction(action: ExternalAction) {
     );
   return true;
 }
-const actions = computed(() =>
-  [
+const actions = computed(() => {
+  if (state.value?.state === "approval_required") {
+    return [
+      ...(!state.value.accessExpired
+        ? [
+            {
+              action: "authorize" as const,
+              label: activationCopy.value[1],
+              impact: activationCopy.value[2],
+            },
+          ]
+        : []),
+      {
+        action: "disconnect" as const,
+        label: copy.value[4],
+        impact: copy.value[13],
+      },
+    ].filter((a) => allowsAssistantAction(a.action));
+  }
+  return [
     ...(!state.value?.accessExpired
       ? [
           {
@@ -127,8 +148,8 @@ const actions = computed(() =>
           },
         ]
       : []),
-  ].filter((item) => allowsAssistantAction(item.action)),
-);
+  ].filter((item) => allowsAssistantAction(item.action));
+});
 const selected = computed(() => {
   switch (review.value?.action) {
     case "resource-preview":
@@ -307,6 +328,12 @@ async function execute() {
         if (r.state === "disconnected") state.value = { state: "disconnected" };
         return;
       }
+      if (r.state === "authorized") {
+        const next = await readExternalMCP(props.context, op.signal);
+        if (live(op) && next.state === "connected") state.value = next;
+        else if (live(op)) throw Error("mcp_external_review_required");
+        return;
+      }
       if (r.state === "resource_review") {
         review.value = r.review;
         void nextTick(() => {
@@ -431,7 +458,11 @@ watch(
       >
         {{ copy[2] }}
       </button>
-      <template v-if="state?.state === 'connected'">
+      <template
+        v-if="
+          state?.state === 'connected' || state?.state === 'approval_required'
+        "
+      >
         <button
           v-for="a in actions"
           :key="a.action"
@@ -444,6 +475,9 @@ watch(
         </button>
       </template>
     </div>
+    <p v-if="state?.state === 'approval_required'" role="status">
+      {{ activationCopy[0] }}
+    </p>
     <p v-if="busy" role="status">{{ common.pending }}</p>
     <p v-if="state?.endpoint" class="technical-wrap">
       <bdi>{{ state.endpoint }}</bdi>

@@ -50,7 +50,8 @@ with tempfile.TemporaryDirectory(prefix="owned-happy-consent-") as directory:
                     if response.status==200:return
             except OSError:time.sleep(.1)
         raise RuntimeError("owned fixture readiness failed")
-    for mode in ("provider","local"):
+    modes=("happy-approval",) if os.environ.get("OWNED_MCP_MANAGED_WITNESS")=="1" else ("provider","local")
+    for mode in modes:
         mp,pp=port(),port()
         origin,issuer=f"https://localhost:{mp}",f"https://127.0.0.1:{pp}"
         data,private=d/(mode+"-data"),d/(mode+"-private")
@@ -64,10 +65,12 @@ with tempfile.TemporaryDirectory(prefix="owned-happy-consent-") as directory:
         terminal.private_json(tls,{"certificatePEM":(d/"manager.pem").read_text()+ca.read_text(),"privateKeyPEM":(d/"manager.key").read_text()})
         profile=private/"profile.json"
         terminal.private_json(profile,{"version":1,"state":"oauth_pending","protocol":"2025-11-25","endpoint":issuer+"/mcp","rootPEM":ca.read_text(),"issuer":issuer,"publicClientId":"owned-browser-reader","scope":"tools:read","browserCallback":origin+"/api/mcp/external/oauth/callback","revocationEndpoint":issuer+"/revoke"})
+        if mode=="happy-approval":
+            terminal.private_json(profile,{"version":1,"state":"connected","protocol":"2025-11-25","endpoint":issuer+"/mcp","rootPEM":ca.read_text(),"accessToken":"owned-manual-reader-token-fixture","requireHappyApproval":True})
         peer=subprocess.Popen(["node",str(Path(pack)/"provider-consent.mjs"),str(pp),origin,str(d/"provider.pem"),str(d/"provider.key"),mode])
         try:
             ready(issuer+"/fixture-observation")
-            for stage in (["initial","restart"] if mode=="local" else ["initial"]):
+            for stage in (["initial","restart","disconnected"] if mode=="happy-approval" else ["initial","restart"] if mode=="local" else ["initial"]):
                 with (d/(mode+"-"+stage+".log")).open("wb") as log:
                     main=subprocess.Popen([binary,"--data="+str(data),"--listen=127.0.0.1:"+str(mp),"--management-origin="+origin,"--management-tls-input="+str(tls),"--mcp-external-input="+str(profile),"--mcp-external-approved-tool=version_info"],stdout=log,stderr=log)
                     try:

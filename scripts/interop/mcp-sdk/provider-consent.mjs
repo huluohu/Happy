@@ -7,13 +7,16 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
 const [port, manager, certificate, key, mode] = process.argv.slice(2);
-if (!/^[1-9]\d{3,4}$/.test(port) || !/^https:\/\/localhost:\d{4,5}$/.test(manager) || !["provider", "local"].includes(mode)) throw Error("owned fixture only");
+if (!/^[1-9]\d{3,4}$/.test(port) || !/^https:\/\/localhost:\d{4,5}$/.test(manager) || !["provider", "local", "happy-approval"].includes(mode)) throw Error("owned fixture only");
 const issuer="https://127.0.0.1:"+port;
 const resource=issuer+"/mcp";
 const callback=manager+"/api/mcp/external/oauth/callback";
 const scope="tools:read", client="owned-browser-reader";
 const pending=new Map(), codes=new Map(), grants=new Map(), sessions=new Map();
 let tools=0, initialize=0, exchange=0, approvals=0, denials=0, refuses=0;
+let manualRequests=0;
+if(mode==="happy-approval") grants.set("owned-manual-reader-token-fixture",{resource,active:true,scope});
+
 const opaque=()=>randomBytes(24).toString("base64url");
 function reply(res,status,type,data) {
  res.writeHead(status,{"Content-Type":type,"Cache-Control":"no-store","Referrer-Policy":type.startsWith("text/html")?"same-origin":"no-referrer",
@@ -67,6 +70,9 @@ async function serve(req,res){
   exchange++;console.log("MCP_OAUTH_RESOURCE_TOKEN_BOUND");
   return json(res,200,{access_token:token,token_type:"Bearer",expires_in:180,scope});
  }
+ if(req.method==="GET" && u.pathname==="/fixture-managed-observation" && !u.search && mode==="happy-approval"){
+  return json(res,200,{tools,requests:manualRequests});
+ }
  if(req.method==="GET" && u.pathname==="/fixture-observation" && !u.search) {
   return json(res,200,{tools,initialize,exchange,approvals,denials,refuses,valid:[...grants.values()].filter(g=>g.active).length});
  }
@@ -84,6 +90,7 @@ async function serve(req,res){
   return reply(res,200,"text/plain","");
  }
  if(u.pathname!=="/mcp" || u.search)return json(res,404,{error:"route"});
+ if(mode==="happy-approval") manualRequests++;
  res.once("finish",()=>console.log("MCP_SDK_HTTP",req.method,res.statusCode));
  const bearer=req.headers.authorization?.replace(/^Bearer /,""), grant=grants.get(bearer);
  if(!grant || !grant.active || grant.resource!==resource || grant.scope!==scope) {

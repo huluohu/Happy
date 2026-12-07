@@ -17,15 +17,16 @@ import (
 type ExternalMCPProfile struct{ path, excludedPort, approvedTool string }
 
 type ExternalMCPConnection struct {
-	State              string `json:"state"`
-	AccessExpired      bool   `json:"accessExpired,omitempty"`
-	Endpoint           string `json:"endpoint,omitempty"`
-	PrivateIP          string `json:"privateIP,omitempty"`
-	RevocationEndpoint string `json:"revocationEndpoint,omitempty"`
-	Tool               string `json:"tool,omitempty"`
-	ResourceNames      bool   `json:"resourceNames,omitempty"`
-	Issuer             string `json:"issuer,omitempty"`
-	Scope              string `json:"scope,omitempty"`
+	State                string `json:"state"`
+	RequireHappyApproval bool   `json:"-"`
+	AccessExpired        bool   `json:"accessExpired,omitempty"`
+	Endpoint             string `json:"endpoint,omitempty"`
+	PrivateIP            string `json:"privateIP,omitempty"`
+	RevocationEndpoint   string `json:"revocationEndpoint,omitempty"`
+	Tool                 string `json:"tool,omitempty"`
+	ResourceNames        bool   `json:"resourceNames,omitempty"`
+	Issuer               string `json:"issuer,omitempty"`
+	Scope                string `json:"scope,omitempty"`
 }
 
 func OpenExternalMCPProfile(path, excludedPort, approvedTool string) (*ExternalMCPProfile, error) {
@@ -68,7 +69,7 @@ func (p *ExternalMCPProfile) Review() (ExternalMCPConnection, [32]byte, error) {
 	if !p.approvedAuthority(snapshot.catalog) || strings.Contains(p.approvedTool, snapshot.config.Token) {
 		return ExternalMCPConnection{}, [32]byte{}, fail("mcp_external_configuration")
 	}
-	return ExternalMCPConnection{State: "connected", AccessExpired: snapshot.accessExpired(time.Now()), Endpoint: snapshot.config.Address, PrivateIP: snapshot.config.PrivateIP, RevocationEndpoint: snapshot.revokeEndpoint, Tool: p.approvedTool, ResourceNames: snapshot.config.Protocol != ""}, digest, nil
+	return ExternalMCPConnection{State: "connected", RequireHappyApproval: snapshot.config.RequireHappyApproval, AccessExpired: snapshot.accessExpired(time.Now()), Endpoint: snapshot.config.Address, PrivateIP: snapshot.config.PrivateIP, RevocationEndpoint: snapshot.revokeEndpoint, Tool: p.approvedTool, ResourceNames: snapshot.config.Protocol != ""}, digest, nil
 }
 
 // List is deliberately discovery-only, and a web review does not authorize a

@@ -373,3 +373,39 @@ export const mcpAssistantDisconnectCopy: Record<
     "Post konfirmo Happy forigas la konservitan lokan akreditaĵon. Ĝi nek kontaktas la fonton nek revokas ĝian ĵetonon.",
   ],
 };
+
+export const mcpOwnerActivationCopy: Record<
+  Locale,
+  readonly [string, string, string]
+> = {
+  "zh-Hans": [
+    "需要在 Happy 中授权",
+    "授权此来源",
+    "仅为当前登录授权这个来源。不联系提供方；读取或调用仍须单独确认。",
+  ],
+  "zh-Hant": [
+    "須在 Happy 授權",
+    "授權此來源",
+    "僅為目前登入授權此來源。不聯繫提供方；讀取或呼叫仍須另行確認。",
+  ],
+  "lzh-Hant": [
+    "須於大喜授許",
+    "許此所自",
+    "僅許今次登入；不通其源。閱取或呼用，仍各須確認。",
+  ],
+  en: [
+    "Approval in Happy is required",
+    "Authorize this provider",
+    "Authorize only this provider for the current sign-in. No request is sent to it. Reads and calls still require separate confirmation.",
+  ],
+  fr: [
+    "Autorisation dans Happy requise",
+    "Autoriser ce fournisseur",
+    "Autorise uniquement cette source pour la connexion actuelle. Aucune requête ne lui est envoyée. Les lectures et appels restent à confirmer.",
+  ],
+  eo: [
+    "Necesas rajtigo en Happy",
+    "Rajtigi ĉi tiun provizanton",
+    "Rajtigas nur ĉi tiun fonton por la nuna ensaluto. Neniu peto estas sendata al ĝi. Legoj kaj alvokoj ankoraŭ bezonas konfirmon.",
+  ],
+};

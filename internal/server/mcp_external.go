@@ -33,6 +33,38 @@ type mcpExternalIntent struct {
 	expires  time.Time
 }
 
+// Protected by the same one-slot gate as reviews and outbound calls.
+type mcpExternalOwnerGate struct {
+	required bool
+	granted  bool
+	owner    davRegistryIdentity
+	digest   [32]byte
+}
+
+func (g *mcpExternalOwnerGate) observe(v core.ExternalMCPConnection, digest [32]byte) {
+	// Do not silently downgrade any live managed enrollment. A process restart
+	// grants nothing; the original flag remains in the owner-private profile.
+	g.required = g.required || v.RequireHappyApproval
+	if v.State != "connected" || g.digest != digest {
+		g.clear()
+	}
+}
+func (g *mcpExternalOwnerGate) clear() {
+	g.granted = false
+	g.owner = davRegistryIdentity{}
+	g.digest = [32]byte{}
+}
+func (g *mcpExternalOwnerGate) allows(owner davRegistryIdentity, digest [32]byte) bool {
+	return !g.required || g.granted && g.owner == owner && g.digest == digest
+}
+func (g *mcpExternalOwnerGate) allowsAction(a string, owner davRegistryIdentity, digest [32]byte) bool {
+	allowed := g.allows(owner, digest)
+	if a == "authorize" {
+		return g.required && !allowed
+	}
+	return a == "disconnect" || allowed
+}
+
 // ConfigureExternalMCP installs an opt-in private source before serving HTTP.
 func (s *Server) ConfigureExternalMCP(path, tool string) error {
 	_, port, err := net.SplitHostPort(s.host)
@@ -43,7 +75,12 @@ func (s *Server) ConfigureExternalMCP(path, tool string) error {
 	if err != nil {
 		return err
 	}
+	v, digest, err := p.Review()
+	if err != nil {
+		return err
+	}
 	s.mcpExternal = p
+	s.mcpExternalGate.observe(v, digest)
 	s.mcpExternalSlot = make(chan struct{}, 1)
 	return nil
 }
@@ -91,14 +128,19 @@ func (s *Server) serveExternalMCP(w http.ResponseWriter, r *http.Request) {
 			fileServerProblem(w, 405, "mcp_external_method")
 			return
 		}
-		view, _, e := s.mcpExternal.Review()
+		view, digest, e := s.mcpExternal.Review()
 		if !alive() {
 			fileServerProblem(w, 403, "mcp_external_forbidden")
 			return
 		}
 		if e != nil {
+			s.mcpExternalGate.clear()
 			fileServerProblem(w, 503, "mcp_external_unavailable")
 			return
+		}
+		s.mcpExternalGate.observe(view, digest)
+		if view.State == "connected" && !s.mcpExternalGate.allows(approvedOwner, digest) {
+			view = core.ExternalMCPConnection{State: "approval_required", Endpoint: view.Endpoint, PrivateIP: view.PrivateIP, AccessExpired: view.AccessExpired}
 		}
 		fileServerJSON(w, 200, view)
 	case mcpExternalPath + "/preview", mcpExternalPath + "/execute", mcpExternalPath + "/cancel":
@@ -122,14 +164,16 @@ func (s *Server) serveExternalMCP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if e != nil {
+				s.mcpExternalGate.clear()
 				fileServerProblem(w, 503, "mcp_external_unavailable")
 				return
 			}
-			if view.State != "connected" || (in.Action == "revoke" && view.RevocationEndpoint == "") || (in.Action == "call" && view.Tool == "") || ((in.Action == "resources" || in.Action == "resource-preview") && !view.ResourceNames) {
+			s.mcpExternalGate.observe(view, digest)
+			if view.State != "connected" || !s.mcpExternalGate.allowsAction(in.Action, approvedOwner, digest) || (in.Action == "revoke" && view.RevocationEndpoint == "") || (in.Action == "call" && view.Tool == "") || ((in.Action == "resources" || in.Action == "resource-preview") && !view.ResourceNames) {
 				fileServerProblem(w, 409, "mcp_external_not_available")
 				return
 			}
-			if view.AccessExpired && (in.Action == "list" || in.Action == "call" || in.Action == "resources" || in.Action == "resource-preview") {
+			if view.AccessExpired && (in.Action == "authorize" || in.Action == "list" || in.Action == "call" || in.Action == "resources" || in.Action == "resource-preview") {
 				fileServerProblem(w, 409, "mcp_external_access_expired")
 				return
 			}
@@ -185,6 +229,32 @@ func (s *Server) serveExternalMCP(w http.ResponseWriter, r *http.Request) {
 			fileServerProblem(w, 403, "mcp_external_forbidden")
 			return
 		}
+		current, digest, e := s.mcpExternal.Review()
+		if !alive() {
+			fileServerProblem(w, 403, "mcp_external_forbidden")
+			return
+		}
+		if e != nil || current.State != "connected" || digest != intent.digest {
+			s.mcpExternalGate.clear()
+			fileServerProblem(w, 409, "mcp_external_review_required")
+			return
+		}
+		s.mcpExternalGate.observe(current, digest)
+		if !s.mcpExternalGate.allowsAction(intent.view.Action, approvedOwner, digest) {
+			fileServerProblem(w, 409, "mcp_external_review_required")
+			return
+		}
+		if intent.view.Action == "authorize" {
+			if current.AccessExpired {
+				fileServerProblem(w, 409, "mcp_external_access_expired")
+				return
+			}
+			s.mcpExternalGate.granted = true
+			s.mcpExternalGate.owner = approvedOwner
+			s.mcpExternalGate.digest = digest
+			fileServerJSON(w, 200, map[string]string{"state": "authorized"})
+			return
+		}
 		if intent.view.Action == "list" || intent.view.Action == "resources" {
 			list, state := s.mcpExternal.List, "listed"
 			if intent.view.Action == "resources" {
@@ -226,6 +296,7 @@ func (s *Server) serveExternalMCP(w http.ResponseWriter, r *http.Request) {
 			fileServerProblem(w, 409, "mcp_external_not_available")
 			return
 		}
+		s.mcpExternalGate.clear()
 		revoke := intent.view.Action == "revoke"
 		e = s.mcpExternal.Disconnect(ctx, intent.digest, revoke)
 		if access.Check() != nil {
@@ -333,7 +404,7 @@ func parseMCPExternalPreview(body []byte) (mcpExternalPreviewInput, bool) {
 		return resource, false
 	}
 	switch old.Action {
-	case "list", "disconnect", "revoke", "call", "resources":
+	case "list", "disconnect", "revoke", "call", "resources", "authorize":
 		return mcpExternalPreviewInput{Action: old.Action}, true
 	}
 	return resource, false

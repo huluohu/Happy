@@ -38,6 +38,7 @@ type Server struct {
 	mcpExternal             *core.ExternalMCPProfile
 	mcpExternalSlot         chan struct{}
 	mcpExternalIntent       *mcpExternalIntent
+	mcpExternalGate         mcpExternalOwnerGate
 	mcpBrowserOAuth         *mcpBrowserOAuthIntent
 	nativeSMBStatus         func() core.NativeSMBStatus
 	nativeFRPStatus         func() core.NativeFRPLocalStatus

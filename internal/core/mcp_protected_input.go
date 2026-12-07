@@ -17,19 +17,20 @@ const mcpProtectedLimit = 48 << 10
 const mcpProtectedDisconnected = `{"state":"disconnected","version":1}`
 
 type mcpProtectedInput struct {
-	Version         int             `json:"version"`
-	State           string          `json:"state"`
-	Protocol        string          `json:"protocol,omitempty"`
-	Address         string          `json:"endpoint"`
-	Root            string          `json:"rootPEM"`
-	Token           string          `json:"accessToken"`
-	Revoke          string          `json:"revocationEndpoint"`
-	PublicClient    string          `json:"publicClientId"`
-	PrivateLAN      bool            `json:"privateLan"`
-	PrivateIP       string          `json:"privateIP,omitempty"`
-	AccessExpiresAt int64           `json:"accessExpiresAt,omitempty"`
-	OAuthRefresh    json.RawMessage `json:"oauthRefresh,omitempty"`
-	AutoRefresh     bool            `json:"autoRefresh,omitempty"`
+	Version              int             `json:"version"`
+	State                string          `json:"state"`
+	Protocol             string          `json:"protocol,omitempty"`
+	Address              string          `json:"endpoint"`
+	Root                 string          `json:"rootPEM"`
+	Token                string          `json:"accessToken"`
+	Revoke               string          `json:"revocationEndpoint"`
+	PublicClient         string          `json:"publicClientId"`
+	PrivateLAN           bool            `json:"privateLan"`
+	PrivateIP            string          `json:"privateIP,omitempty"`
+	AccessExpiresAt      int64           `json:"accessExpiresAt,omitempty"`
+	OAuthRefresh         json.RawMessage `json:"oauthRefresh,omitempty"`
+	AutoRefresh          bool            `json:"autoRefresh,omitempty"`
+	RequireHappyApproval bool            `json:"requireHappyApproval,omitempty"`
 }
 
 type mcpProtectedSnapshot struct {
@@ -69,8 +70,9 @@ func loadMCPProtected(root *os.Root, name string) (*mcpProtectedSnapshot, [32]by
 		return nil, [32]byte{}, fail("mcp_protected_disconnected")
 	}
 	var cfg mcpProtectedInput
-	if strictObject(raw, map[string]bool{"version": true, "state": true, "protocol": true, "endpoint": true, "rootPEM": true, "accessToken": true, "revocationEndpoint": true, "publicClientId": true, "privateLan": true, "privateIP": true, "accessExpiresAt": true, "oauthRefresh": true, "autoRefresh": true}, &cfg) != nil ||
+	if strictObject(raw, map[string]bool{"version": true, "state": true, "protocol": true, "endpoint": true, "rootPEM": true, "accessToken": true, "revocationEndpoint": true, "publicClientId": true, "privateLan": true, "privateIP": true, "accessExpiresAt": true, "oauthRefresh": true, "autoRefresh": true, "requireHappyApproval": true}, &cfg) != nil ||
 		cfg.Version != 1 || cfg.State != "connected" || cfg.AccessExpiresAt < 0 ||
+		(cfg.RequireHappyApproval && (len(cfg.OAuthRefresh) != 0 || cfg.AutoRefresh)) ||
 		cfg.AutoRefresh && (len(cfg.OAuthRefresh) == 0 || cfg.AccessExpiresAt == 0) ||
 		cfg.PrivateIP != "" && (len(cfg.OAuthRefresh) != 0 || cfg.AutoRefresh) {
 		return nil, [32]byte{}, fail("mcp_protected_configuration")
