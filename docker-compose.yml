@@ -1,5 +1,11 @@
 services:
   happy:
+    extends:
+      service: ${HAPPY_COMPOSE_MODE:-happy-loopback-template}
+    profiles: !override []
+
+  happy-loopback-template: &happy-default
+    profiles: [happy-internal-template]
     build:
       context: .
       dockerfile: Dockerfile
@@ -41,5 +47,43 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  happy-storage-template:
+    <<: *happy-default
+    command:
+      - -data
+      - /var/lib/happy
+      - -listen
+      - 127.0.0.1:${HAPPY_PORT:-16666}
+      - -container-bind
+      - 0.0.0.0:${HAPPY_PORT:-16666}
+      - -password-policy
+      - /var/lib/happy/password-policy.json
+      - -container-management-network
+      - ${HAPPY_STORAGE_SUBNET:-172.30.92.0/24}
+      - -management-origin
+      - https://localhost:${HAPPY_PORT:-16666}
+      - -management-tls-input
+      - /var/lib/happy/management-tls.json
+    volumes:
+      - happy_data:/var/lib/happy
+      - type: bind
+        source: ${HAPPY_STORAGE_DIR:-/dev/null}
+        target: /var/lib/happy-storage
+        bind:
+          create_host_path: false
+    networks: [happy_storage_management]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", "127.0.0.1:${HAPPY_PORT:-16666}", "-management-origin", "https://localhost:${HAPPY_PORT:-16666}", "-management-ca", "/var/lib/happy/management-ca.pem"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+
 volumes:
   happy_data:
+
+networks:
+  happy_storage_management:
+    ipam:
+      config:
+        - subnet: ${HAPPY_STORAGE_SUBNET:-172.30.92.0/24}

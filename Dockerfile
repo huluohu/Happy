@@ -21,7 +21,9 @@ COPY --from=frontend /build/web/dist web/dist
 ARG TARGETOS
 ARG TARGETARCH
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/happy ./cmd/happy
-RUN mkdir -p /out/runtime/happy && chmod 0700 /out/runtime/happy && chown 10001:10001 /out/runtime/happy
+RUN mkdir -p /out/runtime/happy /out/runtime/happy-storage \
+    && chmod 0700 /out/runtime/happy /out/runtime/happy-storage \
+    && chown 10001:10001 /out/runtime/happy /out/runtime/happy-storage
 
 FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 COPY --from=core /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

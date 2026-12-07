@@ -1,6 +1,6 @@
 # 大喜 · Docker 安装指南
 
-适用于 **Linux、Docker Engine 28.0+、Compose v2**。准备完整源码；首次构建需要联网下载依赖。
+适用于 **Linux、Docker Engine 28.0+、Compose v2.24.4 或更新版本**。准备完整源码；首次构建需要联网下载依赖。
 
 ![Docker 安装三步：构建并启动、登记管理员、打开管理台](images/guides/docker-start.svg)
 
@@ -52,3 +52,41 @@ python3 docker/upgrade-local.py --source-container <原容器完整ID> --image s
 加 `--apply` 才会停机备份并升级。恢复或核对已启动的新容器时，按预检记录显式指定原项目名和端口。
 
 已有可信的离线镜像？先读[本地镜像安装助手](../docker/install-local.py)的 `--help`；不要用源码构建流程替换现有部署。NAS、OpenWrt 和 Docker Desktop 不在本指南的验收范围内。[查看管理台实拍](../README.md)
+
+
+## 独立文件目录（可选，仍用这份 Compose）
+
+默认安装不变。要给**新文件夹库**使用独立文件盘，先准备已存在的专用目录；
+目录归容器运行账号 `10001:10001` 所有，权限为 `0700`。在同一 Compose 目录的 `.env` 配置：
+
+```dotenv
+HAPPY_COMPOSE_MODE=happy-storage-template
+HAPPY_STORAGE_DIR=/实际磁盘上的专用目录
+```
+
+配置、账号和数据库继续保存在原 `happy_data` 卷，文件只写入映射到
+`/var/lib/happy-storage` 的目录。目录缺失时 Compose 不会替你创建。
+默认专用网络为 `172.30.92.0/24`，只有与现有网络冲突时才用 `HAPPY_STORAGE_SUBNET`
+显式选择另一段私有网段。管理端仍只发布到主机回环地址。
+
+使用上面的私有文件导入方式，把签给 `localhost` 的管理证书和私钥以 JSON
+（字段 `certificatePEM`、`privateKeyPEM`）存入数据卷的 `management-tls.json`，
+将对应可信 CA 保存为 `management-ca.pem`（两份均为 `0600`）。管理端入口为
+`https://localhost:16666`（或同一 `HAPPY_PORT`），先确保浏览器信任所选 CA。
+详细格式见[管理端 HTTPS](native-management-https.md)。
+
+首次管理员按原步骤初始化；先停服务，用相同的私有文件导入方式准备
+`owner-input.json`，再执行：
+
+```sh
+docker compose run --rm --no-deps -it happy folders-enroll \
+  --data=/var/lib/happy --media-root=/var/lib/happy-storage \
+  --owner-input=/var/lib/happy/owner-input.json
+```
+
+输入文件的格式和一次性确认见[文件夹库](files/owned-folders.md)，完成后清理临时输入。
+重启并登录后，使用管理台的「文件」页。无需为上传、下载或后续功能另加 Compose 文件。
+
+此方式不迁移原有文件库。已有实例切换前先备份并沿用原项目名与数据卷；
+已登记的旧文件库仍留在原路径。该模式使用[两处数据成对备份与恢复](docker-cold-restore-stage.md#已经独立挂载文件库的-linux-实例)，
+不要用旧的单卷离线安装或升级助手操作已启用该模式的实例。
