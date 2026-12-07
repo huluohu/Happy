@@ -24,6 +24,7 @@ import {
   frontendListenerHosts,
   type FrontendTLSDraft,
   type FrontendTLSState,
+  type FrontendPairRenewal,
   type FrontendTLSPlan,
   type FrontendTLSRecovery,
 } from "./frontend-tls-model";
@@ -195,6 +196,74 @@ function report(e: unknown) {
         : "frontendTLSFailed";
   if (error.value === "unauthorized") emit("unauthorized");
 }
+const pairReview = ref<{
+  action: "enable" | "pause";
+  binding: string;
+  revision: number;
+}>();
+const pairUncertain = ref(false);
+const pair = computed(() => status.value?.pairRenewal);
+const pairPhase: Record<FrontendPairRenewal["phase"], MessageKey> = {
+  paused: "frontendRenewalPaused",
+  scheduled: "frontendRenewalScheduled",
+  completed: "frontendRenewalCompleted",
+  stopped: "frontendRenewalStopped",
+  profile_changed: "frontendRenewalChanged",
+  unknown: "frontendRenewalUnknown",
+};
+function reviewPair() {
+  const current = pair.value;
+  if (
+    !current ||
+    held.value ||
+    approval.plan ||
+    pairUncertain.value ||
+    current.phase === "unknown" ||
+    (current.phase === "profile_changed" && !current.enabled)
+  )
+    return;
+  pairReview.value = {
+    action: current.enabled ? "pause" : "enable",
+    binding: current.binding,
+    revision: current.revision,
+  };
+}
+async function applyPair() {
+  const review = pairReview.value;
+  if (
+    !review ||
+    !pair.value ||
+    held.value ||
+    approval.plan ||
+    review.binding !== pair.value.binding ||
+    review.revision !== pair.value.revision
+  )
+    return;
+  busy.value = true;
+  pairReview.value = undefined;
+  error.value = "";
+  try {
+    const value = await request<FrontendPairRenewal>("pair-renewal", {
+      ...review,
+      confirm: true,
+    });
+    if (!alive || !props.active || !status.value) return;
+    if (
+      value.binding !== review.binding ||
+      value.revision !== review.revision + 1 ||
+      value.enabled !== (review.action === "enable")
+    )
+      throw new APIError("outcome_unknown");
+    status.value = { ...status.value, pairRenewal: value };
+  } catch (e) {
+    if (!alive || !props.active) return;
+    pairUncertain.value = true;
+    report(e);
+  } finally {
+    if (alive) busy.value = false;
+  }
+}
+
 function clearFile() {
   if (file.value) file.value.value = "";
 }
@@ -238,6 +307,8 @@ async function read() {
     )
       throw new Error("config_conflict");
     status.value = value;
+    pairUncertain.value = value.pairRenewal?.phase === "unknown";
+    pairReview.value = undefined;
     if (!groups.value.some((g) => g.listen === listen.value))
       listen.value = groups.value[0]?.listen ?? "";
     if (!approval.plan && transportListener !== listen.value) loadHTTP();
@@ -690,13 +761,18 @@ watch(
     reading.value = false;
     clearFile();
     if (!active) {
+      pairReview.value = undefined;
       materials.clear();
       if (!approval.unknown) approval.clear();
     } else void read();
   },
 );
 watch(
-  () => [busy.value, approval.unknown, !!approval.plan],
+  () => [
+    busy.value,
+    approval.unknown || pairUncertain.value,
+    !!approval.plan || !!pairReview.value,
+  ],
   () => emit("mutation-state", busy.value, approval.unknown, !!approval.plan),
   { immediate: true, flush: "sync" },
 );
@@ -725,6 +801,62 @@ onUnmounted(() => {
         {{ t("refresh") }}
       </button>
     </div>
+    <section
+      v-if="pair"
+      id="frontend-pair-renewal"
+      aria-labelledby="frontend-pair-renewal-heading"
+    >
+      <h3 id="frontend-pair-renewal-heading">
+        {{ t("frontendRenewalTitle") }}
+      </h3>
+      <p>{{ pair.hosts.join(", ") }} · {{ pair.listen }}</p>
+      <p id="frontend-pair-renewal-status" role="status">
+        {{
+          t(pairUncertain ? "frontendRenewalUnknown" : pairPhase[pair.phase])
+        }}
+      </p>
+      <p class="technical-wrap">
+        {{ t("frontendRenewalLeaf") }}: <code>{{ pair.activeLeafSHA256 }}</code>
+      </p>
+      <div v-if="pairReview">
+        <p id="frontend-pair-renewal-review">
+          {{
+            t(
+              pairReview.action === "enable"
+                ? "frontendRenewalEnrollReview"
+                : "frontendRenewalPauseReview",
+            )
+          }}
+        </p>
+        <button
+          type="button"
+          id="frontend-pair-renewal-apply"
+          :disabled="held"
+          aria-describedby="frontend-pair-renewal-review"
+          @click="applyPair"
+        >
+          {{ t("execute") }}
+        </button>
+        <button type="button" @click="pairReview = undefined">
+          {{ t("cancel") }}
+        </button>
+      </div>
+      <button
+        v-else
+        type="button"
+        id="frontend-pair-renewal-action"
+        :disabled="
+          held ||
+          !!approval.plan ||
+          pairUncertain ||
+          pair.phase === 'unknown' ||
+          (pair.phase === 'profile_changed' && !pair.enabled)
+        "
+        @click="reviewPair"
+      >
+        {{ t(pair.enabled ? "frontendRenewalPause" : "frontendRenewalEnable") }}
+      </button>
+    </section>
     <p v-if="bound" class="technical-wrap">
       {{ t("frontendTLSHTTPHosts") }}:
       {{ bound.httpHosts?.join(", ") || t("frontendTLSHTTPNone") }}

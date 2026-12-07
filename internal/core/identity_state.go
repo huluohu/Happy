@@ -80,7 +80,7 @@ func validateDiskEnvelope(raw []byte) error {
 			return fail("invalid_state")
 		}
 		key, ok := token.(string)
-		if !ok || (!allowed[key] && key != "tlsListeners" && key != "privateFiles" && key != "oidcData" && key != "dlna" && key != "rclone" && key != "webdavResources" && key != "wafBindings" && key != "ftp" && key != "passkeyData" && key != "terminal" && key != "deviceAuthorizations" && key != "cloudflared" && key != "docker" && key != "autoDNS") {
+		if !ok || (!allowed[key] && key != "tlsListeners" && key != "frontendPairRenewal" && key != "privateFiles" && key != "oidcData" && key != "dlna" && key != "rclone" && key != "webdavResources" && key != "wafBindings" && key != "ftp" && key != "passkeyData" && key != "terminal" && key != "deviceAuthorizations" && key != "cloudflared" && key != "docker" && key != "autoDNS") {
 			return fail("invalid_state")
 		}
 		if _, ok := seen[key]; ok {
@@ -102,6 +102,9 @@ func validateDiskEnvelope(raw []byte) error {
 	var schema int
 	if json.Unmarshal(seen["schema"], &schema) != nil {
 		return fail("invalid_state")
+	}
+	if value, exists := seen["frontendPairRenewal"]; exists && (schema < 5 || bytes.Equal(bytes.TrimSpace(value), []byte("null")) || len(seen["identity"]) == 0) {
+		return fail("frontend_acme_control_invalid")
 	}
 	if value, exists := seen["autoDNS"]; exists && (schema != autoDNSSchema || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
 		return fail("auto_state_invalid")

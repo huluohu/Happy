@@ -1,0 +1,170 @@
+// Native loopback end-to-end witness. All credentials belong to its synthetic seed.
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const [binary, url, temp] = process.argv.slice(2);
+if (!binary || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url) || !temp) {
+  throw new Error(
+    "only the native loopback qualification fixture is supported",
+  );
+}
+const data = await mkdtemp(join(temp, "chromium-"));
+const proc = spawn(
+  binary,
+  [
+    "--no-sandbox",
+    "--no-first-run",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-sync",
+    "--no-proxy-server",
+    "--remote-debugging-address=127.0.0.1",
+    "--remote-debugging-port=0",
+    `--user-data-dir=${data}`,
+    url,
+  ],
+  { stdio: "ignore" },
+);
+let ws;
+async function until(fn, what) {
+  const end = Date.now() + 7000;
+  while (Date.now() < end) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch {
+      /* Chromium and UI boot asynchronously. */
+    }
+    await sleep(45);
+  }
+  throw new Error("Chromium did not reach " + what);
+}
+try {
+  const address = await until(async () => {
+    const [port] = (
+      await readFile(join(data, "DevToolsActivePort"), "utf8")
+    ).split("\n");
+    if (!/^\d+$/.test(port)) return;
+    const list = await (
+      await fetch("http://127.0.0.1:" + port + "/json/list")
+    ).json();
+    return list.find((page) => page.type === "page" && page.url.startsWith(url))
+      ?.webSocketDebuggerUrl;
+  }, "Happy's actual tab");
+  ws = new WebSocket(address);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener("open", resolve, { once: true });
+    ws.addEventListener("error", reject, { once: true });
+  });
+  let id = 0;
+  const pending = new Map();
+  ws.addEventListener("message", ({ data }) => {
+    const v = JSON.parse(data);
+    const receiver = pending.get(v.id);
+    if (receiver) {
+      pending.delete(v.id);
+      receiver(v);
+    }
+  });
+  async function evalInPage(expression) {
+    const next = ++id;
+    const promise = new Promise((resolve) => pending.set(next, resolve));
+    ws.send(
+      JSON.stringify({
+        id: next,
+        method: "Runtime.evaluate",
+        params: {
+          expression,
+          returnByValue: true,
+          awaitPromise: true,
+        },
+      }),
+    );
+    const v = await promise;
+    if (v.error || v.result.exceptionDetails)
+      throw new Error("page evaluation failed");
+    return v.result.result.value;
+  }
+  const input = (selector, value) => `(() => {
+    const x=document.querySelector(${JSON.stringify(selector)});
+    if(!x) return false;
+    x.value=${JSON.stringify(value)};
+    x.dispatchEvent(new Event("input",{bubbles:true}));
+    return true;
+  })()`;
+  const click = (selector) => `(() => {
+    const x=document.querySelector(${JSON.stringify(selector)});
+    if(!x || x.disabled || !x.getClientRects().length) return false;
+    x.click();
+    return true;
+  })()`;
+  const testStatus = (words) => `(() => {
+    const panel=document.querySelector("#frontend-pair-renewal");
+    const s=document.querySelector("#frontend-pair-renewal-status")?.textContent || "";
+    return !!panel?.getClientRects().length && panel.textContent.includes("owned.test, edge.owned.test")
+      && ${JSON.stringify(words)}.some(word=>s.includes(word));
+  })()`;
+  await until(
+    () => evalInPage(input("#login-username", "fixture-owner")),
+    "owner login name",
+  );
+  await until(
+    () =>
+      evalInPage(
+        input(
+          "#login-password",
+          "synthetic local native frontend fixture password",
+        ),
+      ),
+    "owner login password",
+  );
+  await until(
+    () => evalInPage(click("form:has(#login-password) button.primary")),
+    "owner login action",
+  );
+  await until(
+    () => evalInPage(click("#services-open-web")),
+    "existing reverse proxy tab",
+  );
+  await until(
+    () => evalInPage(testStatus(["未授权", "Not authorized", "未授權"])),
+    "paused status",
+  );
+  await until(
+    () => evalInPage(click("#frontend-pair-renewal-action")),
+    "authorization review",
+  );
+  await until(
+    () => evalInPage(click("#frontend-pair-renewal-apply")),
+    "confirm authorization",
+  );
+  await until(
+    () => evalInPage(testStatus(["等待续签", "awaiting renewal", "等待續簽"])),
+    "scheduled status",
+  );
+  await until(
+    () => evalInPage(click("#frontend-pair-renewal-action")),
+    "revocation review",
+  );
+  await until(
+    () => evalInPage(click("#frontend-pair-renewal-apply")),
+    "confirm revocation",
+  );
+  await until(
+    () => evalInPage(testStatus(["未授权", "Not authorized", "未授權"])),
+    "paused status after revocation",
+  );
+  console.log(
+    "Chromium owner signed in, reviewed and authorized two-site renewal, then reviewed and revoked it; live UI status updated both times.",
+  );
+} finally {
+  ws?.close();
+  proc.kill("SIGTERM");
+  await new Promise((done) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) done();
+    else proc.once("exit", done);
+  });
+  await rm(data, { recursive: true, force: true });
+}

@@ -18,6 +18,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -145,7 +146,7 @@ func TestOwnedDNS01PairedSharedFrontendNativeProcess(t *testing.T) {
 	if bin == "" || seed == "" {
 		t.Skip("exact native Happy and shared frontend test seeder required")
 	}
-	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced"} {
+	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			verifyOwnedDNS01WebsitePair(t, bin, mode, seed)
@@ -155,7 +156,7 @@ func TestOwnedDNS01PairedSharedFrontendNativeProcess(t *testing.T) {
 
 func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 52*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
@@ -342,6 +343,71 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		raw, _ := os.ReadFile(edge.logName)
 		return bytes.Contains(raw, []byte("no automatic retry"))
 	}
+	if shared {
+		manager := "http://" + unrelatedBind
+		if mode == "paused-restart" {
+			chrome := os.Getenv("HAPPY_PAIRED_CHROMIUM_BIN")
+			if chrome != "" {
+				script, err := filepath.Abs("../../web/tests/paired-renewal-browser.mjs")
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.CommandContext(ctx, "node", script, chrome, manager, dir)
+				if out, e := cmd.CombinedOutput(); e != nil {
+					t.Fatalf("real browser did not complete approval and revocation: %v %s", e, out)
+				} else {
+					t.Log(strings.TrimSpace(string(out)))
+				}
+			} else {
+				client := pairOwnerHTTP(t, manager)
+				status := pairOwnerRead(t, client, manager)
+				if status.Enabled || status.Phase != "paused" || status.Revision != 0 {
+					t.Fatal("first boot was not paused", status)
+				}
+				enabled := pairOwnerChange(t, client, manager, status, "enable", 200)
+				if !enabled.Enabled || enabled.Phase != "scheduled" || enabled.Revision != 1 {
+					t.Fatal("grant failed", enabled)
+				}
+				pairOwnerChange(t, client, manager, status, "pause", 409)
+				paused := pairOwnerChange(t, client, manager, enabled, "pause", 200)
+				if paused.Enabled || paused.Phase != "paused" || paused.Revision != 2 {
+					t.Fatal("revocation failed", paused)
+				}
+			}
+			edge.stop()
+			edge = startPairedWebsiteFixture(t, ctx, bin, dir, startArgs...)
+			wait(6*time.Second, func() bool { return probe() == oldPair && unrelated() })
+			after := pairOwnerRead(t, pairOwnerHTTP(t, manager), manager)
+			if after.Enabled || after.Phase != "paused" || after.Revision != 2 || after.ActiveLeafSHA256 != receipt.Fingerprint {
+				t.Fatal("restart did not retain revocation and current certificate", after)
+			}
+			// Observe across the real renewal clock window, not just an immediate restart.
+			end := time.Now().Add(20 * time.Second)
+			for time.Now().Before(end) {
+				orders, _ := counts()
+				if orders != 1 || probe() != oldPair || !unrelated() {
+					t.Fatal("paused renewal mutated a route, leaf, or order", orders)
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			a, del, vals := d.readback()
+			if a != 2 || del != 2 || !slices.Equal(vals, []string{"seed-unrelated"}) {
+				t.Fatal("pause allowed new DNS updates", a, del, vals)
+			}
+			t.Log("persistent owner revocation: no additional ACME order or DNS mutation across restart and due window; all three route bytes and leaves unchanged")
+			return
+		}
+		client := pairOwnerHTTP(t, manager)
+		status := pairOwnerRead(t, client, manager)
+		if status.Enabled || status.Phase != "paused" || status.ActiveLeafSHA256 != receipt.Fingerprint {
+			t.Fatal("frontend was not waiting for authorization", status)
+		}
+		enabled := pairOwnerChange(t, client, manager, status, "enable", 200)
+		if !enabled.Enabled {
+			t.Fatal("authorized renewal not armed", enabled)
+		}
+		pairOwnerChange(t, client, manager, status, "pause", 409)
+	}
 	if mode == "profile-replaced" {
 		temp := filepath.Join(dir, "same-profile.json")
 		if os.WriteFile(temp, siteRaw, 0600) != nil || os.Rename(temp, site) != nil {
@@ -391,4 +457,73 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		t.Fatal("restart replayed ACME or affected another listener")
 	}
 	t.Logf("paired native website qualification: %s; both route bytes, shared certificate and unrelated endpoint verified (shared listener: %t)", mode, shared)
+}
+
+type pairOwnerStatus struct {
+	Binding          string
+	Revision         uint64
+	Enabled          bool
+	Phase            string
+	ActiveLeafSHA256 string
+}
+
+func pairOwnerHTTP(t *testing.T, base string) *http.Client {
+	t.Helper()
+	jar, _ := cookiejar.New(nil)
+	c := &http.Client{Jar: jar, Timeout: 3 * time.Second}
+	unexpected := func(r *http.Response, e error, want int) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer r.Body.Close()
+		if r.StatusCode != want {
+			b, _ := io.ReadAll(io.LimitReader(r.Body, 1024))
+			t.Fatalf("owner request: %d rather than %d: %s", r.StatusCode, want, b)
+		}
+	}
+	r, e := c.Get(base + "/api/http/tls")
+	unexpected(r, e, 401)
+	r, e = c.Get(base + "/api/auth/mode")
+	unexpected(r, e, 200)
+	q, _ := http.NewRequest("POST", base+"/api/login", strings.NewReader(`{"username":"fixture-owner","password":"synthetic local native frontend fixture password"}`))
+	q.Header.Set("Origin", base)
+	q.Header.Set("Content-Type", "application/json")
+	r, e = c.Do(q)
+	unexpected(r, e, 200)
+	return c
+}
+func pairOwnerRead(t *testing.T, c *http.Client, base string) pairOwnerStatus {
+	t.Helper()
+	r, e := c.Get(base + "/api/http/tls")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.Body.Close()
+	var v struct{ PairRenewal *pairOwnerStatus }
+	if r.StatusCode != 200 || json.NewDecoder(r.Body).Decode(&v) != nil || v.PairRenewal == nil || len(v.PairRenewal.Binding) != 64 {
+		t.Fatal("cannot read managed renewal state", r.StatusCode)
+	}
+	return *v.PairRenewal
+}
+func pairOwnerChange(t *testing.T, c *http.Client, base string, v pairOwnerStatus, action string, want int) pairOwnerStatus {
+	t.Helper()
+	b, _ := json.Marshal(map[string]any{"binding": v.Binding, "revision": v.Revision, "action": action, "confirm": true})
+	q, _ := http.NewRequest("POST", base+"/api/http/tls/pair-renewal", bytes.NewReader(b))
+	q.Header.Set("Origin", base)
+	q.Header.Set("Content-Type", "application/json")
+	r, e := c.Do(q)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.Body.Close()
+	if r.StatusCode != want {
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1024))
+		t.Fatalf("unexpected approval response: %d %s", r.StatusCode, raw)
+	}
+	var actual pairOwnerStatus
+	if want == 200 && json.NewDecoder(r.Body).Decode(&actual) != nil {
+		t.Fatal("invalid owner confirmation")
+	}
+	return actual
 }

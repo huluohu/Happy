@@ -107,11 +107,12 @@ type FrontendTLSView struct {
 	Hosts             []string                       `json:"hosts"`
 }
 type FrontendTLSState struct {
-	CanManage          bool              `json:"canManage"`
-	PrivateKeyMaxBytes int               `json:"privateKeyMaxBytes"`
-	Version            uint64            `json:"version"`
-	Mode               string            `json:"mode"`
-	Items              []FrontendTLSView `json:"items"`
+	PairRenewal        *FrontendPairRenewalStatus `json:"pairRenewal,omitempty"`
+	CanManage          bool                       `json:"canManage"`
+	PrivateKeyMaxBytes int                        `json:"privateKeyMaxBytes"`
+	Version            uint64                     `json:"version"`
+	Mode               string                     `json:"mode"`
+	Items              []FrontendTLSView          `json:"items"`
 }
 
 func validFrontendTLSPolicies(s diskState) bool {
@@ -270,7 +271,7 @@ func (g *Gateway) ReadFrontendTLS(p Principal) (FrontendTLSState, error) {
 	if !auditFullAccess(p) {
 		return FrontendTLSState{}, fail("forbidden")
 	}
-	out := FrontendTLSState{CanManage: g.state.Identity != nil, PrivateKeyMaxBytes: 4096, Version: g.state.Version, Mode: "short-term-sealed-memory", Items: []FrontendTLSView{}}
+	out := FrontendTLSState{CanManage: g.state.Identity != nil, PrivateKeyMaxBytes: 4096, Version: g.state.Version, Mode: "short-term-sealed-memory", Items: []FrontendTLSView{}, PairRenewal: g.pairRenewalStatusLocked()}
 	viewed := map[string]bool{}
 	for _, r := range g.state.TLSListeners {
 		if viewed[r.Listen] {

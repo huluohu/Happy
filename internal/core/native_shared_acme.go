@@ -50,6 +50,7 @@ type nativeSharedTLS struct {
 	pairRoot            *os.Root
 	pairApex, pairChild string
 	pairTLS             *tls.Config
+	control             *frontendRenewalControl
 }
 
 func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte, error) {
@@ -376,16 +377,10 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 		return e
 	}
 	if n.paired != nil {
-		n.workers.Add(1)
-		go func() {
-			defer n.workers.Done()
-			changed, runErr := n.paired.Run(ctx, n.sites[n.pairApex].tls)
-			if runErr != nil && ctx.Err() == nil {
-				log.Print("Frontend DNS-01 renewal stopped without confirmed activation; no automatic retry.")
-			} else if changed {
-				log.Print("Frontend DNS-01 certificate activated for both approved hosts.")
-			}
-		}()
+		n.initPairControl()
+		if d := g.state.FrontendPairRenewal; d != nil && d.Binding == n.control.binding && d.Enabled {
+			n.updatePairWorkerLocked()
+		}
 	} else {
 		n.workers.Add(1)
 		go func() {

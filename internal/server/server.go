@@ -319,7 +319,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.businessAuth(w, r, p)
 	case "/api/icons", "/api/icons/image", "/api/icons/preview-image", "/api/icons/preview", "/api/icons/execute", "/api/icons/cancel", "/api/icons/receipt":
 		s.icons.ServeHTTP(w, r)
-	case "/api/http/tls", "/api/http/tls/material", "/api/http/tls/preview", "/api/http/tls/execute", "/api/http/tls/cancel", "/api/http/tls/receipt":
+	case "/api/http/tls", "/api/http/tls/material", "/api/http/tls/preview", "/api/http/tls/execute", "/api/http/tls/cancel", "/api/http/tls/receipt", "/api/http/tls/pair-renewal":
 		s.frontendTLS(w, r, p)
 	case "/api/account/sessions-selective-preview", "/api/account/sessions-selective-execute", "/api/account/sessions-selective-cancel", "/api/account/sessions-preview", "/api/account/sessions-execute", "/api/account/sessions-cancel", "/api/account/scope-preview", "/api/account/scope-execute", "/api/account/scope-cancel", "/api/account/credential-preview", "/api/account/credential-execute", "/api/account/credential-cancel", "/api/account/list", "/api/account/access-preview", "/api/account/access-execute", "/api/account/access-cancel", "/api/account/profile", "/api/account/profile-preview", "/api/account/profile-execute", "/api/account/profile-cancel":
 		s.accountProfile(w, r, p)

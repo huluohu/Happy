@@ -1,3 +1,4 @@
+import { frontendRenewalRows } from "./frontend-renewal-locales.ts";
 import { scheduleRemovalRows } from "./schedule-removal-locales.ts";
 import { scheduleCronRows } from "./schedule-cron-locales.ts";
 import { auditFullExportRows } from "./audit-full-export-locales.ts";
@@ -17,6 +18,7 @@ export const localeKeys: Locale[] = [
   "eo",
 ];
 const rows = {
+  ...frontendRenewalRows,
   ...scheduleRemovalRows,
   ...scheduleCronRows,
   textPathHelp: [

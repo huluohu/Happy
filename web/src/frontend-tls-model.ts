@@ -53,7 +53,23 @@ export interface FrontendTLSDraft {
   lock: boolean;
   version: number;
 }
+export interface FrontendPairRenewal {
+  listen: string;
+  hosts: string[];
+  binding: string;
+  revision: number;
+  enabled: boolean;
+  phase:
+    | "paused"
+    | "scheduled"
+    | "completed"
+    | "stopped"
+    | "profile_changed"
+    | "unknown";
+  activeLeafSHA256: string;
+}
 export interface FrontendTLSState {
+  pairRenewal?: FrontendPairRenewal;
   canManage: boolean;
   privateKeyMaxBytes: number;
   version: number;

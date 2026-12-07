@@ -24,6 +24,17 @@ func (s *Server) frontendTLS(w http.ResponseWriter, r *http.Request, p core.Prin
 		return
 	}
 	switch r.URL.Path {
+	case "/api/http/tls/pair-renewal":
+		var v core.FrontendPairRenewalCommand
+		if !decodeFrontendTLS(w, r, &v) {
+			return
+		}
+		status, e := s.gateway.SetFrontendPairRenewal(p, v)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, status)
 	case "/api/http/tls/material":
 		var v struct {
 			Certificate string `json:"certificate"`

@@ -143,7 +143,7 @@ type State struct {
 
 // diskState retains idempotency keys without exposing them to API consumers.
 type diskState struct {
-	AutoDNS *privateAutoDNS `json:"autoDNS,omitempty"`
+	AutoDNS              *privateAutoDNS          `json:"autoDNS,omitempty"`
 	DeviceAuthorizations *deviceAuthorizationDisk `json:"deviceAuthorizations,omitempty"`
 	Passkeys             *passkeyDisk             `json:"passkeyData,omitempty"`
 	Terminal             *terminalDisk            `json:"terminal,omitempty"`
@@ -157,7 +157,8 @@ type diskState struct {
 	Cloudflared          *cloudflaredDisk         `json:"cloudflared,omitempty"`
 	Docker               *dockerDisk              `json:"docker,omitempty"`
 	State
-	TLSListeners []frontendTLSPolicy `json:"tlsListeners,omitempty"`
-	Identity     *identity.Book      `json:"-"`
-	Keys         map[string]string   `json:"idempotencyKeys"`
+	TLSListeners        []frontendTLSPolicy      `json:"tlsListeners,omitempty"`
+	FrontendPairRenewal *frontendPairRenewalDisk `json:"frontendPairRenewal,omitempty"`
+	Identity            *identity.Book           `json:"-"`
+	Keys                map[string]string        `json:"idempotencyKeys"`
 }
