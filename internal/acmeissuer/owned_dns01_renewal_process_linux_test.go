@@ -54,6 +54,67 @@ func TestOwnedDNS01RollingRenewalNativeProcess(t *testing.T) {
 	}
 }
 
+func TestOwnedDNS01PairNativeProcess(t *testing.T) {
+	bin := os.Getenv("HAPPY_DNS01_WITNESS_BIN")
+	if bin == "" {
+		t.Skip("exact native Happy paired DNS witness not requested")
+	}
+	for _, mode := range []string{"pair-ok", "pair-authorization-denied", "pair-wrong-san", "pair-bad-set", "pair-rolling"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			verifyOwnedDNS01Renewal(t, bin, mode)
+		})
+	}
+}
+
+func assertPairedNativeCandidate(t *testing.T, material []byte, roots *x509.CertPool, host, fingerprint string) {
+	t.Helper()
+	var src map[string]string
+	if json.Unmarshal(material, &src) != nil {
+		t.Fatal("unreadable installed TLS pair")
+	}
+	cert, err := tls.X509KeyPair([]byte(src["certificatePEM"]), []byte(src["privateKeyPEM"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := tls.Listen("tcp4", "127.0.0.1:0", &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			c, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.SetDeadline(time.Now().Add(time.Second))
+			_ = c.(*tls.Conn).Handshake()
+			c.Close()
+		}
+	}()
+	for _, name := range []string{host, "edge." + host, "nested.edge." + host, "other.test"} {
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp4", listener.Addr().String(),
+			&tls.Config{ServerName: name, RootCAs: roots, MinVersion: tls.VersionTLS12})
+		if name != host && name != "edge."+host {
+			if err == nil {
+				conn.Close()
+				t.Fatal("certificate admitted an out-of-scope DNS name")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal("paired certificate failed verified TLS", err)
+		}
+		peer := conn.ConnectionState().PeerCertificates[0]
+		conn.Close()
+		sum := sha256.Sum256(peer.Raw)
+		if hex.EncodeToString(sum[:]) != fingerprint || !slices.Equal(peer.DNSNames, []string{"*." + host, host}) {
+			t.Fatal("apex and wildcard did not serve the exact same bound leaf")
+		}
+	}
+}
+
 func ownedDNS01WitnessJSON(t *testing.T, path string, data any) []byte {
 	t.Helper()
 	raw, e := json.Marshal(data)
@@ -97,11 +158,13 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 88*time.Second)
 	defer cancel()
-	rolling := strings.HasPrefix(mode, "rolling")
+	pair := strings.HasPrefix(mode, "pair-")
+	rolling := strings.HasPrefix(mode, "rolling") || mode == "pair-rolling"
+	rollingSuccess := mode == "rolling" || mode == "pair-rolling"
 	d := newWireDNSFixture(t, "owned.test")
 	f := fixture(t, NewBroker())
 	f.mu.Lock()
-	f.dns01, f.distinctOrders = d, true
+	f.dns01, f.distinctOrders, f.dnsPair = d, true, pair
 	f.firstLifetime = 114 * time.Second // old leaf is visible for 16 seconds before its due window
 	if rolling {
 		f.secondLifetime = 105 * time.Second // another 10 seconds until the new leaf is due
@@ -111,6 +174,11 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 	}
 	if mode == "rolling-retired-order" {
 		f.reuseOrderLocatorAt = 3
+	}
+	if mode == "pair-authorization-denied" {
+		f.dnsPairMode, f.dnsPairModeAt = "base-authorization-fails", 2
+	} else if mode == "pair-bad-set" {
+		f.dnsPairMode, f.dnsPairModeAt = "duplicate-claim", 2
 	}
 	f.mu.Unlock()
 	root := t.TempDir()
@@ -134,7 +202,11 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 	}
 	leafPEM := keyPEM(key(t))
 	profile := filepath.Join(root, "profile.json")
-	ownedDNS01WitnessJSON(t, profile, map[string]any{"version": 1, "name": d.name, "alias": d.profile.Alias, "zone": d.profile.Zone,
+	profileVersion := 1
+	if pair {
+		profileVersion = 2
+	}
+	ownedDNS01WitnessJSON(t, profile, map[string]any{"version": profileVersion, "name": d.name, "alias": d.profile.Alias, "zone": d.profile.Zone,
 		"address": d.profile.Address, "tsigName": d.profile.TSIGName, "tsigSecret": d.profile.TSIGSecret,
 		"directory": f.url("directory"), "caAddress": strings.TrimPrefix(f.server.URL, "https://"),
 		"transportRootPEM": certPEM(f.server.Certificate()), "issuerRootPEM": certPEM(f.root),
@@ -151,6 +223,9 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 	}
 	active := filepath.Join(root, "active.json")
 	oldInput := ownedDNS01WitnessJSON(t, active, map[string]string{"certificatePEM": string(oldPEM), "privateKeyPEM": leafPEM})
+	if pair {
+		assertPairedNativeCandidate(t, oldInput, f.issuerRoots, d.name, receipt.Fingerprint)
+	}
 	planPath := filepath.Join(root, "renew.json")
 	plan := map[string]any{"version": 1, "profile": "profile.json", "profileSHA256": receipt.ProfileSHA256,
 		"currentFingerprint": receipt.Fingerprint, "accountURL": receipt.AccountURL}
@@ -169,6 +244,8 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 	f.failOrder = mode == "order_ack_lost"
 	if mode == "wrong_leaf" {
 		f.badCert = "san"
+	} else if mode == "pair-wrong-san" {
+		f.badCert = "apex-only"
 	}
 	f.mu.Unlock()
 	l, e := net.Listen("tcp4", "127.0.0.1:0")
@@ -284,6 +361,13 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 	stop := start()
 	wait(3*time.Second, func() bool { return observe() == receipt.Fingerprint })
 	login()
+	if pair {
+		if conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp4", bind,
+			&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: f.issuerRoots, ServerName: "edge." + d.name}); err == nil {
+			conn.Close()
+			t.Fatal("paired SAN improperly expanded the native administrative endpoint")
+		}
+	}
 	if n, _ := counts(); n != 1 {
 		t.Fatal("native process ordered before due")
 	}
@@ -358,7 +442,7 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 			stop = start()
 			wait(5*time.Second, func() bool { return observe() == first })
 		}
-		if mode == "rolling" {
+		if rollingSuccess {
 			wait(22*time.Second, func() bool {
 				second = observe()
 				return second != "" && second != first && second != receipt.Fingerprint
@@ -374,8 +458,11 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 			t.Fatal("expected exactly initial order and two due attempts", orderCount)
 		}
 		wantWrites := 3
-		if mode != "rolling" {
+		if !rollingSuccess {
 			wantWrites = 2
+		}
+		if pair {
+			wantWrites *= 2
 		}
 		add, del, vals := d.readback()
 		if add != wantWrites || del != wantWrites || !slices.Equal(vals, []string{"seed-unrelated"}) {
@@ -383,7 +470,7 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 		}
 		stop()
 		want := first
-		if mode == "rolling" {
+		if rollingSuccess {
 			want = second
 			// The first generation is a historical proof now; it must not
 			// block correctly restoring the still-valid second successor.
@@ -392,6 +479,13 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 		}
 		stop = start()
 		wait(6*time.Second, func() bool { return observe() == want })
+		if pair {
+			raw, err := os.ReadFile(active)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertPairedNativeCandidate(t, raw, f.issuerRoots, d.name, want)
+		}
 		login()
 		if got, posts := counts(); got != orderCount || posts != postCount {
 			t.Fatal("rolling restart created a third renewal or contacted the CA")
@@ -402,7 +496,7 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 	}
 
 	newLeaf := ""
-	if mode == "activated" {
+	if mode == "activated" || mode == "pair-ok" {
 		wait(22*time.Second, func() bool {
 			newLeaf = observe()
 			return newLeaf != "" && newLeaf != receipt.Fingerprint
@@ -422,28 +516,44 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 	if n != 2 {
 		t.Fatalf("wrong number of orders: %d", n)
 	}
-	wantWrites := 2
+	wantAdd, wantDel := 2, 2
 	if mode == "order_ack_lost" {
-		wantWrites = 1
+		wantAdd, wantDel = 1, 1
+	}
+	if pair {
+		wantAdd, wantDel = 4, 4
+		switch mode {
+		case "pair-authorization-denied":
+			wantDel = 3 // preserve the exact uncertain proof for inspection
+		case "pair-bad-set":
+			wantAdd, wantDel = 2, 2 // no renewal TXT mutation before complete preflight
+		}
 	}
 	a, del, vals := d.readback()
-	if a != wantWrites || del != wantWrites || !slices.Equal(vals, []string{"seed-unrelated"}) {
-		t.Fatalf("DNS changed outside owned proof: %d %d %v", a, del, vals)
+	if a != wantAdd || del != wantDel || !slices.Contains(vals, "seed-unrelated") || len(vals) != 1+wantAdd-wantDel {
+		t.Fatalf("DNS changed outside the granted proof: %d %d %v", a, del, vals)
 	}
 	stop()
 	stop = start()
 	want := receipt.Fingerprint
-	if mode == "activated" {
+	if mode == "activated" || mode == "pair-ok" {
 		want = newLeaf
 	}
 	wait(3*time.Second, func() bool { return observe() == want })
+	if pair {
+		raw, err := os.ReadFile(active)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertPairedNativeCandidate(t, raw, f.issuerRoots, d.name, want)
+	}
 	time.Sleep(250 * time.Millisecond)
 	if got, p := counts(); got != n || p != posts {
 		t.Fatal("restart reconnected or ordered again")
 	}
 	login()
 	stop()
-	if mode == "activated" {
+	if mode == "activated" || mode == "pair-ok" {
 		// Recreate the disk state of a power loss after the fsynced issued
 		// record but before the atomic rename. Recovery must stay read-only
 		// with respect to DNS and CA and activate the exact known successor.

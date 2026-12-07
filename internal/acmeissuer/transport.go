@@ -20,7 +20,8 @@ type guardedTransport struct {
 	intent                         Intent
 	wire                           *fixedWire
 	uncertain                      atomic.Bool
-	dns01                          bool
+	dns01, dnsPair                 bool
+	dnsPairAllowed                 map[string]bool
 	dnsDispatched                  map[string]bool
 	recorded                       *recordedOperation
 	base                           *http.Transport
@@ -92,10 +93,17 @@ func (g *guardedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if g.dnsDispatched == nil {
 			g.dnsDispatched = make(map[string]bool)
 		}
-		if g.dnsDispatched[role] {
+		key := role
+		if role == "challenge" && g.dnsPair {
+			if !g.dnsPairAllowed[r.URL.String()] {
+				return nil, ErrDenied
+			}
+			key = r.URL.String()
+		}
+		if g.dnsDispatched[key] {
 			return nil, ErrDenied
 		}
-		g.dnsDispatched[role] = true
+		g.dnsDispatched[key] = true
 	}
 	if r.Method == "POST" {
 		g.sent.Store(true)

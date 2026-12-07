@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -89,6 +90,10 @@ func roots(t *testing.T) (*ecdsa.PrivateKey, *x509.Certificate, *x509.CertPool) 
 
 type protocolFixture struct {
 	dns01                               *wireDNSFixture
+	dnsPair                             bool
+	dnsPairMode                         string
+	dnsPairModeAt                       int
+	dnsPairProof                        [2]bool
 	t                                   *testing.T
 	mu                                  sync.Mutex
 	server                              *httptest.Server
@@ -222,6 +227,9 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload := decode(envelope.Payload)
+	if f.dnsPair && f.serveOwnedPair(w, r, pub, write) {
+		return
+	}
 	version := func() int {
 		if f.distinctOrders && f.orders > 0 {
 			return f.orders
@@ -251,7 +259,18 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 			status = "processing"
 			w.Header().Set("Retry-After", "121")
 		}
-		return map[string]any{"status": status, "identifiers": []map[string]string{{"type": "dns", "value": f.certName()}}, "authorizations": []string{authURL}, "finalize": resource("finalize"), "certificate": func() string {
+		identifiers := []map[string]string{{"type": "dns", "value": f.certName()}}
+		authorizations := []string{authURL}
+		if f.dnsPair {
+			// CA response order intentionally differs from the signed CSR
+			// and authorization list order can change on later polls.
+			identifiers = append(identifiers, map[string]string{"type": "dns", "value": "*." + f.certName()})
+			authorizations = []string{resource("authz-base"), resource("authz-wild")}
+			if f.valid {
+				slices.Reverse(authorizations)
+			}
+		}
+		return map[string]any{"status": status, "identifiers": identifiers, "authorizations": authorizations, "finalize": resource("finalize"), "certificate": func() string {
 			if f.chain != nil && !f.finalizeHeld {
 				return resource("cert")
 			}
@@ -274,7 +293,15 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 			Identifiers []struct{ Type, Value string }
 		}
 		_ = json.Unmarshal(payload, &v)
-		if len(v.Identifiers) != 1 || v.Identifiers[0].Type != "dns" || v.Identifiers[0].Value != f.certName() {
+		var got []string
+		for _, id := range v.Identifiers {
+			if id.Type != "dns" {
+				f.t.Error("wrong identifier type")
+				return
+			}
+			got = append(got, id.Value)
+		}
+		if !slices.Equal(got, f.requestedCertificateNames()) {
 			f.t.Error("wrong identifiers")
 			return
 		}
@@ -294,6 +321,7 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.valid = f.reusedAuthorization && f.reuseExpires > 0
+		f.dnsPairProof = [2]bool{}
 		f.chain = nil
 		f.finalizeHeld = false
 		if f.failOrder || f.failOrderAt == f.orders {
@@ -379,7 +407,7 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 		var v struct{ CSR string }
 		_ = json.Unmarshal(payload, &v)
 		csr, e := x509.ParseCertificateRequest(decode(v.CSR))
-		if e != nil || csr.CheckSignature() != nil || len(csr.DNSNames) != 1 || csr.DNSNames[0] != f.certName() {
+		if e != nil || csr.CheckSignature() != nil || !slices.Equal(csr.DNSNames, f.requestedCertificateNames()) {
 			f.t.Error("CSR signature/names invalid")
 			return
 		}
@@ -392,6 +420,8 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		certKey := csr.PublicKey
 		switch f.badCert {
+		case "apex-only":
+			tpl.DNSNames = []string{f.certName()}
 		case "san":
 			tpl.DNSNames = []string{"foreign.test"}
 		case "spki":

@@ -56,6 +56,7 @@ type Record struct {
 	OrderBinding string `json:",omitempty"`
 	// DNS01Value is present only in the durable, private DNS mutation record.
 	DNS01Value string `json:",omitempty"`
+	DNS01Name  string `json:",omitempty"`
 }
 
 type ResumedOrderBinding struct {
@@ -255,7 +256,7 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 	r.Names = append([]string(nil), r.Names...)
 	if parent == nil || parent.Err() != nil || !tokenPattern.MatchString(r.ID) || r.Binding.Owner == "" || r.Binding.Session == "" || len(r.Binding.Owner) > 128 || len(r.Binding.Session) > 128 || r.Binding.Revision == 0 ||
 		c.o.DNS01 == nil && !namesValid(r.Names) ||
-		c.o.DNS01 != nil && (len(r.Names) != 1 || r.Names[0] != c.o.DNS01.name || dueOnly != (c.dnsRenewalAccount != "") || (r.PreviousFingerprint != "") != dueOnly || recorded != nil || c.resumed != nil) {
+		c.o.DNS01 != nil && (!c.o.DNS01.accepts(r.Names) || dueOnly != (c.dnsRenewalAccount != "") || (r.PreviousFingerprint != "") != dueOnly || recorded != nil || c.resumed != nil) {
 		return out, ErrDenied
 	}
 	if c.resumed != nil && (!dueOnly || recorded != nil || !c.resumed.permits(r)) {
@@ -400,6 +401,7 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 	transport.gate = c.o.EffectGate
 	transport.intent = intent
 	transport.dns01 = c.o.DNS01 != nil
+	transport.dnsPair = transport.dns01 && c.o.DNS01.pair
 	if c.o.EffectGate != nil || c.o.DNS01 != nil {
 		transport.wire = &fixedWire{kid: string(inheritedAccount), account: append([]byte(nil), account...), leaf: append([]byte(nil), leaf...), names: append([]string(nil), r.Names...), terms: c.o.TermsURL, nonces: map[string]bool{}}
 	}
@@ -460,7 +462,7 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 		return out, ErrDenied
 	}
 	record.OrderURL = order.URI
-	if !reflect.DeepEqual(order.Identifiers, identifiers) {
+	if !matchOwnedOrderIdentifiers(order.Identifiers, identifiers, transport.dnsPair) {
 		return out, ErrDenied
 	}
 	if c.resumed != nil {
@@ -482,63 +484,69 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 			return out, ErrUnknown
 		}
 	}
-	for i, authURL := range order.AuthzURLs {
-		if !transport.allowed(authURL) {
-			return out, ErrDenied
+	if transport.dnsPair {
+		if e := c.completeOwnedDNS01Pair(ctx, client, transport, check, &record, order.AuthzURLs, r.Names); e != nil {
+			return out, e
 		}
-		auth, e := client.GetAuthorization(ctx, authURL)
-		if e != nil || auth.Identifier.Type != "dns" || !authorizationNameMatches(r.Names[i], auth.Identifier.Value, auth.Wildcard, transport.dns01) {
-			return out, ErrDenied
-		}
-		if auth.Status == acme.StatusValid {
-			if c.o.DNS01 != nil {
+	} else {
+		for i, authURL := range order.AuthzURLs {
+			if !transport.allowed(authURL) {
 				return out, ErrDenied
 			}
-			if c.resumed != nil && !c.resumed.mayReuseAuthorization(ctx, authURL, auth.Expires) {
+			auth, e := client.GetAuthorization(ctx, authURL)
+			if e != nil || auth.Identifier.Type != "dns" || !authorizationNameMatches(r.Names[i], auth.Identifier.Value, auth.Wildcard, transport.dns01) {
 				return out, ErrDenied
 			}
-			continue
-		}
-		if auth.Status != acme.StatusPending {
-			return out, ErrDenied
-		}
-		var challenge *acme.Challenge
-		for _, ch := range auth.Challenges {
-			if ch != nil && ch.Type == transport.challengeType() {
-				if challenge != nil {
+			if auth.Status == acme.StatusValid {
+				if c.o.DNS01 != nil {
 					return out, ErrDenied
 				}
-				challenge = ch
+				if c.resumed != nil && !c.resumed.mayReuseAuthorization(ctx, authURL, auth.Expires) {
+					return out, ErrDenied
+				}
+				continue
 			}
-		}
-		if challenge == nil || challenge.Status != acme.StatusPending || !transport.allowed(challenge.URI) || !challengeTokenValid(challenge.Token) {
-			return out, ErrDenied
-		}
-		if c.o.DNS01 != nil {
-			value, e := client.DNS01ChallengeRecord(challenge.Token)
+			if auth.Status != acme.StatusPending {
+				return out, ErrDenied
+			}
+			var challenge *acme.Challenge
+			for _, ch := range auth.Challenges {
+				if ch != nil && ch.Type == transport.challengeType() {
+					if challenge != nil {
+						return out, ErrDenied
+					}
+					challenge = ch
+				}
+			}
+			if challenge == nil || challenge.Status != acme.StatusPending || !transport.allowed(challenge.URI) || !challengeTokenValid(challenge.Token) {
+				return out, ErrDenied
+			}
+			if c.o.DNS01 != nil {
+				value, e := client.DNS01ChallengeRecord(challenge.Token)
+				if e != nil {
+					return out, ErrDenied
+				}
+				if e = c.completeOwnedDNS01(ctx, client, check, &record, challenge, authURL, r.Names[i], value); e != nil {
+					return out, e
+				}
+				continue
+			}
+			response, e := client.HTTP01ChallengeResponse(challenge.Token)
 			if e != nil {
 				return out, ErrDenied
 			}
-			if e = c.completeOwnedDNS01(ctx, client, check, &record, challenge, authURL, r.Names[i], value); e != nil {
-				return out, e
+			deadline, _ := ctx.Deadline()
+			if e = c.o.Broker.installAdmitted(r.Names[i], challenge.Token, response, deadline, check, c.o.EffectGate, intent); e != nil {
+				return out, ErrDenied
 			}
-			continue
+			if _, e = client.Accept(ctx, challenge); e != nil {
+				return out, ErrDenied
+			}
+			if _, e = client.WaitAuthorization(ctx, authURL); e != nil {
+				return out, ErrDenied
+			}
+			c.o.Broker.clear()
 		}
-		response, e := client.HTTP01ChallengeResponse(challenge.Token)
-		if e != nil {
-			return out, ErrDenied
-		}
-		deadline, _ := ctx.Deadline()
-		if e = c.o.Broker.installAdmitted(r.Names[i], challenge.Token, response, deadline, check, c.o.EffectGate, intent); e != nil {
-			return out, ErrDenied
-		}
-		if _, e = client.Accept(ctx, challenge); e != nil {
-			return out, ErrDenied
-		}
-		if _, e = client.WaitAuthorization(ctx, authURL); e != nil {
-			return out, ErrDenied
-		}
-		c.o.Broker.clear()
 	}
 	order, e = client.WaitOrder(ctx, order.URI)
 	if e != nil || !transport.allowed(order.FinalizeURL) || !transport.allowed(order.URI) {

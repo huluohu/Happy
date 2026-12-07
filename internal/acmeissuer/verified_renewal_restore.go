@@ -42,7 +42,7 @@ func verifyRenewalRestoreIntent(i Intent) bool {
 	return i.Purpose == "renew" && tokenPattern.MatchString(i.ID) &&
 		i.Binding.Owner != "" && len(i.Binding.Owner) <= 128 &&
 		i.Binding.Session != "" && len(i.Binding.Session) <= 128 && i.Binding.Revision != 0 &&
-		namesValid(i.Names) && recoveryDigest(i.PreviousFingerprint) && recoveryDigest(i.AccountSPKI) &&
+		(namesValid(i.Names) || i.DNS01Binding != "" && validOwnedDNS01Pair(i.Names)) && recoveryDigest(i.PreviousFingerprint) && recoveryDigest(i.AccountSPKI) &&
 		recoveryDigest(i.LeafSPKI) && i.AccountSPKI != i.LeafSPKI &&
 		e == nil && d.Scheme == "https" && d.Port() != "" && strings.HasSuffix(d.Path, "/directory") &&
 		ae == nil && ip != nil && ip.IsLoopback() && port == d.Port() &&
@@ -176,7 +176,7 @@ func restoreVerifiedRenewal(ctx context.Context, journal RenewalRecordReader, au
 			return VerifiedRenewal{}, ErrDenied
 		}
 	}
-	if validateChainAt(chain, leaf.RawSubjectPublicKeyInfo, expected.Names, enrolledRoots, when) != nil {
+	if validateChainAtMode(chain, leaf.RawSubjectPublicKeyInfo, expected.Names, enrolledRoots, when, expected.DNS01Binding != "") != nil {
 		return VerifiedRenewal{}, ErrDenied
 	}
 	if !freshlyApproved() {

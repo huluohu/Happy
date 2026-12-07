@@ -15,8 +15,8 @@ import (
 // HTTPS leaf. The caller must own and pin both the account URL and the
 // predecessor, and must exclusively create a durable journal for this attempt.
 func NewOwnedDNS01Renewal(o Options, r Request, previous [][]byte, accountURL, previousOrder string) (*Controller, error) {
-	if o.DNS01 == nil || o.EffectGate != nil || o.TermsURL != "" || len(r.Names) != 1 ||
-		r.Names[0] != o.DNS01.name || !namesValid(r.Names) || len(previous) == 0 || o.IssuerRoots == nil ||
+	if o.DNS01 == nil || o.EffectGate != nil || o.TermsURL != "" || !o.DNS01.accepts(r.Names) ||
+		!validOwnedDNS01ManagementNames(r.Names) || len(previous) == 0 || o.IssuerRoots == nil ||
 		!validOwnedDNS01Account(o.DirectoryURL, accountURL) || !validOwnedDNS01PreviousOrder(o.DirectoryURL, accountURL, previousOrder) {
 		return nil, ErrDenied
 	}
@@ -82,7 +82,7 @@ func OwnedDNS01RenewalIntent(o Options, r Request, accountURL, previousOrder str
 		DNS01Binding: o.DNS01.Binding(), DNS01AccountURL: accountURL, DNS01PreviousOrderURL: previousOrder}
 	if !verifyRenewalRestoreIntent(i) || !validOwnedDNS01Account(i.DirectoryURL, accountURL) ||
 		!validOwnedDNS01PreviousOrder(i.DirectoryURL, accountURL, previousOrder) ||
-		len(i.Names) != 1 || i.Names[0] != o.DNS01.name {
+		!o.DNS01.accepts(i.Names) || !validOwnedDNS01ManagementNames(i.Names) {
 		return Intent{}, ErrDenied
 	}
 	return i, nil
@@ -91,6 +91,10 @@ func OwnedDNS01RenewalIntent(o Options, r Request, accountURL, previousOrder str
 type ownedDNS01TerminalReader []Record
 
 func (r ownedDNS01TerminalReader) Load(context.Context) ([]Record, error) { return r, nil }
+
+func validOwnedDNS01ManagementNames(names []string) bool {
+	return len(names) == 1 && ownedTestName(names[0]) || validOwnedDNS01Pair(names)
+}
 
 // RestoreOwnedDNS01Renewal validates the complete DNS proof journal, not just
 // a certificate on disk. This path makes no connections or DNS changes.
@@ -106,33 +110,44 @@ func RestoreArchivedOwnedDNS01Renewal(ctx context.Context, journal RenewalRecord
 
 func restoreOwnedDNS01Renewal(ctx context.Context, journal RenewalRecordReader, authority Authority, i Intent, roots *x509.CertPool, archive bool) (VerifiedRenewal, error) {
 	if ctx == nil || ctx.Err() != nil || nilEffectValue(journal) || nilEffectValue(authority) ||
-		!verifyRenewalRestoreIntent(i) || len(i.Names) != 1 || i.TermsURL != "" ||
+		!verifyRenewalRestoreIntent(i) || !validOwnedDNS01ManagementNames(i.Names) || i.TermsURL != "" ||
 		!recoveryDigest(i.DNS01Binding) || !validOwnedDNS01Account(i.DirectoryURL, i.DNS01AccountURL) ||
 		!validOwnedDNS01PreviousOrder(i.DirectoryURL, i.DNS01AccountURL, i.DNS01PreviousOrderURL) {
 		return VerifiedRenewal{}, ErrDenied
 	}
 	rows, err := journal.Load(ctx)
-	phases := []string{"intent", "dns-add-intent", "dns-active", "dns-delete-intent", "dns-clean", "issued"}
-	if err != nil || len(rows) != len(phases) {
+	if err != nil || len(rows) != 2+4*len(i.Names) {
 		return VerifiedRenewal{}, ErrUnknown
 	}
 	first, last := rows[0], rows[len(rows)-1]
-	value := rows[1].DNS01Value
-	proof, encodingErr := base64.RawURLEncoding.Strict().DecodeString(value)
-	if encodingErr != nil || len(proof) != sha256.Size || value != base64.RawURLEncoding.EncodeToString(proof) || last.OrderURL == i.DNS01AccountURL || last.OrderURL == i.DNS01PreviousOrderURL {
+	if first.Phase != "intent" || last.Phase != "issued" || first.DNS01Value != "" || last.DNS01Value != "" ||
+		first.DNS01Name != "" || last.DNS01Name != "" || last.OrderURL == i.DNS01AccountURL || last.OrderURL == i.DNS01PreviousOrderURL {
 		return VerifiedRenewal{}, ErrUnknown
 	}
-	for k, row := range rows {
-		if row.Phase != phases[k] || row.Binding != i.Binding || row.ID != i.ID || row.IntentSHA256 != first.IntentSHA256 ||
-			row.OrderBinding != "" {
-			return VerifiedRenewal{}, ErrUnknown
-		}
-		if k > 0 && k < len(rows)-1 && (row.OrderURL != last.OrderURL || row.DNS01Value != value || row.Fingerprint != "" || row.RenewalChain != "") {
+	for _, row := range rows {
+		if row.Binding != i.Binding || row.ID != i.ID || row.IntentSHA256 != first.IntentSHA256 || row.OrderBinding != "" {
 			return VerifiedRenewal{}, ErrUnknown
 		}
 	}
-	if first.DNS01Value != "" || last.DNS01Value != "" {
-		return VerifiedRenewal{}, ErrUnknown
+	phases := []string{"dns-add-intent", "dns-active", "dns-delete-intent", "dns-clean"}
+	values := map[string]bool{}
+	for slot, name := range i.Names {
+		phaseRows := rows[1+slot*len(phases) : 1+(slot+1)*len(phases)]
+		value := phaseRows[0].DNS01Value
+		proof, encodingErr := base64.RawURLEncoding.Strict().DecodeString(value)
+		if encodingErr != nil || len(proof) != sha256.Size || value != base64.RawURLEncoding.EncodeToString(proof) || values[value] {
+			return VerifiedRenewal{}, ErrUnknown
+		}
+		values[value] = true
+		if len(i.Names) == 1 {
+			name = ""
+		} // v1 records intentionally omit the single proof name
+		for k, row := range phaseRows {
+			if row.Phase != phases[k] || row.OrderURL != last.OrderURL || row.DNS01Value != value ||
+				row.DNS01Name != name || row.Fingerprint != "" || row.RenewalChain != "" {
+				return VerifiedRenewal{}, ErrUnknown
+			}
+		}
 	}
 	return restoreVerifiedRenewal(ctx, ownedDNS01TerminalReader{first, last}, authority, i, roots, archive)
 }

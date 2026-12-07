@@ -21,6 +21,7 @@ import (
 // same exact TXT-only update grant on its TSIG key.
 type OwnedDNS01Profile struct {
 	Name       string `json:"name"`
+	Pair       bool   `json:"pair,omitempty"`
 	Alias      string `json:"alias"`
 	Zone       string `json:"zone"`
 	Address    string `json:"address"`
@@ -34,6 +35,7 @@ func (p OwnedDNS01Profile) MarshalJSON() ([]byte, error) { return json.Marshal(p
 
 type OwnedDNS01 struct {
 	name, owner, alias, zone, address, keyName, secret, binding string
+	pair                                                        bool
 }
 
 func ownedTestName(n string) bool {
@@ -45,7 +47,7 @@ func NewOwnedDNS01(p OwnedDNS01Profile) (*OwnedDNS01, error) {
 	address, err := netip.ParseAddrPort(p.Address)
 	secret, keyErr := base64.StdEncoding.Strict().DecodeString(p.TSIGSecret)
 	defer clear(secret)
-	if !ownedTestName(base) || !ownedTestName(p.Zone) || !strings.HasPrefix(p.Alias, "_acme-challenge.") ||
+	if !ownedTestName(base) || p.Pair && p.Name != base || !ownedTestName(p.Zone) || !strings.HasPrefix(p.Alias, "_acme-challenge.") ||
 		!ownedTestName(strings.TrimPrefix(p.Alias, "_acme-challenge.")) ||
 		!strings.HasSuffix(p.Alias, "."+p.Zone) || p.Alias == "_acme-challenge."+base || !ownedTestName(p.TSIGName) ||
 		err != nil || address.String() != p.Address || address.Port() < 1024 ||
@@ -53,12 +55,16 @@ func NewOwnedDNS01(p OwnedDNS01Profile) (*OwnedDNS01, error) {
 		keyErr != nil || len(secret) < 32 || len(secret) > 64 || base64.StdEncoding.EncodeToString(secret) != p.TSIGSecret {
 		return nil, ErrDenied
 	}
-	identity, _ := json.Marshal([]string{p.Name, p.Alias, p.Zone, p.Address, p.TSIGName, p.TSIGSecret})
+	components := []string{p.Name, p.Alias, p.Zone, p.Address, p.TSIGName, p.TSIGSecret}
+	if p.Pair {
+		components = append(components, "apex+wildcard")
+	}
+	identity, _ := json.Marshal(components)
 	sum := sha256.Sum256(identity)
 	clear(identity)
 	return &OwnedDNS01{name: p.Name, owner: dns.Fqdn("_acme-challenge." + base), alias: dns.Fqdn(p.Alias),
 		zone: dns.Fqdn(p.Zone), address: p.Address, keyName: dns.Fqdn(p.TSIGName),
-		secret: p.TSIGSecret, binding: hex.EncodeToString(sum[:])}, nil
+		secret: p.TSIGSecret, binding: hex.EncodeToString(sum[:]), pair: p.Pair}, nil
 }
 
 func (d *OwnedDNS01) String() string               { return "[private owned DNS-01 capability]" }
@@ -69,6 +75,25 @@ func (d *OwnedDNS01) Binding() string {
 		return ""
 	}
 	return d.binding
+}
+
+// Names returns the exact canonical SANs admitted by this TXT scope.
+func (d *OwnedDNS01) Names() []string {
+	if d == nil {
+		return nil
+	}
+	if d.pair {
+		return []string{"*." + d.name, d.name}
+	}
+	return []string{d.name}
+}
+
+func validOwnedDNS01Pair(names []string) bool {
+	return len(names) == 2 && ownedTestName(names[1]) && names[0] == "*."+names[1]
+}
+
+func (d *OwnedDNS01) accepts(names []string) bool {
+	return slices.Equal(d.Names(), names)
 }
 
 func (d *OwnedDNS01) exchange(ctx context.Context, msg *dns.Msg) (*dns.Msg, error) {
@@ -254,6 +279,9 @@ func (c *Controller) completeOwnedDNS01(ctx context.Context, client *acme.Client
 	phase := func(next string) error {
 		record.Phase = next
 		record.DNS01Value = value
+		if c.o.DNS01.pair {
+			record.DNS01Name = name
+		}
 		if check() != nil || c.o.Journal.Save(ctx, *record) != nil || check() != nil {
 			return ErrUnknown
 		}
@@ -273,6 +301,6 @@ func (c *Controller) completeOwnedDNS01(ctx context.Context, client *acme.Client
 	if phase("dns-delete-intent") != nil || c.o.DNS01.mutate(ctx, value, false, check) != nil || phase("dns-clean") != nil {
 		return ErrUnknown
 	}
-	record.DNS01Value = ""
+	record.DNS01Value, record.DNS01Name = "", ""
 	return nil
 }

@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -71,7 +72,7 @@ func decodeOwnedDNS01(raw []byte) (ownedDNS01Profile, error) {
 		delete(keys, key)
 		if key == "version" {
 			var v int
-			if d.Decode(&v) != nil || v != 1 {
+			if d.Decode(&v) != nil || v != 1 && v != 2 {
 				return p, fail("dns01_profile_invalid")
 			}
 		} else {
@@ -139,7 +140,7 @@ func dns01Key(text string) (crypto.Signer, error) {
 
 func ownedDNS01IssuerOptions(p ownedDNS01Profile) (acmeissuer.Options, crypto.Signer, error) {
 	cap, e := acmeissuer.NewOwnedDNS01(acmeissuer.OwnedDNS01Profile{
-		Name: p.Name, Alias: p.Alias, Zone: p.Zone, Address: p.DNSAddress, TSIGName: p.TSIGName, TSIGSecret: p.TSIGSecret})
+		Name: p.Name, Pair: p.Version == 2, Alias: p.Alias, Zone: p.Zone, Address: p.DNSAddress, TSIGName: p.TSIGName, TSIGSecret: p.TSIGSecret})
 	tr, te := dns01Roots(p.TransportRootPEM, false)
 	ir, ie := dns01Roots(p.IssuerRootPEM, true)
 	account, ae := dns01Key(p.AccountKeyPEM)
@@ -152,17 +153,18 @@ func ownedDNS01IssuerOptions(p ownedDNS01Profile) (acmeissuer.Options, crypto.Si
 }
 
 type ownedDNS01Approval struct {
-	root                                     *os.Root
-	file                                     string
-	inode                                    os.FileInfo
-	digest                                   [32]byte
-	id, name, capability, directory, address string
-	journal                                  *ownedDNS01Journal
+	root                               *os.Root
+	file                               string
+	inode                              os.FileInfo
+	digest                             [32]byte
+	id, capability, directory, address string
+	names                              []string
+	journal                            *ownedDNS01Journal
 }
 
 func (a ownedDNS01Approval) Check(ctx context.Context, intent acmeissuer.Intent) error {
 	if ctx.Err() != nil || intent.Purpose != "issue" || intent.ID != a.id || intent.Binding != (acmeissuer.Binding{Owner: "local-owner", Session: a.id, Revision: 1}) ||
-		len(intent.Names) != 1 || intent.Names[0] != a.name || intent.DNS01Binding != a.capability ||
+		!slices.Equal(intent.Names, a.names) || intent.DNS01Binding != a.capability ||
 		intent.DirectoryURL != a.directory || intent.Address != a.address || intent.PreviousFingerprint != "" || intent.TermsURL != "" || (intent.DNS01AccountURL != "" || intent.DNS01PreviousOrderURL != "") {
 		return acmeissuer.ErrDenied
 	}
@@ -282,7 +284,7 @@ func RunOwnedDNS01(ctx context.Context, path string) (OwnedDNS01Candidate, error
 	}
 	id := NewID()
 	authority := ownedDNS01Approval{root: root, file: name, inode: inode, digest: sha256.Sum256(raw), id: id,
-		name: p.Name, capability: options.DNS01.Binding(), directory: p.Directory, address: p.CAAddress}
+		names: options.DNS01.Names(), capability: options.DNS01.Binding(), directory: p.Directory, address: p.CAAddress}
 	if a := authority.unchanged(ctx); a != nil {
 		return result, fail("dns01_profile_changed")
 	}
@@ -309,7 +311,7 @@ func RunOwnedDNS01(ctx context.Context, path string) (OwnedDNS01Candidate, error
 		return result, fail("dns01_profile_refused")
 	}
 	defer issuer.Close()
-	issued, e := issuer.Issue(ctx, acmeissuer.Request{ID: id, Binding: acmeissuer.Binding{Owner: "local-owner", Session: id, Revision: 1}, Names: []string{p.Name}, LeafKey: leaf})
+	issued, e := issuer.Issue(ctx, acmeissuer.Request{ID: id, Binding: acmeissuer.Binding{Owner: "local-owner", Session: id, Revision: 1}, Names: options.DNS01.Names(), LeafKey: leaf})
 	if e != nil {
 		if errors.Is(e, acmeissuer.ErrUnknown) {
 			return result, fail("dns01_outcome_unknown")

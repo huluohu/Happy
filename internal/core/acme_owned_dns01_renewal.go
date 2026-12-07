@@ -154,7 +154,7 @@ func PinOwnedDNS01Renewal(path, origin, input string) (_ *OwnedDNS01Renewal, err
 	a := &OwnedDNS01Renewal{root: root, dir: dir, dirInfo: info, plan: planPin, profile: profilePin, origin: origin, input: input, rolling: plan.Version == 2}
 	a.options = options
 	a.options.Authority = a
-	a.request = acmeissuer.Request{ID: id, Binding: acmeissuer.Binding{Owner: "local-owner", Session: id, Revision: 1}, Names: []string{p.Name}, LeafKey: leaf, PreviousFingerprint: plan.CurrentFingerprint}
+	a.request = acmeissuer.Request{ID: id, Binding: acmeissuer.Binding{Owner: "local-owner", Session: id, Revision: 1}, Names: options.DNS01.Names(), LeafKey: leaf, PreviousFingerprint: plan.CurrentFingerprint}
 	a.intent, e = acmeissuer.OwnedDNS01RenewalIntent(a.options, a.request, plan.AccountURL, "")
 	if e != nil || !a.unchanged(context.Background()) {
 		return nil, bad
@@ -180,10 +180,11 @@ func (a *OwnedDNS01Renewal) readJournal() (*ownedDNS01Journal, error) {
 	}
 	j := &ownedDNS01Journal{name: pin.file, root: a.root, inode: pin.info, expected: raw}
 	lines := bytes.Split(raw, []byte{'\n'})
-	if len(lines) != 7 || len(lines[6]) != 0 {
+	records := a.recordCount()
+	if len(lines) != records+1 || len(lines[records]) != 0 {
 		return nil, acmeissuer.ErrUnknown
 	}
-	for _, line := range lines[:6] {
+	for _, line := range lines[:records] {
 		var r acmeissuer.Record
 		if len(line) > 96<<10 || json.Unmarshal(line, &r) != nil {
 			return nil, acmeissuer.ErrUnknown
@@ -225,9 +226,11 @@ func (a *OwnedDNS01Renewal) restore(ctx context.Context, historical bool) (acmei
 	return result, nil
 }
 
+func (a *OwnedDNS01Renewal) recordCount() int { return 2 + 4*len(a.intent.Names) }
+
 func (a *OwnedDNS01Renewal) advance(ctx context.Context, result acmeissuer.Result) error {
 	if !a.rolling || a.first != nil || a.journal == nil || a.Check(ctx, a.intent) != nil ||
-		len(a.journal.records) != 6 || a.journal.records[5].Fingerprint != result.Fingerprint ||
+		len(a.journal.records) != a.recordCount() || a.journal.records[a.recordCount()-1].Fingerprint != result.Fingerprint ||
 		result.Fingerprint == a.request.PreviousFingerprint {
 		return acmeissuer.ErrDenied
 	}
@@ -235,7 +238,7 @@ func (a *OwnedDNS01Renewal) advance(ctx context.Context, result acmeissuer.Resul
 	next.PreviousFingerprint = result.Fingerprint
 	next.ID += "-2"
 	next.Binding.Revision++
-	intent, err := acmeissuer.OwnedDNS01RenewalIntent(a.options, next, a.intent.DNS01AccountURL, a.journal.records[5].OrderURL)
+	intent, err := acmeissuer.OwnedDNS01RenewalIntent(a.options, next, a.intent.DNS01AccountURL, a.journal.records[a.recordCount()-1].OrderURL)
 	if err != nil {
 		return err
 	}
@@ -278,7 +281,7 @@ func (a *OwnedDNS01Renewal) Load(ctx context.Context) (*ManagementTLS, error) {
 
 func (a *OwnedDNS01Renewal) Run(ctx context.Context, m *ManagementTLS) (bool, error) {
 	if a == nil || ctx == nil || ctx.Err() != nil || m == nil || m.source != a.input || m.origin != a.origin ||
-		m.host != a.request.Names[0] || m.approvedLeaf != nil {
+		m.host != a.request.Names[len(a.request.Names)-1] || m.approvedLeaf != nil {
 		return false, acmeissuer.ErrDenied
 	}
 	if a.finished {

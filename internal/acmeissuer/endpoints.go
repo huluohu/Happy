@@ -5,7 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"reflect"
+
+	"golang.org/x/crypto/acme"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -127,14 +128,16 @@ func (g *guardedTransport) observe(role string, res *http.Response, raw []byte) 
 		} else if location != "" && location != g.orderURL {
 			return ErrDenied
 		}
-		var identifiers []struct{ Type, Value string }
+		var identifiers []acme.AuthzID
 		if json.Unmarshal(m["identifiers"], &identifiers) != nil || len(identifiers) != len(g.names) {
 			return ErrDenied
 		}
-		for i, v := range identifiers {
-			if v.Type != "dns" || v.Value != g.names[i] {
-				return ErrDenied
-			}
+		expected := make([]acme.AuthzID, len(g.names))
+		for i, name := range g.names {
+			expected[i] = acme.AuthzID{Type: "dns", Value: name}
+		}
+		if !matchOwnedOrderIdentifiers(identifiers, expected, g.dnsPair) {
+			return ErrDenied
 		}
 		finalize := stringField(m, "finalize")
 		if g.finalizeURL == "" {
@@ -156,10 +159,14 @@ func (g *guardedTransport) observe(role string, res *http.Response, raw []byte) 
 					return ErrDenied
 				}
 				seen[u] = true
-				g.authNames[u] = g.names[i]
+				if g.dnsPair {
+					g.authNames[u] = ""
+				} else {
+					g.authNames[u] = g.names[i]
+				}
 			}
 			g.authURLs = append([]string(nil), authURLs...)
-		} else if !reflect.DeepEqual(g.authURLs, authURLs) {
+		} else if !matchOwnedAuthSet(g.authURLs, authURLs, g.dnsPair) {
 			return ErrDenied
 		}
 		status := stringField(m, "status")
@@ -186,7 +193,7 @@ func (g *guardedTransport) observe(role string, res *http.Response, raw []byte) 
 			return ErrDenied
 		}
 		var id struct{ Type, Value string }
-		if json.Unmarshal(m["identifier"], &id) != nil || id.Type != "dns" || !g.authorizationMatches(g.authNames[res.Request.URL.String()], id.Value, m["wildcard"]) {
+		if json.Unmarshal(m["identifier"], &id) != nil || id.Type != "dns" || !g.bindOwnedAuthorization(res.Request.URL.String(), id.Value, m["wildcard"]) {
 			return ErrDenied
 		}
 		var challenges []struct{ Type, URL, Token, Status string }
