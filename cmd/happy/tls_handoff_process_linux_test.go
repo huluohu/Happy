@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -189,6 +190,43 @@ func handoffDropAcknowledgement(t *testing.T, target string, staged func() bool)
 	return l.Addr().String(), &count
 }
 
+// Barrier on the second dial (after the sender persisted its intent). No
+// bytes from that dial reach the receiver, and no process-local hook is used.
+func handoffHoldBeforeActivation(t *testing.T, target string) (string, *atomic.Int32, <-chan struct{}) {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release); _ = l.Close() })
+	var n atomic.Int32
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			if n.Add(1) == 2 {
+				close(blocked)
+				go func() { <-release; _ = c.Close() }()
+				continue
+			}
+			go func() {
+				defer c.Close()
+				up, err := net.DialTimeout("tcp4", target, time.Second)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				go func() { _, _ = io.Copy(up, c); _ = up.Close() }()
+				_, _ = io.Copy(c, up)
+			}()
+		}
+	}()
+	return l.Addr().String(), &n, blocked
+}
+
 func TestExactHappyTLSHandoff(t *testing.T) {
 	bin := os.Getenv("HAPPY_TLS_HANDOFF_WITNESS_BINARY")
 	if bin == "" {
@@ -196,7 +234,7 @@ func TestExactHappyTLSHandoff(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
 	defer cancel()
-	for _, mode := range []string{"live", "lost-ack"} {
+	for _, mode := range []string{"live", "lost-ack", "pre-activation-crash"} {
 		t.Run(mode, func(t *testing.T) {
 			ca, trans := reloadCA(t, 41), reloadCA(t, 51)
 			now := time.Now()
@@ -238,8 +276,11 @@ func TestExactHappyTLSHandoff(t *testing.T) {
 			serverCfg := cfg(receiveDir, "profile.json", serverProfile)
 			dial := receiverBind
 			var connections *atomic.Int32
+			var blocked <-chan struct{}
 			if mode == "lost-ack" {
 				dial, connections = handoffDropAcknowledgement(t, receiverBind, func() bool { v, e := os.ReadFile(siteInput); return e == nil && string(v) == string(pairB) })
+			} else if mode == "pre-activation-crash" {
+				dial, connections, blocked = handoffHoldBeforeActivation(t, receiverBind)
 			}
 			clientProfile := map[string]any{"version": 1, "endpoint": endpoint, "bind": dial, "transportInput": write(sendDir, "transport.json", client),
 				"peerCA": write(sendDir, "trust.pem", capem), "peerFingerprint": pin, "siteOrigin": siteOrigin,
@@ -318,6 +359,70 @@ func TestExactHappyTLSHandoff(t *testing.T) {
 				}
 				return e == nil
 			})
+			if mode == "pre-activation-crash" {
+				send := exec.CommandContext(ctx, bin, "tls-handoff", "send", "--profile="+senderCfg, "--candidate="+candidate, "--confirm")
+				if err := send.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = send.Process.Kill() })
+				select {
+				case <-blocked:
+				case <-time.After(4 * time.Second):
+					_ = send.Process.Kill()
+					_ = send.Wait()
+					t.Fatal("sender did not reach the post-intent dial")
+				}
+				if err := send.Process.Kill(); err != nil {
+					t.Fatal(err)
+				}
+				if send.Wait() == nil {
+					t.Fatal("sender process did not die at the barrier")
+				}
+				if _, err := os.Stat(filepath.Join(sendGuard, "certificate-handoff.json")); err != nil {
+					t.Fatal("sender intent was not durable", err)
+				}
+				if _, err := os.Stat(filepath.Join(recGuard, "certificate-handoff.json")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("receiver recorded interrupted request", err)
+				}
+				target.stop()
+				active.stop()
+				active, target = site(), receive()
+				until(func() bool {
+					out, err := run("tls-confirm", "--origin="+siteOrigin, "--input="+siteInput, "--expect-leaf-sha256="+a)
+					return err == nil && strings.Contains(out, a)
+				})
+				until(func() bool {
+					c, err := net.DialTimeout("tcp4", receiverBind, 50*time.Millisecond)
+					if err == nil {
+						_ = c.Close()
+					}
+					return err == nil
+				})
+				// A fresh sender guard sees the receiver as ready. The spent
+				// guard must instead report unresolved and block even a dial
+				// on subsequent attempted sends.
+				clientProfile["guardDirectory"] = mkdir("unused-guard")
+				readOnly := cfg(sendDir, "read-only.json", clientProfile)
+				if out, err := run("tls-handoff", "status", "--profile="+readOnly); err != nil || out != "ready "+b {
+					t.Fatal("receiver lost its read-only readiness", out, err)
+				}
+				if out, err := run("tls-handoff", "status", "--profile="+senderCfg); err != nil || out != "unconfirmed "+b {
+					t.Fatal("spent attempt must never report ready", out, err)
+				}
+				before := connections.Load()
+				if out, err := run("tls-handoff", "send", "--profile="+senderCfg, "--candidate="+candidate, "--confirm"); err == nil || !strings.Contains(out, "tls_handoff_replay_or_stale") || connections.Load() != before {
+					t.Fatal("spent attempt reached transport", out, err, before, connections.Load())
+				}
+				if disk, err := os.ReadFile(siteInput); err != nil || string(disk) != string(pairA) {
+					t.Fatal("old pair not preserved", err)
+				}
+				target.stop()
+				if out, err := run("tls-handoff", "status", "--profile="+senderCfg); err != nil || out != "unconfirmed "+b {
+					t.Fatal("lost receiver must not erase known unresolved state", out, err)
+				}
+				t.Log("sender killed after durable intent; restarted receiver still serves old leaf, sender remains unresolved and retry never dials")
+				return
+			}
 			out, e := run("tls-handoff", "send", "--profile="+senderCfg, "--candidate="+candidate, "--confirm")
 			if mode == "lost-ack" {
 				if e == nil || !strings.Contains(out, "tls_handoff_unconfirmed_check_status") || connections.Load() != 2 {

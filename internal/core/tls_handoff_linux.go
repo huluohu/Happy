@@ -420,7 +420,25 @@ func ClientTLSHandoff(ctx context.Context, profile, candidate string, send bool)
 		return "", "", e
 	}
 	defer intent.Close()
+	seen, e := s.record()
+	if e != nil {
+		return "", "", e
+	}
+	// A local intent is already spent, regardless of what the receiver knows.
+	// Check it before dialing or reading the candidate. Only a fresh receipt
+	// for this exact generation can promote spent to live-confirmed.
+	conflict := seen.After != "" && seen.After != s.cfg.Previous
+	spentHere := conflict && seen.Before == s.cfg.Previous && seen.After == s.cfg.Next
+	if conflict && send {
+		return "", "", fail("tls_handoff_replay_or_stale")
+	}
+	if conflict && !spentHere {
+		return "unconfirmed", s.cfg.Next, nil
+	}
 	v, e := s.request(ctx, client, nil)
+	if spentHere && (e != nil || v.Phase != "live-confirmed") {
+		return "unconfirmed", s.cfg.Next, nil
+	}
 	if e != nil {
 		return "", "", e
 	}
@@ -431,8 +449,7 @@ func ClientTLSHandoff(ctx context.Context, profile, candidate string, send bool)
 		}
 		return "", "", fail("tls_handoff_peer_unconfirmed")
 	}
-	seen, e := s.record()
-	if e != nil || v.Phase != "ready" || (seen.After != "" && seen.After != s.cfg.Previous) {
+	if v.Phase != "ready" {
 		return "", "", fail("tls_handoff_replay_or_stale")
 	}
 	raw, e := readLocalPrivateInput(candidate, handoffLimit)
