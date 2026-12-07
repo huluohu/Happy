@@ -1,0 +1,248 @@
+//go:build linux
+
+package core
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"happy.local/happy/internal/acmeissuer"
+	"happy.local/happy/internal/managementorigin"
+)
+
+func validHandoffProfile(p handoffProfile) bool {
+	switch p.Version {
+	case 1:
+		return frontendHex(p.Next, 32) && p.Grant == "" && p.Expires == "" && p.Label == ""
+	case 2:
+		expires, err := time.Parse(time.RFC3339, p.Expires)
+		return p.Next == "" && frontendHex(p.Grant, 32) && validHandoffLabel(p.Label) &&
+			err == nil && expires.Format(time.RFC3339) == p.Expires && !expires.After(time.Now().Add(31*24*time.Hour))
+	default:
+		return false
+	}
+}
+
+func validHandoffLabel(label string) bool {
+	if label == "" || utf8.RuneCountInString(label) > 48 || strings.TrimSpace(label) != label {
+		return false
+	}
+	for _, c := range label {
+		if !(unicode.IsLetter(c) || unicode.IsDigit(c) || c == ' ' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *handoffScope) wirePath() string {
+	if s.cfg.Version == 2 {
+		return "/v2/public-certificate"
+	}
+	return handoffPath
+}
+
+func (s *handoffScope) grantCurrent() bool {
+	expires, err := time.Parse(time.RFC3339, s.cfg.Expires)
+	return err == nil && time.Now().Before(expires) && s.current()
+}
+
+// The receiving service keeps its pre-enrolled key. This endpoint can never
+// read a private key from the wire; it admits only a public PEM chain and one
+// successor to the exact approved predecessor.
+func (s *handoffScope) handlePublicChain(w http.ResponseWriter, r *http.Request, guard *os.File) {
+	next := r.Header.Get("Happy-Leaf")
+	if len(r.Header.Values("Happy-Leaf")) != 1 || !frontendHex(next, 32) || next == s.cfg.Previous || next == s.cfg.PeerFingerprint ||
+		len(r.Header.Values("Happy-Renewal-Grant")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Happy-Renewal-Grant")), []byte(s.cfg.Grant)) != 1 {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	receipt := handoffReceipt{s.cfg.Previous, next, "unconfirmed"}
+	floor, err := s.record()
+	ready, re := s.ready(r.Context())
+	if r.Method == "GET" && r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
+		if err == nil && floor.Before == s.cfg.Previous && floor.After == next && ConfirmLoopbackManagementTLS(r.Context(), s.cfg.SiteOrigin, s.cfg.SiteInput, next) == nil {
+			receipt.Phase = "live-confirmed"
+		} else if err == nil && re == nil && floor.After == "" && ready && s.grantCurrent() {
+			receipt.Phase = "ready"
+		}
+		handoffJSON(w, receipt)
+		return
+	}
+	if err != nil || re != nil || floor.After != "" || !ready || !s.grantCurrent() ||
+		r.Method != "POST" || r.ContentLength <= 0 || r.ContentLength > handoffLimit ||
+		r.Header.Get("Content-Type") != "application/pem-certificate-chain" || r.Header.Get("Content-Encoding") != "" || len(r.TransferEncoding) != 0 {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, handoffLimit))
+	defer clear(raw)
+	if err != nil || int64(len(raw)) != r.ContentLength || r.Context().Err() != nil || !s.grantCurrent() {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	chain, err := parsePublicCertificates(raw)
+	currentRaw, read := readLocalPrivateInput(s.cfg.SiteInput, handoffLimit)
+	defer clear(currentRaw)
+	u, _ := managementorigin.Parse(s.cfg.SiteOrigin)
+	_, key, current, parse := managementTLSMaterial(currentRaw, u.Hostname())
+	clear(key)
+	if err != nil || read != nil || parse != nil || len(chain) == 0 || len(current) == 0 ||
+		handoffCertSum(chain[0].Raw) != next || handoffCertSum(current[0].Raw) != s.cfg.Previous ||
+		!bytes.Equal(chain[0].RawSubjectPublicKeyInfo, current[0].RawSubjectPublicKeyInfo) ||
+		bytes.Equal(chain[0].RawSubjectPublicKeyInfo, s.transportSPKI) ||
+		!sameRenewalAuthority(chain[0].DNSNames, current[0].DNSNames) ||
+		len(chain[0].IPAddresses) != 0 || len(current[0].IPAddresses) != 0 ||
+		len(chain[0].URIs)+len(chain[0].EmailAddresses)+len(current[0].URIs)+len(current[0].EmailAddresses) != 0 {
+		receipt.Phase = "rejected"
+		handoffJSON(w, receipt)
+		return
+	}
+	observed := sha256.Sum256(currentRaw)
+	// Each handler has the same locked immutable enrollment; use a
+	// request-local copy so no subsequent status can inherit the candidate.
+	scoped := *s
+	scoped.cfg.Next = next
+	recording := false
+	digest, deploy := stageManagementTLS(s.cfg.SiteOrigin, s.cfg.SiteInput, "", s.cfg.Previous, next, true, raw, false, func(input [32]byte) bool {
+		if input != observed || r.Context().Err() != nil || !s.grantCurrent() {
+			return false
+		}
+		recording = true
+		return scoped.store(guard) == nil
+	})
+	switch {
+	case deploy == nil && digest == next:
+		receipt.Phase = "staged"
+	case !recording:
+		receipt.Phase = "rejected"
+	}
+	handoffJSON(w, receipt)
+}
+
+func sameRenewalAuthority(a, b []string) bool {
+	return len(a) > 0 && slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
+type enrolledRenewalHandoff struct {
+	path, label, target, previous string
+	digest                        [32]byte
+}
+
+func pinRenewalHandoff(path, previous, host string, forbidden func(string) bool) (*enrolledRenewalHandoff, error) {
+	s, err := openHandoff(path, false)
+	if err != nil {
+		return nil, err
+	}
+	defer s.guard.Close()
+	u, _ := managementorigin.Parse(s.cfg.SiteOrigin)
+	if s.cfg.Version != 2 || s.cfg.Previous != previous || u.Hostname() != host || forbidden(s.cfg.Bind) ||
+		pathsOverlapForACMEMapping(s.cfg.GuardDirectory, path) ||
+		pathsOverlapForACMEMapping(s.cfg.GuardDirectory, s.cfg.Transport) ||
+		pathsOverlapForACMEMapping(s.cfg.GuardDirectory, s.cfg.PeerCA) {
+		return nil, fail("frontend_acme_handoff_invalid")
+	}
+	return &enrolledRenewalHandoff{path, s.cfg.Label, u.Hostname(), previous, s.digest}, nil
+}
+
+func (h *enrolledRenewalHandoff) current() bool {
+	raw, err := readLocalPrivateInput(h.path, 16<<10)
+	defer clear(raw)
+	return err == nil && sha256.Sum256(raw) == h.digest
+}
+
+// Public result only. A nil proof reconciles an existing durable attempt; it
+// never originates a transmission, even when the receiver still says ready.
+func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, proof *acmeissuer.VerifiedRenewal, allowed func() bool) string {
+	if h == nil || ctx.Err() != nil || !allowed() {
+		return "unconfirmed"
+	}
+	s, err := openHandoff(h.path, false)
+	if err != nil {
+		return "unconfirmed"
+	}
+	defer s.guard.Close()
+	if s.digest != h.digest || s.cfg.Version != 2 || !allowed() {
+		return "unconfirmed"
+	}
+	dir, err := s.lock()
+	if err != nil {
+		return "unconfirmed"
+	}
+	defer dir.Close()
+	journal, err := s.record()
+	if err != nil || journal.After != "" && journal.Before != h.previous {
+		return "unconfirmed"
+	}
+	client, closeClient := s.client()
+	defer closeClient()
+	if journal.After != "" {
+		s.cfg.Next = journal.After
+		got, err := s.request(ctx, client, nil)
+		if err == nil && got.Phase == "live-confirmed" {
+			return "live"
+		}
+		return "unconfirmed"
+	}
+	if proof == nil {
+		m.mu.RLock()
+		current := hex.EncodeToString(m.leaf[:])
+		m.mu.RUnlock()
+		if current != h.previous {
+			return "unconfirmed"
+		}
+		return "pending"
+	}
+	result, ok := proof.ReplacementFor(h.previous)
+	if !ok || !frontendHex(result.Fingerprint, 32) || result.Fingerprint == h.previous || !s.grantCurrent() {
+		return "refused"
+	}
+	if ConfirmLoopbackManagementTLS(ctx, m.origin, m.source, result.Fingerprint) != nil {
+		return "unconfirmed"
+	}
+	s.cfg.Next = result.Fingerprint
+	var public bytes.Buffer
+	for _, der := range result.Chain {
+		if len(der) == 0 || len(der) > 16<<10 || pem.Encode(&public, &pem.Block{Type: "CERTIFICATE", Bytes: der}) != nil || public.Len() > handoffLimit {
+			return "refused"
+		}
+	}
+	ready, err := s.request(ctx, client, nil)
+	if err != nil || ready.Phase != "ready" || !allowed() || !s.grantCurrent() {
+		return "refused"
+	}
+	if s.store(dir) != nil || !allowed() || !s.grantCurrent() {
+		return "unconfirmed"
+	}
+	resultReceipt, err := s.request(ctx, client, public.Bytes())
+	if err != nil || resultReceipt.Phase != "staged" {
+		return "unconfirmed"
+	}
+	// A short bounded verification poll never issues another POST.
+	for attempts := 0; attempts < 4; attempts++ {
+		if !allowed() {
+			break
+		}
+		receipt, err := s.request(ctx, client, nil)
+		if err == nil && receipt.Phase == "live-confirmed" {
+			return "live"
+		}
+		if waitNativeACMESchedule(ctx, 250*time.Millisecond) != nil {
+			break
+		}
+	}
+	return "unconfirmed"
+}

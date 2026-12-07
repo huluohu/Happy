@@ -69,6 +69,11 @@ export interface FrontendPairRenewal {
   activeLeafSHA256: string;
   mappingDirectory?: string;
   mappingPhase?: "paused" | "pending" | "current" | "refused" | "unknown";
+  handoff?: {
+    label: string;
+    service: string;
+    phase: "paused" | "pending" | "live" | "refused" | "unconfirmed";
+  };
 }
 export interface FrontendTLSState {
   pairRenewal?: FrontendPairRenewal;

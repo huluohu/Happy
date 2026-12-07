@@ -8,6 +8,9 @@ import (
 	"log"
 	"os"
 	"sync/atomic"
+	"time"
+
+	"happy.local/happy/internal/acmeissuer"
 )
 
 const pairRenewalMaxRevision = 9007199254740991
@@ -34,17 +37,25 @@ type FrontendPairRenewalCommand struct {
 	Action         string  `json:"action"`
 	Confirm        bool    `json:"confirm"`
 	ConfirmMapping bool    `json:"confirmMapping,omitempty"`
+	ConfirmHandoff bool    `json:"confirmHandoff,omitempty"`
 }
+type FrontendHandoffStatus struct {
+	Label   string `json:"label"`
+	Service string `json:"service"`
+	Phase   string `json:"phase"`
+}
+
 type FrontendPairRenewalStatus struct {
-	Listen           string   `json:"listen"`
-	Hosts            []string `json:"hosts"`
-	Binding          string   `json:"binding"`
-	Revision         uint64   `json:"revision"`
-	Enabled          bool     `json:"enabled"`
-	Phase            string   `json:"phase"`
-	ActiveLeafSHA256 string   `json:"activeLeafSHA256"`
-	MappingDirectory string   `json:"mappingDirectory,omitempty"`
-	MappingPhase     string   `json:"mappingPhase,omitempty"`
+	Listen           string                 `json:"listen"`
+	Hosts            []string               `json:"hosts"`
+	Binding          string                 `json:"binding"`
+	Revision         uint64                 `json:"revision"`
+	Enabled          bool                   `json:"enabled"`
+	Phase            string                 `json:"phase"`
+	ActiveLeafSHA256 string                 `json:"activeLeafSHA256"`
+	MappingDirectory string                 `json:"mappingDirectory,omitempty"`
+	MappingPhase     string                 `json:"mappingPhase,omitempty"`
+	Handoff          *FrontendHandoffStatus `json:"handoff,omitempty"`
 }
 
 type frontendRenewalControl struct {
@@ -56,6 +67,7 @@ type frontendRenewalControl struct {
 	uncertain bool
 	phase     atomic.Uint32
 	mapping   atomic.Uint32
+	handoff   atomic.Pointer[string]
 }
 
 const (
@@ -69,11 +81,16 @@ const (
 // Only the exact enrolled scope and the proven native worker can be enabled here.
 func (n *nativeSharedTLS) initPairControl() {
 	a := n.paired
+	var remote *[32]byte
+	if n.pairHandoff != nil {
+		remote = &n.pairHandoff.digest
+	}
 	raw, _ := json.Marshal(struct {
 		Enrollment, Plan, Profile [32]byte
+		Handoff                   *[32]byte `json:",omitempty"`
 		Revision                  uint64
 		Routes                    map[string][32]byte
-	}{n.digest, a.plan.hash, a.profile.hash, n.revision, n.rules})
+	}{n.digest, a.plan.hash, a.profile.hash, remote, n.revision, n.rules})
 	sum := sha256.Sum256(raw)
 	n.control = &frontendRenewalControl{binding: hex.EncodeToString(sum[:]), profileCurrent: a.siteAuthority}
 	if a.finished {
@@ -111,7 +128,7 @@ func (n *nativeSharedTLS) publishPairMapping(ctx context.Context, previous strin
 
 func (n *nativeSharedTLS) updatePairWorkerLocked() {
 	c := n.control
-	if c == nil || c.uncertain || c.done != nil || n.ctx.Err() != nil || (n.paired.finished && n.sites[n.pairApex].config.Mapping == "") {
+	if c == nil || c.uncertain || c.done != nil || n.ctx.Err() != nil || (n.paired.finished && n.sites[n.pairApex].config.Mapping == "" && n.pairHandoff == nil) {
 		return
 	}
 	ctx, stop := context.WithCancel(n.ctx)
@@ -125,12 +142,23 @@ func (n *nativeSharedTLS) updatePairWorkerLocked() {
 		defer n.workers.Done()
 		defer close(done)
 		defer stop()
-		if n.sites[n.pairApex].config.Mapping != "" {
+		site := n.sites[n.pairApex]
+		if site.config.Mapping != "" {
 			n.publishPairMapping(ctx, n.paired.intent.PreviousFingerprint)
-			n.paired.afterActivation = n.publishPairMapping
-			defer func() { n.paired.afterActivation = nil }()
 		}
-		changed, err := n.paired.Run(ctx, n.sites[n.pairApex].tls)
+		updateRemote := func(proof *acmeissuer.VerifiedRenewal) {
+			if n.pairHandoff != nil {
+				phase := n.pairHandoff.run(ctx, site.tls, proof, func() bool { return n.paired.unchanged(ctx) })
+				c.handoff.Store(&phase)
+			}
+		}
+		updateRemote(nil)
+		n.paired.afterActivation = func(ctx context.Context, before string, proof acmeissuer.VerifiedRenewal) {
+			n.publishPairMapping(ctx, before)
+			updateRemote(&proof)
+		}
+		defer func() { n.paired.afterActivation = nil }()
+		changed, err := n.paired.Run(ctx, site.tls)
 		if err == nil && (changed || n.paired.finished) {
 			n.paired.finished = true
 			c.phase.Store(pairCompleted)
@@ -142,6 +170,20 @@ func (n *nativeSharedTLS) updatePairWorkerLocked() {
 			log.Print("Frontend DNS-01 renewal stopped without confirmed activation; no automatic retry.")
 		} else {
 			c.phase.Store(pairIdle)
+		}
+		// Reconcile only by read-only receipts. Never send from this loop
+		// and never use a receiver's "ready" response to reopen a dispatch.
+		if n.pairHandoff != nil && err == nil {
+			tick := time.NewTicker(5 * time.Second)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					updateRemote(nil)
+				}
+			}
 		}
 	}()
 }
@@ -204,6 +246,18 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 			}
 		}
 	}
+	if h := n.pairHandoff; h != nil {
+		phase := "pending"
+		switch {
+		case s.Phase == "unknown" || s.Phase == "profile_changed" || !h.current():
+			phase = "unconfirmed"
+		case !s.Enabled:
+			phase = "paused"
+		case c.handoff.Load() != nil:
+			phase = *c.handoff.Load()
+		}
+		s.Handoff = &FrontendHandoffStatus{Label: h.label, Service: h.target, Phase: phase}
+	}
 	return s
 }
 func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalCommand) (*FrontendPairRenewalStatus, error) {
@@ -225,10 +279,10 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 		return nil, fail("recovery_required")
 	}
 	enable := d.Action == "enable"
-	if d.ConfirmMapping != (enable && current.MappingDirectory != "") {
+	if d.ConfirmMapping != (enable && current.MappingDirectory != "") || d.ConfirmHandoff != (enable && current.Handoff != nil) {
 		return nil, fail("confirmation_required")
 	}
-	if enable && current.Phase == "profile_changed" {
+	if enable && (current.Phase == "profile_changed" || n.pairHandoff != nil && !n.pairHandoff.current()) {
 		return nil, fail("config_conflict")
 	}
 	if current.Enabled == enable {

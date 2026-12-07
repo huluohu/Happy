@@ -55,7 +55,7 @@ type OwnedDNS01Renewal struct {
 	finished        bool
 	live            func() bool
 	siteAuthority   func() bool
-	afterActivation func(context.Context, string)
+	afterActivation func(context.Context, string, acmeissuer.VerifiedRenewal)
 }
 
 func (*OwnedDNS01Renewal) Format(w fmt.State, _ rune) {
@@ -341,7 +341,7 @@ func (a *OwnedDNS01Renewal) runGeneration(ctx context.Context, m *ManagementTLS)
 			return a.Check(ctx, a.intent) == nil
 		})
 		if err == nil && changed && a.afterActivation != nil {
-			a.afterActivation(ctx, previous)
+			a.afterActivation(ctx, previous, proof)
 		}
 		return changed, err
 	}

@@ -146,7 +146,7 @@ func TestOwnedDNS01PairedSharedFrontendNativeProcess(t *testing.T) {
 	if bin == "" || seed == "" {
 		t.Skip("exact native Happy and shared frontend test seeder required")
 	}
-	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart", "mapped-rolling", "mapped-refused", "mapped-lost-order"} {
+	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart", "mapped-rolling", "mapped-refused", "mapped-lost-order", "handoff-live", "handoff-reply-lost", "handoff-interrupted", "handoff-expired", "handoff-wrong-peer"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			verifyOwnedDNS01WebsitePair(t, bin, mode, seed)
@@ -157,6 +157,7 @@ func TestOwnedDNS01PairedSharedFrontendNativeProcess(t *testing.T) {
 func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	t.Helper()
 	mapped := strings.HasPrefix(mode, "mapped-")
+	autoHandoff := strings.HasPrefix(mode, "handoff-")
 	ctx, cancel := context.WithTimeout(t.Context(), 74*time.Second)
 	defer cancel()
 	dir := t.TempDir()
@@ -278,6 +279,10 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	old := ownedDNS01WitnessJSON(t, active, map[string]string{"certificatePEM": string(chain), "privateKeyPEM": leafPEM})
 	ownedDNS01WitnessJSON(t, renewal, map[string]any{"version": planVersion, "profile": "profile.json", "profileSHA256": receipt.ProfileSHA256,
 		"currentFingerprint": receipt.Fingerprint, "accountURL": receipt.AccountURL})
+	var handoff *renewalTransferFixture
+	if autoHandoff {
+		handoff = setupRenewalTransferFixture(t, ctx, bin, mode, f, receipt.Fingerprint, old)
+	}
 	var siteRaw []byte
 	var startArgs []string
 	if shared {
@@ -298,6 +303,9 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		apexSite := map[string]string{"host": "owned.test", "leafSHA256": receipt.Fingerprint, "tlsInput": active, "dns01RenewalPolicy": renewal}
 		if mapped {
 			apexSite["mappingDirectory"] = mapDir
+		}
+		if handoff != nil {
+			apexSite["handoffProfile"] = handoff.profile
 		}
 		siteRaw = ownedDNS01WitnessJSON(t, site, map[string]any{"version": 2, "listen": bind, "sites": []map[string]string{
 			{"host": "edge.owned.test", "leafSHA256": receipt.Fingerprint, "sharesTLSWith": "owned.test"},
@@ -448,6 +456,22 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 			} else {
 				enabled = pairOwnerChange(t, client, manager, status, "enable", 200)
 			}
+		} else if handoff != nil {
+			if status.Handoff == nil || status.Handoff.Label != "接收端 A" || status.Handoff.Service != "owned.test" || status.Handoff.Phase != "paused" {
+				t.Fatal("remote receipt did not identify the approved receiving service", status.Handoff)
+			}
+			withoutConsent := status
+			withoutConsent.Handoff = nil
+			pairOwnerChange(t, client, manager, withoutConsent, "enable", 400)
+			stalePeer := status
+			stalePeer.Binding = strings.Repeat("0", 64)
+			pairOwnerChange(t, client, manager, stalePeer, "enable", 409)
+			if chrome := os.Getenv("HAPPY_PAIRED_CHROMIUM_BIN"); chrome != "" && (mode == "handoff-live" || mode == "handoff-interrupted") {
+				checkHandoffInChromium(t, ctx, chrome, manager, dir, "confirm")
+				enabled = pairOwnerRead(t, client, manager)
+			} else {
+				enabled = pairOwnerChange(t, client, manager, status, "enable", 200)
+			}
 		} else {
 			enabled = pairOwnerChange(t, client, manager, status, "enable", 200)
 		}
@@ -455,6 +479,88 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 			t.Fatal("authorized renewal not armed", enabled)
 		}
 		pairOwnerChange(t, client, manager, status, "pause", 409)
+	}
+	if handoff != nil {
+		manager := "http://" + unrelatedBind
+		owner := pairOwnerHTTP(t, manager)
+		var renewed [2]string
+		wait(35*time.Second, func() bool {
+			renewed = probe()
+			return renewed[0] != "" && renewed[0] == renewed[1] && renewed != oldPair && unrelated()
+		})
+		if mode == "handoff-interrupted" {
+			select {
+			case <-handoff.interrupted:
+			case <-time.After(5 * time.Second):
+				t.Fatal("dispatch did not reach interruption after durable intent")
+			}
+			if _, err := os.Stat(handoff.intent); err != nil {
+				t.Fatal("sender did not persist one-shot intent", err)
+			}
+			edge.stop()
+			handoff.restart()
+			edge = startPairedWebsiteFixture(t, ctx, bin, dir, startArgs...)
+			wait(7*time.Second, func() bool { return probe() == renewed })
+			owner = pairOwnerHTTP(t, manager)
+		}
+		phase := "unconfirmed"
+		delivered := mode == "handoff-live" || mode == "handoff-reply-lost"
+		wantLeaf := receipt.Fingerprint
+		if delivered {
+			phase, wantLeaf = "live", renewed[0]
+		}
+		wait(10*time.Second, func() bool {
+			status := pairOwnerRead(t, owner, manager)
+			return status.Phase == "completed" && status.ActiveLeafSHA256 == renewed[0] &&
+				status.Handoff != nil && (status.Handoff.Phase == phase ||
+				status.Handoff.Phase == "refused" && strings.HasSuffix(mode, "expired") ||
+				status.Handoff.Phase == "refused" && strings.HasSuffix(mode, "peer")) &&
+				handoff.probe() == wantLeaf
+		})
+		// Let the restarted scheduler reconcile, not just the initial GET.
+		n, posts := counts()
+		if n != 2 {
+			t.Fatal("expected exactly one renewal order after initial issuance", n)
+		}
+		check := func() {
+			t.Helper()
+			if got, after := counts(); got != n || after != posts || handoff.probe() != wantLeaf {
+				t.Fatal("reconciliation retried ACME or changed the remote certificate", got, after)
+			}
+			if !delivered {
+				if _, err := os.Stat(handoff.receipt); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("unauthorized or interrupted transfer entered receiver journal", err)
+				}
+			}
+		}
+		check()
+		if mode == "handoff-interrupted" {
+			time.Sleep(5500 * time.Millisecond)
+			check()
+		}
+		if mode == "handoff-reply-lost" {
+			select {
+			case <-handoff.interrupted:
+			default:
+				t.Fatal("test did not cut the reply after staging the public chain")
+			}
+			edge.stop()
+			edge = startPairedWebsiteFixture(t, ctx, bin, dir, startArgs...)
+			wait(7*time.Second, func() bool { return probe() == renewed })
+			owner = pairOwnerHTTP(t, manager)
+			wait(6*time.Second, func() bool {
+				status := pairOwnerRead(t, owner, manager)
+				return status.Handoff != nil && status.Handoff.Phase == "live"
+			})
+			check()
+		}
+		if chrome := os.Getenv("HAPPY_PAIRED_CHROMIUM_BIN"); chrome != "" && (mode == "handoff-live" || mode == "handoff-interrupted") {
+			checkHandoffInChromium(t, ctx, chrome, manager, dir, phase)
+			check()
+		}
+		handoff.checkKey()
+		t.Logf("owned paired renewal %s: new live source, remote %s, one renewal order, receiver key unchanged", mode, phase)
+		return
 	}
 	if mode == "profile-replaced" {
 		temp := filepath.Join(dir, "same-profile.json")
@@ -600,6 +706,7 @@ type pairOwnerStatus struct {
 	ActiveLeafSHA256 string
 	MappingDirectory string
 	MappingPhase     string
+	Handoff          *struct{ Label, Service, Phase string }
 }
 
 func pairOwnerHTTP(t *testing.T, base string) *http.Client {
@@ -643,7 +750,7 @@ func pairOwnerRead(t *testing.T, c *http.Client, base string) pairOwnerStatus {
 }
 func pairOwnerChange(t *testing.T, c *http.Client, base string, v pairOwnerStatus, action string, want int) pairOwnerStatus {
 	t.Helper()
-	b, _ := json.Marshal(map[string]any{"binding": v.Binding, "revision": v.Revision, "action": action, "confirm": true, "confirmMapping": action == "enable" && v.MappingDirectory != ""})
+	b, _ := json.Marshal(map[string]any{"binding": v.Binding, "revision": v.Revision, "action": action, "confirm": true, "confirmMapping": action == "enable" && v.MappingDirectory != "", "confirmHandoff": action == "enable" && v.Handoff != nil})
 	q, _ := http.NewRequest("POST", base+"/api/http/tls/pair-renewal", bytes.NewReader(b))
 	q.Header.Set("Origin", base)
 	q.Header.Set("Content-Type", "application/json")

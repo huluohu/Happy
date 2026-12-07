@@ -29,6 +29,7 @@ type nativeSharedACMESite struct {
 	HTTP01   string `json:"http01,omitempty"`
 	Mapping  string `json:"mappingDirectory,omitempty"`
 	DNS01    string `json:"dns01RenewalPolicy,omitempty"`
+	Handoff  string `json:"handoffProfile,omitempty"`
 	Share    string `json:"sharesTLSWith,omitempty"`
 }
 type nativeSharedSite struct {
@@ -51,6 +52,7 @@ type nativeSharedTLS struct {
 	pairApex, pairChild string
 	pairTLS             *tls.Config
 	pairMappingInfo     os.FileInfo
+	pairHandoff         *enrolledRenewalHandoff
 	control             *frontendRenewalControl
 }
 
@@ -85,7 +87,7 @@ func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte,
 		if input.Version == 1 {
 			keys["renewalPolicy"], keys["http01"], keys["mappingDirectory"] = true, true, true
 		} else {
-			keys["dns01RenewalPolicy"], keys["sharesTLSWith"], keys["mappingDirectory"] = true, true, true
+			keys["dns01RenewalPolicy"], keys["sharesTLSWith"], keys["mappingDirectory"], keys["handoffProfile"] = true, true, true, true
 		}
 		if strictObject(item, keys, &v) != nil || !frontendHex(v.Leaf, 32) || names[v.Host] {
 			return bad()
@@ -96,7 +98,7 @@ func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte,
 		}
 		names[v.Host] = true
 		if v.Share != "" {
-			if v.TLSInput != "" || v.DNS01 != "" || v.Mapping != "" || child.Host != "" {
+			if v.TLSInput != "" || v.DNS01 != "" || v.Mapping != "" || v.Handoff != "" || child.Host != "" {
 				return bad()
 			}
 			child = v
@@ -112,6 +114,12 @@ func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte,
 			}
 			files[v.DNS01] = true
 			apex = v
+		}
+		if v.Handoff != "" {
+			if v.DNS01 == "" || !abs(v.Handoff) || v.Handoff == "/" || files[v.Handoff] {
+				return bad()
+			}
+			files[v.Handoff] = true
 		}
 		if v.Renewal != "" {
 			if !abs(v.Renewal) || files[v.Renewal] || !validNativeAutoRenewalBind(v.HTTP01) || v.HTTP01 == input.Listen {
@@ -473,6 +481,19 @@ func (n *nativeSharedTLS) loadPair(ctx context.Context, v nativeSharedACMESite, 
 		}
 	}
 	isRoute := func(addr string) bool { return addr == n.listen || addr == management || targets[addr] }
+	if v.Handoff != "" {
+		// The initial deployment supports one generation; a recovered or
+		// recurring enrollment must not implicitly approve a new transfer.
+		if a.rolling || pathsOverlapForACMEMapping(v.Handoff, a.dir) || v.Mapping != "" && pathsOverlapForACMEMapping(v.Handoff, v.Mapping) {
+			return bad
+		}
+		n.pairHandoff, err = pinRenewalHandoff(v.Handoff, v.Leaf, v.Host, func(addr string) bool {
+			return isRoute(addr) || addr == a.intent.Address || addr == a.dnsAddress
+		})
+		if err != nil {
+			return bad
+		}
+	}
 	if !slices.Equal(a.intent.Names, []string{"*." + n.pairApex, n.pairApex}) ||
 		a.intent.PreviousFingerprint != v.Leaf || isRoute(a.intent.Address) || isRoute(a.dnsAddress) ||
 		filepath.Join(a.dir, a.profile.file) == n.path ||

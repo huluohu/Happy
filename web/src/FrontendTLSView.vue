@@ -31,7 +31,10 @@ import {
 import { ReadEpoch } from "./request-gate";
 import ApprovalReview from "./ApprovalReview.vue";
 import { messages, type MessageKey } from "./locales";
-import { frontendPairMappingCopy } from "./frontend-pair-mapping-locales";
+import {
+  frontendPairMappingCopy,
+  frontendPairHandoffCopy,
+} from "./frontend-pair-mapping-locales";
 import type { Locale } from "./preferences";
 const props = defineProps<{
   state: State;
@@ -202,10 +205,28 @@ const pairReview = ref<{
   binding: string;
   revision: number;
   mappingDirectory?: string;
+  handoff?: { label: string; service: string };
 }>();
 const pairUncertain = ref(false);
 const pair = computed(() => status.value?.pairRenewal);
 const mappingCopy = computed(() => frontendPairMappingCopy[props.locale]);
+const handoffCopy = computed(() => frontendPairHandoffCopy[props.locale]);
+const handoffLabel = computed(() => {
+  const phase = pair.value?.handoff?.phase;
+  if (pairUncertain.value) return handoffCopy.value[5];
+  switch (phase) {
+    case "paused":
+      return t("frontendRenewalPaused");
+    case "pending":
+      return handoffCopy.value[2];
+    case "live":
+      return handoffCopy.value[3];
+    case "refused":
+      return handoffCopy.value[4];
+    default:
+      return handoffCopy.value[5];
+  }
+});
 const mappingLabel = computed(() => {
   switch (pair.value?.mappingPhase) {
     case "paused":
@@ -246,6 +267,10 @@ function reviewPair() {
     binding: current.binding,
     revision: current.revision,
     mappingDirectory: current.mappingDirectory,
+    handoff: current.handoff && {
+      label: current.handoff.label,
+      service: current.handoff.service,
+    },
   };
 }
 async function applyPair() {
@@ -257,7 +282,9 @@ async function applyPair() {
     approval.plan ||
     review.binding !== pair.value.binding ||
     review.revision !== pair.value.revision ||
-    review.mappingDirectory !== pair.value.mappingDirectory
+    review.mappingDirectory !== pair.value.mappingDirectory ||
+    review.handoff?.label !== pair.value.handoff?.label ||
+    review.handoff?.service !== pair.value.handoff?.service
   )
     return;
   busy.value = true;
@@ -272,12 +299,17 @@ async function applyPair() {
       ...(review.action === "enable" && review.mappingDirectory
         ? { confirmMapping: true }
         : {}),
+      ...(review.action === "enable" && review.handoff
+        ? { confirmHandoff: true }
+        : {}),
     });
     if (!alive || !props.active || !status.value) return;
     if (
       value.binding !== review.binding ||
       value.revision !== review.revision + 1 ||
-      value.enabled !== (review.action === "enable")
+      value.enabled !== (review.action === "enable") ||
+      value.handoff?.label !== review.handoff?.label ||
+      value.handoff?.service !== review.handoff?.service
     )
       throw new APIError("outcome_unknown");
     status.value = { ...status.value, pairRenewal: value };
@@ -852,6 +884,16 @@ onUnmounted(() => {
         {{ mappingCopy[0] }}: <bdi>{{ pair.mappingDirectory }}</bdi> ·
         {{ mappingLabel }}
       </p>
+      <p
+        v-if="pair.handoff"
+        id="frontend-pair-handoff-state"
+        class="technical-wrap"
+      >
+        {{ handoffCopy[0] }}: <bdi>{{ pair.handoff.label }}</bdi> (<bdi>{{
+          pair.handoff.service
+        }}</bdi
+        >) · <span role="status">{{ handoffLabel }}</span>
+      </p>
       <div v-if="pairReview">
         <p id="frontend-pair-renewal-review">
           {{
@@ -869,14 +911,33 @@ onUnmounted(() => {
           {{ mappingCopy[1] }}
           <bdi class="technical-wrap">{{ pairReview.mappingDirectory }}</bdi>
         </p>
+        <p
+          v-if="pairReview.action === 'enable' && pairReview.handoff"
+          id="frontend-pair-handoff-review"
+        >
+          {{ handoffCopy[1] }}
+          <bdi class="technical-wrap"
+            >{{ pairReview.handoff.label }} ({{
+              pairReview.handoff.service
+            }})</bdi
+          >
+        </p>
         <button
           type="button"
           id="frontend-pair-renewal-apply"
           :disabled="held"
           :aria-describedby="
-            pairReview.action === 'enable' && pairReview.mappingDirectory
-              ? 'frontend-pair-renewal-review frontend-pair-mapping-review'
-              : 'frontend-pair-renewal-review'
+            [
+              'frontend-pair-renewal-review',
+              pairReview.action === 'enable' && pairReview.mappingDirectory
+                ? 'frontend-pair-mapping-review'
+                : '',
+              pairReview.action === 'enable' && pairReview.handoff
+                ? 'frontend-pair-handoff-review'
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' ')
           "
           @click="applyPair"
         >

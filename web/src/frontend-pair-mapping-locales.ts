@@ -51,3 +51,54 @@ export const frontendPairMappingCopy: Record<Locale, Labels> = {
     "La sinkroniga rezulto ne estas konfirmita",
   ],
 };
+
+export const frontendPairHandoffCopy: Record<Locale, Labels> = {
+  "zh-Hans": [
+    "接收端 Happy",
+    "确认仅在这次续签后向此实例同步公开证书链；不传输私钥。",
+    "等待本次续签",
+    "新证书已生效",
+    "未发送证书",
+    "远端生效未确认，不会自动重发",
+  ],
+  "zh-Hant": [
+    "接收端 Happy",
+    "確認僅在本次續簽後向此實例同步公開憑證鏈；不傳輸私鑰。",
+    "等候本次續簽",
+    "新憑證已生效",
+    "未傳送憑證",
+    "遠端生效未確認，不會自動重送",
+  ],
+  "lzh-Hant": [
+    "受憑證之大喜",
+    "許此番續簽後以公憑證鏈授此端，不傳私鑰。",
+    "俟此番續簽",
+    "新憑證已用",
+    "未遣憑證",
+    "彼端用否未明，不自重遣",
+  ],
+  en: [
+    "Receiving Happy instance",
+    "Confirm that only the public certificate chain is sent to this instance after this renewal. No private key is transferred.",
+    "Waiting for this renewal",
+    "New certificate live",
+    "Certificate not sent",
+    "Remote activation unconfirmed; no automatic resend",
+  ],
+  fr: [
+    "Instance Happy destinataire",
+    "Confirmez l’envoi de la seule chaîne publique à cette instance après ce renouvellement. Aucune clé privée ne sera transmise.",
+    "En attente de ce renouvellement",
+    "Nouveau certificat en service",
+    "Certificat non envoyé",
+    "Activation distante non confirmée, aucun renvoi automatique",
+  ],
+  eo: [
+    "Ricevanta instanco de Happy",
+    "Konfirmu sendon de nur la publika atestilĉeno al ĉi tiu instanco post ĉi tiu renovigo. Neniu privata ŝlosilo estas sendata.",
+    "Atendante ĉi tiun renovigon",
+    "La nova atestilo estas aktiva",
+    "Atestilo ne sendita",
+    "Fora aktivigo ne konfirmita; neniu aŭtomata resendo",
+  ],
+};

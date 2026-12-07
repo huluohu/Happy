@@ -40,6 +40,9 @@ type handoffProfile struct {
 	GuardDirectory  string `json:"guardDirectory"`
 	Previous        string `json:"previousLeaf"`
 	Next            string `json:"nextLeaf"`
+	Grant           string `json:"grant"`
+	Expires         string `json:"expires"`
+	Label           string `json:"label"`
 }
 
 type handoffReceipt struct {
@@ -52,6 +55,7 @@ type handoffRecord struct {
 	Site   string `json:"site"`
 	Before string `json:"before"`
 	After  string `json:"after"`
+	Scope  string `json:"scope,omitempty"`
 }
 
 type handoffScope struct {
@@ -91,10 +95,10 @@ func openHandoff(profile string, receiver bool) (*handoffScope, error) {
 	}
 	defer clear(raw)
 	keys := map[string]bool{"version": true, "endpoint": true, "bind": true, "transportInput": true, "peerCA": true, "peerFingerprint": true,
-		"siteOrigin": true, "siteInput": true, "guardDirectory": true, "previousLeaf": true, "nextLeaf": true}
+		"siteOrigin": true, "siteInput": true, "guardDirectory": true, "previousLeaf": true, "nextLeaf": true, "grant": true, "expires": true, "label": true}
 	var p handoffProfile
-	if strictObject(raw, keys, &p) != nil || p.Version != 1 || !handoffBind(p.Bind) || !frontendHex(p.PeerFingerprint, 32) ||
-		!frontendHex(p.Previous, 32) || !frontendHex(p.Next, 32) || p.Previous == p.Next || p.PeerFingerprint == p.Previous || p.PeerFingerprint == p.Next || !handoffFile(p.Transport) || !handoffFile(p.PeerCA) || !handoffFile(p.GuardDirectory) ||
+	if strictObject(raw, keys, &p) != nil || !validHandoffProfile(p) || !handoffBind(p.Bind) || !frontendHex(p.PeerFingerprint, 32) ||
+		!frontendHex(p.Previous, 32) || p.Previous == p.Next || p.PeerFingerprint == p.Previous || p.PeerFingerprint == p.Next || !handoffFile(p.Transport) || !handoffFile(p.PeerCA) || !handoffFile(p.GuardDirectory) ||
 		(receiver && !handoffFile(p.SiteInput)) || (!receiver && p.SiteInput != "") || p.Transport == p.SiteInput || p.PeerCA == p.SiteInput ||
 		p.SiteInput == profile {
 		return nil, bad
@@ -191,15 +195,22 @@ func (s *handoffScope) record() (handoffRecord, error) {
 	if e != nil || raw == nil {
 		return x, e
 	}
-	if strictObject(raw, map[string]bool{"site": true, "before": true, "after": true}, &x) != nil || x.Site != s.cfg.SiteOrigin ||
+	if strictObject(raw, map[string]bool{"site": true, "before": true, "after": true, "scope": true}, &x) != nil || x.Site != s.cfg.SiteOrigin || x.Scope != s.recordScope() ||
 		!frontendHex(x.Before, 32) || !frontendHex(x.After, 32) || x.Before == x.After {
 		return handoffRecord{}, fail("tls_handoff_guard_invalid")
 	}
 	return x, nil
 }
 
+func (s *handoffScope) recordScope() string {
+	if s.cfg.Version == 2 {
+		return hex.EncodeToString(s.digest[:])
+	}
+	return ""
+}
+
 func (s *handoffScope) store(dir *os.File) error {
-	raw, _ := json.Marshal(handoffRecord{s.cfg.SiteOrigin, s.cfg.Previous, s.cfg.Next})
+	raw, _ := json.Marshal(handoffRecord{s.cfg.SiteOrigin, s.cfg.Previous, s.cfg.Next, s.recordScope()})
 	temp := ".certificate-handoff-" + NewID()
 	f, e := s.guard.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {
@@ -266,7 +277,7 @@ func handoffJSON(w http.ResponseWriter, r handoffReceipt) {
 }
 
 func (s *handoffScope) handler(out http.ResponseWriter, r *http.Request) {
-	if r.TLS == nil || r.URL.Path != handoffPath || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Host != s.cfg.Endpoint[len("https://"):] {
+	if r.TLS == nil || r.URL.Path != s.wirePath() || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Host != s.cfg.Endpoint[len("https://"):] {
 		out.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -276,6 +287,10 @@ func (s *handoffScope) handler(out http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer guard.Close()
+	if s.cfg.Version == 2 {
+		s.handlePublicChain(out, r, guard)
+		return
+	}
 	if r.Method == "GET" && r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
 		handoffJSON(out, s.report(r.Context()))
 		return
@@ -365,13 +380,21 @@ func (s *handoffScope) request(ctx context.Context, c *http.Client, body []byte)
 	if body != nil {
 		method = "POST"
 	}
-	q, e := http.NewRequestWithContext(ctx, method, s.cfg.Endpoint+handoffPath, bytes.NewReader(body))
+	q, e := http.NewRequestWithContext(ctx, method, s.cfg.Endpoint+s.wirePath(), bytes.NewReader(body))
 	if e != nil {
 		return handoffReceipt{}, e
 	}
 	q.GetBody = nil // Never resend an invocation, even after a transport error.
+	if s.cfg.Version == 2 {
+		q.Header.Set("Happy-Renewal-Grant", s.cfg.Grant)
+		q.Header.Set("Happy-Leaf", s.cfg.Next)
+	}
 	if body != nil {
-		q.Header.Set("Content-Type", "application/json")
+		if s.cfg.Version == 2 {
+			q.Header.Set("Content-Type", "application/pem-certificate-chain")
+		} else {
+			q.Header.Set("Content-Type", "application/json")
+		}
 		q.Header.Set("Expect", "100-continue")
 	}
 	res, e := c.Do(q)
@@ -403,18 +426,11 @@ func ClientTLSHandoff(ctx context.Context, profile, candidate string, send bool)
 		return "", "", e
 	}
 	defer s.guard.Close()
-	dialer := &net.Dialer{Timeout: 3 * time.Second}
-	u, _ := managementorigin.Parse(s.cfg.Endpoint)
-	protocols := new(http.Protocols)
-	protocols.SetHTTP1(true)
-	tr := &http.Transport{DialContext: func(c context.Context, _, addr string) (net.Conn, error) {
-		if addr != u.Host {
-			return nil, bad
-		}
-		return dialer.DialContext(c, "tcp4", s.cfg.Bind)
-	}, TLSClientConfig: s.tls, TLSHandshakeTimeout: 3 * time.Second, DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 4096, ExpectContinueTimeout: time.Second, Protocols: protocols}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	if s.cfg.Version != 1 {
+		return "", "", bad
+	}
+	client, closeClient := s.client()
+	defer closeClient()
 	intent, e := s.lock()
 	if e != nil {
 		return "", "", e
@@ -472,4 +488,19 @@ func ClientTLSHandoff(ctx context.Context, profile, candidate string, send bool)
 		return "", "", fail("tls_handoff_unconfirmed_check_status")
 	}
 	return v.Phase, v.After, nil
+}
+
+func (s *handoffScope) client() (*http.Client, func()) {
+	dialer := &net.Dialer{Timeout: 3 * time.Second}
+	u, _ := managementorigin.Parse(s.cfg.Endpoint)
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	tr := &http.Transport{DialContext: func(c context.Context, _, addr string) (net.Conn, error) {
+		if addr != u.Host {
+			return nil, fail("tls_handoff_configuration")
+		}
+		return dialer.DialContext(c, "tcp4", s.cfg.Bind)
+	}, TLSClientConfig: s.tls, TLSHandshakeTimeout: 3 * time.Second, DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 4096, ExpectContinueTimeout: time.Second, Protocols: protocols}
+	client := &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	return client, tr.CloseIdleConnections
 }

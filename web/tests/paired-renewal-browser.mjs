@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const [binary, url, temp, mappingDirectory] = process.argv.slice(2);
+const [binary, url, temp, mappingDirectory, handoff] = process.argv.slice(2);
 if (!binary || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url) || !temp) {
   throw new Error(
     "only the native loopback qualification fixture is supported",
@@ -128,51 +128,98 @@ try {
     () => evalInPage(click("#services-open-web")),
     "existing reverse proxy tab",
   );
-  await until(
-    () => evalInPage(testStatus(["未授权", "Not authorized", "未授權"])),
-    "paused status",
-  );
-  await until(
-    () => evalInPage(click("#frontend-pair-renewal-action")),
-    "authorization review",
-  );
-  if (mappingDirectory) {
+  if (handoff === "live" || handoff === "unconfirmed") {
     await until(
-      () =>
-        evalInPage(
-          `document.querySelector("#frontend-pair-mapping-review")?.textContent.includes(${JSON.stringify(mappingDirectory)})`,
-        ),
-      "explicit review of the exact certificate and key output directory",
+      () => evalInPage(click("#frontend-tls-refresh")),
+      "explicit status refresh",
     );
-  }
-  await until(
-    () => evalInPage(click("#frontend-pair-renewal-apply")),
-    "confirm authorization",
-  );
-  await until(
-    () => evalInPage(testStatus(["等待续签", "awaiting renewal", "等待續簽"])),
-    "scheduled status",
-  );
-  if (mappingDirectory) {
+    const local = ["已换证", "已換證", "Certificate renewed"];
+    const remote =
+      handoff === "live"
+        ? ["新证书已生效", "新憑證已生效", "New certificate live"]
+        : ["远端生效未确认", "遠端生效未確認", "Remote activation unconfirmed"];
+    await until(
+      async () => {
+        const localRenewed = await evalInPage(testStatus(local));
+        const remoteStatus = await evalInPage(
+          'document.querySelector("#frontend-pair-handoff-state")?.textContent || ""',
+        );
+        return (
+          localRenewed &&
+          remoteStatus.includes("接收端 A") &&
+          remoteStatus.includes("owned.test") &&
+          remote.some((label) => remoteStatus.includes(label))
+        );
+      },
+      "separate live local and " + handoff + " remote status after refresh",
+    );
     console.log(
-      "Chromium owner confirmed two-site renewal plus the exact certificate and key sync directory.",
+      "Chromium verified renewed source with separate remote result:",
+      handoff,
     );
   } else {
     await until(
-      () => evalInPage(click("#frontend-pair-renewal-action")),
-      "revocation review",
+      () => evalInPage(testStatus(["未授权", "Not authorized", "未授權"])),
+      "paused status",
     );
+    await until(
+      () => evalInPage(click("#frontend-pair-renewal-action")),
+      "authorization review",
+    );
+    if (handoff === "confirm") {
+      await until(
+        () =>
+          evalInPage(`(() => {
+        const text = document.querySelector("#frontend-pair-handoff-review")?.textContent ?? "";
+        return text.includes("接收端 A") && text.includes("owned.test") &&
+          ["不传输私钥", "不傳輸私鑰", "No private key"].some(x => text.includes(x));
+      })()`),
+        "explicit exact-recipient and public-chain-only review",
+      );
+    }
+    if (mappingDirectory) {
+      await until(
+        () =>
+          evalInPage(
+            `document.querySelector("#frontend-pair-mapping-review")?.textContent.includes(${JSON.stringify(mappingDirectory)})`,
+          ),
+        "explicit review of the exact certificate and key output directory",
+      );
+    }
     await until(
       () => evalInPage(click("#frontend-pair-renewal-apply")),
-      "confirm revocation",
+      "confirm authorization",
     );
     await until(
-      () => evalInPage(testStatus(["未授权", "Not authorized", "未授權"])),
-      "paused status after revocation",
+      () =>
+        evalInPage(testStatus(["等待续签", "awaiting renewal", "等待續簽"])),
+      "scheduled status",
     );
-    console.log(
-      "Chromium owner signed in, reviewed and authorized two-site renewal, then reviewed and revoked it; live UI status updated both times.",
-    );
+    if (handoff === "confirm") {
+      console.log(
+        "Chromium owner reviewed and confirmed one public certificate-chain sync to the bound receiving Happy.",
+      );
+    } else if (mappingDirectory) {
+      console.log(
+        "Chromium owner confirmed two-site renewal plus the exact certificate and key sync directory.",
+      );
+    } else {
+      await until(
+        () => evalInPage(click("#frontend-pair-renewal-action")),
+        "revocation review",
+      );
+      await until(
+        () => evalInPage(click("#frontend-pair-renewal-apply")),
+        "confirm revocation",
+      );
+      await until(
+        () => evalInPage(testStatus(["未授权", "Not authorized", "未授權"])),
+        "paused status after revocation",
+      );
+      console.log(
+        "Chromium owner signed in, reviewed and authorized two-site renewal, then reviewed and revoked it; live UI status updated both times.",
+      );
+    }
   }
 } finally {
   ws?.close();
