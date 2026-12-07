@@ -1,15 +1,68 @@
 // Native loopback end-to-end witness. All credentials belong to its synthetic seed.
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const [binary, url, temp, mappingDirectory, handoff] = process.argv.slice(2);
-if (!binary || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url) || !temp) {
+const managed = handoff?.startsWith("managed-");
+const senderMode = handoff?.startsWith("sender-");
+const allowedURL = managed
+  ? /^https:\/\/owned\.test:\d+$/.test(url)
+  : /^http:\/\/127\.0\.0\.1:\d+$/.test(url);
+if (!binary || !allowedURL || !temp) {
   throw new Error(
     "only the native loopback qualification fixture is supported",
   );
 }
+const managedInput =
+  managed || senderMode
+    ? JSON.parse(await readFile(mappingDirectory, "utf8"))
+    : null;
+if (managed && !/^[A-Za-z0-9+/]{43}=$/.test(managedInput.serverSPKI)) {
+  throw new Error("missing exact owned listener pin");
+}
+// The owned harness sends HTTPS to a synthetic hostname unavailable to DNS.
+// A one-target loopback CONNECT tunnel routes bytes without terminating TLS.
+const socks = new Set();
+const tunnel = managed
+  ? createServer((down) => {
+      socks.add(down);
+      down.on("error", () => down.destroy());
+      down.on("close", () => socks.delete(down));
+      let first = Buffer.alloc(0);
+      function read(chunk) {
+        first = Buffer.concat([first, chunk]);
+        if (first.length > 4096) {
+          down.destroy();
+          return;
+        }
+        const end = first.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        down.removeListener("data", read);
+        const target = new URL(url);
+        const line = first.subarray(0, end).toString("ascii").split("\r\n")[0];
+        if (line !== `CONNECT ${target.host} HTTP/1.1`) {
+          down.destroy();
+          return;
+        }
+        const up = connect(Number(target.port), "127.0.0.1");
+        socks.add(up);
+        up.on("error", () => down.destroy());
+        up.on("close", () => socks.delete(up));
+        down.on("close", () => up.destroy());
+        up.once("connect", () => {
+          down.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+          if (first.length > end + 4) up.write(first.subarray(end + 4));
+          down.pipe(up).pipe(down);
+        });
+      }
+      down.on("data", read);
+    })
+  : null;
+if (tunnel)
+  await new Promise((resolve) => tunnel.listen(0, "127.0.0.1", resolve));
 const data = await mkdtemp(join(temp, "chromium-"));
 const proc = spawn(
   binary,
@@ -19,10 +72,16 @@ const proc = spawn(
     "--disable-background-networking",
     "--disable-component-update",
     "--disable-sync",
-    "--no-proxy-server",
     "--remote-debugging-address=127.0.0.1",
     "--remote-debugging-port=0",
     `--user-data-dir=${data}`,
+    ...(managed
+      ? [
+          `--proxy-server=http://127.0.0.1:${tunnel.address().port}`,
+          "--proxy-bypass-list=<-loopback>",
+          `--ignore-certificate-errors-spki-list=${managedInput.serverSPKI}`,
+        ]
+      : ["--no-proxy-server"]),
     url,
   ],
   { stdio: "ignore" },
@@ -106,16 +165,37 @@ try {
     return !!panel?.getClientRects().length && panel.textContent.includes("owned.test, edge.owned.test")
       && ${JSON.stringify(words)}.some(word=>s.includes(word));
   })()`;
-  await until(
-    () => evalInPage(input("#login-username", "fixture-owner")),
-    "owner login name",
-  );
+  try {
+    await until(
+      () => evalInPage(input("#login-username", "fixture-owner")),
+      "owner login name",
+    );
+  } catch (e) {
+    const info = await evalInPage(
+      "({title:document.title,scheme:location.protocol,inputs:[...document.querySelectorAll('input')].map(i=>i.id),sample:document.body?.innerText.slice(0,260)})",
+    );
+    const next = ++id;
+    const reply = new Promise((resolve) => pending.set(next, resolve));
+    ws.send(
+      JSON.stringify({ id: next, method: "Page.navigate", params: { url } }),
+    );
+    const diagnostic = await reply;
+    console.error(
+      "Owned login surface:",
+      JSON.stringify(info),
+      diagnostic.result?.errorText ?? "",
+    );
+
+    throw e;
+  }
   await until(
     () =>
       evalInPage(
         input(
           "#login-password",
-          "synthetic local native frontend fixture password",
+          managed
+            ? "disposable local certificate renewal witness"
+            : "synthetic local native frontend fixture password",
         ),
       ),
     "owner login password",
@@ -128,7 +208,150 @@ try {
     () => evalInPage(click("#services-open-web")),
     "existing reverse proxy tab",
   );
-  if (handoff === "revoke") {
+  if (senderMode) {
+    if (handoff === "sender-generate") {
+      await until(
+        () => evalInPage(click("#tls-sender-generate")),
+        "create sender identity",
+      );
+      await until(
+        () => evalInPage(click("#tls-sender-export")),
+        "display only public sender certificates",
+      );
+      const publicPair = await until(
+        () =>
+          evalInPage(`(() => {
+        const ca=document.querySelector("#tls-sender-ca")?.value;
+        const cert=document.querySelector("#tls-sender-cert")?.value;
+        return ca && cert && {ca,cert};
+      })()`),
+        "public transport material",
+      );
+      if (JSON.stringify(publicPair).includes("PRIVATE KEY"))
+        throw new Error("sender exported a private key");
+      await writeFile(managedInput.output, JSON.stringify(publicPair), {
+        mode: 0o600,
+      });
+      console.log(
+        "Chromium created the actual sender identity and displayed only public certificates.",
+      );
+    } else {
+      await until(
+        () =>
+          evalInPage(input("#tls-sender-invitation", managedInput.invitation)),
+        "import receiver pairing details",
+      );
+      await until(
+        () => evalInPage(click("#tls-sender-preview")),
+        "sender reviews the intended receiver",
+      );
+      await until(
+        () =>
+          evalInPage(
+            `document.querySelector("#tls-sender-review")?.textContent.includes(${JSON.stringify(managedInput.peer)})`,
+          ),
+        "exact receiver identity fingerprint",
+      );
+      await until(
+        () => evalInPage(click("#tls-sender-pair")),
+        "confirm pinned receiver pairing",
+      );
+      await until(
+        () => evalInPage('!!document.querySelector("#tls-sender-paired")'),
+        "paired in Happy",
+      );
+      console.log(
+        "Chromium paired the receiver after reviewing the exact transport fingerprint.",
+      );
+    }
+  } else if (managed) {
+    const state = (words) =>
+      evalInPage(`(() => {
+      const text=document.querySelector("#tls-managed-receiver-status")?.textContent ?? "";
+      return ${JSON.stringify(words)}.some(x=>text.includes(x));
+    })()`);
+    if (handoff === "managed-enable") {
+      await until(
+        () => state(["未开启", "未啟用", "Off", "已撤销", "已撤銷", "Revoked"]),
+        "inactive receiver",
+      );
+      for (const [id, property] of [
+        ["endpoint", "endpoint"],
+        ["label", "label"],
+        ["sender-ca", "senderCA"],
+        ["sender-cert", "senderCertificate"],
+      ]) {
+        await until(
+          () =>
+            evalInPage(input("#tls-receiver-" + id, managedInput[property])),
+          id,
+        );
+      }
+      await until(
+        () => evalInPage(click("#tls-receiver-preview")),
+        "review preparation",
+      );
+      await until(
+        () =>
+          evalInPage(
+            `document.querySelector("#tls-managed-receiver")?.textContent.includes(${JSON.stringify(managedInput.senderFingerprint)}) && document.querySelector("#tls-managed-receiver")?.textContent.includes(${JSON.stringify(managedInput.previousLeaf)}) && !!document.querySelector("#tls-receiver-review")`,
+          ),
+        "exact sender and live certificate review",
+      );
+      const reachable = await new Promise((resolve) => {
+        const c = connect(
+          Number(new URL(managedInput.endpoint).port),
+          "127.0.0.1",
+        );
+        c.once("connect", () => {
+          c.destroy();
+          resolve(true);
+        });
+        c.once("error", () => resolve(false));
+        c.setTimeout(500, () => {
+          c.destroy();
+          resolve(false);
+        });
+      });
+      if (reachable) throw new Error("receiver listened before confirmation");
+      await until(
+        () => evalInPage(click("#tls-receiver-approve")),
+        "owner confirms receiver",
+      );
+      await until(() => state(["正在接收", "Listening"]), "receiver listening");
+      await until(
+        () => evalInPage(click("#tls-receiver-export")),
+        "explicit export of pairing details",
+      );
+      const invitation = await until(
+        () =>
+          evalInPage(
+            'document.querySelector("#tls-receiver-invitation")?.value || ""',
+          ),
+        "pairing details",
+      );
+      if (invitation.includes("PRIVATE KEY"))
+        throw new Error("invitation contains a private key");
+      await writeFile(managedInput.output, invitation, { mode: 0o600 });
+      console.log(
+        "Chromium confirmed exact receiver review and exported a key-free invitation.",
+      );
+    } else if (handoff === "managed-revoke") {
+      await until(
+        () => evalInPage(click("#tls-receiver-revoke")),
+        "receiver revoke review",
+      );
+      await until(
+        () => evalInPage(click("#tls-receiver-revoke-approve")),
+        "receiver revoke confirmation",
+      );
+      await until(
+        () => state(["已撤销", "已撤銷", "Revoked"]),
+        "revocation visible",
+      );
+      console.log("Chromium withdrew receiver authorization.");
+    }
+  } else if (handoff === "revoke") {
     await until(
       () => evalInPage(click("#frontend-pair-handoff-revoke")),
       "open remote-only revocation review",
@@ -267,6 +490,8 @@ try {
 } finally {
   ws?.close();
   proc.kill("SIGTERM");
+  for (const socket of socks) socket.destroy();
+  tunnel?.close();
   await new Promise((done) => {
     if (proc.exitCode !== null || proc.signalCode !== null) done();
     else proc.once("exit", done);

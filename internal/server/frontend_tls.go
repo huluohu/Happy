@@ -6,6 +6,14 @@ import (
 )
 
 func (s *Server) frontendTLS(w http.ResponseWriter, r *http.Request, p core.Principal) {
+	if r.URL.Path == "/api/http/tls/managed-sender" {
+		s.frontendTLSManagedSender(w, r, p)
+		return
+	}
+	if r.URL.Path == "/api/http/tls/managed-receiver" {
+		s.frontendTLSManagedReceiver(w, r, p)
+		return
+	}
 	if r.URL.Path == "/api/http/tls" {
 		if r.Method != "GET" {
 			problem(w, 405, "method")
@@ -110,5 +118,57 @@ func (s *Server) frontendTLS(w http.ResponseWriter, r *http.Request, p core.Prin
 		write(w, 200, job)
 	default:
 		problem(w, 404, "not_found")
+	}
+}
+
+func (s *Server) frontendTLSManagedReceiver(w http.ResponseWriter, r *http.Request, p core.Principal) {
+	w.Header().Set("Cache-Control", "no-store")
+	switch r.Method {
+	case "GET":
+		out, e := s.gateway.ReadManagedTLSReceiver(p)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, out)
+	case "POST":
+		var in core.ManagedTLSReceiverRequest
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		out, e := s.gateway.ManageTLSReceiver(r.Context(), p, in)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, out)
+	default:
+		problem(w, 405, "method")
+	}
+}
+
+func (s *Server) frontendTLSManagedSender(w http.ResponseWriter, r *http.Request, p core.Principal) {
+	w.Header().Set("Cache-Control", "no-store")
+	switch r.Method {
+	case "GET":
+		out, e := s.gateway.ReadManagedTLSSender(p)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, out)
+	case "POST":
+		var in core.ManagedTLSSenderRequest
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		out, e := s.gateway.ManageTLSSender(r.Context(), p, in)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, out)
+	default:
+		problem(w, 405, "method")
 	}
 }

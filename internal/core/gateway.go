@@ -105,6 +105,8 @@ type Gateway struct {
 	ftp                                   *ftpController
 	frontendTLSProvider                   *frontendTLSProvider
 	nativeSharedTLS                       *nativeSharedTLS
+	managedTLSReceiver                    *managedTLSReceiver
+	managedTLSSender                      *managedTLSSender
 	frontendTLSStages                     map[string]frontendTLSStage
 	frontendTLSApprovals                  map[string]frontendTLSApproval
 	stunActive                            map[string]*stunRun
@@ -485,6 +487,8 @@ func (g *Gateway) Close() {
 	}
 	g.closed = true
 	g.pruneCloudflareDNSLocked()
+	g.closeManagedTLSReceiverLocked()
+	g.closeManagedTLSSenderLocked()
 	g.closeLocalAILocked()
 	g.closeCloudAILocked()
 	if g.acme != nil {

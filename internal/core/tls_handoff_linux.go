@@ -360,9 +360,16 @@ func ServeTLSHandoff(ctx context.Context, profile string) error {
 		return fail("tls_handoff_listen")
 	}
 	defer l.Close()
+	return s.serveHandoffListener(ctx, l, false)
+}
+
+func (s *handoffScope) serveHandoffListener(ctx context.Context, l net.Listener, managed bool) error {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	r := &http.Server{ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 4096, Protocols: protocols, TLSConfig: s.tls, Handler: http.HandlerFunc(s.handler), ErrorLog: log.New(io.Discard, "", 0)}
+	if managed {
+		r.BaseContext = func(net.Listener) context.Context { return ctx }
+	}
 	r.SetKeepAlivesEnabled(false)
 	stop := context.AfterFunc(ctx, func() {
 		work, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -370,7 +377,7 @@ func ServeTLSHandoff(ctx context.Context, profile string) error {
 		_ = r.Shutdown(work)
 	})
 	defer stop()
-	if e = r.ServeTLS(l, "", ""); e != nil && !errors.Is(e, http.ErrServerClosed) {
+	if e := r.ServeTLS(l, "", ""); e != nil && !errors.Is(e, http.ErrServerClosed) {
 		return fail("tls_handoff_listen")
 	}
 	// Shutdown stops accepts before waiting for active handlers. Do not

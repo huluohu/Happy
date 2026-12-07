@@ -146,7 +146,7 @@ func TestOwnedDNS01PairedSharedFrontendNativeProcess(t *testing.T) {
 	if bin == "" || seed == "" {
 		t.Skip("exact native Happy and shared frontend test seeder required")
 	}
-	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart", "mapped-rolling", "mapped-refused", "mapped-lost-order", "handoff-live", "handoff-reply-lost", "handoff-interrupted", "handoff-expired", "handoff-wrong-peer", "handoff-series-live", "handoff-series-missed", "handoff-series-paused", "handoff-series-revoked"} {
+	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart", "mapped-rolling", "mapped-refused", "mapped-lost-order", "handoff-live", "handoff-reply-lost", "handoff-interrupted", "handoff-expired", "handoff-wrong-peer", "handoff-series-live", "handoff-series-missed", "handoff-series-paused", "handoff-series-revoked", "handoff-managed-receiver", "handoff-managed-ui"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			verifyOwnedDNS01WebsitePair(t, bin, mode, seed)
@@ -158,7 +158,9 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	t.Helper()
 	mapped := strings.HasPrefix(mode, "mapped-")
 	autoHandoff := strings.HasPrefix(mode, "handoff-")
-	series := strings.HasPrefix(mode, "handoff-series-")
+	managedUI := mode == "handoff-managed-ui"
+	managed := mode == "handoff-managed-receiver" || managedUI
+	series := strings.HasPrefix(mode, "handoff-series-") || managed
 	ctx, cancel := context.WithTimeout(t.Context(), 95*time.Second)
 	defer cancel()
 	dir := t.TempDir()
@@ -288,7 +290,9 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	ownedDNS01WitnessJSON(t, renewal, map[string]any{"version": planVersion, "profile": "profile.json", "profileSHA256": receipt.ProfileSHA256,
 		"currentFingerprint": receipt.Fingerprint, "accountURL": receipt.AccountURL})
 	var handoff *renewalTransferFixture
-	if autoHandoff {
+	if managed {
+		handoff = setupManagedRenewalTransferFixture(t, ctx, bin, f, receipt.Fingerprint, old, managedUI)
+	} else if autoHandoff {
 		handoff = setupRenewalTransferFixture(t, ctx, bin, mode, f, receipt.Fingerprint, old)
 	}
 	var siteRaw []byte
@@ -312,7 +316,7 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		if mapped {
 			apexSite["mappingDirectory"] = mapDir
 		}
-		if handoff != nil {
+		if handoff != nil && handoff.profile != "" {
 			apexSite["handoffProfile"] = handoff.profile
 		}
 		siteRaw = ownedDNS01WitnessJSON(t, site, map[string]any{"version": 2, "listen": bind, "sites": []map[string]string{
@@ -378,6 +382,7 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		raw, _ := os.ReadFile(edge.logName)
 		return bytes.Contains(raw, []byte("no automatic retry"))
 	}
+	var checkedOwner *http.Client
 	if shared {
 		manager := "http://" + unrelatedBind
 		if mode == "paused-restart" {
@@ -432,7 +437,11 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 			t.Log("persistent owner revocation: no additional ACME order or DNS mutation across restart and due window; all three route bytes and leaves unchanged")
 			return
 		}
+		if handoff != nil && handoff.register != nil {
+			handoff.register(manager, filepath.Join(dir, "gateway"))
+		}
 		client := pairOwnerHTTP(t, manager)
+		checkedOwner = client
 		status := pairOwnerRead(t, client, manager)
 		if status.Enabled || status.Phase != "paused" || status.ActiveLeafSHA256 != receipt.Fingerprint {
 			t.Fatal("frontend was not waiting for authorization", status)
@@ -494,7 +503,10 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	}
 	if handoff != nil {
 		manager := "http://" + unrelatedBind
-		owner := pairOwnerHTTP(t, manager)
+		owner := checkedOwner
+		if owner == nil {
+			owner = pairOwnerHTTP(t, manager)
+		}
 		var renewed [2]string
 		wait(35*time.Second, func() bool {
 			renewed = probe()
@@ -604,6 +616,9 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 				}
 				if chrome := os.Getenv("HAPPY_PAIRED_CHROMIUM_BIN"); chrome != "" {
 					checkHandoffInChromium(t, ctx, chrome, manager, dir, phase)
+				}
+				if handoff.complete != nil {
+					handoff.complete(remoteC)
 				}
 			}
 			handoff.checkKey()

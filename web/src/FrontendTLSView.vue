@@ -30,6 +30,8 @@ import {
 } from "./frontend-tls-model";
 import { ReadEpoch } from "./request-gate";
 import ApprovalReview from "./ApprovalReview.vue";
+import ManagedTLSReceiver from "./ManagedTLSReceiver.vue";
+import ManagedTLSSender from "./ManagedTLSSender.vue";
 import { messages, type MessageKey } from "./locales";
 import {
   frontendPairMappingCopy,
@@ -886,6 +888,19 @@ onUnmounted(() => {
         {{ t("refresh") }}
       </button>
     </div>
+    <ManagedTLSReceiver
+      :active="active"
+      :blocked="held || !!approval.plan"
+      :locale="locale"
+      @unauthorized="emit('unauthorized')"
+    />
+    <ManagedTLSSender
+      :active="active"
+      :blocked="held || !!approval.plan || !!pair?.enabled"
+      :locale="locale"
+      @unauthorized="emit('unauthorized')"
+      @paired="read"
+    />
     <section
       v-if="pair"
       id="frontend-pair-renewal"

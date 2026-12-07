@@ -1105,6 +1105,9 @@ func run() error {
 	} else {
 		h = server.New(g, token, authority, assets)
 	}
+	if *managementTLSReload && managementTLS != nil {
+		g.ConfigureManagedTLSReceiver(*data, managementTLS)
+	}
 	if *oneDriveCreateProfile != "" && *oneDriveProfile == "" {
 		return fmt.Errorf("onedrive_create_requires_read_profile")
 	}
@@ -1209,6 +1212,7 @@ func run() error {
 		if e = g.ConfigureNativeFrontendACME(ctx, *frontendACME); e != nil {
 			return e
 		}
+		g.ConfigureManagedTLSSender(*data)
 	}
 	if smbNativeRequested {
 		if managementTLS == nil || g.AuthenticationMode() != "local-account" || !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {

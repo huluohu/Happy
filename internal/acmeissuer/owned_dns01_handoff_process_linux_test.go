@@ -29,6 +29,8 @@ type renewalTransferFixture struct {
 	restart                  func(string)
 	checkKey                 func()
 	interrupted              <-chan struct{}
+	complete                 func(string)
+	register                 func(string, string)
 }
 
 func setupRenewalTransferFixture(t *testing.T, ctx context.Context, bin, mode string, f *protocolFixture, previous string, pair []byte) *renewalTransferFixture {
