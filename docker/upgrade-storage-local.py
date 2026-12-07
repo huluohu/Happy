@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Upgrade an enrolled two-mount, local Linux Happy Compose installation."""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import importlib.util
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("happy_pair", ROOT / "docker/cold-storage-pair.py")
+PAIR = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PAIR)
+PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]{0,58}")
+MODE = "happy-storage-template"
+STATE, MEDIA, UID = PAIR.STATE, PAIR.MEDIA, PAIR.UID
+
+
+def need(ok, name):
+    if not ok:
+        raise ValueError(name)
+
+
+def run(argv, env, timeout):
+    return subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, check=True, timeout=timeout).stdout
+
+
+def singular(raw):
+    records = PAIR.read_json(raw)
+    need(isinstance(records, list) and len(records) == 1, "expected_one_docker_record")
+    return records[0]
+
+
+def host_identity(path):
+    s = os.stat(path, follow_symlinks=False)
+    need(path == os.path.realpath(path) and stat.S_ISDIR(s.st_mode)
+         and (s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode)) == (10001, 10001, 0o700), "unsafe_storage_directory")
+    return s.st_dev, s.st_ino
+
+
+@contextmanager
+def storage_lock(path, expected):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        s = os.fstat(fd)
+        need((s.st_dev, s.st_ino) == expected and host_identity(path) == expected, "storage_directory_changed")
+        yield
+    finally:
+        os.close(fd)
+
+
+def flag_value(command, key):
+    need(isinstance(command, list) and command.count(key) == 1, "unexpected_management_command")
+    return command[command.index(key) + 1]
+
+
+def topology(record, cid, status, *, require_healthy=True):
+    cfg, state, host = record["Config"], record["State"], record["HostConfig"]
+    labels = cfg["Labels"]
+    project = labels["com.docker.compose.project"]
+    need(record["Id"] == cid and PAIR.IDS.fullmatch(cid) and PAIR.IMAGES.fullmatch(record["Image"])
+         and state["Status"] == status and not state["Restarting"]
+         and (status != "exited" or state["ExitCode"] == 0 and not state["Running"] and state["Pid"] == 0)
+         and labels["com.docker.compose.service"] == "happy" and PROJECT.fullmatch(project)
+         and labels["com.docker.compose.oneoff"].lower() == "false" and cfg["User"] == UID
+         and cfg["Entrypoint"] == ["/usr/local/bin/happy"] and host["Privileged"] is False
+         and host["ReadonlyRootfs"] is True and record["State"]["Running"] == (status == "running"),
+         "unexpected_source_or_container_state")
+    app, media = PAIR.fs_record(record)
+    need(app["Name"] == project + "_happy_data" and media["Propagation"] == "rprivate", "unexpected_storage_mount")
+    bindings = host["PortBindings"]
+    command = cfg["Cmd"]
+    origin = flag_value(command, "-management-origin")
+    match = re.fullmatch(r"https://localhost:([1-9][0-9]{0,4})", origin)
+    need(match and int(match[1]) <= 65535, "expected_loopback_https")
+    port = match[1]
+    subnet = flag_value(command, "-container-management-network")
+    net = ipaddress.ip_network(subnet, strict=True)
+    need(isinstance(net, ipaddress.IPv4Network) and net.is_private and str(net) == subnet,
+         "unexpected_management_subnet")
+    need(bindings == {port + "/tcp": [{"HostIp": "127.0.0.1", "HostPort": port}]}
+         and flag_value(command, "-data") == STATE and flag_value(command, "-listen") == "127.0.0.1:" + port
+         and flag_value(command, "-container-bind") == "0.0.0.0:" + port
+         and flag_value(command, "-management-tls-input") == STATE + "/management-tls.json"
+         and cfg["Healthcheck"]["Test"] == ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen",
+             "127.0.0.1:" + port, "-management-origin", origin, "-management-ca", STATE + "/management-ca.pem"],
+         "unexpected_management_configuration")
+    if status == "running":
+        need(record["NetworkSettings"]["Ports"] == bindings
+             and list(record["NetworkSettings"]["Networks"]) == [project + "_happy_storage_management"]
+             and (not require_healthy or state["Health"]["Status"] == "healthy"), "management_not_healthy")
+    return project, port, subnet, app, media
+
+
+def ambient_matches(values):
+    for name, value in values.items():
+        supplied = os.environ.get(name)
+        need(supplied is None or supplied == value, "conflicting_" + name)
+
+
+def validate_render(render, project, port, subnet, source, command, health):
+    svc = render["services"]["happy"]
+    mounts = svc["volumes"]
+    need(render["name"] == project and set(render["services"]) == {"happy"}
+         and svc["user"] == UID and svc["read_only"] is True
+         and svc["command"] == command and svc["healthcheck"]["test"] == health
+         and render["volumes"]["happy_data"]["name"] == project + "_happy_data"
+         and set(render["volumes"]) == {"happy_data"}
+         and set(svc["networks"]) == {"happy_storage_management"}
+         and render["networks"]["happy_storage_management"]["name"] == project + "_happy_storage_management"
+         and render["networks"]["happy_storage_management"]["ipam"]["config"] == [{"subnet": subnet}]
+         and len(svc["ports"]) == 1 and svc["ports"][0]["host_ip"] == "127.0.0.1"
+         and str(svc["ports"][0]["target"]) == str(svc["ports"][0]["published"]) == port
+         and svc["ports"][0]["protocol"] == "tcp"
+         and len(mounts) == 2, "render_changed_deployment")
+    app, media = mounts
+    need((app["type"], app["source"], app["target"]) == ("volume", "happy_data", STATE)
+         and not app.get("read_only")
+         and (media["type"], media["source"], media["target"]) == ("bind", source, MEDIA)
+         and not media.get("read_only") and media["bind"].get("create_host_path") is not True
+         and media["bind"].get("propagation", "rprivate") == "rprivate", "render_changed_mounts")
+
+
+def overlap(p, q):
+    return os.path.commonpath((p, q)) in (os.fspath(p), os.fspath(q))
+
+
+def upgrade(args, *, execute=run):
+    need(sys.platform == "linux" and PAIR.IDS.fullmatch(args.source_container)
+         and PAIR.IMAGES.fullmatch(args.image), "use_full_local_ids")
+    need(not os.environ.get("DOCKER_HOST") and not os.environ.get("DOCKER_CONTEXT"), "local_docker_context_required")
+    parent = PAIR.private_parent(args.private_parent)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "DOCKER_", "HAPPY_"))}
+    endpoint = PAIR.read_json(execute(["docker", "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"], env, 10))
+    need(endpoint in ("unix:///var/run/docker.sock", f"unix:///run/user/{os.getuid()}/docker.sock"),
+         "local_docker_context_required")
+    docker = ["docker", "--host", endpoint]
+
+    def call(*argv, timeout=35):
+        return execute(docker + list(argv), env, timeout)
+
+    def inspect(cid):
+        return singular(call("container", "inspect", cid))
+
+    source = args.source_container
+    old = inspect(source)
+    expected = topology(old, source, "running")
+    project, port, subnet, app, media = expected
+    media_path = media["Source"]
+    need(not any(overlap(parent, Path(x["Source"])) for x in (app, media)), "backup_path_overlaps_deployment")
+    for path in (media_path, str(ROOT)):
+        need(not any(c in path for c in "\x00\n\r$"), "unsupported_compose_path")
+    wanted = {"HAPPY_COMPOSE_MODE": MODE, "HAPPY_STORAGE_DIR": media_path,
+              "HAPPY_STORAGE_SUBNET": subnet, "HAPPY_PORT": port}
+    ambient_matches(wanted)
+    env.update(wanted, COMPOSE_DISABLE_ENV_FILE="1", COMPOSE_PROJECT_NAME=project)
+    compose = ["compose", "--project-directory", str(ROOT), "-p", project, "-f", str(ROOT / "docker-compose.yml")]
+    tag = project + "-happy:latest"
+    old_image = old["Image"]
+    need(old["Config"]["Image"] in (tag, tag.removesuffix(":latest")), "not_a_standard_compose_source")
+
+    def image_info(ref):
+        img = singular(call("image", "inspect", ref))
+        need(img["Os"] == "linux" and img["Architecture"] in ("amd64", "arm64")
+             and img["Config"]["User"] == UID and img["Config"]["Entrypoint"] == ["/usr/local/bin/happy"],
+             "unexpected_local_image")
+        return img["Id"], img["Architecture"]
+
+    old_info = image_info(old_image)
+    need(image_info(tag) == old_info, "project_image_tag_changed")
+    image, arch = image_info(args.image)
+    need(image == args.image and image != old_image and arch == old_info[1], "unexpected_replacement_image")
+    host_stamp = host_identity(media_path)
+    need(singular(call("volume", "inspect", app["Name"]))["Mountpoint"] == app["Source"], "application_volume_changed")
+
+    def verify_network():
+        network = singular(call("network", "inspect", project + "_happy_storage_management"))
+        labels = network["Labels"]
+        need(network["Driver"] == "bridge"
+             and labels["com.docker.compose.project"] == project
+             and labels["com.docker.compose.network"] == "happy_storage_management"
+             and [c["Subnet"] for c in network["IPAM"]["Config"]] == [subnet],
+             "management_network_changed")
+        return network["Id"]
+
+    def selected():
+        cid = call(*compose, "ps", "--all", "--quiet", "happy").decode().strip()
+        need(PAIR.IDS.fullmatch(cid), "expected_one_project_service")
+        return cid
+
+    def verify_live_bind(cid):
+        raw = call("container", "exec", cid, "/usr/bin/stat", "-c", "%d:%i", MEDIA).decode().strip()
+        need(raw == ":".join(map(str, host_stamp)) and host_identity(media_path) == host_stamp,
+             "running_bind_differs_from_host_directory")
+
+    def rendered():
+        model = PAIR.read_json(call(*compose, "config", "--format", "json"))
+        validate_render(model, project, port, subnet, media_path, old["Config"]["Cmd"], old["Config"]["Healthcheck"]["Test"])
+        return model
+
+    def exclusive(cid):
+        ids = call("container", "ls", "-aq", "--no-trunc").decode().splitlines()
+        need(len(ids) <= 256 and cid in ids and len(set(ids)) == len(ids)
+             and all(PAIR.IDS.fullmatch(x) for x in ids), "cannot_check_exclusive_mounts")
+        others = [x for x in ids if x != cid]
+        if others:
+            records = PAIR.read_json(call("container", "inspect", *others))
+            need({r["Id"] for r in records} == set(others), "cannot_check_exclusive_mounts")
+            for r in records:
+                for m in r["Mounts"]:
+                    where = m.get("Source")
+                    need(m.get("Name") != app["Name"] and not (where and os.path.isabs(where)
+                         and any(overlap(os.path.realpath(where), Path(x["Source"])) for x in (app, media))),
+                         "deployment_mount_used_elsewhere")
+
+    def check(cid, image_id, status, *, require_healthy=True):
+        live = inspect(cid)
+        need(live["Image"] == image_id and topology(live, cid, status, require_healthy=require_healthy) == expected
+             and host_identity(media_path) == host_stamp and selected() == cid, "deployment_changed")
+        if status == "running":
+            verify_live_bind(cid)
+        return live
+
+    with storage_lock(media_path, host_stamp):
+        model = rendered()
+        network = verify_network()
+        current = check(source, old_image, "running")
+        exclusive(source)
+        need(current["State"]["StartedAt"] == old["State"]["StartedAt"], "source_restarted")
+        if not args.apply:
+            return {"status": "storage_upgrade_ready", "project": project, "port": port, "container": source}
+        need(model == rendered() and verify_network() == network and image_info(tag) == old_info, "upgrade_preflight_changed")
+        check(source, old_image, "running")
+        exclusive(source)
+        call("container", "stop", "--timeout", "15", source)
+        check(source, old_image, "exited")
+
+        def capture(argv, out, limit):
+            return PAIR.restore.copy_bounded_readback(docker + argv, env, out, limit,
+                                                       subprocess.Popen, timeout=900)
+
+        pair, digest = PAIR.backup(source, str(parent), execute=lambda argv: call(*argv), capture=capture)
+        PAIR.validate_pair(str(pair), digest)
+        print(json.dumps({"status": "storage_upgrade_backup_verified", "path": str(pair),
+                          "manifestSHA256": digest, "originalImage": old_image}), flush=True)
+        check(source, old_image, "exited")
+        exclusive(source)
+        need(model == rendered() and verify_network() == network and image_info(tag) == old_info, "upgrade_preflight_changed")
+        call("image", "tag", image, tag)
+        need(image_info(tag) == (image, arch), "project_image_tag_changed")
+        call(*compose, "create", "--no-build", "--pull", "never", "--force-recreate", "happy", timeout=75)
+        target = selected()
+        need(target != source, "replacement_not_created")
+        check(target, image, "created")
+        exclusive(target)
+        need(model == rendered() and verify_network() == network and image_info(tag) == (image, arch), "upgrade_preflight_changed")
+        call("container", "start", target, timeout=60)
+        deadline = time.monotonic() + 75
+        while True:
+            healthy = check(target, image, "running", require_healthy=False)["State"]["Health"]["Status"]
+            if healthy == "healthy":
+                break
+            need(healthy == "starting" and time.monotonic() < deadline, "replacement_unhealthy")
+            time.sleep(1)
+        exclusive(target)
+        return {"status": "storage_upgrade_healthy", "project": project, "port": port, "container": target}
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--source-container", required=True)
+    parser.add_argument("--image", required=True, help="Exact replacement image ID already in this local Docker engine")
+    parser.add_argument("--private-parent", required=True, help="Existing private directory for the matched backup pair")
+    parser.add_argument("--apply", action="store_true", help="Stop, back up, and recreate after preflight")
+    try:
+        print(json.dumps(upgrade(parser.parse_args())), flush=True)
+    except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError, subprocess.SubprocessError) as exc:
+        reason = exc.args[0] if type(exc) is ValueError and exc.args else ""
+        safe = reason if isinstance(reason, str) and re.fullmatch(r"[A-Za-z0-9_]+", reason) else "check_failed"
+        print("storage_upgrade_refused_or_unverified: " + safe, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

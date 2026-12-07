@@ -90,3 +90,23 @@ docker compose run --rm --no-deps -it happy folders-enroll \
 此方式不迁移原有文件库。已有实例切换前先备份并沿用原项目名与数据卷；
 已登记的旧文件库仍留在原路径。该模式使用[两处数据成对备份与恢复](docker-cold-restore-stage.md#已经独立挂载文件库的-linux-实例)，
 不要用旧的单卷离线安装或升级助手操作已启用该模式的实例。
+
+### 已登记独立文件库的本地镜像升级
+
+使用 Linux 主机本地 Docker、上面这份 Compose 的标准项目镜像，以及一个与两处数据目录分开的
+私有备份目录（权限 `0700`）。先从 `docker compose ps --quiet happy` 取得原实例，再用
+`docker container inspect --format '{{.Id}}' <容器ID>` 取得完整 ID。不要先覆盖目前的
+`<项目名>-happy:latest`；将新镜像预先放在另一个本地标签下。
+
+```sh
+python3 docker/upgrade-storage-local.py --source-container <原容器完整ID> \
+  --image sha256:<新镜像完整ID> --private-parent <备份目录绝对路径>
+```
+
+不加 `--apply` 只预检。预检只信任原容器和实际挂载，不读取当前目录的 `.env`；
+与当前实例冲突的 `HAPPY_*` 部署变量会被拒绝。确认后用同一命令加 `--apply`，
+它才停机、验证成对备份并更新该项目的本地镜像。项目名、HTTPS 地址和两处数据目录保持不变。
+操作期间不要同时修改镜像标签、目录挂载或执行其他 Compose 命令。结束后用原管理员登录，
+核对已有规则和文件。若操作中断，先检查实际容器和已输出的备份位置，不要盲目重试或执行
+`down -v`；可按[成对备份与恢复](docker-cold-restore-stage.md#已经独立挂载文件库的-linux-实例)
+在独立目录验证恢复。

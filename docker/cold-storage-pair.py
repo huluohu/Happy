@@ -108,8 +108,9 @@ def limits(role):
     return {}
 
 
-def validate_archive(path, sha, role):
+def validate_archive(path, sha, role, *, frame=None):
     registration = bytearray()
+    media_index = bytearray()
 
     def collect(reader, item, parts):
         if role == "media":
@@ -119,6 +120,10 @@ def validate_archive(path, sha, role):
             else:
                 need(len(parts) == 2 and item.type == b"0" and stat.S_IMODE(item.mode) == 0o600
                      and (parts[1] == "index.json" or re.fullmatch(r"b-[a-f0-9]{32}", parts[1])))
+        if frame is not None and role == "media" and parts == ["private-files-v1", "index.json"]:
+            need(0 < item.size <= 2 << 20)
+            media_index.extend(reader.read(item.size))
+            return
         if role == "app" and parts == [APP_REGISTRATION] and item.type == b"0" and 0 < item.size <= 4096:
             registration.extend(reader.read(item.size))
             return
@@ -133,6 +138,13 @@ def validate_archive(path, sha, role):
         need(isinstance(binding, dict) and set(binding) == {"store", "owner", "epoch", "mediaRoot"}
              and binding["mediaRoot"] == MEDIA
              and all(isinstance(binding[k], str) and 0 < len(binding[k]) <= 128 for k in ("store", "owner", "epoch")))
+        if frame is not None:
+            frame.update({k: binding[k] for k in ("store", "owner", "epoch")})
+    if role == "media" and frame is not None:
+        binding = read_json(media_index)["namespace"]["binding"]
+        need(isinstance(binding, dict) and set(binding) == {"store", "owner", "epoch"}
+             and all(isinstance(v, str) and 0 < len(v) <= 128 for v in binding.values()))
+        frame.update(binding)
     return layout
 
 
@@ -224,14 +236,9 @@ def backup(container, parent, *, execute=None, capture=None):
         raise
 
 
-def stage(pair, manifest_sha, destination):
+def validate_pair(pair, manifest_sha):
     need(IDS.fullmatch(manifest_sha))
     pair = private_parent(pair)
-    parent = private_parent(destination)
-    need(os.path.commonpath((pair, parent)) not in (str(pair), str(parent)))
-    for possible in (parent, *parent.parents):
-        for mark in ("state.json", APP_REGISTRATION, "private-files-v1"):
-            need(not os.path.lexists(possible / mark))
     raw = small_file(pair / "manifest.json", 4096)
     need(hmac.compare_digest(hashlib.sha256(raw).hexdigest(), manifest_sha))
     manifest = read_json(raw)
@@ -239,8 +246,21 @@ def stage(pair, manifest_sha, destination):
          and type(manifest["version"]) is int and manifest["version"] == 1
          and re.fullmatch(r"[a-f0-9]{32}", manifest["generation"])
          and all(IDS.fullmatch(manifest[k]) for k in ("app", "media")))
-    for role in ("app", "media"):
-        validate_archive(pair / (role + ".tgz"), manifest[role], role)
+    frames = {"app": {}, "media": {}}
+    for role, frame in frames.items():
+        validate_archive(pair / (role + ".tgz"), manifest[role], role, frame=frame)
+    need(frames["app"] == frames["media"] and small_file(pair / "manifest.json", 4096) == raw)
+    return raw, manifest
+
+
+def stage(pair, manifest_sha, destination):
+    pair = private_parent(pair)
+    parent = private_parent(destination)
+    need(os.path.commonpath((pair, parent)) not in (str(pair), str(parent)))
+    for possible in (parent, *parent.parents):
+        for mark in ("state.json", APP_REGISTRATION, "private-files-v1"):
+            need(not os.path.lexists(possible / mark))
+    raw, manifest = validate_pair(str(pair), manifest_sha)
     fresh = make_private(parent, "happy-pair-restore.")
     try:
         for role in ("app", "media"):
