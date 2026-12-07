@@ -424,6 +424,7 @@ func run() error {
 	managementOrigin := flag.String("management-origin", "", "explicit native HTTPS origin with exact host and management port")
 	frontendACME := flag.String("frontend-acme-profile", "", "owner-private native ACME profile for existing shared HTTPS routes")
 	managementACMERecovery := flag.String("management-acme-recover", "", "owner-private native manifest for restoring one already issued management renewal")
+	managementDNS01Renewal := flag.String("management-acme-renew-dns01", "", "owner-private plan for one automatic native DNS-01 renewal")
 	managementACMEAuto := flag.String("management-acme-renew-http01", "", "explicit bounded automatic native ACME renewal; fixed IPv4 loopback HTTP-01 bind")
 	managementACMEWatch := flag.Bool("management-acme-watch", false, "watch the pinned recovery manifest for one sealed result; never request an order")
 	managementTLSInput := flag.String("management-tls-input", "", "owner-private TLS JSON file; never key bytes in arguments")
@@ -536,6 +537,7 @@ func run() error {
 	passkeyRequested, identityRequested, tlsRequested, terminalRequested, deviceRequested, cloudflaredRequested := false, false, false, false, false, false
 	dockerRequested, dockerContainerRequested, davRequested, davFixedRequested := false, false, false, false
 	davCredentialRequested, davCredentialDirRequested, mcpExternalRequested, mcpExternalToolRequested, smbNativeRequested, acmeNativeRecoveryRequested, frpNativeRequested := false, false, false, false, false, false, false
+	dns01RenewalRequested := false
 	davWriterRequested, davCreateRequested, davRenameRequested, davDeleteRequested, davRecoveryRequested := false, false, false, false, false
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
@@ -545,6 +547,8 @@ func run() error {
 			frpNativeRequested = true
 		case "smb-native-profile":
 			smbNativeRequested = true
+		case "management-acme-renew-dns01":
+			dns01RenewalRequested, tlsRequested = true, true
 		case "management-acme-renew-http01":
 			acmeAutoRequested, tlsRequested = true, true
 		case "management-acme-recover":
@@ -631,6 +635,13 @@ func run() error {
 	}
 	if acmeNativeRecoveryRequested && (*managementACMERecovery == "" || *managementOrigin == "" || *managementTLSInput == "" || dockerContainerRequested || flag.NArg() != 0 || tlsRotation.enabled() || *managementTLSReload) {
 		return fmt.Errorf("acme_native_recovery_requires_native_https")
+	}
+
+	if dns01RenewalRequested && (runtime.GOOS != "linux" || *managementDNS01Renewal == "" ||
+		*managementOrigin == "" || *managementTLSInput == "" || dockerContainerRequested || flag.NArg() != 0 ||
+		identityRequested || acmeNativeRecoveryRequested || *managementTLSReload || tlsRotation.enabled() || *frontendACME != "" ||
+		!outsideMCPManagementData(*managementDNS01Renewal, *data)) {
+		return fmt.Errorf("dns01_renewal_requires_native_https")
 	}
 
 	if *managementCA != "" {
@@ -852,8 +863,16 @@ func run() error {
 		return e
 	}
 	var managementTLS *core.ManagementTLS
+	var dns01Renewal *core.OwnedDNS01Renewal
 	if *managementOrigin != "" && !acmeNativeRecoveryRequested {
-		if tlsRotation.enabled() {
+		if dns01RenewalRequested {
+			dns01Renewal, e = core.PinOwnedDNS01Renewal(*managementDNS01Renewal, *managementOrigin, *managementTLSInput)
+			if e != nil {
+				return e
+			}
+			defer dns01Renewal.Close()
+			managementTLS, e = dns01Renewal.Load(context.Background())
+		} else if tlsRotation.enabled() {
 			managementTLS, e = core.LoadScheduledManagementTLS(*managementTLSInput, *managementOrigin, tlsRotation.current, tlsRotation.approved)
 		} else if *managementTLSReload {
 			managementTLS, e = core.LoadReloadableManagementTLS(*managementTLSInput, *managementOrigin)
@@ -933,8 +952,14 @@ func run() error {
 	if managementTLS != nil {
 		l = tls.NewListener(l, managementTLS.TLSConfig())
 	}
+	if dns01RenewalRequested && !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
+		return fmt.Errorf("dns01_renewal_requires_enrolled_https")
+	}
 	var token, credential string
 	g, e := openGatewayWithPolicyCheck(filepath.Join(path, "state.json"), *policyPath, func(mode string) error {
+		if dns01RenewalRequested && mode != "local-account" {
+			return fmt.Errorf("dns01_renewal_requires_enrolled_https")
+		}
 		if acmeNativeRecoveryRequested && mode != "local-account" {
 			return fmt.Errorf("acme_native_recovery_requires_enrolled_https")
 		}
@@ -1217,6 +1242,20 @@ func run() error {
 		if e = h.ConfigureNativeFRPLocalStatus(peer.Status); e != nil {
 			return e
 		}
+	}
+	if dns01Renewal != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			changed, err := dns01Renewal.Run(ctx, managementTLS)
+			switch {
+			case err != nil && ctx.Err() == nil:
+				log.Print("DNS-01 renewal stopped without confirmed activation; no automatic retry.")
+			case changed:
+				log.Print("Renewed and activated the management HTTPS certificate using DNS-01.")
+			}
+		}()
+		defer func() { stop(); <-done }()
 	}
 	if acmeAuto != nil {
 		done := make(chan struct{})

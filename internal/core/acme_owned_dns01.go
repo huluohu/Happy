@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -41,9 +42,11 @@ type ownedDNS01Profile struct {
 }
 
 type OwnedDNS01Candidate struct {
-	State       string `json:"state"`
-	Certificate string `json:"certificate"`
-	Fingerprint string `json:"fingerprint"`
+	State         string `json:"state"`
+	Certificate   string `json:"certificate"`
+	Fingerprint   string `json:"fingerprint"`
+	AccountURL    string `json:"accountURL"`
+	ProfileSHA256 string `json:"profileSHA256"`
 }
 
 func decodeOwnedDNS01(raw []byte) (ownedDNS01Profile, error) {
@@ -134,6 +137,20 @@ func dns01Key(text string) (crypto.Signer, error) {
 	return k, nil
 }
 
+func ownedDNS01IssuerOptions(p ownedDNS01Profile) (acmeissuer.Options, crypto.Signer, error) {
+	cap, e := acmeissuer.NewOwnedDNS01(acmeissuer.OwnedDNS01Profile{
+		Name: p.Name, Alias: p.Alias, Zone: p.Zone, Address: p.DNSAddress, TSIGName: p.TSIGName, TSIGSecret: p.TSIGSecret})
+	tr, te := dns01Roots(p.TransportRootPEM, false)
+	ir, ie := dns01Roots(p.IssuerRootPEM, true)
+	account, ae := dns01Key(p.AccountKeyPEM)
+	leaf, le := dns01Key(p.LeafKeyPEM)
+	if e != nil || te != nil || ie != nil || ae != nil || le != nil {
+		return acmeissuer.Options{}, nil, fail("dns01_profile_invalid")
+	}
+	return acmeissuer.Options{DNS01: cap, AccountKey: account, DirectoryURL: p.Directory, Address: p.CAAddress,
+		TransportRoots: tr, IssuerRoots: ir, Timeout: 25 * time.Second, MaxRequests: 32}, leaf, nil
+}
+
 type ownedDNS01Approval struct {
 	root                                     *os.Root
 	file                                     string
@@ -146,7 +163,7 @@ type ownedDNS01Approval struct {
 func (a ownedDNS01Approval) Check(ctx context.Context, intent acmeissuer.Intent) error {
 	if ctx.Err() != nil || intent.Purpose != "issue" || intent.ID != a.id || intent.Binding != (acmeissuer.Binding{Owner: "local-owner", Session: a.id, Revision: 1}) ||
 		len(intent.Names) != 1 || intent.Names[0] != a.name || intent.DNS01Binding != a.capability ||
-		intent.DirectoryURL != a.directory || intent.Address != a.address || intent.PreviousFingerprint != "" || intent.TermsURL != "" {
+		intent.DirectoryURL != a.directory || intent.Address != a.address || intent.PreviousFingerprint != "" || intent.TermsURL != "" || intent.DNS01AccountURL != "" {
 		return acmeissuer.ErrDenied
 	}
 	return a.unchanged(ctx)
@@ -171,6 +188,7 @@ func (a ownedDNS01Approval) unchanged(ctx context.Context) error {
 
 type ownedDNS01Journal struct {
 	f        *os.File
+	name     string
 	root     *os.Root
 	inode    os.FileInfo
 	expected []byte
@@ -178,12 +196,16 @@ type ownedDNS01Journal struct {
 }
 
 func (j *ownedDNS01Journal) valid() error {
-	now, e := j.root.Lstat(ownedDNS01JournalName)
+	name := j.name
+	if name == "" {
+		name = ownedDNS01JournalName
+	}
+	now, e := j.root.Lstat(name)
 	if e != nil || !os.SameFile(j.inode, now) {
 		return fail("dns01_journal_changed")
 	}
-	b, e := localRead(j.root, ownedDNS01JournalName, 96<<10)
-	after, a := j.root.Lstat(ownedDNS01JournalName)
+	b, e := localRead(j.root, name, 128<<10)
+	after, a := j.root.Lstat(name)
 	if e != nil || a != nil || !os.SameFile(j.inode, after) || !bytes.Equal(b, j.expected) {
 		return fail("dns01_journal_changed")
 	}
@@ -198,11 +220,11 @@ func (j *ownedDNS01Journal) Load(ctx context.Context) ([]acmeissuer.Record, erro
 }
 
 func (j *ownedDNS01Journal) Save(ctx context.Context, r acmeissuer.Record) error {
-	if ctx.Err() != nil || len(j.records) >= 12 || j.valid() != nil {
+	if ctx.Err() != nil || j.f == nil || len(j.records) >= 12 || j.valid() != nil {
 		return fail("dns01_journal_refused")
 	}
 	raw, e := json.Marshal(r)
-	if e != nil || len(raw) > 8192 {
+	if e != nil || len(raw) > 96<<10 || len(j.expected)+len(raw)+1 > 128<<10 {
 		return fail("dns01_journal_refused")
 	}
 	raw = append(raw, '\n')
@@ -254,18 +276,13 @@ func RunOwnedDNS01(ctx context.Context, path string) (OwnedDNS01Candidate, error
 	if e != nil {
 		return result, e
 	}
-	cap, e := acmeissuer.NewOwnedDNS01(acmeissuer.OwnedDNS01Profile{
-		Name: p.Name, Alias: p.Alias, Zone: p.Zone, Address: p.DNSAddress, TSIGName: p.TSIGName, TSIGSecret: p.TSIGSecret})
-	tr, te := dns01Roots(p.TransportRootPEM, false)
-	ir, ie := dns01Roots(p.IssuerRootPEM, true)
-	account, ae := dns01Key(p.AccountKeyPEM)
-	leaf, le := dns01Key(p.LeafKeyPEM)
-	if e != nil || te != nil || ie != nil || ae != nil || le != nil {
-		return result, fail("dns01_profile_invalid")
+	options, leaf, e := ownedDNS01IssuerOptions(p)
+	if e != nil {
+		return result, e
 	}
 	id := NewID()
 	authority := ownedDNS01Approval{root: root, file: name, inode: inode, digest: sha256.Sum256(raw), id: id,
-		name: p.Name, capability: cap.Binding(), directory: p.Directory, address: p.CAAddress}
+		name: p.Name, capability: options.DNS01.Binding(), directory: p.Directory, address: p.CAAddress}
 	if a := authority.unchanged(ctx); a != nil {
 		return result, fail("dns01_profile_changed")
 	}
@@ -286,9 +303,8 @@ func RunOwnedDNS01(ctx context.Context, path string) (OwnedDNS01Candidate, error
 	}
 	j := &ownedDNS01Journal{f: f, root: root, inode: journalInode}
 	authority.journal = j
-	issuer, e := acmeissuer.New(acmeissuer.Options{DNS01: cap, Broker: acmeissuer.NewBroker(), AccountKey: account,
-		DirectoryURL: p.Directory, Address: p.CAAddress, TransportRoots: tr, IssuerRoots: ir, Authority: authority,
-		Journal: j, Timeout: 25 * time.Second, MaxRequests: 32})
+	options.Authority, options.Journal, options.Broker = authority, j, acmeissuer.NewBroker()
+	issuer, e := acmeissuer.New(options)
 	if e != nil {
 		return result, fail("dns01_profile_refused")
 	}
@@ -299,6 +315,10 @@ func RunOwnedDNS01(ctx context.Context, path string) (OwnedDNS01Candidate, error
 			return result, fail("dns01_outcome_unknown")
 		}
 		return result, fail("dns01_issuance_refused")
+	}
+	accountURL := issuer.OwnedDNS01AccountURL()
+	if accountURL == "" {
+		return result, fail("dns01_candidate_unconfirmed")
 	}
 	var pemOut bytes.Buffer
 	for _, cert := range issued.Chain {
@@ -322,5 +342,5 @@ func RunOwnedDNS01(ctx context.Context, path string) (OwnedDNS01Candidate, error
 		root.Link(temp, ownedDNS01ChainName) != nil || root.Remove(temp) != nil || syncOwnedDNSDir(root) != nil {
 		return result, fail("dns01_candidate_unconfirmed")
 	}
-	return OwnedDNS01Candidate{State: "issued_not_installed", Certificate: ownedDNS01ChainName, Fingerprint: issued.Fingerprint}, nil
+	return OwnedDNS01Candidate{State: "issued_not_installed", Certificate: ownedDNS01ChainName, Fingerprint: issued.Fingerprint, AccountURL: accountURL, ProfileSHA256: fmt.Sprintf("%x", authority.digest)}, nil
 }

@@ -15,7 +15,7 @@ import (
 // locator is then bound to a role and the ONE original order, before the client
 // receives the response and can follow an internal composite-method request.
 func (g *guardedTransport) permit(raw, role string) error {
-	if !g.inOrigin(raw) {
+	if !g.inOrigin(raw) || g.intent.DNS01AccountURL != "" && raw == g.intent.DNS01AccountURL {
 		return ErrDenied
 	}
 	if prior := g.roles[raw]; prior != "" && prior != role {

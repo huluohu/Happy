@@ -42,6 +42,7 @@ type Intent struct {
 	Names                                                                       []string
 	DirectoryURL, Address, TermsURL, AccountSPKI, LeafSPKI, PreviousFingerprint string
 	DNS01Binding                                                                string `json:",omitempty"`
+	DNS01AccountURL                                                             string `json:",omitempty"`
 }
 type Record struct {
 	ID, Phase, OrderURL, Fingerprint, IntentSHA256 string
@@ -138,6 +139,7 @@ type Controller struct {
 	client                 *acme.Client
 	accountSPKI            []byte
 	resumed                *resumedRenewal
+	dnsRenewalAccount      string
 }
 
 var label = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -251,7 +253,7 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 	r.Names = append([]string(nil), r.Names...)
 	if parent == nil || parent.Err() != nil || !tokenPattern.MatchString(r.ID) || r.Binding.Owner == "" || r.Binding.Session == "" || len(r.Binding.Owner) > 128 || len(r.Binding.Session) > 128 || r.Binding.Revision == 0 ||
 		c.o.DNS01 == nil && !namesValid(r.Names) ||
-		c.o.DNS01 != nil && (len(r.Names) != 1 || r.Names[0] != c.o.DNS01.name || r.PreviousFingerprint != "" || dueOnly || recorded != nil || c.resumed != nil) {
+		c.o.DNS01 != nil && (len(r.Names) != 1 || r.Names[0] != c.o.DNS01.name || dueOnly != (c.dnsRenewalAccount != "") || (r.PreviousFingerprint != "") != dueOnly || recorded != nil || c.resumed != nil) {
 		return out, ErrDenied
 	}
 	if c.resumed != nil && (!dueOnly || recorded != nil || !c.resumed.permits(r)) {
@@ -263,8 +265,11 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 		return out, ErrDenied
 	}
 	previousExpiry := c.lastExpiry
+	var dueStart time.Time
 	var inheritedAccount acme.KeyID
-	if c.client != nil {
+	if c.dnsRenewalAccount != "" {
+		inheritedAccount = acme.KeyID(c.dnsRenewalAccount)
+	} else if c.client != nil {
 		inheritedAccount = c.client.KID
 	}
 	if c.last != "" {
@@ -282,12 +287,12 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 	if dueOnly {
 		now := time.Now()
 		issued, expires := c.lastIssued.Unix(), previousExpiry.Unix()
-		if recorded != nil || c.last == "" || c.client == nil || expires <= issued || now.Before(c.lastIssued) || !now.Before(previousExpiry) {
+		if recorded != nil || c.last == "" || c.client == nil && c.dnsRenewalAccount == "" || expires <= issued || now.Before(c.lastIssued) || !now.Before(previousExpiry) {
 			c.mu.Unlock()
 			return out, ErrDenied
 		}
-		start := time.Unix(expires-(expires-issued)/3, 0)
-		if now.Before(start) {
+		dueStart = time.Unix(expires-(expires-issued)/3, 0)
+		if now.Before(dueStart) {
 			c.mu.Unlock()
 			return out, ErrRenewalNotDue
 		}
@@ -321,11 +326,13 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 	intent := Intent{Purpose: purpose, ID: r.ID, Binding: r.Binding, Names: append([]string(nil), r.Names...), DirectoryURL: c.o.DirectoryURL, Address: c.o.Address, TermsURL: c.o.TermsURL, AccountSPKI: hex.EncodeToString(accountHash[:]), LeafSPKI: hex.EncodeToString(leafHash[:]), PreviousFingerprint: r.PreviousFingerprint}
 	if c.o.DNS01 != nil {
 		intent.DNS01Binding = c.o.DNS01.Binding()
+		intent.DNS01AccountURL = c.dnsRenewalAccount
 	}
 	intentJSON, _ := json.Marshal(intent)
 	intentHash := sha256.Sum256(intentJSON)
 	check := func() error {
-		if ctx.Err() != nil || dueOnly && !time.Now().Before(previousExpiry) {
+		now := time.Now()
+		if ctx.Err() != nil || dueOnly && (!now.Before(previousExpiry) || c.dnsRenewalAccount != "" && now.Before(dueStart)) {
 			return ErrDenied
 		}
 		c.mu.Lock()
@@ -599,6 +606,9 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 	c.lastBinding = r.Binding
 	c.lastNames = append([]string(nil), r.Names...)
 	c.lastIssued, c.lastExpiry = issuedLeaf.NotBefore, issuedLeaf.NotAfter
+	if c.dnsRenewalAccount != "" {
+		c.fenced = true
+	}
 	c.mu.Unlock()
 	return out, nil
 }

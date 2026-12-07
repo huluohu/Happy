@@ -38,3 +38,21 @@ Happy 确认精确的权威 CNAME 后，只在目标写入本次的 TXT 值。CA
 私钥按[管理端 HTTPS](../native-management-https.md)的格式放入私有 TLS 配置，即可显式启用。
 管理端仍要求证书的 SAN 包含所选管理域名；通配符证书可用于支持通配符的 TLS 服务。公网传播、生产 DNS、现有证书自动切换、多域名共用一个订单和自动续签
 不在此方式的覆盖范围内。
+
+## 给原生管理端安排一次到期续签
+
+Linux 原生、已创建管理员的 Happy 可对上述方式签发并正在使用的**单个普通测试域名**预约一次续签。保持原来的 HTTPS 地址和 TLS 配置文件；不用改 Compose。配置文件的目录须位于 Happy 数据备份目录之外。
+
+将签发时输出的 `profileSHA256`、`fingerprint` 和 `accountURL` 写入同一私有目录下新的 `renew.json`（权限 `0600`）。以下字段均必填：
+
+| 字段 | 值 |
+| --- | --- |
+| `version` | `1` |
+| `profile` | 同目录的签发配置文件名，例如 `profile.json` |
+| `profileSHA256` | 签发输出的 `profileSHA256` |
+| `currentFingerprint` | 签发输出的 `fingerprint`，必须与当前 HTTPS 叶证书一致 |
+| `accountURL` | 签发输出的 `accountURL`，不是私钥 |
+
+在现有原生 HTTPS 启动参数上加 `--management-acme-renew-dns01=/绝对路径/私有目录/renew.json`。不要与手动热重载、预设证书切换或 HTTP-01 续签选项同时使用。Happy 在旧证书有效期最后三分之一内，使用原账号与密钥续签，验证签发链和准确域名后在同一个 HTTPS 入口切换。只增删当前验证值，不改 DNS 中其他 TXT。
+
+若订单结果不明，仍提供原证书，不会重启后重下单；保留 `dns01-renewal.jsonl`，供人工核对。若新证书已确认且终态已保存，重启只读取这个证书结果，不再联系 CA 或 DNS。此选项只授权这一代证书，不自动滚动到下一代。CA 须提供本次订单的全新 DNS 验证，不接受直接复用旧授权。不适用于生产 CA、公网权威 DNS、通配符管理地址或已过期的旧证书。
