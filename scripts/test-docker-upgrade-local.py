@@ -22,6 +22,59 @@ BEFORE, AFTER = 'sha256:' + 'c' * 64, 'sha256:' + 'd' * 64
 PROJECT, PORT = "happy-test-01", 16667
 
 
+class ProjectDiscovery(unittest.TestCase):
+    def inspect(self, **patches):
+        project = "old-directory-install"
+        port = 18671
+        bindings = {f"{port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}
+        return dict(id=OLD, image=BEFORE, project=project, service="happy", user="10001:10001",
+                    status="running", health="healthy", bindings=bindings, actual=bindings,
+                    mounts=[{"Type": "volume", "Destination": "/var/lib/happy",
+                             "Name": project + "_happy_data", "RW": True}]) | patches
+
+    def discover(self, record, endpoint="unix:///var/run/docker.sock"):
+        calls = []
+
+        def execute(argv, *, env, timeout):
+            calls.append(argv)
+            self.assertNotIn("COMPOSE_PROJECT_NAME", env)
+            if argv[:3] == ["docker", "context", "inspect"]:
+                return json.dumps(endpoint)
+            self.assertEqual(argv, ["docker", "--host", endpoint, "container", "inspect",
+                                    "--format", MODULE.MOUNT.INSPECT, OLD])
+            return json.dumps(record)
+
+        with patch.dict(os.environ, {"COMPOSE_PROJECT_NAME": "wrong-new-directory"}, clear=True):
+            result = MODULE.discover_existing_project(OLD, execute=execute)
+        self.assertEqual(len(calls), 2)
+        return result
+
+    def test_uses_original_engine_project_volume_and_port(self):
+        self.assertEqual(self.discover(self.inspect()), ("old-directory-install", 18671, "unix:///var/run/docker.sock"))
+
+    def test_refuses_unknown_source_foreign_mount_or_published_ports(self):
+        records = [
+            self.inspect(id=OTHER), self.inspect(project="invalid name"), self.inspect(service="other"),
+            self.inspect(health="starting"), self.inspect(status="exited"),
+            self.inspect(mounts=[{"Type": "volume", "Destination": "/var/lib/happy", "Name": "different", "RW": True}]),
+            self.inspect(bindings={"18671/tcp": [{"HostIp": "0.0.0.0", "HostPort": "18671"}]}),
+            self.inspect(actual={"18671/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18672"}]}),
+        ]
+        for rec in records:
+            with self.subTest(rec=rec):
+                with self.assertRaises(ValueError):
+                    self.discover(rec)
+
+    def test_refuses_remote_context_before_inspecting_container(self):
+        calls = []
+        def execute(argv, *, env, timeout):
+            calls.append(argv)
+            return json.dumps("ssh://nonlocal.invalid")
+        with patch.dict(os.environ, {}, clear=True), self.assertRaises(ValueError):
+            MODULE.discover_existing_project(OLD, execute=execute)
+        self.assertEqual(len(calls), 1)
+
+
 class UpgradeLocal(unittest.TestCase):
     def scenario(self, fault="", apply=False, resume=False, managed=False, login=None, resume_created=None, finalize_running=None):
         calls = []

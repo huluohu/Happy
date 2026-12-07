@@ -49,10 +49,40 @@ def prompt_owner():
     return INSTALL.prompt_owner("Original Happy administrator")
 
 
+def allowed_local_socket(socket):
+    return socket in ("unix:///var/run/docker.sock", f"unix:///run/user/{os.getuid()}/docker.sock")
+
+
+def discover_existing_project(source, *, execute=run):
+    """Read the existing engine labels; never derive an upgrade name from cwd."""
+    require(isinstance(source, str) and re.fullmatch(ID, source))
+    env = {key: value for key, value in os.environ.items() if not key.startswith("COMPOSE_")}
+    require(not env.get("DOCKER_HOST") and not env.get("DOCKER_CONTEXT"))
+    socket = json.loads(execute(["docker", "context", "inspect", "--format",
+                                 "{{json .Endpoints.docker.Host}}"], env=env, timeout=5))
+    require(allowed_local_socket(socket))
+    record = json.loads(execute(["docker", "--host", socket, "container", "inspect",
+                                 "--format", MOUNT.INSPECT, source], env=env, timeout=5))
+    project = record["project"]
+    require(record["id"] == source and record["service"] == "happy"
+            and record["user"] == "10001:10001" and record["status"] == "running"
+            and record["health"] == "healthy"
+            and isinstance(project, str) and re.fullmatch(MOUNT.PROJECT, project))
+    MOUNT.verify_mount(record, project + "_happy_data")
+    bindings = record["bindings"]
+    require(isinstance(bindings, dict) and len(bindings) == 1)
+    target, publish = next(iter(bindings.items()))
+    require(isinstance(target, str) and re.fullmatch(r"[1-9][0-9]{0,4}/tcp", target))
+    port = int(target.split("/")[0])
+    require(port <= 65535 and publish == [{"HostIp": "127.0.0.1", "HostPort": str(port)}]
+            and MOUNT.published_ports(record) == bindings)
+    return project, port, socket
+
+
 def upgrade(root, project, port, source, image, *, apply=False, restart_source_on_backup_refusal=False,
             resume_created=None, finalize_running=None, expect_started_at=None,
             check_owner_login=None, expect_tcp_rule=None, execute=run, read_credentials=prompt_owner,
-            execute_owner_login=INSTALL.run_owner_login):
+            execute_owner_login=INSTALL.run_owner_login, docker_host=None):
     require(not restart_source_on_backup_refusal or apply)
     require(sum((apply, check_owner_login is not None, resume_created is not None,
                  finalize_running is not None)) <= 1)
@@ -79,11 +109,19 @@ def upgrade(root, project, port, source, image, *, apply=False, restart_source_o
     desired = {f"{port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}
 
     docker = ["docker"]
+    if docker_host is not None:
+        require(check_owner_login is None and allowed_local_socket(docker_host))
+        require(not env.get("DOCKER_HOST") and not env.get("DOCKER_CONTEXT"))
+        # The subprocess entry points (cold-backup.sh and its analyzer) must
+        # also use the same local daemon, not a changed context after discovery.
+        env.pop("DOCKER_CONTEXT", None)
+        env["DOCKER_HOST"] = docker_host
+        docker += ["--host", docker_host]
     if check_owner_login is not None:
         require(not env.get("DOCKER_HOST") and not env.get("DOCKER_CONTEXT"))
         socket = json.loads(execute(["docker", "context", "inspect", "--format",
                                      "{{json .Endpoints.docker.Host}}"], env=env, timeout=5))
-        require(socket in ("unix:///var/run/docker.sock", f"unix:///run/user/{os.getuid()}/docker.sock"))
+        require(allowed_local_socket(socket))
         docker += ["--host", socket]
 
     def call(args, timeout=15):
@@ -399,8 +437,8 @@ def upgrade(root, project, port, source, image, *, apply=False, restart_source_o
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--project", required=True)
-    parser.add_argument("--port", type=int, default=16666)
+    parser.add_argument("--project", help="existing Compose project; initial preview/apply can discover it from the full source container ID")
+    parser.add_argument("--port", type=int, help="original port; inferred with project discovery, otherwise defaults to 16666")
     parser.add_argument("--source-container", required=True)
     parser.add_argument("--image", required=True, help="full local sha256 image ID, not a tag")
     mode = parser.add_mutually_exclusive_group()
@@ -418,7 +456,16 @@ def main():
                         help="with --apply, resume only the unchanged original container if archive validation refuses replacement")
     args = parser.parse_args()
     try:
-        upgrade(ROOT, args.project, args.port, args.source_container, args.image, apply=args.apply,
+        project, port, socket = args.project, args.port, None
+        if project is None:
+            require(args.resume_created is None and args.finalize_running is None and args.check_owner_login is None)
+            require(re.fullmatch(IMAGE, args.image))
+            project, actual_port, socket = discover_existing_project(args.source_container)
+            require(port is None or port == actual_port)
+            port = actual_port
+        elif port is None:
+            port = 16666
+        upgrade(ROOT, project, port, args.source_container, args.image, apply=args.apply, docker_host=socket,
                 restart_source_on_backup_refusal=args.restart_source_on_backup_refusal,
                 check_owner_login=args.check_owner_login, expect_tcp_rule=args.expect_tcp_rule,
                 resume_created=args.resume_created, finalize_running=args.finalize_running,
