@@ -41,6 +41,7 @@ type Intent struct {
 	Binding                                                                     Binding
 	Names                                                                       []string
 	DirectoryURL, Address, TermsURL, AccountSPKI, LeafSPKI, PreviousFingerprint string
+	DNS01Binding                                                                string `json:",omitempty"`
 }
 type Record struct {
 	ID, Phase, OrderURL, Fingerprint, IntentSHA256 string
@@ -51,6 +52,8 @@ type Record struct {
 	// OrderBinding is canonical ResumedOrderBinding in the observed-order
 	// checkpoint only. Older checkpoints never authorize a bound read.
 	OrderBinding string `json:",omitempty"`
+	// DNS01Value is present only in the durable, private DNS mutation record.
+	DNS01Value string `json:",omitempty"`
 }
 
 type ResumedOrderBinding struct {
@@ -105,6 +108,7 @@ type Options struct {
 	Authority                       Authority
 	Journal                         Journal
 	Broker                          *Broker
+	DNS01                           *OwnedDNS01
 	Timeout                         time.Duration
 	MaxRequests                     int
 }
@@ -165,7 +169,7 @@ func publicKey(k crypto.Signer) ([]byte, error) {
 	return x509.MarshalPKIXPublicKey(p)
 }
 func New(o Options) (*Controller, error) {
-	if o.EffectGate != nil && nilEffectValue(o.EffectGate) {
+	if o.EffectGate != nil && (nilEffectValue(o.EffectGate) || o.DNS01 != nil) || o.DNS01 != nil && o.DNS01.Binding() == "" {
 		return nil, ErrDenied
 	}
 	u, e := url.Parse(o.DirectoryURL)
@@ -245,7 +249,9 @@ func (c *Controller) RenewWhenDue(parent context.Context, r Request) (Result, er
 
 func (c *Controller) issue(parent context.Context, r Request, recorded *recordedOperation, dueOnly bool) (out Result, err error) {
 	r.Names = append([]string(nil), r.Names...)
-	if parent == nil || parent.Err() != nil || !tokenPattern.MatchString(r.ID) || r.Binding.Owner == "" || r.Binding.Session == "" || len(r.Binding.Owner) > 128 || len(r.Binding.Session) > 128 || r.Binding.Revision == 0 || !namesValid(r.Names) {
+	if parent == nil || parent.Err() != nil || !tokenPattern.MatchString(r.ID) || r.Binding.Owner == "" || r.Binding.Session == "" || len(r.Binding.Owner) > 128 || len(r.Binding.Session) > 128 || r.Binding.Revision == 0 ||
+		c.o.DNS01 == nil && !namesValid(r.Names) ||
+		c.o.DNS01 != nil && (len(r.Names) != 1 || r.Names[0] != c.o.DNS01.name || r.PreviousFingerprint != "" || dueOnly || recorded != nil || c.resumed != nil) {
 		return out, ErrDenied
 	}
 	if c.resumed != nil && (!dueOnly || recorded != nil || !c.resumed.permits(r)) {
@@ -313,6 +319,9 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 		purpose = "renew"
 	}
 	intent := Intent{Purpose: purpose, ID: r.ID, Binding: r.Binding, Names: append([]string(nil), r.Names...), DirectoryURL: c.o.DirectoryURL, Address: c.o.Address, TermsURL: c.o.TermsURL, AccountSPKI: hex.EncodeToString(accountHash[:]), LeafSPKI: hex.EncodeToString(leafHash[:]), PreviousFingerprint: r.PreviousFingerprint}
+	if c.o.DNS01 != nil {
+		intent.DNS01Binding = c.o.DNS01.Binding()
+	}
 	intentJSON, _ := json.Marshal(intent)
 	intentHash := sha256.Sum256(intentJSON)
 	check := func() error {
@@ -349,7 +358,7 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 		return nil
 	}
 
-	if check() != nil {
+	if check() != nil || c.o.DNS01 != nil && (c.o.DNS01.confirmAlias(ctx) != nil || check() != nil) {
 		return out, ErrDenied
 	}
 
@@ -380,7 +389,8 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 	transport.recorded = recorded
 	transport.gate = c.o.EffectGate
 	transport.intent = intent
-	if c.o.EffectGate != nil {
+	transport.dns01 = c.o.DNS01 != nil
+	if c.o.EffectGate != nil || c.o.DNS01 != nil {
 		transport.wire = &fixedWire{kid: string(inheritedAccount), account: append([]byte(nil), account...), leaf: append([]byte(nil), leaf...), names: append([]string(nil), r.Names...), terms: c.o.TermsURL, nonces: map[string]bool{}}
 	}
 	defer transport.base.CloseIdleConnections()
@@ -467,10 +477,13 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 			return out, ErrDenied
 		}
 		auth, e := client.GetAuthorization(ctx, authURL)
-		if e != nil || auth.Identifier.Type != "dns" || auth.Identifier.Value != r.Names[i] || auth.Wildcard {
+		if e != nil || auth.Identifier.Type != "dns" || !authorizationNameMatches(r.Names[i], auth.Identifier.Value, auth.Wildcard, transport.dns01) {
 			return out, ErrDenied
 		}
 		if auth.Status == acme.StatusValid {
+			if c.o.DNS01 != nil {
+				return out, ErrDenied
+			}
 			if c.resumed != nil && !c.resumed.mayReuseAuthorization(ctx, authURL, auth.Expires) {
 				return out, ErrDenied
 			}
@@ -481,7 +494,7 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 		}
 		var challenge *acme.Challenge
 		for _, ch := range auth.Challenges {
-			if ch.Type == "http-01" {
+			if ch != nil && ch.Type == transport.challengeType() {
 				if challenge != nil {
 					return out, ErrDenied
 				}
@@ -490,6 +503,16 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 		}
 		if challenge == nil || challenge.Status != acme.StatusPending || !transport.allowed(challenge.URI) || !challengeTokenValid(challenge.Token) {
 			return out, ErrDenied
+		}
+		if c.o.DNS01 != nil {
+			value, e := client.DNS01ChallengeRecord(challenge.Token)
+			if e != nil {
+				return out, ErrDenied
+			}
+			if e = c.completeOwnedDNS01(ctx, client, check, &record, challenge, authURL, r.Names[i], value); e != nil {
+				return out, e
+			}
+			continue
 		}
 		response, e := client.HTTP01ChallengeResponse(challenge.Token)
 		if e != nil {
@@ -532,7 +555,7 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 	if e != nil || !transport.allowed(certURL) || check() != nil {
 		return out, ErrDenied
 	}
-	if e = validateChain(chain, leaf, r.Names, c.o.IssuerRoots); e != nil {
+	if e = validateChainAtMode(chain, leaf, r.Names, c.o.IssuerRoots, time.Now(), c.o.DNS01 != nil); e != nil {
 		return out, ErrDenied
 	}
 	issuedLeaf, e := x509.ParseCertificate(chain[0])
@@ -601,6 +624,10 @@ func validateChain(chain [][]byte, spki []byte, names []string, roots *x509.Cert
 	return validateChainAt(chain, spki, names, roots, time.Now())
 }
 func validateChainAt(chain [][]byte, spki []byte, names []string, roots *x509.CertPool, at time.Time) error {
+	return validateChainAtMode(chain, spki, names, roots, at, false)
+}
+
+func validateChainAtMode(chain [][]byte, spki []byte, names []string, roots *x509.CertPool, at time.Time, dns01 bool) error {
 	if len(chain) < 1 || len(chain) > 5 {
 		return ErrDenied
 	}
@@ -622,6 +649,12 @@ func validateChainAt(chain [][]byte, spki []byte, names []string, roots *x509.Ce
 		inter.AddCert(v)
 	}
 	for _, name := range names {
+		// A literal wildcard has already been compared with the full exact
+		// SAN set. Verify chain and ServerAuth without passing the pattern as
+		// a concrete TLS hostname; the handshake still checks concrete hosts.
+		if dns01 && strings.HasPrefix(name, "*.") {
+			name = ""
+		}
 		if _, e = cert.Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter, DNSName: name, CurrentTime: at, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); e != nil {
 			return ErrDenied
 		}

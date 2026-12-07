@@ -20,6 +20,8 @@ type guardedTransport struct {
 	intent                         Intent
 	wire                           *fixedWire
 	uncertain                      atomic.Bool
+	dns01                          bool
+	dnsDispatched                  map[string]bool
 	recorded                       *recordedOperation
 	base                           *http.Transport
 	origin, prefix                 string
@@ -85,6 +87,15 @@ func (g *guardedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	// independent issuer authority. Recheck immediately before wire dispatch.
 	if g.ctx.Err() != nil || r.Context().Err() != nil || g.check() != nil {
 		return nil, ErrDenied
+	}
+	if g.dns01 && (role == "account-create" || role == "order-create" || role == "challenge") {
+		if g.dnsDispatched == nil {
+			g.dnsDispatched = make(map[string]bool)
+		}
+		if g.dnsDispatched[role] {
+			return nil, ErrDenied
+		}
+		g.dnsDispatched[role] = true
 	}
 	if r.Method == "POST" {
 		g.sent.Store(true)

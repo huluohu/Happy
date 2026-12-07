@@ -186,7 +186,7 @@ func (g *guardedTransport) observe(role string, res *http.Response, raw []byte) 
 			return ErrDenied
 		}
 		var id struct{ Type, Value string }
-		if json.Unmarshal(m["identifier"], &id) != nil || id.Type != "dns" || id.Value != g.authNames[res.Request.URL.String()] || string(m["wildcard"]) == "true" {
+		if json.Unmarshal(m["identifier"], &id) != nil || id.Type != "dns" || !g.authorizationMatches(g.authNames[res.Request.URL.String()], id.Value, m["wildcard"]) {
 			return ErrDenied
 		}
 		var challenges []struct{ Type, URL, Token, Status string }
@@ -194,7 +194,7 @@ func (g *guardedTransport) observe(role string, res *http.Response, raw []byte) 
 			return ErrDenied
 		}
 		for _, ch := range challenges {
-			if ch.Type != "http-01" {
+			if ch.Type != g.challengeType() {
 				continue
 			}
 			if (authStatus == "pending" && ch.Status != "pending") || (authStatus == "valid" && ch.Status != "pending" && ch.Status != "valid") || !challengeTokenValid(ch.Token) || g.permit(ch.URL, "challenge") != nil {
@@ -210,7 +210,7 @@ func (g *guardedTransport) observe(role string, res *http.Response, raw []byte) 
 		if challengeStatus != "pending" && challengeStatus != "processing" && challengeStatus != "valid" {
 			return ErrDenied
 		}
-		if stringField(m, "type") != "http-01" || stringField(m, "url") != res.Request.URL.String() || stringField(m, "token") != g.tokens[res.Request.URL.String()] {
+		if stringField(m, "type") != g.challengeType() || stringField(m, "url") != res.Request.URL.String() || stringField(m, "token") != g.tokens[res.Request.URL.String()] {
 			return ErrDenied
 		}
 	default:

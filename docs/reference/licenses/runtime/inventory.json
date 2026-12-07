@@ -280,6 +280,20 @@
       "files": {
         "github.com__quic-go__quic-go@v0.64.1/LICENSE": "77d0b7b53e8abb84cf4dd3f9945a7fdf27044240d2e8023966a721a9a46fe96e"
       }
+    },
+    "github.com/miekg/dns": {
+      "version": "v1.1.73",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__miekg__dns@v1.1.73/LICENSE": "f200ff9bad73385db2ed81e23ee2c1fe069eb5776e17fae4ee85ad0a9e1361a5"
+      }
+    },
+    "github.com/skip2/go-qrcode": {
+      "version": "v0.0.0-20200617195104-da1b6568686e",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "github.com__skip2__go-qrcode@v0.0.0-20200617195104-da1b6568686e/LICENSE": "4cdab772de606bdf53e174b2f5d6a2c398156380ca1f763122198cece531d02c"
+      }
     }
   }
 }

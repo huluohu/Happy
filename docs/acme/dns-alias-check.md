@@ -8,3 +8,33 @@ happy acme-dns-alias-check --name='*.app.example.test' \
 ```
 
 也可用普通域名或 `[::1]:端口`。用小写域名且不加结尾圆点。命令只向该回环端口发一次 DNS 查询，核对唯一的本机权威 CNAME，不跟随别名、不使用系统解析器、不写任何记录，也不联系 CA。别名不符、回复截断或无权威应答就失败。通过只代表本机观察一致，不代表公网传播、DNSSEC、TXT 写入、通配符签发或续签通过。
+
+## 在自有测试环境签发一张证书
+
+Linux 原生 Happy 可对一个 `.test` 域名（普通域名或单个通配符）做一次 DNS-01 签发。不需要在 Compose
+里增加文件或挂载。DNS 主服务器和 CA 均须绑定到显式配置的本机回环地址和非特权端口，
+不使用系统 DNS 解析器、公共 CA 或云 DNS 服务。
+
+在权限为 `0700` 的新目录内创建权限为 `0600` 的 JSON 配置文件。配置字段如下：
+
+- `version`：填 `1`。 `name`：准确的一个证书名称，例如 `*.app.example.test`。
+- `alias`：挑战 CNAME 的目标，例如 `_acme-challenge.auth.example.test`；
+  `zone`：目标所在区，例如 `auth.example.test`；`address`：权威 DNS 的本机 TCP 地址。
+- `tsigName` 和 `tsigSecret`：测试 DNS 的 HMAC-SHA256 TSIG 密钥名及 Base64 密钥。
+  在 DNS 主服务器上也要把此密钥的更新权限限制为上述一个目标的 TXT；不要使用整个区的更新密钥。
+- `directory` 和 `caAddress`：测试 ACME 的 HTTPS directory URL 和对应的本机连接地址。
+- `transportRootPEM` 和 `issuerRootPEM`：分别信任 HTTPS 连接和证书签发链的 PEM 根。
+- `accountKeyPEM` 和 `leafKeyPEM`：两把不同的 P-256 PKCS#8 PEM 私钥。
+
+```sh
+happy acme-dns-issue --profile /绝对路径/私有目录/profile.json --apply
+```
+
+Happy 确认精确的权威 CNAME 后，只在目标写入本次的 TXT 值。CA 确认授权后，Happy 只删除
+这个值，保留原有 TXT。更新前后的记录不符，或写入结果不明时，会停止且不重试；目录里的
+`dns01-operation.jsonl` 保留用于人工核对，不要删除它后盲目重跑。
+
+成功时输出 `dns01-chain.pem`，不会替换当前证书或开启自动续签。将普通域名证书与同一
+私钥按[管理端 HTTPS](../native-management-https.md)的格式放入私有 TLS 配置，即可显式启用。
+管理端仍要求证书的 SAN 包含所选管理域名；通配符证书可用于支持通配符的 TLS 服务。公网传播、生产 DNS、现有证书自动切换、多域名共用一个订单和自动续签
+不在此方式的覆盖范围内。

@@ -88,6 +88,7 @@ func roots(t *testing.T) (*ecdsa.PrivateKey, *x509.Certificate, *x509.CertPool) 
 }
 
 type protocolFixture struct {
+	dns01                               *wireDNSFixture
 	t                                   *testing.T
 	mu                                  sync.Mutex
 	server                              *httptest.Server
@@ -133,6 +134,13 @@ func fixture(t *testing.T, b *Broker) *protocolFixture {
 	return f
 }
 func (f *protocolFixture) url(path string) string { return f.server.URL + "/acme/" + path }
+func (f *protocolFixture) certName() string {
+	if f.dns01 != nil {
+		return f.dns01.name
+	}
+	return "owned.test"
+}
+
 func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -241,7 +249,7 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 			status = "processing"
 			w.Header().Set("Retry-After", "121")
 		}
-		return map[string]any{"status": status, "identifiers": []map[string]string{{"type": "dns", "value": "owned.test"}}, "authorizations": []string{authURL}, "finalize": resource("finalize"), "certificate": func() string {
+		return map[string]any{"status": status, "identifiers": []map[string]string{{"type": "dns", "value": f.certName()}}, "authorizations": []string{authURL}, "finalize": resource("finalize"), "certificate": func() string {
 			if f.chain != nil && !f.finalizeHeld {
 				return resource("cert")
 			}
@@ -264,7 +272,7 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 			Identifiers []struct{ Type, Value string }
 		}
 		_ = json.Unmarshal(payload, &v)
-		if len(v.Identifiers) != 1 || v.Identifiers[0].Type != "dns" || v.Identifiers[0].Value != "owned.test" {
+		if len(v.Identifiers) != 1 || v.Identifiers[0].Type != "dns" || v.Identifiers[0].Value != f.certName() {
 			f.t.Error("wrong identifiers")
 			return
 		}
@@ -302,11 +310,34 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 			status = "valid"
 		}
 		v := map[string]any{"status": status, "identifier": map[string]string{"type": "dns", "value": "owned.test"}, "challenges": []map[string]string{{"type": "http-01", "url": resource("challenge"), "token": challengeToken(), "status": "pending"}}}
+		if f.dns01 != nil {
+			v["identifier"] = map[string]string{"type": "dns", "value": strings.TrimPrefix(f.certName(), "*.")}
+			v["challenges"] = []map[string]string{{"type": "dns-01", "url": resource("challenge"), "token": challengeToken(), "status": "pending"}}
+			if strings.HasPrefix(f.certName(), "*.") && !f.dns01.omitWildcard || f.dns01.forceWildcard {
+				v["wildcard"] = true
+			}
+		}
+
 		if f.reusedAuthorization && f.reuseExpires != 0 {
 			v["expires"] = time.Now().Add(f.reuseExpires).UTC().Truncate(time.Second)
 		}
 		write(v)
 	case endpoint("challenge"):
+		if f.dns01 != nil {
+			x, y := pub.X.FillBytes(make([]byte, 32)), pub.Y.FillBytes(make([]byte, 32))
+			jwk := fmt.Sprintf(`{"crv":"P-256","kty":"EC","x":"%s","y":"%s"}`, base64.RawURLEncoding.EncodeToString(x), base64.RawURLEncoding.EncodeToString(y))
+			thumb := sha256.Sum256([]byte(jwk))
+			digest := sha256.Sum256([]byte(challengeToken() + "." + base64.RawURLEncoding.EncodeToString(thumb[:])))
+			if !f.dns01.caProof(base64.RawURLEncoding.EncodeToString(digest[:])) {
+				f.t.Error("ACME CA did not see the account-bound DNS proof")
+				http.Error(w, "dns", 400)
+				return
+			}
+			f.checks++
+			f.valid = true
+			write(map[string]string{"type": "dns-01", "url": resource("challenge"), "token": challengeToken(), "status": "valid"})
+			return
+		}
 		req, _ := http.NewRequest("GET", f.challenge.URL+"/.well-known/acme-challenge/"+challengeToken(), nil)
 		req.Host = "owned.test"
 		res, e := http.DefaultClient.Do(req)
@@ -342,7 +373,7 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 		var v struct{ CSR string }
 		_ = json.Unmarshal(payload, &v)
 		csr, e := x509.ParseCertificateRequest(decode(v.CSR))
-		if e != nil || csr.CheckSignature() != nil || len(csr.DNSNames) != 1 || csr.DNSNames[0] != "owned.test" {
+		if e != nil || csr.CheckSignature() != nil || len(csr.DNSNames) != 1 || csr.DNSNames[0] != f.certName() {
 			f.t.Error("CSR signature/names invalid")
 			return
 		}
