@@ -1,0 +1,331 @@
+//go:build linux
+
+package acmeissuer
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type pairedWebsiteFixtureProc struct {
+	logName string
+	stop    func()
+}
+
+func startPairedWebsiteFixture(t *testing.T, ctx context.Context, bin, dir string, args ...string) pairedWebsiteFixtureProc {
+	t.Helper()
+	log, e := os.CreateTemp(dir, "website-*.log")
+	if e != nil {
+		t.Fatal(e)
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, log, log
+	if e = cmd.Start(); e != nil {
+		log.Close()
+		t.Fatal(e)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		_ = cmd.Process.Signal(os.Interrupt)
+		select {
+		case err := <-done:
+			if err != nil && ctx.Err() == nil {
+				t.Errorf("native website process exited: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Error("native website process did not exit")
+		}
+		_ = log.Close()
+		if t.Failed() {
+			raw, _ := os.ReadFile(log.Name())
+			t.Log(string(raw))
+		}
+	}
+	t.Cleanup(stop)
+	return pairedWebsiteFixtureProc{logName: log.Name(), stop: stop}
+}
+
+func pairedWebsiteListen(t *testing.T) (string, string) {
+	t.Helper()
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	bind := l.Addr().String()
+	_ = l.Close()
+	_, port, _ := net.SplitHostPort(bind)
+	return bind, port
+}
+
+func pairedWebsiteKeyPEM(t *testing.T, k *ecdsa.PrivateKey) string {
+	t.Helper()
+	der, e := x509.MarshalPKCS8PrivateKey(k)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+}
+
+func pairedWebsiteCertPEM(der []byte) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func pairedWebsiteFixtureClient(t *testing.T, bind string, roots *x509.CertPool, names ...string) *http.Client {
+	t.Helper()
+	tr := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if !slices.Contains(names, address) {
+				return nil, errors.New("unexpected website fixture destination")
+			}
+			return (&net.Dialer{}).DialContext(ctx, "tcp4", bind)
+		}}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{Transport: tr, Timeout: time.Second}
+}
+
+func pairedWebsiteObserve(client *http.Client, url, expectedBody string) string {
+	r, e := client.Get(url)
+	if e != nil {
+		return ""
+	}
+	defer r.Body.Close()
+	body, e := io.ReadAll(io.LimitReader(r.Body, 4096))
+	if e != nil || r.StatusCode != http.StatusOK || r.Header.Get("Set-Cookie") != "" || r.TLS == nil ||
+		len(r.TLS.VerifiedChains) == 0 || len(r.TLS.PeerCertificates) == 0 || expectedBody != "" && string(body) != expectedBody {
+		return ""
+	}
+	leaf := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
+	return hex.EncodeToString(leaf[:])
+}
+
+func TestOwnedDNS01PairedWebsiteNativeProcess(t *testing.T) {
+	bin := os.Getenv("HAPPY_DNS01_WITNESS_BIN")
+	if bin == "" {
+		t.Skip("exact native Happy paired website witness not requested")
+	}
+	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			verifyOwnedDNS01WebsitePair(t, bin, mode)
+		})
+	}
+}
+
+func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 52*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(budget time.Duration, ready func() bool) {
+		t.Helper()
+		for until := time.Now().Add(budget); ctx.Err() == nil && time.Now().Before(until); time.Sleep(30 * time.Millisecond) {
+			if ready() {
+				return
+			}
+		}
+		t.Fatal("expected native website behavior not observed")
+	}
+	d := newWireDNSFixture(t, "owned.test")
+	f := fixture(t, NewBroker())
+	f.mu.Lock()
+	f.dns01, f.dnsPair, f.distinctOrders, f.firstLifetime = d, true, true, 117*time.Second
+	if mode == "lost-order" {
+		f.failOrderAt = 2
+	} else if mode == "one-denied" {
+		f.dnsPairMode, f.dnsPairModeAt = "base-authorization-fails", 2
+	}
+	f.mu.Unlock()
+
+	bind, port := pairedWebsiteListen(t)
+	hosts := []string{"owned.test:" + port, "edge.owned.test:" + port}
+	roots := []string{"https://" + hosts[0], "https://" + hosts[1]}
+	content := []string{"owned apex upstream bytes", "owned child upstream bytes"}
+	var count [2]atomic.Int64
+	upstreams := make([]string, 2)
+	for i := range hosts {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			count[i].Add(1)
+			if r.Host != hosts[i] || r.URL.Path != "/proof" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" ||
+				r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("X-Forwarded-For") != "" {
+				t.Error("proxy misrouted authority, path or credential")
+				http.Error(w, "unexpected request", 400)
+				return
+			}
+			w.Header().Set("Set-Cookie", "site-token=synthetic")
+			_, _ = io.WriteString(w, content[i])
+		}))
+		t.Cleanup(up.Close)
+		upstreams[i] = up.Listener.Addr().String()
+	}
+
+	// Separate actual Happy instance, unrelated leaf and listener. It
+	// remains healthy and unchanged across the paired edge renewal.
+	unrelatedBind, unrelatedPort := pairedWebsiteListen(t)
+	unrelatedHost := "other.test:" + unrelatedPort
+	unrelatedOrigin := "https://" + unrelatedHost
+	uKey := key(t)
+	uTpl := &x509.Certificate{SerialNumber: big.NewInt(200), DNSNames: []string{"other.test"},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(10 * time.Minute),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	uLeaf, err := x509.CreateCertificate(rand.Reader, uTpl, f.root, uKey.Public(), f.rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelatedTLS := filepath.Join(dir, "unrelated-tls.json")
+	ownedDNS01WitnessJSON(t, unrelatedTLS, map[string]string{"certificatePEM": pairedWebsiteCertPEM(uLeaf) + pairedWebsiteCertPEM(f.root.Raw), "privateKeyPEM": pairedWebsiteKeyPEM(t, uKey)})
+	other := startPairedWebsiteFixture(t, ctx, bin, dir, "--data="+filepath.Join(dir, "other-data"), "--listen="+unrelatedBind,
+		"--management-origin="+unrelatedOrigin, "--management-tls-input="+unrelatedTLS)
+	defer other.stop()
+	uSum := sha256.Sum256(uLeaf)
+	uSHA := hex.EncodeToString(uSum[:])
+	uClient := pairedWebsiteFixtureClient(t, unrelatedBind, f.issuerRoots, unrelatedHost)
+	unrelated := func() bool { return pairedWebsiteObserve(uClient, unrelatedOrigin+"/health/ready", "") == uSHA }
+	wait(7*time.Second, unrelated)
+
+	profile := filepath.Join(dir, "profile.json")
+	leafPEM := pairedWebsiteKeyPEM(t, key(t))
+	ownedDNS01WitnessJSON(t, profile, map[string]any{"version": 2, "name": d.name, "alias": d.profile.Alias,
+		"zone": d.profile.Zone, "address": d.profile.Address, "tsigName": d.profile.TSIGName, "tsigSecret": d.profile.TSIGSecret,
+		"directory": f.url("directory"), "caAddress": strings.TrimPrefix(f.server.URL, "https://"),
+		"transportRootPEM": pairedWebsiteCertPEM(f.server.Certificate().Raw), "issuerRootPEM": pairedWebsiteCertPEM(f.root.Raw),
+		"accountKeyPEM": pairedWebsiteKeyPEM(t, key(t)), "leafKeyPEM": leafPEM})
+	out, err := exec.CommandContext(ctx, bin, "acme-dns-issue", "--profile", profile, "--apply").CombinedOutput()
+	var receipt struct{ Certificate, Fingerprint, ProfileSHA256, AccountURL string }
+	if err != nil || json.Unmarshal(out, &receipt) != nil || receipt.Fingerprint == "" || receipt.AccountURL != f.url("account/1") {
+		t.Fatalf("initial paired native issuance failed: %v %s", err, out)
+	}
+	chain, err := os.ReadFile(filepath.Join(dir, receipt.Certificate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, renewal, site := filepath.Join(dir, "site-tls.json"), filepath.Join(dir, "renew.json"), filepath.Join(dir, "sites.json")
+	old := ownedDNS01WitnessJSON(t, active, map[string]string{"certificatePEM": string(chain), "privateKeyPEM": leafPEM})
+	ownedDNS01WitnessJSON(t, renewal, map[string]any{"version": 1, "profile": "profile.json", "profileSHA256": receipt.ProfileSHA256,
+		"currentFingerprint": receipt.Fingerprint, "accountURL": receipt.AccountURL})
+	siteRaw := ownedDNS01WitnessJSON(t, site, map[string]any{"version": 2, "listen": bind, "origin": roots[0], "upstream": upstreams[0],
+		"childOrigin": roots[1], "childUpstream": upstreams[1], "tlsInput": active, "renewalPolicy": renewal})
+	c := pairedWebsiteFixtureClient(t, bind, f.issuerRoots, hosts[0], hosts[1], "unconfigured.owned.test:"+port)
+	probe := func() [2]string {
+		return [2]string{pairedWebsiteObserve(c, roots[0]+"/proof", content[0]), pairedWebsiteObserve(c, roots[1]+"/proof", content[1])}
+	}
+	oldPair := [2]string{receipt.Fingerprint, receipt.Fingerprint}
+	edge := startPairedWebsiteFixture(t, ctx, bin, dir, "site-acme", "--profile", site)
+	defer func() { edge.stop() }()
+	wait(7*time.Second, func() bool { return probe() == oldPair })
+	for _, i := range []int{0, 1} {
+		req, _ := http.NewRequest("GET", roots[i]+"/proof", nil)
+		req.Host = hosts[1-i]
+		r, err := c.Do(req)
+		if err != nil || r.StatusCode != http.StatusMisdirectedRequest {
+			t.Fatalf("crossed SNI and authority were not rejected: %v", err)
+		}
+		_ = r.Body.Close()
+		r, err = c.Get(roots[i] + "/api/session")
+		if err != nil || r.StatusCode != http.StatusNotFound {
+			t.Fatalf("website edge allowed management route: %v", err)
+		}
+		_ = r.Body.Close()
+		req, _ = http.NewRequest("GET", roots[i]+"/proof", nil)
+		req.Header.Set("Authorization", "Bearer synthetic-inbound-only")
+		req.Header.Set("Cookie", "synthetic-site-token=private")
+		req.Header.Set("X-Forwarded-Host", "other.test")
+		r, err = c.Do(req)
+		if err != nil || r.StatusCode != http.StatusOK || r.Header.Get("Set-Cookie") != "" {
+			t.Fatalf("website request was not isolated: %v", err)
+		}
+		_ = r.Body.Close()
+	}
+	if r, e := c.Get("https://unconfigured.owned.test:" + port + "/proof"); e == nil {
+		r.Body.Close()
+		t.Fatal("wildcard opened an unconfigured website")
+	}
+	if count[0].Load() == 0 || count[1].Load() == 0 || !unrelated() {
+		t.Fatal("one of the routes or unrelated process was not running")
+	}
+	counts := func() (int, int) { f.mu.Lock(); defer f.mu.Unlock(); return f.orders, f.posts }
+	stopped := func() bool {
+		raw, _ := os.ReadFile(edge.logName)
+		return bytes.Contains(raw, []byte("no automatic retry"))
+	}
+	if mode == "profile-replaced" {
+		temp := filepath.Join(dir, "same-profile.json")
+		if os.WriteFile(temp, siteRaw, 0600) != nil || os.Rename(temp, site) != nil {
+			t.Fatal("could not replace synthetic website profile")
+		}
+		wait(4*time.Second, stopped)
+		if orders, _ := counts(); orders != 1 || probe() != oldPair || !unrelated() {
+			t.Fatal("replaced profile changed sites or ordered a replacement")
+		}
+		return
+	}
+	final := oldPair
+	if mode == "rotated" {
+		wait(27*time.Second, func() bool {
+			final = probe()
+			return final[0] != "" && final[0] == final[1] && final != oldPair
+		})
+	} else {
+		wait(27*time.Second, stopped)
+		raw, err := os.ReadFile(active)
+		if err != nil || !bytes.Equal(raw, old) || probe() != oldPair {
+			t.Fatal("failed renewal did not leave both old site leaves and the active file unchanged")
+		}
+	}
+	if !unrelated() {
+		t.Fatal("paired-site renewal affected an unrelated Happy endpoint")
+	}
+	wantAdds, wantDeletes := 4, 4
+	if mode == "lost-order" {
+		wantAdds, wantDeletes = 2, 2
+	} else if mode == "one-denied" {
+		wantDeletes = 3
+	}
+	a, del, vals := d.readback()
+	if a != wantAdds || del != wantDeletes || !slices.Contains(vals, "seed-unrelated") || len(vals) != 1+a-del {
+		t.Fatalf("paired reverse proxy changed unrelated DNS records: %d %d %v", a, del, vals)
+	}
+	wantOrderCount, wantPosts := counts()
+	if wantOrderCount != 2 {
+		t.Fatal("expected only issuance plus one due order")
+	}
+	edge.stop()
+	edge = startPairedWebsiteFixture(t, ctx, bin, dir, "site-acme", "--profile", site)
+	wait(7*time.Second, func() bool { return probe() == final })
+	time.Sleep(250 * time.Millisecond)
+	if orders, posts := counts(); orders != wantOrderCount || posts != wantPosts || !unrelated() {
+		t.Fatal("restart replayed ACME or affected another listener")
+	}
+	t.Logf("paired native website qualification: %s; both route bytes, shared certificate and unrelated endpoint verified", mode)
+}

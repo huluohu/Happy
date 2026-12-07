@@ -53,6 +53,7 @@ type OwnedDNS01Renewal struct {
 	rolling       bool
 	finished      bool
 	live          func() bool
+	siteAuthority func() bool
 }
 
 func (*OwnedDNS01Renewal) Format(w fmt.State, _ rune) {
@@ -80,7 +81,7 @@ func readOwnedDNS01Pinned(root *os.Root, name string, size int) ([]byte, ownedDN
 }
 
 func (a *OwnedDNS01Renewal) unchanged(ctx context.Context) bool {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || a.siteAuthority != nil && !a.siteAuthority() {
 		return false
 	}
 	now, e := os.Lstat(a.dir)

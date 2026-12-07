@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -118,11 +119,24 @@ func newNativeSiteProxy(authority, upstream string) (http.Handler, func()) {
 	return h, tr.CloseIdleConnections
 }
 
-// RunNativeSiteACME is a standalone single-site HTTPS edge for an
-// explicitly pinned loopback website. It never registers management routes.
+// RunNativeSiteACME starts an explicitly pinned website edge. A version 1
+// profile selects the exact-host HTTP-01 edge; version 2 selects the
+// two-origin owned DNS-01 edge. Neither registers management routes.
 func RunNativeSiteACME(parent context.Context, file string) error {
-	if parent == nil || parent.Err() != nil {
+	if parent == nil || parent.Err() != nil || runtime.GOOS != "linux" || !filepath.IsAbs(file) || filepath.Clean(file) != file {
 		return fail("site_acme_profile_invalid")
+	}
+	raw, err := readLocalPrivateInput(file, 12<<10)
+	var selector struct {
+		Version int `json:"version"`
+	}
+	e := json.Unmarshal(raw, &selector)
+	clear(raw)
+	if err != nil || e != nil {
+		return fail("site_acme_profile_invalid")
+	}
+	if selector.Version == 2 {
+		return runNativePairedDNSWebsite(parent, file)
 	}
 	p, digest, e := readNativeSiteACMEProfile(file)
 	if e != nil {
