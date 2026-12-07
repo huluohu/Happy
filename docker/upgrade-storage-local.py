@@ -12,6 +12,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.dont_write_bytecode = True
@@ -135,16 +136,95 @@ def overlap(p, q):
     return os.path.commonpath((p, q)) in (os.fspath(p), os.fspath(q))
 
 
-def upgrade(args, *, execute=run):
-    need(sys.platform == "linux" and PAIR.IDS.fullmatch(args.source_container)
-         and PAIR.IMAGES.fullmatch(args.image), "use_full_local_ids")
-    need(not os.environ.get("DOCKER_HOST") and not os.environ.get("DOCKER_CONTEXT"), "local_docker_context_required")
-    parent = PAIR.private_parent(args.private_parent)
+RECEIPT_NAMES = re.compile(r"happy-storage-upgrade\.[A-Za-z0-9_-]{8}")
+PAIR_NAMES = re.compile(r"happy-pair\.[A-Za-z0-9_-]{8}")
+ZERO_STARTED = "0001-01-01T00:00:00Z"
+RECEIPT_LIMIT = 16384
+
+
+def save_record(directory, name, payload):
+    data = (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    need(len(data) <= RECEIPT_LIMIT, "upgrade_receipt_too_large")
+    fd, tmp = tempfile.mkstemp(prefix=".record.", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.link(tmp, directory / name, follow_symlinks=False)
+    finally:
+        os.unlink(tmp)
+    PAIR.sync_dir(directory)
+
+
+def docker_connection(execute):
+    need(sys.platform == "linux" and not os.environ.get("DOCKER_HOST") and not os.environ.get("DOCKER_CONTEXT"),
+         "local_docker_context_required")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "DOCKER_", "HAPPY_"))}
     endpoint = PAIR.read_json(execute(["docker", "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"], env, 10))
     need(endpoint in ("unix:///var/run/docker.sock", f"unix:///run/user/{os.getuid()}/docker.sock"),
          "local_docker_context_required")
-    docker = ["docker", "--host", endpoint]
+    return ["docker", "--host", endpoint], env
+
+
+def engine_identity(call):
+    value = call("info", "--format", "{{.ID}}").decode().strip()
+    need(re.fullmatch(r"[A-Za-z0-9:_-]{8,128}", value), "unrecognized_docker_engine")
+    return value
+
+
+def inspect_recovery(path, *, execute=run):
+    """Reconcile without starting, stopping, retagging or changing any mount."""
+    location = PAIR.private_parent(path)
+    need(RECEIPT_NAMES.fullmatch(location.name), "unexpected_upgrade_receipt")
+    PAIR.private_parent(str(location.parent))
+    plan = PAIR.read_json(PAIR.small_file(location / "intent.json", RECEIPT_LIMIT))
+    need(plan["version"] == 1 and PAIR_NAMES.fullmatch(plan["pair"])
+         and PAIR.IDS.fullmatch(plan["manifestSHA256"]) and PROJECT.fullmatch(plan["project"])
+         and PAIR.IMAGES.fullmatch(plan["originalImage"]) and PAIR.IMAGES.fullmatch(plan["image"])
+         and plan["image"] != plan["originalImage"] and PAIR.IDS.fullmatch(plan["source"]),
+         "unexpected_upgrade_receipt")
+    pair = str(location.parent / plan["pair"])
+    PAIR.validate_pair(pair, plan["manifestSHA256"])
+    result = {"status": "storage_recovery_state_unknown", "path": pair,
+              "manifestSHA256": plan["manifestSHA256"], "originalImage": plan["originalImage"]}
+    try:
+        pending = PAIR.read_json(PAIR.small_file(location / "start-pending.json", RECEIPT_LIMIT))
+        target = pending["target"]
+        need(pending["version"] == 1 and pending["phase"] == "start_pending"
+             and PAIR.IDS.fullmatch(target) and target != plan["source"]
+             and pending["manifestSHA256"] == plan["manifestSHA256"], "unexpected_upgrade_receipt")
+        docker, env = docker_connection(execute)
+
+        def call(*argv):
+            return execute(docker + list(argv), env, 15)
+
+        need(engine_identity(call) == plan["engine"], "different_docker_engine")
+        obj = singular(call("container", "inspect", target))
+        cfg, state = obj["Config"], obj["State"]
+        av, mv = PAIR.fs_record(obj)
+        need(obj["Id"] == target and obj["Image"] == plan["image"]
+             and cfg["Labels"]["com.docker.compose.project"] == plan["project"]
+             and cfg["Labels"]["com.docker.compose.service"] == "happy"
+             and flag_value(cfg["Cmd"], "-management-origin") == plan["origin"]
+             and av == plan["app"] and mv == plan["media"]
+             and list(host_identity(mv["Source"])) == plan["storageIdentity"], "replacement_identity_changed")
+        result["container"] = target
+        started = state["StartedAt"]
+        if state["Status"] == "created" and state["Pid"] == 0 and not state["Running"] and not state["Restarting"] and started == ZERO_STARTED:
+            result["status"] = "storage_recovery_target_not_started"
+        elif isinstance(started, str) and not started.startswith("0001-") and re.fullmatch(r"20[0-9]{2}-[0-9TZ:.+-]+", started):
+            result["status"] = "storage_recovery_target_has_run"
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, IndexError, subprocess.SubprocessError):
+        pass
+    return result
+
+
+def upgrade(args, *, execute=run):
+    need(sys.platform == "linux" and PAIR.IDS.fullmatch(args.source_container)
+         and PAIR.IMAGES.fullmatch(args.image), "use_full_local_ids")
+    parent = PAIR.private_parent(args.private_parent)
+    docker, env = docker_connection(execute)
 
     def call(*argv, timeout=35):
         return execute(docker + list(argv), env, timeout)
@@ -231,60 +311,112 @@ def upgrade(args, *, execute=run):
             verify_live_bind(cid)
         return live
 
+    def wait_healthy(cid, expected_image, deployment_network):
+        deadline = time.monotonic() + 75
+        while True:
+            healthy = check(cid, expected_image, "running", require_healthy=False)["State"]["Health"]["Status"]
+            if healthy == "healthy":
+                break
+            need(healthy == "starting" and time.monotonic() < deadline, "deployment_unhealthy")
+            time.sleep(1)
+        exclusive(cid)
+        need(verify_network() == deployment_network, "management_network_changed")
+
     with storage_lock(media_path, host_stamp):
         model = rendered()
         network = verify_network()
+        engine = engine_identity(call)
         current = check(source, old_image, "running")
         exclusive(source)
-        need(current["State"]["StartedAt"] == old["State"]["StartedAt"], "source_restarted")
+        started = old["State"]["StartedAt"]
+        need(current["State"]["StartedAt"] == started, "source_restarted")
         if not args.apply:
             return {"status": "storage_upgrade_ready", "project": project, "port": port, "container": source}
-        need(model == rendered() and verify_network() == network and image_info(tag) == old_info, "upgrade_preflight_changed")
-        check(source, old_image, "running")
+
+        def unchanged():
+            need(model == rendered() and verify_network() == network and engine_identity(call) == engine
+                 and image_info(tag) == old_info
+                 and singular(call("volume", "inspect", app["Name"]))["Mountpoint"] == app["Source"],
+                 "upgrade_preflight_changed")
+
+        unchanged()
+        need(check(source, old_image, "running")["State"]["StartedAt"] == started, "source_restarted")
         exclusive(source)
         call("container", "stop", "--timeout", "15", source)
-        check(source, old_image, "exited")
+        stopped = check(source, old_image, "exited")["State"]
+        need(stopped["StartedAt"] == started, "source_restarted")
 
         def capture(argv, out, limit):
             return PAIR.restore.copy_bounded_readback(docker + argv, env, out, limit,
                                                        subprocess.Popen, timeout=900)
 
-        pair, digest = PAIR.backup(source, str(parent), execute=lambda argv: call(*argv), capture=capture)
-        PAIR.validate_pair(str(pair), digest)
-        print(json.dumps({"status": "storage_upgrade_backup_verified", "path": str(pair),
+        try:
+            pair, digest = PAIR.backup(source, str(parent), execute=lambda argv: call(*argv), capture=capture)
+            PAIR.validate_pair(str(pair), digest)
+        except (ValueError, OSError):
+            if args.resume_on_backup_refusal:
+                # Nothing in this try branch can re-tag or recreate the selected service.
+                unchanged()
+                now = check(source, old_image, "exited")["State"]
+                need(now["StartedAt"] == started and now["FinishedAt"] == stopped["FinishedAt"],
+                     "source_epoch_changed")
+                exclusive(source)
+                call("container", "start", source, timeout=60)
+                wait_healthy(source, old_image, network)
+                print(json.dumps({"status": "storage_upgrade_refused_source_resumed",
+                                  "container": source}), flush=True)
+            raise
+        location = PAIR.make_private(parent, "happy-storage-upgrade.")
+        plan = {"version": 1, "engine": engine, "project": project, "source": source, "sourceStartedAt": started,
+                "originalImage": old_image, "image": image, "app": app, "media": media,
+                "storageIdentity": list(host_stamp), "origin": "https://localhost:" + port,
+                "pair": pair.name, "manifestSHA256": digest}
+        save_record(location, "intent.json", plan)
+        PAIR.sync_dir(parent)
+        print(json.dumps({"status": "storage_upgrade_backup_verified", "path": str(pair), "receipt": str(location),
                           "manifestSHA256": digest, "originalImage": old_image}), flush=True)
         check(source, old_image, "exited")
         exclusive(source)
-        need(model == rendered() and verify_network() == network and image_info(tag) == old_info, "upgrade_preflight_changed")
+        unchanged()
         call("image", "tag", image, tag)
         need(image_info(tag) == (image, arch), "project_image_tag_changed")
         call(*compose, "create", "--no-build", "--pull", "never", "--force-recreate", "happy", timeout=75)
         target = selected()
         need(target != source, "replacement_not_created")
-        check(target, image, "created")
+        new = check(target, image, "created")["State"]
+        need(new["StartedAt"] == ZERO_STARTED and new["Pid"] == 0, "replacement_already_started")
         exclusive(target)
         need(model == rendered() and verify_network() == network and image_info(tag) == (image, arch), "upgrade_preflight_changed")
-        call("container", "start", target, timeout=60)
-        deadline = time.monotonic() + 75
-        while True:
-            healthy = check(target, image, "running", require_healthy=False)["State"]["Health"]["Status"]
-            if healthy == "healthy":
-                break
-            need(healthy == "starting" and time.monotonic() < deadline, "replacement_unhealthy")
-            time.sleep(1)
+        save_record(location, "start-pending.json",
+                    {"version": 1, "phase": "start_pending", "target": target, "manifestSHA256": digest})
+        new = check(target, image, "created")["State"]
+        need(new["StartedAt"] == ZERO_STARTED and new["Pid"] == 0, "replacement_already_started")
         exclusive(target)
+        call("container", "start", target, timeout=60)
+        wait_healthy(target, image, network)
         return {"status": "storage_upgrade_healthy", "project": project, "port": port, "container": target}
 
 
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--source-container", required=True)
-    parser.add_argument("--image", required=True, help="Exact replacement image ID already in this local Docker engine")
-    parser.add_argument("--private-parent", required=True, help="Existing private directory for the matched backup pair")
+    parser.add_argument("--source-container")
+    parser.add_argument("--image", help="Exact replacement image ID already in this local Docker engine")
+    parser.add_argument("--private-parent", help="Existing private directory for the matched backup pair")
     parser.add_argument("--apply", action="store_true", help="Stop, back up, and recreate after preflight")
+    parser.add_argument("--resume-on-backup-refusal", action="store_true",
+                        help="Resume only the proven original deployment after a known backup refusal")
+    parser.add_argument("--inspect-recovery", metavar="RECEIPT",
+                        help="Read-only inspection of a saved upgrade and its matching cold pair")
+    args = parser.parse_args()
+    if args.inspect_recovery:
+        if args.source_container or args.image or args.private_parent or args.apply or args.resume_on_backup_refusal:
+            parser.error("--inspect-recovery cannot be combined with upgrade options")
+    elif not all((args.source_container, args.image, args.private_parent)) or args.resume_on_backup_refusal and not args.apply:
+        parser.error("source, image and private parent required; resumption requires --apply")
     try:
-        print(json.dumps(upgrade(parser.parse_args())), flush=True)
+        result = inspect_recovery(args.inspect_recovery) if args.inspect_recovery else upgrade(args)
+        print(json.dumps(result), flush=True)
     except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError, subprocess.SubprocessError) as exc:
         reason = exc.args[0] if type(exc) is ValueError and exc.args else ""
         safe = reason if isinstance(reason, str) and re.fullmatch(r"[A-Za-z0-9_]+", reason) else "check_failed"

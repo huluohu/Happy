@@ -110,3 +110,11 @@ python3 docker/upgrade-storage-local.py --source-container <原容器完整ID> \
 核对已有规则和文件。若操作中断，先检查实际容器和已输出的备份位置，不要盲目重试或执行
 `down -v`；可按[成对备份与恢复](docker-cold-restore-stage.md#已经独立挂载文件库的-linux-实例)
 在独立目录验证恢复。
+
+备份确定被拒绝、且原容器和挂载均未变时，可在原命令中显式加
+`--resume-on-backup-refusal`，让原容器重新上线。升级仍以失败结束，不会继续换镜像。
+
+若已输出恢复记录，可用 `python3 docker/upgrade-storage-local.py --inspect-recovery <记录目录>`
+核对备份和实际容器状态。此命令只查看，不会启动、停止或修改容器。若新容器已启动过，
+或无法确认它有没有启动，不要在原数据目录上直接换回旧镜像。请用该记录绑定的成对备份，
+把旧版恢复到新数据卷和新文件目录，核对能登录且规则、文件都在，再决定是否切回。
