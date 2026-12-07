@@ -424,7 +424,7 @@ func run() error {
 	managementOrigin := flag.String("management-origin", "", "explicit native HTTPS origin with exact host and management port")
 	frontendACME := flag.String("frontend-acme-profile", "", "owner-private native ACME profile for existing shared HTTPS routes")
 	managementACMERecovery := flag.String("management-acme-recover", "", "owner-private native manifest for restoring one already issued management renewal")
-	managementDNS01Renewal := flag.String("management-acme-renew-dns01", "", "owner-private plan for one automatic native DNS-01 renewal")
+	managementDNS01Renewal := flag.String("management-acme-renew-dns01", "", "owner-private plan for automatic native DNS-01 renewal")
 	managementACMEAuto := flag.String("management-acme-renew-http01", "", "explicit bounded automatic native ACME renewal; fixed IPv4 loopback HTTP-01 bind")
 	managementACMEWatch := flag.Bool("management-acme-watch", false, "watch the pinned recovery manifest for one sealed result; never request an order")
 	managementTLSInput := flag.String("management-tls-input", "", "owner-private TLS JSON file; never key bytes in arguments")

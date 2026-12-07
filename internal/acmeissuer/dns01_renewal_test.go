@@ -39,7 +39,7 @@ func TestOwnedDNS01RenewalReceiptAndDispatchBoundary(t *testing.T) {
 	req.ID, req.PreviousFingerprint = "owned-next", prior.Fingerprint
 	var j memoryJournal
 	o.Broker, o.Journal = NewBroker(), &j
-	intent, e := OwnedDNS01RenewalIntent(o, req, account)
+	intent, e := OwnedDNS01RenewalIntent(o, req, account, "")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -49,16 +49,16 @@ func TestOwnedDNS01RenewalReceiptAndDispatchBoundary(t *testing.T) {
 			i.ID == intent.ID && i.PreviousFingerprint == prior.Fingerprint && i.Purpose == "renew"
 	}}
 	for _, wrong := range []string{f.url("directory"), account + "?", "https://outside.test:18443/acme/account/1"} {
-		if _, e = NewOwnedDNS01Renewal(o, req, prior.Chain, wrong); !errors.Is(e, ErrDenied) {
+		if _, e = NewOwnedDNS01Renewal(o, req, prior.Chain, wrong, ""); !errors.Is(e, ErrDenied) {
 			t.Fatal("wrong account admitted", e)
 		}
 	}
 	reqWrong := req
 	reqWrong.LeafKey = key(t)
-	if _, e = NewOwnedDNS01Renewal(o, reqWrong, prior.Chain, account); !errors.Is(e, ErrDenied) {
+	if _, e = NewOwnedDNS01Renewal(o, reqWrong, prior.Chain, account, ""); !errors.Is(e, ErrDenied) {
 		t.Fatal("unrelated key admitted", e)
 	}
-	renew, e := NewOwnedDNS01Renewal(o, req, prior.Chain, account)
+	renew, e := NewOwnedDNS01Renewal(o, req, prior.Chain, account, "")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -96,7 +96,7 @@ func TestOwnedDNS01RenewalReceiptAndDispatchBoundary(t *testing.T) {
 		}
 	}
 	o.Broker = NewBroker()
-	if _, e = NewOwnedDNS01Renewal(o, req, prior.Chain, account); !errors.Is(e, ErrUnknown) {
+	if _, e = NewOwnedDNS01Renewal(o, req, prior.Chain, account, ""); !errors.Is(e, ErrUnknown) {
 		t.Fatal("nonempty journal allowed another order", e)
 	}
 	f.mu.Lock()

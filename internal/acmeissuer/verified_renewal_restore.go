@@ -57,7 +57,7 @@ func verifyRenewalRestoreIntent(i Intent) bool {
 // the journal records an observed order, the issued chain must come from
 // that exact order; this does not continue incomplete orders.
 func RestoreVerifiedRenewal(ctx context.Context, journal RenewalRecordReader, authority Authority, expected Intent, enrolledRoots *x509.CertPool) (VerifiedRenewal, error) {
-	if expected.DNS01Binding != "" || expected.DNS01AccountURL != "" {
+	if expected.DNS01Binding != "" || expected.DNS01AccountURL != "" || expected.DNS01PreviousOrderURL != "" {
 		return VerifiedRenewal{}, ErrDenied
 	}
 	return restoreVerifiedRenewal(ctx, journal, authority, expected, enrolledRoots, false)
@@ -66,7 +66,7 @@ func RestoreVerifiedRenewal(ctx context.Context, journal RenewalRecordReader, au
 // RestoreArchivedRenewal links an already authenticated terminal order to a
 // later generation. It never qualifies that certificate for live TLS.
 func RestoreArchivedRenewal(ctx context.Context, journal RenewalRecordReader, authority Authority, expected Intent, enrolledRoots *x509.CertPool) (VerifiedRenewal, error) {
-	if expected.DNS01Binding != "" || expected.DNS01AccountURL != "" {
+	if expected.DNS01Binding != "" || expected.DNS01AccountURL != "" || expected.DNS01PreviousOrderURL != "" {
 		return VerifiedRenewal{}, ErrDenied
 	}
 	return restoreVerifiedRenewal(ctx, journal, authority, expected, enrolledRoots, true)

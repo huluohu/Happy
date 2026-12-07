@@ -163,7 +163,7 @@ type ownedDNS01Approval struct {
 func (a ownedDNS01Approval) Check(ctx context.Context, intent acmeissuer.Intent) error {
 	if ctx.Err() != nil || intent.Purpose != "issue" || intent.ID != a.id || intent.Binding != (acmeissuer.Binding{Owner: "local-owner", Session: a.id, Revision: 1}) ||
 		len(intent.Names) != 1 || intent.Names[0] != a.name || intent.DNS01Binding != a.capability ||
-		intent.DirectoryURL != a.directory || intent.Address != a.address || intent.PreviousFingerprint != "" || intent.TermsURL != "" || intent.DNS01AccountURL != "" {
+		intent.DirectoryURL != a.directory || intent.Address != a.address || intent.PreviousFingerprint != "" || intent.TermsURL != "" || (intent.DNS01AccountURL != "" || intent.DNS01PreviousOrderURL != "") {
 		return acmeissuer.ErrDenied
 	}
 	return a.unchanged(ctx)

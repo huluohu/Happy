@@ -102,6 +102,7 @@ type protocolFixture struct {
 	rootKey                             *ecdsa.PrivateKey
 	issuerRoots                         *x509.CertPool
 	failOrder                           bool
+	failOrderAt, reuseOrderLocatorAt    int
 	orderStatus                         int
 	badCert                             string
 	swapFinalize                        bool
@@ -117,6 +118,7 @@ type protocolFixture struct {
 	terms                               string
 	endpointOverride                    string
 	firstLifetime                       time.Duration
+	secondLifetime                      time.Duration
 	distinctOrders, reusedAuthorization bool
 	reusePriorURL                       bool
 	reuseExpires                        time.Duration
@@ -294,14 +296,18 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.valid = f.reusedAuthorization && f.reuseExpires > 0
 		f.chain = nil
 		f.finalizeHeld = false
-		if f.failOrder {
+		if f.failOrder || f.failOrderAt == f.orders {
 			conn, _, e := w.(http.Hijacker).Hijack()
 			if e == nil {
 				conn.Close()
 			}
 			return
 		}
-		w.Header().Set("Location", resource("order"))
+		if f.reuseOrderLocatorAt == f.orders {
+			w.Header().Set("Location", f.url("order/2"))
+		} else {
+			w.Header().Set("Location", resource("order"))
+		}
 		w.WriteHeader(201)
 		write(order())
 	case authEndpoint:
@@ -381,6 +387,8 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 		if f.orders == 1 && f.firstLifetime > 0 {
 			tpl.NotBefore = time.Now().Add(-time.Minute)
 			tpl.NotAfter = tpl.NotBefore.Add(f.firstLifetime)
+		} else if f.orders == 2 && f.secondLifetime > 0 {
+			tpl.NotAfter = tpl.NotBefore.Add(f.secondLifetime)
 		}
 		certKey := csr.PublicKey
 		switch f.badCert {

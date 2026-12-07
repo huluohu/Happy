@@ -36,6 +36,6 @@ Owned loopback tests include real TLS, actual software-authenticator ECDSA regis
 
 Management HTTPS requires an explicit non-privileged port (1024–65535), matching the native listener policy. Port443 is deliberately rejected, including by the server constructor: browsers omit the default HTTPS port from Origin, so accepting an explicit :443 authority would break exact-origin validation. No implicit canonicalization or expanded bind authority is provided.
 
-For one automatic renewal against an operator-owned test CA and local authoritative DNS,
+For automatic renewal against an operator-owned test CA and local authoritative DNS,
 see [DNS-01 issuance and scheduled renewal](acme/dns-alias-check.md#给原生管理端安排一次到期续签).
 The DNS-01 option is separate from the existing HTTP-01 and manual rotation modes.

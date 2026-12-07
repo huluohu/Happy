@@ -41,6 +41,19 @@ func TestOwnedDNS01RenewalNativeProcess(t *testing.T) {
 	}
 }
 
+func TestOwnedDNS01RollingRenewalNativeProcess(t *testing.T) {
+	bin := os.Getenv("HAPPY_DNS01_WITNESS_BIN")
+	if bin == "" {
+		t.Skip("exact native Happy rolling DNS renewal witness not requested")
+	}
+	for _, mode := range []string{"rolling", "rolling-ack-lost", "rolling-retired-order", "rolling-orphan", "rolling-changed-ancestor", "rolling-replaced-ancestor"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			verifyOwnedDNS01Renewal(t, bin, mode)
+		})
+	}
+}
+
 func ownedDNS01WitnessJSON(t *testing.T, path string, data any) []byte {
 	t.Helper()
 	raw, e := json.Marshal(data)
@@ -82,13 +95,23 @@ func ownedDNS01EnrollNative(t *testing.T, bin, root, data string) {
 
 func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 88*time.Second)
 	defer cancel()
+	rolling := strings.HasPrefix(mode, "rolling")
 	d := newWireDNSFixture(t, "owned.test")
 	f := fixture(t, NewBroker())
 	f.mu.Lock()
 	f.dns01, f.distinctOrders = d, true
 	f.firstLifetime = 114 * time.Second // old leaf is visible for 16 seconds before its due window
+	if rolling {
+		f.secondLifetime = 105 * time.Second // another 10 seconds until the new leaf is due
+	}
+	if mode == "rolling-ack-lost" {
+		f.failOrderAt = 3
+	}
+	if mode == "rolling-retired-order" {
+		f.reuseOrderLocatorAt = 3
+	}
 	f.mu.Unlock()
 	root := t.TempDir()
 	if e := os.Chmod(root, 0700); e != nil {
@@ -131,7 +154,16 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 	planPath := filepath.Join(root, "renew.json")
 	plan := map[string]any{"version": 1, "profile": "profile.json", "profileSHA256": receipt.ProfileSHA256,
 		"currentFingerprint": receipt.Fingerprint, "accountURL": receipt.AccountURL}
+	if rolling {
+		plan["version"] = 2
+	}
 	ownedDNS01WitnessJSON(t, planPath, plan)
+	secondJournal := filepath.Join(root, "dns01-renewal-2.jsonl")
+	if mode == "rolling-orphan" {
+		if os.WriteFile(secondJournal, nil, 0600) != nil {
+			t.Fatal("could not create orphan journal")
+		}
+	}
 	f.mu.Lock()
 	account := f.account
 	f.failOrder = mode == "order_ack_lost"
@@ -198,6 +230,7 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 	defer transport.CloseIdleConnections()
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Transport: transport, Timeout: time.Second, Jar: jar}
+	var observedExpiry time.Time
 	observe := func() string {
 		r, e := client.Get(origin + "/health/ready")
 		if e != nil {
@@ -207,6 +240,7 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 		if r.StatusCode != http.StatusOK || r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
 			return ""
 		}
+		observedExpiry = r.TLS.PeerCertificates[0].NotAfter
 		sum := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
 		return hex.EncodeToString(sum[:])
 	}
@@ -269,6 +303,104 @@ func verifyOwnedDNS01Renewal(t *testing.T, bin, mode string) {
 		}
 		return
 	}
+	if rolling {
+		readStopped := func() bool {
+			b, _ := os.ReadFile(logName)
+			return bytes.Contains(b, []byte("no automatic retry"))
+		}
+		if mode == "rolling-orphan" {
+			wait(4*time.Second, readStopped)
+			if n, _ := counts(); n != 1 || observe() != receipt.Fingerprint {
+				t.Fatal("orphan successor journal was treated as a fresh plan")
+			}
+			return
+		}
+		var first, second string
+		wait(24*time.Second, func() bool {
+			first = observe()
+			return first != "" && first != receipt.Fingerprint
+		})
+		firstExpiry := observedExpiry
+		if _, err := os.Lstat(secondJournal); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("second window spent its request early")
+		}
+		if n, _ := counts(); n != 2 {
+			t.Fatal("second window ordered early")
+		}
+		if mode == "rolling-changed-ancestor" || mode == "rolling-replaced-ancestor" {
+			raw, e := os.ReadFile(journal)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if mode == "rolling-changed-ancestor" {
+				e = os.WriteFile(journal, append(raw, ' '), 0600)
+			} else {
+				// Byte-identical substitution under the same pathname must
+				// still revoke the running process's pinned predecessor.
+				replacement := filepath.Join(root, "synthetic-replacement.jsonl")
+				e = os.WriteFile(replacement, raw, 0600)
+				if e == nil {
+					e = os.Rename(replacement, journal)
+				}
+			}
+			if e != nil {
+				t.Fatal("could not simulate changed ancestor journal")
+			}
+			wait(4*time.Second, readStopped)
+			if n, _ := counts(); n != 2 || observe() != first {
+				t.Fatal("changed ancestor was accepted or replaced the first successor")
+			}
+			return
+		}
+		if mode == "rolling-ack-lost" {
+			// Restart while the first successor is enrolled but not due.
+			stop()
+			stop = start()
+			wait(5*time.Second, func() bool { return observe() == first })
+		}
+		if mode == "rolling" {
+			wait(22*time.Second, func() bool {
+				second = observe()
+				return second != "" && second != first && second != receipt.Fingerprint
+			})
+		} else {
+			wait(22*time.Second, readStopped)
+			if observe() != first {
+				t.Fatal("failed second renewal did not retain the first verified successor")
+			}
+		}
+		orderCount, postCount := counts()
+		if orderCount != 3 {
+			t.Fatal("expected exactly initial order and two due attempts", orderCount)
+		}
+		wantWrites := 3
+		if mode != "rolling" {
+			wantWrites = 2
+		}
+		add, del, vals := d.readback()
+		if add != wantWrites || del != wantWrites || !slices.Equal(vals, []string{"seed-unrelated"}) {
+			t.Fatal("rolling DNS mutations exceeded the grant", add, del, vals)
+		}
+		stop()
+		want := first
+		if mode == "rolling" {
+			want = second
+			// The first generation is a historical proof now; it must not
+			// block correctly restoring the still-valid second successor.
+			until := firstExpiry.Add(time.Second)
+			wait(time.Until(until)+2*time.Second, func() bool { return !time.Now().Before(until) })
+		}
+		stop = start()
+		wait(6*time.Second, func() bool { return observe() == want })
+		login()
+		if got, posts := counts(); got != orderCount || posts != postCount {
+			t.Fatal("rolling restart created a third renewal or contacted the CA")
+		}
+		stop()
+		t.Logf("native observation passed: %s", mode)
+		return
+	}
+
 	newLeaf := ""
 	if mode == "activated" {
 		wait(22*time.Second, func() bool {

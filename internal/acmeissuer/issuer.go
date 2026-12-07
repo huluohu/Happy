@@ -43,6 +43,7 @@ type Intent struct {
 	DirectoryURL, Address, TermsURL, AccountSPKI, LeafSPKI, PreviousFingerprint string
 	DNS01Binding                                                                string `json:",omitempty"`
 	DNS01AccountURL                                                             string `json:",omitempty"`
+	DNS01PreviousOrderURL                                                       string `json:",omitempty"`
 }
 type Record struct {
 	ID, Phase, OrderURL, Fingerprint, IntentSHA256 string
@@ -140,6 +141,7 @@ type Controller struct {
 	accountSPKI            []byte
 	resumed                *resumedRenewal
 	dnsRenewalAccount      string
+	dnsRenewalPriorOrder   string
 }
 
 var label = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -327,6 +329,7 @@ func (c *Controller) issue(parent context.Context, r Request, recorded *recorded
 	if c.o.DNS01 != nil {
 		intent.DNS01Binding = c.o.DNS01.Binding()
 		intent.DNS01AccountURL = c.dnsRenewalAccount
+		intent.DNS01PreviousOrderURL = c.dnsRenewalPriorOrder
 	}
 	intentJSON, _ := json.Marshal(intent)
 	intentHash := sha256.Sum256(intentJSON)

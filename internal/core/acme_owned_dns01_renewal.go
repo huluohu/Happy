@@ -21,6 +21,7 @@ import (
 )
 
 const ownedDNS01RenewalJournal = "dns01-renewal.jsonl"
+const ownedDNS01SecondRenewalJournal = "dns01-renewal-2.jsonl"
 const ownedDNS01RenewalRecordLimit = 128 << 10
 
 type ownedDNS01RenewalPlan struct {
@@ -48,6 +49,9 @@ type OwnedDNS01Renewal struct {
 	intent        acmeissuer.Intent
 	origin, input string
 	journal       *ownedDNS01Journal
+	first         *ownedDNS01Journal
+	rolling       bool
+	finished      bool
 	live          func() bool
 }
 
@@ -90,7 +94,7 @@ func (a *OwnedDNS01Renewal) unchanged(ctx context.Context) bool {
 			return false
 		}
 	}
-	return (a.journal == nil || a.journal.valid() == nil) && ctx.Err() == nil
+	return (a.journal == nil || a.journal.valid() == nil) && (a.first == nil || a.first.valid() == nil) && ctx.Err() == nil
 }
 
 func (a *OwnedDNS01Renewal) Check(ctx context.Context, i acmeissuer.Intent) error {
@@ -102,6 +106,7 @@ func (a *OwnedDNS01Renewal) Check(ctx context.Context, i acmeissuer.Intent) erro
 
 // PinOwnedDNS01Renewal enrolls only the exact loaded profile, existing
 // account, management hostname and predecessor in a single private plan.
+// Version 2 explicitly opts into one subsequent generation.
 func PinOwnedDNS01Renewal(path, origin, input string) (_ *OwnedDNS01Renewal, err error) {
 	bad := fail("dns01_renewal_plan_invalid")
 	if runtime.GOOS != "linux" || !filepath.IsAbs(path) || filepath.Clean(path) != path ||
@@ -127,10 +132,10 @@ func PinOwnedDNS01Renewal(path, origin, input string) (_ *OwnedDNS01Renewal, err
 	keys := []string{"version", "profile", "profileSHA256", "currentFingerprint", "accountURL"}
 	var plan ownedDNS01RenewalPlan
 	if _, ke := wolExactObject(raw, keys, keys); e != nil || ke != nil || json.Unmarshal(raw, &plan) != nil ||
-		plan.Version != 1 || !validWOLHex(plan.CurrentFingerprint, 64) || !validWOLHex(plan.ProfileSHA256, 64) ||
+		(plan.Version != 1 && plan.Version != 2) || !validWOLHex(plan.CurrentFingerprint, 64) || !validWOLHex(plan.ProfileSHA256, 64) ||
 		plan.Profile == "" || plan.Profile == "." || plan.Profile == ".." || filepath.Base(plan.Profile) != plan.Profile ||
-		plan.Profile == planPin.file || plan.Profile == ownedDNS01RenewalJournal || planPin.file == ownedDNS01RenewalJournal ||
-		input == filepath.Join(dir, plan.Profile) || input == filepath.Join(dir, ownedDNS01RenewalJournal) {
+		plan.Profile == planPin.file || ownedDNS01RenewalJournalName(plan.Profile) || ownedDNS01RenewalJournalName(planPin.file) ||
+		input == filepath.Join(dir, plan.Profile) || filepath.Dir(input) == dir && ownedDNS01RenewalJournalName(filepath.Base(input)) {
 		return nil, bad
 	}
 	profileRaw, profilePin, e := readOwnedDNS01Pinned(root, plan.Profile, ownedDNS01ProfileLimit)
@@ -146,19 +151,30 @@ func PinOwnedDNS01Renewal(path, origin, input string) (_ *OwnedDNS01Renewal, err
 		return nil, bad
 	}
 	id := "dns01-renewal-" + hex.EncodeToString(planPin.hash[:])
-	a := &OwnedDNS01Renewal{root: root, dir: dir, dirInfo: info, plan: planPin, profile: profilePin, origin: origin, input: input}
+	a := &OwnedDNS01Renewal{root: root, dir: dir, dirInfo: info, plan: planPin, profile: profilePin, origin: origin, input: input, rolling: plan.Version == 2}
 	a.options = options
 	a.options.Authority = a
 	a.request = acmeissuer.Request{ID: id, Binding: acmeissuer.Binding{Owner: "local-owner", Session: id, Revision: 1}, Names: []string{p.Name}, LeafKey: leaf, PreviousFingerprint: plan.CurrentFingerprint}
-	a.intent, e = acmeissuer.OwnedDNS01RenewalIntent(a.options, a.request, plan.AccountURL)
+	a.intent, e = acmeissuer.OwnedDNS01RenewalIntent(a.options, a.request, plan.AccountURL, "")
 	if e != nil || !a.unchanged(context.Background()) {
 		return nil, bad
 	}
 	return a, nil
 }
 
+func ownedDNS01RenewalJournalName(name string) bool {
+	return name == ownedDNS01RenewalJournal || name == ownedDNS01SecondRenewalJournal
+}
+
+func (a *OwnedDNS01Renewal) journalName() string {
+	if a.first != nil {
+		return ownedDNS01SecondRenewalJournal
+	}
+	return ownedDNS01RenewalJournal
+}
+
 func (a *OwnedDNS01Renewal) readJournal() (*ownedDNS01Journal, error) {
-	raw, pin, err := readOwnedDNS01Pinned(a.root, ownedDNS01RenewalJournal, ownedDNS01RenewalRecordLimit)
+	raw, pin, err := readOwnedDNS01Pinned(a.root, a.journalName(), ownedDNS01RenewalRecordLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -181,24 +197,79 @@ func (a *OwnedDNS01Renewal) readJournal() (*ownedDNS01Journal, error) {
 	return j, j.valid()
 }
 
-// Load pins the predecessor, or the exact previously issued successor on
-// restart. A fenced attempt never makes the current verified leaf unavailable
-// solely because its outcome could not be determined.
+// restore requires the disk record even after an in-memory issuance. The
+// durable association of the request, active leaf and order is the only
+// authority for moving to the next journal.
+func (a *OwnedDNS01Renewal) restore(ctx context.Context, historical bool) (acmeissuer.Result, error) {
+	j := a.journal
+	if j == nil {
+		var err error
+		j, err = a.readJournal()
+		if err != nil {
+			return acmeissuer.Result{}, err
+		}
+		a.journal = j
+	}
+	restore := acmeissuer.RestoreOwnedDNS01Renewal
+	if historical {
+		restore = acmeissuer.RestoreArchivedOwnedDNS01Renewal
+	}
+	proof, err := restore(ctx, j, a, a.intent, a.options.IssuerRoots)
+	if err != nil {
+		return acmeissuer.Result{}, err
+	}
+	result, ok := proof.LinkFor(a.request.PreviousFingerprint)
+	if !ok {
+		return acmeissuer.Result{}, acmeissuer.ErrUnknown
+	}
+	return result, nil
+}
+
+func (a *OwnedDNS01Renewal) advance(ctx context.Context, result acmeissuer.Result) error {
+	if !a.rolling || a.first != nil || a.journal == nil || a.Check(ctx, a.intent) != nil ||
+		len(a.journal.records) != 6 || a.journal.records[5].Fingerprint != result.Fingerprint ||
+		result.Fingerprint == a.request.PreviousFingerprint {
+		return acmeissuer.ErrDenied
+	}
+	next := a.request
+	next.PreviousFingerprint = result.Fingerprint
+	next.ID += "-2"
+	next.Binding.Revision++
+	intent, err := acmeissuer.OwnedDNS01RenewalIntent(a.options, next, a.intent.DNS01AccountURL, a.journal.records[5].OrderURL)
+	if err != nil {
+		return err
+	}
+	a.first, a.journal, a.request, a.intent = a.journal, nil, next, intent
+	return nil
+}
+
+// Load pins the enrolled predecessor, or a successor proven by the complete
+// ordered lineage. It never opens a CA connection. The last installed valid
+// leaf remains available if the next attempt is absent or outcome-unknown.
 func (a *OwnedDNS01Renewal) Load(ctx context.Context) (*ManagementTLS, error) {
 	m, err := LoadReloadableManagementTLS(a.input, a.origin)
 	if err != nil {
 		return nil, err
 	}
-	if hex.EncodeToString(m.leaf[:]) == a.intent.PreviousFingerprint && a.unchanged(ctx) {
+	leaf := hex.EncodeToString(m.leaf[:])
+	if leaf == a.intent.PreviousFingerprint && a.unchanged(ctx) {
 		return m, nil
 	}
-	j, err := a.readJournal()
+	result, err := a.restore(ctx, a.rolling)
 	if err == nil {
-		a.journal = j
-		proof, e := acmeissuer.RestoreOwnedDNS01Renewal(ctx, j, a, a.intent, a.options.IssuerRoots)
-		if result, ok := proof.ReplacementFor(a.intent.PreviousFingerprint); e == nil && ok &&
-			result.Fingerprint == hex.EncodeToString(m.leaf[:]) {
+		if !a.rolling && result.Fingerprint == leaf {
+			a.finished = true
 			return m, nil
+		}
+		if a.rolling && a.advance(ctx, result) == nil {
+			if result.Fingerprint == leaf {
+				return m, nil
+			}
+			final, e := a.restore(ctx, false)
+			if e == nil && final.Fingerprint == leaf {
+				a.finished = true
+				return m, nil
+			}
 		}
 	}
 	m.Close()
@@ -210,9 +281,27 @@ func (a *OwnedDNS01Renewal) Run(ctx context.Context, m *ManagementTLS) (bool, er
 		m.host != a.request.Names[0] || m.approvedLeaf != nil {
 		return false, acmeissuer.ErrDenied
 	}
-	if hex.EncodeToString(m.leaf[:]) != a.intent.PreviousFingerprint {
-		// Load already verified that this is the sole authorized successor.
+	if a.finished {
 		return false, nil
+	}
+	changed, err := a.runGeneration(ctx, m)
+	if err != nil || !changed || !a.rolling || a.first != nil {
+		return changed, err
+	}
+	result, err := a.restore(ctx, false)
+	if err != nil {
+		return true, err
+	}
+	if result.Fingerprint != hex.EncodeToString(m.leaf[:]) || a.advance(ctx, result) != nil {
+		return true, acmeissuer.ErrUnknown
+	}
+	_, err = a.runGeneration(ctx, m)
+	return true, err
+}
+
+func (a *OwnedDNS01Renewal) runGeneration(ctx context.Context, m *ManagementTLS) (bool, error) {
+	if hex.EncodeToString(m.leaf[:]) != a.intent.PreviousFingerprint {
+		return false, acmeissuer.ErrDenied
 	}
 	pin := m.last
 	raw, e := readLocalPrivateInput(m.source, 96<<10)
@@ -257,11 +346,24 @@ func (a *OwnedDNS01Renewal) Run(ctx context.Context, m *ManagementTLS) (bool, er
 		}
 		return activate(proof)
 	}
+	// A missing first journal with a surviving second is not an unused
+	// plan. Never create another first order in this state.
+	if a.rolling && a.first == nil {
+		if _, err := a.root.Lstat(ownedDNS01SecondRenewalJournal); !errors.Is(err, os.ErrNotExist) {
+			return false, acmeissuer.ErrUnknown
+		}
+	}
 	scheduler := nativeACMESchedule{due: window.StartsAt, expiry: m.expiry}
 	return scheduler.run(ctx, m.expiry, time.Now, func(ctx context.Context, d time.Duration) error {
 		return waitNativeACMESchedule(ctx, min(d, time.Second))
 	}, func() bool { return a.Check(ctx, a.intent) == nil }, func(ctx context.Context) (bool, error) {
-		f, e := a.root.OpenFile(ownedDNS01RenewalJournal, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if a.rolling && a.first == nil {
+			if _, err := a.root.Lstat(ownedDNS01SecondRenewalJournal); !errors.Is(err, os.ErrNotExist) {
+				return false, acmeissuer.ErrUnknown
+			}
+		}
+		name := a.journalName()
+		f, e := a.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if e != nil {
 			return false, acmeissuer.ErrUnknown
 		}
@@ -270,10 +372,10 @@ func (a *OwnedDNS01Renewal) Run(ctx context.Context, m *ManagementTLS) (bool, er
 		if err != nil || !localPrivateFile(f, info) || f.Sync() != nil || syncOwnedDNSDir(a.root) != nil {
 			return false, acmeissuer.ErrUnknown
 		}
-		a.journal = &ownedDNS01Journal{name: ownedDNS01RenewalJournal, f: f, root: a.root, inode: info}
+		a.journal = &ownedDNS01Journal{name: name, f: f, root: a.root, inode: info}
 		o := a.options
 		o.Journal, o.Broker = a.journal, acmeissuer.NewBroker()
-		c, e := acmeissuer.NewOwnedDNS01Renewal(o, a.request, chain, a.intent.DNS01AccountURL)
+		c, e := acmeissuer.NewOwnedDNS01Renewal(o, a.request, chain, a.intent.DNS01AccountURL, a.intent.DNS01PreviousOrderURL)
 		if e != nil {
 			return false, e
 		}
