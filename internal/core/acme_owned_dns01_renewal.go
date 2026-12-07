@@ -48,6 +48,7 @@ type OwnedDNS01Renewal struct {
 	request       acmeissuer.Request
 	intent        acmeissuer.Intent
 	origin, input string
+	dnsAddress    string
 	journal       *ownedDNS01Journal
 	first         *ownedDNS01Journal
 	rolling       bool
@@ -152,7 +153,7 @@ func PinOwnedDNS01Renewal(path, origin, input string) (_ *OwnedDNS01Renewal, err
 		return nil, bad
 	}
 	id := "dns01-renewal-" + hex.EncodeToString(planPin.hash[:])
-	a := &OwnedDNS01Renewal{root: root, dir: dir, dirInfo: info, plan: planPin, profile: profilePin, origin: origin, input: input, rolling: plan.Version == 2}
+	a := &OwnedDNS01Renewal{root: root, dir: dir, dirInfo: info, plan: planPin, profile: profilePin, origin: origin, input: input, dnsAddress: p.DNSAddress, rolling: plan.Version == 2}
 	a.options = options
 	a.options.Authority = a
 	a.request = acmeissuer.Request{ID: id, Binding: acmeissuer.Binding{Owner: "local-owner", Session: id, Revision: 1}, Names: options.DNS01.Names(), LeafKey: leaf, PreviousFingerprint: plan.CurrentFingerprint}

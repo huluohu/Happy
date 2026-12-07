@@ -135,12 +135,25 @@ func TestOwnedDNS01PairedWebsiteNativeProcess(t *testing.T) {
 	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			verifyOwnedDNS01WebsitePair(t, bin, mode)
+			verifyOwnedDNS01WebsitePair(t, bin, mode, "")
 		})
 	}
 }
 
-func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode string) {
+func TestOwnedDNS01PairedSharedFrontendNativeProcess(t *testing.T) {
+	bin, seed := os.Getenv("HAPPY_DNS01_WITNESS_BIN"), os.Getenv("HAPPY_PAIRED_FRONTEND_SEED_BIN")
+	if bin == "" || seed == "" {
+		t.Skip("exact native Happy and shared frontend test seeder required")
+	}
+	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			verifyOwnedDNS01WebsitePair(t, bin, mode, seed)
+		})
+	}
+}
+
+func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 52*time.Second)
 	defer cancel()
@@ -172,18 +185,26 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode string) {
 	hosts := []string{"owned.test:" + port, "edge.owned.test:" + port}
 	roots := []string{"https://" + hosts[0], "https://" + hosts[1]}
 	content := []string{"owned apex upstream bytes", "owned child upstream bytes"}
-	var count [2]atomic.Int64
-	upstreams := make([]string, 2)
+	shared := seed != ""
+	if shared {
+		hosts = append(hosts, "other.test:"+port)
+		roots = append(roots, "https://"+hosts[2])
+		content = append(content, "independent same-listener upstream bytes")
+	}
+	var count [3]atomic.Int64
+	upstreams := make([]string, len(hosts))
 	for i := range hosts {
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			count[i].Add(1)
-			if r.Host != hosts[i] || r.URL.Path != "/proof" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" ||
-				r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("X-Forwarded-For") != "" {
+			if r.URL.Path != "/proof" || !shared && (r.Host != hosts[i] || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" ||
+				r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("X-Forwarded-For") != "") {
 				t.Error("proxy misrouted authority, path or credential")
 				http.Error(w, "unexpected request", 400)
 				return
 			}
-			w.Header().Set("Set-Cookie", "site-token=synthetic")
+			if !shared {
+				w.Header().Set("Set-Cookie", "site-token=synthetic")
+			}
 			_, _ = io.WriteString(w, content[i])
 		}))
 		t.Cleanup(up.Close)
@@ -205,14 +226,21 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode string) {
 	}
 	unrelatedTLS := filepath.Join(dir, "unrelated-tls.json")
 	ownedDNS01WitnessJSON(t, unrelatedTLS, map[string]string{"certificatePEM": pairedWebsiteCertPEM(uLeaf) + pairedWebsiteCertPEM(f.root.Raw), "privateKeyPEM": pairedWebsiteKeyPEM(t, uKey)})
-	other := startPairedWebsiteFixture(t, ctx, bin, dir, "--data="+filepath.Join(dir, "other-data"), "--listen="+unrelatedBind,
-		"--management-origin="+unrelatedOrigin, "--management-tls-input="+unrelatedTLS)
-	defer other.stop()
+
 	uSum := sha256.Sum256(uLeaf)
 	uSHA := hex.EncodeToString(uSum[:])
-	uClient := pairedWebsiteFixtureClient(t, unrelatedBind, f.issuerRoots, unrelatedHost)
-	unrelated := func() bool { return pairedWebsiteObserve(uClient, unrelatedOrigin+"/health/ready", "") == uSHA }
-	wait(7*time.Second, unrelated)
+	var unrelated func() bool
+	if !shared {
+		other := startPairedWebsiteFixture(t, ctx, bin, dir, "--data="+filepath.Join(dir, "other-data"), "--listen="+unrelatedBind,
+			"--management-origin="+unrelatedOrigin, "--management-tls-input="+unrelatedTLS)
+		defer other.stop()
+		uClient := pairedWebsiteFixtureClient(t, unrelatedBind, f.issuerRoots, unrelatedHost)
+		unrelated = func() bool { return pairedWebsiteObserve(uClient, unrelatedOrigin+"/health/ready", "") == uSHA }
+		wait(7*time.Second, unrelated)
+	} else {
+		uClient := pairedWebsiteFixtureClient(t, bind, f.issuerRoots, hosts[2])
+		unrelated = func() bool { return pairedWebsiteObserve(uClient, roots[2]+"/proof", content[2]) == uSHA }
+	}
 
 	profile := filepath.Join(dir, "profile.json")
 	leafPEM := pairedWebsiteKeyPEM(t, key(t))
@@ -234,14 +262,40 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode string) {
 	old := ownedDNS01WitnessJSON(t, active, map[string]string{"certificatePEM": string(chain), "privateKeyPEM": leafPEM})
 	ownedDNS01WitnessJSON(t, renewal, map[string]any{"version": 1, "profile": "profile.json", "profileSHA256": receipt.ProfileSHA256,
 		"currentFingerprint": receipt.Fingerprint, "accountURL": receipt.AccountURL})
-	siteRaw := ownedDNS01WitnessJSON(t, site, map[string]any{"version": 2, "listen": bind, "origin": roots[0], "upstream": upstreams[0],
-		"childOrigin": roots[1], "childUpstream": upstreams[1], "tlsInput": active, "renewalPolicy": renewal})
-	c := pairedWebsiteFixtureClient(t, bind, f.issuerRoots, hosts[0], hosts[1], "unconfigured.owned.test:"+port)
+	var siteRaw []byte
+	var startArgs []string
+	if shared {
+		data := filepath.Join(dir, "gateway")
+		if e := os.Mkdir(data, 0700); e != nil {
+			t.Fatal(e)
+		}
+		seedPath := filepath.Join(dir, "test-seed.json")
+		ownedDNS01WitnessJSON(t, seedPath, map[string]any{
+			"state": filepath.Join(data, "state.json"), "listen": bind, "targets": upstreams, "chains": []string{string(chain), pairedWebsiteCertPEM(uLeaf) + pairedWebsiteCertPEM(f.root.Raw)},
+			"keys": []string{leafPEM, pairedWebsiteKeyPEM(t, uKey)},
+		})
+		seedCmd := exec.CommandContext(ctx, seed, "-test.run=^TestNativePairedFrontendSeed$", "-test.v")
+		seedCmd.Env = append(os.Environ(), "HAPPY_PAIRED_FRONTEND_TEST_SEED="+seedPath)
+		if out, e := seedCmd.CombinedOutput(); e != nil {
+			t.Fatalf("cannot seed persisted frontend: %v %s", e, out)
+		}
+		siteRaw = ownedDNS01WitnessJSON(t, site, map[string]any{"version": 2, "listen": bind, "sites": []map[string]string{
+			{"host": "edge.owned.test", "leafSHA256": receipt.Fingerprint, "sharesTLSWith": "owned.test"},
+			{"host": "other.test", "leafSHA256": uSHA, "tlsInput": unrelatedTLS},
+			{"host": "owned.test", "leafSHA256": receipt.Fingerprint, "tlsInput": active, "dns01RenewalPolicy": renewal},
+		}})
+		startArgs = []string{"--data=" + data, "--listen=" + unrelatedBind, "--frontend-acme-profile=" + site}
+	} else {
+		siteRaw = ownedDNS01WitnessJSON(t, site, map[string]any{"version": 2, "listen": bind, "origin": roots[0], "upstream": upstreams[0],
+			"childOrigin": roots[1], "childUpstream": upstreams[1], "tlsInput": active, "renewalPolicy": renewal})
+		startArgs = []string{"site-acme", "--profile", site}
+	}
+	c := pairedWebsiteFixtureClient(t, bind, f.issuerRoots, append(slices.Clone(hosts), "unconfigured.owned.test:"+port)...)
 	probe := func() [2]string {
 		return [2]string{pairedWebsiteObserve(c, roots[0]+"/proof", content[0]), pairedWebsiteObserve(c, roots[1]+"/proof", content[1])}
 	}
 	oldPair := [2]string{receipt.Fingerprint, receipt.Fingerprint}
-	edge := startPairedWebsiteFixture(t, ctx, bin, dir, "site-acme", "--profile", site)
+	edge := startPairedWebsiteFixture(t, ctx, bin, dir, startArgs...)
 	defer func() { edge.stop() }()
 	wait(7*time.Second, func() bool { return probe() == oldPair })
 	for _, i := range []int{0, 1} {
@@ -252,6 +306,15 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode string) {
 			t.Fatalf("crossed SNI and authority were not rejected: %v", err)
 		}
 		_ = r.Body.Close()
+		if shared {
+			req.Host = hosts[2]
+			r, err = c.Do(req)
+			if err != nil || r.StatusCode != http.StatusMisdirectedRequest {
+				t.Fatalf("crossed SNI to independent same-listener route: %v", err)
+			}
+			_ = r.Body.Close()
+			continue
+		}
 		r, err = c.Get(roots[i] + "/api/session")
 		if err != nil || r.StatusCode != http.StatusNotFound {
 			t.Fatalf("website edge allowed management route: %v", err)
@@ -271,7 +334,7 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode string) {
 		r.Body.Close()
 		t.Fatal("wildcard opened an unconfigured website")
 	}
-	if count[0].Load() == 0 || count[1].Load() == 0 || !unrelated() {
+	if count[0].Load() == 0 || count[1].Load() == 0 || !unrelated() || shared && count[2].Load() == 0 {
 		t.Fatal("one of the routes or unrelated process was not running")
 	}
 	counts := func() (int, int) { f.mu.Lock(); defer f.mu.Unlock(); return f.orders, f.posts }
@@ -321,11 +384,11 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode string) {
 		t.Fatal("expected only issuance plus one due order")
 	}
 	edge.stop()
-	edge = startPairedWebsiteFixture(t, ctx, bin, dir, "site-acme", "--profile", site)
+	edge = startPairedWebsiteFixture(t, ctx, bin, dir, startArgs...)
 	wait(7*time.Second, func() bool { return probe() == final })
 	time.Sleep(250 * time.Millisecond)
 	if orders, posts := counts(); orders != wantOrderCount || posts != wantPosts || !unrelated() {
 		t.Fatal("restart replayed ACME or affected another listener")
 	}
-	t.Logf("paired native website qualification: %s; both route bytes, shared certificate and unrelated endpoint verified", mode)
+	t.Logf("paired native website qualification: %s; both route bytes, shared certificate and unrelated endpoint verified (shared listener: %t)", mode, shared)
 }

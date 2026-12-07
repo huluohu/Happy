@@ -9,8 +9,10 @@ import (
 	"errors"
 	"log"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,8 @@ type nativeSharedACMESite struct {
 	Renewal  string `json:"renewalPolicy,omitempty"`
 	HTTP01   string `json:"http01,omitempty"`
 	Mapping  string `json:"mappingDirectory,omitempty"`
+	DNS01    string `json:"dns01RenewalPolicy,omitempty"`
+	Share    string `json:"sharesTLSWith,omitempty"`
 }
 type nativeSharedSite struct {
 	config nativeSharedACMESite
@@ -33,15 +37,19 @@ type nativeSharedSite struct {
 	renew  *NativeAutoACMERenewal
 }
 type nativeSharedTLS struct {
-	listen, path string
-	digest       [32]byte
-	ctx          context.Context
-	cancel       context.CancelFunc
-	sites        map[string]*nativeSharedSite
-	workers      sync.WaitGroup
-	rules        map[string][32]byte
-	certs        map[string]bool
-	revision     uint64
+	listen, path        string
+	digest              [32]byte
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	sites               map[string]*nativeSharedSite
+	workers             sync.WaitGroup
+	rules               map[string][32]byte
+	certs               map[string]bool
+	revision            uint64
+	paired              *OwnedDNS01Renewal
+	pairRoot            *os.Root
+	pairApex, pairChild string
+	pairTLS             *tls.Config
 }
 
 func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte, error) {
@@ -58,11 +66,12 @@ func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte,
 	}
 	raw, e := readLocalPrivateInput(path, 16<<10)
 	defer clear(raw)
-	if e != nil || strictObject(raw, map[string]bool{"version": true, "listen": true, "sites": true}, &input) != nil || input.Version != 1 ||
-		!validNativeAutoRenewalBind(input.Listen) || len(input.Sites) != 2 {
+	if e != nil || strictObject(raw, map[string]bool{"version": true, "listen": true, "sites": true}, &input) != nil || (input.Version != 1 && input.Version != 2) ||
+		!validNativeAutoRenewalBind(input.Listen) || len(input.Sites) != input.Version+1 {
 		return bad()
 	}
-	sites := make([]nativeSharedACMESite, 0, 2)
+	sites := make([]nativeSharedACMESite, 0, len(input.Sites))
+	var apex, child nativeSharedACMESite
 	names := map[string]bool{}
 	files := map[string]bool{path: true}
 	_, port, _ := net.SplitHostPort(input.Listen)
@@ -70,8 +79,13 @@ func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte,
 	renewals := 0
 	for _, item := range input.Sites {
 		var v nativeSharedACMESite
-		if strictObject(item, map[string]bool{"host": true, "leafSHA256": true, "tlsInput": true, "renewalPolicy": true, "http01": true, "mappingDirectory": true}, &v) != nil ||
-			!frontendHex(v.Leaf, 32) || !abs(v.TLSInput) || files[v.TLSInput] || names[v.Host] {
+		keys := map[string]bool{"host": true, "leafSHA256": true, "tlsInput": true}
+		if input.Version == 1 {
+			keys["renewalPolicy"], keys["http01"], keys["mappingDirectory"] = true, true, true
+		} else {
+			keys["dns01RenewalPolicy"], keys["sharesTLSWith"] = true, true
+		}
+		if strictObject(item, keys, &v) != nil || !frontendHex(v.Leaf, 32) || names[v.Host] {
 			return bad()
 		}
 		u, e := managementorigin.ParsePinnedDNSProvider("https://" + net.JoinHostPort(v.Host, port))
@@ -79,7 +93,24 @@ func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte,
 			return bad()
 		}
 		names[v.Host] = true
-		files[v.TLSInput] = true
+		if v.Share != "" {
+			if v.TLSInput != "" || v.DNS01 != "" || child.Host != "" {
+				return bad()
+			}
+			child = v
+		} else {
+			if !abs(v.TLSInput) || files[v.TLSInput] {
+				return bad()
+			}
+			files[v.TLSInput] = true
+		}
+		if v.DNS01 != "" {
+			if !abs(v.DNS01) || files[v.DNS01] || apex.Host != "" {
+				return bad()
+			}
+			files[v.DNS01] = true
+			apex = v
+		}
 		if v.Renewal != "" {
 			if !abs(v.Renewal) || files[v.Renewal] || !validNativeAutoRenewalBind(v.HTTP01) || v.HTTP01 == input.Listen {
 				return bad()
@@ -94,8 +125,21 @@ func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte,
 		}
 		sites = append(sites, v)
 	}
-	if renewals != 1 {
+	if input.Version == 1 && renewals != 1 {
 		return bad()
+	}
+	if input.Version == 2 {
+		label, direct := strings.CutSuffix(child.Host, "."+apex.Host)
+		if !strings.HasSuffix(apex.Host, ".test") || !direct || label == "" || strings.Contains(label, ".") ||
+			child.Share != apex.Host || child.Leaf != apex.Leaf {
+			return bad()
+		}
+		for _, v := range sites {
+			if v.Host != apex.Host && v.Host != child.Host &&
+				(!strings.HasSuffix(v.Host, ".test") || strings.HasSuffix(v.Host, "."+apex.Host) || v.Leaf == apex.Leaf) {
+				return bad()
+			}
+		}
 	}
 	return input.Listen, sites, sha256.Sum256(raw), nil
 }
@@ -103,9 +147,15 @@ func (n *nativeSharedTLS) close() {
 	n.cancel()
 	n.workers.Wait()
 	for _, site := range n.sites {
-		if site.tls != nil {
+		if site.tls != nil && site.config.Share == "" {
 			site.tls.Close()
 		}
+	}
+	if n.paired != nil {
+		n.paired.Close()
+	}
+	if n.pairRoot != nil {
+		_ = n.pairRoot.Close()
 	}
 }
 func (n *nativeSharedTLS) activeHost(host string, now time.Time) bool {
@@ -124,6 +174,9 @@ func (n *nativeSharedTLS) activeHost(host string, now time.Time) bool {
 func (n *nativeSharedTLS) certificate(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if !n.activeHost(h.ServerName, time.Now()) {
 		return nil, fail("frontend_acme_host_unavailable")
+	}
+	if n.pairTLS != nil && (h.ServerName == n.pairApex || h.ServerName == n.pairChild) {
+		return n.pairTLS.GetCertificate(h)
 	}
 	return n.sites[h.ServerName].tls.TLSConfig().GetCertificate(h)
 }
@@ -145,8 +198,8 @@ func (n *nativeSharedTLS) pinnedRules(g *Gateway) bool {
 }
 
 // ConfigureNativeFrontendACME explicitly re-admits opted-in key custody for
-// two exact previously approved HTTPS routes. The normal proxy owns routing;
-// the native controller may replace only its one approved site's signer.
+// previously approved HTTPS routes. The normal proxy owns routing; a
+// renewal can replace only the signer shared by its explicitly enrolled names.
 func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path string) (err error) {
 	if parent == nil || parent.Err() != nil {
 		return fail("frontend_acme_profile_invalid")
@@ -167,7 +220,7 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 		return fail("frontend_acme_profile_invalid")
 	}
 	for _, site := range sites {
-		if !outside(site.TLSInput) || (site.Renewal != "" && !outside(site.Renewal)) {
+		if (site.TLSInput != "" && !outside(site.TLSInput)) || (site.Renewal != "" && !outside(site.Renewal)) || (site.DNS01 != "" && !outside(site.DNS01)) {
 			return fail("frontend_acme_profile_invalid")
 		}
 	}
@@ -200,6 +253,9 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 	_, port, _ := net.SplitHostPort(address)
 	for _, v := range sites {
 		n.sites[v.Host] = &nativeSharedSite{config: v}
+		if v.Share != "" {
+			n.pairChild, n.pairApex = v.Host, v.Share
+		}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -208,11 +264,13 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 		return fail("frontend_acme_admission_denied")
 	}
 	rows := g.frontendPoliciesLocked(address)
-	if len(rows) != len(sites) {
+	if len(rows) != 2 {
 		return fail("frontend_acme_admission_denied")
 	}
+	approved := map[string]bool{}
 	for _, r := range rows {
-		if len(r.Hosts) != 1 || !r.Enabled || r.Locked || r.Pending || len(r.HTTPHosts) != 0 || len(r.RedirectHosts) != 0 {
+		pair := n.pairApex != "" && len(r.Hosts) == 2 && slices.Contains(r.Hosts, n.pairApex) && slices.Contains(r.Hosts, n.pairChild)
+		if (!pair && len(r.Hosts) != 1) || !r.Enabled || r.Locked || r.Pending || len(r.HTTPHosts) != 0 || len(r.RedirectHosts) != 0 {
 			return fail("frontend_acme_admission_denied")
 		}
 		confirmed := false
@@ -225,23 +283,30 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 		if !confirmed {
 			return fail("frontend_acme_admission_denied")
 		}
-		s := n.sites[r.Hosts[0]]
 		certificate, e := g.frontendCertificateLocked(r.Certificate)
-		if s == nil || e != nil || certificate.CertificateSHA256 != r.CertificateSHA256 || r.LeafSHA256 != s.config.Leaf || n.certs[r.Certificate] ||
+		if e != nil || certificate.CertificateSHA256 != r.CertificateSHA256 || n.certs[r.Certificate] ||
 			(n.revision != 0 && n.revision != r.Revision) {
 			return fail("frontend_acme_admission_denied")
+		}
+		for _, host := range r.Hosts {
+			s := n.sites[host]
+			if approved[host] || s == nil || r.LeafSHA256 != s.config.Leaf || pair != (n.pairApex != "" && (host == n.pairApex || host == n.pairChild)) {
+				return fail("frontend_acme_admission_denied")
+			}
+			approved[host] = true
 		}
 		n.certs[r.Certificate] = true
 		n.revision = r.Revision
 	}
 	hosts := map[string]bool{}
+	targets := map[string]bool{}
 	for _, s := range g.state.Services {
 		if s.Listen != address {
 			continue
 		}
 		host, routePort, e := net.SplitHostPort(s.HTTPHost)
 		if e != nil || s.Kind != "http" || !s.Enabled || s.FrontendProtocol != "https" || s.HTTPPlaintext != nil || s.Network != nil || s.BackendPool != nil || s.BackendDNS != nil || s.WebSocket ||
-			!validNativeAutoRenewalBind(s.Target) || s.Target == "127.0.0.1:"+strconv.Itoa(g.managementPort) || routePort != port || n.sites[host] == nil || hosts[host] {
+			!validNativeAutoRenewalBind(s.Target) || s.Target == "127.0.0.1:"+strconv.Itoa(g.managementPort) || routePort != port || n.sites[host] == nil || hosts[host] || (n.pairApex != "" && (s.Target == address || targets[s.Target])) {
 			return fail("frontend_acme_admission_denied")
 		}
 		for _, site := range n.sites {
@@ -249,7 +314,7 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 				return fail("frontend_acme_admission_denied")
 			}
 		}
-		hosts[host] = true
+		hosts[host], targets[s.Target] = true, true
 		data, marshalErr := json.Marshal(s)
 		if marshalErr != nil {
 			return fail("frontend_acme_admission_denied")
@@ -261,7 +326,16 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 	}
 	startup, done := context.WithTimeout(ctx, 5*time.Second)
 	defer done()
+	if n.pairApex != "" {
+		v := n.sites[n.pairApex].config
+		if e := n.loadPair(startup, v, port, targets, "127.0.0.1:"+strconv.Itoa(g.managementPort)); e != nil {
+			return e
+		}
+	}
 	for _, v := range sites {
+		if v.DNS01 != "" || v.Share != "" {
+			continue
+		}
 		native := n.sites[v.Host]
 		origin := "https://" + net.JoinHostPort(v.Host, port)
 		if v.Renewal == "" {
@@ -301,24 +375,37 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 		g.nativeSharedTLS = nil
 		return e
 	}
-	n.workers.Add(1)
-	go func() {
-		defer n.workers.Done()
-		timer := time.NewTicker(500 * time.Millisecond)
-		defer timer.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-timer.C:
-				_, _, hash, e := readNativeSharedTLS(path)
-				if e != nil || hash != n.digest {
-					cancel()
+	if n.paired != nil {
+		n.workers.Add(1)
+		go func() {
+			defer n.workers.Done()
+			changed, runErr := n.paired.Run(ctx, n.sites[n.pairApex].tls)
+			if runErr != nil && ctx.Err() == nil {
+				log.Print("Frontend DNS-01 renewal stopped without confirmed activation; no automatic retry.")
+			} else if changed {
+				log.Print("Frontend DNS-01 certificate activated for both approved hosts.")
+			}
+		}()
+	} else {
+		n.workers.Add(1)
+		go func() {
+			defer n.workers.Done()
+			timer := time.NewTicker(500 * time.Millisecond)
+			defer timer.Stop()
+			for {
+				select {
+				case <-ctx.Done():
 					return
+				case <-timer.C:
+					_, _, hash, e := readNativeSharedTLS(path)
+					if e != nil || hash != n.digest {
+						cancel()
+						return
+					}
 				}
 			}
-		}
-	}()
+		}()
+	}
 	for _, site := range n.sites {
 		if site.renew == nil && site.config.Mapping == "" {
 			continue
@@ -347,6 +434,66 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 			}
 		}(site)
 	}
+	return nil
+}
+
+// A replaced enrollment can no longer authorize an ACME write, but does
+// not erase already approved routing or the last valid in-memory signer.
+func (n *nativeSharedTLS) loadPair(ctx context.Context, v nativeSharedACMESite, port string, targets map[string]bool, management string) error {
+	bad := fail("frontend_acme_approval_invalid")
+	dir := filepath.Dir(n.path)
+	root, err := openLocalPrivateInputRoot(dir)
+	if err != nil {
+		return bad
+	}
+	n.pairRoot = root
+	dirInfo, err := root.Stat(".")
+	if err != nil {
+		return bad
+	}
+	raw, pin, err := readOwnedDNS01Pinned(root, filepath.Base(n.path), 16<<10)
+	clear(raw)
+	if err != nil || pin.hash != n.digest {
+		return bad
+	}
+	origin := "https://" + net.JoinHostPort(n.pairApex, port)
+	a, err := PinOwnedDNS01Renewal(v.DNS01, origin, v.TLSInput)
+	if err != nil {
+		return bad
+	}
+	n.paired = a
+	isRoute := func(addr string) bool { return addr == n.listen || addr == management || targets[addr] }
+	if !slices.Equal(a.intent.Names, []string{"*." + n.pairApex, n.pairApex}) ||
+		a.intent.PreviousFingerprint != v.Leaf || isRoute(a.intent.Address) || isRoute(a.dnsAddress) ||
+		filepath.Join(a.dir, a.profile.file) == n.path ||
+		(filepath.Dir(n.path) == a.dir && ownedDNS01RenewalJournalName(filepath.Base(n.path))) {
+		return bad
+	}
+	for _, s := range n.sites {
+		if s.config.TLSInput != "" && (s.config.TLSInput == filepath.Join(a.dir, a.profile.file) ||
+			filepath.Dir(s.config.TLSInput) == a.dir && ownedDNS01RenewalJournalName(filepath.Base(s.config.TLSInput))) {
+			return bad
+		}
+	}
+	a.siteAuthority = func() bool {
+		if n.ctx.Err() != nil {
+			return false
+		}
+		now, e := os.Lstat(dir)
+		if e != nil || !os.SameFile(dirInfo, now) {
+			return false
+		}
+		data, current, e := readOwnedDNS01Pinned(root, pin.file, pin.size)
+		clear(data)
+		return e == nil && os.SameFile(current.info, pin.info) && current.hash == pin.hash
+	}
+	m, err := a.Load(ctx)
+	if err != nil || !pairedWebsiteLeafOK(m, a.options.IssuerRoots, n.pairApex, n.pairChild) {
+		m.Close()
+		return fail("frontend_acme_material_invalid")
+	}
+	n.sites[n.pairApex].tls, n.sites[n.pairChild].tls = m, m
+	n.pairTLS = pairedWebsiteTLSConfig(m, n.pairApex, n.pairChild)
 	return nil
 }
 
