@@ -15,22 +15,54 @@ type LocalFolderEnrollmentPlan struct {
 	ID        string    `json:"id"`
 	Operation string    `json:"operation"`
 	Expires   time.Time `json:"expires"`
+	MediaRoot string    `json:"mediaRoot,omitempty"`
 }
 
 // EnrollOwnedFolders is offline-only. OpenLocalIdentity holds the same state
 // lock as the normal service. No server, handler or remote client can call
 // this path, and the existing root/flat catalog are never rewritten.
 func (c *LocalIdentity) EnrollOwnedFolders(ctx context.Context, ownerInput string, confirm func(LocalFolderEnrollmentPlan) bool) error {
+	return c.enrollOwnedFolders(ctx, ownerInput, "", confirm)
+}
+
+// EnrollOwnedFoldersOnMount never changes an already enrolled library or
+// migrates bytes. It only initializes a new library on an existing mount.
+func (c *LocalIdentity) EnrollOwnedFoldersOnMount(ctx context.Context, ownerInput, mediaRoot string, confirm func(LocalFolderEnrollmentPlan) bool) error {
+	if mediaRoot == "" {
+		return fail("folders_media_mount_unavailable")
+	}
+	return c.enrollOwnedFolders(ctx, ownerInput, mediaRoot, confirm)
+}
+
+func (c *LocalIdentity) enrollOwnedFolders(ctx context.Context, ownerInput, mediaRoot string, confirm func(LocalFolderEnrollmentPlan) bool) error {
 	if c == nil || c.localIdentityData == nil || confirm == nil || ctx.Err() != nil {
 		return fail("folders_enrollment_cancelled")
 	}
 	g := c.g
+	var approvedMount os.FileInfo
+	if mediaRoot != "" {
+		var e error
+		approvedMount, e = checkMountedFolderRoot(c.directory, mediaRoot)
+		if e != nil {
+			return e
+		}
+	}
 	check := func() error {
 		if e := c.checkLocked(); e != nil {
 			return e
 		}
 		if c.pending != nil || string(c.marker) != identityMarker || g.state.Identity == nil || g.state.WriteBlocked {
 			return fail("folders_enrollment_unavailable")
+		}
+		if approvedMount != nil {
+			actual, e := checkMountedFolderRoot(c.directory, mediaRoot)
+			if e != nil || !os.SameFile(approvedMount, actual) {
+				return fail("folders_media_mount_unavailable")
+			}
+			// Never adopt an existing volume without its matching registration.
+			if _, e := os.Lstat(filepath.Join(mediaRoot, privateFileRootName)); !os.IsNotExist(e) {
+				return fail("folders_enrollment_existing_or_incomplete")
+			}
 		}
 		for _, name := range []string{ownedFolderRegistrationName, ownedFolderRootName} {
 			if _, e := c.root.Lstat(name); !os.IsNotExist(e) {
@@ -68,8 +100,8 @@ func (c *LocalIdentity) EnrollOwnedFolders(ctx context.Context, ownerInput strin
 	if err != nil || p.Role != "owner" || p.Scoped || p.IdentityEpoch == "" {
 		return fail("folders_owner_required")
 	}
-	b := fb.FolderBinding{Store: "fs-" + NewID()[:32], Owner: p.Actor, Epoch: p.IdentityEpoch}
-	seed, err := fb.InitialFolderMedia(b)
+	b := ownedFolderRegistration{FolderBinding: fb.FolderBinding{Store: "fs-" + NewID()[:32], Owner: p.Actor, Epoch: p.IdentityEpoch}, MediaRoot: mediaRoot}
+	seed, err := fb.InitialFolderMedia(b.FolderBinding)
 	if err != nil {
 		return fail("folders_enrollment_unavailable")
 	}
@@ -79,7 +111,7 @@ func (c *LocalIdentity) EnrollOwnedFolders(ctx context.Context, ownerInput strin
 		return fail("folders_enrollment_unavailable")
 	}
 	defer clear(manifest)
-	plan := LocalFolderEnrollmentPlan{ID: NewID(), Operation: "files.folders.enroll", Expires: minTime(g.now().Add(90*time.Second), c.expires)}
+	plan := LocalFolderEnrollmentPlan{ID: NewID(), Operation: "files.folders.enroll", Expires: minTime(g.now().Add(90*time.Second), c.expires), MediaRoot: mediaRoot}
 	if ctx.Err() != nil || !confirm(plan) || ctx.Err() != nil {
 		return fail("folders_enrollment_cancelled")
 	}
@@ -96,7 +128,7 @@ func (c *LocalIdentity) EnrollOwnedFolders(ctx context.Context, ownerInput strin
 	if err != nil {
 		return err
 	}
-	return c.publishNewFolderVolume(ctx, b, seed, manifest)
+	return c.publishNewFolderVolume(ctx, b, seed, manifest, approvedMount)
 }
 
 func minTime(a, b time.Time) time.Time {
@@ -106,19 +138,29 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
-func (c *LocalIdentity) publishNewFolderVolume(ctx context.Context, b fb.FolderBinding, seed, manifest []byte) error {
+func (c *LocalIdentity) publishNewFolderVolume(ctx context.Context, b ownedFolderRegistration, seed, manifest []byte, approvedMount os.FileInfo) error {
 	uncertain := func() error { return fail("folders_enrollment_incomplete") }
 	if ctx.Err() != nil {
 		return fail("folders_enrollment_cancelled")
 	}
-	if err := c.root.Mkdir(ownedFolderRootName, 0700); err != nil {
+	if approvedMount == nil {
+		if err := c.root.Mkdir(ownedFolderRootName, 0700); err != nil {
+			return uncertain()
+		}
+		if err := c.syncDirectory(); err != nil {
+			return uncertain()
+		}
+	} else {
+		matched, e := checkMountedFolderRoot(c.directory, b.MediaRoot)
+		if e != nil || !os.SameFile(approvedMount, matched) {
+			return uncertain()
+		}
+	}
+	p, err := b.mediaPath(c.directory)
+	if err != nil {
 		return uncertain()
 	}
-	if err := c.syncDirectory(); err != nil {
-		return uncertain()
-	}
-	p := filepath.Join(c.directory, ownedFolderRootName, privateFileRootName)
-	media, err := CreatePrivateFileStorage(p)
+	media, err := createPrivateFileStorage(p, approvedMount)
 	if err != nil {
 		return uncertain()
 	}
@@ -136,13 +178,19 @@ func (c *LocalIdentity) publishNewFolderVolume(ctx context.Context, b fb.FolderB
 		_ = reopened.Close()
 		return uncertain()
 	}
-	store, err := fb.OpenFolderMedia(reopened, b)
+	store, err := fb.OpenFolderMedia(reopened, b.FolderBinding)
 	if err != nil {
 		_ = reopened.Close()
 		return uncertain()
 	}
 	if err := store.Close(); err != nil || ctx.Err() != nil {
 		return uncertain()
+	}
+	if approvedMount != nil {
+		matched, e := checkMountedFolderRoot(c.directory, b.MediaRoot)
+		if e != nil || !os.SameFile(approvedMount, matched) {
+			return uncertain()
+		}
 	}
 	if err := c.publishFolderRegistration(manifest); err != nil {
 		return uncertain()

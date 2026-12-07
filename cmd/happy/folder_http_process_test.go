@@ -43,7 +43,12 @@ func TestNativeEnrolledFoldersHTTPRestart(t *testing.T) {
 	})
 }
 
-func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.T, string, string)) {
+type folderRestartStorageFixture struct {
+	path   string
+	change func(*testing.T, string)
+}
+
+func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.T, string, string), fixture ...folderRestartStorageFixture) {
 	dir := filepath.Join(t.TempDir(), "private-state")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -411,6 +416,30 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 	checkFlat(first, old1, firstBytes)
 	checkFlat(first, old2, secondBytes)
 	stop()
+	if len(fixture) > 0 {
+		f := fixture[0]
+		for _, mode := range []string{"absent", "replacement", "readonly"} {
+			f.change(t, mode)
+			isolated, stopIsolated := start()
+			login(isolated)
+			var problem struct{ Code string }
+			decode(call(isolated, "GET", list+"root", nil, 503), &problem)
+			if problem.Code != "files_storage_unavailable" {
+				t.Fatalf("storage %s: %+v", mode, problem)
+			}
+			stopIsolated()
+			if mode != "readonly" {
+				p := filepath.Join(f.path, "private-files-v1")
+				if _, err := os.Lstat(p); !os.IsNotExist(err) {
+					t.Fatalf("storage %s created or adopted a substitute: %v", mode, err)
+				}
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "private-folders-v1")); !os.IsNotExist(err) {
+				t.Fatalf("storage %s fell back to the application volume: %v", mode, err)
+			}
+		}
+		f.change(t, "original")
+	}
 	next, stopNext := start()
 	call(first, "GET", list+"root", nil, 401)
 	login(next)

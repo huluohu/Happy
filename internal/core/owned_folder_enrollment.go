@@ -12,6 +12,33 @@ import (
 const ownedFolderRegistrationName = "file-folders-enrolled-v1.json"
 const ownedFolderRootName = "private-folders-v1"
 
+// The old format omits MediaRoot. That encoding and its previous paths
+// remain valid even when a separate mount is newly attached.
+type ownedFolderRegistration struct {
+	fb.FolderBinding
+	MediaRoot string `json:"mediaRoot,omitempty"`
+}
+
+func decodeOwnedFolderRegistration(raw []byte) (ownedFolderRegistration, bool) {
+	var b ownedFolderRegistration
+	if json.Unmarshal(raw, &b) != nil || b.Store == "" || b.Owner == "" || b.Epoch == "" {
+		return b, false
+	}
+	canonical, err := json.Marshal(b)
+	return b, err == nil && bytes.Equal(raw, canonical)
+}
+
+func (b ownedFolderRegistration) mediaPath(stateDir string) (string, error) {
+	parent := filepath.Join(stateDir, ownedFolderRootName)
+	if b.MediaRoot != "" {
+		if _, err := checkMountedFolderRoot(stateDir, b.MediaRoot); err != nil {
+			return "", err
+		}
+		parent = b.MediaRoot
+	}
+	return filepath.Join(parent, privateFileRootName), nil
+}
+
 // WithEnrolledFolderMedia is the ordinary single-flight entry point. Native
 // file handles stay exclusive across open, action and close; a request cannot
 // carry the medium outside the callback.
@@ -70,21 +97,21 @@ func (g *Gateway) openEnrolledFolderMedia(parent context.Context, p Principal) (
 		return bad()
 	}
 	defer clear(raw)
-	var b fb.FolderBinding
-	if json.Unmarshal(raw, &b) != nil {
-		return bad()
-	}
-	canonical, err := json.Marshal(b)
-	if err != nil || !bytes.Equal(raw, canonical) || b.Owner != a.OwnerID() || b.Epoch != a.IdentityEpoch() {
+	b, valid := decodeOwnedFolderRegistration(raw)
+	if !valid || b.Owner != a.OwnerID() || b.Epoch != a.IdentityEpoch() {
 		return bad()
 	}
 	a.registration = manifest
 	a.binding = b
-	native, err := OpenPrivateFileStorage(filepath.Join(directory, ownedFolderRootName, privateFileRootName))
+	mediaPath, err := b.mediaPath(directory)
 	if err != nil {
 		return bad()
 	}
-	volume, err := fb.OpenFolderMediaContext(ctx, native, b)
+	native, err := OpenPrivateFileStorage(mediaPath)
+	if err != nil {
+		return bad()
+	}
+	volume, err := fb.OpenFolderMediaContext(ctx, native, b.FolderBinding)
 	if err != nil {
 		_ = native.Close()
 		return bad()
@@ -103,7 +130,7 @@ type enrolledFolderAccess struct {
 	version      uint64
 	session      string
 	registration string
-	binding      fb.FolderBinding
+	binding      ownedFolderRegistration
 	ctx          context.Context
 	cancel       context.CancelFunc
 }
@@ -130,7 +157,11 @@ func (a *enrolledFolderAccess) sameRegistration() bool {
 	}
 	defer clear(raw)
 	expected, err := json.Marshal(a.binding)
-	return err == nil && bytes.Equal(raw, expected)
+	if err != nil || !bytes.Equal(raw, expected) {
+		return false
+	}
+	_, err = a.binding.mediaPath(filepath.Dir(a.registration))
+	return err == nil
 }
 
 func (a *enrolledFolderAccess) Check() error {

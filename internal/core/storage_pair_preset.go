@@ -217,12 +217,8 @@ func (g *Gateway) readStoragePresetRecord(ctx context.Context, p Principal, file
 	if raw == nil {
 		return baiduPairPresetRecord{}, nil
 	}
-	var b fb.FolderBinding
-	if json.Unmarshal(raw, &b) != nil {
-		return baiduPairPresetRecord{}, bad()
-	}
-	expected, e := json.Marshal(b)
-	if e != nil || !bytes.Equal(raw, expected) || b.Owner != p.Actor || b.Epoch != p.IdentityEpoch || b.Store == "" {
+	b, valid := decodeOwnedFolderRegistration(raw)
+	if !valid || b.Owner != p.Actor || b.Epoch != p.IdentityEpoch {
 		return baiduPairPresetRecord{}, bad()
 	}
 	saved, e := loadStoragePreset(root, file, provider, b.Owner, b.Epoch, b.Store)

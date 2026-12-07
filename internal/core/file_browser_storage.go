@@ -45,6 +45,10 @@ var _ filebrowser.Storage = (*privateFileStorage)(nil)
 // CreatePrivateFileStorage exclusively creates and syncs a directory, not an
 // image. Only the returned handle has a one-attempt absent-index capability.
 func CreatePrivateFileStorage(path string) (filebrowser.Storage, error) {
+	return createPrivateFileStorage(path, nil)
+}
+
+func createPrivateFileStorage(path string, expectedParent os.FileInfo) (filebrowser.Storage, error) {
 	p, e := privateFilePath(path)
 	if e != nil {
 		return nil, e
@@ -56,6 +60,9 @@ func CreatePrivateFileStorage(path string) (filebrowser.Storage, error) {
 	before, e := os.Lstat(parentPath)
 	if e != nil {
 		return nil, e
+	}
+	if expectedParent != nil && !os.SameFile(expectedParent, before) {
+		return nil, privateFileError()
 	}
 	parent, e := siteRoot(parentPath)
 	if e != nil {

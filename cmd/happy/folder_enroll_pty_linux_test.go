@@ -150,50 +150,57 @@ func initFolderCommandFixture(t *testing.T, dir string) {
 
 func TestNativeFolderEnrollmentThenHTTPS(t *testing.T) {
 	testNativeEnrolledFoldersHTTPRestart(t, func(t *testing.T, dir, input string) {
-		t.Helper()
-		m, slave := acmePTY(t)
-		ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
-		defer cancel()
-		args := []string{"folders-enroll", "--data=" + dir, "--owner-input=" + input}
-		cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestRcloneCLIHelperProcess$", "--"}, args...)...)
-		cmd.Env = append(os.Environ(), "HAPPY_TEST_RCLONE_CLI=1")
-		if native := os.Getenv("HAPPY_FOLDER_WITNESS_BINARY"); native != "" {
-			cmd = exec.CommandContext(ctx, native, args...)
-		}
-		cmd.Stdin = slave
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, e := cmd.StdoutPipe()
-		if e != nil {
-			t.Fatal(e)
-		}
-		if e = cmd.Start(); e != nil {
-			t.Fatal(e)
-		}
-		defer func() {
-			if cmd.ProcessState == nil {
-				cancel()
-				_ = cmd.Wait()
-			}
-		}()
-		dec := json.NewDecoder(out)
-		var review struct {
-			Plan core.LocalFolderEnrollmentPlan
-		}
-		if e = dec.Decode(&review); e != nil || review.Plan.ID == "" {
-			t.Fatalf("review: %+v %v", review, e)
-		}
-		if _, e = io.WriteString(m, review.Plan.ID+"\n"); e != nil {
-			t.Fatal(e)
-		}
-		var result struct{ Status string }
-		if e = dec.Decode(&result); e != nil || result.Status != "enrolled" {
-			t.Fatalf("result: %+v %v", result, e)
-		}
-		if e = cmd.Wait(); e != nil {
-			t.Fatalf("enrollment exit: %v %s", e, stderr.String())
-		}
-		t.Log("controlling-terminal enrollment completed before the normal HTTPS process")
+		confirmFolderEnrollmentPTY(t, dir, input, "")
 	})
+}
+
+func confirmFolderEnrollmentPTY(t *testing.T, dir, input, mediaRoot string) {
+	t.Helper()
+	m, slave := acmePTY(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	args := []string{"folders-enroll", "--data=" + dir, "--owner-input=" + input}
+	if mediaRoot != "" {
+		args = append(args, "--media-root="+mediaRoot)
+	}
+	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestRcloneCLIHelperProcess$", "--"}, args...)...)
+	cmd.Env = append(os.Environ(), "HAPPY_TEST_RCLONE_CLI=1")
+	if native := os.Getenv("HAPPY_FOLDER_WITNESS_BINARY"); native != "" {
+		cmd = exec.CommandContext(ctx, native, args...)
+	}
+	cmd.Stdin = slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, e := cmd.StdoutPipe()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = cmd.Start(); e != nil {
+		t.Fatal(e)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			_ = cmd.Wait()
+		}
+	}()
+	dec := json.NewDecoder(out)
+	var review struct {
+		Plan core.LocalFolderEnrollmentPlan
+	}
+	if e = dec.Decode(&review); e != nil || review.Plan.ID == "" || review.Plan.MediaRoot != mediaRoot {
+		t.Fatalf("review: %+v %v", review, e)
+	}
+	if _, e = io.WriteString(m, review.Plan.ID+"\n"); e != nil {
+		t.Fatal(e)
+	}
+	var result struct{ Status string }
+	if e = dec.Decode(&result); e != nil || result.Status != "enrolled" {
+		t.Fatalf("result: %+v %v", result, e)
+	}
+	if e = cmd.Wait(); e != nil {
+		t.Fatalf("enrollment exit: %v %s", e, stderr.String())
+	}
+	t.Log("controlling-terminal enrollment completed before the normal HTTPS process")
 }

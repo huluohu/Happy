@@ -18,11 +18,13 @@ const folderEnrollCommand = "folders-enroll"
 func runFolderEnroll(ctx context.Context, argv []string, output io.Writer) error {
 	f := flag.NewFlagSet(folderEnrollCommand, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	var data, input localAIPathFlag
+	var data, input, mediaRoot localAIPathFlag
 	f.Var(&data, "data", "existing absolute private state directory")
 	f.Var(&input, "owner-input", "private owner credential JSON path")
+	f.Var(&mediaRoot, "media-root", "optional existing owner-private mounted directory for the new folder library")
 	if f.Parse(argv) != nil || f.NArg() != 0 || data.count != 1 || input.count != 1 ||
-		!filepath.IsAbs(data.value) || !filepath.IsAbs(input.value) || ctx.Err() != nil {
+		!filepath.IsAbs(data.value) || !filepath.IsAbs(input.value) || mediaRoot.count > 1 ||
+		(mediaRoot.count == 1 && !filepath.IsAbs(mediaRoot.value)) || ctx.Err() != nil {
 		return errors.New("folders_enrollment_usage")
 	}
 	terminal, err := openLocalTerminal()
@@ -40,7 +42,7 @@ func runFolderEnroll(ctx context.Context, argv []string, output io.Writer) error
 	}
 	defer c.Close()
 	enc := json.NewEncoder(output)
-	err = c.EnrollOwnedFolders(ctx, input.value, func(plan core.LocalFolderEnrollmentPlan) bool {
+	confirm := func(plan core.LocalFolderEnrollmentPlan) bool {
 		review := struct {
 			Plan   core.LocalFolderEnrollmentPlan `json:"plan"`
 			Notice string                         `json:"notice"`
@@ -52,7 +54,12 @@ func runFolderEnroll(ctx context.Context, argv []string, output io.Writer) error
 			return false
 		}
 		return readLocalTerminalID(ctx, terminal, plan.ID, plan.Expires)
-	})
+	}
+	if mediaRoot.count == 1 {
+		err = c.EnrollOwnedFoldersOnMount(ctx, input.value, mediaRoot.value, confirm)
+	} else {
+		err = c.EnrollOwnedFolders(ctx, input.value, confirm)
+	}
 	if err != nil {
 		return err
 	}
