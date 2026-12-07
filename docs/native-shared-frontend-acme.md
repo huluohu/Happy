@@ -4,24 +4,24 @@ Happy 可在原生 Linux 上，让一个已经设置为 HTTPS 的普通反代监
 
 1. 在原有管理界面确认两个站点规则、同一个监听端口、各自证书，以及两个证书实际叶证书 DER 的 SHA-256。两条规则需已独立启用，不能有通配域名、HTTP 明文放行或自动跳转。使用同一源文件及已有授权的私钥和证书，不要把密钥放在 Happy 常规状态备份里。
 2. 启动前准备该站已有签发/续签审批谱系（原生单窗口 v2）。指定确切的旧证书指纹；未明确准许的站只启用当时已批准的原证书，不触发它的 ACME。
-3. 配置属主独占的绝对路径文件，权限 0600、直接父目录 0700。启动时在原 Happy 命令末尾添加 `--frontend-acme-profile=/private/shared-front.json`。以下仅为格式示例，不可用作生产配置。
+3. 配置属主独占的绝对路径文件，权限 0600、直接父目录 0700。启动时在原 Happy 命令末尾添加 `--frontend-acme-profile="$HAPPY_FRONTEND_PROFILE"`。先把 `HAPPY_FRONTEND_PROFILE` 设为本机配置文件的绝对路径。下面的大写值都是占位符，须用你已核对的配置替换。
 
 ```json
 {
   "version": 1,
-  "listen": "127.0.0.1:18443",
+  "listen": "LOOPBACK_HTTPS_LISTENER",
   "sites": [
     {
-      "host": "a.example.test",
+      "host": "FIRST_SITE",
       "leafSHA256": "这里填现有站点审批里的64位小写叶证书指纹",
-      "tlsInput": "/private/a-site-tls.json",
-      "renewalPolicy": "/private/a-site-renewal-v2.json",
-      "http01": "127.0.0.1:18081"
+      "tlsInput": "FIRST_SITE_TLS_INPUT",
+      "renewalPolicy": "FIRST_SITE_RENEWAL_PLAN",
+      "http01": "LOOPBACK_HTTP01_LISTENER"
     },
     {
-      "host": "b.example.test",
+      "host": "SECOND_SITE",
       "leafSHA256": "这里填另一个站点审批里的64位小写叶证书指纹",
-      "tlsInput": "/private/b-site-tls.json"
+      "tlsInput": "SECOND_SITE_TLS_INPUT"
     }
   ]
 }
@@ -35,7 +35,7 @@ Happy 可在原生 Linux 上，让一个已经设置为 HTTPS 的普通反代监
 
 ## 把已生效证书同步给本机服务
 
-在**获准续签的站点**加入 `"mappingDirectory": "/私有绝对路径"`。目录须事先建好，由 Happy 的运行账号独占（0700），且与数据、配置、证书输入和保险库分开。容器部署时放在既有保管根内的独立子目录，不增加宿主机挂载。未设置时不会复制私钥。
+在**获准续签的站点**加入 `"mappingDirectory": "PRIVATE_OUTPUT_DIRECTORY"`。目录须事先建好，由 Happy 的运行账号独占（0700），且与数据、配置、证书输入和保险库分开。容器部署时放在既有保管根内的独立子目录，不增加宿主机挂载。未设置时不会复制私钥。
 
 读取 `current.json` 中的 `pair` 一次，再从该子目录打开 `fullchain.pem` 和 `privkey.pem`。两份文件写全、核对并同步后才切换清单；不要分两次读取清单，不要向其他用户开放目录。续签回执不明时保留原配对，不新增已发布代次。旧配对不会自动删除，使用中的读者可以完成读取；确认不再使用后由操作者清理。Happy 不替其他服务重新加载证书。
 
@@ -48,23 +48,23 @@ Happy 可在原生 Linux 上，让一个已经设置为 HTTPS 的普通反代监
 ```json
 {
   "version": 2,
-  "listen": "127.0.0.1:18443",
+  "listen": "LOOPBACK_HTTPS_LISTENER",
   "sites": [
     {
-      "host": "example.test",
+      "host": "APEX_TEST_DOMAIN",
       "leafSHA256": "两站共用的原叶证书指纹",
-      "tlsInput": "/private/pair-tls.json",
-      "dns01RenewalPolicy": "/private/pair-renew.json"
+      "tlsInput": "PAIR_TLS_INPUT",
+      "dns01RenewalPolicy": "PAIR_RENEWAL_PLAN"
     },
     {
-      "host": "edge.example.test",
+      "host": "DIRECT_CHILD_TEST_DOMAIN",
       "leafSHA256": "与根域名相同的原叶证书指纹",
-      "sharesTLSWith": "example.test"
+      "sharesTLSWith": "APEX_TEST_DOMAIN"
     },
     {
-      "host": "other.test",
+      "host": "SEPARATE_TEST_DOMAIN",
       "leafSHA256": "第三站原叶证书指纹",
-      "tlsInput": "/private/other-tls.json"
+      "tlsInput": "THIRD_SITE_TLS_INPUT"
     }
   ]
 }
@@ -72,4 +72,10 @@ Happy 可在原生 Linux 上，让一个已经设置为 HTTPS 的普通反代监
 
 指纹是叶证书 DER 的小写 SHA-256，配置和私钥仍由运行账号独占。首次启动只加载已有证书，不自动下单。在 Happy「网站反代 → HTTPS 入口 → 双站证书自动续签」核对两个域名、监听端口和在线指纹，选择「授权续签」并确认。授权只适用于这一套既有反代、证书和本机续签计划，保存在 Happy 原有数据目录中，私钥与 DNS 凭据不进入设置。选择「撤销续签授权」并确认后，后续续签停止，重启也不会重新授权；现有有效证书和站点路由保留，已发请求无法撤回。若设置结果不明，先刷新核对；仍不明时先停实例再检查。
 
-两个获准站点从同一个证书源切换，第三站证书及路由不变。续签失败或回执不明时继续使用原有效证书，不重试该订单；证书到期后不再为其站点接受握手。运行中替换 v2 配置会停止授权后续续签，不改变已启用的三条路由。只适用于自有 CA、IPv4 回环的测试域名入口；不支持真实公网 ACME、代替管理证书、通配路由或证书导出映射。
+两个获准站点从同一个证书源切换，第三站证书及路由不变。续签失败或回执不明时继续使用原有效证书，不重试该订单；证书到期后不再为其站点接受握手。运行中替换 v2 配置会停止授权后续续签，不改变已启用的三条路由。只适用于自有 CA、IPv4 回环的测试域名入口；不支持真实公网 ACME、代替管理证书或通配路由。
+
+### 将双站证书同步给本机服务
+
+只在根域名站点设置 `mappingDirectory`。使用预先创建、权限为 0700 的独立目录；不能选私有续签计划或其他证书所在目录。管理页会显示这个目录，确认后才写入配套证书和私钥。暂停会同时停止续签与同步，已发布的配对不删除。独立服务按前文读取同一代证书和私钥。
+
+如私有续签计划明确授权两次续签，每次新证书生效后都会刷新配对。目标拒绝写入时，Happy 网站仍可使用新证书；管理页会区分没有切换和结果未确认。重启会核对已确认的证书与同步清单，不为同步重新下单。这个目录位于既有保管根时，不需要新增 Compose 挂载。

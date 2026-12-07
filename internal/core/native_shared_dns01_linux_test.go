@@ -125,7 +125,10 @@ func TestNativePairedFrontendProfileIsolation(t *testing.T) {
 		{"third same signer file", func(v []nativeSharedACMESite) { v[2].TLSInput = v[0].TLSInput }, false},
 		{"third same leaf", func(v []nativeSharedACMESite) { v[2].Leaf = a }, false},
 		{"third silently covered", func(v []nativeSharedACMESite) { v[2].Host = "third.owned.test" }, false},
-		{"legacy mapping not admitted", func(v []nativeSharedACMESite) { v[0].Mapping = dir + "/map" }, false},
+		{"apex permits private mapping", func(v []nativeSharedACMESite) { v[0].Mapping = dir + "/map" }, true},
+		{"child may not map pair", func(v []nativeSharedACMESite) { v[1].Mapping = dir + "/map" }, false},
+		{"unrelated site may not map", func(v []nativeSharedACMESite) { v[2].Mapping = dir + "/map" }, false},
+		{"root is not a mapping directory", func(v []nativeSharedACMESite) { v[0].Mapping = "/" }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sites := []nativeSharedACMESite{

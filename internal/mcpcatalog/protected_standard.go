@@ -25,7 +25,7 @@ func ValidProtectedProtocol(protocol string) bool {
 }
 
 func isStandardProtectedProtocol(protocol string) bool {
-	return protocol == StandardToolCatalogProtocol || protocol == standardJuneProtocol
+	return protocol == StandardToolCatalogProtocol || protocol == standardJuneProtocol || protocol == StatelessProtectedProtocol
 }
 
 type standardMCPExchange struct {
@@ -37,6 +37,10 @@ type standardMCPExchange struct {
 }
 
 func (m *standardMCPExchange) request(ctx context.Context, method string, body []byte, initialized bool) (*http.Response, error) {
+	return m.send(ctx, method, body, initialized, nil)
+}
+
+func (m *standardMCPExchange) send(ctx context.Context, method string, body []byte, initialized bool, extra http.Header) (*http.Response, error) {
 	request, e := http.NewRequestWithContext(ctx, method, m.target, bytes.NewReader(body))
 	if e != nil {
 		return nil, errReply
@@ -46,7 +50,11 @@ func (m *standardMCPExchange) request(ctx context.Context, method string, body [
 	if method == http.MethodPost {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	if initialized {
+	if extra != nil {
+		for k, v := range extra {
+			request.Header[k] = v
+		}
+	} else if initialized {
 		request.Header.Set("MCP-Protocol-Version", m.protocol)
 		if m.session != "" {
 			request.Header.Set("MCP-Session-Id", m.session)
@@ -66,7 +74,16 @@ func (m *standardMCPExchange) request(ctx context.Context, method string, body [
 }
 
 func (m *standardMCPExchange) read(ctx context.Context, body []byte, requestID string, initialized bool) (json.RawMessage, string, error) {
-	r, e := m.request(ctx, http.MethodPost, body, initialized)
+	var headers http.Header
+	var method string
+	if m.protocol == StatelessProtectedProtocol {
+		var err error
+		body, headers, method, err = pinnedStatelessRequest(body)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	r, e := m.send(ctx, http.MethodPost, body, initialized, headers)
 	if e != nil {
 		return nil, "", e
 	}
@@ -79,7 +96,7 @@ func (m *standardMCPExchange) read(ctx context.Context, body []byte, requestID s
 	sessions := r.Header.Values("MCP-Session-Id")
 	var sid string
 	if len(sessions) > 0 {
-		if len(sessions) != 1 || !standardSessionID.MatchString(sessions[0]) ||
+		if m.protocol == StatelessProtectedProtocol || len(sessions) != 1 || !standardSessionID.MatchString(sessions[0]) ||
 			strings.Contains(sessions[0], m.token) || initialized && sessions[0] != m.session {
 			return nil, "", errReply
 		}
@@ -106,6 +123,10 @@ func (m *standardMCPExchange) read(ctx context.Context, body []byte, requestID s
 	}
 	if e != nil || ctx.Err() != nil || string(reply.ID) != requestID || reply.Result == nil {
 		return nil, "", errReply
+	}
+	if method != "" {
+		result, err := statelessProtectedResult(reply.Result, method)
+		return result, "", err
 	}
 	return reply.Result, sid, nil
 }
@@ -141,13 +162,17 @@ func standardCapabilitySupported(raw []byte, protocol, capability string, missin
 	if e != nil || string(fields["protocolVersion"]) != strconv.Quote(protocol) || fields["serverInfo"] == nil {
 		return errVersion
 	}
+	return requireStandardCapability(fields["capabilities"], capability, missing)
+}
+
+func requireStandardCapability(raw json.RawMessage, capability string, missing error) error {
 	var capabilities map[string]json.RawMessage
-	if json.Unmarshal(fields["capabilities"], &capabilities) != nil {
+	if json.Unmarshal(raw, &capabilities) != nil {
 		return missing
 	}
 	// A duplicate capability declaration or a non-object cannot authorize a list.
-	d := json.NewDecoder(bytes.NewReader(fields["capabilities"]))
-	if _, e = d.Token(); e != nil {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if _, e := d.Token(); e != nil {
 		return missing
 	}
 	seen := map[string]bool{}
@@ -227,6 +252,16 @@ func (p *ProtectedCatalog) withStandardCapability(ctx context.Context, capabilit
 		return errVersion
 	}
 	m := standardMCPExchange{client: client, target: p.endpoint, token: p.token, protocol: p.protocol}
+	if m.protocol == StatelessProtectedProtocol {
+		discovery, _, err := m.read(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"server/discover"}`), "1", true)
+		if err != nil {
+			return err
+		}
+		if err = statelessCapabilitySupported(discovery, capability, missing); err != nil {
+			return err
+		}
+		return use(ctx, &m)
+	}
 	payload := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":` + strconv.Quote(m.protocol) +
 		`,"capabilities":{},"clientInfo":{"name":"Happy","version":"1"}}}`
 	hello, sid, e := m.read(ctx, []byte(payload), "1", false)

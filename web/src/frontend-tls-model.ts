@@ -67,6 +67,8 @@ export interface FrontendPairRenewal {
     | "profile_changed"
     | "unknown";
   activeLeafSHA256: string;
+  mappingDirectory?: string;
+  mappingPhase?: "paused" | "pending" | "current" | "refused" | "unknown";
 }
 export interface FrontendTLSState {
   pairRenewal?: FrontendPairRenewal;

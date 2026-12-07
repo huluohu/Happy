@@ -50,6 +50,7 @@ type nativeSharedTLS struct {
 	pairRoot            *os.Root
 	pairApex, pairChild string
 	pairTLS             *tls.Config
+	pairMappingInfo     os.FileInfo
 	control             *frontendRenewalControl
 }
 
@@ -84,7 +85,7 @@ func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte,
 		if input.Version == 1 {
 			keys["renewalPolicy"], keys["http01"], keys["mappingDirectory"] = true, true, true
 		} else {
-			keys["dns01RenewalPolicy"], keys["sharesTLSWith"] = true, true
+			keys["dns01RenewalPolicy"], keys["sharesTLSWith"], keys["mappingDirectory"] = true, true, true
 		}
 		if strictObject(item, keys, &v) != nil || !frontendHex(v.Leaf, 32) || names[v.Host] {
 			return bad()
@@ -95,7 +96,7 @@ func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte,
 		}
 		names[v.Host] = true
 		if v.Share != "" {
-			if v.TLSInput != "" || v.DNS01 != "" || child.Host != "" {
+			if v.TLSInput != "" || v.DNS01 != "" || v.Mapping != "" || child.Host != "" {
 				return bad()
 			}
 			child = v
@@ -121,7 +122,7 @@ func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte,
 			if v.Mapping != "" && (!abs(v.Mapping) || v.Mapping == "/") {
 				return bad()
 			}
-		} else if v.HTTP01 != "" || v.Mapping != "" {
+		} else if v.HTTP01 != "" || v.Mapping != "" && (v.DNS01 == "" || !abs(v.Mapping) || v.Mapping == "/") {
 			return bad()
 		}
 		sites = append(sites, v)
@@ -232,14 +233,14 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 		// A consumer of the mapping must not gain access to any of the
 		// original settings, data, credentials, or other site's key.
 		within := func(p string) bool {
-			return p == selected.Mapping || strings.HasPrefix(p, selected.Mapping+string(filepath.Separator))
+			return p != "" && pathsOverlapForACMEMapping(p, selected.Mapping)
 		}
 		resolved, mappingErr := filepath.EvalSymlinks(selected.Mapping)
 		if mappingErr != nil || resolved != selected.Mapping || !outside(selected.Mapping) || within(path) || within(g.path) {
 			return fail("frontend_acme_mapping_refused")
 		}
 		for _, v := range sites {
-			if within(v.TLSInput) || (v.Renewal != "" && within(v.Renewal)) {
+			if within(v.TLSInput) || within(v.Renewal) || within(v.DNS01) {
 				return fail("frontend_acme_mapping_refused")
 			}
 		}
@@ -402,7 +403,7 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 		}()
 	}
 	for _, site := range n.sites {
-		if site.renew == nil && site.config.Mapping == "" {
+		if site.config.DNS01 != "" || (site.renew == nil && site.config.Mapping == "") {
 			continue
 		}
 		n.workers.Add(1)
@@ -457,6 +458,20 @@ func (n *nativeSharedTLS) loadPair(ctx context.Context, v nativeSharedACMESite, 
 		return bad
 	}
 	n.paired = a
+	if v.Mapping != "" {
+		if pathsOverlapForACMEMapping(v.Mapping, a.dir) {
+			return fail("frontend_acme_mapping_refused")
+		}
+		mappingRoot, e := openLocalPrivateInputRoot(v.Mapping)
+		if e != nil {
+			return fail("frontend_acme_mapping_refused")
+		}
+		defer mappingRoot.Close()
+		n.pairMappingInfo, e = mappingRoot.Stat(".")
+		if e != nil || n.pairMappingInfo.Mode().Perm() != 0700 {
+			return fail("frontend_acme_mapping_refused")
+		}
+	}
 	isRoute := func(addr string) bool { return addr == n.listen || addr == management || targets[addr] }
 	if !slices.Equal(a.intent.Names, []string{"*." + n.pairApex, n.pairApex}) ||
 		a.intent.PreviousFingerprint != v.Leaf || isRoute(a.intent.Address) || isRoute(a.dnsAddress) ||

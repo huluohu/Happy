@@ -146,7 +146,7 @@ func TestOwnedDNS01PairedSharedFrontendNativeProcess(t *testing.T) {
 	if bin == "" || seed == "" {
 		t.Skip("exact native Happy and shared frontend test seeder required")
 	}
-	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart"} {
+	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart", "mapped-rolling", "mapped-refused", "mapped-lost-order"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			verifyOwnedDNS01WebsitePair(t, bin, mode, seed)
@@ -156,7 +156,8 @@ func TestOwnedDNS01PairedSharedFrontendNativeProcess(t *testing.T) {
 
 func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	mapped := strings.HasPrefix(mode, "mapped-")
+	ctx, cancel := context.WithTimeout(t.Context(), 74*time.Second)
 	defer cancel()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
@@ -175,7 +176,10 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	f := fixture(t, NewBroker())
 	f.mu.Lock()
 	f.dns01, f.dnsPair, f.distinctOrders, f.firstLifetime = d, true, true, 117*time.Second
-	if mode == "lost-order" {
+	if mode == "mapped-rolling" || mode == "mapped-refused" {
+		f.secondLifetime = 105 * time.Second
+	}
+	if mode == "lost-order" || mode == "mapped-lost-order" {
 		f.failOrderAt = 2
 	} else if mode == "one-denied" {
 		f.dnsPairMode, f.dnsPairModeAt = "base-authorization-fails", 2
@@ -260,8 +264,19 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		t.Fatal(err)
 	}
 	active, renewal, site := filepath.Join(dir, "site-tls.json"), filepath.Join(dir, "renew.json"), filepath.Join(dir, "sites.json")
+	mapDir := ""
+	planVersion := 1
+	if mapped {
+		mapDir = t.TempDir()
+		if err := os.Chmod(mapDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if mode != "mapped-lost-order" {
+			planVersion = 2
+		}
+	}
 	old := ownedDNS01WitnessJSON(t, active, map[string]string{"certificatePEM": string(chain), "privateKeyPEM": leafPEM})
-	ownedDNS01WitnessJSON(t, renewal, map[string]any{"version": 1, "profile": "profile.json", "profileSHA256": receipt.ProfileSHA256,
+	ownedDNS01WitnessJSON(t, renewal, map[string]any{"version": planVersion, "profile": "profile.json", "profileSHA256": receipt.ProfileSHA256,
 		"currentFingerprint": receipt.Fingerprint, "accountURL": receipt.AccountURL})
 	var siteRaw []byte
 	var startArgs []string
@@ -280,10 +295,14 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		if out, e := seedCmd.CombinedOutput(); e != nil {
 			t.Fatalf("cannot seed persisted frontend: %v %s", e, out)
 		}
+		apexSite := map[string]string{"host": "owned.test", "leafSHA256": receipt.Fingerprint, "tlsInput": active, "dns01RenewalPolicy": renewal}
+		if mapped {
+			apexSite["mappingDirectory"] = mapDir
+		}
 		siteRaw = ownedDNS01WitnessJSON(t, site, map[string]any{"version": 2, "listen": bind, "sites": []map[string]string{
 			{"host": "edge.owned.test", "leafSHA256": receipt.Fingerprint, "sharesTLSWith": "owned.test"},
 			{"host": "other.test", "leafSHA256": uSHA, "tlsInput": unrelatedTLS},
-			{"host": "owned.test", "leafSHA256": receipt.Fingerprint, "tlsInput": active, "dns01RenewalPolicy": renewal},
+			apexSite,
 		}})
 		startArgs = []string{"--data=" + data, "--listen=" + unrelatedBind, "--frontend-acme-profile=" + site}
 	} else {
@@ -402,7 +421,36 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		if status.Enabled || status.Phase != "paused" || status.ActiveLeafSHA256 != receipt.Fingerprint {
 			t.Fatal("frontend was not waiting for authorization", status)
 		}
-		enabled := pairOwnerChange(t, client, manager, status, "enable", 200)
+		var enabled pairOwnerStatus
+		if mapped {
+			if status.MappingDirectory != mapDir || status.MappingPhase != "paused" {
+				t.Fatal("enrolled mapping did not wait for approval", status)
+			}
+			if _, err := os.Stat(filepath.Join(mapDir, "current.json")); !os.IsNotExist(err) {
+				t.Fatalf("mapping wrote before consent: %v", err)
+			}
+			withoutConsent := status
+			withoutConsent.MappingDirectory = ""
+			pairOwnerChange(t, client, manager, withoutConsent, "enable", 400)
+			chrome := os.Getenv("HAPPY_PAIRED_CHROMIUM_BIN")
+			if mode == "mapped-rolling" && chrome != "" {
+				script, err := filepath.Abs("../../web/tests/paired-renewal-browser.mjs")
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.CommandContext(ctx, "node", script, chrome, manager, dir, mapDir)
+				if out, e := cmd.CombinedOutput(); e != nil {
+					t.Fatalf("browser failed to authorize exact mapping: %v %s", e, out)
+				} else {
+					t.Log(strings.TrimSpace(string(out)))
+				}
+				enabled = pairOwnerRead(t, client, manager)
+			} else {
+				enabled = pairOwnerChange(t, client, manager, status, "enable", 200)
+			}
+		} else {
+			enabled = pairOwnerChange(t, client, manager, status, "enable", 200)
+		}
 		if !enabled.Enabled {
 			t.Fatal("authorized renewal not armed", enabled)
 		}
@@ -419,6 +467,91 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		}
 		return
 	}
+	if mapped {
+		manager := "http://" + unrelatedBind
+		consumer := startMappedWebsiteConsumer(t, mapDir, f.issuerRoots)
+		mapOwner := pairOwnerHTTP(t, manager)
+		checkMap := func(expected string) bool {
+			state := pairOwnerRead(t, mapOwner, manager)
+			return consumer() == expected && state.MappingPhase == "current"
+		}
+		wait(8*time.Second, func() bool { return checkMap(oldPair[0]) && probe() == oldPair && unrelated() })
+		if mode == "mapped-lost-order" {
+			wait(28*time.Second, stopped)
+			if !checkMap(oldPair[0]) || probe() != oldPair || !unrelated() {
+				t.Fatal("uncertain order changed published pair")
+			}
+			if n, _ := counts(); n != 2 {
+				t.Fatal("unexpected issuance after lost order", n)
+			}
+			beforeOrders, beforePosts := counts()
+			edge.stop()
+			edge = startPairedWebsiteFixture(t, ctx, bin, dir, startArgs...)
+			wait(8*time.Second, func() bool { return probe() == oldPair })
+			mapOwner = pairOwnerHTTP(t, manager)
+			wait(5*time.Second, func() bool { return checkMap(oldPair[0]) })
+			time.Sleep(400 * time.Millisecond)
+			if n, p := counts(); n != beforeOrders || p != beforePosts {
+				t.Fatal("restart replayed the unknown renewal")
+			}
+			t.Log("uncertain renewal preserved previous mapped files and fresh TLS at both sites and independent consumer after restart")
+			return
+		}
+		var second, third [2]string
+		wait(28*time.Second, func() bool {
+			second = probe()
+			return second[0] != "" && second[0] == second[1] && second != oldPair && checkMap(second[0]) && unrelated()
+		})
+		if mode == "mapped-refused" {
+			if err := os.Chmod(mapDir, 0500); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wait(27*time.Second, func() bool {
+			third = probe()
+			return third[0] != "" && third[0] == third[1] && third != second && unrelated()
+		})
+		if mode == "mapped-refused" {
+			wait(5*time.Second, func() bool { return pairOwnerRead(t, mapOwner, manager).MappingPhase == "refused" })
+			if consumer() != second[0] {
+				t.Fatal("pre-switch refusal did not preserve the previous matched pair")
+			}
+			if err := os.Chmod(mapDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			wait(5*time.Second, func() bool { return checkMap(third[0]) })
+		}
+		for _, leaf := range []string{oldPair[0], second[0]} {
+			if _, err := tls.LoadX509KeyPair(filepath.Join(mapDir, "pair-"+leaf, "fullchain.pem"), filepath.Join(mapDir, "pair-"+leaf, "privkey.pem")); err != nil {
+				t.Fatal("old immutable pair lost", err)
+			}
+		}
+		orders, posts := counts()
+		if orders != 3 {
+			t.Fatal("expected original order plus two renewal windows", orders)
+		}
+		add, del, vals := d.readback()
+		if add != 6 || del != 6 || !slices.Equal(vals, []string{"seed-unrelated"}) {
+			t.Fatal("rolling website renewal exceeded exact TXT ownership", add, del, vals)
+		}
+		edge.stop()
+		edge = startPairedWebsiteFixture(t, ctx, bin, dir, startArgs...)
+		wait(8*time.Second, func() bool { return probe() == third && unrelated() })
+		mapOwner = pairOwnerHTTP(t, manager)
+		wait(5*time.Second, func() bool { return checkMap(third[0]) })
+		time.Sleep(400 * time.Millisecond)
+		if n, p := counts(); n != orders || p != posts {
+			t.Fatal("mapping recovery created another order")
+		}
+		files, err := filepath.Glob(filepath.Join(mapDir, "pair-*"))
+		if err != nil || len(files) != 3 {
+			t.Fatal("restart added or lost an immutable pair", files, err)
+		}
+		t.Logf("%s: independent TLS consumer and both Happy routes verified across two renewal windows; previous mapping kept on known refusal, restart reconciled without new order", mode)
+		return
+	}
+
 	final := oldPair
 	if mode == "rotated" {
 		wait(27*time.Second, func() bool {
@@ -465,6 +598,8 @@ type pairOwnerStatus struct {
 	Enabled          bool
 	Phase            string
 	ActiveLeafSHA256 string
+	MappingDirectory string
+	MappingPhase     string
 }
 
 func pairOwnerHTTP(t *testing.T, base string) *http.Client {
@@ -508,7 +643,7 @@ func pairOwnerRead(t *testing.T, c *http.Client, base string) pairOwnerStatus {
 }
 func pairOwnerChange(t *testing.T, c *http.Client, base string, v pairOwnerStatus, action string, want int) pairOwnerStatus {
 	t.Helper()
-	b, _ := json.Marshal(map[string]any{"binding": v.Binding, "revision": v.Revision, "action": action, "confirm": true})
+	b, _ := json.Marshal(map[string]any{"binding": v.Binding, "revision": v.Revision, "action": action, "confirm": true, "confirmMapping": action == "enable" && v.MappingDirectory != ""})
 	q, _ := http.NewRequest("POST", base+"/api/http/tls/pair-renewal", bytes.NewReader(b))
 	q.Header.Set("Origin", base)
 	q.Header.Set("Content-Type", "application/json")
@@ -526,4 +661,43 @@ func pairOwnerChange(t *testing.T, c *http.Client, base string, v pairOwnerStatu
 		t.Fatal("invalid owner confirmation")
 	}
 	return actual
+}
+
+func startMappedWebsiteConsumer(t *testing.T, dir string, roots *x509.CertPool) func() string {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if h.ServerName != "owned.test" {
+			return nil, errors.New("unrelated mapped SNI")
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "current.json"))
+		var current struct {
+			Version                int
+			Host, LeafSHA256, Pair string
+		}
+		if err != nil || json.Unmarshal(raw, &current) != nil || current.Version != 1 || current.Host != "owned.test" || len(current.LeafSHA256) != 64 || current.Pair != "pair-"+current.LeafSHA256 {
+			return nil, errors.New("unavailable mapping")
+		}
+		base := filepath.Join(dir, current.Pair)
+		pair, err := tls.LoadX509KeyPair(filepath.Join(base, "fullchain.pem"), filepath.Join(base, "privkey.pem"))
+		if err != nil || len(pair.Certificate) == 0 {
+			return nil, errors.New("unavailable matched key")
+		}
+		hash := sha256.Sum256(pair.Certificate[0])
+		if hex.EncodeToString(hash[:]) != current.LeafSHA256 {
+			return nil, errors.New("mapping fingerprint mismatch")
+		}
+		return &pair, nil
+	}}
+	const response = "independent local mapped TLS consumer"
+	h := &http.Server{Handler: http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(out, response) })}
+	go func() { _ = h.Serve(tls.NewListener(l, config)) }()
+	t.Cleanup(func() { _ = h.Close(); _ = l.Close() })
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	host := "owned.test:" + port
+	c := pairedWebsiteFixtureClient(t, l.Addr().String(), roots, host)
+	return func() string { return pairedWebsiteObserve(c, "https://"+host+"/proof", response) }
 }

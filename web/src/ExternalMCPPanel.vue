@@ -13,6 +13,7 @@ import {
   mcpProviderCredentialsRejectedCopy,
   mcpResourceCopy,
   mcpResourceReadCopy,
+  mcpResourceChangedCopy,
 } from "./mcp-external-locales";
 import { sameMCPContext, type MCPContext } from "./mcp-model";
 import type { Locale } from "./preferences";
@@ -213,6 +214,8 @@ function code(error: unknown) {
 function label(code: string) {
   if (code === "mcp_external_not_enabled") return copy.value[8];
   if (code === "mcp_external_access_expired") return copy.value[16];
+  if (code === "mcp_external_resource_changed")
+    return mcpResourceChangedCopy[props.locale];
   if (code === "mcp_external_provider_credentials_rejected")
     return mcpProviderCredentialsRejectedCopy[props.locale];
   return copy.value[17];
@@ -352,6 +355,9 @@ async function execute() {
     if (live(op)) {
       notice.value = code(error);
       if (retainExpiredConnection(notice.value)) return;
+      // The saved source is unchanged. Offer a fresh, separately approved
+      // listing, but never retain the previous review or send a new read.
+      if (notice.value === "mcp_external_resource_changed") return;
       state.value = null;
       if (
         notice.value === "mcp_external_provider_unconfirmed_local_disconnected"

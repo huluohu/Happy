@@ -31,6 +31,7 @@ import {
 import { ReadEpoch } from "./request-gate";
 import ApprovalReview from "./ApprovalReview.vue";
 import { messages, type MessageKey } from "./locales";
+import { frontendPairMappingCopy } from "./frontend-pair-mapping-locales";
 import type { Locale } from "./preferences";
 const props = defineProps<{
   state: State;
@@ -200,9 +201,27 @@ const pairReview = ref<{
   action: "enable" | "pause";
   binding: string;
   revision: number;
+  mappingDirectory?: string;
 }>();
 const pairUncertain = ref(false);
 const pair = computed(() => status.value?.pairRenewal);
+const mappingCopy = computed(() => frontendPairMappingCopy[props.locale]);
+const mappingLabel = computed(() => {
+  switch (pair.value?.mappingPhase) {
+    case "paused":
+      return t("frontendRenewalPaused");
+    case "pending":
+      return mappingCopy.value[2];
+    case "current":
+      return mappingCopy.value[3];
+    case "refused":
+      return mappingCopy.value[4];
+    case "unknown":
+      return mappingCopy.value[5];
+    default:
+      return "";
+  }
+});
 const pairPhase: Record<FrontendPairRenewal["phase"], MessageKey> = {
   paused: "frontendRenewalPaused",
   scheduled: "frontendRenewalScheduled",
@@ -226,6 +245,7 @@ function reviewPair() {
     action: current.enabled ? "pause" : "enable",
     binding: current.binding,
     revision: current.revision,
+    mappingDirectory: current.mappingDirectory,
   };
 }
 async function applyPair() {
@@ -236,7 +256,8 @@ async function applyPair() {
     held.value ||
     approval.plan ||
     review.binding !== pair.value.binding ||
-    review.revision !== pair.value.revision
+    review.revision !== pair.value.revision ||
+    review.mappingDirectory !== pair.value.mappingDirectory
   )
     return;
   busy.value = true;
@@ -244,8 +265,13 @@ async function applyPair() {
   error.value = "";
   try {
     const value = await request<FrontendPairRenewal>("pair-renewal", {
-      ...review,
+      action: review.action,
+      binding: review.binding,
+      revision: review.revision,
       confirm: true,
+      ...(review.action === "enable" && review.mappingDirectory
+        ? { confirmMapping: true }
+        : {}),
     });
     if (!alive || !props.active || !status.value) return;
     if (
@@ -818,6 +844,14 @@ onUnmounted(() => {
       <p class="technical-wrap">
         {{ t("frontendRenewalLeaf") }}: <code>{{ pair.activeLeafSHA256 }}</code>
       </p>
+      <p
+        v-if="pair.mappingDirectory"
+        id="frontend-pair-mapping-state"
+        class="technical-wrap"
+      >
+        {{ mappingCopy[0] }}: <bdi>{{ pair.mappingDirectory }}</bdi> ·
+        {{ mappingLabel }}
+      </p>
       <div v-if="pairReview">
         <p id="frontend-pair-renewal-review">
           {{
@@ -828,11 +862,22 @@ onUnmounted(() => {
             )
           }}
         </p>
+        <p
+          v-if="pairReview.action === 'enable' && pairReview.mappingDirectory"
+          id="frontend-pair-mapping-review"
+        >
+          {{ mappingCopy[1] }}
+          <bdi class="technical-wrap">{{ pairReview.mappingDirectory }}</bdi>
+        </p>
         <button
           type="button"
           id="frontend-pair-renewal-apply"
           :disabled="held"
-          aria-describedby="frontend-pair-renewal-review"
+          :aria-describedby="
+            pairReview.action === 'enable' && pairReview.mappingDirectory
+              ? 'frontend-pair-renewal-review frontend-pair-mapping-review'
+              : 'frontend-pair-renewal-review'
+          "
           @click="applyPair"
         >
           {{ t("execute") }}

@@ -409,3 +409,12 @@ export const mcpOwnerActivationCopy: Record<
     "Rajtigas nur ĉi tiun fonton por la nuna ensaluto. Neniu peto estas sendata al ĝi. Legoj kaj alvokoj ankoraŭ bezonas konfirmon.",
   ],
 };
+
+export const mcpResourceChangedCopy: Record<Locale, string> = {
+  "zh-Hans": "无法再次核对所选资源，未读取正文。请重新列出资源并确认。",
+  "zh-Hant": "無法再次核對所選資源，未讀取正文。請重新列出資源並確認。",
+  "lzh-Hant": "所選資源未克再驗，未讀其文。請復列其目而確認。",
+  en: "The selected resource could not be verified again. No content was read. List the resources and confirm again.",
+  fr: "La ressource choisie n’a pas pu être vérifiée à nouveau. Aucun contenu n’a été lu. Relistez les ressources et confirmez à nouveau.",
+  eo: "La elektita rimedo ne povis esti rekontrolita. Neniu enhavo estis legita. Listigu la rimedojn kaj konfirmu denove.",
+};

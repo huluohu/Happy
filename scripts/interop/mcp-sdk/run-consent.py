@@ -50,7 +50,9 @@ with tempfile.TemporaryDirectory(prefix="owned-happy-consent-") as directory:
                     if response.status==200:return
             except OSError:time.sleep(.1)
         raise RuntimeError("owned fixture readiness failed")
-    modes=("happy-approval",) if os.environ.get("OWNED_MCP_MANAGED_WITNESS")=="1" else ("reauthorize",) if os.environ.get("OWNED_MCP_REAUTHORIZE_WITNESS")=="1" else ("provider","local")
+    modern=os.environ.get("OWNED_MCP_STATELESS_FIXTURE")
+    modern_modes=("modern-json","modern-sse","modern-tcp-loss","modern-progress-loss","modern-input-required")
+    modes=modern_modes if modern else ("happy-approval",) if os.environ.get("OWNED_MCP_MANAGED_WITNESS")=="1" else ("reauthorize",) if os.environ.get("OWNED_MCP_REAUTHORIZE_WITNESS")=="1" else ("provider","local")
     for mode in modes:
         mp,pp=port(),port()
         origin,issuer=f"https://localhost:{mp}",f"https://127.0.0.1:{pp}"
@@ -67,9 +69,12 @@ with tempfile.TemporaryDirectory(prefix="owned-happy-consent-") as directory:
         terminal.private_json(profile,{"version":1,"state":"oauth_pending","protocol":"2025-11-25","endpoint":issuer+"/mcp","rootPEM":ca.read_text(),"issuer":issuer,"publicClientId":"owned-browser-reader","scope":"tools:read","browserCallback":origin+"/api/mcp/external/oauth/callback","revocationEndpoint":issuer+"/revoke"})
         if mode=="happy-approval":
             terminal.private_json(profile,{"version":1,"state":"connected","protocol":"2025-11-25","endpoint":issuer+"/mcp","rootPEM":ca.read_text(),"accessToken":"owned-manual-reader-token-fixture","requireHappyApproval":True})
-        peer=subprocess.Popen(["node",str(Path(pack)/"provider-consent.mjs"),str(pp),origin,str(d/"provider.pem"),str(d/"provider.key"),mode])
+        if mode in modern_modes:
+            terminal.private_json(profile,{"version":1,"state":"connected","protocol":"2026-07-28","endpoint":issuer+"/mcp","rootPEM":ca.read_text(),"accessToken":"owned-modern-mcp-fixture-reader","requireHappyApproval":True})
+        peer_args=[str(Path(modern).resolve(strict=True)), "-port",str(pp),"-cert",str(d/"provider.pem"),"-key",str(d/"provider.key"),"-mode",mode.removeprefix("modern-")] if modern else ["node",str(Path(pack)/"provider-consent.mjs"),str(pp),origin,str(d/"provider.pem"),str(d/"provider.key"),mode]
+        peer=subprocess.Popen(peer_args)
         try:
-            ready(issuer+"/fixture-observation")
+            ready(issuer+("/fixture-counts" if modern else "/fixture-observation"))
             for stage in (["initial","restart","disconnected"] if mode=="happy-approval" else ["initial","restart"] if mode=="local" else ["initial"]):
                 with (d/(mode+"-"+stage+".log")).open("wb") as log:
                     main=subprocess.Popen([binary,"--data="+str(data),"--listen=127.0.0.1:"+str(mp),"--management-origin="+origin,"--management-tls-input="+str(tls),"--mcp-external-input="+str(profile),"--mcp-external-approved-tool=version_info"],stdout=log,stderr=log)

@@ -7,22 +7,21 @@
 
 1. 在本机按既有 `happy mcp-catalog` 流程配置、授权可信的 HTTPS 连接文件。
    文件须为当前账号拥有的 `0600` 文件，放在大喜数据目录之外的 `0700` 目录。
-   原生客户端只接受经批准的回环或显式的私有 IPv4 来源，使用指定 CA。私有 IPv4
-   来源可显式填写标准 HTTPS 端口，例如 `https://192.168.12.36:443/mcp`。
+   原生客户端只接受经批准的回环或固定私有 IPv4 来源，使用指定 CA。私有 IPv4 来源可以明确指定 HTTPS 端口。
    OAuth 授权、刷新或撤销端点仍须与所批准的来源使用完全一致的主机和端口。
-2. 启动原生 HTTPS 大喜时加上 `--mcp-external-input=/absolute/private/provider.json`。
-   该参数只是文件位置，不是令牌。请勿把配置或令牌放进大喜备份。
+2. 启动原生 HTTPS 大喜时加上 `--mcp-external-input="$HAPPY_MCP_PROFILE"`。
+   先自行将 `HAPPY_MCP_PROFILE` 设置为本机私有连接文件的绝对路径。该变量只放文件位置，不放令牌。请勿把配置或令牌放进大喜备份。
 3. 所有者登录后进入 MCP 页的「外部 MCP」，先点击「查看连接」。查看和预览均不联系来源；
    核对确切地址和操作后再确认。一次确认只执行一次。
 4. 「断开本机连接」仅关掉本机凭据，不通知来源。「向来源请求撤销令牌」先持久断开本机，
    然后只向批准的同一来源发送一次撤销请求。来源接受请求并不证明令牌在服务端已失效。
    若请求或响应未确认，先读连接状态，不要重发。重启后本机仍断开。
-5. 若确实信任来源和单个工具，可另加 `--mcp-external-approved-tool=version_info`。管理页只出现这个工具的确认入口，不接收传参。大喜在调用前核对当前提供方的无参数、声明只读定义，然后最多发送一次。工具的声明不是实际行为证明。返回值限定为一段原文，不执行其内容。结果未确认时不要重发。
+5. 若确实信任来源和单个工具，可另加 `--mcp-external-approved-tool="$MCP_READONLY_TOOL"`，变量填目标来源提供的确切工具名称。管理页只出现这个工具的确认入口，不接收传参。大喜在调用前核对当前提供方的无参数、声明只读定义，然后最多发送一次。工具的声明不是实际行为证明。返回值限定为一段原文，不执行其内容。结果未确认时不要重发。
 6. 浏览器不会自动续期。原生命令签发的连接由本机操作员按既有流程刷新；使用 Happy 浏览器授权建立的连接，到期后可在管理界面重新授权。
 
 所接来源需支持大喜配置的协议。管理页不公开令牌、私钥、文件位置或自由格式的来源描述。
 单个只读工具已在同机 HTTPS 测试来源及两台独立 Linux 虚拟机上的官方 SDK 测试来源验证。
-商业供应商、瑞兽对话集成及完整外部 MCP Host 仍未在此流程验收。
+瑞兽的固定只读入口已在真实浏览器和自有来源实测。未验证商业供应商、向模型交接结果或完整外部 MCP Host。
 
 ## 选择已发布的 Streamable HTTP 协议版本
 
@@ -30,7 +29,9 @@
 
 在正式配对的本机连接文件（或本机待授权文件）加上 `"protocol": "2025-11-25"` 或 `"protocol": "2025-06-18"`，以来源实际支持的版本为准。不填这个字段则保持原协议。大喜按指定的 [2025-11-25 传输规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 或 [2025-06-18 传输规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) 进行初始化。对方回复必须与配置版本一致；不自动尝试另一个版本、不降级，在一次确认内仅使用该来源的新会话。支持普通 JSON 和有界的请求回包 SSE，不保持后台订阅，也不在连接丢失或返回不确定时重发调用。
 
-调用仍只支持本机指定、无参数、声明只读的一个工具。不会显示提供方说明、游标、会话标识或授权凭据。原生 OAuth 若配置刷新，同样绑定转换前的已批准协议。会话退役与 OAuth 凭据撤销是两件事：前者只关闭本次会话，后者仍需管理员另作明确确认并先提交本地断开。该模式尚未获得真实远端产品、浏览器、任务、流订阅、任意工具参数或完整 MCP Host 资格。
+支持无会话版的来源可显式设置 `"protocol": "2026-07-28"`。大喜只在管理员确认后访问固定来源，不建立后台订阅；普通 JSON 和本次请求的 SSE 都必须返回匹配的最终结果。若仅收到进度、连接断开或服务要求后续输入，显示结果未确认，不补发、不降级，也不向服务回送额外数据。原有两个版本和未填写时的默认行为不变。
+
+调用仍只支持本机指定、无参数、声明只读的一个工具。不会显示提供方说明、游标、会话标识或授权凭据。原生 OAuth 若配置刷新，同样绑定转换前的已批准协议。会话退役与 OAuth 凭据撤销是两件事：前者只关闭本次会话，后者仍需管理员另作明确确认并先提交本地断开。不支持任意工具参数、后台流订阅或任务扩展，不代表已通过第三方产品或完整 MCP Host 验收。
 
 
 ## 查看外部来源的资源名称
@@ -43,21 +44,21 @@
 亦可从本机终端运行：
 
 ```sh
-happy mcp-catalog --list-protected-resources --private-connection /absolute/private/provider.json
+happy mcp-catalog --list-protected-resources --private-connection "$HAPPY_MCP_PROFILE"
 ```
 
 核对来源并输入本次确认码后，大喜才会连接来源。它要求来源声明 resources 能力，
 随后只执行一次 [`resources/list`](https://modelcontextprotocol.io/specification/2025-11-25/server/resources#listing-resources)。
 最多显示第一页的 32 个安全名称；有后续页或有项目被过滤时标为不完整。
 不显示 URI、描述、会话标识或游标，不读取资源正文，不调用工具，也不续期访问令牌。
-已在 Linux 原生管理 HTTPS 和独立的本机测试来源核对，不代表真实浏览器、跨主机或完整外部 MCP 集成已验收。
+已在 Linux 的管理 HTTPS 和自有来源上验收，不代表跨主机部署或完整外部 MCP 集成。
 
 ### 在本机终端查询后续资源名称
 
 管理台和上述命令仍只查看一页。需要多查几页时，显式使用以下本机终端命令，并确认本次范围：
 
 ```sh
-happy mcp-catalog --list-protected-resource-pages --private-connection /absolute/private/provider.json
+happy mcp-catalog --list-protected-resource-pages --private-connection "$HAPPY_MCP_PROFILE"
 ```
 
 同一确认只授权同一来源、同一会话中的最多四页资源名称，合计最多检查 32 个条目。
@@ -76,11 +77,11 @@ happy mcp-catalog --list-protected-resource-pages --private-connection /absolute
 
 ### 在本机终端读取一条纯文本资源
 
-适用于已登记且使用 Streamable HTTP `2025-06-18` 或 `2025-11-25` 的连接。
-填写资源列表里显示的完整名称，不传 URL：
+适用于已登记且使用 Streamable HTTP `2025-06-18`、`2025-11-25` 或 `2026-07-28` 的连接。若读取前已无法核对所确认的资源，Happy 不读取正文，提示重新列出并确认；与正文已请求但结果未确认的情形分开显示。
+将资源列表显示的完整名称放入 `MCP_RESOURCE_NAME`，不传 URL：
 
 ```sh
-happy mcp-catalog --read-protected-resource '项目指南' --private-connection /absolute/private/provider.json
+happy mcp-catalog --read-protected-resource "$MCP_RESOURCE_NAME" --private-connection "$HAPPY_MCP_PROFILE"
 ```
 
 先确认发现资源，再核对来源和显示的资源标识，输入第二个确认码才能读取。
@@ -94,9 +95,8 @@ happy mcp-catalog --read-protected-resource '项目指南' --private-connection 
 
 ## 以 DNS 证书名访问固定内网地址
 
-手动设置访问令牌的连接文件可以同时指定 `"privateLan": true` 与
-`"privateIP": "192.168.12.36"`，并使用 `https://mcp.site.test:443/mcp`
-这样的 HTTPS 来源。示例地址不可直接使用，填写你明确授权的实际地址，
+手动配置的来源可设置 `"privateLan": true`，在 `privateIP` 中填写你明确授权的固定内网 IPv4 地址。
+在 `endpoint` 填写该来源的完整 HTTPS 地址，使用其 TLS 证书上的 DNS 名。
 并在 `rootPEM` 中登记验证该证书名的 CA。Happy 始终直接连接这一内网
 IPv4，不做 DNS 查询，也不跟随重定向。TLS 证书与 HTTP Host 仍以来源的
 DNS 名为准；撤销地址必须在同一 HTTPS 主机和端口上。
@@ -125,8 +125,8 @@ DNS 名为准；撤销地址必须在同一 HTTPS 主机和端口上。
 
 ## 浏览器授权：预登记的私有来源
 
-原生 Linux 管理 HTTPS 可为一个事先固定的、支持标准 Streamable HTTP 的私有来源授权。先在可信来源登记公用 OAuth 客户端、S256 和完整回调，格式为
-`https://你的大喜管理地址:端口/api/mcp/external/oauth/callback`。回调必须和大喜的管理 HTTPS 地址逐字一致，不使用 URL 参数、片段、不受信任证书或转发地址。
+原生 Linux 管理 HTTPS 可为一个事先固定的、支持标准 Streamable HTTP 的私有来源授权。先在可信来源登记公用 OAuth 客户端、S256 和完整回调。
+回调用大喜自己的管理 HTTPS 源地址及本版本外部 MCP 的固定回调路径（代码中的 `BrowserOAuthCallbackPath`）。两边登记须逐字一致，不使用 URL 参数、片段、不受信任证书或转发地址。
 
 按原生授权文档准备 `oauth_pending` 私有文件，明确填入 `protocol`、`issuer`、`publicClientId`、单个 `scope` 和 `browserCallback`；需要提供方撤销时另填同源 `revocationEndpoint`。浏览器路径不接受自动刷新或刷新密钥，旧的终端授权流程不变。管理后台仍用相同的 `--mcp-external-input` 指向该文件。
 

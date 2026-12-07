@@ -72,6 +72,7 @@ const safeErrors = new Set([
   "mcp_external_provider_credentials_rejected",
   "mcp_external_call_unconfirmed",
   "mcp_external_resource_unconfirmed",
+  "mcp_external_resource_changed",
   "mcp_external_provider_unconfirmed_local_disconnected",
 ]);
 const invalid = () => Error("mcp_external_unconfirmed");

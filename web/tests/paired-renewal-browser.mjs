@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const [binary, url, temp] = process.argv.slice(2);
+const [binary, url, temp, mappingDirectory] = process.argv.slice(2);
 if (!binary || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url) || !temp) {
   throw new Error(
     "only the native loopback qualification fixture is supported",
@@ -136,6 +136,15 @@ try {
     () => evalInPage(click("#frontend-pair-renewal-action")),
     "authorization review",
   );
+  if (mappingDirectory) {
+    await until(
+      () =>
+        evalInPage(
+          `document.querySelector("#frontend-pair-mapping-review")?.textContent.includes(${JSON.stringify(mappingDirectory)})`,
+        ),
+      "explicit review of the exact certificate and key output directory",
+    );
+  }
   await until(
     () => evalInPage(click("#frontend-pair-renewal-apply")),
     "confirm authorization",
@@ -144,21 +153,27 @@ try {
     () => evalInPage(testStatus(["等待续签", "awaiting renewal", "等待續簽"])),
     "scheduled status",
   );
-  await until(
-    () => evalInPage(click("#frontend-pair-renewal-action")),
-    "revocation review",
-  );
-  await until(
-    () => evalInPage(click("#frontend-pair-renewal-apply")),
-    "confirm revocation",
-  );
-  await until(
-    () => evalInPage(testStatus(["未授权", "Not authorized", "未授權"])),
-    "paused status after revocation",
-  );
-  console.log(
-    "Chromium owner signed in, reviewed and authorized two-site renewal, then reviewed and revoked it; live UI status updated both times.",
-  );
+  if (mappingDirectory) {
+    console.log(
+      "Chromium owner confirmed two-site renewal plus the exact certificate and key sync directory.",
+    );
+  } else {
+    await until(
+      () => evalInPage(click("#frontend-pair-renewal-action")),
+      "revocation review",
+    );
+    await until(
+      () => evalInPage(click("#frontend-pair-renewal-apply")),
+      "confirm revocation",
+    );
+    await until(
+      () => evalInPage(testStatus(["未授权", "Not authorized", "未授權"])),
+      "paused status after revocation",
+    );
+    console.log(
+      "Chromium owner signed in, reviewed and authorized two-site renewal, then reviewed and revoked it; live UI status updated both times.",
+    );
+  }
 } finally {
   ws?.close();
   proc.kill("SIGTERM");

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log"
+	"os"
 	"sync/atomic"
 )
 
@@ -28,10 +29,11 @@ func (d *frontendPairRenewalDisk) UnmarshalJSON(raw []byte) error {
 }
 
 type FrontendPairRenewalCommand struct {
-	Binding  string  `json:"binding"`
-	Revision *uint64 `json:"revision"`
-	Action   string  `json:"action"`
-	Confirm  bool    `json:"confirm"`
+	Binding        string  `json:"binding"`
+	Revision       *uint64 `json:"revision"`
+	Action         string  `json:"action"`
+	Confirm        bool    `json:"confirm"`
+	ConfirmMapping bool    `json:"confirmMapping,omitempty"`
 }
 type FrontendPairRenewalStatus struct {
 	Listen           string   `json:"listen"`
@@ -41,6 +43,8 @@ type FrontendPairRenewalStatus struct {
 	Enabled          bool     `json:"enabled"`
 	Phase            string   `json:"phase"`
 	ActiveLeafSHA256 string   `json:"activeLeafSHA256"`
+	MappingDirectory string   `json:"mappingDirectory,omitempty"`
+	MappingPhase     string   `json:"mappingPhase,omitempty"`
 }
 
 type frontendRenewalControl struct {
@@ -51,6 +55,7 @@ type frontendRenewalControl struct {
 	done      chan struct{}
 	uncertain bool
 	phase     atomic.Uint32
+	mapping   atomic.Uint32
 }
 
 const (
@@ -76,20 +81,55 @@ func (n *nativeSharedTLS) initPairControl() {
 	}
 }
 
+const (
+	pairMappingPending uint32 = iota
+	pairMappingCurrent
+	pairMappingRefused
+	pairMappingUncertain
+)
+
+func (n *nativeSharedTLS) publishPairMapping(ctx context.Context, previous string) {
+	s := n.sites[n.pairApex]
+	if s.config.Mapping == "" {
+		return
+	}
+	allowed := func() bool {
+		info, e := os.Lstat(s.config.Mapping)
+		return e == nil && n.pairMappingInfo != nil && os.SameFile(info, n.pairMappingInfo) &&
+			info.IsDir() && info.Mode().Perm() == 0700 && n.paired.unchanged(ctx)
+	}
+	err := publishNativeACMEPair(ctx, s.config.Mapping, s.config.TLSInput, s.config.Host, previous, s.tls, allowed)
+	switch {
+	case err == nil:
+		n.control.mapping.Store(pairMappingCurrent)
+	case err.Error() == "frontend_acme_mapping_durability_unknown":
+		n.control.mapping.Store(pairMappingUncertain)
+	default:
+		n.control.mapping.Store(pairMappingRefused)
+	}
+}
+
 func (n *nativeSharedTLS) updatePairWorkerLocked() {
 	c := n.control
-	if c == nil || c.uncertain || c.done != nil || n.ctx.Err() != nil || n.paired.finished {
+	if c == nil || c.uncertain || c.done != nil || n.ctx.Err() != nil || (n.paired.finished && n.sites[n.pairApex].config.Mapping == "") {
 		return
 	}
 	ctx, stop := context.WithCancel(n.ctx)
 	done := make(chan struct{})
 	c.stop, c.done = stop, done
-	c.phase.Store(pairScheduled)
+	if !n.paired.finished {
+		c.phase.Store(pairScheduled)
+	}
 	n.workers.Add(1)
 	go func() {
 		defer n.workers.Done()
 		defer close(done)
 		defer stop()
+		if n.sites[n.pairApex].config.Mapping != "" {
+			n.publishPairMapping(ctx, n.paired.intent.PreviousFingerprint)
+			n.paired.afterActivation = n.publishPairMapping
+			defer func() { n.paired.afterActivation = nil }()
+		}
 		changed, err := n.paired.Run(ctx, n.sites[n.pairApex].tls)
 		if err == nil && (changed || n.paired.finished) {
 			n.paired.finished = true
@@ -144,6 +184,26 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 	default:
 		s.Phase = "scheduled"
 	}
+	s.MappingDirectory = n.sites[n.pairApex].config.Mapping
+	if s.MappingDirectory != "" {
+		switch {
+		case s.Phase == "unknown" || s.Phase == "profile_changed":
+			s.MappingPhase = "unknown"
+		case !s.Enabled:
+			s.MappingPhase = "paused"
+		default:
+			switch c.mapping.Load() {
+			case pairMappingCurrent:
+				s.MappingPhase = "current"
+			case pairMappingRefused:
+				s.MappingPhase = "refused"
+			case pairMappingUncertain:
+				s.MappingPhase = "unknown"
+			default:
+				s.MappingPhase = "pending"
+			}
+		}
+	}
 	return s
 }
 func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalCommand) (*FrontendPairRenewalStatus, error) {
@@ -165,6 +225,9 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 		return nil, fail("recovery_required")
 	}
 	enable := d.Action == "enable"
+	if d.ConfirmMapping != (enable && current.MappingDirectory != "") {
+		return nil, fail("confirmation_required")
+	}
 	if enable && current.Phase == "profile_changed" {
 		return nil, fail("config_conflict")
 	}

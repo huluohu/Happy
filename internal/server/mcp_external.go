@@ -339,6 +339,8 @@ func externalMCPError(w http.ResponseWriter, e error) {
 		fileServerProblem(w, 409, "mcp_external_review_required")
 	case "mcp_local_tool_no_confirmed_text_result_not_retried":
 		fileServerProblem(w, 502, "mcp_external_call_unconfirmed")
+	case "mcp_protected_resource_changed":
+		fileServerProblem(w, 409, "mcp_external_resource_changed")
 	case "mcp_protected_resource_result_unconfirmed":
 		fileServerProblem(w, 502, "mcp_external_resource_unconfirmed")
 	case "mcp_local_tool_not_eligible", "mcp_external_not_available", "mcp_catalog_resources_not_advertised", "mcp_protected_resource_not_eligible":

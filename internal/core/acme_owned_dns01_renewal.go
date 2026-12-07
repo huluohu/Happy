@@ -40,21 +40,22 @@ type ownedDNS01RenewalPin struct {
 }
 
 type OwnedDNS01Renewal struct {
-	root          *os.Root
-	dir           string
-	dirInfo       os.FileInfo
-	plan, profile ownedDNS01RenewalPin
-	options       acmeissuer.Options
-	request       acmeissuer.Request
-	intent        acmeissuer.Intent
-	origin, input string
-	dnsAddress    string
-	journal       *ownedDNS01Journal
-	first         *ownedDNS01Journal
-	rolling       bool
-	finished      bool
-	live          func() bool
-	siteAuthority func() bool
+	root            *os.Root
+	dir             string
+	dirInfo         os.FileInfo
+	plan, profile   ownedDNS01RenewalPin
+	options         acmeissuer.Options
+	request         acmeissuer.Request
+	intent          acmeissuer.Intent
+	origin, input   string
+	dnsAddress      string
+	journal         *ownedDNS01Journal
+	first           *ownedDNS01Journal
+	rolling         bool
+	finished        bool
+	live            func() bool
+	siteAuthority   func() bool
+	afterActivation func(context.Context, string)
 }
 
 func (*OwnedDNS01Renewal) Format(w fmt.State, _ rune) {
@@ -335,9 +336,14 @@ func (a *OwnedDNS01Renewal) runGeneration(ctx context.Context, m *ManagementTLS)
 	a.live = activeUnchanged
 	defer func() { a.live = nil }()
 	activate := func(proof acmeissuer.VerifiedRenewal) (bool, error) {
-		return m.activateVerifiedRenewal(a.intent.PreviousFingerprint, proof, func() bool {
+		previous := a.intent.PreviousFingerprint
+		changed, err := m.activateVerifiedRenewal(previous, proof, func() bool {
 			return a.Check(ctx, a.intent) == nil
 		})
+		if err == nil && changed && a.afterActivation != nil {
+			a.afterActivation(ctx, previous)
+		}
+		return changed, err
 	}
 	j, load := a.readJournal()
 	if !errors.Is(load, os.ErrNotExist) {

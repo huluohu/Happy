@@ -6,9 +6,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 
 const [origin, issuer, mode, stage, home, chrome, certutil, ca] = process.argv.slice(2);
+const modernModes=["modern-json","modern-sse","modern-tcp-loss","modern-progress-loss","modern-input-required"];
+const modern=modernModes.includes(mode);
 const resourceModes = ["resource-result", "resource-mixed-result", "resource-replaced-result", "resource-lost-result"];
 assert(/^https:\/\/localhost:\d{4,5}$/.test(origin) && /^https:\/\/127\.0\.0\.1:\d{4,5}$/.test(issuer));
-assert(["provider","local","dropped-result","tool-result","assistant-local-disconnect","happy-approval","reauthorize",...resourceModes].includes(mode) && ["initial","restart","disconnected"].includes(stage));
+assert(["provider","local","dropped-result","tool-result","assistant-local-disconnect","happy-approval","reauthorize",...resourceModes,...modernModes].includes(mode) && ["initial","restart","disconnected"].includes(stage));
 const credential=process.env.OWNED_MCP_TEST_PASSWORD;
 const username=process.env.OWNED_MCP_TEST_USERNAME??"terminal-owner";
 assert(["terminal-owner","mcp-dashboard"].includes(username));
@@ -83,9 +85,10 @@ try {
      'Content-Type':'application/json','X-Happy-Session':state.sessionStamp,'X-Happy-Owner':state.ownerStamp,
     },body:JSON.stringify({planId:${JSON.stringify(id)},confirm:true})})).status;})()`);
  }
- if(mode==="happy-approval"){
-  const observed=async()=>await (await fetch(issuer+"/fixture-managed-observation")).json();
-  const verify=(tools,requests)=>observed().then(row=>assert.deepEqual(row,{tools,requests}));
+ if(mode==="happy-approval" || modern){
+  const observed=async()=>await (await fetch(issuer+(modern?"/fixture-counts":"/fixture-managed-observation"))).json();
+  const verify=(tools,requests,dropped=0)=>observed().then(row=>assert.deepEqual(row,modern?{tools,requests,dropped,rejected:0}:{tools,requests}));
+  const initialRequests=modern?3:5;
   const pending="document.querySelector('[data-testid=external-mcp-authorize]')";
   const button=(action)=>`!!document.querySelector(${JSON.stringify(t(action))})`;
   if(throughAssistant && stage==="initial") await openAssistantMCP();
@@ -124,10 +127,19 @@ try {
    if(stage==="initial"){
     await verify(0,0);
     await main.click("#mcp-external-review button.danger");
-    await until(()=>main.js("document.querySelector('#mcp-external-tool-result + pre')?.textContent.includes('Owned SDK confirmed one version read')"),"approved tool never returned the owned result");
+    const dropped=mode==="modern-tcp-loss" || mode==="modern-progress-loss";
+    const unconfirmed=dropped || mode==="modern-input-required";
+    if(unconfirmed) {
+      await until(()=>main.js(`[...document.querySelectorAll('[data-testid=external-mcp] [role=alert]')].some(e=>/结果未确认|result is unconfirmed|unconfirmed/i.test(e.textContent))`),"lost or incomplete result was not presented as unconfirmed");
+      assert.equal(await main.js("!!document.querySelector('#mcp-external-tool-result')"),false);
+    } else {
+      const expected=modern?"Owned stateless version read":"Owned SDK confirmed one version read";
+      await until(()=>main.js(`document.querySelector('#mcp-external-tool-result + pre')?.textContent.includes(${JSON.stringify(expected)})`),"approved tool never returned the owned result");
+    }
     assert.equal(await approveFromFixture(call),409);
-    await verify(1,5);
-    console.log("PASS Happy/RuiShou requires separate source and single-use read approval; one exact SDK tool call; no provider access before it");
+    await verify(1,initialRequests,dropped?1:0);
+    assert.equal(await main.js("document.body.innerText.includes('owned-fixture-state')"),false);
+    console.log("PASS Happy/RuiShou authorizes the source and one exact SDK tool call separately; no request before tool confirmation or replay",mode);
    } else {
     await main.click("#mcp-external-review button:not(.danger)");
     await until(()=>main.js("!document.getElementById('mcp-external-review')"),"review was not cancelled");

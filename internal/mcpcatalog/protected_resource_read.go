@@ -12,6 +12,10 @@ import (
 
 var ErrProtectedResource = errors.New("mcp_protected_resource_not_eligible")
 
+// ErrProtectedResourceChanged means the reviewed identity could not be
+// re-established before dispatch; no resources/read was sent.
+var ErrProtectedResourceChanged = errors.New("mcp_protected_resource_changed")
+
 // ErrProtectedResourceResult means a read was attempted but no single
 // approved text result could be confirmed. The source must not be retried.
 var ErrProtectedResourceResult = errors.New("mcp_protected_resource_result_unconfirmed")
@@ -73,6 +77,9 @@ func (p *ProtectedCatalog) reviewPlainTextResource(ctx context.Context, name, ex
 		}
 		uri, err := m.selectPlainTextResource(payload, name)
 		if err != nil {
+			if expected != "" && errors.Is(err, ErrProtectedResource) {
+				return ErrProtectedResourceChanged
+			}
 			return err
 		}
 		if expected == "" {
@@ -80,7 +87,7 @@ func (p *ProtectedCatalog) reviewPlainTextResource(ctx context.Context, name, ex
 			return nil
 		}
 		if expected != uri {
-			return ErrProtectedResource
+			return ErrProtectedResourceChanged
 		}
 		req, err := json.Marshal(struct {
 			JSONRPC string            `json:"jsonrpc"`

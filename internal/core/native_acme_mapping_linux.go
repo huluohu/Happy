@@ -110,6 +110,16 @@ func publishNativeACMEPair(ctx context.Context, dir, source, host, baseline stri
 		}
 		return c, k, true
 	}
+	rootCurrent := func() bool {
+		lockInfo, lockErr := root.Lstat("mapping.lock")
+		pathInfo, statErr := os.Stat(dir)
+		rootInfo, rootErr := root.Stat(".")
+		return lockErr == nil && os.SameFile(lockInfo, info) && statErr == nil && rootErr == nil &&
+			os.SameFile(pathInfo, rootInfo) && rootInfo.Mode().Perm() == 0700 && ctx.Err() == nil && allowed()
+	}
+	activeMatches := func() bool {
+		return !active.closed && active.leaf == wanted && active.last == inputHash && time.Now().Before(active.expiry)
+	}
 	activeLeaf := hex.EncodeToString(wanted[:])
 	index := nativeACMEMapIndex{1, host, activeLeaf, "pair-" + activeLeaf}
 	current, err := localRead(root, "current.json", 512)
@@ -130,10 +140,18 @@ func publishNativeACMEPair(ctx context.Context, dir, source, host, baseline stri
 		exact := bytes.Equal(c, cert) && bytes.Equal(k, key)
 		clear(k)
 		if old.Leaf == activeLeaf {
-			if exact {
-				return nil
+			if !exact || !rootCurrent() {
+				return bad()
 			}
-			return bad()
+			active.mu.RLock()
+			defer active.mu.RUnlock()
+			if !activeMatches() {
+				return bad()
+			}
+			if !syncDir(".") {
+				return fail("frontend_acme_mapping_durability_unknown")
+			}
+			return nil
 		}
 	}
 	if _, err = root.Lstat(index.Pair); os.IsNotExist(err) {
@@ -164,16 +182,11 @@ func publishNativeACMEPair(ctx context.Context, dir, source, host, baseline stri
 	if !write(stagedIndex, append(next, '\n')) {
 		return bad()
 	}
-	lockInfo, lockErr := root.Lstat("mapping.lock")
-	pathInfo, statErr := os.Stat(dir)
-	rootInfo, rootErr := root.Stat(".")
-	if lockErr != nil || !os.SameFile(lockInfo, info) || statErr != nil || rootErr != nil ||
-		!os.SameFile(pathInfo, rootInfo) || rootInfo.Mode().Perm() != 0700 || ctx.Err() != nil || !allowed() {
+	if !rootCurrent() {
 		return bad()
 	}
 	active.mu.RLock()
-	stillActive := !active.closed && active.leaf == wanted && active.last == inputHash && time.Now().Before(active.expiry)
-	if !stillActive || root.Rename(stagedIndex, "current.json") != nil {
+	if !activeMatches() || root.Rename(stagedIndex, "current.json") != nil {
 		active.mu.RUnlock()
 		return bad()
 	}
