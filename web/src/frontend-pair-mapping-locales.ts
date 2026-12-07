@@ -102,3 +102,69 @@ export const frontendPairHandoffCopy: Record<Locale, Labels> = {
     "Fora aktivigo ne konfirmita; neniu aŭtomata resendo",
   ],
 };
+
+export const frontendPairHandoffSeriesCopy: Record<
+  Locale,
+  readonly [string, string]
+> = {
+  "zh-Hans": [
+    "确认后，连续两轮续签都向此实例同步公开证书链，不传输私钥。暂停续签会停止后续同步。",
+    "前一轮未确认，未发送本轮证书。请先核对接收端在线证书，再恢复同步。",
+  ],
+  "zh-Hant": [
+    "確認後，連續兩輪續簽都向此執行個體同步公開憑證鏈，不傳送私鑰。暫停續簽會停止後續同步。",
+    "前一輪未確認，未傳送本輪憑證。請先核對接收端線上憑證，再恢復同步。",
+  ],
+  "lzh-Hant": [
+    "許則連續二番續簽皆授此端公憑證鏈，不傳私鑰。止續簽，亦止後續之傳。",
+    "前番未明，未遣今番之憑證。宜先校彼端所用憑證，而後復傳。",
+  ],
+  en: [
+    "Send the public certificate chain to this instance after each of the next two renewals. No private key is transferred. Pausing stops future sync.",
+    "Previous renewal unconfirmed; this certificate was not sent. Check the certificate the receiver is serving before resuming sync.",
+  ],
+  fr: [
+    "Envoyez la chaîne publique à cette instance après chacun des deux prochains renouvellements, sans transférer de clé privée. Une pause arrête les synchronisations suivantes.",
+    "Renouvellement précédent non confirmé ; ce certificat n’a pas été envoyé. Vérifiez le certificat en service côté destinataire avant de reprendre.",
+  ],
+  eo: [
+    "Sendu la publikan atestilĉenon al ĉi tiu instanco post ĉiu el la venontaj du renovigoj, sen privata ŝlosilo. Paŭzo haltigas postan sinkronigon.",
+    "Antaŭa renovigo ne konfirmita; ĉi tiu atestilo ne estis sendita. Kontrolu la aktivan atestilon ĉe la ricevanto antaŭ rekomenco.",
+  ],
+};
+
+export const frontendPairHandoffRevokeCopy: Record<
+  Locale,
+  readonly [string, string, string]
+> = {
+  "zh-Hans": [
+    "撤销远端同步",
+    "只撤销以下接收端的同步授权。本机照常续签，远端保留当前证书。已经发出的请求不能撤回。",
+    "同步已撤销",
+  ],
+  "zh-Hant": [
+    "撤銷遠端同步",
+    "只撤銷以下接收端的同步授權。本機照常續簽，遠端保留目前憑證。已送出的請求無法撤回。",
+    "同步已撤銷",
+  ],
+  "lzh-Hant": [
+    "撤彼端之同步",
+    "惟撤此端之同步許可。本機仍續簽，彼端仍用現憑證。已遣者不可追。",
+    "同步已撤",
+  ],
+  en: [
+    "Revoke remote sync",
+    "Revoke sync only for this receiver. Local renewal continues and the receiver keeps its current certificate. Requests already sent cannot be recalled.",
+    "Sync revoked",
+  ],
+  fr: [
+    "Révoquer la synchronisation distante",
+    "Révoquez la synchronisation de ce seul destinataire. Le renouvellement local continue et le destinataire conserve son certificat actuel. Les demandes envoyées ne peuvent pas être rappelées.",
+    "Synchronisation révoquée",
+  ],
+  eo: [
+    "Revoki foran sinkronigon",
+    "Revoku sinkronigon nur por ĉi tiu ricevanto. Loka renovigo daŭras kaj la ricevanto konservas sian nunan atestilon. Jam senditaj petoj ne povas esti revokitaj.",
+    "Sinkronigo revokita",
+  ],
+};

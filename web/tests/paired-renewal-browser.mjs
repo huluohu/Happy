@@ -128,7 +128,41 @@ try {
     () => evalInPage(click("#services-open-web")),
     "existing reverse proxy tab",
   );
-  if (handoff === "live" || handoff === "unconfirmed") {
+  if (handoff === "revoke") {
+    await until(
+      () => evalInPage(click("#frontend-pair-handoff-revoke")),
+      "open remote-only revocation review",
+    );
+    await until(
+      () =>
+        evalInPage(`(() => {
+        const text = document.querySelector("#frontend-pair-renewal-review")?.textContent ?? "";
+        return text.includes("接收端 A") && text.includes("owned.test") &&
+          ["本机照常续签", "本機照常續簽", "Local renewal continues"].some(x => text.includes(x));
+      })()`),
+      "exact receiver and local renewal remains enabled",
+    );
+    await until(
+      () => evalInPage(click("#frontend-pair-renewal-apply")),
+      "confirm remote-only revocation",
+    );
+    await until(
+      () =>
+        evalInPage(`(() => {
+        const text = document.querySelector("#frontend-pair-handoff-state")?.textContent ?? "";
+        return ["同步已撤销", "同步已撤銷", "Sync revoked"].some(x => text.includes(x));
+      })()`),
+      "revocation confirmed",
+    );
+    console.log(
+      "Chromium confirmed remote-only withdrawal for the bound Happy receiver.",
+    );
+  } else if (
+    handoff === "live" ||
+    handoff === "unconfirmed" ||
+    handoff === "predecessor-unconfirmed" ||
+    handoff === "revoked"
+  ) {
     await until(
       () => evalInPage(click("#frontend-tls-refresh")),
       "explicit status refresh",
@@ -137,7 +171,15 @@ try {
     const remote =
       handoff === "live"
         ? ["新证书已生效", "新憑證已生效", "New certificate live"]
-        : ["远端生效未确认", "遠端生效未確認", "Remote activation unconfirmed"];
+        : handoff === "predecessor-unconfirmed"
+          ? ["前一轮未确认", "前一輪未確認", "Previous renewal unconfirmed"]
+          : handoff === "revoked"
+            ? ["同步已撤销", "同步已撤銷", "Sync revoked"]
+            : [
+                "远端生效未确认",
+                "遠端生效未確認",
+                "Remote activation unconfirmed",
+              ];
     await until(
       async () => {
         const localRenewed = await evalInPage(testStatus(local));
@@ -166,13 +208,14 @@ try {
       () => evalInPage(click("#frontend-pair-renewal-action")),
       "authorization review",
     );
-    if (handoff === "confirm") {
+    if (handoff === "confirm" || handoff === "confirm-series") {
       await until(
         () =>
           evalInPage(`(() => {
         const text = document.querySelector("#frontend-pair-handoff-review")?.textContent ?? "";
         return text.includes("接收端 A") && text.includes("owned.test") &&
-          ["不传输私钥", "不傳輸私鑰", "No private key"].some(x => text.includes(x));
+          ["不传输私钥", "不傳送私鑰", "不傳輸私鑰", "No private key"].some(x => text.includes(x)) &&
+          (${handoff !== "confirm-series"} || ["两轮", "兩輪", "next two"].some(x => text.includes(x)));
       })()`),
         "explicit exact-recipient and public-chain-only review",
       );
@@ -195,9 +238,9 @@ try {
         evalInPage(testStatus(["等待续签", "awaiting renewal", "等待續簽"])),
       "scheduled status",
     );
-    if (handoff === "confirm") {
+    if (handoff === "confirm" || handoff === "confirm-series") {
       console.log(
-        "Chromium owner reviewed and confirmed one public certificate-chain sync to the bound receiving Happy.",
+        "Chromium owner reviewed and confirmed public certificate-chain sync to the bound receiving Happy.",
       );
     } else if (mappingDirectory) {
       console.log(

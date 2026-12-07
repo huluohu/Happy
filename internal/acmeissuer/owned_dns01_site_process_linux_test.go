@@ -146,7 +146,7 @@ func TestOwnedDNS01PairedSharedFrontendNativeProcess(t *testing.T) {
 	if bin == "" || seed == "" {
 		t.Skip("exact native Happy and shared frontend test seeder required")
 	}
-	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart", "mapped-rolling", "mapped-refused", "mapped-lost-order", "handoff-live", "handoff-reply-lost", "handoff-interrupted", "handoff-expired", "handoff-wrong-peer"} {
+	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart", "mapped-rolling", "mapped-refused", "mapped-lost-order", "handoff-live", "handoff-reply-lost", "handoff-interrupted", "handoff-expired", "handoff-wrong-peer", "handoff-series-live", "handoff-series-missed", "handoff-series-paused", "handoff-series-revoked"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			verifyOwnedDNS01WebsitePair(t, bin, mode, seed)
@@ -158,7 +158,8 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	t.Helper()
 	mapped := strings.HasPrefix(mode, "mapped-")
 	autoHandoff := strings.HasPrefix(mode, "handoff-")
-	ctx, cancel := context.WithTimeout(t.Context(), 74*time.Second)
+	series := strings.HasPrefix(mode, "handoff-series-")
+	ctx, cancel := context.WithTimeout(t.Context(), 95*time.Second)
 	defer cancel()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
@@ -179,6 +180,10 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	f.dns01, f.dnsPair, f.distinctOrders, f.firstLifetime = d, true, true, 117*time.Second
 	if mode == "mapped-rolling" || mode == "mapped-refused" {
 		f.secondLifetime = 105 * time.Second
+	} else if series {
+		// Exercise the actual receiver's ten-second native reload cadence
+		// with time to observe B, restart, and see the separate C window.
+		f.secondLifetime = 135 * time.Second
 	}
 	if mode == "lost-order" || mode == "mapped-lost-order" {
 		f.failOrderAt = 2
@@ -267,6 +272,9 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	active, renewal, site := filepath.Join(dir, "site-tls.json"), filepath.Join(dir, "renew.json"), filepath.Join(dir, "sites.json")
 	mapDir := ""
 	planVersion := 1
+	if series {
+		planVersion = 2
+	}
 	if mapped {
 		mapDir = t.TempDir()
 		if err := os.Chmod(mapDir, 0700); err != nil {
@@ -457,7 +465,7 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 				enabled = pairOwnerChange(t, client, manager, status, "enable", 200)
 			}
 		} else if handoff != nil {
-			if status.Handoff == nil || status.Handoff.Label != "接收端 A" || status.Handoff.Service != "owned.test" || status.Handoff.Phase != "paused" {
+			if status.Handoff == nil || (status.Handoff.Renewals == 2) != series || status.Handoff.Label != "接收端 A" || status.Handoff.Service != "owned.test" || status.Handoff.Phase != "paused" {
 				t.Fatal("remote receipt did not identify the approved receiving service", status.Handoff)
 			}
 			withoutConsent := status
@@ -466,8 +474,12 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 			stalePeer := status
 			stalePeer.Binding = strings.Repeat("0", 64)
 			pairOwnerChange(t, client, manager, stalePeer, "enable", 409)
-			if chrome := os.Getenv("HAPPY_PAIRED_CHROMIUM_BIN"); chrome != "" && (mode == "handoff-live" || mode == "handoff-interrupted") {
-				checkHandoffInChromium(t, ctx, chrome, manager, dir, "confirm")
+			if chrome := os.Getenv("HAPPY_PAIRED_CHROMIUM_BIN"); chrome != "" && (mode == "handoff-live" || mode == "handoff-interrupted" || series) {
+				confirm := "confirm"
+				if series {
+					confirm = "confirm-series"
+				}
+				checkHandoffInChromium(t, ctx, chrome, manager, dir, confirm)
 				enabled = pairOwnerRead(t, client, manager)
 			} else {
 				enabled = pairOwnerChange(t, client, manager, status, "enable", 200)
@@ -488,6 +500,116 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 			renewed = probe()
 			return renewed[0] != "" && renewed[0] == renewed[1] && renewed != oldPair && unrelated()
 		})
+		if series {
+			b := renewed
+			missed, paused, remoteRevoked := mode == "handoff-series-missed", mode == "handoff-series-paused", mode == "handoff-series-revoked"
+			remoteB := b[0]
+			if missed {
+				select {
+				case <-handoff.interrupted:
+				case <-time.After(6 * time.Second):
+					t.Fatal("did not miss the first handoff")
+				}
+				remoteB = receipt.Fingerprint
+			}
+			wait(14*time.Second, func() bool { return handoff.probe() == remoteB })
+			if paused {
+				current := pairOwnerRead(t, owner, manager)
+				revoked := pairOwnerChange(t, owner, manager, current, "pause", 200)
+				if revoked.Enabled || revoked.Handoff == nil || revoked.Handoff.Phase != "paused" {
+					t.Fatal("second dispatch was not revoked", revoked)
+				}
+			}
+			if remoteRevoked {
+				current := pairOwnerRead(t, owner, manager)
+				unconfirmed := current
+				unconfirmed.Binding = strings.Repeat("0", 64)
+				pairOwnerChange(t, owner, manager, unconfirmed, "revoke-handoff", 409)
+				if chrome := os.Getenv("HAPPY_PAIRED_CHROMIUM_BIN"); chrome != "" {
+					checkHandoffInChromium(t, ctx, chrome, manager, dir, "revoke")
+				} else {
+					pairOwnerChange(t, owner, manager, current, "revoke-handoff", 200)
+				}
+				revoked := pairOwnerRead(t, owner, manager)
+				if !revoked.Enabled || revoked.Handoff == nil || revoked.Handoff.Phase != "revoked" || revoked.Revision != current.Revision+1 {
+					t.Fatal("remote revocation did not preserve local renewal", revoked)
+				}
+			}
+			// Restart both services with B local. A missed first dispatch
+			// cannot be replayed or silently made the receiver's predecessor.
+			edge.stop()
+			handoff.restart(remoteB)
+			edge = startPairedWebsiteFixture(t, ctx, bin, dir, startArgs...)
+			wait(8*time.Second, func() bool { return probe() == b })
+			owner = pairOwnerHTTP(t, manager)
+			if paused {
+				time.Sleep(33 * time.Second)
+				status := pairOwnerRead(t, owner, manager)
+				orders, _ := counts()
+				if orders != 2 || probe() != b || handoff.probe() != remoteB || status.Enabled || status.Handoff.Phase != "paused" {
+					t.Fatal("revoked rolling plan mutated a live peer or issued another order", orders, status)
+				}
+			} else {
+				var c [2]string
+				phase, remoteC := "live", ""
+				if missed {
+					phase, remoteC = "predecessor-unconfirmed", remoteB
+				} else if remoteRevoked {
+					phase, remoteC = "revoked", remoteB
+				}
+				wait(47*time.Second, func() bool {
+					c = probe()
+					if c[0] == "" || c[0] != c[1] || c == b || !unrelated() {
+						return false
+					}
+					if !missed && !remoteRevoked {
+						remoteC = c[0]
+					}
+					status := pairOwnerRead(t, owner, manager)
+					return status.Phase == "completed" && status.Handoff != nil && status.Handoff.Phase == phase && handoff.probe() == remoteC
+				})
+				if n, _ := counts(); n != 3 {
+					t.Fatal("expected baseline and exactly two local renewals", n)
+				}
+				if missed {
+					for _, path := range []string{handoff.receipt, filepath.Join(filepath.Dir(handoff.receipt), "certificate-handoff-second.json"), filepath.Join(filepath.Dir(handoff.intent), "certificate-handoff-second.json")} {
+						if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+							t.Fatal("missed predecessor must block receiver staging and a second dispatch")
+						}
+					}
+				}
+				if remoteRevoked {
+					if _, err := os.Stat(filepath.Join(filepath.Dir(handoff.intent), "certificate-handoff-second.json")); !errors.Is(err, os.ErrNotExist) {
+						t.Fatal("revoked peer entered a second dispatch")
+					}
+					current := pairOwnerRead(t, owner, manager)
+					disabled := pairOwnerChange(t, owner, manager, current, "pause", 200)
+					resumed := pairOwnerChange(t, owner, manager, disabled, "enable", 200)
+					if !resumed.Enabled || resumed.Handoff.Phase != "revoked" || handoff.probe() != remoteB {
+						t.Fatal("local resume restored revoked remote authorization", resumed)
+					}
+				}
+				orders, requests := counts()
+				edge.stop()
+				handoff.restart(remoteC)
+				edge = startPairedWebsiteFixture(t, ctx, bin, dir, startArgs...)
+				wait(8*time.Second, func() bool { return probe() == c && unrelated() })
+				owner = pairOwnerHTTP(t, manager)
+				wait(9*time.Second, func() bool {
+					status := pairOwnerRead(t, owner, manager)
+					return status.Phase == "completed" && status.Handoff != nil && status.Handoff.Phase == phase && handoff.probe() == remoteC
+				})
+				if n, q := counts(); n != orders || q != requests {
+					t.Fatal("a completed rolling plan created or revisited an ACME order after restart")
+				}
+				if chrome := os.Getenv("HAPPY_PAIRED_CHROMIUM_BIN"); chrome != "" {
+					checkHandoffInChromium(t, ctx, chrome, manager, dir, phase)
+				}
+			}
+			handoff.checkKey()
+			t.Logf("owned %s: predecessor preserved on restart, dispatch fenced, receiver key unchanged", mode)
+			return
+		}
 		if mode == "handoff-interrupted" {
 			select {
 			case <-handoff.interrupted:
@@ -498,7 +620,7 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 				t.Fatal("sender did not persist one-shot intent", err)
 			}
 			edge.stop()
-			handoff.restart()
+			handoff.restart(receipt.Fingerprint)
 			edge = startPairedWebsiteFixture(t, ctx, bin, dir, startArgs...)
 			wait(7*time.Second, func() bool { return probe() == renewed })
 			owner = pairOwnerHTTP(t, manager)
@@ -706,7 +828,10 @@ type pairOwnerStatus struct {
 	ActiveLeafSHA256 string
 	MappingDirectory string
 	MappingPhase     string
-	Handoff          *struct{ Label, Service, Phase string }
+	Handoff          *struct {
+		Label, Service, Phase string
+		Renewals              int
+	}
 }
 
 func pairOwnerHTTP(t *testing.T, base string) *http.Client {
@@ -750,7 +875,7 @@ func pairOwnerRead(t *testing.T, c *http.Client, base string) pairOwnerStatus {
 }
 func pairOwnerChange(t *testing.T, c *http.Client, base string, v pairOwnerStatus, action string, want int) pairOwnerStatus {
 	t.Helper()
-	b, _ := json.Marshal(map[string]any{"binding": v.Binding, "revision": v.Revision, "action": action, "confirm": true, "confirmMapping": action == "enable" && v.MappingDirectory != "", "confirmHandoff": action == "enable" && v.Handoff != nil})
+	b, _ := json.Marshal(map[string]any{"binding": v.Binding, "revision": v.Revision, "action": action, "confirm": true, "confirmMapping": action == "enable" && v.MappingDirectory != "", "confirmHandoff": action == "enable" && v.Handoff != nil && v.Handoff.Phase != "revoked"})
 	q, _ := http.NewRequest("POST", base+"/api/http/tls/pair-renewal", bytes.NewReader(b))
 	q.Header.Set("Origin", base)
 	q.Header.Set("Content-Type", "application/json")

@@ -26,7 +26,7 @@ func validHandoffProfile(p handoffProfile) bool {
 	switch p.Version {
 	case 1:
 		return frontendHex(p.Next, 32) && p.Grant == "" && p.Expires == "" && p.Label == ""
-	case 2:
+	case 2, 3:
 		expires, err := time.Parse(time.RFC3339, p.Expires)
 		return p.Next == "" && frontendHex(p.Grant, 32) && validHandoffLabel(p.Label) &&
 			err == nil && expires.Format(time.RFC3339) == p.Expires && !expires.After(time.Now().Add(31*24*time.Hour))
@@ -48,6 +48,9 @@ func validHandoffLabel(label string) bool {
 }
 
 func (s *handoffScope) wirePath() string {
+	if s.cfg.Version == 3 {
+		return "/v3/public-certificate"
+	}
 	if s.cfg.Version == 2 {
 		return "/v2/public-certificate"
 	}
@@ -59,9 +62,91 @@ func (s *handoffScope) grantCurrent() bool {
 	return err == nil && time.Now().Before(expires) && s.current()
 }
 
+// Successive renewals are separately fenced. A second request may only
+// refer to the leaf accepted by the first receipt of this exact enrollment.
+func (s *handoffScope) handlePublicRenewal(w http.ResponseWriter, r *http.Request, guard *os.File) {
+	if s.cfg.Version == 2 {
+		s.handlePublicChain(w, r, guard)
+		return
+	}
+	before, after, generation := r.Header.Get("Happy-Previous-Leaf"), r.Header.Get("Happy-Leaf"), r.Header.Get("Happy-Renewal-Generation")
+	if len(r.Header.Values("Happy-Previous-Leaf")) != 1 || len(r.Header.Values("Happy-Leaf")) != 1 ||
+		len(r.Header.Values("Happy-Renewal-Generation")) != 1 || len(r.Header.Values("Happy-Renewal-Grant")) != 1 ||
+		subtle.ConstantTimeCompare([]byte(r.Header.Get("Happy-Renewal-Grant")), []byte(s.cfg.Grant)) != 1 ||
+		!frontendHex(before, 32) || !frontendHex(after, 32) || before == after || after == s.cfg.PeerFingerprint {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	scope := *s
+	switch generation {
+	case "1":
+		if before != s.cfg.Previous {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		scope.generation = 1
+		second := scope
+		second.generation = 2
+		// A surviving second record cannot authorize a missing first.
+		first, firstErr := scope.record()
+		final, finalErr := second.record()
+		if firstErr != nil || finalErr != nil || final.After != "" && (first.Before != before || final.Before != first.After) {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+	case "2":
+		first, err := s.record()
+		if err != nil {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		if before == s.cfg.Previous || after == s.cfg.Previous || before != first.After || first.Before != s.cfg.Previous {
+			if r.Method == "GET" && r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
+				handoffJSON(w, handoffReceipt{before, after, "predecessor-unconfirmed"})
+			} else {
+				w.WriteHeader(http.StatusConflict)
+			}
+			return
+		}
+		scope.generation, scope.cfg.Previous = 2, before
+	default:
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	scope.handlePublicChain(w, r, guard)
+}
+
+// Preflight must use the receiving host's clock. The two local clocks can
+// cross the same certificate's renewal window at different instants.
+func (s *handoffScope) publicRenewalWindow() string {
+	raw, err := readLocalPrivateInput(s.cfg.SiteInput, handoffLimit)
+	defer clear(raw)
+	if err != nil {
+		return "unconfirmed"
+	}
+	u, _ := managementorigin.Parse(s.cfg.SiteOrigin)
+	_, key, chain, err := managementTLSMaterial(raw, u.Hostname())
+	defer clear(key)
+	if err != nil || len(chain) == 0 || handoffCertSum(chain[0].Raw) != s.cfg.Previous {
+		return "unconfirmed"
+	}
+	window := observedCertificateRenewalWindow(chain[0], time.Now())
+	if window == nil {
+		return "unconfirmed"
+	}
+	switch window.Status {
+	case "due":
+		return "ready"
+	case "upcoming":
+		return "awaiting-window"
+	default:
+		return "unconfirmed"
+	}
+}
+
 // The receiving service keeps its pre-enrolled key. This endpoint can never
 // read a private key from the wire; it admits only a public PEM chain and one
-// successor to the exact approved predecessor.
+// successor per exact confirmed predecessor.
 func (s *handoffScope) handlePublicChain(w http.ResponseWriter, r *http.Request, guard *os.File) {
 	next := r.Header.Get("Happy-Leaf")
 	if len(r.Header.Values("Happy-Leaf")) != 1 || !frontendHex(next, 32) || next == s.cfg.Previous || next == s.cfg.PeerFingerprint ||
@@ -72,11 +157,23 @@ func (s *handoffScope) handlePublicChain(w http.ResponseWriter, r *http.Request,
 	receipt := handoffReceipt{s.cfg.Previous, next, "unconfirmed"}
 	floor, err := s.record()
 	ready, re := s.ready(r.Context())
+	if floor.After != "" && floor.Before != s.cfg.Previous {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
 	if r.Method == "GET" && r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
 		if err == nil && floor.Before == s.cfg.Previous && floor.After == next && ConfirmLoopbackManagementTLS(r.Context(), s.cfg.SiteOrigin, s.cfg.SiteInput, next) == nil {
 			receipt.Phase = "live-confirmed"
 		} else if err == nil && re == nil && floor.After == "" && ready && s.grantCurrent() {
-			receipt.Phase = "ready"
+			receipt.Phase = s.publicRenewalWindow()
+		} else if s.generation == 2 && err == nil && floor.After == "" && !ready {
+			receipt.Phase = "predecessor-unconfirmed"
+			// This scope was opened only after matching the first receipt.
+			// The file can already have B while its HTTPS listener is
+			// finishing a legitimate reload. Wait for fresh TLS, not disk.
+			if leaf, disk := s.fromDisk(); disk == nil && leaf == s.cfg.Previous {
+				receipt.Phase = "awaiting-predecessor"
+			}
 		}
 		handoffJSON(w, receipt)
 		return
@@ -140,22 +237,23 @@ func sameRenewalAuthority(a, b []string) bool {
 type enrolledRenewalHandoff struct {
 	path, label, target, previous string
 	digest                        [32]byte
+	rolling                       bool
 }
 
-func pinRenewalHandoff(path, previous, host string, forbidden func(string) bool) (*enrolledRenewalHandoff, error) {
+func pinRenewalHandoff(path, previous, host string, rolling bool, forbidden func(string) bool) (*enrolledRenewalHandoff, error) {
 	s, err := openHandoff(path, false)
 	if err != nil {
 		return nil, err
 	}
 	defer s.guard.Close()
 	u, _ := managementorigin.Parse(s.cfg.SiteOrigin)
-	if s.cfg.Version != 2 || s.cfg.Previous != previous || u.Hostname() != host || forbidden(s.cfg.Bind) ||
+	if s.cfg.Version < 2 || (s.cfg.Version == 3) != rolling || s.cfg.Previous != previous || u.Hostname() != host || forbidden(s.cfg.Bind) ||
 		pathsOverlapForACMEMapping(s.cfg.GuardDirectory, path) ||
 		pathsOverlapForACMEMapping(s.cfg.GuardDirectory, s.cfg.Transport) ||
 		pathsOverlapForACMEMapping(s.cfg.GuardDirectory, s.cfg.PeerCA) {
 		return nil, fail("frontend_acme_handoff_invalid")
 	}
-	return &enrolledRenewalHandoff{path, s.cfg.Label, u.Hostname(), previous, s.digest}, nil
+	return &enrolledRenewalHandoff{path, s.cfg.Label, u.Hostname(), previous, s.digest, rolling}, nil
 }
 
 func (h *enrolledRenewalHandoff) current() bool {
@@ -166,7 +264,7 @@ func (h *enrolledRenewalHandoff) current() bool {
 
 // Public result only. A nil proof reconciles an existing durable attempt; it
 // never originates a transmission, even when the receiver still says ready.
-func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, proof *acmeissuer.VerifiedRenewal, allowed func() bool) string {
+func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, before string, proof *acmeissuer.VerifiedRenewal, allowed func() bool) string {
 	if h == nil || ctx.Err() != nil || !allowed() {
 		return "unconfirmed"
 	}
@@ -175,7 +273,7 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, proo
 		return "unconfirmed"
 	}
 	defer s.guard.Close()
-	if s.digest != h.digest || s.cfg.Version != 2 || !allowed() {
+	if s.digest != h.digest || s.cfg.Version < 2 || (s.cfg.Version == 3) != h.rolling || !allowed() {
 		return "unconfirmed"
 	}
 	dir, err := s.lock()
@@ -183,13 +281,43 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, proo
 		return "unconfirmed"
 	}
 	defer dir.Close()
+	m.mu.RLock()
+	active := hex.EncodeToString(m.leaf[:])
+	m.mu.RUnlock()
 	journal, err := s.record()
 	if err != nil || journal.After != "" && journal.Before != h.previous {
 		return "unconfirmed"
 	}
+	if h.rolling {
+		s.generation = 1
+		second := *s
+		second.generation = 2
+		later, err := second.record()
+		if err != nil || later.After != "" && (journal.After == "" || later.Before != journal.After) {
+			return "unconfirmed"
+		}
+		switch {
+		case proof != nil && before != h.previous:
+			if journal.After == "" || journal.After != before {
+				return "predecessor-unconfirmed"
+			}
+			s.generation, s.cfg.Previous, journal = 2, before, later
+		case proof == nil && active != h.previous && active != journal.After:
+			if later.After == "" {
+				return "predecessor-unconfirmed"
+			}
+			s.generation, s.cfg.Previous, journal = 2, journal.After, later
+		}
+	}
+	if proof != nil && before != s.cfg.Previous {
+		return "refused"
+	}
 	client, closeClient := s.client()
 	defer closeClient()
 	if journal.After != "" {
+		if proof == nil && active != journal.After {
+			return "unconfirmed"
+		}
 		s.cfg.Next = journal.After
 		got, err := s.request(ctx, client, nil)
 		if err == nil && got.Phase == "live-confirmed" {
@@ -198,16 +326,13 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, proo
 		return "unconfirmed"
 	}
 	if proof == nil {
-		m.mu.RLock()
-		current := hex.EncodeToString(m.leaf[:])
-		m.mu.RUnlock()
-		if current != h.previous {
+		if active != s.cfg.Previous {
 			return "unconfirmed"
 		}
 		return "pending"
 	}
-	result, ok := proof.ReplacementFor(h.previous)
-	if !ok || !frontendHex(result.Fingerprint, 32) || result.Fingerprint == h.previous || !s.grantCurrent() {
+	result, ok := proof.ReplacementFor(s.cfg.Previous)
+	if !ok || !frontendHex(result.Fingerprint, 32) || result.Fingerprint == s.cfg.Previous || result.Fingerprint == h.previous || !s.grantCurrent() {
 		return "refused"
 	}
 	if ConfirmLoopbackManagementTLS(ctx, m.origin, m.source, result.Fingerprint) != nil {
@@ -220,7 +345,19 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, proo
 			return "refused"
 		}
 	}
-	ready, err := s.request(ctx, client, nil)
+	// Wait on read-only readiness before recording the one permitted POST.
+	// A slow or unavailable receiver cannot turn this into a retry after dispatch.
+	readiness, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	ready, err := s.request(readiness, client, nil)
+	for err == nil && (ready.Phase == "awaiting-window" || ready.Phase == "awaiting-predecessor") && allowed() && s.grantCurrent() {
+		if err = waitNativeACMESchedule(readiness, 200*time.Millisecond); err == nil {
+			ready, err = s.request(readiness, client, nil)
+		}
+	}
+	if err == nil && ready.Phase == "predecessor-unconfirmed" && s.generation == 2 {
+		return "predecessor-unconfirmed"
+	}
 	if err != nil || ready.Phase != "ready" || !allowed() || !s.grantCurrent() {
 		return "refused"
 	}

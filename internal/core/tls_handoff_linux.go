@@ -65,6 +65,7 @@ type handoffScope struct {
 	guard         *os.Root
 	tls           *tls.Config
 	transportSPKI []byte
+	generation    uint8
 }
 
 func handoffBind(s string) bool {
@@ -163,7 +164,7 @@ func openHandoff(profile string, receiver bool) (*handoffScope, error) {
 	if e != nil {
 		return nil, bad
 	}
-	return &handoffScope{p, profile, sha256.Sum256(raw), root, t, leaf.RawSubjectPublicKeyInfo}, nil
+	return &handoffScope{cfg: p, source: profile, digest: sha256.Sum256(raw), guard: root, tls: t, transportSPKI: leaf.RawSubjectPublicKeyInfo}, nil
 }
 
 func (s *handoffScope) current() bool {
@@ -189,9 +190,16 @@ func (s *handoffScope) lock() (*os.File, error) {
 	return dir, nil
 }
 
+func (s *handoffScope) receiptName() string {
+	if s.generation == 2 {
+		return "certificate-handoff-second.json"
+	}
+	return handoffReceiptFile
+}
+
 func (s *handoffScope) record() (handoffRecord, error) {
 	var x handoffRecord
-	raw, e := localRead(s.guard, handoffReceiptFile, 1024)
+	raw, e := localRead(s.guard, s.receiptName(), 1024)
 	if e != nil || raw == nil {
 		return x, e
 	}
@@ -203,7 +211,7 @@ func (s *handoffScope) record() (handoffRecord, error) {
 }
 
 func (s *handoffScope) recordScope() string {
-	if s.cfg.Version == 2 {
+	if s.cfg.Version >= 2 {
 		return hex.EncodeToString(s.digest[:])
 	}
 	return ""
@@ -218,7 +226,7 @@ func (s *handoffScope) store(dir *os.File) error {
 	}
 	defer s.guard.Remove(temp)
 	defer f.Close()
-	if _, e = f.Write(raw); e != nil || f.Sync() != nil || f.Close() != nil || !s.current() || s.guard.Rename(temp, handoffReceiptFile) != nil || dir.Sync() != nil {
+	if _, e = f.Write(raw); e != nil || f.Sync() != nil || f.Close() != nil || !s.current() || s.guard.Rename(temp, s.receiptName()) != nil || dir.Sync() != nil {
 		return fail("tls_handoff_guard_unknown")
 	}
 	return nil
@@ -287,8 +295,8 @@ func (s *handoffScope) handler(out http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer guard.Close()
-	if s.cfg.Version == 2 {
-		s.handlePublicChain(out, r, guard)
+	if s.cfg.Version >= 2 {
+		s.handlePublicRenewal(out, r, guard)
 		return
 	}
 	if r.Method == "GET" && r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
@@ -385,12 +393,16 @@ func (s *handoffScope) request(ctx context.Context, c *http.Client, body []byte)
 		return handoffReceipt{}, e
 	}
 	q.GetBody = nil // Never resend an invocation, even after a transport error.
-	if s.cfg.Version == 2 {
+	if s.cfg.Version >= 2 {
 		q.Header.Set("Happy-Renewal-Grant", s.cfg.Grant)
 		q.Header.Set("Happy-Leaf", s.cfg.Next)
+		if s.cfg.Version == 3 {
+			q.Header.Set("Happy-Previous-Leaf", s.cfg.Previous)
+			q.Header.Set("Happy-Renewal-Generation", strconv.Itoa(int(s.generation)))
+		}
 	}
 	if body != nil {
-		if s.cfg.Version == 2 {
+		if s.cfg.Version >= 2 {
 			q.Header.Set("Content-Type", "application/pem-certificate-chain")
 		} else {
 			q.Header.Set("Content-Type", "application/json")

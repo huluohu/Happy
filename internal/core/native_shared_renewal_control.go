@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,15 +17,16 @@ import (
 const pairRenewalMaxRevision = 9007199254740991
 
 type frontendPairRenewalDisk struct {
-	Binding  string `json:"binding"`
-	Revision uint64 `json:"revision"`
-	Enabled  bool   `json:"enabled"`
+	Binding        string `json:"binding"`
+	Revision       uint64 `json:"revision"`
+	Enabled        bool   `json:"enabled"`
+	HandoffRevoked bool   `json:"handoffRevoked,omitempty"`
 }
 
 func (d *frontendPairRenewalDisk) UnmarshalJSON(raw []byte) error {
 	type plain frontendPairRenewalDisk
 	keys := []string{"binding", "revision", "enabled"}
-	if _, err := wolExactObject(raw, keys, keys); err != nil || json.Unmarshal(raw, (*plain)(d)) != nil ||
+	if _, err := wolExactObject(raw, append([]string{"handoffRevoked"}, keys...), keys); err != nil || json.Unmarshal(raw, (*plain)(d)) != nil ||
 		!frontendHex(d.Binding, 32) || d.Revision == 0 || d.Revision > pairRenewalMaxRevision {
 		return fail("frontend_acme_control_invalid")
 	}
@@ -40,9 +42,10 @@ type FrontendPairRenewalCommand struct {
 	ConfirmHandoff bool    `json:"confirmHandoff,omitempty"`
 }
 type FrontendHandoffStatus struct {
-	Label   string `json:"label"`
-	Service string `json:"service"`
-	Phase   string `json:"phase"`
+	Label    string `json:"label"`
+	Service  string `json:"service"`
+	Phase    string `json:"phase"`
+	Renewals int    `json:"renewals,omitempty"`
 }
 
 type FrontendPairRenewalStatus struct {
@@ -67,7 +70,21 @@ type frontendRenewalControl struct {
 	uncertain bool
 	phase     atomic.Uint32
 	mapping   atomic.Uint32
-	handoff   atomic.Pointer[string]
+	handoff   atomic.Pointer[frontendRemoteObservation]
+	remoteMu  sync.Mutex
+	revoked   atomic.Bool
+}
+
+type frontendRemoteObservation struct {
+	leaf, phase string
+}
+
+// The owner decision fences new sends before it drains a send already in
+// progress. Any request that crossed the boundary cannot be taken back.
+func (c *frontendRenewalControl) revokeRemote() {
+	c.revoked.Store(true)
+	c.remoteMu.Lock()
+	c.remoteMu.Unlock()
 }
 
 const (
@@ -146,16 +163,25 @@ func (n *nativeSharedTLS) updatePairWorkerLocked() {
 		if site.config.Mapping != "" {
 			n.publishPairMapping(ctx, n.paired.intent.PreviousFingerprint)
 		}
-		updateRemote := func(proof *acmeissuer.VerifiedRenewal) {
-			if n.pairHandoff != nil {
-				phase := n.pairHandoff.run(ctx, site.tls, proof, func() bool { return n.paired.unchanged(ctx) })
-				c.handoff.Store(&phase)
+		updateRemote := func(before string, proof *acmeissuer.VerifiedRenewal) {
+			if n.pairHandoff == nil {
+				return
 			}
+			c.remoteMu.Lock()
+			defer c.remoteMu.Unlock()
+			if c.revoked.Load() {
+				return
+			}
+			site.tls.mu.RLock()
+			leaf := hex.EncodeToString(site.tls.leaf[:])
+			site.tls.mu.RUnlock()
+			phase := n.pairHandoff.run(ctx, site.tls, before, proof, func() bool { return !c.revoked.Load() && n.paired.unchanged(ctx) })
+			c.handoff.Store(&frontendRemoteObservation{leaf, phase})
 		}
-		updateRemote(nil)
+		updateRemote("", nil)
 		n.paired.afterActivation = func(ctx context.Context, before string, proof acmeissuer.VerifiedRenewal) {
 			n.publishPairMapping(ctx, before)
-			updateRemote(&proof)
+			updateRemote(before, &proof)
 		}
 		defer func() { n.paired.afterActivation = nil }()
 		changed, err := n.paired.Run(ctx, site.tls)
@@ -173,7 +199,7 @@ func (n *nativeSharedTLS) updatePairWorkerLocked() {
 		}
 		// Reconcile only by read-only receipts. Never send from this loop
 		// and never use a receiver's "ready" response to reopen a dispatch.
-		if n.pairHandoff != nil && err == nil {
+		if n.pairHandoff != nil && err == nil && !c.revoked.Load() {
 			tick := time.NewTicker(5 * time.Second)
 			defer tick.Stop()
 			for {
@@ -181,7 +207,10 @@ func (n *nativeSharedTLS) updatePairWorkerLocked() {
 				case <-ctx.Done():
 					return
 				case <-tick.C:
-					updateRemote(nil)
+					if c.revoked.Load() {
+						return
+					}
+					updateRemote("", nil)
 				}
 			}
 		}
@@ -249,14 +278,23 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 	if h := n.pairHandoff; h != nil {
 		phase := "pending"
 		switch {
-		case s.Phase == "unknown" || s.Phase == "profile_changed" || !h.current():
+		case s.Phase == "unknown":
+			phase = "unconfirmed"
+		case c.revoked.Load():
+			phase = "revoked"
+		case s.Phase == "profile_changed" || !h.current():
 			phase = "unconfirmed"
 		case !s.Enabled:
 			phase = "paused"
-		case c.handoff.Load() != nil:
-			phase = *c.handoff.Load()
+		default:
+			if seen := c.handoff.Load(); seen != nil && seen.leaf == s.ActiveLeafSHA256 {
+				phase = seen.phase
+			}
 		}
 		s.Handoff = &FrontendHandoffStatus{Label: h.label, Service: h.target, Phase: phase}
+		if h.rolling {
+			s.Handoff.Renewals = 2
+		}
 	}
 	return s
 }
@@ -266,7 +304,7 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 	if e := g.frontendTLSOwnerLocked(p); e != nil {
 		return nil, e
 	}
-	if d.Revision == nil || !d.Confirm || (d.Action != "enable" && d.Action != "pause") || !frontendHex(d.Binding, 32) {
+	if d.Revision == nil || !d.Confirm || (d.Action != "enable" && d.Action != "pause" && d.Action != "revoke-handoff") || !frontendHex(d.Binding, 32) {
 		return nil, fail("confirmation_required")
 	}
 	n := g.nativeSharedTLS
@@ -278,30 +316,37 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 	if current.Phase == "unknown" {
 		return nil, fail("recovery_required")
 	}
-	enable := d.Action == "enable"
-	if d.ConfirmMapping != (enable && current.MappingDirectory != "") || d.ConfirmHandoff != (enable && current.Handoff != nil) {
-		return nil, fail("confirmation_required")
-	}
-	if enable && (current.Phase == "profile_changed" || n.pairHandoff != nil && !n.pairHandoff.current()) {
+	enable, revoke := d.Action == "enable", d.Action == "revoke-handoff"
+	revoked := n.control.revoked.Load()
+	if revoke && current.Handoff == nil {
 		return nil, fail("config_conflict")
 	}
-	if current.Enabled == enable {
+	if d.ConfirmMapping != (enable && current.MappingDirectory != "") || d.ConfirmHandoff != (enable && current.Handoff != nil && !revoked) {
+		return nil, fail("confirmation_required")
+	}
+	if enable && (current.Phase == "profile_changed" || n.pairHandoff != nil && !revoked && !n.pairHandoff.current()) {
+		return nil, fail("config_conflict")
+	}
+	if revoke && revoked || !revoke && current.Enabled == enable {
 		return current, nil
 	}
-	if !enable {
+	if revoke {
+		n.control.revokeRemote()
+		enable, revoked = current.Enabled, true
+	} else if !enable {
 		n.pausePairWorkerLocked()
 	}
-	// One durable, non-secret decision; cancellation is ordered before its
-	// acknowledgement, dispatch is ordered after durable grant acknowledgment.
+	// A durable, revisioned owner decision is saved before acknowledgement.
+	// Remote revocation never changes whether this Happy renews its own leaf.
 	next := g.state
-	next.FrontendPairRenewal = &frontendPairRenewalDisk{Binding: d.Binding, Revision: *d.Revision + 1, Enabled: enable}
+	next.FrontendPairRenewal = &frontendPairRenewalDisk{Binding: d.Binding, Revision: *d.Revision + 1, Enabled: enable, HandoffRevoked: revoked}
 	if e := g.writer.Save(next); e != nil {
 		n.pausePairWorkerLocked()
 		n.control.uncertain = true
 		return nil, fail("outcome_unknown")
 	}
 	g.state.FrontendPairRenewal = next.FrontendPairRenewal
-	if enable {
+	if enable && !revoke {
 		n.updatePairWorkerLocked()
 	}
 	return g.pairRenewalStatusLocked(), nil

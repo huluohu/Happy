@@ -72,7 +72,15 @@ export interface FrontendPairRenewal {
   handoff?: {
     label: string;
     service: string;
-    phase: "paused" | "pending" | "live" | "refused" | "unconfirmed";
+    renewals?: 2;
+    phase:
+      | "paused"
+      | "pending"
+      | "live"
+      | "refused"
+      | "unconfirmed"
+      | "predecessor-unconfirmed"
+      | "revoked";
   };
 }
 export interface FrontendTLSState {

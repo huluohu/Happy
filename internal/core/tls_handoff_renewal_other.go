@@ -11,12 +11,13 @@ import (
 type enrolledRenewalHandoff struct {
 	path, label, target, previous string
 	digest                        [32]byte
+	rolling                       bool
 }
 
-func pinRenewalHandoff(string, string, string, func(string) bool) (*enrolledRenewalHandoff, error) {
+func pinRenewalHandoff(string, string, string, bool, func(string) bool) (*enrolledRenewalHandoff, error) {
 	return nil, fail("frontend_acme_handoff_invalid")
 }
-func (*enrolledRenewalHandoff) run(context.Context, *ManagementTLS, *acmeissuer.VerifiedRenewal, func() bool) string {
+func (*enrolledRenewalHandoff) run(context.Context, *ManagementTLS, string, *acmeissuer.VerifiedRenewal, func() bool) string {
 	return "unconfirmed"
 }
 

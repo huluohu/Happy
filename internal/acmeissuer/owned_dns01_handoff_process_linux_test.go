@@ -26,7 +26,7 @@ import (
 type renewalTransferFixture struct {
 	profile, intent, receipt string
 	probe                    func() string
-	restart                  func()
+	restart                  func(string)
 	checkKey                 func()
 	interrupted              <-chan struct{}
 }
@@ -84,10 +84,14 @@ func setupRenewalTransferFixture(t *testing.T, ctx context.Context, bin, mode st
 	}
 	grant := sha256.Sum256([]byte("owned renewal grant fixture"))
 	caps := hex.EncodeToString(grant[:])
+	version := 2
+	if strings.HasPrefix(mode, "handoff-series-") {
+		version = 3
+	}
 	enroll := func(dir, bind, transport, peer, active, guard string) string {
 		path := filepath.Join(dir, "profile.json")
 		ownedDNS01WitnessJSON(t, path, map[string]any{
-			"version": 2, "endpoint": endpoint, "bind": bind, "transportInput": transport, "peerCA": ca, "peerFingerprint": peer,
+			"version": version, "endpoint": endpoint, "bind": bind, "transportInput": transport, "peerCA": ca, "peerFingerprint": peer,
 			"siteOrigin": service, "siteInput": active, "guardDirectory": guard, "previousLeaf": previous,
 			"grant": caps, "expires": expires.UTC().Truncate(time.Second).Format(time.RFC3339), "label": "接收端 A",
 		})
@@ -96,10 +100,14 @@ func setupRenewalTransferFixture(t *testing.T, ctx context.Context, bin, mode st
 	receiverProfile := enroll(receiverDir, recvBind, serverFile, clientPin, path, receiverGuard)
 	senderBind := recvBind
 	var interrupted <-chan struct{}
-	if mode == "handoff-interrupted" {
-		senderBind, interrupted = holdSecondHandoffConnection(t, recvBind)
+	attempted := func() bool {
+		_, err := os.Stat(filepath.Join(senderGuard, "certificate-handoff.json"))
+		return err == nil
+	}
+	if mode == "handoff-interrupted" || mode == "handoff-series-missed" {
+		senderBind, interrupted = holdHandoffDispatch(t, recvBind, attempted)
 	} else if mode == "handoff-reply-lost" {
-		senderBind, interrupted = discardHandoffReply(t, recvBind, func() bool {
+		senderBind, interrupted = discardHandoffReply(t, recvBind, attempted, func() bool {
 			_, err := os.Stat(filepath.Join(receiverGuard, "certificate-handoff.json"))
 			raw, rerr := os.ReadFile(path)
 			return err == nil && rerr == nil && !bytes.Equal(raw, pair)
@@ -116,23 +124,28 @@ func setupRenewalTransferFixture(t *testing.T, ctx context.Context, bin, mode st
 	listener, receiver := startSite(), startReceiver()
 	client := pairedWebsiteFixtureClient(t, publicBind, f.issuerRoots, "owned.test:"+publicPort)
 	probe := func() string { return pairedWebsiteObserve(client, service+"/health/ready", "") }
-	wait := func() {
+	wait := func(want string) {
 		t.Helper()
 		for end := time.Now().Add(8 * time.Second); time.Now().Before(end) && ctx.Err() == nil; time.Sleep(40 * time.Millisecond) {
 			c, err := net.DialTimeout("tcp4", recvBind, 60*time.Millisecond)
 			if err == nil {
 				_ = c.Close()
-				if probe() == previous {
+				if probe() == want {
 					return
 				}
 			}
 		}
 		t.Fatal("receiver did not serve the exact preceding certificate")
 	}
-	wait()
+	wait(previous)
 	return &renewalTransferFixture{
 		profile: senderProfile, intent: filepath.Join(senderGuard, "certificate-handoff.json"), receipt: filepath.Join(receiverGuard, "certificate-handoff.json"),
-		probe: probe, interrupted: interrupted, restart: func() { receiver.stop(); listener.stop(); listener, receiver = startSite(), startReceiver(); wait() },
+		probe: probe, interrupted: interrupted, restart: func(want string) {
+			receiver.stop()
+			listener.stop()
+			listener, receiver = startSite(), startReceiver()
+			wait(want)
+		},
 		checkKey: func() {
 			var prev, next map[string]string
 			raw, err := os.ReadFile(path)
@@ -144,9 +157,9 @@ func setupRenewalTransferFixture(t *testing.T, ctx context.Context, bin, mode st
 	}
 }
 
-// No bytes on the second connection reach the receiver. The sender enters
-// that dial only after fsyncing its dispatch intent for the public chain.
-func holdSecondHandoffConnection(t *testing.T, target string) (string, <-chan struct{}) {
+// No bytes on the one dispatch connection reach the receiver. Read-only
+// readiness polls do not enter this branch, even with different host clocks.
+func holdHandoffDispatch(t *testing.T, target string, attempted func() bool) (string, <-chan struct{}) {
 	t.Helper()
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -154,14 +167,14 @@ func holdSecondHandoffConnection(t *testing.T, target string) (string, <-chan st
 	}
 	blocked, release := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(release); _ = l.Close() })
-	var count atomic.Int32
+	var intercepted atomic.Bool
 	go func() {
 		for {
 			c, err := l.Accept()
 			if err != nil {
 				return
 			}
-			if count.Add(1) == 2 {
+			if attempted() && intercepted.CompareAndSwap(false, true) {
 				close(blocked)
 				go func() { <-release; _ = c.Close() }()
 				continue
@@ -184,7 +197,7 @@ func holdSecondHandoffConnection(t *testing.T, target string) (string, <-chan st
 // After the peer's TLS handshake, withhold only the attempt's response
 // until the actual receiving process stages the new certificate. The relay
 // never decrypts the traffic and fresh receipt probes still pass normally.
-func discardHandoffReply(t *testing.T, target string, staged func() bool) (string, <-chan struct{}) {
+func discardHandoffReply(t *testing.T, target string, attempted, staged func() bool) (string, <-chan struct{}) {
 	t.Helper()
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -192,14 +205,14 @@ func discardHandoffReply(t *testing.T, target string, staged func() bool) (strin
 	}
 	t.Cleanup(func() { _ = l.Close() })
 	cut := make(chan struct{})
-	var count atomic.Int32
+	var intercepted atomic.Bool
 	go func() {
 		for {
 			down, err := l.Accept()
 			if err != nil {
 				return
 			}
-			second := count.Add(1) == 2
+			dispatch := attempted() && intercepted.CompareAndSwap(false, true)
 			go func() {
 				defer down.Close()
 				up, err := net.DialTimeout("tcp4", target, time.Second)
@@ -207,7 +220,7 @@ func discardHandoffReply(t *testing.T, target string, staged func() bool) (strin
 					return
 				}
 				defer up.Close()
-				if !second {
+				if !dispatch {
 					go func() { _, _ = io.Copy(up, down); _ = up.Close() }()
 					_, _ = io.Copy(down, up)
 					return

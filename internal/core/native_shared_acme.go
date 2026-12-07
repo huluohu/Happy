@@ -387,8 +387,11 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 	}
 	if n.paired != nil {
 		n.initPairControl()
-		if d := g.state.FrontendPairRenewal; d != nil && d.Binding == n.control.binding && d.Enabled {
-			n.updatePairWorkerLocked()
+		if d := g.state.FrontendPairRenewal; d != nil && d.Binding == n.control.binding {
+			n.control.revoked.Store(d.HandoffRevoked)
+			if d.Enabled {
+				n.updatePairWorkerLocked()
+			}
 		}
 	} else {
 		n.workers.Add(1)
@@ -482,12 +485,11 @@ func (n *nativeSharedTLS) loadPair(ctx context.Context, v nativeSharedACMESite, 
 	}
 	isRoute := func(addr string) bool { return addr == n.listen || addr == management || targets[addr] }
 	if v.Handoff != "" {
-		// The initial deployment supports one generation; a recovered or
-		// recurring enrollment must not implicitly approve a new transfer.
-		if a.rolling || pathsOverlapForACMEMapping(v.Handoff, a.dir) || v.Mapping != "" && pathsOverlapForACMEMapping(v.Handoff, v.Mapping) {
+		// A rolling plan requires explicit enrollment for both generations.
+		if pathsOverlapForACMEMapping(v.Handoff, a.dir) || v.Mapping != "" && pathsOverlapForACMEMapping(v.Handoff, v.Mapping) {
 			return bad
 		}
-		n.pairHandoff, err = pinRenewalHandoff(v.Handoff, v.Leaf, v.Host, func(addr string) bool {
+		n.pairHandoff, err = pinRenewalHandoff(v.Handoff, v.Leaf, v.Host, a.rolling, func(addr string) bool {
 			return isRoute(addr) || addr == a.intent.Address || addr == a.dnsAddress
 		})
 		if err != nil {

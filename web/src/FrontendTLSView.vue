@@ -34,6 +34,8 @@ import { messages, type MessageKey } from "./locales";
 import {
   frontendPairMappingCopy,
   frontendPairHandoffCopy,
+  frontendPairHandoffRevokeCopy,
+  frontendPairHandoffSeriesCopy,
 } from "./frontend-pair-mapping-locales";
 import type { Locale } from "./preferences";
 const props = defineProps<{
@@ -201,16 +203,23 @@ function report(e: unknown) {
   if (error.value === "unauthorized") emit("unauthorized");
 }
 const pairReview = ref<{
-  action: "enable" | "pause";
+  action: "enable" | "pause" | "revoke-handoff";
+  enabled: boolean;
   binding: string;
   revision: number;
   mappingDirectory?: string;
-  handoff?: { label: string; service: string };
+  handoff?: { label: string; service: string; renewals?: 2; revoked: boolean };
 }>();
 const pairUncertain = ref(false);
 const pair = computed(() => status.value?.pairRenewal);
 const mappingCopy = computed(() => frontendPairMappingCopy[props.locale]);
 const handoffCopy = computed(() => frontendPairHandoffCopy[props.locale]);
+const handoffSeriesCopy = computed(
+  () => frontendPairHandoffSeriesCopy[props.locale],
+);
+const handoffRevokeCopy = computed(
+  () => frontendPairHandoffRevokeCopy[props.locale],
+);
 const handoffLabel = computed(() => {
   const phase = pair.value?.handoff?.phase;
   if (pairUncertain.value) return handoffCopy.value[5];
@@ -223,6 +232,10 @@ const handoffLabel = computed(() => {
       return handoffCopy.value[3];
     case "refused":
       return handoffCopy.value[4];
+    case "revoked":
+      return handoffRevokeCopy.value[2];
+    case "predecessor-unconfirmed":
+      return handoffSeriesCopy.value[1];
     default:
       return handoffCopy.value[5];
   }
@@ -251,7 +264,7 @@ const pairPhase: Record<FrontendPairRenewal["phase"], MessageKey> = {
   profile_changed: "frontendRenewalChanged",
   unknown: "frontendRenewalUnknown",
 };
-function reviewPair() {
+function reviewPair(revoke = false) {
   const current = pair.value;
   if (
     !current ||
@@ -259,17 +272,21 @@ function reviewPair() {
     approval.plan ||
     pairUncertain.value ||
     current.phase === "unknown" ||
-    (current.phase === "profile_changed" && !current.enabled)
+    (current.phase === "profile_changed" && !current.enabled && !revoke) ||
+    (revoke && (!current.handoff || current.handoff.phase === "revoked"))
   )
     return;
   pairReview.value = {
-    action: current.enabled ? "pause" : "enable",
+    action: revoke ? "revoke-handoff" : current.enabled ? "pause" : "enable",
+    enabled: current.enabled,
     binding: current.binding,
     revision: current.revision,
     mappingDirectory: current.mappingDirectory,
     handoff: current.handoff && {
       label: current.handoff.label,
       service: current.handoff.service,
+      renewals: current.handoff.renewals,
+      revoked: current.handoff.phase === "revoked",
     },
   };
 }
@@ -284,7 +301,9 @@ async function applyPair() {
     review.revision !== pair.value.revision ||
     review.mappingDirectory !== pair.value.mappingDirectory ||
     review.handoff?.label !== pair.value.handoff?.label ||
-    review.handoff?.service !== pair.value.handoff?.service
+    review.handoff?.service !== pair.value.handoff?.service ||
+    review.handoff?.renewals !== pair.value.handoff?.renewals ||
+    !!review.handoff?.revoked !== (pair.value.handoff?.phase === "revoked")
   )
     return;
   busy.value = true;
@@ -299,7 +318,9 @@ async function applyPair() {
       ...(review.action === "enable" && review.mappingDirectory
         ? { confirmMapping: true }
         : {}),
-      ...(review.action === "enable" && review.handoff
+      ...(review.action === "enable" &&
+      review.handoff &&
+      !review.handoff.revoked
         ? { confirmHandoff: true }
         : {}),
     });
@@ -307,9 +328,15 @@ async function applyPair() {
     if (
       value.binding !== review.binding ||
       value.revision !== review.revision + 1 ||
-      value.enabled !== (review.action === "enable") ||
+      value.enabled !==
+        (review.action === "revoke-handoff"
+          ? review.enabled
+          : review.action === "enable") ||
+      (value.handoff?.phase === "revoked") !==
+        (review.action === "revoke-handoff" || !!review.handoff?.revoked) ||
       value.handoff?.label !== review.handoff?.label ||
-      value.handoff?.service !== review.handoff?.service
+      value.handoff?.service !== review.handoff?.service ||
+      value.handoff?.renewals !== review.handoff?.renewals
     )
       throw new APIError("outcome_unknown");
     status.value = { ...status.value, pairRenewal: value };
@@ -873,9 +900,6 @@ onUnmounted(() => {
           t(pairUncertain ? "frontendRenewalUnknown" : pairPhase[pair.phase])
         }}
       </p>
-      <p class="technical-wrap">
-        {{ t("frontendRenewalLeaf") }}: <code>{{ pair.activeLeafSHA256 }}</code>
-      </p>
       <p
         v-if="pair.mappingDirectory"
         id="frontend-pair-mapping-state"
@@ -894,8 +918,23 @@ onUnmounted(() => {
         }}</bdi
         >) · <span role="status">{{ handoffLabel }}</span>
       </p>
+      <details class="technical-wrap">
+        <summary>{{ t("frontendRenewalLeaf") }}</summary>
+        <code>{{ pair.activeLeafSHA256 }}</code>
+      </details>
       <div v-if="pairReview">
-        <p id="frontend-pair-renewal-review">
+        <p
+          v-if="pairReview.action === 'revoke-handoff'"
+          id="frontend-pair-renewal-review"
+        >
+          {{ handoffRevokeCopy[1] }}
+          <bdi class="technical-wrap"
+            >{{ pairReview.handoff?.label }} ({{
+              pairReview.handoff?.service
+            }})</bdi
+          >
+        </p>
+        <p v-else id="frontend-pair-renewal-review">
           {{
             t(
               pairReview.action === "enable"
@@ -912,10 +951,18 @@ onUnmounted(() => {
           <bdi class="technical-wrap">{{ pairReview.mappingDirectory }}</bdi>
         </p>
         <p
-          v-if="pairReview.action === 'enable' && pairReview.handoff"
+          v-if="
+            pairReview.action === 'enable' &&
+            pairReview.handoff &&
+            !pairReview.handoff.revoked
+          "
           id="frontend-pair-handoff-review"
         >
-          {{ handoffCopy[1] }}
+          {{
+            pairReview.handoff.renewals === 2
+              ? handoffSeriesCopy[0]
+              : handoffCopy[1]
+          }}
           <bdi class="technical-wrap"
             >{{ pairReview.handoff.label }} ({{
               pairReview.handoff.service
@@ -932,7 +979,9 @@ onUnmounted(() => {
               pairReview.action === 'enable' && pairReview.mappingDirectory
                 ? 'frontend-pair-mapping-review'
                 : '',
-              pairReview.action === 'enable' && pairReview.handoff
+              pairReview.action === 'enable' &&
+              pairReview.handoff &&
+              !pairReview.handoff.revoked
                 ? 'frontend-pair-handoff-review'
                 : '',
             ]
@@ -947,21 +996,35 @@ onUnmounted(() => {
           {{ t("cancel") }}
         </button>
       </div>
-      <button
-        v-else
-        type="button"
-        id="frontend-pair-renewal-action"
-        :disabled="
-          held ||
-          !!approval.plan ||
-          pairUncertain ||
-          pair.phase === 'unknown' ||
-          (pair.phase === 'profile_changed' && !pair.enabled)
-        "
-        @click="reviewPair"
-      >
-        {{ t(pair.enabled ? "frontendRenewalPause" : "frontendRenewalEnable") }}
-      </button>
+      <div v-else class="actions">
+        <button
+          type="button"
+          id="frontend-pair-renewal-action"
+          :disabled="
+            held ||
+            !!approval.plan ||
+            pairUncertain ||
+            pair.phase === 'unknown' ||
+            (pair.phase === 'profile_changed' && !pair.enabled)
+          "
+          @click="reviewPair()"
+        >
+          {{
+            t(pair.enabled ? "frontendRenewalPause" : "frontendRenewalEnable")
+          }}
+        </button>
+        <button
+          v-if="pair.handoff && pair.handoff.phase !== 'revoked'"
+          type="button"
+          id="frontend-pair-handoff-revoke"
+          :disabled="
+            held || !!approval.plan || pairUncertain || pair.phase === 'unknown'
+          "
+          @click="reviewPair(true)"
+        >
+          {{ handoffRevokeCopy[0] }}
+        </button>
+      </div>
     </section>
     <p v-if="bound" class="technical-wrap">
       {{ t("frontendTLSHTTPHosts") }}:
