@@ -2,7 +2,7 @@
 
 ## Actual scope, not a completion claim
 
-**2026-12-02:** [Linux 隔离组播、独立媒体读取及真实管理页面验收](evidence/dlna-isolated-linux-multicast.md)已通过。下节开头记录的是较早的开发边界，不是实体客户端、Docker 组播或客户网络验收。
+Linux 隔离网络已验证组播、媒体读取和管理页面。实体播放器、Docker 组播和生产网络未验收。
 
 The branch implements a real independent protocol service, Gateway-owned controller,
 owned-file snapshot adapter, typed authenticated management HTTP and standalone

@@ -22,7 +22,10 @@ verifier = importlib.util.module_from_spec(MODULE)
 MODULE.loader.exec_module(verifier)
 
 
-def stage(archive, expected, target, with_inventory=False):
+def stage(archive, expected, target, with_inventory=False, *, role='app',
+          max_layout_bytes=verifier.MAX_LAYOUT_BYTES, max_layout_entries=verifier.MAX_LAYOUT_ENTRIES):
+    if role not in ('app', 'media'):
+        raise ValueError
     parent = Path(target)
     if (sys.platform != "linux" or not parent.is_absolute()
             or str(parent) != target or ".." in parent.parts
@@ -73,12 +76,13 @@ def stage(archive, expected, target, with_inventory=False):
                         if digest is not None:
                             staged_items[member_name] = ("file", item.size, digest.hexdigest())
 
-                actual, layout = verifier.archive_checksum(archive, expected, copy_member)
+                actual, layout = verifier.archive_checksum(archive, expected, copy_member,
+                        max_layout_bytes=max_layout_bytes, max_layout_entries=max_layout_entries, require_folder_index=role == "media")
                 if not hmac.compare_digest(actual, expected):
                     raise ValueError
                 # Product identity/schema and content validity are separately
                 # inspected on first startup. Refuse empty/snapshotless restores.
-                if not layout or " state_entry=present " not in layout:
+                if not layout or (role == "app" and " state_entry=present " not in layout):
                     raise verifier.LayoutUnavailable
                 with verifier.open_parent("/", parent.parts[1:]) as again:
                     if not os.path.samestat(chosen, os.fstat(again)):

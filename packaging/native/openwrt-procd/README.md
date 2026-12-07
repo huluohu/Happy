@@ -6,7 +6,7 @@
 
 ## OpenWrt 25.12 的离线签名 APK
 
-已在真正运行固件的 [OpenWrt 25.12.6 x86-64](../../../docs/evidence/openwrt-25.12-x86-native-install.md) 和 [ARM64 参考虚拟机](../../../docs/evidence/openwrt-25.12-arm64-native-install.md) 验证；不代表实体路由器或其他固件版本。
+已在真正运行固件的 OpenWrt 25.12.6 x86-64 和 ARM64 参考虚拟机 验证；不代表实体路由器或其他固件版本。
 
 安装器工具只生成和核验归档，不运行 OpenWrt、不接入路由器、不自动启用服务。先从对应
 OpenWrt 25.12 固件的官方目录取得 ImageBuilder，使用官方钥匙环验证签名清单并核对归档
@@ -34,7 +34,7 @@ ARM64 参考平台（OpenWrt `armsr/armv8`）使用 `--target linux-arm64`、ARM
 
 ## OpenWrt 24.10 x86-64：离线 IPK 源
 
-实测范围见 [OpenWrt 24.10.8 x86-64 离线签名源验收](../../../docs/evidence/openwrt-24.10-x86-offline-ipk.md)。
+OpenWrt 24.10.8 x86-64 已在官方固件虚拟机验证签名离线安装；未验证实体路由器。
 
 在运行 opkg 的 24.10 x86-64 上，不要安装 25.12 的 APK。用经过 OpenWrt 官方签名清单和
 SHA-256 验证的对应 24.10 ImageBuilder，取其 `staging_dir/host`，准备运营方独立保管

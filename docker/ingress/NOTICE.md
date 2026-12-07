@@ -4,4 +4,4 @@ HAProxy3.4.7 LTS is a separate TCP process using the Docker Official Image, pinn
 
 Happy does not redistribute a prebuilt HAProxy image in the source ZIP. Operators build/pull the upstream component explicitly through the opt-in profile. No HAProxy source is copied into the Happy Go core, and no process credentials/state or admin socket is shared.
 
-Fixed configuration documentation: docs/loopback-ingress.md. Exact image/platform and scan scope: docs/evidence/loopback-ingress/. This profile is TCP/HTTP/WS only, not generic UDP, public TLS/ACME or a backend firewall.
+Fixed configuration documentation: docs/loopback-ingress.md. This profile is TCP/HTTP/WS only, not generic UDP, public TLS/ACME or a backend firewall.

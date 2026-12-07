@@ -1,6 +1,6 @@
 # M27 controlled Docker core/HTTP slice: qualified fixture, not Engine acceptance
 
-**2026-12-03 addendum:** [实际 Docker Engine 29.2.1/API 1.53 控制验收](evidence/docker-managed-engine29.md) covers owner-approved inspect, statistics and start/stop in an isolated Linux host. The older scope below is the original controlled-protocol fixture. The latest stop-specific header timeout is five seconds, not the original three; other request headers and absolute operation budget are unchanged.
+**2026-12-03 addendum:** Docker Engine 29.2.1 (API 1.53) in an isolated Linux host covers owner-approved inspect, statistics and start/stop in an isolated Linux host. The older scope below is the original controlled-protocol fixture. The latest stop-specific header timeout is five seconds, not the original three; other request headers and absolute operation budget are unchanged.
 
 ## Frozen scope and source
 

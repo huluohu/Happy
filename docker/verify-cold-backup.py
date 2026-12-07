@@ -59,7 +59,7 @@ class DurabilityUnconfirmed(OSError):
     pass
 
 
-def gzip_chunks(archive):
+def gzip_chunks(archive, max_bytes=MAX_LAYOUT_BYTES):
     """One gzip member, bounded aggregate and per-step decoded bytes."""
     decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
     total = 0
@@ -68,7 +68,7 @@ def gzip_chunks(archive):
         while True:
             output = decoder.decompress(source, CHUNK_BYTES)
             total += len(output)
-            if total > MAX_LAYOUT_BYTES or decoder.unused_data:
+            if total > max_bytes or decoder.unused_data:
                 raise LayoutUnavailable
             if output:
                 yield output
@@ -84,8 +84,8 @@ def gzip_chunks(archive):
 
 
 class TarLayoutReader:
-    def __init__(self, archive):
-        self.chunks = iter(gzip_chunks(archive))
+    def __init__(self, archive, max_bytes=MAX_LAYOUT_BYTES):
+        self.chunks = iter(gzip_chunks(archive, max_bytes))
         self.pending = memoryview(b"")
 
     def read(self, size):
@@ -109,11 +109,11 @@ class TarLayoutReader:
             size -= length
 
 
-def cold_volume_layout(archive, consume=None):
+def cold_volume_layout(archive, consume=None, *, max_bytes=MAX_LAYOUT_BYTES, max_entries=MAX_LAYOUT_ENTRIES, require_folder_index=False):
     # GNU tar in the release image emits the root "./" followed by ordinary
     # directory/file members. For this optional subset never interpret any
     # extension metadata (PAX, long names, sparse or link members).
-    reader = TarLayoutReader(archive)
+    reader = TarLayoutReader(archive, max_bytes)
     seen = {}
     counts = {tarfile.REGTYPE: 0, tarfile.DIRTYPE: 0}
     end_block = bytes(TAR_BLOCK)
@@ -132,7 +132,7 @@ def cold_volume_layout(archive, consume=None):
             raise LayoutUnavailable
         item = tarfile.TarInfo.frombuf(block, "utf-8", "strict")
         if (block[156:157] not in counts or item.type not in counts
-                or not 0 <= item.size <= MAX_LAYOUT_BYTES):
+                or not 0 <= item.size <= max_bytes):
             raise LayoutUnavailable
         if item.type == tarfile.DIRTYPE and item.size:
             raise LayoutUnavailable
@@ -146,7 +146,7 @@ def cold_volume_layout(archive, consume=None):
             raise LayoutUnavailable
         name = item.name[2:]
         pieces = name.split("/")
-        if (len(seen) > MAX_LAYOUT_ENTRIES or name in seen or len(pieces) > 32
+        if (len(seen) > max_entries or name in seen or len(pieces) > 32
                 or any(part in ("", ".", "..") for part in pieces)
                 or not name.isprintable() or chr(92) in name
                 or seen.get(name.rpartition("/")[0]) != tarfile.DIRTYPE):
@@ -165,6 +165,9 @@ def cold_volume_layout(archive, consume=None):
         kind = seen.get(name)
         return "present" if kind == tarfile.REGTYPE else "absent" if kind is None else "not_regular"
 
+    if require_folder_index and (label("private-files-v1/index.json") != "present"
+                                 or label("state.json") != "absent"):
+        raise LayoutUnavailable
     return (f"backup_layout_inspected files={counts[tarfile.REGTYPE]} "
             f"directories={counts[tarfile.DIRTYPE]} state_entry={label('state.json')} "
             f"identity_marker_entry={label('state.json.identity-required')} "
@@ -190,7 +193,8 @@ def sync_created_archive(archive, parent):
         raise DurabilityUnconfirmed from error
 
 
-def archive_checksum(selected, expected_layout_checksum=None, consume=None, *, sync_created=False):
+def archive_checksum(selected, expected_layout_checksum=None, consume=None, *, sync_created=False,
+                     max_layout_bytes=MAX_LAYOUT_BYTES, max_layout_entries=MAX_LAYOUT_ENTRIES, require_folder_index=False):
     if sys.platform != "linux" or not selected or selected.endswith("/"):
         raise ValueError
     components = [name for name in selected.split("/") if name not in ("", ".")]
@@ -226,7 +230,9 @@ def archive_checksum(selected, expected_layout_checksum=None, consume=None, *, s
                 # Never pass unpinned input to the format reader.
                 archive.seek(0)
                 try:
-                    layout = cold_volume_layout(archive, consume)
+                    layout = cold_volume_layout(archive, consume, max_bytes=max_layout_bytes,
+                                                max_entries=max_layout_entries,
+                                                require_folder_index=require_folder_index)
                 except (tarfile.HeaderError, UnicodeError, zlib.error) as error:
                     raise LayoutUnavailable from error
                 if fingerprint(os.fstat(archive.fileno())) != expected:

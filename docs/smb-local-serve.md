@@ -302,7 +302,7 @@ Windows 桌面、Finder、NAS 和 Docker 不由本功能的独立 Linux 验证�
 这是原生只读目录快照，不对外开放可写工作区或临时目录。撤销仍用私有凭据文件原有
 失效机制：监听和已有 SMB 会话一起关闭，不停止 HTTPS 管理。重新启动需要重新核对配置。
 
-[两台独立 Linux 虚拟机的加密共享和撤销验收](evidence/smb-private-lan-encrypted.md)。
+加密共享和访问撤回已在两台隔离 Linux 虚拟机验证，不代表实体设备或 Docker 验收。
 
 ### 按账号区分读写的原生持久工作区（原生 Linux，限本机）
 
