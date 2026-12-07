@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"happy.local/happy/internal/mcpcatalog"
 )
@@ -19,10 +20,40 @@ type ExternalMCPBrowserOAuth struct {
 	redirect string
 }
 
+// This non-secret registration lives only inside the owner-private input.
+type mcpBrowserRegistration struct {
+	Issuer   string `json:"issuer"`
+	Client   string `json:"publicClientId"`
+	Scope    string `json:"scope"`
+	Callback string `json:"browserCallback"`
+}
+
+func browserMCPRegistration(s mcpProtectedInput) (mcpPendingOAuth, *mcpcatalog.NativeOAuthProfile, error) {
+	var f mcpBrowserRegistration
+	if strictObject(s.BrowserRegistration, map[string]bool{"issuer": true, "publicClientId": true, "scope": true, "browserCallback": true}, &f) != nil ||
+		s.AccessExpiresAt <= 0 || s.Protocol == "" || s.PrivateIP != "" || s.RequireHappyApproval || s.AutoRefresh || len(s.OAuthRefresh) != 0 ||
+		(s.Revoke != "" && s.PublicClient != f.Client) || !mcpcatalog.ValidBrowserOAuthRedirect(f.Callback) ||
+		s.Token == "" || strings.Contains(f.Issuer+f.Client+f.Scope+f.Callback, s.Token) {
+		return mcpPendingOAuth{}, nil, fail("mcp_external_oauth_configuration")
+	}
+	cfg := mcpPendingOAuth{Version: 1, State: "oauth_pending", Protocol: s.Protocol, Endpoint: s.Address, Root: s.Root, PrivateLAN: s.PrivateLAN,
+		Issuer: f.Issuer, PublicClient: f.Client, Scope: f.Scope, Revoke: s.Revoke, BrowserCallback: f.Callback}
+	profile, err := nativeMCPRegistration(cfg)
+	return cfg, profile, err
+}
+
 func (p *ExternalMCPProfile) readBrowserOAuth(root *os.Root) (mcpPendingOAuth, *mcpcatalog.NativeOAuthProfile, [32]byte, error) {
 	cfg, profile, digest, e := readPendingMCPOAuth(root, filepath.Base(p.path))
 	bad := func() (mcpPendingOAuth, *mcpcatalog.NativeOAuthProfile, [32]byte, error) {
 		return mcpPendingOAuth{}, nil, [32]byte{}, fail("mcp_external_oauth_configuration")
+	}
+	if e != nil {
+		snapshot, current, err := loadMCPProtected(root, filepath.Base(p.path))
+		if err != nil || !snapshot.accessExpired(time.Now()) || !p.approvedAuthority(snapshot.catalog) {
+			return bad()
+		}
+		cfg, profile, e = browserMCPRegistration(snapshot.config)
+		digest = current
 	}
 	if e != nil || cfg.Protocol == "" || cfg.RefreshKeyFile != "" || cfg.AutoRefresh || !mcpcatalog.ValidBrowserOAuthRedirect(cfg.BrowserCallback) {
 		return bad()
@@ -44,7 +75,7 @@ func (p *ExternalMCPProfile) reviewBrowserOAuth(root *os.Root) (mcpPendingOAuth,
 }
 
 // BeginBrowserOAuth is only available for a pre-registered exact management
-// callback named by the no-credential pending profile.
+// callback, either for initial enrollment or for expired browser authorization.
 func (p *ExternalMCPProfile) BeginBrowserOAuth(ctx context.Context, approved [32]byte, redirect string) (*ExternalMCPBrowserOAuth, string, error) {
 	root, e := openMCPProtectedRoot(p.path)
 	if e != nil {
@@ -105,6 +136,13 @@ func (a *ExternalMCPBrowserOAuth) Finish(ctx context.Context, allowed func() boo
 		Revoke: cfg.Revoke, PrivateLAN: cfg.PrivateLAN, AccessExpiresAt: token.ExpiresAt().Unix()}
 	if cfg.Revoke != "" {
 		next.PublicClient = cfg.PublicClient
+	}
+	next.BrowserRegistration, e = json.Marshal(mcpBrowserRegistration{Issuer: cfg.Issuer, Client: cfg.PublicClient, Scope: cfg.Scope, Callback: cfg.BrowserCallback})
+	if e != nil {
+		return e
+	}
+	if _, _, e = browserMCPRegistration(next); e != nil || next.AccessExpiresAt <= time.Now().Unix() {
+		return fail("mcp_external_oauth_configuration")
 	}
 	body, e := json.Marshal(next)
 	if e != nil || len(body) > mcpProtectedLimit {

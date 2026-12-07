@@ -25,6 +25,7 @@ export type ExternalState = {
   endpoint?: string;
   privateIP?: string;
   accessExpired?: true;
+  browserReauthorize?: true;
   resourceNames?: true;
   revocationEndpoint?: string;
   tool?: string;
@@ -190,14 +191,14 @@ export async function readExternalMCP(
     body.state === "oauth_pending" &&
     endpoint(body.endpoint) &&
     validOAuthIssuer(body.issuer, body.endpoint) &&
-    validOAuthScope(body.scope) &&
+    (body.scope === undefined || validOAuthScope(body.scope)) &&
     hasOnly(body, ["state", "endpoint", "issuer", "scope"])
   )
     return {
       state: body.state,
       endpoint: body.endpoint,
       issuer: body.issuer,
-      scope: body.scope,
+      scope: body.scope ?? "",
     };
   if (
     body.state === "approval_required" &&
@@ -212,8 +213,18 @@ export async function readExternalMCP(
       ...(body.privateIP !== undefined ? { privateIP: body.privateIP } : {}),
       ...(body.accessExpired === true ? { accessExpired: true } : {}),
     };
+  const browserReauthorize =
+    body.browserReauthorize === true &&
+    endpoint(body.endpoint) &&
+    body.accessExpired === true &&
+    validOAuthIssuer(body.issuer, body.endpoint) &&
+    (body.scope === undefined || validOAuthScope(body.scope));
   if (
     body.state === "connected" &&
+    (browserReauthorize ||
+      (body.browserReauthorize === undefined &&
+        body.issuer === undefined &&
+        body.scope === undefined)) &&
     endpoint(body.endpoint) &&
     (body.accessExpired === undefined || body.accessExpired === true) &&
     (body.resourceNames === undefined || body.resourceNames === true) &&
@@ -230,6 +241,9 @@ export async function readExternalMCP(
       "accessExpired",
       "resourceNames",
       "tool",
+      "browserReauthorize",
+      "issuer",
+      "scope",
     ])
   ) {
     return {
@@ -237,6 +251,13 @@ export async function readExternalMCP(
       endpoint: body.endpoint,
       ...(body.accessExpired === true ? { accessExpired: true } : {}),
       ...(body.resourceNames === true ? { resourceNames: true } : {}),
+      ...(browserReauthorize
+        ? {
+            browserReauthorize: true,
+            issuer: String(body.issuer),
+            scope: String(body.scope ?? ""),
+          }
+        : {}),
       ...(body.privateIP !== undefined ? { privateIP: body.privateIP } : {}),
       revocationEndpoint: body.revocationEndpoint,
       tool: typeof body.tool === "string" ? body.tool : undefined,
@@ -474,7 +495,12 @@ export async function previewMCPBrowserOAuth(
   signal: AbortSignal,
 ): Promise<BrowserOAuthReview> {
   if (
-    current.state !== "oauth_pending" ||
+    (current.state !== "oauth_pending" &&
+      !(
+        current.state === "connected" &&
+        current.accessExpired &&
+        current.browserReauthorize
+      )) ||
     !endpoint(current.endpoint) ||
     !validOAuthIssuer(current.issuer, current.endpoint) ||
     !validOAuthScope(current.scope)

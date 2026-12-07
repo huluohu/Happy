@@ -19,6 +19,7 @@ type ExternalMCPProfile struct{ path, excludedPort, approvedTool string }
 type ExternalMCPConnection struct {
 	State                string `json:"state"`
 	RequireHappyApproval bool   `json:"-"`
+	BrowserReauthorize   bool   `json:"browserReauthorize,omitempty"`
 	AccessExpired        bool   `json:"accessExpired,omitempty"`
 	Endpoint             string `json:"endpoint,omitempty"`
 	PrivateIP            string `json:"privateIP,omitempty"`
@@ -69,11 +70,19 @@ func (p *ExternalMCPProfile) Review() (ExternalMCPConnection, [32]byte, error) {
 	if !p.approvedAuthority(snapshot.catalog) || strings.Contains(p.approvedTool, snapshot.config.Token) {
 		return ExternalMCPConnection{}, [32]byte{}, fail("mcp_external_configuration")
 	}
-	return ExternalMCPConnection{State: "connected", RequireHappyApproval: snapshot.config.RequireHappyApproval, AccessExpired: snapshot.accessExpired(time.Now()), Endpoint: snapshot.config.Address, PrivateIP: snapshot.config.PrivateIP, RevocationEndpoint: snapshot.revokeEndpoint, Tool: p.approvedTool, ResourceNames: snapshot.config.Protocol != ""}, digest, nil
+	view := ExternalMCPConnection{State: "connected", RequireHappyApproval: snapshot.config.RequireHappyApproval, AccessExpired: snapshot.accessExpired(time.Now()), Endpoint: snapshot.config.Address, PrivateIP: snapshot.config.PrivateIP, RevocationEndpoint: snapshot.revokeEndpoint, Tool: p.approvedTool, ResourceNames: snapshot.config.Protocol != ""}
+	if view.AccessExpired && len(snapshot.config.BrowserRegistration) != 0 {
+		registration, _, err := browserMCPRegistration(snapshot.config)
+		if err != nil {
+			return ExternalMCPConnection{}, [32]byte{}, err
+		}
+		view.BrowserReauthorize, view.Issuer, view.Scope = true, registration.Issuer, registration.Scope
+	}
+	return view, digest, nil
 }
 
 // List is deliberately discovery-only, and a web review does not authorize a
-// refresh or tool invocation. Expired OAuth uses the owner-approved native path.
+// refresh or tool invocation. Expired authorization needs its own consent.
 func (p *ExternalMCPProfile) List(ctx context.Context, approved [32]byte) (names []string, limited bool, err error) {
 	err = p.withLiveConnection(ctx, approved, func(c *mcpcatalog.ProtectedCatalog) error {
 		var e error

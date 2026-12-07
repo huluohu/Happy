@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix="owned-happy-consent-") as directory:
                     if response.status==200:return
             except OSError:time.sleep(.1)
         raise RuntimeError("owned fixture readiness failed")
-    modes=("happy-approval",) if os.environ.get("OWNED_MCP_MANAGED_WITNESS")=="1" else ("provider","local")
+    modes=("happy-approval",) if os.environ.get("OWNED_MCP_MANAGED_WITNESS")=="1" else ("reauthorize",) if os.environ.get("OWNED_MCP_REAUTHORIZE_WITNESS")=="1" else ("provider","local")
     for mode in modes:
         mp,pp=port(),port()
         origin,issuer=f"https://localhost:{mp}",f"https://127.0.0.1:{pp}"

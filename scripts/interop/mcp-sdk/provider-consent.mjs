@@ -7,7 +7,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
 const [port, manager, certificate, key, mode] = process.argv.slice(2);
-if (!/^[1-9]\d{3,4}$/.test(port) || !/^https:\/\/localhost:\d{4,5}$/.test(manager) || !["provider", "local", "happy-approval"].includes(mode)) throw Error("owned fixture only");
+if (!/^[1-9]\d{3,4}$/.test(port) || !/^https:\/\/localhost:\d{4,5}$/.test(manager) || !["provider", "local", "happy-approval", "reauthorize"].includes(mode)) throw Error("owned fixture only");
 const issuer="https://127.0.0.1:"+port;
 const resource=issuer+"/mcp";
 const callback=manager+"/api/mcp/external/oauth/callback";
@@ -66,9 +66,11 @@ async function serve(req,res){
     form.get("client_id")!==client || form.get("redirect_uri")!==callback || form.get("resource")!==resource ||
     createHash("sha256").update(form.get("code_verifier")??"").digest("base64url")!==saved.challenge)
     return json(res,400,{error:"token binding"});
-  codes.delete(code); const token="owned-test-"+opaque(); grants.set(token,{resource,active:true,scope});
+  const lifetime=mode==="reauthorize" && exchange===0 ? 8 : 180;
+  codes.delete(code); const token="owned-test-"+opaque();
+  grants.set(token,{resource,active:true,scope,expires:Date.now()+lifetime*1000});
   exchange++;console.log("MCP_OAUTH_RESOURCE_TOKEN_BOUND");
-  return json(res,200,{access_token:token,token_type:"Bearer",expires_in:180,scope});
+  return json(res,200,{access_token:token,token_type:"Bearer",expires_in:lifetime,scope});
  }
  if(req.method==="GET" && u.pathname==="/fixture-managed-observation" && !u.search && mode==="happy-approval"){
   return json(res,200,{tools,requests:manualRequests});
@@ -93,7 +95,7 @@ async function serve(req,res){
  if(mode==="happy-approval") manualRequests++;
  res.once("finish",()=>console.log("MCP_SDK_HTTP",req.method,res.statusCode));
  const bearer=req.headers.authorization?.replace(/^Bearer /,""), grant=grants.get(bearer);
- if(!grant || !grant.active || grant.resource!==resource || grant.scope!==scope) {
+ if(!grant || !grant.active || grant.expires<=Date.now() || grant.resource!==resource || grant.scope!==scope) {
   refuses++;res.setHeader("WWW-Authenticate",'Bearer error="invalid_token"');
   return json(res,401,{error:"invalid_token"});
  }

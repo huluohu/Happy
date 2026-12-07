@@ -486,11 +486,15 @@ watch(
       >
     </p>
     <ExternalMCPOAuthPanel
-      v-if="!assistantMode && state?.state === 'oauth_pending'"
+      v-if="
+        !assistantMode &&
+        state &&
+        (state.state === 'oauth_pending' || state.browserReauthorize)
+      "
       :locale="locale"
       :identity="context"
       :source="state"
-      :blocked="blocked || busy"
+      :blocked="blocked || busy || !!review"
       @connected="check"
     />
     <p v-if="notice && !uncertain" role="alert">{{ label(notice) }}</p>

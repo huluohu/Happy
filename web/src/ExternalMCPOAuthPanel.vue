@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
-import { mcpOAuthCopy } from "./mcp-browser-oauth-locales";
+import {
+  mcpBrowserReauthorizeTitle,
+  mcpOAuthCopy,
+} from "./mcp-browser-oauth-locales";
 import {
   checkMCPBrowserOAuth,
   endMCPBrowserOAuth,
@@ -44,6 +47,7 @@ watch(
     props.source.endpoint,
     props.source.scope,
     props.source.issuer,
+    props.source.browserReauthorize,
   ],
   reset,
   { flush: "sync" },
@@ -116,7 +120,13 @@ function done(action: "finish" | "cancel") {
 
 <template>
   <section aria-labelledby="mcp-oauth-title">
-    <h3 id="mcp-oauth-title">{{ strings[0] }}</h3>
+    <h3 id="mcp-oauth-title">
+      {{
+        source.browserReauthorize
+          ? mcpBrowserReauthorizeTitle[locale]
+          : strings[0]
+      }}
+    </h3>
     <p v-if="busy" role="status">{{ common.pending }}</p>
     <button
       v-if="!review"

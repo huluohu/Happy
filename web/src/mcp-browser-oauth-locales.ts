@@ -93,3 +93,12 @@ export const mcpOAuthCopy: Record<Locale, Copy> = {
     "La rajtigo ne estas konfirmita. Nuligu aŭ kontrolu la konekton antaŭ ol daŭrigi.",
   ],
 };
+
+export const mcpBrowserReauthorizeTitle: Record<Locale, string> = {
+  "zh-Hans": "凭据已过期，重新授权",
+  "zh-Hant": "憑據已過期，重新授權",
+  "lzh-Hant": "憑證已逾期，復請其權",
+  en: "Reauthorize expired access",
+  fr: "Renouveler l’autorisation expirée",
+  eo: "Rajtigi denove post eksvalidiĝo",
+};

@@ -8,7 +8,7 @@ import path from "node:path";
 const [origin, issuer, mode, stage, home, chrome, certutil, ca] = process.argv.slice(2);
 const resourceModes = ["resource-result", "resource-mixed-result", "resource-replaced-result", "resource-lost-result"];
 assert(/^https:\/\/localhost:\d{4,5}$/.test(origin) && /^https:\/\/127\.0\.0\.1:\d{4,5}$/.test(issuer));
-assert(["provider","local","dropped-result","tool-result","assistant-local-disconnect","happy-approval",...resourceModes].includes(mode) && ["initial","restart","disconnected"].includes(stage));
+assert(["provider","local","dropped-result","tool-result","assistant-local-disconnect","happy-approval","reauthorize",...resourceModes].includes(mode) && ["initial","restart","disconnected"].includes(stage));
 const credential=process.env.OWNED_MCP_TEST_PASSWORD;
 const username=process.env.OWNED_MCP_TEST_USERNAME??"terminal-owner";
 assert(["terminal-owner","mcp-dashboard"].includes(username));
@@ -382,6 +382,52 @@ try {
   assert.deepEqual(await stat(),{tools:0,initialize:0,exchange:0,approvals:1,denials:mode==="provider"?1:0,refuses:0,valid:0});
   console.log("PASS actual provider consent returned, zero token exchanges and zero tool executions before Happy completion");
   await main.click(t("oauth-finish"));
+  if(mode==="reauthorize"){
+   const snapshot=()=>stat().then(s=>[s.tools,s.initialize,s.exchange,s.approvals,s.denials,s.refuses]);
+   await main.js(`(()=>{const original=window.fetch.bind(window);window.fetch=async (...args)=>{
+    const response=await original(...args);
+    if(args[0]==="/api/mcp/external/preview" && response.ok){
+     const p=await response.clone().json();
+     if(p.action==="call")window.ownedPriorRead=p.id;
+    }
+    return response;
+   };})()`);
+   await until(()=>main.js(`!!document.querySelector('${t("call")}')`),"initial browser authorization did not connect");
+   const issueReview=()=>main.js(`(async()=>{const state=await(await fetch('/api/state')).json();
+    const r=await fetch('/api/mcp/external/preview',{method:'POST',headers:{
+     'Content-Type':'application/json','X-Happy-Session':state.sessionStamp,'X-Happy-Owner':state.ownerStamp,
+    },body:JSON.stringify({action:"call"})});
+    return {status:r.status,id:(await r.json()).id};})()`);
+   const old=await issueReview();
+   assert.equal(old.status,200);
+   assert.match(old.id,/^[a-f0-9]{48}$/);
+   assert.deepEqual(await snapshot(),[0,0,1,1,0,0]);
+   await new Promise(r=>setTimeout(r,8300));
+   await main.click(t("check"));
+   await until(()=>main.js(`!!document.querySelector('${t("oauth-preview")}') && !document.querySelector('${t("call")}')`),"expired source remained callable or could not be reauthorized");
+   assert.equal((await issueReview()).status,409);
+   assert.deepEqual(await snapshot(),[0,0,1,1,0,0]);
+   await consent("deny");
+   assert.deepEqual(await snapshot(),[0,0,1,1,1,0]);
+   await consent("allow");
+   assert.deepEqual(await snapshot(),[0,0,1,2,1,0]);
+   await main.click(t("oauth-finish"));
+   await until(()=>main.js(`!!document.querySelector('${t("call")}')`),"new browser authorization did not connect");
+   assert.equal(await approveFromFixture(old.id),409);
+   await main.click(t("call"));
+   await until(()=>main.js("document.getElementById('mcp-external-review')?.innerText.includes('version_info')"),"new credential did not require separate tool approval");
+   assert.deepEqual(await snapshot(),[0,0,2,2,1,0]);
+   await main.click("#mcp-external-review button.danger");
+   await until(()=>main.js("document.querySelector('#mcp-external-tool-result + pre')?.innerText.includes('Owned SDK confirmed one version read')"),"reauthorized tool result missing");
+   assert.deepEqual(await snapshot(),[1,1,2,2,1,0]);
+   assert.equal(await approveFromFixture(await main.js("window.ownedPriorRead")),409);
+   assert.deepEqual(await snapshot(),[1,1,2,2,1,0]);
+   await main.click(t("disconnect"));await main.click("#mcp-external-review button.danger");
+   await until(()=>main.js(`!document.querySelector('${t("oauth-preview")}') && !document.querySelector('${t("call")}')`),"disconnected source retained browser authorization");
+   assert.deepEqual(await snapshot(),[1,1,2,2,1,0]);
+   assert.equal(await main.js("/owned-test-/.test(document.body.innerText)"),false);
+   console.log("PASS real expired browser grant: explicit denial retained old state, new consent and separate exact call, no replay or background request");
+  }else{
   await main.click(t("call"));
   await until(()=>main.js("document.getElementById('mcp-external-review')?.innerText.includes('version_info')"),"review did not name exact tool");
   assert.deepEqual(await stat(),{tools:0,initialize:0,exchange:1,approvals:1,denials:mode==="provider"?1:0,refuses:0,valid:1});
@@ -410,6 +456,7 @@ try {
    console.log("PASS local disconnect did not contact upstream, peer credential remained valid");
   }
   assert.equal(await main.js("/owned-test-/.test(document.body.innerText)"),false);
+  }
  }
  console.log("MCP_BROWSER_CONSENT_VERIFIED",(await main.cdp("Browser.getVersion")).product,mode,stage);
  }

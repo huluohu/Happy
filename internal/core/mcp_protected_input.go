@@ -30,6 +30,7 @@ type mcpProtectedInput struct {
 	AccessExpiresAt      int64           `json:"accessExpiresAt,omitempty"`
 	OAuthRefresh         json.RawMessage `json:"oauthRefresh,omitempty"`
 	AutoRefresh          bool            `json:"autoRefresh,omitempty"`
+	BrowserRegistration  json.RawMessage `json:"browserRegistration,omitempty"`
 	RequireHappyApproval bool            `json:"requireHappyApproval,omitempty"`
 }
 
@@ -70,12 +71,17 @@ func loadMCPProtected(root *os.Root, name string) (*mcpProtectedSnapshot, [32]by
 		return nil, [32]byte{}, fail("mcp_protected_disconnected")
 	}
 	var cfg mcpProtectedInput
-	if strictObject(raw, map[string]bool{"version": true, "state": true, "protocol": true, "endpoint": true, "rootPEM": true, "accessToken": true, "revocationEndpoint": true, "publicClientId": true, "privateLan": true, "privateIP": true, "accessExpiresAt": true, "oauthRefresh": true, "autoRefresh": true, "requireHappyApproval": true}, &cfg) != nil ||
+	if strictObject(raw, map[string]bool{"version": true, "state": true, "protocol": true, "endpoint": true, "rootPEM": true, "accessToken": true, "revocationEndpoint": true, "publicClientId": true, "privateLan": true, "privateIP": true, "accessExpiresAt": true, "oauthRefresh": true, "autoRefresh": true, "requireHappyApproval": true, "browserRegistration": true}, &cfg) != nil ||
 		cfg.Version != 1 || cfg.State != "connected" || cfg.AccessExpiresAt < 0 ||
 		(cfg.RequireHappyApproval && (len(cfg.OAuthRefresh) != 0 || cfg.AutoRefresh)) ||
 		cfg.AutoRefresh && (len(cfg.OAuthRefresh) == 0 || cfg.AccessExpiresAt == 0) ||
 		cfg.PrivateIP != "" && (len(cfg.OAuthRefresh) != 0 || cfg.AutoRefresh) {
 		return nil, [32]byte{}, fail("mcp_protected_configuration")
+	}
+	if len(cfg.BrowserRegistration) != 0 {
+		if _, _, err := browserMCPRegistration(cfg); err != nil {
+			return nil, [32]byte{}, err
+		}
 	}
 	roots, e := parsePublicCertificates([]byte(cfg.Root))
 	if e != nil || len(roots) != 1 {

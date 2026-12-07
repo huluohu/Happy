@@ -129,7 +129,7 @@ func (s *Server) serveMCPBrowserOAuth(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			view, digest, e := s.mcpExternal.Review()
-			if e != nil || view.State != "oauth_pending" || !allowed() {
+			if e != nil || (view.State != "oauth_pending" && !view.BrowserReauthorize) || !allowed() {
 				requireReview()
 				return
 			}
@@ -180,6 +180,8 @@ func (s *Server) serveMCPBrowserOAuth(w http.ResponseWriter, r *http.Request) {
 				fileServerProblem(w, 409, "mcp_external_oauth_unconfirmed")
 				return
 			}
+			s.mcpExternalIntent = nil
+			s.mcpExternalGate.clear()
 			fileServerJSON(w, 200, map[string]string{"state": "connected"})
 		}
 	}

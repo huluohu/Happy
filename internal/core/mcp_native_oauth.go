@@ -31,7 +31,6 @@ type MCPOAuthPreview struct {
 }
 
 func readPendingMCPOAuth(root *os.Root, name string) (mcpPendingOAuth, *mcpcatalog.NativeOAuthProfile, [32]byte, error) {
-	var cfg mcpPendingOAuth
 	raw, err := localRead(root, name, mcpProtectedLimit)
 	bad := func() (mcpPendingOAuth, *mcpcatalog.NativeOAuthProfile, [32]byte, error) {
 		return mcpPendingOAuth{}, nil, [32]byte{}, fail("mcp_oauth_pending_profile_invalid")
@@ -40,20 +39,33 @@ func readPendingMCPOAuth(root *os.Root, name string) (mcpPendingOAuth, *mcpcatal
 		return bad()
 	}
 	defer clear(raw)
+	var cfg mcpPendingOAuth
 	fields := map[string]bool{"version": true, "state": true, "protocol": true, "endpoint": true, "rootPEM": true,
 		"issuer": true, "publicClientId": true, "scope": true, "revocationEndpoint": true, "privateLan": true, "refreshKeyFile": true, "autoRefresh": true, "browserCallback": true}
-	if strictObject(raw, fields, &cfg) != nil || cfg.Version != 1 || cfg.State != "oauth_pending" || !mcpcatalog.ValidProtectedProtocol(cfg.Protocol) || cfg.AutoRefresh && cfg.RefreshKeyFile == "" {
+	if strictObject(raw, fields, &cfg) != nil {
 		return bad()
 	}
-	roots, err := parsePublicCertificates([]byte(cfg.Root))
-	if err != nil || len(roots) != 1 {
-		return bad()
-	}
-	profile, err := mcpcatalog.NewNativeOAuthProfile(cfg.Endpoint, roots[0], cfg.PrivateLAN, cfg.Issuer, cfg.PublicClient, cfg.Scope)
-	if err != nil || cfg.Revoke != "" && !profile.ValidateRevocation(cfg.Revoke) {
+	profile, err := nativeMCPRegistration(cfg)
+	if err != nil {
 		return bad()
 	}
 	return cfg, profile, sha256.Sum256(raw), nil
+}
+
+func nativeMCPRegistration(cfg mcpPendingOAuth) (*mcpcatalog.NativeOAuthProfile, error) {
+	bad := fail("mcp_oauth_pending_profile_invalid")
+	if cfg.Version != 1 || cfg.State != "oauth_pending" || !mcpcatalog.ValidProtectedProtocol(cfg.Protocol) || cfg.AutoRefresh && cfg.RefreshKeyFile == "" {
+		return nil, bad
+	}
+	roots, err := parsePublicCertificates([]byte(cfg.Root))
+	if err != nil || len(roots) != 1 {
+		return nil, bad
+	}
+	profile, err := mcpcatalog.NewNativeOAuthProfile(cfg.Endpoint, roots[0], cfg.PrivateLAN, cfg.Issuer, cfg.PublicClient, cfg.Scope)
+	if err != nil || cfg.Revoke != "" && !profile.ValidateRevocation(cfg.Revoke) {
+		return nil, bad
+	}
+	return profile, nil
 }
 
 func PreviewMCPOAuthInput(path string) (MCPOAuthPreview, [32]byte, error) {
