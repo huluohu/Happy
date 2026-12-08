@@ -76,7 +76,7 @@ type OwnedDNS01Renewal struct {
 	finished        bool
 	live            func() bool
 	siteAuthority   func() bool
-	afterActivation func(context.Context, string, acmeissuer.VerifiedRenewal)
+	afterActivation func(context.Context, string, time.Time, acmeissuer.VerifiedRenewal)
 	beforeWait      func()
 }
 
@@ -440,11 +440,14 @@ func (a *OwnedDNS01Renewal) runGeneration(ctx context.Context, m *ManagementTLS)
 	defer func() { a.live = nil }()
 	activate := func(proof acmeissuer.VerifiedRenewal) (bool, error) {
 		previous := a.intent.PreviousFingerprint
+		m.mu.RLock()
+		previousExpiry := m.expiry
+		m.mu.RUnlock()
 		changed, err := m.activateVerifiedRenewal(previous, proof, func() bool {
 			return authority.Check(ctx, a.intent) == nil
 		})
 		if err == nil && changed && a.afterActivation != nil {
-			a.afterActivation(ctx, previous, proof)
+			a.afterActivation(ctx, previous, previousExpiry, proof)
 		}
 		return changed, err
 	}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestManagedHandoffPendingAndSpentAreDistinct(t *testing.T) {
@@ -32,7 +33,7 @@ func TestManagedHandoffPendingAndSpentAreDistinct(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := &handoffScope{cfg: handoffProfile{Version: 3, Previous: before, Next: after, SiteOrigin: "https://owned.test:18080", GuardDirectory: dir}, source: src, digest: sha256.Sum256(raw), guard: root, generation: 1}
-	if err := scope.storePending(handle); err != nil {
+	if err := scope.storePending(handle, time.Now().UTC().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	p, err := scope.pendingRecord()
@@ -53,5 +54,32 @@ func TestManagedHandoffPendingAndSpentAreDistinct(t *testing.T) {
 	}
 	if err := scope.spendPending(handle); err == nil {
 		t.Fatal("attempt was spent twice")
+	}
+}
+
+func TestCertificateCatchUpCannotOutliveItsApprovedPreviousLeaf(t *testing.T) {
+	now := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	before, current, permission := now.Add(time.Hour), now.Add(6*time.Hour), now.Add(24*time.Hour)
+	cutoff := catchUpDeadline(before, current, permission)
+	if !cutoff.Equal(before) {
+		t.Fatal("previous trusted certificate did not cap the catch-up")
+	}
+	raw := cutoff.Format(time.RFC3339Nano)
+	for _, tc := range []struct {
+		now   time.Time
+		stamp string
+		want  bool
+	}{
+		{before.Add(-time.Second), raw, true},
+		{before, raw, false}, {before.Add(time.Second), raw, false},
+		{now, "", false}, {now, "unknown", false},
+		{now, "2026-12-08T02:00:00+01:00", false},
+	} {
+		if catchUpOpenAt(tc.stamp, tc.now) != tc.want {
+			t.Fatalf("incorrect result for %q at %s", tc.stamp, tc.now)
+		}
+	}
+	if !catchUpDeadline(before, current, time.Time{}).IsZero() {
+		t.Fatal("unknown approval was allowed")
 	}
 }

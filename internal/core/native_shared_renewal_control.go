@@ -189,7 +189,7 @@ func (n *nativeSharedTLS) updatePairWorkerLocked() {
 		}
 		issuerKnown := true
 		var lastRemote time.Time
-		updateRemote := func(before string, proof *acmeissuer.VerifiedRenewal) {
+		updateRemote := func(before string, previousExpiry time.Time, proof *acmeissuer.VerifiedRenewal) {
 			if n.pairHandoff == nil {
 				return
 			}
@@ -201,22 +201,22 @@ func (n *nativeSharedTLS) updatePairWorkerLocked() {
 			site.tls.mu.RLock()
 			leaf := hex.EncodeToString(site.tls.leaf[:])
 			site.tls.mu.RUnlock()
-			phase := n.pairHandoff.run(ctx, site.tls, before, proof, func() bool { return !c.revoked.Load() && n.paired.unchanged(ctx) },
+			phase := n.pairHandoff.run(ctx, site.tls, before, previousExpiry, proof, func() bool { return !c.revoked.Load() && n.paired.unchanged(ctx) },
 				func() bool { return issuerKnown && n.paired.orderAllowedAt(time.Now()) })
 			lastRemote = time.Now()
 			c.handoff.Store(&frontendRemoteObservation{leaf, phase})
 		}
-		updateRemote("", nil)
-		n.paired.afterActivation = func(ctx context.Context, before string, proof acmeissuer.VerifiedRenewal) {
+		updateRemote("", time.Time{}, nil)
+		n.paired.afterActivation = func(ctx context.Context, before string, previousExpiry time.Time, proof acmeissuer.VerifiedRenewal) {
 			n.publishPairMapping(ctx, before)
-			updateRemote(before, &proof)
+			updateRemote(before, previousExpiry, &proof)
 		}
 		if n.pairHandoff != nil && n.pairHandoff.catchUp {
 			// The same worker owns issuer journal state; no concurrent
 			// access to the next renewal's authorization or lineage.
 			n.paired.beforeWait = func() {
 				if time.Since(lastRemote) >= 5*time.Second {
-					updateRemote("", nil)
+					updateRemote("", time.Time{}, nil)
 				}
 			}
 		}
@@ -248,7 +248,7 @@ func (n *nativeSharedTLS) updatePairWorkerLocked() {
 					if c.revoked.Load() {
 						return
 					}
-					updateRemote("", nil)
+					updateRemote("", time.Time{}, nil)
 				}
 			}
 		}

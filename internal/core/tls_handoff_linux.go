@@ -56,6 +56,8 @@ type handoffRecord struct {
 	Before string `json:"before"`
 	After  string `json:"after"`
 	Scope  string `json:"scope,omitempty"`
+	Until  string `json:"until,omitempty"`
+	Closed bool   `json:"closed,omitempty"`
 }
 
 type handoffScope struct {
@@ -216,7 +218,11 @@ func (s *handoffScope) namedRecord(name string) (handoffRecord, error) {
 	if e != nil || raw == nil {
 		return x, e
 	}
-	if strictObject(raw, map[string]bool{"site": true, "before": true, "after": true, "scope": true}, &x) != nil || x.Site != s.cfg.SiteOrigin || x.Scope != s.recordScope() ||
+	keys := map[string]bool{"site": true, "before": true, "after": true, "scope": true}
+	if name == s.pendingName() {
+		keys["until"], keys["closed"] = true, true
+	}
+	if strictObject(raw, keys, &x) != nil || x.Site != s.cfg.SiteOrigin || x.Scope != s.recordScope() ||
 		!frontendHex(x.Before, 32) || !frontendHex(x.After, 32) || x.Before == x.After {
 		return handoffRecord{}, fail("tls_handoff_guard_invalid")
 	}
@@ -235,7 +241,11 @@ func (s *handoffScope) store(dir *os.File) error {
 }
 
 func (s *handoffScope) storeNamed(dir *os.File, name string) error {
-	raw, _ := json.Marshal(handoffRecord{s.cfg.SiteOrigin, s.cfg.Previous, s.cfg.Next, s.recordScope()})
+	return s.writeRecord(dir, name, handoffRecord{Site: s.cfg.SiteOrigin, Before: s.cfg.Previous, After: s.cfg.Next, Scope: s.recordScope()})
+}
+
+func (s *handoffScope) writeRecord(dir *os.File, name string, entry handoffRecord) error {
+	raw, _ := json.Marshal(entry)
 	temp := ".certificate-handoff-" + NewID()
 	f, e := s.guard.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {

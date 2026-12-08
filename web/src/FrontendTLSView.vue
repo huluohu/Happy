@@ -253,6 +253,7 @@ const handoffLabel = computed(() => {
       return handoffSeriesCopy.value[1];
     case "waiting-link":
     case "catch-up-blocked":
+    case "catch-up-expired":
     case "dispatch-unknown":
       return frontendPairHandoffRecoveryCopy[props.locale][phase];
     default:

@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"time"
 
 	"happy.local/happy/internal/acmeissuer"
 )
@@ -17,7 +18,7 @@ type enrolledRenewalHandoff struct {
 func pinRenewalHandoff(string, string, string, bool, func(string) bool) (*enrolledRenewalHandoff, error) {
 	return nil, fail("frontend_acme_handoff_invalid")
 }
-func (*enrolledRenewalHandoff) run(context.Context, *ManagementTLS, string, *acmeissuer.VerifiedRenewal, func() bool, func() bool) string {
+func (*enrolledRenewalHandoff) run(context.Context, *ManagementTLS, string, time.Time, *acmeissuer.VerifiedRenewal, func() bool, func() bool) string {
 	return "unconfirmed"
 }
 

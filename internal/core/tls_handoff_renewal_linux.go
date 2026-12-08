@@ -271,7 +271,7 @@ func (h *enrolledRenewalHandoff) current() bool {
 
 // A new proof can register a pending activation. A nil proof may use only
 // a durable pending admission, never an absent record or a spent attempt.
-func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, before string, proof *acmeissuer.VerifiedRenewal, allowed, currentGrant func() bool) string {
+func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, before string, previousExpiry time.Time, proof *acmeissuer.VerifiedRenewal, allowed, currentGrant func() bool) string {
 	if h == nil || ctx.Err() != nil || !allowed() {
 		return "unconfirmed"
 	}
@@ -290,7 +290,7 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, befo
 	}
 	defer dir.Close()
 	m.mu.RLock()
-	active := hex.EncodeToString(m.leaf[:])
+	active, activeExpiry := hex.EncodeToString(m.leaf[:]), m.expiry
 	m.mu.RUnlock()
 	journal, err := s.record()
 	if err != nil || journal.After != "" && journal.Before != h.previous {
@@ -363,6 +363,12 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, befo
 		}
 		return "pending"
 	}
+	expired := func() string {
+		if s.closeExpiredPending(dir, pending) != nil {
+			return "catch-up-blocked"
+		}
+		return "catch-up-expired"
+	}
 	var chain [][]byte
 	if proof != nil {
 		result, ok := proof.ReplacementFor(s.cfg.Previous)
@@ -373,20 +379,39 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, befo
 		if ConfirmLoopbackManagementTLS(ctx, m.origin, m.source, s.cfg.Next) != nil {
 			return "unconfirmed"
 		}
-		if h.catchUp && (pending.After != "" && pending.After != s.cfg.Next || s.storePending(dir) != nil) {
-			return "catch-up-blocked"
+		if h.catchUp {
+			permit, _ := time.Parse(time.RFC3339, s.cfg.Expires)
+			if pending.After != "" && pending.After != s.cfg.Next || s.storePending(dir, catchUpDeadline(previousExpiry, activeExpiry, permit)) != nil {
+				return "catch-up-blocked"
+			}
+			pending, err = s.pendingRecord()
+			if err != nil || pending.After != s.cfg.Next {
+				return "catch-up-blocked"
+			}
 		}
 	} else {
 		s.cfg.Next = pending.After
 		if active != pending.After {
 			return "catch-up-blocked"
 		}
+		if _, ok := readCatchUpDeadline(pending.Until); !ok {
+			return "catch-up-blocked"
+		}
+		if pending.Closed || !catchUpOpenAt(pending.Until, time.Now()) {
+			return expired()
+		}
 		chain, err = liveHandoffChain(ctx, m, pending.After)
 		if err != nil {
 			return "catch-up-blocked"
 		}
 	}
-	maySend := func() bool { return allowed() && s.grantCurrent() && (!h.catchUp || currentGrant()) }
+	cutoffReached := func() bool { return h.catchUp && (pending.Closed || !catchUpOpenAt(pending.Until, time.Now())) }
+	maySend := func() bool {
+		return allowed() && s.grantCurrent() && (!h.catchUp || currentGrant() && !cutoffReached())
+	}
+	if cutoffReached() {
+		return expired()
+	}
 	if !maySend() {
 		if h.catchUp {
 			return "catch-up-blocked"
@@ -410,6 +435,9 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, befo
 		}
 	}
 	if h.catchUp && (err != nil || ready.Phase != "ready" || !maySend()) {
+		if cutoffReached() {
+			return expired()
+		}
 		if !maySend() || err == nil && ready.Phase != "awaiting-window" && ready.Phase != "awaiting-predecessor" {
 			return "catch-up-blocked"
 		}
