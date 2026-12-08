@@ -67,6 +67,7 @@ type handoffScope struct {
 	transportSPKI  []byte
 	generation     uint8
 	activatePublic func(string) error
+	confirmPublic  func(context.Context, string) error
 }
 
 func handoffBind(s string) bool {
@@ -258,6 +259,13 @@ func (s *handoffScope) fromDisk() (string, error) {
 	return s.leaf(raw)
 }
 
+func (s *handoffScope) confirmService(ctx context.Context, digest string) error {
+	if s.confirmPublic != nil {
+		return s.confirmPublic(ctx, digest)
+	}
+	return ConfirmLoopbackManagementTLS(ctx, s.cfg.SiteOrigin, s.cfg.SiteInput, digest)
+}
+
 func (s *handoffScope) ready(ctx context.Context) (bool, error) {
 	r, e := s.record()
 	if e != nil {
@@ -267,7 +275,7 @@ func (s *handoffScope) ready(ctx context.Context) (bool, error) {
 	if e != nil || leaf != s.cfg.Previous || (r.After != "" && r.After != s.cfg.Previous) {
 		return false, e
 	}
-	return ConfirmLoopbackManagementTLS(ctx, s.cfg.SiteOrigin, s.cfg.SiteInput, s.cfg.Previous) == nil, nil
+	return s.confirmService(ctx, s.cfg.Previous) == nil, nil
 }
 
 func (s *handoffScope) report(ctx context.Context) handoffReceipt {

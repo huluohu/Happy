@@ -56,6 +56,7 @@ type managedTLSReceiver struct {
 	uncertain bool
 	epoch     string
 	network   netip.Prefix
+	frontend  *nativeSharedTLS
 }
 
 // Startup custody and the protected management endpoint come from the native
@@ -72,11 +73,21 @@ func (g *Gateway) ConfigureManagedContainerTLSReceiver(data string, m *Managemen
 }
 
 func (g *Gateway) configureManagedTLSReceiver(data string, m *ManagementTLS, network netip.Prefix) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.openManagedTLSReceiverLocked(data, m, network, nil)
+}
+
+func (g *Gateway) configureComposeFrontendReceiverLocked(data string, m *ManagementTLS, frontend *nativeSharedTLS) {
+	g.openManagedTLSReceiverLocked(data, m, g.managementNetwork, frontend)
+}
+
+func (g *Gateway) openManagedTLSReceiverLocked(data string, m *ManagementTLS, network netip.Prefix, frontend *nativeSharedTLS) {
 	if m == nil || m.source == "" {
 		return
 	}
 	full, err := filepath.Abs(data)
-	if err != nil || network.IsValid() && m.source != filepath.Join(full, "management-tls.json") {
+	if err != nil || frontend == nil && network.IsValid() && m.source != filepath.Join(full, "management-tls.json") {
 		return
 	}
 	parent, err := openLocalPrivateInputRoot(full)
@@ -84,7 +95,12 @@ func (g *Gateway) configureManagedTLSReceiver(data string, m *ManagementTLS, net
 		return
 	}
 	defer parent.Close()
-	const name = "tls-peer-receiver"
+	name := "tls-peer-receiver"
+	receiver := &g.managedTLSReceiver
+	if frontend != nil {
+		name = "tls-peer-frontend-receiver"
+		receiver = &g.managedFrontendTLSReceiver
+	}
 	if err := parent.Mkdir(name, 0700); err == nil {
 		if err := syncOwnedDNSDir(parent); err != nil {
 			return
@@ -97,15 +113,13 @@ func (g *Gateway) configureManagedTLSReceiver(data string, m *ManagementTLS, net
 	if err != nil {
 		return
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.closed || g.managedTLSReceiver != nil || g.state.Identity == nil || g.state.WriteBlocked ||
+	if g.closed || *receiver != nil || g.state.Identity == nil || g.state.WriteBlocked ||
 		network.IsValid() && (network != g.managementNetwork || g.privateNetworkBlocked || filepath.Dir(g.path) != full) {
 		root.Close()
 		return
 	}
-	c := &managedTLSReceiver{m: m, dir: dir, root: root, epoch: g.state.Identity.Epoch(), network: network}
-	g.managedTLSReceiver = c
+	c := &managedTLSReceiver{m: m, dir: dir, root: root, epoch: g.state.Identity.Epoch(), network: network, frontend: frontend}
+	*receiver = c
 	raw, err := localRead(root, receiverIndex, 2048)
 	if err != nil {
 		c.uncertain = true
@@ -133,9 +147,11 @@ func (g *Gateway) configureManagedTLSReceiver(data string, m *ManagementTLS, net
 }
 
 func (g *Gateway) closeManagedTLSReceiverLocked() {
-	if c := g.managedTLSReceiver; c != nil {
-		c.stop()
-		c.root.Close()
+	for _, c := range []*managedTLSReceiver{g.managedFrontendTLSReceiver, g.managedTLSReceiver} {
+		if c != nil {
+			c.stop()
+			c.root.Close()
+		}
 	}
 }
 
@@ -149,7 +165,11 @@ func (c *managedTLSReceiver) stop() {
 
 func (c *managedTLSReceiver) start(s *handoffScope, l net.Listener) {
 	expires, _ := time.Parse(time.RFC3339, s.cfg.Expires)
-	ctx, abort := context.WithDeadline(context.Background(), expires)
+	parent := context.Background()
+	if c.frontend != nil {
+		parent = c.frontend.ctx
+	}
+	ctx, abort := context.WithDeadline(parent, expires)
 	p := &managedReceiverProcess{abort, make(chan struct{})}
 	c.process = p
 	go func() {
@@ -176,6 +196,9 @@ func (c *managedTLSReceiver) listener(id string) (*handoffScope, net.Listener, e
 	}
 	if c.network.IsValid() {
 		s.activatePublic = c.activatePublic
+		if c.frontend != nil {
+			s.confirmPublic = c.confirm
+		}
 		l = &managedReceiverListener{Listener: l, network: c.network}
 	}
 	return s, l, nil
@@ -186,7 +209,39 @@ func (c *managedTLSReceiver) bindAllowed(bind string) bool {
 		return false
 	}
 	addr, err := netip.ParseAddrPort(bind)
+	if c.frontend != nil && (err != nil || !c.network.Contains(addr.Addr()) || c.frontend.ctx.Err() != nil) {
+		return false
+	}
 	return err == nil && (!c.network.IsValid() || addr.Addr() == netip.MustParseAddr("127.0.0.1") || c.network.Contains(addr.Addr()))
+}
+
+// A paired-site receipt proves both approved SNI names on the local listener.
+func (c *managedTLSReceiver) confirm(ctx context.Context, digest string) error {
+	if c.frontend != nil && c.frontend.ctx.Err() != nil {
+		return fail("tls_handoff_configuration")
+	}
+	if err := ConfirmLoopbackManagementTLS(ctx, c.m.origin, c.m.source, digest); err != nil || c.frontend == nil {
+		return err
+	}
+	_, port, _ := net.SplitHostPort(c.frontend.listen)
+	child, want, err := tlsConfirmInputs(ctx, "https://"+net.JoinHostPort(c.frontend.pairChild, port), c.m.source, digest)
+	if err != nil {
+		return err
+	}
+	// The ordinary management parser intentionally requires an exact SAN.
+	// The paired site uses an exact apex plus a wildcard for its one named
+	// child; use the pinned apex material to confirm that child on the wire.
+	raw, err := readLocalPrivateInput(c.m.source, handoffLimit)
+	defer clear(raw)
+	if err != nil {
+		return fail("tls_confirm_input")
+	}
+	_, key, chain, err := managementTLSMaterial(raw, c.frontend.pairApex)
+	clear(key)
+	if err != nil || len(chain) < 2 || handoffCertSum(chain[0].Raw) != digest {
+		return fail("tls_confirm_input")
+	}
+	return confirmLoopbackManagementLeaf(ctx, child, chain[len(chain)-1], want)
 }
 
 // The receiver calls this only after a scoped, mTLS-authorized public chain
@@ -268,18 +323,29 @@ func (c *managedTLSReceiver) status() ManagedTLSReceiverStatus {
 }
 
 func (g *Gateway) ReadManagedTLSReceiver(p Principal) (ManagedTLSReceiverStatus, error) {
+	return g.ReadManagedTLSReceiverTarget(p, false)
+}
+
+func (g *Gateway) ReadManagedTLSReceiverTarget(p Principal, frontend bool) (ManagedTLSReceiverStatus, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err := g.frontendTLSOwnerLocked(p); err != nil {
 		return ManagedTLSReceiverStatus{}, err
 	}
-	if c := g.managedTLSReceiver; c != nil && c.epoch == g.state.Identity.Epoch() {
+	c := g.managedTLSReceiver
+	if frontend {
+		c = g.managedFrontendTLSReceiver
+	}
+	if c != nil && c.epoch == g.state.Identity.Epoch() {
 		return c.status(), nil
 	}
 	return ManagedTLSReceiverStatus{Phase: "unsupported"}, nil
 }
 
 func (g *Gateway) ManageTLSReceiver(ctx context.Context, p Principal, in ManagedTLSReceiverRequest) (ManagedTLSReceiverReply, error) {
+	return g.ManageTLSReceiverTarget(ctx, p, in, false)
+}
+func (g *Gateway) ManageTLSReceiverTarget(ctx context.Context, p Principal, in ManagedTLSReceiverRequest, frontend bool) (ManagedTLSReceiverReply, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var out ManagedTLSReceiverReply
@@ -287,6 +353,9 @@ func (g *Gateway) ManageTLSReceiver(ctx context.Context, p Principal, in Managed
 		return out, err
 	}
 	c := g.managedTLSReceiver
+	if frontend {
+		c = g.managedFrontendTLSReceiver
+	}
 	if g.closed || c == nil || c.uncertain || c.epoch != g.state.Identity.Epoch() || ctx == nil || ctx.Err() != nil {
 		return out, fail("recovery_required")
 	}
@@ -313,7 +382,7 @@ func (g *Gateway) ManageTLSReceiver(ctx context.Context, p Principal, in Managed
 		}
 		plan := c.plan
 		c.plan = nil
-		if ConfirmLoopbackManagementTLS(ctx, c.m.origin, c.m.source, plan.profile.Previous) != nil {
+		if c.confirm(ctx, plan.profile.Previous) != nil {
 			return out, fail("config_conflict")
 		}
 		id, err := c.install(plan)
@@ -378,7 +447,7 @@ func (c *managedTLSReceiver) preview(ctx context.Context, p Principal, in Manage
 	c.m.mu.RLock()
 	previous := hex.EncodeToString(c.m.leaf[:])
 	c.m.mu.RUnlock()
-	if ConfirmLoopbackManagementTLS(ctx, c.m.origin, c.m.source, previous) != nil {
+	if c.confirm(ctx, previous) != nil {
 		return nil, fail("config_conflict")
 	}
 	// Never reuse the management certificate or its key as the transport identity.

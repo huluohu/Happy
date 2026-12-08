@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,7 @@ type ComposePairRenewalRequest struct {
 	IssuerSubnet string `json:"issuerSubnet,omitempty"`
 	Account      string `json:"accountURL,omitempty"`
 	Profile      string `json:"profileJSON,omitempty"`
+	ReceiveKey   string `json:"receiverKeyPEM,omitempty"`
 	Token        string `json:"token,omitempty"`
 	Confirm      bool   `json:"confirm,omitempty"`
 }
@@ -250,7 +252,7 @@ func (g *Gateway) ManageComposePairRenewal(p Principal, in ComposePairRenewalReq
 	}
 	c := g.composePair
 	status := g.composePairStatusLocked()
-	if in.Action == "preview" {
+	if in.Action == "preview" || in.Action == "preview-receiver" {
 		if in.Token != "" || in.Confirm {
 			return status, fail("invalid_input")
 		}
@@ -266,7 +268,7 @@ func (g *Gateway) ManageComposePairRenewal(p Principal, in ComposePairRenewalReq
 		return status, nil
 	}
 	d := c.draft
-	if in.Profile != "" || in.Account != "" || in.IssuerSubnet != "" || in.Listen != "" || in.Apex != "" || in.Child != "" ||
+	if in.Profile != "" || in.ReceiveKey != "" || in.Account != "" || in.IssuerSubnet != "" || in.Listen != "" || in.Apex != "" || in.Child != "" ||
 		d == nil || d.authority != p.authority || d.actor != p.Actor || d.session != p.Session || d.review.Token != in.Token ||
 		d.version != g.state.Version || !g.now().Before(d.review.Until) {
 		return status, fail("approval_binding")
@@ -294,10 +296,27 @@ func (g *Gateway) previewComposePairLocked(p Principal, in ComposePairRenewalReq
 	bad := fail("frontend_acme_admission_denied")
 	cfg := composePairDisk{Epoch: epoch, Listen: in.Listen, Apex: in.Apex, Child: in.Child, Network: in.IssuerSubnet, Management: g.managementNetwork.String()}
 	r, cert, _, hash, err := g.composePairApprovalLocked(cfg)
-	if err != nil || len(in.Profile) == 0 || len(in.Profile) > 48<<10 || len(in.Account) > 2048 {
+	if err != nil {
 		return nil, bad
 	}
 	cfg.Grant = hash
+	if in.Action == "preview-receiver" {
+		if in.Profile != "" || in.Account != "" || in.IssuerSubnet != "" || len(in.ReceiveKey) == 0 || len(in.ReceiveKey) > 24<<10 {
+			return nil, bad
+		}
+		leaf, _ := json.Marshal(map[string]string{"certificatePEM": cert.CertificatePEM, "privateKeyPEM": in.ReceiveKey})
+		m, err := g.composePairReceiverMaterial(cfg, r, cert, leaf, true)
+		if err != nil {
+			clear(leaf)
+			return nil, err
+		}
+		m.Close()
+		review := ComposePairRenewalReview{Token: NewID(), Listen: cfg.Listen, Hosts: []string{cfg.Apex, cfg.Child}, Leaf: r.LeafSHA256, Until: g.now().Add(3 * time.Minute)}
+		return &composePairDraft{actor: p.Actor, session: p.Session, authority: p.authority, version: g.state.Version, disk: cfg, review: review, leaf: leaf}, nil
+	}
+	if in.ReceiveKey != "" || len(in.Profile) == 0 || len(in.Profile) > 48<<10 || len(in.Account) > 2048 {
+		return nil, bad
+	}
 	profile := []byte(in.Profile)
 	valid := false
 	defer func() {
@@ -367,12 +386,20 @@ func (g *Gateway) installComposePairLocked(c *composePairManager, d *composePair
 	}
 	defer root.Close()
 	cfg, _ := json.Marshal(d.disk)
-	for _, file := range []struct {
+	files := []struct {
 		name string
 		raw  []byte
-	}{
-		{"enrollment.json", cfg}, {"issuer.json", d.profile}, {"renewal.json", d.plan}, {"leaf.json", d.leaf},
-	} {
+	}{{"enrollment.json", cfg}, {"leaf.json", d.leaf}}
+	if d.disk.Network != "" {
+		files = append(files, struct {
+			name string
+			raw  []byte
+		}{"issuer.json", d.profile}, struct {
+			name string
+			raw  []byte
+		}{"renewal.json", d.plan})
+	}
+	for _, file := range files {
 		if writeComposePairFile(root, file.name, file.raw) != nil {
 			return fail("outcome_unknown")
 		}
@@ -405,6 +432,9 @@ func (g *Gateway) loadComposePairLocked(c *composePairManager, id string) (err e
 	}
 	if _, err := wolExactObject(raw, k, k); err != nil {
 		return bad
+	}
+	if d.Network == "" {
+		return g.loadComposePairReceiverLocked(c, d, dir, path, raw)
 	}
 	network, err := netip.ParsePrefix(d.Network)
 	if err != nil || network.String() != d.Network {
@@ -443,8 +473,71 @@ func (g *Gateway) loadComposePairLocked(c *composePairManager, id string) (err e
 		g.nativeSharedTLS = nil
 		return err
 	}
+	g.configureManagedTLSSenderLocked(filepath.Dir(c.dir))
 	if selected := g.state.FrontendPairRenewal; selected != nil && selected.Binding == n.control.binding && selected.Enabled {
 		n.updatePairWorkerLocked()
 	}
+	return nil
+}
+
+// A passive paired site retains its own reviewed instance of the site key.
+// No issuer profile, DNS secret, or issuer account is loaded on the receiver.
+func (g *Gateway) composePairReceiverMaterial(d composePairDisk, r frontendTLSPolicy, cert Spec, raw []byte, initial bool) (*ManagementTLS, error) {
+	bad := fail("frontend_acme_material_invalid")
+	approved, err := parsePublicCertificates([]byte(cert.CertificatePEM))
+	if err != nil || len(approved) < 2 {
+		return nil, bad
+	}
+	_, port, _ := net.SplitHostPort(d.Listen)
+	origin := "https://" + net.JoinHostPort(d.Apex, port)
+	m, err := initializeManagementTLS(raw, origin, "private-preview", g.now())
+	if err != nil {
+		return nil, bad
+	}
+	_, key, chain, err := managementTLSMaterial(raw, d.Apex)
+	clear(key)
+	roots := x509.NewCertPool()
+	anchor := approved[len(approved)-1]
+	roots.AddCert(anchor)
+	if err != nil || len(chain) < 2 || certificateHash(chain[len(chain)-1].Raw) != certificateHash(anchor.Raw) ||
+		certificateHash(chain[0].RawSubjectPublicKeyInfo) != r.SPKI ||
+		initial && hex.EncodeToString(m.leaf[:]) != r.LeafSHA256 ||
+		!verifyPairedWebsiteLeaf(raw, m.leaf, roots, d.Apex, d.Child) {
+		m.Close()
+		return nil, bad
+	}
+	return m, nil
+}
+
+func (g *Gateway) loadComposePairReceiverLocked(c *composePairManager, d composePairDisk, dir, path string, enrollment []byte) (err error) {
+	r, cert, rules, hash, err := g.composePairApprovalLocked(d)
+	if err != nil || d.Grant != hash {
+		return fail("frontend_acme_admission_denied")
+	}
+	material := filepath.Join(dir, "leaf.json")
+	raw, err := readLocalPrivateInput(material, 96<<10)
+	defer clear(raw)
+	if err != nil {
+		return fail("frontend_acme_material_invalid")
+	}
+	m, err := g.composePairReceiverMaterial(d, r, cert, raw, false)
+	if err != nil {
+		return err
+	}
+	m.source = material
+	ctx, cancel := context.WithCancel(c.ctx)
+	n := &nativeSharedTLS{ctx: ctx, cancel: cancel, listen: d.Listen, path: path, digest: sha256.Sum256(enrollment), pairApex: d.Apex, pairChild: d.Child,
+		revision: r.Revision, rules: rules, certs: map[string]bool{r.Certificate: true}, sites: map[string]*nativeSharedSite{
+			d.Apex:  {config: nativeSharedACMESite{Host: d.Apex, TLSInput: material, Leaf: r.LeafSHA256}, tls: m},
+			d.Child: {config: nativeSharedACMESite{Host: d.Child, Share: d.Apex}, tls: m},
+		}}
+	n.pairTLS = pairedWebsiteTLSConfig(m, d.Apex, d.Child)
+	g.nativeSharedTLS = n
+	if err := g.applyFrontendTLSLocked(r); err != nil {
+		g.nativeSharedTLS = nil
+		n.close()
+		return err
+	}
+	g.configureComposeFrontendReceiverLocked(filepath.Dir(c.dir), m, n)
 	return nil
 }

@@ -14,8 +14,8 @@ func (s *Server) frontendTLS(w http.ResponseWriter, r *http.Request, p core.Prin
 		s.frontendTLSManagedSender(w, r, p)
 		return
 	}
-	if r.URL.Path == "/api/http/tls/managed-receiver" {
-		s.frontendTLSManagedReceiver(w, r, p)
+	if r.URL.Path == "/api/http/tls/managed-receiver" || r.URL.Path == "/api/http/tls/frontend-receiver" {
+		s.frontendTLSManagedReceiver(w, r, p, r.URL.Path == "/api/http/tls/frontend-receiver")
 		return
 	}
 	if r.URL.Path == "/api/http/tls" {
@@ -125,11 +125,11 @@ func (s *Server) frontendTLS(w http.ResponseWriter, r *http.Request, p core.Prin
 	}
 }
 
-func (s *Server) frontendTLSManagedReceiver(w http.ResponseWriter, r *http.Request, p core.Principal) {
+func (s *Server) frontendTLSManagedReceiver(w http.ResponseWriter, r *http.Request, p core.Principal, frontend bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	switch r.Method {
 	case "GET":
-		out, e := s.gateway.ReadManagedTLSReceiver(p)
+		out, e := s.gateway.ReadManagedTLSReceiverTarget(p, frontend)
 		if e != nil {
 			s.err(w, e)
 			return
@@ -140,7 +140,7 @@ func (s *Server) frontendTLSManagedReceiver(w http.ResponseWriter, r *http.Reque
 		if !decodeFrontendTLS(w, r, &in) {
 			return
 		}
-		out, e := s.gateway.ManageTLSReceiver(r.Context(), p, in)
+		out, e := s.gateway.ManageTLSReceiverTarget(r.Context(), p, in, frontend)
 		if e != nil {
 			s.err(w, e)
 			return

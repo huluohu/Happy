@@ -5,11 +5,13 @@ package core
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +62,10 @@ type managedTLSSender struct {
 func (g *Gateway) ConfigureManagedTLSSender(data string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.configureManagedTLSSenderLocked(data)
+}
+
+func (g *Gateway) configureManagedTLSSenderLocked(data string) {
 	n := g.nativeSharedTLS
 	if g.closed || g.managedTLSSender != nil || g.state.Identity == nil || g.state.WriteBlocked || n == nil || n.paired == nil || !n.paired.rolling || n.pairHandoff != nil || n.control == nil {
 		return
@@ -133,6 +139,22 @@ func (g *Gateway) closeManagedTLSSenderLocked() {
 
 func (g *Gateway) managedSenderForbidden(addr string) bool {
 	n := g.nativeSharedTLS
+	if n.privateIssuer != nil {
+		interfaces, err := net.InterfaceAddrs()
+		if err != nil {
+			return true
+		}
+		local := make([]netip.Addr, 0, len(interfaces))
+		for _, a := range interfaces {
+			ip, err := netip.ParsePrefix(a.String())
+			if err == nil {
+				local = append(local, ip.Addr().Unmap())
+			}
+		}
+		if !composeHandoffPeerAllowed(g.managementNetwork, addr, local) {
+			return true
+		}
+	}
 	if addr == n.listen || addr == net.JoinHostPort(g.managementHost, strconv.Itoa(g.managementPort)) || addr == n.paired.intent.Address || addr == n.paired.dnsAddress {
 		return true
 	}
@@ -143,6 +165,27 @@ func (g *Gateway) managedSenderForbidden(addr string) bool {
 	}
 	return false
 }
+
+// The ordinary container does not authorize a WAN target, the host bridge
+// gateway, or the sender itself. The peer also needs an independently issued
+// transport identity, exact fingerprint, live public leaf and owner approval.
+func composeHandoffPeerAllowed(n netip.Prefix, socket string, local []netip.Addr) bool {
+	if private, ok := PrivateNetworkPrefix(n.String()); !ok || private != n || !handoffBind(socket) {
+		return false
+	}
+	a, err := netip.ParseAddrPort(socket)
+	if err != nil || !n.Contains(a.Addr()) || slices.Contains(local, a.Addr()) {
+		return false
+	}
+	baseAddr, destAddr := n.Addr().As4(), a.Addr().As4()
+	base, dest := binary.BigEndian.Uint32(baseAddr[:]), binary.BigEndian.Uint32(destAddr[:])
+	broadcast := base | (uint32(1)<<uint(32-n.Bits()) - 1)
+	if dest <= base+1 || dest == broadcast {
+		return false
+	}
+	return slices.ContainsFunc(local, n.Contains)
+}
+
 func (s managedSenderSelection) validReplacementHistory() bool {
 	if s.Pending != "" && (s.Pair == "" || s.Pending == s.Identity || !frontendHex(s.Pending, 24)) || s.Previous != "" && (s.Pair == "" || !frontendHex(s.Previous, 32)) || len(s.Retired) > 128 {
 		return false
@@ -346,6 +389,9 @@ func (g *Gateway) ManageTLSSender(ctx context.Context, p Principal, in ManagedTL
 			return r, fail("config_conflict")
 		}
 		c.plan = nil
+		if g.managedSenderForbidden(k.v.Bind) {
+			return r, fail("tls_handoff_configuration")
+		}
 		id, err := c.storePair(ctx, k.v)
 		if err != nil {
 			return r, err

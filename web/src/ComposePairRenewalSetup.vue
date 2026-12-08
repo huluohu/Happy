@@ -119,6 +119,40 @@ const copy = {
   ],
 } satisfies Record<Locale, string[]>;
 const t = computed(() => copy[props.locale]);
+const receiveLabels = {
+  "zh-Hans": [
+    "只接收另一台 Happy 的证书更新",
+    "当前站点的私钥文件（PEM）",
+    "仅替换这两个已批准站点的证书，不修改管理页面的 HTTPS。接收端不需要 CA 账户或 DNS 密钥。",
+  ],
+  "zh-Hant": [
+    "僅接收另一台 Happy 的憑證更新",
+    "現有站點的私鑰檔案（PEM）",
+    "僅更新兩個已核准站點的憑證，不修改管理頁面的 HTTPS。接收端無需 CA 帳戶或 DNS 金鑰。",
+  ],
+  "lzh-Hant": [
+    "但受他 Happy 之憑證更新",
+    "舊站私鑰檔（PEM）",
+    "惟易所准二站之憑證，不易管理頁之 HTTPS。不需 CA 帳戶及 DNS 鑰。",
+  ],
+  en: [
+    "Only receive updates from another Happy",
+    "Current site private key file (PEM)",
+    "Updates only the two approved sites, not management HTTPS. No CA account or DNS credentials are needed.",
+  ],
+  fr: [
+    "Recevoir seulement les mises à jour d’un autre Happy",
+    "Clé privée actuelle du site (PEM)",
+    "Seuls les deux sites approuvés sont mis à jour. Aucun compte AC ni secret DNS n’est requis.",
+  ],
+  eo: [
+    "Nur ricevi ĝisdatigojn de alia Happy",
+    "Nuna privata ŝlosilo de la retejo (PEM)",
+    "Ĝisdatigas nur la du aprobitajn retejojn, ne la administran HTTPS. Ne necesas CA-konto aŭ DNS-sekreto.",
+  ],
+} satisfies Record<Locale, string[]>;
+const receiverMode = ref(false);
+const receivedCopy = computed(() => receiveLabels[props.locale]);
 const setup = ref<Setup>();
 const review = ref<Review>();
 const busy = ref(false);
@@ -151,13 +185,17 @@ async function run(action?: "preview" | "install" | "cancel") {
       if (!source || !source.size || source.size > 48 * 1024)
         throw new Error("profile");
       body = {
-        action,
+        action: receiverMode.value ? "preview-receiver" : action,
         listen: listen.value.trim(),
         apex: apex.value.trim(),
         child: child.value.trim(),
-        issuerSubnet: subnet.value.trim(),
-        accountURL: account.value.trim(),
-        profileJSON: await source.text(),
+        ...(receiverMode.value
+          ? { receiverKeyPEM: await source.text() }
+          : {
+              issuerSubnet: subnet.value.trim(),
+              accountURL: account.value.trim(),
+              profileJSON: await source.text(),
+            }),
       };
       if (file.value) file.value.value = "";
       if (!current()) return;
@@ -209,9 +247,17 @@ onUnmounted(forget);
     <h3 id="compose-pair-heading">{{ t[0] }}</h3>
     <p v-if="setup.phase === 'unknown'" role="status">{{ t[12] }}</p>
     <template v-else>
-      <p>{{ t[1] }}</p>
+      <p>{{ receiverMode ? receivedCopy[2] : t[1] }}</p>
       <form v-if="!review" @submit.prevent="run('preview')">
         <fieldset :disabled="blocked || busy">
+          <label>
+            <input
+              v-model="receiverMode"
+              type="checkbox"
+              @change="file && (file.value = '')"
+            />
+            {{ receivedCopy[0] }}
+          </label>
           <label
             >{{ t[2] }}
             <input v-model="listen" required maxlength="48" autocomplete="off"
@@ -224,11 +270,11 @@ onUnmounted(forget);
             >{{ t[4] }}
             <input v-model="child" required maxlength="237" autocomplete="off"
           /></label>
-          <label
+          <label v-if="!receiverMode"
             >{{ t[5] }}
             <input v-model="subnet" required maxlength="18" autocomplete="off"
           /></label>
-          <label
+          <label v-if="!receiverMode"
             >{{ t[6] }}
             <input
               v-model="account"
@@ -237,11 +283,11 @@ onUnmounted(forget);
               autocomplete="off"
           /></label>
           <label
-            >{{ t[7] }}
+            >{{ receiverMode ? receivedCopy[1] : t[7] }}
             <input
               ref="file"
               type="file"
-              accept=".json,application/json"
+              :accept="receiverMode ? '.pem,.key' : '.json,application/json'"
               required
           /></label>
           <button type="submit">{{ t[8] }}</button>
@@ -252,14 +298,15 @@ onUnmounted(forget);
         <p>
           TLS SHA-256: <code>{{ review.leafSHA256 }}</code>
         </p>
-        <p>
+        <p v-if="!review.directory">{{ receivedCopy[2] }}</p>
+        <p v-if="review.directory">
           ACME: <code>{{ review.directory }}</code> ·
           <code>{{ review.caAddress }}</code>
         </p>
-        <p>
+        <p v-if="review.directory">
           DNS: <code>{{ review.dnsAddress }}</code>
         </p>
-        <p>
+        <p v-if="review.directory">
           CA SHA-256: <code>{{ review.transportRootSHA256 }}</code> /
           <code>{{ review.issuerRootSHA256 }}</code>
         </p>

@@ -55,6 +55,12 @@ const emit = defineEmits<{
   refresh: [];
   unauthorized: [];
 }>();
+const receiverRefresh = ref(0);
+function composeConfigured() {
+  receiverRefresh.value++;
+  void read();
+}
+
 const t = (k: MessageKey) => messages[props.locale][k];
 const hasWildcard = computed(() =>
   frontendListenerHosts(props.state.services, listen.value).some((host) =>
@@ -894,12 +900,20 @@ onUnmounted(() => {
       :blocked="held || !!approval.plan"
       :locale="locale"
       @unauthorized="emit('unauthorized')"
-      @configured="read"
+      @configured="composeConfigured"
     />
     <ManagedTLSReceiver
       :active="active"
       :blocked="held || !!approval.plan"
       :locale="locale"
+      @unauthorized="emit('unauthorized')"
+    />
+    <ManagedTLSReceiver
+      frontend
+      :active="active"
+      :blocked="held || !!approval.plan"
+      :locale="locale"
+      :refresh-key="receiverRefresh"
       @unauthorized="emit('unauthorized')"
     />
     <ManagedTLSSender

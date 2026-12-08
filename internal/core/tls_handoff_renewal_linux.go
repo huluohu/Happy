@@ -162,7 +162,7 @@ func (s *handoffScope) handlePublicChain(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if r.Method == "GET" && r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
-		if err == nil && floor.Before == s.cfg.Previous && floor.After == next && ConfirmLoopbackManagementTLS(r.Context(), s.cfg.SiteOrigin, s.cfg.SiteInput, next) == nil {
+		if err == nil && floor.Before == s.cfg.Previous && floor.After == next && s.confirmService(r.Context(), next) == nil {
 			receipt.Phase = "live-confirmed"
 		} else if err == nil && re == nil && floor.After == "" && ready && s.grantCurrent() {
 			receipt.Phase = s.publicRenewalWindow()

@@ -26,8 +26,43 @@ const props = defineProps<{
   active: boolean;
   blocked: boolean;
   locale: Locale;
+  frontend?: boolean;
+  refreshKey?: number;
 }>();
 const emit = defineEmits<{ unauthorized: [] }>();
+const endpointPath = computed(() =>
+  props.frontend ? "http/tls/frontend-receiver" : "http/tls/managed-receiver",
+);
+const dom = (value: string) => (props.frontend ? "frontend-" + value : value);
+const siteCopy = computed(
+  () =>
+    ({
+      "zh-Hans": [
+        "接收双站证书更新",
+        "只更新已批准的两个反向代理站点，不替换管理页面的证书。",
+      ],
+      "zh-Hant": [
+        "接收雙站憑證更新",
+        "只更新已核准的兩個反向代理站點，不替換管理頁面的憑證。",
+      ],
+      "lzh-Hant": [
+        "受雙站憑證之更新",
+        "僅易已准之二代理站憑證，不易管理頁憑證。",
+      ],
+      en: [
+        "Receive certificate updates for two sites",
+        "Only the two approved reverse proxy sites change; management HTTPS keeps its own certificate.",
+      ],
+      fr: [
+        "Recevoir les mises à jour de deux certificats de site",
+        "Seuls les deux sites proxy approuvés changent, pas le certificat d’administration.",
+      ],
+      eo: [
+        "Ricevi atestilajn ĝisdatigojn por du retejoj",
+        "Nur la du aprobitaj prokuraj retejoj ŝanĝiĝas, ne la administra atestilo.",
+      ],
+    })[props.locale],
+);
 const copy = computed(() => receiverCopy[props.locale]);
 const current = ref<Status>();
 const preview = ref<Reply>();
@@ -80,7 +115,7 @@ async function refresh() {
   resetReview();
   try {
     const got = await authenticationTransaction(
-      () => api<Status>("http/tls/managed-receiver"),
+      () => api<Status>(endpointPath.value),
       () => props.active && stamp === epoch,
     );
     if (stamp === epoch && props.active) current.value = got;
@@ -114,7 +149,7 @@ async function command(action: "preview" | "enable" | "export" | "revoke") {
   resetReview();
   try {
     const got = await authenticationTransaction(
-      () => api<Reply>("http/tls/managed-receiver", body),
+      () => api<Reply>(endpointPath.value, body),
       () => props.active && stamp === epoch,
     );
     if (stamp !== epoch || !props.active) return;
@@ -146,18 +181,28 @@ watch(
   (active) => (active ? void refresh() : forget()),
   { immediate: true },
 );
+watch(
+  () => props.refreshKey,
+  () => {
+    if (props.active) void refresh();
+  },
+);
 onUnmounted(forget);
 </script>
 
 <template>
   <section
     v-if="active && current && current.phase !== 'unsupported'"
-    id="tls-managed-receiver"
-    aria-labelledby="tls-managed-receiver-heading"
+    :id="dom('tls-managed-receiver')"
+    :aria-labelledby="dom('tls-managed-receiver-heading')"
   >
-    <h3 id="tls-managed-receiver-heading">{{ copy.title }}</h3>
-    <p class="muted">{{ copy.intro }}</p>
-    <p id="tls-managed-receiver-status" role="status">{{ phaseText }}</p>
+    <h3 :id="dom('tls-managed-receiver-heading')">
+      {{ frontend ? siteCopy[0] : copy.title }}
+    </h3>
+    <p class="muted">{{ frontend ? siteCopy[1] : copy.intro }}</p>
+    <p :id="dom('tls-managed-receiver-status')" role="status">
+      {{ phaseText }}
+    </p>
     <dl v-if="shown">
       <dt>{{ copy.service }}</dt>
       <dd>
@@ -186,13 +231,13 @@ onUnmounted(forget);
     </dl>
     <p v-if="failing" role="alert">{{ copy.error }}</p>
     <template v-if="preview">
-      <p id="tls-receiver-review">{{ copy.compare }}</p>
+      <p :id="dom('tls-receiver-review')">{{ copy.compare }}</p>
       <div class="actions">
         <button
-          id="tls-receiver-approve"
+          :id="dom('tls-receiver-approve')"
           type="button"
           :disabled="busy || blocked"
-          aria-describedby="tls-receiver-review"
+          :aria-describedby="dom('tls-receiver-review')"
           @click="command('enable')"
         >
           {{ copy.enable }}
@@ -203,13 +248,13 @@ onUnmounted(forget);
       </div>
     </template>
     <template v-else-if="revokeReview">
-      <p id="tls-receiver-revoke-review">{{ copy.revokeReview }}</p>
+      <p :id="dom('tls-receiver-revoke-review')">{{ copy.revokeReview }}</p>
       <div class="actions">
         <button
-          id="tls-receiver-revoke-approve"
+          :id="dom('tls-receiver-revoke-approve')"
           type="button"
           :disabled="busy || blocked"
-          aria-describedby="tls-receiver-revoke-review"
+          :aria-describedby="dom('tls-receiver-revoke-review')"
           @click="command('revoke')"
         >
           {{ copy.revoke }}
@@ -226,7 +271,7 @@ onUnmounted(forget);
       <label
         >{{ copy.endpoint
         }}<input
-          id="tls-receiver-endpoint"
+          :id="dom('tls-receiver-endpoint')"
           type="url"
           placeholder="https://IPv4:port"
           v-model="endpoint"
@@ -238,7 +283,7 @@ onUnmounted(forget);
       <label
         >{{ copy.label
         }}<input
-          id="tls-receiver-label"
+          :id="dom('tls-receiver-label')"
           v-model="label"
           required
           autocomplete="off"
@@ -247,7 +292,7 @@ onUnmounted(forget);
       <label
         >{{ copy.senderCA
         }}<textarea
-          id="tls-receiver-sender-ca"
+          :id="dom('tls-receiver-sender-ca')"
           v-model="senderCA"
           required
           autocomplete="off"
@@ -259,7 +304,7 @@ onUnmounted(forget);
       <label
         >{{ copy.senderCertificate
         }}<textarea
-          id="tls-receiver-sender-cert"
+          :id="dom('tls-receiver-sender-cert')"
           v-model="senderCertificate"
           required
           autocomplete="off"
@@ -269,7 +314,7 @@ onUnmounted(forget);
         />
       </label>
       <button
-        id="tls-receiver-preview"
+        :id="dom('tls-receiver-preview')"
         type="submit"
         :disabled="busy || blocked"
       >
@@ -279,7 +324,7 @@ onUnmounted(forget);
     <div v-else class="actions">
       <button
         v-if="current.phase === 'listening'"
-        id="tls-receiver-export"
+        :id="dom('tls-receiver-export')"
         type="button"
         :disabled="busy || blocked"
         @click="command('export')"
@@ -287,7 +332,7 @@ onUnmounted(forget);
         {{ copy.export }}
       </button>
       <button
-        id="tls-receiver-revoke"
+        :id="dom('tls-receiver-revoke')"
         type="button"
         :disabled="busy || blocked"
         @click="
@@ -299,21 +344,23 @@ onUnmounted(forget);
       </button>
     </div>
     <div v-if="invitation">
-      <p id="tls-receiver-invitation-hint">{{ copy.invitationHint }}</p>
+      <p :id="dom('tls-receiver-invitation-hint')">
+        {{ copy.invitationHint }}
+      </p>
       <label
         >{{ copy.invitation
         }}<textarea
-          id="tls-receiver-invitation"
+          :id="dom('tls-receiver-invitation')"
           :value="invitation"
           readonly
           spellcheck="false"
           rows="6"
-          aria-describedby="tls-receiver-invitation-hint"
+          :aria-describedby="dom('tls-receiver-invitation-hint')"
         />
       </label>
     </div>
     <button
-      id="tls-receiver-refresh"
+      :id="dom('tls-receiver-refresh')"
       type="button"
       :disabled="busy"
       @click="refresh"

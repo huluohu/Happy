@@ -107,6 +107,7 @@ type Gateway struct {
 	nativeSharedTLS                       *nativeSharedTLS
 	composePair                           *composePairManager
 	managedTLSReceiver                    *managedTLSReceiver
+	managedFrontendTLSReceiver            *managedTLSReceiver
 	managedTLSSender                      *managedTLSSender
 	frontendTLSStages                     map[string]frontendTLSStage
 	frontendTLSApprovals                  map[string]frontendTLSApproval
