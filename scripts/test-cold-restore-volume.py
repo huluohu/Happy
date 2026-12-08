@@ -101,8 +101,8 @@ class RestoreVolume(TestCase):
                 self.assertEqual(argv[argv.index("--mount") + 1],
                                  f"type=volume,source={volume},target=/var/lib/happy,readonly,volume-nocopy")
                 self.assertEqual(argv[argv.index("--entrypoint") + 1:], [
-                    "/bin/tar", ID, "--format=gnu", "-C", "/var/lib/happy", "-czf", "-", "."])
-                return subprocess.Popen(["tar", "--format=gnu", "-C", str(replica), "-czf", "-", "."], **kwargs)
+                    "/bin/tar", ID, "--format=ustar", "-C", "/var/lib/happy", "-czf", "-", "."])
+                return subprocess.Popen(["tar", "--format=ustar", "-C", str(replica), "-czf", "-", "."], **kwargs)
             shim = mock.Mock(side_effect=owned_readback)
             def check(selected=archive, expect=checksum):
                 tool.recheck_restored_volume(str(selected), expect, ID, volume, env=os.environ, start=shim)

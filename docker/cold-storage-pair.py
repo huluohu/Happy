@@ -211,7 +211,7 @@ def backup(container, parent, *, execute=None, capture=None):
             cmd = ["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--user", UID,
                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
                    "--volumes-from", container + ":ro", "--entrypoint", "/bin/tar", baseline[0],
-                   "--format=gnu", "--one-file-system", "-C", location, "-czf", "-", "."]
+                   "--format=ustar", "--one-file-system", "-C", location, "-czf", "-", "."]
             with archive.open("xb") as out:
                 capture(cmd, out, limits(role).get("max_layout_bytes", verify.MAX_LAYOUT_BYTES) + (16 << 20))
                 out.flush()

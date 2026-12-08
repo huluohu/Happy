@@ -115,7 +115,7 @@ def recheck_restored_volume(archive, checksum, image, volume, *, env, start=subp
                "--user", UID, "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
                "--pids-limit", "128", "--memory", "512m", "--mount",
                f"type=volume,source={volume},target={MOUNT},readonly,volume-nocopy",
-               "--entrypoint", "/bin/tar", image, "--format=gnu", "-C", MOUNT, "-czf", "-", "."]
+               "--entrypoint", "/bin/tar", image, "--format=ustar", "-C", MOUNT, "-czf", "-", "."]
     # Allow ordinary tar headers, padding and gzip overhead, but bound disk
     # use even if the daemon returns a different volume or truncated stream.
     tar_bytes = sum(size + 1024 for _, size, _ in expected.values())
@@ -133,7 +133,7 @@ def recheck_restored_volume(archive, checksum, image, volume, *, env, start=subp
 def staged_tar(stage, stream):
     # Re-validate the exact byte stream which will be handed to Docker,
     # rather than trusting archive/extraction-dependent path semantics.
-    result = subprocess.run(["tar", "--format=gnu", "-C", str(stage), "-czf", "-", "."],
+    result = subprocess.run(["tar", "--format=ustar", "-C", str(stage), "-czf", "-", "."],
                             stdout=stream, stderr=subprocess.DEVNULL, timeout=180)
     if result.returncode:
         raise ValueError
@@ -201,7 +201,7 @@ def restore(archive, checksum, parent, image, run=subprocess.run):
         )
         verify_volume(
             stage, base + ["--mount", mount + ",readonly", "--entrypoint", "/bin/tar", image,
-                           "--format=gnu", "-C", MOUNT, "-czf", "-", "."],
+                           "--format=ustar", "-C", MOUNT, "-czf", "-", "."],
             expected,
         )
         if not still_same():

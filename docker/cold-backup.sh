@@ -147,7 +147,7 @@ else
   docker run --rm --pull never --network none --read-only --user 10001:10001 \
     --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 128 --memory 512m \
     --volumes-from "$container:ro" --entrypoint /bin/tar "$image" \
-    -C /var/lib/happy -czf - . > "$happy_backup_tmp"
+    --format=ustar -C /var/lib/happy -czf - . > "$happy_backup_tmp"
 fi
 # Detect replacement/restart during the copy, including a restart followed by stop.
 [ "$(inspect)" = "$identity|false" ] || fail backup_source_changed_during_copy

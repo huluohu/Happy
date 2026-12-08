@@ -110,9 +110,9 @@ class TarLayoutReader:
 
 
 def cold_volume_layout(archive, consume=None, *, max_bytes=MAX_LAYOUT_BYTES, max_entries=MAX_LAYOUT_ENTRIES, require_folder_index=False):
-    # GNU tar in the release image emits the root "./" followed by ordinary
-    # directory/file members. For this optional subset never interpret any
-    # extension metadata (PAX, long names, sparse or link members).
+    # Accept legacy GNU headers and standard ustar path prefixes, such as
+    # certificate export generations. Neither requires interpreting extension
+    # records (PAX, GNU long names, sparse files or links).
     reader = TarLayoutReader(archive, max_bytes)
     seen = {}
     counts = {tarfile.REGTYPE: 0, tarfile.DIRTYPE: 0}

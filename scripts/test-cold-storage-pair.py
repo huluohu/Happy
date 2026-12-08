@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -65,6 +66,38 @@ class PairedColdRestore(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pair_tool.stage(str(a),digest,str(out))
             self.assertEqual(list(out.iterdir()),[restored])
+
+    def test_certificate_export_generation_survives_cold_archive_and_repack(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            source, out = root / "data", root / "restore"
+            source.mkdir(mode=0o700)
+            out.mkdir(mode=0o700)
+            generation = Path("certificate-exports") / ("x" * 48) / ("pair-" + "1" * 64)
+            (source / generation).mkdir(parents=True, mode=0o700)
+            registration = dict(store="owned", owner="fixture", epoch="one", mediaRoot=pair_tool.MEDIA)
+            (source / "state.json").write_bytes(b"{}")
+            (source / pair_tool.APP_REGISTRATION).write_text(json.dumps(registration))
+            (source / generation / "fullchain.pem").write_bytes(b"synthetic certificate bytes")
+            (source / generation / "privkey.pem").write_bytes(b"synthetic private material")
+            previous = root / "gnu.tgz"
+            with previous.open("wb") as stream:
+                subprocess.run(["tar", "--format=gnu", "-C", str(source), "-czf", "-", "."],
+                               stdout=stream, check=True, timeout=10)
+            with self.assertRaises(pair_tool.verify.LayoutUnavailable):
+                pair_tool.validate_archive(previous, pair_tool.digest_file(previous), "app")
+
+            current = root / "portable.tgz"
+            with current.open("wb") as stream:
+                pair_tool.restore.staged_tar(source, stream)
+            checksum = pair_tool.digest_file(current)
+            pair_tool.validate_archive(current, checksum, "app")
+            staged, expected = pair_tool.restore.stage_archive(str(current), checksum, out)
+            self.assertEqual((staged / generation / "privkey.pem").read_bytes(), b"synthetic private material")
+            self.assertEqual((staged / generation / "privkey.pem").stat().st_mode & 0o777, 0o600)
+            with tempfile.TemporaryFile() as stream:
+                pair_tool.restore.staged_tar(staged, stream)
+                self.assertEqual(pair_tool.restore.archive_inventory(stream), expected)
 
     def test_archive_from_different_library_does_not_stage(self):
         with tempfile.TemporaryDirectory() as root:
