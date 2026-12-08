@@ -31,14 +31,26 @@ func renewalGrantExtension(floor time.Time, raw string) (time.Time, bool) {
 	return at, ok && !floor.IsZero() && at.After(floor)
 }
 
+// A local order deadline does not authorize a receiver. Conversely, a
+// changed receiver must not discard an already reviewed local deadline.
+func (r *frontendPairRenewalDisk) localGrantExtension(local string) string {
+	if r == nil || r.GrantExtension == "" {
+		return ""
+	}
+	if r.GrantScope == local || r.GrantScope == "" && r.Binding == local {
+		return r.GrantExtension
+	}
+	return ""
+}
+
 // Load the mutable authorization decision separately. The initial plan bytes,
 // their hash, all order IDs and the authenticated predecessor journals are fixed.
 func (g *Gateway) restoreComposePairGrantExtensionLocked(n *nativeSharedTLS) {
-	r := g.state.FrontendPairRenewal
-	if r == nil || r.Binding != n.control.binding || r.GrantExtension == "" {
+	ext := g.state.FrontendPairRenewal.localGrantExtension(n.pairControlBinding(nil))
+	if ext == "" {
 		return
 	}
-	at, ok := renewalGrantExtension(n.paired.grantExpires, r.GrantExtension)
+	at, ok := renewalGrantExtension(n.paired.grantExpires, ext)
 	if !ok {
 		n.control.uncertain = true
 		return
@@ -100,7 +112,7 @@ func (g *Gateway) extendComposePairGrantLocked(p Principal, in FrontendPairRenew
 		if in.Action == "extend-cancel" {
 			return current, nil
 		}
-		row := &frontendPairRenewalDisk{Binding: current.Binding, Revision: current.Revision + 1, GrantExtension: d.review.Proposed.UTC().Format(time.RFC3339Nano)}
+		row := &frontendPairRenewalDisk{Binding: current.Binding, Revision: current.Revision + 1, GrantExtension: d.review.Proposed.UTC().Format(time.RFC3339Nano), GrantScope: n.pairControlBinding(nil)}
 		if prior := g.state.FrontendPairRenewal; prior != nil && prior.Binding == current.Binding {
 			row.ComposeMapping, row.HandoffRevoked = prior.ComposeMapping, prior.HandoffRevoked
 		}

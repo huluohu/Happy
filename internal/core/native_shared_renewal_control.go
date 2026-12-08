@@ -23,14 +23,18 @@ type frontendPairRenewalDisk struct {
 	HandoffRevoked bool                `json:"handoffRevoked,omitempty"`
 	ComposeMapping *composeMappingDisk `json:"composeMapping,omitempty"`
 	GrantExtension string              `json:"grantExtension,omitempty"`
+	GrantScope     string              `json:"grantScope,omitempty"`
 }
 
 func (d *frontendPairRenewalDisk) UnmarshalJSON(raw []byte) error {
 	type plain frontendPairRenewalDisk
 	keys := []string{"binding", "revision", "enabled"}
-	fields, err := wolExactObject(raw, append([]string{"handoffRevoked", "composeMapping", "grantExtension"}, keys...), keys)
+	fields, err := wolExactObject(raw, append([]string{"handoffRevoked", "composeMapping", "grantExtension", "grantScope"}, keys...), keys)
 	if err != nil || json.Unmarshal(raw, (*plain)(d)) != nil ||
 		!frontendHex(d.Binding, 32) || d.Revision == 0 || d.Revision > pairRenewalMaxRevision {
+		return fail("frontend_acme_control_invalid")
+	}
+	if _, found := fields["grantScope"]; found && (!frontendHex(d.GrantScope, 32) || d.GrantExtension == "") {
 		return fail("frontend_acme_control_invalid")
 	}
 	if _, found := fields["grantExtension"]; found {
@@ -117,6 +121,14 @@ func (n *nativeSharedTLS) initPairControl() {
 	if n.pairHandoff != nil {
 		remote = &n.pairHandoff.digest
 	}
+	n.control = &frontendRenewalControl{binding: n.pairControlBinding(remote), profileCurrent: a.siteAuthority}
+	if a.finished {
+		n.control.phase.Store(pairCompleted)
+	}
+}
+
+func (n *nativeSharedTLS) pairControlBinding(remote *[32]byte) string {
+	a := n.paired
 	raw, _ := json.Marshal(struct {
 		Enrollment, Plan, Profile [32]byte
 		Handoff                   *[32]byte `json:",omitempty"`
@@ -124,10 +136,7 @@ func (n *nativeSharedTLS) initPairControl() {
 		Routes                    map[string][32]byte
 	}{n.digest, a.plan.hash, a.profile.hash, remote, n.revision, n.rules})
 	sum := sha256.Sum256(raw)
-	n.control = &frontendRenewalControl{binding: hex.EncodeToString(sum[:]), profileCurrent: a.siteAuthority}
-	if a.finished {
-		n.control.phase.Store(pairCompleted)
-	}
+	return hex.EncodeToString(sum[:])
 }
 
 const (
@@ -314,7 +323,7 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 			}
 		}
 		s.Handoff = &FrontendHandoffStatus{Label: h.label, Service: h.target, Phase: phase}
-		if h.rolling && h.previous == n.sites[n.pairApex].config.Leaf {
+		if h.rolling && (h.previous == n.sites[n.pairApex].config.Leaf || n.paired.maxGenerations > 2) {
 			s.Handoff.Renewals = 2
 		}
 	}
@@ -372,8 +381,9 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 	if row := g.state.FrontendPairRenewal; n.privateIssuer != nil && row != nil && row.ComposeMapping != nil && row.ComposeMapping.Enrollment == hex.EncodeToString(n.digest[:]) {
 		next.FrontendPairRenewal.ComposeMapping = row.ComposeMapping
 	}
-	if row := g.state.FrontendPairRenewal; row != nil && row.Binding == d.Binding {
-		next.FrontendPairRenewal.GrantExtension = row.GrantExtension
+	if ext := g.state.FrontendPairRenewal.localGrantExtension(n.pairControlBinding(nil)); ext != "" {
+		next.FrontendPairRenewal.GrantExtension = ext
+		next.FrontendPairRenewal.GrantScope = n.pairControlBinding(nil)
 	}
 	if e := g.writer.Save(next); e != nil {
 		n.pausePairWorkerLocked()
