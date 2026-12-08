@@ -16,12 +16,27 @@ const language: Record<Locale,readonly string[]> = {
   fr:["Certificats d’appareil","Nom de l’appareil","Mot de passe d’export (12 caractères min.)","Émettre et télécharger le PFX","Site HTTPS protégé","Adresse d’écoute","Exiger un certificat","Révoqué","Révoquer l’appareil","Confirmer la révocation","Désactiver la protection","Confirmer la désactivation","Modification inachevée. Actualisez pour vérifier.","Autoriser la modification","Gardez le PFX et son mot de passe. Happy ne conserve pas la clé privée.","Actualiser","Annuler"],
   eo:["Atestiloj de retumilaj aparatoj","Nomo de aparato","Eksporta pasvorto (almenaŭ 12 signoj)","Eldoni kaj elŝuti PFX","Protektita HTTPS-gastiganto","Aŭskulta adreso","Postuli aparatan atestilon","Revokita","Revoki aparaton","Konfirmi revokon","Malŝalti protekton","Konfirmi malŝalton","La ŝanĝo ne finiĝis. Refreŝigu por kontroli.","Rajtigi la ŝanĝon","Gardu la PFX kaj ĝian pasvorton. Happy ne konservas la privatan ŝlosilon.","Refreŝigi","Nuligi"],
 };
+const replacement: Record<Locale,readonly [string,string,string]> = {
+  "zh-Hans":["重签证书","新证书签发后，此设备的旧证书立即失效。","确认重签并下载"],
+  "zh-Hant":["重簽憑證","新憑證簽發後，此裝置的舊憑證立即失效。","確認重簽並下載"],
+  "lzh-Hant":["更頒器憑","新憑既頒，此器故憑即廢。","允更頒而取之"],
+  en:["Replace certificate","Issuing a replacement immediately invalidates this device’s old certificate.","Confirm replacement and download"],
+  fr:["Remplacer le certificat","Le nouveau certificat invalide immédiatement l’ancien certificat de cet appareil.","Confirmer le remplacement et télécharger"],
+  eo:["Anstataŭigi la atestilon","Eldono tuj nuligas la malnovan atestilon de ĉi tiu aparato.","Konfirmi anstataŭigon kaj elŝuti"],
+};
+const replaceCopy=computed(()=>replacement[props.locale]);
 const copy=computed(()=>language[props.locale]);
 const view=ref<View|null>(null);
 const busy=ref(false),failed=ref(false);
 const label=ref(""),password=ref(""),host=ref(""),listen=ref("");
 const confirmIssue=ref(false),confirmProtect=ref(false);
 const review=ref("");
+const reissuePassword=ref(""),approveReissue=ref(false);
+function chooseReview(value="") {
+  review.value=value;
+  reissuePassword.value="";
+  approveReissue.value=false;
+}
 let epoch=0;
 const endpoint="http/tls/device-gate";
 function problem(e:unknown) {
@@ -31,7 +46,7 @@ function problem(e:unknown) {
 async function load() {
   if(!props.active||busy.value) return;
   const stamp=++epoch;
-  busy.value=true;failed.value=false;review.value="";
+  busy.value=true;failed.value=false;chooseReview();
   try {
     const data=await api<View>(endpoint);
     if(stamp===epoch&&props.active) view.value=data;
@@ -47,30 +62,36 @@ function download(contents:string) {
   link.click();
   window.setTimeout(()=>URL.revokeObjectURL(url),3000);
 }
-async function mutate(action:"issue"|"protect"|"revoke"|"clear",id="") {
+async function mutate(action:"issue"|"protect"|"revoke"|"reissue"|"clear",id="") {
   const d=view.value;
   if(!d||!props.active||props.blocked||busy.value) return;
   if(action==="issue"&&!confirmIssue.value||action==="protect"&&!confirmProtect.value||
-     action==="revoke"&&review.value!==id||action==="clear"&&review.value!=="clear") return;
+     action==="revoke"&&review.value!==id||
+     action==="reissue"&&(review.value!=="reissue:"+id||!approveReissue.value||reissuePassword.value.length<12)||
+     action==="clear"&&review.value!=="clear") return;
   const body={action,revision:d.revision,confirm:true,...(
     action==="issue"?{label:label.value.trim(),password:password.value}:
     action==="protect"?{host:host.value.trim(),listen:listen.value.trim()}:
-    action==="revoke"?{id}:{host:d.host,listen:d.listen}
+    action==="revoke"?{id}:
+    action==="reissue"?{id,password:reissuePassword.value}:{host:d.host,listen:d.listen}
   )};
   const stamp=++epoch;
   busy.value=true;failed.value=false;
-  review.value="";password.value="";confirmIssue.value=false;confirmProtect.value=false;
+  chooseReview();password.value="";confirmIssue.value=false;confirmProtect.value=false;
   try{
     const result=await authenticationTransaction(()=>api<Response>(endpoint,body),()=>props.active&&stamp===epoch);
     if(!props.active||stamp!==epoch) return;
     view.value=result.state;
-    if(action==="issue"&&result.pfx){download(result.pfx);label.value="";}
+    if((action==="issue"||action==="reissue")&&result.pfx){
+      download(result.pfx);
+      if(action==="issue") label.value="";
+    }
   }catch(e){if(stamp===epoch)problem(e);}
   finally{if(stamp===epoch)busy.value=false;}
 }
 watch(()=>props.active,active=>{
   if(active) void load();
-  else{++epoch;busy.value=false;view.value=null;password.value="";review.value="";confirmIssue.value=false;confirmProtect.value=false;}
+  else{++epoch;busy.value=false;view.value=null;password.value="";chooseReview();confirmIssue.value=false;confirmProtect.value=false;}
 },{immediate:true});
 </script>
 
@@ -89,21 +110,31 @@ watch(()=>props.active,active=>{
       </form>
       <ul id="frontend-device-list">
         <li v-for="device in view.devices" :key="device.id">
-          <strong>{{device.label}}</strong> <time :datetime="device.expires">{{device.expires.slice(0,10)}}</time>
+          <strong>{{device.label}}</strong> <code :title="device.id">{{device.id.slice(-12)}}</code> <time :datetime="device.expires">{{device.expires.slice(0,10)}}</time>
           <span v-if="device.revoked" role="status">{{copy[7]}}</span>
+          <form v-else-if="review==='reissue:'+device.id" @submit.prevent="mutate('reissue',device.id)">
+            <p>{{replaceCopy[1]}}</p>
+            <label>{{copy[2]}}<input id="frontend-device-reissue-password" v-model="reissuePassword" type="password" minlength="12" maxlength="96" autocomplete="new-password" required /></label>
+            <label><input id="frontend-device-approve-reissue" v-model="approveReissue" type="checkbox" />{{copy[13]}}</label>
+            <button type="submit" class="frontend-device-confirm-reissue" :disabled="blocked||busy||!approveReissue||reissuePassword.length<12">{{replaceCopy[2]}}</button>
+            <button type="button" @click="chooseReview()">{{copy[16]}}</button>
+          </form>
           <template v-else-if="review===device.id">
             <button type="button" class="frontend-device-confirm-revoke" :disabled="blocked||busy" @click="mutate('revoke',device.id)">{{copy[9]}}</button>
-            <button type="button" @click="review=''">{{copy[16]}}</button>
+            <button type="button" @click="chooseReview()">{{copy[16]}}</button>
           </template>
-          <button v-else type="button" class="frontend-device-review-revoke" :disabled="blocked||busy" @click="review=device.id">{{copy[8]}}</button>
+          <template v-else>
+            <button type="button" class="frontend-device-review-reissue" :disabled="blocked||busy" @click="chooseReview('reissue:'+device.id)">{{replaceCopy[0]}}</button>
+            <button type="button" class="frontend-device-review-revoke" :disabled="blocked||busy" @click="chooseReview(device.id)">{{copy[8]}}</button>
+          </template>
         </li>
       </ul>
       <p v-if="view.host" id="frontend-device-protected" role="status">{{copy[4]}}： <code>{{view.host}}</code> <small>{{view.listen}}</small></p>
       <template v-if="view.host">
-        <button v-if="review!=='clear'" type="button" :disabled="blocked||busy" @click="review='clear'">{{copy[10]}}</button>
+        <button v-if="review!=='clear'" type="button" :disabled="blocked||busy" @click="chooseReview('clear')">{{copy[10]}}</button>
         <template v-else>
           <button type="button" :disabled="blocked||busy" @click="mutate('clear')">{{copy[11]}}</button>
-          <button type="button" @click="review=''">{{copy[16]}}</button>
+          <button type="button" @click="chooseReview()">{{copy[16]}}</button>
         </template>
       </template>
       <form v-else @submit.prevent="mutate('protect')">

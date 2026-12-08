@@ -260,6 +260,23 @@ func (g *Gateway) SetFrontendDeviceGate(p Principal, in FrontendDeviceCommand) (
 			return out, e
 		}
 		d.Devices = append(d.Devices, row)
+	case "reissue":
+		if in.Host != "" || in.Listen != "" || in.Label != "" {
+			return out, bad
+		}
+		idx := slices.IndexFunc(d.Devices, func(x frontendDeviceRow) bool { return x.ID == in.ID && !x.Revoked })
+		if idx < 0 {
+			return out, bad
+		}
+		var row frontendDeviceRow
+		var e error
+		row, pfx, e = issueFrontendDevice(d.Devices[idx].Label, in.Password, g.now())
+		if e != nil {
+			return out, e
+		}
+		// The old leaf and its root leave the allowlist in the same durable
+		// update that installs the replacement. No extra device slot is used.
+		d.Devices[idx] = row
 	case "revoke":
 		if in.Password != "" || in.Label != "" || in.Host != "" || in.Listen != "" {
 			return out, bad
