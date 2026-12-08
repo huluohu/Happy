@@ -34,6 +34,7 @@ type sharedHTTPListener struct {
 	refs            map[*forward]bool
 	started, closed bool
 	tlsEnabled      bool
+	deviceGate      func() *frontendDeviceGate
 	frontendTLS     atomic.Pointer[frontendTLSRuntime]
 	expiry          *time.Timer
 }
@@ -222,6 +223,16 @@ func (h *sharedHTTPListener) failRuntime(expected *frontendTLSRuntime) {
 	}
 }
 func (h *sharedHTTPListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.deviceGate != nil {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = r.Host
+		}
+		if !h.deviceGate().allows(host, h.listener.Addr().String(), r.TLS, time.Now()) {
+			http.Error(w, "device_certificate_required", http.StatusForbidden)
+			return
+		}
+	}
 	h.mu.RLock()
 	protected := false
 	for _, entry := range h.routes {

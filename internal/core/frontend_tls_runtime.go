@@ -142,14 +142,18 @@ func (g *Gateway) newFrontendHTTPListenerLocked(s Spec) (*sharedHTTPListener, er
 		if s.FrontendProtocol == "https" {
 			return nil, fail("frontend_tls_policy_required")
 		}
-		return newSharedHTTPListener(s.Listen, g.connectionBudget)
+		h, err := newSharedHTTPListener(s.Listen, g.connectionBudget)
+		if err == nil {
+			h.deviceGate = g.frontendDeviceRuntime.Load
+		}
+		return h, err
 	}
 	runtime, e := g.frontendRuntimeLocked(policy)
 	if e != nil {
 		return nil, e
 	}
 	var h *sharedHTTPListener
-	configuration := &tls.Config{MinVersion: tls.VersionTLS12, SessionTicketsDisabled: true, GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	configuration := &tls.Config{MinVersion: tls.VersionTLS12, SessionTicketsDisabled: true, NextProtos: []string{"http/1.1"}, GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		current := h.frontendTLS.Load()
 		if current == nil || !current.live(time.Now()) {
 			if current != nil {
@@ -159,10 +163,31 @@ func (g *Gateway) newFrontendHTTPListenerLocked(s Spec) (*sharedHTTPListener, er
 		}
 		return current.certificate(hello)
 	}}
+	configuration.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		v := g.frontendDeviceRuntime.Load()
+		if !v.protects(hello.ServerName) {
+			return nil, nil
+		}
+		if v.listen != s.Listen || v.roots == nil {
+			return nil, fail("device_certificate_required")
+		}
+		strict := configuration.Clone()
+		strict.GetConfigForClient = nil
+		strict.ClientAuth = tls.RequireAndVerifyClientCert
+		strict.ClientCAs = v.roots
+		strict.VerifyConnection = func(cs tls.ConnectionState) error {
+			if !g.frontendDeviceRuntime.Load().allows(hello.ServerName, s.Listen, &cs, time.Now()) {
+				return fail("device_certificate_required")
+			}
+			return nil
+		}
+		return strict, nil
+	}
 	h, e = newSharedHTTPListener(s.Listen, g.connectionBudget, configuration)
 	if e != nil {
 		return nil, e
 	}
+	h.deviceGate = g.frontendDeviceRuntime.Load
 	if !h.installFrontendRuntime(runtime) {
 		h.failed()
 		return nil, fail("frontend_tls_locked")

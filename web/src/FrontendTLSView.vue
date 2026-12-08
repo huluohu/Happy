@@ -38,6 +38,7 @@ import FrontendFileSource from "./FrontendFileSource.vue";
 import ComposePairRenewalSetup from "./ComposePairRenewalSetup.vue";
 import ManagedTLSReceiver from "./ManagedTLSReceiver.vue";
 import ManagedTLSSender from "./ManagedTLSSender.vue";
+import FrontendDeviceGate from "./FrontendDeviceGate.vue";
 import { messages, type MessageKey } from "./locales";
 import {
   frontendPairMappingCopy,
@@ -907,6 +908,8 @@ onUnmounted(() => {
         {{ t("refresh") }}
       </button>
     </div>
+    <FrontendDeviceGate :active="active" :blocked="held || !!approval.plan" :locale="locale"
+      @unauthorized="emit('unauthorized')" />
     <ComposePairRenewalSetup
       :active="active"
       :blocked="held || !!approval.plan"

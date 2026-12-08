@@ -158,6 +158,7 @@ type diskState struct {
 	Docker               *dockerDisk              `json:"docker,omitempty"`
 	State
 	TLSListeners        []frontendTLSPolicy      `json:"tlsListeners,omitempty"`
+	FrontendDevices     *frontendDeviceDisk      `json:"frontendDeviceCerts,omitempty"`
 	FrontendPairRenewal *frontendPairRenewalDisk `json:"frontendPairRenewal,omitempty"`
 	Identity            *identity.Book           `json:"-"`
 	Keys                map[string]string        `json:"idempotencyKeys"`

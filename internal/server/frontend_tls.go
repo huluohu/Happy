@@ -16,6 +16,32 @@ type frontendManualCustodyInput struct {
 }
 
 func (s *Server) frontendTLS(w http.ResponseWriter, r *http.Request, p core.Principal) {
+	if r.URL.Path == "/api/http/tls/device-gate" {
+		w.Header().Set("Cache-Control", "no-store")
+		switch r.Method {
+		case http.MethodGet:
+			view, err := s.gateway.ReadFrontendDeviceGate(p)
+			if err != nil {
+				s.err(w, err)
+				return
+			}
+			write(w, 200, view)
+		case http.MethodPost:
+			var cmd core.FrontendDeviceCommand
+			if !decodeFrontendTLS(w, r, &cmd) {
+				return
+			}
+			out, err := s.gateway.SetFrontendDeviceGate(p, cmd)
+			if err != nil {
+				s.err(w, err)
+				return
+			}
+			write(w, 200, out)
+		default:
+			problem(w, 405, "method")
+		}
+		return
+	}
 	if r.URL.Path == "/api/http/tls/compose-pair-setup" {
 		s.composePairRenewal(w, r, p)
 		return

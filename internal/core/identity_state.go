@@ -61,6 +61,14 @@ func (s *diskState) UnmarshalJSON(raw []byte) error {
 		}
 		s.OIDC = d
 	}
+	if d := s.FrontendDevices; d != nil {
+		if !tlsStateSchema(s.Schema) || s.Identity == nil || s.Identity.Epoch() != d.Epoch {
+			return fail("frontend_device_state_invalid")
+		}
+		if _, err := compileFrontendDeviceGate(d); err != nil {
+			return err
+		}
+	}
 	return validateStateFeatureSchema(*s)
 }
 
@@ -80,7 +88,7 @@ func validateDiskEnvelope(raw []byte) error {
 			return fail("invalid_state")
 		}
 		key, ok := token.(string)
-		if !ok || (!allowed[key] && key != "tlsListeners" && key != "frontendPairRenewal" && key != "privateFiles" && key != "oidcData" && key != "dlna" && key != "rclone" && key != "webdavResources" && key != "wafBindings" && key != "ftp" && key != "passkeyData" && key != "terminal" && key != "deviceAuthorizations" && key != "cloudflared" && key != "docker" && key != "autoDNS") {
+		if !ok || (!allowed[key] && key != "tlsListeners" && key != "frontendPairRenewal" && key != "frontendDeviceCerts" && key != "privateFiles" && key != "oidcData" && key != "dlna" && key != "rclone" && key != "webdavResources" && key != "wafBindings" && key != "ftp" && key != "passkeyData" && key != "terminal" && key != "deviceAuthorizations" && key != "cloudflared" && key != "docker" && key != "autoDNS") {
 			return fail("invalid_state")
 		}
 		if _, ok := seen[key]; ok {
@@ -102,6 +110,9 @@ func validateDiskEnvelope(raw []byte) error {
 	var schema int
 	if json.Unmarshal(seen["schema"], &schema) != nil {
 		return fail("invalid_state")
+	}
+	if value, exists := seen["frontendDeviceCerts"]; exists && (!tlsStateSchema(schema) || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
+		return fail("frontend_device_state_invalid")
 	}
 	if value, exists := seen["frontendPairRenewal"]; exists && (schema < 5 || bytes.Equal(bytes.TrimSpace(value), []byte("null")) || len(seen["identity"]) == 0) {
 		return fail("frontend_acme_control_invalid")
