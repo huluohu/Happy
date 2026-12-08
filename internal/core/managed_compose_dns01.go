@@ -90,6 +90,7 @@ type composePairManager struct {
 	ctx          context.Context
 	draft        *composePairDraft
 	mappingDraft *composeMappingDraft
+	grantDraft   *composePairGrantExtensionDraft
 	selected     string
 	unknown      bool
 }
@@ -493,6 +494,7 @@ func (g *Gateway) loadComposePairLocked(c *composePairManager, id string) (err e
 		return err
 	}
 	n.initPairControl()
+	g.restoreComposePairGrantExtensionLocked(n)
 	g.nativeSharedTLS = n
 	if err := g.applyFrontendTLSLocked(r); err != nil {
 		g.nativeSharedTLS = nil

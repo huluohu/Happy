@@ -32,6 +32,7 @@ import {
 import { ReadEpoch } from "./request-gate";
 import ApprovalReview from "./ApprovalReview.vue";
 import ComposePairMapping from "./ComposePairMapping.vue";
+import ComposePairGrantExtension from "./ComposePairGrantExtension.vue";
 import FrontendManualCustody from "./FrontendManualCustody.vue";
 import FrontendFileSource from "./FrontendFileSource.vue";
 import ComposePairRenewalSetup from "./ComposePairRenewalSetup.vue";
@@ -956,7 +957,16 @@ onUnmounted(() => {
         {{ mappingCopy[0] }}: <bdi>{{ pair.mappingDirectory }}</bdi> ·
         {{ mappingLabel }}
       </p>
-      <ComposePairMapping
+      <ComposePairGrantExtension
+      v-if="pair.grantExtendable"
+      :pair="pair"
+      :active="active"
+      :blocked="held || !!approval.plan || !!pairReview"
+      :locale="locale"
+      @changed="read"
+      @unauthorized="emit('unauthorized')"
+    />
+    <ComposePairMapping
         v-if="pair.mappingEditable"
         :active="active"
         :blocked="held || !!approval.plan || !!pairReview"

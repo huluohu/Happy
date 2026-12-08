@@ -22,14 +22,21 @@ type frontendPairRenewalDisk struct {
 	Enabled        bool                `json:"enabled"`
 	HandoffRevoked bool                `json:"handoffRevoked,omitempty"`
 	ComposeMapping *composeMappingDisk `json:"composeMapping,omitempty"`
+	GrantExtension string              `json:"grantExtension,omitempty"`
 }
 
 func (d *frontendPairRenewalDisk) UnmarshalJSON(raw []byte) error {
 	type plain frontendPairRenewalDisk
 	keys := []string{"binding", "revision", "enabled"}
-	if _, err := wolExactObject(raw, append([]string{"handoffRevoked", "composeMapping"}, keys...), keys); err != nil || json.Unmarshal(raw, (*plain)(d)) != nil ||
+	fields, err := wolExactObject(raw, append([]string{"handoffRevoked", "composeMapping", "grantExtension"}, keys...), keys)
+	if err != nil || json.Unmarshal(raw, (*plain)(d)) != nil ||
 		!frontendHex(d.Binding, 32) || d.Revision == 0 || d.Revision > pairRenewalMaxRevision {
 		return fail("frontend_acme_control_invalid")
+	}
+	if _, found := fields["grantExtension"]; found {
+		if _, ok := parseGrantExtension(d.GrantExtension); !ok {
+			return fail("frontend_acme_control_invalid")
+		}
 	}
 	return nil
 }
@@ -41,6 +48,8 @@ type FrontendPairRenewalCommand struct {
 	Confirm        bool    `json:"confirm"`
 	ConfirmMapping bool    `json:"confirmMapping,omitempty"`
 	ConfirmHandoff bool    `json:"confirmHandoff,omitempty"`
+	RenewalDays    int     `json:"renewalDays,omitempty"`
+	Review         string  `json:"review,omitempty"`
 }
 type FrontendHandoffStatus struct {
 	Label    string `json:"label"`
@@ -50,19 +59,21 @@ type FrontendHandoffStatus struct {
 }
 
 type FrontendPairRenewalStatus struct {
-	Listen           string                 `json:"listen"`
-	Hosts            []string               `json:"hosts"`
-	Binding          string                 `json:"binding"`
-	Revision         uint64                 `json:"revision"`
-	Enabled          bool                   `json:"enabled"`
-	Phase            string                 `json:"phase"`
-	ActiveLeafSHA256 string                 `json:"activeLeafSHA256"`
-	GrantExpires     *time.Time             `json:"grantExpires,omitempty"`
-	GrantExpired     bool                   `json:"grantExpired,omitempty"`
-	MappingDirectory string                 `json:"mappingDirectory,omitempty"`
-	MappingEditable  bool                   `json:"mappingEditable,omitempty"`
-	MappingPhase     string                 `json:"mappingPhase,omitempty"`
-	Handoff          *FrontendHandoffStatus `json:"handoff,omitempty"`
+	Listen           string                        `json:"listen"`
+	Hosts            []string                      `json:"hosts"`
+	Binding          string                        `json:"binding"`
+	Revision         uint64                        `json:"revision"`
+	Enabled          bool                          `json:"enabled"`
+	Phase            string                        `json:"phase"`
+	ActiveLeafSHA256 string                        `json:"activeLeafSHA256"`
+	GrantExpires     *time.Time                    `json:"grantExpires,omitempty"`
+	GrantExpired     bool                          `json:"grantExpired,omitempty"`
+	GrantExtendable  bool                          `json:"grantExtendable,omitempty"`
+	GrantReview      *FrontendGrantExtensionReview `json:"grantReview,omitempty"`
+	MappingDirectory string                        `json:"mappingDirectory,omitempty"`
+	MappingEditable  bool                          `json:"mappingEditable,omitempty"`
+	MappingPhase     string                        `json:"mappingPhase,omitempty"`
+	Handoff          *FrontendHandoffStatus        `json:"handoff,omitempty"`
 }
 
 type frontendRenewalControl struct {
@@ -239,7 +250,8 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 	row := g.state.FrontendPairRenewal
 	s := &FrontendPairRenewalStatus{Listen: n.listen, Hosts: []string{n.pairApex, n.pairChild}, Binding: c.binding, Phase: "paused"}
 	if !n.paired.grantExpires.IsZero() {
-		s.GrantExpires = &n.paired.grantExpires
+		until := n.paired.grantExpires
+		s.GrantExpires = &until
 		s.GrantExpired = !n.paired.orderAllowedAt(time.Now())
 	}
 	if row != nil {
@@ -263,6 +275,7 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 	default:
 		s.Phase = "scheduled"
 	}
+	s.GrantExtendable = g.canExtendComposePairGrantLocked(n, s)
 	s.MappingDirectory = n.sites[n.pairApex].config.Mapping
 	s.MappingEditable = n.privateIssuer != nil && g.composePair != nil && !g.composePair.unknown && n.control.done == nil && !s.Enabled && s.Phase == "paused"
 	if s.MappingDirectory != "" {
@@ -313,7 +326,11 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 	if e := g.frontendTLSOwnerLocked(p); e != nil {
 		return nil, e
 	}
-	if d.Revision == nil || !d.Confirm || (d.Action != "enable" && d.Action != "pause" && d.Action != "revoke-handoff") || !frontendHex(d.Binding, 32) {
+	switch d.Action {
+	case "extend-preview", "extend-confirm", "extend-cancel":
+		return g.extendComposePairGrantLocked(p, d)
+	}
+	if d.Review != "" || d.RenewalDays != 0 || d.Revision == nil || !d.Confirm || (d.Action != "enable" && d.Action != "pause" && d.Action != "revoke-handoff") || !frontendHex(d.Binding, 32) {
 		return nil, fail("confirmation_required")
 	}
 	n := g.nativeSharedTLS
@@ -354,6 +371,9 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 	next.FrontendPairRenewal = &frontendPairRenewalDisk{Binding: d.Binding, Revision: *d.Revision + 1, Enabled: enable, HandoffRevoked: revoked}
 	if row := g.state.FrontendPairRenewal; n.privateIssuer != nil && row != nil && row.ComposeMapping != nil && row.ComposeMapping.Enrollment == hex.EncodeToString(n.digest[:]) {
 		next.FrontendPairRenewal.ComposeMapping = row.ComposeMapping
+	}
+	if row := g.state.FrontendPairRenewal; row != nil && row.Binding == d.Binding {
+		next.FrontendPairRenewal.GrantExtension = row.GrantExtension
 	}
 	if e := g.writer.Save(next); e != nil {
 		n.pausePairWorkerLocked()

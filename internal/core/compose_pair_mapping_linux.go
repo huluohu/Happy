@@ -122,6 +122,9 @@ func (g *Gateway) ManageComposePairMapping(p Principal, in ComposeMappingCommand
 	next := g.state
 	next.Schema = max(next.Schema, 5)
 	row := &frontendPairRenewalDisk{Binding: current.Binding, Revision: current.Revision + 1, HandoffRevoked: n.control.revoked.Load()}
+	if prior := g.state.FrontendPairRenewal; prior != nil && prior.Binding == current.Binding {
+		row.GrantExtension = prior.GrantExtension
+	}
 	var info os.FileInfo
 	path := ""
 	if !d.review.Remove {

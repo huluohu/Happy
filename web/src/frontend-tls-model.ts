@@ -69,6 +69,14 @@ export interface FrontendPairRenewal {
   activeLeafSHA256: string;
   grantExpires?: string;
   grantExpired?: boolean;
+  grantExtendable?: boolean;
+  grantReview?: {
+    token:string;
+    current:string;
+    proposed:string;
+    confirmationUntil:string;
+    activeLeafSHA256:string;
+  };
   mappingDirectory?: string;
   mappingEditable?: boolean;
   mappingPhase?: "paused" | "pending" | "current" | "refused" | "unknown";
