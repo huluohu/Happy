@@ -168,6 +168,7 @@ func (g *Gateway) frontendTLSProposalSetLocked(p Principal, d FrontendTLSDraft) 
 		for i := range rows {
 			rows[i].Enabled = false
 			rows[i].ManualCustody = ""
+			rows[i].FileSource = ""
 			rows[i].Locked = rows[i].Locked || d.Lock
 			rows[i].Pending = false
 			rows[i].JobID = ""

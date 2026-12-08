@@ -46,6 +46,18 @@ func (s *Server) frontendTLS(w http.ResponseWriter, r *http.Request, p core.Prin
 		return
 	}
 	switch r.URL.Path {
+	case "/api/http/tls/file-source":
+		w.Header().Set("Cache-Control", "no-store")
+		var v core.FrontendFileSourceCommand
+		if !decodeFrontendTLS(w, r, &v) {
+			return
+		}
+		out, e := s.gateway.ManageFrontendFileSource(p, v)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, out)
 	case "/api/http/tls/manual-custody":
 		w.Header().Set("Cache-Control", "no-store")
 		var v frontendManualCustodyInput

@@ -237,7 +237,7 @@ func (g *Gateway) ExecuteFrontendTLS(p Principal, id, key string) (Job, error) {
 	g.frontendReleaseUnreferencedLocked(previous.TLSListeners, false)
 	for _, r := range previous.TLSListeners {
 		if r.Listen == policy.Listen && r.ManualCustody != "" {
-			g.forgetFrontendManualFileLocked(r.Listen)
+			g.forgetFrontendManualFileLocked(r)
 		}
 	}
 	return g.publicFrontendTLSJob(finished.Jobs[len(finished.Jobs)-1]), nil

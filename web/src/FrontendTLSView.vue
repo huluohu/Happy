@@ -32,6 +32,7 @@ import { ReadEpoch } from "./request-gate";
 import ApprovalReview from "./ApprovalReview.vue";
 import ComposePairMapping from "./ComposePairMapping.vue";
 import FrontendManualCustody from "./FrontendManualCustody.vue";
+import FrontendFileSource from "./FrontendFileSource.vue";
 import ComposePairRenewalSetup from "./ComposePairRenewalSetup.vue";
 import ManagedTLSReceiver from "./ManagedTLSReceiver.vue";
 import ManagedTLSSender from "./ManagedTLSSender.vue";
@@ -1075,6 +1076,16 @@ onUnmounted(() => {
         </button>
       </div>
     </section>
+    <FrontendFileSource
+      v-if="bound?.manualEligible && status"
+      :item="bound"
+      :version="status.version"
+      :active="active"
+      :blocked="held || !!approval.plan || !!pairReview"
+      :locale="locale"
+      @changed="emit('refresh')"
+      @unauthorized="emit('unauthorized')"
+    />
     <FrontendManualCustody
       v-if="bound?.manualEligible && status"
       :item="bound"

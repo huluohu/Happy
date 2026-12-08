@@ -74,6 +74,13 @@ func frontendManualSlot(listen string) string {
 	return "listener-" + certificateHash([]byte(listen)) + ".sealed"
 }
 
+func frontendManualRecord(row frontendTLSPolicy) string {
+	if row.FileSource != "" {
+		return "file-" + row.ManualCustody + ".sealed"
+	}
+	return frontendManualSlot(row.Listen)
+}
+
 func (g *Gateway) frontendManualRootLocked(create bool) (*os.Root, error) {
 	data := filepath.Dir(g.path)
 	parent, e := openLocalPrivateInputRoot(data)
@@ -195,7 +202,7 @@ func (g *Gateway) restoreFrontendManualLocked(root *os.Root, row frontendTLSPoli
 	if e != nil {
 		return
 	}
-	sealed, e := localRead(root, frontendManualSlot(row.Listen), 4224)
+	sealed, e := localRead(root, frontendManualRecord(row), 4224)
 	if e != nil || len(sealed) <= aead.NonceSize() {
 		return
 	}
@@ -280,6 +287,7 @@ func (g *Gateway) ManageFrontendManualCustody(p Principal, in FrontendManualCust
 	newRow := row
 	if d.review.Remove {
 		newRow.ManualCustody = ""
+		newRow.FileSource = ""
 	} else {
 		cert, e := g.frontendCertificateLocked(row.Certificate)
 		if e != nil || cert.CertificateSHA256 != row.CertificateSHA256 {
@@ -297,38 +305,9 @@ func (g *Gateway) ManageFrontendManualCustody(p Principal, in FrontendManualCust
 		if e != nil || m.Fingerprint != row.LeafSHA256 || m.SPKI != row.SPKI {
 			return out, fail("frontend_tls_material_invalid")
 		}
-		root, e := g.frontendManualRootLocked(true)
-		if e != nil {
-			return out, fail("frontend_tls_custody_unavailable")
-		}
-		defer root.Close()
-		if _, e := localRead(root, frontendManualSlot(row.Listen), 4224); e != nil {
-			return out, fail("frontend_tls_custody_unavailable")
-		}
-		allowNewMaster := true
-		for _, policy := range g.state.TLSListeners {
-			if policy.ManualCustody != "" {
-				allowNewMaster = false
-				break
-			}
-		}
-		master, e := frontendManualReadMaster(root, allowNewMaster)
-		if e != nil {
-			return out, e
-		}
-		defer clear(master)
-		aead, e := frontendTLSCipher(master)
-		if e != nil {
-			return out, fail("frontend_tls_custody_unavailable")
-		}
-		nonce := make([]byte, aead.NonceSize())
-		if _, e = rand.Read(nonce); e != nil {
-			return out, fail("frontend_tls_custody_unavailable")
-		}
 		newRow.ManualCustody = NewID()
-		sealed := aead.Seal(nonce, nonce, key, frontendManualAAD(p.IdentityEpoch, newRow, rules))
-		if e = frontendManualWrite(root, frontendManualSlot(row.Listen), sealed); e != nil {
-			return out, fail("frontend_tls_custody_unavailable")
+		if e = g.sealFrontendManualLocked(newRow, rules, key); e != nil {
+			return out, e
 		}
 	}
 	for i := range next.TLSListeners {
@@ -356,12 +335,49 @@ func (g *Gateway) ManageFrontendManualCustody(p Principal, in FrontendManualCust
 	g.frontendManualApproval = nil
 	g.cancelInvalidBackendPreflightsLocked()
 	if d.review.Remove {
-		g.forgetFrontendManualFileLocked(row.Listen)
+		g.forgetFrontendManualFileLocked(row)
 	}
 	return out, nil
 }
 
-func (g *Gateway) forgetFrontendManualFileLocked(listen string) {
+func (g *Gateway) sealFrontendManualLocked(row frontendTLSPolicy, rules []Spec, key []byte) error {
+	root, e := g.frontendManualRootLocked(true)
+	if e != nil {
+		return fail("frontend_tls_custody_unavailable")
+	}
+	defer root.Close()
+	name := frontendManualRecord(row)
+	if previous, e := localRead(root, name, 4224); e != nil || (row.FileSource != "" && previous != nil) {
+		return fail("frontend_tls_custody_unavailable")
+	}
+	allowNewMaster := true
+	for _, policy := range g.state.TLSListeners {
+		if policy.ManualCustody != "" {
+			allowNewMaster = false
+			break
+		}
+	}
+	master, e := frontendManualReadMaster(root, allowNewMaster)
+	if e != nil {
+		return e
+	}
+	defer clear(master)
+	aead, e := frontendTLSCipher(master)
+	if e != nil {
+		return fail("frontend_tls_custody_unavailable")
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, e = rand.Read(nonce); e != nil {
+		return fail("frontend_tls_custody_unavailable")
+	}
+	sealed := aead.Seal(nonce, nonce, key, frontendManualAAD(g.state.Identity.Epoch(), row, rules))
+	if e = frontendManualWrite(root, name, sealed); e != nil {
+		return fail("frontend_tls_custody_unavailable")
+	}
+	return nil
+}
+
+func (g *Gateway) forgetFrontendManualFileLocked(row frontendTLSPolicy) {
 	root, e := g.frontendManualRootLocked(false)
 	if e != nil {
 		return
@@ -369,7 +385,7 @@ func (g *Gateway) forgetFrontendManualFileLocked(listen string) {
 	defer root.Close()
 	// After the state commit, leftover bytes (e.g. read-only disk) do not
 	// constitute an approval and cannot be activated even if put back.
-	if root.Remove(frontendManualSlot(listen)) == nil {
+	if root.Remove(frontendManualRecord(row)) == nil {
 		_ = syncOwnedDNSDir(root)
 	}
 }

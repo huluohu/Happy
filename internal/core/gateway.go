@@ -106,6 +106,7 @@ type Gateway struct {
 	frontendTLSProvider                   *frontendTLSProvider
 	frontendManualEnabled                 bool
 	frontendManualApproval                *frontendManualApproval
+	frontendFileApproval                  *frontendFileSourceApproval
 	nativeSharedTLS                       *nativeSharedTLS
 	composePair                           *composePairManager
 	managedTLSReceiver                    *managedTLSReceiver

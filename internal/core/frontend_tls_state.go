@@ -12,6 +12,7 @@ import (
 const frontendTLSOperation = "http.frontend_tls"
 
 type frontendTLSPolicy struct {
+	FileSource        string   `json:"fileSource,omitempty"`
 	ManualCustody     string   `json:"manualCustody,omitempty"`
 	RedirectHosts     []string `json:"redirectHosts,omitempty"`
 	HTTPHosts         []string `json:"httpHosts,omitempty"`
@@ -95,6 +96,7 @@ type frontendTLSApproval struct {
 	lock        bool
 }
 type FrontendTLSView struct {
+	FileSource        string                         `json:"fileSource,omitempty"`
 	ManualEligible    bool                           `json:"manualEligible,omitempty"`
 	ManualRetained    bool                           `json:"manualRetained,omitempty"`
 	RedirectHosts     []string                       `json:"redirectHosts"`
@@ -147,6 +149,9 @@ func validFrontendTLSPolicies(s diskState) bool {
 	hostsByListen := map[string]map[string]bool{}
 	certsByListen := map[string]map[string]bool{}
 	for _, r := range s.TLSListeners {
+		if r.FileSource != "" && (!frontendFileSourceName.MatchString(r.FileSource) || r.Certificate != frontendFileCertName(r.Listen) || r.ManualCustody == "") {
+			return false
+		}
 		if r.ManualCustody != "" && (!frontendHex(r.ManualCustody, 24) || !r.Enabled || r.Locked || r.Pending || len(r.HTTPHosts)+len(r.RedirectHosts) > 0) {
 			return false
 		}
@@ -325,7 +330,7 @@ func (g *Gateway) ReadFrontendTLS(p Principal) (FrontendTLSState, error) {
 			}
 		}
 		_, _, eligible := g.frontendManualFrameLocked(r.Listen)
-		out.Items = append(out.Items, FrontendTLSView{ManualEligible: eligible, ManualRetained: eligible && r.ManualCustody != "", RedirectHosts: append([]string{}, r.RedirectHosts...), HTTPHosts: append([]string{}, r.HTTPHosts...), Listen: r.Listen, Certificate: r.Certificate, Fingerprint: r.CertificateSHA256, Revision: r.Revision, Status: status, Certificates: frontendPolicyReviews(group), Hosts: frontendPolicyHosts(group), MaterialAvailable: available, Enabled: r.Enabled})
+		out.Items = append(out.Items, FrontendTLSView{FileSource: r.FileSource, ManualEligible: eligible, ManualRetained: eligible && r.ManualCustody != "", RedirectHosts: append([]string{}, r.RedirectHosts...), HTTPHosts: append([]string{}, r.HTTPHosts...), Listen: r.Listen, Certificate: r.Certificate, Fingerprint: r.CertificateSHA256, Revision: r.Revision, Status: status, Certificates: frontendPolicyReviews(group), Hosts: frontendPolicyHosts(group), MaterialAvailable: available, Enabled: r.Enabled})
 	}
 	return out, nil
 }
