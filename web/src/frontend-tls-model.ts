@@ -68,6 +68,7 @@ export interface FrontendPairRenewal {
     | "unknown";
   activeLeafSHA256: string;
   mappingDirectory?: string;
+  mappingEditable?: boolean;
   mappingPhase?: "paused" | "pending" | "current" | "refused" | "unknown";
   handoff?: {
     label: string;

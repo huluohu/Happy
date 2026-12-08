@@ -36,6 +36,18 @@ func (s *Server) frontendTLS(w http.ResponseWriter, r *http.Request, p core.Prin
 		return
 	}
 	switch r.URL.Path {
+	case "/api/http/tls/compose-pair-mapping":
+		w.Header().Set("Cache-Control", "no-store")
+		var v core.ComposeMappingCommand
+		if !decodeFrontendTLS(w, r, &v) {
+			return
+		}
+		out, err := s.gateway.ManageComposePairMapping(p, v)
+		if err != nil {
+			s.err(w, err)
+			return
+		}
+		write(w, 200, out)
 	case "/api/http/tls/pair-renewal":
 		var v core.FrontendPairRenewalCommand
 		if !decodeFrontendTLS(w, r, &v) {

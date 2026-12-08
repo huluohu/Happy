@@ -82,12 +82,13 @@ func (d *composePairDraft) clear() {
 }
 
 type composePairManager struct {
-	root       *os.Root
-	dir, epoch string
-	ctx        context.Context
-	draft      *composePairDraft
-	selected   string
-	unknown    bool
+	root         *os.Root
+	dir, epoch   string
+	ctx          context.Context
+	draft        *composePairDraft
+	mappingDraft *composeMappingDraft
+	selected     string
+	unknown      bool
 }
 
 func (g *Gateway) composePairRoutesLocked(d composePairDisk) (map[string][32]byte, error) {
@@ -473,6 +474,7 @@ func (g *Gateway) loadComposePairLocked(c *composePairManager, id string) (err e
 		g.nativeSharedTLS = nil
 		return err
 	}
+	g.loadComposePairMappingLocked(n)
 	g.configureManagedTLSSenderLocked(filepath.Dir(c.dir))
 	if selected := g.state.FrontendPairRenewal; selected != nil && selected.Binding == n.control.binding && selected.Enabled {
 		n.updatePairWorkerLocked()

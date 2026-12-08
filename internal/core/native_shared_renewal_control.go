@@ -17,16 +17,17 @@ import (
 const pairRenewalMaxRevision = 9007199254740991
 
 type frontendPairRenewalDisk struct {
-	Binding        string `json:"binding"`
-	Revision       uint64 `json:"revision"`
-	Enabled        bool   `json:"enabled"`
-	HandoffRevoked bool   `json:"handoffRevoked,omitempty"`
+	Binding        string              `json:"binding"`
+	Revision       uint64              `json:"revision"`
+	Enabled        bool                `json:"enabled"`
+	HandoffRevoked bool                `json:"handoffRevoked,omitempty"`
+	ComposeMapping *composeMappingDisk `json:"composeMapping,omitempty"`
 }
 
 func (d *frontendPairRenewalDisk) UnmarshalJSON(raw []byte) error {
 	type plain frontendPairRenewalDisk
 	keys := []string{"binding", "revision", "enabled"}
-	if _, err := wolExactObject(raw, append([]string{"handoffRevoked"}, keys...), keys); err != nil || json.Unmarshal(raw, (*plain)(d)) != nil ||
+	if _, err := wolExactObject(raw, append([]string{"handoffRevoked", "composeMapping"}, keys...), keys); err != nil || json.Unmarshal(raw, (*plain)(d)) != nil ||
 		!frontendHex(d.Binding, 32) || d.Revision == 0 || d.Revision > pairRenewalMaxRevision {
 		return fail("frontend_acme_control_invalid")
 	}
@@ -57,6 +58,7 @@ type FrontendPairRenewalStatus struct {
 	Phase            string                 `json:"phase"`
 	ActiveLeafSHA256 string                 `json:"activeLeafSHA256"`
 	MappingDirectory string                 `json:"mappingDirectory,omitempty"`
+	MappingEditable  bool                   `json:"mappingEditable,omitempty"`
 	MappingPhase     string                 `json:"mappingPhase,omitempty"`
 	Handoff          *FrontendHandoffStatus `json:"handoff,omitempty"`
 }
@@ -256,6 +258,7 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 		s.Phase = "scheduled"
 	}
 	s.MappingDirectory = n.sites[n.pairApex].config.Mapping
+	s.MappingEditable = n.privateIssuer != nil && g.composePair != nil && !g.composePair.unknown && n.control.done == nil && !s.Enabled && s.Phase == "paused"
 	if s.MappingDirectory != "" {
 		switch {
 		case s.Phase == "unknown" || s.Phase == "profile_changed":
@@ -343,6 +346,9 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 	// remain at schema 4. This new decision must be restart-readable.
 	next.Schema = max(next.Schema, 5)
 	next.FrontendPairRenewal = &frontendPairRenewalDisk{Binding: d.Binding, Revision: *d.Revision + 1, Enabled: enable, HandoffRevoked: revoked}
+	if row := g.state.FrontendPairRenewal; n.privateIssuer != nil && row != nil && row.ComposeMapping != nil && row.ComposeMapping.Enrollment == hex.EncodeToString(n.digest[:]) {
+		next.FrontendPairRenewal.ComposeMapping = row.ComposeMapping
+	}
 	if e := g.writer.Save(next); e != nil {
 		n.pausePairWorkerLocked()
 		n.control.uncertain = true

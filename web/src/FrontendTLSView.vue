@@ -30,6 +30,7 @@ import {
 } from "./frontend-tls-model";
 import { ReadEpoch } from "./request-gate";
 import ApprovalReview from "./ApprovalReview.vue";
+import ComposePairMapping from "./ComposePairMapping.vue";
 import ComposePairRenewalSetup from "./ComposePairRenewalSetup.vue";
 import ManagedTLSReceiver from "./ManagedTLSReceiver.vue";
 import ManagedTLSSender from "./ManagedTLSSender.vue";
@@ -946,6 +947,15 @@ onUnmounted(() => {
         {{ mappingCopy[0] }}: <bdi>{{ pair.mappingDirectory }}</bdi> ·
         {{ mappingLabel }}
       </p>
+      <ComposePairMapping
+        v-if="pair.mappingEditable"
+        :active="active"
+        :blocked="held || !!approval.plan || !!pairReview"
+        :pair="pair"
+        :locale="locale"
+        @changed="read"
+        @unauthorized="emit('unauthorized')"
+      />
       <p
         v-if="pair.handoff"
         id="frontend-pair-handoff-state"
