@@ -21,7 +21,7 @@ func decodeFrontendTLS(w http.ResponseWriter, r *http.Request, out any) bool {
 		return false
 	}
 	limit := int64(64 << 10)
-	if r.URL.Path == "/api/http/tls/material" {
+	if r.URL.Path == "/api/http/tls/material" || r.URL.Path == "/api/http/tls/manual-custody" {
 		limit = 16 << 10
 	} else if r.URL.Path == "/api/http/tls/compose-pair-setup" {
 		limit = 96 << 10

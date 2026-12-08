@@ -5,6 +5,16 @@ import (
 	"net/http"
 )
 
+// The sensitive decoder requires explicit top-level JSON names.
+type frontendManualCustodyInput struct {
+	Action  string `json:"action"`
+	Listen  string `json:"listen"`
+	Version uint64 `json:"version"`
+	Review  string `json:"review,omitempty"`
+	Confirm bool   `json:"confirm,omitempty"`
+	KeyPEM  string `json:"keyPEM,omitempty"`
+}
+
 func (s *Server) frontendTLS(w http.ResponseWriter, r *http.Request, p core.Principal) {
 	if r.URL.Path == "/api/http/tls/compose-pair-setup" {
 		s.composePairRenewal(w, r, p)
@@ -36,6 +46,21 @@ func (s *Server) frontendTLS(w http.ResponseWriter, r *http.Request, p core.Prin
 		return
 	}
 	switch r.URL.Path {
+	case "/api/http/tls/manual-custody":
+		w.Header().Set("Cache-Control", "no-store")
+		var v frontendManualCustodyInput
+		if !decodeFrontendTLS(w, r, &v) {
+			return
+		}
+		raw := []byte(v.KeyPEM)
+		v.KeyPEM = ""
+		defer clear(raw)
+		out, e := s.gateway.ManageFrontendManualCustody(p, core.FrontendManualCustodyCommand{Action: v.Action, Listen: v.Listen, Version: v.Version, Review: v.Review, Confirm: v.Confirm}, raw)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, out)
 	case "/api/http/tls/compose-pair-mapping":
 		w.Header().Set("Cache-Control", "no-store")
 		var v core.ComposeMappingCommand

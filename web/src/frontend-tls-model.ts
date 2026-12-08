@@ -93,6 +93,8 @@ export interface FrontendTLSState {
   items: FrontendTLSItem[];
 }
 export interface FrontendTLSItem {
+  manualEligible?: boolean;
+  manualRetained?: boolean;
   redirectHosts?: string[];
   httpHosts?: string[];
   certificates?: FrontendTLSCertificateReview[];

@@ -1223,6 +1223,7 @@ func run() error {
 	if containerTLSReceiver && admission != nil && managementTLS != nil && g.AuthenticationMode() == "local-account" {
 		if network, ok := core.PrivateNetworkPrefix(*managementNetwork); ok {
 			g.ConfigureComposePairRenewal(ctx, path, network)
+			g.ConfigureFrontendManualCustody()
 		}
 	}
 	if *frontendACME != "" {

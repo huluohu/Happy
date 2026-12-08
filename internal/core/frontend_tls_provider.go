@@ -98,8 +98,13 @@ func frontendTLSKeyAllowed(key crypto.PrivateKey) bool {
 	return false
 }
 func (p *frontendTLSProvider) stage(b frontendTLSMaterialBinding, certPEM, keyPEM []byte, now time.Time) (frontendTLSMaterial, error) {
+	return p.stageExact(b, certPEM, keyPEM, now, NewID())
+}
+
+// stageExact re-seals a separately validated saved grant without exposing a signer key.
+func (p *frontendTLSProvider) stageExact(b frontendTLSMaterialBinding, certPEM, keyPEM []byte, now time.Time, id string) (frontendTLSMaterial, error) {
 	var out frontendTLSMaterial
-	if len(b.Owner) == 0 || len(b.Owner) > 128 || !namePattern.MatchString(b.Certificate) || b.Revision == 0 || b.Revision > 9007199254740991 || len(certPEM) == 0 || len(certPEM) > 64<<10 || len(keyPEM) == 0 || len(keyPEM) > 4<<10 {
+	if !frontendHex(id, 24) || len(b.Owner) == 0 || len(b.Owner) > 128 || !namePattern.MatchString(b.Certificate) || b.Revision == 0 || b.Revision > 9007199254740991 || len(certPEM) == 0 || len(certPEM) > 64<<10 || len(keyPEM) == 0 || len(keyPEM) > 4<<10 {
 		return out, fail("frontend_tls_material_invalid")
 	}
 	rawKey := bytes.TrimSpace(keyPEM)
@@ -158,7 +163,7 @@ func (p *frontendTLSProvider) stage(b frontendTLSMaterialBinding, certPEM, keyPE
 	}
 	defer clear(raw)
 	fingerprint, spki := sha256.Sum256(leaf.Raw), sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
-	out = frontendTLSMaterial{ID: NewID(), Fingerprint: hex.EncodeToString(fingerprint[:]), SPKI: hex.EncodeToString(spki[:]), Expires: now.Add(2 * time.Minute).UTC()}
+	out = frontendTLSMaterial{ID: id, Fingerprint: hex.EncodeToString(fingerprint[:]), SPKI: hex.EncodeToString(spki[:]), Expires: now.Add(2 * time.Minute).UTC()}
 	if notAfter.Before(out.Expires) {
 		out.Expires = notAfter.UTC()
 	}
@@ -181,7 +186,7 @@ func (p *frontendTLSProvider) stage(b frontendTLSMaterialBinding, certPEM, keyPE
 	}
 	//16 staged candidates are reserved separately.144 total bounded entries
 	// allow current policy records plus transient replacement/retirement overlap.
-	if staged >= 16 || len(p.entries) >= 144 {
+	if staged >= 16 || len(p.entries) >= 144 || p.entries[id] != nil {
 		return frontendTLSMaterial{}, fail("frontend_tls_busy")
 	}
 	aead, e := frontendTLSCipher(p.key)

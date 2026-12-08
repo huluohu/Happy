@@ -104,6 +104,8 @@ type Gateway struct {
 	backendDNSBudget                      chan struct{}
 	ftp                                   *ftpController
 	frontendTLSProvider                   *frontendTLSProvider
+	frontendManualEnabled                 bool
+	frontendManualApproval                *frontendManualApproval
 	nativeSharedTLS                       *nativeSharedTLS
 	composePair                           *composePairManager
 	managedTLSReceiver                    *managedTLSReceiver

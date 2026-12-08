@@ -131,7 +131,7 @@ func (g *Gateway) composePairApprovalLocked(d composePairDisk) (frontendTLSPolic
 		return frontendTLSPolicy{}, Spec{}, nil, [32]byte{}, bad
 	}
 	r := rows[0]
-	if !r.Enabled || r.Pending || len(r.HTTPHosts) != 0 || len(r.RedirectHosts) != 0 || len(r.Hosts) != 2 ||
+	if !r.Enabled || r.Pending || r.ManualCustody != "" || len(r.HTTPHosts) != 0 || len(r.RedirectHosts) != 0 || len(r.Hosts) != 2 ||
 		!slices.Contains(r.Hosts, d.Apex) || !slices.Contains(r.Hosts, d.Child) {
 		return r, Spec{}, nil, [32]byte{}, bad
 	}
