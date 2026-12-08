@@ -46,10 +46,19 @@ const scopeCopy: Record<Locale, string> = {
   fr: "Certificat du site",
   eo: "Reteja atestilo",
 };
+const pauseCopy: Record<Locale, string> = {
+  "zh-Hans": "自动换证已暂停：证书目录或原授权已变化。当前有效证书不受影响。请核对证书和签发机构，再确认授权。",
+  "zh-Hant": "自動換證已暫停：憑證目錄或原授權已變更。目前有效的憑證不受影響。請查核憑證與簽發機構，再確認授權。",
+  "lzh-Hant": "自易已止：憑目或舊許有變，今有效之憑如故。覆核憑及所署，而後更許。",
+  en: "Automatic replacement is paused because the folder or prior authorization changed. The current valid certificate remains in use. Review the certificate and issuing authority to authorize the source again.",
+  fr: "Le remplacement automatique est suspendu : le dossier ou l’autorisation a changé. Le certificat valide reste en service. Vérifiez le certificat et son émetteur avant de réautoriser la source.",
+  eo: "Aŭtomata anstataŭigo estas paŭzita: la dosierujo aŭ permeso ŝanĝiĝis. La nuna valida atestilo restas aktiva. Kontrolu la atestilon kaj la eldonanton antaŭ ol denove permesi la fonton.",
+};
 const t = computed(() => copy[props.locale]);
 const host = ref(props.item.fileSlots?.[0]?.host ?? "");
 const slot = computed(() => props.item.fileSlots?.find(row => row.host === host.value));
 const currentSource = computed(() => host.value ? slot.value?.fileSource : props.item.fileSource);
+const paused = computed(() => host.value ? slot.value?.automaticPaused : props.item.fileAutomaticPaused);
 const currentAuto = computed(() => host.value ? slot.value?.automatic : props.item.fileAutomatic);
 const automatic = ref(!!currentAuto.value);
 const folder = ref(currentSource.value ?? "");
@@ -125,8 +134,8 @@ async function command(action: "preview" | "install" | "cancel" | "disable-auto"
     <p v-if="currentSource" id="frontend-file-source-current" role="status">
       {{ t[7] }}: <bdi>{{ currentSource }}</bdi>
     </p>
-    <div v-if="currentAuto" id="frontend-file-source-auto-state">
-      <p role="status">{{ a[3] }}</p>
+    <div v-if="currentAuto" id="frontend-file-source-auto-state" :data-automatic="paused ? 'paused' : 'active'">
+      <p role="status">{{ paused ? pauseCopy[locale] : a[3] }}</p>
       <button id="frontend-file-source-disable-auto" type="button" :disabled="blocked || busy"
         @click="command('disable-auto')">{{ a[4] }}</button>
     </div>

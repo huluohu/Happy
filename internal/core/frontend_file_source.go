@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -78,28 +79,39 @@ func (g *Gateway) frontendFileFrameLocked(listen, host string) (frontendTLSPolic
 	return frontendTLSPolicy{}, nil, false
 }
 
-func (g *Gateway) frontendFileCandidateLocked(source string) (cert, key []byte, pin frontendFileSourcePin, e error) {
+func (g *Gateway) frontendFileSourceRootLocked(source string) (*os.Root, frontendFileSourcePin, error) {
+	var pin frontendFileSourcePin
 	refused := fail("frontend_tls_file_source_refused")
 	if !frontendFileSourceName.MatchString(source) {
-		return nil, nil, pin, refused
+		return nil, pin, refused
 	}
 	parent, e := openLocalPrivateInputRoot(filepath.Join(filepath.Dir(g.path), frontendFileSourceDirectory))
 	if e != nil {
-		return nil, nil, pin, refused
+		return nil, pin, refused
 	}
 	defer parent.Close()
 	root, e := openLocalPrivateInputRoot(filepath.Join(filepath.Dir(g.path), frontendFileSourceDirectory, source))
 	if e != nil {
-		return nil, nil, pin, refused
+		return nil, pin, refused
 	}
-	defer root.Close()
 	info, e := root.Stat(".")
 	if e != nil {
-		return nil, nil, pin, refused
+		root.Close()
+		return nil, pin, refused
 	}
 	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
 		pin = frontendFileSourcePin{Device: uint64(stat.Dev), Inode: uint64(stat.Ino)}
 	}
+	return root, pin, nil
+}
+
+func (g *Gateway) frontendFileCandidateLocked(source string) (cert, key []byte, pin frontendFileSourcePin, e error) {
+	refused := fail("frontend_tls_file_source_refused")
+	root, pin, e := g.frontendFileSourceRootLocked(source)
+	if e != nil {
+		return nil, nil, pin, e
+	}
+	defer root.Close()
 	cert, e = localRead(root, "fullchain.pem", 64<<10)
 	if e != nil || len(cert) == 0 {
 		return nil, nil, pin, refused

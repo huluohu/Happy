@@ -127,6 +127,14 @@ func TestFrontendFileAutoReplacesOnlyPinnedNewerPair(t *testing.T) {
 	write("privkey.pem", ak)
 	g.checkFrontendFileSources()
 	expect(bl)
+	readPaused := func(want bool) {
+		t.Helper()
+		state, err := g.ReadFrontendTLS(p)
+		if err != nil || len(state.Items) != 1 || state.Items[0].FileAutomaticPaused != want {
+			t.Fatalf("automatic source pause=%v, snapshot=%+v err=%v", want, state.Items, err)
+		}
+	}
+	readPaused(false)
 	if e = os.Rename(source, source+"-old"); e != nil {
 		t.Fatal(e)
 	}
@@ -135,6 +143,7 @@ func TestFrontendFileAutoReplacesOnlyPinnedNewerPair(t *testing.T) {
 	}
 	write("fullchain.pem", append(c, capem...))
 	write("privkey.pem", ck)
+	readPaused(true)
 	g.checkFrontendFileSources()
 	expect(bl)
 	if e = os.RemoveAll(source); e != nil {
@@ -143,6 +152,7 @@ func TestFrontendFileAutoReplacesOnlyPinnedNewerPair(t *testing.T) {
 	if e = os.Rename(source+"-old", source); e != nil {
 		t.Fatal(e)
 	}
+	readPaused(false)
 	if _, e = command("disable-auto", "", false); e != nil {
 		t.Fatal(e)
 	}

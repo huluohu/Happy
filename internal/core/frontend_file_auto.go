@@ -41,6 +41,23 @@ func (g *Gateway) frontendFileAutoAuthorizedLocked(a *frontendFileAutoGrant, row
 	return e == nil && owner.Role == "owner" && !owner.Scoped
 }
 
+// Reading status checks only the grant frame and directory identity, never
+// reads key bytes and never adopts a new directory or changes the listener.
+func (g *Gateway) frontendFileAutoPausedLocked(row frontendTLSPolicy, rules []Spec) bool {
+	if row.FileAuto == nil {
+		return false
+	}
+	if !g.frontendFileAutoAuthorizedLocked(row.FileAuto, row, rules, row.FileSource) {
+		return true
+	}
+	root, pin, e := g.frontendFileSourceRootLocked(row.FileSource)
+	if e != nil {
+		return true
+	}
+	root.Close()
+	return pin != row.FileAuto.Pin
+}
+
 // The reviewed final CA is this source's only trust anchor. Do not use the
 // machine's trust store or dynamically trust a new certificate from the folder.
 func frontendFileTrustedChain(public, pin string, now time.Time) (string, time.Time, error) {

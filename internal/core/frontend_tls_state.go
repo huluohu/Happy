@@ -97,29 +97,31 @@ type frontendTLSApproval struct {
 	lock        bool
 }
 type FrontendTLSFileSlot struct {
-	Host       string   `json:"host"`
-	Hosts      []string `json:"hosts"`
-	FileSource string   `json:"fileSource,omitempty"`
-	Automatic  bool     `json:"automatic,omitempty"`
+	AutomaticPaused bool     `json:"automaticPaused,omitempty"`
+	Host            string   `json:"host"`
+	Hosts           []string `json:"hosts"`
+	FileSource      string   `json:"fileSource,omitempty"`
+	Automatic       bool     `json:"automatic,omitempty"`
 }
 
 type FrontendTLSView struct {
-	FileSlots         []FrontendTLSFileSlot          `json:"fileSlots,omitempty"`
-	FileAutomatic     bool                           `json:"fileAutomatic,omitempty"`
-	FileSource        string                         `json:"fileSource,omitempty"`
-	ManualEligible    bool                           `json:"manualEligible,omitempty"`
-	ManualRetained    bool                           `json:"manualRetained,omitempty"`
-	RedirectHosts     []string                       `json:"redirectHosts"`
-	HTTPHosts         []string                       `json:"httpHosts"`
-	Certificates      []FrontendTLSCertificateReview `json:"certificates"`
-	MaterialAvailable bool                           `json:"materialAvailable"`
-	Enabled           bool                           `json:"enabled"`
-	Listen            string                         `json:"listen"`
-	Certificate       string                         `json:"certificate"`
-	Fingerprint       string                         `json:"fingerprint"`
-	Status            string                         `json:"status"`
-	Revision          uint64                         `json:"revision"`
-	Hosts             []string                       `json:"hosts"`
+	FileAutomaticPaused bool                           `json:"fileAutomaticPaused,omitempty"`
+	FileSlots           []FrontendTLSFileSlot          `json:"fileSlots,omitempty"`
+	FileAutomatic       bool                           `json:"fileAutomatic,omitempty"`
+	FileSource          string                         `json:"fileSource,omitempty"`
+	ManualEligible      bool                           `json:"manualEligible,omitempty"`
+	ManualRetained      bool                           `json:"manualRetained,omitempty"`
+	RedirectHosts       []string                       `json:"redirectHosts"`
+	HTTPHosts           []string                       `json:"httpHosts"`
+	Certificates        []FrontendTLSCertificateReview `json:"certificates"`
+	MaterialAvailable   bool                           `json:"materialAvailable"`
+	Enabled             bool                           `json:"enabled"`
+	Listen              string                         `json:"listen"`
+	Certificate         string                         `json:"certificate"`
+	Fingerprint         string                         `json:"fingerprint"`
+	Status              string                         `json:"status"`
+	Revision            uint64                         `json:"revision"`
+	Hosts               []string                       `json:"hosts"`
 }
 type FrontendTLSState struct {
 	PairRenewal        *FrontendPairRenewalStatus `json:"pairRenewal,omitempty"`
@@ -365,16 +367,16 @@ func (g *Gateway) ReadFrontendTLS(p Principal) (FrontendTLSState, error) {
 				status = "unknown"
 			}
 		}
-		_, _, eligible := g.frontendManualFrameLocked(r.Listen)
+		_, rules, eligible := g.frontendManualFrameLocked(r.Listen)
 		var slots []FrontendTLSFileSlot
 		if len(group) > 1 {
 			for _, row := range group {
-				if _, _, ok := g.frontendCustodyFrameLocked(row); ok {
-					slots = append(slots, FrontendTLSFileSlot{Host: frontendFileSlotHost(row), Hosts: append([]string{}, row.Hosts...), FileSource: row.FileSource, Automatic: row.FileAuto != nil})
+				if _, fileRules, ok := g.frontendCustodyFrameLocked(row); ok {
+					slots = append(slots, FrontendTLSFileSlot{Host: frontendFileSlotHost(row), Hosts: append([]string{}, row.Hosts...), FileSource: row.FileSource, Automatic: row.FileAuto != nil, AutomaticPaused: g.frontendFileAutoPausedLocked(row, fileRules)})
 				}
 			}
 		}
-		out.Items = append(out.Items, FrontendTLSView{FileSlots: slots, FileSource: r.FileSource, FileAutomatic: r.FileAuto != nil, ManualEligible: eligible, ManualRetained: eligible && r.ManualCustody != "", RedirectHosts: append([]string{}, r.RedirectHosts...), HTTPHosts: append([]string{}, r.HTTPHosts...), Listen: r.Listen, Certificate: r.Certificate, Fingerprint: r.CertificateSHA256, Revision: r.Revision, Status: status, Certificates: frontendPolicyReviews(group), Hosts: frontendPolicyHosts(group), MaterialAvailable: available, Enabled: r.Enabled})
+		out.Items = append(out.Items, FrontendTLSView{FileAutomaticPaused: eligible && g.frontendFileAutoPausedLocked(r, rules), FileSlots: slots, FileSource: r.FileSource, FileAutomatic: r.FileAuto != nil, ManualEligible: eligible, ManualRetained: eligible && r.ManualCustody != "", RedirectHosts: append([]string{}, r.RedirectHosts...), HTTPHosts: append([]string{}, r.HTTPHosts...), Listen: r.Listen, Certificate: r.Certificate, Fingerprint: r.CertificateSHA256, Revision: r.Revision, Status: status, Certificates: frontendPolicyReviews(group), Hosts: frontendPolicyHosts(group), MaterialAvailable: available, Enabled: r.Enabled})
 	}
 	return out, nil
 }
