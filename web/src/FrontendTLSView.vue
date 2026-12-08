@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { renewalGrantCopy } from "./frontend-renewal-grant-copy";
 import {
   computed,
   ref,
@@ -284,6 +285,7 @@ function reviewPair(revoke = false) {
     approval.plan ||
     pairUncertain.value ||
     current.phase === "unknown" ||
+    (current.grantExpired && !current.enabled && !revoke) ||
     (current.phase === "profile_changed" && !current.enabled && !revoke) ||
     (revoke && (!current.handoff || current.handoff.phase === "revoked"))
   )
@@ -941,6 +943,11 @@ onUnmounted(() => {
           t(pairUncertain ? "frontendRenewalUnknown" : pairPhase[pair.phase])
         }}
       </p>
+      <p v-if="pair.grantExpires" id="frontend-pair-grant-expiry">
+        {{ renewalGrantCopy[locale][3] }}:
+        <time :datetime="pair.grantExpires">{{ new Date(pair.grantExpires).toLocaleString() }}</time>
+        <span v-if="pair.grantExpired"> · {{ renewalGrantCopy[locale][4] }}</span>
+      </p>
       <p
         v-if="pair.mappingDirectory"
         id="frontend-pair-mapping-state"
@@ -1055,6 +1062,7 @@ onUnmounted(() => {
             !!approval.plan ||
             pairUncertain ||
             pair.phase === 'unknown' ||
+            (pair.grantExpired && !pair.enabled) ||
             (pair.phase === 'profile_changed' && !pair.enabled)
           "
           @click="reviewPair()"

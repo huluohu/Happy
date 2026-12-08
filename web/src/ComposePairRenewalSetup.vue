@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from "vue";
 import { api, APIError, authenticationTransaction } from "./api";
 import type { Locale } from "./preferences";
+import { renewalGrantCopy } from "./frontend-renewal-grant-copy";
 
 const props = defineProps<{
   active: boolean;
@@ -21,6 +22,8 @@ type Review = {
   transportRootSHA256: string;
   issuerRootSHA256: string;
   expires: string;
+  grantExpires?: string;
+  maxRenewals?: number;
 };
 type Setup = {
   phase: "ready" | "configured" | "unavailable" | "unknown";
@@ -162,6 +165,8 @@ const apex = ref("");
 const child = ref("");
 const subnet = ref("");
 const account = ref("");
+const renewalDays = ref<number | string>("");
+const grantCopy = computed(() => renewalGrantCopy[props.locale]);
 const file = ref<HTMLInputElement>();
 let epoch = 0;
 function forget() {
@@ -170,6 +175,7 @@ function forget() {
   review.value = undefined;
   setup.value = undefined;
   account.value = "";
+  renewalDays.value = "";
   if (file.value) file.value.value = "";
 }
 async function run(action?: "preview" | "install" | "cancel") {
@@ -195,6 +201,7 @@ async function run(action?: "preview" | "install" | "cancel") {
               issuerSubnet: subnet.value.trim(),
               accountURL: account.value.trim(),
               profileJSON: await source.text(),
+              ...(renewalDays.value && Number(renewalDays.value) ? { renewalDays: Number(renewalDays.value) } : {}),
             }),
       };
       if (file.value) file.value.value = "";
@@ -290,6 +297,11 @@ onUnmounted(forget);
               :accept="receiverMode ? '.pem,.key' : '.json,application/json'"
               required
           /></label>
+          <label v-if="!receiverMode" for="compose-renewal-days">
+            {{ grantCopy[0] }}
+            <input id="compose-renewal-days" v-model.number="renewalDays" type="number" min="0" max="730" step="1" aria-describedby="compose-renewal-duration-hint" />
+          </label>
+          <small v-if="!receiverMode" id="compose-renewal-duration-hint">{{ grantCopy[1] }}</small>
           <button type="submit">{{ t[8] }}</button>
         </fieldset>
       </form>
@@ -309,6 +321,13 @@ onUnmounted(forget);
         <p v-if="review.directory">
           CA SHA-256: <code>{{ review.transportRootSHA256 }}</code> /
           <code>{{ review.issuerRootSHA256 }}</code>
+        </p>
+        <p id="compose-renewal-grant-review" v-if="review.maxRenewals">
+          {{ grantCopy[2] }}: <bdi>{{ review.maxRenewals }}</bdi>
+          <template v-if="review.grantExpires">
+            · {{ grantCopy[3] }}:
+            <time :datetime="review.grantExpires">{{ new Date(review.grantExpires).toLocaleString() }}</time>
+          </template>
         </p>
         <button :disabled="blocked || busy" @click="run('install')">
           {{ t[9] }}

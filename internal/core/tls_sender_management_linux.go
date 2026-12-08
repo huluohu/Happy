@@ -67,7 +67,7 @@ func (g *Gateway) ConfigureManagedTLSSender(data string) {
 
 func (g *Gateway) configureManagedTLSSenderLocked(data string) {
 	n := g.nativeSharedTLS
-	if g.closed || g.managedTLSSender != nil || g.state.Identity == nil || g.state.WriteBlocked || n == nil || n.paired == nil || !n.paired.rolling || n.pairHandoff != nil || n.control == nil {
+	if g.closed || g.managedTLSSender != nil || g.state.Identity == nil || g.state.WriteBlocked || n == nil || n.paired == nil || n.paired.maxGenerations != 2 || n.pairHandoff != nil || n.control == nil {
 		return
 	}
 	full, err := filepath.Abs(data)
@@ -215,7 +215,7 @@ func (g *Gateway) pinManagedSender(id, previous string, c *managedTLSSender, liv
 	}
 	// Load and the drained worker only advance the local plan after
 	// verifying the durable first renewal journal, never from a peer token.
-	if previous != q.Leaf && (n.paired.first == nil || previous != n.paired.intent.PreviousFingerprint) {
+	if previous != q.Leaf && (len(n.paired.past) != 1 || previous != n.paired.intent.PreviousFingerprint) {
 		return nil, fail("tls_handoff_configuration")
 	}
 	return readRenewalHandoff(filepath.Join(c.dir, id, "profile.json"), previous, q.Host, true, g.managedSenderForbidden, liveIdentity)
@@ -443,7 +443,7 @@ func (g *Gateway) parseManagedSenderInvite(raw, live string) (managedSenderInvit
 	exp, expErr := time.Parse(time.RFC3339, q.Expires)
 	ca, caErr := parsePublicCertificates([]byte(q.CAPEM))
 	if err != nil || u.Hostname() != n.pairApex || !handoffBind(q.Bind) || q.Endpoint != "https://"+q.Bind || g.managedSenderForbidden(q.Bind) ||
-		q.Version != 3 || q.Previous != live || (q.Previous != site.config.Leaf && (n.paired.first == nil || q.Previous != n.paired.intent.PreviousFingerprint)) || !frontendHex(q.Peer, 32) || q.Peer == live ||
+		q.Version != 3 || q.Previous != live || (q.Previous != site.config.Leaf && (len(n.paired.past) != 1 || q.Previous != n.paired.intent.PreviousFingerprint)) || !frontendHex(q.Peer, 32) || q.Peer == live ||
 		!frontendHex(q.Grant, 32) || !validHandoffLabel(q.Label) || expErr != nil || !exp.After(time.Now()) || exp.After(time.Now().Add(31*24*time.Hour)) || caErr != nil || len(ca) != 1 || !ca[0].IsCA {
 		return q, bad
 	}

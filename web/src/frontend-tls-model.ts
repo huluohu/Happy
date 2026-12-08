@@ -67,6 +67,8 @@ export interface FrontendPairRenewal {
     | "profile_changed"
     | "unknown";
   activeLeafSHA256: string;
+  grantExpires?: string;
+  grantExpired?: boolean;
   mappingDirectory?: string;
   mappingEditable?: boolean;
   mappingPhase?: "paused" | "pending" | "current" | "refused" | "unknown";

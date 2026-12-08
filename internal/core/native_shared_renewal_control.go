@@ -57,6 +57,8 @@ type FrontendPairRenewalStatus struct {
 	Enabled          bool                   `json:"enabled"`
 	Phase            string                 `json:"phase"`
 	ActiveLeafSHA256 string                 `json:"activeLeafSHA256"`
+	GrantExpires     *time.Time             `json:"grantExpires,omitempty"`
+	GrantExpired     bool                   `json:"grantExpired,omitempty"`
 	MappingDirectory string                 `json:"mappingDirectory,omitempty"`
 	MappingEditable  bool                   `json:"mappingEditable,omitempty"`
 	MappingPhase     string                 `json:"mappingPhase,omitempty"`
@@ -147,7 +149,7 @@ func (n *nativeSharedTLS) publishPairMapping(ctx context.Context, previous strin
 
 func (n *nativeSharedTLS) updatePairWorkerLocked() {
 	c := n.control
-	if c == nil || c.uncertain || c.done != nil || n.ctx.Err() != nil || (n.paired.finished && n.sites[n.pairApex].config.Mapping == "" && n.pairHandoff == nil) {
+	if c == nil || c.uncertain || c.done != nil || n.ctx.Err() != nil || !n.paired.orderAllowedAt(time.Now()) || (n.paired.finished && n.sites[n.pairApex].config.Mapping == "" && n.pairHandoff == nil) {
 		return
 	}
 	ctx, stop := context.WithCancel(n.ctx)
@@ -236,6 +238,10 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 	c := n.control
 	row := g.state.FrontendPairRenewal
 	s := &FrontendPairRenewalStatus{Listen: n.listen, Hosts: []string{n.pairApex, n.pairChild}, Binding: c.binding, Phase: "paused"}
+	if !n.paired.grantExpires.IsZero() {
+		s.GrantExpires = &n.paired.grantExpires
+		s.GrantExpired = !n.paired.orderAllowedAt(time.Now())
+	}
 	if row != nil {
 		s.Revision = row.Revision
 		s.Enabled = row.Binding == c.binding && row.Enabled
@@ -252,7 +258,7 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 	case !s.Enabled:
 	case c.phase.Load() == pairCompleted:
 		s.Phase = "completed"
-	case c.phase.Load() == pairStopped:
+	case s.GrantExpired || c.phase.Load() == pairStopped:
 		s.Phase = "stopped"
 	default:
 		s.Phase = "scheduled"
@@ -327,7 +333,7 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 	if d.ConfirmMapping != (enable && current.MappingDirectory != "") || d.ConfirmHandoff != (enable && current.Handoff != nil && !revoked) {
 		return nil, fail("confirmation_required")
 	}
-	if enable && (current.Phase == "profile_changed" || n.pairHandoff != nil && !revoked && !n.pairHandoff.current()) {
+	if enable && (current.GrantExpired || current.Phase == "profile_changed" || n.pairHandoff != nil && !revoked && !n.pairHandoff.current()) {
 		return nil, fail("config_conflict")
 	}
 	if revoke && revoked || !revoke && current.Enabled == enable {

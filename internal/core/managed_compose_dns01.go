@@ -30,6 +30,7 @@ type ComposePairRenewalRequest struct {
 	Child        string `json:"child,omitempty"`
 	IssuerSubnet string `json:"issuerSubnet,omitempty"`
 	Account      string `json:"accountURL,omitempty"`
+	RenewalDays  int    `json:"renewalDays,omitempty"`
 	Profile      string `json:"profileJSON,omitempty"`
 	ReceiveKey   string `json:"receiverKeyPEM,omitempty"`
 	Token        string `json:"token,omitempty"`
@@ -37,16 +38,18 @@ type ComposePairRenewalRequest struct {
 }
 
 type ComposePairRenewalReview struct {
-	Token        string    `json:"token"`
-	Listen       string    `json:"listen"`
-	Hosts        []string  `json:"hosts"`
-	Leaf         string    `json:"leafSHA256"`
-	Directory    string    `json:"directory"`
-	CA           string    `json:"caAddress"`
-	DNS          string    `json:"dnsAddress"`
-	TransportPin string    `json:"transportRootSHA256"`
-	IssuerPin    string    `json:"issuerRootSHA256"`
-	Until        time.Time `json:"expires"`
+	Token        string     `json:"token"`
+	Listen       string     `json:"listen"`
+	Hosts        []string   `json:"hosts"`
+	Leaf         string     `json:"leafSHA256"`
+	Directory    string     `json:"directory"`
+	CA           string     `json:"caAddress"`
+	DNS          string     `json:"dnsAddress"`
+	TransportPin string     `json:"transportRootSHA256"`
+	IssuerPin    string     `json:"issuerRootSHA256"`
+	Until        time.Time  `json:"expires"`
+	GrantExpires *time.Time `json:"grantExpires,omitempty"`
+	MaxRenewals  int        `json:"maxRenewals,omitempty"`
 }
 type ComposePairRenewalSetup struct {
 	Phase  string                    `json:"phase"`
@@ -269,7 +272,7 @@ func (g *Gateway) ManageComposePairRenewal(p Principal, in ComposePairRenewalReq
 		return status, nil
 	}
 	d := c.draft
-	if in.Profile != "" || in.ReceiveKey != "" || in.Account != "" || in.IssuerSubnet != "" || in.Listen != "" || in.Apex != "" || in.Child != "" ||
+	if in.Profile != "" || in.ReceiveKey != "" || in.Account != "" || in.RenewalDays != 0 || in.IssuerSubnet != "" || in.Listen != "" || in.Apex != "" || in.Child != "" ||
 		d == nil || d.authority != p.authority || d.actor != p.Actor || d.session != p.Session || d.review.Token != in.Token ||
 		d.version != g.state.Version || !g.now().Before(d.review.Until) {
 		return status, fail("approval_binding")
@@ -293,6 +296,17 @@ func (g *Gateway) ManageComposePairRenewal(p Principal, in ComposePairRenewalReq
 	return g.composePairStatusLocked(), nil
 }
 
+func composePairGrantExpiry(now time.Time, days int) (*time.Time, bool) {
+	if days < 0 || days > 730 {
+		return nil, false
+	}
+	if days == 0 {
+		return nil, true
+	}
+	expires := now.UTC().Add(time.Duration(days) * 24 * time.Hour)
+	return &expires, true
+}
+
 func (g *Gateway) previewComposePairLocked(p Principal, in ComposePairRenewalRequest, epoch string) (*composePairDraft, error) {
 	bad := fail("frontend_acme_admission_denied")
 	cfg := composePairDisk{Epoch: epoch, Listen: in.Listen, Apex: in.Apex, Child: in.Child, Network: in.IssuerSubnet, Management: g.managementNetwork.String()}
@@ -302,7 +316,7 @@ func (g *Gateway) previewComposePairLocked(p Principal, in ComposePairRenewalReq
 	}
 	cfg.Grant = hash
 	if in.Action == "preview-receiver" {
-		if in.Profile != "" || in.Account != "" || in.IssuerSubnet != "" || len(in.ReceiveKey) == 0 || len(in.ReceiveKey) > 24<<10 {
+		if in.Profile != "" || in.Account != "" || in.IssuerSubnet != "" || in.RenewalDays != 0 || len(in.ReceiveKey) == 0 || len(in.ReceiveKey) > 24<<10 {
 			return nil, bad
 		}
 		leaf, _ := json.Marshal(map[string]string{"certificatePEM": cert.CertificatePEM, "privateKeyPEM": in.ReceiveKey})
@@ -316,6 +330,10 @@ func (g *Gateway) previewComposePairLocked(p Principal, in ComposePairRenewalReq
 		return &composePairDraft{actor: p.Actor, session: p.Session, authority: p.authority, version: g.state.Version, disk: cfg, review: review, leaf: leaf}, nil
 	}
 	if in.ReceiveKey != "" || len(in.Profile) == 0 || len(in.Profile) > 48<<10 || len(in.Account) > 2048 {
+		return nil, bad
+	}
+	grantExpires, validDuration := composePairGrantExpiry(g.now(), in.RenewalDays)
+	if !validDuration {
 		return nil, bad
 	}
 	profile := []byte(in.Profile)
@@ -349,10 +367,16 @@ func (g *Gateway) previewComposePairLocked(p Principal, in ComposePairRenewalReq
 		clear(leaf)
 		return nil, bad
 	}
-	plan, _ := json.Marshal(ownedDNS01RenewalPlan{Version: 2, Profile: "issuer.json", ProfileSHA256: certificateHash(profile), CurrentFingerprint: r.LeafSHA256, AccountURL: in.Account})
+	approved := ownedDNS01RenewalPlan{Version: 2, Profile: "issuer.json", ProfileSHA256: certificateHash(profile), CurrentFingerprint: r.LeafSHA256, AccountURL: in.Account}
+	if grantExpires != nil {
+		approved.Version = 3
+		approved.GrantExpires = grantExpires
+	}
+	plan, _ := json.Marshal(approved)
 	review := ComposePairRenewalReview{Token: NewID(), Listen: cfg.Listen, Hosts: []string{cfg.Apex, cfg.Child}, Leaf: r.LeafSHA256,
 		Directory: input.Directory, CA: input.CAAddress, DNS: input.DNSAddress, TransportPin: certificateHash([]byte(input.TransportRootPEM)),
-		IssuerPin: certificateHash([]byte(input.IssuerRootPEM)), Until: g.now().Add(3 * time.Minute)}
+		IssuerPin: certificateHash([]byte(input.IssuerRootPEM)), Until: g.now().Add(3 * time.Minute),
+		GrantExpires: grantExpires, MaxRenewals: approved.generationLimit(true)}
 	valid = true
 	return &composePairDraft{actor: p.Actor, session: p.Session, authority: p.authority, version: g.state.Version,
 		disk: cfg, review: review, profile: profile, leaf: leaf, plan: plan}, nil
