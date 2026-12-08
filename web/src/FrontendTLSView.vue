@@ -1077,7 +1077,7 @@ onUnmounted(() => {
       </div>
     </section>
     <FrontendFileSource
-      v-if="bound?.manualEligible && status"
+      v-if="bound && (bound.manualEligible || bound.fileSlots?.length) && status"
       :item="bound"
       :version="status.version"
       :active="active"

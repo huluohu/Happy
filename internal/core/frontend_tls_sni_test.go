@@ -40,6 +40,11 @@ func frontendNamedMaterialLifetime(t *testing.T, host string, lifetime time.Dura
 }
 func frontendSNISetup(t *testing.T) (*Gateway, Principal, Spec, [][]byte, [][]byte, FrontendTLSDraft) {
 	t.Helper()
+	return frontendSNISetupWithSecond(t, false)
+}
+
+func frontendSNISetupWithSecond(t *testing.T, enableSecond bool) (*Gateway, Principal, Spec, [][]byte, [][]byte, FrontendTLSDraft) {
+	t.Helper()
 	g, p, a, first, key := frontendConfiguredGateway(t)
 	second, key2 := frontendNamedMaterial(t, "second.test")
 	cp, e := g.PreviewPublicCertificate(p, "second-cert", string(second), true)
@@ -53,7 +58,7 @@ func frontendSNISetup(t *testing.T) (*Gateway, Principal, Spec, [][]byte, [][]by
 	b.Name = "beta"
 	_, port, _ := net.SplitHostPort(a.Listen)
 	b.HTTPHost = net.JoinHostPort("second.test", port)
-	b.Enabled = false
+	b.Enabled = enableSecond
 	bp, e := g.Preview(p, b)
 	if e != nil {
 		t.Fatal(e)

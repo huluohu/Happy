@@ -38,9 +38,21 @@ const autoCopy = {
   eo: ["Permesi aŭtomatan anstataŭigon el ĉi tiu dosierujo", "Nur atestiloj por ĉi tiuj retejoj kun pli posta limdato kaj la sama atesta aŭtoritato estas akceptataj. Enmetu tiun aŭtoritaton en la ĉenon. Se la dosieroj ne estas kompletaj, la valida atestilo restas aktiva.", "Fidata aŭtoritato", "Aŭtomata anstataŭigo permesita", "Malŝalti aŭtomatan anstataŭigon kaj konservi la atestilon", "Anstataŭigi kaj permesi aŭtomatan anstataŭigon"],
 } satisfies Record<Locale, string[]>;
 const a = computed(() => autoCopy[props.locale]);
-const automatic = ref(!!props.item.fileAutomatic);
+const scopeCopy: Record<Locale, string> = {
+  "zh-Hans": "站点证书",
+  "zh-Hant": "站點憑證",
+  "lzh-Hant": "站之憑",
+  en: "Site certificate",
+  fr: "Certificat du site",
+  eo: "Reteja atestilo",
+};
 const t = computed(() => copy[props.locale]);
-const folder = ref(props.item.fileSource ?? "");
+const host = ref(props.item.fileSlots?.[0]?.host ?? "");
+const slot = computed(() => props.item.fileSlots?.find(row => row.host === host.value));
+const currentSource = computed(() => host.value ? slot.value?.fileSource : props.item.fileSource);
+const currentAuto = computed(() => host.value ? slot.value?.automatic : props.item.fileAutomatic);
+const automatic = ref(!!currentAuto.value);
+const folder = ref(currentSource.value ?? "");
 const busy = ref(false);
 const problem = ref<"" | "invalid" | "unknown">("");
 const review = ref<Review>();
@@ -48,18 +60,22 @@ let seq = 0;
 
 function clear() {
   ++seq;
-  folder.value = props.item.fileSource ?? "";
+  folder.value = currentSource.value ?? "";
   review.value = undefined;
-  automatic.value = !!props.item.fileAutomatic;
+  automatic.value = !!currentAuto.value;
   problem.value = "";
   busy.value = false;
 }
-watch(() => [props.item.listen, props.version, props.active, props.item.fileAutomatic], clear);
+watch(() => [props.item.listen, props.version, props.active, props.item.fileSlots], () => {
+  if (!props.item.fileSlots?.some(row => row.host === host.value)) host.value = props.item.fileSlots?.[0]?.host ?? "";
+  clear();
+});
+watch(host, clear);
 onUnmounted(clear);
 
 async function command(action: "preview" | "install" | "cancel" | "disable-auto") {
   if (!globalThis.isSecureContext || !props.active || props.blocked || busy.value) return;
-  const source = action === "disable-auto" ? props.item.fileSource ?? "" : folder.value.trim();
+  const source = action === "disable-auto" ? currentSource.value ?? "" : folder.value.trim();
   if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(source)) {
     problem.value = "invalid";
     return;
@@ -67,7 +83,7 @@ async function command(action: "preview" | "install" | "cancel" | "disable-auto"
   const stamp = ++seq;
   const current = () => stamp === seq && props.active;
   if ((action === "install" || action === "cancel") && !review.value) return;
-  const body = { action, listen: props.item.listen, version: props.version, source,
+  const body = { action, listen: props.item.listen, version: props.version, source, ...(host.value ? { host: host.value } : {}),
     ...(action === "install" || action === "cancel" ? { review: review.value!.token } : {}),
     ...(action === "preview" ? { automatic: automatic.value } : {}),
     ...(action === "install" ? { automatic: !!review.value!.trustAnchor, confirm: true } : {}),
@@ -100,10 +116,16 @@ async function command(action: "preview" | "install" | "cancel" | "disable-auto"
   <section aria-labelledby="frontend-file-source-heading" id="frontend-file-source">
     <h3 id="frontend-file-source-heading">{{ t[0] }}</h3>
     <p>{{ t[1] }}</p>
-    <p v-if="item.fileSource" id="frontend-file-source-current" role="status">
-      {{ t[7] }}: <bdi>{{ item.fileSource }}</bdi>
+    <label v-if="item.fileSlots?.length" for="frontend-file-source-host">
+      {{ scopeCopy[locale] }}
+      <select id="frontend-file-source-host" v-model="host" :disabled="busy || blocked">
+        <option v-for="row in item.fileSlots" :key="row.host" :value="row.host">{{ row.hosts.join(", ") }}</option>
+      </select>
+    </label>
+    <p v-if="currentSource" id="frontend-file-source-current" role="status">
+      {{ t[7] }}: <bdi>{{ currentSource }}</bdi>
     </p>
-    <div v-if="item.fileAutomatic" id="frontend-file-source-auto-state">
+    <div v-if="currentAuto" id="frontend-file-source-auto-state">
       <p role="status">{{ a[3] }}</p>
       <button id="frontend-file-source-disable-auto" type="button" :disabled="blocked || busy"
         @click="command('disable-auto')">{{ a[4] }}</button>

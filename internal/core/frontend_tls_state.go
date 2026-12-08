@@ -96,7 +96,15 @@ type frontendTLSApproval struct {
 	review      FrontendTLSReview
 	lock        bool
 }
+type FrontendTLSFileSlot struct {
+	Host       string   `json:"host"`
+	Hosts      []string `json:"hosts"`
+	FileSource string   `json:"fileSource,omitempty"`
+	Automatic  bool     `json:"automatic,omitempty"`
+}
+
 type FrontendTLSView struct {
+	FileSlots         []FrontendTLSFileSlot          `json:"fileSlots,omitempty"`
 	FileAutomatic     bool                           `json:"fileAutomatic,omitempty"`
 	FileSource        string                         `json:"fileSource,omitempty"`
 	ManualEligible    bool                           `json:"manualEligible,omitempty"`
@@ -150,14 +158,35 @@ func validFrontendTLSPolicies(s diskState) bool {
 	seen := map[string]frontendTLSPolicy{}
 	hostsByListen := map[string]map[string]bool{}
 	certsByListen := map[string]map[string]bool{}
+	counts := map[string]int{}
+	sources := map[string]map[string]bool{}
+	custody := map[string]bool{}
+	for _, r := range s.TLSListeners {
+		counts[r.Listen]++
+	}
 	for _, r := range s.TLSListeners {
 		if a := r.FileAuto; a != nil && (r.FileSource == "" || a.Pin.Inode == 0 || a.AuthVersion == 0 || a.IdentityVersion == 0 ||
 			a.Owner == "" || len(a.Owner) > 128 || a.Owner != r.MaterialOwner || !frontendHex(a.Epoch, 32) ||
 			!frontendHex(a.Anchor, 32) || !frontendHex(a.Frame, 32)) {
 			return false
 		}
-		if r.FileSource != "" && (!frontendFileSourceName.MatchString(r.FileSource) || r.Certificate != frontendFileCertName(r.Listen) || r.ManualCustody == "") {
+		if r.FileSource != "" && (!frontendFileSourceName.MatchString(r.FileSource) || r.Certificate != frontendFileCertNameFor(r, counts[r.Listen] > 1) || r.ManualCustody == "") {
 			return false
+		}
+		if r.FileSource != "" {
+			if sources[r.Listen] == nil {
+				sources[r.Listen] = map[string]bool{}
+			}
+			if sources[r.Listen][r.FileSource] {
+				return false
+			}
+			sources[r.Listen][r.FileSource] = true
+		}
+		if r.ManualCustody != "" && (custody[r.ManualCustody] || counts[r.Listen] > 1 && r.FileSource == "") {
+			return false
+		}
+		if r.ManualCustody != "" {
+			custody[r.ManualCustody] = true
 		}
 		if r.ManualCustody != "" && (!frontendHex(r.ManualCustody, 24) || !r.Enabled || r.Locked || r.Pending || len(r.HTTPHosts)+len(r.RedirectHosts) > 0) {
 			return false
@@ -167,7 +196,7 @@ func validFrontendTLSPolicies(s diskState) bool {
 			return false
 		}
 		if previous, exists := seen[r.Listen]; exists {
-			if s.Schema < 5 || previous.ManualCustody != "" || r.ManualCustody != "" || !slices.Equal(previous.HTTPHosts, r.HTTPHosts) || !slices.Equal(previous.RedirectHosts, r.RedirectHosts) || previous.Revision != r.Revision || previous.JobID != r.JobID || previous.Enabled != r.Enabled || previous.Locked != r.Locked || previous.Pending != r.Pending || len(certsByListen[r.Listen]) >= 16 {
+			if s.Schema < 5 || !slices.Equal(previous.HTTPHosts, r.HTTPHosts) || !slices.Equal(previous.RedirectHosts, r.RedirectHosts) || previous.Revision != r.Revision || previous.JobID != r.JobID || previous.Enabled != r.Enabled || previous.Locked != r.Locked || previous.Pending != r.Pending || len(certsByListen[r.Listen]) >= 16 {
 				return false
 			}
 		} else {
@@ -337,7 +366,15 @@ func (g *Gateway) ReadFrontendTLS(p Principal) (FrontendTLSState, error) {
 			}
 		}
 		_, _, eligible := g.frontendManualFrameLocked(r.Listen)
-		out.Items = append(out.Items, FrontendTLSView{FileSource: r.FileSource, FileAutomatic: r.FileAuto != nil, ManualEligible: eligible, ManualRetained: eligible && r.ManualCustody != "", RedirectHosts: append([]string{}, r.RedirectHosts...), HTTPHosts: append([]string{}, r.HTTPHosts...), Listen: r.Listen, Certificate: r.Certificate, Fingerprint: r.CertificateSHA256, Revision: r.Revision, Status: status, Certificates: frontendPolicyReviews(group), Hosts: frontendPolicyHosts(group), MaterialAvailable: available, Enabled: r.Enabled})
+		var slots []FrontendTLSFileSlot
+		if len(group) > 1 {
+			for _, row := range group {
+				if _, _, ok := g.frontendCustodyFrameLocked(row); ok {
+					slots = append(slots, FrontendTLSFileSlot{Host: frontendFileSlotHost(row), Hosts: append([]string{}, row.Hosts...), FileSource: row.FileSource, Automatic: row.FileAuto != nil})
+				}
+			}
+		}
+		out.Items = append(out.Items, FrontendTLSView{FileSlots: slots, FileSource: r.FileSource, FileAutomatic: r.FileAuto != nil, ManualEligible: eligible, ManualRetained: eligible && r.ManualCustody != "", RedirectHosts: append([]string{}, r.RedirectHosts...), HTTPHosts: append([]string{}, r.HTTPHosts...), Listen: r.Listen, Certificate: r.Certificate, Fingerprint: r.CertificateSHA256, Revision: r.Revision, Status: status, Certificates: frontendPolicyReviews(group), Hosts: frontendPolicyHosts(group), MaterialAvailable: available, Enabled: r.Enabled})
 	}
 	return out, nil
 }

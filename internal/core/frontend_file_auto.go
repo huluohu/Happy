@@ -77,7 +77,7 @@ func (g *Gateway) disableFrontendFileAutoLocked(row frontendTLSPolicy) error {
 		return fail("capacity")
 	}
 	for i := range next.TLSListeners {
-		if next.TLSListeners[i].Listen == row.Listen {
+		if next.TLSListeners[i].Listen == row.Listen && next.TLSListeners[i].Certificate == row.Certificate {
 			next.TLSListeners[i].FileAuto = nil
 		}
 	}
@@ -125,7 +125,7 @@ func (g *Gateway) checkFrontendFileSources() {
 		if saved.FileAuto == nil || g.state.WriteBlocked {
 			continue
 		}
-		row, rules, ok := g.frontendManualFrameLocked(saved.Listen)
+		row, rules, ok := g.frontendFileFrameLocked(saved.Listen, frontendFileSlotHost(saved))
 		grant := row.FileAuto
 		if !ok || !g.frontendFileAutoAuthorizedLocked(grant, row, rules, row.FileSource) {
 			continue
@@ -158,10 +158,20 @@ func (g *Gateway) rotateFrontendFileSourceLocked(row frontendTLSPolicy, rules []
 		return
 	}
 	chain, e := parsePublicCertificates(raw)
-	if e != nil {
+	if e != nil || frontendFileUsableUntil(chain).Before(frontendFileUsableUntil(current)) {
 		return
 	}
 	// The same durable sidecar -> state -> runtime transaction used by the
 	// interactive owner flow also handles ambiguous commits and preserves A.
 	_ = g.publishFrontendFileSourceLocked(row, rules, row.FileSource, grant, cert, raw, key, grant.Owner, certificateHash(chain[0].Raw), now)
+}
+
+func frontendFileUsableUntil(chain []*x509.Certificate) time.Time {
+	until := chain[0].NotAfter
+	for _, c := range chain[1:] {
+		if c.NotAfter.Before(until) {
+			until = c.NotAfter
+		}
+	}
+	return until
 }

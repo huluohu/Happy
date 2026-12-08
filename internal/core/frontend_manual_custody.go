@@ -59,12 +59,22 @@ func (g *Gateway) ConfigureFrontendManualCustody() bool {
 	g.frontendManualEnabled = true
 	if root, e := g.frontendManualRootLocked(false); e == nil {
 		defer root.Close()
+		ready := map[string]frontendTLSPolicy{}
 		for _, row := range copyFrontendPolicies(g.state.TLSListeners) {
-			current, rules, ok := g.frontendManualFrameLocked(row.Listen)
+			current, rules, ok := g.frontendCustodyFrameLocked(row)
 			if !ok || current.ManualCustody == "" {
 				continue
 			}
-			g.restoreFrontendManualLocked(root, current, rules)
+			if g.restoreFrontendManualLocked(root, current, rules) {
+				ready[row.Listen] = row
+			}
+		}
+		// Stage every retained signer first. An incomplete group stays closed:
+		// its listener is published only after the existing whole-group check.
+		for _, row := range ready {
+			if g.applyFrontendTLSLocked(row) != nil {
+				g.stopFrontendListenerLocked(row.Listen)
+			}
 		}
 	}
 	return true
@@ -143,8 +153,13 @@ func (g *Gateway) frontendManualFrameLocked(listen string) (frontendTLSPolicy, [
 	if !g.frontendManualEnabled || g.state.Identity == nil || g.state.WriteBlocked || len(rows) != 1 {
 		return frontendTLSPolicy{}, nil, false
 	}
-	row := rows[0]
-	if !row.Enabled || row.Locked || row.Pending || len(row.HTTPHosts)+len(row.RedirectHosts) != 0 ||
+	return g.frontendCustodyFrameLocked(rows[0])
+}
+
+func (g *Gateway) frontendCustodyFrameLocked(row frontendTLSPolicy) (frontendTLSPolicy, []Spec, bool) {
+	listen := row.Listen
+	if !g.frontendManualEnabled || g.state.Identity == nil || g.state.WriteBlocked ||
+		!row.Enabled || row.Locked || row.Pending || len(row.HTTPHosts)+len(row.RedirectHosts) != 0 ||
 		(g.nativeSharedTLS != nil && g.nativeSharedTLS.listen == listen) {
 		return row, nil, false
 	}
@@ -195,46 +210,46 @@ func frontendManualReadMaster(root *os.Root, create bool) ([]byte, error) {
 	return b, nil
 }
 
-func (g *Gateway) restoreFrontendManualLocked(root *os.Root, row frontendTLSPolicy, rules []Spec) {
+func (g *Gateway) restoreFrontendManualLocked(root *os.Root, row frontendTLSPolicy, rules []Spec) bool {
 	key, e := frontendManualReadMaster(root, false)
 	if e != nil {
-		return
+		return false
 	}
 	defer clear(key)
 	aead, e := frontendTLSCipher(key)
 	if e != nil {
-		return
+		return false
 	}
 	sealed, e := localRead(root, frontendManualRecord(row), 4224)
 	if e != nil || len(sealed) <= aead.NonceSize() {
-		return
+		return false
 	}
 	n := aead.NonceSize()
 	raw, e := aead.Open(nil, sealed[:n], sealed[n:], frontendManualAAD(g.state.Identity.Epoch(), row, rules))
 	if e != nil {
-		return
+		return false
 	}
 	defer clear(raw)
 	cert, e := g.frontendCertificateLocked(row.Certificate)
 	if e != nil || cert.CertificateSHA256 != row.CertificateSHA256 {
-		return
+		return false
 	}
 	if g.frontendTLSProvider == nil {
 		g.frontendTLSProvider, e = newFrontendTLSProvider()
 		if e != nil {
-			return
+			return false
 		}
 	}
 	m, e := g.frontendTLSProvider.stageExact(row.materialBinding(), []byte(cert.CertificatePEM), raw, g.now(), row.MaterialID)
 	if e != nil {
-		return
+		return false
 	}
 	if m.Fingerprint != row.LeafSHA256 || m.SPKI != row.SPKI ||
-		g.frontendTLSProvider.activate(row.MaterialID, row.materialBinding(), g.now()) != nil ||
-		g.applyFrontendTLSLocked(row) != nil {
+		g.frontendTLSProvider.activate(row.MaterialID, row.materialBinding(), g.now()) != nil {
 		_ = g.frontendTLSProvider.lock(row.MaterialID)
-		g.stopFrontendListenerLocked(row.Listen)
+		return false
 	}
+	return true
 }
 
 func (g *Gateway) ManageFrontendManualCustody(p Principal, in FrontendManualCustodyCommand, key []byte) (FrontendManualCustodyReply, error) {
