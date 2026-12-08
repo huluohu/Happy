@@ -168,3 +168,36 @@ export const frontendPairHandoffRevokeCopy: Record<
     "Sinkronigo revokita",
   ],
 };
+
+export const frontendPairHandoffRecoveryCopy = {
+  "zh-Hans": {
+    "waiting-link": "证书尚未发送，等待接收端恢复。",
+    "catch-up-blocked": "补发已停止：当前证书、前一张证书或同步授权不再符合条件。",
+    "dispatch-unknown": "已进入发送阶段，但尚未确认接收结果。只核对，不重发。",
+  },
+  "zh-Hant": {
+    "waiting-link": "憑證尚未傳送，等待接收端恢復。",
+    "catch-up-blocked": "補傳已停止：目前憑證、上一張憑證或同步授權不再符合條件。",
+    "dispatch-unknown": "已進入傳送階段，但尚未確認接收結果。只查證，不重傳。",
+  },
+  "lzh-Hant": {
+    "waiting-link": "憑證未傳，俟受端復通。",
+    "catch-up-blocked": "憑證或受端之許已異，止補傳。",
+    "dispatch-unknown": "已入傳程，受證未明。惟核之，不再傳。",
+  },
+  en: {
+    "waiting-link": "Not sent. Waiting for the receiver to become ready.",
+    "catch-up-blocked": "Catch-up blocked: the certificate, its predecessor, or the permission is no longer eligible.",
+    "dispatch-unknown": "Dispatch started but receipt is unconfirmed. Happy checks only and will not resend.",
+  },
+  fr: {
+    "waiting-link": "Non envoyé. En attente du destinataire.",
+    "catch-up-blocked": "Rattrapage bloqué : le certificat, son prédécesseur ou l’autorisation n’est plus valable.",
+    "dispatch-unknown": "Envoi engagé, réception non confirmée. Vérification seule, sans renvoi.",
+  },
+  eo: {
+    "waiting-link": "Ne sendita. Atendante la ricevilon.",
+    "catch-up-blocked": "Rekapto blokita: la atestilo, ĝia antaŭulo aŭ la permeso ne plu taŭgas.",
+    "dispatch-unknown": "Sendo komenciĝis, sed ricevo ne estas konfirmita. Nur kontrolo, sen resendo.",
+  },
+} as const;

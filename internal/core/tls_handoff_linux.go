@@ -207,8 +207,12 @@ func (s *handoffScope) receiptName() string {
 }
 
 func (s *handoffScope) record() (handoffRecord, error) {
+	return s.namedRecord(s.receiptName())
+}
+
+func (s *handoffScope) namedRecord(name string) (handoffRecord, error) {
 	var x handoffRecord
-	raw, e := localRead(s.guard, s.receiptName(), 1024)
+	raw, e := localRead(s.guard, name, 1024)
 	if e != nil || raw == nil {
 		return x, e
 	}
@@ -227,6 +231,10 @@ func (s *handoffScope) recordScope() string {
 }
 
 func (s *handoffScope) store(dir *os.File) error {
+	return s.storeNamed(dir, s.receiptName())
+}
+
+func (s *handoffScope) storeNamed(dir *os.File, name string) error {
 	raw, _ := json.Marshal(handoffRecord{s.cfg.SiteOrigin, s.cfg.Previous, s.cfg.Next, s.recordScope()})
 	temp := ".certificate-handoff-" + NewID()
 	f, e := s.guard.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -235,7 +243,7 @@ func (s *handoffScope) store(dir *os.File) error {
 	}
 	defer s.guard.Remove(temp)
 	defer f.Close()
-	if _, e = f.Write(raw); e != nil || f.Sync() != nil || f.Close() != nil || !s.current() || s.guard.Rename(temp, s.receiptName()) != nil || dir.Sync() != nil {
+	if _, e = f.Write(raw); e != nil || f.Sync() != nil || f.Close() != nil || !s.current() || s.guard.Rename(temp, name) != nil || dir.Sync() != nil {
 		return fail("tls_handoff_guard_unknown")
 	}
 	return nil

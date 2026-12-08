@@ -239,7 +239,7 @@ func sameRenewalAuthority(a, b []string) bool {
 type enrolledRenewalHandoff struct {
 	path, label, target, previous string
 	digest                        [32]byte
-	rolling                       bool
+	rolling, catchUp              bool
 	peerCurrent                   func(string) bool
 }
 
@@ -269,19 +269,19 @@ func (h *enrolledRenewalHandoff) current() bool {
 	return err == nil && sha256.Sum256(raw) == h.digest
 }
 
-// Public result only. A nil proof reconciles an existing durable attempt; it
-// never originates a transmission, even when the receiver still says ready.
-func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, before string, proof *acmeissuer.VerifiedRenewal, allowed func() bool) string {
+// A new proof can register a pending activation. A nil proof may use only
+// a durable pending admission, never an absent record or a spent attempt.
+func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, before string, proof *acmeissuer.VerifiedRenewal, allowed, currentGrant func() bool) string {
 	if h == nil || ctx.Err() != nil || !allowed() {
 		return "unconfirmed"
 	}
-	s, err := openHandoff(h.path, false)
+	s, err := readHandoff(h.path, false, !h.catchUp)
 	if err != nil {
 		return "unconfirmed"
 	}
 	defer s.guard.Close()
 	s.peerCurrent = h.peerCurrent
-	if s.digest != h.digest || s.cfg.Version < 2 || (s.cfg.Version == 3) != h.rolling || !allowed() || s.peerCurrent != nil && !s.peerCurrent(s.cfg.Bind) {
+	if s.digest != h.digest || s.cfg.Version < 2 || (s.cfg.Version == 3) != h.rolling || !allowed() || !h.catchUp && s.peerCurrent != nil && !s.peerCurrent(s.cfg.Bind) {
 		return "unconfirmed"
 	}
 	dir, err := s.lock()
@@ -296,6 +296,13 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, befo
 	if err != nil || journal.After != "" && journal.Before != h.previous {
 		return "unconfirmed"
 	}
+	var pending handoffRecord
+	if h.catchUp {
+		pending, err = s.pendingRecord()
+		if err != nil || pending.After != "" && pending.Before != h.previous {
+			return "catch-up-blocked"
+		}
+	}
 	if h.rolling {
 		s.generation = 1
 		second := *s
@@ -304,17 +311,30 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, befo
 		if err != nil || later.After != "" && (journal.After == "" || later.Before != journal.After) {
 			return "unconfirmed"
 		}
+		var nextPending handoffRecord
+		if h.catchUp {
+			nextPending, err = second.pendingRecord()
+			if err != nil || nextPending.After != "" && (journal.After == "" || nextPending.Before != journal.After) {
+				return "catch-up-blocked"
+			}
+		}
 		switch {
 		case proof != nil && before != h.previous:
 			if journal.After == "" || journal.After != before {
+				if pending.After != "" || nextPending.After != "" {
+					return "catch-up-blocked"
+				}
 				return "predecessor-unconfirmed"
 			}
-			s.generation, s.cfg.Previous, journal = 2, before, later
-		case proof == nil && active != h.previous && active != journal.After:
-			if later.After == "" {
+			s.generation, s.cfg.Previous, journal, pending = 2, before, later, nextPending
+		case proof == nil && active != h.previous && active != journal.After && (pending.After == "" || active != pending.After):
+			if later.After == "" && nextPending.After == "" {
+				if pending.After != "" {
+					return "catch-up-blocked"
+				}
 				return "predecessor-unconfirmed"
 			}
-			s.generation, s.cfg.Previous, journal = 2, journal.After, later
+			s.generation, s.cfg.Previous, journal, pending = 2, journal.After, later, nextPending
 		}
 	}
 	if proof != nil && before != s.cfg.Previous {
@@ -322,6 +342,10 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, befo
 	}
 	client, closeClient := s.client()
 	defer closeClient()
+	unknown := "unconfirmed"
+	if h.catchUp {
+		unknown = "dispatch-unknown"
+	}
 	if journal.After != "" {
 		if proof == nil && active != journal.After {
 			return "unconfirmed"
@@ -331,24 +355,46 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, befo
 		if err == nil && got.Phase == "live-confirmed" {
 			return "live"
 		}
-		return "unconfirmed"
+		return unknown
 	}
-	if proof == nil {
+	if proof == nil && pending.After == "" {
 		if active != s.cfg.Previous {
 			return "unconfirmed"
 		}
 		return "pending"
 	}
-	result, ok := proof.ReplacementFor(s.cfg.Previous)
-	if !ok || !frontendHex(result.Fingerprint, 32) || result.Fingerprint == s.cfg.Previous || result.Fingerprint == h.previous || !s.grantCurrent() {
+	var chain [][]byte
+	if proof != nil {
+		result, ok := proof.ReplacementFor(s.cfg.Previous)
+		if !ok || !frontendHex(result.Fingerprint, 32) || result.Fingerprint == s.cfg.Previous || result.Fingerprint == h.previous || result.Fingerprint != active {
+			return "refused"
+		}
+		s.cfg.Next, chain = result.Fingerprint, result.Chain
+		if ConfirmLoopbackManagementTLS(ctx, m.origin, m.source, s.cfg.Next) != nil {
+			return "unconfirmed"
+		}
+		if h.catchUp && (pending.After != "" && pending.After != s.cfg.Next || s.storePending(dir) != nil) {
+			return "catch-up-blocked"
+		}
+	} else {
+		s.cfg.Next = pending.After
+		if active != pending.After {
+			return "catch-up-blocked"
+		}
+		chain, err = liveHandoffChain(ctx, m, pending.After)
+		if err != nil {
+			return "catch-up-blocked"
+		}
+	}
+	maySend := func() bool { return allowed() && s.grantCurrent() && (!h.catchUp || currentGrant()) }
+	if !maySend() {
+		if h.catchUp {
+			return "catch-up-blocked"
+		}
 		return "refused"
 	}
-	if ConfirmLoopbackManagementTLS(ctx, m.origin, m.source, result.Fingerprint) != nil {
-		return "unconfirmed"
-	}
-	s.cfg.Next = result.Fingerprint
 	var public bytes.Buffer
-	for _, der := range result.Chain {
+	for _, der := range chain {
 		if len(der) == 0 || len(der) > 16<<10 || pem.Encode(&public, &pem.Block{Type: "CERTIFICATE", Bytes: der}) != nil || public.Len() > handoffLimit {
 			return "refused"
 		}
@@ -358,23 +404,34 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, befo
 	readiness, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	ready, err := s.request(readiness, client, nil)
-	for err == nil && (ready.Phase == "awaiting-window" || ready.Phase == "awaiting-predecessor") && allowed() && s.grantCurrent() {
+	for err == nil && (ready.Phase == "awaiting-window" || ready.Phase == "awaiting-predecessor") && maySend() {
 		if err = waitNativeACMESchedule(readiness, 200*time.Millisecond); err == nil {
 			ready, err = s.request(readiness, client, nil)
 		}
 	}
+	if h.catchUp && (err != nil || ready.Phase != "ready" || !maySend()) {
+		if !maySend() || err == nil && ready.Phase != "awaiting-window" && ready.Phase != "awaiting-predecessor" {
+			return "catch-up-blocked"
+		}
+		return "waiting-link"
+	}
 	if err == nil && ready.Phase == "predecessor-unconfirmed" && s.generation == 2 {
 		return "predecessor-unconfirmed"
 	}
-	if err != nil || ready.Phase != "ready" || !allowed() || !s.grantCurrent() {
+	if err != nil || ready.Phase != "ready" || !maySend() {
 		return "refused"
 	}
-	if s.store(dir) != nil || !allowed() || !s.grantCurrent() {
-		return "unconfirmed"
+	if h.catchUp {
+		err = s.spendPending(dir)
+	} else {
+		err = s.store(dir)
+	}
+	if err != nil || !maySend() {
+		return unknown
 	}
 	resultReceipt, err := s.request(ctx, client, public.Bytes())
 	if err != nil || resultReceipt.Phase != "staged" {
-		return "unconfirmed"
+		return unknown
 	}
 	// A short bounded verification poll never issues another POST.
 	for attempts := 0; attempts < 4; attempts++ {
@@ -389,5 +446,5 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, befo
 			break
 		}
 	}
-	return "unconfirmed"
+	return unknown
 }

@@ -44,6 +44,7 @@ import {
   frontendPairHandoffCopy,
   frontendPairHandoffRevokeCopy,
   frontendPairHandoffSeriesCopy,
+  frontendPairHandoffRecoveryCopy,
 } from "./frontend-pair-mapping-locales";
 import type { Locale } from "./preferences";
 const props = defineProps<{
@@ -250,6 +251,10 @@ const handoffLabel = computed(() => {
       return handoffRevokeCopy.value[2];
     case "predecessor-unconfirmed":
       return handoffSeriesCopy.value[1];
+    case "waiting-link":
+    case "catch-up-blocked":
+    case "dispatch-unknown":
+      return frontendPairHandoffRecoveryCopy[props.locale][phase];
     default:
       return handoffCopy.value[5];
   }

@@ -169,7 +169,7 @@ func (n *nativeSharedTLS) publishPairMapping(ctx context.Context, previous strin
 
 func (n *nativeSharedTLS) updatePairWorkerLocked() {
 	c := n.control
-	if c == nil || c.uncertain || c.done != nil || n.ctx.Err() != nil || !n.paired.orderAllowedAt(time.Now()) || (n.paired.finished && n.sites[n.pairApex].config.Mapping == "" && n.pairHandoff == nil) {
+	if c == nil || c.uncertain || c.done != nil || n.ctx.Err() != nil || (!n.paired.orderAllowedAt(time.Now()) && (n.pairHandoff == nil || !n.pairHandoff.catchUp)) || (n.paired.finished && n.sites[n.pairApex].config.Mapping == "" && n.pairHandoff == nil) {
 		return
 	}
 	ctx, stop := context.WithCancel(n.ctx)
@@ -184,9 +184,11 @@ func (n *nativeSharedTLS) updatePairWorkerLocked() {
 		defer close(done)
 		defer stop()
 		site := n.sites[n.pairApex]
-		if site.config.Mapping != "" {
+		if site.config.Mapping != "" && n.paired.orderAllowedAt(time.Now()) {
 			n.publishPairMapping(ctx, n.paired.intent.PreviousFingerprint)
 		}
+		issuerKnown := true
+		var lastRemote time.Time
 		updateRemote := func(before string, proof *acmeissuer.VerifiedRenewal) {
 			if n.pairHandoff == nil {
 				return
@@ -199,7 +201,9 @@ func (n *nativeSharedTLS) updatePairWorkerLocked() {
 			site.tls.mu.RLock()
 			leaf := hex.EncodeToString(site.tls.leaf[:])
 			site.tls.mu.RUnlock()
-			phase := n.pairHandoff.run(ctx, site.tls, before, proof, func() bool { return !c.revoked.Load() && n.paired.unchanged(ctx) })
+			phase := n.pairHandoff.run(ctx, site.tls, before, proof, func() bool { return !c.revoked.Load() && n.paired.unchanged(ctx) },
+				func() bool { return issuerKnown && n.paired.orderAllowedAt(time.Now()) })
+			lastRemote = time.Now()
 			c.handoff.Store(&frontendRemoteObservation{leaf, phase})
 		}
 		updateRemote("", nil)
@@ -207,8 +211,18 @@ func (n *nativeSharedTLS) updatePairWorkerLocked() {
 			n.publishPairMapping(ctx, before)
 			updateRemote(before, &proof)
 		}
-		defer func() { n.paired.afterActivation = nil }()
+		if n.pairHandoff != nil && n.pairHandoff.catchUp {
+			// The same worker owns issuer journal state; no concurrent
+			// access to the next renewal's authorization or lineage.
+			n.paired.beforeWait = func() {
+				if time.Since(lastRemote) >= 5*time.Second {
+					updateRemote("", nil)
+				}
+			}
+		}
+		defer func() { n.paired.afterActivation, n.paired.beforeWait = nil, nil }()
 		changed, err := n.paired.Run(ctx, site.tls)
+		issuerKnown = err == nil
 		if err == nil && (changed || n.paired.finished) {
 			n.paired.finished = true
 			c.phase.Store(pairCompleted)
@@ -221,9 +235,9 @@ func (n *nativeSharedTLS) updatePairWorkerLocked() {
 		} else {
 			c.phase.Store(pairIdle)
 		}
-		// Reconcile only by read-only receipts. Never send from this loop
-		// and never use a receiver's "ready" response to reopen a dispatch.
-		if n.pairHandoff != nil && err == nil && !c.revoked.Load() {
+		// A spent attempt remains read-only. An exact unspent pending token
+		// can be used only while issuer and recipient approvals still hold.
+		if n.pairHandoff != nil && (err == nil || n.pairHandoff.catchUp) && !c.revoked.Load() {
 			tick := time.NewTicker(5 * time.Second)
 			defer tick.Stop()
 			for {

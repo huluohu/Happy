@@ -227,6 +227,7 @@ func (g *Gateway) pinManagedSender(id, previous string, c *managedTLSSender, liv
 	h, err := readRenewalHandoff(filepath.Join(c.dir, id, "profile.json"), previous, q.Host, true, g.managedSenderForbidden, liveIdentity)
 	if err == nil && n.privateIssuer != nil {
 		network := g.managementNetwork
+		h.catchUp = true
 		h.peerCurrent = func(addr string) bool { return managedComposeHandoffPeer(network, addr) }
 	}
 	return h, err

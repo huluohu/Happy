@@ -90,6 +90,9 @@ export interface FrontendPairRenewal {
       | "live"
       | "refused"
       | "unconfirmed"
+      | "waiting-link"
+      | "catch-up-blocked"
+      | "dispatch-unknown"
       | "predecessor-unconfirmed"
       | "revoked";
   };

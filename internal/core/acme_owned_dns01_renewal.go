@@ -77,6 +77,7 @@ type OwnedDNS01Renewal struct {
 	live            func() bool
 	siteAuthority   func() bool
 	afterActivation func(context.Context, string, acmeissuer.VerifiedRenewal)
+	beforeWait      func()
 }
 
 func (*OwnedDNS01Renewal) Format(w fmt.State, _ rune) {
@@ -464,6 +465,9 @@ func (a *OwnedDNS01Renewal) runGeneration(ctx context.Context, m *ManagementTLS)
 	}
 	scheduler := nativeACMESchedule{due: window.StartsAt, expiry: m.expiry}
 	return scheduler.run(ctx, m.expiry, time.Now, func(ctx context.Context, d time.Duration) error {
+		if a.beforeWait != nil {
+			a.beforeWait()
+		}
 		return waitNativeACMESchedule(ctx, min(d, time.Second))
 	}, func() bool { return authority.Check(ctx, a.intent) == nil }, func(ctx context.Context) (bool, error) {
 		if !a.laterJournalsAbsent(ctx) || authority.Check(ctx, a.intent) != nil {
