@@ -240,6 +240,7 @@ type enrolledRenewalHandoff struct {
 	path, label, target, previous string
 	digest                        [32]byte
 	rolling                       bool
+	peerCurrent                   func(string) bool
 }
 
 func pinRenewalHandoff(path, previous, host string, rolling bool, forbidden func(string) bool) (*enrolledRenewalHandoff, error) {
@@ -259,7 +260,7 @@ func readRenewalHandoff(path, previous, host string, rolling bool, forbidden fun
 		pathsOverlapForACMEMapping(s.cfg.GuardDirectory, s.cfg.PeerCA) {
 		return nil, fail("frontend_acme_handoff_invalid")
 	}
-	return &enrolledRenewalHandoff{path, s.cfg.Label, u.Hostname(), previous, s.digest, rolling}, nil
+	return &enrolledRenewalHandoff{path: path, label: s.cfg.Label, target: u.Hostname(), previous: previous, digest: s.digest, rolling: rolling}, nil
 }
 
 func (h *enrolledRenewalHandoff) current() bool {
@@ -279,7 +280,8 @@ func (h *enrolledRenewalHandoff) run(ctx context.Context, m *ManagementTLS, befo
 		return "unconfirmed"
 	}
 	defer s.guard.Close()
-	if s.digest != h.digest || s.cfg.Version < 2 || (s.cfg.Version == 3) != h.rolling || !allowed() {
+	s.peerCurrent = h.peerCurrent
+	if s.digest != h.digest || s.cfg.Version < 2 || (s.cfg.Version == 3) != h.rolling || !allowed() || s.peerCurrent != nil && !s.peerCurrent(s.cfg.Bind) {
 		return "unconfirmed"
 	}
 	dir, err := s.lock()

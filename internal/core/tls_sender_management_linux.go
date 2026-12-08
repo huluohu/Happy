@@ -139,21 +139,8 @@ func (g *Gateway) closeManagedTLSSenderLocked() {
 
 func (g *Gateway) managedSenderForbidden(addr string) bool {
 	n := g.nativeSharedTLS
-	if n.privateIssuer != nil {
-		interfaces, err := net.InterfaceAddrs()
-		if err != nil {
-			return true
-		}
-		local := make([]netip.Addr, 0, len(interfaces))
-		for _, a := range interfaces {
-			ip, err := netip.ParsePrefix(a.String())
-			if err == nil {
-				local = append(local, ip.Addr().Unmap())
-			}
-		}
-		if !composeHandoffPeerAllowed(g.managementNetwork, addr, local) {
-			return true
-		}
+	if n.privateIssuer != nil && !managedComposeHandoffPeer(g.managementNetwork, addr) {
+		return true
 	}
 	if addr == n.listen || addr == net.JoinHostPort(g.managementHost, strconv.Itoa(g.managementPort)) || addr == n.paired.intent.Address || addr == n.paired.dnsAddress {
 		return true
@@ -237,7 +224,12 @@ func (g *Gateway) pinManagedSender(id, previous string, c *managedTLSSender, liv
 	if !n.paired.managedHandoffAnchor(q.Leaf, previous, liveIdentity) {
 		return nil, fail("tls_handoff_configuration")
 	}
-	return readRenewalHandoff(filepath.Join(c.dir, id, "profile.json"), previous, q.Host, true, g.managedSenderForbidden, liveIdentity)
+	h, err := readRenewalHandoff(filepath.Join(c.dir, id, "profile.json"), previous, q.Host, true, g.managedSenderForbidden, liveIdentity)
+	if err == nil && n.privateIssuer != nil {
+		network := g.managementNetwork
+		h.peerCurrent = func(addr string) bool { return managedComposeHandoffPeer(network, addr) }
+	}
+	return h, err
 }
 
 func managedSenderGrantHash(grant string) string {
@@ -411,7 +403,7 @@ func (g *Gateway) ManageTLSSender(ctx context.Context, p Principal, in ManagedTL
 		if g.managedSenderForbidden(k.v.Bind) {
 			return r, fail("tls_handoff_configuration")
 		}
-		id, err := c.storePair(ctx, k.v)
+		id, err := c.storePair(ctx, k.v, g.managedSenderForbidden)
 		if err != nil {
 			return r, err
 		}
@@ -469,7 +461,7 @@ func (g *Gateway) parseManagedSenderInvite(raw, live string) (managedSenderInvit
 	return q, nil
 }
 
-func (c *managedTLSSender) storePair(parent context.Context, v managedSenderInvitation) (string, error) {
+func (c *managedTLSSender) storePair(parent context.Context, v managedSenderInvitation, forbidden func(string) bool) (string, error) {
 	bad := fail("storage_failed")
 	id := NewID()
 	if c.root.Mkdir(id, 0700) != nil {
@@ -496,6 +488,7 @@ func (c *managedTLSSender) storePair(parent context.Context, v managedSenderInvi
 		return "", err
 	}
 	defer s.guard.Close()
+	s.peerCurrent = func(addr string) bool { return !forbidden(addr) }
 	// Pairing observes only. This random digest is never staged or stored as
 	// an attempted certificate and cannot satisfy a previous live receipt.
 	s.generation = 1

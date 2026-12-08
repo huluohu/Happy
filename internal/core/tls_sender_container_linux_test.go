@@ -3,6 +3,9 @@
 package core
 
 import (
+	"context"
+	"encoding/binary"
+	"fmt"
 	"net/netip"
 	"os"
 	"strings"
@@ -82,5 +85,50 @@ func TestManagedCertificateSenderDoesNotCarryRemotePermissionWithLocalDeadline(t
 	row.GrantScope, row.Binding = "", local
 	if row.localGrantExtension(local) == "" || row.localGrantExtension(newPeer) != "" {
 		t.Fatal("legacy local-only extension did not retain its original enrollment scope")
+	}
+}
+
+func TestContainerCertificateSenderExcludesActualNondefaultBridgeGateway(t *testing.T) {
+	scope := netip.MustParsePrefix("172.30.92.0/24")
+	local := []netip.Addr{netip.MustParseAddr("172.30.92.5")}
+	gw := fmt.Sprintf("%08X", binary.NativeEndian.Uint32(netip.MustParseAddr("172.30.92.253").AsSlice()))
+	routes := "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n" +
+		"eth0 00000000 " + gw + " 0003 0 0 0 00000000 0 0 0\n" +
+		"eth0 005C1EAC 00000000 0001 0 0 0 00FFFFFF 0 0 0\n"
+	parse := func(addr string, table string) bool {
+		return composeHandoffPeerWithinRoutes(scope, addr, local, strings.NewReader(table))
+	}
+	if parse("172.30.92.253:17007", routes) {
+		t.Fatal("custom Docker host bridge gateway was admitted as a receiver")
+	}
+	if !parse("172.30.92.6:17007", routes) || !parse("172.30.92.6:17007", strings.Split(routes, "\n")[0]+"\n") {
+		t.Fatal("eligible bridge peer was refused")
+	}
+	for _, bad := range []string{"", routes + "eth0 00000000 nope 0003 0 0 0 00000000 0 0 0\n", routes + "eth0 truncated\n"} {
+		if parse("172.30.92.6:17007", bad) {
+			t.Fatal("unknown route table admitted a peer")
+		}
+	}
+}
+
+func TestManagedCertificateSenderRechecksPeerBeforeAnyRequest(t *testing.T) {
+	s := &handoffScope{cfg: handoffProfile{Bind: "172.30.92.6:17007"}}
+	seen := 0
+	s.peerCurrent = func(socket string) bool {
+		seen++
+		if socket != s.cfg.Bind {
+			t.Fatalf("checked unrelated endpoint: %q", socket)
+		}
+		return false
+	}
+	// Neither a read-only receipt lookup nor a write may use a peer which
+	// has ceased to be eligible. The nil client cannot be used.
+	for _, body := range [][]byte{nil, []byte("synthetic public chain")} {
+		if _, err := s.request(context.Background(), nil, body); err == nil {
+			t.Fatal("request was not refused by the current bridge scope")
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("peer scope was not checked for each operation: %d", seen)
 	}
 }

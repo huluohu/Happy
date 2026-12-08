@@ -66,6 +66,7 @@ type handoffScope struct {
 	tls            *tls.Config
 	transportSPKI  []byte
 	generation     uint8
+	peerCurrent    func(string) bool
 	activatePublic func(string) error
 	confirmPublic  func(context.Context, string) error
 }
@@ -406,6 +407,9 @@ func (s *handoffScope) serveHandoffListener(ctx context.Context, l net.Listener,
 }
 
 func (s *handoffScope) request(ctx context.Context, c *http.Client, body []byte) (handoffReceipt, error) {
+	if s.peerCurrent != nil && !s.peerCurrent(s.cfg.Bind) {
+		return handoffReceipt{}, fail("tls_handoff_peer_unconfirmed")
+	}
 	method := "GET"
 	if body != nil {
 		method = "POST"
