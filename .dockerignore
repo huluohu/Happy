@@ -17,6 +17,19 @@
 !docs/reference/licenses/**
 !docs/terminal/
 !docs/terminal/xterm-LICENSE.txt
+!.github/
+!.github/workflows/
+!.github/workflows/**
+
+!docker/install-pinned-frp.sh
+!docker/ingress/Dockerfile
+!docker/ingress/haproxy.cfg
+!docker/ingress/HAProxy-GPL.md
+!docker/ingress/HAProxy-LGPL.md
+!docker/ingress/HAProxy-LICENSE.md
+!docker/ingress/NOTICE.md
+
+# Local build outputs and credential material must stay excluded.
 web/node_modules
 web/dist
 **/.env
@@ -27,11 +40,3 @@ web/dist
 **/*.key
 **/*.p12
 **/*.pfx
-
-!.github/
-!.github/workflows/
-!.github/workflows/**
-
-!docker/
-!docker/ingress/
-!docker/ingress/**

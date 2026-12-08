@@ -1,9 +1,13 @@
 // Native loopback end-to-end witness. All credentials belong to its synthetic seed.
+import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
+import console from "node:console";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
+import process from "node:process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { URL } from "node:url";
 
 const [binary, url, temp, mappingDirectory, handoff] = process.argv.slice(2);
 const managed = handoff?.startsWith("managed-");
@@ -107,12 +111,12 @@ try {
     ).split("\n");
     if (!/^\d+$/.test(port)) return;
     const list = await (
-      await fetch("http://127.0.0.1:" + port + "/json/list")
+      await globalThis.fetch("http://127.0.0.1:" + port + "/json/list")
     ).json();
     return list.find((page) => page.type === "page" && page.url.startsWith(url))
       ?.webSocketDebuggerUrl;
   }, "Happy's actual tab");
-  ws = new WebSocket(address);
+  ws = new globalThis.WebSocket(address);
   await new Promise((resolve, reject) => {
     ws.addEventListener("open", resolve, { once: true });
     ws.addEventListener("error", reject, { once: true });

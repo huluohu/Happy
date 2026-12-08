@@ -12,13 +12,13 @@ import { runInNewContext } from "node:vm";
 import test from "node:test";
 import { compileScript, parse } from "@vue/compiler-sfc";
 import { createSSRApp, createRenderer, reactive, nextTick, h } from "vue";
-let requestHandler: (...args: unknown[]) => Promise<unknown> = async () => {
-  throw new Error("unexpected request");
-};
 import { renderToString } from "@vue/server-renderer";
 import ts from "typescript";
 import * as poolModel from "../src/backend-pool-model.ts";
 import * as model from "../src/frontend-tls-model.ts";
+import { renewalGrantCopy } from "../src/frontend-renewal-grant-copy.ts";
+import { frontendPairMappingCopy } from "../src/frontend-pair-mapping-locales.ts";
+import { receiverCopy } from "../src/managed-tls-receiver-copy.ts";
 import * as ddns from "../src/ddns-model.ts";
 import * as certificate from "../src/certificate-model.ts";
 import * as redirect from "../src/service-redirect-model.ts";
@@ -26,6 +26,28 @@ import * as navigation from "../src/navigation-model.ts";
 import * as gate from "../src/request-gate.ts";
 import * as preferences from "../src/preferences.ts";
 import { messages } from "../src/locales.ts";
+
+let requestHandler: (...args: unknown[]) => Promise<unknown> = async () => {
+  throw new Error("unexpected request");
+};
+// Keep the real nested views mounted without mixing their status reads with
+// this suite's listener and receipt requests.
+async function componentRequest(route: string, body?: unknown) {
+  if (body === undefined) {
+    switch (route) {
+      case "http/tls/device-gate":
+        return { revision: 0, devices: [], sites: [] };
+      case "http/tls/frontend-receiver":
+      case "http/tls/managed-receiver":
+      case "http/tls/managed-sender":
+        return { phase: "idle", revision: 0 };
+      case "http/tls/compose-pair-setup":
+        return { phase: "unavailable" };
+    }
+  }
+  return requestHandler(route, body);
+}
+
 const require = createRequire(import.meta.url);
 function component(file: string) {
   const { descriptor } = parse(
@@ -64,34 +86,32 @@ function component(file: string) {
         return { cloudflareConfigText };
       if (name === "./grpc-locales") return { grpcMessages };
       if (name === "./tcp-resource-model.ts") return tcpResourceModel;
-      if (name === "./HTTPTextReview.vue")
-        return { default: component("HTTPTextReview.vue") };
       if (name === "./http-text-model") return textModel;
       if (name === "./service-http-model") return httpModel;
       if (name === "./static-site-policy") return staticSitePolicy;
-      if (name === "./BackendPoolReview.vue")
-        return { default: component("BackendPoolReview.vue") };
       if (name === "./backend-pool-model") return poolModel;
       if (name === "vue") return require("vue");
       if (name === "./api")
         return {
-          api: (...args: unknown[]) => requestHandler(...args),
+          api: componentRequest,
           APIError: Error,
           authenticationTransaction: (action: () => Promise<unknown>) =>
             action(),
         };
       if (name === "./frontend-tls-model") return model;
+      if (name === "./frontend-renewal-grant-copy") return { renewalGrantCopy };
       if (name === "./ddns-model") return ddns;
       if (name === "./certificate-model") return certificate;
       if (name === "./service-redirect-model") return redirect;
-      if (name === "./ConfigurationReview.vue")
-        return { default: component("ConfigurationReview.vue") };
       if (name === "./request-gate") return gate;
       if (name === "./navigation-model") return navigation;
       if (name === "./preferences") return preferences;
       if (name === "./locales") return { messages };
-      if (name === "./ApprovalReview.vue")
-        return { default: component("ApprovalReview.vue") };
+      if (name === "./frontend-pair-mapping-locales")
+        return { frontendPairMappingCopy };
+      if (name === "./managed-tls-receiver-copy") return { receiverCopy };
+      if (/^\.\/[A-Za-z][A-Za-z0-9]*\.vue$/.test(name))
+        return { default: component(name.slice(2)) };
       throw new Error("unexpected dependency " + name);
     },
   });
