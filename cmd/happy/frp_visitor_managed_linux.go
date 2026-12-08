@@ -12,8 +12,10 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,7 +26,10 @@ import (
 )
 
 const managedFRPVisitorFile = "frp-visitor-v1.json"
+const managedFRPConnectorFile = "frp-connector-v1.json"
 const managedFRPVisitorBinary = "/usr/local/libexec/happy/frpc"
+const managedFRPRelayBinary = "/usr/local/libexec/happy/frps"
+const managedFRPRelayFile = "frp-relay-v1.json"
 
 type managedFRPVisitor struct {
 	mu                              sync.Mutex
@@ -32,6 +37,7 @@ type managedFRPVisitor struct {
 	root                            *os.Root
 	binary, digest, revision, state string
 	managementPort                  int
+	role, file                      string
 	profile                         *server.FRPVisitorProfile
 	closed                          bool
 	active                          *visitorRun
@@ -52,46 +58,113 @@ func visitorRevision() string {
 	return hex.EncodeToString(token[:])
 }
 
-func configureManagedFRPVisitor(ctx context.Context, h *server.Server, data string, managementPort int) func() {
-	// Executable and digest are part of the root-owned installation, never a
-	// management request, an environment override, or the writable data volume.
-	binary := managedFRPVisitorBinary
+// Executable and digest are part of the root-owned installation, never a
+// management request, environment override or the writable data volume.
+func managedFRPPackageDigest(binary string) string {
 	for _, name := range []string{"/usr/local", "/usr/local/libexec", filepath.Dir(binary), binary, binary + ".sha256"} {
 		info, e := os.Lstat(name)
 		if e != nil || info.Mode().Perm()&0022 != 0 || info.Mode()&os.ModeSymlink != 0 {
-			return func() {}
+			return ""
 		}
 		meta, ok := info.Sys().(*syscall.Stat_t)
 		if !ok || meta.Uid != 0 {
-			return func() {}
+			return ""
 		}
 		if name == binary || name == binary+".sha256" {
 			if !info.Mode().IsRegular() || name == binary+".sha256" && info.Size() > 80 {
-				return func() {}
+				return ""
 			}
 		} else if !info.IsDir() {
-			return func() {}
+			return ""
 		}
 	}
 	raw, e := os.ReadFile(binary + ".sha256")
 	digest := strings.TrimSpace(string(raw))
 	if e != nil || !frpLocalDigest.MatchString(digest) {
-		return func() {}
+		return ""
 	}
-	m, e := openManagedFRPVisitor(ctx, data, binary, digest, managementPort)
+	return digest
+}
+
+func configureManagedFRPVisitor(ctx context.Context, h *server.Server, data string, managementPort int) func() {
+	var managed []*managedFRPVisitor
+	if digest := managedFRPPackageDigest(managedFRPVisitorBinary); digest != "" {
+		if v, e := openManagedFRPVisitor(ctx, data, managedFRPVisitorBinary, digest, managementPort); e == nil {
+			h.ConfigureFRPVisitor(v)
+			managed = append(managed, v)
+		}
+		if c, e := openManagedFRPConnector(ctx, data, managedFRPVisitorBinary, digest, managementPort); e == nil {
+			h.ConfigureFRPConnector(c)
+			managed = append(managed, c)
+		}
+	}
+	if digest := managedFRPPackageDigest(managedFRPRelayBinary); digest != "" {
+		if s, e := openManagedFRPRelay(ctx, data, managedFRPRelayBinary, digest, managementPort); e == nil {
+			h.ConfigureFRPRelay(s)
+			managed = append(managed, s)
+		}
+	}
+	return func() {
+		for _, m := range managed {
+			m.Close()
+		}
+	}
+}
+
+func openManagedFRPRelay(ctx context.Context, data, binary, digest string, managementPort int) (*managedFRPVisitor, error) {
+	return openManagedFRPClientRole(ctx, data, binary, digest, "relay", managedFRPRelayFile, managementPort)
+}
+
+func managedFRPRelayAddresses() []string {
+	addrs, e := net.InterfaceAddrs()
 	if e != nil {
-		return func() {}
+		return nil
 	}
-	h.ConfigureFRPVisitor(m)
-	return m.Close
+	return privateFRPRelayAddresses(addrs)
+}
+
+func privateFRPRelayAddresses(addrs []net.Addr) []string {
+	seen := map[string]bool{}
+	names := []string{}
+	for _, addr := range addrs {
+		prefix, e := netip.ParsePrefix(addr.String())
+		if e != nil {
+			continue
+		}
+		ip := prefix.Addr().Unmap()
+		if !ip.Is4() || (!ip.IsPrivate() && !ip.IsLoopback()) || seen[ip.String()] {
+			continue
+		}
+		seen[ip.String()] = true
+		names = append(names, ip.String())
+	}
+	sort.Strings(names)
+	return names
+}
+
+func managedFRPRelayAddressLocal(raw string) bool {
+	for _, local := range managedFRPRelayAddresses() {
+		if local == raw {
+			return true
+		}
+	}
+	return false
 }
 
 func openManagedFRPVisitor(ctx context.Context, data, binary, digest string, managementPort int) (*managedFRPVisitor, error) {
+	return openManagedFRPClientRole(ctx, data, binary, digest, "visitor", managedFRPVisitorFile, managementPort)
+}
+
+func openManagedFRPConnector(ctx context.Context, data, binary, digest string, managementPort int) (*managedFRPVisitor, error) {
+	return openManagedFRPClientRole(ctx, data, binary, digest, "connector", managedFRPConnectorFile, managementPort)
+}
+
+func openManagedFRPClientRole(ctx context.Context, data, binary, digest, role, file string, managementPort int) (*managedFRPVisitor, error) {
 	root, e := os.OpenRoot(data)
 	if e != nil {
 		return nil, e
 	}
-	m := &managedFRPVisitor{ctx: ctx, root: root, binary: binary, digest: digest, managementPort: managementPort, state: "unconfigured", revision: visitorRevision()}
+	m := &managedFRPVisitor{ctx: ctx, root: root, binary: binary, digest: digest, managementPort: managementPort, state: "unconfigured", revision: visitorRevision(), role: role, file: file}
 	p, e := m.read()
 	if e != nil {
 		root.Close()
@@ -115,12 +188,22 @@ func clearVisitorMaterial(files map[string][]byte) {
 }
 
 func (m *managedFRPVisitor) args(p server.FRPVisitorProfile, credentials string) []string {
-	return []string{"--role=visitor", "--mode=stcp", "--binary=" + m.binary, "--sha256=" + m.digest, "--control-ip=" + p.RelayIP,
-		"--control-port=" + strconv.Itoa(p.RelayPort), "--visitor-port=" + strconv.Itoa(p.VisitorPort), "--credentials=" + credentials}
+	args := []string{"--role=" + m.role, "--mode=stcp", "--binary=" + m.binary, "--sha256=" + m.digest, "--control-ip=" + p.RelayIP,
+		"--control-port=" + strconv.Itoa(p.RelayPort), "--credentials=" + credentials}
+	switch m.role {
+	case "connector":
+		return append(args, "--target-port="+strconv.Itoa(p.TargetPort))
+	case "relay":
+		return args
+	default:
+		return append(args, "--visitor-port="+strconv.Itoa(p.VisitorPort))
+	}
 }
 
 func (m *managedFRPVisitor) validate(p server.FRPVisitorProfile, checkTime bool) error {
-	if p.VisitorPort == m.managementPort || len(p.CA) > 16<<10 || len(p.Certificate) > 16<<10 || len(p.PrivateKey) > 16<<10 ||
+	if m.role == "visitor" && (p.TargetPort != 0 || p.VisitorPort == m.managementPort) ||
+		m.role == "connector" && (p.VisitorPort != 0 || p.TargetPort == m.managementPort) ||
+		m.role == "relay" && (p.VisitorPort != 0 || p.TargetPort != 0 || p.RelayPort == m.managementPort) || len(p.CA) > 16<<10 || len(p.Certificate) > 16<<10 || len(p.PrivateKey) > 16<<10 ||
 		!frpLocalDigest.MatchString(p.Token) || !frpLocalDigest.MatchString(p.VisitorSecret) || p.Token == p.VisitorSecret {
 		return errors.New("frp_visitor_invalid")
 	}
@@ -129,6 +212,9 @@ func (m *managedFRPVisitor) validate(p server.FRPVisitorProfile, checkTime bool)
 		return errors.New("frp_visitor_invalid")
 	}
 	if checkTime {
+		if m.role == "relay" && !managedFRPRelayAddressLocal(p.RelayIP) {
+			return errors.New("frp_visitor_invalid")
+		}
 		files := visitorMaterial(p)
 		defer clearVisitorMaterial(files)
 		if validateFRPPeerMaterial(peer, files, time.Now()) != nil {
@@ -139,7 +225,7 @@ func (m *managedFRPVisitor) validate(p server.FRPVisitorProfile, checkTime bool)
 }
 
 func (m *managedFRPVisitor) read() (*server.FRPVisitorProfile, error) {
-	f, e := m.root.OpenFile(managedFRPVisitorFile, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, e := m.root.OpenFile(m.file, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if os.IsNotExist(e) {
 		return nil, nil
 	}
@@ -194,15 +280,22 @@ func (m *managedFRPVisitor) persist(p server.FRPVisitorProfile) error {
 	if e != nil {
 		return e
 	}
-	return m.root.Rename(name, managedFRPVisitorFile)
+	return m.root.Rename(name, m.file)
 }
 
 func (m *managedFRPVisitor) snapshot() server.FRPVisitorView {
 	v := server.FRPVisitorView{State: m.state, Revision: m.revision}
+	if m.role == "relay" {
+		v.BindAddresses = managedFRPRelayAddresses()
+		if len(v.BindAddresses) > 16 {
+			v.BindAddresses = v.BindAddresses[:16]
+		}
+	}
 	if m.profile != nil {
 		v.RelayIP = m.profile.RelayIP
 		v.RelayPort = m.profile.RelayPort
 		v.VisitorPort = m.profile.VisitorPort
+		v.TargetPort = m.profile.TargetPort
 	}
 	return v
 }
@@ -236,7 +329,7 @@ func (m *managedFRPVisitor) Change(cmd server.FRPVisitorCommand) (server.FRPVisi
 		m.profile = &cmd.Profile
 		m.state = "stopped"
 	case "clear":
-		if e := m.root.Remove(managedFRPVisitorFile); e != nil && !os.IsNotExist(e) {
+		if e := m.root.Remove(m.file); e != nil && !os.IsNotExist(e) {
 			return m.snapshot(), errors.New("frp_visitor_storage_failed")
 		}
 		m.profile = nil
@@ -248,11 +341,17 @@ func (m *managedFRPVisitor) Change(cmd server.FRPVisitorCommand) (server.FRPVisi
 		if e := m.validate(*m.profile, true); e != nil {
 			return m.snapshot(), e
 		}
-		probe, e := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(m.profile.VisitorPort))
-		if e != nil {
-			return m.snapshot(), errors.New("frp_visitor_port_in_use")
+		if m.role == "visitor" || m.role == "relay" {
+			bind := net.JoinHostPort("127.0.0.1", strconv.Itoa(m.profile.VisitorPort))
+			if m.role == "relay" {
+				bind = net.JoinHostPort(m.profile.RelayIP, strconv.Itoa(m.profile.RelayPort))
+			}
+			probe, e := net.Listen("tcp4", bind)
+			if e != nil {
+				return m.snapshot(), errors.New("frp_visitor_port_in_use")
+			}
+			probe.Close()
 		}
-		probe.Close()
 		if !trustedFRPVisitorBinary(m.binary, m.digest) {
 			return m.snapshot(), errors.New("frp_visitor_unavailable")
 		}
@@ -333,9 +432,15 @@ func (m *managedFRPVisitor) run(ctx context.Context, p server.FRPVisitorProfile,
 	files := visitorMaterial(p)
 	defer clearVisitorMaterial(files)
 	for n, raw := range files {
+		if m.role == "relay" && n == "visitor-secret" {
+			continue
+		}
 		if e = os.WriteFile(filepath.Join(dir, n), raw, 0600); e != nil {
 			return e
 		}
+	}
+	if m.role == "relay" {
+		return runFRPPeerWithRelayGrant(ctx, m.args(p, dir), w, m.binary, p.VisitorSecret)
 	}
 	return runFRPPeerInstalled(ctx, m.args(p, dir), w, m.binary)
 }

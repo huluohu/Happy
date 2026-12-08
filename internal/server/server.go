@@ -44,6 +44,8 @@ type Server struct {
 	nativeFRPStatus         func() core.NativeFRPLocalStatus
 	frpPeerStatus           func() core.FRPPeerStatus
 	frpVisitor              FRPVisitorManager
+	frpConnector            FRPVisitorManager
+	frpRelay                FRPVisitorManager
 	acmeControls            chan struct{}
 	acmeInstallations       map[string]*core.ACMEInstallation
 	terminalSockets         chan struct{}
@@ -161,7 +163,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fileServerProblem(w, 403, "origin_denied")
 		return
 	}
-	if r.URL.Path == frpVisitorPath {
+	if r.URL.Path == frpVisitorPath || r.URL.Path == frpConnectorPath || r.URL.Path == frpRelayPath {
 		s.serveFRPVisitor(w, r)
 		return
 	}

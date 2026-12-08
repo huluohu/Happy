@@ -7186,6 +7186,30 @@ onUnmounted(() => {
             :owner="state.ownerStamp ?? ''"
             :session="sessionStamp"
           />
+          <FRPVisitorPanel
+            role="connector"
+            v-if="
+              placeholder === 'frp' &&
+              authenticated &&
+              authMode === 'local-account' &&
+              state.canManageAccounts === true
+            "
+            :locale="prefs.locale"
+            :owner="state.ownerStamp ?? ''"
+            :session="sessionStamp"
+          />
+          <FRPVisitorPanel
+            role="relay"
+            v-if="
+              placeholder === 'frp' &&
+              authenticated &&
+              authMode === 'local-account' &&
+              state.canManageAccounts === true
+            "
+            :locale="prefs.locale"
+            :owner="state.ownerStamp ?? ''"
+            :session="sessionStamp"
+          />
           <SMBNativePanel
             v-if="
               placeholder === 'smb' &&

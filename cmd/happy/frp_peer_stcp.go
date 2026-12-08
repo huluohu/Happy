@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,7 +53,11 @@ localPort = %d
 // NewProxy is a fail-closed hook in official frps v0.72.0: a rejected or
 // unavailable hook result prevents registration. STCP must never inherit a
 // general TCP/UDP data listener just because a peer has valid mTLS and token.
-func openPrivateFRPAdmission(control int, xtcp bool) (addr, path string, stop func(), err error) {
+func openPrivateFRPAdmission(control int, xtcp bool) (string, string, func(), error) {
+	return openPinnedPrivateFRPAdmission(control, xtcp, "")
+}
+
+func openPinnedPrivateFRPAdmission(control int, xtcp bool, pinnedSecret string) (addr, path string, stop func(), err error) {
 	for i := 0; i < 4; i++ {
 		lis, e := net.Listen("tcp4", "127.0.0.1:0")
 		if e != nil {
@@ -63,7 +68,7 @@ func openPrivateFRPAdmission(control int, xtcp bool) (addr, path string, stop fu
 			continue
 		}
 		path = "/stcp-" + rand.Text()
-		srv := &http.Server{Handler: privateFRPAdmissionHandler(path, xtcp), ReadTimeout: 2 * time.Second,
+		srv := &http.Server{Handler: pinnedPrivateFRPAdmissionHandler(path, xtcp, pinnedSecret), ReadTimeout: 2 * time.Second,
 			ReadHeaderTimeout: time.Second, WriteTimeout: 2 * time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 4096}
 		done := make(chan struct{})
 		go func() { defer close(done); _ = srv.Serve(lis) }()
@@ -73,6 +78,10 @@ func openPrivateFRPAdmission(control int, xtcp bool) (addr, path string, stop fu
 }
 
 func privateFRPAdmissionHandler(path string, xtcp bool) http.HandlerFunc {
+	return pinnedPrivateFRPAdmissionHandler(path, xtcp, "")
+}
+
+func pinnedPrivateFRPAdmissionHandler(path string, xtcp bool, pinnedSecret string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != path || r.Header.Get("Content-Type") != "application/json" ||
 			r.URL.Query().Get("op") != "NewProxy" || r.URL.Query().Get("version") != "0.1.0" {
@@ -96,6 +105,7 @@ func privateFRPAdmissionHandler(path string, xtcp bool) http.HandlerFunc {
 		permitted := decoder.Decode(&data) == nil && decoder.Decode(&tail) == io.EOF &&
 			data.Version == "0.1.0" && data.Op == "NewProxy" && data.Content.Port == 0 &&
 			frpLocalDigest.MatchString(data.Content.Secret) &&
+			(pinnedSecret == "" || subtle.ConstantTimeCompare([]byte(data.Content.Secret), []byte(pinnedSecret)) == 1) &&
 			((data.Content.Type == "stcp" && data.Content.Name == frpSTCPProxyName) ||
 				(xtcp && data.Content.Type == "xtcp" && data.Content.Name == frpXTCPProxyName))
 		w.Header().Set("Content-Type", "application/json")

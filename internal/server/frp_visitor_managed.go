@@ -5,11 +5,14 @@ import (
 )
 
 const frpVisitorPath = "/api/frp-peer/visitor"
+const frpConnectorPath = "/api/frp-peer/connector"
+const frpRelayPath = "/api/frp-peer/relay"
 
 type FRPVisitorProfile struct {
 	RelayIP       string `json:"relayIP"`
 	RelayPort     int    `json:"relayPort"`
 	VisitorPort   int    `json:"visitorPort"`
+	TargetPort    int    `json:"targetPort,omitempty"`
 	CA            string `json:"ca"`
 	Certificate   string `json:"certificate"`
 	PrivateKey    string `json:"privateKey"`
@@ -25,11 +28,13 @@ type FRPVisitorCommand struct {
 }
 
 type FRPVisitorView struct {
-	State       string `json:"state"`
-	Revision    string `json:"revision"`
-	RelayIP     string `json:"relayIP,omitempty"`
-	RelayPort   int    `json:"relayPort,omitempty"`
-	VisitorPort int    `json:"visitorPort,omitempty"`
+	State         string   `json:"state"`
+	Revision      string   `json:"revision"`
+	RelayIP       string   `json:"relayIP,omitempty"`
+	RelayPort     int      `json:"relayPort,omitempty"`
+	VisitorPort   int      `json:"visitorPort,omitempty"`
+	TargetPort    int      `json:"targetPort,omitempty"`
+	BindAddresses []string `json:"bindAddresses,omitempty"`
 }
 
 type FRPVisitorManager interface {
@@ -43,7 +48,26 @@ func (s *Server) ConfigureFRPVisitor(manager FRPVisitorManager) {
 	}
 }
 
+func (s *Server) ConfigureFRPConnector(manager FRPVisitorManager) {
+	if s.requireTLS {
+		s.frpConnector = manager
+	}
+}
+
+func (s *Server) ConfigureFRPRelay(manager FRPVisitorManager) {
+	if s.requireTLS {
+		s.frpRelay = manager
+	}
+}
+
 func (s *Server) serveFRPVisitor(w http.ResponseWriter, r *http.Request) {
+	manager := s.frpVisitor
+	switch r.URL.Path {
+	case frpConnectorPath:
+		manager = s.frpConnector
+	case frpRelayPath:
+		manager = s.frpRelay
+	}
 	p, ok := s.webdavManagementPrincipal(r)
 	if !s.requireTLS || !ok || p.Role != "owner" || p.Scoped || s.gateway.CheckMCPGrantOwner(p) != nil {
 		fileServerProblem(w, 403, "frp_visitor_forbidden")
@@ -53,7 +77,7 @@ func (s *Server) serveFRPVisitor(w http.ResponseWriter, r *http.Request) {
 		fileServerProblem(w, 400, "frp_visitor_invalid")
 		return
 	}
-	if s.frpVisitor == nil {
+	if manager == nil {
 		fileServerProblem(w, 404, "frp_visitor_unavailable")
 		return
 	}
@@ -63,7 +87,7 @@ func (s *Server) serveFRPVisitor(w http.ResponseWriter, r *http.Request) {
 			fileServerProblem(w, 400, "frp_visitor_invalid")
 			return
 		}
-		fileServerJSON(w, 200, s.frpVisitor.View())
+		fileServerJSON(w, 200, manager.View())
 	case "POST":
 		var input FRPVisitorCommand
 		if !decodeFrontendTLS(w, r, &input) {
@@ -74,7 +98,7 @@ func (s *Server) serveFRPVisitor(w http.ResponseWriter, r *http.Request) {
 			fileServerProblem(w, 400, "frp_visitor_invalid")
 			return
 		}
-		out, e := s.frpVisitor.Change(input)
+		out, e := manager.Change(input)
 		if e != nil {
 			code := e.Error()
 			switch code {

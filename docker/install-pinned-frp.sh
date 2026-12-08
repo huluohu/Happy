@@ -17,8 +17,10 @@ trap 'rm -rf "$work"' EXIT
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 90 \
   "https://github.com/fatedier/frp/releases/download/v$version/$name.tar.gz" -o "$work/source.tar.gz"
 printf '%s  %s\n' "$sum" "$work/source.tar.gz" | sha256sum -c -
-tar -xzf "$work/source.tar.gz" -C "$work" "$name/frpc" "$name/LICENSE"
-install -m 0755 "$work/$name/frpc" "$dest/usr/local/libexec/happy/frpc"
-sha256sum "$work/$name/frpc" | cut -d ' ' -f 1 > "$dest/usr/local/libexec/happy/frpc.sha256"
-chmod 0644 "$dest/usr/local/libexec/happy/frpc.sha256"
+tar -xzf "$work/source.tar.gz" -C "$work" "$name/frpc" "$name/frps" "$name/LICENSE"
+for binary in frpc frps; do
+  install -m 0755 "$work/$name/$binary" "$dest/usr/local/libexec/happy/$binary"
+  sha256sum "$work/$name/$binary" | cut -d ' ' -f 1 > "$dest/usr/local/libexec/happy/$binary.sha256"
+  chmod 0644 "$dest/usr/local/libexec/happy/$binary.sha256"
+done
 install -m 0644 "$work/$name/LICENSE" "$dest/usr/share/doc/happy/licenses/frp-Apache-2.0.txt"

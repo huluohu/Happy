@@ -1,0 +1,78 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"net"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"happy.local/happy/internal/server"
+)
+
+func TestManagedFRPRelayAcceptsOnlyLocalPrivateBinding(t *testing.T) {
+	m, err := openManagedFRPRelay(context.Background(), t.TempDir(), "/root-owned/frps", strings.Repeat("a", 64), 16666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	p := server.FRPVisitorProfile{RelayIP: "127.0.0.1", RelayPort: 17441, Token: strings.Repeat("b", 64), VisitorSecret: strings.Repeat("c", 64)}
+	if err = m.validate(p, false); err != nil {
+		t.Fatalf("private loopback rejected: %v", err)
+	}
+	for _, bad := range []server.FRPVisitorProfile{
+		{RelayIP: "0.0.0.0", RelayPort: 17441, Token: p.Token, VisitorSecret: p.VisitorSecret},
+		{RelayIP: p.RelayIP, RelayPort: 16666, Token: p.Token, VisitorSecret: p.VisitorSecret},
+		{RelayIP: p.RelayIP, RelayPort: p.RelayPort, Token: p.Token, VisitorSecret: p.Token},
+	} {
+		if m.validate(bad, false) == nil {
+			t.Fatalf("unsafe binding or grant accepted: %s:%d", bad.RelayIP, bad.RelayPort)
+		}
+	}
+	assigned := privateFRPRelayAddresses([]net.Addr{
+		&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)},
+		&net.IPNet{IP: net.ParseIP("172.30.92.2"), Mask: net.CIDRMask(24, 32)},
+		&net.IPNet{IP: net.ParseIP("198.51.100.1"), Mask: net.CIDRMask(24, 32)},
+	})
+	if !slices.Equal(assigned, []string{"127.0.0.1", "172.30.92.2"}) {
+		t.Fatalf("listener addresses not limited to assigned private IPs: %v", assigned)
+	}
+
+	peer, err := parseFRPPeer(m.args(p, "/private"))
+	if err != nil || peer.role != "relay" || peer.mode != "stcp" || peer.target != 0 || peer.visitor != 0 {
+		t.Fatal("relay escaped role or mode")
+	}
+	if e := m.persist(p); e != nil {
+		t.Fatal(e)
+	}
+	other, e := openManagedFRPRelay(context.Background(), m.root.Name(), "/root-owned/frps", strings.Repeat("a", 64), 16666)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer other.Close()
+	if v := other.View(); v.State != "stopped" || v.RelayIP != p.RelayIP || v.RelayPort != p.RelayPort {
+		t.Fatal("relay profile failed stopped recovery")
+	}
+}
+
+func TestManagedFRPRelayPinsApprovedServiceKey(t *testing.T) {
+	pin := strings.Repeat("c", 64)
+	handler := pinnedPrivateFRPAdmissionHandler("/test", false, pin)
+	for _, test := range []struct {
+		key  string
+		want string
+	}{
+		{pin, `"reject":false`}, {strings.Repeat("d", 64), `"reject":true`},
+	} {
+		r := httptest.NewRequest("POST", "http://127.0.0.1/test?op=NewProxy&version=0.1.0", strings.NewReader(`{"version":"0.1.0","op":"NewProxy","content":{"proxy_name":"happy-peer-stcp","proxy_type":"stcp","remote_port":0,"sk":"`+test.key+`"}}`))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler(w, r)
+		if !strings.Contains(w.Body.String(), test.want) {
+			t.Fatalf("unexpected admission: %s", w.Body.String())
+		}
+	}
+}

@@ -203,12 +203,19 @@ func runFRPPeer(ctx context.Context, args []string, out io.Writer) error {
 }
 
 func runFRPPeerInstalled(ctx context.Context, args []string, out io.Writer, installed string) error {
+	return runFRPPeerWithRelayGrant(ctx, args, out, installed, "")
+}
+
+func runFRPPeerWithRelayGrant(ctx context.Context, args []string, out io.Writer, installed, pinnedSecret string) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("frp_peer_platform_unavailable")
 	}
 	peer, err := parseFRPPeer(args)
 	if err != nil {
 		return err
+	}
+	if pinnedSecret != "" && (installed == "" || peer.role != "relay" || peer.mode != "stcp" || !frpLocalDigest.MatchString(pinnedSecret)) {
+		return errFRPPeerMaterial
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -262,7 +269,7 @@ func runFRPPeerInstalled(ctx context.Context, args []string, out io.Writer, inst
 		var addr, path string
 		if peer.role == "relay" {
 			var closeGate func()
-			addr, path, closeGate, err = openPrivateFRPAdmission(peer.control, peer.mode == "xtcp-local")
+			addr, path, closeGate, err = openPinnedPrivateFRPAdmission(peer.control, peer.mode == "xtcp-local", pinnedSecret)
 			if err != nil {
 				return errors.New("frp_peer_stcp_admission_unavailable")
 			}

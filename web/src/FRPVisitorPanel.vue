@@ -3,7 +3,12 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { managementHeaders } from "./api";
 import type { Locale } from "./preferences";
 
-const props = defineProps<{ owner: string; session: string; locale: Locale }>();
+const props = defineProps<{
+  owner: string;
+  session: string;
+  locale: Locale;
+  role?: "connector" | "relay";
+}>();
 const copy: Record<Locale, readonly string[]> = {
   "zh-Hans": [
     "私有 FRP 访客",
@@ -168,8 +173,152 @@ const copy: Record<Locale, readonly string[]> = {
     "Ĉi tiu instalaĵo ne havas disponeblan FRP-rultempon.",
   ],
 };
-const t = computed(() => copy[props.locale]);
-const route = "frp-peer/visitor";
+const connectorCopy: Record<Locale, readonly string[]> = {
+  "zh-Hans": [
+    "私有 FRP 连接端",
+    "连接端只把这个本机服务接到私有中继，不会开放新监听端口。",
+    "本机目标端口",
+    "连接端证书",
+    "连接端私钥",
+    "访问授权密钥",
+    "启动连接端",
+  ],
+  "zh-Hant": [
+    "私有 FRP 連接端",
+    "連接端只把這個本機服務接到私有中繼，不會開放新監聽埠。",
+    "本機目標埠",
+    "連接端憑證",
+    "連接端私鑰",
+    "存取授權金鑰",
+    "啟動連接端",
+  ],
+  "lzh-Hant": [
+    "私用 FRP 接端",
+    "接端惟接此本機之用於私中繼，不別啟聽埠。",
+    "本機所往之埠",
+    "接端之憑",
+    "接端私鑰",
+    "往許之密",
+    "啟接端",
+  ],
+  en: [
+    "Private FRP connector",
+    "The connector exposes only this local service through the private relay without opening a new listener.",
+    "Local target port",
+    "Connector certificate",
+    "Connector private key",
+    "Visitor access secret",
+    "Start connector",
+  ],
+  fr: [
+    "Connecteur FRP privé",
+    "Le connecteur expose uniquement ce service local via le relais privé, sans ouvrir de nouveau port d’écoute.",
+    "Port cible local",
+    "Certificat du connecteur",
+    "Clé privée du connecteur",
+    "Secret d’accès du visiteur",
+    "Démarrer le connecteur",
+  ],
+  eo: [
+    "Privata FRP-konektilo",
+    "La konektilo disponigas nur ĉi tiun lokan servon per la privata relajso sen malfermi novan aŭskultan pordon.",
+    "Loka cela pordo",
+    "Atestilo de konektilo",
+    "Privata ŝlosilo de konektilo",
+    "Alira sekreto de vizitanto",
+    "Startigi konektilon",
+  ],
+};
+const relayCopy: Record<Locale, readonly string[]> = {
+  "zh-Hans": [
+    "私有 FRP 中继",
+    "中继只监听选定的私网地址，只接纳持有指定服务密钥的私有 STCP 服务。不新增宿主机端口映射。",
+    "本机私网监听 IP",
+    "监听端口",
+    "中继证书",
+    "中继私钥",
+    "允许的服务密钥",
+    "启动中继",
+  ],
+  "zh-Hant": [
+    "私有 FRP 中繼",
+    "中繼只監聽選定的私網位址，只允許持有指定服務金鑰的私有 STCP 服務。不新增主機連接埠映射。",
+    "本機私網監聽 IP",
+    "監聽連接埠",
+    "中繼憑證",
+    "中繼私鑰",
+    "允許的服務金鑰",
+    "啟動中繼",
+  ],
+  "lzh-Hant": [
+    "私用 FRP 中繼",
+    "惟聽所擇私址，許有指定之密的 STCP 服務。宿主不別增埠。",
+    "本機私聽之址",
+    "聽埠",
+    "中繼之憑",
+    "中繼私鑰",
+    "所許服務之密",
+    "啟中繼",
+  ],
+  en: [
+    "Private FRP relay",
+    "The relay listens only on the selected private address and admits only the private STCP service with the approved key. No host port is published.",
+    "Local private listen IP",
+    "Listen port",
+    "Relay certificate",
+    "Relay private key",
+    "Approved service key",
+    "Start relay",
+  ],
+  fr: [
+    "Relais FRP privé",
+    "Le relais écoute uniquement sur l’adresse privée choisie et n’admet que le service STCP privé muni de la clé approuvée. Aucun port hôte n’est publié.",
+    "IP privée d’écoute locale",
+    "Port d’écoute",
+    "Certificat du relais",
+    "Clé privée du relais",
+    "Clé de service approuvée",
+    "Démarrer le relais",
+  ],
+  eo: [
+    "Privata FRP-relajso",
+    "La relajso aŭskultas nur ĉe la elektita privata adreso kaj akceptas nur la privatan STCP-servon kun la aprobita ŝlosilo. Neniu gastiga pordo publikiĝas.",
+    "Loka privata aŭskulta IP",
+    "Aŭskulta pordo",
+    "Atestilo de relajso",
+    "Privata ŝlosilo de relajso",
+    "Aprobita serva ŝlosilo",
+    "Startigi relajson",
+  ],
+};
+const isConnector = computed(() => props.role === "connector");
+const isRelay = computed(() => props.role === "relay");
+const prefix = computed(() =>
+  isRelay.value
+    ? "frp-relay"
+    : isConnector.value
+      ? "frp-connector"
+      : "frp-managed",
+);
+const t = computed(() => {
+  const base = [...copy[props.locale]];
+  if (isConnector.value)
+    [0, 1, 4, 6, 7, 9, 11].forEach((slot, i) => {
+      base[slot] = connectorCopy[props.locale][i];
+    });
+  if (isRelay.value)
+    [0, 1, 2, 3, 6, 7, 9, 11].forEach((slot, i) => {
+      base[slot] = relayCopy[props.locale][i];
+    });
+  return base;
+});
+const route = computed(() =>
+  isRelay.value
+    ? "frp-peer/relay"
+    : isConnector.value
+      ? "frp-peer/connector"
+      : "frp-peer/visitor",
+);
 const states = [
   "unconfigured",
   "stopped",
@@ -186,6 +335,8 @@ type View = {
   relayIP?: string;
   relayPort?: number;
   visitorPort?: number;
+  targetPort?: number;
+  bindAddresses?: string[];
 };
 type Action = "start" | "stop" | "clear";
 const view = ref<View>();
@@ -195,7 +346,7 @@ const busy = ref(false);
 const pending = ref<Action>();
 const relayIP = ref(""),
   relayPort = ref(17441),
-  visitorPort = ref(17444);
+  visitorPort = ref(isConnector.value ? 17443 : 17444);
 const ca = ref(""),
   certificate = ref(""),
   privateKey = ref(""),
@@ -235,14 +386,14 @@ function reset() {
 }
 async function request(operation: AbortController, command?: object) {
   const ongoing = ++sequence;
-  const headers = managementHeaders(route);
+  const headers = managementHeaders(route.value);
   if (
     !/^[a-f0-9]{64}$/.test(props.owner) ||
     props.session !== headers["X-Happy-Session"]
   )
     throw Error("unauthorized");
   const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(7000)]);
-  const res = await fetch("/api/" + route, {
+  const res = await fetch("/api/" + route.value, {
     credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
@@ -291,7 +442,7 @@ async function refresh(operation: AbortController) {
   }
 }
 watch(
-  () => [props.owner, props.session],
+  () => [props.owner, props.session, props.role],
   () => {
     reset();
     if (!props.owner || !props.session) return;
@@ -305,7 +456,9 @@ onUnmounted(reset);
 function edit() {
   relayIP.value = view.value?.relayIP ?? "";
   relayPort.value = view.value?.relayPort ?? 17441;
-  visitorPort.value = view.value?.visitorPort ?? 17444;
+  visitorPort.value = isConnector.value
+    ? (view.value?.targetPort ?? 17443)
+    : (view.value?.visitorPort ?? 17444);
   resetSecrets();
   pending.value = undefined;
   editing.value = true;
@@ -333,7 +486,11 @@ async function change(action: Action | "save") {
           profile: {
             relayIP: relayIP.value.trim(),
             relayPort: relayPort.value,
-            visitorPort: visitorPort.value,
+            ...(isRelay.value
+              ? {}
+              : isConnector.value
+                ? { targetPort: visitorPort.value }
+                : { visitorPort: visitorPort.value }),
             ca: ca.value,
             certificate: certificate.value,
             privateKey: privateKey.value,
@@ -368,36 +525,48 @@ async function change(action: Action | "save") {
 
 <template>
   <section
-    id="frp-managed-visitor"
+    :id="prefix + '-visitor'"
     class="surface"
-    aria-labelledby="frp-managed-title"
+    :aria-labelledby="prefix + '-title'"
   >
-    <h2 id="frp-managed-title">{{ t[0] }}</h2>
+    <h2 :id="prefix + '-title'">{{ t[0] }}</h2>
     <p>{{ t[1] }}</p>
     <p v-if="unavailable" role="status">{{ t[24] }}</p>
     <p v-if="failed" role="alert">{{ t[23] }}</p>
     <template v-if="view">
-      <p id="frp-managed-state" role="status" :data-state="view.state">
+      <p :id="prefix + '-state'" role="status" :data-state="view.state">
         {{ t[16 + states.indexOf(view.state)] }}
       </p>
       <p v-if="view.relayIP">
-        <code>{{ view.relayIP }}:{{ view.relayPort }}</code> ·
-        <code>127.0.0.1:{{ view.visitorPort }}</code>
+        <code>{{ view.relayIP }}:{{ view.relayPort }}</code>
+        <code v-if="!isRelay">
+          · 127.0.0.1:{{
+            isConnector ? view.targetPort : view.visitorPort
+          }}</code
+        >
       </p>
       <form v-if="showForm && !active" @submit.prevent="change('save')">
         <label
           >{{ t[2] }}
           <input
-            id="frp-managed-relay"
+            :id="prefix + '-relay'"
+            :list="isRelay ? prefix + '-addresses' : undefined"
             v-model="relayIP"
             maxlength="15"
             required
             @input="invalidate"
         /></label>
+        <datalist v-if="isRelay" :id="prefix + '-addresses'">
+          <option
+            v-for="address in view.bindAddresses"
+            :key="address"
+            :value="address"
+          />
+        </datalist>
         <label
           >{{ t[3] }}
           <input
-            id="frp-managed-relay-port"
+            :id="prefix + '-relay-port'"
             v-model.number="relayPort"
             type="number"
             min="1024"
@@ -405,10 +574,10 @@ async function change(action: Action | "save") {
             required
             @input="invalidate"
         /></label>
-        <label
+        <label v-if="!isRelay"
           >{{ t[4] }}
           <input
-            id="frp-managed-local-port"
+            :id="prefix + '-local-port'"
             v-model.number="visitorPort"
             type="number"
             min="1024"
@@ -419,7 +588,7 @@ async function change(action: Action | "save") {
         <label
           >{{ t[5] }}
           <textarea
-            id="frp-managed-ca"
+            :id="prefix + '-ca'"
             v-model="ca"
             maxlength="16384"
             required
@@ -430,7 +599,7 @@ async function change(action: Action | "save") {
         <label
           >{{ t[6] }}
           <textarea
-            id="frp-managed-cert"
+            :id="prefix + '-cert'"
             v-model="certificate"
             maxlength="16384"
             required
@@ -441,7 +610,7 @@ async function change(action: Action | "save") {
         <label
           >{{ t[7] }}
           <textarea
-            id="frp-managed-key"
+            :id="prefix + '-key'"
             v-model="privateKey"
             maxlength="16384"
             required
@@ -453,7 +622,7 @@ async function change(action: Action | "save") {
         <label
           >{{ t[8] }}
           <input
-            id="frp-managed-token"
+            :id="prefix + '-token'"
             v-model="token"
             type="password"
             maxlength="64"
@@ -465,7 +634,7 @@ async function change(action: Action | "save") {
         <label
           >{{ t[9] }}
           <input
-            id="frp-managed-secret"
+            :id="prefix + '-secret'"
             v-model="visitorSecret"
             type="password"
             maxlength="64"
@@ -475,11 +644,11 @@ async function change(action: Action | "save") {
             @input="invalidate"
         /></label>
         <label
-          ><input id="frp-managed-review" v-model="approved" type="checkbox" />
+          ><input :id="prefix + '-review'" v-model="approved" type="checkbox" />
           {{ t[14] }}</label
         >
         <button
-          id="frp-managed-save"
+          :id="prefix + '-save'"
           type="submit"
           :disabled="busy || !approved"
         >
@@ -499,7 +668,7 @@ async function change(action: Action | "save") {
       <div v-else-if="pending">
         <p>{{ t[pending === "start" ? 11 : pending === "stop" ? 12 : 13] }}?</p>
         <button
-          id="frp-managed-confirm"
+          :id="prefix + '-confirm'"
           type="button"
           :disabled="busy"
           @click="change(pending)"
@@ -513,7 +682,7 @@ async function change(action: Action | "save") {
       <div v-else-if="view.state !== 'unconfigured'">
         <button
           v-if="active"
-          id="frp-managed-stop"
+          :id="prefix + '-stop'"
           type="button"
           :disabled="busy || view.state === 'stopping'"
           @click="pending = 'stop'"
@@ -522,7 +691,7 @@ async function change(action: Action | "save") {
         </button>
         <template v-else>
           <button
-            id="frp-managed-start"
+            :id="prefix + '-start'"
             type="button"
             :disabled="busy"
             @click="pending = 'start'"
@@ -530,7 +699,7 @@ async function change(action: Action | "save") {
             {{ t[11] }}
           </button>
           <button
-            id="frp-managed-edit"
+            :id="prefix + '-edit'"
             type="button"
             :disabled="busy"
             @click="edit"
@@ -538,7 +707,7 @@ async function change(action: Action | "save") {
             {{ t[10] }}
           </button>
           <button
-            id="frp-managed-clear"
+            :id="prefix + '-clear'"
             type="button"
             :disabled="busy"
             @click="pending = 'clear'"
