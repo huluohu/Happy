@@ -73,9 +73,16 @@ func pairedWebsiteLeafOK(m *ManagementTLS, roots *x509.CertPool, apex, child str
 	if e != nil || sha256.Sum256(raw) != m.last {
 		return false
 	}
+	return verifyPairedWebsiteLeaf(raw, m.leaf, roots, apex, child)
+}
+
+func verifyPairedWebsiteLeaf(raw []byte, leaf [32]byte, roots *x509.CertPool, apex, child string) bool {
+	if roots == nil {
+		return false
+	}
 	_, key, chain, e := managementTLSMaterial(raw, apex)
 	defer clear(key)
-	if e != nil || sha256.Sum256(chain[0].Raw) != m.leaf {
+	if e != nil || sha256.Sum256(chain[0].Raw) != leaf {
 		return false
 	}
 	names := slices.Clone(chain[0].DNSNames)

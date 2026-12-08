@@ -138,14 +138,25 @@ func dns01Key(text string) (crypto.Signer, error) {
 	return k, nil
 }
 
+func (p ownedDNS01Profile) issuerProfile() acmeissuer.OwnedDNS01Profile {
+	return acmeissuer.OwnedDNS01Profile{Name: p.Name, Pair: p.Version == 2, Alias: p.Alias, Zone: p.Zone,
+		Address: p.DNSAddress, TSIGName: p.TSIGName, TSIGSecret: p.TSIGSecret}
+}
+
 func ownedDNS01IssuerOptions(p ownedDNS01Profile) (acmeissuer.Options, crypto.Signer, error) {
-	cap, e := acmeissuer.NewOwnedDNS01(acmeissuer.OwnedDNS01Profile{
-		Name: p.Name, Pair: p.Version == 2, Alias: p.Alias, Zone: p.Zone, Address: p.DNSAddress, TSIGName: p.TSIGName, TSIGSecret: p.TSIGSecret})
+	cap, err := acmeissuer.NewOwnedDNS01(p.issuerProfile())
+	if err != nil {
+		return acmeissuer.Options{}, nil, fail("dns01_profile_invalid")
+	}
+	return ownedDNS01Options(p, cap)
+}
+
+func ownedDNS01Options(p ownedDNS01Profile, cap *acmeissuer.OwnedDNS01) (acmeissuer.Options, crypto.Signer, error) {
 	tr, te := dns01Roots(p.TransportRootPEM, false)
 	ir, ie := dns01Roots(p.IssuerRootPEM, true)
 	account, ae := dns01Key(p.AccountKeyPEM)
 	leaf, le := dns01Key(p.LeafKeyPEM)
-	if e != nil || te != nil || ie != nil || ae != nil || le != nil {
+	if cap == nil || te != nil || ie != nil || ae != nil || le != nil {
 		return acmeissuer.Options{}, nil, fail("dns01_profile_invalid")
 	}
 	return acmeissuer.Options{DNS01: cap, AccountKey: account, DirectoryURL: p.Directory, Address: p.CAAddress,

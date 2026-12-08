@@ -1220,6 +1220,11 @@ func run() error {
 	httpServer := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	ctx, stop := signal.NotifyContext(aiStartupContext, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if containerTLSReceiver && admission != nil && managementTLS != nil && g.AuthenticationMode() == "local-account" {
+		if network, ok := core.PrivateNetworkPrefix(*managementNetwork); ok {
+			g.ConfigureComposePairRenewal(ctx, path, network)
+		}
+	}
 	if *frontendACME != "" {
 		if g.AuthenticationMode() != "local-account" || !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
 			return fmt.Errorf("frontend_acme_native_required")

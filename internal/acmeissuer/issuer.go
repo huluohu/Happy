@@ -174,13 +174,21 @@ func publicKey(k crypto.Signer) ([]byte, error) {
 	return x509.MarshalPKIXPublicKey(p)
 }
 func New(o Options) (*Controller, error) {
+	return newController(o, false)
+}
+
+func newController(o Options, ownedDNSRenewal bool) (*Controller, error) {
+	private := o.DNS01 != nil && o.DNS01.private != nil
+	if private && (!ownedDNSRenewal || !o.DNS01.admitsPrivateIssuer(o.DirectoryURL, o.Address)) {
+		return nil, ErrDenied
+	}
 	if o.EffectGate != nil && (nilEffectValue(o.EffectGate) || o.DNS01 != nil) || o.DNS01 != nil && o.DNS01.Binding() == "" {
 		return nil, ErrDenied
 	}
 	u, e := url.Parse(o.DirectoryURL)
 	host, port, ae := net.SplitHostPort(o.Address)
 	ip := net.ParseIP(host)
-	if e != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" || !strings.HasSuffix(u.Path, "/directory") || strings.Contains(u.Path, "..") || strings.Contains(u.Path, "//") || u.Port() == "" || ae != nil || ip == nil || !ip.IsLoopback() || port != u.Port() || o.TransportRoots == nil || o.IssuerRoots == nil || o.Authority == nil || o.Journal == nil || o.Broker == nil || o.Timeout <= 0 || o.Timeout > 30*time.Second || o.MaxRequests < 8 || o.MaxRequests > 64 {
+	if e != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" || !strings.HasSuffix(u.Path, "/directory") || strings.Contains(u.Path, "..") || strings.Contains(u.Path, "//") || u.Port() == "" || ae != nil || ip == nil || (!private && !ip.IsLoopback()) || port != u.Port() || o.TransportRoots == nil || o.IssuerRoots == nil || o.Authority == nil || o.Journal == nil || o.Broker == nil || o.Timeout <= 0 || o.Timeout > 30*time.Second || o.MaxRequests < 8 || o.MaxRequests > 64 {
 		return nil, ErrDenied
 	}
 	accountSPKI, keyErr := publicKey(o.AccountKey)

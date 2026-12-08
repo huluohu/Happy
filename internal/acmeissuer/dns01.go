@@ -36,6 +36,7 @@ func (p OwnedDNS01Profile) MarshalJSON() ([]byte, error) { return json.Marshal(p
 type OwnedDNS01 struct {
 	name, owner, alias, zone, address, keyName, secret, binding string
 	pair                                                        bool
+	private                                                     *ownedPrivateDNS01Scope
 }
 
 func ownedTestName(n string) bool {
@@ -43,6 +44,10 @@ func ownedTestName(n string) bool {
 }
 
 func NewOwnedDNS01(p OwnedDNS01Profile) (*OwnedDNS01, error) {
+	return newOwnedDNS01(p, nil)
+}
+
+func newOwnedDNS01(p OwnedDNS01Profile, scope *ownedPrivateDNS01Scope) (*OwnedDNS01, error) {
 	base := strings.TrimPrefix(p.Name, "*.")
 	address, err := netip.ParseAddrPort(p.Address)
 	secret, keyErr := base64.StdEncoding.Strict().DecodeString(p.TSIGSecret)
@@ -51,7 +56,7 @@ func NewOwnedDNS01(p OwnedDNS01Profile) (*OwnedDNS01, error) {
 		!ownedTestName(strings.TrimPrefix(p.Alias, "_acme-challenge.")) ||
 		!strings.HasSuffix(p.Alias, "."+p.Zone) || p.Alias == "_acme-challenge."+base || !ownedTestName(p.TSIGName) ||
 		err != nil || address.String() != p.Address || address.Port() < 1024 ||
-		(address.Addr() != netip.MustParseAddr("127.0.0.1") && address.Addr() != netip.IPv6Loopback()) ||
+		(scope == nil && address.Addr() != netip.MustParseAddr("127.0.0.1") && address.Addr() != netip.IPv6Loopback()) ||
 		keyErr != nil || len(secret) < 32 || len(secret) > 64 || base64.StdEncoding.EncodeToString(secret) != p.TSIGSecret {
 		return nil, ErrDenied
 	}
@@ -59,12 +64,15 @@ func NewOwnedDNS01(p OwnedDNS01Profile) (*OwnedDNS01, error) {
 	if p.Pair {
 		components = append(components, "apex+wildcard")
 	}
+	if scope != nil {
+		components = append(components, "private-renewal-v1", scope.directory, scope.ca, scope.network.String(), scope.management.String())
+	}
 	identity, _ := json.Marshal(components)
 	sum := sha256.Sum256(identity)
 	clear(identity)
 	return &OwnedDNS01{name: p.Name, owner: dns.Fqdn("_acme-challenge." + base), alias: dns.Fqdn(p.Alias),
 		zone: dns.Fqdn(p.Zone), address: p.Address, keyName: dns.Fqdn(p.TSIGName),
-		secret: p.TSIGSecret, binding: hex.EncodeToString(sum[:]), pair: p.Pair}, nil
+		secret: p.TSIGSecret, binding: hex.EncodeToString(sum[:]), pair: p.Pair, private: scope}, nil
 }
 
 func (d *OwnedDNS01) String() string               { return "[private owned DNS-01 capability]" }

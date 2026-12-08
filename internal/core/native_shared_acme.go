@@ -54,6 +54,7 @@ type nativeSharedTLS struct {
 	pairMappingInfo     os.FileInfo
 	pairHandoff         *enrolledRenewalHandoff
 	control             *frontendRenewalControl
+	privateIssuer       *privateDNS01RenewalScope
 }
 
 func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte, error) {
@@ -464,7 +465,7 @@ func (n *nativeSharedTLS) loadPair(ctx context.Context, v nativeSharedACMESite, 
 		return bad
 	}
 	origin := "https://" + net.JoinHostPort(n.pairApex, port)
-	a, err := PinOwnedDNS01Renewal(v.DNS01, origin, v.TLSInput)
+	a, err := pinOwnedDNS01Renewal(v.DNS01, origin, v.TLSInput, n.privateIssuer)
 	if err != nil {
 		return bad
 	}

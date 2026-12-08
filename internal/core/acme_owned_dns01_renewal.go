@@ -3,12 +3,14 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -52,6 +54,7 @@ type OwnedDNS01Renewal struct {
 	journal         *ownedDNS01Journal
 	first           *ownedDNS01Journal
 	rolling         bool
+	privatePeer     bool
 	finished        bool
 	live            func() bool
 	siteAuthority   func() bool
@@ -110,7 +113,26 @@ func (a *OwnedDNS01Renewal) Check(ctx context.Context, i acmeissuer.Intent) erro
 // PinOwnedDNS01Renewal enrolls only the exact loaded profile, existing
 // account, management hostname and predecessor in a single private plan.
 // Version 2 explicitly opts into one subsequent generation.
-func PinOwnedDNS01Renewal(path, origin, input string) (_ *OwnedDNS01Renewal, err error) {
+func PinOwnedDNS01Renewal(path, origin, input string) (*OwnedDNS01Renewal, error) {
+	return pinOwnedDNS01Renewal(path, origin, input, nil)
+}
+
+type privateDNS01RenewalScope struct {
+	network, management netip.Prefix
+}
+
+func (scope *privateDNS01RenewalScope) options(p ownedDNS01Profile) (acmeissuer.Options, crypto.Signer, error) {
+	if scope == nil {
+		return ownedDNS01IssuerOptions(p)
+	}
+	cap, e := acmeissuer.NewPrivatePairedDNS01(p.issuerProfile(), p.Directory, p.CAAddress, scope.network, scope.management)
+	if e != nil {
+		return acmeissuer.Options{}, nil, fail("dns01_profile_invalid")
+	}
+	return ownedDNS01Options(p, cap)
+}
+
+func pinOwnedDNS01Renewal(path, origin, input string, scope *privateDNS01RenewalScope) (_ *OwnedDNS01Renewal, err error) {
 	bad := fail("dns01_renewal_plan_invalid")
 	if runtime.GOOS != "linux" || !filepath.IsAbs(path) || filepath.Clean(path) != path ||
 		!filepath.IsAbs(input) || filepath.Clean(input) != input || path == input {
@@ -149,12 +171,12 @@ func PinOwnedDNS01Renewal(path, origin, input string) (_ *OwnedDNS01Renewal, err
 		plan.ProfileSHA256 != hex.EncodeToString(profilePin.hash[:]) {
 		return nil, bad
 	}
-	options, leaf, e := ownedDNS01IssuerOptions(p)
+	options, leaf, e := scope.options(p)
 	if e != nil {
 		return nil, bad
 	}
 	id := "dns01-renewal-" + hex.EncodeToString(planPin.hash[:])
-	a := &OwnedDNS01Renewal{root: root, dir: dir, dirInfo: info, plan: planPin, profile: profilePin, origin: origin, input: input, dnsAddress: p.DNSAddress, rolling: plan.Version == 2}
+	a := &OwnedDNS01Renewal{root: root, dir: dir, dirInfo: info, plan: planPin, profile: profilePin, origin: origin, input: input, dnsAddress: p.DNSAddress, rolling: plan.Version == 2, privatePeer: scope != nil}
 	a.options = options
 	a.options.Authority = a
 	a.request = acmeissuer.Request{ID: id, Binding: acmeissuer.Binding{Owner: "local-owner", Session: id, Revision: 1}, Names: options.DNS01.Names(), LeafKey: leaf, PreviousFingerprint: plan.CurrentFingerprint}
@@ -214,11 +236,7 @@ func (a *OwnedDNS01Renewal) restore(ctx context.Context, historical bool) (acmei
 		}
 		a.journal = j
 	}
-	restore := acmeissuer.RestoreOwnedDNS01Renewal
-	if historical {
-		restore = acmeissuer.RestoreArchivedOwnedDNS01Renewal
-	}
-	proof, err := restore(ctx, j, a, a.intent, a.options.IssuerRoots)
+	proof, err := a.restoreProof(ctx, j, historical)
 	if err != nil {
 		return acmeissuer.Result{}, err
 	}
@@ -227,6 +245,16 @@ func (a *OwnedDNS01Renewal) restore(ctx context.Context, historical bool) (acmei
 		return acmeissuer.Result{}, acmeissuer.ErrUnknown
 	}
 	return result, nil
+}
+
+func (a *OwnedDNS01Renewal) restoreProof(ctx context.Context, j *ownedDNS01Journal, historical bool) (acmeissuer.VerifiedRenewal, error) {
+	if a.privatePeer {
+		return a.options.DNS01.RestorePrivateRenewal(ctx, j, a, a.intent, a.options.IssuerRoots, historical)
+	}
+	if historical {
+		return acmeissuer.RestoreArchivedOwnedDNS01Renewal(ctx, j, a, a.intent, a.options.IssuerRoots)
+	}
+	return acmeissuer.RestoreOwnedDNS01Renewal(ctx, j, a, a.intent, a.options.IssuerRoots)
 }
 
 func (a *OwnedDNS01Renewal) recordCount() int { return 2 + 4*len(a.intent.Names) }
@@ -351,7 +379,7 @@ func (a *OwnedDNS01Renewal) runGeneration(ctx context.Context, m *ManagementTLS)
 			return false, acmeissuer.ErrUnknown
 		}
 		a.journal = j
-		proof, e := acmeissuer.RestoreOwnedDNS01Renewal(ctx, j, a, a.intent, a.options.IssuerRoots)
+		proof, e := a.restoreProof(ctx, j, false)
 		if e != nil {
 			return false, e
 		}

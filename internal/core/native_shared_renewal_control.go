@@ -339,12 +339,16 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 	// A durable, revisioned owner decision is saved before acknowledgement.
 	// Remote revocation never changes whether this Happy renews its own leaf.
 	next := g.state
+	// One certificate group can cover both sites while the TLS settings
+	// remain at schema 4. This new decision must be restart-readable.
+	next.Schema = max(next.Schema, 5)
 	next.FrontendPairRenewal = &frontendPairRenewalDisk{Binding: d.Binding, Revision: *d.Revision + 1, Enabled: enable, HandoffRevoked: revoked}
 	if e := g.writer.Save(next); e != nil {
 		n.pausePairWorkerLocked()
 		n.control.uncertain = true
 		return nil, fail("outcome_unknown")
 	}
+	g.state.Schema = next.Schema
 	g.state.FrontendPairRenewal = next.FrontendPairRenewal
 	if enable && !revoke {
 		n.updatePairWorkerLocked()

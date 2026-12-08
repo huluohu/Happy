@@ -35,7 +35,7 @@ func encodeRenewalChain(chain [][]byte) (string, error) {
 	return string(b), nil
 }
 
-func verifyRenewalRestoreIntent(i Intent) bool {
+func verifyRenewalRestoreIntent(i Intent, capability *OwnedDNS01) bool {
 	d, e := url.Parse(i.DirectoryURL)
 	host, port, ae := net.SplitHostPort(i.Address)
 	ip := net.ParseIP(host)
@@ -45,7 +45,8 @@ func verifyRenewalRestoreIntent(i Intent) bool {
 		(namesValid(i.Names) || i.DNS01Binding != "" && validOwnedDNS01Pair(i.Names)) && recoveryDigest(i.PreviousFingerprint) && recoveryDigest(i.AccountSPKI) &&
 		recoveryDigest(i.LeafSPKI) && i.AccountSPKI != i.LeafSPKI &&
 		e == nil && d.Scheme == "https" && d.Port() != "" && strings.HasSuffix(d.Path, "/directory") &&
-		ae == nil && ip != nil && ip.IsLoopback() && port == d.Port() &&
+		ae == nil && ip != nil && (ip.IsLoopback() && (capability == nil || capability.private == nil) ||
+		capability.admitsPrivateIssuer(i.DirectoryURL, i.Address) && capability.Binding() == i.DNS01Binding && capability.accepts(i.Names)) && port == d.Port() &&
 		recoveryURL(RecoveryOrigin{Intent: i}, i.DirectoryURL)
 }
 
@@ -60,7 +61,7 @@ func RestoreVerifiedRenewal(ctx context.Context, journal RenewalRecordReader, au
 	if expected.DNS01Binding != "" || expected.DNS01AccountURL != "" || expected.DNS01PreviousOrderURL != "" {
 		return VerifiedRenewal{}, ErrDenied
 	}
-	return restoreVerifiedRenewal(ctx, journal, authority, expected, enrolledRoots, false)
+	return restoreVerifiedRenewal(ctx, journal, authority, expected, enrolledRoots, false, nil)
 }
 
 // RestoreArchivedRenewal links an already authenticated terminal order to a
@@ -69,12 +70,12 @@ func RestoreArchivedRenewal(ctx context.Context, journal RenewalRecordReader, au
 	if expected.DNS01Binding != "" || expected.DNS01AccountURL != "" || expected.DNS01PreviousOrderURL != "" {
 		return VerifiedRenewal{}, ErrDenied
 	}
-	return restoreVerifiedRenewal(ctx, journal, authority, expected, enrolledRoots, true)
+	return restoreVerifiedRenewal(ctx, journal, authority, expected, enrolledRoots, true, nil)
 }
 
-func restoreVerifiedRenewal(ctx context.Context, journal RenewalRecordReader, authority Authority, expected Intent, enrolledRoots *x509.CertPool, archived bool) (VerifiedRenewal, error) {
+func restoreVerifiedRenewal(ctx context.Context, journal RenewalRecordReader, authority Authority, expected Intent, enrolledRoots *x509.CertPool, archived bool, capability *OwnedDNS01) (VerifiedRenewal, error) {
 	if ctx == nil || ctx.Err() != nil || nilEffectValue(journal) || nilEffectValue(authority) ||
-		enrolledRoots == nil || !verifyRenewalRestoreIntent(expected) {
+		enrolledRoots == nil || !verifyRenewalRestoreIntent(expected, capability) {
 		return VerifiedRenewal{}, ErrDenied
 	}
 	expected.Names = append([]string(nil), expected.Names...)

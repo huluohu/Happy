@@ -43,7 +43,12 @@ type wireDNSFixture struct {
 
 func newWireDNSFixture(t *testing.T, name string) *wireDNSFixture {
 	t.Helper()
-	listener, e := net.Listen("tcp", "127.0.0.1:0")
+	return newWireDNSFixtureAt(t, name, "127.0.0.1:0")
+}
+
+func newWireDNSFixtureAt(t *testing.T, name, bind string) *wireDNSFixture {
+	t.Helper()
+	listener, e := net.Listen("tcp", bind)
 	if e != nil {
 		t.Fatal(e)
 	}

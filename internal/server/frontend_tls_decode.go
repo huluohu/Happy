@@ -23,6 +23,8 @@ func decodeFrontendTLS(w http.ResponseWriter, r *http.Request, out any) bool {
 	limit := int64(64 << 10)
 	if r.URL.Path == "/api/http/tls/material" {
 		limit = 16 << 10
+	} else if r.URL.Path == "/api/http/tls/compose-pair-setup" {
+		limit = 96 << 10
 	}
 	raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if e != nil {

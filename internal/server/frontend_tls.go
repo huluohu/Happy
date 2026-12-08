@@ -6,6 +6,10 @@ import (
 )
 
 func (s *Server) frontendTLS(w http.ResponseWriter, r *http.Request, p core.Principal) {
+	if r.URL.Path == "/api/http/tls/compose-pair-setup" {
+		s.composePairRenewal(w, r, p)
+		return
+	}
 	if r.URL.Path == "/api/http/tls/managed-sender" {
 		s.frontendTLSManagedSender(w, r, p)
 		return
@@ -163,6 +167,38 @@ func (s *Server) frontendTLSManagedSender(w http.ResponseWriter, r *http.Request
 			return
 		}
 		out, e := s.gateway.ManageTLSSender(r.Context(), p, in)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, out)
+	default:
+		problem(w, 405, "method")
+	}
+}
+
+func (s *Server) composePairRenewal(w http.ResponseWriter, r *http.Request, p core.Principal) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.TLS == nil || r.Host != s.host || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" ||
+		r.Method == "POST" && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != s.origin) {
+		problem(w, 403, "origin_denied")
+		return
+	}
+	switch r.Method {
+	case "GET":
+		out, e := s.gateway.ReadComposePairRenewal(p)
+		if e != nil {
+			s.err(w, e)
+			return
+		}
+		write(w, 200, out)
+	case "POST":
+		var in core.ComposePairRenewalRequest
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		out, e := s.gateway.ManageComposePairRenewal(p, in)
+		in.Profile = ""
 		if e != nil {
 			s.err(w, e)
 			return

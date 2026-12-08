@@ -30,7 +30,7 @@ func NewOwnedDNS01Renewal(o Options, r Request, previous [][]byte, accountURL, p
 	if now.Before(time.Unix(leaf.NotAfter.Unix()-(leaf.NotAfter.Unix()-leaf.NotBefore.Unix())/3, 0)) {
 		return nil, ErrRenewalNotDue
 	}
-	c, err := New(o)
+	c, err := newController(o, true)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func OwnedDNS01RenewalIntent(o Options, r Request, accountURL, previousOrder str
 		DirectoryURL: o.DirectoryURL, Address: o.Address, AccountSPKI: hex.EncodeToString(ah[:]),
 		LeafSPKI: hex.EncodeToString(lh[:]), PreviousFingerprint: r.PreviousFingerprint,
 		DNS01Binding: o.DNS01.Binding(), DNS01AccountURL: accountURL, DNS01PreviousOrderURL: previousOrder}
-	if !verifyRenewalRestoreIntent(i) || !validOwnedDNS01Account(i.DirectoryURL, accountURL) ||
+	if !verifyRenewalRestoreIntent(i, o.DNS01) || !validOwnedDNS01Account(i.DirectoryURL, accountURL) ||
 		!validOwnedDNS01PreviousOrder(i.DirectoryURL, accountURL, previousOrder) ||
 		!o.DNS01.accepts(i.Names) || !validOwnedDNS01ManagementNames(i.Names) {
 		return Intent{}, ErrDenied
@@ -99,18 +99,27 @@ func validOwnedDNS01ManagementNames(names []string) bool {
 // RestoreOwnedDNS01Renewal validates the complete DNS proof journal, not just
 // a certificate on disk. This path makes no connections or DNS changes.
 func RestoreOwnedDNS01Renewal(ctx context.Context, journal RenewalRecordReader, authority Authority, i Intent, roots *x509.CertPool) (VerifiedRenewal, error) {
-	return restoreOwnedDNS01Renewal(ctx, journal, authority, i, roots, false)
+	return restoreOwnedDNS01Renewal(ctx, journal, authority, i, roots, false, nil)
 }
 
 // RestoreArchivedOwnedDNS01Renewal supplies authenticated historical
 // lineage; expired leaf material cannot be used for a live replacement.
 func RestoreArchivedOwnedDNS01Renewal(ctx context.Context, journal RenewalRecordReader, authority Authority, i Intent, roots *x509.CertPool) (VerifiedRenewal, error) {
-	return restoreOwnedDNS01Renewal(ctx, journal, authority, i, roots, true)
+	return restoreOwnedDNS01Renewal(ctx, journal, authority, i, roots, true, nil)
 }
 
-func restoreOwnedDNS01Renewal(ctx context.Context, journal RenewalRecordReader, authority Authority, i Intent, roots *x509.CertPool, archive bool) (VerifiedRenewal, error) {
+// RestorePrivateRenewal verifies an already issued journal using the exact
+// dedicated peer capability. It does not make network requests.
+func (d *OwnedDNS01) RestorePrivateRenewal(ctx context.Context, journal RenewalRecordReader, authority Authority, i Intent, roots *x509.CertPool, archive bool) (VerifiedRenewal, error) {
+	if !d.admitsPrivateIssuer(i.DirectoryURL, i.Address) {
+		return VerifiedRenewal{}, ErrDenied
+	}
+	return restoreOwnedDNS01Renewal(ctx, journal, authority, i, roots, archive, d)
+}
+
+func restoreOwnedDNS01Renewal(ctx context.Context, journal RenewalRecordReader, authority Authority, i Intent, roots *x509.CertPool, archive bool, capability *OwnedDNS01) (VerifiedRenewal, error) {
 	if ctx == nil || ctx.Err() != nil || nilEffectValue(journal) || nilEffectValue(authority) ||
-		!verifyRenewalRestoreIntent(i) || !validOwnedDNS01ManagementNames(i.Names) || i.TermsURL != "" ||
+		!verifyRenewalRestoreIntent(i, capability) || !validOwnedDNS01ManagementNames(i.Names) || i.TermsURL != "" ||
 		!recoveryDigest(i.DNS01Binding) || !validOwnedDNS01Account(i.DirectoryURL, i.DNS01AccountURL) ||
 		!validOwnedDNS01PreviousOrder(i.DirectoryURL, i.DNS01AccountURL, i.DNS01PreviousOrderURL) {
 		return VerifiedRenewal{}, ErrDenied
@@ -149,5 +158,5 @@ func restoreOwnedDNS01Renewal(ctx context.Context, journal RenewalRecordReader, 
 			}
 		}
 	}
-	return restoreVerifiedRenewal(ctx, ownedDNS01TerminalReader{first, last}, authority, i, roots, archive)
+	return restoreVerifiedRenewal(ctx, ownedDNS01TerminalReader{first, last}, authority, i, roots, archive, capability)
 }
