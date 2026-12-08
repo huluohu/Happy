@@ -164,17 +164,17 @@ func (g *Gateway) newFrontendHTTPListenerLocked(s Spec) (*sharedHTTPListener, er
 		return current.certificate(hello)
 	}}
 	configuration.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-		v := g.frontendDeviceRuntime.Load()
-		if !v.protects(hello.ServerName) {
+		scope, protected := g.frontendDeviceRuntime.Load().site(hello.ServerName)
+		if !protected {
 			return nil, nil
 		}
-		if v.listen != s.Listen || v.roots == nil {
+		if scope.listen != s.Listen || scope.roots == nil {
 			return nil, fail("device_certificate_required")
 		}
 		strict := configuration.Clone()
 		strict.GetConfigForClient = nil
 		strict.ClientAuth = tls.RequireAndVerifyClientCert
-		strict.ClientCAs = v.roots
+		strict.ClientCAs = scope.roots
 		strict.VerifyConnection = func(cs tls.ConnectionState) error {
 			if !g.frontendDeviceRuntime.Load().allows(hello.ServerName, s.Listen, &cs, time.Now()) {
 				return fail("device_certificate_required")

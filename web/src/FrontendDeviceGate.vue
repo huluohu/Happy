@@ -7,7 +7,8 @@ const props=defineProps<{active:boolean; blocked:boolean;locale:Locale}>();
 const emit=defineEmits<{unauthorized:[]}>();
 type CA={fingerprint:string;expires:string};
 type Device={id:string;label:string;expires:string;revoked:boolean;ca?:string};
-type View={revision:number;host?:string;listen?:string;devices:Device[];ca?:CA};
+type Site={host:string;listen:string;deviceIds:string[]};
+type View={revision:number;host?:string;listen?:string;devices:Device[];sites?:Site[];ca?:CA};
 type Response={state:View;pfx?:string;caReview?:CA};
 const language: Record<Locale,readonly string[]> = {
   "zh-Hans":["浏览器设备证书","设备名称","导出密码（至少 12 个字符）","签发并下载 PFX","保护的 HTTPS 站点","监听地址","启用设备验证","已撤权","撤销设备","确认撤权","停用站点验证","确认停用","操作没完成，请刷新后核对。","明确授权本次更改","妥善保存下载的 PFX 和密码；Happy 不保留设备私钥。","刷新","取消"],
@@ -41,6 +42,15 @@ const retirement: Record<Locale, readonly [string,string,string]> = {
   fr:["Retirer l’AC privée","Supprime la clé privée enregistrée et révoque les appareils inscrits émis par cette AC. Les appareils d’autres émetteurs restent autorisés.","Confirmer le retrait"],
   eo:["Retiri privatan CA","Forigas la konservitan subskriban ŝlosilon kaj revokas ĉiujn registritajn aparatojn de ĉi tiu CA. Aliaj eldonantoj ne ŝanĝiĝas.","Konfirmi la retiron"],
 };
+const siteLanguage: Record<Locale,readonly [string,string,string,string,string,string,string]> = {
+  "zh-Hans":["按站点授权设备","选择可访问此站点的设备","修改设备权限","保存站点权限","未选择设备时，站点仍受保护，但所有设备都无法访问。","旧版规则：允许所有有效的已登记设备。","停用后，访问此站点不再需要设备证书。"],
+  "zh-Hant":["依網站授權裝置","選擇可存取此網站的裝置","修改裝置權限","儲存網站權限","未選取裝置時，網站仍受保護，但所有裝置皆無法存取。","舊版規則：允許所有有效的已登記裝置。","停用後，存取此網站不再需要裝置憑證。"],
+  "lzh-Hant":["依站許器","擇可入此站之器","更其器許","藏其站許","未擇器，護仍在，諸器不得入。","舊例：凡所籍之器，憑未廢者皆可入。","止驗之後，入此站不復須器憑。"],
+  en:["Device access by site","Choose devices that can access this site","Edit device access","Save site access","With no devices selected, the site stays protected and no device can access it.","Legacy rule: all valid enrolled devices are allowed.","Turning off protection removes the device certificate requirement for this site."],
+  fr:["Accès des appareils par site","Choisir les appareils autorisés sur ce site","Modifier les accès","Enregistrer les accès","Sans appareil sélectionné, le site reste protégé et aucun appareil ne peut y accéder.","Règle héritée : tous les appareils inscrits et valides sont autorisés.","Après désactivation, ce site n’exige plus de certificat d’appareil."],
+  eo:["Aparata aliro laŭ retejo","Elektu aparatojn kun aliro al ĉi tiu retejo","Redakti aparatan aliron","Konservi retejan aliron","Se neniu aparato estas elektita, la retejo restas protektita kaj neniu aparato povas aliri ĝin.","Malnova regulo: ĉiuj validaj registritaj aparatoj rajtas aliri.","Post malŝalto ĉi tiu retejo ne plu postulas aparatan atestilon."],
+};
+const siteCopy=computed(()=>siteLanguage[props.locale]);
 const retireCopy=computed(()=>retirement[props.locale]);
 const caCopy=computed(()=>issuerLanguage[props.locale]);
 const replaceCopy=computed(()=>replacement[props.locale]);
@@ -49,6 +59,23 @@ const view=ref<View|null>(null);
 const busy=ref(false),failed=ref(false);
 const label=ref(""),password=ref(""),host=ref(""),listen=ref("");
 const confirmIssue=ref(false),confirmProtect=ref(false);
+const siteDevices=ref<string[]>([]), editing=ref("");
+const eligibleDevices=computed(()=>view.value?.devices.filter(d=>!d.revoked&&Date.parse(d.expires)>Date.now())??[]);
+function editSite(site?:Site) {
+  editing.value=site?.host??"";
+  host.value=site?.host??"";
+  listen.value=site?.listen??"";
+  siteDevices.value=eligibleDevices.value.filter(d=>site?.deviceIds.includes(d.id)).map(d=>d.id);
+  confirmProtect.value=false;
+  chooseReview();
+}
+function editLegacySite() {
+  const d=view.value;
+  if(d?.host&&d.listen) editSite({host:d.host,listen:d.listen,deviceIds:eligibleDevices.value.map(x=>x.id)});
+}
+function deviceNames(site:Site) {
+  return eligibleDevices.value.filter(d=>site.deviceIds.includes(d.id)).map(d=>d.label).join(", ");
+}
 const review=ref("");
 const reissuePassword=ref(""),approveReissue=ref(false),reissueUnlock=ref("");
 const issuer=ref(""),issueUnlock=ref("");
@@ -73,7 +100,7 @@ function problem(e:unknown) {
 async function load() {
   if(!props.active||busy.value) return;
   const stamp=++epoch;
-  busy.value=true;failed.value=false;caUnlockFailed.value=false;chooseReview();resetCAReview();issueUnlock.value="";
+  busy.value=true;failed.value=false;caUnlockFailed.value=false;editSite();resetCAReview();issueUnlock.value="";
   try {
     const data=await api<View>(endpoint);
     if(stamp===epoch&&props.active) view.value=data;
@@ -131,20 +158,23 @@ function download(contents:string) {
   link.click();
   window.setTimeout(()=>URL.revokeObjectURL(url),3000);
 }
-async function mutate(action:"issue"|"protect"|"revoke"|"reissue"|"clear",id="") {
+async function mutate(action:"issue"|"save-site"|"clear-site"|"revoke"|"reissue"|"clear",id="") {
   const d=view.value;
   if(!d||!props.active||props.blocked||busy.value) return;
-  if(action==="issue"&&!confirmIssue.value||action==="protect"&&!confirmProtect.value||
+  if(action==="issue"&&!confirmIssue.value||action==="save-site"&&(!confirmProtect.value||!editing.value&&!siteDevices.value.length)||
      action==="revoke"&&review.value!==id||
      action==="reissue"&&(review.value!=="reissue:"+id||!approveReissue.value||reissuePassword.value.length<12)||
      action==="clear"&&review.value!=="clear") return;
+  const site=action==="clear-site"?d.sites?.find(x=>x.host===id):undefined;
+  if(action==="clear-site"&&(!site||review.value!=="clear:"+id)) return;
   const deviceCA=action==="reissue"?d.devices.find(x=>x.id===id)?.ca:undefined;
   if(action==="issue"&&issuer.value&&issueUnlock.value.length<16||
      action==="reissue"&&deviceCA&&reissueUnlock.value.length<16) return;
   const body={action,revision:d.revision,confirm:true,...(
     action==="issue"?{label:label.value.trim(),password:password.value,
       ...(issuer.value?{caFingerprint:issuer.value,caPassword:issueUnlock.value}:{})}:
-    action==="protect"?{host:host.value.trim(),listen:listen.value.trim()}:
+    action==="save-site"?{host:host.value.trim(),listen:listen.value.trim(),deviceIds:[...siteDevices.value]}:
+    site?{host:site.host,listen:site.listen}:
     action==="revoke"?{id}:
     action==="reissue"?{id,password:reissuePassword.value,
       ...(deviceCA?{caFingerprint:deviceCA,caPassword:reissueUnlock.value}:{})}:{host:d.host,listen:d.listen}
@@ -156,6 +186,7 @@ async function mutate(action:"issue"|"protect"|"revoke"|"reissue"|"clear",id="")
     const result=await authenticationTransaction(()=>api<Response>(endpoint,body),()=>props.active&&stamp===epoch);
     if(!props.active||stamp!==epoch) return;
     view.value=result.state;
+    if(action==="save-site"||action==="clear-site") editSite();
     if((action==="issue"||action==="reissue")&&result.pfx){
       download(result.pfx);
       if(action==="issue") {label.value="";issuer.value="";}
@@ -165,7 +196,7 @@ async function mutate(action:"issue"|"protect"|"revoke"|"reissue"|"clear",id="")
 }
 watch(()=>props.active,active=>{
   if(active) void load();
-  else{++epoch;busy.value=false;view.value=null;password.value="";issueUnlock.value="";issuer.value="";resetCAReview();chooseReview();confirmIssue.value=false;confirmProtect.value=false;}
+  else{++epoch;busy.value=false;view.value=null;password.value="";issueUnlock.value="";issuer.value="";resetCAReview();editSite();confirmIssue.value=false;}
 },{immediate:true});
 </script>
 
@@ -234,17 +265,45 @@ watch(()=>props.active,active=>{
       </ul>
       <p v-if="view.host" id="frontend-device-protected" role="status">{{copy[4]}}： <code>{{view.host}}</code> <small>{{view.listen}}</small></p>
       <template v-if="view.host">
+        <p>{{siteCopy[5]}}</p>
+        <button id="frontend-device-convert-legacy" type="button" :disabled="blocked||busy" @click="editLegacySite">{{siteCopy[2]}}</button>
         <button v-if="review!=='clear'" type="button" :disabled="blocked||busy" @click="chooseReview('clear')">{{copy[10]}}</button>
         <template v-else>
+          <p>{{siteCopy[6]}}</p>
           <button type="button" :disabled="blocked||busy" @click="mutate('clear')">{{copy[11]}}</button>
           <button type="button" @click="chooseReview()">{{copy[16]}}</button>
         </template>
       </template>
-      <form v-else @submit.prevent="mutate('protect')">
-        <label>{{copy[4]}}<input id="frontend-device-host" v-model="host" placeholder="example.test" required /></label>
-        <label>{{copy[5]}}<input id="frontend-device-listen" v-model="listen" placeholder="127.0.0.1:18443" required /></label>
+      <h4>{{siteCopy[0]}}</h4>
+      <ul v-if="view.sites?.length" id="frontend-device-site-list">
+        <li v-for="site in view.sites" :key="site.host">
+          <strong>{{site.host}}</strong> <small>{{site.listen}}</small>
+          <span>{{deviceNames(site)||siteCopy[4]}}</span>
+          <template v-if="review==='clear:'+site.host">
+            <p>{{siteCopy[6]}}</p>
+            <button type="button" :disabled="blocked||busy" @click="mutate('clear-site',site.host)">{{copy[11]}}</button>
+            <button type="button" @click="chooseReview()">{{copy[16]}}</button>
+          </template>
+          <template v-else>
+            <button type="button" :disabled="blocked||busy" @click="editSite(site)">{{siteCopy[2]}}</button>
+            <button type="button" :disabled="blocked||busy" @click="chooseReview('clear:'+site.host)">{{copy[10]}}</button>
+          </template>
+        </li>
+      </ul>
+      <form @submit.prevent="mutate('save-site')">
+        <label>{{copy[4]}}<input id="frontend-device-host" v-model="host" :readonly="!!editing" @input="confirmProtect=false" placeholder="example.test" required /></label>
+        <label>{{copy[5]}}<input id="frontend-device-listen" v-model="listen" :readonly="!!editing" @input="confirmProtect=false" placeholder="127.0.0.1:18443" required /></label>
+        <fieldset>
+          <legend>{{siteCopy[1]}}</legend>
+          <label v-for="(device,index) in eligibleDevices" :key="device.id">
+            <input :id="'frontend-device-site-device-'+(index+1)" v-model="siteDevices" type="checkbox" :value="device.id" @change="confirmProtect=false" />
+            {{device.label}} <code>{{device.id.slice(-12)}}</code>
+          </label>
+          <p v-if="editing&&!siteDevices.length">{{siteCopy[4]}}</p>
+        </fieldset>
         <label><input id="frontend-device-approve-protect" v-model="confirmProtect" type="checkbox" />{{copy[13]}}</label>
-        <button id="frontend-device-protect" type="submit" :disabled="blocked||busy||!confirmProtect">{{copy[6]}}</button>
+        <button id="frontend-device-protect" type="submit" :disabled="blocked||busy||!confirmProtect||!editing&&!siteDevices.length">{{editing?siteCopy[3]:copy[6]}}</button>
+        <button v-if="editing" type="button" @click="editSite()">{{copy[16]}}</button>
       </form>
     </template>
   </section>

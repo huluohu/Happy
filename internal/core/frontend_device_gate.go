@@ -31,6 +31,22 @@ type frontendDeviceRow struct {
 	Root    []byte    `json:"root"`
 }
 
+const frontendDeviceSiteLimit = 32
+
+type FrontendDeviceSite struct {
+	Host      string   `json:"host"`
+	Listen    string   `json:"listen"`
+	DeviceIDs []string `json:"deviceIds"`
+}
+
+func (site *FrontendDeviceSite) UnmarshalJSON(raw []byte) error {
+	type siteRow FrontendDeviceSite
+	if strictObject(raw, map[string]bool{"host": true, "listen": true, "deviceIds": true}, (*siteRow)(site)) != nil || site.DeviceIDs == nil {
+		return fail("frontend_device_state_invalid")
+	}
+	return nil
+}
+
 type frontendDeviceDisk struct {
 	Epoch    string                `json:"epoch"`
 	Revision uint64                `json:"revision"`
@@ -38,11 +54,12 @@ type frontendDeviceDisk struct {
 	Listen   string                `json:"listen,omitempty"`
 	Devices  []frontendDeviceRow   `json:"devices"`
 	CA       *frontendDeviceCADisk `json:"ca,omitempty"`
+	Sites    []FrontendDeviceSite  `json:"sites,omitempty"`
 }
 
 func (d *frontendDeviceDisk) UnmarshalJSON(raw []byte) error {
 	type disk frontendDeviceDisk
-	if strictObject(raw, map[string]bool{"epoch": true, "revision": true, "host": true, "listen": true, "devices": true, "ca": true}, (*disk)(d)) != nil || d.Epoch == "" || d.Revision == 0 {
+	if strictObject(raw, map[string]bool{"epoch": true, "revision": true, "host": true, "listen": true, "devices": true, "ca": true, "sites": true}, (*disk)(d)) != nil || d.Epoch == "" || d.Revision == 0 {
 		return fail("frontend_device_state_invalid")
 	}
 	return nil
@@ -69,20 +86,22 @@ type FrontendDeviceGateView struct {
 	Host     string                `json:"host,omitempty"`
 	Listen   string                `json:"listen,omitempty"`
 	Devices  []FrontendDeviceInfo  `json:"devices"`
+	Sites    []FrontendDeviceSite  `json:"sites,omitempty"`
 }
 type FrontendDeviceCommand struct {
-	CertPEM       string  `json:"certPEM,omitempty"`
-	KeyPEM        string  `json:"keyPEM,omitempty"`
-	CAFingerprint string  `json:"caFingerprint,omitempty"`
-	CAPassword    string  `json:"caPassword,omitempty"`
-	Action        string  `json:"action"`
-	Revision      *uint64 `json:"revision"`
-	Confirm       bool    `json:"confirm"`
-	Host          string  `json:"host,omitempty"`
-	Listen        string  `json:"listen,omitempty"`
-	Label         string  `json:"label,omitempty"`
-	ID            string  `json:"id,omitempty"`
-	Password      string  `json:"password,omitempty"`
+	CertPEM       string   `json:"certPEM,omitempty"`
+	KeyPEM        string   `json:"keyPEM,omitempty"`
+	CAFingerprint string   `json:"caFingerprint,omitempty"`
+	CAPassword    string   `json:"caPassword,omitempty"`
+	Action        string   `json:"action"`
+	Revision      *uint64  `json:"revision"`
+	Confirm       bool     `json:"confirm"`
+	Host          string   `json:"host,omitempty"`
+	Listen        string   `json:"listen,omitempty"`
+	Label         string   `json:"label,omitempty"`
+	ID            string   `json:"id,omitempty"`
+	Password      string   `json:"password,omitempty"`
+	DeviceIDs     []string `json:"deviceIds,omitempty"`
 }
 type FrontendDeviceReply struct {
 	CAReview *FrontendDeviceCAInfo  `json:"caReview,omitempty"`
@@ -91,10 +110,22 @@ type FrontendDeviceReply struct {
 }
 
 // Immutable view atomically replaced after private state is durably saved.
+type frontendDeviceSiteGate struct {
+	listen  string
+	roots   *x509.CertPool
+	allowed map[string]time.Time
+}
+
 type frontendDeviceGate struct {
-	host, listen string
-	roots        *x509.CertPool
-	allowed      map[string]time.Time
+	host string
+	frontendDeviceSiteGate
+	sites map[string]frontendDeviceSiteGate
+}
+
+func validFrontendDeviceSite(host, listen string) bool {
+	name, e := canonicalBusinessDomain(host)
+	a, err := netip.ParseAddrPort(listen)
+	return e == nil && name == host && err == nil && a.Addr().Is4() && a.Port() >= 1024 && a.String() == listen
 }
 
 func frontendDeviceLabel(s string) bool {
@@ -114,51 +145,102 @@ func compileFrontendDeviceGate(d *frontendDeviceDisk) (*frontendDeviceGate, erro
 		return nil, nil
 	}
 	bad := fail("frontend_device_state_invalid")
-	if d.Revision == 0 || len(d.Devices) > frontendDeviceLimit || (d.Host == "") != (d.Listen == "") {
+	if d.Revision == 0 || len(d.Devices) > frontendDeviceLimit || (d.Host == "") != (d.Listen == "") ||
+		d.Host != "" && !validFrontendDeviceSite(d.Host, d.Listen) || len(d.Sites) > frontendDeviceSiteLimit {
 		return nil, bad
 	}
-	if d.Host != "" {
-		host, e := canonicalBusinessDomain(d.Host)
-		a, err := netip.ParseAddrPort(d.Listen)
-		if e != nil || host != d.Host || err != nil || !a.Addr().Is4() || a.Port() < 1024 || a.String() != d.Listen {
-			return nil, bad
-		}
-	}
-	v := &frontendDeviceGate{host: d.Host, listen: d.Listen, roots: x509.NewCertPool(), allowed: map[string]time.Time{}}
+	v := &frontendDeviceGate{host: d.Host, frontendDeviceSiteGate: frontendDeviceSiteGate{listen: d.Listen, roots: x509.NewCertPool(), allowed: map[string]time.Time{}}, sites: make(map[string]frontendDeviceSiteGate, len(d.Sites))}
+
 	if d.CA != nil {
 		if _, err := d.CA.root(); err != nil {
 			return nil, bad
 		}
 	}
-	seen := map[string]bool{}
+	roots := map[string]*x509.Certificate{}
 	for _, row := range d.Devices {
-		if !frontendHex(row.ID, 32) || seen[row.ID] || !frontendDeviceLabel(row.Label) || row.Expires.IsZero() || len(row.Root) > 4096 {
+		if !frontendHex(row.ID, 32) || roots[row.ID] != nil || !frontendDeviceLabel(row.Label) || row.Expires.IsZero() || len(row.Root) > 4096 {
 			return nil, bad
 		}
 		c, e := frontendDeviceRoot(row.Root)
 		if e != nil || row.Expires.After(c.NotAfter) || !row.Expires.After(c.NotBefore) {
 			return nil, bad
 		}
-		seen[row.ID] = true
+		roots[row.ID] = c
 		if !row.Revoked {
 			v.roots.AddCert(c)
 			v.allowed[row.ID] = row.Expires
 		}
 	}
+	for _, site := range d.Sites {
+		if !validFrontendDeviceSite(site.Host, site.Listen) || site.Host == d.Host || v.sites[site.Host].listen != "" || site.DeviceIDs == nil || len(site.DeviceIDs) > frontendDeviceLimit {
+			return nil, bad
+		}
+		sv := frontendDeviceSiteGate{listen: site.Listen, roots: x509.NewCertPool(), allowed: map[string]time.Time{}}
+		selected := map[string]bool{}
+		for _, id := range site.DeviceIDs {
+			root := roots[id]
+			if root == nil || selected[id] {
+				return nil, bad
+			}
+			selected[id] = true
+			if end, ok := v.allowed[id]; ok {
+				sv.roots.AddCert(root)
+				sv.allowed[id] = end
+			}
+		}
+		v.sites[site.Host] = sv
+	}
 	return v, nil
 }
-func (v *frontendDeviceGate) protects(host string) bool {
-	return v != nil && v.host != "" && frontendSNIEqual(host, v.host)
+
+func (v *frontendDeviceGate) site(host string) (frontendDeviceSiteGate, bool) {
+	if v == nil || (v.host == "" && len(v.sites) == 0) || !asciiDomain(host) {
+		return frontendDeviceSiteGate{}, false
+	}
+	name, e := canonicalBusinessDomain(host)
+	if e != nil {
+		return frontendDeviceSiteGate{}, false
+	}
+	if name == v.host {
+		return v.frontendDeviceSiteGate, true
+	}
+	scope, ok := v.sites[name]
+	return scope, ok
 }
+
+func (v *frontendDeviceGate) protects(host string) bool {
+	_, ok := v.site(host)
+	return ok
+}
+
 func (v *frontendDeviceGate) allows(host, listen string, cs *tls.ConnectionState, now time.Time) bool {
-	if !v.protects(host) {
+	scope, ok := v.site(host)
+	if !ok {
 		return true
 	}
-	if listen != v.listen || cs == nil || cs.DidResume || !frontendSNIEqual(cs.ServerName, v.host) || len(cs.PeerCertificates) == 0 || len(cs.VerifiedChains) == 0 {
+	if listen != scope.listen || cs == nil || cs.DidResume || !frontendSNIEqual(cs.ServerName, host) || len(cs.PeerCertificates) == 0 || len(cs.VerifiedChains) == 0 {
 		return false
 	}
 	leaf := cs.PeerCertificates[0]
-	return now.Before(v.allowed[certificateHash(leaf.Raw)]) && !now.Before(leaf.NotBefore) && now.Before(leaf.NotAfter)
+	return now.Before(scope.allowed[certificateHash(leaf.Raw)]) && !now.Before(leaf.NotBefore) && now.Before(leaf.NotAfter)
+}
+
+// An uncertain write may have added or removed a protected host. Deny the
+// union of both policies until the durable state is loaded again.
+func fenceFrontendDeviceSites(previous, candidate *frontendDeviceGate) *frontendDeviceGate {
+	fenced := &frontendDeviceGate{sites: map[string]frontendDeviceSiteGate{}}
+	for _, v := range []*frontendDeviceGate{previous, candidate} {
+		if v == nil {
+			continue
+		}
+		if v.host != "" {
+			fenced.sites[v.host] = frontendDeviceSiteGate{}
+		}
+		for name := range v.sites {
+			fenced.sites[name] = frontendDeviceSiteGate{}
+		}
+	}
+	return fenced
 }
 
 func issueFrontendDevice(label, password string, now time.Time) (frontendDeviceRow, []byte, error) {
@@ -245,6 +327,10 @@ func frontendDeviceGateStatus(d *frontendDeviceDisk) FrontendDeviceGateView {
 		return out
 	}
 	out.Revision, out.Host, out.Listen = d.Revision, d.Host, d.Listen
+	for _, site := range d.Sites {
+		site.DeviceIDs = slices.Clone(site.DeviceIDs)
+		out.Sites = append(out.Sites, site)
+	}
 	if d.CA != nil {
 		if root, e := d.CA.root(); e == nil {
 			out.CA = frontendDeviceCAInfo(root)
@@ -286,11 +372,15 @@ func (g *Gateway) SetFrontendDeviceGate(p Principal, in FrontendDeviceCommand) (
 	if old := g.state.FrontendDevices; old != nil {
 		d = *old
 		d.Devices = slices.Clone(old.Devices)
+		d.Sites = slices.Clone(old.Sites)
 	}
 	if in.Revision == nil || *in.Revision != d.Revision || d.Revision >= (1<<53)-1 {
 		return out, fail("config_conflict")
 	}
 	bad := fail("invalid_input")
+	if in.Action != "save-site" && in.DeviceIDs != nil {
+		return out, bad
+	}
 	emptyIssue := in.Host == "" && in.Listen == "" && in.ID == "" && in.Label == "" && in.Password == ""
 	if in.Action == "review-ca" {
 		if in.Confirm || d.CA != nil || !emptyIssue || in.KeyPEM != "" || in.CAFingerprint != "" || in.CAPassword != "" {
@@ -387,6 +477,12 @@ func (g *Gateway) SetFrontendDeviceGate(p Principal, in FrontendDeviceCommand) (
 		}
 		// The old leaf and its root leave the allowlist in the same durable
 		// update that installs the replacement. No extra device slot is used.
+		for i, site := range d.Sites {
+			if member := slices.Index(site.DeviceIDs, in.ID); member >= 0 {
+				d.Sites[i].DeviceIDs = slices.Clone(site.DeviceIDs)
+				d.Sites[i].DeviceIDs[member] = row.ID
+			}
+		}
 		d.Devices[idx] = row
 	case "revoke":
 		if in.Password != "" || in.Label != "" || in.Host != "" || in.Listen != "" {
@@ -397,32 +493,56 @@ func (g *Gateway) SetFrontendDeviceGate(p Principal, in FrontendDeviceCommand) (
 			return out, bad
 		}
 		d.Devices[idx].Revoked = true
-	case "protect":
-		if d.Host != "" || in.Password != "" || in.Label != "" || in.ID != "" {
+	case "protect", "save-site":
+		if in.Password != "" || in.Label != "" || in.ID != "" {
 			return out, bad
 		}
 		host, e := canonicalBusinessDomain(in.Host)
-		policy, ok := g.frontendPolicyLocked(in.Listen)
-		if e != nil || !ok || !policy.Enabled || policy.Pending || g.httpListeners[in.Listen] == nil || !slices.ContainsFunc(d.Devices, func(x frontendDeviceRow) bool { return !x.Revoked && g.now().Before(x.Expires) }) {
+		if e != nil || !g.activeFrontendDeviceHostLocked(host, in.Listen) {
 			return out, bad
 		}
-		if !slices.ContainsFunc(g.state.Services, func(x Spec) bool {
-			return isHTTPService(x) && x.Enabled && x.Listen == in.Listen && x.HTTPHost == net.JoinHostPort(host, listenPortString(in.Listen))
-		}) {
-			return out, bad
-		}
-		approved := false
-		for _, row := range g.frontendPoliciesLocked(in.Listen) {
-			for _, name := range row.Hosts {
-				if frontendSNIEqual(name, host) {
-					approved = true
-				}
+		idx := slices.IndexFunc(d.Sites, func(site FrontendDeviceSite) bool { return site.Host == host })
+		if in.Action == "protect" {
+			// Old API and old workspaces retain the original all-enrolled policy.
+			if d.Host != "" || idx >= 0 || !slices.ContainsFunc(d.Devices, func(x frontendDeviceRow) bool { return !x.Revoked && g.now().Before(x.Expires) }) {
+				return out, bad
 			}
+			d.Host, d.Listen = host, in.Listen
+			break
 		}
-		if !approved {
+		converting := host == d.Host
+		if converting && d.Listen != in.Listen || in.DeviceIDs == nil || len(in.DeviceIDs) > frontendDeviceLimit ||
+			idx < 0 && (len(d.Sites) >= frontendDeviceSiteLimit || !converting && len(in.DeviceIDs) == 0) ||
+			idx >= 0 && d.Sites[idx].Listen != in.Listen {
 			return out, bad
 		}
-		d.Host, d.Listen = host, in.Listen
+		selected := map[string]bool{}
+		for _, id := range in.DeviceIDs {
+			if selected[id] || !slices.ContainsFunc(d.Devices, func(x frontendDeviceRow) bool { return x.ID == id && !x.Revoked && g.now().Before(x.Expires) }) {
+				return out, bad
+			}
+			selected[id] = true
+		}
+		site := FrontendDeviceSite{Host: host, Listen: in.Listen, DeviceIDs: slices.Clone(in.DeviceIDs)}
+		if converting {
+			// Replace the old rule in this same durable update. Never clear its
+			// live restriction before the narrowed device scope is installed.
+			d.Host, d.Listen = "", ""
+		}
+		if idx < 0 {
+			d.Sites = append(d.Sites, site)
+		} else {
+			d.Sites[idx] = site
+		}
+	case "clear-site":
+		if in.Password != "" || in.Label != "" || in.ID != "" {
+			return out, bad
+		}
+		idx := slices.IndexFunc(d.Sites, func(site FrontendDeviceSite) bool { return site.Host == in.Host && site.Listen == in.Listen })
+		if idx < 0 {
+			return out, bad
+		}
+		d.Sites = slices.Delete(d.Sites, idx, idx+1)
 	case "clear":
 		if d.Host == "" || in.Host != d.Host || in.Listen != d.Listen || in.Password != "" || in.Label != "" || in.ID != "" {
 			return out, bad
@@ -441,12 +561,7 @@ func (g *Gateway) SetFrontendDeviceGate(p Principal, in FrontendDeviceCommand) (
 	next.Schema = max(next.Schema, 4)
 	if e = g.writer.Save(next); e != nil {
 		g.frontendDeviceUnknown = true
-		if old := g.frontendDeviceRuntime.Load(); old != nil && old.host != "" {
-			v = &frontendDeviceGate{host: old.host, listen: old.listen}
-		} else if d.Host != "" {
-			v = &frontendDeviceGate{host: d.Host, listen: d.Listen}
-		}
-		g.frontendDeviceRuntime.Store(v)
+		g.frontendDeviceRuntime.Store(fenceFrontendDeviceSites(g.frontendDeviceRuntime.Load(), v))
 		return out, fail("outcome_unknown")
 	}
 	g.state.FrontendDevices, g.state.Schema = &d, next.Schema
@@ -456,6 +571,26 @@ func (g *Gateway) SetFrontendDeviceGate(p Principal, in FrontendDeviceCommand) (
 		out.PFX = base64.StdEncoding.EncodeToString(pfx)
 	}
 	return out, nil
+}
+
+func (g *Gateway) activeFrontendDeviceHostLocked(host, listen string) bool {
+	policy, ok := g.frontendPolicyLocked(listen)
+	if !ok || !policy.Enabled || policy.Pending || g.httpListeners[listen] == nil {
+		return false
+	}
+	if !slices.ContainsFunc(g.state.Services, func(x Spec) bool {
+		return isHTTPService(x) && x.Enabled && x.Listen == listen && x.HTTPHost == net.JoinHostPort(host, listenPortString(listen))
+	}) {
+		return false
+	}
+	for _, row := range g.frontendPoliciesLocked(listen) {
+		for _, name := range row.Hosts {
+			if frontendSNIEqual(name, host) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func listenPortString(address string) string { _, p, _ := net.SplitHostPort(address); return p }
