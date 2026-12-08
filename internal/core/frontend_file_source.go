@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"path/filepath"
 	"regexp"
+	"syscall"
 	"time"
 )
 
@@ -12,14 +13,16 @@ const frontendFileSourceDirectory = "certificate-sources"
 var frontendFileSourceName = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,47}$")
 
 type FrontendFileSourceCommand struct {
-	Action  string `json:"action"`
-	Listen  string `json:"listen"`
-	Source  string `json:"source"`
-	Version uint64 `json:"version"`
-	Review  string `json:"review,omitempty"`
-	Confirm bool   `json:"confirm,omitempty"`
+	Automatic bool   `json:"automatic,omitempty"`
+	Action    string `json:"action"`
+	Listen    string `json:"listen"`
+	Source    string `json:"source"`
+	Version   uint64 `json:"version"`
+	Review    string `json:"review,omitempty"`
+	Confirm   bool   `json:"confirm,omitempty"`
 }
 type FrontendFileSourceReview struct {
+	TrustAnchor  string    `json:"trustAnchor,omitempty"`
 	Token        string    `json:"token"`
 	Listen       string    `json:"listen"`
 	Directory    string    `json:"directory"`
@@ -32,6 +35,7 @@ type FrontendFileSourceReply struct {
 	Review *FrontendFileSourceReview `json:"review,omitempty"`
 }
 type frontendFileSourceApproval struct {
+	grant                            *frontendFileAutoGrant
 	view                             FrontendFileSourceReview
 	p                                Principal
 	version, identityVersion         uint64
@@ -42,29 +46,36 @@ func frontendFileCertName(listen string) string {
 	return "file-source-" + certificateHash([]byte(listen))[:20]
 }
 
-func (g *Gateway) frontendFileCandidateLocked(source string) (cert, key []byte, e error) {
+func (g *Gateway) frontendFileCandidateLocked(source string) (cert, key []byte, pin frontendFileSourcePin, e error) {
 	refused := fail("frontend_tls_file_source_refused")
 	if !frontendFileSourceName.MatchString(source) {
-		return nil, nil, refused
+		return nil, nil, pin, refused
 	}
 	parent, e := openLocalPrivateInputRoot(filepath.Join(filepath.Dir(g.path), frontendFileSourceDirectory))
 	if e != nil {
-		return nil, nil, refused
+		return nil, nil, pin, refused
 	}
 	defer parent.Close()
 	root, e := openLocalPrivateInputRoot(filepath.Join(filepath.Dir(g.path), frontendFileSourceDirectory, source))
 	if e != nil {
-		return nil, nil, refused
+		return nil, nil, pin, refused
 	}
 	defer root.Close()
+	info, e := root.Stat(".")
+	if e != nil {
+		return nil, nil, pin, refused
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		pin = frontendFileSourcePin{Device: uint64(stat.Dev), Inode: uint64(stat.Ino)}
+	}
 	cert, e = localRead(root, "fullchain.pem", 64<<10)
 	if e != nil || len(cert) == 0 {
-		return nil, nil, refused
+		return nil, nil, pin, refused
 	}
 	key, e = localRead(root, "privkey.pem", 4<<10)
 	if e != nil || len(key) == 0 {
 		clear(key)
-		return nil, nil, refused
+		return nil, nil, pin, refused
 	}
 	// Bound the view to a complete stable pair. Repeated read also detects
 	// in-place writes that keep the same inode while another file is read.
@@ -73,9 +84,9 @@ func (g *Gateway) frontendFileCandidateLocked(source string) (cert, key []byte, 
 	defer clear(k2)
 	if ce != nil || ke != nil || !bytes.Equal(cert, c2) || !bytes.Equal(key, k2) {
 		clear(key)
-		return nil, nil, refused
+		return nil, nil, pin, refused
 	}
-	return cert, key, nil
+	return cert, key, pin, nil
 }
 
 func (g *Gateway) frontendFileCertificateLocked(row frontendTLSPolicy, raw []byte) (Spec, error) {
@@ -133,6 +144,12 @@ func (g *Gateway) ManageFrontendFileSource(p Principal, in FrontendFileSourceCom
 	if !ok || !frontendFileSourceName.MatchString(in.Source) {
 		return out, fail("frontend_tls_file_source_refused")
 	}
+	if in.Action == "disable-auto" {
+		if !in.Confirm || in.Automatic || in.Review != "" || row.FileSource != in.Source || row.FileAuto == nil {
+			return out, fail("confirmation_required")
+		}
+		return out, g.disableFrontendFileAutoLocked(row)
+	}
 	now := g.now()
 	frame := string(frontendManualAAD(p.IdentityEpoch, row, rules))
 	d := g.frontendFileApproval
@@ -151,13 +168,13 @@ func (g *Gateway) ManageFrontendFileSource(p Principal, in FrontendFileSourceCom
 			g.frontendFileApproval = nil
 			return out, nil
 		}
-		if in.Action != "install" || !in.Confirm {
+		if in.Action != "install" || !in.Confirm || in.Automatic != (d.grant != nil) {
 			return out, fail("confirmation_required")
 		}
 		// A failed or stale confirmation cannot resume when a publisher writes again.
 		g.frontendFileApproval = nil
 	}
-	raw, key, e := g.frontendFileCandidateLocked(in.Source)
+	raw, key, pin, e := g.frontendFileCandidateLocked(in.Source)
 	if e != nil {
 		return out, e
 	}
@@ -173,6 +190,22 @@ func (g *Gateway) ManageFrontendFileSource(p Principal, in FrontendFileSourceCom
 	if g.state.Version >= 9007199254740991 {
 		return out, fail("capacity")
 	}
+	var grant *frontendFileAutoGrant
+	if in.Automatic {
+		anchor, _, e := frontendFileTrustedChain(cert.CertificatePEM, "", now)
+		if e != nil || pin.Inode == 0 {
+			return out, fail("frontend_tls_file_trust_refused")
+		}
+		grant = &frontendFileAutoGrant{Anchor: anchor, Pin: pin, Owner: p.Actor, Epoch: p.IdentityEpoch,
+			AuthVersion: p.AuthVersion, IdentityVersion: g.state.Identity.Version(),
+			Frame: frontendFileAutoFrame(row, rules, in.Source)}
+		if !g.frontendFileAutoAuthorizedLocked(grant, row, rules, in.Source) {
+			return out, fail("frontend_tls_file_trust_refused")
+		}
+		if !preview && *d.grant != *grant {
+			return out, fail("config_conflict")
+		}
+	}
 	binding := frontendTLSMaterialBinding{Owner: p.Actor, Certificate: cert.Name, Revision: g.state.Version + 1}
 	if preview {
 		provider, e := newFrontendTLSProvider()
@@ -186,21 +219,32 @@ func (g *Gateway) ManageFrontendFileSource(p Principal, in FrontendFileSourceCom
 		}
 		v := FrontendFileSourceReview{Token: NewID(), Listen: row.Listen, Directory: filepath.Join(filepath.Dir(g.path), frontendFileSourceDirectory, in.Source),
 			Hosts: append([]string{}, row.Hosts...), PreviousLeaf: row.LeafSHA256, NextLeaf: m.Fingerprint, Expires: now.Add(2 * time.Minute)}
-		g.frontendFileApproval = &frontendFileSourceApproval{view: v, p: p, version: g.state.Version, identityVersion: g.state.Identity.Version(), source: in.Source, frame: frame, certHash: cert.CertificateSHA256, keyHash: keyHash}
+		if grant != nil {
+			v.TrustAnchor = grant.Anchor
+		}
+		g.frontendFileApproval = &frontendFileSourceApproval{grant: grant, view: v, p: p, version: g.state.Version, identityVersion: g.state.Identity.Version(), source: in.Source, frame: frame, certHash: cert.CertificateSHA256, keyHash: keyHash}
 		copy := v
 		copy.Hosts = append([]string{}, v.Hosts...)
 		out.Review = &copy
 		return out, nil
 	}
+	return out, g.publishFrontendFileSourceLocked(row, rules, in.Source, grant, cert, raw, key, p.Actor, d.view.NextLeaf, now)
+}
+
+func (g *Gateway) publishFrontendFileSourceLocked(row frontendTLSPolicy, rules []Spec, source string, grant *frontendFileAutoGrant, cert Spec, raw, key []byte, owner, expectedLeaf string, now time.Time) (e error) {
+	if g.state.Version >= 9007199254740991 {
+		return fail("capacity")
+	}
+	binding := frontendTLSMaterialBinding{Owner: owner, Certificate: cert.Name, Revision: g.state.Version + 1}
 	if g.frontendTLSProvider == nil {
 		g.frontendTLSProvider, e = newFrontendTLSProvider()
 		if e != nil {
-			return out, e
+			return e
 		}
 	}
 	m, e := g.frontendTLSProvider.stage(binding, raw, key, now)
 	if e != nil {
-		return out, e
+		return e
 	}
 	keep := false
 	defer func() {
@@ -208,11 +252,12 @@ func (g *Gateway) ManageFrontendFileSource(p Principal, in FrontendFileSourceCom
 			_ = g.frontendTLSProvider.lock(m.ID)
 		}
 	}()
-	if m.Fingerprint != d.view.NextLeaf || g.frontendTLSProvider.activate(m.ID, binding, now) != nil {
-		return out, fail("frontend_tls_material_invalid")
+	if m.Fingerprint != expectedLeaf || g.frontendTLSProvider.activate(m.ID, binding, now) != nil {
+		return fail("frontend_tls_material_invalid")
 	}
 	newRow := row
-	newRow.FileSource = in.Source
+	newRow.FileSource = source
+	newRow.FileAuto = grant
 	newRow.ManualCustody = NewID()
 	newRow.Certificate, newRow.CertificateSHA256 = cert.Name, cert.CertificateSHA256
 	newRow.LeafSHA256, newRow.SPKI, newRow.MaterialID = m.Fingerprint, m.SPKI, m.ID
@@ -229,30 +274,30 @@ func (g *Gateway) ManageFrontendFileSource(p Principal, in FrontendFileSourceCom
 	}
 	next.Version++
 	if !validFrontendTLSPolicies(next) {
-		return out, fail("frontend_tls_state_invalid")
+		return fail("frontend_tls_state_invalid")
 	}
 	if e = validateServices(next.Services); e != nil {
-		return out, e
+		return e
 	}
 	if e = stateCapacity(next); e != nil {
-		return out, e
+		return e
 	}
 	before := g.state
 	g.state = next
 	candidate, e := g.frontendRuntimeLocked(newRow)
 	g.state = before
 	if e != nil {
-		return out, e
+		return e
 	}
 	// A separate immutable filename for B prevents destruction of A while
 	// the old state still names it. Only the state commit can select B.
 	if e = g.sealFrontendManualLocked(newRow, rules, key); e != nil {
-		return out, e
+		return e
 	}
 	if e = g.writer.Save(next); e != nil {
 		g.fence(next)
 		g.stopFrontendListenerLocked(row.Listen)
-		return out, fail("outcome_unknown")
+		return fail("outcome_unknown")
 	}
 	g.state = next
 	g.frontendManualApproval = nil
@@ -260,14 +305,14 @@ func (g *Gateway) ManageFrontendFileSource(p Principal, in FrontendFileSourceCom
 	if h := g.httpListeners[row.Listen]; h != nil && h.tlsEnabled && h.installFrontendRuntime(candidate) {
 		// Existing listeners retain the exact same live upstream and port.
 	} else if e = g.applyFrontendTLSLocked(newRow); e != nil {
-		return out, fail("outcome_unknown")
+		return fail("outcome_unknown")
 	}
 	keep = true
 	g.frontendReleaseUnreferencedLocked(before.TLSListeners, false)
 	if row.ManualCustody != "" {
 		g.forgetFrontendManualFileLocked(row)
 	}
-	return out, nil
+	return nil
 }
 func replaceCertificateFileSpec(services []Spec, cert Spec) []Spec {
 	for i := range services {

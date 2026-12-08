@@ -94,6 +94,7 @@ export interface FrontendTLSState {
 }
 export interface FrontendTLSItem {
   fileSource?: string;
+  fileAutomatic?: boolean;
   manualEligible?: boolean;
   manualRetained?: boolean;
   redirectHosts?: string[];

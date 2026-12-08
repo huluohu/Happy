@@ -127,6 +127,9 @@ func frontendManualWrite(root *os.Root, name string, raw []byte) error {
 
 func frontendManualAAD(epoch string, row frontendTLSPolicy, rules []Spec) []byte {
 	// Only a validated, exact saved route/certificate policy can open this record.
+	// Unattended authorization is independently validated and can be switched
+	// off without rereading mutable input or unlocking the retained signer.
+	row.FileAuto = nil
 	raw, _ := json.Marshal(struct {
 		Domain, Epoch string
 		Policy        frontendTLSPolicy
@@ -288,6 +291,7 @@ func (g *Gateway) ManageFrontendManualCustody(p Principal, in FrontendManualCust
 	if d.review.Remove {
 		newRow.ManualCustody = ""
 		newRow.FileSource = ""
+		newRow.FileAuto = nil
 	} else {
 		cert, e := g.frontendCertificateLocked(row.Certificate)
 		if e != nil || cert.CertificateSHA256 != row.CertificateSHA256 {

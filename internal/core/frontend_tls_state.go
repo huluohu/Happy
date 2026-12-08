@@ -12,24 +12,25 @@ import (
 const frontendTLSOperation = "http.frontend_tls"
 
 type frontendTLSPolicy struct {
-	FileSource        string   `json:"fileSource,omitempty"`
-	ManualCustody     string   `json:"manualCustody,omitempty"`
-	RedirectHosts     []string `json:"redirectHosts,omitempty"`
-	HTTPHosts         []string `json:"httpHosts,omitempty"`
-	Listen            string   `json:"listen"`
-	Certificate       string   `json:"certificate"`
-	CertificateSHA256 string   `json:"certificateSHA256"`
-	LeafSHA256        string   `json:"leafSHA256"`
-	SPKI              string   `json:"spki"`
-	MaterialID        string   `json:"materialId"`
-	MaterialOwner     string   `json:"materialOwner"`
-	MaterialRevision  uint64   `json:"materialRevision"`
-	Revision          uint64   `json:"revision"`
-	Hosts             []string `json:"hosts"`
-	Enabled           bool     `json:"enabled"`
-	Locked            bool     `json:"locked"`
-	Pending           bool     `json:"pending"`
-	JobID             string   `json:"jobId"`
+	FileAuto          *frontendFileAutoGrant `json:"fileAuto,omitempty"`
+	FileSource        string                 `json:"fileSource,omitempty"`
+	ManualCustody     string                 `json:"manualCustody,omitempty"`
+	RedirectHosts     []string               `json:"redirectHosts,omitempty"`
+	HTTPHosts         []string               `json:"httpHosts,omitempty"`
+	Listen            string                 `json:"listen"`
+	Certificate       string                 `json:"certificate"`
+	CertificateSHA256 string                 `json:"certificateSHA256"`
+	LeafSHA256        string                 `json:"leafSHA256"`
+	SPKI              string                 `json:"spki"`
+	MaterialID        string                 `json:"materialId"`
+	MaterialOwner     string                 `json:"materialOwner"`
+	MaterialRevision  uint64                 `json:"materialRevision"`
+	Revision          uint64                 `json:"revision"`
+	Hosts             []string               `json:"hosts"`
+	Enabled           bool                   `json:"enabled"`
+	Locked            bool                   `json:"locked"`
+	Pending           bool                   `json:"pending"`
+	JobID             string                 `json:"jobId"`
 }
 
 func (r frontendTLSPolicy) materialBinding() frontendTLSMaterialBinding {
@@ -96,6 +97,7 @@ type frontendTLSApproval struct {
 	lock        bool
 }
 type FrontendTLSView struct {
+	FileAutomatic     bool                           `json:"fileAutomatic,omitempty"`
 	FileSource        string                         `json:"fileSource,omitempty"`
 	ManualEligible    bool                           `json:"manualEligible,omitempty"`
 	ManualRetained    bool                           `json:"manualRetained,omitempty"`
@@ -149,6 +151,11 @@ func validFrontendTLSPolicies(s diskState) bool {
 	hostsByListen := map[string]map[string]bool{}
 	certsByListen := map[string]map[string]bool{}
 	for _, r := range s.TLSListeners {
+		if a := r.FileAuto; a != nil && (r.FileSource == "" || a.Pin.Inode == 0 || a.AuthVersion == 0 || a.IdentityVersion == 0 ||
+			a.Owner == "" || len(a.Owner) > 128 || a.Owner != r.MaterialOwner || !frontendHex(a.Epoch, 32) ||
+			!frontendHex(a.Anchor, 32) || !frontendHex(a.Frame, 32)) {
+			return false
+		}
 		if r.FileSource != "" && (!frontendFileSourceName.MatchString(r.FileSource) || r.Certificate != frontendFileCertName(r.Listen) || r.ManualCustody == "") {
 			return false
 		}
@@ -330,7 +337,7 @@ func (g *Gateway) ReadFrontendTLS(p Principal) (FrontendTLSState, error) {
 			}
 		}
 		_, _, eligible := g.frontendManualFrameLocked(r.Listen)
-		out.Items = append(out.Items, FrontendTLSView{FileSource: r.FileSource, ManualEligible: eligible, ManualRetained: eligible && r.ManualCustody != "", RedirectHosts: append([]string{}, r.RedirectHosts...), HTTPHosts: append([]string{}, r.HTTPHosts...), Listen: r.Listen, Certificate: r.Certificate, Fingerprint: r.CertificateSHA256, Revision: r.Revision, Status: status, Certificates: frontendPolicyReviews(group), Hosts: frontendPolicyHosts(group), MaterialAvailable: available, Enabled: r.Enabled})
+		out.Items = append(out.Items, FrontendTLSView{FileSource: r.FileSource, FileAutomatic: r.FileAuto != nil, ManualEligible: eligible, ManualRetained: eligible && r.ManualCustody != "", RedirectHosts: append([]string{}, r.RedirectHosts...), HTTPHosts: append([]string{}, r.HTTPHosts...), Listen: r.Listen, Certificate: r.Certificate, Fingerprint: r.CertificateSHA256, Revision: r.Revision, Status: status, Certificates: frontendPolicyReviews(group), Hosts: frontendPolicyHosts(group), MaterialAvailable: available, Enabled: r.Enabled})
 	}
 	return out, nil
 }
