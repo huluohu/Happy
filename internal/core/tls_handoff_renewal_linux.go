@@ -241,7 +241,11 @@ type enrolledRenewalHandoff struct {
 }
 
 func pinRenewalHandoff(path, previous, host string, rolling bool, forbidden func(string) bool) (*enrolledRenewalHandoff, error) {
-	s, err := openHandoff(path, false)
+	return readRenewalHandoff(path, previous, host, rolling, forbidden, true)
+}
+
+func readRenewalHandoff(path, previous, host string, rolling bool, forbidden func(string) bool, liveIdentity bool) (*enrolledRenewalHandoff, error) {
+	s, err := readHandoff(path, false, liveIdentity)
 	if err != nil {
 		return nil, err
 	}

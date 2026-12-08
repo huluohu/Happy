@@ -897,6 +897,7 @@ onUnmounted(() => {
     <ManagedTLSSender
       :active="active"
       :blocked="held || !!approval.plan || !!pair?.enabled"
+      :decision-revision="pair?.revision"
       :locale="locale"
       @unauthorized="emit('unauthorized')"
       @paired="read"

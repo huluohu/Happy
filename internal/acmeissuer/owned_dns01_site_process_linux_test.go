@@ -146,7 +146,7 @@ func TestOwnedDNS01PairedSharedFrontendNativeProcess(t *testing.T) {
 	if bin == "" || seed == "" {
 		t.Skip("exact native Happy and shared frontend test seeder required")
 	}
-	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart", "mapped-rolling", "mapped-refused", "mapped-lost-order", "handoff-live", "handoff-reply-lost", "handoff-interrupted", "handoff-expired", "handoff-wrong-peer", "handoff-series-live", "handoff-series-missed", "handoff-series-paused", "handoff-series-revoked", "handoff-managed-receiver", "handoff-managed-ui"} {
+	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart", "mapped-rolling", "mapped-refused", "mapped-lost-order", "handoff-live", "handoff-reply-lost", "handoff-interrupted", "handoff-expired", "handoff-wrong-peer", "handoff-series-live", "handoff-series-missed", "handoff-series-paused", "handoff-series-revoked", "handoff-managed-receiver", "handoff-managed-ui", "handoff-managed-replace"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			verifyOwnedDNS01WebsitePair(t, bin, mode, seed)
@@ -158,10 +158,11 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	t.Helper()
 	mapped := strings.HasPrefix(mode, "mapped-")
 	autoHandoff := strings.HasPrefix(mode, "handoff-")
-	managedUI := mode == "handoff-managed-ui"
+	replacePair := mode == "handoff-managed-replace"
+	managedUI := mode == "handoff-managed-ui" || replacePair
 	managed := mode == "handoff-managed-receiver" || managedUI
 	series := strings.HasPrefix(mode, "handoff-series-") || managed
-	ctx, cancel := context.WithTimeout(t.Context(), 95*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 125*time.Second)
 	defer cancel()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
@@ -186,6 +187,9 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		// Exercise the actual receiver's ten-second native reload cadence
 		// with time to observe B, restart, and see the separate C window.
 		f.secondLifetime = 135 * time.Second
+		if replacePair {
+			f.secondLifetime = 157 * time.Second
+		}
 	}
 	if mode == "lost-order" || mode == "mapped-lost-order" {
 		f.failOrderAt = 2
@@ -547,6 +551,36 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 					t.Fatal("remote revocation did not preserve local renewal", revoked)
 				}
 			}
+			if replacePair {
+				current := pairOwnerRead(t, owner, manager)
+				if !current.Enabled || current.Handoff == nil || current.ActiveLeafSHA256 != b[0] {
+					t.Fatal("replacement attempted without the active first renewal", current)
+				}
+				revoked := pairOwnerChange(t, owner, manager, current, "revoke-handoff", 200)
+				if !revoked.Enabled || revoked.Handoff.Phase != "revoked" {
+					t.Fatal("remote revocation interrupted local renewal", revoked)
+				}
+				paused := pairOwnerChange(t, owner, manager, revoked, "pause", 200)
+				if paused.Enabled || paused.Handoff.Phase != "revoked" {
+					t.Fatal("old pair could still dispatch before replacement", paused)
+				}
+				// The owner must be able to resume replacement after a process
+				// restart, before the two endpoints exchange new authority.
+				edge.stop()
+				edge = startPairedWebsiteFixture(t, ctx, bin, dir, startArgs...)
+				wait(8*time.Second, func() bool { return probe() == b })
+				owner = pairOwnerHTTP(t, manager)
+				restartStatus := pairOwnerRead(t, owner, manager)
+				if restartStatus.Enabled || restartStatus.Revision != paused.Revision || restartStatus.Handoff == nil || restartStatus.Handoff.Phase != "revoked" {
+					t.Fatal("revoked authority returned after restart", restartStatus)
+				}
+				handoff.replace(manager, filepath.Join(dir, "gateway"), b[0], owner)
+				ready := pairOwnerRead(t, owner, manager)
+				if ready.Enabled || ready.Binding == paused.Binding || ready.Handoff == nil || ready.Handoff.Phase != "paused" || ready.Handoff.Renewals != 0 {
+					t.Fatal("replacement reused old or silently authorized new authority", ready)
+				}
+				pairOwnerChange(t, owner, manager, paused, "enable", 409)
+			}
 			// Restart both services with B local. A missed first dispatch
 			// cannot be replayed or silently made the receiver's predecessor.
 			edge.stop()
@@ -554,6 +588,13 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 			edge = startPairedWebsiteFixture(t, ctx, bin, dir, startArgs...)
 			wait(8*time.Second, func() bool { return probe() == b })
 			owner = pairOwnerHTTP(t, manager)
+			if replacePair {
+				ready := pairOwnerRead(t, owner, manager)
+				if ready.ActiveLeafSHA256 != b[0] || ready.Handoff == nil || ready.Handoff.Phase != "paused" || ready.Enabled {
+					t.Fatal("replacement did not survive reboot in a paused state", ready)
+				}
+				pairOwnerChange(t, owner, manager, ready, "enable", 200)
+			}
 			if paused {
 				time.Sleep(33 * time.Second)
 				status := pairOwnerRead(t, owner, manager)
@@ -569,7 +610,7 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 				} else if remoteRevoked {
 					phase, remoteC = "revoked", remoteB
 				}
-				wait(47*time.Second, func() bool {
+				wait(66*time.Second, func() bool {
 					c = probe()
 					if c[0] == "" || c[0] != c[1] || c == b || !unrelated() {
 						return false
@@ -617,7 +658,7 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 				if chrome := os.Getenv("HAPPY_PAIRED_CHROMIUM_BIN"); chrome != "" {
 					checkHandoffInChromium(t, ctx, chrome, manager, dir, phase)
 				}
-				if handoff.complete != nil {
+				if handoff.complete != nil && !replacePair {
 					handoff.complete(remoteC)
 				}
 			}

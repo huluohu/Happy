@@ -14,6 +14,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,7 @@ type renewalTransferFixture struct {
 	interrupted              <-chan struct{}
 	complete                 func(string)
 	register                 func(string, string)
+	replace                  func(string, string, string, *http.Client)
 }
 
 func setupRenewalTransferFixture(t *testing.T, ctx context.Context, bin, mode string, f *protocolFixture, previous string, pair []byte) *renewalTransferFixture {

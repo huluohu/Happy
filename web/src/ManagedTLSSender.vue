@@ -5,7 +5,15 @@ import { receiverCopy } from "./managed-tls-receiver-copy";
 import type { Locale } from "./preferences";
 
 type Sender = {
-  phase: "idle" | "ready" | "review" | "paired" | "unsupported" | "unavailable";
+  phase:
+    | "idle"
+    | "ready"
+    | "review"
+    | "paired"
+    | "replace"
+    | "replace-ready"
+    | "unsupported"
+    | "unavailable";
   revision: number;
   service?: string;
   endpoint?: string;
@@ -22,6 +30,7 @@ type Reply = {
 const props = defineProps<{
   active: boolean;
   blocked: boolean;
+  decisionRevision?: number;
   locale: Locale;
 }>();
 const emit = defineEmits<{ unauthorized: []; paired: [] }>();
@@ -107,6 +116,48 @@ const labels: Record<
     "Adreso de la ricevanto",
   ],
 };
+const replacementLabels: Record<
+  Locale,
+  readonly [string, string, string, string]
+> = {
+  "zh-Hans": [
+    "如要更换接收端或更新同步授权，请先在下方撤销旧同步，再暂停这组续签。",
+    "可在接收端重新授权当前身份，也可先生成新身份。请以两端正在使用的同一张证书重新配对。",
+    "生成新发送端身份",
+    "确认更换配对",
+  ],
+  "zh-Hant": [
+    "若要更換接收端或更新同步授權，請先在下方撤銷舊同步，再暫停這組續簽。",
+    "可在接收端重新授權目前身分，也可先產生新身分。請以兩端正在使用的同一張憑證重新配對。",
+    "產生新傳送端身分",
+    "確認更換配對",
+  ],
+  "lzh-Hant": [
+    "欲易受端或更新其許，先於下撤舊許，次止此續簽。",
+    "可於受端重許今識，亦可先立新識。兩端現用之憑證須同，乃可更配。",
+    "立授端之新識",
+    "允更配",
+  ],
+  en: [
+    "To change receivers or renew permission, first revoke the old sync below, then pause this renewal plan.",
+    "Authorize the existing identity on the receiver or create a new one first. Both sides must be serving the same current certificate.",
+    "Create a new sending identity",
+    "Confirm replacement",
+  ],
+  fr: [
+    "Pour changer de destinataire ou renouveler l’autorisation, révoquez la synchronisation ci-dessous, puis suspendez le renouvellement.",
+    "Autorisez à nouveau l’identité actuelle ou créez-en une nouvelle. Les deux côtés doivent présenter le même certificat en cours.",
+    "Créer une nouvelle identité d’expédition",
+    "Confirmer le remplacement",
+  ],
+  eo: [
+    "Por ŝanĝi ricevilon aŭ renovigi rajtigon, revoku la malnovan sinkronigon sube kaj paŭzu la renovigan planon.",
+    "Rajtigu la nunan identecon denove aŭ kreu novan. Ambaŭ flankoj devas servi la saman nunan atestilon.",
+    "Krei novan sendan identecon",
+    "Konfirmi anstataŭigon",
+  ],
+};
+const replacementCopy = computed(() => replacementLabels[props.locale]);
 const copy = computed(() => labels[props.locale]);
 const status = ref<Sender>();
 const busy = ref(false);
@@ -128,7 +179,9 @@ function deactivate() {
   failed.value = false;
   clean();
 }
-async function perform(action?: "generate" | "export" | "preview" | "pair") {
+async function perform(
+  action?: "generate" | "rotate" | "export" | "preview" | "pair",
+) {
   if (busy.value || !props.active || (action && props.blocked)) return;
   const old = status.value;
   if (action && !old) return;
@@ -193,6 +246,12 @@ watch(
   (active) => (active ? void perform() : deactivate()),
   { immediate: true },
 );
+watch(
+  () => props.decisionRevision,
+  () => {
+    if (props.active) void perform();
+  },
+);
 onUnmounted(deactivate);
 </script>
 <template>
@@ -214,7 +273,26 @@ onUnmounted(deactivate);
     >
       {{ copy[1] }}
     </button>
-    <template v-if="status.phase === 'ready'">
+    <p v-if="status.phase === 'paired'">{{ replacementCopy[0] }}</p>
+    <p v-if="status.phase === 'replace' || status.phase === 'replace-ready'">
+      {{ replacementCopy[1] }}
+    </p>
+    <template
+      v-if="
+        status.phase === 'ready' ||
+        status.phase === 'replace' ||
+        status.phase === 'replace-ready'
+      "
+    >
+      <button
+        v-if="status.phase === 'replace'"
+        id="tls-sender-rotate"
+        type="button"
+        :disabled="blocked || busy"
+        @click="perform('rotate')"
+      >
+        {{ replacementCopy[2] }}
+      </button>
       <button
         id="tls-sender-export"
         type="button"
@@ -261,7 +339,7 @@ onUnmounted(deactivate);
           aria-describedby="tls-sender-review"
           @click="perform('pair')"
         >
-          {{ copy[4] }}
+          {{ status.phase === "ready" ? copy[4] : replacementCopy[3] }}
         </button>
         <button type="button" :disabled="busy" @click="clean">
           {{ common.cancel }}

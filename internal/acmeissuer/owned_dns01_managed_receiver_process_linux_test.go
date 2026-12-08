@@ -3,6 +3,7 @@
 package acmeissuer
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -220,24 +221,24 @@ func setupManagedRenewalTransferFixture(t *testing.T, ctx context.Context, bin s
 			"peerCA": cafile, "peerFingerprint": first.Peer, "siteOrigin": first.SiteOrigin, "previousLeaf": first.Previous,
 			"guardDirectory": filepath.Join(sender, "guard"), "grant": first.Grant, "expires": first.Expires, "label": first.Label})
 	}
-	register := func(manager, data string) {
+	runSender := func(manager, mode string, body map[string]string) {
 		t.Helper()
-		run := func(mode string, body map[string]string) {
-			t.Helper()
-			script, err := filepath.Abs("../../web/tests/paired-renewal-browser.mjs")
-			if err != nil {
-				t.Fatal(err)
-			}
-			input := filepath.Join(dir, mode+".json")
-			ownedDNS01WitnessJSON(t, input, body)
-			out, err := exec.CommandContext(ctx, "node", script, chrome, manager, dir, input, "sender-"+mode).CombinedOutput()
-			if err != nil {
-				t.Fatalf("sender UI %s: %v %s", mode, err, out)
-			}
-			t.Log(strings.TrimSpace(string(out)))
+		script, err := filepath.Abs("../../web/tests/paired-renewal-browser.mjs")
+		if err != nil {
+			t.Fatal(err)
 		}
-		pub := filepath.Join(dir, "sender-public.json")
-		run("generate", map[string]string{"output": pub})
+		input := filepath.Join(dir, mode+".json")
+		ownedDNS01WitnessJSON(t, input, body)
+		out, err := exec.CommandContext(ctx, "node", script, chrome, manager, dir, input, "sender-"+mode).CombinedOutput()
+		if err != nil {
+			t.Fatalf("sender UI %s: %v %s", mode, err, out)
+		}
+		t.Log(strings.TrimSpace(string(out)))
+	}
+	readIdentity := func(manager, data, mode string) transport {
+		t.Helper()
+		pub := filepath.Join(dir, "sender-"+mode+"-public.json")
+		runSender(manager, mode, map[string]string{"output": pub})
 		contents, err := os.ReadFile(pub)
 		var material map[string]string
 		if err != nil || json.Unmarshal(contents, &material) != nil || strings.Contains(string(contents), "PRIVATE KEY") {
@@ -248,39 +249,109 @@ func setupManagedRenewalTransferFixture(t *testing.T, ctx context.Context, bin s
 			t.Fatal("pending sender cert absent")
 		}
 		fingerprint := sha256.Sum256(block.Bytes)
-		// This synthetic witness inspects its own sender's private files only to
-		// challenge the receiver with the exact old identity after re-pair.
-		// The browser exchanges only public certificates and a bounded grant.
+		// Private material stays in this owned test. It is read only so a
+		// separate probe can see both the withdrawn and approved mTLS identities.
 		root := filepath.Join(data, "tls-peer-sender")
 		contents, err = os.ReadFile(filepath.Join(root, "selection.json"))
-		var selection struct{ Identity string }
+		var selection struct{ Identity, PendingIdentity string }
 		if err != nil || json.Unmarshal(contents, &selection) != nil || selection.Identity == "" {
 			t.Fatal("sender did not persist identity")
 		}
-		contents, err = os.ReadFile(filepath.Join(root, selection.Identity, "identity.json"))
+		id := selection.Identity
+		if mode == "rotate" {
+			if selection.PendingIdentity == "" || selection.PendingIdentity == id {
+				t.Fatal("rotation did not stage distinct authority")
+			}
+			id = selection.PendingIdentity
+		}
+		contents, err = os.ReadFile(filepath.Join(root, id, "identity.json"))
 		var private map[string]string
 		if err != nil || json.Unmarshal(contents, &private) != nil {
 			t.Fatal("witness cannot load owned sender fixture")
 		}
 		key, err := tls.X509KeyPair([]byte(private["certificatePEM"]), []byte(private["privateKeyPEM"]))
+		if err != nil || len(key.Certificate) == 0 || !bytes.Equal(key.Certificate[0], block.Bytes) {
+			t.Fatal("browser did not export the staged sender certificate", err)
+		}
+		return transport{"", material["cert"], material["ca"], hex.EncodeToString(fingerprint[:]), key}
+	}
+	pairSender := func(manager string, v receiverInvitation) {
+		t.Helper()
+		wire, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)
 		}
-		oldIdentity = transport{"", material["cert"], material["ca"], hex.EncodeToString(fingerprint[:]), key}
+		runSender(manager, "pair", map[string]string{"invitation": string(wire), "peer": v.Peer, "previousLeaf": v.Previous})
+	}
+	register := func(manager, data string) {
+		t.Helper()
+		oldIdentity = readIdentity(manager, data, "generate")
 		first = browser("enable", oldIdentity, previous)
 		checkFirst()
-		wire, err := json.Marshal(first)
+		pairSender(manager, first)
+	}
+	var replacement receiverInvitation
+	replace := func(manager, data, want string, owner *http.Client) {
+		t.Helper()
+		rotated := readIdentity(manager, data, "rotate")
+		if rotated.fingerprint == oldIdentity.fingerprint {
+			t.Fatal("rotation re-used withdrawn sender identity")
+		}
+		browser("revoke", oldIdentity, want)
+		replacement = browser("enable", rotated, want)
+		if replacement.Peer == first.Peer || replacement.Grant == first.Grant {
+			t.Fatal("receiver returned withdrawn authorization")
+		}
+		if _, err := status(replacement, oldIdentity); err == nil {
+			t.Fatal("receiver accepted withdrawn sending identity")
+		}
+		if phase, err := status(replacement, rotated); err != nil || (phase != "ready" && phase != "awaiting-window") {
+			t.Fatal("new identity cannot reach the receiver serving the verified predecessor", phase, err)
+		}
+		resp, err := owner.Get(manager + "/api/http/tls/managed-sender")
 		if err != nil {
 			t.Fatal(err)
 		}
-		run("pair", map[string]string{"invitation": string(wire), "peer": first.Peer})
+		var staged struct {
+			Phase    string
+			Revision uint64
+		}
+		if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&staged) != nil || staged.Phase != "replace-ready" {
+			resp.Body.Close()
+			t.Fatal("staged sender cannot be reviewed", staged)
+		}
+		resp.Body.Close()
+		reject := func(invite receiverInvitation, revision uint64) {
+			t.Helper()
+			wire, _ := json.Marshal(invite)
+			request, _ := json.Marshal(map[string]any{"action": "preview", "revision": revision, "invitation": string(wire)})
+			req, _ := http.NewRequest("POST", manager+"/api/http/tls/managed-sender", bytes.NewReader(request))
+			req.Header.Set("Origin", manager)
+			req.Header.Set("Content-Type", "application/json")
+			result, err := owner.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer result.Body.Close()
+			if result.StatusCode < 400 || result.StatusCode >= 500 {
+				t.Fatalf("invalid pairing was not explicitly refused: %d", result.StatusCode)
+			}
+		}
+		stale := replacement
+		stale.Previous = previous
+		reject(stale, staged.Revision)
+		retired := replacement
+		retired.Grant = first.Grant
+		reject(retired, staged.Revision)
+		reject(replacement, staged.Revision-1)
+		pairSender(manager, replacement)
 	}
 	if !uiSender {
 		register = nil
 	}
 	restart := func(want string) { site.stop(); site = start(); wait(want) }
 	return &renewalTransferFixture{
-		profile: profile, probe: probe, restart: restart, register: register,
+		profile: profile, probe: probe, restart: restart, register: register, replace: replace,
 		complete: func(want string) {
 			browser("revoke", oldIdentity, want)
 			restart(want)

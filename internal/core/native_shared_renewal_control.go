@@ -292,7 +292,7 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 			}
 		}
 		s.Handoff = &FrontendHandoffStatus{Label: h.label, Service: h.target, Phase: phase}
-		if h.rolling {
+		if h.rolling && h.previous == n.sites[n.pairApex].config.Leaf {
 			s.Handoff.Renewals = 2
 		}
 	}

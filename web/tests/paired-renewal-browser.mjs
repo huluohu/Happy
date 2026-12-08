@@ -209,9 +209,16 @@ try {
     "existing reverse proxy tab",
   );
   if (senderMode) {
-    if (handoff === "sender-generate") {
+    if (handoff === "sender-generate" || handoff === "sender-rotate") {
       await until(
-        () => evalInPage(click("#tls-sender-generate")),
+        () =>
+          evalInPage(
+            click(
+              handoff === "sender-rotate"
+                ? "#tls-sender-rotate"
+                : "#tls-sender-generate",
+            ),
+          ),
         "create sender identity",
       );
       await until(
@@ -248,7 +255,10 @@ try {
       await until(
         () =>
           evalInPage(
-            `document.querySelector("#tls-sender-review")?.textContent.includes(${JSON.stringify(managedInput.peer)})`,
+            `(() => {
+              const review = document.querySelector("#tls-sender-review")?.textContent ?? "";
+              return review.includes(${JSON.stringify(managedInput.peer)}) && review.includes(${JSON.stringify(managedInput.previousLeaf ?? "")});
+            })()`,
           ),
         "exact receiver identity fingerprint",
       );

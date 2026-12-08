@@ -86,6 +86,12 @@ func handoffCertSum(raw []byte) string {
 }
 
 func openHandoff(profile string, receiver bool) (*handoffScope, error) {
+	return readHandoff(profile, receiver, true)
+}
+
+// Sender enrollment can be recovered even after its transport identity
+// expires. Opening a transport for any actual request still checks its time.
+func readHandoff(profile string, receiver, liveIdentity bool) (*handoffScope, error) {
 	bad := fail("tls_handoff_configuration")
 	if !handoffFile(profile) {
 		return nil, bad
@@ -128,7 +134,7 @@ func openHandoff(profile string, receiver bool) (*handoffScope, error) {
 		return nil, bad
 	}
 	leaf, e := x509.ParseCertificate(certificate.Certificate[0])
-	if e != nil || !time.Now().Before(leaf.NotAfter) || time.Now().Before(leaf.NotBefore) ||
+	if e != nil || liveIdentity && (!time.Now().Before(leaf.NotAfter) || time.Now().Before(leaf.NotBefore)) ||
 		p.Previous == handoffCertSum(leaf.Raw) || p.Next == handoffCertSum(leaf.Raw) || p.PeerFingerprint == handoffCertSum(leaf.Raw) {
 		return nil, bad
 	}

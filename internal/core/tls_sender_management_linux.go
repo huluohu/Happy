@@ -4,12 +4,15 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -17,10 +20,13 @@ import (
 )
 
 type managedSenderSelection struct {
-	Revision uint64 `json:"revision"`
-	Identity string `json:"identity"`
-	Pair     string `json:"pair"`
-	Epoch    string `json:"epoch"`
+	Revision uint64   `json:"revision"`
+	Identity string   `json:"identity"`
+	Pair     string   `json:"pair"`
+	Epoch    string   `json:"epoch"`
+	Pending  string   `json:"pendingIdentity,omitempty"`
+	Previous string   `json:"previousLeaf,omitempty"`
+	Retired  []string `json:"retiredGrants,omitempty"`
 }
 type managedSenderInvitation struct {
 	Version    int    `json:"version"`
@@ -82,7 +88,7 @@ func (g *Gateway) ConfigureManagedTLSSender(data string) {
 	}
 	c := &managedTLSSender{dir: dir, root: root, epoch: g.state.Identity.Epoch()}
 	g.managedTLSSender = c
-	raw, err := localRead(root, "selection.json", 2048)
+	raw, err := localRead(root, "selection.json", 16<<10)
 	if err != nil {
 		c.uncertain = true
 		return
@@ -91,8 +97,8 @@ func (g *Gateway) ConfigureManagedTLSSender(data string) {
 		return
 	}
 	defer clear(raw)
-	if strictObject(raw, map[string]bool{"revision": true, "identity": true, "pair": true, "epoch": true}, &c.state) != nil || c.state.Revision == 0 ||
-		c.state.Revision > pairRenewalMaxRevision || !frontendHex(c.state.Identity, 24) || c.state.Pair != "" && !frontendHex(c.state.Pair, 24) || c.state.Epoch != c.epoch {
+	if strictObject(raw, map[string]bool{"revision": true, "identity": true, "pair": true, "epoch": true, "pendingIdentity": true, "previousLeaf": true, "retiredGrants": true}, &c.state) != nil || c.state.Revision == 0 ||
+		c.state.Revision > pairRenewalMaxRevision || !frontendHex(c.state.Identity, 24) || c.state.Pair != "" && !frontendHex(c.state.Pair, 24) || c.state.Epoch != c.epoch || !c.state.validReplacementHistory() {
 		c.uncertain = true
 		return
 	}
@@ -103,7 +109,7 @@ func (g *Gateway) ConfigureManagedTLSSender(data string) {
 		c.uncertain = true
 		return
 	}
-	h, err := g.pinManagedSender(c.state.Pair, c)
+	h, err := g.pinManagedSender(c.state.Pair, c.state.Previous, c, false)
 	if err != nil {
 		// Do not discard a selected or potentially spent pairing. Leave local
 		// management online but refuse writes until the persisted input is recovered.
@@ -137,10 +143,65 @@ func (g *Gateway) managedSenderForbidden(addr string) bool {
 	}
 	return false
 }
-func (g *Gateway) pinManagedSender(id string, c *managedTLSSender) (*enrolledRenewalHandoff, error) {
+func (s managedSenderSelection) validReplacementHistory() bool {
+	if s.Pending != "" && (s.Pair == "" || s.Pending == s.Identity || !frontendHex(s.Pending, 24)) || s.Previous != "" && (s.Pair == "" || !frontendHex(s.Previous, 32)) || len(s.Retired) > 128 {
+		return false
+	}
+	seen := make(map[string]bool, len(s.Retired))
+	for _, hash := range s.Retired {
+		if !frontendHex(hash, 32) || seen[hash] {
+			return false
+		}
+		seen[hash] = true
+	}
+	return true
+}
+
+func (s managedSenderSelection) offeredIdentity() string {
+	if s.Pending != "" {
+		return s.Pending
+	}
+	return s.Identity
+}
+
+func (g *Gateway) pinManagedSender(id, previous string, c *managedTLSSender, liveIdentity bool) (*enrolledRenewalHandoff, error) {
 	n := g.nativeSharedTLS
 	q := n.sites[n.pairApex].config
-	return pinRenewalHandoff(filepath.Join(c.dir, id, "profile.json"), q.Leaf, q.Host, true, g.managedSenderForbidden)
+	if previous == "" { // Selection made before replacement was introduced.
+		previous = q.Leaf
+	}
+	// Load and the drained worker only advance the local plan after
+	// verifying the durable first renewal journal, never from a peer token.
+	if previous != q.Leaf && (n.paired.first == nil || previous != n.paired.intent.PreviousFingerprint) {
+		return nil, fail("tls_handoff_configuration")
+	}
+	return readRenewalHandoff(filepath.Join(c.dir, id, "profile.json"), previous, q.Host, true, g.managedSenderForbidden, liveIdentity)
+}
+
+func managedSenderGrantHash(grant string) string {
+	sum := sha256.Sum256([]byte(grant))
+	return hex.EncodeToString(sum[:])
+}
+
+func (g *Gateway) canReviewManagedSender(c *managedTLSSender, d *FrontendPairRenewalStatus) bool {
+	n := g.nativeSharedTLS
+	if c.state.Identity == "" || d == nil || d.Enabled || n.control.done != nil || n.control.uncertain || n.paired.finished || !n.pinnedRules(g) || !n.paired.unchanged(n.ctx) {
+		return false
+	}
+	if c.state.Pair == "" {
+		return n.pairHandoff == nil
+	}
+	return n.pairHandoff != nil && n.control.revoked.Load() && len(c.state.Retired) < 128
+}
+
+func activeManagedGrant(h *enrolledRenewalHandoff) (string, error) {
+	raw, err := readLocalPrivateInput(h.path, 16<<10)
+	defer clear(raw)
+	var p handoffProfile
+	if err != nil || sha256.Sum256(raw) != h.digest || json.Unmarshal(raw, &p) != nil || !frontendHex(p.Grant, 32) {
+		return "", fail("tls_handoff_configuration")
+	}
+	return managedSenderGrantHash(p.Grant), nil
 }
 func (c *managedTLSSender) save(s managedSenderSelection) error {
 	raw, _ := json.Marshal(s)
@@ -168,6 +229,12 @@ func (g *Gateway) managedSenderStatus() ManagedTLSSenderStatus {
 		out.Phase = "unavailable"
 	case c.state.Pair != "":
 		out.Phase = "paired"
+		if g.canReviewManagedSender(c, g.pairRenewalStatusLocked()) {
+			out.Phase = "replace"
+			if c.state.Pending != "" {
+				out.Phase = "replace-ready"
+			}
+		}
 	case c.state.Identity != "":
 		out.Phase = "ready"
 	}
@@ -198,8 +265,10 @@ func (g *Gateway) ManageTLSSender(ctx context.Context, p Principal, in ManagedTL
 	}
 	decision := g.pairRenewalStatusLocked()
 	switch in.Action {
-	case "generate":
-		if !in.Confirm || in.Invitation != "" || in.Review != "" || c.state.Identity != "" {
+	case "generate", "rotate":
+		rotate := in.Action == "rotate"
+		if !in.Confirm || in.Invitation != "" || in.Review != "" ||
+			(!rotate && c.state.Identity != "") || (rotate && (c.state.Pair == "" || c.state.Pending != "" || !g.canReviewManagedSender(c, decision))) {
 			return r, fail("confirmation_required")
 		}
 		id := NewID()
@@ -216,14 +285,23 @@ func (g *Gateway) ManageTLSSender(ctx context.Context, p Principal, in ManagedTL
 		if err != nil || writeManagedReceiverFile(root, "ca.pem", ca) != nil || writeManagedReceiverFile(root, "identity.json", identity) != nil || syncOwnedDNSDir(root) != nil || syncOwnedDNSDir(c.root) != nil {
 			return r, fail("storage_failed")
 		}
-		if err := c.save(managedSenderSelection{c.state.Revision + 1, id, "", c.epoch}); err != nil {
+		next := c.state
+		next.Revision++
+		next.Epoch = c.epoch
+		if rotate {
+			next.Pending = id
+		} else {
+			next.Identity = id
+		}
+		c.plan = nil
+		if err := c.save(next); err != nil {
 			return r, err
 		}
 	case "export":
 		if !in.Confirm || in.Invitation != "" || in.Review != "" || c.state.Identity == "" {
 			return r, fail("confirmation_required")
 		}
-		dir := filepath.Join(c.dir, c.state.Identity)
+		dir := filepath.Join(c.dir, c.state.offeredIdentity())
 		ca, err := readLocalPrivateInput(filepath.Join(dir, "ca.pem"), 16<<10)
 		raw, e := readLocalPrivateInput(filepath.Join(dir, "identity.json"), handoffLimit)
 		defer clear(raw)
@@ -239,12 +317,22 @@ func (g *Gateway) ManageTLSSender(ctx context.Context, p Principal, in ManagedTL
 		}
 		r.PublicCA, r.PublicCertificate = string(ca), string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: chain[0].Raw}))
 	case "preview":
-		if in.Confirm || in.Review != "" || c.state.Identity == "" || c.state.Pair != "" || decision == nil || decision.Enabled || n.control.done != nil || n.pairHandoff != nil || !n.pinnedRules(g) || !n.control.profileCurrent() {
+		if in.Confirm || in.Review != "" || !g.canReviewManagedSender(c, decision) {
 			return r, fail("config_conflict")
 		}
 		v, err := g.parseManagedSenderInvite(in.Invitation, decision.ActiveLeafSHA256)
 		if err != nil {
 			return r, err
+		}
+		hash := managedSenderGrantHash(v.Grant)
+		if slices.Contains(c.state.Retired, hash) {
+			return r, fail("tls_handoff_configuration")
+		}
+		if n.pairHandoff != nil {
+			old, e := activeManagedGrant(n.pairHandoff)
+			if e != nil || old == hash {
+				return r, fail("tls_handoff_configuration")
+			}
 		}
 		k := &managedSenderReview{p.authority, NewID(), time.Now().Add(3 * time.Minute), decision.Binding, decision.Revision, v}
 		c.plan = k
@@ -253,9 +341,8 @@ func (g *Gateway) ManageTLSSender(ctx context.Context, p Principal, in ManagedTL
 		return r, nil
 	case "pair":
 		k := c.plan
-		if !in.Confirm || in.Invitation != "" || k == nil || in.Review != k.token || k.owner != p.authority || !time.Now().Before(k.until) || c.state.Pair != "" ||
-			decision == nil || decision.Enabled || decision.Binding != k.binding || decision.Revision != k.decisionRevision ||
-			decision.ActiveLeafSHA256 != k.v.Previous || n.control.done != nil || n.pairHandoff != nil || !n.pinnedRules(g) || !n.control.profileCurrent() {
+		if !in.Confirm || in.Invitation != "" || k == nil || in.Review != k.token || k.owner != p.authority || !time.Now().Before(k.until) || !g.canReviewManagedSender(c, decision) ||
+			decision.Binding != k.binding || decision.Revision != k.decisionRevision || decision.ActiveLeafSHA256 != k.v.Previous {
 			return r, fail("config_conflict")
 		}
 		c.plan = nil
@@ -263,11 +350,29 @@ func (g *Gateway) ManageTLSSender(ctx context.Context, p Principal, in ManagedTL
 		if err != nil {
 			return r, err
 		}
-		h, err := g.pinManagedSender(id, c)
+		if end, e := time.Parse(time.RFC3339, k.v.Expires); e != nil || !time.Now().Before(end) || !time.Now().Before(k.until) || ctx.Err() != nil || !n.paired.unchanged(n.ctx) {
+			return r, fail("config_conflict")
+		}
+		h, err := g.pinManagedSender(id, k.v.Previous, c, true)
 		if err != nil {
 			return r, err
 		}
-		if err := c.save(managedSenderSelection{c.state.Revision + 1, c.state.Identity, id, c.epoch}); err != nil {
+		next := c.state
+		next.Revision++
+		next.Pair = id
+		next.Previous = k.v.Previous
+		next.Identity, next.Pending = next.offeredIdentity(), ""
+		if n.pairHandoff != nil {
+			old, e := activeManagedGrant(n.pairHandoff)
+			if e != nil {
+				return r, e
+			}
+			next.Retired = append(slices.Clone(next.Retired), old)
+		}
+		if !next.validReplacementHistory() {
+			return r, fail("tls_handoff_configuration")
+		}
+		if err := c.save(next); err != nil {
 			return r, err
 		}
 		n.pairHandoff = h
@@ -292,7 +397,7 @@ func (g *Gateway) parseManagedSenderInvite(raw, live string) (managedSenderInvit
 	exp, expErr := time.Parse(time.RFC3339, q.Expires)
 	ca, caErr := parsePublicCertificates([]byte(q.CAPEM))
 	if err != nil || u.Hostname() != n.pairApex || !handoffBind(q.Bind) || q.Endpoint != "https://"+q.Bind || g.managedSenderForbidden(q.Bind) ||
-		q.Version != 3 || q.Previous != live || q.Previous != site.config.Leaf || !frontendHex(q.Peer, 32) || q.Peer == live ||
+		q.Version != 3 || q.Previous != live || (q.Previous != site.config.Leaf && (n.paired.first == nil || q.Previous != n.paired.intent.PreviousFingerprint)) || !frontendHex(q.Peer, 32) || q.Peer == live ||
 		!frontendHex(q.Grant, 32) || !validHandoffLabel(q.Label) || expErr != nil || !exp.After(time.Now()) || exp.After(time.Now().Add(31*24*time.Hour)) || caErr != nil || len(ca) != 1 || !ca[0].IsCA {
 		return q, bad
 	}
@@ -314,7 +419,7 @@ func (c *managedTLSSender) storePair(parent context.Context, v managedSenderInvi
 	if root.Mkdir("guard", 0700) != nil {
 		return "", bad
 	}
-	cfg := handoffProfile{Version: 3, Endpoint: v.Endpoint, Bind: v.Bind, Transport: filepath.Join(c.dir, c.state.Identity, "identity.json"), PeerCA: filepath.Join(dir, "ca.pem"),
+	cfg := handoffProfile{Version: 3, Endpoint: v.Endpoint, Bind: v.Bind, Transport: filepath.Join(c.dir, c.state.offeredIdentity(), "identity.json"), PeerCA: filepath.Join(dir, "ca.pem"),
 		PeerFingerprint: v.Peer, SiteOrigin: v.SiteOrigin, Previous: v.Previous, GuardDirectory: filepath.Join(dir, "guard"), Grant: v.Grant, Expires: v.Expires, Label: v.Label}
 	raw, _ := json.Marshal(cfg)
 	defer clear(raw)
