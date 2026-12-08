@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -31,16 +32,17 @@ type frontendDeviceRow struct {
 }
 
 type frontendDeviceDisk struct {
-	Epoch    string              `json:"epoch"`
-	Revision uint64              `json:"revision"`
-	Host     string              `json:"host,omitempty"`
-	Listen   string              `json:"listen,omitempty"`
-	Devices  []frontendDeviceRow `json:"devices"`
+	Epoch    string                `json:"epoch"`
+	Revision uint64                `json:"revision"`
+	Host     string                `json:"host,omitempty"`
+	Listen   string                `json:"listen,omitempty"`
+	Devices  []frontendDeviceRow   `json:"devices"`
+	CA       *frontendDeviceCADisk `json:"ca,omitempty"`
 }
 
 func (d *frontendDeviceDisk) UnmarshalJSON(raw []byte) error {
 	type disk frontendDeviceDisk
-	if strictObject(raw, map[string]bool{"epoch": true, "revision": true, "host": true, "listen": true, "devices": true}, (*disk)(d)) != nil || d.Epoch == "" || d.Revision == 0 {
+	if strictObject(raw, map[string]bool{"epoch": true, "revision": true, "host": true, "listen": true, "devices": true, "ca": true}, (*disk)(d)) != nil || d.Epoch == "" || d.Revision == 0 {
 		return fail("frontend_device_state_invalid")
 	}
 	return nil
@@ -55,30 +57,37 @@ func (d *frontendDeviceRow) UnmarshalJSON(raw []byte) error {
 }
 
 type FrontendDeviceInfo struct {
+	CA      string    `json:"ca,omitempty"`
 	ID      string    `json:"id"`
 	Label   string    `json:"label"`
 	Expires time.Time `json:"expires"`
 	Revoked bool      `json:"revoked"`
 }
 type FrontendDeviceGateView struct {
-	Revision uint64               `json:"revision"`
-	Host     string               `json:"host,omitempty"`
-	Listen   string               `json:"listen,omitempty"`
-	Devices  []FrontendDeviceInfo `json:"devices"`
+	CA       *FrontendDeviceCAInfo `json:"ca,omitempty"`
+	Revision uint64                `json:"revision"`
+	Host     string                `json:"host,omitempty"`
+	Listen   string                `json:"listen,omitempty"`
+	Devices  []FrontendDeviceInfo  `json:"devices"`
 }
 type FrontendDeviceCommand struct {
-	Action   string  `json:"action"`
-	Revision *uint64 `json:"revision"`
-	Confirm  bool    `json:"confirm"`
-	Host     string  `json:"host,omitempty"`
-	Listen   string  `json:"listen,omitempty"`
-	Label    string  `json:"label,omitempty"`
-	ID       string  `json:"id,omitempty"`
-	Password string  `json:"password,omitempty"`
+	CertPEM       string  `json:"certPEM,omitempty"`
+	KeyPEM        string  `json:"keyPEM,omitempty"`
+	CAFingerprint string  `json:"caFingerprint,omitempty"`
+	CAPassword    string  `json:"caPassword,omitempty"`
+	Action        string  `json:"action"`
+	Revision      *uint64 `json:"revision"`
+	Confirm       bool    `json:"confirm"`
+	Host          string  `json:"host,omitempty"`
+	Listen        string  `json:"listen,omitempty"`
+	Label         string  `json:"label,omitempty"`
+	ID            string  `json:"id,omitempty"`
+	Password      string  `json:"password,omitempty"`
 }
 type FrontendDeviceReply struct {
-	State FrontendDeviceGateView `json:"state"`
-	PFX   string                 `json:"pfx,omitempty"`
+	CAReview *FrontendDeviceCAInfo  `json:"caReview,omitempty"`
+	State    FrontendDeviceGateView `json:"state"`
+	PFX      string                 `json:"pfx,omitempty"`
 }
 
 // Immutable view atomically replaced after private state is durably saved.
@@ -116,13 +125,18 @@ func compileFrontendDeviceGate(d *frontendDeviceDisk) (*frontendDeviceGate, erro
 		}
 	}
 	v := &frontendDeviceGate{host: d.Host, listen: d.Listen, roots: x509.NewCertPool(), allowed: map[string]time.Time{}}
+	if d.CA != nil {
+		if _, err := d.CA.root(); err != nil {
+			return nil, bad
+		}
+	}
 	seen := map[string]bool{}
 	for _, row := range d.Devices {
 		if !frontendHex(row.ID, 32) || seen[row.ID] || !frontendDeviceLabel(row.Label) || row.Expires.IsZero() || len(row.Root) > 4096 {
 			return nil, bad
 		}
-		c, e := x509.ParseCertificate(row.Root)
-		if e != nil || !c.IsCA || !c.BasicConstraintsValid || c.KeyUsage&x509.KeyUsageCertSign == 0 || !row.Expires.Equal(c.NotAfter) || c.CheckSignatureFrom(c) != nil {
+		c, e := frontendDeviceRoot(row.Root)
+		if e != nil || row.Expires.After(c.NotAfter) || !row.Expires.After(c.NotBefore) {
 			return nil, bad
 		}
 		seen[row.ID] = true
@@ -148,19 +162,17 @@ func (v *frontendDeviceGate) allows(host, listen string, cs *tls.ConnectionState
 }
 
 func issueFrontendDevice(label, password string, now time.Time) (frontendDeviceRow, []byte, error) {
+	return issueFrontendDeviceWithCA(label, password, now, nil, nil)
+}
+
+func issueFrontendDeviceWithCA(label, password string, now time.Time, root *x509.Certificate, signer crypto.Signer) (frontendDeviceRow, []byte, error) {
 	var row frontendDeviceRow
 	if !frontendDeviceLabel(label) || len(password) < 12 || len(password) > 96 || !utf8.ValidString(password) || strings.ContainsRune(password, 0) {
 		return row, nil, fail("invalid_input")
 	}
 	bad := fail("storage_failed")
-	rootKey, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if e != nil {
-		return row, nil, bad
-	}
-	clientKey, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if e != nil {
-		return row, nil, bad
-	}
+	now = now.UTC().Truncate(time.Second)
+	start, end := now.Add(-time.Minute), now.Add(90*24*time.Hour)
 	serial := func() (*big.Int, error) {
 		v, e := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 		if e == nil {
@@ -168,7 +180,37 @@ func issueFrontendDevice(label, password string, now time.Time) (frontendDeviceR
 		}
 		return v, e
 	}
-	rn, e := serial()
+	if root == nil {
+		key, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if e != nil {
+			return row, nil, bad
+		}
+		rn, e := serial()
+		if e != nil {
+			return row, nil, bad
+		}
+		parent := &x509.Certificate{SerialNumber: rn, Subject: pkix.Name{CommonName: "Happy device " + rn.Text(16)}, NotBefore: start, NotAfter: end, IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign}
+		raw, e := x509.CreateCertificate(rand.Reader, parent, parent, key.Public(), key)
+		if e != nil {
+			return row, nil, bad
+		}
+		root, e = x509.ParseCertificate(raw)
+		if e != nil {
+			return row, nil, bad
+		}
+		signer = key
+	} else {
+		if signer == nil || now.Before(root.NotBefore) || !now.Before(root.NotAfter) {
+			return row, nil, fail("invalid_input")
+		}
+		if root.NotBefore.After(start) {
+			start = root.NotBefore
+		}
+		if root.NotAfter.Before(end) {
+			end = root.NotAfter
+		}
+	}
+	key, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if e != nil {
 		return row, nil, bad
 	}
@@ -176,19 +218,8 @@ func issueFrontendDevice(label, password string, now time.Time) (frontendDeviceR
 	if e != nil {
 		return row, nil, bad
 	}
-	now = now.UTC().Truncate(time.Second)
-	end := now.Add(90 * 24 * time.Hour)
-	parent := &x509.Certificate{SerialNumber: rn, Subject: pkix.Name{CommonName: "Happy device " + rn.Text(16)}, NotBefore: now.Add(-time.Minute), NotAfter: end, IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign}
-	rootDER, e := x509.CreateCertificate(rand.Reader, parent, parent, &rootKey.PublicKey, rootKey)
-	if e != nil {
-		return row, nil, bad
-	}
-	root, e := x509.ParseCertificate(rootDER)
-	if e != nil {
-		return row, nil, bad
-	}
-	child := &x509.Certificate{SerialNumber: ln, Subject: pkix.Name{CommonName: label}, NotBefore: now.Add(-time.Minute), NotAfter: end, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
-	der, e := x509.CreateCertificate(rand.Reader, child, root, &clientKey.PublicKey, rootKey)
+	child := &x509.Certificate{SerialNumber: ln, Subject: pkix.Name{CommonName: label}, NotBefore: start, NotAfter: end, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	der, e := x509.CreateCertificate(rand.Reader, child, root, key.Public(), signer)
 	if e != nil {
 		return row, nil, bad
 	}
@@ -196,11 +227,16 @@ func issueFrontendDevice(label, password string, now time.Time) (frontendDeviceR
 	if e != nil {
 		return row, nil, bad
 	}
-	pfx, e := pkcs12.Modern2023.Encode(clientKey, leaf, []*x509.Certificate{root}, password)
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	if _, e = leaf.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, CurrentTime: now}); e != nil {
+		return row, nil, fail("invalid_input")
+	}
+	pfx, e := pkcs12.Modern2023.Encode(key, leaf, []*x509.Certificate{root}, password)
 	if e != nil {
 		return row, nil, bad
 	}
-	return frontendDeviceRow{ID: certificateHash(der), Label: label, Expires: end, Root: rootDER}, pfx, nil
+	return frontendDeviceRow{ID: certificateHash(der), Label: label, Expires: end, Root: root.Raw}, pfx, nil
 }
 
 func frontendDeviceGateStatus(d *frontendDeviceDisk) FrontendDeviceGateView {
@@ -209,8 +245,17 @@ func frontendDeviceGateStatus(d *frontendDeviceDisk) FrontendDeviceGateView {
 		return out
 	}
 	out.Revision, out.Host, out.Listen = d.Revision, d.Host, d.Listen
+	if d.CA != nil {
+		if root, e := d.CA.root(); e == nil {
+			out.CA = frontendDeviceCAInfo(root)
+		}
+	}
 	for _, x := range d.Devices {
-		out.Devices = append(out.Devices, FrontendDeviceInfo{x.ID, x.Label, x.Expires, x.Revoked})
+		entry := FrontendDeviceInfo{ID: x.ID, Label: x.Label, Expires: x.Expires, Revoked: x.Revoked}
+		if out.CA != nil && certificateHash(x.Root) == out.CA.Fingerprint {
+			entry.CA = out.CA.Fingerprint
+		}
+		out.Devices = append(out.Devices, entry)
 	}
 	return out
 }
@@ -242,20 +287,79 @@ func (g *Gateway) SetFrontendDeviceGate(p Principal, in FrontendDeviceCommand) (
 		d = *old
 		d.Devices = slices.Clone(old.Devices)
 	}
-	if in.Revision == nil || *in.Revision != d.Revision || d.Revision == ^uint64(0) || !in.Confirm {
+	if in.Revision == nil || *in.Revision != d.Revision || d.Revision >= (1<<53)-1 {
 		return out, fail("config_conflict")
+	}
+	bad := fail("invalid_input")
+	emptyIssue := in.Host == "" && in.Listen == "" && in.ID == "" && in.Label == "" && in.Password == ""
+	if in.Action == "review-ca" {
+		if in.Confirm || d.CA != nil || !emptyIssue || in.KeyPEM != "" || in.CAFingerprint != "" || in.CAPassword != "" {
+			return out, bad
+		}
+		root, e := frontendReviewedDeviceRoot(in.CertPEM, g.now())
+		if e != nil {
+			return out, e
+		}
+		out.State = frontendDeviceGateStatus(g.state.FrontendDevices)
+		out.CAReview = frontendDeviceCAInfo(root)
+		return out, nil
+	}
+	if !in.Confirm {
+		return out, fail("config_conflict")
+	}
+	if in.Action != "import-ca" && (in.CertPEM != "" || in.KeyPEM != "") {
+		return out, bad
+	}
+	if in.Action != "import-ca" && in.Action != "retire-ca" && in.Action != "issue" && in.Action != "reissue" && (in.CAFingerprint != "" || in.CAPassword != "") {
+		return out, bad
+	}
+	issue := func(label string) (frontendDeviceRow, []byte, error) {
+		if in.CAFingerprint == "" && in.CAPassword == "" {
+			return issueFrontendDevice(label, in.Password, g.now())
+		}
+		if in.CAPassword == in.Password {
+			return frontendDeviceRow{}, nil, bad
+		}
+		root, key, e := d.CA.unlock(in.CAFingerprint, in.CAPassword, d.Epoch, g.now())
+		if e != nil {
+			return frontendDeviceRow{}, nil, e
+		}
+		return issueFrontendDeviceWithCA(label, in.Password, g.now(), root, key)
 	}
 	var pfx []byte
 	defer func() { clear(pfx) }()
-	bad := fail("invalid_input")
 	switch in.Action {
+	case "import-ca":
+		if !emptyIssue || d.CA != nil {
+			return out, bad
+		}
+		root, e := frontendReviewedDeviceRoot(in.CertPEM, g.now())
+		if e != nil || in.CAFingerprint != certificateHash(root.Raw) {
+			return out, bad
+		}
+		d.CA, e = sealFrontendDeviceCA(root, in.CertPEM, in.KeyPEM, in.CAPassword, d.Epoch)
+		if e != nil {
+			return out, e
+		}
+	case "retire-ca":
+		if !emptyIssue || d.CA == nil || in.CAPassword != "" || in.CAFingerprint != certificateHash(d.CA.Root) {
+			return out, bad
+		}
+		// Removing the CA's key and revoking every one of its enrolled leaves
+		// is one update. Bringing back the signer cannot revive the old rows.
+		d.CA = nil
+		for i := range d.Devices {
+			if certificateHash(d.Devices[i].Root) == in.CAFingerprint {
+				d.Devices[i].Revoked = true
+			}
+		}
 	case "issue":
 		if in.Host != "" || in.Listen != "" || in.ID != "" || len(d.Devices) >= frontendDeviceLimit {
 			return out, bad
 		}
 		var row frontendDeviceRow
 		var e error
-		row, pfx, e = issueFrontendDevice(in.Label, in.Password, g.now())
+		row, pfx, e = issue(in.Label)
 		if e != nil {
 			return out, e
 		}
@@ -270,7 +374,14 @@ func (g *Gateway) SetFrontendDeviceGate(p Principal, in FrontendDeviceCommand) (
 		}
 		var row frontendDeviceRow
 		var e error
-		row, pfx, e = issueFrontendDevice(d.Devices[idx].Label, in.Password, g.now())
+		expectedCA := ""
+		if d.CA != nil && certificateHash(d.Devices[idx].Root) == certificateHash(d.CA.Root) {
+			expectedCA = certificateHash(d.CA.Root)
+		}
+		if in.CAFingerprint != expectedCA {
+			return out, bad
+		}
+		row, pfx, e = issue(d.Devices[idx].Label)
 		if e != nil {
 			return out, e
 		}
