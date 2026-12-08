@@ -872,6 +872,11 @@ func run() error {
 	}
 	var managementTLS *core.ManagementTLS
 	var dns01Renewal *core.OwnedDNS01Renewal
+	// The existing private HTTPS storage deployment can accept an
+	// owner-approved certificate handoff into its own persistent TLS file.
+	// It does not opt into native file watching or accept new start flags.
+	containerTLSReceiver := !tlsRotation.enabled() && !acmeNativeRecoveryRequested && !dns01RenewalRequested &&
+		containerManagedTLSReceiver(*data, *managementTLSInput, *managementOrigin, *containerBind, *managementNetwork)
 	if *managementOrigin != "" && !acmeNativeRecoveryRequested {
 		if dns01RenewalRequested {
 			dns01Renewal, e = core.PinOwnedDNS01Renewal(*managementDNS01Renewal, *managementOrigin, *managementTLSInput)
@@ -885,7 +890,15 @@ func run() error {
 		} else if *managementTLSReload {
 			managementTLS, e = core.LoadReloadableManagementTLS(*managementTLSInput, *managementOrigin)
 		} else {
-			managementTLS, e = core.LoadManagementTLS(*managementTLSInput, *managementOrigin)
+			if containerTLSReceiver {
+				managementTLS, e = core.LoadReloadableManagementTLS(*managementTLSInput, *managementOrigin)
+				// Existing static HTTPS may intentionally omit a qualifying
+				// CA chain. Preserve it without enabling managed activation.
+				containerTLSReceiver = e == nil
+			}
+			if !containerTLSReceiver {
+				managementTLS, e = core.LoadManagementTLS(*managementTLSInput, *managementOrigin)
+			}
 		}
 		if e != nil {
 			return e
@@ -1107,6 +1120,8 @@ func run() error {
 	}
 	if *managementTLSReload && managementTLS != nil {
 		g.ConfigureManagedTLSReceiver(*data, managementTLS)
+	} else if containerTLSReceiver && admission != nil && managementTLS != nil && g.AuthenticationMode() == "local-account" {
+		g.ConfigureManagedContainerTLSReceiver(*data, managementTLS, *managementNetwork)
 	}
 	if *oneDriveCreateProfile != "" && *oneDriveProfile == "" {
 		return fmt.Errorf("onedrive_create_requires_read_profile")

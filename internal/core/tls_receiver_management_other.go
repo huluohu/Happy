@@ -6,8 +6,9 @@ import "context"
 
 type managedTLSReceiver struct{}
 
-func (*Gateway) ConfigureManagedTLSReceiver(string, *ManagementTLS) {}
-func (*Gateway) closeManagedTLSReceiverLocked()                     {}
+func (*Gateway) ConfigureManagedTLSReceiver(string, *ManagementTLS)                  {}
+func (*Gateway) ConfigureManagedContainerTLSReceiver(string, *ManagementTLS, string) {}
+func (*Gateway) closeManagedTLSReceiverLocked()                                      {}
 func (*Gateway) ReadManagedTLSReceiver(Principal) (ManagedTLSReceiverStatus, error) {
 	return ManagedTLSReceiverStatus{Phase: "unsupported"}, nil
 }

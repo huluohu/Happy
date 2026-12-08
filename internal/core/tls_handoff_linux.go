@@ -59,13 +59,14 @@ type handoffRecord struct {
 }
 
 type handoffScope struct {
-	cfg           handoffProfile
-	source        string
-	digest        [32]byte
-	guard         *os.Root
-	tls           *tls.Config
-	transportSPKI []byte
-	generation    uint8
+	cfg            handoffProfile
+	source         string
+	digest         [32]byte
+	guard          *os.Root
+	tls            *tls.Config
+	transportSPKI  []byte
+	generation     uint8
+	activatePublic func(string) error
 }
 
 func handoffBind(s string) bool {

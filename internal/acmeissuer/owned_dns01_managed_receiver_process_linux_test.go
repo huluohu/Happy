@@ -37,7 +37,7 @@ type receiverInvitation struct {
 	Label      string `json:"label"`
 }
 
-func setupManagedRenewalTransferFixture(t *testing.T, ctx context.Context, bin string, f *protocolFixture, previous string, raw []byte, uiSender bool) *renewalTransferFixture {
+func setupManagedRenewalTransferFixture(t *testing.T, ctx context.Context, bin string, f *protocolFixture, previous string, raw []byte, uiSender, containerReceiver bool) *renewalTransferFixture {
 	t.Helper()
 	chrome := os.Getenv("HAPPY_PAIRED_CHROMIUM_BIN")
 	if chrome == "" {
@@ -54,6 +54,9 @@ func setupManagedRenewalTransferFixture(t *testing.T, ctx context.Context, bin s
 		}
 	}
 	pair := filepath.Join(active, "pair.json")
+	if containerReceiver {
+		pair = filepath.Join(active, "management-tls.json")
+	}
 	if os.WriteFile(pair, raw, 0600) != nil {
 		t.Fatal("owned management fixture material")
 	}
@@ -75,7 +78,14 @@ func setupManagedRenewalTransferFixture(t *testing.T, ctx context.Context, bin s
 	publicBind, publicPort := pairedWebsiteListen(t)
 	service := "https://owned.test:" + publicPort
 	endpoint := "https://" + recvBind
-	siteArgs := []string{"--data=" + active, "--listen=" + publicBind, "--management-origin=" + service, "--management-tls-input=" + pair, "--management-tls-reload"}
+	siteArgs := []string{"--data=" + active, "--listen=" + publicBind, "--management-origin=" + service, "--management-tls-input=" + pair}
+	if containerReceiver {
+		// The same management network admission and persisted TLS layout as the
+		// ordinary HTTPS container. There are no feature-specific start flags.
+		siteArgs = append(siteArgs, "--container-bind=0.0.0.0:"+publicPort, "--container-management-network=172.31.96.0/24")
+	} else {
+		siteArgs = append(siteArgs, "--management-tls-reload")
+	}
 	start := func() pairedWebsiteFixtureProc { return startPairedWebsiteFixture(t, ctx, bin, dir, siteArgs...) }
 	site := start()
 	client := pairedWebsiteFixtureClient(t, publicBind, f.issuerRoots, "owned.test:"+publicPort)

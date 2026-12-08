@@ -223,7 +223,9 @@ func (s *handoffScope) handlePublicChain(w http.ResponseWriter, r *http.Request,
 	})
 	switch {
 	case deploy == nil && digest == next:
-		receipt.Phase = "staged"
+		if scoped.activatePublic == nil || scoped.activatePublic(next) == nil {
+			receipt.Phase = "staged"
+		}
 	case !recording:
 		receipt.Phase = "rejected"
 	}

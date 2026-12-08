@@ -146,7 +146,7 @@ func TestOwnedDNS01PairedSharedFrontendNativeProcess(t *testing.T) {
 	if bin == "" || seed == "" {
 		t.Skip("exact native Happy and shared frontend test seeder required")
 	}
-	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart", "mapped-rolling", "mapped-refused", "mapped-lost-order", "handoff-live", "handoff-reply-lost", "handoff-interrupted", "handoff-expired", "handoff-wrong-peer", "handoff-series-live", "handoff-series-missed", "handoff-series-paused", "handoff-series-revoked", "handoff-managed-receiver", "handoff-managed-ui", "handoff-managed-replace"} {
+	for _, mode := range []string{"rotated", "lost-order", "one-denied", "profile-replaced", "paused-restart", "mapped-rolling", "mapped-refused", "mapped-lost-order", "handoff-live", "handoff-reply-lost", "handoff-interrupted", "handoff-expired", "handoff-wrong-peer", "handoff-series-live", "handoff-series-missed", "handoff-series-paused", "handoff-series-revoked", "handoff-managed-receiver", "handoff-managed-ui", "handoff-managed-replace", "handoff-managed-container-receiver"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			verifyOwnedDNS01WebsitePair(t, bin, mode, seed)
@@ -160,7 +160,8 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 	autoHandoff := strings.HasPrefix(mode, "handoff-")
 	replacePair := mode == "handoff-managed-replace"
 	managedUI := mode == "handoff-managed-ui" || replacePair
-	managed := mode == "handoff-managed-receiver" || managedUI
+	containerReceiver := mode == "handoff-managed-container-receiver"
+	managed := mode == "handoff-managed-receiver" || managedUI || containerReceiver
 	series := strings.HasPrefix(mode, "handoff-series-") || managed
 	ctx, cancel := context.WithTimeout(t.Context(), 125*time.Second)
 	defer cancel()
@@ -295,7 +296,7 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		"currentFingerprint": receipt.Fingerprint, "accountURL": receipt.AccountURL})
 	var handoff *renewalTransferFixture
 	if managed {
-		handoff = setupManagedRenewalTransferFixture(t, ctx, bin, f, receipt.Fingerprint, old, managedUI)
+		handoff = setupManagedRenewalTransferFixture(t, ctx, bin, f, receipt.Fingerprint, old, managedUI, containerReceiver)
 	} else if autoHandoff {
 		handoff = setupRenewalTransferFixture(t, ctx, bin, mode, f, receipt.Fingerprint, old)
 	}

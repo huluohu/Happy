@@ -16,6 +16,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
@@ -54,16 +55,28 @@ type managedTLSReceiver struct {
 	process   *managedReceiverProcess
 	uncertain bool
 	epoch     string
+	network   netip.Prefix
 }
 
 // Startup custody and the protected management endpoint come from the native
 // running process, never a path or an origin supplied by the browser.
 func (g *Gateway) ConfigureManagedTLSReceiver(data string, m *ManagementTLS) {
+	g.configureManagedTLSReceiver(data, m, netip.Prefix{})
+}
+
+func (g *Gateway) ConfigureManagedContainerTLSReceiver(data string, m *ManagementTLS, cidr string) {
+	network, ok := PrivateNetworkPrefix(cidr)
+	if ok {
+		g.configureManagedTLSReceiver(data, m, network)
+	}
+}
+
+func (g *Gateway) configureManagedTLSReceiver(data string, m *ManagementTLS, network netip.Prefix) {
 	if m == nil || m.source == "" {
 		return
 	}
 	full, err := filepath.Abs(data)
-	if err != nil {
+	if err != nil || network.IsValid() && m.source != filepath.Join(full, "management-tls.json") {
 		return
 	}
 	parent, err := openLocalPrivateInputRoot(full)
@@ -86,11 +99,12 @@ func (g *Gateway) ConfigureManagedTLSReceiver(data string, m *ManagementTLS) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.closed || g.managedTLSReceiver != nil || g.state.Identity == nil || g.state.WriteBlocked {
+	if g.closed || g.managedTLSReceiver != nil || g.state.Identity == nil || g.state.WriteBlocked ||
+		network.IsValid() && (network != g.managementNetwork || g.privateNetworkBlocked || filepath.Dir(g.path) != full) {
 		root.Close()
 		return
 	}
-	c := &managedTLSReceiver{m: m, dir: dir, root: root, epoch: g.state.Identity.Epoch()}
+	c := &managedTLSReceiver{m: m, dir: dir, root: root, epoch: g.state.Identity.Epoch(), network: network}
 	g.managedTLSReceiver = c
 	raw, err := localRead(root, receiverIndex, 2048)
 	if err != nil {
@@ -151,7 +165,7 @@ func (c *managedTLSReceiver) listener(id string) (*handoffScope, net.Listener, e
 	if err != nil {
 		return nil, nil, err
 	}
-	if s.cfg.Version != 3 || s.cfg.SiteOrigin != c.m.origin || s.cfg.SiteInput != c.m.source || !s.grantCurrent() {
+	if s.cfg.Version != 3 || s.cfg.SiteOrigin != c.m.origin || s.cfg.SiteInput != c.m.source || !s.grantCurrent() || !c.bindAllowed(s.cfg.Bind) {
 		s.guard.Close()
 		return nil, nil, fail("tls_handoff_configuration")
 	}
@@ -160,7 +174,57 @@ func (c *managedTLSReceiver) listener(id string) (*handoffScope, net.Listener, e
 		s.guard.Close()
 		return nil, nil, fail("tls_handoff_listen")
 	}
+	if c.network.IsValid() {
+		s.activatePublic = c.activatePublic
+		l = &managedReceiverListener{Listener: l, network: c.network}
+	}
 	return s, l, nil
+}
+
+func (c *managedTLSReceiver) bindAllowed(bind string) bool {
+	if !handoffBind(bind) {
+		return false
+	}
+	addr, err := netip.ParseAddrPort(bind)
+	return err == nil && (!c.network.IsValid() || addr.Addr() == netip.MustParseAddr("127.0.0.1") || c.network.Contains(addr.Addr()))
+}
+
+// The receiver calls this only after a scoped, mTLS-authorized public chain
+// has been durably staged. The signer consumes exactly that reviewed leaf.
+func (c *managedTLSReceiver) activatePublic(digest string) error {
+	raw, err := hex.DecodeString(digest)
+	if err != nil || len(raw) != 32 {
+		return fail("tls_handoff_configuration")
+	}
+	expected := [32]byte(raw)
+	_, err = c.m.reload(&expected)
+	return err
+}
+
+type managedReceiverListener struct {
+	net.Listener
+	network netip.Prefix
+}
+
+func (l *managedReceiverListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if managedReceiverSocketAllowed(l.network, conn.LocalAddr().String(), conn.RemoteAddr().String()) {
+			return conn, nil
+		}
+		_ = conn.Close()
+	}
+}
+
+func managedReceiverSocketAllowed(network netip.Prefix, local, remote string) bool {
+	a, ae := netip.ParseAddrPort(local)
+	b, be := netip.ParseAddrPort(remote)
+	loopback := netip.MustParseAddr("127.0.0.1")
+	return ae == nil && be == nil && (a.Addr() == loopback && b.Addr() == loopback ||
+		network.Contains(a.Addr()) && network.Contains(b.Addr()))
 }
 
 func (c *managedTLSReceiver) status() ManagedTLSReceiverStatus {
@@ -297,7 +361,7 @@ func (c *managedTLSReceiver) preview(ctx context.Context, p Principal, in Manage
 	bad := fail("tls_handoff_configuration")
 	u, err := managementorigin.Parse(in.Endpoint)
 	site, _ := managementorigin.Parse(c.m.origin)
-	if err != nil || !handoffBind(u.Host) || site.Port() == u.Port() || !validHandoffLabel(in.Label) || len(in.SenderCA) > 16<<10 || len(in.SenderCertificate) > 16<<10 {
+	if err != nil || !c.bindAllowed(u.Host) || site.Port() == u.Port() || !validHandoffLabel(in.Label) || len(in.SenderCA) > 16<<10 || len(in.SenderCertificate) > 16<<10 {
 		return nil, bad
 	}
 	root, e := parsePublicCertificates([]byte(in.SenderCA))
