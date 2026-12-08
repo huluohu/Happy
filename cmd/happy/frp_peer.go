@@ -199,6 +199,10 @@ func validateFRPPeerMaterial(p frpPeer, material map[string][]byte, now time.Tim
 }
 
 func runFRPPeer(ctx context.Context, args []string, out io.Writer) error {
+	return runFRPPeerInstalled(ctx, args, out, "")
+}
+
+func runFRPPeerInstalled(ctx context.Context, args []string, out io.Writer, installed string) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("frp_peer_platform_unavailable")
 	}
@@ -235,9 +239,14 @@ func runFRPPeer(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("frp_peer_private_runtime_unavailable")
 	}
 	defer os.RemoveAll(dir)
-	exe := filepath.Join(dir, "frp")
-	if err = stageFRPLocalBinary(ctx, peer.binary, peer.digest, exe); err != nil {
-		return err
+	exe := installed
+	if exe == "" {
+		exe = filepath.Join(dir, "frp")
+		if err = stageFRPLocalBinary(ctx, peer.binary, peer.digest, exe); err != nil {
+			return err
+		}
+	} else if exe != peer.binary {
+		return errors.New("frp_peer_start_failed")
 	}
 	for name, data := range materials {
 		if name == "visitor-secret" {

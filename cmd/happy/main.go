@@ -1251,6 +1251,13 @@ func run() error {
 		}
 	}
 
+	if managementTLS != nil && g.AuthenticationMode() == "local-account" &&
+		(admission != nil || mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork)) {
+		_, textPort, _ := net.SplitHostPort(l.Addr().String())
+		port, _ := strconv.Atoi(textPort)
+		closeVisitor := configureManagedFRPVisitor(ctx, h, *data, port)
+		defer closeVisitor()
+	}
 	if *frpPeerStatusDir != "" {
 		if runtime.GOOS != "linux" || identityRequested || flag.NArg() != 0 || dockerContainerRequested || managementTLS == nil ||
 			g.AuthenticationMode() != "local-account" || !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
