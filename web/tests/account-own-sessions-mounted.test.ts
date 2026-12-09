@@ -136,9 +136,10 @@ test("held scope and owner role loss cannot invoke the return read", async (t) =
   x.v.props.blocked = false;
   x.v.props.state = { ...x.v.props.state, canManageAccounts: false };
   await flush();
+  const callsAfterLoss = x.calls.length;
   await click(action);
   assert.equal(visible(x.h, "sessions-return-own"), false);
-  assert.equal(x.calls.length, 4);
+  assert.equal(x.calls.length, callsAfterLoss);
 });
 
 type TestJob = { id: string; planId: string; status: string; at: string };
@@ -396,4 +397,15 @@ test("a matching receipt seen before the execute reply settles without a second 
       );
     });
   }
+});
+
+test("losing manage-accounts authority clears another target and reloads own sessions", async (t) => {
+  const x = await setup(t);
+  await selectOther(x.h);
+  assert.ok(visible(x.h, "sessions-choice-" + "2".repeat(48)));
+  x.v.props.state = { ...x.v.props.state, canManageAccounts: false };
+  await flush();
+  assert.equal(visible(x.h, "sessions-choice-" + "2".repeat(48)), false);
+  assert.ok(visible(x.h, "sessions-choice-" + "1".repeat(48)));
+  assert.equal(x.calls.at(-1), "account/sessions");
 });

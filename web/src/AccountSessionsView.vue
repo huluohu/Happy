@@ -469,12 +469,37 @@ watch(
   () => emit("mutation-state", busy.value, !!uncertain.value, !!plan.value),
   { immediate: true },
 );
-watch([() => props.state.version, () => props.state.identityVersion], () => {
-  invalidate();
-  password.value = "";
-  showPassword.value = false;
-  if (props.active) void read();
-});
+const sessionPermissions = [
+  () => props.state.canEditProfile,
+  () => props.state.canManageAccounts,
+];
+watch(
+  sessionPermissions,
+  () => {
+    readGate.invalidate();
+    invalidate();
+    reading.value = false;
+    data.value = null;
+    options.value = [];
+    selected.value = ownID.value = sessionID.value = password.value = "";
+    showPassword.value = false;
+    mode.value = "one";
+  },
+  { flush: "sync" },
+);
+watch(
+  [
+    () => props.state.version,
+    () => props.state.identityVersion,
+    ...sessionPermissions,
+  ],
+  () => {
+    invalidate();
+    password.value = "";
+    showPassword.value = false;
+    if (props.active) void read();
+  },
+);
 watch(
   () => props.active,
   (active) => {
