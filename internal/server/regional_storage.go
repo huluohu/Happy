@@ -612,14 +612,26 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(file.Data)
 	case "download":
 		var in struct {
-			ID string `json:"id"`
+			ID       string              `json:"id"`
+			Selected *cloudstorage.Entry `json:"selected,omitempty"`
 		}
 		if !decodeFrontendTLS(w, r, &in) {
 			return
 		}
 		var file cloudstorage.Download
 		var e error
-		if provider == "alipan-reference" {
+		if in.Selected != nil {
+			if provider != "baidu" || in.ID != in.Selected.ID {
+				problem(w, http.StatusBadRequest, "invalid_input")
+				return
+			}
+			downloader, ok := c.(*cloudstorage.BrowserConnection)
+			if !ok {
+				problem(w, http.StatusNotFound, "cloud_storage_unavailable")
+				return
+			}
+			file, e = downloader.DownloadBaiduSelection(r.Context(), p.Session, *in.Selected)
+		} else if provider == "alipan-reference" {
 			type onlyReference interface {
 				AlipanReferenceDownload(context.Context, string, string) (cloudstorage.Download, error)
 			}

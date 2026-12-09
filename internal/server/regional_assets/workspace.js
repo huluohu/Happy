@@ -1169,9 +1169,16 @@
               if ((!quark || file.id) && (!openAli || Number.isSafeInteger(size) && size>=0 && size<=16*1024*1024)) button(row, t("download"), async () => {
                 if (generation !== pageGeneration) return;
                 try {
-                  const response = await req(provider, "download", {id: file.id});
+                  const selected = provider === "baidu"
+                    ? {id: file.id, selected: {id: file.id, name: file.name, kind: file.kind, bytes: size}}
+                    : {id: file.id};
+                  const response = await req(provider, "download", selected);
                   await saveVerified(response, file.name, "application/octet-stream", () => generation === pageGeneration);
-                } catch(e) {await refError(e);}
+                } catch(e) {
+                  if (provider === "baidu" && e?.status === 409 && generation === pageGeneration)
+                    report(t("baiduDownloadRebrowse"));
+                  else await refError(e);
+                }
               }).dataset.action=provider+"-download";
             } else {
               add(row, "span", file.name);

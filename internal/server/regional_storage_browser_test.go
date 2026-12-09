@@ -291,7 +291,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 
 	var fillPuts atomic.Int32
 	var exportFail atomic.Bool
-	var baiduFail, baiduRevokeManual atomic.Bool
+	var baiduFail, baiduRevokeManual, baiduSelectedDownloadChanged atomic.Bool
+	var baiduSelectedDownloadBodies atomic.Int32
+	const changedDownloadName, changedDownloadData = "provider-renamed.txt", "changed bytes after the reviewed directory listing"
 	var baiduManualBodies atomic.Int32
 	baiduManualGrantRevoke := os.Getenv("HAPPY_TEST_BAIDU_MANUAL_GRANT_REVOKE") == "1"
 	var fillRace atomic.Bool
@@ -727,6 +729,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					return
 				}
 				entry := fmt.Sprintf(`{"fs_id":42,"path":"/approved/baidu.txt","server_filename":"baidu.txt","isdir":0,"size":%d}`, len(bBytes))
+				if baiduSelectedDownloadChanged.Load() {
+					entry = fmt.Sprintf(`{"fs_id":42,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, "/approved/"+changedDownloadName, changedDownloadName, len(changedDownloadData))
+				}
 				if baiduRosterDrift && scheduleMode.Load() == 3 {
 					switch q.Get("start") {
 					case "0":
@@ -867,6 +872,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				if baiduRevokeManual.Load() && baiduManualBodies.Load() > 0 {
 					io.WriteString(w, `{"errno":-6}`)
+					return
+				}
+				if baiduSelectedDownloadChanged.Load() {
+					fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":42,"path":%q,"filename":%q,"isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/owned"}]}`, "/approved/"+changedDownloadName, changedDownloadName, len(changedDownloadData), md5.Sum([]byte(changedDownloadData)))
 					return
 				}
 				fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":42,"path":"/approved/baidu.txt","filename":"baidu.txt","isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/owned"}]}`, len(bBytes), md5.Sum([]byte(bBytes)))
@@ -1189,6 +1198,11 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				if baiduRevokeManual.Load() {
 					baiduManualBodies.Add(1)
+				}
+				if baiduSelectedDownloadChanged.Load() {
+					baiduSelectedDownloadBodies.Add(1)
+					io.WriteString(w, changedDownloadData)
+					return
 				}
 				io.WriteString(w, bBytes)
 			}
@@ -1670,6 +1684,37 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			js(`document.querySelector("#pickInside").click()`)
 		}
 		click("浏览目录")
+		if p.name == "baidu" && os.Getenv("HAPPY_TEST_BAIDU_SELECTED_DOWNLOAD") == "1" {
+			wait("original Baidu selection", func() bool {
+				return js(`document.querySelector("#provider-baidu>ul")?.textContent.includes("baidu.txt")`) == true
+			})
+			baiduSelectedDownloadChanged.Store(true)
+			click("下载")
+			wait("stale Baidu download refused or unexpected bytes fetched", func() bool {
+				return baiduSelectedDownloadBodies.Load() != 0 || js(`document.querySelector("#feedback")?.textContent.includes("请重新浏览目录")`) == true
+			})
+			if baiduSelectedDownloadBodies.Load() != 0 {
+				t.Fatal("stale Baidu selection reached the changed object's CDN body")
+			}
+			if _, err := os.Stat(filepath.Join(download, p.file)); !os.IsNotExist(err) {
+				t.Fatal("browser saved a stale Baidu selection")
+			}
+			click("浏览目录")
+			wait("refreshed Baidu selection", func() bool {
+				return js(`document.querySelector("#provider-baidu>ul")?.textContent.includes("provider-renamed.txt")`) == true
+			})
+			click("下载")
+			wait("updated file downloaded under its selected exact name", func() bool {
+				data, err := os.ReadFile(filepath.Join(download, changedDownloadName))
+				return err == nil && string(data) == changedDownloadData
+			})
+			if baiduSelectedDownloadBodies.Load() != 1 {
+				t.Fatal("fresh selection fetched more than one body")
+			}
+			baiduSelectedDownloadChanged.Store(false)
+			click("浏览目录")
+			t.Log("Baidu real download: stale row refused before body, refreshed row saved under exact name with exact bytes")
+		}
 		click("下载")
 		wait(p.file+" written by Chromium", func() bool {
 			data, err := os.ReadFile(filepath.Join(download, p.file))
