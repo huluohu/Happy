@@ -5,12 +5,14 @@ package terminalmanager
 import (
 	"bytes"
 	"context"
-	"github.com/gorilla/websocket"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
+	"golang.org/x/sys/unix"
 )
 
 func TestWebSocketActualPTYRoundtripAndRevocation(t *testing.T) {
@@ -23,9 +25,10 @@ func TestWebSocketActualPTYRoundtripAndRevocation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	var origin string
 	handlerDone := make(chan struct{})
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(nil)
+	origin := "https://" + server.Listener.Addr().String()
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(handlerDone)
 		Bridge(w, r, origin, func(ctx context.Context, ticket string) (*Session, error) {
 			if ticket != strings.Repeat("a", 64) {
@@ -33,9 +36,9 @@ func TestWebSocketActualPTYRoundtripAndRevocation(t *testing.T) {
 			}
 			return s, nil
 		})
-	}))
+	})
+	server.StartTLS()
 	defer server.Close()
-	origin = server.URL
 	d := websocket.Dialer{TLSClientConfig: server.Client().Transport.(*http.Transport).TLSClientConfig.Clone(), Subprotocols: []string{"happy-terminal.v1"}, HandshakeTimeout: time.Second}
 	c, _, e := d.Dial("wss"+strings.TrimPrefix(origin, "https")+"/terminal", http.Header{"Origin": []string{origin}})
 	if e != nil {
@@ -46,22 +49,38 @@ func TestWebSocketActualPTYRoundtripAndRevocation(t *testing.T) {
 	if e = c.WriteMessage(websocket.BinaryMessage, append([]byte{2}, []byte(strings.Repeat("a", 64))...)); e != nil {
 		t.Fatal(e)
 	}
-	if e = c.WriteMessage(websocket.BinaryMessage, append([]byte{0}, []byte("owned-websocket-pty\n")...)); e != nil {
-		t.Fatal(e)
-	}
-	var output []byte
-	for !bytes.Contains(output, []byte("OWNED-WEBSOCKET-PTY")) {
-		kind, b, e := c.ReadMessage()
-		if e != nil {
+	sendAndAwait := func(input, output string) {
+		t.Helper()
+		if e := c.SetReadDeadline(time.Now().Add(time.Second)); e != nil {
 			t.Fatal(e)
 		}
-		if kind != websocket.BinaryMessage || len(b) < 1 || b[0] != 0 {
-			t.Fatal("invalid output frame")
+		if e := c.WriteMessage(websocket.BinaryMessage, append([]byte{0}, []byte(input)...)); e != nil {
+			t.Fatal(e)
 		}
-		output = append(output, b[1:]...)
+		var received []byte
+		for !bytes.Contains(received, []byte(output)) {
+			kind, b, e := c.ReadMessage()
+			if e != nil {
+				t.Fatal(e)
+			}
+			if kind != websocket.BinaryMessage || len(b) < 1 || b[0] != 0 {
+				t.Fatal("invalid output frame")
+			}
+			received = append(received, b[1:]...)
+		}
 	}
-	if e = c.WriteMessage(websocket.BinaryMessage, []byte{1, 0, 30, 0, 100}); e != nil {
+	sendAndAwait("owned-websocket-pty\n", "OWNED-WEBSOCKET-PTY")
+	// Use asymmetric dimensions wider than a byte to exercise the actual
+	// network byte order. The next ordered input is a barrier, not a sleep.
+	if e = c.WriteMessage(websocket.BinaryMessage, []byte{1, 1, 7, 1, 42}); e != nil {
 		t.Fatal(e)
+	}
+	sendAndAwait("after-resize\n", "AFTER-RESIZE")
+	s.mu.Lock()
+	observed, e := unix.IoctlGetWinsize(s.fd, unix.TIOCGWINSZ)
+	s.mu.Unlock()
+	if e != nil || observed.Row != 263 || observed.Col != 298 {
+		t.Fatalf("WSS resize did not reach the Linux PTY: observed=%+v err=%v", observed, e)
 	}
 	s.Close()
 	select {
