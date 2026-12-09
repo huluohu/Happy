@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -126,5 +128,38 @@ func TestManagedFRPSharedRetiresBothServiceKeys(t *testing.T) {
 	_, err = b.Change(server.FRPVisitorCommand{Action: "save", Confirm: true, Revision: b.View().Revision, Profile: other})
 	if a.View().State != "revoked" || err == nil || err.Error() != "frp_visitor_retired_key" {
 		t.Fatal("retired second key was reusable", err)
+	}
+}
+
+func TestManagedFRPRelayRejectsAmbiguousRetirementJournalOnReopen(t *testing.T) {
+	k := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name, raw string
+		valid     bool
+	}{
+		{"valid", `{"version":1,"retired":{"` + k + `":true},"slots":[true,false]}`, true},
+		{"duplicate field", `{"version":2,"version":1,"retired":{},"slots":[true,false]}`, false},
+		{"duplicate retirement map", `{"version":1,"retired":{"` + k + `":true},"retired":{},"slots":[true,false]}`, false},
+		{"duplicate digest", `{"version":1,"retired":{"` + k + `":false,"` + k + `":true},"slots":[true,false]}`, false},
+		{"case alias", `{"version":1,"Retired":{"` + k + `":true},"slots":[true,false]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir()
+			if err := os.WriteFile(filepath.Join(d, frpRelayRetirementFile), []byte(tc.raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			a, b, err := openManagedFRPRelayPair(t.Context(), d, "/root-owned/frps", strings.Repeat("b", 64), 16666)
+			if err == nil {
+				defer a.worker.Close()
+				defer b.worker.Close()
+			}
+			if tc.valid {
+				if err != nil || a.View().State != "revoked" || b.View().State != "unconfigured" {
+					t.Fatalf("canonical journal not restored: %v", err)
+				}
+			} else if err == nil || err.Error() != "frp_visitor_storage_failed" {
+				t.Fatalf("ambiguous journal result: %v", err)
+			}
+		})
 	}
 }

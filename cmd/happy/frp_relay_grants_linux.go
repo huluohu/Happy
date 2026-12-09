@@ -3,11 +3,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"os"
@@ -101,9 +101,9 @@ func readRelayRetirement(root *os.Root) (relayRetirement, error) {
 		return initial, errors.New("frp_visitor_storage_failed")
 	}
 	var record relayRetirement
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&record) != nil || dec.Decode(new(any)) != io.EOF || record.Version != 1 || record.Retired == nil || len(record.Retired) > frpRelayRetirementLimit {
+	// Treat ambiguous names and duplicate members as corruption. An
+	// unavailable retirement ledger must never reopen a previously revoked relay.
+	if jsonv2.Unmarshal(raw, &record, jsonv2.RejectUnknownMembers(true)) != nil || record.Version != 1 || record.Retired == nil || len(record.Retired) > frpRelayRetirementLimit {
 		return initial, errors.New("frp_visitor_storage_failed")
 	}
 	for key, retired := range record.Retired {
