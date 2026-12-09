@@ -1246,3 +1246,90 @@ test("local status is not a receipt for an unconfirmed external tool execution",
     mounted.app.unmount();
   }
 });
+
+test("an external review arriving across a management block is retired, not reused or orphaned", async (t) => {
+  for (const stillBlocked of [true, false]) {
+    await t.test(stillBlocked ? "blocked" : "released", async (t) => {
+      const endpoint = "https://localhost:19433/mcp";
+      const context = {
+        owner: "a".repeat(64),
+        session: "b".repeat(64),
+        configVersion: 11,
+        identityVersion: 12,
+      };
+      const id = "a".repeat(48);
+      const seen: string[] = [];
+      let grantReview!: (value: unknown) => void;
+      const reply = new Promise((resolve) => {
+        grantReview = resolve;
+      });
+      const host = harness(
+        async () => {
+          throw Error("no ambient requests");
+        },
+        undefined,
+        {
+          imports: {
+            "./mcp-external-api": {
+              readExternalMCP: async () => ({
+                state: "connected",
+                endpoint,
+                tool: "version_info",
+              }),
+              previewExternalMCP: async () => {
+                seen.push("preview");
+                return reply;
+              },
+              cancelExternalMCP: async (review: string) => {
+                seen.push("cancel:" + review);
+              },
+              executeExternalMCP: async () => {
+                seen.push("execute");
+                throw Error("no execution authorized");
+              },
+            },
+          },
+        },
+      );
+      const panel = host.mount("ExternalMCPPanel.vue", {
+        active: true,
+        blocked: false,
+        locale: "en",
+        context,
+        current: () => context,
+      });
+      t.after(() => panel.app.unmount());
+      const button = (name: string) =>
+        host
+          .nodes()
+          .find((n) => n.props["data-testid"] === "external-mcp-" + name);
+      await button("check")?.props.onClick();
+      await flush();
+      const call = button("call");
+      assert.ok(call);
+      const flight = call.props.onClick();
+      panel.props.blocked = true;
+      await flush();
+      if (!stillBlocked) {
+        panel.props.blocked = false;
+        await flush();
+      }
+      grantReview({
+        id,
+        action: "call",
+        target: endpoint,
+        tool: "version_info",
+        expires: "2030-01-01T00:00:00Z",
+      });
+      await flight;
+      await flush();
+      panel.props.blocked = false;
+      await flush();
+      assert.deepEqual(seen, ["preview", "cancel:" + id]);
+      assert.ok(
+        !host.nodes().some((n) => n.props.id === "mcp-external-review"),
+      );
+      assert.equal(button("call")?.props.disabled, false);
+    });
+  }
+});

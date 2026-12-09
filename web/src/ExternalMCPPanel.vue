@@ -57,6 +57,14 @@ const lastReadUnconfirmed = ref(false);
 const notice = ref("");
 const statusButton = ref<HTMLButtonElement | null>(null);
 let pending: AbortController | null = null;
+let reviewFence = 0;
+watch(
+  () => props.blocked,
+  (blocked) => {
+    if (blocked) reviewFence++;
+  },
+  { flush: "sync" },
+);
 
 function reset() {
   pending?.abort();
@@ -279,6 +287,7 @@ async function preview(
   if (!op) return;
   const starter = event?.currentTarget;
   const originMode = props.assistantMode;
+  const fence = reviewFence;
   if (action === "resource-preview") result.value = null;
   try {
     const r = await previewExternalMCP(
@@ -290,11 +299,16 @@ async function preview(
       state.value?.privateIP,
       resource,
     );
-    if (live(op) && originMode && props.assistantMode !== originMode) {
-      // The assistant closed while a local review was being created. Retire
-      // it rather than surfacing an unconfirmed action on another surface.
+    if (!live(op)) return;
+    if (
+      fence !== reviewFence ||
+      props.blocked ||
+      (originMode && props.assistantMode !== originMode)
+    ) {
+      // This local plan was never shown for confirmation. Retire it even
+      // when a management block has already cleared by the time it arrives.
       await cancelExternalMCP(r.id, props.context, op.signal);
-    } else if (live(op) && !props.blocked) {
+    } else {
       review.value = r;
       void nextTick(() => {
         if (
