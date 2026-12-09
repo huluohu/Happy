@@ -92,7 +92,10 @@ function setup(opts: any = {}) {
         items,
       };
     if (action === "preview") return plan;
-    if (action === "cancel") return { previewCancelled: true };
+    if (action === "cancel") {
+      if (opts.cancelFailure) throw Error("cancel response lost");
+      return { previewCancelled: true };
+    }
     if (action === "execute") {
       if (opts.waitExecute) await new Promise((r) => (release = r));
       items = [
@@ -494,4 +497,39 @@ test("confirmed revoke rejects stale process, terminal grant, or unreadable inve
         assert.equal(x.host.id("mcp-revoke-" + grant).props.disabled, true);
     });
   }
+});
+
+test("cancelling a native preview retires its confirmation even when cancellation acknowledgement is lost", async (t) => {
+  const x = setup({ cancelFailure: true });
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  const buttons = x.host
+    .id("mcp-review")
+    .children.flatMap((n) => n.children)
+    .filter((n) => n.type === "button");
+  const cancel = buttons.find((n) => n.text?.includes("Cancel"));
+  const oldExecute = buttons.find((n) => n.props.class === "primary");
+  assert.ok(cancel && oldExecute);
+  await click(cancel);
+  assert.ok(
+    !x.host.nodes().some((n) => n.props.id === "mcp-review"),
+    "a lost cancellation acknowledgement must not restore confirmation",
+  );
+  assert.ok(text(x).includes(mcpMessages.en.failed));
+  await click(oldExecute);
+  assert.deepEqual(
+    x.calls
+      .filter((c) => c.action === "cancel")
+      .map((c) => JSON.stringify(c.body)),
+    [JSON.stringify({ planId: x.plan.id })],
+  );
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+  assert.ok(!x.recoveries.some((record) => record?.pending));
+  assert.ok(!text(x).includes(x.credential.token));
+  const form = x.host.nodes().find((n) => n.type === "form");
+  assert.ok(form);
+  await form.props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(x.calls.filter((c) => c.action === "preview").length, 2);
+  assert.ok(x.host.id("mcp-review"));
 });

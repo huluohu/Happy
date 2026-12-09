@@ -369,10 +369,12 @@ async function cancel() {
     l = lease(),
     plan = target.review;
   busy.value = true;
+  // Cancelling retires local confirmation even if the server does not
+  // acknowledge cleanup. Preserve the transport error without restoring it.
+  target.invalidate();
   emit("pending", true);
   try {
     if (plan) await invoke("cancel", { planId: plan.id }, s);
-    if (valid(s)) target.invalidate();
   } catch (e) {
     report(e, s);
   } finally {
