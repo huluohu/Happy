@@ -131,6 +131,51 @@ class PairedColdRestore(unittest.TestCase):
                 pair_tool.MEDIA_LIMIT=old
 
 
+class UpgradeManagementPorts(unittest.TestCase):
+    def test_declared_unpublished_image_port_is_not_a_binding(self):
+        t = upgrade_tool
+        cid = "3" * 64
+        port, subnet = "16973", "172.30.93.0/24"
+        endpoint = port + "/tcp"
+        bind = [{"HostIp": "127.0.0.1", "HostPort": port}]
+        origin = "https://localhost:" + port
+        network = "fixture_happy_storage_management"
+        record = {
+            "Id": cid, "Image": "sha256:" + "4" * 64,
+            "Config": {"User": t.UID, "Entrypoint": ["/usr/local/bin/happy"], "ExposedPorts": {"16666/tcp": {}, endpoint: {}},
+                       "Labels": {"com.docker.compose.project": "fixture", "com.docker.compose.service": "happy",
+                                  "com.docker.compose.oneoff": "False"},
+                       "Cmd": ["-data", t.STATE, "-listen", "127.0.0.1:"+port, "-container-bind", "0.0.0.0:"+port,
+                               "-management-origin", origin, "-management-tls-input", t.STATE+"/management-tls.json",
+                               "-container-management-network", subnet],
+                       "Healthcheck": {"Test": ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", "127.0.0.1:"+port,
+                                                "-management-origin", origin, "-management-ca", t.STATE+"/management-ca.pem"]}},
+            "State": {"Status": "running", "Running": True, "Restarting": False, "Health": {"Status": "healthy"}},
+            "HostConfig": {"Privileged": False, "ReadonlyRootfs": True, "PortBindings": {endpoint: bind}},
+            "Mounts": [
+                {"Destination": t.STATE, "Type": "volume", "Driver": "local", "Name": "fixture_happy_data",
+                 "Source": "/owned/app", "RW": True},
+                {"Destination": t.MEDIA, "Type": "bind", "Propagation": "rprivate", "Source": "/owned/media", "RW": True},
+            ],
+            "NetworkSettings": {"Networks": {network: {}}, "Ports": {endpoint: bind, "16666/tcp": None}},
+        }
+        self.assertEqual(t.topology(record, cid, "running")[:3], ("fixture", port, subnet))
+        for ports in (
+            {endpoint: bind, "16666/tcp": [{"HostIp": "0.0.0.0", "HostPort": "16666"}]},
+            {endpoint: bind, "9080/tcp": None},
+            {endpoint: None, "16666/tcp": None},
+            {endpoint: [{"HostIp": "0.0.0.0", "HostPort": port}], "16666/tcp": None},
+        ):
+            with self.subTest(ports=ports):
+                record["NetworkSettings"]["Ports"] = ports
+                with self.assertRaises(ValueError):
+                    t.topology(record, cid, "running")
+        record["NetworkSettings"]["Ports"] = {endpoint: bind, "16666/tcp": None}
+        record["State"]["Health"]["Status"] = "unhealthy"
+        with self.assertRaisesRegex(ValueError, "management_not_healthy"):
+            t.topology(record, cid, "running")
+
+
 class UpgradeBackupRefusal(unittest.TestCase):
     def test_failed_backup_read_only_probe_can_resume_only_original_epoch(self):
         for fault, phase, should_resume in (

@@ -97,7 +97,13 @@ def topology(record, cid, status, *, require_healthy=True):
              "127.0.0.1:" + port, "-management-origin", origin, "-management-ca", STATE + "/management-ca.pem"],
          "unexpected_management_configuration")
     if status == "running":
-        need(record["NetworkSettings"]["Ports"] == bindings
+        ports = record["NetworkSettings"]["Ports"]
+        exposed = cfg.get("ExposedPorts") or {}
+        # Docker retains image EXPOSE entries with null values even when they
+        # do not have a host binding, e.g. the default port on a custom-port install.
+        need(isinstance(ports, dict) and isinstance(exposed, dict)
+             and all(value is not None or key in exposed for key, value in ports.items())
+             and {key: value for key, value in ports.items() if value is not None} == bindings
              and list(record["NetworkSettings"]["Networks"]) == [project + "_happy_storage_management"]
              and (not require_healthy or state["Health"]["Status"] == "healthy"), "management_not_healthy")
     return project, port, subnet, app, media
