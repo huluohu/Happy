@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { harness, flush } from "./auth-static-harness.ts";
+import { harness, flush, click } from "./auth-static-harness.ts";
 import { APIError } from "../src/api.ts";
 const state = JSON.parse(
   readFileSync(
@@ -54,6 +54,7 @@ async function setup(t: test.TestContext) {
   await flush();
   return {
     r,
+    h,
     values,
     writes: () => writes,
     unreadable: () => {
@@ -105,4 +106,65 @@ test("external write between confirmation and existing persistence watcher is pr
   assert.equal(x.r.assistantPreferenceNotice.value, "unsaved");
   assert.equal(x.values.get("happy.preferences"), external);
   assert.equal(x.writes(), n);
+});
+
+test("saved theme offers one explicit inverse; decline and stale storage do not write", async (t) => {
+  const x = await setup(t);
+  const original = x.r.prefs.theme;
+  x.r.query.value = "Set theme to molin";
+  await x.r.ask();
+  await flush();
+  await click(x.h.id("assistant-preference-confirm"));
+  await flush();
+  assert.equal(x.r.prefs.theme, "molin");
+  const stored = x.values.get("happy.preferences");
+  const settledWrites = x.writes();
+  assert.equal(JSON.parse(stored!).theme, "molin");
+  const result = x.h.id("assistant-theme-change");
+  assert.equal(result.props["data-from"], original);
+  assert.equal(result.props["data-to"], "molin");
+
+  await click(x.h.id("assistant-theme-reverse"));
+  await flush();
+  assert.equal(x.r.assistantPreference.value.before.theme, "molin");
+  assert.equal(x.r.assistantPreference.value.after.theme, original);
+  assert.equal(x.writes(), settledWrites);
+  await click(x.h.id("assistant-preference-cancel"));
+  await flush();
+  assert.equal(x.writes(), settledWrites);
+  assert.equal(x.values.get("happy.preferences"), stored);
+
+  await click(x.h.id("assistant-theme-reverse"));
+  await flush();
+  const foreign = JSON.stringify({ ...x.r.prefs, name: "other-tab" });
+  x.values.set("happy.preferences", foreign);
+  await click(x.h.id("assistant-preference-confirm"));
+  await flush();
+  assert.equal(x.r.prefs.theme, "molin");
+  assert.equal(x.writes(), settledWrites);
+  assert.equal(x.values.get("happy.preferences"), foreign);
+  assert.equal(x.r.assistantPreferenceNotice.value, "storageChanged");
+  assert.ok(!x.h.nodes().some((n) => n.props.id === "assistant-theme-reverse"));
+});
+test("confirmed local theme reversal restores only the exact previous theme and is one-step", async (t) => {
+  const x = await setup(t);
+  const before = { ...x.r.prefs };
+  x.r.query.value = "Set theme to molin";
+  await x.r.ask();
+  await flush();
+  await click(x.h.id("assistant-preference-confirm"));
+  await flush();
+  await click(x.h.id("assistant-theme-reverse"));
+  await flush();
+  await click(x.h.id("assistant-preference-confirm"));
+  await flush();
+  assert.deepEqual(JSON.parse(x.values.get("happy.preferences")!), before);
+  assert.deepEqual({ ...x.r.prefs }, before);
+  assert.ok(x.h.id("assistant-theme-change"));
+  assert.ok(!x.h.nodes().some((n) => n.props.id === "assistant-theme-reverse"));
+  x.r.assistantOpen.value = false;
+  await flush();
+  x.r.assistantOpen.value = true;
+  await flush();
+  assert.ok(!x.h.nodes().some((n) => n.props.id === "assistant-theme-change"));
 });

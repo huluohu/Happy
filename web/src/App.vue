@@ -23,6 +23,8 @@ import {
   parseAssistantCommand,
   previewAssistantPreference,
   preferencePreviewCurrent,
+  assistantThemeInverse,
+  type AssistantThemeChange,
   type PreferencePreview,
 } from "./assistant-operation-model.ts";
 import { assistantEventText } from "./assistant-event-locales.ts";
@@ -1228,6 +1230,16 @@ const assistantServiceNotice = ref<
   | ""
 >("");
 const assistantPreference = shallowRef<PreferencePreview | null>(null);
+const assistantThemeChange = shallowRef<AssistantThemeChange | null>(null);
+const assistantThemeReversals = new WeakSet<PreferencePreview>();
+const assistantThemeCurrent = computed(() => {
+  const change = assistantThemeChange.value;
+  return change &&
+    change.revision === preferenceRevision.value &&
+    change.persisted === JSON.stringify(prefs)
+    ? change
+    : null;
+});
 const assistantPreferenceNotice = ref<
   | "applied"
   | "unsaved"
@@ -1251,6 +1263,7 @@ watch(
   () => {
     assistantPreference.value = null;
     assistantPreferenceNotice.value = "";
+    assistantThemeChange.value = null;
   },
   { flush: "sync" },
 );
@@ -6434,10 +6447,59 @@ async function cancelAssistantPreference() {
   await nextTick();
   restoreAssistantPreferenceFocus(lease);
 }
+function invalidateThemeReversalOnStorage(event: StorageEvent) {
+  if (event.key !== null && event.key !== "happy.preferences") return;
+  assistantThemeChange.value = null;
+  const review = assistantPreference.value;
+  if (review && assistantThemeReversals.has(review)) {
+    assistantPreference.value = null;
+    assistantPreferenceNotice.value = "storageChanged";
+  }
+}
+onMounted(() =>
+  window.addEventListener("storage", invalidateThemeReversalOnStorage),
+);
+onUnmounted(() =>
+  window.removeEventListener("storage", invalidateThemeReversalOnStorage),
+);
+
+function reviewAssistantThemeReversal() {
+  const change = assistantThemeCurrent.value;
+  if (
+    !change ||
+    assistantPreference.value ||
+    !assistantOpen.value ||
+    !authenticated.value ||
+    !prefs.orb
+  )
+    return;
+  const review = assistantThemeInverse(change, prefs, preferenceRevision.value);
+  if (!review) return;
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem("happy.preferences");
+  } catch {
+    assistantThemeChange.value = null;
+    assistantPreferenceNotice.value = "storageUnreadable";
+    return;
+  }
+  if (raw !== change.persisted || raw !== preferencePersistedRaw) {
+    assistantThemeChange.value = null;
+    assistantPreferenceNotice.value = "storageChanged";
+    return;
+  }
+  preferenceStorageBaseline.set(review, raw);
+  assistantThemeReversals.add(review);
+  assistantPreference.value = review;
+  assistantPreferenceNotice.value = "";
+}
+
 async function confirmAssistantPreference() {
   const lease = assistantPreferenceFocusLease();
   const review = assistantPreference.value;
+  const reversing = !!review && assistantThemeReversals.has(review);
   assistantPreference.value = null;
+  if (reversing) assistantThemeChange.value = null;
   if (
     !review ||
     !assistantOpen.value ||
@@ -6481,11 +6543,30 @@ async function confirmAssistantPreference() {
     }
     preferencePersistedRaw = expected;
     assistantThemePersistedSnapshot = expected;
-    Object.assign(prefs, review.after);
+    prefs.theme = review.after.theme;
     await nextTick();
     if (assistantThemePersistedSnapshot === expected)
       assistantThemePersistedSnapshot = null;
     if (!workspace.accepts(ticket) || !assistantOpen.value) return;
+    let currentSaved = false;
+    try {
+      currentSaved = localStorage.getItem("happy.preferences") === expected;
+    } catch {
+      // The earlier save was verified; without current readback no reversal is offered.
+    }
+    if (
+      review.changed &&
+      preferenceRevision.value === review.revision + 1 &&
+      JSON.stringify(prefs) === expected &&
+      currentSaved
+    )
+      assistantThemeChange.value = {
+        from: review.before.theme,
+        to: review.after.theme,
+        persisted: expected,
+        revision: preferenceRevision.value,
+        reversible: !reversing,
+      };
     restoreAssistantPreferenceFocus(lease);
     assistantPreferenceNotice.value = "applied";
     return;
@@ -11155,7 +11236,14 @@ onUnmounted(() => {
         >
           <h3 id="assistant-preference-heading">{{ operationText.review }}</h3>
           <p>{{ operationText.local }}</p>
-          <pre class="evidence"
+          <p
+            v-if="assistantThemeReversals.has(assistantPreference)"
+            id="assistant-theme-review"
+          >
+            {{ themeNames[assistantPreference.before.theme] }} →
+            {{ themeNames[assistantPreference.after.theme] }}
+          </p>
+          <pre v-else class="evidence"
             >{{ JSON.stringify(assistantPreference.before, null, 2) }} → {{
               JSON.stringify(assistantPreference.after, null, 2)
             }}</pre
@@ -11170,8 +11258,32 @@ onUnmounted(() => {
           >
             {{ operationText.confirm }}
           </button>
-          <button type="button" @click="cancelAssistantPreference">
+          <button
+            id="assistant-preference-cancel"
+            type="button"
+            @click="cancelAssistantPreference"
+          >
             {{ operationText.cancel }}
+          </button>
+        </section>
+        <section
+          v-if="assistantThemeCurrent && !assistantPreference"
+          id="assistant-theme-change"
+          :data-from="assistantThemeCurrent.from"
+          :data-to="assistantThemeCurrent.to"
+        >
+          <p>
+            {{ operationText.themeChange }}:
+            {{ themeNames[assistantThemeCurrent.from] }} →
+            {{ themeNames[assistantThemeCurrent.to] }}
+          </p>
+          <button
+            v-if="assistantThemeCurrent.reversible"
+            id="assistant-theme-reverse"
+            type="button"
+            @click="reviewAssistantThemeReversal"
+          >
+            {{ operationText.themeReverse }}
           </button>
         </section>
         <p v-if="assistantPreferenceNotice" role="status">

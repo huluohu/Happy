@@ -516,6 +516,37 @@ export function preferencePreviewCurrent(
   }
 }
 
+export interface AssistantThemeChange {
+  from: Preferences["theme"];
+  to: Preferences["theme"];
+  persisted: string;
+  revision: number;
+  reversible: boolean;
+}
+
+export function assistantThemeInverse(
+  change: AssistantThemeChange,
+  current: Preferences,
+  revision: number,
+): PreferencePreview | null {
+  if (
+    !change.reversible ||
+    change.revision !== revision ||
+    current.theme !== change.to ||
+    JSON.stringify(current) !== change.persisted
+  )
+    return null;
+  try {
+    return previewAssistantPreference(
+      { kind: "preferences.set-theme", theme: change.from },
+      current,
+      revision,
+    );
+  } catch {
+    return null;
+  }
+}
+
 // Closed single service review plus intent binding. This intentionally does not
 // widen the generic editor, replace its session gate or infer server execution.
 export function assistantServiceReviewMatches(
