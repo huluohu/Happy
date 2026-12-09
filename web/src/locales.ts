@@ -3166,6 +3166,22 @@ const rows = {
     "Aucune requête observée.",
     "Ankoraŭ neniu observita peto.",
   ],
+  proxyStatusReading: [
+    "正在读取反向代理状态，暂不显示之前的检查结果。",
+    "正在讀取反向代理狀態，暫不顯示先前的檢查結果。",
+    "今讀反代之況，暫隱舊察。",
+    "Reading reverse-proxy status. Earlier observations are hidden.",
+    "Lecture de l’état du proxy inverse. Les anciennes observations sont masquées.",
+    "Legado de la stato de la inversa prokurilo. Antaŭaj observoj estas kaŝitaj.",
+  ],
+  proxyStatusReadFailed: [
+    "反向代理状态读取失败。请刷新后再判断。",
+    "反向代理狀態讀取失敗。請重新整理後再判斷。",
+    "反代之況未得；重讀而後斷。",
+    "Could not read reverse-proxy status. Refresh before drawing conclusions.",
+    "Impossible de lire l’état du proxy inverse. Actualisez avant de conclure.",
+    "Ne eblis legi la staton de la inversa prokurilo. Aktualigu antaŭ konkludi.",
+  ],
   proxyNotObserved: [
     "当前无活动监听记录，请核对启用与运行状态。",
     "目前無活動監聽紀錄，請核對啟用及執行狀態。",

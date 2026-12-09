@@ -1275,6 +1275,11 @@ watch(
 const mutations = reactive(new MutationRegistry());
 const sessionState = new SessionReadGate();
 const stateReadStatus = ref<StateReadStatus>("idle");
+// HTTP observations are evidence from the last successful authoritative read,
+// not cached configuration. Never display that evidence as current mid-refresh.
+const currentHTTPDiagnostics = computed(() =>
+  stateReadStatus.value === "current" ? state.value.httpDiagnostics : undefined,
+);
 const assistantStatusAnswer = shallowRef<
   { name: string; enabled: boolean } | "unavailable" | null
 >(null);
@@ -7880,24 +7885,38 @@ onUnmounted(() => {
                               )
                             }}
                           </p>
-                          <p v-if="state.httpDiagnostics?.[s.name]">
+                          <p v-if="currentHTTPDiagnostics?.[s.name]">
                             {{
                               t(
                                 diagnosticMessage(
-                                  state.httpDiagnostics[s.name]!.code,
+                                  currentHTTPDiagnostics[s.name]!.code,
                                 ),
                               )
                             }}
-                            <code v-if="state.httpDiagnostics[s.name]!.status"
+                            <code v-if="currentHTTPDiagnostics[s.name]!.status"
                               >HTTP
-                              {{ state.httpDiagnostics[s.name]!.status }}</code
+                              {{ currentHTTPDiagnostics[s.name]!.status }}</code
                             >
                           </p>
-                          <p v-else>{{ t("proxyNotObserved") }}</p>
+                          <p
+                            v-else-if="stateReadStatus === 'reading'"
+                            role="status"
+                          >
+                            {{ t("proxyStatusReading") }}
+                          </p>
+                          <p
+                            v-else-if="stateReadStatus === 'failed'"
+                            role="status"
+                          >
+                            {{ t("proxyStatusReadFailed") }}
+                          </p>
+                          <p v-else-if="stateReadStatus === 'current'">
+                            {{ t("proxyNotObserved") }}
+                          </p>
                           <p
                             v-if="
                               s.httpTransfer ||
-                              state.httpDiagnostics?.[s.name]?.code ===
+                              currentHTTPDiagnostics?.[s.name]?.code ===
                                 'http_transfer_completion_unverified'
                             "
                             class="caption"
@@ -7907,7 +7926,7 @@ onUnmounted(() => {
                           </p>
                           <p
                             v-if="
-                              state.httpDiagnostics?.[s.name]?.code ===
+                              currentHTTPDiagnostics?.[s.name]?.code ===
                               'http_transfer_completion_unverified'
                             "
                             class="caption"
@@ -7917,14 +7936,14 @@ onUnmounted(() => {
                           </p>
 
                           <dl
-                            v-if="state.httpDiagnostics?.[s.name]"
+                            v-if="currentHTTPDiagnostics?.[s.name]"
                             class="proxy-observations"
                             data-orb-avoid
                           >
                             <div>
                               <dt>{{ t("proxyRequests") }}</dt>
                               <dd>
-                                {{ state.httpDiagnostics[s.name]!.requests }}
+                                {{ currentHTTPDiagnostics[s.name]!.requests }}
                               </dd>
                             </div>
                             <div>
@@ -7938,13 +7957,13 @@ onUnmounted(() => {
                                 }}
                               </dt>
                               <dd>
-                                {{ state.httpDiagnostics[s.name]!.responses }}
+                                {{ currentHTTPDiagnostics[s.name]!.responses }}
                               </dd>
                             </div>
                             <div>
                               <dt>{{ t("proxyRejected") }}</dt>
                               <dd>
-                                {{ state.httpDiagnostics[s.name]!.rejected }}
+                                {{ currentHTTPDiagnostics[s.name]!.rejected }}
                               </dd>
                             </div>
                             <div>
@@ -7958,14 +7977,14 @@ onUnmounted(() => {
                                 }}
                               </dt>
                               <dd>
-                                {{ state.httpDiagnostics[s.name]!.failures }}
+                                {{ currentHTTPDiagnostics[s.name]!.failures }}
                               </dd>
                             </div>
                           </dl>
                           <section
                             v-if="
                               isHTTPProxy(s) &&
-                              state.httpDiagnostics?.[s.name]?.backendPool
+                              currentHTTPDiagnostics?.[s.name]?.backendPool
                             "
                             class="surface"
                           >
@@ -7974,7 +7993,7 @@ onUnmounted(() => {
                               {{
                                 t(
                                   poolModeMessage(
-                                    state.httpDiagnostics[s.name]!.backendPool!
+                                    currentHTTPDiagnostics[s.name]!.backendPool!
                                       .mode,
                                   ),
                                 )
@@ -7983,20 +8002,20 @@ onUnmounted(() => {
                               {{
                                 t(
                                   poolHealthMessage(
-                                    state.httpDiagnostics[s.name]!.backendPool!
+                                    currentHTTPDiagnostics[s.name]!.backendPool!
                                       .code,
                                   ),
                                 )
                               }}
                               · {{ t("poolMember") }}
                               {{
-                                state.httpDiagnostics[s.name]!.backendPool!
+                                currentHTTPDiagnostics[s.name]!.backendPool!
                                   .selected || "—"
                               }}
                             </p>
                             <ol>
                               <li
-                                v-for="member in state.httpDiagnostics[s.name]!
+                                v-for="member in currentHTTPDiagnostics[s.name]!
                                   .backendPool!.members"
                                 :key="member.target"
                               >
@@ -8011,19 +8030,21 @@ onUnmounted(() => {
                           </section>
                           <p
                             v-if="
-                              state.httpDiagnostics?.[s.name]?.at &&
-                              state.httpDiagnostics[s.name]!.code !==
+                              currentHTTPDiagnostics?.[s.name]?.at &&
+                              currentHTTPDiagnostics[s.name]!.code !==
                                 'no_traffic'
                             "
                           >
                             {{ t("proxyLastObserved") }}
-                            <time>{{ state.httpDiagnostics[s.name]!.at }}</time>
+                            <time>{{
+                              currentHTTPDiagnostics[s.name]!.at
+                            }}</time>
                           </p>
                         </details>
                         <div
                           v-if="
                             isHTTPProxy(s) &&
-                            state.httpDiagnostics?.[s.name]?.backendDNS
+                            currentHTTPDiagnostics?.[s.name]?.backendDNS
                           "
                           class="backend-dns-observation"
                           :data-backend-dns-service="s.name"
@@ -8034,7 +8055,7 @@ onUnmounted(() => {
                             {{
                               t(
                                 backendDNSMessage(
-                                  state.httpDiagnostics[s.name]!.backendDNS!
+                                  currentHTTPDiagnostics[s.name]!.backendDNS!
                                     .code,
                                 ),
                               )
@@ -8042,47 +8063,47 @@ onUnmounted(() => {
                           </p>
                           <p
                             v-if="
-                              state.httpDiagnostics[s.name]!.backendDNS!
+                              currentHTTPDiagnostics[s.name]!.backendDNS!
                                 .observation?.selectedAddress
                             "
                             class="technical-wrap"
                           >
                             {{ t("backendDNSSelected") }}
                             <code>{{
-                              state.httpDiagnostics[s.name]!.backendDNS!
+                              currentHTTPDiagnostics[s.name]!.backendDNS!
                                 .observation!.selectedAddress
                             }}</code>
                           </p>
                           <p
                             v-if="
-                              state.httpDiagnostics[s.name]!.backendDNS!
+                              currentHTTPDiagnostics[s.name]!.backendDNS!
                                 .observation
                             "
                             class="technical-wrap"
                           >
                             {{ t("backendDNSPins") }}
                             <code>{{
-                              state.httpDiagnostics[
+                              currentHTTPDiagnostics[
                                 s.name
                               ]!.backendDNS!.observation!.addresses.join(", ")
                             }}</code>
                             · {{ t("backendDNSTTL") }}
                             {{
-                              state.httpDiagnostics[s.name]!.backendDNS!
+                              currentHTTPDiagnostics[s.name]!.backendDNS!
                                 .observation!.ttlSeconds
                             }}
                             s
                           </p>
                           <p
                             v-if="
-                              state.httpDiagnostics[s.name]!.backendDNS!
+                              currentHTTPDiagnostics[s.name]!.backendDNS!
                                 .observation?.cnameChain?.length
                             "
                             class="technical-wrap"
                           >
                             {{ t("backendDNSChain") }}
                             <code>{{
-                              state.httpDiagnostics[
+                              currentHTTPDiagnostics[
                                 s.name
                               ]!.backendDNS!.observation!.cnameChain!.join(
                                 " → ",
@@ -8095,7 +8116,8 @@ onUnmounted(() => {
                                 'backend_dns_checked',
                                 'backend_dns_pending',
                               ].includes(
-                                state.httpDiagnostics[s.name]!.backendDNS!.code,
+                                currentHTTPDiagnostics[s.name]!.backendDNS!
+                                  .code,
                               )
                             "
                             class="caption danger"
