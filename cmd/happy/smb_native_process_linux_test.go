@@ -75,7 +75,7 @@ func TestNativeManagedSMBOrdinaryDirectoryRoles(t *testing.T) {
 }
 
 type smbNativeFixture struct {
-	workspace, ordinary                                                                        bool
+	workspace, ordinary, stockDualRevoke                                                       bool
 	additional, separate, chinese, finderMetadata, accents, readers, liveRevoke, defaultReader bool
 }
 
@@ -388,6 +388,12 @@ func testNativeManagedSMBShares(t *testing.T, fixture smbNativeFixture) {
 				}
 				if fixture.liveRevoke || (teamWorkspace != nil && phase == 2) {
 					var existing func(string, string)
+					var stockPeers []func()
+					if fixture.stockDualRevoke {
+						stockPeers = append(stockPeers,
+							startStockSMBRevocationPeer(t, ctx, ob, "happy", "main-collaborator", defaultReaderPassword, smbFile),
+							startStockSMBRevocationPeer(t, ctx, ob, "team-files", "team-reader", teamPassword, teamFile))
+					}
 					if teamWorkspace != nil {
 						existing = teamWorkspace.signedSession(t, ctx, ob)
 					}
@@ -429,6 +435,9 @@ func testNativeManagedSMBShares(t *testing.T, fixture smbNativeFixture) {
 						t.Fatalf("existing SMB connection stayed open: %d %v", n, err)
 					}
 					assertNoSMB()
+					for _, check := range stockPeers {
+						check()
+					}
 					if existing != nil {
 						existing("revoke", "existing signed session closed")
 					}
