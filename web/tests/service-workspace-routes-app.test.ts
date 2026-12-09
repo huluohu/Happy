@@ -641,3 +641,61 @@ test("historical service comparison uses the exact visible same-name saved setti
     false,
   );
 });
+
+test("owned UDP configuration starts, stops and starts again only through explicit reviews", async (t) => {
+  const x = setup();
+  t.after(() => x.v.app.unmount());
+  await flush();
+  await click(x.h.id("nav-forwarding"));
+  await set(x.h.id("protocol"), "udp");
+  await set(x.h.id("name"), "owned-udp-lifecycle");
+  await set(x.h.id("listen"), "127.0.0.1:28481");
+  await set(x.h.id("target"), "127.0.0.1:28482");
+  await set(x.h.id("udp-idle"), 15);
+  await set(x.h.id("udp-sessions"), 3);
+  await set(x.h.id("service-enabled"), true);
+  await x.submit();
+  assert.equal(x.calls.filter(({ path }) => path === "execute").length, 0);
+  const approved = x.calls.findLast(({ path }) => path === "preview")!.body;
+  assert.deepEqual(
+    {
+      kind: approved.kind,
+      listen: approved.listen,
+      target: approved.target,
+      idle: approved.udpIdleSeconds,
+      sessions: approved.udpMaxSessions,
+      enabled: approved.enabled,
+    },
+    {
+      kind: "udp",
+      listen: "127.0.0.1:28481",
+      target: "127.0.0.1:28482",
+      idle: 15,
+      sessions: 3,
+      enabled: true,
+    },
+  );
+  await click(x.button(m.execute));
+  assert.equal(x.current.runtime["owned-udp-lifecycle"], "listening");
+  await click(x.h.id("service-edit-owned-udp-lifecycle"));
+  await set(x.h.id("service-enabled"), false);
+  await x.submit();
+  assert.equal(x.calls.filter(({ path }) => path === "execute").length, 1);
+  assert.equal(x.current.runtime["owned-udp-lifecycle"], "listening");
+  await click(x.button(m.execute));
+  assert.equal(x.current.runtime["owned-udp-lifecycle"], "stopped");
+  await click(x.h.id("service-edit-owned-udp-lifecycle"));
+  await set(x.h.id("service-enabled"), true);
+  await x.submit();
+  assert.equal(x.calls.filter(({ path }) => path === "execute").length, 2);
+  assert.equal(x.current.runtime["owned-udp-lifecycle"], "stopped");
+  await click(x.button(m.execute));
+  assert.equal(x.current.runtime["owned-udp-lifecycle"], "listening");
+  assert.deepEqual(
+    x.calls
+      .filter(({ path }) => path === "preview")
+      .map(({ body }) => body.enabled),
+    [true, false, true],
+  );
+  assert.equal(x.calls.filter(({ path }) => path === "execute").length, 3);
+});
