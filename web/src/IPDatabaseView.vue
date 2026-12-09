@@ -86,6 +86,9 @@ const history = computed(() => ipdbHistory(props.state, restoreDraft.name));
 const previewEpoch = new IPDBPreviewGate();
 const importEpoch = new IPDBReadEpoch();
 const approvalFocusScope = new IPDBReadEpoch();
+const approvalAuthority = new IPDBReadEpoch();
+const reviewCurrent = ref(false);
+let submitting = false;
 let focusEpoch = 0;
 let approvalFocus: {
   planId: string;
@@ -96,18 +99,26 @@ let approvalFocus: {
 function focusChanged(event: FocusEvent) {
   if (event.target !== document.body) focusEpoch++;
 }
+const approvalScope = [
+  () => props.active,
+  () => props.state.version,
+  () => props.state.identityVersion,
+  () => props.state.sessionStamp,
+  () => props.state.ownerStamp,
+  () => props.state.canWrite,
+  () => props.state.writeBlocked,
+];
 watch(
-  [
-    draft,
-    file,
-    () => props.active,
-    () => props.state.version,
-    () => props.state.identityVersion,
-    () => props.state.sessionStamp,
-    () => props.state.ownerStamp,
-    () => props.state.canWrite,
-    () => props.state.writeBlocked,
-  ],
+  approvalScope,
+  () => {
+    approvalAuthority.invalidate();
+    reviewCurrent.value = false;
+    if (!submitting && !uncertain.value) plan.value = null;
+  },
+  { flush: "sync" },
+);
+watch(
+  [draft, file, ...approvalScope],
   () => {
     importEpoch.invalidate();
     approvalFocusScope.invalidate();
@@ -308,10 +319,12 @@ async function prepare(
   }
   const generation = previewEpoch.begin(props.state.version);
   const focusScope = approvalFocusScope.begin();
+  const authority = approvalAuthority.begin();
   const target = document.getElementById(launcher);
   const importTicket = !spec && !restore ? importEpoch.begin() : null;
   const current = () =>
     alive &&
+    approvalAuthority.accepts(authority) &&
     previewEpoch.accepts(generation, props.state.version) &&
     (importTicket === null || importEpoch.accepts(importTicket));
   busy.value = true;
@@ -347,9 +360,10 @@ async function prepare(
         ? { planId: prepared.id, launcher, target, scope: focusScope }
         : null;
     plan.value = prepared;
+    reviewCurrent.value = true;
     key = crypto.randomUUID();
     await nextTick();
-    document.getElementById("ipdb-review")?.focus();
+    if (current()) document.getElementById("ipdb-review")?.focus();
   } catch (e) {
     if (current()) report(e);
   } finally {
@@ -358,6 +372,9 @@ async function prepare(
 }
 async function execute() {
   if (
+    !props.active ||
+    !reviewCurrent.value ||
+    props.state.writeBlocked ||
     props.state.canWrite !== true ||
     props.blocked ||
     busy.value ||
@@ -368,6 +385,7 @@ async function execute() {
   busy.value = true;
   error.value = "";
   const id = plan.value.id;
+  submitting = true;
   emit("receipt", id);
   try {
     const job = await api<Job>("execute", { planId: id, key, confirm: true });
@@ -393,11 +411,14 @@ async function execute() {
     }
     emit("refresh");
   } finally {
+    submitting = false;
     if (alive) busy.value = false;
   }
 }
 async function cancel() {
   if (
+    !props.active ||
+    !reviewCurrent.value ||
     props.state.canWrite !== true ||
     props.blocked ||
     !plan.value ||
@@ -979,7 +1000,7 @@ onUnmounted(() => {
       </form>
     </section>
     <ConfigurationReview
-      v-if="plan"
+      v-if="plan && reviewCurrent"
       :plan="plan"
       review-id="ipdb-review"
       :locale="locale"
