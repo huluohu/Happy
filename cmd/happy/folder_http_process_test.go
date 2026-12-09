@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -96,7 +97,7 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 	if largeWitness || resumeMaxWitness {
 		processTimeout, clientTimeout, scriptTimeout = 90*time.Second, 18*time.Second, 45*time.Second
 	}
-	start := func() (*http.Client, func()) {
+	start := func(abrupt bool) (*http.Client, func()) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), processTimeout)
 		args := []string{"--data=" + dir, "--listen=" + bind, "--management-origin=" + origin, "--management-tls-input=" + tlsPath}
@@ -120,10 +121,21 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 				return
 			}
 			stopped = true
-			_ = cmd.Process.Signal(os.Interrupt)
+			if abrupt {
+				if e := cmd.Process.Kill(); e != nil {
+					t.Errorf("kill running Happy process: %v", e)
+				}
+			} else {
+				_ = cmd.Process.Signal(os.Interrupt)
+			}
 			select {
 			case e := <-wait:
-				if e != nil {
+				var exit *exec.ExitError
+				if abrupt {
+					if !errors.As(e, &exit) {
+						t.Errorf("expected abrupt termination: %v %s", e, log.String())
+					}
+				} else if e != nil {
 					t.Errorf("native stop: %v %s", e, log.String())
 				}
 			case <-time.After(4 * time.Second):
@@ -262,7 +274,7 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 			t.Fatal("existing flat file bytes changed")
 		}
 	}
-	first, stop := start()
+	first, stop := start(false)
 	call(first, "GET", list+"root", nil, 401)
 	login(first)
 	call(first, "GET", list+"root", nil, 401, map[string]string{"X-Happy-Session": ""})
@@ -420,7 +432,7 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 		f := fixture[0]
 		for _, mode := range []string{"absent", "replacement", "readonly"} {
 			f.change(t, mode)
-			isolated, stopIsolated := start()
+			isolated, stopIsolated := start(false)
 			login(isolated)
 			var problem struct{ Code string }
 			decode(call(isolated, "GET", list+"root", nil, 503), &problem)
@@ -440,7 +452,7 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 		}
 		f.change(t, "original")
 	}
-	next, stopNext := start()
+	next, stopNext := start(false)
 	call(first, "GET", list+"root", nil, 401)
 	login(next)
 	got := view(next, project.ID)
@@ -646,7 +658,7 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 		t.Fatal("file remains in source")
 	}
 	stopNext()
-	reopened, stopReopened := start()
+	reopened, stopReopened := start(false)
 	login(reopened)
 	tgt := view(reopened, to.ID)
 	if !slices.Contains(tgt.Items, transferred) {
@@ -691,7 +703,9 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 	jsonCall(reopened, download, q, 409)
 	rangeBody(ranged(reopened, to.ID, transferred, "bytes=1-", ""), 409, "")
 	stopReopened()
-	final, stopFinal := start()
+	// Kill the service without a shutdown hook after the trash mutation is
+	// acknowledged. Reopening must read the durable operation, not RAM.
+	final, stopFinal := start(true)
 	login(final)
 	if !slices.Contains(view(final, to.ID).Items, renamed) {
 		t.Fatal("renamed item missing after restart")
@@ -719,7 +733,7 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 	}
 	jsonCall(final, restorePath, trashReq, 409)
 	stopFinal()
-	restoring, stopRestoring := start()
+	restoring, stopRestoring := start(false)
 	login(restoring)
 	storedTrash := view(restoring, to.ID)
 	if slices.Contains(storedTrash.Items, trashed) || !slices.Contains(storedTrash.Trash, trashed) {
@@ -828,7 +842,7 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 			t.Fatal("resumed HTTPS upload bytes differ")
 		}
 		stopRestoring()
-		observed, stopObserved := start()
+		observed, stopObserved := start(false)
 		login(observed)
 		if !bytes.Equal(jsonCall(observed, download, query, 200), sample) {
 			t.Fatal("completed resumed file did not persist after restart")
@@ -839,7 +853,7 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 		t.Logf("resumed upload after partial TLS chunk: confirmed %d-byte prefix; one exact %d-byte file persisted after restart", measured.Offset, len(sample))
 	}
 	stopRestoring()
-	t.Log("HTTPS file trash survived restart, denied download while trashed, and restored exact bytes")
+	t.Log("HTTPS file trash survived abrupt termination and restart, denied download while trashed, and restored exact bytes")
 	t.Log("HTTPS standalone rename persisted after restart; old download stale and exact bytes preserved")
 	t.Log("HTTPS individual file move survived a new login and restart, with exact original bytes")
 }
