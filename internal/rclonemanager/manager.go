@@ -742,6 +742,13 @@ func (m *Manager) Reconcile(ctx context.Context, jobID, binding string) (Reconci
 		args = append(args, "--one-way")
 	}
 	_, e = m.run(ctx, env, args, nil, nil)
+	// Discard an interrupted observation instead of treating it as evidence.
+	// The exact binding and digest must still be authorized when we publish.
+	if ctx.Err() != nil || (m.life != nil && m.life.Err() != nil) ||
+		m.options.Authority.Context().Err() != nil ||
+		m.options.Authority.Check(ctx, p.Digest, binding) != nil {
+		return Reconciliation{}, ErrAuthority
+	}
 	status := "not_verified"
 	if e == nil {
 		status = "matches"

@@ -337,3 +337,48 @@ func TestRealCryptMaximumPayloadRoundTrip(t *testing.T) {
 		t.Fatal(st, e)
 	}
 }
+
+type rcloneEndOfObservationAuthority struct {
+	*testAuthority
+	checks int
+}
+
+func (a *rcloneEndOfObservationAuthority) Check(ctx context.Context, digest, binding string) error {
+	a.checks++
+	if a.checks > 1 {
+		return ErrAuthority
+	}
+	return a.testAuthority.Check(ctx, digest, binding)
+}
+
+func TestRealReconcileRequiresAuthorityAtPublication(t *testing.T) {
+	m, a := setup(t)
+	s, err := m.CreateResource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := m.CreateResource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Import(s, "observe.txt", bytes.NewBufferString("owned observation")); err != nil {
+		t.Fatal(err)
+	}
+	job := run(t, m, Request{Operation: Copy, Source: s, Destination: d})
+	got, err := m.Reconcile(context.Background(), job.JobID, "owner-approved")
+	if err != nil || !got.Matches || !got.ObservationOnly || got.OriginalStatus != "succeeded" {
+		t.Fatalf("valid observation: %+v %v", got, err)
+	}
+	auth := &rcloneEndOfObservationAuthority{testAuthority: a}
+	m.mu.Lock()
+	m.options.Authority = auth
+	m.mu.Unlock()
+	got, err = m.Reconcile(context.Background(), job.JobID, "owner-approved")
+	if !errors.Is(err, ErrAuthority) || got != (Reconciliation{}) || auth.checks != 2 {
+		t.Fatalf("stale observation escaped: %+v %v checks=%d", got, err, auth.checks)
+	}
+	persisted, err := m.Wait(context.Background(), job.JobID)
+	if err != nil || persisted.Status != "succeeded" || !persisted.ResultVerified {
+		t.Fatalf("observation changed receipt: %+v %v", persisted, err)
+	}
+}
