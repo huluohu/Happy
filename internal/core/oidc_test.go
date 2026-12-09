@@ -461,3 +461,71 @@ func TestOIDCCoreCredentialResolverAvailabilityIsReadOnlyCapability(t *testing.T
 		}
 	}
 }
+
+func TestOIDCCoreCancelledExchangeDoesNotReplayOrPoisonSibling(t *testing.T) {
+	g, owner := profileGateway(t)
+	f, d := coreOIDCFixture(t, g)
+	approveCoreOIDC(t, g, owner, d)
+	mapCoreOIDC(t, g, owner, f.subject, owner.Actor)
+	first := coreOIDCCallback(t, g, f, "cancelled-browser")
+	second := coreOIDCCallback(t, g, f, "sibling-browser")
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer close(release)
+	f.mu.Lock()
+	f.tokenHook = func() {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+	}
+	f.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, e := g.CompleteOIDC(ctx, "owned", "cancelled-browser", "cancelled-session", first)
+		done <- e
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("token exchange never reached issuer")
+	}
+	cancel()
+	select {
+	case e := <-done:
+		if e == nil || e.Error() != "oidc_authentication_failed" {
+			t.Fatalf("canceled exchange result = %v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled exchange did not return")
+	}
+	f.mu.Lock()
+	f.tokenHook = func() {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+	}
+	f.mu.Unlock()
+	if _, e := g.CompleteOIDC(context.Background(), "owned", "cancelled-browser", "replay-session", first); e == nil {
+		t.Fatal("canceled callback replay issued authority")
+	}
+	select {
+	case <-entered:
+		t.Fatal("canceled callback retried token exchange")
+	default:
+	}
+	if e := g.CheckPrincipal(owner); e != nil {
+		t.Fatal("password authority was retired", e)
+	}
+	p, e := g.CompleteOIDC(context.Background(), "owned", "sibling-browser", "sibling-session", second)
+	if e != nil || p.Actor != owner.Actor {
+		t.Fatalf("independent callback failed: %+v, %v", p, e)
+	}
+	if _, e = g.IssueManagementSession(p); e != nil {
+		t.Fatal("sibling could not issue session", e)
+	}
+}
