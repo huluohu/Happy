@@ -230,11 +230,36 @@ const pairReview = ref<{
   enabled: boolean;
   binding: string;
   revision: number;
+  epoch: number;
+  authority: string;
+  activeLeafSHA256: string;
+  grantExpires?: string;
   mappingDirectory?: string;
   handoff?: { label: string; service: string; renewals?: 2; revoked: boolean };
 }>();
 const pairUncertain = ref(false);
 const pair = computed(() => status.value?.pairRenewal);
+let pairEpoch = 0;
+watch(
+  () => {
+    const current = pair.value;
+    return JSON.stringify([
+      operatorAuthority.value, props.state.version, props.state.writeBlocked,
+      props.active, props.blocked, reading.value, needsActualReload.value,
+      !!approval.plan, status.value?.canManage, pairUncertain.value,
+      current?.binding, current?.revision, current?.enabled, current?.phase,
+      current?.activeLeafSHA256, current?.grantExpires, current?.grantExpired,
+      current?.mappingDirectory, current?.handoff?.label,
+      current?.handoff?.service, current?.handoff?.renewals,
+      current?.handoff?.phase === "revoked",
+    ]);
+  },
+  () => {
+    pairEpoch++;
+    pairReview.value = undefined;
+  },
+  { flush: "sync" },
+);
 const mappingCopy = computed(() => frontendPairMappingCopy[props.locale]);
 const handoffCopy = computed(() => frontendPairHandoffCopy[props.locale]);
 const handoffSeriesCopy = computed(
@@ -292,6 +317,8 @@ const pairPhase: Record<FrontendPairRenewal["phase"], MessageKey> = {
   profile_changed: "frontendRenewalChanged",
   unknown: "frontendRenewalUnknown",
 };
+const renewalGrantOpen = (expiry?: string) =>
+  expiry === undefined || Date.now() < Date.parse(expiry);
 function reviewPair(revoke = false) {
   const current = pair.value;
   if (
@@ -300,7 +327,8 @@ function reviewPair(revoke = false) {
     approval.plan ||
     pairUncertain.value ||
     current.phase === "unknown" ||
-    (current.grantExpired && !current.enabled && !revoke) ||
+    (!current.enabled && !revoke &&
+      (current.grantExpired || !renewalGrantOpen(current.grantExpires))) ||
     (current.phase === "profile_changed" && !current.enabled && !revoke) ||
     (revoke && (!current.handoff || current.handoff.phase === "revoked"))
   )
@@ -310,6 +338,10 @@ function reviewPair(revoke = false) {
     enabled: current.enabled,
     binding: current.binding,
     revision: current.revision,
+    epoch: pairEpoch,
+    authority: operatorAuthority.value,
+    activeLeafSHA256: current.activeLeafSHA256,
+    grantExpires: current.grantExpires,
     mappingDirectory: current.mappingDirectory,
     handoff: current.handoff && {
       label: current.handoff.label,
@@ -321,42 +353,52 @@ function reviewPair(revoke = false) {
 }
 async function applyPair() {
   const review = pairReview.value;
-  if (
-    !review ||
-    !pair.value ||
-    held.value ||
-    approval.plan ||
-    review.binding !== pair.value.binding ||
-    review.revision !== pair.value.revision ||
-    review.mappingDirectory !== pair.value.mappingDirectory ||
-    review.handoff?.label !== pair.value.handoff?.label ||
-    review.handoff?.service !== pair.value.handoff?.service ||
-    review.handoff?.renewals !== pair.value.handoff?.renewals ||
-    !!review.handoff?.revoked !== (pair.value.handoff?.phase === "revoked")
-  )
+  if (!review || held.value || approval.plan || review.epoch !== pairEpoch)
     return;
+  const current = () => alive && props.active && review.epoch === pairEpoch;
+  const dispatchable = () =>
+    current() &&
+    (review.action !== "enable" || renewalGrantOpen(review.grantExpires));
+  const reconcileOriginal = () => {
+    if (alive && props.active && operatorAuthority.value === review.authority)
+      pairUncertain.value = true;
+  };
+  if (!dispatchable()) {
+    pairReview.value = undefined;
+    return;
+  }
   busy.value = true;
   pairReview.value = undefined;
   error.value = "";
+  let dispatched = false;
   try {
-    const value = await request<FrontendPairRenewal>("pair-renewal", {
-      action: review.action,
-      binding: review.binding,
-      revision: review.revision,
-      confirm: true,
-      ...(review.action === "enable" && review.mappingDirectory
-        ? { confirmMapping: true }
-        : {}),
-      ...(review.action === "enable" &&
-      review.handoff &&
-      !review.handoff.revoked
-        ? { confirmHandoff: true }
-        : {}),
-    });
-    if (!alive || !props.active || !status.value) return;
+    const value = await authenticationTransaction(
+      () => {
+        dispatched = true;
+        return api<FrontendPairRenewal>("http/tls/pair-renewal", {
+          action: review.action,
+          binding: review.binding,
+          revision: review.revision,
+          confirm: true,
+          ...(review.action === "enable" && review.mappingDirectory
+            ? { confirmMapping: true }
+            : {}),
+          ...(review.action === "enable" && review.handoff && !review.handoff.revoked
+            ? { confirmHandoff: true }
+            : {}),
+        });
+      },
+      dispatchable,
+    );
+    if (!dispatched) return;
+    if (!current() || !status.value) {
+      reconcileOriginal();
+      return;
+    }
     if (
       value.binding !== review.binding ||
       value.revision !== review.revision + 1 ||
+      value.mappingDirectory !== review.mappingDirectory ||
       value.enabled !==
         (review.action === "revoke-handoff"
           ? review.enabled
@@ -370,9 +412,9 @@ async function applyPair() {
       throw new APIError("outcome_unknown");
     status.value = { ...status.value, pairRenewal: value };
   } catch (e) {
-    if (!alive || !props.active) return;
-    pairUncertain.value = true;
-    report(e);
+    if (dispatched) reconcileOriginal();
+    if (alive && props.active && operatorAuthority.value === review.authority && !props.blocked)
+      report(e);
   } finally {
     if (alive) busy.value = false;
   }
@@ -862,8 +904,12 @@ watch(
   },
   { deep: true },
 );
-watch([() => props.state.version, () => props.state.identityVersion], () => {
+watch([() => props.state.version, operatorAuthority], ([, owner], [, priorOwner]) => {
   gate.invalidate();
+  if (owner !== priorOwner) {
+    status.value = null;
+    pairUncertain.value = false;
+  }
   clearStage();
   if (!approval.unknown) approval.clear();
   if (props.active) void read();
@@ -1029,6 +1075,9 @@ onUnmounted(() => {
                 : "frontendRenewalPauseReview",
             )
           }}
+        </p>
+        <p id="frontend-pair-renewal-review-leaf" class="technical-wrap">
+          {{ t("frontendRenewalLeaf") }}: <code>{{ pairReview.activeLeafSHA256 }}</code>
         </p>
         <p
           v-if="pairReview.action === 'enable' && pairReview.mappingDirectory"
