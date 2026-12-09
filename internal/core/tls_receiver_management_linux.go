@@ -404,11 +404,19 @@ func (g *Gateway) ManageTLSReceiverTarget(ctx context.Context, p Principal, in M
 		if !in.Confirm || completeInput || in.Review != "" || c.state.ID == "" || c.state.Revoked {
 			return out, fail("confirmation_required")
 		}
-		c.stop()
-		c.plan = nil
+		// Retire the exact durable selection before draining the listener.
+		// A definite staging failure leaves the previous selection active;
+		// otherwise a stopped listener could silently return after restart.
+		// If publication is uncertain, fail closed for this process.
 		if err := c.save(managedReceiverDisk{c.state.Revision + 1, c.state.ID, true, c.epoch}); err != nil {
+			if c.uncertain {
+				c.stop()
+				c.plan = nil
+			}
 			return out, err
 		}
+		c.stop()
+		c.plan = nil
 		out.Status = c.status()
 	case "export":
 		if !in.Confirm || completeInput || in.Review != "" || c.status().Phase != "listening" {
