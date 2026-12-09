@@ -3,10 +3,12 @@ package stunwire
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"net/netip"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func peer(t *testing.T, network string, respond func(*net.UDPConn, []byte, *net.UDPAddr)) string {
@@ -116,5 +118,36 @@ func TestBindingIgnoresCorrectTransactionFromDifferentSource(t *testing.T) {
 	})
 	if _, e := Probe(context.Background(), Config{Server: server, TimeoutMS: 500, Attempts: 1}, nil); e == nil || e.Error() != "stun_timeout" {
 		t.Fatal("accepted foreign source", e)
+	}
+}
+
+func TestBindingRetryGuardPreservesWrappedCancellation(t *testing.T) {
+	gotDatagram := make(chan struct{}, 2)
+	server := peer(t, "udp4", func(_ *net.UDPConn, _ []byte, _ *net.UDPAddr) {
+		select {
+		case gotDatagram <- struct{}{}:
+		default:
+		}
+	})
+	calls := 0
+	result, err := Probe(t.Context(), Config{Server: server, TimeoutMS: 2000, Attempts: 2}, func(send func() error) error {
+		calls++
+		if calls == 1 {
+			return send()
+		}
+		return fmt.Errorf("retry authorization cancelled: %w", context.Canceled)
+	})
+	if calls != 2 || result != (Observation{}) || err == nil || err.Error() != "stun_cancelled" {
+		t.Fatalf("got %d guard calls, observation %v, error %v", calls, result, err)
+	}
+	select {
+	case <-gotDatagram:
+	case <-time.After(time.Second):
+		t.Fatal("no initial datagram")
+	}
+	select {
+	case <-gotDatagram:
+		t.Fatal("guard denied retry but peer received it")
+	case <-time.After(40 * time.Millisecond):
 	}
 }

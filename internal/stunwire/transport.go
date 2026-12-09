@@ -34,6 +34,18 @@ func contextError(ctx context.Context) error {
 	}
 	return problem("stun_timeout")
 }
+func guardedSendError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return contextError(ctx)
+	}
+	if errors.Is(err, context.Canceled) {
+		return problem("stun_cancelled")
+	}
+	if err.Error() == "stun_cancelled" || err.Error() == "stun_config_changed" {
+		return err
+	}
+	return problem("stun_unavailable")
+}
 func Probe(parent context.Context, config Config, guard SendGuard) (Observation, error) {
 	var out Observation
 	endpoint, e := Endpoint(config.Server)
@@ -113,16 +125,7 @@ func exchangeUDP(ctx context.Context, c *net.UDPConn, attempts int, guard SendGu
 		return guard(write)
 	}
 	if e = send(); e != nil {
-		if ctx.Err() != nil {
-			return out, contextError(ctx)
-		}
-		if errors.Is(e, context.Canceled) {
-			return out, problem("stun_cancelled")
-		}
-		if e.Error() == "stun_cancelled" || e.Error() == "stun_config_changed" {
-			return out, e
-		}
-		return out, problem("stun_unavailable")
+		return out, guardedSendError(ctx, e)
 	}
 	out.Attempts = 1
 	nextSend := time.Now().Add(rto)
@@ -150,13 +153,7 @@ func exchangeUDP(ctx context.Context, c *net.UDPConn, attempts int, guard SendGu
 			if timeout, ok := e.(net.Error); ok && timeout.Timeout() {
 				if out.Attempts < attempts && !time.Now().Before(nextSend) {
 					if e = send(); e != nil {
-						if ctx.Err() != nil {
-							return Observation{}, contextError(ctx)
-						}
-						if e.Error() == "stun_cancelled" || e.Error() == "stun_config_changed" {
-							return Observation{}, e
-						}
-						return Observation{}, problem("stun_unavailable")
+						return Observation{}, guardedSendError(ctx, e)
 					}
 					out.Attempts++
 					rto *= 2
