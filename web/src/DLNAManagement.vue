@@ -75,6 +75,7 @@ const emit = defineEmits<{
   dirty: [boolean];
 }>();
 const t = (key: DLNAMessageKey) => dlnaMessages[props.locale][key];
+const maxSelected = 8;
 const draft = reactive(dlnaForm());
 if (typeof crypto.randomUUID === "function")
   draft.deviceId = crypto.randomUUID();
@@ -119,6 +120,18 @@ const visibleItems = computed(() =>
               .toLowerCase()
               .includes(mediaNeedle.value)),
       ),
+);
+const visibleAdditions = computed(() => {
+  const selected = new Set(draft.selected.map((item) => item.id));
+  return visibleItems.value
+    .filter(
+      (item) =>
+        !selected.has(item.id) && dlnaMediaCategory(item.name) !== "other",
+    )
+    .map(draftSource);
+});
+const batchFits = computed(
+  () => draft.selected.length + visibleAdditions.value.length <= maxSelected,
 );
 const busy = ref(false),
   checking = ref(false),
@@ -762,6 +775,16 @@ async function cancel() {
     }
   }
 }
+type DraftSource = (typeof draft.selected)[number];
+function draftSource(item: FileItem): DraftSource {
+  return {
+    id: item.id,
+    revision: item.revision,
+    sha256: item.sha256,
+    title: item.name,
+    mime: dlnaGuessMIME(item.name),
+  };
+}
 function choose(item: FileItem) {
   if (editingHeld.value || !catalogCurrent.value) return;
   const index = draft.selected.findIndex((s) => s.id === item.id);
@@ -769,16 +792,17 @@ function choose(item: FileItem) {
     draft.selected.splice(index, 1);
     return;
   }
-  if (draft.selected.length >= 8) return;
-  draft.selected.push({
-    id: item.id,
-    revision: item.revision,
-    sha256: item.sha256,
-    title: item.name,
-    mime: dlnaGuessMIME(item.name),
-  });
+  if (draft.selected.length >= maxSelected) return;
+  draft.selected.push(draftSource(item));
 }
-type DraftSource = (typeof draft.selected)[number];
+function selectVisible() {
+  if (editingHeld.value || !catalogCurrent.value || !batchFits.value) return;
+  const additions = visibleAdditions.value;
+  if (!additions.length) return;
+  // A single draft change adds only the exact current results. No partial
+  // group and no publication take place when the user selects the batch.
+  draft.selected.push(...additions);
+}
 function sameContentReplacement(selected: DraftSource, item: FileItem) {
   return (
     !item.trashed &&
@@ -1079,6 +1103,22 @@ onUnmounted(() => {
         >
           {{ t(mediaNeedle ? "mediaSearchNoMatches" : "mediaNoMatches") }}
         </p>
+        <div v-if="visibleAdditions.length" class="actions">
+          <button
+            id="dlna-select-visible"
+            type="button"
+            :disabled="editingHeld || !batchFits"
+            :aria-describedby="
+              batchFits ? undefined : 'dlna-select-visible-limit'
+            "
+            @click="selectVisible"
+          >
+            {{ t("selectVisible") }} · {{ visibleAdditions.length }}
+          </button>
+          <p v-if="!batchFits" id="dlna-select-visible-limit" role="status">
+            {{ t("selectVisibleLimit") }}
+          </p>
+        </div>
         <div class="table-wrap">
           <table v-if="visibleItems.length">
             <caption>
@@ -1097,7 +1137,7 @@ onUnmounted(() => {
                       :disabled="
                         editingHeld ||
                         (!draft.selected.some((s) => s.id === item.id) &&
-                          draft.selected.length >= 8)
+                          draft.selected.length >= maxSelected)
                       "
                       @click="choose(item)"
                     />{{ item.name }}</label
@@ -1111,7 +1151,9 @@ onUnmounted(() => {
             </tbody>
           </table>
         </div>
-        <h3>{{ t("selected") }} · {{ draft.selected.length }}/8</h3>
+        <h3>
+          {{ t("selected") }} · {{ draft.selected.length }}/{{ maxSelected }}
+        </h3>
         <p v-if="staleSelection" class="danger">{{ t("staleSelection") }}</p>
         <div
           v-for="{ selected, replacement } in draftSourceRows"

@@ -959,3 +959,83 @@ test("DLNA filename search finds the intended owned media without changing exist
     x.view.app.unmount();
   }
 });
+
+test("DLNA adds visible supported media as a bounded batch for explicit publication and stop", async () => {
+  const items = Array.from({ length: 8 }, (_, index) => ({
+    ...source,
+    id: "f-" + String(index + 1).repeat(32),
+    name: index < 2 ? `Shortlist ${index + 1}.mp4` : `Archive ${index + 1}.mp4`,
+    sha256: String(index + 1).repeat(64),
+  }));
+  const unrecognized = {
+    ...source,
+    id: "f-" + "9".repeat(32),
+    name: "Shortlist notes.txt",
+  };
+  const x = setup({ items: [source, ...items, unrecognized] });
+  const find = (id: string) => x.host.nodes().find((n) => n.props.id === id);
+  const executions = () => x.calls.filter((c) => c.path === "dlna/execute");
+  const approve = async () => {
+    const button = x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(button);
+    await click(button);
+    await flush();
+  };
+  try {
+    await flush();
+    await set(x.host.id("dlna-name"), "media");
+    await click(x.host.id("dlna-select-" + source.id));
+    const before = x.calls.length;
+    const tooMany = x.host.id("dlna-select-visible");
+    assert.equal(tooMany.props.disabled, true);
+    await click(tooMany);
+    assert.ok(!find("dlna-title-" + items[0].id));
+    await set(x.host.id("dlna-media-search"), "shortlist");
+    assert.ok(find("dlna-select-" + unrecognized.id));
+    await click(x.host.id("dlna-select-visible"));
+    assert.equal(x.calls.length, before);
+    assert.ok(find("dlna-title-" + source.id));
+    assert.ok(find("dlna-title-" + items[0].id));
+    assert.ok(find("dlna-title-" + items[1].id));
+    assert.ok(!find("dlna-title-" + items[2].id));
+    assert.ok(!find("dlna-title-" + unrecognized.id));
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.ok(x.review());
+    assert.deepEqual(
+      x
+        .review()
+        .selections.map((row: any) => [row.fileId, row.revision, row.sha256]),
+      [source, ...items.slice(0, 2)].map((row) => [
+        row.id,
+        row.revision,
+        row.sha256,
+      ]),
+    );
+    assert.equal(executions().length, 0);
+    await approve();
+    assert.equal(executions().length, 1);
+    assert.ok(
+      x.host
+        .nodes()
+        .some((n) => n.text?.includes(dlnaMessages.en.runtime_listening)),
+    );
+    await click(x.host.id("dlna-stop-media"));
+    await flush();
+    assert.equal(executions().length, 1);
+    assert.equal(x.review().operation, "dlna.stop");
+    await approve();
+    assert.equal(executions().length, 2);
+    assert.ok(
+      x.host
+        .nodes()
+        .some((n) => n.text?.includes(dlnaMessages.en.runtime_stopped)),
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});

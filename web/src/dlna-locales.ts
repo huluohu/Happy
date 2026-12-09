@@ -27,6 +27,9 @@ const en = {
   mediaCategoryHelp:
     "Categories use the filename only; they do not verify decoding or playback. Selected files stay selected.",
   mediaSearch: "Find by filename",
+  selectVisible: "Add visible supported media",
+  selectVisibleLimit:
+    "Narrow the list or select files individually to stay within the 8-file limit.",
   mediaSearchClear: "Clear filename search",
   mediaSearchNoMatches: "No owned filenames match this filter.",
   mediaNoMatches: "No files match this media category.",
@@ -156,6 +159,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     mediaCategoryHelp:
       "分类仅按文件名推测，不验证解码或播放。已选文件保持不变。",
     mediaSearch: "按文件名搜索",
+    selectVisible: "添加可见的受支持媒体",
+    selectVisibleLimit: "请缩小筛选范围或逐个选择，最多可选 8 个文件。",
     mediaSearchClear: "清空文件名搜索",
     mediaSearchNoMatches: "没有与筛选条件匹配的自有文件。",
     mediaNoMatches: "此媒体类别没有匹配的文件。",
@@ -273,6 +278,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     mediaOther: "無法辨識的副檔名",
     mediaCategoryHelp: "分類僅依檔名推測，不驗證解碼或播放。已選檔案維持不變。",
     mediaSearch: "依檔名搜尋",
+    selectVisible: "加入可見且支援的媒體",
+    selectVisibleLimit: "請縮小篩選範圍或逐一選取，最多可選 8 個檔案。",
     mediaSearchClear: "清除檔名搜尋",
     mediaSearchNoMatches: "沒有符合篩選條件的自有檔案。",
     mediaNoMatches: "此媒體類別沒有相符的檔案。",
@@ -389,6 +396,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     mediaOther: "未識之副檔名",
     mediaCategoryHelp: "分類惟據檔名，非驗解碼、播映。所擇仍存。",
     mediaSearch: "按檔名尋",
+    selectVisible: "添所見可用之媒體",
+    selectVisibleLimit: "宜縮其選，或逐一揀之；檔不可逾八。",
     mediaSearchClear: "除尋詞",
     mediaSearchNoMatches: "自有之檔，無與此條相合者。",
     mediaNoMatches: "此類無相符之檔。",
@@ -500,6 +509,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     mediaCategoryHelp:
       "Les catégories se fondent sur le nom du fichier, sans vérifier le décodage ni la lecture. La sélection est conservée.",
     mediaSearch: "Rechercher par nom de fichier",
+    selectVisible: "Ajouter les médias compatibles affichés",
+    selectVisibleLimit:
+      "Affinez la liste ou sélectionnez les fichiers un à un pour ne pas dépasser la limite de 8.",
     mediaSearchClear: "Effacer la recherche par nom",
     mediaSearchNoMatches: "Aucun de vos fichiers ne correspond à ce filtre.",
     mediaNoMatches: "Aucun fichier dans cette catégorie.",
@@ -629,6 +641,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     mediaCategoryHelp:
       "Kategorioj baziĝas nur sur la dosiernomo, sen kontroli malkodadon aŭ ludadon. Elektitaj dosieroj restas elektitaj.",
     mediaSearch: "Serĉi laŭ dosiernomo",
+    selectVisible: "Aldoni la videblajn subtenatajn aŭdvidaĵojn",
+    selectVisibleLimit:
+      "Malvastigu la liston aŭ elektu dosierojn unuope por ne superi la limon de 8.",
     mediaSearchClear: "Forviŝi la dosiernomserĉon",
     mediaSearchNoMatches:
       "Neniu propra dosiernomo kongruas kun ĉi tiu filtrilo.",
