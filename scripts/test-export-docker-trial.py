@@ -1,5 +1,6 @@
 """Stdlib fake-Docker COMMAND CONTRACT tests, NOT engine/build/load acceptance."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -7,14 +8,41 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
 HELPER = Path(__file__).with_name('export-docker-trial.py')
 REVISION = 'a' * 40
-IMAGE_ID = 'sha256:' + 'b' * 64
 REPOSITORY = 'example/happy'
-PAYLOAD = b'synthetic image archive; not a Docker tar\n'
+
+
+def saved_image():
+    layer = io.BytesIO()
+    with tarfile.open(fileobj=layer, mode='w') as tar:
+        item = tarfile.TarInfo('synthetic.txt')
+        item.size = 5
+        tar.addfile(item, io.BytesIO(b'happy'))
+    layer = layer.getvalue()
+    config = json.dumps({'os': 'linux', 'architecture': 'amd64',
+        'config': {'Labels': {'org.opencontainers.image.revision': REVISION,
+                             'org.opencontainers.image.source': 'https://github.com/' + REPOSITORY}},
+        'rootfs': {'type': 'layers',
+                   'diff_ids': ['sha256:' + hashlib.sha256(layer).hexdigest()]}}).encode()
+    config_id = hashlib.sha256(config).hexdigest()
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode='w') as tar:
+        manifest = json.dumps([{'Config': config_id + '.json',
+                                'RepoTags': None, 'Layers': ['layer/layer.tar']}]).encode()
+        for name, data in (('manifest.json', manifest), (config_id + '.json', config),
+                           ('layer/layer.tar', layer)):
+            item = tarfile.TarInfo(name)
+            item.size = len(data)
+            tar.addfile(item, io.BytesIO(data))
+    return 'sha256:' + config_id, archive.getvalue()
+
+
+IMAGE_ID, PAYLOAD = saved_image()
 FAKE = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
 args = sys.argv[1:]
@@ -27,13 +55,18 @@ if args[:2] == ['image', 'inspect']:
     count.write_text(str(n + 1))
     if mode == 'inspect-failure': sys.exit(12)
     if mode == 'invalid-json': print('not json'); sys.exit(0)
-    image_id = 'sha256:' + ('c' if mode == 'wrong-id' or (mode == 'retag' and n > 0) else 'b') * 64
+    image_id = ('sha256:' + 'c' * 64 if mode == 'wrong-id' or (mode == 'retag' and n > 0)
+                else os.environ['EXPECTED_IMAGE_ID'])
     print(json.dumps([{'Id': image_id, 'Os': 'linux',
         'Architecture': 'arm64' if mode == 'wrong-platform' else 'amd64',
         'Config': {'Labels': {'org.opencontainers.image.revision': 'd' * 40 if mode == 'wrong-revision' else 'a' * 40,
         'org.opencontainers.image.source': 'https://github.com/wrong/repo' if mode == 'wrong-source' else 'https://github.com/example/happy'}}}]))
 elif args[:3] == ['image', 'save', '--output']:
-    pathlib.Path(args[3]).write_bytes(b'' if mode == 'empty-save' else b'synthetic image archive; not a Docker tar\\n')
+    data = pathlib.Path(os.environ['SAVE_PAYLOAD']).read_bytes()
+    if mode == 'empty-save': data = b''
+    elif mode == 'invalid-archive': data = b'not a Docker image archive'
+    elif mode == 'wrong-layer': data = data.replace(b'happy' + bytes(507), b'other' + bytes(507), 1)
+    pathlib.Path(args[3]).write_bytes(data)
     if mode == 'save-failure': sys.exit(13)
 else: sys.exit(14)
 '''
@@ -54,7 +87,7 @@ if args[:2] == ['image', 'load']:
     sys.exit(21 if mode == 'load-failure' else 0)
 if args[:2] == ['image', 'inspect']:
     if mode == 'inspect-failure': sys.exit(22)
-    print('sha256:' + ('c' if mode == 'wrong-id' else 'b') * 64)
+    print('sha256:' + 'c' * 64 if mode == 'wrong-id' else os.environ['EXPECTED_IMAGE_ID'])
     sys.exit(0)
 if args[:2] == ['image', 'tag']:
     sys.exit(23 if mode == 'tag-failure' else 0)
@@ -78,7 +111,10 @@ class ExportContract(unittest.TestCase):
         binary.write_text(FAKE)
         binary.chmod(0o700)
         self.log = self.root / 'commands.jsonl'
+        payload = self.root / 'fixture-docker-archive.tar'
+        payload.write_bytes(PAYLOAD)
         self.env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ['PATH'],
+                        EXPECTED_IMAGE_ID=IMAGE_ID, SAVE_PAYLOAD=str(payload),
                         COMMAND_LOG=str(self.log), INSPECT_COUNT=str(self.root / 'count'))
 
     def run_export(self, mode='', **overrides):
@@ -203,6 +239,15 @@ class ExportContract(unittest.TestCase):
                 if mode in ('wrong-id', 'wrong-platform', 'wrong-revision', 'wrong-source',
                             'inspect-failure', 'invalid-json'):
                     self.assertFalse(any(c[:2] == ['image', 'save'] for c in self.commands()))
+
+    def test_saved_archive_must_contain_verified_image_bytes_before_handoff(self):
+        for mode in ('invalid-archive', 'wrong-layer'):
+            with self.subTest(mode=mode):
+                self.output = self.root / ('artifact-' + mode)
+                result = self.run_export(mode)
+                self.assertNotEqual(result.returncode, 0, 'invalid saved bytes became a trial artifact')
+                self.assertFalse(self.output.exists(), result.stderr)
+
 
     def test_invalid_metadata_refused_before_docker(self):
         for field, invalid in (('revision', 'main'), ('revision', '-' + 'a' * 39),

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 IMAGE = 'happy-docker-check:amd64'
 
@@ -59,6 +60,17 @@ def export(args):
         require(not archive.is_symlink() and archive.is_file() and archive.stat().st_size > 0,
                 'Docker did not produce a nonempty regular archive')
         inspect_image(expected_id, args.revision, args.repository)
+        archive_hash = digest(archive)
+        # Rechecking the local tag cannot establish what the save wrote. Check
+        # the saved config ID, platform, revision, and every layer before
+        # producing a handoff manifest or load instructions.
+        verifier = Path(__file__).with_name('verify-nas-image.py')
+        verified = subprocess.run(
+            [sys.executable, '-B', str(verifier), '--archive', str(archive),
+             '--sha256', archive_hash, '--image-id', expected_id,
+             '--revision', args.revision, '--arch', 'amd64'],
+            capture_output=True, timeout=900)
+        require(verified.returncode == 0, 'saved image archive failed verification')
         run_url = (f'https://github.com/{args.repository}/actions/runs/{args.run_id}'
                    f'/attempts/{args.run_attempt}')
         load = f'''# Happy private trial image: loading instructions
@@ -132,7 +144,7 @@ separate verification. Historical Docker evidence does not qualify this image.
             'image_id': expected_id,
             'platform': 'linux/amd64',
             'archive_file': archive.name,
-            'archive_sha256': digest(archive),
+            'archive_sha256': archive_hash,
             'archive_bytes': archive.stat().st_size,
             'qualification': 'Image export only; see CI run gates. Not target-device acceptance.',
         }
