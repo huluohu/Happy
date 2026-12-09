@@ -1039,3 +1039,64 @@ test("DLNA adds visible supported media as a bounded batch for explicit publicat
     x.view.app.unmount();
   }
 });
+
+test("DLNA lets the owner adopt updated content in the draft before a fresh approval", async () => {
+  const items = [{ ...source }];
+  const x = setup({ items });
+  try {
+    await flush();
+    await set(x.host.id("dlna-name"), "media");
+    await click(x.host.id("dlna-select-" + source.id));
+    await set(x.host.id("dlna-title-" + source.id), "Custom listening title");
+    await set(x.host.id("dlna-mime-" + source.id), "audio/mpeg");
+    const updated = { ...source, revision: 2, sha256: "8".repeat(64) };
+    items[0] = updated;
+    await click(x.host.id("dlna-refresh"));
+    const before = x.calls.length;
+    const adopt = x.host.id("dlna-replace-content-" + source.id);
+    const note = x.host.id("dlna-rebind-note-" + source.id);
+    const noteText = x.host
+      .nodes()
+      .filter((node) => note.contains(node))
+      .map((node) => node.text ?? "")
+      .join(" ");
+    assert.match(noteText, new RegExp("2 ·\\s*SHA-256 " + updated.sha256));
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.equal(x.calls.length, before);
+    adopt.focus();
+    await click(adopt);
+    assert.equal(x.host.focused, "dlna-title-" + source.id);
+    assert.equal(
+      x.host.id("dlna-title-" + source.id).value,
+      "Custom listening title",
+    );
+    assert.equal(x.host.id("dlna-mime-" + source.id).value, "audio/mpeg");
+    assert.equal(x.calls.length, before);
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.deepEqual(x.review().selections, [
+      {
+        fileId: source.id,
+        revision: updated.revision,
+        sha256: updated.sha256,
+        title: "Custom listening title",
+        mime: "audio/mpeg",
+      },
+    ]);
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 0);
+    const approve = x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(approve);
+    await click(approve);
+    await flush();
+    const executions = x.calls.filter((c) => c.path === "dlna/execute");
+    assert.equal(executions.length, 1);
+    assert.equal(executions[0].body.confirm, true);
+  } finally {
+    x.view.app.unmount();
+  }
+});

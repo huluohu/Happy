@@ -803,46 +803,68 @@ function selectVisible() {
   // group and no publication take place when the user selects the batch.
   draft.selected.push(...additions);
 }
-function sameContentReplacement(selected: DraftSource, item: FileItem) {
+function newerOwnedRevision(selected: DraftSource, item: FileItem) {
   return (
     !item.trashed &&
     item.id === selected.id &&
-    item.sha256 === selected.sha256 &&
     item.revision > selected.revision
   );
 }
 const draftSourceRows = computed(() =>
-  draft.selected.map((selected) => ({
-    selected,
-    replacement:
+  draft.selected.map((selected) => {
+    const replacement =
       showCatalog.value && !editingHeld.value
-        ? (items.value.find((item) => sameContentReplacement(selected, item)) ??
+        ? (items.value.find((item) => newerOwnedRevision(selected, item)) ??
           null)
-        : null,
-  })),
+        : null;
+    return {
+      selected,
+      replacement,
+      changed: replacement !== null && replacement.sha256 !== selected.sha256,
+    };
+  }),
 );
-async function rebindDraftSource(selected: DraftSource, replacement: FileItem) {
+async function rebindDraftSource(
+  selected: DraftSource,
+  replacement: FileItem,
+  changed: boolean,
+) {
   const origin = { ...props.currentContext() };
   if (!current(origin) || !showCatalog.value || editingHeld.value) return;
-  const chosen = draft.selected.find((row) => row === selected);
+  const index = draft.selected.indexOf(selected);
   const fresh = items.value.find(
-    (item) => item === replacement && sameContentReplacement(selected, item),
+    (item) =>
+      item === replacement &&
+      newerOwnedRevision(selected, item) &&
+      (item.sha256 !== selected.sha256) === changed,
   );
-  if (!chosen || !fresh) return;
-  const button = document.getElementById("dlna-rebind-" + chosen.id);
+  if (index < 0 || !fresh) return;
+  const button = document.getElementById(
+    (changed ? "dlna-replace-content-" : "dlna-rebind-") + selected.id,
+  );
   const focused = document.activeElement;
-  chosen.revision = fresh.revision;
+  // Bind both fields together to the displayed current owned version. The
+  // shared title and declared MIME stay in the draft for a fresh review.
+  draft.selected.splice(index, 1, {
+    ...selected,
+    revision: fresh.revision,
+    sha256: fresh.sha256,
+  });
   if (focused !== button || !button) return;
   await nextTick();
   if (
     current(origin) &&
     !editingHeld.value &&
-    draft.selected.includes(chosen) &&
-    chosen.revision === fresh.revision &&
+    draft.selected.some(
+      (item) =>
+        item.id === selected.id &&
+        item.revision === fresh.revision &&
+        item.sha256 === fresh.sha256,
+    ) &&
     (document.activeElement === focused ||
       document.activeElement === document.body)
   )
-    document.getElementById("dlna-title-" + chosen.id)?.focus();
+    document.getElementById("dlna-title-" + selected.id)?.focus();
 }
 function clearMediaSearch() {
   mediaSearch.value = "";
@@ -1156,7 +1178,7 @@ onUnmounted(() => {
         </h3>
         <p v-if="staleSelection" class="danger">{{ t("staleSelection") }}</p>
         <div
-          v-for="{ selected, replacement } in draftSourceRows"
+          v-for="{ selected, replacement, changed } in draftSourceRows"
           :key="selected.id"
           class="fields"
         >
@@ -1183,15 +1205,21 @@ onUnmounted(() => {
             <p :id="'dlna-rebind-note-' + selected.id" class="technical-wrap">
               <bdi>{{ replacement.name }}</bdi> · {{ t("sourceRevision") }}
               {{ replacement.revision }} ·
-              {{ t("rebindDraftScope") }}
+              <template v-if="changed"
+                >SHA-256 {{ replacement.sha256 }} ·
+              </template>
+              {{ t(changed ? "replaceDraftScope" : "rebindDraftScope") }}
             </p>
             <button
-              :id="'dlna-rebind-' + selected.id"
+              :id="
+                (changed ? 'dlna-replace-content-' : 'dlna-rebind-') +
+                selected.id
+              "
               type="button"
               :aria-describedby="'dlna-rebind-note-' + selected.id"
-              @click="rebindDraftSource(selected, replacement)"
+              @click="rebindDraftSource(selected, replacement, changed)"
             >
-              {{ t("rebindDraftSource") }}
+              {{ t(changed ? "replaceDraftContent" : "rebindDraftSource") }}
             </button>
           </div>
           <button

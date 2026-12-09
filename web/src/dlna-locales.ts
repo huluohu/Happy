@@ -96,6 +96,9 @@ const en = {
   sourceRevision: "Source revision",
   staleSelection:
     "Selected source version changed or is unavailable. Check the current owned catalog; nothing is changed automatically.",
+  replaceDraftContent: "Use updated content in the draft",
+  replaceDraftScope:
+    "The file content changed. This only updates the draft; check the media type and approve sharing separately.",
   rebindDraftSource: "Use this revision in the draft",
   rebindDraftScope:
     "Same file and SHA-256. Updates this draft only; review and approval are still required.",
@@ -221,6 +224,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     sourceRevision: "来源修订",
     staleSelection:
       "所选源版本已变化或不可用。请检查当前的自有目录，系统不会自动更改。",
+    replaceDraftContent: "在草稿中采用新版内容",
+    replaceDraftScope:
+      "文件内容已变化。此操作只改草稿，请核对媒体类型，再单独批准共享。",
     rebindDraftSource: "在草稿中采用此修订",
     rebindDraftScope: "文件及 SHA-256 相同。仅更新草稿，仍须审阅和批准。",
     remove: "移除选择",
@@ -340,6 +346,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     sourceRevision: "來源修訂",
     staleSelection:
       "所選來源版本已變更或不可用。請檢查目前的自有目錄，系統不會自動變更。",
+    replaceDraftContent: "在草稿中採用新版內容",
+    replaceDraftScope:
+      "檔案內容已變更。此操作只改草稿，請核對媒體類型，再另外核准共用。",
     rebindDraftSource: "在草稿中採用此修訂",
     rebindDraftScope: "檔案及 SHA-256 相同。僅更新草稿，仍須審閱與核准。",
     remove: "移除選擇",
@@ -455,6 +464,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     selected: "已選精確版本",
     sourceRevision: "來源修訂",
     staleSelection: "所選來源或改或失。請察今自有之錄，不暗改之。",
+    replaceDraftContent: "以新檔之實入草案",
+    replaceDraftScope: "檔之內容已改。此唯易草案；宜核媒體之類，另審其共用。",
     rebindDraftSource: "以此版入草案",
     rebindDraftScope: "檔與 SHA-256 皆同。惟改草案，仍須審准。",
     remove: "去此選",
@@ -580,6 +591,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     sourceRevision: "Révision source",
     staleSelection:
       "La version de la source a changé ou n’est pas disponible. Vérifiez votre catalogue actuel ; rien ne change automatiquement.",
+    replaceDraftContent: "Utiliser le contenu mis à jour dans le brouillon",
+    replaceDraftScope:
+      "Le contenu a changé. Seul le brouillon est modifié ; vérifiez le type de média et approuvez le partage séparément.",
     rebindDraftSource: "Utiliser cette révision dans le brouillon",
     rebindDraftScope:
       "Même fichier et même SHA-256. Seul le brouillon change ; révision et approbation restent nécessaires.",
@@ -712,6 +726,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     sourceRevision: "Fonta revizio",
     staleSelection:
       "La fonta versio ŝanĝiĝis aŭ ne disponeblas. Kontrolu vian aktualan katalogon; nenio ŝanĝiĝas aŭtomate.",
+    replaceDraftContent: "Uzi la ĝisdatigitan enhavon en la malneto",
+    replaceDraftScope:
+      "La dosierenhavo ŝanĝiĝis. Nur la malneto ŝanĝiĝas; kontrolu la komunikilan tipon kaj aprobu la kunhavigon aparte.",
     rebindDraftSource: "Uzi ĉi tiun revizion en la malneto",
     rebindDraftScope:
       "Sama dosiero kaj SHA-256. Nur la malneto ŝanĝiĝas; revizio kaj aprobo ankoraŭ necesas.",
