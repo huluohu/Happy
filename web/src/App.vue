@@ -6007,10 +6007,14 @@ async function execute() {
     return;
   }
   const proxyReview = !cloudflareOwned && assistantService.value;
-  if (proxyReview && proxyReview.before.kind === "http") {
-    // Re-read on the owner's confirmation, rather than poll all configuration
-    // while a review is open. The native version check still covers a change
-    // after this read. Closing the review during the read grants nothing.
+  if (
+    proxyReview &&
+    (proxyReview.before.kind === "http" ||
+      proxyReview.intent.kind === "service.set-tcp-idle")
+  ) {
+    // Re-read on owner confirmation. For TCP this proves stopped runtime
+    // instead of trusting the review-time snapshot. Native CAS still covers
+    // config changes after the read; closing the review grants nothing.
     const viewed = plan.value;
     const readTicket = workspace.ticket();
     busy.value = true;
@@ -6685,6 +6689,14 @@ function assistantResolveService(
   intent: AssistantServiceMutation,
   restore = false,
 ) {
+  // A disabled rule is desired configuration, not evidence that its
+  // listener has stopped. This already-bounded action never stops it itself.
+  if (
+    intent.kind === "service.set-tcp-idle" &&
+    (state.value.appliedVersion !== state.value.version ||
+      state.value.runtime?.[intent.name] !== "stopped")
+  )
+    return { kind: "unavailable" } as const;
   return resolveAssistantService(intent, state.value.services, {
     owner: assistantLocalProxyOwner(),
     restore,

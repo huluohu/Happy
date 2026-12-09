@@ -47,7 +47,9 @@ function setup(
     snapshots: [],
     jobs: [],
     audit: [],
-    runtime: { "native-udp": "stopped" },
+    runtime: options.tcp
+      ? { "owned-idle": options.running ? "listening" : "stopped" }
+      : { "native-udp": "stopped" },
   };
   const calls: { path: string; body: any }[] = [];
   let reviewed: any;
@@ -512,4 +514,75 @@ test("idle approval cannot execute after authorized version changes", async (t) 
     false,
   );
   assert.equal(x.current.services[0].tcpIdleSeconds, 17);
+});
+
+test("the local TCP idle review, execute and reversal require current stopped-runtime evidence", async (t) => {
+  const x = setup(t, undefined, { tcp: true });
+  await flush();
+  delete x.current.runtime["owned-idle"];
+  await x.root().refresh();
+  await idleCommand(x, 123);
+  assert.equal(x.calls.filter((c) => c.path === "preview").length, 0);
+
+  x.current.runtime["owned-idle"] = "stopped";
+  x.current.appliedVersion--;
+  await x.root().refresh();
+  await idleCommand(x, 123);
+  assert.equal(x.calls.filter((c) => c.path === "preview").length, 0);
+
+  x.current.appliedVersion = x.current.version;
+  await x.root().refresh();
+  await idleCommand(x, 123);
+  const forward = idleConfirm(x);
+  x.current.runtime["owned-idle"] = "listening";
+  await x.root().refresh();
+  await flush();
+  assert.equal(forward.props.disabled, true);
+  await click(forward);
+  assert.equal(x.calls.filter((c) => c.path === "execute").length, 0);
+  assert.equal(x.current.services[0].tcpIdleSeconds, 17);
+
+  x.current.runtime["owned-idle"] = "stopped";
+  await x.root().refresh();
+  await flush();
+  await click(idleConfirm(x));
+  assert.equal(x.current.services[0].tcpIdleSeconds, 123);
+  const inverse = x.h.id("assistant-service-reverse");
+  x.current.runtime["owned-idle"] = "failed";
+  await x.root().refresh();
+  await flush();
+  assert.ok(
+    !x.h.nodes().some((n) => n.props.id === "assistant-service-reverse"),
+  );
+  await click(inverse);
+  assert.equal(x.calls.filter((c) => c.path === "preview").length, 1);
+
+  x.current.runtime["owned-idle"] = "stopped";
+  await x.root().refresh();
+  await flush();
+  await click(x.h.id("assistant-service-reverse"));
+  await flush();
+  assert.equal(x.current.services[0].tcpIdleSeconds, 123);
+  await click(idleConfirm(x));
+  assert.equal(x.current.services[0].tcpIdleSeconds, 17);
+  assert.equal(x.calls.filter((c) => c.path === "execute").length, 2);
+  assert.equal(x.current.services[0].enabled, false);
+});
+
+test("TCP idle confirmation rechecks the server before dispatch even without an intervening UI refresh", async (t) => {
+  const x = setup(t, undefined, { tcp: true });
+  await flush();
+  await idleCommand(x, 123);
+  const confirmation = idleConfirm(x);
+  const checkpoint = x.calls.length;
+  x.current.runtime["owned-idle"] = "listening";
+  await click(confirmation);
+  await flush();
+  const requests = x.calls.slice(checkpoint).map((c) => c.path);
+  assert.equal(requests[0], "state");
+  assert.ok(!requests.includes("execute"));
+  assert.equal(x.current.services[0].tcpIdleSeconds, 17);
+  assert.ok(
+    !x.h.nodes().some((n) => n.props.id === "assistant-service-review"),
+  );
 });
