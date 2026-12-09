@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -133,6 +134,10 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 	})
 	if localFailure != nil {
 		fileInitializationProblem(w, localFailure)
+		return
+	}
+	if providerName == "baidu" && errors.Is(e, cloudstorage.ErrBaiduGrant) && s.runningBuildAuthority(r, p) == http.StatusOK {
+		problem(w, http.StatusGone, "cloud_storage_grant_expired")
 		return
 	}
 	if !s.regionalAfterProvider(w, r, p, e) {

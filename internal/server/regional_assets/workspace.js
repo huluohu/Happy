@@ -528,8 +528,15 @@
           importPanel.replaceChildren();
           add(importPanel,"p",t("importSuccess") + " " + folderPath.join(" / ") + " / " + item.name);
           add(importPanel,"p","SHA-256 " + item.sha256);
-        } catch {
+        } catch (error) {
           if (generation !== importLoad || listed !== pageGeneration) return;
+          if (provider === "baidu" && error?.status === 410) {
+            // Refresh Happy's status only. A fresh grant requires explicit consent.
+            await paint();
+            if (pageGeneration === listed + 1 && importLoad === generation + 1)
+              report(t("baiduManualImportExpired"));
+            return;
+          }
           importPanel.replaceChildren();
           add(importPanel,"p",t("importCheck"));
         }

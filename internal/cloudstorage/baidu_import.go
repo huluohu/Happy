@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"time"
 )
 
@@ -49,6 +50,17 @@ func (c *BrowserConnection) withRegionalImportSource(ctx context.Context, sessio
 	reader := l.reader
 	remaining := l.expires.Sub(c.clock())
 	c.mu.Unlock()
+	retireBaiduGrant := func(err error) error {
+		if c.provider == "baidu" && errors.Is(err, ErrBaiduGrant) {
+			// An old response cannot cancel a freshly authorized replacement.
+			c.mu.Lock()
+			if c.lease == l {
+				c.clear()
+			}
+			c.mu.Unlock()
+		}
+		return err
+	}
 	if remaining > 60*time.Second {
 		remaining = 60 * time.Second
 	}
@@ -60,6 +72,9 @@ func (c *BrowserConnection) withRegionalImportSource(ctx context.Context, sessio
 		return ErrScope
 	}
 	cat, e := reader.List(ctx)
+	if c.provider == "baidu" && errors.Is(e, ErrBaiduGrant) {
+		return retireBaiduGrant(e)
+	}
 	if e != nil || cat.Coverage != AuthorizedSubset {
 		return ErrIncomplete
 	}
@@ -78,7 +93,7 @@ func (c *BrowserConnection) withRegionalImportSource(ctx context.Context, sessio
 	}
 	file, e := reader.Download(ctx, selected.ID)
 	if e != nil {
-		return e
+		return retireBaiduGrant(e)
 	}
 	defer clear(file.Data)
 	sum := sha256.Sum256(file.Data)

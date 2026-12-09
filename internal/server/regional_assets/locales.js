@@ -114,6 +114,13 @@ translations["lzh-Hant"].push("定時傳於百度","傳所擇本機目之一層�
 translations.en.push("Schedule uploads to Baidu Netdisk","Upload direct files from the selected local folder. Up to 4 files and 16 MiB per round. Add missing files only; never overwrite or delete. Check now, then at least 5 minutes apart for up to 30 minutes. Stops at disconnect or restart.","Confirm scheduled uploads","Stop scheduled uploads","Stopped. Upload is uncertain or already recorded; it will not be retried.");
 translations.fr.push("Planifier les téléversements vers Baidu","Téléverse les fichiers directs du dossier local choisi : 4 fichiers et 16 Mio par passage. N’ajoute que les fichiers manquants ; aucun écrasement ni suppression. Vérifie maintenant, puis à 5 minutes d’intervalle minimum pendant 30 minutes au plus. Arrêt à la déconnexion ou au redémarrage.","Confirmer les téléversements planifiés","Arrêter les téléversements planifiés","Arrêté. Résultat incertain ou déjà enregistré ; aucun réessai.");
 translations.eo.push("Plani alŝutojn al Baidu Netdisk","Alŝutu rektajn dosierojn el la elektita loka dosierujo. Ĝis 4 dosieroj kaj 16 MiB en rondo. Aldonu nur mankantajn dosierojn; neniu anstataŭigo aŭ forigo. Kontrolas nun, poste je intervaloj de almenaŭ 5 minutoj, ĝis 30 minutoj. Haltas ĉe malkonekto aŭ restartigo.","Konfirmi planitajn alŝutojn","Haltigi planitajn alŝutojn","Haltigita. Rezulto necerta aŭ jam registrita; ne reprovos.");
+keys.push("baiduManualImportExpired");
+translations["zh-Hans"].push("百度网盘授权已失效，本次未导入。请重新授权后再选择文件。");
+translations["zh-Hant"].push("百度網盤授權已失效，本次未匯入。請重新授權後再選擇檔案。");
+translations["lzh-Hant"].push("百度之授權已失效，今未納檔；請更授權而擇之。");
+translations.en.push("Baidu Netdisk authorization expired. Nothing was imported. Authorize again before selecting a file.");
+translations.fr.push("L’autorisation Baidu Netdisk a expiré. Aucun fichier importé. Autorisez de nouveau avant de choisir un fichier.");
+translations.eo.push("La rajtigo de Baidu Netdisk eksvalidiĝis. Neniu dosiero estis importita. Rajtigu denove antaŭ ol elekti dosieron.");
 keys.push("baiduSchedule-check-remote-roster");
 translations["zh-Hans"].push("百度目录在核对时发生变化，本轮未复制文件。目录稳定后可重新启动。");
 translations["zh-Hant"].push("百度資料夾在核對時發生變化，本輪未複製檔案。資料夾穩定後可重新啟動。");

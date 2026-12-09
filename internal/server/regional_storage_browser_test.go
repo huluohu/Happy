@@ -287,7 +287,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 
 	var fillPuts atomic.Int32
 	var exportFail atomic.Bool
-	var baiduFail atomic.Bool
+	var baiduFail, baiduRevokeManual atomic.Bool
+	var baiduManualBodies atomic.Int32
+	baiduManualGrantRevoke := os.Getenv("HAPPY_TEST_BAIDU_MANUAL_GRANT_REVOKE") == "1"
 	var fillRace atomic.Bool
 	fillRemote := map[string]string{"Equal.TXT": "exact same case-alias bytes", "Conflict.TXT": "their original bytes"}
 	const expectedNew = "new bytes from Happy"
@@ -851,6 +853,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					w.WriteHeader(403)
 					return
 				}
+				if baiduRevokeManual.Load() && baiduManualBodies.Load() > 0 {
+					io.WriteString(w, `{"errno":-6}`)
+					return
+				}
 				fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":42,"path":"/approved/baidu.txt","filename":"baidu.txt","isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/owned"}]}`, len(bBytes), md5.Sum([]byte(bBytes)))
 			default:
 				w.WriteHeader(404)
@@ -1168,6 +1174,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if baiduFail.Load() {
 					w.WriteHeader(503)
 					return
+				}
+				if baiduRevokeManual.Load() {
+					baiduManualBodies.Add(1)
 				}
 				io.WriteString(w, bBytes)
 			}
@@ -2389,6 +2398,45 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			afterward, _ := json.Marshal(js(list))
 			if string(afterward) != string(manifest) {
 				t.Fatalf("conflict or failed provider changed local folder: %s versus %s", afterward, manifest)
+			}
+			if baiduManualGrantRevoke {
+				if proof == nil {
+					t.Fatal("manual grant witness requires directory consent mode")
+				}
+				baiduRevokeManual.Store(true)
+				begin("baidu.txt")
+				click("确认存入此文件夹")
+				wait("expired manual authorization becomes visible", func() bool {
+					return js(`document.querySelector("#feedback").textContent.includes("百度网盘授权已失效")||document.querySelector("#provider-baidu .regional-import")?.textContent.includes("未收到成功回执")`) == true
+				})
+				const controls = `[...document.querySelectorAll("#provider-baidu button")].some(x=>x.textContent==="准备目录授权")`
+				if js(controls) != true || js(`document.querySelector("#provider-baidu [data-action=baidu-import-choose]")===null`) != true {
+					t.Fatal("expired Baidu grant left connected controls active")
+				}
+				if got, _ := json.Marshal(js(list)); string(got) != string(manifest) || baiduManualBodies.Load() != 1 {
+					t.Fatalf("expired import changed local files or did not exercise exact download: %s", got)
+				}
+				before := calls.Load()
+				oldDocument := js(`performance.timeOrigin`)
+				call("Page.reload", map[string]any{"ignoreCache": true})
+				wait("fresh page still requires consent", func() bool {
+					return js(`performance.timeOrigin`) != oldDocument && js(controls) == true
+				})
+				if calls.Load() != before {
+					t.Fatal("refresh contacted provider for retired manual import")
+				}
+				baiduRevokeManual.Store(false)
+				proof(directoryExchanges.Load() + 1)
+				click("浏览目录")
+				wait("fresh consent lists the owned Baidu file", func() bool {
+					return js(`document.querySelector("#provider-baidu>ul")?.textContent.includes("baidu.txt")`) == true
+				})
+				if js(`document.querySelectorAll("#provider-baidu input[type=checkbox]:checked").length`) != float64(0) {
+					t.Fatal("fresh consent retained the old file selection")
+				}
+				t.Log("Baidu manual import: exact body fetched, expired at metadata recheck, no local write or replay after browser reload; fresh consent restored directory access")
+				// The independent batch test below starts from a reviewed new selection.
+				js(`document.querySelectorAll("#provider-baidu input[type=checkbox]").forEach(x=>x.click())`)
 			}
 			t.Log("Baidu: real browser approved import to an owned folder, Chinese name + exact bytes through independent read-back, no provider call for namesake or publication after provider failure")
 		}
