@@ -120,16 +120,31 @@ watch(
   },
   { flush: "sync" },
 );
+const scheduleReadScope = [
+  () => props.active,
+  () => props.state.identityVersion,
+  () => props.state.sessionStamp,
+  () => props.state.ownerStamp,
+  owner,
+] as const;
 watch(
-  [
-    () => props.active,
-    () => props.state.identityVersion,
-    () => props.state.sessionStamp,
-  ],
-  () => {
+  scheduleReadScope,
+  (scope, previous) => {
+    // A replacement authority must not render the previous snapshot while
+    // its first read is waiting for the authentication lock or the network.
+    gate.invalidate();
+    list.value = null;
+    reading.value = false;
     runTask.value = "";
     runStatus.value = "";
     runPage.value = 1;
+    if (scope.slice(1).some((value, i) => value !== previous[i + 1])) {
+      Object.assign(draft, scheduleDraft());
+      selected.value = "";
+      tried.value = false;
+      error.value = "";
+      notice.value = false;
+    }
   },
   { flush: "sync" },
 );
@@ -254,18 +269,19 @@ async function restore(
 async function read() {
   if (!props.active) return;
   const epoch = gate.begin();
+  const current = () => alive && props.active && gate.accepts(epoch);
   reading.value = true;
   try {
-    const v = await request<ScheduleList>("");
-    if (!alive || !props.active || !gate.accepts(epoch)) return;
+    const v = await request<ScheduleList>("", undefined, current);
+    if (!current()) return;
     list.value = decodeScheduleList(v);
     if (runTask.value && !runChoices.value.has(runTask.value))
       runTask.value = "";
     runPage.value = runs.value.page;
   } catch (e) {
-    if (alive && props.active && gate.accepts(epoch)) report(e);
+    if (current()) report(e);
   } finally {
-    if (alive && gate.accepts(epoch)) reading.value = false;
+    if (current()) reading.value = false;
   }
 }
 function select(spec: ScheduleSpec, copy = false) {
@@ -729,20 +745,12 @@ watch(
   },
   { flush: "sync" },
 );
-watch(
-  [
-    () => props.active,
-    () => props.state.version,
-    () => props.state.identityVersion,
-    () => props.state.sessionStamp,
-  ],
-  () => {
-    gate.invalidate();
-    reading.value = false;
-    if (!approval.unknown && !busy.value) approval.clear();
-    if (props.active) void read();
-  },
-);
+watch([...scheduleReadScope, () => props.state.version], () => {
+  gate.invalidate();
+  reading.value = false;
+  if (!approval.unknown && !busy.value) approval.clear();
+  if (props.active) void read();
+});
 onMounted(() => {
   document.addEventListener("focusin", focused);
   if (props.active) void read();
