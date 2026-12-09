@@ -201,6 +201,11 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
         return [cid for cid, mounts in records if any(
             item.get("Type") == "volume" and item.get("Name") == volume for item in mounts)]
 
+    def checkpoint(fixed, container, frozen, override):
+        require(PIN.snapshot(receipt) == frozen and PIN.snapshot(permanent) == override
+                and call(fixed + ["ps", "--all", "--quiet"]).split() == [container]
+                and consumers() == [container])
+
     if resume_start or check_owner_status or check_owner_login:
         frozen = PIN.snapshot(receipt)
         override = PIN.snapshot(permanent)
@@ -215,28 +220,23 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
         fixed = compose + ["-f", str(permanent)]
         validate_config(json.loads(call(fixed + ["config", "--format", "json"])), image, arch, port, volume)
 
-        def checkpoint():
-            require(PIN.snapshot(receipt) == frozen and PIN.snapshot(permanent) == override
-                    and call(fixed + ["ps", "--all", "--quiet"]).split() == [container]
-                    and consumers() == [container])
-
-        checkpoint()
+        checkpoint(fixed, container, frozen, override)
         if check_owner_login:
             started = check(container, nonce, ("running",), path, epoch=True)
             status = call(["docker", "container", "exec", container, "/usr/local/bin/happy",
                            "owner-enrollment-status", "--listen", f"127.0.0.1:{port}"], timeout=5)
             require(status == "owner_enrolled_login_not_checked\n")
-            checkpoint()
+            checkpoint(fixed, container, frozen, override)
             require(check(container, nonce, ("running",), path, epoch=True) == started)
             payload = read_credentials()
             require(isinstance(payload, bytes) and 0 < len(payload) <= 4096)
-            checkpoint()
+            checkpoint(fixed, container, frozen, override)
             require(check(container, nonce, ("running",), path, epoch=True) == started)
             result = execute_owner_login([*docker, "container", "exec", "-i", container, "/usr/local/bin/happy",
                                           "owner-login-check", "--listen", f"127.0.0.1:{port}"],
                                          env=env, timeout=20, payload=payload)
             del payload
-            checkpoint()
+            checkpoint(fixed, container, frozen, override)
             require(check(container, nonce, ("running",), path, epoch=True) == started
                     and result == b"owner_login_verified_and_signed_out\n")
             print("install_owner_login_verified_and_signed_out; upgrade_and_restore_not_checked", flush=True)
@@ -248,7 +248,7 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
             statuses = {"owner_enrollment_required\n", "owner_enrolled_login_not_checked\n",
                         "owner_recovery_required\n"}
             require(result in statuses)
-            checkpoint()
+            checkpoint(fixed, container, frozen, override)
             require(check(container, nonce, ("running",), path) == ("running", "healthy"))
             print(result.rstrip("\n"), flush=True)
             return
@@ -257,13 +257,13 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
         if not apply:
             return
         if status == "created":
-            checkpoint()
+            checkpoint(fixed, container, frozen, override)
             # Address the immutable ID, never a mutable Compose service name.
             current, _ = check(container, nonce, ("created", "running"), path)
             if current == "created":
                 call(["docker", "container", "start", container], timeout=60)
         MOUNT.await_healthy(lambda timeout: check(container, nonce, ("running",), path, timeout)[1])
-        checkpoint()
+        checkpoint(fixed, container, frozen, override)
         print(f"install_container_ready container={container} account_enrollment_and_login_not_checked", flush=True)
         return
 
@@ -280,6 +280,8 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
             return
         require(PIN.snapshot(receipt) is None)
         save_private(permanent, expected_override)
+        saved_override = PIN.snapshot(permanent)
+        require(saved_override is not None and saved_override[1] == expected_override)
         fixed = compose + ["-f", str(permanent)]
         validate_config(json.loads(call(fixed + ["config", "--format", "json"])), image, arch, port, volume)
         print(f"install_override_saved file={permanent.name}", flush=True)
@@ -297,9 +299,13 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
         require(len(raw_receipt) <= 1024)
         save_private(receipt, raw_receipt)
         print(f"install_start_receipt_saved file={receipt.name}", flush=True)
-        call(fixed + ["start", "happy"], timeout=60)
+        frozen = PIN.snapshot(receipt)
+        require(frozen is not None and frozen[1] == raw_receipt)
+        checkpoint(fixed, container, frozen, saved_override)
+        check(container, nonce, ("created",), path)
+        call(["docker", "container", "start", container], timeout=60)
         MOUNT.await_healthy(lambda timeout: check(container, nonce, ("running",), path, timeout)[1])
-        require(call(fixed + ["ps", "--all", "--quiet", "happy"]).strip() == container)
+        checkpoint(fixed, container, frozen, saved_override)
         print(f"install_container_ready container={container} account_enrollment_and_login_not_checked", flush=True)
 
 

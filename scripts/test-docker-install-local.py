@@ -55,7 +55,8 @@ class InstallLocal(unittest.TestCase):
             if role == ("docker", "container", "ls"):
                 self.assertIn("--all", argv)
                 events.append("list-containers")
-                return CONTAINER + ("\n" + "c" * 64 if resume_fault == "other-consumer" else "")
+                return CONTAINER + ("\n" + "c" * 64 if (fault == "unexpected-consumer" or
+                    resume_fault == "other-consumer" and "start-exact" in events) else "")
             if role == ("docker", "container", "inspect") and argv[4] == '[{{json .Id}},{{json .Mounts}}]':
                 return "\n".join(json.dumps([cid, [{"Type":"volume","Name":VOLUME}]]) for cid in argv[5:])
             if role == ("docker", "container", "exec"):
@@ -71,6 +72,8 @@ class InstallLocal(unittest.TestCase):
             if role == ("docker", "container", "start"):
                 self.assertEqual(argv, ["docker", "container", "start", CONTAINER])
                 events.append("start-exact")
+                if resume_fault is not None and events.count("start-exact") == 1:
+                    raise subprocess.TimeoutExpired(argv, 60)
                 info["status"] = "running"
                 return CONTAINER
             if role == ("docker", "container", "inspect"):
@@ -83,7 +86,7 @@ class InstallLocal(unittest.TestCase):
                     "mounts": [{"Type":"volume", "Name":VOLUME, "Destination":"/var/lib/happy", "RW":True,
                         "Driver":"local", "Source":"/wrong" if fault == "wrong-mount" else info["mount"]}]})
             if argv[:2] == ["docker", "compose"]:
-                selected = [word for word in argv if word in ("ps", "config", "create", "start")]
+                selected = [word for word in argv if word in ("ps", "config", "create")]
                 self.assertEqual(len(selected), 1)
                 action = selected[0]
                 events.append(action)
@@ -109,11 +112,6 @@ class InstallLocal(unittest.TestCase):
                     self.assertIn("--no-build", argv)
                     self.assertEqual(argv[argv.index("--pull") + 1], "never")
                     info.update(id=CONTAINER,status="created")
-                if action == "start":
-                    self.assertEqual(argv[-2:], ["start", "happy"])
-                    if resume_fault is not None:
-                        raise subprocess.TimeoutExpired(argv, 60)
-                    info["status"] = "running"
                 return ""
             self.fail(f"unexpected command: {argv}")
 
@@ -214,7 +212,9 @@ class InstallLocal(unittest.TestCase):
     def test_apply_verifies_fresh_volume_and_starts_without_claiming_login(self):
         events, output = self.scenario(apply=True)
         self.assertLess(events.index("new-volume"), events.index("create"))
-        self.assertLess(events.index("inspect-created"), events.index("start"))
+        self.assertLess(events.index("inspect-created"), events.index("start-exact"))
+        self.assertIn("list-containers", events[:events.index("start-exact")])
+        self.assertNotIn("start", events)
         self.assertIn("inspect-running", events)
         self.assertIn("account_enrollment_and_login_not_checked", output)
 
@@ -233,10 +233,10 @@ class InstallLocal(unittest.TestCase):
         self.assertNotIn("install_container_ready", output)
 
     def test_volume_collision_or_wrong_mount_does_not_start(self):
-        for fault in ("volume-race", "wrong-mount"):
+        for fault in ("volume-race", "wrong-mount", "unexpected-consumer"):
             with self.subTest(fault=fault):
                 events, output = self.scenario(fault=fault, apply=True)
-                self.assertNotIn("start", events)
+                self.assertNotIn("start-exact", events)
                 self.assertNotIn("install_container_ready", output)
 
     def test_resume_starts_only_the_recorded_created_container(self):
@@ -298,7 +298,7 @@ class InstallLocal(unittest.TestCase):
 
     def test_unhealthy_start_does_not_report_ready(self):
         events, output = self.scenario(fault="unhealthy", apply=True)
-        self.assertIn("start", events)
+        self.assertIn("start-exact", events)
         self.assertNotIn("install_container_ready", output)
 
 
