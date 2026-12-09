@@ -45,6 +45,7 @@ function setup(canWrite = true, execution?: () => Promise<void>) {
   let plan: any;
   let outcome = "succeeded";
   let rejected = false;
+  let previewEvidence: ((spec: any) => Record<string, unknown>) | undefined;
   class TestAPIError extends Error {
     code: string;
     constructor(code: string) {
@@ -67,6 +68,7 @@ function setup(canWrite = true, execution?: () => Promise<void>) {
         return { id: "a".repeat(48), expires: "2099-01-01T00:00:00Z" };
       if (path === "preview" || path === "http/auth/preview") {
         const spec = path === "preview" ? body : body.spec;
+        const evidence = previewEvidence?.(spec) ?? {};
         return (plan = {
           id: "route-plan",
           actor: "owner",
@@ -78,6 +80,7 @@ function setup(canWrite = true, execution?: () => Promise<void>) {
           expires: "2099-01-01T00:00:00Z",
           cancelled: false,
           businessAuthUserCount: 1,
+          ...evidence,
         });
       }
       if (path === "execute") {
@@ -152,6 +155,10 @@ function setup(canWrite = true, execution?: () => Promise<void>) {
     rejectExecution() {
       rejected = true;
     },
+    reviewWith(handler: typeof previewEvidence) {
+      previewEvidence = handler;
+    },
+    TestAPIError,
   };
 }
 test("real sidebar routes scope inventories/defaults and share one editor, while Overview is summary only", async () => {
@@ -698,4 +705,66 @@ test("owned UDP configuration starts, stops and starts again only through explic
     [true, false, true],
   );
   assert.equal(x.calls.filter(({ path }) => path === "execute").length, 3);
+});
+
+test("DNS proxy recovery requires approved stop then a newly reviewed activation", async (t) => {
+  const x = setup();
+  t.after(() => x.v.app.unmount());
+  const hostname = "upstream.owned.test:28482";
+  const resolver = "127.0.0.1:28453";
+  const ip = "127.0.0.1";
+  Object.assign(x.current.services[2], {
+    target: hostname,
+    enabled: true,
+    backendDNS: { resolver, addresses: [ip], family: "ipv4" },
+  });
+  x.current.runtime.web = "failed";
+  const checks: boolean[] = [];
+  x.reviewWith((draft) => {
+    assert.equal(draft.target, hostname);
+    assert.equal(draft.backendDNS.resolver, resolver);
+    assert.deepEqual(draft.backendDNS.addresses, []);
+    checks.push(draft.enabled);
+    if (!draft.enabled) return { id: "approved-stop" };
+    const before = x.current.services.find((s: any) => s.name === "web");
+    if (before.enabled) throw new x.TestAPIError("backend_dns_requires_stop");
+    return {
+      id: "fresh-dns-reenable",
+      after: { ...draft, backendDNS: { ...draft.backendDNS, addresses: [ip] } },
+      backendDNS: {
+        addresses: [ip],
+        selectedAddress: ip,
+        checkedAt: "2026-12-09T10:00:00Z",
+        expiresAt: "2026-12-09T10:00:02Z",
+        ttlSeconds: 2,
+      },
+    };
+  });
+  await flush();
+  await click(x.h.id("nav-web"));
+  await click(x.h.id("service-edit-web"));
+  await x.submit();
+  assert.ok(!x.h.nodes().some((n) => n.props.id === "review"));
+  assert.equal(x.calls.filter(({ path }) => path === "execute").length, 0);
+  await set(x.h.id("service-enabled"), false);
+  await x.submit();
+  x.h.id("review-backend-dns-impact");
+  assert.ok(!x.h.nodes().some((n) => n.props.id === "review-backend-dns-pins"));
+  await click(x.button(m.execute));
+  assert.equal(x.current.runtime.web, "stopped");
+  await click(x.h.id("service-edit-web"));
+  await set(x.h.id("service-enabled"), true);
+  await x.submit();
+  assert.equal(x.h.id("review-backend-dns-selected").text, ip);
+  assert.equal(x.calls.filter(({ path }) => path === "execute").length, 1);
+  assert.equal(x.current.runtime.web, "stopped");
+  await click(x.button(m.execute));
+  assert.equal(x.current.runtime.web, "listening");
+  assert.deepEqual(checks, [true, false, true]);
+  assert.deepEqual(
+    x.calls
+      .filter(({ path }) => path === "execute")
+      .map(({ body }) => body.planId),
+    ["approved-stop", "fresh-dns-reenable"],
+  );
 });
