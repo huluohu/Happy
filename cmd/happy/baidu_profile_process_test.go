@@ -257,8 +257,27 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 			call("GET", base+"schedule/status", "", 404)
 			return
 		}
-		if !strings.Contains(status, `"directory":true`) || !strings.Contains(status, `"connected":false`) {
-			t.Fatal("native directory not advertised without a grant", status)
+		var capability cloudstorage.BrowserStatus
+		if json.Unmarshal([]byte(status), &capability) != nil || !capability.Available || !capability.Directory ||
+			capability.Connected || capability.Authorized || capability.Ready || capability.Awaiting || capability.BaiduPendingURL != "" {
+			t.Fatal("native directory did not advertise unconnected startup without old consent", status)
+		}
+		writer := path == writeProfile
+		if capability.BaiduUpload || capability.BaiduScheduleUpload != writer {
+			t.Fatal("native read and write profile capabilities were not kept separate", status)
+		}
+		if writer {
+			if report := call("GET", base+"upload-schedule/status", "", 200); !strings.Contains(report, `"state":"idle"`) {
+				t.Fatal("resumed an outbound task", report)
+			}
+			active := list()
+			payload, err := json.Marshal(map[string]any{"confirm": true, "remoteFolder": "/approved", "localSource": map[string]any{
+				"parent": "root", "parentRevision": active.Current.Revision, "version": active.Version, "generation": active.Generation,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			call("POST", base+"upload-schedule/start", string(payload), 409)
 		}
 		if report := call("GET", base+"schedule/status", "", 200); !strings.Contains(report, `"state":"idle"`) {
 			t.Fatal("resumed an old task", report)
@@ -275,12 +294,47 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 				t.Fatal("wrong native OAuth contract")
 			}
 			call("POST", base+"directory/finish", "{}", 409)
-			call("POST", base+"disconnect", "{}", 200)
+			if writer {
+				// Receive an owned same-host callback without allowing any
+				// exchange. The next native process must not recover it.
+				localCallback, err := url.Parse(callback)
+				if err != nil || localCallback.Hostname() != "127.0.0.1" {
+					t.Fatal("fixture callback is not IPv4 loopback")
+				}
+				q := localCallback.Query()
+				q.Set("state", u.Query().Get("state"))
+				q.Set("code", "owned-fixture-unexchanged-code")
+				localCallback.RawQuery = q.Encode()
+				local := &http.Client{Transport: &http.Transport{}, Timeout: time.Second}
+				defer local.CloseIdleConnections()
+				res, err := local.Get(localCallback.String())
+				if err != nil {
+					t.Fatal("local Baidu callback:", err)
+				}
+				body, err := io.ReadAll(io.LimitReader(res.Body, 4096))
+				res.Body.Close()
+				if err != nil || res.StatusCode != 200 || !bytes.Contains(body, []byte("Authorization was received")) {
+					t.Fatal("local pending callback was not received", res.StatusCode, err)
+				}
+				var pending cloudstorage.BrowserStatus
+				raw := call("GET", base+"status", "", 200)
+				if json.Unmarshal([]byte(raw), &pending) != nil || !pending.Ready || pending.Connected || pending.BaiduPendingURL != "" ||
+					strings.Contains(raw, "owned-fixture-unexchanged-code") {
+					t.Fatal("received synthetic callback was not private and unexchanged")
+				}
+				// Deliberately leave it pending. No finish call with a code.
+			} else {
+				call("POST", base+"disconnect", "{}", 200)
+			}
+		} else {
+			call("POST", base+"directory/finish", "{}", 409)
 		}
 	}
 	run("", false, true, true)
 	run(profile, true, false, false)
 	run(writeProfile, true, false, false)
+	run(writeProfile, false, false, false)
+	t.Log("native writer profile survived restart on the original private directories; no pending consent or scheduled upload recovered")
 	run("", false, true, false)
 	run(profile, false, false, false)
 
@@ -366,7 +420,11 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 		t.Fatal("mixed legacy/new profile did not fail safely")
 	}
 	b, e := os.ReadFile(state)
-	if e != nil || bytes.Contains(b, []byte(fake)) {
-		t.Fatal("provider credential written in normal data directory")
+	if e != nil || bytes.Contains(b, []byte(fake)) || bytes.Contains(b, []byte("owned-fixture-unexchanged-code")) {
+		t.Fatal("provider credential or pending code written in normal data directory")
+	}
+	entries, e := os.ReadDir(journal)
+	if e != nil || len(entries) != 1 || entries[0].Name() != "baidu-journal.identity" {
+		t.Fatal("unapproved upload changed the original journal", e)
 	}
 }
