@@ -39,6 +39,8 @@ const en = {
   check: "Check original receipt",
   noCredential:
     "The original receipt is confirmed, but no credential is available. It is never reissued. Revoke the grant and make a new review if you need access.",
+  credentialRetired:
+    "The server shows this grant has ended. Its one-time credential was cleared from this view.",
   confirmed: "Original operation receipt confirmed.",
   failed: "MCP request could not be completed. No automatic retry was made.",
   unavailable: "MCP grant creation is unavailable in this deployment.",
@@ -102,6 +104,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     check: "查询原始回执",
     noCredential:
       "原始回执已确认，但凭证不可再取回。若仍需访问，请撤销该授权后重新审阅。",
+    credentialRetired: "服务端记录显示该授权已结束，本页已清除此一次性凭证。",
     confirmed: "已确认原始操作回执。",
     failed: "MCP 请求未能完成，没有自动重试。",
     unavailable: "当前部署无法创建 MCP 授权。",
@@ -160,6 +163,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     check: "查詢原始回執",
     noCredential:
       "原始回執已確認，但憑證不可再取回。若仍需存取，請撤銷後重新檢閱。",
+    credentialRetired: "伺服器記錄顯示這項授權已結束，本頁已清除該一次性憑證。",
     confirmed: "原始操作回執已確認。",
     failed: "MCP 請求未完成，沒有自動重試。",
     unavailable: "此部署無法建立 MCP 授權。",
@@ -216,6 +220,7 @@ export const mcpMessages: Record<Locale, Copy> = {
       "交付或稽核未確，勿重送。當查原回執，必要則明撤對應之權。回執缺或重登，非未行之證。",
     check: "查原回執",
     noCredential: "原回執已確，憑證不可復取。仍需存取者，先撤後重審。",
+    credentialRetired: "機端記此權已終，斯頁已除其憑。",
     confirmed: "原操作回執已確。",
     failed: "MCP 請求未成，未自動重試。",
     unavailable: "此部署不可授 MCP 之權。",
@@ -277,6 +282,8 @@ export const mcpMessages: Record<Locale, Copy> = {
     check: "Vérifier le reçu original",
     noCredential:
       "Reçu original confirmé, mais le secret ne peut plus être récupéré. Révoquez puis recommencez l’examen si nécessaire.",
+    credentialRetired:
+      "Le serveur indique que cette autorisation a pris fin. Son identifiant à usage unique a été effacé de cette vue.",
     confirmed: "Reçu de l’opération originale confirmé.",
     failed: "La demande MCP n’a pas abouti. Aucun nouvel essai automatique.",
     unavailable:
@@ -341,6 +348,8 @@ export const mcpMessages: Record<Locale, Copy> = {
     check: "Kontroli originalan kvitancon",
     noCredential:
       "Originala kvitanco konfirmita, sed akreditaĵo ne plu haveblas. Revoku kaj faru novan revizion se bezonate.",
+    credentialRetired:
+      "La servilo montras, ke ĉi tiu permeso finiĝis. Ĝia unufoja akreditaĵo estis forigita el ĉi tiu vido.",
     confirmed: "Originala operacia kvitanco konfirmita.",
     failed: "MCP-peto ne plenumiĝis. Neniu aŭtomata reprovo.",
     unavailable: "MCP-permeskreado ne disponeblas en ĉi tiu deplojo.",

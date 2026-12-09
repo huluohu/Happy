@@ -919,3 +919,46 @@ test("native connector inventory shows only the current server process observati
     ["list", "list", "list"],
   );
 });
+
+test("read-only inventory clears a delivered connector credential only when exact access has ended", async (t) => {
+  for (const evidence of ["revoked", "process-replaced", "missing"] as const) {
+    await t.test(evidence, async (t) => {
+      const x = setup();
+      t.after(() => x.mounted.app.unmount());
+      await review(x);
+      await execute(x);
+      assert.ok(x.host.id("mcp-secret"));
+      if (evidence === "revoked") {
+        x.setItems([
+          {
+            id: grant,
+            planId: x.plan.id,
+            names: ["alpha"],
+            expires: expiry,
+            configVersion: 4,
+            status: "revoked",
+          },
+        ]);
+      } else {
+        x.setItems([]);
+        if (evidence === "process-replaced") x.setPID("7".repeat(48));
+      }
+      await click(x.host.id("mcp-refresh"));
+      const secret = x.host.nodes().some((n) => n.props.id === "mcp-secret");
+      assert.equal(secret, evidence === "missing");
+      assert.equal(
+        text(x).includes(x.credential.token),
+        evidence === "missing",
+      );
+      assert.equal(
+        text(x).includes(mcpMessages.en.credentialRetired),
+        evidence !== "missing",
+      );
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list", "preview", "execute", "list", "list"],
+      );
+      assert.equal(x.recoveries.at(-1), null);
+    });
+  }
+});

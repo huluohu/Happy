@@ -34,6 +34,7 @@ import {
   type MCPList,
   type MCPRecoveryState,
   decodeMCPRecoveryState,
+  mcpNanoseconds,
   mcpRiskEnded,
   mcpReductionMatches,
   type MCPRequest,
@@ -86,12 +87,16 @@ const list = ref<MCPList | null>(null),
     | "copyFailed"
     | "cleared"
     | "noCredential"
+    | "credentialRetired"
     | "confirmed"
     | "notCurrent"
   >(""),
   secret = shallowRef<{
     serialized: string;
     grantId: string;
+    planId: string;
+    processId: string;
+    configVersion: number;
     names: string[];
     expires: string;
   } | null>(null),
@@ -274,6 +279,24 @@ function applyList(value: ReturnType<typeof decodeMCPList>) {
     Math.max(1, Math.ceil(value.items.length / 10)),
   );
 }
+function deliveredCredentialRetired(value: MCPList): boolean {
+  const delivered = secret.value;
+  if (!delivered || !value.available) return false;
+  if (
+    value.processId !== delivered.processId ||
+    mcpNanoseconds(value.observedAt) >= mcpNanoseconds(delivered.expires)
+  )
+    return true;
+  const row = value.items.find((item) => item.id === delivered.grantId);
+  return (
+    !!row &&
+    row.planId === delivered.planId &&
+    row.configVersion === delivered.configVersion &&
+    row.expires === delivered.expires &&
+    JSON.stringify(row.names) === JSON.stringify(delivered.names) &&
+    row.status !== "active"
+  );
+}
 async function read() {
   if (!current() || reading.value || busy.value) return;
   const s = capture();
@@ -286,7 +309,12 @@ async function read() {
     const v = decodeMCPList(await invoke("list", undefined, s));
     if (valid(s)) {
       applyList(v);
-      if (notice.value === "notCurrent") notice.value = "";
+      if (deliveredCredentialRetired(v)) {
+        const l = lease("mcp-secret");
+        clearSecret();
+        notice.value = "credentialRetired";
+        void restore(l, "mcp-heading", s);
+      } else if (notice.value === "notCurrent") notice.value = "";
     }
   } catch (e) {
     if (valid(s)) list.value = null;
@@ -565,6 +593,9 @@ async function execute() {
           secret.value = {
             serialized: JSON.stringify(outcome.credential),
             grantId: outcome.receipt.grantId,
+            planId: plan.id,
+            processId: original.processId,
+            configVersion: plan.configVersion,
             names: [...plan.names],
             expires: outcome.receipt.expires,
           };
