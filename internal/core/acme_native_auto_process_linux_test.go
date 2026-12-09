@@ -353,8 +353,11 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 	beforeContact := contacts()
 	stop := start()
 	wait("original HTTPS did not start", startup, func() bool { return observe() == result.Fingerprint })
+	var mappedTLS func() string
 	if mapping != "" {
 		wait("initial mapped pair unavailable", 4*time.Second, func() bool { return readMappedFixturePair(mapping) == result.Fingerprint })
+		mappedTLS = startMappedACMEConsumer(t, ctx, mapping, f.issuerRoots)
+		wait("independent mapped HTTPS listener did not serve original leaf", 4*time.Second, func() bool { return mappedTLS() == result.Fingerprint })
 	}
 	origLeaf, e := x509.ParseCertificate(result.Chain[0])
 	if e != nil {
@@ -392,10 +395,13 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 		if observe() != result.Fingerprint {
 			t.Fatal("unknown order changed served leaf")
 		}
-		if mapping != "" && (readMappedFixturePair(mapping) != result.Fingerprint || mappedFixtureGenerations(mapping) != 1) {
+		if mapping != "" && (readMappedFixturePair(mapping) != result.Fingerprint || mappedFixtureGenerations(mapping) != 1 || mappedTLS() != result.Fingerprint) {
 			t.Fatal("unknown order changed the mapped pair or produced another generation")
 		}
 		stop()
+		if mapping != "" && mappedTLS() != result.Fingerprint {
+			t.Fatal("independent consumer lost original leaf while producer stopped")
+		}
 		status, e := exec.CommandContext(ctx, binary, "acme-renewal-outcome", "--policy", policyPath).Output()
 		if e != nil || !bytes.Contains(status, []byte("order-outcome-unknown")) {
 			t.Fatal("durable unknown outcome unavailable to operator", e)
@@ -408,7 +414,7 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 		if a != 1 || o != 2 || c != 1 {
 			t.Fatal("unknown original order was replayed", a, o, c)
 		}
-		if mapping != "" && (readMappedFixturePair(mapping) != result.Fingerprint || mappedFixtureGenerations(mapping) != 1) {
+		if mapping != "" && (readMappedFixturePair(mapping) != result.Fingerprint || mappedFixtureGenerations(mapping) != 1 || mappedTLS() != result.Fingerprint) {
 			t.Fatal("restart changed the mapped pair after an unknown order")
 		}
 		if shared {
@@ -425,6 +431,7 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 	}
 	if mapping != "" {
 		wait("approved renewed leaf and key were not mapped", 4*time.Second, func() bool { return readMappedFixturePair(mapping) == renewed })
+		wait("independent mapped HTTPS listener did not serve renewed leaf", 4*time.Second, func() bool { return mappedTLS() == renewed })
 		oldDir := filepath.Join(mapping, "pair-"+result.Fingerprint)
 		old, oldErr := tls.LoadX509KeyPair(filepath.Join(oldDir, "fullchain.pem"), filepath.Join(oldDir, "privkey.pem"))
 		if oldErr != nil || certificateHash(old.Certificate[0]) != result.Fingerprint || mappedFixtureGenerations(mapping) != 2 {
@@ -432,6 +439,9 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 		}
 	}
 	stop()
+	if mapping != "" && mappedTLS() != renewed {
+		t.Fatal("independent consumer lost renewed leaf while producer stopped")
+	}
 	stop = start()
 	defer stop()
 	wait("restart did not serve the committed renewed leaf", startup, func() bool { return observe() == renewed })
@@ -442,8 +452,8 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 	}
 	if mapping != "" {
 		wait("restart did not retain the approved mapped pair", 4*time.Second, func() bool { return readMappedFixturePair(mapping) == renewed })
-		if mappedFixtureGenerations(mapping) != 2 {
-			t.Fatal("completed mapping added another generation on restart")
+		if mappedFixtureGenerations(mapping) != 2 || mappedTLS() != renewed {
+			t.Fatal("restart changed the independent consumer or added another generation")
 		}
 	}
 	if !rolling {
