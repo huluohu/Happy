@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import {
   mcpBrowserReauthorizeTitle,
   mcpOAuthCopy,
+  mcpOAuthMissingReview,
 } from "./mcp-browser-oauth-locales";
 import {
   checkMCPBrowserOAuth,
@@ -27,7 +28,14 @@ const strings = computed(() => mcpOAuthCopy[props.locale]);
 const common = computed(() => messages[props.locale]);
 const review = ref<BrowserOAuthReview | null>(null);
 const status = ref<
-  "idle" | "preview" | "waiting" | "ready" | "denied" | "expired" | "uncertain"
+  | "idle"
+  | "preview"
+  | "waiting"
+  | "ready"
+  | "denied"
+  | "expired"
+  | "uncertain"
+  | "review-missing"
 >("idle");
 const link = ref("");
 const busy = ref(false);
@@ -56,6 +64,7 @@ onUnmounted(reset);
 async function run<T>(
   operation: (signal: AbortSignal) => Promise<T>,
   publish: (value: T) => void,
+  mayRetireMissingReview = false,
 ) {
   if (pending || props.blocked) return;
   const call = new AbortController();
@@ -64,9 +73,18 @@ async function run<T>(
   try {
     const r = await operation(call.signal);
     if (pending === call && !props.blocked && !call.signal.aborted) publish(r);
-  } catch {
-    if (pending === call && !call.signal.aborted) {
-      status.value = "uncertain";
+  } catch (error) {
+    if (pending === call && !props.blocked && !call.signal.aborted) {
+      // This explicit local read can tell us the review is gone, not whether
+      // a previously submitted operation succeeded. Never infer a receipt.
+      if (
+        mayRetireMissingReview &&
+        (error as { message?: string } | null)?.message ===
+          "mcp_external_review_required"
+      ) {
+        review.value = null;
+        status.value = "review-missing";
+      } else status.value = "uncertain";
       link.value = "";
     }
   } finally {
@@ -97,12 +115,18 @@ function start() {
   );
 }
 function check() {
+  if (
+    !review.value ||
+    (status.value !== "waiting" && status.value !== "uncertain")
+  )
+    return;
   void run(
     (s) => checkMCPBrowserOAuth(props.identity, s),
     (value) => {
       status.value = value;
       if (value !== "waiting") link.value = "";
     },
+    true,
   );
 }
 function done(action: "finish" | "cancel") {
@@ -192,5 +216,8 @@ function done(action: "finish" | "cancel") {
       {{ strings[9] }}
     </p>
     <p v-else-if="status === 'uncertain'" role="alert">{{ strings[10] }}</p>
+    <p v-else-if="status === 'review-missing'" role="alert">
+      {{ mcpOAuthMissingReview[locale] }}
+    </p>
   </section>
 </template>

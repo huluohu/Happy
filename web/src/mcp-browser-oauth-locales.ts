@@ -102,3 +102,14 @@ export const mcpBrowserReauthorizeTitle: Record<Locale, string> = {
   fr: "Renouveler l’autorisation expirée",
   eo: "Rajtigi denove post eksvalidiĝo",
 };
+
+export const mcpOAuthMissingReview: Record<Locale, string> = {
+  "zh-Hans":
+    "原授权确认已不可用，操作结果仍未确认。重新授权前请先查看连接状态。",
+  "zh-Hant":
+    "原授權確認已不可用，操作結果仍未確認。重新授權前請先檢查連線狀態。",
+  "lzh-Hant": "前次授權確認已不可用，事果未明。復請其權前，先察連線之態。",
+  en: "The previous authorization review is no longer available. Its outcome is unconfirmed. Check the connection status before starting a new authorization.",
+  fr: "La vérification précédente n’est plus disponible et le résultat reste incertain. Vérifiez l’état de la connexion avant de commencer une nouvelle autorisation.",
+  eo: "La antaŭa rajtiga revizio ne plu disponeblas. La rezulto restas nekonfirmita. Kontrolu la staton de la konekto antaŭ nova rajtigo.",
+};
