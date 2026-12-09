@@ -129,7 +129,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	var pairInboundUnavailable atomic.Bool
 	var baiduPairTarget string
 	const pairSecond = "second independent inbound fixture"
-	baiduFill := os.Getenv("HAPPY_TEST_BAIDU_FILL") == "1" || baiduLifecycle || baiduPair
+	baiduDeviceBatch := os.Getenv("HAPPY_TEST_BAIDU_DEVICE_BATCH") == "1"
+	baiduFill := os.Getenv("HAPPY_TEST_BAIDU_FILL") == "1" || baiduLifecycle || baiduPair || baiduDeviceBatch
 	exportEnabled := os.Getenv("HAPPY_TEST_REGIONAL_EXPORT") == "1" || baiduFill
 	earlyWrite := os.Getenv("HAPPY_TEST_BAIDU_EARLY_WRITE")
 	if earlyWrite != "" && (!baiduLifecycle || earlyWrite != "lost" && earlyWrite != "instant") {
@@ -2335,7 +2336,63 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			t.Log("Baidu pair: lost precreate response halted before importing; renewed preview and explicit confirmation could not repeat the uncertain write")
 
 		}
-		if baiduFill && !baiduPair && p.name == "baidu" {
+		if baiduDeviceBatch && p.name == "baidu" {
+			clickBatch := func(action string) {
+				t.Helper()
+				selector := strconv.Quote("[data-action=baidu-device-batch-" + action + "]")
+				wait(action, func() bool { return js("!!document.querySelector("+selector+")") == true })
+				if js(`(()=>{const el=document.querySelector(`+selector+`);el.click();return true})()`) != true {
+					t.Fatal("unable to click device batch action", action)
+				}
+			}
+			choose := func(items [][2]string) {
+				t.Helper()
+				clickBatch("open")
+				encoded, err := json.Marshal(items)
+				if err != nil {
+					t.Fatal(err)
+				}
+				js(`(()=>{const input=document.querySelector("[data-baidu-device-batch-files]");const selection=new DataTransfer();for(const [name,payload] of ` + string(encoded) + `) selection.items.add(new File([payload],name));input.files=selection.files;input.dispatchEvent(new Event("change",{bubbles:true}))})()`)
+				clickBatch("preview")
+				wait("device batch exact review", func() bool {
+					return js(`!!document.querySelector("[data-action=baidu-device-batch-confirm]")`) == true
+				})
+			}
+			receipt := func(expected string) {
+				t.Helper()
+				wait("device batch receipt "+expected, func() bool {
+					return js(`[...document.querySelectorAll("[data-baidu-device-batch-status]")].map(x=>x.dataset.baiduDeviceBatchStatus).join(",")===`+strconv.Quote(expected)) == true
+				})
+			}
+			initial := baiduFillWrites.Load()
+			choose([][2]string{{"baidu.txt", strings.Repeat("!", len(bBytes))}, {fillNewName, fillNewPayload}})
+			if baiduFillWrites.Load() != initial {
+				t.Fatal("device batch review mutated Baidu")
+			}
+			clickBatch("confirm")
+			receipt("conflict,stored")
+			if baiduFillWrites.Load() != initial+3 {
+				t.Fatal("device batch did not perform exactly one new file creation")
+			}
+			choose([][2]string{{fillUnknownName, fillNewPayload}, {"z-device-must-not-run.txt", "never send this file"}})
+			clickBatch("confirm")
+			receipt("unknown,not-attempted")
+			stateMu.Lock()
+			stored, uncertain := fillStored, fillLost
+			stateMu.Unlock()
+			if stored != fillNewPayload || uncertain != fillNewPayload || baiduFillWrites.Load() != initial+wantAfterUnknown {
+				t.Fatal("device batch lost bytes, retried, or advanced after an uncertain operation")
+			}
+			choose([][2]string{{fillUnknownName, fillNewPayload}, {"z-device-must-not-run.txt", "never send this file"}})
+			clickBatch("confirm")
+			receipt("prior-reservation,not-attempted")
+			if baiduFillWrites.Load() != initial+wantAfterUnknown {
+				t.Fatal("fresh device batch review bypassed the resolved-name journal fence")
+			}
+			t.Log("Baidu direct device batch Chromium: exact review without writes; namesake retained, one verified new file, fresh review cannot bypass an uncertain create")
+		}
+
+		if baiduFill && !baiduPair && !baiduDeviceBatch && p.name == "baidu" {
 			for _, fixture := range []struct {
 				folder string
 				items  [][]string
@@ -5045,7 +5102,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			}
 			t.Log("Baidu pair: restarted gateway read all local bytes and made zero vendor calls")
 		}
-		if baiduFill && !baiduPair {
+		if baiduFill && !baiduPair && !baiduDeviceBatch {
 			if baiduTimedUpload {
 				idle := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const h={"X-Happy-Session":session.stamp};const r=await fetch("/api/cloud-storage/baidu/upload-schedule/status",{headers:h});return r.ok?(await r.json()).state:r.status})()`)
 				if idle != "idle" || calls.Load() != beforeLocales {

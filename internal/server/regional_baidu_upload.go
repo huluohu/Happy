@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"happy.local/happy/internal/cloudstorage"
 	"happy.local/happy/internal/core"
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 func (s *Server) ConfigureRegionalBaiduUpload(id, secret, folder, callback, journal, journalIdentity, fingerprint string, tr ...http.RoundTripper) error {
@@ -104,4 +106,91 @@ func (s *Server) regionalBaiduUpload(w http.ResponseWriter, r *http.Request, p c
 	if s.regionalAfterProvider(w, r, p, e) {
 		write(w, 200, receipt)
 	}
+}
+
+type regionalBaiduDeviceBatchSource interface {
+	PrepareBaiduDeviceBatch(string, []cloudstorage.BaiduDeviceBatchItem) (cloudstorage.BaiduDeviceBatchReview, error)
+	CommitBaiduDeviceBatch(context.Context, string, string, []byte, func(context.Context) error) (cloudstorage.BaiduDeviceBatchReceipt, error)
+}
+
+func (s *Server) regionalBaiduDeviceBatch(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider, commit bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	source, ok := c.(regionalBaiduDeviceBatchSource)
+	status := c.Status(p.Session)
+	if !ok || !status.Directory || !status.BaiduUpload || !status.BaiduScheduleUpload {
+		problem(w, http.StatusNotFound, "cloud_storage_unavailable")
+		return
+	}
+	if len(r.Header.Values("Content-Encoding")) != 0 || len(r.TransferEncoding) != 0 || len(r.Trailer) != 0 {
+		problem(w, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	if !commit {
+		var in struct {
+			Items []cloudstorage.BaiduDeviceBatchItem `json:"items"`
+		}
+		if len(r.Header.Values("Content-Type")) != 1 {
+			problem(w, http.StatusBadRequest, "invalid_input")
+			return
+		}
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		if len(in.Items) < 1 || len(in.Items) > cloudstorage.BaiduDeviceBatchFiles {
+			problem(w, http.StatusBadRequest, "invalid_input")
+			return
+		}
+		if !s.regionalAfterProvider(w, r, p, nil) {
+			return
+		}
+		review, err := source.PrepareBaiduDeviceBatch(p.Session, in.Items)
+		if s.regionalAfterProvider(w, r, p, err) {
+			write(w, http.StatusOK, review)
+		}
+		return
+	}
+	ticket := r.Header.Values("X-Happy-Upload-Review")
+	if len(ticket) != 1 || !validBaiduDeviceBatchReview(ticket[0]) ||
+		len(r.Header.Values("Content-Type")) != 1 || r.Header.Get("Content-Type") != "application/octet-stream" ||
+		r.ContentLength < 1 || r.ContentLength > cloudstorage.BaiduDeviceBatchLimit {
+		problem(w, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, cloudstorage.BaiduDeviceBatchLimit))
+	defer clear(data)
+	if err != nil || int64(len(data)) != r.ContentLength {
+		problem(w, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	if !s.regionalAfterProvider(w, r, p, nil) {
+		return
+	}
+	deadline := time.Now().Add(55 * time.Second)
+	controller := http.NewResponseController(w)
+	_ = controller.SetWriteDeadline(deadline.Add(time.Second))
+	defer controller.SetWriteDeadline(time.Time{})
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
+	defer cancel()
+	authorize := func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if s.runningBuildAuthority(r, p) != http.StatusOK {
+			return cloudstorage.ErrScope
+		}
+		return nil
+	}
+	receipt, err := source.CommitBaiduDeviceBatch(ctx, p.Session, ticket[0], data, authorize)
+	if s.regionalAfterProvider(w, r, p, err) {
+		write(w, http.StatusOK, receipt)
+	}
+}
+
+func validBaiduDeviceBatchReview(ticket string) bool {
+	if len(ticket) != 43 {
+		return false
+	}
+	data, err := base64.RawURLEncoding.Strict().DecodeString(ticket)
+	defer clear(data)
+	return err == nil && len(data) == 32 && base64.RawURLEncoding.EncodeToString(data) == ticket
 }

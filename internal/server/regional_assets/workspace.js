@@ -909,6 +909,107 @@
           if(s.directory&&s.baiduScheduleUpload) {
             button(actions,t("baiduPair"),()=>renderBaiduPair("root",s.folder)).dataset.action="baidu-pair-open";
             button(actions,t("baiduFill"),()=>renderBaiduCompare("root",true)).dataset.action="baidu-fill-open";
+            button(actions,t("baiduDeviceBatchOpen"),()=>{
+              const page=pageGeneration, generation=++importLoad;
+              const current=()=>page===pageGeneration&&generation===importLoad;
+              importPanel.replaceChildren();
+              const label=add(importPanel,"label",t("baiduDeviceBatchFiles"));
+              const picker=add(label,"input");
+              picker.type="file";
+              picker.multiple=true;
+              picker.dataset.baiduDeviceBatchFiles="";
+              add(importPanel,"p",t("baiduDeviceBatchLimit"));
+              let selection=0;
+              picker.addEventListener("change",()=>{selection++});
+              const showReceipt=(receipt)=>{
+                importPanel.replaceChildren();
+                const heading=add(importPanel,"h3",t("baiduDeviceBatchReceipt"));
+                heading.setAttribute("aria-live","polite");
+                if(!receipt){add(importPanel,"p",t("baiduUploadUnknown"));return}
+                const statusLabel={stored:"baiduUploadStored",conflict:"fill-conflict","prior-reservation":"baiduUploadReserved",unknown:"baiduUploadUnknown","not-attempted":"baiduDeviceBatchNotAttempted"};
+                const list=add(importPanel,"ul");
+                for(const row of receipt.rows){
+                  const item=add(list,"li",row.name+" · "+t(statusLabel[row.status]));
+                  item.dataset.baiduDeviceBatchStatus=row.status;
+                  if(row.status==="stored")add(item,"p","SHA-256 "+row.sha256);
+                }
+                if(receipt.grantExpired)add(importPanel,"p",t("baiduBrowseGrantExpired"));
+              };
+              const refreshExpired=async(receipt)=>{
+                if(!current())return;
+                try {await paint();}
+                catch {if(current())showReceipt(receipt);return}
+                if(pageGeneration===page+1&&importLoad===generation+1)showReceipt(receipt);
+              };
+              button(importPanel,t("baiduUploadReview"),async()=>{
+                const selected=selection, files=Array.from(picker.files||[]);
+                const stillSelected=()=>current()&&selected===selection;
+                if(!files.length||files.length>4||files.some(file=>file.size<1||file.size>16*1024*1024)||
+                  files.reduce((total,file)=>total+file.size,0)>32*1024*1024){
+                  report(t("baiduDeviceBatchLimit"));return;
+                }
+                const items=[];
+                for(const file of files){
+                  if(!stillSelected())return;
+                  const bytes=new Uint8Array(await file.arrayBuffer());
+                  try {
+                    const sha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+                    items.push({name:file.name,size:file.size,sha256});
+                  } finally {bytes.fill(0)}
+                }
+                if(!stillSelected())return;
+                let prepared;
+                try {prepared=await(await req(provider,"device-batch/preview",{items})).json();}
+                catch(error){
+                  if(!stillSelected())return;
+                  if(error.status===410)await refreshExpired({rows:[],grantExpired:true});
+                  else report(t("fail"));
+                  return;
+                }
+                if(!stillSelected())return;
+                if(!prepared||!(/^[A-Za-z0-9_-]{43}$/).test(prepared.review)||prepared.folder!==s.folder||
+                  !Array.isArray(prepared.items)||prepared.items.length!==items.length||
+                  !prepared.items.every((item,i)=>item&&item.name===items[i].name&&item.size===items[i].size&&item.sha256===items[i].sha256)){
+                  report(t("fail"));return;
+                }
+                importPanel.replaceChildren();
+                add(importPanel,"h3",t("review"));
+                add(importPanel,"p",t("folder")+prepared.folder);
+                add(importPanel,"p",t("baiduDeviceBatchBoundary"));
+                const entries=add(importPanel,"ol");
+                for(const item of items)add(entries,"li",item.name+" · "+item.size+" B · SHA-256 "+item.sha256);
+                const cancel=button(importPanel,t("cancelFill"),()=>{if(current()){importLoad++;importPanel.replaceChildren()}});
+                let dispatched=false;
+                button(importPanel,t("baiduDeviceBatchConfirm"),async()=>{
+                  if(!stillSelected()||dispatched)return;
+                  dispatched=true;
+                  cancel.disabled=true;
+                  let result;
+                  try{
+                    const response=await fetch("/api/cloud-storage/baidu/device-batch/commit",{...base,method:"POST",
+                      headers:{"X-Happy-Session":stamp,"Content-Type":"application/octet-stream","X-Happy-Upload-Review":prepared.review},
+                      body:new Blob(files)});
+                    if(!current())return;
+                    if(response.status===410){await refreshExpired({rows:[],grantExpired:true});return}
+                    if(!response.ok)throw Error();
+                    result=await response.json();
+                    if(!result||!Array.isArray(result.rows)||result.rows.length!==items.length||
+                      Object.hasOwn(result,"grantExpired")&&typeof result.grantExpired!=="boolean"||
+                      Object.hasOwn(result,"stopped")&&typeof result.stopped!=="boolean"||
+                      !result.rows.every((row,i)=>row&&row.name===items[i].name&&
+                        ["stored","conflict","prior-reservation","unknown","not-attempted"].includes(row.status)&&
+                        (row.status==="stored"?typeof row.id==="string"&&row.id.length>0&&row.sha256===items[i].sha256:
+                          !Object.hasOwn(row,"id")&&!Object.hasOwn(row,"sha256"))))throw Error();
+                  } catch {
+                    if(current())showReceipt(null);
+                    return;
+                  }
+                  if(!current())return;
+                  if(result.grantExpired)await refreshExpired(result);
+                  else showReceipt(result);
+                }).dataset.action="baidu-device-batch-confirm";
+              }).dataset.action="baidu-device-batch-preview";
+            }).dataset.action="baidu-device-batch-open";
           }
           button(actions,t("baiduUploadOpen"),()=>{
             const generation=++importLoad;

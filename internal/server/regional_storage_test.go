@@ -97,6 +97,13 @@ func TestRegionalStorageHTTPRequiresHTTPSOwnerAndExactSession(t *testing.T) {
 		}
 	}
 	const endpoint = "/api/cloud-storage/baidu/"
+	// A read-only Baidu profile must not reach either direct batch operation.
+	for _, action := range []string{"device-batch/preview", "device-batch/commit"} {
+		response := call("POST", endpoint+action, "{}", owner, stamp)
+		if response.Code != 404 || !strings.Contains(response.Body.String(), "cloud_storage_unavailable") {
+			t.Fatalf("batch route did not safely report the unavailable writer: %s %d %s", action, response.Code, response.Body.String())
+		}
+	}
 	page := call("GET", endpoint+"oauth/callback?code=secret&state=secret", "", nil, "")
 	if page.Code != 200 || strings.Contains(page.Body.String(), "secret") {
 		t.Fatal("callback did not stay inert")

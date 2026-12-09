@@ -95,6 +95,7 @@ type browserLease struct {
 	dropPending            *regionalConsent
 	dropReview             *dropboxFillDraft
 	baiduUploadReview      *baiduUploadReview
+	baiduDeviceBatchReview *baiduDeviceBatchReview
 	baiduFillReview        *baiduFillReview
 	reference115PairReview *reference115PairReview
 	reference115Review     *reference115Review

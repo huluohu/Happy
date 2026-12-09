@@ -388,6 +388,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.regionalGoogleUpload(w, r, p, c, action)
 		return
 	}
+	if provider == "baidu" && (action == "device-batch/preview" || action == "device-batch/commit") {
+		s.regionalBaiduDeviceBatch(w, r, p, c, action == "device-batch/commit")
+		return
+	}
 	if provider == "baidu" && (action == "upload/preview" || action == "upload/commit") {
 		s.regionalBaiduUpload(w, r, p, c, action == "upload/commit")
 		return
