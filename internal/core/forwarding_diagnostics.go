@@ -104,9 +104,15 @@ func (d *forwardingObservation) release() {
 		d.value.UDP.Active--
 	}
 }
-func (d *forwardingObservation) stop() {
+func (d *forwardingObservation) stop() { d.stopWithCode("") }
+
+func (d *forwardingObservation) stopWithCode(code string) {
 	if d != nil {
 		d.mu.Lock()
+		if !d.stopped && code != "" {
+			d.value.Code = code
+			d.value.At = time.Now().UTC()
+		}
 		d.stopped = true
 		d.mu.Unlock()
 	}

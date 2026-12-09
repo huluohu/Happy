@@ -190,7 +190,7 @@ func (f *forward) start() {
 		for {
 			c, e := f.l.Accept()
 			if e != nil {
-				f.forwardingObservation().update("listener_failed", nil)
+				f.failTCPListener()
 				return
 			}
 			go f.pipe(c)
@@ -255,6 +255,21 @@ func (f *forward) pipe(c net.Conn) {
 	}
 	<-done
 }
+func (f *forward) failTCPListener() {
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return // A deliberate owner stop closes the accept loop too.
+	}
+	// Release the address before advertising failure, then freeze its
+	// diagnostic so finishing streams cannot overwrite the terminal reason.
+	_ = f.l.Close()
+	f.closed = true
+	f.forwardStats.stopWithCode("listener_failed")
+	f.mu.Unlock()
+	f.close()
+}
+
 func (f *forward) close() {
 	if old := f.waf.Swap(wafDenyRuntime); old != nil && old.engine != nil {
 		_ = old.engine.Close()
