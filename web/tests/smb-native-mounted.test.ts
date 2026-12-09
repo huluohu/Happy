@@ -223,3 +223,71 @@ test("SMB writable private-network view explains separate reader and writer perm
     mounted.app.unmount();
   }
 });
+
+test("SMB shows explicit recovery only for a confirmed stopped listener", async () => {
+  let calls = 0;
+  const configured = {
+    enabled: true,
+    address: "127.0.0.1:14445",
+    share: "happy",
+    readOnly: true,
+    signingRequired: true,
+  };
+  const host = harness(
+    async () => {
+      throw Error("the read-only recovery panel must not dispatch writes");
+    },
+    undefined,
+    {
+      imports: {
+        "./smb-native-api": {
+          readNativeSMBStatus: async () => {
+            calls++;
+            if (calls === 3) throw Error("unavailable");
+            return { ...configured, listening: calls !== 1 };
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("SMBNativePanel.vue", {
+    active: true,
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    locale: "en",
+  });
+  const controls = (id: string) =>
+    host.nodes().filter((n) => n.props["data-testid"] === id);
+  const click = async () => {
+    await controls("native-smb-read")[0]?.props.onClick();
+    await flush();
+  };
+  const content = () =>
+    host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  try {
+    assert.equal(calls, 0);
+    assert.equal(controls("native-smb-recovery").length, 0);
+    await click();
+    assert.equal(controls("native-smb-recovery").length, 1);
+    assert.match(content(), /disconnects every share on this listener/);
+    assert.match(content(), /Do not restore the revoked credential/);
+    assert.match(content(), /smb-profile-check/);
+    assert.match(
+      content(),
+      /Restart Happy on the host only after the check passes/,
+    );
+    assert.match(content(), /Recheck listener status/);
+    await click();
+    assert.equal(controls("native-smb-recovery").length, 0);
+    assert.match(content(), /Listening/);
+    await click();
+    assert.equal(controls("native-smb-recovery").length, 0);
+    assert.match(content(), /Could not read local share status/);
+    assert.equal(calls, 3);
+  } finally {
+    mounted.app.unmount();
+  }
+});

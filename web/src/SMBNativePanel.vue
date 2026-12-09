@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import type { Locale } from "./preferences";
-import { smbNativeCopy } from "./smb-native-locales";
+import { smbNativeCopy, smbNativeRecovery } from "./smb-native-locales";
 import { messages } from "./locales";
 import { readNativeSMBStatus, type NativeSMBStatus } from "./smb-native-api";
 
@@ -15,6 +15,7 @@ const eligible = computed(
   () => props.active && !!props.owner && !!props.session,
 );
 const copy = computed(() => smbNativeCopy[props.locale]);
+const recovery = computed(() => smbNativeRecovery[props.locale]);
 const common = computed(() => messages[props.locale]);
 const current = ref<NativeSMBStatus | null>(null);
 const pending = ref(false);
@@ -71,7 +72,7 @@ async function read() {
       data-testid="native-smb-read"
       @click="read"
     >
-      {{ copy[1] }}
+      {{ current?.enabled && !current.listening ? recovery.recheck : copy[1] }}
     </button>
     <p v-if="pending" role="status">{{ common.pending }}</p>
     <p v-if="unavailable" role="alert">
@@ -80,6 +81,18 @@ async function read() {
     <p v-if="current && !current.enabled" role="status">{{ copy[4] }}</p>
     <template v-if="current?.enabled">
       <p role="status">{{ current.listening ? copy[2] : copy[3] }}</p>
+      <p>{{ recovery.consequence }}</p>
+      <div v-if="!current.listening" data-testid="native-smb-recovery">
+        <h3>{{ recovery.title }}</h3>
+        <ol>
+          <li>{{ recovery.revise }}</li>
+          <li>
+            {{ recovery.checkBefore }}<code>happy smb-profile-check</code
+            >{{ recovery.checkAfter }}
+          </li>
+          <li>{{ recovery.restart }}</li>
+        </ol>
+      </div>
       <p>
         <bdi class="technical-wrap"
           >{{ current.address }} / {{ current.share }}</bdi

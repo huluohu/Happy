@@ -92,3 +92,88 @@ export const smbNativeCopy: Record<Locale, Copy> = {
     "Aparta dosieruja kunhavigo: nur la agordita privat-reta kliento povas konektiĝi, kun devigaj subskribo kaj ĉifrado. Skribantoj povas ŝanĝi dosierojn; legantoj ne povas.",
   ],
 };
+
+type RecoveryCopy = {
+  title: string;
+  consequence: string;
+  revise: string;
+  checkBefore: string;
+  checkAfter: string;
+  restart: string;
+  recheck: string;
+};
+export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
+  "zh-Hans": {
+    title: "安全恢复 SMB",
+    consequence:
+      "撤销正在使用的账号会断开此监听器上的所有共享，不会只断开该账号。放回原凭据也不会自动恢复。",
+    revise:
+      "若因撤销账号而停服，请在宿主机的私有启动配置中删掉该账号的凭据引用，不要恢复已撤销的凭据。",
+    checkBefore: "在宿主机运行 ",
+    checkAfter: " 检查修订后的配置；此步骤不启动服务。",
+    restart:
+      "检查通过后，才在宿主机重启 Happy，再回到此页核对 SMB 是否恢复监听。",
+    recheck: "重新检查监听状态",
+  },
+  "zh-Hant": {
+    title: "安全恢復 SMB",
+    consequence:
+      "撤銷使用中的帳號會中斷此接聽器上的所有共用，不會只中斷該帳號。放回原憑證也不會自動恢復。",
+    revise:
+      "若因撤銷帳號而停用，請從主機的私有啟動設定移除該帳號的憑證參照，不要恢復已撤銷的憑證。",
+    checkBefore: "在主機執行 ",
+    checkAfter: " 檢查修訂後的設定；這個步驟不會啟動服務。",
+    restart:
+      "檢查通過後，才在主機重啟 Happy，再回到此頁確認 SMB 是否恢復接聽。",
+    recheck: "重新檢查接聽狀態",
+  },
+  "lzh-Hant": {
+    title: "安復 SMB",
+    consequence:
+      "撤在用之帳號，則此聽候所司共用皆斷，非獨斷一人。還其舊憑，亦不自復。",
+    revise: "若因撤號而止，當於主機私置之啟動設定去其憑據之引，勿還已撤之憑。",
+    checkBefore: "於主機行 ",
+    checkAfter: " 以驗新置，此舉不啟其役。",
+    restart: "驗既可，乃於主機重啟 Happy，復來察 SMB 聽候。",
+    recheck: "復察聽候",
+  },
+  en: {
+    title: "Recover SMB safely",
+    consequence:
+      "Revoking an active account disconnects every share on this listener, not just that account. Putting its old credential back does not reopen the listener.",
+    revise:
+      "If this shutdown followed a revocation, remove that account’s credential reference from the private startup profile on the host. Do not restore the revoked credential.",
+    checkBefore: "Run ",
+    checkAfter:
+      " on the host to validate the revised profile without starting the service.",
+    restart:
+      "Restart Happy on the host only after the check passes, then return here to verify that SMB is listening again.",
+    recheck: "Recheck listener status",
+  },
+  fr: {
+    title: "Rétablir SMB en toute sécurité",
+    consequence:
+      "Révoquer un compte actif déconnecte tous les partages de ce service SMB, pas seulement ce compte. Remettre son ancien identifiant en place ne relance pas l’écoute.",
+    revise:
+      "Si l’arrêt suit une révocation, retirez du profil de démarrage privé sur l’hôte la référence aux identifiants de ce compte. Ne rétablissez pas les identifiants révoqués.",
+    checkBefore: "Exécutez ",
+    checkAfter:
+      " sur l’hôte pour valider le profil modifié sans démarrer le service.",
+    restart:
+      "Ne redémarrez Happy sur l’hôte qu’après un contrôle réussi, puis revenez ici confirmer que SMB écoute de nouveau.",
+    recheck: "Vérifier à nouveau l’écoute",
+  },
+  eo: {
+    title: "Sekure restarigi SMB",
+    consequence:
+      "Revoko de aktiva konto malkonektas ĉiujn kunhavigojn de ĉi tiu aŭskultilo, ne nur tiun konton. Remeto de la malnova akreditaĵo ne remalfermas la aŭskultilon.",
+    revise:
+      "Se la ĉesigo sekvis revokon, forigu la referencon al la akreditaĵo de tiu konto el la privata startprofilo ĉe la gastiganto. Ne restarigu la revokitan akreditaĵon.",
+    checkBefore: "Rulu ",
+    checkAfter:
+      " ĉe la gastiganto por kontroli la reviziitan profilon sen startigi la servon.",
+    restart:
+      "Restartigu Happy ĉe la gastiganto nur post sukcesa kontrolo, kaj poste revenu ĉi tien por konfirmi ke SMB denove aŭskultas.",
+    recheck: "Rekontroli la aŭskultadon",
+  },
+};
