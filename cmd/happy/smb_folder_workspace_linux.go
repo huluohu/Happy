@@ -13,6 +13,7 @@ import (
 
 	filesystem "github.com/go-filesystems/interface"
 	"golang.org/x/sys/unix"
+	"golang.org/x/text/unicode/norm"
 	"happy.local/happy/internal/core"
 )
 
@@ -297,7 +298,9 @@ func (f *smbManagedFolder) ListDir(path string) ([]filesystem.DirEntry, error) {
 		if st.IsDir() {
 			kind = 2
 		}
-		out = append(out, filesystem.NewDirEntry(id, name, kind))
+		// Match the snapshot share's NFC wire names. Lookup and descriptor
+		// operations keep using the original on-disk spelling.
+		out = append(out, filesystem.NewDirEntry(id, norm.NFC.String(name), kind))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
 	return out, nil

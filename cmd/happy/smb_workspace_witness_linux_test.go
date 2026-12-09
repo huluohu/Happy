@@ -58,6 +58,8 @@ func newNativeWorkspaceWitness(t *testing.T, base, secrets, defaultFile, default
 		other := auth("second", "separate-writer", "owned-second-writer-signed-fixture-password")
 		profile["backend"] = "directory"
 		profile["additionalWriterCredentialFiles"] = []string{other}
+		// Simulate an owned directory pre-populated with a decomposed disk name.
+		put(filepath.Join(privateRoot, "Re\u0301sume\u0301.txt"), []byte("owned canonical listing payload"))
 		put(filepath.Join(d, "large.bin"), bytes.Repeat([]byte("ordinary nested file payload\n"), 105000))
 	}
 	return &nativeWorkspaceWitness{d, reader, conf, privateRoot, profile, secretsList}
@@ -69,7 +71,7 @@ func (w *nativeWorkspaceWitness) verify(t *testing.T, ctx context.Context, addr 
 	if e != nil || host != "127.0.0.1" {
 		t.Fatal("owned loopback fixture required", addr, e)
 	}
-	check := func(auth, share, operation string, allowed bool) {
+	check := func(auth, share, operation string, allowed bool) []byte {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, os.Getenv("HAPPY_STOCK_SMBCLIENT"), "//127.0.0.1/"+share, "-I", host, "-p", port, "-s", w.conf, "-A", filepath.Join(w.root, auth+".auth"), "--use-kerberos=off", "--client-protection=sign", "-c", operation)
 		cmd.Dir = w.root
@@ -82,6 +84,7 @@ func (w *nativeWorkspaceWitness) verify(t *testing.T, ctx context.Context, addr 
 		} else if !strings.Contains(string(out), "NT_STATUS_ACCESS_DENIED") && !strings.Contains(string(out), "NT_STATUS_MEDIA_WRITE_PROTECTED") {
 			t.Fatalf("expected stock Samba policy rejection for %s on %s (%s): %v %s", auth, share, operation, err, out)
 		}
+		return out
 	}
 	if first {
 		check("writer", "project-files", "put source.bin Draft.bin", true)
@@ -112,6 +115,17 @@ func (w *nativeWorkspaceWitness) verify(t *testing.T, ctx context.Context, addr 
 			check("writer", "project-files", "mkdir Incoming; mkdir SignedArchive; cd Incoming; mkdir Nested; cd Nested; put source.bin Note.bin", true)
 			check("reader", "project-files", `rename Incoming SignedArchive\Incoming`, false)
 			check("second", "project-files", `rename Incoming SignedArchive\Incoming`, true)
+		}
+		listed := check("reader", "project-files", "ls", true)
+		if !bytes.Contains(listed, []byte("Résumé.txt")) || bytes.Contains(listed, []byte("Re\u0301sume\u0301.txt")) {
+			t.Fatal("signed listing did not show exact canonical spelling:", string(listed))
+		}
+		_ = os.Remove(filepath.Join(w.root, "canonical-read.bin"))
+		check("reader", "project-files", "get Résumé.txt canonical-read.bin", true)
+		canonical, ce := os.ReadFile(filepath.Join(w.root, "canonical-read.bin"))
+		original, oe := os.ReadFile(filepath.Join(w.physical, "Re\u0301sume\u0301.txt"))
+		if ce != nil || oe != nil || string(canonical) != "owned canonical listing payload" || !bytes.Equal(canonical, original) {
+			t.Fatal("canonical name did not read unchanged original on disk", ce, oe)
 		}
 		_ = os.Remove(filepath.Join(w.root, "moved-verified.bin"))
 		check("reader", "project-files", `cd SignedArchive; cd Incoming; cd Nested; get Note.bin moved-verified.bin`, true)
