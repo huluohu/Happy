@@ -5,8 +5,11 @@ import { messages } from "./locales";
 import { frpPeerCopy } from "./frp-peer-locales";
 import {
   frpOutstanding,
+  FRPValidationRejection,
+  readFRPValidationRejection,
   type FRPManagedRole,
   type FRPOperatorAction,
+  type FRPValidationCode,
 } from "./frp-operator-outcome";
 import type { Locale } from "./preferences";
 
@@ -406,6 +409,32 @@ const outcomeCopy: Record<Locale, readonly [string, string, string]> = {
     "Mi kontrolis la aktualan staton",
   ],
 };
+const validationCopy: Record<Locale, readonly [string, string]> = {
+  "zh-Hans": [
+    "已拒绝：请检查此角色的地址、端口和配置。",
+    "已拒绝：请检查此角色的证书和密钥。",
+  ],
+  "zh-Hant": [
+    "已拒絕：請檢查此角色的地址、連接埠和設定。",
+    "已拒絕：請檢查此角色的憑證和金鑰。",
+  ],
+  "lzh-Hant": [
+    "此令不受；請察此位之址、埠及所設。",
+    "此令不受；請察此位之憑與鑰。",
+  ],
+  en: [
+    "Rejected: check this role’s address, port and configuration.",
+    "Rejected: check this role’s certificates and keys.",
+  ],
+  fr: [
+    "Refusé : vérifiez l’adresse, le port et la configuration de ce rôle.",
+    "Refusé : vérifiez les certificats et les clés de ce rôle.",
+  ],
+  eo: [
+    "Malakceptita: kontrolu la adreson, pordon kaj agordon de ĉi tiu rolo.",
+    "Malakceptita: kontrolu la atestilojn kaj ŝlosilojn de ĉi tiu rolo.",
+  ],
+};
 const role = computed(() => props.role ?? "visitor");
 const isConnector = computed(() => role.value.startsWith("connector"));
 const isRelay = computed(() => role.value.startsWith("relay"));
@@ -460,6 +489,7 @@ type View = {
 };
 type Action = Exclude<FRPOperatorAction, "save">;
 const outcome = ref<FRPOperatorAction>();
+const validationRejected = ref<FRPValidationCode>();
 const reviewedView = ref<View>();
 const actionLabel = (action: FRPOperatorAction) =>
   action === "revoke"
@@ -518,6 +548,7 @@ function reset() {
   life = undefined;
   outstanding = undefined;
   outcome.value = undefined;
+  validationRejected.value = undefined;
   reviewedView.value = undefined;
   clearTimeout(timer);
   view.value = undefined;
@@ -564,7 +595,13 @@ async function request(operation: AbortController, command?: object) {
     invalidateDecision();
     return;
   }
-  if (!res.ok) throw Error("frp_visitor_unavailable");
+  if (!res.ok) {
+    const rejection = command && (await readFRPValidationRejection(res));
+    if (operation.signal.aborted || life !== operation || ongoing !== sequence)
+      return;
+    if (rejection) throw new FRPValidationRejection(rejection);
+    throw Error("frp_visitor_unavailable");
+  }
   const result = (await res.json()) as View;
   if (operation.signal.aborted || life !== operation || ongoing !== sequence)
     return;
@@ -691,6 +728,7 @@ async function change(action: FRPOperatorAction) {
   )
     return;
   const approval = approvalEpoch;
+  validationRejected.value = undefined;
   failed.value = false;
   busy.value = true;
   let sent = false;
@@ -747,8 +785,13 @@ async function change(action: FRPOperatorAction) {
       scope.delete(slot);
       editing.value = false;
     }
-  } catch {
+  } catch (err) {
     if (life === operation) {
+      if (sent && err instanceof FRPValidationRejection) {
+        scope.delete(slot);
+        validationRejected.value = err.code;
+        return;
+      }
       failed.value = true;
       view.value = undefined;
       invalidateDecision();
@@ -785,6 +828,18 @@ async function change(action: FRPOperatorAction) {
       role="alert"
     >
       {{ t[23] }}
+    </p>
+    <p
+      v-if="validationRejected"
+      :id="prefix + '-validation-rejected'"
+      :data-code="validationRejected"
+      role="alert"
+    >
+      {{
+        validationCopy[locale][
+          validationRejected === "frp_visitor_invalid" ? 0 : 1
+        ]
+      }}
     </p>
     <div v-if="outcome" :id="prefix + '-outcome'" :data-action="outcome">
       <p role="alert">

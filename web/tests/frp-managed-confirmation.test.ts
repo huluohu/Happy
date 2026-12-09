@@ -8,7 +8,8 @@ import ts from "typescript";
 import { createRenderer, h, nextTick, type Component } from "vue";
 import { messages } from "../src/locales.ts";
 import { frpPeerCopy } from "../src/frp-peer-locales.ts";
-import { frpOutstanding } from "../src/frp-operator-outcome.ts";
+import * as frpOutcomes from "../src/frp-operator-outcome.ts";
+const { frpOutstanding } = frpOutcomes;
 
 const require = createRequire(import.meta.url);
 const { descriptor } = parse(
@@ -43,7 +44,7 @@ function mount(role: Role, fetcher: typeof fetch, actor = owner) {
         return { managementHeaders: () => ({ "X-Happy-Session": session }) };
       if (name === "./locales") return { messages };
       if (name === "./frp-peer-locales") return { frpPeerCopy };
-      if (name === "./frp-operator-outcome") return { frpOutstanding };
+      if (name === "./frp-operator-outcome") return frpOutcomes;
       throw Error(name);
     },
     AbortController,
@@ -289,6 +290,78 @@ test("missing FRP runtime stays parked until a role status read is explicitly re
     assert.equal(reads, 2);
     await new Promise<void>((resolve) => setTimeout(resolve, 1500));
     assert.equal(reads, 3, "available role should resume polling");
+  } finally {
+    m.app.unmount();
+  }
+});
+
+test("exact FRP validation rejection is shown without read-back or replay", async () => {
+  const calls: string[] = [];
+  const actor = "e".repeat(64);
+  const m = mount(
+    "relay",
+    async (_path, init) => {
+      const method = init!.method!;
+      calls.push(method);
+      if (method !== "POST")
+        return Response.json({ state: "failed", revision: rev1 });
+      const body = '{"code":"frp_visitor_credentials_invalid"}';
+      return new Response(body, {
+        status: 400,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(body.length),
+        },
+      });
+    },
+    actor,
+  );
+  try {
+    await flush();
+    await m.click("start");
+    await m.click("confirm");
+    assert.deepEqual(calls, ["GET", "GET", "POST"]);
+    assert.equal(
+      m.get("validation-rejected")?.props["data-code"],
+      "frp_visitor_credentials_invalid",
+    );
+    assert.ok(!m.get("outcome"));
+    assert.ok(!m.get("confirm"));
+    assert.ok(m.get("start"));
+    assert.equal(frpOutstanding(actor, session).size, 0);
+  } finally {
+    m.app.unmount();
+  }
+});
+
+test("unexpected FRP 400 body stays ambiguous even when it contains a known code", async () => {
+  const calls: string[] = [];
+  const m = mount(
+    "connector",
+    async (_path, init) => {
+      const method = init!.method!;
+      calls.push(method);
+      if (method !== "POST")
+        return Response.json({ state: "failed", revision: rev1 });
+      const body = '{"code":"frp_visitor_credentials_invalid","extra":true}';
+      return new Response(body, {
+        status: 400,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(body.length),
+        },
+      });
+    },
+    "f".repeat(64),
+  );
+  try {
+    await flush();
+    await m.click("start");
+    await m.click("confirm");
+    assert.deepEqual(calls, ["GET", "GET", "POST", "GET"]);
+    assert.equal(m.get("outcome")?.props["data-action"], "start");
+    assert.ok(!m.get("validation-rejected"));
+    assert.ok(!m.get("start"));
   } finally {
     m.app.unmount();
   }
