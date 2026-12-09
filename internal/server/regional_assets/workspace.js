@@ -186,7 +186,8 @@
           const stop=schedulePanel.querySelector("[data-schedule-stop]");
           if(start)start.hidden=result.active||!scheduleConnected||(requireSavedResume&&(!presetLoaded||!!preset));
           if(stop)stop.hidden=!result.active;
-          if(result.state==="auth-failed"&&scheduleConnected) {
+          const mayHaveLostBaiduGrant=provider==="baidu"&&(outbound||pair)&&result.state==="check-remote";
+          if((result.state==="auth-failed"||mayHaveLostBaiduGrant)&&scheduleConnected) {
             const authority=await(await req(provider,"status")).json();
             if(generation===pageGeneration&&!authority.connected){
               scheduleConnected=false;

@@ -428,7 +428,13 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) 
 			if revoker, ok := j.source.(interface{ Revoke() }); ok {
 				revoker.Revoke()
 			}
-			set("auth-failed", false, nil, &result)
+			// An expired grant can arrive after an outbound create. Stop the
+			// exact grant, but tell the operator to reconcile the possible write.
+			if errors.Is(e, cloudstorage.ErrBaiduUploadUncertain) {
+				set("check-remote", false, nil, &result)
+			} else {
+				set("auth-failed", false, nil, &result)
+			}
 			return
 		}
 		if errors.Is(e, cloudstorage.ErrAlipanPairScope) {

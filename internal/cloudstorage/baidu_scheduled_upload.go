@@ -103,6 +103,9 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 		}
 		receipt, err := cat.sendBaiduUpload(call, f.Name, f.Data, f.sum, true, check)
 		if errors.Is(err, ErrBaiduGrant) {
+			if errors.Is(err, ErrBaiduUploadUncertain) {
+				return out, errors.Join(ErrBaiduScheduledWrite, err)
+			}
 			return out, err
 		}
 		if err != nil || check(call) != nil {

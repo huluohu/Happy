@@ -291,6 +291,11 @@ func (c *BaiduApprovedCatalog) sendBaiduUpload(ctx context.Context, name string,
 	}
 	verified, e := c.Download(ctx, made.ID.String())
 	defer clear(verified.Data)
+	if errors.Is(e, ErrBaiduGrant) {
+		// A possibly created file still needs reconciliation; losing consent
+		// while verifying it must not erase the uncertainty or the revocation.
+		return empty, errors.Join(ErrBaiduUploadUncertain, e)
+	}
 	if e != nil || made.Path != c.folder+"/"+verified.Entry.Name || !bytes.Equal(verified.Data, data) || verified.SHA256 != digest || gate(ctx) != nil {
 		return empty, ErrBaiduUploadUncertain
 	}

@@ -103,6 +103,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	var dropboxChanged atomic.Bool
 	var dropboxChangedByteRequests atomic.Int32
 	baiduTimedUpload := os.Getenv("HAPPY_TEST_BAIDU_TIMED_UPLOAD") == "1"
+	timedUploadGrantLoss := baiduTimedUpload && os.Getenv("HAPPY_TEST_BAIDU_TIMED_UPLOAD_GRANT_LOSS") == "1"
 	baiduLifecycle := os.Getenv("HAPPY_TEST_BAIDU_LIFECYCLE") == "1" || baiduTimedUpload
 	baiduTimedPair := os.Getenv("HAPPY_TEST_BAIDU_TIMED_PAIR") == "1"
 	baiduPreset := baiduTimedPair && os.Getenv("HAPPY_TEST_BAIDU_PRESET") == "1"
@@ -666,6 +667,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					}
 					if path == unknown {
 						fillLost = fillSent
+						if timedUploadGrantLoss {
+							fmt.Fprintf(w, `{"errno":0,"fs_id":63,"path":%q,"size":%d,"isdir":0}`, path, len(fillLost))
+							return
+						}
 						w.WriteHeader(503)
 						return
 					}
@@ -819,6 +824,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				if baiduSchedule && q.Get("fsids") == "[71]" && (scheduleMode.Load() == 2 || scheduleMode.Load() == 4) && isBaiduToken(q.Get("access_token")) {
 					fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":71,"path":"/approved/scheduled-new.txt","filename":"scheduled-new.txt","isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/scheduled"}]}`, len(bExtra), md5.Sum([]byte(bExtra)))
+					return
+				}
+				if timedUploadGrantLoss && q.Get("fsids") == "[63]" {
+					io.WriteString(w, `{"errno":-6}`)
 					return
 				}
 				if baiduFill && q.Get("fsids") == "[61]" {
@@ -2299,8 +2308,22 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if baiduFillWrites.Load() != wantAfterUnknown {
 					t.Fatal("scheduled upload retried or moved past the uncertain file")
 				}
-				start("百度不确定样本")
-				state("check-remote", 1)
+				if timedUploadGrantLoss {
+					connected := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const r=await fetch("/api/cloud-storage/baidu/status",{headers:{"X-Happy-Session":session.stamp}});return (await r.json()).connected})()`)
+					if connected != false {
+						t.Fatal("remote readback revoked the Baidu grant but status stayed connected")
+					}
+					wait("uncertain write preserved while fresh consent is required", func() bool {
+						return js(`[...document.querySelectorAll("#provider-baidu button")].some(x=>x.textContent==="准备目录授权")&&document.querySelector("#provider-baidu [data-schedule-direction=outbound] [data-schedule-receipt]")?.dataset.state==="check-remote"`) == true
+					})
+					if js(`document.querySelector("#provider-baidu [data-schedule-direction=outbound] [data-schedule-choose]")?.hidden`) != true {
+						t.Fatal("an expired write grant enabled scheduled upload")
+					}
+					t.Log("Baidu outbound readback revoked the exact grant after create; the uncertain result remained visible and upload controls require fresh consent")
+				} else {
+					start("百度不确定样本")
+					state("check-remote", 1)
+				}
 				stateMu.Lock()
 				saved, lost := fillStored, fillLost
 				stateMu.Unlock()
@@ -2620,10 +2643,12 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			}
 			t.Log("Dropbox real Happy Files chooser and two review/confirm runs: only the missing file created and verified; remotely competing names unchanged; repeat zero writes")
 		}
-		click("断开连接")
-		wait("disconnect notice", func() bool {
-			return js(`document.querySelector("#feedback")?.textContent.startsWith("已断开")`) == true
-		})
+		if !(timedUploadGrantLoss && p.name == "baidu") {
+			click("断开连接")
+			wait("disconnect notice", func() bool {
+				return js(`document.querySelector("#feedback")?.textContent.startsWith("已断开")`) == true
+			})
+		}
 		before := calls.Load()
 		status = js(`(async()=>{const {sessionStamp}=await (await fetch("/api/state")).json();return (await fetch("/api/cloud-storage/` + p.name + `/list",{headers:{"X-Happy-Session":sessionStamp}})).status;})()`)
 		if status != float64(409) || calls.Load() != before {
