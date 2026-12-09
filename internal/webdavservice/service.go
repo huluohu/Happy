@@ -388,11 +388,22 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(b.body.Bytes())
 		return
 	}
-	// The pinned library omits PUT HTTP preconditions and always responds 201.
-	// Evaluate conditions against the source snapshot before its truncation.
+	// The pinned library omits PUT and DELETE HTTP preconditions. Evaluate
+	// them against the same exclusive snapshot any mutation would commit.
+	ifMatch, ifNoneMatch := r.Header.Get("If-Match"), r.Header.Get("If-None-Match")
+	if r.Method == "DELETE" {
+		// These fields are lists; no later field line may bypass a guard.
+		ifMatch = strings.Join(r.Header.Values("If-Match"), ",")
+		ifNoneMatch = strings.Join(r.Header.Values("If-None-Match"), ",")
+	}
+	conditionalDelete := r.Method == "DELETE" && (ifMatch != "" || ifNoneMatch != "")
 	existed := false
-	if r.Method == "PUT" {
+	if r.Method == "PUT" || conditionalDelete {
 		fi, err := checked.Stat(ctx, strings.TrimPrefix(p, s.cfg.Prefix))
+		if conditionalDelete && err != nil && !errors.Is(err, os.ErrNotExist) {
+			http.Error(w, "validator unavailable", 503)
+			return
+		}
 		existed = err == nil
 		etag := ""
 		if existed && fi.Mode().IsRegular() {
@@ -417,11 +428,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// snapshot may the library confirm the remaining positive token.
 			r.Header.Set("If", "(<"+token+">)")
 		}
-		if m := r.Header.Get("If-Match"); m != "" && (!existed || !etagMatch(m, etag, false)) {
+		if ifMatch != "" && (!existed || !etagMatch(ifMatch, etag, false)) {
 			http.Error(w, "precondition failed", 412)
 			return
 		}
-		if m := r.Header.Get("If-None-Match"); m != "" && existed && etagMatch(m, etag, true) {
+		if ifNoneMatch != "" && existed && etagMatch(ifNoneMatch, etag, true) {
 			http.Error(w, "precondition failed", 412)
 			return
 		}
@@ -504,7 +515,7 @@ func etagMatch(list, etag string, weak bool) bool {
 		if weak {
 			s = strings.TrimPrefix(s, "W/")
 		}
-		if s == "*" || s == etag {
+		if s == "*" || (etag != "" && s == etag) {
 			return true
 		}
 	}

@@ -470,3 +470,33 @@ func TestOwnedHTTPSIfANDStillHonorsWeakHTTPIfNoneMatch(t *testing.T) {
 		t.Fatal("HTTP precondition bypassed by valid AND", body, h)
 	}
 }
+
+func TestOwnedHTTPSConditionalDeleteRejectsStaleFileAndChecksCollectionExistence(t *testing.T) {
+	t.Chdir(t.TempDir())
+	c, base, _ := ownedLeaseTLS(t)
+	check := func(method, path, body string, headers map[string]string, code int) http.Header {
+		t.Helper()
+		status, response, got := req(t, c, base, "alice", method, path, body, headers)
+		want(t, status, code, response)
+		return got
+	}
+	check("MKCOL", "/dav/keep", "", nil, 201)
+	check("PUT", "/dav/keep/data", "old", nil, 201)
+	old := check("HEAD", "/dav/keep/data", "", nil, 200).Get("ETag")
+	check("PUT", "/dav/keep/data", "new", map[string]string{"If-Match": old}, 204)
+	current := check("HEAD", "/dav/keep/data", "", nil, 200).Get("ETag")
+	if old == "" || current == "" || old == current {
+		t.Fatal("fixture did not establish distinct strong validators")
+	}
+	check("DELETE", "/dav/keep/data", "", map[string]string{"If-Match": old}, 412)
+	check("DELETE", "/dav/keep", "", map[string]string{"If-None-Match": "*"}, 412)
+	check("DELETE", "/dav/keep", "", map[string]string{"If-Match": current}, 412)
+	status, response, headers := req(t, c, base, "alice", "GET", "/dav/keep/data", "", nil)
+	want(t, status, 200, response)
+	if response != "new" || headers.Get("ETag") != current {
+		t.Fatal("refused writes changed the committed file", response, headers.Get("ETag"))
+	}
+	check("DELETE", "/dav/keep/data", "", map[string]string{"If-Match": current}, 204)
+	check("DELETE", "/dav/keep/data", "", map[string]string{"If-Match": "*"}, 412)
+	check("DELETE", "/dav/keep", "", map[string]string{"If-Match": "*"}, 204)
+}

@@ -505,6 +505,50 @@ func TestWebDAVHTTPManagementToActualSharedTLS(t *testing.T) {
 			t.Fatal("approved MOVE did not retain exact file bytes and the unrelated file")
 		}
 	})
+	t.Run("stock-curl-stale-delete", func(t *testing.T) {
+		writer := stockCurl(t, "alice", alicePassword)
+		reader := stockCurl(t, "reader", readerPassword)
+		const folder = "/dav/versioned-work"
+		const document, sibling = folder + "/report.bin", folder + "/keep.bin"
+		const initial, current, neighbor = "initial approved bytes", "newer approved revision", "unrelated file stays"
+		writer("MKCOL", folder, "201")
+		defer writer("DELETE", folder, "204")
+		writer("PUT", document, "201", "--data-binary", initial)
+		writer("PUT", sibling, "201", "--data-binary", neighbor)
+		readVersion := func(contents string) string {
+			t.Helper()
+			capture := filepath.Join(t.TempDir(), "owned-response.headers")
+			if got := reader("GET", document, "200", "--dump-header", capture); got != contents {
+				t.Fatalf("unexpected version bytes: %q", got)
+			}
+			raw, err := os.ReadFile(capture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf(`"sha256-%x"`, sha256.Sum256([]byte(contents)))
+			for _, line := range strings.Split(string(raw), "\r\n") {
+				if name, value, ok := strings.Cut(line, ":"); ok && strings.EqualFold(name, "ETag") && strings.TrimSpace(value) == want {
+					return want
+				}
+			}
+			t.Fatal("WebDAV response omitted the expected strong validator")
+			return ""
+		}
+		oldTag := readVersion(initial)
+		writer("PUT", document, "204", "--header", "If-Match: "+oldTag, "--data-binary", current)
+		currentTag := readVersion(current)
+		writer("DELETE", document, "412", "--header", "If-Match: "+oldTag)
+		writer("DELETE", document, "412", "--header", `If-None-Match: "unrelated"`, "--header", "If-None-Match: W/"+currentTag)
+		readVersion(current)
+		if got := reader("GET", sibling, "200"); got != neighbor {
+			t.Fatal("refused deletion changed the neighboring file", got)
+		}
+		writer("DELETE", document, "204", "--header", "If-Match: "+currentTag)
+		reader("GET", document, "404")
+		if got := reader("GET", sibling, "200"); got != neighbor {
+			t.Fatal("approved deletion changed the neighboring file", got)
+		}
+	})
 	t.Run("offline-recovery-to-new-deployment", func(t *testing.T) {
 		if runtime.GOOS != "linux" {
 			t.Skip("native offline recovery is currently Linux-only")
