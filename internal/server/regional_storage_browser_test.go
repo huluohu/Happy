@@ -1979,6 +1979,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			}
 			start(failFolder)
 			check("pair-stopped", 1, 0, 0)
+			wait("Baidu UI distinguishes the uncertain upload from an unattempted import", func() bool {
+				return js(`(()=>{const list=document.querySelector("#provider-baidu [data-regional-timed-pair-rows]");return !!list && list.querySelector('[data-direction="upload"][data-outcome="unknown"]')?.textContent.includes(`+strconv.Quote(fillUnknownName)+`) && list.querySelector('[data-direction="import"][data-outcome="not-started"]')?.textContent.includes("附录.txt")})()`) == true
+			})
 			prior := calls.Load()
 			time.Sleep(4400 * time.Millisecond)
 			if calls.Load() != prior || baiduFillWrites.Load() != 4 {

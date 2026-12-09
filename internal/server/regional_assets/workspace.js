@@ -167,7 +167,7 @@
               if(k&&typeof row.name==="string")add(rows,"li",row.name+" · "+t(k)).dataset.outcome=row.state;
             }
           }
-          const paired=schedulePanel.querySelector("[data-quark-timed-pair-rows], [data-alipan-timed-pair-rows]");
+          const paired=schedulePanel.querySelector("[data-quark-timed-pair-rows], [data-alipan-timed-pair-rows], [data-regional-timed-pair-rows]");
           if(paired){
             paired.replaceChildren();
             for(const row of Array.isArray(result.pairRows)?result.pairRows:[]){
@@ -220,6 +220,7 @@
         if(quark&&outbound)add(schedulePanel,"ul").dataset.quarkOutboundRows="";
         if(quark&&pair)add(schedulePanel,"ul").dataset.quarkTimedPairRows="";
         if(ali&&pair)add(schedulePanel,"ul").dataset.alipanTimedPairRows="";
+        if(pair&&(provider==="baidu"||ref115))add(schedulePanel,"ul").dataset.regionalTimedPairRows="";
         const choose=button(schedulePanel,t("baiduScheduleChoose"),()=>chooseScheduleFolder("root",pick));
         choose.dataset.scheduleChoose="";choose.hidden=!scheduleConnected||requireSavedResume;
         if(ali&&pair) choose.textContent=t("baiduScheduleChoose")+" · "+scheduleFolder;

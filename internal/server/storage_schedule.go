@@ -530,6 +530,27 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) 
 	}
 }
 
+// Keep a stopped pair's exact per-direction receipts alongside the counters.
+// An uncertain remote result is not a completed write and must never look
+// the same to the operator as an unattempted step.
+func regionalScheduledPairStatus(provider string, result cloudstorage.BaiduPairView) storageScheduleStatus {
+	out := storageScheduleStatus{Uploaded: result.Uploaded, Imported: result.Imported, Kept: result.Kept}
+	switch provider {
+	case baiduPairSchedule, reference115PairSchedule, alipanPairSchedule:
+		if !result.Stopped {
+			return out
+		}
+	case quarkPairSchedule:
+		// Preserve its existing success and partial receipts.
+	default:
+		return out
+	}
+	for _, step := range result.Steps {
+		out.PairRows = append(out.PairRows, storageSchedulePairRow{step.Name, step.Direction, step.State})
+	}
+	return out
+}
+
 var errStorageScheduleWrite = errors.New("onedrive local import result needs checking")
 
 func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageScheduleJob) (out storageScheduleStatus, err error) {
@@ -564,13 +585,7 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			return out, e
 		}
 		result, e := bound.RunPair(ctx, work)
-		out.Uploaded, out.Imported, out.Kept = result.Uploaded, result.Imported, result.Kept
-		if j.provider == quarkPairSchedule || (j.provider == alipanPairSchedule && result.Stopped) {
-			for _, step := range result.Steps {
-				out.PairRows = append(out.PairRows, storageSchedulePairRow{step.Name, step.Direction, step.State})
-			}
-		}
-		return out, e
+		return regionalScheduledPairStatus(j.provider, result), e
 	}
 
 	if j.provider == quarkUploadSchedule {
