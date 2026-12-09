@@ -148,6 +148,16 @@ watch(
   },
   { flush: "sync" },
 );
+const saveAuthority = new ReadEpoch();
+watch(
+  [
+    ...scheduleReadScope,
+    () => props.state.version,
+    () => props.state.writeBlocked,
+  ],
+  () => saveAuthority.invalidate(),
+  { flush: "sync" },
+);
 const errorText = computed(() =>
   t(
     error.value === "schedule_receipt_missing"
@@ -412,23 +422,39 @@ async function execute() {
     return;
   }
   const l = lease(),
-    identity = props.state.identityVersion;
+    reviewed = approval.plan,
+    scope = saveAuthority.begin();
+  const sameScope = () =>
+    alive &&
+    props.active &&
+    owner.value &&
+    !props.state.writeBlocked &&
+    saveAuthority.accepts(scope);
+  let dispatched = false;
+  const current = () =>
+    sameScope() &&
+    (dispatched || !props.blocked) &&
+    approval.plan === reviewed &&
+    approval.key === payload.key;
   busy.value = true;
   error.value = "";
-  emit("recovery", approval.recovery());
-  emit("receipt", payload.planId);
   try {
-    const r = await request<ScheduleReceipt>("execute", {
-      ...payload,
-      confirm: true,
-    });
-    if (!alive) return;
-    if (identity !== props.state.identityVersion) {
-      approval.unknown = true;
-      return;
-    }
+    const r = await request<ScheduleReceipt>(
+      "execute",
+      { ...payload, confirm: true },
+      current,
+      () => {
+        // Waiting for the authentication lock is not an execution attempt.
+        // Preserve this exact tuple only as the request is about to dispatch.
+        dispatched = true;
+        approval.unknown = true;
+        emit("recovery", approval.recovery());
+        emit("receipt", payload.planId);
+      },
+    );
+    if (!current() || !dispatched) return;
     if (approval.resolve(r)) {
-      selected.value = draft.name;
+      selected.value = reviewed.after.name;
       emit("recovery", null);
       emit("receipt", "");
       notice.value = true;
@@ -438,7 +464,7 @@ async function execute() {
       error.value = "outcome_unknown";
     }
   } catch (e) {
-    if (!alive) return;
+    if (!current()) return;
     const code =
       e instanceof APIError ? e.code : e instanceof Error ? e.message : "";
     if (
@@ -458,14 +484,22 @@ async function execute() {
       ].includes(code)
     ) {
       approval.clear();
-      emit("recovery", null);
-      emit("receipt", "");
-    } else approval.unknown = true;
+      if (dispatched) {
+        emit("recovery", null);
+        emit("receipt", "");
+      }
+    }
     report(e);
   } finally {
     if (alive) {
+      if (!dispatched && !sameScope() && approval.plan === reviewed)
+        approval.clear();
       busy.value = false;
-      await restore(l, approval.plan ? "schedule-review" : "schedule-preview");
+      await restore(
+        l,
+        approval.plan ? "schedule-review" : "schedule-preview",
+        sameScope,
+      );
     }
   }
 }

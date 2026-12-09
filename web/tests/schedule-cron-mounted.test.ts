@@ -6,6 +6,8 @@ import { messages } from "../src/locales.ts";
 function setup(options: any = {}) {
   const calls: any[] = [];
   const pending: any[] = [];
+  const receipts: string[] = [];
+  const recoveries: unknown[] = [];
   let plan: any;
   const host = harness(
     async (path, body) => {
@@ -38,17 +40,19 @@ function setup(options: any = {}) {
           };
         return plan;
       }
-      if (path === "schedules/execute")
+      if (path === "schedules/execute") {
+        if (options.waitExecute) await new Promise((r) => pending.push(r));
         return {
           id: "receipt",
           planId: plan.id,
           status: "succeeded",
           version: 2,
         };
+      }
       if (path === "schedules/cancel") return { cancelled: true };
       throw Error(path);
     },
-    undefined,
+    options.transaction,
     { components: ["./ApprovalReview.vue"] },
   );
   const view = host.mount("ScheduleView.vue", {
@@ -56,16 +60,19 @@ function setup(options: any = {}) {
     active: true,
     blocked: false,
     recovery: null,
+    onReceipt: (id: string) => receipts.push(id),
+    onRecovery: (value: unknown) => recoveries.push(value),
     state: {
       version: 2,
       identityVersion: 1,
       sessionStamp: "a".repeat(64),
+      ownerStamp: "b".repeat(64),
       canManageSchedules: options.owner !== false,
       writeBlocked: false,
       services: [{ name: "web" }],
     },
   });
-  return { host, view, calls, pending };
+  return { host, view, calls, pending, receipts, recoveries };
 }
 async function prepare(x: ReturnType<typeof setup>) {
   await flush();
@@ -336,4 +343,81 @@ test("bounded owner review renders server estimates as advisory and does not exe
   } finally {
     x.view.app.unmount();
   }
+});
+
+function confirmSave(x: ReturnType<typeof setup>) {
+  const button = x.host
+    .nodes()
+    .find(
+      (n) =>
+        n.type === "button" &&
+        (n.text === messages.en.execute ||
+          n.children.some((c) => c.text === messages.en.execute)),
+    );
+  assert.ok(button);
+  return button.props.onClick();
+}
+test("queued schedule confirmation cannot submit or publish recovery after its owner changes", async (t) => {
+  let hold = false;
+  let release!: () => void;
+  const transaction: NonNullable<Parameters<typeof harness>[1]> = (
+    action,
+    current,
+  ) => {
+    const run = () => {
+      if (current && !current())
+        return Promise.reject(new Error("authentication_superseded"));
+      return action();
+    };
+    if (!hold) return run();
+    hold = false;
+    return new Promise((resolve, reject) => {
+      release = () => void run().then(resolve, reject);
+    });
+  };
+  const x = setup({ transaction });
+  t.after(() => x.view.app.unmount());
+  await prepare(x);
+  await submit(x);
+  hold = true;
+  const confirmation = confirmSave(x);
+  await flush();
+  const recoveryWhileWaiting = x.recoveries.slice();
+  x.view.props.state = { ...x.view.props.state, ownerStamp: "c".repeat(64) };
+  await flush();
+  release();
+  await confirmation;
+  await flush();
+  assert.equal(x.calls.filter((c) => c.path === "schedules/execute").length, 0);
+  assert.deepEqual(recoveryWhileWaiting, []);
+  assert.deepEqual(x.recoveries, []);
+  assert.deepEqual(x.receipts, []);
+  assert.equal(
+    x.host.nodes().some((n) => n.props.id === "schedule-review"),
+    false,
+  );
+  // The new owner must be able to preview and explicitly confirm a fresh save.
+  await prepare(x);
+  await submit(x);
+  await confirmSave(x);
+  await flush();
+  assert.equal(x.calls.filter((c) => c.path === "schedules/execute").length, 1);
+  assert.deepEqual(x.receipts, ["cron-plan", ""]);
+});
+test("already dispatched save keeps its original receipt evidence when authority changes", async (t) => {
+  const x = setup({ waitExecute: true });
+  t.after(() => x.view.app.unmount());
+  await prepare(x);
+  await submit(x);
+  const confirmation = confirmSave(x);
+  await flush();
+  assert.deepEqual(x.receipts, ["cron-plan"]);
+  x.view.props.state = { ...x.view.props.state, ownerStamp: "d".repeat(64) };
+  await flush();
+  x.pending.shift()!();
+  await confirmation;
+  await flush();
+  assert.deepEqual(x.receipts, ["cron-plan"]);
+  assert.equal(x.recoveries.length, 1);
+  assert.equal(x.calls.filter((c) => c.path === "schedules/execute").length, 1);
 });
