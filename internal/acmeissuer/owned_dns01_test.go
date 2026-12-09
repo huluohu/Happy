@@ -36,6 +36,7 @@ type wireDNSFixture struct {
 	profile                                                                        OwnedDNS01Profile
 	name, owner, alias, zone, key                                                  string
 	rrset                                                                          map[string][]string
+	txtTTL                                                                         uint32
 	dropAdd, dropDelete, omitWildcard, forceWildcard, aliasDrift, addForeignOnRead bool
 	aliasQueries, aliasDriftAt                                                     int
 	additions, deletions, changes                                                  int
@@ -60,7 +61,7 @@ func newWireDNSFixtureAt(t *testing.T, name, bind string) *wireDNSFixture {
 		TSIGName: "key.zone.test", TSIGSecret: base64.StdEncoding.EncodeToString(secret)}
 	d := &wireDNSFixture{t: t, profile: p, name: name, owner: dns.Fqdn("_acme-challenge." + strings.TrimPrefix(name, "*.")),
 		alias: dns.Fqdn(p.Alias), zone: dns.Fqdn(p.Zone), key: dns.Fqdn(p.TSIGName),
-		rrset: map[string][]string{`["seed","-unrelated"]`: {"seed", "-unrelated"}}}
+		txtTTL: 60, rrset: map[string][]string{`["seed","-unrelated"]`: {"seed", "-unrelated"}}}
 	ready := make(chan struct{})
 	s := &dns.Server{Listener: listener, Net: "tcp", TsigSecret: map[string]string{d.key: p.TSIGSecret},
 		NotifyStartedFunc: func() { close(ready) }, Handler: dns.HandlerFunc(d.serve),
@@ -121,7 +122,7 @@ func (d *wireDNSFixture) serve(w dns.ResponseWriter, m *dns.Msg) {
 			res.Answer = []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: d.owner, Class: dns.ClassINET, Rrtype: dns.TypeCNAME, Ttl: 60}, Target: alias}}
 		case q.Name == d.alias && q.Qtype == dns.TypeTXT:
 			for _, t := range d.rrset {
-				res.Answer = append(res.Answer, &dns.TXT{Hdr: dns.RR_Header{Name: d.alias, Class: dns.ClassINET, Rrtype: dns.TypeTXT, Ttl: 60}, Txt: t})
+				res.Answer = append(res.Answer, &dns.TXT{Hdr: dns.RR_Header{Name: d.alias, Class: dns.ClassINET, Rrtype: dns.TypeTXT, Ttl: d.txtTTL}, Txt: t})
 			}
 			if d.addForeignOnRead {
 				d.addForeignOnRead = false
@@ -176,7 +177,8 @@ func (d *wireDNSFixture) serve(w dns.ResponseWriter, m *dns.Msg) {
 	}
 	k := dnsFixtureKey(rr.Txt)
 	switch {
-	case rr.Hdr.Class == dns.ClassINET && rr.Hdr.Ttl == 60:
+	case rr.Hdr.Class == dns.ClassINET:
+		d.txtTTL = rr.Hdr.Ttl
 		if _, exists := d.rrset[k]; exists {
 			d.t.Error("duplicate proof")
 			return
@@ -557,4 +559,46 @@ func witnessHappyServesCandidate(t *testing.T, bin, host string, chain []byte, k
 	}
 	output, _ := os.ReadFile(log.Name())
 	t.Fatal("native Happy HTTPS did not activate the candidate", string(output))
+}
+
+func TestOwnedDNS01PreservesSharedTXTCachePolicy(t *testing.T) {
+	fixture := newWireDNSFixture(t, "happy.test")
+	fixture.mu.Lock()
+	fixture.txtTTL = 900
+	fixture.mu.Unlock()
+	scope, err := NewOwnedDNS01(fixture.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	proof := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	check := func() error { return nil }
+	if err := scope.mutate(ctx, proof, true, check); err != nil {
+		t.Fatal(err)
+	}
+	verify := func(want int) {
+		t.Helper()
+		r, err := scope.query(ctx, scope.alias, dns.TypeTXT)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Answer) != want {
+			t.Fatalf("TXT count = %d, want %d", len(r.Answer), want)
+		}
+		for _, rr := range r.Answer {
+			if got := rr.Header().Ttl; got != 900 {
+				t.Errorf("shared TXT cache TTL = %d, want existing 900", got)
+			}
+		}
+		fixture.mu.Lock()
+		defer fixture.mu.Unlock()
+		if !slices.Equal(fixture.rrset[`["seed","-unrelated"]`], []string{"seed", "-unrelated"}) {
+			t.Error("existing multi-chunk TXT changed")
+		}
+	}
+	verify(2)
+	if err := scope.mutate(ctx, proof, false, check); err != nil {
+		t.Fatal(err)
+	}
+	verify(1)
 }

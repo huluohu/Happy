@@ -148,6 +148,7 @@ func (d *OwnedDNS01) confirmAlias(ctx context.Context) error {
 type ownedTXT struct {
 	parts []string
 	key   string
+	ttl   uint32
 }
 
 func snapshotTXT(parts []string) ownedTXT {
@@ -186,6 +187,10 @@ func (d *OwnedDNS01) readTXT(ctx context.Context) ([]ownedTXT, error) {
 			}
 		}
 		item := snapshotTXT(x.Txt)
+		item.ttl = x.Hdr.Ttl
+		if len(out) > 0 && out[0].ttl != item.ttl {
+			return nil, ErrDenied
+		}
 		if seen[item.key] {
 			return nil, ErrDenied
 		}
@@ -235,6 +240,11 @@ func (d *OwnedDNS01) mutate(ctx context.Context, value string, adding bool, chec
 		msg.Used(original)
 	}
 	if adding {
+		// DNS UPDATE may apply this TTL to the whole existing RRset, not just
+		// our challenge value. Preserve its authoritative cache policy.
+		if len(old) != 0 {
+			item.Header().Ttl = old[0].ttl
+		}
 		msg.Insert([]dns.RR{item})
 		want = append(want, owned.key)
 	} else {
