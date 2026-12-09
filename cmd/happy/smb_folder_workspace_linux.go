@@ -20,6 +20,7 @@ const smbManagedFolderFileLimit int64 = 256 << 20
 const smbManagedFolderBufferedLimit = 16 << 20
 const smbManagedFolderListingLimit = 1024
 const smbManagedFolderDepth = 8
+const smbManagedFolderMoveEntryBudget = 4096
 const smbFolderDirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 const smbFolderFileFlags = unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK
 
@@ -436,10 +437,9 @@ func (f *smbManagedFolder) Rename(from, to string) error {
 	if !exists {
 		return os.ErrNotExist
 	}
-	if st, _, e := f.pathStat(src, old); e != nil {
+	sourceInfo, _, e := f.pathStat(src, old)
+	if e != nil {
 		return e
-	} else if st.IsDir() && strings.Count(to, "/") > strings.Count(from, "/") {
-		return os.ErrInvalid
 	}
 	dst, name, already, e := f.parent(to)
 	if e != nil {
@@ -457,6 +457,25 @@ func (f *smbManagedFolder) Rename(from, to string) error {
 			return nil
 		}
 	}
+	if targetDepth := strings.Count(to, "/"); sourceInfo.IsDir() && targetDepth > strings.Count(from, "/") {
+		directory, e := f.child(src, old, true)
+		if e != nil {
+			return e
+		}
+		defer directory.Close()
+		opened, e := directory.Stat()
+		if e != nil || !os.SameFile(sourceInfo, opened) {
+			return os.ErrPermission
+		}
+		budget := smbManagedFolderMoveEntryBudget
+		if e = f.checkMoveDepth(directory, smbManagedFolderDepth-targetDepth, &budget); e != nil {
+			return e
+		}
+		current, _, e := f.pathStat(src, old)
+		if e != nil || !os.SameFile(opened, current) {
+			return os.ErrPermission
+		}
+	}
 	if e = unix.Renameat2(int(src.Fd()), old, int(dst.Fd()), name, unix.RENAME_NOREPLACE); e != nil {
 		return e
 	}
@@ -464,6 +483,45 @@ func (f *smbManagedFolder) Rename(from, to string) error {
 		return e
 	}
 	return src.Sync()
+}
+
+// Called with the workspace locked. Descend only through validated directory
+// descriptors; a symlink is never a descendant directory. Bound total entries
+// as well as depth so large trees cannot make the share scan without limit.
+func (f *smbManagedFolder) checkMoveDepth(dir *os.File, remaining int, budget *int) error {
+	if remaining < 0 {
+		return os.ErrInvalid
+	}
+	names, err := smbFolderNames(dir)
+	if err != nil {
+		return err
+	}
+	if len(names) > *budget {
+		return syscall.ENOSPC
+	}
+	*budget -= len(names)
+	for _, name := range names {
+		var st unix.Stat_t
+		if err := unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return err
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+			continue
+		}
+		if remaining == 0 {
+			return os.ErrInvalid
+		}
+		child, err := f.child(dir, name, true)
+		if err != nil {
+			return err
+		}
+		err = f.checkMoveDepth(child, remaining-1, budget)
+		_ = child.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type smbManagedFolderFile struct {

@@ -129,3 +129,56 @@ func TestSMBManagedFolderKeepsPrivatePolicyAndDestinationBytes(t *testing.T) {
 		t.Fatal("refused actions changed original", e)
 	}
 }
+
+func TestSMBManagedFolderMovesOnlySubtreesThatFitAtDestination(t *testing.T) {
+	d := t.TempDir()
+	if err := os.Chmod(d, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openSMBManagedFolder(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	for _, name := range []string{"/Inbox", "/Inbox/Child", "/Inbox/Child/Grand", "/Archive", "/Depth", "/Depth/B", "/Depth/B/C", "/Depth/B/C/D", "/Depth/B/C/D/E", "/Depth/B/C/D/E/F", "/Depth/B/C/D/E/F/G", "/Archive/Occupied"} {
+		if err = f.MkDir(name, 0700); err != nil {
+			t.Fatal(name, err)
+		}
+	}
+	want := []byte("exact nested signed-workspace file")
+	if err = f.WriteFile("/Inbox/Child/Grand/Report.bin", want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.WriteFile("/Archive/Occupied/preserved.bin", []byte("existing destination"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []string{"/Depth/B/C/D/E/F/G/Inbox", "/Archive/occupied", "/Inbox/Child/cycle"} {
+		if err = f.Rename("/Inbox", to); err == nil {
+			t.Fatalf("invalid folder move accepted: %s", to)
+		}
+	}
+	verify := func(fs *smbManagedFolder, path string, want []byte) {
+		t.Helper()
+		got, err := fs.ReadFile(path)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%s was changed: %q %v", path, got, err)
+		}
+	}
+	verify(f, "/Archive/Occupied/preserved.bin", []byte("existing destination"))
+	verify(f, "/Inbox/Child/Grand/Report.bin", want)
+	if err = f.Rename("/Inbox", "/Archive/Inbox"); err != nil {
+		t.Fatal("valid deeper directory move refused", err)
+	}
+	if _, err := os.Stat(filepath.Join(d, "Inbox")); !os.IsNotExist(err) {
+		t.Fatal("old path still exists", err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f, err = openSMBManagedFolder(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify(f, "/Archive/Inbox/Child/Grand/Report.bin", want)
+	verify(f, "/Archive/Occupied/preserved.bin", []byte("existing destination"))
+}

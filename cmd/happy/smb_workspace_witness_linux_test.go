@@ -109,6 +109,17 @@ func (w *nativeWorkspaceWitness) verify(t *testing.T, ctx context.Context, addr 
 			check("writer", "project-files", "cd Team; put large.bin Draft.bin; rename Draft.bin Final.bin", true)
 			check("second", "project-files", "cd Team; put source.bin Other.bin", true)
 			check("second", "project-files", "cd Team; mkdir Review", true)
+			check("writer", "project-files", "mkdir Incoming; mkdir SignedArchive; cd Incoming; mkdir Nested; cd Nested; put source.bin Note.bin", true)
+			check("reader", "project-files", `rename Incoming SignedArchive\Incoming`, false)
+			check("second", "project-files", `rename Incoming SignedArchive\Incoming`, true)
+		}
+		_ = os.Remove(filepath.Join(w.root, "moved-verified.bin"))
+		check("reader", "project-files", `cd SignedArchive; cd Incoming; cd Nested; get Note.bin moved-verified.bin`, true)
+		moved, me := os.ReadFile(filepath.Join(w.root, "moved-verified.bin"))
+		movedOnDisk, de := os.ReadFile(filepath.Join(w.physical, "SignedArchive", "Incoming", "Nested", "Note.bin"))
+		_, oldError := os.Stat(filepath.Join(w.physical, "Incoming"))
+		if me != nil || de != nil || !bytes.Equal(moved, want) || !bytes.Equal(movedOnDisk, want) || !os.IsNotExist(oldError) {
+			t.Fatal("signed folder move did not preserve exact nested bytes and remove old path", me, de, oldError)
 		}
 		_ = os.Remove(filepath.Join(w.root, "nested-verified.bin"))
 		check("reader", "project-files", "cd Team; get Final.bin nested-verified.bin; ls", true)
