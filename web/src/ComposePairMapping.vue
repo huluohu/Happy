@@ -111,8 +111,16 @@ function clearLocal() {
   problem.value = false;
 }
 watch(
-  () => [props.pair.binding, props.pair.revision, props.active],
+  () => [
+    props.pair.binding,
+    props.pair.revision,
+    props.pair.activeLeafSHA256,
+    props.pair.mappingEditable,
+    props.active,
+    props.blocked,
+  ],
   clearLocal,
+  { flush: "sync" },
 );
 onUnmounted(clearLocal);
 async function command(
@@ -126,7 +134,11 @@ async function command(
   )
     return;
   const stamp = ++epoch;
-  const current = () => stamp === epoch && props.active;
+  const current = () =>
+    stamp === epoch &&
+    props.active &&
+    !props.blocked &&
+    props.pair.mappingEditable === true;
   let body: Record<string, unknown> = {
     action,
     revision: props.pair.revision,
