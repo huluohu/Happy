@@ -51,6 +51,7 @@ type session struct {
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	access              Access
+	accessCtx           context.Context
 	stopAccess          func() bool
 	controlTLS, dataTLS *tls.Config
 	done                sync.Once
@@ -325,18 +326,20 @@ func (s *Service) AuthUser(cc ftp.ClientContext, user, password string) (ftp.Cli
 	if err != nil || a == nil {
 		return nil, os.ErrPermission
 	}
-	if a.Context() == nil || a.ServiceID() != s.cfg.ServiceID || a.SubjectID() == "" || len(a.SubjectID()) > 128 || a.Check() != nil {
+	accessCtx := a.Context()
+	if accessCtx == nil || a.ServiceID() != s.cfg.ServiceID || a.SubjectID() == "" || len(a.SubjectID()) > 128 || a.Check() != nil {
 		a.Close()
 		return nil, os.ErrPermission
 	}
 	s.mu.Lock()
-	if s.closed || rec.ctx.Err() != nil {
+	if s.closed || rec.ctx.Err() != nil || accessCtx.Err() != nil {
 		s.mu.Unlock()
 		a.Close()
 		return nil, ErrUnavailable
 	}
 	rec.access = a
-	rec.stopAccess = context.AfterFunc(a.Context(), func() { s.closeSession(rec) })
+	rec.accessCtx = accessCtx
+	rec.stopAccess = context.AfterFunc(accessCtx, func() { s.closeSession(rec) })
 	s.mu.Unlock()
 	return &privateFS{service: s, access: a, ctx: rec.ctx}, nil
 }
@@ -346,7 +349,10 @@ func (s *Service) WrapPassiveListenerForClient(cc ftp.ClientContext, l net.Liste
 	rec := s.sessions[cc.RemoteAddr().String()]
 	a, ok := l.Addr().(*net.TCPAddr)
 	control, ok2 := cc.LocalAddr().(*net.TCPAddr)
-	if s.closed || rec == nil || rec.access == nil || !ok || !ok2 || !a.IP.Equal(control.IP) || a.Port < s.cfg.PassiveFirst || a.Port > s.cfg.PassiveLast {
+	// A canceled grant may be waiting for its asynchronous session cleanup.
+	// Do not publish a passive reservation in that gap.
+	if s.closed || rec == nil || rec.access == nil || rec.ctx.Err() != nil ||
+		rec.accessCtx == nil || rec.accessCtx.Err() != nil || !ok || !ok2 || !a.IP.Equal(control.IP) || a.Port < s.cfg.PassiveFirst || a.Port > s.cfg.PassiveLast {
 		return nil, ErrPolicy
 	}
 	wrapped := &ownedListener{Listener: l, service: s, session: rec}

@@ -604,3 +604,55 @@ func TestPrivateFTPSAdmissionIsSeparateAndExact(t *testing.T) {
 		})
 	}
 }
+func TestRevokedGrantCannotReservePassivePortBeforeCallback(t *testing.T) {
+	s, cfg, auth := fixture(t, tls.VersionTLS13)
+	alice := dial(t, s.Address(), cfg.Clone(), "alice")
+	bobTLS := cfg.Clone()
+	bobTLS.ClientSessionCache = tls.NewLRUClientSessionCache(8)
+	bob := dial(t, s.Address(), bobTLS, "bob")
+	s.mu.Lock()
+	rec := s.sessions[alice.raw.LocalAddr().String()]
+	s.mu.Unlock()
+	if rec == nil || rec.cc == nil || rec.stopAccess == nil {
+		t.Fatal("authenticated TLS control lacks its owned session")
+	}
+	defer s.closeSession(rec)
+	// Freeze only the asynchronous cleanup, not the grant revocation.
+	// This deterministically exercises the pending callback interleaving.
+	if !rec.stopAccess() {
+		t.Fatal("expected live callback")
+	}
+	auth.mu.Lock()
+	grant := auth.issued["alice"][0]
+	auth.mu.Unlock()
+	grant.cancel()
+	if rec.ctx.Err() != nil {
+		t.Fatal("session already closed; cannot witness pending callback")
+	}
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(s.cfg.PassiveFirst))
+	listener, err := net.Listen("tcp4", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	wrapped, err := s.WrapPassiveListenerForClient(rec.cc, listener)
+	if wrapped != nil {
+		defer wrapped.Close()
+	}
+	if !errors.Is(err, ErrPolicy) || wrapped != nil {
+		t.Fatalf("canceled authorization reserved a passive socket: listener=%t error=%v", wrapped != nil, err)
+	}
+	if n := s.Occupancy().PassivePortsReserved; n != 0 {
+		t.Fatalf("canceled grant changed occupancy: %d", n)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bob.data(t, "STOR /sibling.txt", []byte("live grant")); !ok {
+		t.Fatal("independent valid TLS session lost its passive transfer")
+	}
+	data, ok := bob.data(t, "RETR /sibling.txt", nil)
+	if !ok || !bytes.Equal(data, []byte("live grant")) {
+		t.Fatalf("live sibling bytes: %q, success=%t", data, ok)
+	}
+}
