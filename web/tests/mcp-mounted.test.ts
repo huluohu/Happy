@@ -122,7 +122,13 @@ function setup(opts: any = {}) {
       return { ...receipt, grantId: opts.receiptGrantId ?? receipt.grantId };
     }
     if (action === "revoke") {
-      items = items.map((i) => ({ ...i, status: "revoked" }));
+      if (opts.revokeError) {
+        items = items.filter((i) => i.id !== body.grantId);
+        throw new APIError(opts.revokeError);
+      }
+      items = items.map((i) =>
+        i.id === body.grantId ? { ...i, status: "revoked" } : i,
+      );
       return {
         ...receipt,
         id: "e".repeat(48),
@@ -798,4 +804,80 @@ test("one-time connector setup shows the exact grant beside the unmodified crede
   assert.deepEqual(x.calls, calls);
   assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-credential-scope"));
   assert.ok(!text(x).includes(x.credential.token));
+});
+
+test("a definitely refused selective revoke retires the stale list without claiming success or touching its sibling", async (t) => {
+  for (const code of [
+    "mcp_grant_missing",
+    "idempotency_conflict",
+    "mcp_expired",
+    "mcp_invalidated",
+  ]) {
+    await t.test(code, async (t) => {
+      const alpha = {
+        id: grant,
+        planId: id,
+        names: ["alpha"],
+        expires: expiry,
+        configVersion: 4,
+        status: "active",
+      };
+      const beta = {
+        ...alpha,
+        id: "7".repeat(48),
+        planId: "6".repeat(48),
+        names: ["beta"],
+      };
+      const x = setup({ revokeError: code, items: [alpha, beta] });
+      t.after(() => x.mounted.app.unmount());
+      await flush();
+      await click(x.host.id("mcp-revoke-" + alpha.id));
+      await execute(x);
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list", "list", "revoke"],
+      );
+      assert.equal(x.calls.at(-1)?.body.grantId, alpha.id);
+      assert.equal(x.recoveries.at(-1), null);
+      assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-unknown"));
+      assert.ok(!text(x).includes(mcpMessages.en.confirmed));
+      assert.ok(text(x).includes(mcpMessages.en.notCurrent));
+      assert.ok(
+        !x.host.nodes().some((n) => n.props.id === "mcp-revoke-" + alpha.id),
+      );
+
+      await click(x.host.id("mcp-refresh"));
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list", "list", "revoke", "list"],
+      );
+      assert.equal(x.host.id("mcp-revoke-" + beta.id).props.disabled, false);
+      assert.ok(!text(x).includes(mcpMessages.en.notCurrent));
+      assert.ok(!text(x).includes(x.credential.token));
+    });
+  }
+});
+
+test("an uncertain selective revoke is still tracked under the original grant without retry", async (t) => {
+  const alpha = {
+    id: grant,
+    planId: id,
+    names: ["alpha"],
+    expires: expiry,
+    configVersion: 4,
+    status: "active",
+  };
+  const x = setup({ revokeError: "outcome_unknown", items: [alpha] });
+  t.after(() => x.mounted.app.unmount());
+  await flush();
+  await click(x.host.id("mcp-revoke-" + alpha.id));
+  await execute(x);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list", "list", "revoke"],
+  );
+  assert.equal(x.recoveries.at(-1)?.pending?.grant.id, alpha.id);
+  assert.ok(x.host.id("mcp-check"));
+  assert.ok(!text(x).includes(mcpMessages.en.confirmed));
+  assert.ok(!text(x).includes(mcpMessages.en.notCurrent));
 });

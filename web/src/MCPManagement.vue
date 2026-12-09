@@ -81,7 +81,13 @@ const list = ref<MCPList | null>(null),
   error = ref(false),
   inventoryError = ref(false),
   notice = ref<
-    "" | "copied" | "copyFailed" | "cleared" | "noCredential" | "confirmed"
+    | ""
+    | "copied"
+    | "copyFailed"
+    | "cleared"
+    | "noCredential"
+    | "confirmed"
+    | "notCurrent"
   >(""),
   secret = shallowRef<{
     serialized: string;
@@ -278,7 +284,10 @@ async function read() {
   inventoryError.value = false;
   try {
     const v = decodeMCPList(await invoke("list", undefined, s));
-    if (valid(s)) applyList(v);
+    if (valid(s)) {
+      applyList(v);
+      if (notice.value === "notCurrent") notice.value = "";
+    }
   } catch (e) {
     if (valid(s)) list.value = null;
     report(e, s, "inventory");
@@ -422,7 +431,17 @@ async function cancel() {
     }
   }
 }
+const staleRevokeInventory = new Set([
+  "mcp_grant_missing",
+  "idempotency_conflict",
+  "mcp_expired",
+  "mcp_invalidated",
+]);
 function knownNonExecution(e: unknown, creating: boolean) {
+  // These exact revoke errors are raised before mutating this attempt. They
+  // say nothing about another attempt's outcome or the current grant list.
+  if (!creating && e instanceof APIError && staleRevokeInventory.has(e.code))
+    return true;
   return (
     e instanceof APIError &&
     [
@@ -566,6 +585,10 @@ async function execute() {
   } catch (e) {
     if (valid(s) && dispatched && knownNonExecution(e, !!plan)) {
       target.rejectKnown();
+      if (grant && e instanceof APIError && staleRevokeInventory.has(e.code)) {
+        list.value = null;
+        notice.value = "notCurrent";
+      }
       publish();
     }
     report(e, s);
