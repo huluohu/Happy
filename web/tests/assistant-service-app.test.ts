@@ -13,7 +13,12 @@ const captured = JSON.parse(
 function setup(
   t: test.TestContext,
   mutate?: (value: any) => any,
-  options: { canWrite?: boolean; lose?: boolean } = {},
+  options: {
+    canWrite?: boolean;
+    lose?: boolean;
+    tcp?: boolean;
+    running?: boolean;
+  } = {},
 ) {
   const current: any = {
     sessionStamp: "a".repeat(64),
@@ -25,7 +30,20 @@ function setup(
     canConfigurePrivateNetwork: true,
     canConfigureBackendDNS: true,
     writeBlocked: false,
-    services: [structuredClone(captured.before)],
+    services: [
+      options.tcp
+        ? {
+            name: "owned-idle",
+            kind: "tcp",
+            enabled: !!options.running,
+            listen: "127.0.0.1:18181",
+            target: "127.0.0.1:19191",
+            tcpIdleSeconds: 17,
+            tcpMaxConnections: 9,
+          }
+        : structuredClone(captured.before),
+    ],
+    canManageAccounts: options.tcp === true,
     snapshots: [],
     jobs: [],
     audit: [],
@@ -33,26 +51,33 @@ function setup(
   };
   const calls: { path: string; body: any }[] = [];
   let reviewed: any;
+  let requests = 0;
   const h = harness(
     async (path, body) => {
       calls.push({ path, body: structuredClone(body) });
       if (path === "auth/mode") return { kind: "local-account" };
       if (path === "state") return structuredClone(current);
       if (path === "preview") {
+        requests++;
         reviewed = {
           ...structuredClone(captured),
+          ...(options.tcp && requests > 1 ? { id: "f".repeat(48) } : {}),
           // Actual Go Spec marshal omits zero/false websocket fields present in
           // the editor request; use the captured native response, not a JS echo.
           before: structuredClone(current.services[0]),
           version: current.version,
-          after: { ...structuredClone(captured.after), enabled: body.enabled },
+          after: options.tcp
+            ? structuredClone(body)
+            : { ...structuredClone(captured.after), enabled: body.enabled },
           expires: "2099-01-01T00:00:00Z",
         };
         return mutate ? mutate(reviewed) : reviewed;
       }
       if (path === "execute") {
         const job = {
-          id: "d".repeat(48),
+          id: options.tcp
+            ? (current.jobs.length ? "e" : "d").repeat(48)
+            : "d".repeat(48),
           planId: reviewed.id,
           service: reviewed.after.name,
           digest: reviewed.digest,
@@ -65,7 +90,11 @@ function setup(
         current.version = current.appliedVersion = job.version;
         // Simulate a lost response with the exact job not yet available in readback.
         // A matching job would correctly settle the root receipt, not stay unknown.
-        current.jobs = options.lose ? [] : [job];
+        current.jobs = options.lose
+          ? []
+          : options.tcp
+            ? [...current.jobs, job]
+            : [job];
         if (options.lose) throw Error("lost response");
         return job;
       }
@@ -394,4 +423,93 @@ test("RuiShou opens only the uniquely matched current change receipt on explicit
   assert.equal(x.root().historyView.value, "audit");
   assert.equal(x.root().jobHistoryCriteria.idPrefix, good.id);
   assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
+});
+
+async function idleCommand(x: ReturnType<typeof setup>, seconds: number) {
+  x.root().prefs.locale = "en";
+  x.root().assistantOpen.value = true;
+  await flush();
+  x.root().query.value = "Set TCP idle timeout owned-idle " + seconds;
+  await x.root().ask();
+  await flush();
+}
+function idleConfirm(x: ReturnType<typeof setup>) {
+  const review = x.h.id("assistant-service-review");
+  const node = x.h
+    .nodes()
+    .find(
+      (n) =>
+        n.type === "button" &&
+        n.props.class === "primary" &&
+        review.contains(n),
+    );
+  assert.ok(node);
+  return node;
+}
+test("a stopped owner's TCP idle setting changes only the approved timeout and inverse needs exact durable evidence and fresh approval", async (t) => {
+  const x = setup(t, undefined, { tcp: true });
+  await flush();
+  const before = structuredClone(x.current.services[0]);
+  await idleCommand(x, 123);
+  const changed = { ...before, tcpIdleSeconds: 123 };
+  assert.deepEqual(x.calls.find((c) => c.path === "preview")?.body, changed);
+  assert.deepEqual(x.current.services[0], before);
+  await click(idleConfirm(x));
+  await flush();
+  assert.deepEqual(x.current.services[0], changed);
+  assert.ok(x.h.id("assistant-service-audit"));
+  const inverse = x.h.id("assistant-service-reverse");
+  const exact = x.current.jobs[0];
+  x.current.jobs = [{ ...exact, digest: "0".repeat(64) }];
+  await x.root().refresh();
+  await flush();
+  await click(inverse);
+  assert.equal(x.calls.filter((c) => c.path === "preview").length, 1);
+  x.current.jobs = [exact];
+  await x.root().refresh();
+  await flush();
+  await click(x.h.id("assistant-service-reverse"));
+  await flush();
+  assert.deepEqual(
+    x.calls.filter((c) => c.path === "preview").map((c) => c.body),
+    [changed, before],
+  );
+  assert.deepEqual(x.current.services[0], changed);
+  await click(idleConfirm(x));
+  await flush();
+  assert.deepEqual(x.current.services[0], before);
+  assert.equal(x.calls.filter((c) => c.path === "execute").length, 2);
+  assert.ok(x.h.id("assistant-service-audit"));
+});
+test("idle command does not write or even preview another target, running service, no-op or out-of-range value", async (t) => {
+  const run = setup(t, undefined, { tcp: true, running: true });
+  await flush();
+  await idleCommand(run, 80);
+  assert.equal(
+    run.calls.some((c) => ["preview", "execute"].includes(c.path)),
+    false,
+  );
+  const stop = setup(t, undefined, { tcp: true });
+  await flush();
+  for (const seconds of [17, 0, 301]) await idleCommand(stop, seconds);
+  assert.equal(
+    stop.calls.some((c) => ["preview", "execute"].includes(c.path)),
+    false,
+  );
+});
+test("idle approval cannot execute after authorized version changes", async (t) => {
+  const x = setup(t, undefined, { tcp: true });
+  await flush();
+  await idleCommand(x, 123);
+  const stale = idleConfirm(x);
+  x.current.version++;
+  x.current.appliedVersion++;
+  await x.root().refresh();
+  await flush();
+  await click(stale);
+  assert.equal(
+    x.calls.some((c) => c.path === "execute"),
+    false,
+  );
+  assert.equal(x.current.services[0].tcpIdleSeconds, 17);
 });

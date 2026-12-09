@@ -12,17 +12,24 @@ export type ServiceIntent = {
   name: string;
   enabled: boolean;
 };
+export type TCPIdleIntent = {
+  kind: "service.set-tcp-idle";
+  name: string;
+  seconds: number;
+};
+export type AssistantServiceMutation = ServiceIntent | TCPIdleIntent;
 export type PreferenceIntent =
   | { kind: "preferences.set-name"; name: string }
   | { kind: "preferences.set-candidate"; candidate: Preferences["candidate"] }
   | { kind: "preferences.set-theme"; theme: Preferences["theme"] };
 export type ServiceStatusIntent = { kind: "service.status"; name: string };
 export type AssistantIntent =
-  | ServiceIntent
+  | AssistantServiceMutation
   | ServiceStatusIntent
   | PreferenceIntent;
 export type CommandResult =
   | { kind: "intent"; intent: AssistantIntent }
+  | { kind: "unavailable" }
   | { kind: "unsupported" };
 // Discoverable exact templates, not a natural-language or model-output executor.
 const templates: Record<
@@ -31,6 +38,7 @@ const templates: Record<
     enable: string;
     disable: string;
     status: string;
+    idle: string;
     name: string;
     candidate: string;
     theme: string;
@@ -40,6 +48,7 @@ const templates: Record<
     enable: "启用服务 ",
     disable: "停用服务 ",
     status: "查询服务状态 ",
+    idle: "设置 TCP 空闲超时 ",
     name: "设置助手名字为 ",
     candidate: "设置瑞兽为 ",
     theme: "设置主题为 ",
@@ -48,6 +57,7 @@ const templates: Record<
     enable: "啟用服務 ",
     disable: "停用服務 ",
     status: "查詢服務狀態 ",
+    idle: "設定 TCP 閒置逾時 ",
     name: "設定助手名字為 ",
     candidate: "設定瑞獸為 ",
     theme: "設定主題為 ",
@@ -56,6 +66,7 @@ const templates: Record<
     enable: "啟用服務 ",
     disable: "停用服務 ",
     status: "察服務之態 ",
+    idle: "定 TCP 閒時之限 ",
     name: "命助手名為 ",
     candidate: "擇瑞獸為 ",
     theme: "擇主題為 ",
@@ -64,6 +75,7 @@ const templates: Record<
     enable: "Enable service ",
     disable: "Disable service ",
     status: "Show service status ",
+    idle: "Set TCP idle timeout ",
     name: "Set assistant name to ",
     candidate: "Set mascot to ",
     theme: "Set theme to ",
@@ -72,6 +84,7 @@ const templates: Record<
     enable: "Activer le service ",
     disable: "Désactiver le service ",
     status: "Afficher l’état du service ",
+    idle: "Fixer le délai TCP ",
     name: "Nommer l’assistant ",
     candidate: "Choisir la mascotte ",
     theme: "Choisir le thème ",
@@ -80,6 +93,7 @@ const templates: Record<
     enable: "Ebligi servon ",
     disable: "Malebligi servon ",
     status: "Montri staton de servo ",
+    idle: "Agordi TCP-neaktivecon ",
     name: "Nomu la asistanton ",
     candidate: "Elektu maskoton ",
     theme: "Elektu etoson ",
@@ -133,6 +147,17 @@ function validServiceIntent(v: unknown): v is ServiceIntent {
     typeof v.enabled === "boolean"
   );
 }
+function validTCPIdleIntent(v: unknown): v is TCPIdleIntent {
+  return (
+    record(v, ["kind", "name", "seconds"]) &&
+    v.kind === "service.set-tcp-idle" &&
+    serviceName(v.name) &&
+    typeof v.seconds === "number" &&
+    Number.isSafeInteger(v.seconds) &&
+    v.seconds >= 1 &&
+    v.seconds <= 300
+  );
+}
 function validServiceStatusIntent(v: unknown): v is ServiceStatusIntent {
   return (
     record(v, ["kind", "name"]) &&
@@ -161,6 +186,8 @@ export function assistantCommandText(
   if (validServiceIntent(intent))
     return (intent.enabled ? t.enable : t.disable) + intent.name;
   if (validServiceStatusIntent(intent)) return t.status + intent.name;
+  if (validTCPIdleIntent(intent))
+    return t.idle + intent.name + " " + intent.seconds;
   const p = preferenceIntent(intent);
   return p.kind === "preferences.set-name"
     ? t.name + p.name
@@ -182,6 +209,20 @@ export function parseAssistantCommand(
     return unsupported();
   const text = value.text,
     t = templates[locale];
+  if (text.startsWith(t.idle)) {
+    const command = /^([A-Za-z0-9][A-Za-z0-9_-]{0,47}) ([1-9][0-9]{0,2})$/.exec(
+      text.slice(t.idle.length),
+    );
+    const intent = {
+      kind: "service.set-tcp-idle" as const,
+      name: command?.[1],
+      seconds: Number(command?.[2]),
+    };
+    return command?.[0] === text.slice(t.idle.length) &&
+      validTCPIdleIntent(intent)
+      ? { kind: "intent", intent }
+      : { kind: "unavailable" };
+  }
   if (text.startsWith(t.status)) {
     const name = text.slice(t.status.length);
     return serviceName(name)
@@ -392,6 +433,49 @@ export function assistantServiceSelectable(
         localProxy(source, services)))
   );
 }
+const loopbackTCPAddress = (value: string) => {
+  const port = /^127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(value);
+  return !!port && port[0] === value && Number(port[1]) <= 65535;
+};
+export function assistantTCPIdleAllowed(source: Spec): boolean {
+  return (
+    source.kind === "tcp" &&
+    source.enabled === false &&
+    serviceName(source.name) &&
+    loopbackTCPAddress(source.listen) &&
+    loopbackTCPAddress(source.target) &&
+    source.listen !== source.target &&
+    (source.tcpMaxConnections === undefined ||
+      (Number.isSafeInteger(source.tcpMaxConnections) &&
+        source.tcpMaxConnections >= 0 &&
+        source.tcpMaxConnections <= 64)) &&
+    (source.tcpIdleSeconds === undefined ||
+      (Number.isSafeInteger(source.tcpIdleSeconds) &&
+        source.tcpIdleSeconds >= 0 &&
+        source.tcpIdleSeconds <= 300)) &&
+    Object.keys(source).every((field) =>
+      [
+        "kind",
+        "name",
+        "enabled",
+        "listen",
+        "target",
+        "tcpMaxConnections",
+        "tcpIdleSeconds",
+      ].includes(field),
+    )
+  );
+}
+
+export function assistantServiceInverse(
+  intent: AssistantServiceMutation,
+  before: Spec,
+): AssistantServiceMutation {
+  return intent.kind === "service.set-tcp-idle"
+    ? { ...intent, seconds: before.tcpIdleSeconds || 60 }
+    : { ...intent, enabled: before.enabled };
+}
+
 export interface LocalProxyAuthority {
   owner: boolean;
   restore?: boolean;
@@ -405,11 +489,29 @@ export function resolveAssistantService(
   authorizedServices: readonly Spec[],
   proxy?: LocalProxyAuthority,
 ): ServiceResolution {
-  if (!validServiceIntent(intent) || !Array.isArray(authorizedServices))
+  if (
+    (!validServiceIntent(intent) && !validTCPIdleIntent(intent)) ||
+    !Array.isArray(authorizedServices)
+  )
     return { kind: "unavailable" };
   const matches = authorizedServices.filter((s) => s && s.name === intent.name);
   if (matches.length !== 1) return { kind: "unavailable" };
   const source = matches[0]!;
+  if (validTCPIdleIntent(intent)) {
+    if (proxy?.owner !== true || !assistantTCPIdleAllowed(source))
+      return { kind: "unavailable" };
+    const before: Spec = { ...source };
+    if ((before.tcpIdleSeconds || 60) === intent.seconds)
+      return { kind: "unchanged", service: before };
+    // Existing native TCP defaults are equivalent to explicit 60s. Sending
+    // only a closed plain Spec avoids serializing unrelated editor defaults.
+    return {
+      kind: "change",
+      before,
+      after: { ...before, tcpIdleSeconds: intent.seconds },
+      enabled: false,
+    };
+  }
   if (
     typeof source.enabled !== "boolean" ||
     !(
@@ -547,11 +649,51 @@ export function assistantThemeInverse(
   }
 }
 
+function canonicalReviewedService(raw: unknown): string {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return invalid();
+  const s: Record<string, unknown> = JSON.parse(JSON.stringify(raw));
+  if (s.kind === undefined) s.kind = "tcp";
+  if (s.kind === "tcp") {
+    if (s.tcpMaxConnections === undefined || s.tcpMaxConnections === 0)
+      s.tcpMaxConnections = 64;
+    if (s.tcpIdleSeconds === undefined || s.tcpIdleSeconds === 0)
+      s.tcpIdleSeconds = 60;
+  } else if (s.kind === "udp") {
+    if (s.udpIdleSeconds === undefined || s.udpIdleSeconds === 0)
+      s.udpIdleSeconds = 30;
+    if (s.udpMaxSessions === undefined || s.udpMaxSessions === 0)
+      s.udpMaxSessions = 32;
+  } else if (s.kind === "http") {
+    s.httpAction ??= "proxy";
+    s.upstreamScheme ??= "http";
+    s.httpForwardHeaders ??= "strip";
+  } else return invalid();
+  const ordered = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(ordered);
+    if (v && typeof v === "object")
+      return Object.fromEntries(
+        Object.entries(v)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, value]) => [k, ordered(value)]),
+      );
+    return v;
+  };
+  return JSON.stringify(ordered(s));
+}
+
+export function assistantSameApprovedTCPIdle(a: Spec, b: Spec): boolean {
+  return (
+    assistantTCPIdleAllowed(a) &&
+    assistantTCPIdleAllowed(b) &&
+    canonicalReviewedService(a) === canonicalReviewedService(b)
+  );
+}
+
 // Closed single service review plus intent binding. This intentionally does not
 // widen the generic editor, replace its session gate or infer server execution.
 export function assistantServiceReviewMatches(
   review: unknown,
-  intent: ServiceIntent,
+  intent: AssistantServiceMutation,
   current: Spec,
   version: number,
   identityVersion: number,
@@ -613,41 +755,11 @@ export function assistantServiceReviewMatches(
       (Object.hasOwn(p, "restoreVersion") && p.restoreVersion !== 0)
     )
       return false;
-    const canonical = (raw: unknown): string => {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw))
-        return invalid();
-      const s: Record<string, unknown> = JSON.parse(JSON.stringify(raw));
-      if (s.kind === undefined) s.kind = "tcp";
-      if (s.kind === "tcp") {
-        if (s.tcpMaxConnections === undefined || s.tcpMaxConnections === 0)
-          s.tcpMaxConnections = 64;
-        if (s.tcpIdleSeconds === undefined || s.tcpIdleSeconds === 0)
-          s.tcpIdleSeconds = 60;
-      } else if (s.kind === "udp") {
-        if (s.udpIdleSeconds === undefined || s.udpIdleSeconds === 0)
-          s.udpIdleSeconds = 30;
-        if (s.udpMaxSessions === undefined || s.udpMaxSessions === 0)
-          s.udpMaxSessions = 32;
-      } else if (s.kind === "http") {
-        s.httpAction ??= "proxy";
-        s.upstreamScheme ??= "http";
-        s.httpForwardHeaders ??= "strip";
-      } else return invalid();
-      const ordered = (v: unknown): unknown => {
-        if (Array.isArray(v)) return v.map(ordered);
-        if (v && typeof v === "object")
-          return Object.fromEntries(
-            Object.entries(v)
-              .sort(([a], [b]) => a.localeCompare(b))
-              .map(([k, value]) => [k, ordered(value)]),
-          );
-        return v;
-      };
-      return JSON.stringify(ordered(s));
-    };
     return (
-      canonical(p.before) === canonical(resolved.before) &&
-      canonical(p.after) === canonical(resolved.after)
+      canonicalReviewedService(p.before) ===
+        canonicalReviewedService(resolved.before) &&
+      canonicalReviewedService(p.after) ===
+        canonicalReviewedService(resolved.after)
     );
   } catch {
     return false;

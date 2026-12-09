@@ -20,6 +20,10 @@ import {
   resolveAssistantService,
   resolveAssistantServiceStatus,
   type ServiceIntent,
+  type AssistantServiceMutation,
+  assistantServiceInverse,
+  assistantSameApprovedTCPIdle,
+  assistantTCPIdleAllowed,
   parseAssistantCommand,
   previewAssistantPreference,
   preferencePreviewCurrent,
@@ -1186,7 +1190,7 @@ const plan = ref<Plan | null>(null),
   panel = ref<HTMLElement>(),
   nameInput = ref<HTMLInputElement>();
 type AssistantServiceContext = {
-  intent: ServiceIntent;
+  intent: AssistantServiceMutation;
   before: Spec;
   version: number;
   identity: number;
@@ -1225,6 +1229,7 @@ const assistantService = shallowRef<AssistantServiceContext | null>(null);
 const assistantServiceNotice = ref<
   | "serviceUnavailable"
   | "serviceUnchanged"
+  | "tcpIdleUnchanged"
   | "serviceDraft"
   | "serviceRejected"
   | ""
@@ -5382,6 +5387,17 @@ function acceptServiceReceipt(jobs: Job[]) {
   const result = serviceReceiptOutcome(receipt, [job]);
   if (result === "unknown") return false;
   if (result === "succeeded" && receipt.service === form.name) {
+    const conversation = assistantService.value;
+    if (
+      conversation?.intent.kind === "service.set-tcp-idle" &&
+      conversation.planId === receipt.planId &&
+      state.value.version === receipt.version &&
+      !serviceDraftDirty.value
+    ) {
+      const live = state.value.services.find((s) => s.name === receipt.service);
+      if (live && assistantTCPIdleAllowed(live))
+        form.tcpIdleSeconds = live.tcpIdleSeconds || 60;
+    }
     editingName.value = receipt.service;
     serviceDraftSnapshot.value = null;
     cleanServiceDraft.value = serviceDraftFingerprint();
@@ -5795,16 +5811,18 @@ async function preview(event?: Event) {
   rootPreviewOwner = owner;
   busy.value = true;
   try {
-    // Assistant HTTP mutations send the exact reviewed Spec with only
-    // enabled flipped, never values reconstructed from editor controls.
-    const proxy =
-      conversation?.before.kind === "http"
+    // These narrow operations send one exact Spec, not a draft rebuilt from
+    // the generic editor (which may normalize unrelated defaults).
+    const reviewedSpec =
+      conversation &&
+      (conversation.before.kind === "http" ||
+        conversation.intent.kind === "service.set-tcp-idle")
         ? assistantResolveService(
             conversation.intent,
             conversation.proxyRestore,
           )
         : undefined;
-    if (proxy && proxy.kind !== "change") return;
+    if (reviewedSpec && reviewedSpec.kind !== "change") return;
     if (conversation?.before.frontendProtocol === "https") {
       const approved = await readAssistantHTTPSProof(conversation);
       if (!assistantServiceCurrent(conversation)) return;
@@ -5815,7 +5833,8 @@ async function preview(event?: Event) {
       conversation.tlsProof = approved;
     }
     const payload =
-      proxy?.after ?? servicePayload(form, network, cors, transfer, text);
+      reviewedSpec?.after ??
+      servicePayload(form, network, cors, transfer, text);
     const loaded =
       payload.httpAuth && payload.enabled
         ? await businessAuthEditor.value?.preview(payload, false)
@@ -6662,7 +6681,10 @@ function assistantLocalProxyOwner(): boolean {
     authMode.value === "local-account" && state.value.canManageAccounts === true
   );
 }
-function assistantResolveService(intent: ServiceIntent, restore = false) {
+function assistantResolveService(
+  intent: AssistantServiceMutation,
+  restore = false,
+) {
   return resolveAssistantService(intent, state.value.services, {
     owner: assistantLocalProxyOwner(),
     restore,
@@ -6758,43 +6780,66 @@ function inspectAssistantServiceEvidence() {
   if (evidence) inspectAssistantEvent(evidence.id);
 }
 // Reversal is a new proposal, not replay or restoration of the older plan.
-const assistantServiceReversal = computed<ServiceIntent | null>(() => {
-  const context = assistantService.value;
-  const result = serviceResult.value;
-  if (
-    !context ||
-    context.retired ||
-    !assistantOpen.value ||
-    !prefs.orb ||
-    !authenticated.value ||
-    !workspace.accepts(context.ticket) ||
-    !serviceEditorVisible.value ||
-    stateReadStatus.value !== "current" ||
-    state.value.canWrite !== true ||
-    state.value.writeBlocked ||
-    (state.value.identityVersion ?? 0) !== context.identity ||
-    result?.outcome !== "succeeded" ||
-    result.receipt.planId !== context.planId ||
-    result.receipt.service !== context.intent.name ||
-    result.receipt.version !== context.version + 1 ||
-    state.value.version !== result.receipt.version ||
-    state.value.appliedVersion !== result.receipt.version ||
-    serviceReceiptOutcome(result.receipt, state.value.jobs) !== "succeeded"
-  )
-    return null;
-  const intent = { ...context.intent, enabled: context.before.enabled };
-  const live = assistantResolveService(intent, context.before.kind === "http");
-  const expected = { ...context.before, enabled: context.intent.enabled };
-  return live.kind === "change" &&
-    JSON.stringify(live.before) === JSON.stringify(expected)
-    ? intent
-    : null;
-});
+const assistantServiceReversal = computed<AssistantServiceMutation | null>(
+  () => {
+    const context = assistantService.value;
+    const result = serviceResult.value;
+    if (
+      !context ||
+      context.retired ||
+      !assistantOpen.value ||
+      !prefs.orb ||
+      !authenticated.value ||
+      !workspace.accepts(context.ticket) ||
+      !serviceEditorVisible.value ||
+      stateReadStatus.value !== "current" ||
+      state.value.canWrite !== true ||
+      state.value.writeBlocked ||
+      (state.value.identityVersion ?? 0) !== context.identity ||
+      result?.outcome !== "succeeded" ||
+      result.receipt.planId !== context.planId ||
+      result.receipt.service !== context.intent.name ||
+      result.receipt.version !== context.version + 1 ||
+      state.value.version !== result.receipt.version ||
+      state.value.appliedVersion !== result.receipt.version ||
+      serviceReceiptOutcome(result.receipt, state.value.jobs) !== "succeeded"
+    )
+      return null;
+    const intent = assistantServiceInverse(context.intent, context.before);
+    const live = assistantResolveService(
+      intent,
+      context.before.kind === "http",
+    );
+    if (live.kind !== "change") return null;
+    if (context.intent.kind === "service.set-tcp-idle") {
+      if (assistantCurrentEvidence.value?.outcome !== "succeeded") return null;
+      const original = resolveAssistantService(
+        context.intent,
+        [context.before],
+        {
+          owner: assistantLocalProxyOwner(),
+        },
+      );
+      return original.kind === "change" &&
+        assistantSameApprovedTCPIdle(live.before, original.after)
+        ? intent
+        : null;
+    }
+    const expected = { ...context.before, enabled: context.intent.enabled };
+    return JSON.stringify(live.before) === JSON.stringify(expected)
+      ? intent
+      : null;
+  },
+);
 function reviewAssistantServiceReversal() {
   const intent = assistantServiceReversal.value;
   const context = assistantService.value;
   if (!intent || !context || mutationHeld.value) return;
-  if (intent.enabled && context.before.httpAuth) {
+  if (
+    intent.kind === "service.set-enabled" &&
+    intent.enabled &&
+    context.before.httpAuth
+  ) {
     // A protected route does not hold a reusable business credential. Hand
     // the exact current rule to the normal private owner editor, not to the
     // conversation; the editor requires fresh staging and confirmation.
@@ -6840,7 +6885,10 @@ function reviewLocalAIStopSuggestion(
     return;
   requestAssistantService(intent);
 }
-function requestAssistantService(intent: ServiceIntent, reversal = false) {
+function requestAssistantService(
+  intent: AssistantServiceMutation,
+  reversal = false,
+) {
   assistantServiceNotice.value = "";
   if (mutationHeld.value || stateReadStatus.value !== "current") {
     assistantServiceNotice.value = "serviceUnavailable";
@@ -6849,7 +6897,11 @@ function requestAssistantService(intent: ServiceIntent, reversal = false) {
   const resolved = assistantResolveService(intent, reversal);
   if (resolved.kind !== "change") {
     assistantServiceNotice.value =
-      resolved.kind === "unchanged" ? "serviceUnchanged" : "serviceUnavailable";
+      resolved.kind === "unchanged"
+        ? intent.kind === "service.set-tcp-idle"
+          ? "tcpIdleUnchanged"
+          : "serviceUnchanged"
+        : "serviceUnavailable";
     return;
   }
   assistantServicePending.value = {
@@ -6862,9 +6914,9 @@ function requestAssistantService(intent: ServiceIntent, reversal = false) {
     proxyRestore: reversal && resolved.before.kind === "http",
   };
   requestServiceEditor(
-    "enabled",
+    intent.kind === "service.set-tcp-idle" ? "edit" : "enabled",
     intent.name,
-    intent.enabled,
+    intent.kind === "service.set-enabled" ? intent.enabled : undefined,
     "assistant-command",
   );
   if (serviceReplacement.value) assistantServiceNotice.value = "serviceDraft";
@@ -6974,17 +7026,19 @@ async function ask() {
       : "unavailable";
     return;
   }
-  if (
-    command.kind === "intent" &&
-    command.intent.kind === "service.set-enabled"
-  ) {
-    requestAssistantService(command.intent);
+  if (command.kind === "unavailable") {
+    assistantServiceNotice.value = "serviceUnavailable";
     return;
   }
   if (
     command.kind === "intent" &&
-    command.intent.kind !== "service.set-enabled"
+    (command.intent.kind === "service.set-enabled" ||
+      command.intent.kind === "service.set-tcp-idle")
   ) {
+    requestAssistantService(command.intent);
+    return;
+  }
+  if (command.kind === "intent") {
     assistantPreferenceNotice.value = "";
     let raw: string | null;
     try {
@@ -10982,6 +11036,7 @@ onUnmounted(() => {
           @click="reviewAssistantServiceReversal"
         >
           {{
+            assistantServiceReversal.kind === "service.set-enabled" &&
             assistantServiceReversal.enabled &&
             assistantService?.before.httpAuth
               ? operationText.serviceProtectedRestore
@@ -11037,6 +11092,25 @@ onUnmounted(() => {
               }}
             </button>
           </div>
+          <p
+            v-if="
+              assistantLocalProxyOwner() &&
+              assistantServiceOptions.some(
+                (s) =>
+                  s.name === assistantServiceName && assistantTCPIdleAllowed(s),
+              )
+            "
+            id="assistant-tcp-idle-command"
+          >
+            {{ operationText.tcpIdleHelp }}
+            <code>{{
+              assistantCommandText(prefs.locale, {
+                kind: "service.set-tcp-idle",
+                name: assistantServiceName,
+                seconds: 30,
+              })
+            }}</code>
+          </p>
           <div
             v-if="
               assistantReadableServices.length && assistantStatusServiceName

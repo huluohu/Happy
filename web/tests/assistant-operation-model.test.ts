@@ -16,6 +16,7 @@ test("all six explicit templates yield one target intent, never toggle or model 
       { kind: "service.set-enabled", name: "alpha", enabled: true },
       { kind: "service.set-enabled", name: "alpha", enabled: false },
       { kind: "service.status", name: "alpha" },
+      { kind: "service.set-tcp-idle", name: "alpha", seconds: 17 },
       { kind: "preferences.set-name", name: "墨麟" },
       { kind: "preferences.set-candidate", candidate: "baize" },
       { kind: "preferences.set-theme", theme: "molin" },
@@ -181,6 +182,66 @@ test("service status returns only the exact authorized name and enabled flag", (
     assert.equal(
       parseAssistantCommand({ source: "user", text }, "en").kind,
       "unsupported",
+    );
+  }
+});
+
+test("assistant can review one TCP idle value only for an owner and an existing plain stopped loopback rule", () => {
+  const source = {
+    kind: "tcp" as const,
+    name: "alpha",
+    enabled: false,
+    listen: "127.0.0.1:18181",
+    target: "127.0.0.1:19191",
+    tcpMaxConnections: 9,
+    tcpIdleSeconds: 17,
+  };
+  const requested = {
+    kind: "service.set-tcp-idle",
+    name: "alpha",
+    seconds: 123,
+  };
+  const owner = { owner: true };
+  const result = resolveAssistantService(requested, [source], owner);
+  assert.equal(result.kind, "change");
+  if (result.kind !== "change") return;
+  assert.deepEqual(result.before, source);
+  assert.deepEqual(result.after, { ...source, tcpIdleSeconds: 123 });
+  assert.equal(
+    resolveAssistantService(requested, [result.after], owner).kind,
+    "unchanged",
+  );
+  for (const rule of [
+    { ...source, enabled: true },
+    { ...source, kind: "udp" as const },
+    { ...source, listen: "0.0.0.0:18181" },
+    { ...source, target: "192.0.2.3:19191" },
+    { ...source, target: "127.0.0.1:65536" },
+    { ...source, httpHost: "t.invalid" },
+  ])
+    assert.equal(
+      resolveAssistantService(requested, [rule], owner).kind,
+      "unavailable",
+    );
+  assert.equal(
+    resolveAssistantService(requested, [source], { owner: false }).kind,
+    "unavailable",
+  );
+  assert.equal(
+    resolveAssistantService(requested, [source, source], owner).kind,
+    "unavailable",
+  );
+  for (const seconds of [0, 301, 1.5]) {
+    assert.equal(
+      resolveAssistantService({ ...requested, seconds }, [source], owner).kind,
+      "unavailable",
+    );
+    assert.equal(
+      parseAssistantCommand(
+        { source: "user", text: "Set TCP idle timeout alpha " + seconds },
+        "en",
+      ).kind,
+      "unavailable",
     );
   }
 });

@@ -6,6 +6,10 @@ const en = {
     "No available service operation in the current authorized context.",
   serviceUnchanged:
     "The configuration already has the requested enabled state. No change was submitted.",
+  tcpIdleUnchanged:
+    "The TCP idle timeout already has that value. No change submitted.",
+  tcpIdleHelp:
+    "Owner only: one stopped local TCP rule, 1–300 seconds. Example:",
   serviceDraft:
     "Resolve the existing draft in the service editor before review.",
   serviceRejected:
@@ -40,6 +44,8 @@ export const assistantOperationText: Record<Locale, typeof en> = {
     serviceCommands: "单个已授权TCP/UDP服务，仍须审阅并确认。",
     serviceUnavailable: "当前授权上下文中没有可用的服务操作。",
     serviceUnchanged: "配置已处于所要求的启停状态，未提交变更。",
+    tcpIdleUnchanged: "TCP 空闲超时已是该值，未提交变更。",
+    tcpIdleHelp: "仅所有者可改已停用的本机 TCP 规则，范围为 1–300 秒。例如：",
     serviceDraft: "请先在服务编辑器处理现有草稿，再审阅。",
     serviceRejected: "预览与所要求的操作不符，未授权执行。",
     serviceReverse: "审阅反向变更",
@@ -68,6 +74,8 @@ export const assistantOperationText: Record<Locale, typeof en> = {
     serviceCommands: "單一已授權TCP/UDP服務，仍須審閱並確認。",
     serviceUnavailable: "目前授權情境中沒有可用的服務操作。",
     serviceUnchanged: "設定已處於要求的啟停狀態，未提交變更。",
+    tcpIdleUnchanged: "TCP 閒置逾時已是該值，未提交變更。",
+    tcpIdleHelp: "僅擁有者可改已停用的本機 TCP 規則，範圍為 1–300 秒。例如：",
     serviceDraft: "請先在服務編輯器處理現有草稿，再審閱。",
     serviceRejected: "預覽與要求的操作不符，未授權執行。",
     serviceReverse: "審閱反向變更",
@@ -96,6 +104,8 @@ export const assistantOperationText: Record<Locale, typeof en> = {
     serviceCommands: "單一已授權TCP/UDP服務，猶須審而確認。",
     serviceUnavailable: "今之授權無可用服務之作。",
     serviceUnchanged: "設定已如所命，未呈變更。",
+    tcpIdleUnchanged: "TCP 閒限已如所命，未呈變更。",
+    tcpIdleHelp: "惟所有者可更本機已止 TCP 之規，一至三百秒。如：",
     serviceDraft: "先於服務編輯處置舊稿，再審。",
     serviceRejected: "預覽不合所命，未授權施行。",
     serviceReverse: "審其復原",
@@ -127,6 +137,10 @@ export const assistantOperationText: Record<Locale, typeof en> = {
       "Aucune opération de service disponible dans le contexte autorisé actuel.",
     serviceUnchanged:
       "La configuration correspond déjà à l’état demandé. Aucun changement soumis.",
+    tcpIdleUnchanged:
+      "Le délai TCP a déjà cette valeur. Aucun changement soumis.",
+    tcpIdleHelp:
+      "Propriétaire uniquement : une règle TCP locale arrêtée, de 1 à 300 secondes. Exemple :",
     serviceDraft:
       "Traitez le brouillon existant dans l’éditeur de service avant la vérification.",
     serviceRejected:
@@ -165,6 +179,10 @@ export const assistantOperationText: Record<Locale, typeof en> = {
       "Neniu disponebla serva operacio en la nuna rajtigita kunteksto.",
     serviceUnchanged:
       "La agordo jam havas la petitan staton. Neniu ŝanĝo estis sendita.",
+    tcpIdleUnchanged:
+      "La TCP-neaktiveca limo jam havas tiun valoron. Neniu ŝanĝo sendita.",
+    tcpIdleHelp:
+      "Nur posedanto: unu haltigita loka TCP-regulo, 1–300 sekundoj. Ekzemplo:",
     serviceDraft:
       "Traktu la ekzistantan malneton en la servoredaktilo antaŭ revizio.",
     serviceRejected:
