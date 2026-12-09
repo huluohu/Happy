@@ -845,64 +845,68 @@
         if (provider === "baidu") {
           button(actions,t("baiduCompare"),()=>renderBaiduCompare("root"));
         }
-        if (provider === "baidu" && s.directory) {
-          button(actions,t("baiduVerifyFileOpen"),()=>{
-            const generation=++importLoad;
-            const current=()=>generation===importLoad;
-            importPanel.replaceChildren();
-            add(importPanel,"p",t("baiduVerifyFileScope"));
-            const label=add(importPanel,"label",t("baiduUploadFile"));
-            const picker=add(label,"input");
-            picker.type="file";
-            picker.multiple=true;
-            picker.dataset.baiduVerifyFileInput="";
-            const output=add(importPanel,"div");
-            output.setAttribute("role","status");
-            let selection=0;
-            const clearResult=()=>{delete output.dataset.baiduVerifyFileResult;output.replaceChildren()};
-            picker.addEventListener("change",()=>{selection++;clearResult()});
-            button(importPanel,t("baiduVerifyFileRun"),async()=>{
-              const selected=++selection;
-              clearResult();
-              const files=Array.from(picker.files||[]);
-              if(!files.length||files.length>8||files.some(f=>f.size<1||f.size>16*1024*1024)||
-                files.reduce((size,f)=>size+f.size,0)>64*1024*1024){report(t("baiduVerifyFilesLimit"));return}
-              const digests=[];
-              for(const file of files){
-                if(!current()||selected!==selection)return;
-                const bytes=new Uint8Array(await file.arrayBuffer());
-                try {
-                  const sha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
-                  digests.push({name:file.name,sha256,size:file.size});
-                } finally {bytes.fill(0)}
-              }
+        const mountBaiduVerifier=(mount,current,onExpired)=>{
+          add(mount,"p",t("baiduVerifyFileScope"));
+          const label=add(mount,"label",t("baiduUploadFile"));
+          const picker=add(label,"input");
+          picker.type="file";
+          picker.multiple=true;
+          picker.dataset.baiduVerifyFileInput="";
+          const output=add(mount,"div");
+          output.setAttribute("role","status");
+          let selection=0;
+          const clearResult=()=>{delete output.dataset.baiduVerifyFileResult;output.replaceChildren()};
+          picker.addEventListener("change",()=>{selection++;clearResult()});
+          button(mount,t("baiduVerifyFileRun"),async()=>{
+            const selected=++selection;
+            clearResult();
+            const files=Array.from(picker.files||[]);
+            if(!files.length||files.length>8||files.some(f=>f.size<1||f.size>16*1024*1024)||
+              files.reduce((size,f)=>size+f.size,0)>64*1024*1024){report(t("baiduVerifyFilesLimit"));return}
+            const digests=[];
+            for(const file of files){
               if(!current()||selected!==selection)return;
-              const isBatch=digests.length>1;
-              let response;
+              const bytes=new Uint8Array(await file.arrayBuffer());
               try {
-                response=await(await req(provider,isBatch?"verify-files":"verify-file",isBatch?{files:digests}:digests[0])).json();
-              } catch(error) {
-                if(!current()||selected!==selection)return;
-                if(error.status===410){
-                  const page=pageGeneration;
-                  await paint();
-                  if(pageGeneration===page+1)report(t("baiduBrowseGrantExpired"));
-                  return;
-                }
-                if(error.status!==412)throw error;
-                add(output,"p",t("baiduVerifyAccountUnverified")).dataset.baiduVerifyAccountUnverified="";
+                const sha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+                digests.push({name:file.name,sha256,size:file.size});
+              } finally {bytes.fill(0)}
+            }
+            if(!current()||selected!==selection)return;
+            const isBatch=digests.length>1;
+            let response;
+            try {
+              response=await(await req(provider,isBatch?"verify-files":"verify-file",isBatch?{files:digests}:digests[0])).json();
+            } catch(error) {
+              if(!current()||selected!==selection)return;
+              if(error.status===410){
+                await onExpired();
                 return;
               }
-              if(!current()||selected!==selection)return;
-              const results=isBatch?response.results:[response.result];
-              const valid=Array.isArray(results)&&results.length===files.length;
-              for(const [i,file] of files.entries()){
-                const result=valid?results[i]:"unverified";
-                const status=["equal","conflict","not-visible","unverified"].includes(result)?result:"unverified";
-                if(!isBatch)output.dataset.baiduVerifyFileResult=status;
-                add(output,"p",file.name+" · "+t(status==="equal"?"baiduVerifyFileMatch":"baiduCompare-"+status)).dataset.baiduVerifyRow=status;
-              }
-            }).dataset.baiduVerifyFileRun="";
+              if(error.status!==412)throw error;
+              add(output,"p",t("baiduVerifyAccountUnverified")).dataset.baiduVerifyAccountUnverified="";
+              return;
+            }
+            if(!current()||selected!==selection)return;
+            const results=isBatch?response.results:[response.result];
+            const valid=Array.isArray(results)&&results.length===files.length;
+            for(const [i,file] of files.entries()){
+              const result=valid?results[i]:"unverified";
+              const status=["equal","conflict","not-visible","unverified"].includes(result)?result:"unverified";
+              if(!isBatch)output.dataset.baiduVerifyFileResult=status;
+              add(output,"p",file.name+" · "+t(status==="equal"?"baiduVerifyFileMatch":"baiduCompare-"+status)).dataset.baiduVerifyRow=status;
+            }
+          }).dataset.baiduVerifyFileRun="";
+        };
+        if (provider === "baidu" && s.directory) {
+          button(actions,t("baiduVerifyFileOpen"),()=>{
+            const page=pageGeneration, generation=++importLoad;
+            const current=()=>page===pageGeneration&&generation===importLoad;
+            importPanel.replaceChildren();
+            mountBaiduVerifier(importPanel,current,async()=>{
+              await paint();
+              if(pageGeneration===page+1&&importLoad===generation+1)report(t("baiduBrowseGrantExpired"));
+            });
           }).dataset.baiduVerifyFileOpen="";
         }
         if (provider === "baidu" && s.baiduUpload) {
@@ -921,7 +925,7 @@
               add(importPanel,"p",t("baiduDeviceBatchLimit"));
               let selection=0;
               picker.addEventListener("change",()=>{selection++});
-              const showReceipt=(receipt)=>{
+              const showReceipt=(receipt,expired=false)=>{
                 importPanel.replaceChildren();
                 const heading=add(importPanel,"h3",t("baiduDeviceBatchReceipt"));
                 heading.setAttribute("aria-live","polite");
@@ -933,13 +937,24 @@
                   item.dataset.baiduDeviceBatchStatus=row.status;
                   if(row.status==="stored")add(item,"p","SHA-256 "+row.sha256);
                 }
-                if(receipt.grantExpired)add(importPanel,"p",t("baiduBrowseGrantExpired"));
+                if(expired||receipt.grantExpired)add(importPanel,"p",t("baiduBrowseGrantExpired"));
+                if(!expired&&!receipt.grantExpired&&s.connected&&receipt.stopped&&
+                  receipt.rows.some(row=>row.status==="unknown"||row.status==="prior-reservation")){
+                  const recovery=button(importPanel,t("baiduVerifyFileOpen"),()=>{
+                    if(!current()||!recovery.isConnected)return;
+                    recovery.remove();
+                    const readOnly=add(importPanel,"section");
+                    add(readOnly,"p",t("folder")+s.folder);
+                    mountBaiduVerifier(readOnly,()=>current()&&readOnly.isConnected,()=>refreshExpired(receipt));
+                  });
+                  recovery.dataset.baiduDeviceBatchVerify="";
+                }
               };
               const refreshExpired=async(receipt)=>{
                 if(!current())return;
                 try {await paint();}
-                catch {if(current())showReceipt(receipt);return}
-                if(pageGeneration===page+1&&importLoad===generation+1)showReceipt(receipt);
+                catch {if(current())showReceipt(receipt,true);return}
+                if(pageGeneration===page+1&&importLoad===generation+1)showReceipt(receipt,true);
               };
               button(importPanel,t("baiduUploadReview"),async()=>{
                 const selected=selection, files=Array.from(picker.files||[]);

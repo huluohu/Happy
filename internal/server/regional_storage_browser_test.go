@@ -2377,6 +2377,34 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			choose([][2]string{{fillUnknownName, fillNewPayload}, {"z-device-must-not-run.txt", "never send this file"}})
 			clickBatch("confirm")
 			receipt("unknown,not-attempted")
+			js(`(()=>{window.ownedBatchVerifyCalls=0;const original=window.fetch.bind(window);
+				window.fetch=(url,init)=>{if(url==="/api/cloud-storage/baidu/verify-files")window.ownedBatchVerifyCalls++;
+					return original(url,init)};})()`)
+			wait("read-only recovery beside stopped receipt", func() bool {
+				return js(`!!document.querySelector("[data-baidu-device-batch-verify]")`) == true
+			})
+			js(`document.querySelector("[data-baidu-device-batch-verify]").click()`)
+			wait("fresh recovery picker", func() bool {
+				return js(`!!document.querySelector("[data-baidu-verify-file-input]") && document.querySelector("[data-baidu-verify-file-input]").files.length===0`) == true
+			})
+			if js(`window.ownedBatchVerifyCalls`) != float64(0) || baiduFillWrites.Load() != initial+wantAfterUnknown {
+				t.Fatal("opening read-only recovery started an operation")
+			}
+			js(`(()=>{const d=new DataTransfer();d.items.add(new File([` + strconv.Quote(fillNewPayload) + `],` + strconv.Quote(fillNewName) + `));
+				d.items.add(new File([` + strconv.Quote(fillNewPayload) + `],` + strconv.Quote(fillUnknownName) + `));
+				const picker=document.querySelector("[data-baidu-verify-file-input]");
+				picker.files=d.files;picker.dispatchEvent(new Event("change",{bubbles:true}));})()`)
+			if js(`window.ownedBatchVerifyCalls`) != float64(0) {
+				t.Fatal("selecting recovery files started verification without a click")
+			}
+			js(`document.querySelector("[data-baidu-verify-file-run]").click()`)
+			wait("current contents, not a rewritten past receipt", func() bool {
+				return js(`[...document.querySelectorAll("[data-baidu-verify-row]")].map(row=>row.dataset.baiduVerifyRow).join(",")==="equal,not-visible" &&
+					[...document.querySelectorAll("[data-baidu-device-batch-status]")].map(row=>row.dataset.baiduDeviceBatchStatus).join(",")==="unknown,not-attempted"`) == true
+			})
+			if js(`window.ownedBatchVerifyCalls`) != float64(1) || baiduFillWrites.Load() != initial+wantAfterUnknown {
+				t.Fatal("read-only recovery retried or wrote")
+			}
 			stateMu.Lock()
 			stored, uncertain := fillStored, fillLost
 			stateMu.Unlock()
