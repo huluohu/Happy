@@ -7,6 +7,7 @@ import (
 const frpVisitorPath = "/api/frp-peer/visitor"
 const frpConnectorPath = "/api/frp-peer/connector"
 const frpRelayPath = "/api/frp-peer/relay"
+const frpRelaySecondaryPath = "/api/frp-peer/relay-secondary"
 
 type FRPVisitorProfile struct {
 	RelayIP       string `json:"relayIP"`
@@ -60,6 +61,12 @@ func (s *Server) ConfigureFRPRelay(manager FRPVisitorManager) {
 	}
 }
 
+func (s *Server) ConfigureFRPRelaySecondary(manager FRPVisitorManager) {
+	if s.requireTLS {
+		s.frpRelaySecondary = manager
+	}
+}
+
 func (s *Server) serveFRPVisitor(w http.ResponseWriter, r *http.Request) {
 	manager := s.frpVisitor
 	switch r.URL.Path {
@@ -67,6 +74,8 @@ func (s *Server) serveFRPVisitor(w http.ResponseWriter, r *http.Request) {
 		manager = s.frpConnector
 	case frpRelayPath:
 		manager = s.frpRelay
+	case frpRelaySecondaryPath:
+		manager = s.frpRelaySecondary
 	}
 	p, ok := s.webdavManagementPrincipal(r)
 	if !s.requireTLS || !ok || p.Role != "owner" || p.Scoped || s.gateway.CheckMCPGrantOwner(p) != nil {
@@ -105,7 +114,8 @@ func (s *Server) serveFRPVisitor(w http.ResponseWriter, r *http.Request) {
 			case "frp_visitor_invalid", "frp_visitor_credentials_invalid":
 				fileServerProblem(w, 400, code)
 			case "frp_visitor_conflict", "frp_visitor_unconfigured", "frp_visitor_active",
-				"frp_visitor_unavailable", "frp_visitor_port_in_use", "frp_visitor_storage_failed":
+				"frp_visitor_unavailable", "frp_visitor_port_in_use", "frp_visitor_storage_failed",
+				"frp_visitor_retired_key", "frp_visitor_retirement_limit":
 				fileServerProblem(w, 409, code)
 			default:
 				fileServerProblem(w, 409, "frp_visitor_unavailable")

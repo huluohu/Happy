@@ -7,7 +7,7 @@ const props = defineProps<{
   owner: string;
   session: string;
   locale: Locale;
-  role?: "connector" | "relay";
+  role?: "connector" | "relay" | "relay-secondary";
 }>();
 const copy: Record<Locale, readonly string[]> = {
   "zh-Hans": [
@@ -291,14 +291,41 @@ const relayCopy: Record<Locale, readonly string[]> = {
     "Startigi relajson",
   ],
 };
+const revokeCopy: Record<Locale, readonly [string, string]> = {
+  "zh-Hans": [
+    "撤销此服务",
+    "撤销会断开此服务的已有连接。重新启用必须使用新密钥；另一项服务不受影响。",
+  ],
+  "zh-Hant": [
+    "撤銷此服務",
+    "撤銷會中斷此服務的現有連線。重新啟用須使用新金鑰；另一項服務不受影響。",
+  ],
+  "lzh-Hant": ["罷此役之許", "罷許則此役既通者斷。復許須易其鑰，他役如故。"],
+  en: [
+    "Revoke this service",
+    "Revoking disconnects this service. A new key is required to enable it again. The other service is unaffected.",
+  ],
+  fr: [
+    "Révoquer ce service",
+    "La révocation coupe les connexions de ce service. Une nouvelle clé est nécessaire pour le réactiver. L’autre service n’est pas affecté.",
+  ],
+  eo: [
+    "Revoki ĉi tiun servon",
+    "Revoko interrompas la konektojn de ĉi tiu servo. Nova ŝlosilo necesas por reŝalti ĝin. La alia servo ne estas tuŝita.",
+  ],
+};
 const isConnector = computed(() => props.role === "connector");
-const isRelay = computed(() => props.role === "relay");
+const isSecondary = computed(() => props.role === "relay-secondary");
+const isRelay = computed(() => props.role === "relay" || isSecondary.value);
+const defaultRelayPort = computed(() => (isSecondary.value ? 17442 : 17441));
 const prefix = computed(() =>
-  isRelay.value
-    ? "frp-relay"
-    : isConnector.value
-      ? "frp-connector"
-      : "frp-managed",
+  isSecondary.value
+    ? "frp-relay-secondary"
+    : isRelay.value
+      ? "frp-relay"
+      : isConnector.value
+        ? "frp-connector"
+        : "frp-managed",
 );
 const t = computed(() => {
   const base = [...copy[props.locale]];
@@ -310,14 +337,17 @@ const t = computed(() => {
     [0, 1, 2, 3, 6, 7, 9, 11].forEach((slot, i) => {
       base[slot] = relayCopy[props.locale][i];
     });
+  if (isRelay.value) base[0] += isSecondary.value ? " B" : " A";
   return base;
 });
 const route = computed(() =>
-  isRelay.value
-    ? "frp-peer/relay"
-    : isConnector.value
-      ? "frp-peer/connector"
-      : "frp-peer/visitor",
+  isSecondary.value
+    ? "frp-peer/relay-secondary"
+    : isRelay.value
+      ? "frp-peer/relay"
+      : isConnector.value
+        ? "frp-peer/connector"
+        : "frp-peer/visitor",
 );
 const states = [
   "unconfigured",
@@ -338,14 +368,14 @@ type View = {
   targetPort?: number;
   bindAddresses?: string[];
 };
-type Action = "start" | "stop" | "clear";
+type Action = "start" | "stop" | "clear" | "revoke";
 const view = ref<View>();
 const unavailable = ref(false);
 const failed = ref(false);
 const busy = ref(false);
 const pending = ref<Action>();
 const relayIP = ref(""),
-  relayPort = ref(17441),
+  relayPort = ref(defaultRelayPort.value),
   visitorPort = ref(isConnector.value ? 17443 : 17444);
 const ca = ref(""),
   certificate = ref(""),
@@ -455,7 +485,7 @@ onUnmounted(reset);
 
 function edit() {
   relayIP.value = view.value?.relayIP ?? "";
-  relayPort.value = view.value?.relayPort ?? 17441;
+  relayPort.value = view.value?.relayPort ?? defaultRelayPort.value;
   visitorPort.value = isConnector.value
     ? (view.value?.targetPort ?? 17443)
     : (view.value?.visitorPort ?? 17444);
@@ -666,7 +696,10 @@ async function change(action: Action | "save") {
         </button>
       </form>
       <div v-else-if="pending">
-        <p>{{ t[pending === "start" ? 11 : pending === "stop" ? 12 : 13] }}?</p>
+        <p v-if="pending === 'revoke'">{{ revokeCopy[locale][1] }}</p>
+        <p v-else>
+          {{ t[pending === "start" ? 11 : pending === "stop" ? 12 : 13] }}?
+        </p>
         <button
           :id="prefix + '-confirm'"
           type="button"
@@ -681,6 +714,17 @@ async function change(action: Action | "save") {
       </div>
       <div v-else-if="view.state !== 'unconfigured'">
         <button
+          v-if="
+            isRelay && view.state !== 'revoked' && view.state !== 'stopping'
+          "
+          :id="prefix + '-revoke'"
+          type="button"
+          :disabled="busy"
+          @click="pending = 'revoke'"
+        >
+          {{ revokeCopy[locale][0] }}
+        </button>
+        <button
           v-if="active"
           :id="prefix + '-stop'"
           type="button"
@@ -691,6 +735,7 @@ async function change(action: Action | "save") {
         </button>
         <template v-else>
           <button
+            v-if="!isRelay || view.state !== 'revoked'"
             :id="prefix + '-start'"
             type="button"
             :disabled="busy"
@@ -707,6 +752,7 @@ async function change(action: Action | "save") {
             {{ t[10] }}
           </button>
           <button
+            v-if="!isRelay || view.state !== 'revoked'"
             :id="prefix + '-clear'"
             type="button"
             :disabled="busy"

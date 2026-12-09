@@ -99,9 +99,10 @@ func configureManagedFRPVisitor(ctx context.Context, h *server.Server, data stri
 		}
 	}
 	if digest := managedFRPPackageDigest(managedFRPRelayBinary); digest != "" {
-		if s, e := openManagedFRPRelay(ctx, data, managedFRPRelayBinary, digest, managementPort); e == nil {
-			h.ConfigureFRPRelay(s)
-			managed = append(managed, s)
+		if a, b, e := openManagedFRPRelayPair(ctx, data, managedFRPRelayBinary, digest, managementPort); e == nil {
+			h.ConfigureFRPRelay(a)
+			h.ConfigureFRPRelaySecondary(b)
+			managed = append(managed, a.worker, b.worker)
 		}
 	}
 	return func() {

@@ -1,0 +1,89 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"happy.local/happy/internal/server"
+)
+
+func TestManagedFRPGrantRevocationSurvivesReopenAndCannotCrossSlots(t *testing.T) {
+	ctx := context.Background()
+	data := t.TempDir()
+	digest := strings.Repeat("a", 64)
+	a, b, err := openManagedFRPRelayPair(ctx, data, "/root-owned/frps", digest, 16666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.worker.Close()
+	defer b.worker.Close()
+	p := server.FRPVisitorProfile{RelayIP: "127.0.0.1", RelayPort: 17441, Token: strings.Repeat("b", 64), VisitorSecret: strings.Repeat("c", 64)}
+	q := server.FRPVisitorProfile{RelayIP: "127.0.0.1", RelayPort: 17442, Token: strings.Repeat("d", 64), VisitorSecret: strings.Repeat("e", 64)}
+	for _, saved := range []struct {
+		m *managedFRPVisitor
+		p server.FRPVisitorProfile
+	}{{a.worker, p}, {b.worker, q}} {
+		if err := saved.m.persist(saved.p); err != nil {
+			t.Fatal(err)
+		}
+		saved.m.profile = &saved.p
+		saved.m.state = "stopped"
+	}
+	cmd := func(m *pairedManagedFRPRelay, action string) server.FRPVisitorCommand {
+		return server.FRPVisitorCommand{Action: action, Revision: m.View().Revision, Confirm: true}
+	}
+	change := cmd(b, "save")
+	change.Profile = q
+	change.Profile.RelayPort = p.RelayPort
+	if _, err := b.Change(change); err == nil || err.Error() != "frp_visitor_port_in_use" {
+		t.Fatalf("accepted duplicate endpoint: %v", err)
+	}
+	old := cmd(a, "revoke")
+	bRunCtx, bCancel := context.WithCancel(ctx)
+	defer bCancel()
+	b.worker.active = &visitorRun{cancel: bCancel, done: make(chan struct{})}
+	aRunCtx, aCancel := context.WithCancel(ctx)
+	aDone := make(chan struct{})
+	a.worker.active = &visitorRun{cancel: aCancel, done: aDone}
+	go func() {
+		<-aRunCtx.Done()
+		a.worker.mu.Lock()
+		a.worker.active = nil
+		a.worker.state = "stopped"
+		a.worker.mu.Unlock()
+		close(aDone)
+	}()
+	v, err := a.Change(old)
+	if err != nil || v.State != "revoked" || aRunCtx.Err() == nil || bRunCtx.Err() != nil {
+		t.Fatalf("isolated revoke failed: %+v %v", v, err)
+	}
+	b.worker.active = nil
+	if _, err = a.Change(old); err == nil || err.Error() != "frp_visitor_conflict" {
+		t.Fatalf("stale revoke accepted: %v", err)
+	}
+	a.worker.Close()
+	b.worker.Close()
+	a, b, err = openManagedFRPRelayPair(ctx, data, "/root-owned/frps", digest, 16666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.worker.Close()
+	defer b.worker.Close()
+	if a.View().State != "revoked" || b.View().State != "stopped" || b.View().RelayPort != q.RelayPort {
+		t.Fatal("reopen lost exact revoked/stopped state")
+	}
+	if _, err = a.Change(cmd(a, "start")); err == nil {
+		t.Fatal("revoked profile started")
+	}
+	for _, m := range []*pairedManagedFRPRelay{a, b} {
+		restore := cmd(m, "save")
+		restore.Profile = p
+		restore.Profile.RelayPort = 17448
+		if _, err = m.Change(restore); err == nil || err.Error() != "frp_visitor_retired_key" {
+			t.Fatalf("retired credentials accepted in another slot: %v", err)
+		}
+	}
+}
