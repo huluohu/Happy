@@ -16,23 +16,35 @@ import (
 
 const pairRenewalMaxRevision = 9007199254740991
 
+type composeActivationPin struct {
+	Device uint64 `json:"device"`
+	Inode  uint64 `json:"inode"`
+}
+
 type frontendPairRenewalDisk struct {
-	Binding        string              `json:"binding"`
-	Revision       uint64              `json:"revision"`
-	Enabled        bool                `json:"enabled"`
-	HandoffRevoked bool                `json:"handoffRevoked,omitempty"`
-	ComposeMapping *composeMappingDisk `json:"composeMapping,omitempty"`
-	GrantExtension string              `json:"grantExtension,omitempty"`
-	GrantScope     string              `json:"grantScope,omitempty"`
+	Binding           string                `json:"binding"`
+	Revision          uint64                `json:"revision"`
+	Enabled           bool                  `json:"enabled"`
+	HandoffRevoked    bool                  `json:"handoffRevoked,omitempty"`
+	ComposeMapping    *composeMappingDisk   `json:"composeMapping,omitempty"`
+	GrantExtension    string                `json:"grantExtension,omitempty"`
+	GrantScope        string                `json:"grantScope,omitempty"`
+	ComposeActivation *composeActivationPin `json:"composeActivation,omitempty"`
 }
 
 func (d *frontendPairRenewalDisk) UnmarshalJSON(raw []byte) error {
 	type plain frontendPairRenewalDisk
 	keys := []string{"binding", "revision", "enabled"}
-	fields, err := wolExactObject(raw, append([]string{"handoffRevoked", "composeMapping", "grantExtension", "grantScope"}, keys...), keys)
+	fields, err := wolExactObject(raw, append([]string{"handoffRevoked", "composeMapping", "grantExtension", "grantScope", "composeActivation"}, keys...), keys)
 	if err != nil || json.Unmarshal(raw, (*plain)(d)) != nil ||
 		!frontendHex(d.Binding, 32) || d.Revision == 0 || d.Revision > pairRenewalMaxRevision {
 		return fail("frontend_acme_control_invalid")
+	}
+	if pin, found := fields["composeActivation"]; found {
+		pinKeys := []string{"device", "inode"}
+		if _, err := wolExactObject(pin, pinKeys, pinKeys); err != nil || d.ComposeActivation == nil || d.ComposeActivation.Inode == 0 {
+			return fail("frontend_acme_control_invalid")
+		}
 	}
 	if _, found := fields["grantScope"]; found && (!frontendHex(d.GrantScope, 32) || d.GrantExtension == "") {
 		return fail("frontend_acme_control_invalid")
@@ -167,9 +179,25 @@ func (n *nativeSharedTLS) publishPairMapping(ctx context.Context, previous strin
 	}
 }
 
-func (n *nativeSharedTLS) updatePairWorkerLocked() {
+// A managed Compose activation belongs to the private application-data
+// directory in which it was explicitly enabled, not to its backup bytes.
+func (n *nativeSharedTLS) pairActivationAllowed(row *frontendPairRenewalDisk) bool {
+	if n.control == nil || row == nil || row.Binding != n.control.binding || !row.Enabled {
+		return false
+	}
+	if n.composeActivationRoot == "" {
+		return true
+	}
+	if row.ComposeActivation == nil {
+		return false
+	}
+	pin, err := readComposeActivationPin(n.composeActivationRoot)
+	return err == nil && pin == *row.ComposeActivation
+}
+
+func (n *nativeSharedTLS) updatePairWorkerLocked(row *frontendPairRenewalDisk) {
 	c := n.control
-	if c == nil || c.uncertain || c.done != nil || n.ctx.Err() != nil || (!n.paired.orderAllowedAt(time.Now()) && (n.pairHandoff == nil || !n.pairHandoff.catchUp)) || (n.paired.finished && n.sites[n.pairApex].config.Mapping == "" && n.pairHandoff == nil) {
+	if !n.pairActivationAllowed(row) || c.uncertain || c.done != nil || n.ctx.Err() != nil || (!n.paired.orderAllowedAt(time.Now()) && (n.pairHandoff == nil || !n.pairHandoff.catchUp)) || (n.paired.finished && n.sites[n.pairApex].config.Mapping == "" && n.pairHandoff == nil) {
 		return
 	}
 	ctx, stop := context.WithCancel(n.ctx)
@@ -279,7 +307,7 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 	}
 	if row != nil {
 		s.Revision = row.Revision
-		s.Enabled = row.Binding == c.binding && row.Enabled
+		s.Enabled = n.pairActivationAllowed(row)
 	}
 	leaf := n.sites[n.pairApex].tls
 	leaf.mu.RLock()
@@ -379,6 +407,17 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 	if revoke && revoked || !revoke && current.Enabled == enable {
 		return current, nil
 	}
+	var activation *composeActivationPin
+	if enable && !revoke && n.composeActivationRoot != "" {
+		pin, err := readComposeActivationPin(n.composeActivationRoot)
+		if err != nil {
+			return nil, fail("config_conflict")
+		}
+		activation = &pin
+	} else if revoke && current.Enabled && n.composeActivationRoot != "" {
+		// A remote revocation keeps the same local approval, not a new one.
+		activation = g.state.FrontendPairRenewal.ComposeActivation
+	}
 	if revoke {
 		n.control.revokeRemote()
 		enable, revoked = current.Enabled, true
@@ -391,7 +430,7 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 	// One certificate group can cover both sites while the TLS settings
 	// remain at schema 4. This new decision must be restart-readable.
 	next.Schema = max(next.Schema, 5)
-	next.FrontendPairRenewal = &frontendPairRenewalDisk{Binding: d.Binding, Revision: *d.Revision + 1, Enabled: enable, HandoffRevoked: revoked}
+	next.FrontendPairRenewal = &frontendPairRenewalDisk{Binding: d.Binding, Revision: *d.Revision + 1, Enabled: enable, HandoffRevoked: revoked, ComposeActivation: activation}
 	if row := g.state.FrontendPairRenewal; n.privateIssuer != nil && row != nil && row.ComposeMapping != nil && row.ComposeMapping.Enrollment == hex.EncodeToString(n.digest[:]) {
 		next.FrontendPairRenewal.ComposeMapping = row.ComposeMapping
 	}
@@ -407,7 +446,7 @@ func (g *Gateway) SetFrontendPairRenewal(p Principal, d FrontendPairRenewalComma
 	g.state.Schema = next.Schema
 	g.state.FrontendPairRenewal = next.FrontendPairRenewal
 	if enable && !revoke {
-		n.updatePairWorkerLocked()
+		n.updatePairWorkerLocked(next.FrontendPairRenewal)
 	}
 	return g.pairRenewalStatusLocked(), nil
 }

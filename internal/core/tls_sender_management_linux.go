@@ -127,7 +127,7 @@ func (g *Gateway) configureManagedTLSSenderLocked(data string) {
 	if d := g.state.FrontendPairRenewal; d != nil && d.Binding == n.control.binding {
 		n.control.revoked.Store(d.HandoffRevoked)
 		if d.Enabled {
-			n.updatePairWorkerLocked()
+			n.updatePairWorkerLocked(d)
 		}
 	}
 }

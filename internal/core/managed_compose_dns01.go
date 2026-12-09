@@ -473,7 +473,7 @@ func (g *Gateway) loadComposePairLocked(c *composePairManager, id string) (err e
 	ctx, cancel := context.WithCancel(c.ctx)
 	n := &nativeSharedTLS{ctx: ctx, cancel: cancel, listen: d.Listen, path: path, digest: sha256.Sum256(raw),
 		pairApex: d.Apex, pairChild: d.Child, rules: rules, certs: map[string]bool{r.Certificate: true}, revision: r.Revision,
-		privateIssuer: &privateDNS01RenewalScope{network, g.managementNetwork}, sites: map[string]*nativeSharedSite{}}
+		privateIssuer: &privateDNS01RenewalScope{network, g.managementNetwork}, composeActivationRoot: filepath.Dir(c.dir), sites: map[string]*nativeSharedSite{}}
 	defer func() {
 		if err != nil {
 			n.close()
@@ -502,9 +502,7 @@ func (g *Gateway) loadComposePairLocked(c *composePairManager, id string) (err e
 	}
 	g.loadComposePairMappingLocked(n)
 	g.configureManagedTLSSenderLocked(filepath.Dir(c.dir))
-	if selected := g.state.FrontendPairRenewal; selected != nil && selected.Binding == n.control.binding && selected.Enabled {
-		n.updatePairWorkerLocked()
-	}
+	n.updatePairWorkerLocked(g.state.FrontendPairRenewal)
 	return nil
 }
 

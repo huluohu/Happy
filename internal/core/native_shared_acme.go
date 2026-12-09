@@ -38,23 +38,24 @@ type nativeSharedSite struct {
 	renew  *NativeAutoACMERenewal
 }
 type nativeSharedTLS struct {
-	listen, path        string
-	digest              [32]byte
-	ctx                 context.Context
-	cancel              context.CancelFunc
-	sites               map[string]*nativeSharedSite
-	workers             sync.WaitGroup
-	rules               map[string][32]byte
-	certs               map[string]bool
-	revision            uint64
-	paired              *OwnedDNS01Renewal
-	pairRoot            *os.Root
-	pairApex, pairChild string
-	pairTLS             *tls.Config
-	pairMappingInfo     os.FileInfo
-	pairHandoff         *enrolledRenewalHandoff
-	control             *frontendRenewalControl
-	privateIssuer       *privateDNS01RenewalScope
+	listen, path          string
+	digest                [32]byte
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	sites                 map[string]*nativeSharedSite
+	workers               sync.WaitGroup
+	rules                 map[string][32]byte
+	certs                 map[string]bool
+	revision              uint64
+	paired                *OwnedDNS01Renewal
+	pairRoot              *os.Root
+	pairApex, pairChild   string
+	pairTLS               *tls.Config
+	pairMappingInfo       os.FileInfo
+	pairHandoff           *enrolledRenewalHandoff
+	control               *frontendRenewalControl
+	privateIssuer         *privateDNS01RenewalScope
+	composeActivationRoot string
 }
 
 func readNativeSharedTLS(path string) (string, []nativeSharedACMESite, [32]byte, error) {
@@ -391,7 +392,7 @@ func (g *Gateway) ConfigureNativeFrontendACME(parent context.Context, path strin
 		if d := g.state.FrontendPairRenewal; d != nil && d.Binding == n.control.binding {
 			n.control.revoked.Store(d.HandoffRevoked)
 			if d.Enabled {
-				n.updatePairWorkerLocked()
+				n.updatePairWorkerLocked(d)
 			}
 		}
 	} else {
