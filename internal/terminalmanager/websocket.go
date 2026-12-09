@@ -11,6 +11,8 @@ import (
 
 const Protocol = "happy-terminal.v1"
 
+const terminalHeartbeat = "happy-terminal-idle"
+
 // Bridge is a bounded transport, not account authorization. The management
 // handler must authorize its formal session before calling, then consume a
 // one-use original-owner ticket atomically in attach. Ticket is the first TLS
@@ -18,6 +20,10 @@ const Protocol = "happy-terminal.v1"
 // Binary frames:2+64lowercasehex ticket;0+input bytes;1+two uint16 dimensions.
 // Output frames:0+raw PTY bytes. The UI must use a terminal renderer, never HTML.
 func Bridge(w http.ResponseWriter, r *http.Request, origin string, attach func(context.Context, string) (*Session, error)) {
+	bridge(w, r, origin, attach, 60*time.Second, 20*time.Second)
+}
+
+func bridge(w http.ResponseWriter, r *http.Request, origin string, attach func(context.Context, string) (*Session, error), readTimeout, heartbeatInterval time.Duration) {
 	u, e := managementorigin.Parse(origin)
 	protocols := websocket.Subprotocols(r)
 	if e != nil || r.TLS == nil || r.Host != u.Host || r.Method != "GET" || r.URL.RawQuery != "" || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != origin || len(protocols) != 1 || protocols[0] != Protocol || attach == nil {
@@ -75,9 +81,39 @@ func Bridge(w http.ResponseWriter, r *http.Request, origin string, attach func(c
 			}
 		}
 	}()
-	defer func() { cancel(); session.Close() }()
+	// WebSocket control frames keep an otherwise idle browser responsive;
+	// they never count as input or extend the approved process lifetime.
+	// Gorilla permits WriteControl alongside the PTY's single data writer.
+	conn.SetPongHandler(func(data string) error {
+		if data != terminalHeartbeat {
+			return nil
+		}
+		return conn.SetReadDeadline(time.Now().Add(readTimeout))
+	})
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		t := time.NewTicker(heartbeatInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if e := conn.WriteControl(websocket.PingMessage, []byte(terminalHeartbeat), time.Now().Add(5*time.Second)); e != nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		cancel()
+		session.Close()
+		<-heartbeatDone
+	}()
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
 		kind, raw, e = conn.ReadMessage()
 		if e != nil {
 			return
