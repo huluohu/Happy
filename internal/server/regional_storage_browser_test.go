@@ -294,6 +294,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	var exportFail atomic.Bool
 	var baiduFail, baiduRevokeManual, baiduSelectedDownloadChanged atomic.Bool
 	var baiduSelectedDownloadBodies atomic.Int32
+	var baiduSelectionDisappears atomic.Bool
+	var baiduSelectionDisappearingBodies atomic.Int32
 	const changedDownloadName, changedDownloadData = "provider-renamed.txt", "changed bytes after the reviewed directory listing"
 	var baiduManualBodies atomic.Int32
 	var baiduBrowseRevoked atomic.Bool
@@ -728,6 +730,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if q.Get("dir") != "/approved" {
 					t.Error("Baidu directory escaped")
 					w.WriteHeader(403)
+					return
+				}
+				if baiduSelectionDisappears.Load() && baiduSelectionDisappearingBodies.Load() > 0 {
+					io.WriteString(w, `{"errno":0,"list":[]}`)
 					return
 				}
 				if baiduBrowseRevoked.Load() {
@@ -1209,6 +1215,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					baiduSelectedDownloadBodies.Add(1)
 					io.WriteString(w, changedDownloadData)
 					return
+				}
+				if baiduSelectionDisappears.Load() {
+					baiduSelectionDisappearingBodies.Add(1)
 				}
 				io.WriteString(w, bBytes)
 			}
@@ -1725,6 +1734,32 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			wait("original Baidu selection", func() bool {
 				return js(`document.querySelector("#provider-baidu>ul")?.textContent.includes("baidu.txt")`) == true
 			})
+			// Keep the ID-based metadata and body identical; the exact
+			// authorized directory listing stops showing the row after transfer.
+			baiduSelectionDisappears.Store(true)
+			js(`(()=>{const fetch0=window.fetch;window.fetch=async(url,...args)=>{
+				const res=await fetch0(url,...args);
+				if(url==="/api/cloud-storage/baidu/download"){
+					window.fetch=fetch0;
+					window.ownedBaiduPostcheck=[res.status,res.headers.get("Content-Disposition")||"",res.headers.get("X-Happy-SHA256")||""].join(":");
+				}
+				return res;
+			};})()`)
+			click("下载")
+			moved := filepath.Join(download, p.file)
+			staleFeedback := func() bool {
+				return js(`document.querySelector("#feedback")?.textContent.includes("请重新浏览目录")`) == true
+			}
+			wait("Baidu rechecks directory after receiving the body", func() bool {
+				_, saved := os.Stat(moved)
+				return !os.IsNotExist(saved) || staleFeedback()
+			})
+			if _, err := os.Stat(moved); !os.IsNotExist(err) || !staleFeedback() || baiduSelectionDisappearingBodies.Load() != 1 || js(`window.ownedBaiduPostcheck`) != "409::" {
+				t.Fatal("directory no longer confirms the chosen row: browser must not save the fetched body")
+			}
+			baiduSelectionDisappears.Store(false)
+			js(`document.querySelector("#feedback").textContent=""`)
+			t.Log("Baidu real Chromium: one exact body withheld after its row disappeared from the approved directory")
 			baiduSelectedDownloadChanged.Store(true)
 			click("下载")
 			wait("stale Baidu download refused or unexpected bytes fetched", func() bool {

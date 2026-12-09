@@ -11,24 +11,30 @@ func (c *BrowserConnection) DownloadBaiduSelection(ctx context.Context, owner st
 		return Download{}, ErrInvalid
 	}
 	err = c.run(ctx, owner, func(ctx context.Context, reader BinaryReader) error {
-		current, err := reader.List(ctx)
-		if err != nil {
-			return err
-		}
-		if current.Coverage != AuthorizedSubset {
-			return ErrIncomplete
-		}
-		found := false
-		for _, row := range current.Entries {
-			if row.ID == selected.ID {
-				if found || row != selected {
-					return ErrScope
-				}
-				found = true
+		verifyRow := func() error {
+			current, err := reader.List(ctx)
+			if err != nil {
+				return err
 			}
+			if current.Coverage != AuthorizedSubset {
+				return ErrIncomplete
+			}
+			found := false
+			for _, row := range current.Entries {
+				if row.ID == selected.ID {
+					if found || row != selected {
+						return ErrScope
+					}
+					found = true
+				}
+			}
+			if !found {
+				return ErrScope
+			}
+			return nil
 		}
-		if !found {
-			return ErrScope
+		if err := verifyRow(); err != nil {
+			return err
 		}
 		out, err = reader.Download(ctx, selected.ID)
 		if err != nil {
@@ -37,7 +43,9 @@ func (c *BrowserConnection) DownloadBaiduSelection(ctx context.Context, owner st
 		if out.Entry != selected {
 			return ErrIncomplete
 		}
-		return nil
+		// Per-ID metadata and the authorized directory listing are distinct
+		// views. Do not release the body when the latter no longer confirms it.
+		return verifyRow()
 	})
 	if err != nil {
 		clear(out.Data)
