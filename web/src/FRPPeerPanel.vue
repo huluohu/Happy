@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import type { Locale } from "./preferences";
+import FRPNativeStatusPanel from "./FRPNativeStatusPanel.vue";
 import { frpPeerCopy } from "./frp-peer-locales";
 import { messages } from "./locales";
 import {
@@ -86,4 +87,5 @@ onUnmounted(reset);
       </div>
     </dl>
   </section>
+  <FRPNativeStatusPanel :owner="owner" :session="session" :locale="locale" />
 </template>

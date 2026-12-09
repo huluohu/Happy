@@ -1,7 +1,7 @@
 import { managementHeaders } from "./api.ts";
 import { parseFileJSON } from "./file-browser-model.ts";
 
-const route = "frp-peer/status";
+type FRPStatusRoute = "frp-peer/status" | "frp-local/status";
 export const frpRoles = ["relay", "connector", "visitor"] as const;
 export const frpStates = [
   "unknown",
@@ -51,11 +51,77 @@ export function decodeFRPPeerStatus(value: unknown): FRPPeerStatus {
   };
 }
 
+export type FRPNativeStatus =
+  | { enabled: false }
+  | {
+      enabled: true;
+      running: boolean;
+      mode: "tcp" | "udp" | "stcp" | "sudp";
+      localRelay: string;
+    };
+
+export function decodeFRPNativeStatus(value: unknown): FRPNativeStatus {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw unavailable();
+  const obj = value as Record<string, unknown>;
+  if (!Object.hasOwn(obj, "enabled") || !Object.hasOwn(obj, "running"))
+    throw unavailable();
+  if (
+    Object.keys(obj).length === 2 &&
+    obj.enabled === false &&
+    obj.running === false
+  )
+    return { enabled: false };
+  if (
+    Object.keys(obj).length !== 4 ||
+    obj.enabled !== true ||
+    typeof obj.running !== "boolean" ||
+    !Object.hasOwn(obj, "mode") ||
+    !Object.hasOwn(obj, "localRelay") ||
+    (obj.mode !== "tcp" &&
+      obj.mode !== "udp" &&
+      obj.mode !== "stcp" &&
+      obj.mode !== "sudp") ||
+    typeof obj.localRelay !== "string"
+  )
+    throw unavailable();
+  const port = /^127\.0\.0\.1:([1-9][0-9]{3,4})$/.exec(obj.localRelay)?.[1];
+  if (port === undefined || Number(port) < 1024 || Number(port) > 65535)
+    throw unavailable();
+  return {
+    enabled: true,
+    running: obj.running,
+    mode: obj.mode,
+    localRelay: obj.localRelay,
+  };
+}
+
 export async function readFRPPeerStatus(
   owner: string,
   session: string,
   lifetime: AbortSignal,
 ): Promise<FRPPeerStatus> {
+  return decodeFRPPeerStatus(
+    await readFRPStatus("frp-peer/status", owner, session, lifetime),
+  );
+}
+
+export async function readFRPNativeStatus(
+  owner: string,
+  session: string,
+  lifetime: AbortSignal,
+): Promise<FRPNativeStatus> {
+  return decodeFRPNativeStatus(
+    await readFRPStatus("frp-local/status", owner, session, lifetime),
+  );
+}
+
+async function readFRPStatus(
+  route: FRPStatusRoute,
+  owner: string,
+  session: string,
+  lifetime: AbortSignal,
+): Promise<unknown> {
   const headers = managementHeaders(route);
   const stamp = /^[a-f0-9]{64}$/;
   if (
@@ -107,11 +173,9 @@ export async function readFRPPeerStatus(
       reader.releaseLock();
     }
     if (size !== bytes) throw unavailable();
-    return decodeFRPPeerStatus(
-      parseFileJSON(
-        new TextDecoder("utf-8", { fatal: true }).decode(data),
-        256,
-      ),
+    return parseFileJSON(
+      new TextDecoder("utf-8", { fatal: true }).decode(data),
+      256,
     );
   } finally {
     end.abort();
