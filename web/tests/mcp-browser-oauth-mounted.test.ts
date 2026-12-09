@@ -84,11 +84,24 @@ test("owner can retire a missing browser OAuth review using only an authoritativ
   fault = "";
   await click("start");
   await click("status");
+  const oldFinish = element("finish")!;
   await click("finish");
   assert.ok(element("status"), "lost finish must remain uncertain");
+  await click("status");
+  assert.ok(!element("finish"), "ready is not a save receipt");
+  assert.ok(element("status"), "the original outcome is still checkable");
+  oldFinish.props.onClick();
+  await flush();
+  assert.equal(seen.filter((action) => action === "finish").length, 1);
   fault = "mcp_external_review_required";
   await click("status");
   assert.ok(element("preview"));
   assert.equal(element("finish"), undefined);
-  assert.deepEqual(seen.slice(5), ["start", "status", "finish", "status"]);
+  assert.deepEqual(seen.slice(5), [
+    "start",
+    "status",
+    "finish",
+    "status",
+    "status",
+  ]);
 });

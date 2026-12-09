@@ -40,9 +40,11 @@ const status = ref<
 const link = ref("");
 const busy = ref(false);
 let pending: AbortController | null = null;
+let finishSubmitted = false;
 function reset() {
   pending?.abort();
   pending = null;
+  finishSubmitted = false;
   busy.value = false;
   review.value = null;
   status.value = "idle";
@@ -123,20 +125,31 @@ function check() {
   void run(
     (s) => checkMCPBrowserOAuth(props.identity, s),
     (value) => {
-      status.value = value;
-      if (value !== "waiting") link.value = "";
+      // Provider consent being ready does not establish whether the owner’s
+      // previous save took effect. Keep its outcome unknown and never replay it.
+      status.value = finishSubmitted ? "uncertain" : value;
+      if (status.value !== "waiting") link.value = "";
     },
     true,
   );
 }
 function done(action: "finish" | "cancel") {
   const r = review.value;
-  if (!r || (action === "finish" && status.value !== "ready")) return;
+  if (
+    !r ||
+    (action === "finish" && (status.value !== "ready" || finishSubmitted))
+  )
+    return;
   void run(
-    (s) => endMCPBrowserOAuth(action, r, props.identity, s),
+    (s) => {
+      if (action === "finish") finishSubmitted = true;
+      return endMCPBrowserOAuth(action, r, props.identity, s);
+    },
     () => {
+      const saveOutcomeUnknown = action === "cancel" && finishSubmitted;
       reset();
       if (action === "finish") emit("connected");
+      else if (saveOutcomeUnknown) status.value = "review-missing";
     },
   );
 }
