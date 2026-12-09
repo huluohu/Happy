@@ -23,6 +23,7 @@ type UDPMonitorResult struct {
 	Samples        []UDPMonitorSample `json:"samples"`
 	Observed       int                `json:"observed"`
 	TimedOut       int                `json:"timedOut"`
+	Unavailable    int                `json:"unavailable,omitempty"`
 	MappingChanges int                `json:"mappingChanges"`
 }
 
@@ -72,11 +73,16 @@ func MonitorUDPFrom(ctx context.Context, scope, server, source string, count int
 		}
 		sample := UDPMonitorSample{Sample: i, ElapsedMS: time.Since(start).Milliseconds()}
 		if err != nil {
-			if err.Error() != "stun_timeout" {
+			switch {
+			case err == errUDPReadRefused:
+				out.Unavailable++
+				sample.Status = "unavailable"
+			case err.Error() == "stun_timeout":
+				out.TimedOut++
+				sample.Status = "timeout"
+			default:
 				return UDPMonitorResult{}, err
 			}
-			out.TimedOut++
-			sample.Status = "timeout"
 		} else {
 			out.Observed++
 			sample.Status = "observed"

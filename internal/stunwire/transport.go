@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"syscall"
 	"time"
 )
 
@@ -20,6 +21,10 @@ type Observation struct {
 	ElapsedMS   int64
 }
 type SendGuard func(func() error) error
+
+// Keep the existing public diagnostic, with an internal distinction for
+// periodic sampling. A rejected datagram does not invalidate the UDP socket.
+var errUDPReadRefused = errors.New("stun_unavailable")
 
 func Endpoint(server string) (netip.AddrPort, error) {
 	a, e := netip.ParseAddrPort(server)
@@ -160,6 +165,9 @@ func exchangeUDP(ctx context.Context, c *net.UDPConn, attempts int, guard SendGu
 					nextSend = time.Now().Add(rto)
 				}
 				continue
+			}
+			if errors.Is(e, syscall.ECONNREFUSED) {
+				return Observation{}, errUDPReadRefused
 			}
 			return Observation{}, problem("stun_unavailable")
 		}
