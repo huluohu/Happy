@@ -119,6 +119,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	var verifyPages atomic.Int32
 	const presetFile = "after-restart.txt"
 	const presetBytes = "independent bytes added after isolated archive"
+	const presetOutFile = "local-after-restart.txt"
+	const presetOutBytes = "new independent local content after verified cold reopen"
+	var presetOutSent, presetOutStored string // guarded by stateMu
 	baiduPair := os.Getenv("HAPPY_TEST_BAIDU_PAIR") == "1" || baiduTimedPair
 	var pairNewRemote atomic.Bool
 	const pairLater = "independent file added after the first timed round"
@@ -597,18 +600,37 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					path := r.PostForm.Get("path")
 					plain := "/approved/" + fillNewName
 					unknown := "/approved/" + fillUnknownName
-					sum := fmt.Sprintf(`["%x"]`, md5.Sum([]byte(fillNewPayload)))
-					if (path != plain && path != unknown) || r.PostForm.Get("rtype") != "0" ||
-						r.PostForm.Get("size") != strconv.Itoa(len(fillNewPayload)) || r.PostForm.Get("block_list") != sum {
+					coldOut := baiduPreset && presetNew.Load() && path == "/approved/"+presetOutFile
+					payload := fillNewPayload
+					if coldOut {
+						payload = presetOutBytes
+					}
+					sum := fmt.Sprintf(`["%x"]`, md5.Sum([]byte(payload)))
+					if (path != plain && path != unknown && !coldOut) || r.PostForm.Get("rtype") != "0" ||
+						r.PostForm.Get("size") != strconv.Itoa(len(payload)) || r.PostForm.Get("block_list") != sum {
 						t.Error("Baidu fill attempted conflicted/unknown scope or wrong bytes")
 						w.WriteHeader(400)
 						return
 					}
 					stateMu.Lock()
 					defer stateMu.Unlock()
-					if (path == plain && fillStored != "") || (path == unknown && fillLost != "") {
+					if (path == plain && fillStored != "") || (path == unknown && fillLost != "") || (coldOut && presetOutStored != "") {
 						t.Error("Baidu fill repeated a write")
 						w.WriteHeader(409)
+						return
+					}
+					if coldOut {
+						if q.Get("method") == "precreate" {
+							fmt.Fprint(w, `{"errno":0,"return_type":1,"uploadid":"owned-fill","block_list":[0]}`)
+							return
+						}
+						if r.PostForm.Get("uploadid") != "owned-fill" || presetOutSent != presetOutBytes {
+							t.Error("cold Baidu create without exact part")
+							w.WriteHeader(400)
+							return
+						}
+						presetOutStored = presetOutSent
+						fmt.Fprintf(w, `{"errno":0,"fs_id":75,"path":%q,"size":%d,"isdir":0}`, path, len(presetOutStored))
 						return
 					}
 					if q.Get("method") == "precreate" {
@@ -763,6 +785,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				if baiduFill {
 					stateMu.Lock()
+					if presetOutStored != "" {
+						entry += fmt.Sprintf(`,{"fs_id":75,"path":"/approved/%s","server_filename":%q,"isdir":0,"size":%d}`, presetOutFile, presetOutFile, len(presetOutStored))
+					}
 					if fillStored != "" {
 						entry += fmt.Sprintf(`,{"fs_id":61,"path":"/approved/%s","server_filename":%q,"isdir":0,"size":%d}`, fillNewName, fillNewName, len(fillStored))
 					}
@@ -770,6 +795,17 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				fmt.Fprintf(w, `{"errno":0,"list":[%s]}`, entry)
 			case "/rest/2.0/xpan/multimedia":
+				if baiduPreset && q.Get("fsids") == "[75]" {
+					stateMu.Lock()
+					data := presetOutStored
+					stateMu.Unlock()
+					if data == "" {
+						w.WriteHeader(404)
+						return
+					}
+					fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":75,"path":"/approved/%s","filename":%q,"isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/preset-upload"}]}`, presetOutFile, presetOutFile, len(data), md5.Sum([]byte(data)))
+					return
+				}
 				if baiduPreset && presetNew.Load() && q.Get("fsids") == "[74]" {
 					fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":74,"path":"/approved/%s","filename":%q,"isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/preset-new"}]}`, presetFile, presetFile, len(presetBytes), md5.Sum([]byte(presetBytes)))
 					return
@@ -983,6 +1019,13 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			w.Header().Set("Dropbox-API-Result", strings.Replace(dMeta, `".tag":"file",`, "", 1))
 			io.WriteString(w, dBytes)
 		case "d.pcs.baidu.com":
+			if baiduPreset && r.URL.Path == "/file/preset-upload" && isBaiduToken(q.Get("access_token")) {
+				stateMu.Lock()
+				data := presetOutStored
+				stateMu.Unlock()
+				io.WriteString(w, data)
+				return
+			}
 			if baiduPreset && presetNew.Load() && r.URL.Path == "/file/preset-new" && isBaiduToken(q.Get("access_token")) {
 				io.WriteString(w, presetBytes)
 				return
@@ -1002,7 +1045,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			if baiduFill && r.URL.Path == "/rest/2.0/pcs/superfile2" && q.Get("uploadid") == "owned-fill" {
 				baiduFillWrites.Add(1)
 				path := q.Get("path")
-				if (path != "/approved/"+fillNewName && path != "/approved/"+fillUnknownName) ||
+				coldOut := baiduPreset && presetNew.Load() && path == "/approved/"+presetOutFile
+				if (path != "/approved/"+fillNewName && path != "/approved/"+fillUnknownName && !coldOut) ||
 					r.Method != "POST" || !isBaiduToken(q.Get("access_token")) || q.Get("method") != "upload" || q.Get("partseq") != "0" {
 					t.Error("Baidu fill part outside approved scope")
 					w.WriteHeader(400)
@@ -1016,13 +1060,21 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				data, e := io.ReadAll(f)
 				f.Close()
-				if e != nil || string(data) != fillNewPayload {
+				payload := fillNewPayload
+				if coldOut {
+					payload = presetOutBytes
+				}
+				if e != nil || string(data) != payload {
 					t.Error("Baidu fill part mismatch")
 					w.WriteHeader(400)
 					return
 				}
 				stateMu.Lock()
-				fillSent = string(data)
+				if coldOut {
+					presetOutSent = string(data)
+				} else {
+					fillSent = string(data)
+				}
 				stateMu.Unlock()
 				fmt.Fprintf(w, `{"errno":0,"md5":"%x"}`, md5.Sum(data))
 				return
@@ -3542,7 +3594,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		if official115 {
 			coldOfficial115 = configureOwnedOfficial115(t, fresh)
 		}
-		if ref115Write || alipanWrite {
+		if ref115Write || alipanWrite || baiduPreset {
 			fresh.storageScheduleInterval = 4 * time.Second
 		}
 		if quarkEnabled && os.Getenv("HAPPY_TEST_QUARK_TIMED_PAIR") == "1" {
@@ -4681,6 +4733,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				wait("preset ready to use after new consent", func() bool { return js(`!!document.querySelector("[data-baidu-preset-use]")`) == true })
 				const zone = `#provider-baidu [data-schedule-direction=pair]`
+				added := js(`(async()=>{const parent=` + strconv.Quote(baiduPairTarget) + `;const name=` + strconv.Quote(presetOutFile) + `;const data=` + strconv.Quote(presetOutBytes) + `;const {session}=await(await fetch("/api/account/me")).json();const headers={"X-Happy-Session":session.stamp};const f=await(await fetch("/api/files/folders?parent="+parent,{headers})).json();const token=btoa(JSON.stringify({parent,name,parentRevision:f.current.revision,version:f.version,generation:f.generation})).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");return (await fetch("/api/files/folders/upload",{method:"POST",headers:{...headers,"Content-Type":"application/octet-stream","X-Happy-Folder-Upload":token},body:data})).status})()`)
+				if added != float64(201) {
+					t.Fatal("could not save new local file in restored pair", added)
+				}
 				presetNew.Store(true)
 				before := calls.Load()
 				click("使用已保存配对")
@@ -4697,13 +4753,21 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				presetWrong.Store(false)
 				click("启动定时双向补齐")
-				wait("exactly one new local import", func() bool {
-					return js(`(()=>{const r=document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`);return r?.dataset.state==="complete"&&+r.dataset.imported===1&&+r.dataset.uploaded===0})()`) == true
+				wait("exactly one fresh upload and one fresh import", func() bool {
+					return js(`(()=>{const r=document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`);return r?.dataset.state==="complete"&&+r.dataset.imported===1&&+r.dataset.uploaded===1})()`) == true
+				})
+				wait("next cold pair round does not repeat mutations", func() bool {
+					return js(`(()=>{const r=document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`);return r?.dataset.state==="complete"&&+r.dataset.rounds>=2&&+r.dataset.imported===0&&+r.dataset.uploaded===0})()`) == true
 				})
 				click("停止定时双向补齐")
 				restored, _ := js(ownedBaiduScheduleSnapshotJS(baiduPairTarget)).(map[string]any)
-				if restored[presetFile] != presetBytes || restored["baidu.txt"] != "kept local namesake" || baiduFillWrites.Load() != 4 {
-					t.Fatal("saved pair resumed outside scope or replayed upload", restored)
+				stateMu.Lock()
+				freshRemote, originalRemote, unknownRemote := presetOutStored, fillStored, fillLost
+				stateMu.Unlock()
+				if restored[presetFile] != presetBytes || restored[presetOutFile] != presetOutBytes ||
+					restored["baidu.txt"] != "kept local namesake" || freshRemote != presetOutBytes ||
+					originalRemote != fillNewPayload || unknownRemote != fillNewPayload || baiduFillWrites.Load() != 7 {
+					t.Fatal("saved pair lost bytes, changed a namesake or repeated provider mutation", restored, baiduFillWrites.Load())
 				}
 				idleCalls := calls.Load()
 				click("移除已保存配对")
@@ -4712,7 +4776,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					t.Fatal("forget caused provider I/O")
 				}
 				click("断开连接")
-				t.Log("Baidu preset exact Chromium: independent cold archive kept paused pair; wrong account same path refused; correct fresh approval + confirmation imported only new exact file; no old writes, and forgetting generated no provider calls")
+				t.Log("Baidu preset exact Chromium: independent cold archive kept paused pair; wrong account same path refused; correct fresh approval and confirmation moved one fresh exact file in each direction; namesake unchanged, next round made no mutations, old attempts not replayed, forgetting generated no provider calls")
 			}
 		}
 		if baiduPair && !baiduTimedPair {
