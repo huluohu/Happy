@@ -418,3 +418,30 @@ export const mcpResourceChangedCopy: Record<Locale, string> = {
   fr: "La ressource choisie n’a pas pu être vérifiée à nouveau. Aucun contenu n’a été lu. Relistez les ressources et confirmez à nouveau.",
   eo: "La elektita rimedo ne povis esti rekontrolita. Neniu enhavo estis legita. Listigu la rimedojn kaj konfirmu denove.",
 };
+
+export const mcpUnconfirmedReviewCopy: Record<
+  Locale,
+  readonly [string, string]
+> = {
+  "zh-Hans": [
+    "已查看本机连接。连接状态不能确认上一次操作的结果。请勿重复提交。",
+    "确认结果仍未知",
+  ],
+  "zh-Hant": [
+    "已查看本機連線。連線狀態無法確認上一次操作的結果。請勿重複送出。",
+    "確認結果仍未知",
+  ],
+  "lzh-Hant": ["本機之聯已察，不足證前事之果。勿再送。", "知其果未明"],
+  en: [
+    "The local connection status does not verify the previous operation. Its outcome is still unconfirmed. Do not repeat it.",
+    "Acknowledge that the outcome is unknown",
+  ],
+  fr: [
+    "L’état de la connexion locale ne confirme pas le résultat de l’opération précédente. Ne la répétez pas.",
+    "Reconnaître que le résultat est inconnu",
+  ],
+  eo: [
+    "La loka konektostato ne konfirmas la rezulton de la antaŭa operacio. Ne ripetu ĝin.",
+    "Agnoski, ke la rezulto estas nekonata",
+  ],
+};

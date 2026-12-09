@@ -1139,3 +1139,110 @@ test("assistant local disconnect stays local and a late receipt clears the prior
     mounted.app.unmount();
   }
 });
+
+test("local status is not a receipt for an unconfirmed external tool execution", async () => {
+  const endpoint = "https://localhost:19433/mcp";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const seen: string[] = [];
+  let failStatus = false;
+  const host = harness(
+    async () => {
+      throw Error("no ambient network");
+    },
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => {
+            seen.push("read");
+            if (failStatus) throw Error("connection_unknown");
+            return { state: "connected", endpoint, tool: "version_info" };
+          },
+          previewExternalMCP: async (action: string) => {
+            seen.push("preview " + action);
+            return {
+              id: "c".repeat(48),
+              action,
+              target: endpoint,
+              tool: "version_info",
+              expires: "2030-01-01T00:00:00Z",
+            };
+          },
+          executeExternalMCP: async () => {
+            seen.push("execute");
+            throw Error("mcp_external_unconfirmed");
+          },
+        },
+      },
+    },
+  );
+  let current = context;
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true,
+    blocked: false,
+    locale: "en",
+    context,
+    current: () => current,
+  });
+  const button = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "external-mcp-" + id);
+  const click = async (id: string) => {
+    const b = button(id);
+    assert.ok(b);
+    await b.props.onClick();
+    await flush();
+  };
+  try {
+    await click("check");
+    await click("call");
+    const approve = host
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          n.props.class === "danger" &&
+          n.text?.includes("Run configured tool"),
+      );
+    assert.ok(approve);
+    await approve.props.onClick();
+    await flush();
+    assert.deepEqual(seen, ["read", "preview call", "execute"]);
+    assert.equal(button("acknowledge-unconfirmed"), undefined);
+
+    failStatus = true;
+    await click("check");
+    assert.equal(button("acknowledge-unconfirmed"), undefined);
+    failStatus = false;
+    await click("check");
+    assert.equal(button("call")?.props.disabled, true);
+    await click("call");
+    assert.deepEqual(seen, ["read", "preview call", "execute", "read", "read"]);
+    assert.ok(
+      host
+        .nodes()
+        .some(
+          (n) =>
+            n.props.role === "alert" &&
+            n.text?.includes("does not verify the previous operation"),
+        ),
+    );
+
+    await click("acknowledge-unconfirmed");
+    assert.equal(button("call")?.props.disabled, false);
+    assert.deepEqual(seen, ["read", "preview call", "execute", "read", "read"]);
+    await click("call");
+    assert.equal(seen.at(-1), "preview call");
+    assert.equal(seen.filter((item) => item === "execute").length, 1);
+    current = { ...context, session: "d".repeat(64) };
+    mounted.props.context = current;
+    await flush();
+    assert.equal(button("acknowledge-unconfirmed"), undefined);
+  } finally {
+    mounted.app.unmount();
+  }
+});

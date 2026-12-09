@@ -6,6 +6,7 @@ import { messages } from "./locales";
 import { davRegistryCopy } from "./dav-registry-locales";
 import {
   mcpExternalCopy,
+  mcpUnconfirmedReviewCopy,
   mcpOwnerActivationCopy,
   mcpAssistantCopy,
   mcpAssistantDisconnectCopy,
@@ -51,6 +52,7 @@ const review = ref<ExternalReview | null>(null);
 const result = ref<ExternalResult | null>(null);
 const busy = ref(false);
 const uncertain = ref(false);
+const checkedAfterUncertainty = ref(false);
 const lastReadUnconfirmed = ref(false);
 const notice = ref("");
 const statusButton = ref<HTMLButtonElement | null>(null);
@@ -61,6 +63,7 @@ function reset() {
   pending = null;
   state.value = review.value = result.value = null;
   busy.value = uncertain.value = lastReadUnconfirmed.value = false;
+  checkedAfterUncertainty.value = false;
   notice.value = "";
 }
 watch(
@@ -233,13 +236,14 @@ function retainExpiredConnection(error: string) {
 async function check() {
   const op = start();
   if (!op) return;
-  // Only a local, non-mutating status read is offered after uncertainty.
+  // Connection status is not a receipt for an earlier external operation.
+  checkedAfterUncertainty.value = false;
   review.value = result.value = null;
   try {
     const r = await readExternalMCP(props.context, op.signal);
     if (live(op)) {
       state.value = r;
-      uncertain.value = false;
+      checkedAfterUncertainty.value = uncertain.value;
     }
   } catch (error) {
     if (live(op)) {
@@ -249,6 +253,17 @@ async function check() {
   } finally {
     finish(op);
   }
+}
+function acknowledgeUnconfirmed() {
+  if (
+    !active.value ||
+    props.blocked ||
+    busy.value ||
+    !uncertain.value ||
+    !checkedAfterUncertainty.value
+  )
+    return;
+  uncertain.value = checkedAfterUncertainty.value = false;
 }
 async function preview(
   action: ExternalAction,
@@ -505,7 +520,20 @@ watch(
     />
     <p v-if="notice && !uncertain" role="alert">{{ label(notice) }}</p>
     <!-- Reading local connection status cannot confirm a provider's result. -->
-    <p v-if="uncertain || lastReadUnconfirmed" role="alert">{{ copy[12] }}</p>
+    <p v-if="uncertain || lastReadUnconfirmed" role="alert">
+      {{
+        checkedAfterUncertainty ? mcpUnconfirmedReviewCopy[locale][0] : copy[12]
+      }}
+    </p>
+    <button
+      v-if="uncertain && checkedAfterUncertainty"
+      type="button"
+      :disabled="busy || blocked"
+      data-testid="external-mcp-acknowledge-unconfirmed"
+      @click="acknowledgeUnconfirmed"
+    >
+      {{ mcpUnconfirmedReviewCopy[locale][1] }}
+    </button>
     <p v-if="resultLabel || stateLabel" role="status">
       {{ resultLabel || stateLabel }}
     </p>
