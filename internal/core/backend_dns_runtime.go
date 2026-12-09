@@ -16,7 +16,7 @@ type BackendDNSDiagnostic struct {
 }
 type backendDNSRuntime struct {
 	view        atomic.Pointer[BackendDNSDiagnostic]
-	mu          sync.Mutex
+	serial      chan struct{}
 	spec        Spec
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -29,7 +29,7 @@ type backendDNSRuntime struct {
 
 func newBackendDNSRuntime(s Spec, failure func()) *backendDNSRuntime {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &backendDNSRuntime{spec: copySpec(s), ctx: ctx, cancel: cancel, done: make(chan struct{}), failure: failure}
+	return &backendDNSRuntime{serial: make(chan struct{}, 1), spec: copySpec(s), ctx: ctx, cancel: cancel, done: make(chan struct{}), failure: failure}
 }
 func (r *backendDNSRuntime) diagnostic() *BackendDNSDiagnostic {
 	d := cloneBackendDNSDiagnostic(r.view.Load())
@@ -49,7 +49,7 @@ func (r *backendDNSRuntime) healthy() bool {
 	return d == nil || d.Code == "backend_dns_pending" || d.Code == "backend_dns_checked" && d.Observation != nil && time.Now().Before(d.Observation.ExpiresAt)
 }
 
-// Called only while owning r.mu; published snapshots are immutable and status
+// Called only while owning the verification gate; published snapshots are immutable and status
 // reads never wait behind UDP I/O (Gateway state reads hold a global lock).
 func (r *backendDNSRuntime) publish(code string) {
 	d := &BackendDNSDiagnostic{Code: code}
@@ -63,8 +63,18 @@ func (r *backendDNSRuntime) ensure(ctx context.Context) error { return r.verify(
 func (r *backendDNSRuntime) verify(ctx context.Context, force bool) error {
 	notify := false
 	err := func() error {
-		r.mu.Lock()
-		defer r.mu.Unlock()
+		// Serialize refreshes, but do not trap a disconnected request behind
+		// another caller's resolver I/O.
+		select {
+		case r.serial <- struct{}{}:
+		default:
+			select {
+			case r.serial <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		defer func() { <-r.serial }()
 		if r.blocked != "" {
 			return fail(r.blocked)
 		}
@@ -135,9 +145,7 @@ func (r *backendDNSRuntime) start() {
 				return
 			}
 			for {
-				r.mu.Lock()
-				delay := time.Until(r.observation.ExpiresAt) / 2
-				r.mu.Unlock()
+				delay := time.Until(r.view.Load().Observation.ExpiresAt) / 2
 				if delay < 10*time.Millisecond {
 					delay = 10 * time.Millisecond
 				}

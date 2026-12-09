@@ -746,9 +746,9 @@ func TestReserveStopDNSProjectionRetainsPins(t *testing.T) {
 	func() {
 		// Only this runtime is paused. Its initial/TTL verification otherwise
 		// shares the real peer's counter with Preview. Preview's health checks
-		// read immutable diagnostics and do not acquire this mutex.
-		guard.mu.Lock()
-		defer guard.mu.Unlock()
+		// read immutable diagnostics and do not enter this verification gate.
+		guard.serial <- struct{}{}
+		defer func() { <-guard.serial }()
 		if e := guard.ctx.Err(); e != nil {
 			t.Fatal("DNS fixture stopped before preview", e)
 		}

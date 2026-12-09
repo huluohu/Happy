@@ -321,3 +321,50 @@ func TestBackendDNSUnknownWritesNeverReplay(t *testing.T) {
 		}
 	}
 }
+
+func TestBackendDNSWaitingRequestHonorsItsDeadline(t *testing.T) {
+	peer := newBackendDNSPeer(t)
+	spec := backendDNSSpec(t, peer)
+	spec.BackendDNS.Addresses = []string{"127.0.0.1"}
+	resolver := newBackendDNSRuntime(spec, nil)
+	defer resolver.close()
+	if err := resolver.ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	peer.change(nil, 2, "timeout")
+	before := peer.queries()
+	refreshCtx, stopRefresh := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = resolver.verify(refreshCtx, true)
+	}()
+	defer func() { stopRefresh(); <-done }()
+	ready := time.Now().Add(500 * time.Millisecond)
+	for peer.queries() == before && time.Now().Before(ready) {
+		time.Sleep(time.Millisecond)
+	}
+	if peer.queries() == before {
+		t.Fatal("owned refresh never entered DNS I/O")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	waiter := make(chan error, 1)
+	go func() { waiter <- resolver.ensure(ctx) }()
+	select {
+	case err := <-waiter:
+		if err != context.DeadlineExceeded {
+			t.Fatalf("waiting request returned %v", err)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("client deadline did not interrupt wait for a separate DNS refresh")
+	}
+	select {
+	case <-done:
+		t.Fatal("cancelling one waiting client stopped the independent refresh")
+	default:
+	}
+	if peer.queries() != before+1 {
+		t.Fatal("waiting client issued a DNS query")
+	}
+}
