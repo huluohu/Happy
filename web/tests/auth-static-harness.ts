@@ -2,7 +2,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { runInNewContext } from "node:vm";
+import { Script } from "node:vm";
 import { compileScript, parse } from "@vue/compiler-sfc";
 import { createRenderer, reactive, nextTick, h, ref, markRaw } from "vue";
 import ts from "typescript";
@@ -35,6 +35,66 @@ export type N = {
   contains: (node: N) => boolean;
   querySelector: () => null;
 };
+// Cache only unbound compiled code. The caller still creates a new context
+// and exports object for each fixture, including distinct injected globals.
+const cachedComponentLimit = 12;
+const cachedComponentTextLimit = 4_000_000;
+const compiledComponents: {
+  file: string;
+  source: string;
+  script: Script;
+  weight: number;
+}[] = [];
+let cachedComponentText = 0;
+
+export function compileStaticComponent(
+  file: string,
+  source: string,
+  expose?: readonly string[],
+): Script {
+  if (file === "App.vue" && expose?.length) {
+    // Inject before parsing: Vue caches descriptors by source string.
+    // Observe complete real setup owners without replacing their behavior.
+    for (const name of expose) assert.match(name, /^[A-Za-z_$][\w$]*$/);
+    source = source.replace(
+      "</script>",
+      `\ndefineExpose({ testState: { ${expose.join(", ")} } });\n</script>`,
+    );
+  }
+  const hit = compiledComponents.findIndex(
+    (entry) => entry.file === file && entry.source === source,
+  );
+  if (hit !== -1) {
+    const [cached] = compiledComponents.splice(hit, 1);
+    compiledComponents.push(cached);
+    return cached.script;
+  }
+  const { descriptor } = parse(source);
+  const compiled = compileScript(descriptor, {
+    id: file,
+    inlineTemplate: true,
+  });
+  const code = ts.transpileModule(compiled.content, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText;
+  const script = new Script(code);
+  const weight = file.length + source.length + code.length;
+  if (weight <= cachedComponentTextLimit) {
+    while (
+      compiledComponents.length >= cachedComponentLimit ||
+      cachedComponentText + weight > cachedComponentTextLimit
+    ) {
+      cachedComponentText -= compiledComponents.shift()!.weight;
+    }
+    compiledComponents.push({ file, source, script, weight });
+    cachedComponentText += weight;
+  }
+  return script;
+}
+
 export function harness(
   request: (path: string, body?: any, signal?: AbortSignal) => Promise<any>,
   transaction?: (
@@ -136,30 +196,13 @@ export function harness(
     if (cache.has(file)) return cache.get(file);
     const path = new URL("../src/" + file, import.meta.url);
     assert.ok(existsSync(path), file + " must exist");
-    let source = readFileSync(path, "utf8");
-    if (file === "App.vue" && options.expose?.length) {
-      // Inject before parsing: Vue caches descriptors by source string.
-      // Observe complete real setup owners without replacing their behavior.
-      for (const name of options.expose)
-        assert.match(name, /^[A-Za-z_$][\w$]*$/);
-      source = source.replace(
-        "</script>",
-        `\ndefineExpose({ testState: { ${options.expose.join(", ")} } });\n</script>`,
-      );
-    }
-    const { descriptor } = parse(source);
-    const compiled = compileScript(descriptor, {
-      id: file,
-      inlineTemplate: true,
-    });
-    const code = ts.transpileModule(compiled.content, {
-      compilerOptions: {
-        module: ts.ModuleKind.CommonJS,
-        target: ts.ScriptTarget.ES2022,
-      },
-    }).outputText;
+    const script = compileStaticComponent(
+      file,
+      readFileSync(path, "utf8"),
+      options.expose,
+    );
     const exports: Record<string, any> = {};
-    runInNewContext(code, {
+    script.runInNewContext({
       exports,
       Intl,
       Date,
