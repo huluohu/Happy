@@ -975,6 +975,29 @@ onUnmounted(() => {
         </div>
       </section>
       <h3>{{ copy.list }}</h3>
+      <details
+        v-if="
+          list?.available &&
+          list.configVersion === context.configVersion &&
+          !reading &&
+          current()
+        "
+        id="mcp-inventory-observation"
+      >
+        <summary>{{ copy.inventoryObservation }}</summary>
+        <dl>
+          <dt>{{ copy.processId }}</dt>
+          <dd class="technical-wrap">
+            <code>{{ list.processId }}</code>
+          </dd>
+          <dt>{{ t("version") }}</dt>
+          <dd>{{ list.configVersion }}</dd>
+          <dt>{{ t("time") }}</dt>
+          <dd>
+            <time :datetime="list.observedAt">{{ date(list.observedAt) }}</time>
+          </dd>
+        </dl>
+      </details>
       <p v-if="inventoryError" class="danger" role="alert">
         {{ copy.inventoryFailed }}
       </p>

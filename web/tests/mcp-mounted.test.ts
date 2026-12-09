@@ -881,3 +881,41 @@ test("an uncertain selective revoke is still tracked under the original grant wi
   assert.ok(!text(x).includes(mcpMessages.en.confirmed));
   assert.ok(!text(x).includes(mcpMessages.en.notCurrent));
 });
+
+test("native connector inventory shows only the current server process observation without opening a grant", async (t) => {
+  const options = { listFailure: false };
+  const x = setup(options);
+  t.after(() => x.mounted.app.unmount());
+  await flush();
+  const id = "mcp-inventory-observation";
+  const find = () => x.host.nodes().find((n) => n.props.id === id);
+  const observation = find();
+  assert.ok(
+    observation,
+    "the owner has no process provenance for this inventory",
+  );
+  const fields = () => x.host.nodes().filter((n) => find()?.contains(n));
+  assert.ok(fields().some((n) => n.type === "code" && n.text === pid));
+  assert.ok(
+    fields().some(
+      (n) => n.type === "time" && n.props.datetime === "2026-11-18T00:00:00Z",
+    ),
+  );
+  assert.ok(fields().some((n) => n.type === "dd" && n.text === "4"));
+
+  const restarted = "7".repeat(48);
+  x.setPID(restarted);
+  await click(x.host.id("mcp-refresh"));
+  assert.ok(fields().some((n) => n.type === "code" && n.text === restarted));
+  assert.ok(!fields().some((n) => n.text === pid));
+
+  options.listFailure = true;
+  await click(x.host.id("mcp-refresh"));
+  assert.equal(find(), undefined);
+  assert.ok(text(x).includes(mcpMessages.en.inventoryFailed));
+  assert.ok(!text(x).includes(x.credential.token));
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list", "list", "list"],
+  );
+});
