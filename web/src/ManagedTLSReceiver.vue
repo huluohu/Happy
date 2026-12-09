@@ -209,6 +209,8 @@ async function command(action: "preview" | "enable" | "export" | "revoke") {
   }
 }
 const shown = computed(() => preview.value?.status ?? current.value);
+const publicDigest = (value: string | undefined) =>
+  !!value && /^[0-9a-f]{64}$/.test(value);
 watch(
   () => [
     props.active,
@@ -258,17 +260,26 @@ onUnmounted(forget);
           <time :datetime="shown.expires">{{ shown.expires }}</time>
         </dd>
       </template>
-      <template v-if="preview">
+      <template v-if="publicDigest(shown.senderFingerprint)">
         <dt>{{ copy.fingerprint }}</dt>
         <dd class="technical-wrap">
           <code>{{ shown.senderFingerprint }}</code>
         </dd>
-        <dt>{{ copy.previous }}</dt>
+      </template>
+      <template v-if="publicDigest(shown.previousLeaf)">
+        <dt>{{ preview ? copy.previous : copy.pairedLeaf }}</dt>
         <dd class="technical-wrap">
           <code>{{ shown.previousLeaf }}</code>
         </dd>
       </template>
     </dl>
+    <p
+      v-if="current.phase === 'listening' && !needsRefresh"
+      :id="dom('tls-receiver-listening-boundary')"
+      class="muted"
+    >
+      {{ copy.listeningBoundary }}
+    </p>
     <p v-if="failing" role="alert">{{ copy.error }}</p>
     <template v-if="preview">
       <p :id="dom('tls-receiver-review')">{{ copy.compare }}</p>

@@ -14,6 +14,8 @@ type Copy = {
   service: string;
   validity: string;
   previous: string;
+  pairedLeaf: string;
+  listeningBoundary: string;
   enable: string;
   revoke: string;
   revokeReview: string;
@@ -39,6 +41,8 @@ export const receiverCopy: Record<Locale, Copy> = {
     service: "本机 HTTPS 服务",
     validity: "授权到期",
     previous: "当前在线证书指纹",
+    pairedLeaf: "配对时的证书指纹",
+    listeningBoundary: "正在监听续签请求，不代表新证书已生效。",
     enable: "确认并开启接收",
     revoke: "撤销接收授权",
     revokeReview: "撤销后旧发送端不能再连接，本机保留已经启用的证书。",
@@ -63,6 +67,8 @@ export const receiverCopy: Record<Locale, Copy> = {
     service: "本機 HTTPS 服務",
     validity: "授權到期",
     previous: "目前線上憑證指紋",
+    pairedLeaf: "配對時的憑證指紋",
+    listeningBoundary: "正在監聽續簽請求，不代表新憑證已生效。",
     enable: "確認並啟用接收",
     revoke: "撤銷接收授權",
     revokeReview: "撤銷後舊傳送端無法連線，本機仍保有已啟用的憑證。",
@@ -87,6 +93,8 @@ export const receiverCopy: Record<Locale, Copy> = {
     service: "本機 HTTPS 之用",
     validity: "所許之限",
     previous: "今用憑證之指紋",
+    pairedLeaf: "配時憑證之指紋",
+    listeningBoundary: "正在候納續證，未可據此謂新證已用。",
     enable: "允而啟受",
     revoke: "撤受證之許",
     revokeReview: "許既撤，舊授端不得通；本機仍用所啟之憑證。",
@@ -113,6 +121,9 @@ export const receiverCopy: Record<Locale, Copy> = {
     service: "Local HTTPS service",
     validity: "Authorization expires",
     previous: "Current live certificate fingerprint",
+    pairedLeaf: "Certificate fingerprint at pairing",
+    listeningBoundary:
+      "Listening for renewals does not confirm that a new certificate is in use.",
     enable: "Confirm and enable receiver",
     revoke: "Revoke receiver authorization",
     revokeReview:
@@ -148,6 +159,9 @@ export const receiverCopy: Record<Locale, Copy> = {
     service: "Service HTTPS local",
     validity: "Expiration de l’autorisation",
     previous: "Empreinte du certificat en service",
+    pairedLeaf: "Empreinte du certificat lors de l’association",
+    listeningBoundary:
+      "Le récepteur écoute les renouvellements, sans confirmer qu’un nouveau certificat est en service.",
     enable: "Confirmer et activer la réception",
     revoke: "Révoquer l’autorisation de réception",
     revokeReview:
@@ -182,6 +196,9 @@ export const receiverCopy: Record<Locale, Copy> = {
     service: "Loka HTTPS-servo",
     validity: "Fino de la rajtigo",
     previous: "Fingrospuro de la aktiva atestilo",
+    pairedLeaf: "Atestila fingrospuro dum parigo",
+    listeningBoundary:
+      "Aŭskultado de renovigoj ne konfirmas, ke nova atestilo estas uzata.",
     enable: "Konfirmi kaj aktivigi ricevado",
     revoke: "Revoki la ricevan rajtigon",
     revokeReview:

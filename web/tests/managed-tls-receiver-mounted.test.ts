@@ -140,3 +140,55 @@ test("a late receiver invitation never becomes visible to a replacement operator
     "fresh-owned-invitation",
   );
 });
+
+test("operator can identify the exact active receiver enrollment before withdrawing it", async (t) => {
+  const calls: string[] = [];
+  const senderFingerprint = "c".repeat(64);
+  const previousLeaf = "d".repeat(64);
+  const h = harness(
+    async (path, body) => {
+      assert.equal(path, "http/tls/frontend-receiver");
+      calls.push(body?.action ?? "read");
+      if (!body)
+        return {
+          ...active,
+          senderFingerprint,
+          previousLeaf,
+          enrollment: "not a status field or visible invitation",
+        };
+      return { status: withdrawn };
+    },
+    undefined,
+    { imports },
+  );
+  const view = h.mount("ManagedTLSReceiver.vue", {
+    active: true,
+    blocked: false,
+    locale: "en",
+    frontend: true,
+    authority: "owner",
+  });
+  t.after(() => view.app.unmount());
+  const exists = (id: string) => h.nodes().some((n) => n.props.id === id);
+  const text = (value: string) => h.nodes().some((n) => n.text === value);
+  await flush();
+  assert.ok(text(senderFingerprint), "owner needs the exact bound sender");
+  assert.ok(text(previousLeaf), "owner needs the pairing-time anchor");
+  assert.ok(text("Certificate fingerprint at pairing"));
+  assert.equal(text("Current live certificate fingerprint"), false);
+  assert.ok(exists("frontend-tls-receiver-listening-boundary"));
+  assert.equal(exists("frontend-tls-receiver-invitation"), false);
+
+  await click(h.id("frontend-tls-receiver-revoke"));
+  assert.ok(
+    text(senderFingerprint),
+    "review must identify the sender being withdrawn",
+  );
+  assert.ok(text(previousLeaf));
+  assert.deepEqual(calls, ["read"]);
+  await click(h.id("frontend-tls-receiver-revoke-approve"));
+  assert.equal(text(senderFingerprint), false);
+  assert.equal(text(previousLeaf), false);
+  assert.equal(exists("frontend-tls-receiver-listening-boundary"), false);
+  assert.deepEqual(calls, ["read", "revoke"]);
+});
