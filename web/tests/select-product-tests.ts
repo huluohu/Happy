@@ -26,6 +26,9 @@ if (import.meta.main) {
     [
       "--experimental-strip-types",
       "--test",
+      // Mounted App tests each compile a large fixture. Serialize the image
+      // gate to avoid letting the worker count follow the builder's CPU count.
+      "--test-concurrency=1",
       ...tests.map((name) =>
         fileURLToPath(new URL("./" + encodeURIComponent(name), directory)),
       ),
