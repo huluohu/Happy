@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -236,5 +237,93 @@ func TestOwnedDNS01PairRenewalRestoreRequiresBothDistinctProofs(t *testing.T) {
 		if bad, err := RestoreOwnedDNS01Renewal(ctx, ownedDNS01TerminalReader(tc.mutate(slices.Clone(j.records))), auth, intent, o.IssuerRoots); err == nil || bad.previous != "" {
 			t.Fatalf("paired restoration admitted %s", tc.label)
 		}
+	}
+}
+
+func TestOwnedDNS01PairedRenewalAliasChangeAfterFirstCleanProof(t *testing.T) {
+	ctx := t.Context()
+	dns := newWireDNSFixture(t, "owned.test")
+	dns.profile.Pair = true
+	broker := NewBroker()
+	ca := fixture(t, broker)
+	ca.mu.Lock()
+	ca.dns01, ca.dnsPair, ca.distinctOrders, ca.firstLifetime = dns, true, true, 83*time.Second
+	ca.mu.Unlock()
+	authority := &allowAuthority{}
+	opts := options(t, ca, broker, authority, &memoryJournal{})
+	scope, err := NewOwnedDNS01(dns.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.DNS01 = scope
+	first, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := Request{ID: "alias-before-change", Binding: Binding{Owner: "owner", Session: "plan", Revision: 1}, Names: scope.Names(), LeafKey: key(t)}
+	old, err := first.Issue(ctx, request)
+	account := first.OwnedDNS01AccountURL()
+	first.Close()
+	if err != nil || account == "" {
+		t.Fatal("initial exact pair and account", err)
+	}
+	if add, del, rrset := dns.readback(); add != 2 || del != 2 || !slices.Equal(rrset, []string{"seed-unrelated"}) {
+		t.Fatal("initial order did not leave exact original TXT", add, del, rrset)
+	}
+
+	// Move the CNAME just after the successor's wildcard proof was cleaned.
+	// The apex proof must neither update the old destination nor follow the new one.
+	dns.mu.Lock()
+	dns.aliasDriftAfterChanges = dns.changes + 2
+	dns.mu.Unlock()
+	request.ID, request.PreviousFingerprint = "alias-changed-after-first-proof", old.Fingerprint
+	journal := &memoryJournal{}
+	opts.Broker, opts.Journal = NewBroker(), journal
+	intent, err := OwnedDNS01RenewalIntent(opts, request, account, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	renew, err := NewOwnedDNS01Renewal(opts, request, old.Chain, account, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := renew.RenewVerifiedWhenDue(ctx, request)
+	renew.Close()
+	if _, replaced := result.ReplacementFor(old.Fingerprint); !errors.Is(err, ErrUnknown) || replaced {
+		t.Fatal("alias drift yielded a usable successor", err, replaced)
+	}
+	var acceptedNames []string
+	for _, row := range journal.records {
+		if row.Phase == "dns-clean" {
+			acceptedNames = append(acceptedNames, row.DNS01Name)
+		}
+	}
+	if !slices.Equal(acceptedNames, []string{request.Names[0]}) ||
+		len(journal.records) == 0 || journal.records[len(journal.records)-1].Phase != "unknown" {
+		t.Fatal("expected exact first proof cleanup and unknown successor")
+	}
+	if add, del, rrset := dns.readback(); add != 3 || del != 3 || !slices.Equal(rrset, []string{"seed-unrelated"}) {
+		t.Fatal("alias drift changed unrelated TXT / admitted second proof", add, del, rrset)
+	}
+	// Fixing the CNAME does not supply the missing durable outcome authorization.
+	dns.mu.Lock()
+	dns.aliasDriftAfterChanges = 0
+	dns.mu.Unlock()
+	if _, err := RestoreOwnedDNS01Renewal(ctx, journal, authority, intent, ca.issuerRoots); err == nil {
+		t.Fatal("reopened journal produced an unissued successor")
+	}
+	opts.Broker = NewBroker()
+	if _, err := NewOwnedDNS01Renewal(opts, request, old.Chain, account, ""); !errors.Is(err, ErrUnknown) {
+		t.Fatal("fixed alias permitted unsafe automatic reorder", err)
+	}
+	ca.mu.Lock()
+	orders, finalize, proof := ca.orders, ca.finalizePosts, ca.dnsPairProof
+	ca.mu.Unlock()
+	if orders != 2 || finalize != 1 || proof != [2]bool{false, true} {
+		t.Fatal("unexpected issuer progress", orders, finalize, proof)
+	}
+	leafKey := request.LeafKey.(*ecdsa.PrivateKey)
+	for _, name := range request.Names {
+		dnsHandshake(t, old.Chain, leafKey, ca.issuerRoots, name, request.Names...)
 	}
 }

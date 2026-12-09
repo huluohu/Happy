@@ -38,7 +38,7 @@ type wireDNSFixture struct {
 	rrset                                                                          map[string][]string
 	txtTTL                                                                         uint32
 	dropAdd, dropDelete, omitWildcard, forceWildcard, aliasDrift, addForeignOnRead bool
-	aliasQueries, aliasDriftAt                                                     int
+	aliasQueries, aliasDriftAt, aliasDriftAfterChanges                             int
 	additions, deletions, changes                                                  int
 }
 
@@ -116,7 +116,8 @@ func (d *wireDNSFixture) serve(w dns.ResponseWriter, m *dns.Msg) {
 		case q.Name == d.owner && q.Qtype == dns.TypeCNAME:
 			d.aliasQueries++
 			alias := d.alias
-			if d.aliasDrift || d.aliasDriftAt > 0 && d.aliasQueries >= d.aliasDriftAt {
+			if d.aliasDrift || d.aliasDriftAt > 0 && d.aliasQueries >= d.aliasDriftAt ||
+				d.aliasDriftAfterChanges > 0 && d.changes >= d.aliasDriftAfterChanges {
 				alias = "_acme-challenge.changed.zone.test."
 			}
 			res.Answer = []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: d.owner, Class: dns.ClassINET, Rrtype: dns.TypeCNAME, Ttl: 60}, Target: alias}}
@@ -246,7 +247,7 @@ func (d *wireDNSFixture) readback() (int, int, []string) {
 	return d.additions, d.deletions, rr
 }
 
-func dnsHandshake(t *testing.T, chain [][]byte, k *ecdsa.PrivateKey, roots *x509.CertPool, name string) {
+func dnsHandshake(t *testing.T, chain [][]byte, k *ecdsa.PrivateKey, roots *x509.CertPool, name string, expected ...string) {
 	t.Helper()
 	host := name
 	if strings.HasPrefix(name, "*.") {
@@ -280,10 +281,13 @@ func dnsHandshake(t *testing.T, chain [][]byte, k *ecdsa.PrivateKey, roots *x509
 		t.Fatal(e)
 	}
 	peer := client.(*tls.Conn).ConnectionState().PeerCertificates[0]
-	if strings.HasPrefix(name, "*.") && peer.VerifyHostname(strings.TrimPrefix(name, "*.")) == nil {
+	if len(expected) == 0 {
+		expected = []string{name}
+	}
+	if len(expected) == 1 && strings.HasPrefix(name, "*.") && peer.VerifyHostname(strings.TrimPrefix(name, "*.")) == nil {
 		t.Fatal("wildcard must not cover the bare name")
 	}
-	if !slices.Equal(peer.DNSNames, []string{name}) || !bytes.Equal(peer.Raw, chain[0]) {
+	if !slices.Equal(peer.DNSNames, expected) || !bytes.Equal(peer.Raw, chain[0]) {
 		t.Fatal("not exact issued leaf")
 	}
 }
