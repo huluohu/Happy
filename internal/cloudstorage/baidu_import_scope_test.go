@@ -99,25 +99,37 @@ func TestBaiduDownloadRechecksSelectedFolderAfterRead(t *testing.T) {
 		{name: "grant retired", listErr: ErrBaiduGrant, wantErr: ErrBaiduGrant},
 		{name: "unchanged", after: catalog(row)},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := &baiduImportScopeFixture{selected: row, after: tc.after, afterErr: tc.listErr}
-			leaseCtx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			c := &BrowserConnection{provider: "baidu", clock: time.Now,
-				lease: &browserLease{owner: "fixture-owner", reader: f, expires: time.Now().Add(time.Minute), ctx: leaseCtx, cancel: cancel}}
-			file, err := c.DownloadBaiduSelection(context.Background(), "fixture-owner", row)
-			if !errors.Is(err, tc.wantErr) || f.lists != 2 || f.bodies != 1 {
-				t.Fatalf("err=%v lists=%d bodies=%d", err, f.lists, f.bodies)
-			}
-			if tc.wantErr != nil && (file.Entry != (Entry{}) || len(file.Data) != 0 || file.SHA256 != "") {
-				t.Fatal("changed selection was released as a download")
-			}
-			if tc.wantErr == nil && (file.Entry != row || string(file.Data) != "owned fixture") {
-				t.Fatal("unchanged selection did not return its exact bytes")
-			}
-			if connected := c.Status("fixture-owner").Connected; connected != (tc.wantErr != ErrBaiduGrant) {
-				t.Fatal("temporary failures should not retire the grant, but an expired grant must be removed")
-			}
-		})
+		for _, api := range []struct {
+			name string
+			call func(*BrowserConnection) (Download, error)
+		}{
+			{name: "selected", call: func(c *BrowserConnection) (Download, error) {
+				return c.DownloadBaiduSelection(context.Background(), "fixture-owner", row)
+			}},
+			{name: "legacy ID only", call: func(c *BrowserConnection) (Download, error) {
+				return c.Download(context.Background(), "fixture-owner", row.ID)
+			}},
+		} {
+			t.Run(tc.name+"/"+api.name, func(t *testing.T) {
+				f := &baiduImportScopeFixture{selected: row, after: tc.after, afterErr: tc.listErr}
+				leaseCtx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				c := &BrowserConnection{provider: "baidu", clock: time.Now,
+					lease: &browserLease{owner: "fixture-owner", reader: f, expires: time.Now().Add(time.Minute), ctx: leaseCtx, cancel: cancel}}
+				file, err := api.call(c)
+				if !errors.Is(err, tc.wantErr) || f.lists != 2 || f.bodies != 1 {
+					t.Fatalf("err=%v lists=%d bodies=%d", err, f.lists, f.bodies)
+				}
+				if tc.wantErr != nil && (file.Entry != (Entry{}) || len(file.Data) != 0 || file.SHA256 != "") {
+					t.Fatal("changed selection was released as a download")
+				}
+				if tc.wantErr == nil && (file.Entry != row || string(file.Data) != "owned fixture") {
+					t.Fatal("unchanged selection did not return its exact bytes")
+				}
+				if connected := c.Status("fixture-owner").Connected; connected != (tc.wantErr != ErrBaiduGrant) {
+					t.Fatal("temporary failures should not retire the grant, but an expired grant must be removed")
+				}
+			})
+		}
 	}
 }

@@ -1757,9 +1757,24 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			if _, err := os.Stat(moved); !os.IsNotExist(err) || !staleFeedback() || baiduSelectionDisappearingBodies.Load() != 1 || js(`window.ownedBaiduPostcheck`) != "409::" {
 				t.Fatal("directory no longer confirms the chosen row: browser must not save the fetched body")
 			}
+			legacyDownload := `(async()=>{const {session}=await(await fetch("/api/account/me")).json();
+				const response=await fetch("/api/cloud-storage/baidu/download",{method:"POST",
+					headers:{"X-Happy-Session":session.stamp,"Content-Type":"application/json"},body:JSON.stringify({id:"42"})});
+				return [response.status,response.headers.get("Content-Disposition")||"",response.headers.get("X-Happy-SHA256")||"",await response.text()];
+			})()`
+			baiduSelectionDisappearingBodies.Store(0)
+			legacy, ok := js(legacyDownload).([]any)
+			if !ok || len(legacy) != 4 || legacy[0] != float64(409) || legacy[1] != "" || legacy[2] != "" ||
+				strings.Contains(fmt.Sprint(legacy[3]), bBytes) || baiduSelectionDisappearingBodies.Load() != 1 {
+				t.Fatalf("legacy ID-only authenticated download delivered an unconfirmed attachment: %v", legacy)
+			}
 			baiduSelectionDisappears.Store(false)
+			fresh, ok := js(legacyDownload).([]any)
+			if !ok || len(fresh) != 4 || fresh[0] != float64(200) || fresh[1] == "" || fresh[2] == "" || fresh[3] != bBytes {
+				t.Fatalf("unchanged legacy ID-only download lost compatibility: %v", fresh)
+			}
 			js(`document.querySelector("#feedback").textContent=""`)
-			t.Log("Baidu real Chromium: one exact body withheld after its row disappeared from the approved directory")
+			t.Log("Baidu real Chromium: selected-row and ID-only downloads withheld bytes after the row disappeared; unchanged ID-only download returned the exact body")
 			baiduSelectedDownloadChanged.Store(true)
 			click("下载")
 			wait("stale Baidu download refused or unexpected bytes fetched", func() bool {
