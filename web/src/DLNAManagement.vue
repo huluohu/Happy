@@ -102,14 +102,23 @@ const data = ref<DLNAState | null>(null),
   receipt = ref<DLNAReceipt | null>(evidence.value[0] ?? null),
   result = ref<Job | null>(null);
 const category = ref<"all" | DLNAMediaCategory>("all");
+const mediaSearch = ref("");
+const mediaNeedle = computed(() =>
+  mediaSearch.value.slice(0, 128).trim().normalize("NFC").toLowerCase(),
+);
 const visibleItems = computed(() =>
   !showCatalog.value
     ? []
-    : category.value === "all"
-      ? items.value
-      : items.value.filter(
-          (item) => dlnaMediaCategory(item.name) === category.value,
-        ),
+    : items.value.filter(
+        (item) =>
+          (category.value === "all" ||
+            dlnaMediaCategory(item.name) === category.value) &&
+          (!mediaNeedle.value ||
+            item.name
+              .normalize("NFC")
+              .toLowerCase()
+              .includes(mediaNeedle.value)),
+      ),
 );
 const busy = ref(false),
   checking = ref(false),
@@ -282,6 +291,7 @@ watch(
     data.value = null;
     items.value = [];
     category.value = "all";
+    mediaSearch.value = "";
     catalogCurrent.value = false;
     readCurrent.value = false;
     evidence.value = [];
@@ -810,6 +820,10 @@ async function rebindDraftSource(selected: DraftSource, replacement: FileItem) {
   )
     document.getElementById("dlna-title-" + chosen.id)?.focus();
 }
+function clearMediaSearch() {
+  mediaSearch.value = "";
+  document.getElementById("dlna-media-search")?.focus();
+}
 function removeSelection(id: string) {
   if (editingHeld.value) return;
   draft.selected = draft.selected.filter((s) => s.id !== id);
@@ -1037,6 +1051,24 @@ onUnmounted(() => {
               <option value="other">{{ t("mediaOther") }}</option>
             </select>
           </label>
+          <label for="dlna-media-search">
+            {{ t("mediaSearch") }}
+            <input
+              id="dlna-media-search"
+              type="search"
+              v-model="mediaSearch"
+              maxlength="128"
+              autocomplete="off"
+            />
+          </label>
+          <button
+            v-if="mediaSearch"
+            id="dlna-media-search-clear"
+            type="button"
+            @click="clearMediaSearch"
+          >
+            {{ t("mediaSearchClear") }}
+          </button>
           <p id="dlna-media-category-help" class="muted">
             {{ t("mediaCategoryHelp") }}
           </p>
@@ -1045,7 +1077,7 @@ onUnmounted(() => {
           v-if="showCatalog && items.length && !visibleItems.length"
           role="status"
         >
-          {{ t("mediaNoMatches") }}
+          {{ t(mediaNeedle ? "mediaSearchNoMatches" : "mediaNoMatches") }}
         </p>
         <div class="table-wrap">
           <table v-if="visibleItems.length">

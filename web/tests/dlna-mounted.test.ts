@@ -901,3 +901,61 @@ test("fresh DLNA session shows approved grouped media without reopening it on re
     x.view.app.unmount();
   }
 });
+
+test("DLNA filename search finds the intended owned media without changing existing exact selections", async () => {
+  const video = {
+    ...source,
+    id: "f-" + "7".repeat(32),
+    name: "Résumé final.mp4",
+    sha256: "9".repeat(64),
+  };
+  const unrelated = {
+    ...source,
+    id: "f-" + "8".repeat(32),
+    name: "Other clip.mp4",
+  };
+  const x = setup({ items: [source, video, unrelated] });
+  const visible = (id: string) => x.host.nodes().some((n) => n.props.id === id);
+  try {
+    await flush();
+    await set(x.host.id("dlna-name"), "media");
+    await click(x.host.id("dlna-select-" + source.id));
+    const before = x.calls.length;
+    await set(x.host.id("dlna-media-category"), "video");
+    await set(x.host.id("dlna-media-search"), "  RE\u0301SUME\u0301  ");
+    assert.ok(visible("dlna-select-" + video.id));
+    assert.ok(!visible("dlna-select-" + unrelated.id));
+    assert.ok(!visible("dlna-select-" + source.id));
+    assert.ok(visible("dlna-title-" + source.id));
+    await click(x.host.id("dlna-select-" + video.id));
+    await set(x.host.id("dlna-media-search"), "does not match");
+    assert.ok(
+      x.host
+        .nodes()
+        .some((n) => n.text?.includes("No owned filenames match this filter")),
+    );
+    assert.ok(visible("dlna-title-" + video.id));
+    await click(x.host.id("dlna-media-search-clear"));
+    assert.ok(visible("dlna-select-" + unrelated.id));
+    assert.equal(x.host.id("dlna-select-" + video.id).props.checked, true);
+    assert.equal(x.calls.length, before);
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.deepEqual(
+      x
+        .review()
+        .selections.map((item: any) => [
+          item.fileId,
+          item.revision,
+          item.sha256,
+        ]),
+      [
+        [source.id, source.revision, source.sha256],
+        [video.id, video.revision, video.sha256],
+      ],
+    );
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 0);
+  } finally {
+    x.view.app.unmount();
+  }
+});

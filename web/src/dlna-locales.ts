@@ -26,6 +26,9 @@ const en = {
   mediaOther: "Unrecognized extension",
   mediaCategoryHelp:
     "Categories use the filename only; they do not verify decoding or playback. Selected files stay selected.",
+  mediaSearch: "Find by filename",
+  mediaSearchClear: "Clear filename search",
+  mediaSearchNoMatches: "No owned filenames match this filter.",
   mediaNoMatches: "No files match this media category.",
   filesEmpty: "No current owned files. Add media in File browser first.",
   filesError:
@@ -152,6 +155,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     mediaOther: "未识别的扩展名",
     mediaCategoryHelp:
       "分类仅按文件名推测，不验证解码或播放。已选文件保持不变。",
+    mediaSearch: "按文件名搜索",
+    mediaSearchClear: "清空文件名搜索",
+    mediaSearchNoMatches: "没有与筛选条件匹配的自有文件。",
     mediaNoMatches: "此媒体类别没有匹配的文件。",
     filesEmpty: "尚无当前自有文件。请先在文件浏览器添加媒体。",
     filesError:
@@ -266,6 +272,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     mediaImage: "圖片",
     mediaOther: "無法辨識的副檔名",
     mediaCategoryHelp: "分類僅依檔名推測，不驗證解碼或播放。已選檔案維持不變。",
+    mediaSearch: "依檔名搜尋",
+    mediaSearchClear: "清除檔名搜尋",
+    mediaSearchNoMatches: "沒有符合篩選條件的自有檔案。",
     mediaNoMatches: "此媒體類別沒有相符的檔案。",
     filesEmpty: "尚無目前自有檔案。請先在檔案瀏覽器新增媒體。",
     filesError:
@@ -379,6 +388,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     mediaImage: "像",
     mediaOther: "未識之副檔名",
     mediaCategoryHelp: "分類惟據檔名，非驗解碼、播映。所擇仍存。",
+    mediaSearch: "按檔名尋",
+    mediaSearchClear: "除尋詞",
+    mediaSearchNoMatches: "自有之檔，無與此條相合者。",
     mediaNoMatches: "此類無相符之檔。",
     filesEmpty: "今無自有檔案，先於檔案瀏覽器添媒體。",
     filesError: "自有檔案目錄不可讀，請重讀或開檔案瀏覽器；不收私有路徑。",
@@ -487,6 +499,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     mediaOther: "Extension non reconnue",
     mediaCategoryHelp:
       "Les catégories se fondent sur le nom du fichier, sans vérifier le décodage ni la lecture. La sélection est conservée.",
+    mediaSearch: "Rechercher par nom de fichier",
+    mediaSearchClear: "Effacer la recherche par nom",
+    mediaSearchNoMatches: "Aucun de vos fichiers ne correspond à ce filtre.",
     mediaNoMatches: "Aucun fichier dans cette catégorie.",
     filesEmpty:
       "Aucun fichier courant. Ajoutez d’abord les médias dans le gestionnaire de fichiers.",
@@ -613,6 +628,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     mediaOther: "Nerekonita etendaĵo",
     mediaCategoryHelp:
       "Kategorioj baziĝas nur sur la dosiernomo, sen kontroli malkodadon aŭ ludadon. Elektitaj dosieroj restas elektitaj.",
+    mediaSearch: "Serĉi laŭ dosiernomo",
+    mediaSearchClear: "Forviŝi la dosiernomserĉon",
+    mediaSearchNoMatches:
+      "Neniu propra dosiernomo kongruas kun ĉi tiu filtrilo.",
     mediaNoMatches: "Neniu dosiero kongruas kun ĉi tiu kategorio.",
     filesEmpty:
       "Neniu nuna propra dosiero. Unue aldonu mediaĵojn en la dosierumilo.",
