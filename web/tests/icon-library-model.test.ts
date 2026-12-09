@@ -74,7 +74,7 @@ test("expired, cancelled and lesser authority plans cannot execute", async () =>
   await c.cancel();
   assert.equal(c.plan, null);
   c.configure(false, true);
-  await c.preview({ operation: "import" });
+  await c.preview({ operation: "import", name: "Home" });
   assert.equal(calls.filter((x) => x === "icons/execute").length, 0);
 });
 test("icon search matches canonically equivalent names and tags within the chosen filter", () => {
@@ -112,7 +112,7 @@ test("input and image locations are bounded", () => {
 test("discard invalidates only local approval and preserves unknown evidence", async () => {
   const { c } = fixture(true);
   await c.load();
-  await c.preview({ operation: "import" });
+  await c.preview({ operation: "import", name: "Home" });
   await c.execute();
   const saved = c.recovery;
   c.discardDraft();
@@ -139,7 +139,7 @@ test("in-flight duplicate execution is suppressed and a suspended response canno
   );
   c.configure(true, false);
   await c.load();
-  await c.preview({ operation: "import" });
+  await c.preview({ operation: "import", name: "Home" });
   const first = c.execute();
   assert.equal(await c.execute(), false);
   assert.equal(writes, 1);
@@ -192,7 +192,7 @@ test("canonical session workspace retains pending receipt across signout only fo
   };
   adopt("a", "1");
   await c.load();
-  await c.preview({ operation: "import" });
+  await c.preview({ operation: "import", name: "Home" });
   const pending = c.execute();
   const saved = structuredClone(c.recovery);
   assert.ok(saved);
@@ -215,4 +215,69 @@ test("canonical session workspace retains pending receipt across signout only fo
   workspace.clear();
   adopt("a", "4");
   assert.equal(c.recovery, null);
+});
+
+test("icon human review rejects altered metadata, before state and unrequested asset replacement", async () => {
+  const original = { ...after, revision: 1, tags: ["Hall", "West"] };
+  let answer: unknown;
+  let executions = 0;
+  const c = new IconLibraryController(
+    async <T>(path: string) => {
+      if (path === "icons")
+        return { items: [original], version: 1, blocked: false } as T;
+      if (path === "icons/preview") return answer as T;
+      executions++;
+      return { ...receipt, version: 2 } as T;
+    },
+    () => {},
+    () => "0123456789012345",
+  );
+  c.configure(true, false);
+  await c.load();
+  const update = {
+    operation: "update",
+    id,
+    name: "Owned renamed",
+    tags: ["West", "Hall"],
+  } as const;
+  const submitted = { ...update, tags: [...update.tags] };
+  const legitimate = {
+    ...plan,
+    operation: "update",
+    version: 1,
+    before: original,
+    after: {
+      ...original,
+      name: submitted.name,
+      tags: submitted.tags,
+      revision: 2,
+    },
+  };
+  for (const altered of [
+    { ...legitimate, before: { ...original, revision: 0, name: "Different" } },
+    { ...legitimate, before: { ...original, name: "Different but valid" } },
+    { ...legitimate, after: { ...legitimate.after, hash: "f".repeat(64) } },
+    { ...legitimate, after: { ...legitimate.after, tags: ["Hall", "West"] } },
+    { ...legitimate, after: { ...legitimate.after, deleted: true } },
+  ]) {
+    answer = altered;
+    await c.preview(submitted);
+    assert.equal(c.plan, null);
+    assert.equal(await c.execute(), false);
+  }
+  for (const invalidTrash of [
+    { ...legitimate.after, deleted: true },
+    { ...original, revision: 2, deleted: false },
+  ]) {
+    answer = { ...legitimate, operation: "delete", after: invalidTrash };
+    await c.preview({ operation: "delete", id });
+    assert.equal(c.plan, null);
+    assert.equal(await c.execute(), false);
+  }
+  assert.equal(executions, 0);
+  answer = legitimate;
+  await c.preview(submitted);
+  assert.equal(c.plan?.after.name, submitted.name);
+  assert.equal(await c.execute(), true);
+  assert.equal(executions, 1);
 });

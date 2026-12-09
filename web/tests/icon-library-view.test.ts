@@ -332,7 +332,11 @@ test("editing a name preserves existing comma-containing tags losslessly", async
         blocked: false,
       } as T;
     body = value;
-    return plan as T;
+    return {
+      ...plan,
+      before: { ...item, tags: ["a,b", "c"] },
+      after: { ...plan.after, tags: ["a,b", "c"] },
+    } as T;
   });
   await flush();
   await click(button(m.nodes(), "Edit"));

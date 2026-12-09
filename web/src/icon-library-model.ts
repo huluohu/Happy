@@ -127,6 +127,52 @@ function item(v: unknown): IconItem | null {
     ...(v.provenance ? { provenance: v.provenance } : {}),
   };
 }
+const sameTags = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((tag, index) => tag === b[index]);
+const sameAsset = (a: IconItem, b: IconItem) =>
+  a.hash === b.hash && a.mediaType === b.mediaType;
+const sameMetadata = (a: IconItem, b: IconItem) =>
+  a.name === b.name &&
+  sameTags(a.tags, b.tags) &&
+  a.provenance === b.provenance;
+function reviewedIconChange(
+  mutation: IconMutation,
+  original: IconItem | null,
+  before: IconItem | null,
+  after: IconItem,
+): boolean {
+  const requested =
+    after.name === mutation.name && sameTags(after.tags, mutation.tags ?? []);
+  if (mutation.operation === "import")
+    return before === null && !after.deleted && requested;
+  if (
+    !original ||
+    original.builtin ||
+    !before ||
+    before.id !== original.id ||
+    after.id !== original.id ||
+    before.revision !== original.revision ||
+    before.deleted !== original.deleted ||
+    !sameAsset(before, original) ||
+    !sameMetadata(before, original)
+  )
+    return false;
+  if (mutation.operation === "update")
+    return (
+      !original.deleted &&
+      !after.deleted &&
+      requested &&
+      after.provenance === original.provenance &&
+      (!!mutation.data || sameAsset(after, original))
+    );
+  const deleting = mutation.operation === "delete";
+  return (
+    original.deleted !== deleting &&
+    after.deleted === deleting &&
+    sameMetadata(after, original) &&
+    sameAsset(after, original)
+  );
+}
 function recovery(v: IconRecovery | null): IconRecovery | null {
   return v &&
     planID.test(v.planId) &&
@@ -279,13 +325,15 @@ export class IconLibraryController {
   async preview(m: IconMutation) {
     if (this.locked || this.plan || this.version === null) return;
     const token = this.epoch.begin(),
-      expected = this.version;
+      expected = this.version,
+      mutation = structuredClone(m),
+      original = item(this.items.find((i) => i.id === mutation.id));
     this.busy = true;
     this.error = "";
     this.status = "";
     try {
       const p = await this.transport<unknown>("icons/preview", {
-        ...structuredClone(m),
+        ...mutation,
         version: expected,
       });
       if (!this.epoch.accepts(token)) return;
@@ -294,7 +342,7 @@ export class IconLibraryController {
         typeof p.id !== "string" ||
         !planID.test(p.id) ||
         p.version !== expected ||
-        p.operation !== m.operation ||
+        p.operation !== mutation.operation ||
         typeof p.expires !== "string" ||
         !Number.isFinite(Date.parse(p.expires)) ||
         typeof p.digest !== "string" ||
@@ -307,9 +355,9 @@ export class IconLibraryController {
         !after ||
         after.builtin ||
         after.revision !== expected + 1 ||
-        (m.operation === "import"
-          ? p.before !== null
-          : !before || before.id !== m.id || after.id !== m.id)
+        (mutation.operation === "import" &&
+          (p.before !== null || this.items.some((i) => i.id === after.id))) ||
+        !reviewedIconChange(mutation, original, before, after)
       )
         throw Error("invalid plan");
       this.plan = {
