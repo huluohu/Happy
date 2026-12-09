@@ -140,3 +140,220 @@ test("held scope and owner role loss cannot invoke the return read", async (t) =
   assert.equal(visible(x.h, "sessions-return-own"), false);
   assert.equal(x.calls.length, 4);
 });
+
+type TestJob = { id: string; planId: string; status: string; at: string };
+async function dispatchUncertainSessionRevoke(
+  t: TestContext,
+  account: typeof owner,
+  chosen?: "current" | "other",
+) {
+  const planId = "3".repeat(48);
+  const calls: { path: string; body?: unknown }[] = [];
+  const events: string[] = [];
+  let readJobs: TestJob[] = [];
+  const now = Date.now();
+  const current = {
+    id: "1".repeat(48),
+    current: true,
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + 1800000).toISOString(),
+  };
+  const second = { ...current, id: "2".repeat(48), current: false };
+  const selection = {
+    mode: "one",
+    targetId: owner.id,
+    ids: [chosen === "current" ? current.id : second.id],
+    actorSelected: chosen === "current",
+  };
+  const h = harness(async (path, body) => {
+    calls.push({ path, body });
+    if (path === "account/list")
+      return { accounts: [owner, other], identityVersion: 7 };
+    if (
+      path === "account/sessions" ||
+      path === "account/sessions?accountId=" + owner.id
+    )
+      return {
+        ...sessions(owner),
+        ...(chosen ? { sessions: [current, second] } : {}),
+        jobs: readJobs,
+      };
+    if (path === "account/sessions?accountId=" + other.id)
+      return { ...sessions(other), jobs: readJobs };
+    if (path === "account/sessions-selective-preview") {
+      assert.equal(body.targetId, owner.id);
+      assert.equal(body.sessionId, selection.ids[0]);
+      return {
+        id: planId,
+        actor: owner.id,
+        operation: "identity.sessions.selected.self",
+        version: 2,
+        identityVersion: 7,
+        before: owner,
+        after: owner,
+        sessionSelection: selection,
+        expires: new Date(Date.now() + 60000).toISOString(),
+        digest: "d".repeat(64),
+      };
+    }
+    if (path === "account/sessions-preview") {
+      assert.equal(body.targetId, account.id);
+      return {
+        id: planId,
+        actor: owner.id,
+        operation:
+          account === owner
+            ? "identity.sessions.self"
+            : "identity.sessions.admin",
+        version: 2,
+        identityVersion: 7,
+        before: account,
+        after: {
+          ...account,
+          revision: account.revision + 1,
+          authVersion: account.authVersion + 1,
+        },
+        expires: new Date(Date.now() + 60_000).toISOString(),
+        digest: "d".repeat(64),
+      };
+    }
+    if (
+      path === "account/sessions-execute" ||
+      path === "account/sessions-selective-execute"
+    ) {
+      assert.equal(body.planId, planId);
+      assert.equal(body.confirm, true);
+      return {}; // no authoritative matching result in dispatch response
+    }
+    throw Error("unexpected " + path);
+  });
+  const v = h.mount("AccountSessionsView.vue", {
+    active: true,
+    blocked: false,
+    locale: "en",
+    onReceipt: (id: string) => events.push("receipt:" + id),
+    onUnauthorized: () => events.push("unauthorized"),
+    state: {
+      version: 2,
+      identityVersion: 7,
+      canEditProfile: true,
+      canManageAccounts: true,
+      writeBlocked: false,
+      jobs: [],
+    },
+  });
+  t.after(() => v.app.unmount());
+  await flush();
+  if (account === other) await selectOther(h);
+  if (chosen)
+    h.id("sessions-choice-" + selection.ids[0]).props.onChange({
+      target: { name: "sessions-choice", value: selection.ids[0] },
+    });
+  else h.id("sessions-mode").props.onChange({ target: { value: "all" } });
+  await set(h.id("sessions-password"), "synthetic current password");
+  const form = h.nodes().find((n) => n.type === "form");
+  assert.ok(form);
+  await form.props.onSubmit({ preventDefault() {} });
+  await flush();
+  const review = h.id("sessions-review");
+  const execute = h
+    .nodes()
+    .find(
+      (n) =>
+        n.type === "button" &&
+        n.props.class === "primary" &&
+        review.contains(n),
+    );
+  assert.ok(execute);
+  await click(execute);
+  assert.deepEqual(events, ["receipt:" + planId]);
+  const receipt = (status: string, id = planId) => ({
+    id: "4".repeat(48),
+    planId: id,
+    status,
+    at: new Date().toISOString(),
+  });
+  const writes = () => calls.filter(({ body }) => body !== undefined);
+  const refresh = async (rows: TestJob[]) => {
+    readJobs = rows;
+    const button = h
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          n.parent?.type === "section" &&
+          !n.parent?.props.id &&
+          typeof n.props.onClick === "function",
+      );
+    assert.ok(button);
+    await click(button);
+  };
+  return { h, v, events, calls, writes, receipt, refresh, planId };
+}
+
+test("own revoke recovered from exact account read retires current UI without replay", async (t) => {
+  const x = await dispatchUncertainSessionRevoke(t, owner);
+  await x.refresh([x.receipt("succeeded", "5".repeat(48))]);
+  assert.ok(visible(x.h, "sessions-review"));
+  assert.deepEqual(x.events, ["receipt:" + x.planId]);
+  await x.refresh([x.receipt("succeeded")]);
+  assert.deepEqual(x.events, [
+    "receipt:" + x.planId,
+    "receipt:",
+    "unauthorized",
+  ]);
+  assert.equal(visible(x.h, "sessions-choice-" + "1".repeat(48)), false);
+  assert.equal(visible(x.h, "sessions-review"), false);
+  assert.equal(x.writes().length, 2);
+});
+
+test("own revoke recovered from exact root job retires current UI before another read", async (t) => {
+  const x = await dispatchUncertainSessionRevoke(t, owner);
+  const callsBefore = x.calls.length;
+  x.v.props.state = { ...x.v.props.state, jobs: [x.receipt("succeeded")] };
+  await flush();
+  assert.deepEqual(x.events, [
+    "receipt:" + x.planId,
+    "receipt:",
+    "unauthorized",
+  ]);
+  assert.equal(x.calls.length, callsBefore);
+  assert.equal(x.writes().length, 2);
+});
+
+test("failed own receipt or successful other-account receipt keeps current UI available", async (t) => {
+  for (const [account, status] of [
+    [owner, "failed"],
+    [other, "succeeded"],
+  ] as const) {
+    await t.test(status + " " + account.role, async (t) => {
+      const x = await dispatchUncertainSessionRevoke(t, account);
+      await x.refresh([x.receipt(status)]);
+      assert.deepEqual(x.events, ["receipt:" + x.planId, "receipt:"]);
+      assert.equal(visible(x.h, "sessions-review"), false);
+      assert.equal(x.writes().length, 2);
+      assert.equal(x.h.id("sessions-mode").props.disabled, false);
+    });
+  }
+});
+
+test("selective recovered receipt ends only the explicitly chosen current session", async (t) => {
+  for (const choice of ["current", "other"] as const) {
+    await t.test(choice, async (t) => {
+      const x = await dispatchUncertainSessionRevoke(t, owner, choice);
+      await x.refresh([x.receipt("succeeded")]);
+      assert.deepEqual(x.events, [
+        "receipt:" + x.planId,
+        "receipt:",
+        ...(choice === "current" ? ["unauthorized"] : []),
+      ]);
+      assert.deepEqual(
+        x.writes().map(({ path }) => path),
+        [
+          "account/sessions-selective-preview",
+          "account/sessions-selective-execute",
+        ],
+      );
+    });
+  }
+});

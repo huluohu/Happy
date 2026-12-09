@@ -56,17 +56,20 @@ const data = ref<SessionsState | null>(null),
   error = ref(""),
   notice = ref(""),
   uncertain = ref(""),
+  sessionEnded = ref(false),
   plan = ref<SessionPlan | null>(null);
 const readGate = new ReadEpoch(),
   previewGate = new ProfileGate();
 let alive = true,
   key = "",
   focusEpoch = 0,
+  uncertainEndsCurrent = false,
   reviewReturn = "sessions-mode";
 const target = () => selected.value || ownID.value;
 const selectHeld = computed(
   () =>
     !props.active ||
+    sessionEnded.value ||
     props.blocked ||
     busy.value ||
     reading.value ||
@@ -107,6 +110,7 @@ const selectionMissing = computed(() =>
 const held = computed(
   () =>
     !props.active ||
+    sessionEnded.value ||
     props.blocked ||
     busy.value ||
     reading.value ||
@@ -164,8 +168,30 @@ async function restoreFocus(lease: ReturnType<typeof focusLease>, id: string) {
   )
     document.getElementById(id)?.focus();
 }
+function settle(result: "succeeded" | "failed", endsCurrent: boolean) {
+  uncertain.value = "";
+  uncertainEndsCurrent = false;
+  plan.value = null;
+  error.value = "";
+  notice.value = result;
+  const reauthenticate = result === "succeeded" && endsCurrent;
+  if (reauthenticate) {
+    sessionEnded.value = true;
+    readGate.invalidate();
+    reading.value = false;
+    data.value = null;
+    options.value = [];
+    ownID.value = selected.value = sessionID.value = password.value = "";
+    showPassword.value = false;
+  }
+  emit("receipt", "");
+  if (reauthenticate) emit("unauthorized");
+  return reauthenticate;
+}
+
 async function read() {
-  if (!props.active || !props.state.canEditProfile) return;
+  if (sessionEnded.value || !props.active || !props.state.canEditProfile)
+    return;
   const request = readGate.begin(),
     id = target();
   reading.value = true;
@@ -186,21 +212,16 @@ async function read() {
     if (!alive || !props.active || !readGate.accepts(request)) return;
     const value = parseSessionsState(raw);
     if (id && value.account.id !== id) throw new Error("account_access_failed");
+    const result = uncertain.value
+      ? resolveOutcome(uncertain.value, value.jobs)
+      : "unknown";
+    if (result !== "unknown" && settle(result, uncertainEndsCurrent)) return;
     if (!ownID.value) ownID.value = value.account.id;
     data.value = value;
     options.value = accounts
       ? parseAccountsState(accounts).accounts
       : [value.account];
     if (value.identityVersion !== props.state.identityVersion) emit("refresh");
-    const result = uncertain.value
-      ? resolveOutcome(uncertain.value, value.jobs)
-      : "unknown";
-    if (result !== "unknown") {
-      uncertain.value = "";
-      plan.value = null;
-      notice.value = result;
-      emit("receipt", "");
-    }
   } catch (e) {
     if (alive && readGate.accepts(request)) report(e);
   } finally {
@@ -384,7 +405,10 @@ async function cancel() {
 async function execute() {
   if (held.value || !plan.value) return;
   const approval = plan.value,
-    lease = focusLease();
+    lease = focusLease(),
+    endsCurrent = approval.sessionSelection
+      ? approval.sessionSelection.actorSelected
+      : approval.before.id === ownID.value;
   busy.value = true;
   error.value = "";
   emit("receipt", approval.id);
@@ -401,22 +425,12 @@ async function execute() {
     if (!alive) return;
     const result = profileOutcome(approval.id, job);
     if (result === "unknown") {
+      uncertainEndsCurrent = endsCurrent;
       uncertain.value = approval.id;
       error.value = "outcome_unknown";
     } else {
-      notice.value = result;
-      plan.value = null;
-      emit("receipt", "");
+      if (settle(result, endsCurrent)) return;
       focusTarget = "sessions-heading";
-      if (
-        result === "succeeded" &&
-        (approval.sessionSelection
-          ? approval.sessionSelection.actorSelected
-          : approval.before.id === ownID.value)
-      ) {
-        emit("unauthorized");
-        return;
-      }
       await read();
     }
     emit("refresh");
@@ -426,9 +440,10 @@ async function execute() {
     if (
       error.value === "connection_unknown" ||
       error.value === "outcome_unknown"
-    )
+    ) {
+      uncertainEndsCurrent = endsCurrent;
       uncertain.value = approval.id;
-    else {
+    } else {
       plan.value = null;
       emit("receipt", "");
       focusTarget = reviewReturn;
@@ -468,14 +483,12 @@ watch(
   () => {
     if (!uncertain.value) return;
     const result = resolveOutcome(uncertain.value, props.state.jobs);
-    if (result !== "unknown") {
-      uncertain.value = "";
-      plan.value = null;
-      notice.value = result;
-      error.value = "";
-      emit("receipt", "");
-      if (props.active) void read();
-    }
+    if (
+      result !== "unknown" &&
+      !settle(result, uncertainEndsCurrent) &&
+      props.active
+    )
+      void read();
   },
 );
 onMounted(() => {
@@ -511,7 +524,10 @@ onUnmounted(() => {
         }}
       </p>
       <button
-        :disabled="busy || reading || !active || (!!plan && !uncertain)"
+        id="sessions-refresh"
+        :disabled="
+          sessionEnded || busy || reading || !active || (!!plan && !uncertain)
+        "
         @click="read"
       >
         {{ t("refresh") }}
