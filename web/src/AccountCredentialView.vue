@@ -44,6 +44,7 @@ const username = ref(""),
   showPasswords = ref(false),
   busy = ref(false),
   uncertain = ref(""),
+  sessionEnded = ref(false),
   plan = ref<CredentialPlan | null>(null),
   error = ref(""),
   notice = ref("");
@@ -51,10 +52,12 @@ const gate = new ProfileGate();
 let alive = true,
   key = "",
   clearing = false,
+  uncertainEndsCurrent = false,
   focusEpoch = 0;
 const held = computed(
   () =>
     !props.active ||
+    sessionEnded.value ||
     props.blocked ||
     busy.value ||
     !!uncertain.value ||
@@ -206,10 +209,34 @@ async function preview() {
     }
   }
 }
+function settle(result: "succeeded" | "failed", endsCurrent: boolean) {
+  uncertain.value = "";
+  uncertainEndsCurrent = false;
+  plan.value = null;
+  error.value = "";
+  notice.value = result;
+  const reauthenticate = result === "succeeded" && endsCurrent;
+  if (reauthenticate) sessionEnded.value = true;
+  emit("receipt", "");
+  if (reauthenticate) emit("unauthorized");
+  return reauthenticate;
+}
+function recordUncertain(id: string, endsCurrent: boolean, code: string) {
+  // A refresh can receive the exact original job while execute is pending.
+  const observed = resolveOutcome(id, props.state.jobs);
+  if (observed !== "unknown") return settle(observed, endsCurrent);
+  uncertainEndsCurrent = endsCurrent;
+  uncertain.value = id;
+  error.value = code;
+  return false;
+}
 async function execute() {
   if (held.value || !plan.value) return;
   const approval = plan.value,
-    focus = lease();
+    focus = lease(),
+    endsCurrent =
+      approval.operation === "identity.password" &&
+      approval.after.id === approval.actor;
   let completed = false;
   busy.value = true;
   error.value = "";
@@ -223,33 +250,21 @@ async function execute() {
     if (!alive) return;
     const result = profileOutcome(approval.id, job);
     if (result === "unknown") {
-      uncertain.value = approval.id;
-      error.value = "outcome_unknown";
+      if (recordUncertain(approval.id, endsCurrent, "outcome_unknown")) return;
     } else {
-      notice.value = result;
-      plan.value = null;
-      emit("receipt", "");
       completed = true;
-      if (
-        result === "succeeded" &&
-        approval.operation === "identity.password" &&
-        approval.after.id === approval.actor
-      ) {
-        emit("unauthorized");
-        return;
-      }
+      if (settle(result, endsCurrent)) return;
     }
     emit("refresh");
   } catch (e) {
     if (!alive) return;
-    if (e instanceof APIError && e.code === "unauthorized") emit("receipt", "");
     report(e);
     if (
       error.value === "connection_unknown" ||
       error.value === "outcome_unknown"
-    )
-      uncertain.value = approval.id;
-    else {
+    ) {
+      if (recordUncertain(approval.id, endsCurrent, error.value)) return;
+    } else {
       plan.value = null;
       emit("receipt", "");
     }
@@ -258,7 +273,8 @@ async function execute() {
     if (alive) {
       clearSecrets();
       busy.value = false;
-      if (completed) await restoreFocus(focus, "credential-heading");
+      if (completed && !sessionEnded.value)
+        await restoreFocus(focus, "credential-heading");
     }
   }
 }
@@ -335,14 +351,8 @@ watch(
   () => {
     if (!uncertain.value) return;
     const result = resolveOutcome(uncertain.value, props.state.jobs);
-    if (result !== "unknown") {
-      uncertain.value = "";
-      plan.value = null;
-      error.value = "";
-      notice.value = result;
-      emit("receipt", "");
+    if (result !== "unknown" && !settle(result, uncertainEndsCurrent))
       emit("refresh");
-    }
   },
 );
 onMounted(() => document.addEventListener("focusin", focusChanged));
