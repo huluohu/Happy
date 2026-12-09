@@ -20,7 +20,11 @@ const digest = "d".repeat(64);
 const jobId = "2".repeat(48);
 const scopeField = "access-services";
 
-async function setup(t: test.TestContext, operation: "scope" | "access") {
+async function setup(
+  t: test.TestContext,
+  operation: "scope" | "access",
+  writeText?: (text: string) => Promise<void>,
+) {
   const target = {
     ...owner,
     id: "b".repeat(64),
@@ -80,6 +84,9 @@ async function setup(t: test.TestContext, operation: "scope" | "access") {
     {
       api: { APIError: FixtureAPIError },
       components: ["./AccountCredentialView.vue"],
+      ...(writeText
+        ? { globals: { navigator: { clipboard: { writeText } } } }
+        : {}),
     },
   );
   const view = host.mount("AccountAccessView.vue", {
@@ -193,6 +200,58 @@ test("a role-change job observed before a lost execute reply settles the origina
   await flush();
   assert.deepEqual(x.receipts, [planId, ""]);
   assert.equal(x.host.id("access-audit-receipt").text, jobId);
+  assert.equal(
+    x.calls.filter((path) => path === "account/access-execute").length,
+    1,
+  );
+});
+
+test("recovered account edit identifies the loaded job destination and copies only its raw job ID on explicit click", async (t) => {
+  const copied: string[] = [];
+  const x = await setup(t, "scope", async (text) => {
+    copied.push(text);
+  });
+  const execution = x.launch();
+  await flush();
+  x.commitMetadata();
+  x.observe([x.receipt]);
+  await flush();
+  x.drop();
+  await execution;
+  await flush();
+  const detail = x.host.id("access-recent-job-help").text;
+  assert.match(detail, /Jobs & audit.*Job ID prefix/);
+  assert.match(detail, /Audit records.*different/);
+  assert.deepEqual(copied, []);
+  const reads = x.calls.length;
+  await click(x.host.id("access-copy-recent-job"));
+  assert.deepEqual(copied, [jobId]);
+  assert.equal(x.calls.length, reads);
+});
+
+test("clipboard refusal leaves the verified job ID selectable with a manual fallback", async (t) => {
+  const x = await setup(t, "access", async () => {
+    throw new Error("clipboard permission denied");
+  });
+  const execution = x.launch();
+  await flush();
+  x.commitMetadata();
+  x.observe([x.receipt]);
+  await flush();
+  x.drop();
+  await execution;
+  await flush();
+  await click(x.host.id("access-copy-recent-job"));
+  assert.equal(x.host.id("access-audit-receipt").text, jobId);
+  assert.ok(
+    x.host
+      .nodes()
+      .some(
+        (n) =>
+          n.props.role === "status" &&
+          n.text?.includes("Clipboard unavailable."),
+      ),
+  );
   assert.equal(
     x.calls.filter((path) => path === "account/access-execute").length,
     1,

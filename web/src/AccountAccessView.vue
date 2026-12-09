@@ -17,6 +17,7 @@ import {
 } from "./account-access-model";
 import ApprovalReview from "./ApprovalReview.vue";
 import AccountCredentialView from "./AccountCredentialView.vue";
+import { accountEditReceiptCopy } from "./account-edit-receipt-locales";
 import { messages, type MessageKey } from "./locales";
 import type { Locale } from "./preferences";
 const props = defineProps<{
@@ -32,6 +33,7 @@ const emit = defineEmits<{
   unauthorized: [];
 }>();
 const t = (key: MessageKey) => messages[props.locale][key];
+const receiptCopy = computed(() => accountEditReceiptCopy[props.locale]);
 const data = ref<AccountsState | null>(null),
   selected = ref(""),
   role = ref<"owner" | "viewer">("viewer"),
@@ -43,6 +45,7 @@ const data = ref<AccountsState | null>(null),
   error = ref(""),
   notice = ref(""),
   auditReceipt = ref(""),
+  copyResult = ref<"" | "copied" | "manual">(""),
   plan = ref<AccessPlan | ScopePlan | null>(null),
   uncertain = ref("");
 const editMode = ref<"access" | "scope" | "create" | "password">("access");
@@ -290,6 +293,23 @@ async function preview() {
     }
   }
 }
+async function copyRecentJob() {
+  const receipt = auditReceipt.value;
+  if (!receipt || !props.active || !props.state.canManageAccounts) return;
+  copyResult.value = "";
+  let result: "copied" | "manual" = "manual";
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(receipt);
+      result = "copied";
+    }
+  } catch {
+    // Keep the visible ID selectable when clipboard permission is unavailable.
+  }
+  if (alive && props.active && auditReceipt.value === receipt)
+    copyResult.value = result;
+}
+watch(auditReceipt, () => (copyResult.value = ""), { flush: "sync" });
 async function settleAccessEdit(
   approval: AccessPlan | ScopePlan,
   receipt: AccessEditReceipt,
@@ -492,10 +512,26 @@ onUnmounted(() => {
               : ""
         }}
       </p>
-      <p v-if="auditReceipt" class="caption technical-wrap">
-        {{ t("jobId") }}:
-        <code id="access-audit-receipt">{{ auditReceipt }}</code>
-      </p>
+      <div v-if="auditReceipt">
+        <p class="caption technical-wrap">
+          {{ t("jobId") }}:
+          <code id="access-audit-receipt">{{ auditReceipt }}</code>
+        </p>
+        <p id="access-recent-job-help" class="caption">
+          {{ receiptCopy.hint }}
+        </p>
+        <button
+          id="access-copy-recent-job"
+          type="button"
+          aria-describedby="access-recent-job-help"
+          @click="copyRecentJob"
+        >
+          {{ receiptCopy.copy }}
+        </button>
+        <p class="caption" role="status" aria-live="polite">
+          {{ copyResult ? receiptCopy[copyResult] : "" }}
+        </p>
+      </div>
       <button :disabled="busy || reading" @click="refresh">
         {{ t("refresh") }}
       </button>
