@@ -626,7 +626,10 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 		if !bytes.Contains(out, []byte("actual frontend recovered accepted HTTPS upload offset and finalized once")) {
 			t.Fatal("frontend upload witness did not recover the acknowledged server offset")
 		}
-		t.Logf("served integrated JavaScript %s; production TypeScript transport renamed via HTTPS and resumed download/upload", asset[1])
+		if !bytes.Contains(out, []byte("actual frontend reconciled a lost HTTPS rename receipt by reading once without another submission")) {
+			t.Fatal("frontend did not verify committed rename after receipt loss without replay")
+		}
+		t.Logf("served integrated JavaScript %s; production TypeScript transport resolved a lost rename receipt via HTTPS without replay, and resumed download/upload", asset[1])
 	}
 	const fileMove = "/api/files/folders/move-file"
 	mkdir(next, view(next, from.ID), "扫描.BIN")

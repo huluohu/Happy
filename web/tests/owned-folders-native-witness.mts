@@ -30,6 +30,7 @@ let loseOneUploadReply = true;
 let uploadOffsetReads = 0;
 let uploadSubmission = 0;
 let uploadStarted = false;
+let renameSubmissions = 0;
 globalThis.fetch = async (path, init) => {
   assert.equal(typeof path, "string");
   const endpoint = new URL(path as string, origin);
@@ -38,6 +39,13 @@ globalThis.fetch = async (path, init) => {
   headers.set("Origin", origin.origin);
   headers.set("Cookie", config.cookie);
   const res = await actualFetch(endpoint, { ...init, headers });
+  if (endpoint.pathname === "/api/files/folders/rename-file") {
+    renameSubmissions++;
+    assert.equal(renameSubmissions, 1, "a lost rename receipt must not replay");
+    assert.equal(res.status, 200);
+    await res.body?.cancel();
+    throw new TypeError("simulated loss of an accepted HTTPS rename receipt");
+  }
   if (endpoint.pathname === "/api/files/folders/upload-resume") {
     const meta = JSON.parse(
       Buffer.from(
@@ -263,23 +271,31 @@ const rename = {
   generation: movedDestination.generation,
   name: "完成.bin",
 };
-const renamedFile = await ownedFoldersRenameFile(
-  rename,
-  movedFile,
-  config.stamp,
-  signal,
+await assert.rejects(
+  ownedFoldersRenameFile(rename, movedFile, config.stamp, signal),
 );
-assert.equal(renamedFile.revision, movedFile.revision + 1);
-assert.equal(renamedFile.sha256, movedFile.sha256);
-assert.equal(renamedFile.name, rename.name);
+assert.equal(renameSubmissions, 1);
 const renamedView = await ownedFoldersList(
   config.destination,
   config.stamp,
   signal,
 );
-assert.deepEqual(
-  renamedView.items.find((i) => i.id === renamedFile.id),
-  renamedFile,
+const renamedFile = renamedView.items.find((i) => i.id === movedFile.id);
+assert.ok(renamedFile, "fresh HTTPS observation lost the reviewed file");
+assert.deepEqual(renamedFile, {
+  ...movedFile,
+  revision: movedFile.revision + 1,
+  name: rename.name,
+});
+assert.equal(
+  renamedView.items.filter(
+    (i) => i.id === movedFile.id || i.name === rename.name,
+  ).length,
+  1,
+);
+assert.equal(renameSubmissions, 1);
+console.log(
+  "actual frontend reconciled a lost HTTPS rename receipt by reading once without another submission",
 );
 injectDownloadDisconnect = true;
 const renameBytes = await ownedFoldersDownload(
