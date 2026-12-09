@@ -883,6 +883,12 @@
                 response=await(await req(provider,isBatch?"verify-files":"verify-file",isBatch?{files:digests}:digests[0])).json();
               } catch(error) {
                 if(!current()||selected!==selection)return;
+                if(error.status===410){
+                  const page=pageGeneration;
+                  await paint();
+                  if(pageGeneration===page+1)report(t("baiduBrowseGrantExpired"));
+                  return;
+                }
                 if(error.status!==412)throw error;
                 add(output,"p",t("baiduVerifyAccountUnverified")).dataset.baiduVerifyAccountUnverified="";
                 return;

@@ -74,6 +74,9 @@ func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner string, 
 				return nil, ErrScope
 			}
 			catalog, err := reader.List(ctx)
+			if errors.Is(err, ErrBaiduGrant) {
+				return nil, err
+			}
 			if err != nil || catalog.Coverage != AuthorizedSubset {
 				return nil, ErrIncomplete
 			}
@@ -93,7 +96,11 @@ func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner string, 
 			if ctx.Err() != nil || !live() {
 				return ErrScope
 			}
-			results[i] = baiduVerifyOne(ctx, reader, before[i], file)
+			result, err := baiduVerifyOne(ctx, reader, before[i], file)
+			if err != nil {
+				return err
+			}
+			results[i] = result
 		}
 		after, err := list()
 		if err != nil {
@@ -118,20 +125,23 @@ func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner string, 
 	return results, nil
 }
 
-func baiduVerifyOne(ctx context.Context, reader *BaiduApprovedCatalog, hits []Entry, file BaiduFileDigest) string {
+func baiduVerifyOne(ctx context.Context, reader *BaiduApprovedCatalog, hits []Entry, file BaiduFileDigest) (string, error) {
 	if len(hits) == 0 {
-		return "not-visible"
+		return "not-visible", nil
 	}
 	if len(hits) != 1 || hits[0].Name != file.Name || hits[0].Kind != KindBinary || hits[0].Bytes != int64(file.Size) {
-		return "conflict"
+		return "conflict", nil
 	}
 	got, err := reader.Download(ctx, hits[0].ID)
 	defer clear(got.Data)
+	if errors.Is(err, ErrBaiduGrant) {
+		return "", err
+	}
 	if err != nil || got.Entry != hits[0] {
-		return "unverified"
+		return "unverified", nil
 	}
 	if got.SHA256 == file.SHA256 {
-		return "equal"
+		return "equal", nil
 	}
-	return "conflict"
+	return "conflict", nil
 }

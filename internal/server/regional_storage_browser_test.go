@@ -3772,6 +3772,44 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					js(`!!document.querySelector("#provider-baidu [data-baidu-preset-use], #provider-baidu [data-action=baidu-pair-open]")`) != false {
 					t.Fatal("read-only verifier wrote or unlocked the writer")
 				}
+
+				if os.Getenv("HAPPY_TEST_BAIDU_RECOVERY_REVOKED") == "1" {
+					selectFile := func() {
+						js(`(()=>{const d=new DataTransfer();d.items.add(new File([` + strconv.Quote(bBytes) + `],"baidu.txt"));
+                          const f=document.querySelector("[data-baidu-verify-file-input]");f.files=d.files;
+                          f.dispatchEvent(new Event("change",{bubbles:true}));})()`)
+						ctrl("只读核对")
+					}
+					ready := `[...document.querySelectorAll("#provider-baidu button")].some(x=>x.textContent==="准备目录授权")`
+					baiduBrowseRevoked.Store(true)
+					before := calls.Load()
+					selectFile()
+					wait("revoked cold recovery returns no verdict and requests fresh consent", func() bool {
+						return js(ready) == true &&
+							js(`document.querySelector("#feedback")?.textContent.includes("百度网盘授权已失效") && !document.querySelector("[data-baidu-verify-row],[data-baidu-verify-file-open]")`) == true
+					})
+					if calls.Load() != before+2 || baiduFillWrites.Load() != startWrites {
+						t.Fatal("rejected recovery reached beyond account and roster, or wrote", calls.Load()-before)
+					}
+					oldDocument := js(`performance.timeOrigin`)
+					call("Page.reload", map[string]any{"ignoreCache": true})
+					wait("cold recovery reload does not restore the rejected grant", func() bool {
+						return js(`performance.timeOrigin`) != oldDocument && js(ready) == true
+					})
+					if calls.Load() != before+2 {
+						t.Fatal("reload replayed rejected recovery authorization")
+					}
+					baiduBrowseRevoked.Store(false)
+					authorizeVerify()
+					selectFile()
+					wait("explicit fresh cold recovery grant returns exact verdict", func() bool {
+						return js(`document.querySelector("[data-baidu-verify-row]")?.dataset.baiduVerifyRow`) == "equal"
+					})
+					if baiduFillWrites.Load() != startWrites {
+						t.Fatal("read-only recovery produced a write")
+					}
+					t.Log("Baidu cold recovery: definite expiry stopped at the rejected roster, removed stale browser verdicts, did not retry after reload, fresh explicit grant restored exact read-only verification")
+				}
 				ctrl("断开连接")
 				wait("read-only verifier disappears on disconnect", func() bool { return js(`!document.querySelector("[data-baidu-verify-file-open]")`) == true })
 				if baiduRelay {
