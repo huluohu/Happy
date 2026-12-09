@@ -39,7 +39,7 @@ type managedFRPVisitor struct {
 	managementPort                  int
 	role, file                      string
 	profile                         *server.FRPVisitorProfile
-	closed                          bool
+	closeDone                       chan struct{}
 	active                          *visitorRun
 }
 
@@ -323,7 +323,7 @@ func (m *managedFRPVisitor) View() server.FRPVisitorView {
 func (m *managedFRPVisitor) Change(cmd server.FRPVisitorCommand) (server.FRPVisitorView, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.ctx.Err() != nil {
+	if m.closeDone != nil || m.ctx.Err() != nil {
 		return m.snapshot(), errors.New("frp_visitor_unavailable")
 	}
 	if !cmd.Confirm || cmd.Revision != m.revision {
@@ -468,11 +468,15 @@ func (m *managedFRPVisitor) run(ctx context.Context, p server.FRPVisitorProfile,
 
 func (m *managedFRPVisitor) Close() {
 	m.mu.Lock()
-	if m.closed {
+	if done := m.closeDone; done != nil {
 		m.mu.Unlock()
+		<-done
 		return
 	}
-	m.closed = true
+	// Publish one completion barrier before releasing the lock. Concurrent
+	// callers must not return while the child or profile storage is still open.
+	done := make(chan struct{})
+	m.closeDone = done
 	run := m.active
 	if run != nil {
 		run.cancel()
@@ -482,4 +486,5 @@ func (m *managedFRPVisitor) Close() {
 		<-run.done
 	}
 	m.root.Close()
+	close(done)
 }
