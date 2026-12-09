@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { harness, flush, click, set } from "./auth-static-harness.ts";
 import { mcpMessages } from "../src/mcp-locales.ts";
+import { APIError } from "../src/api.ts";
 const id = "a".repeat(48),
   grant = "b".repeat(48),
   pid = "f".repeat(48),
@@ -51,6 +52,7 @@ function setup(opts: any = {}) {
     undefined,
     {
       randomUUID: () => "12345678-1234-1234-1234-123456789012",
+      api: { APIError },
       globals: {
         navigator: {
           clipboard: {
@@ -97,6 +99,7 @@ function setup(opts: any = {}) {
       return { previewCancelled: true };
     }
     if (action === "execute") {
+      if (opts.planMissing) throw new APIError("plan_missing");
       if (opts.waitExecute) await new Promise((r) => (release = r));
       items = [
         {
@@ -532,4 +535,23 @@ test("cancelling a native preview retires its confirmation even when cancellatio
   await flush();
   assert.equal(x.calls.filter((c) => c.action === "preview").length, 2);
   assert.ok(x.host.id("mcp-review"));
+});
+
+test("a disappeared native grant preview is a known refusal of this mint, not a lost receipt", async (t) => {
+  const x = setup({ planMissing: true });
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  await execute(x);
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+  assert.ok(text(x).includes(mcpMessages.en.failed));
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-check"));
+  assert.equal(x.recoveries.at(-1), null);
+  assert.ok(!text(x).includes(x.credential.token));
+  const form = x.host.nodes().find((n) => n.type === "form");
+  assert.ok(form);
+  await form.props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(x.calls.filter((c) => c.action === "preview").length, 2);
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+  assert.equal(x.calls.filter((c) => c.action === "receipt").length, 0);
 });

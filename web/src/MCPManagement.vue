@@ -404,7 +404,9 @@ function knownNonExecution(e: unknown, creating: boolean) {
       "mcp_expired",
       "mcp_invalidated",
     ]
-      .concat(creating ? ["capacity", "storage_limit"] : [])
+      // A native mint checks the receipt key before looking up its preview.
+      // Missing preview is a refusal of this dispatch, not a missing receipt.
+      .concat(creating ? ["capacity", "storage_limit", "plan_missing"] : [])
       .includes(e.code)
   );
 }
