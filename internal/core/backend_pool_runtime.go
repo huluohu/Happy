@@ -288,8 +288,13 @@ func (r *backendPoolRuntime) diagnostic() *BackendPoolView {
 		if m.dns != nil {
 			v.BackendDNS = m.dns.diagnostic()
 		}
-		if v.Code == "healthy" && (r.policy.Mode != "primary" || i == 0) {
+		eligible := v.Code == "healthy" && (r.policy.Mode != "primary" || i == 0)
+		if eligible {
 			available = true
+		} else if d.Selected == i+1 {
+			// Never report an unhealthy or stale member as the active selection.
+			// Do not guess a replacement before a request actually selects one.
+			d.Selected = 0
 		}
 		d.Members = append(d.Members, v)
 	}

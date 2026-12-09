@@ -140,8 +140,14 @@ func TestBackendPoolActualPriorityAllFailedRecovery(t *testing.T) {
 	}
 	a.health.Store(false)
 	waitPoolCode(t, f, 0, "unhealthy")
+	if pool := f.httpDiagnostics().BackendPool; pool.Code != "available" || pool.Selected != 0 || pool.Members[1].Code != "healthy" {
+		t.Fatalf("unhealthy upstream is still displayed as selected: %+v", pool)
+	}
 	if code, body := poolFetch(t, s, "POST", "/"); code != 200 || body != "secondary" {
 		t.Fatal(code, body)
+	}
+	if pool := f.httpDiagnostics().BackendPool; pool.Selected != 2 {
+		t.Fatalf("successful failover did not show its selected member: %+v", pool)
 	}
 	b.health.Store(false)
 	waitPoolCode(t, f, 1, "unhealthy")
