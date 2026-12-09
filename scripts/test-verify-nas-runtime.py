@@ -77,6 +77,44 @@ else:
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(result.stdout, '')
 
+    def storage_fixture(self):
+        path = '/share/CACHEDEV1_DATA/Happy User Files'
+        storage = dict(Type='bind', Source=path, Destination='/var/lib/happy-storage',
+                       RW=True, Propagation='rprivate')
+        network = 'happy-nas_happy_storage_management'
+        cmd = ['-data', '/var/lib/happy', '-listen', '127.0.0.1:16666', '-container-bind',
+               '0.0.0.0:16666', '-password-policy', '/var/lib/happy/password-policy.json',
+               '-container-management-network', '172.30.92.0/24',
+               '-management-origin', 'https://localhost:16666', '-management-tls-input',
+               '/var/lib/happy/management-tls.json']
+        return path, {**CONTAINER, 'mounts': [*CONTAINER['mounts'], storage],
+                      'network': network, 'networks': {network: {}}, 'cmd': cmd}
+
+    def test_explicit_storage_verifies_exact_separate_bind_and_private_management(self):
+        path, live = self.storage_fixture()
+        result = self.run_cli(live, args=(*ARGS, '--storage-dir', path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out['storage_mount'], 'verified-exact-user-files-bind')
+        self.assertEqual(out['management'], '127.0.0.1:16666')
+        self.assertNotIn(path, result.stdout)
+        self.assertEqual(self.run_cli(live).returncode, 1, 'default cannot silently accept another mount')
+
+    def test_explicit_storage_refuses_wrong_path_mode_network_or_tls(self):
+        path, live = self.storage_fixture()
+        for change in ({'mounts': [*CONTAINER['mounts']]},
+                       {'mounts': [*CONTAINER['mounts'], {**live['mounts'][1], 'Source': '/share/other'}]},
+                       {'mounts': [*CONTAINER['mounts'], {**live['mounts'][1], 'RW': False}]},
+                       {'mounts': [*live['mounts'], live['mounts'][1]]},
+                       {'mounts': [*live['mounts'], dict(Type='bind', Destination='/etc', RW=True)]},
+                       {'network': 'happy-nas_default'}, {'networks': {**live['networks'], 'extra': {}}},
+                       {'cmd': live['cmd'][:8]}, {'cmd': [*live['cmd'], '-injected']},
+                       {'cmd': [*live['cmd'][:11], 'http://localhost:16666', *live['cmd'][12:]]}):
+            with self.subTest(change=change):
+                result = self.run_cli({**live, **change}, args=(*ARGS, '--storage-dir', path))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, '')
+
     def test_refuses_wrong_platform_revision_or_id(self):
         for change in (dict(arch='arm64'), dict(os='windows'), dict(revision='d' * 40),
                        dict(id='sha256:' + 'd' * 64)):

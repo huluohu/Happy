@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Render the reviewed default service for local-image NAS Compose import."""
+"""Render a reviewed local-image NAS Compose service, optionally with separate file storage."""
 
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 
@@ -14,6 +15,9 @@ LOOPBACK = '  happy-loopback-template: &happy-default\n'
 STORAGE = '\n  happy-storage-template:\n'
 TEMPLATE_PROFILE = '    profiles: [happy-internal-template]\n'
 VOLUME = 'volumes:\n  happy_data:\n'
+STORAGE_DIR = '${HAPPY_STORAGE_DIR:-/dev/null}'
+SUBNET = '${HAPPY_STORAGE_SUBNET:-172.30.92.0/24}'
+MANAGEMENT_NETWORK = '\nnetworks:\n  happy_storage_management:\n    ipam:\n      config:\n        - subnet: ' + SUBNET + '\n'
 
 def flatten_reviewed_loopback(template):
     # The exact source hash is checked by the caller. Keep only the reviewed
@@ -32,16 +36,57 @@ def flatten_reviewed_loopback(template):
 
 
 
+def storage_path(value):
+    if not value.startswith('/share/') or len(value) > 512:
+        return False
+    components = value.removeprefix('/share/').split('/')
+    return all(part == part.strip() and part not in ('.', '..') and
+               re.fullmatch(r'[A-Za-z0-9._ -]{1,255}', part) for part in components)
+
+
+def fields(body):
+    marks = tuple(re.finditer(r'^ {4}([a-z_]+):', body, re.MULTILINE))
+    if not marks or marks[0].start() != 0:
+        return None
+    names = [item[1] for item in marks]
+    if len(names) != len(set(names)):
+        return None
+    ends = [item.start() for item in marks[1:]] + [len(body)]
+    return {name: body[mark.start():end].rstrip('\n') + '\n'
+            for name, mark, end in zip(names, marks, ends, strict=True)}
+
+
+def with_storage(template, base, path):
+    _, found, template = template.partition(STORAGE)
+    override, boundary, network = template.partition('\n' + VOLUME)
+    inherits = '    <<: *happy-default\n'
+    if not found or not boundary or not override.startswith(inherits) or network != MANAGEMENT_NETWORK:
+        return None
+    overrides = fields(override.removeprefix(inherits))
+    defaults = fields(base)
+    if (not defaults or not overrides or
+            set(overrides) != {'command', 'volumes', 'networks', 'healthcheck'}):
+        return None
+    service = ''.join((defaults | overrides).values())
+    if service.count(STORAGE_DIR) != 1 or service.count(SUBNET) != 1:
+        return None
+    return (service.replace(STORAGE_DIR, json.dumps(path)).replace(SUBNET, '172.30.92.0/24'),
+            network.replace(SUBNET, '172.30.92.0/24'))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--revision', required=True)
     parser.add_argument('--arch', required=True, choices=('amd64', 'arm64'))
     parser.add_argument('--port', default='16666')
+    parser.add_argument('--storage-dir', help='existing dedicated NAS files directory under /share; enables private HTTPS storage')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}', args.revision):
         parser.error('revision must be a full lowercase 40-character Git SHA')
     if not re.fullmatch(r'[1-9][0-9]{3,4}', args.port) or not 1024 <= int(args.port) <= 65535:
         parser.error('port must be an integer from 1024 through 65535')
+    if args.storage_dir is not None and not storage_path(args.storage_dir):
+        parser.error('storage directory must be a dedicated absolute child of /share with canonical path components')
     try:
         with (ROOT / 'docker-compose.yml').open('rb') as source:
             raw = source.read(4097)
@@ -49,16 +94,23 @@ def main():
         parser.error('cannot read reviewed default Compose')
     if hashlib.sha256(raw).hexdigest() != REVIEWED_TEMPLATE:
         parser.error('reviewed default Compose changed; review its service before rendering again')
-    service = flatten_reviewed_loopback(raw.decode('utf-8'))
+    template = raw.decode('utf-8')
+    service = flatten_reviewed_loopback(template)
     if service is None:
         parser.error('reviewed default Compose does not match the expected service shape')
+    network = ''
+    if args.storage_dir is not None:
+        result = with_storage(template, service, args.storage_dir)
+        if result is None:
+            parser.error('reviewed Compose storage template does not match the expected service shape')
+        service, network = result
     image = (
         f'    image: happy-private:{args.revision}\n'
         '    pull_policy: never\n'
         f'    platform: linux/{args.arch}\n'
     )
     service = service.replace(BUILD, image, 1).replace(PORT, args.port)
-    print('services:\n  happy:\n' + service + '\n' + VOLUME, end='')
+    print('services:\n  happy:\n' + service + '\n' + VOLUME + network, end='')
 
 
 if __name__ == '__main__':

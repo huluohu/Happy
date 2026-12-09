@@ -22,6 +22,7 @@ CONTAINER_INSPECT = MOUNT.INSPECT[:-1] + (
     '"security":{{json .HostConfig.SecurityOpt}},'
     '"network":{{json .HostConfig.NetworkMode}},"networks":{{json .NetworkSettings.Networks}},"tmpfs":{{json .HostConfig.Tmpfs}}}'
 )
+CONTAINER_STORAGE_INSPECT = CONTAINER_INSPECT[:-1] + ',"cmd":{{json .Config.Cmd}}}'
 IMAGE_INSPECT = (
     '{"id":{{json .Id}},"os":{{json .Os}},"arch":{{json .Architecture}},'
     '"revision":{{json (index .Config.Labels "org.opencontainers.image.revision")}}}'
@@ -44,6 +45,36 @@ def inspect(kind, fields, identity):
     return data
 
 
+def storage_path(value):
+    if not value.startswith('/share/') or len(value) > 512:
+        return False
+    return all(part == part.strip() and part not in ('.', '..') and
+               re.fullmatch(r'[A-Za-z0-9._ -]{1,255}', part)
+               for part in value.removeprefix('/share/').split('/'))
+
+
+def storage_mount(live, args):
+    mounts = live.get("mounts")
+    require(isinstance(mounts, list), "invalid mount record")
+    files = [mount for mount in mounts if mount.get("Destination") == "/var/lib/happy-storage"]
+    require(len(files) == 1, "expected exactly one separate files bind")
+    entry = files[0]
+    require(entry.get("Type") == "bind" and entry.get("Source") == args.storage_dir and
+            entry.get("RW") is True and entry.get("Propagation") == "rprivate" and not entry.get("Name"),
+            "separate files bind does not match the reviewed source and mode")
+    status = {**live, "mounts": [mount for mount in mounts if mount is not entry]}
+    port = args.port
+    expected = [
+        "-data", "/var/lib/happy", "-listen", f"127.0.0.1:{port}",
+        "-container-bind", f"0.0.0.0:{port}", "-password-policy",
+        "/var/lib/happy/password-policy.json", "-container-management-network", "172.30.92.0/24",
+        "-management-origin", f"https://localhost:{port}", "-management-tls-input",
+        "/var/lib/happy/management-tls.json",
+    ]
+    require(live.get("cmd") == expected, "storage management command differs from reviewed private HTTPS")
+    return status
+
+
 def verify(args):
     for pattern, value, field in (
         (MOUNT.CONTAINER, args.container, "container ID"),
@@ -55,21 +86,26 @@ def verify(args):
         require(re.fullmatch(pattern, value), "invalid " + field)
     require(1024 <= args.port <= 65535, "invalid management port")
 
-    live = inspect("container", CONTAINER_INSPECT, args.container)
+    storage = args.storage_dir is not None
+    if storage:
+        require(storage_path(args.storage_dir), "invalid dedicated storage directory")
+    live = inspect("container", CONTAINER_STORAGE_INSPECT if storage else CONTAINER_INSPECT,
+                   args.container)
     expected = {"id": args.container, "image": args.image_id, "project": args.project,
                 "service": "happy", "user": "10001:10001",
                 "status": "running", "health": "healthy"}
     for field, value in expected.items():
         require(live.get(field) == value, "container " + field + " differs from expectation")
+    reviewed_mounts = storage_mount(live, args) if storage else live
     try:
-        MOUNT.verify_mount(live, args.volume)
+        MOUNT.verify_mount(reviewed_mounts, args.volume)
     except ValueError:
         raise ValueError("unexpected persistent volume or extra mount") from None
 
     desired = {f"{args.port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(args.port)}]}
     require(live["bindings"] == desired and MOUNT.published_ports(live) == desired,
             "management port is not the only loopback publication")
-    expected_network = args.project + "_default"
+    expected_network = args.project + ("_happy_storage_management" if storage else "_default")
     require(live.get("network") == expected_network
             and isinstance(live["networks"], dict)
             and set(live["networks"]) == {expected_network}, "unexpected container networks")
@@ -86,10 +122,13 @@ def verify(args):
     image = inspect("image", IMAGE_INSPECT, args.image_id)
     require(image == {"id": args.image_id, "os": "linux", "arch": args.arch,
                       "revision": args.revision}, "image ID, platform or revision differs")
-    return {"status": "runtime-inspection-only", "container_id": args.container,
+    result = {"status": "runtime-inspection-only", "container_id": args.container,
             "image_id": args.image_id, "platform": "linux/" + args.arch,
             "project": args.project, "volume": args.volume, "revision": args.revision,
             "management": f"127.0.0.1:{args.port}"}
+    if storage:
+        result["storage_mount"] = "verified-exact-user-files-bind"
+    return result
 
 
 def main():
@@ -98,6 +137,7 @@ def main():
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--arch", choices=("amd64", "arm64"), required=True)
     parser.add_argument("--port", type=int, default=16666)
+    parser.add_argument("--storage-dir", help="attest the dedicated user-files bind in the opt-in NAS storage profile")
     args = parser.parse_args()
     try:
         result = verify(args)

@@ -65,6 +65,35 @@ class RenderNASCompose(unittest.TestCase):
                 self.assertEqual(result.stdout, '')
                 self.assertIn('error:', result.stderr)
 
+    def test_opt_in_separate_storage_is_never_an_implicit_volume(self):
+        result = render('--revision', REVISION, '--arch', 'amd64', '--port', '16881',
+                        '--storage-dir', '/share/CACHEDEV1_DATA/Happy User Files')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for expected in (
+            'source: "/share/CACHEDEV1_DATA/Happy User Files"',
+            'target: /var/lib/happy-storage', 'create_host_path: false',
+            '- happy_data:/var/lib/happy',
+            '127.0.0.1:16881:16881', 'https://localhost:16881',
+            '/var/lib/happy/management-tls.json', '/var/lib/happy/management-ca.pem',
+            'happy_storage_management:', 'subnet: 172.30.92.0/24',
+        ):
+            self.assertIn(expected, result.stdout)
+        for forbidden in ('build:', '${', 'extends:', 'profiles:', '!override', '/dev/null'):
+            self.assertNotIn(forbidden, result.stdout)
+        self.assertEqual(result.stdout.count('      - happy_data:'), 1)
+
+    def test_storage_path_rejects_ambiguous_or_non_share_paths(self):
+        for location in ('', '/share', '/share/', '/share//data', '/share/data/',
+                         '/share/../etc', '/share/./data', '/share/mnt:$VAR',
+                         '/share/data\nprivileged: true', '/var/run/docker.sock',
+                         'share/path', '/etc'):
+            with self.subTest(location=location):
+                result = render('--revision', REVISION, '--arch', 'amd64',
+                                '--storage-dir', location)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('storage directory must', result.stderr)
+                self.assertEqual(result.stdout, '')
+
     def test_changed_default_template_never_emits_a_partial_file(self):
         with tempfile.TemporaryDirectory() as temp:
             copied = pathlib.Path(temp)
