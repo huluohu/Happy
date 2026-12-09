@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -160,5 +161,94 @@ func TestManagedTLSReceiverRevokeKeepsCommittedSelection(t *testing.T) {
 	}
 	if err := ConfirmLoopbackManagementTLS(t.Context(), m.origin, m.source, review.Status.PreviousLeaf); err != nil {
 		t.Fatal("exact management leaf did not survive receiver retirement", err)
+	}
+
+	reopenedRevision := status.Revision
+	if stale, err := g.ManageTLSReceiver(t.Context(), owner, ManagedTLSReceiverRequest{
+		Action: "enable", Revision: &reopenedRevision, Confirm: true, Review: review.Review,
+	}); err == nil || stale.Enrollment != "" {
+		t.Fatal("original confirmation was reused after durable revocation")
+	}
+	if noInvite, err := g.ManageTLSReceiver(t.Context(), owner, ManagedTLSReceiverRequest{
+		Action: "export", Revision: &reopenedRevision, Confirm: true,
+	}); err == nil || noInvite.Enrollment != "" {
+		t.Fatal("withdrawn receiver still exported an invitation")
+	}
+	probe(false)
+
+	nextCA, nextRaw, err := createManagedTransportIdentity(nil, expires)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(nextRaw)
+	if err := json.Unmarshal(nextRaw, &sender); err != nil {
+		t.Fatal(err)
+	}
+	nextKey, err := tls.X509KeyPair([]byte(sender.Certificate), []byte(sender.PrivateKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextSender := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: nextKey.Certificate[0]}))
+	nextReview, err := g.ManageTLSReceiver(t.Context(), owner, ManagedTLSReceiverRequest{
+		Action: "preview", Revision: &reopenedRevision, Endpoint: endpoint, Label: "Replacement receiver",
+		SenderCA: string(nextCA), SenderCertificate: nextSender,
+	})
+	if err != nil || nextReview.Review == "" || nextReview.Review == review.Review ||
+		nextReview.Status.SenderFingerprint != handoffCertSum(nextKey.Certificate[0]) || nextReview.Enrollment != "" {
+		t.Fatal("replacement review did not bind the exact new sender", err)
+	}
+	probe(false)
+	newApproval, err := g.ManageTLSReceiver(t.Context(), owner, ManagedTLSReceiverRequest{
+		Action: "enable", Revision: &reopenedRevision, Confirm: true, Review: nextReview.Review,
+	})
+	if err != nil || newApproval.Status.Phase != "listening" || newApproval.Status.Revision != reopenedRevision+1 {
+		t.Fatal("fresh replacement confirmation failed", err)
+	}
+	if newApproval.Enrollment != "" {
+		t.Fatal("enabling a listener exported an invitation without an explicit read")
+	}
+	newRevision := newApproval.Status.Revision
+	nextInvite, err := g.ManageTLSReceiver(t.Context(), owner, ManagedTLSReceiverRequest{
+		Action: "export", Revision: &newRevision, Confirm: true,
+	})
+	if err != nil || nextInvite.Enrollment == "" || strings.Contains(nextInvite.Enrollment, "PRIVATE KEY") {
+		t.Fatal("new invitation absent or contained a private-key block", err)
+	}
+	oldPeer := invitation.Peer
+	if err := json.Unmarshal([]byte(nextInvite.Enrollment), &invitation); err != nil {
+		t.Fatal("unreadable replacement public invitation")
+	}
+	if oldPeer == invitation.Peer {
+		t.Fatal("new pairing retained former receiver transport identity")
+	}
+	newPool := x509.NewCertPool()
+	if !newPool.AppendCertsFromPEM([]byte(invitation.CA)) {
+		t.Fatal("replacement public trust anchor cannot be read")
+	}
+	newProbeClient := func(credential tls.Certificate) *http.Client {
+		t.Helper()
+		tr := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
+			RootCAs: newPool, MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{credential},
+			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &credential, nil },
+		}}
+		t.Cleanup(tr.CloseIdleConnections)
+		return &http.Client{Transport: tr, Timeout: 2 * time.Second}
+	}
+	former := newProbeClient(key)
+	replacement := newProbeClient(nextKey)
+	client = former
+	probe(false)
+	client = replacement
+	probe(true)
+	if _, err := g.ManageTLSReceiver(t.Context(), owner, request); err == nil || err.Error() != "config_conflict" {
+		t.Fatal("old revision could revoke the newly paired receiver", err)
+	}
+	reopen()
+	client = former
+	probe(false)
+	client = replacement
+	probe(true)
+	if err := ConfirmLoopbackManagementTLS(t.Context(), m.origin, m.source, nextReview.Status.PreviousLeaf); err != nil {
+		t.Fatal("re-pair touched the management leaf", err)
 	}
 }

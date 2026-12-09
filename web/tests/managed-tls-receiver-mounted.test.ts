@@ -32,7 +32,8 @@ test("unpair with lost receipt requires reconciliation before explicit re-pair",
           status: { ...replacement, phase: "review", revision: 2 },
           review: "replacement-exact-review",
         };
-      if (body.action === "enable")
+      if (body.action === "enable") return { status: replacement };
+      if (body.action === "export" && body.revision === replacement.revision)
         return { status: replacement, enrollment: "fresh-owned-invitation" };
       throw Error("ambiguous revoke must not leave another export action");
     },
@@ -78,6 +79,13 @@ test("unpair with lost receipt requires reconciliation before explicit re-pair",
     confirm: true,
     review: "replacement-exact-review",
   });
+  assert.equal(
+    h.nodes().some((n) => n.props.id === "tls-receiver-invitation"),
+    false,
+    "enable must not expose the grant",
+  );
+  await click(h.id("tls-receiver-export"));
+  assert.deepEqual(writes[3], { action: "export", revision: 3, confirm: true });
   assert.equal(
     h.id("tls-receiver-invitation").props.value,
     "fresh-owned-invitation",
