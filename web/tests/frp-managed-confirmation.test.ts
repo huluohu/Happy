@@ -44,7 +44,12 @@ const node = (): Node => ({
   getRootNode: () => ({ activeElement: null }),
 });
 
-function mount(role: Role, fetcher: typeof fetch, actor = owner) {
+function mount(
+  role: Role,
+  fetcher: typeof fetch,
+  actor = owner,
+  clock: Pick<Performance, "now"> = performance,
+) {
   const exports: Record<string, unknown> = {};
   runInNewContext(code, {
     exports,
@@ -60,6 +65,7 @@ function mount(role: Role, fetcher: typeof fetch, actor = owner) {
     AbortController,
     AbortSignal,
     fetch: fetcher,
+    performance: clock,
     setTimeout,
     clearTimeout,
   });
@@ -582,5 +588,67 @@ test("relay configuration surfaces backend bind candidates after an explicit rea
   } finally {
     relay.app.unmount();
     connector.app.unmount();
+  }
+});
+
+test("managed visitor renders current readiness separately from process state", async () => {
+  const ui = mount("visitor", (async () =>
+    Response.json({
+      state: "running",
+      revision: rev1,
+      readiness: "probe-match",
+      readinessValidForMS: 2800,
+    })) as typeof fetch);
+  try {
+    await flush();
+    assert.equal(ui.get("state")?.props["data-state"], "running");
+    assert.equal(ui.get("readiness")?.props["data-readiness"], "probe-match");
+  } finally {
+    ui.app.unmount();
+  }
+});
+
+test("managed visitor removes old proof when its own freshness window expires", async () => {
+  const ui = mount("visitor", (async () =>
+    Response.json({
+      state: "running",
+      revision: rev1,
+      readiness: "probe-match",
+      readinessValidForMS: 250,
+    })) as typeof fetch);
+  try {
+    await flush();
+    assert.equal(ui.get("readiness")?.props["data-readiness"], "probe-match");
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    await flush();
+    assert.equal(ui.get("state")?.props["data-state"], "running");
+    assert.equal(ui.get("readiness")?.props["data-readiness"], "unverified");
+  } finally {
+    ui.app.unmount();
+  }
+});
+
+test("managed visitor does not display proof already expired in transit", async () => {
+  let now = 0;
+  const ui = mount(
+    "visitor",
+    (async () => {
+      now = 180;
+      return Response.json({
+        state: "running",
+        revision: rev1,
+        readiness: "probe-match",
+        readinessValidForMS: 150,
+      });
+    }) as typeof fetch,
+    owner,
+    { now: () => now },
+  );
+  try {
+    await flush();
+    assert.equal(ui.get("state")?.props["data-state"], "running");
+    assert.equal(ui.get("readiness")?.props["data-readiness"], "unverified");
+  } finally {
+    ui.app.unmount();
   }
 });

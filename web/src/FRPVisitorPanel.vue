@@ -527,6 +527,39 @@ const t = computed(() => {
   return base;
 });
 const route = computed(() => "frp-peer/" + role.value);
+const isVisitor = computed(() => !isRelay.value && !isConnector.value);
+const readinessCopy: Record<Locale, readonly [string, string, string]> = {
+  "zh-Hans": [
+    "访问就绪",
+    "预期响应的 SHA-256（可选）",
+    "仅检查此访客回环端口上的固定路径 /.well-known/happy-frp-readiness。留空不检查。",
+  ],
+  "zh-Hant": [
+    "存取就緒",
+    "預期回應的 SHA-256（選填）",
+    "僅檢查此訪客回環連接埠上的固定路徑 /.well-known/happy-frp-readiness。留空即不檢查。",
+  ],
+  "lzh-Hant": [
+    "訪端可用",
+    "預期之應 SHA-256（可闕）",
+    "惟驗此訪端回環之固定路徑 /.well-known/happy-frp-readiness。闕則弗驗。",
+  ],
+  en: [
+    "Visitor readiness",
+    "Expected response SHA-256 (optional)",
+    "Checks only /.well-known/happy-frp-readiness on this visitor’s loopback port. Leave blank to disable.",
+  ],
+  fr: [
+    "Disponibilité du visiteur",
+    "SHA-256 de la réponse attendue (facultatif)",
+    "Vérifie uniquement /.well-known/happy-frp-readiness sur le port de boucle locale de ce visiteur. Laisser vide pour désactiver.",
+  ],
+  eo: [
+    "Preteco de la vizitanto",
+    "SHA-256 de la atendata respondo (nedeviga)",
+    "Kontrolas nur /.well-known/happy-frp-readiness sur la loka buklopordo de ĉi tiu vizitanto. Lasu malplena por malŝalti.",
+  ],
+};
 const states = [
   "unconfigured",
   "stopped",
@@ -547,6 +580,9 @@ type View = {
   bindAddresses?: string[];
   serviceName?: string;
   secondServiceName?: string;
+  probeSHA256?: string;
+  readiness?: "unverified" | "probe-match" | "probe-failed";
+  readinessValidForMS?: number;
 };
 type Action = Exclude<FRPOperatorAction, "save">;
 const outcome = ref<FRPOperatorAction>();
@@ -557,6 +593,35 @@ const actionLabel = (action: FRPOperatorAction) =>
     ? revokeCopy[props.locale][2]
     : t.value[{ save: 10, start: 11, stop: 12, clear: 13 }[action]];
 const view = ref<View>();
+const readiness = ref<NonNullable<View["readiness"]>>("unverified");
+const readinessDisplay = computed(() =>
+  readiness.value === "probe-match"
+    ? 10
+    : readiness.value === "probe-failed"
+      ? 11
+      : 7,
+);
+const probeSHA256 = ref("");
+let readinessTimer: ReturnType<typeof setTimeout> | undefined;
+function setReadiness(result?: View, elapsed = 0) {
+  clearTimeout(readinessTimer);
+  readiness.value = "unverified";
+  if (!isVisitor.value || result?.state !== "running") return;
+  const left = result.readinessValidForMS;
+  if (
+    (result.readiness !== "probe-match" &&
+      result.readiness !== "probe-failed") ||
+    typeof left !== "number" ||
+    !Number.isInteger(left) ||
+    left > 3000 ||
+    left <= elapsed
+  )
+    return;
+  readiness.value = result.readiness;
+  readinessTimer = setTimeout(() => {
+    readiness.value = "unverified";
+  }, left - elapsed);
+}
 const sharedRelay = computed(
   () => isRelay.value && !!view.value?.secondServiceName,
 );
@@ -629,6 +694,8 @@ function reset() {
   reviewedView.value = undefined;
   clearTimeout(timer);
   view.value = undefined;
+  setReadiness();
+  probeSHA256.value = "";
   pending.value = undefined;
   failed.value = false;
   statusFailed.value = false;
@@ -642,6 +709,7 @@ function reset() {
 }
 async function request(operation: AbortController, command?: object) {
   const ongoing = ++sequence;
+  const started = performance.now();
   const headers = managementHeaders(route.value);
   if (
     !/^[a-f0-9]{64}$/.test(props.owner) ||
@@ -666,6 +734,7 @@ async function request(operation: AbortController, command?: object) {
     return;
   if (!command && res.status === 404) {
     unavailable.value = true;
+    setReadiness();
     statusFailed.value = false;
     view.value = undefined;
     reviewedView.value = undefined;
@@ -694,6 +763,7 @@ async function request(operation: AbortController, command?: object) {
   unavailable.value = false;
   statusFailed.value = false;
   view.value = result;
+  setReadiness(result, Math.max(0, performance.now() - started));
   return result;
 }
 function scheduleStatusRefresh(operation: AbortController) {
@@ -711,6 +781,7 @@ async function refresh(operation: AbortController) {
   } catch {
     if (!operation.signal.aborted && !busy.value && sequence === expected) {
       view.value = undefined;
+      setReadiness();
       reviewedView.value = undefined;
       invalidateDecision();
       unavailable.value = false;
@@ -732,6 +803,7 @@ async function retryStatus() {
       unavailable.value = false;
       statusFailed.value = true;
       view.value = undefined;
+      setReadiness();
       reviewedView.value = undefined;
       invalidateDecision();
     }
@@ -775,6 +847,7 @@ function acknowledgeOutcome() {
 function edit() {
   relayIP.value = view.value?.relayIP ?? "";
   serviceName.value = view.value?.serviceName ?? "";
+  probeSHA256.value = view.value?.probeSHA256 ?? "";
   secondServiceName.value = view.value?.secondServiceName ?? "";
   shared.value = Boolean(view.value?.secondServiceName);
   relayPort.value = view.value?.relayPort ?? defaultRelayPort.value;
@@ -835,6 +908,9 @@ async function change(action: FRPOperatorAction) {
                 : isConnector.value
                   ? { targetPort: visitorPort.value }
                   : { visitorPort: visitorPort.value }),
+              ...(isVisitor.value && probeSHA256.value
+                ? { probeSHA256: probeSHA256.value }
+                : {}),
               ca: ca.value,
               certificate: certificate.value,
               privateKey: privateKey.value,
@@ -854,6 +930,7 @@ async function change(action: FRPOperatorAction) {
         : {}),
     };
     invalidateDecision();
+    if (action === "stop") setReadiness();
     sent = true;
     // Remember only the attempted action if a route change aborts the reply.
     scope.set(slot, action);
@@ -951,6 +1028,15 @@ async function change(action: FRPOperatorAction) {
       <p :id="prefix + '-state'" role="status" :data-state="view.state">
         {{ t[16 + states.indexOf(view.state)] }}
       </p>
+      <p
+        v-if="isVisitor && (view.probeSHA256 || view.readiness)"
+        :id="prefix + '-readiness'"
+        role="status"
+        :data-readiness="readiness"
+      >
+        {{ readinessCopy[locale][0] }}:
+        {{ frpPeerCopy[locale][readinessDisplay] }}
+      </p>
       <p v-if="view.relayIP">
         <code>{{ view.relayIP }}:{{ view.relayPort }}</code>
         <code v-if="!isRelay">
@@ -1017,6 +1103,23 @@ async function change(action: FRPOperatorAction) {
             required
             @input="invalidate"
         /></label>
+        <label v-if="isVisitor">
+          {{ readinessCopy[locale][1] }}
+          <input
+            :id="prefix + '-probe-sha256'"
+            v-model="probeSHA256"
+            type="text"
+            pattern="[a-f0-9]{64}"
+            maxlength="64"
+            spellcheck="false"
+            autocomplete="off"
+            :aria-describedby="prefix + '-probe-guidance'"
+            @input="invalidate"
+          />
+        </label>
+        <small v-if="isVisitor" :id="prefix + '-probe-guidance'">
+          {{ readinessCopy[locale][2] }}
+        </small>
         <label
           >{{ t[5] }}
           <textarea

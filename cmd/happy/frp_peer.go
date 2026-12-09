@@ -211,6 +211,10 @@ func runFRPPeerWithRelayGrant(ctx context.Context, args []string, out io.Writer,
 }
 
 func runFRPPeerConfigured(ctx context.Context, args []string, out io.Writer, installed, pinnedSecret, service string, grants frpNamedGrants) error {
+	return runFRPPeerObserved(ctx, args, out, installed, pinnedSecret, service, grants, nil)
+}
+
+func runFRPPeerObserved(ctx context.Context, args []string, out io.Writer, installed, pinnedSecret, service string, grants frpNamedGrants, observe func(context.Context, int)) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("frp_peer_platform_unavailable")
 	}
@@ -324,7 +328,7 @@ func runFRPPeerConfigured(ctx context.Context, args []string, out io.Writer, ins
 		_ = cmd.Wait()
 		return err
 	}
-	err = waitFRPPeer(ctx, cmd, watch, reporter)
+	err = waitFRPPeer(ctx, cmd, watch, reporter, observe)
 	if errors.Is(err, errFRPPeerMaterialRevoked) {
 		endState = "revoked"
 	}

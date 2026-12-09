@@ -24,6 +24,7 @@ type FRPVisitorProfile struct {
 	ServiceName         string `json:"serviceName,omitempty"`
 	SecondServiceName   string `json:"secondServiceName,omitempty"`
 	SecondServiceSecret string `json:"secondServiceSecret,omitempty"`
+	ProbeSHA256         string `json:"probeSHA256,omitempty"`
 }
 
 type FRPVisitorCommand struct {
@@ -34,15 +35,18 @@ type FRPVisitorCommand struct {
 }
 
 type FRPVisitorView struct {
-	State             string   `json:"state"`
-	Revision          string   `json:"revision"`
-	RelayIP           string   `json:"relayIP,omitempty"`
-	RelayPort         int      `json:"relayPort,omitempty"`
-	VisitorPort       int      `json:"visitorPort,omitempty"`
-	TargetPort        int      `json:"targetPort,omitempty"`
-	BindAddresses     []string `json:"bindAddresses,omitempty"`
-	ServiceName       string   `json:"serviceName,omitempty"`
-	SecondServiceName string   `json:"secondServiceName,omitempty"`
+	State               string   `json:"state"`
+	Revision            string   `json:"revision"`
+	RelayIP             string   `json:"relayIP,omitempty"`
+	RelayPort           int      `json:"relayPort,omitempty"`
+	VisitorPort         int      `json:"visitorPort,omitempty"`
+	TargetPort          int      `json:"targetPort,omitempty"`
+	BindAddresses       []string `json:"bindAddresses,omitempty"`
+	ServiceName         string   `json:"serviceName,omitempty"`
+	SecondServiceName   string   `json:"secondServiceName,omitempty"`
+	ProbeSHA256         string   `json:"probeSHA256,omitempty"`
+	Readiness           string   `json:"readiness,omitempty"`
+	ReadinessValidForMS int64    `json:"readinessValidForMS,omitempty"`
 }
 
 type FRPVisitorManager interface {

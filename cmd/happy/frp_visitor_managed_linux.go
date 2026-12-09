@@ -44,8 +44,10 @@ type managedFRPVisitor struct {
 }
 
 type visitorRun struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel    context.CancelFunc
+	done      chan struct{}
+	readiness string
+	observed  time.Time
 }
 
 type visitorStartWriter struct{ notify func() }
@@ -213,6 +215,9 @@ func validManagedFRPService(role string, p server.FRPVisitorProfile) bool {
 }
 
 func (m *managedFRPVisitor) validate(p server.FRPVisitorProfile, checkTime bool) error {
+	if p.ProbeSHA256 != "" && (m.role != "visitor" || !frpLocalDigest.MatchString(p.ProbeSHA256)) {
+		return errors.New("frp_visitor_invalid")
+	}
 	if m.role == "visitor" && (p.TargetPort != 0 || p.VisitorPort == m.managementPort) ||
 		m.role == "connector" && (p.VisitorPort != 0 || p.TargetPort == m.managementPort) ||
 		m.role == "relay" && (p.VisitorPort != 0 || p.TargetPort != 0 || p.RelayPort == m.managementPort) || len(p.CA) > 16<<10 || len(p.Certificate) > 16<<10 || len(p.PrivateKey) > 16<<10 ||
@@ -310,6 +315,17 @@ func (m *managedFRPVisitor) snapshot() server.FRPVisitorView {
 		v.TargetPort = m.profile.TargetPort
 		v.ServiceName = m.profile.ServiceName
 		v.SecondServiceName = m.profile.SecondServiceName
+		if m.role == "visitor" && m.profile.ProbeSHA256 != "" {
+			v.ProbeSHA256 = m.profile.ProbeSHA256
+			v.Readiness = "unverified"
+			if m.state == "running" && m.active != nil && m.closeDone == nil && m.ctx.Err() == nil {
+				now := time.Now()
+				elapsed := now.Sub(m.active.observed)
+				if remaining := (3*time.Second - elapsed).Milliseconds(); elapsed >= 0 && remaining > 0 && m.active.readiness != "" {
+					v.Readiness, v.ReadinessValidForMS = m.active.readiness, remaining
+				}
+			}
+		}
 	}
 	return v
 }
@@ -416,13 +432,24 @@ func (m *managedFRPVisitor) start(p server.FRPVisitorProfile) {
 	go func() {
 		defer close(run.done)
 		defer cancel()
+		var observe func(context.Context, int)
+		if m.role == "visitor" && p.ProbeSHA256 != "" {
+			observe = func(ctx context.Context, pid int) {
+				state := managedFRPReadiness(ctx, pid, p.VisitorPort, p.ProbeSHA256)
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if ctx.Err() == nil && m.active == run && m.state == "running" && m.closeDone == nil {
+					run.readiness, run.observed = state, time.Now()
+				}
+			}
+		}
 		e := m.run(ctx, p, visitorStartWriter{notify: func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			if m.active == run && m.state == "starting" {
 				m.state = "running"
 			}
-		}})
+		}}, observe)
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.active = nil
@@ -437,7 +464,7 @@ func (m *managedFRPVisitor) start(p server.FRPVisitorProfile) {
 	}()
 }
 
-func (m *managedFRPVisitor) run(ctx context.Context, p server.FRPVisitorProfile, w io.Writer) error {
+func (m *managedFRPVisitor) run(ctx context.Context, p server.FRPVisitorProfile, w io.Writer, observe func(context.Context, int)) error {
 	dir, e := os.MkdirTemp("", "happy-frp-visitor-input-")
 	if e != nil {
 		return e
@@ -463,7 +490,7 @@ func (m *managedFRPVisitor) run(ctx context.Context, p server.FRPVisitorProfile,
 	if m.role == "relay" {
 		return runFRPPeerWithRelayGrant(ctx, m.args(p, dir), w, m.binary, p.VisitorSecret)
 	}
-	return runFRPPeerConfigured(ctx, m.args(p, dir), w, m.binary, "", p.ServiceName, frpNamedGrants{})
+	return runFRPPeerObserved(ctx, m.args(p, dir), w, m.binary, "", p.ServiceName, frpNamedGrants{}, observe)
 }
 
 func (m *managedFRPVisitor) Close() {
