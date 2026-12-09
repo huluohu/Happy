@@ -26,6 +26,7 @@ const props = defineProps<{
   active: boolean;
   blocked: boolean;
   locale: Locale;
+  authority: string;
   frontend?: boolean;
   refreshKey?: number;
 }>();
@@ -74,6 +75,7 @@ const senderCA = ref("");
 const senderCertificate = ref("");
 const busy = ref(false);
 const failing = ref(false);
+const needsRefresh = ref(false);
 let epoch = 0;
 const phases = [
   "idle",
@@ -98,8 +100,22 @@ function forget() {
   resetReview();
   senderCA.value = "";
   senderCertificate.value = "";
+  endpoint.value = "";
+  label.value = "";
+  current.value = undefined;
   busy.value = false;
   failing.value = false;
+  needsRefresh.value = false;
+}
+function stillCurrent(stamp: number) {
+  const authority = props.authority;
+  const target = endpointPath.value;
+  return () =>
+    props.active &&
+    !props.blocked &&
+    stamp === epoch &&
+    props.authority === authority &&
+    endpointPath.value === target;
 }
 function unavailable(error: unknown) {
   if (error instanceof APIError && error.code === "unauthorized") {
@@ -108,27 +124,41 @@ function unavailable(error: unknown) {
   failing.value = true;
 }
 async function refresh() {
-  if (!props.active || busy.value) return;
+  if (!props.active || props.blocked || busy.value) return;
   const stamp = ++epoch;
+  const allowed = stillCurrent(stamp);
   busy.value = true;
   failing.value = false;
   resetReview();
   try {
     const got = await authenticationTransaction(
       () => api<Status>(endpointPath.value),
-      () => props.active && stamp === epoch,
+      allowed,
     );
-    if (stamp === epoch && props.active) current.value = got;
+    if (allowed()) {
+      current.value = got;
+      needsRefresh.value = false;
+    }
   } catch (e) {
-    if (stamp === epoch && props.active) unavailable(e);
+    if (allowed()) unavailable(e);
   } finally {
     if (stamp === epoch) busy.value = false;
   }
 }
 async function command(action: "preview" | "enable" | "export" | "revoke") {
   const old = current.value;
-  if (!old || !props.active || props.blocked || busy.value) return;
+  if (
+    !old ||
+    !props.active ||
+    props.blocked ||
+    busy.value ||
+    needsRefresh.value ||
+    (action === "enable" && !preview.value?.review) ||
+    (action === "revoke" && !revokeReview.value)
+  )
+    return;
   const stamp = ++epoch;
+  const allowed = stillCurrent(stamp);
   const body = {
     action,
     revision: old.revision,
@@ -150,9 +180,9 @@ async function command(action: "preview" | "enable" | "export" | "revoke") {
   try {
     const got = await authenticationTransaction(
       () => api<Reply>(endpointPath.value, body),
-      () => props.active && stamp === epoch,
+      allowed,
     );
-    if (stamp !== epoch || !props.active) return;
+    if (!allowed()) return;
     if (action === "preview") {
       if (
         got.status.phase !== "review" ||
@@ -170,22 +200,28 @@ async function command(action: "preview" | "enable" | "export" | "revoke") {
       }
     }
   } catch (e) {
-    if (stamp === epoch && props.active) unavailable(e);
+    if (allowed()) {
+      if (action === "enable" || action === "revoke") needsRefresh.value = true;
+      unavailable(e);
+    }
   } finally {
     if (stamp === epoch) busy.value = false;
   }
 }
 const shown = computed(() => preview.value?.status ?? current.value);
 watch(
-  () => props.active,
-  (active) => (active ? void refresh() : forget()),
-  { immediate: true },
-);
-watch(
-  () => props.refreshKey,
+  () => [
+    props.active,
+    props.blocked,
+    props.refreshKey,
+    props.authority,
+    props.frontend,
+  ],
   () => {
-    if (props.active) void refresh();
+    forget();
+    if (props.active && !props.blocked) void refresh();
   },
+  { immediate: true },
 );
 onUnmounted(forget);
 </script>
@@ -200,10 +236,14 @@ onUnmounted(forget);
       {{ frontend ? siteCopy[0] : copy.title }}
     </h3>
     <p class="muted">{{ frontend ? siteCopy[1] : copy.intro }}</p>
-    <p :id="dom('tls-managed-receiver-status')" role="status">
+    <p
+      v-if="!needsRefresh"
+      :id="dom('tls-managed-receiver-status')"
+      role="status"
+    >
       {{ phaseText }}
     </p>
-    <dl v-if="shown">
+    <dl v-if="shown && !needsRefresh">
       <dt>{{ copy.service }}</dt>
       <dd>
         <bdi>{{ shown.service }}</bdi>
@@ -265,7 +305,10 @@ onUnmounted(forget);
       </div>
     </template>
     <form
-      v-else-if="current.phase === 'idle' || current.phase === 'revoked'"
+      v-else-if="
+        !needsRefresh &&
+        (current.phase === 'idle' || current.phase === 'revoked')
+      "
       @submit.prevent="command('preview')"
     >
       <label
@@ -321,7 +364,7 @@ onUnmounted(forget);
         {{ copy.review }}
       </button>
     </form>
-    <div v-else class="actions">
+    <div v-else-if="!needsRefresh" class="actions">
       <button
         v-if="current.phase === 'listening'"
         :id="dom('tls-receiver-export')"
@@ -362,7 +405,7 @@ onUnmounted(forget);
     <button
       :id="dom('tls-receiver-refresh')"
       type="button"
-      :disabled="busy"
+      :disabled="blocked || busy"
       @click="refresh"
     >
       {{ copy.refresh }}

@@ -63,6 +63,13 @@ const emit = defineEmits<{
   unauthorized: [];
 }>();
 const receiverRefresh = ref(0);
+const operatorAuthority = computed(() =>
+  JSON.stringify([
+    props.state.sessionStamp,
+    props.state.ownerStamp,
+    props.state.identityVersion,
+  ]),
+);
 function composeConfigured() {
   receiverRefresh.value++;
   void read();
@@ -909,7 +916,7 @@ onUnmounted(() => {
       </button>
     </div>
     <FrontendDeviceGate :active="active" :blocked="held || !!approval.plan" :locale="locale"
-      :authority="JSON.stringify([state.sessionStamp, state.ownerStamp, state.identityVersion])"
+      :authority="operatorAuthority"
       @unauthorized="emit('unauthorized')" />
     <ComposePairRenewalSetup
       :active="active"
@@ -919,6 +926,7 @@ onUnmounted(() => {
       @configured="composeConfigured"
     />
     <ManagedTLSReceiver
+      :authority="operatorAuthority"
       :active="active"
       :blocked="held || !!approval.plan"
       :locale="locale"
@@ -926,6 +934,7 @@ onUnmounted(() => {
     />
     <ManagedTLSReceiver
       frontend
+      :authority="operatorAuthority"
       :active="active"
       :blocked="held || !!approval.plan"
       :locale="locale"
