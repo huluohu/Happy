@@ -57,6 +57,7 @@ function setup(
           service: reviewed.after.name,
           digest: reviewed.digest,
           version: reviewed.version + 1,
+          actor: reviewed.actor,
           status: "succeeded",
           at: "2026-11-18T10:00:00Z",
         };
@@ -84,6 +85,9 @@ function setup(
         "uncertainPlan",
         "mutations",
         "lastServiceResult",
+        "jobHistoryCriteria",
+        "historyView",
+        "tab",
         "closePanel",
         "form",
         "serviceReplacement",
@@ -328,4 +332,66 @@ test("read-only service question shows only authorized configured state, never r
   await flush();
   assert.match(text(), /No status is available for this service/);
   assert.equal(x.calls.length, next);
+});
+
+test("RuiShou opens only the uniquely matched current change receipt on explicit click", async (t) => {
+  const x = setup(t);
+  await flush();
+  x.root().prefs.locale = "en";
+  x.root().assistantOpen.value = true;
+  await flush();
+  x.root().query.value = "Enable service native-udp";
+  await x.root().ask();
+  await flush();
+  assert.equal(
+    x.h.nodes().some((n) => n.props.id === "assistant-service-audit"),
+    false,
+  );
+  const review = x.h.id("assistant-service-review");
+  const confirm = x.h
+    .nodes()
+    .find(
+      (n) =>
+        n.type === "button" &&
+        n.props.class === "primary" &&
+        review.contains(n),
+    );
+  assert.ok(confirm);
+  await click(confirm);
+  await flush();
+  const good = structuredClone(x.current.jobs[0]);
+  const audit = x.h.id("assistant-service-audit");
+  assert.notEqual(x.root().tab.value, "history");
+  x.current.jobs = [{ ...good, digest: "0".repeat(64) }];
+  await x.root().refresh();
+  await flush();
+  assert.equal(
+    x.h.nodes().some((n) => n.props.id === "assistant-service-audit"),
+    false,
+  );
+  await click(audit);
+  assert.notEqual(
+    x.root().tab.value,
+    "history",
+    "old event handler cannot navigate",
+  );
+  x.current.jobs = [
+    good,
+    { ...good, id: good.id + "0", planId: "e".repeat(48) },
+  ];
+  await x.root().refresh();
+  await flush();
+  assert.equal(
+    x.h.nodes().some((n) => n.props.id === "assistant-service-audit"),
+    false,
+    "a colliding history prefix must not expose unrelated jobs",
+  );
+  x.current.jobs = [good];
+  await x.root().refresh();
+  await flush();
+  await click(x.h.id("assistant-service-audit"));
+  assert.equal(x.root().tab.value, "history");
+  assert.equal(x.root().historyView.value, "audit");
+  assert.equal(x.root().jobHistoryCriteria.idPrefix, good.id);
+  assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
 });

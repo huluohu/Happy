@@ -25,6 +25,8 @@ import {
   preferencePreviewCurrent,
   type PreferencePreview,
 } from "./assistant-operation-model.ts";
+import { assistantEventText } from "./assistant-event-locales.ts";
+import { assistantServiceEvidence } from "./assistant-service-evidence.ts";
 import { assistantOperationText } from "./assistant-operation-locales.ts";
 import { mcpMessages } from "./mcp-locales";
 import MCPManagement from "./MCPManagement.vue";
@@ -6648,6 +6650,32 @@ function fillAssistantServiceCommand(enabled: boolean) {
     enabled,
   });
 }
+const assistantCurrentEvidence = computed(() => {
+  const context = assistantService.value;
+  if (
+    !context ||
+    context.retired ||
+    !localAILiveActive() ||
+    !authenticated.value ||
+    !workspace.accepts(context.ticket) ||
+    stateReadStatus.value !== "current" ||
+    (state.value.identityVersion ?? 0) !== context.identity
+  )
+    return null;
+  return assistantServiceEvidence(
+    {
+      planId: context.planId,
+      service: context.intent.name,
+      proposedAtVersion: context.version,
+    },
+    serviceResult.value,
+    state.value.jobs,
+  );
+});
+function inspectAssistantServiceEvidence() {
+  const evidence = assistantCurrentEvidence.value;
+  if (evidence) inspectAssistantEvent(evidence.id);
+}
 // Reversal is a new proposal, not replay or restoration of the older plan.
 const assistantServiceReversal = computed<ServiceIntent | null>(() => {
   const context = assistantService.value;
@@ -10843,9 +10871,28 @@ onUnmounted(() => {
           "
           role="status"
         >
-          {{ status(serviceResult.outcome) }} ·
-          {{ serviceResult.receipt.service }}
+          {{
+            status(
+              assistantCurrentEvidence?.outcome ??
+                (serviceResult.outcome === "rejected" ? "rejected" : "unknown"),
+            )
+          }}
+          · {{ serviceResult.receipt.service }}
+          <time
+            v-if="assistantCurrentEvidence"
+            :datetime="assistantCurrentEvidence.at"
+            >{{ assistantCurrentEvidence.at }}</time
+          >
         </p>
+        <button
+          v-if="assistantCurrentEvidence"
+          id="assistant-service-audit"
+          type="button"
+          @click="inspectAssistantServiceEvidence"
+        >
+          {{ assistantEventText[prefs.locale].inspect }}
+          {{ assistantCurrentEvidence.id.slice(0, 12) }}
+        </button>
         <button
           v-if="assistantServiceReversal"
           id="assistant-service-reverse"
