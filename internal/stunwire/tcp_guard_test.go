@@ -3,6 +3,7 @@ package stunwire
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"testing"
@@ -48,5 +49,56 @@ func TestProbeTCPGuardRechecksBeforeBindingWrite(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("no observed connection close")
+	}
+}
+
+func TestProbeTCPGuardClassifiesCancellationBeforeDialAndWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		denyAt int
+	}{{"before dial", 1}, {"before binding", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			calls := 0
+			got, err := ProbeTCPGuarded(t.Context(), l.Addr().String(), time.Second, func(fn func() error) error {
+				calls++
+				if calls == tc.denyAt {
+					return fmt.Errorf("operator cancelled the probe: %w", context.Canceled)
+				}
+				return fn()
+			})
+			if got != (Observation{}) || calls != tc.denyAt || err == nil || err.Error() != "stun_cancelled" {
+				t.Errorf("guard calls=%d; observation=%v; error=%v", calls, got, err)
+			}
+			if err := l.SetDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			c, err := l.AcceptTCP()
+			if tc.denyAt == 1 {
+				if err == nil {
+					c.Close()
+					t.Fatal("connected after preflight denial")
+				}
+				if e, ok := err.(net.Error); !ok || !e.Timeout() {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if err := c.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			var b [1]byte
+			if n, err := c.Read(b[:]); n != 0 || !errors.Is(err, io.EOF) {
+				t.Fatalf("sent STUN payload after denial: n=%d err=%v", n, err)
+			}
+		})
 	}
 }

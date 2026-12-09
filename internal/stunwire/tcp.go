@@ -3,6 +3,7 @@ package stunwire
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -52,12 +53,18 @@ func probeTCPFrom(parent context.Context, endpoint netip.AddrPort, timeout time.
 	if local != nil {
 		dial.LocalAddr = local
 	}
+	guardError := func(err error) error {
+		if ctx.Err() != nil {
+			return contextError(ctx)
+		}
+		if errors.Is(err, context.Canceled) {
+			return problem("stun_cancelled")
+		}
+		return err
+	}
 	if guard != nil {
 		if err := guard(func() error { return ctx.Err() }); err != nil {
-			if ctx.Err() != nil {
-				return Observation{}, contextError(ctx)
-			}
-			return Observation{}, err
+			return Observation{}, guardError(err)
 		}
 	}
 	conn, err := dial.DialContext(ctx, network, endpoint.String())
@@ -89,7 +96,7 @@ func probeTCPFrom(parent context.Context, endpoint netip.AddrPort, timeout time.
 		err = write()
 	}
 	if err != nil {
-		return Observation{}, err
+		return Observation{}, guardError(err)
 	}
 	var frame [MaxPacket]byte
 	if _, err := io.ReadFull(conn, frame[:20]); err != nil {
