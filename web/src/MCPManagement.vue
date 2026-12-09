@@ -249,6 +249,13 @@ async function invoke(
   if (!valid(s)) throw Error("authentication_superseded");
   return props.request(action, body, s.c, dispatch);
 }
+function applyList(value: ReturnType<typeof decodeMCPList>) {
+  list.value = value;
+  page.value = Math.min(
+    page.value,
+    Math.max(1, Math.ceil(value.items.length / 10)),
+  );
+}
 async function read() {
   if (!current() || reading.value || busy.value) return;
   const s = capture();
@@ -258,13 +265,7 @@ async function read() {
   error.value = false;
   try {
     const v = decodeMCPList(await invoke("list", undefined, s));
-    if (valid(s)) {
-      list.value = v;
-      page.value = Math.min(
-        page.value,
-        Math.max(1, Math.ceil(v.items.length / 10)),
-      );
-    }
+    if (valid(s)) applyList(v);
   } catch (e) {
     if (valid(s)) list.value = null;
     report(e, s);
@@ -333,6 +334,9 @@ function canRevoke(item: MCPGrant) {
   const r = approval.recovery();
   return (
     current() &&
+    item.status === "active" &&
+    list.value?.available === true &&
+    list.value.configVersion === props.context.configVersion &&
     !busy.value &&
     !reading.value &&
     !copying.value &&
@@ -418,6 +422,7 @@ async function execute() {
     l = lease(),
     plan = target.review,
     grant = target.revokeGrant,
+    process = list.value.processId,
     key = crypto.randomUUID().replaceAll("-", "");
   let dispatched = false,
     refreshNeeded = false;
@@ -426,13 +431,46 @@ async function execute() {
   error.value = false;
   notice.value = "";
   const dispatch = () => {
-    if (!valid(s) || props.blocked || props.state.writeBlocked)
+    if (
+      !valid(s) ||
+      props.blocked ||
+      props.state.writeBlocked ||
+      (grant && target.revokeGrant !== grant)
+    )
       throw Error("authentication_superseded");
-    target.dispatch(key, list.value!.processId);
+    target.dispatch(key, process);
     dispatched = true;
     publish();
   };
   try {
+    if (grant) {
+      // The confirmation authorizes one inventory generation and exact
+      // record. Prove it is still the currently listed active grant before
+      // the first possible mutation; never use this read as a receipt.
+      let fresh: ReturnType<typeof decodeMCPList>;
+      try {
+        fresh = decodeMCPList(await invoke("list", undefined, s));
+      } catch (e) {
+        if (valid(s)) {
+          target.invalidate();
+          list.value = null;
+        }
+        throw e;
+      }
+      if (!valid(s) || target.revokeGrant !== grant) return;
+      applyList(fresh);
+      const reviewed = fresh.items.find((item) => item.id === grant.id);
+      if (
+        !fresh.available ||
+        fresh.processId !== process ||
+        fresh.configVersion !== s.c.configVersion ||
+        reviewed?.status !== "active" ||
+        JSON.stringify(reviewed) !== JSON.stringify(grant)
+      ) {
+        target.invalidate();
+        throw Error("mcp_inventory_changed");
+      }
+    }
     const raw = await invoke(
       plan ? "execute" : "revoke",
       plan

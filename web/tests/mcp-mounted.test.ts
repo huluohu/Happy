@@ -79,6 +79,7 @@ function setup(opts: any = {}) {
     if (!current() || JSON.stringify(current()) !== JSON.stringify(ctx))
       throw Error("authentication_superseded");
     dispatch?.();
+    if (action === "list" && opts.listFailure) throw Error("unavailable");
     if (action === "list")
       return {
         processId,
@@ -151,6 +152,7 @@ function setup(opts: any = {}) {
     receipt,
     resolve: () => release?.(),
     setPID: (v: string) => (processId = v),
+    setItems: (v: any[]) => (items = v),
   };
 }
 async function review(x: ReturnType<typeof setup>) {
@@ -264,7 +266,12 @@ test("unknown mint permits exact explicit reduction while keeping delivery histo
   await execute(x);
   await click(x.host.id("mcp-refresh"));
   await click(x.host.id("mcp-revoke-" + grant));
+  const before = x.calls.length;
   await execute(x);
+  assert.deepEqual(
+    x.calls.slice(before).map((entry) => entry.action),
+    ["list", "revoke"],
+  );
   const recovery = x.recoveries.at(-1);
   assert.equal(recovery.pending, null);
   assert.equal(recovery.reduction, null);
@@ -442,4 +449,49 @@ test("recovered grant receipt displays uniquely bound public audit and revoke re
   await flush();
   assert.equal(visible(), false);
   x.mounted.app.unmount();
+});
+
+test("confirmed revoke rejects stale process, terminal grant, or unreadable inventory without dispatch", async (t) => {
+  for (const reason of [
+    "process",
+    "expired",
+    "metadata",
+    "unreadable",
+  ] as const) {
+    await t.test(reason, async (t) => {
+      const item = {
+        id: grant,
+        planId: id,
+        names: ["alpha"],
+        expires: expiry,
+        configVersion: 4,
+        status: "active",
+      };
+      const opts = { items: [item], listFailure: false };
+      const x = setup(opts);
+      t.after(() => x.mounted.app.unmount());
+      await flush();
+      await click(x.host.id("mcp-revoke-" + grant));
+      if (reason === "process") x.setPID("9".repeat(48));
+      if (reason === "expired") x.setItems([{ ...item, status: "expired" }]);
+      if (reason === "metadata") x.setItems([{ ...item, names: ["beta"] }]);
+      if (reason === "unreadable") opts.listFailure = true;
+      const before = x.calls.length;
+      await execute(x);
+      assert.deepEqual(
+        x.calls.slice(before).map((entry) => entry.action),
+        ["list"],
+      );
+      assert.equal(
+        x.host.nodes().some((n) => n.props.id === "mcp-review"),
+        false,
+      );
+      assert.equal(
+        x.recoveries.some((v) => v?.pending || v?.reduction),
+        false,
+      );
+      if (reason === "expired")
+        assert.equal(x.host.id("mcp-revoke-" + grant).props.disabled, true);
+    });
+  }
 });
