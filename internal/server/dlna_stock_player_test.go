@@ -294,15 +294,7 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 	if containers, media := search("group:audio", `upnp:class derivedfrom &quot;object.item.videoItem&quot;`, 0, 1, 0, 0); len(containers)+len(media) != 0 {
 		t.Fatal("Search escaped the selected media group")
 	}
-	decode := func(stream string, video bool) ([]byte, error) {
-		// A stock player follows the published local HTTP URI; it never opens the source.
-		args := []string{"-nostdin", "-v", "error", "-protocol_whitelist", "http,tcp,pipe",
-			"-rw_timeout", "2000000", "-threads", "1", "-i", stream}
-		if video {
-			args = append(args, "-map", "0:v:0", "-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1")
-		} else {
-			args = append(args, "-map", "0:a:0", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1")
-		}
+	decodeWith := func(args ...string) ([]byte, error) {
 		c := exec.CommandContext(ctx, player, args...)
 		c.Env = append(c.Environ(), "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1")
 		var messages bytes.Buffer
@@ -312,6 +304,17 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 			return out, fmt.Errorf("%w: %s", e, messages.String())
 		}
 		return out, nil
+	}
+	decode := func(stream string, video bool) ([]byte, error) {
+		// A stock player follows the published local HTTP URI; it never opens the source.
+		args := []string{"-nostdin", "-v", "error", "-protocol_whitelist", "http,tcp,pipe",
+			"-rw_timeout", "2000000", "-threads", "1", "-i", stream}
+		if video {
+			args = append(args, "-map", "0:v:0", "-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1")
+		} else {
+			args = append(args, "-map", "0:a:0", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1")
+		}
+		return decodeWith(args...)
 	}
 	expected := [][]byte{pcm.Bytes(), expectedVideo, expectedPhoto}
 	groupIDs := []string{"group:audio", "group:video", "group:image"}
@@ -344,6 +347,56 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 		}
 	}
 
+	// The supported HTTP seek contract starts inside synthesized PCM (past
+	// the 44-byte WAV header) and stops at a different sample boundary.
+	const first, end = 44 + 2*123, 44 + 2*523
+	rangeHeader := fmt.Sprintf("bytes=%d-%d", first, end-1)
+	readRange := func(value, validator string) (int, http.Header, []byte) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, "GET", streams[0], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Range", value)
+		if validator != "" {
+			req.Header.Set("If-Range", validator)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, res.Header, b
+	}
+	tag := `"` + selections[0].SHA256 + `"`
+	status, header, ranged := readRange(rangeHeader, tag)
+	if status != http.StatusPartialContent || header.Get("ETag") != tag ||
+		header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", first, end-1, wav.Len()) ||
+		!bytes.Equal(ranged, wav.Bytes()[first:end]) {
+		t.Fatalf("incorrect HTTP seek response: status=%d etag=%q range=%q bytes=%d", status, header.Get("ETag"), header.Get("Content-Range"), len(ranged))
+	}
+	status, header, full := readRange(rangeHeader, `"stale-owned-media-validator"`)
+	if status != http.StatusOK || header.Get("ETag") != tag || header.Get("Content-Range") != "" || !bytes.Equal(full, wav.Bytes()) {
+		t.Fatal("stale If-Range did not restart from the approved full rendition", status, len(full))
+	}
+	status, header, _ = readRange(fmt.Sprintf("bytes=%d-", wav.Len()), "")
+	if status != http.StatusRequestedRangeNotSatisfiable || header.Get("Content-Range") != fmt.Sprintf("bytes */%d", wav.Len()) {
+		t.Fatal("invalid EOF offset did not return bounded 416", status, header.Get("Content-Range"))
+	}
+	playWindow := func() ([]byte, error) {
+		return decodeWith("-nostdin", "-v", "error", "-protocol_whitelist", "http,tcp,pipe", "-rw_timeout", "2000000",
+			"-seekable", "1", "-offset", fmt.Sprint(first), "-end_offset", fmt.Sprint(end),
+			"-f", "s16le", "-sample_rate", "8000", "-i", streams[0], "-map", "0:a:0",
+			"-c:a", "pcm_s16le", "-f", "s16le", "pipe:1")
+	}
+	if decoded, err := playWindow(); err != nil || !bytes.Equal(decoded, pcm.Bytes()[first-44:end-44]) {
+		t.Fatalf("stock FFmpeg did not decode the approved seek window: %d bytes, %v", len(decoded), err)
+	}
+
 	stop := approved("/api/dlna/stop-preview", map[string]any{"name": draft.Name, "version": started.Version})
 	execute(stop, "retire-stock-playback")
 	dlnaHTTPStatus(t, f, draft.Name, "stopped")
@@ -355,4 +408,8 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 			t.Fatalf("an independent decoder opened retired stream %d: %d bytes, %v", i, len(decoded), err)
 		}
 	}
+	if decoded, err := playWindow(); err == nil || len(decoded) != 0 {
+		t.Fatalf("independent decoder reopened a retired range: %d bytes, %v", len(decoded), err)
+	}
+
 }
