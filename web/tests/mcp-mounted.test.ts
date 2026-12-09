@@ -93,7 +93,10 @@ function setup(opts: any = {}) {
         configVersion: 4,
         items,
       };
-    if (action === "preview") return plan;
+    if (action === "preview") {
+      if (opts.waitPreview) await new Promise((r) => (release = r));
+      return plan;
+    }
     if (action === "cancel") {
       if (opts.cancelFailure) throw Error("cancel response lost");
       return { previewCancelled: true };
@@ -676,4 +679,50 @@ test("failed metadata refresh does not turn a confirmed grant into an unknown op
     x.calls.map((c) => c.action),
     ["list", "preview", "execute", "list", "list"],
   );
+});
+
+test("a native mint preview arriving across a management lock does not regain confirmation authority", async (t) => {
+  for (const unlockBeforeResponse of [false, true]) {
+    await t.test(
+      unlockBeforeResponse ? "unlocked before return" : "still locked",
+      async (t) => {
+        const x = setup({ waitPreview: true });
+        t.after(() => x.mounted.app.unmount());
+        await flush();
+        const choice = x.host
+          .nodes()
+          .find((n) => n.type === "input" && n.props.type === "checkbox");
+        assert.ok(choice);
+        await choice.props.onChange({ target: { checked: true } });
+        await flush();
+        const form = x.host.nodes().find((n) => n.type === "form");
+        assert.ok(form);
+        const flight = form.props.onSubmit({ preventDefault() {} });
+        await flush();
+        assert.deepEqual(
+          x.calls.map((c) => c.action),
+          ["list", "preview"],
+        );
+        x.mounted.props.blocked = true;
+        await flush();
+        if (unlockBeforeResponse) {
+          x.mounted.props.blocked = false;
+          await flush();
+        }
+        x.resolve();
+        await flight;
+        x.mounted.props.blocked = false;
+        await flush();
+        assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-review"));
+        assert.deepEqual(
+          x.calls.map((c) => c.action),
+          ["list", "preview", "cancel"],
+        );
+        assert.equal(x.calls.at(-1)?.body.planId, x.plan.id);
+        assert.ok(!text(x).includes(x.credential.token));
+        assert.ok(!x.recoveries.some(Boolean));
+        assert.ok(x.host.id("mcp-preview"));
+      },
+    );
+  }
 });

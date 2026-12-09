@@ -89,6 +89,7 @@ const list = ref<MCPList | null>(null),
 let alive = true,
   generation = 0,
   focusEpoch = 0,
+  reviewGeneration = 0,
   secretGeneration = 0;
 const owner = computed(() => props.state.canManageMCPGrants === true);
 const externalPanel = ref<InstanceType<typeof ExternalMCPPanel>>();
@@ -315,7 +316,8 @@ async function preview() {
     return;
   }
   const s = capture(),
-    epoch = focusEpoch;
+    epoch = focusEpoch,
+    reviewLease = reviewGeneration;
   busy.value = true;
   error.value = false;
   notice.value = "";
@@ -337,6 +339,16 @@ async function preview() {
       JSON.stringify(plan.names) !== JSON.stringify(wanted)
     )
       throw Error("mcp_invalid_response");
+    if (
+      reviewLease !== reviewGeneration ||
+      props.blocked ||
+      props.state.writeBlocked
+    ) {
+      // This same-session plan was never offered for confirmation. Retire
+      // it even if the management lock briefly came and went mid-request.
+      await invoke("cancel", { planId: plan.id }, s);
+      return;
+    }
     approval.preview(plan);
     await nextTick();
     if (valid(s) && focusEpoch === epoch)
@@ -661,6 +673,7 @@ watch(
   () => props.blocked || props.state.writeBlocked,
   (value) => {
     if (value) {
+      reviewGeneration++;
       approval.invalidate();
       reduction.invalidate();
       clearSecret();
