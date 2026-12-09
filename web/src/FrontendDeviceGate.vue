@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import { api, APIError, authenticationTransaction } from "./api";
 import type { Locale } from "./preferences";
 
-const props=defineProps<{active:boolean; blocked:boolean;locale:Locale}>();
+const props=defineProps<{active:boolean; blocked:boolean;locale:Locale;authority:string}>();
 const emit=defineEmits<{unauthorized:[]}>();
 type CA={fingerprint:string;expires:string};
 type Device={id:string;label:string;expires:string;revoked:boolean;ca?:string};
@@ -91,6 +91,15 @@ function chooseReview(value="") {
   approveReissue.value=false;
 }
 let epoch=0;
+function requestCurrent(stamp:number) {
+  const authority=props.authority;
+  return ()=>stamp===epoch && props.active && !props.blocked && props.authority===authority;
+}
+function retire() {
+  ++epoch;busy.value=false;view.value=null;label.value="";password.value="";issueUnlock.value="";issuer.value="";
+  resetCAReview();chooseReview();editSite();confirmIssue.value=false;
+  failed.value=false;caUnlockFailed.value=false;
+}
 const endpoint="http/tls/device-gate";
 function problem(e:unknown) {
   if(e instanceof APIError&&e.code==="unauthorized") emit("unauthorized");
@@ -98,29 +107,31 @@ function problem(e:unknown) {
   else failed.value=true;
 }
 async function load() {
-  if(!props.active||busy.value) return;
+  if(!props.active||props.blocked||busy.value) return;
   const stamp=++epoch;
+  const allowed=requestCurrent(stamp);
   busy.value=true;failed.value=false;caUnlockFailed.value=false;editSite();resetCAReview();issueUnlock.value="";
   try {
     const data=await api<View>(endpoint);
-    if(stamp===epoch&&props.active) view.value=data;
-  } catch(e){if(stamp===epoch) problem(e);}
+    if(allowed()) view.value=data;
+  } catch(e){if(allowed()) problem(e);}
   finally{if(stamp===epoch) busy.value=false;}
 }
 async function reviewCA() {
   const current=view.value;
   if(!current||current.ca||props.blocked||!props.active||busy.value||!certPEM.value.trim()) return;
   const stamp=++epoch, cert=certPEM.value.trim();
+  const allowed=requestCurrent(stamp);
   busy.value=true;failed.value=false;caUnlockFailed.value=false;resetCAReview();
   try {
     const response=await authenticationTransaction(
       ()=>api<Response>(endpoint,{action:"review-ca",revision:current.revision,confirm:false,certPEM:cert}),
-      ()=>props.active&&stamp===epoch
+      allowed
     );
-    if(props.active&&stamp===epoch&&response.caReview) {
+    if(allowed()&&response.caReview) {
       certPEM.value=cert;caReview.value=response.caReview;
     }
-  } catch(e){if(stamp===epoch) problem(e);}
+  } catch(e){if(allowed()) problem(e);}
   finally{if(stamp===epoch) busy.value=false;}
 }
 async function importCA() {
@@ -130,11 +141,12 @@ async function importCA() {
   const body={action:"import-ca",revision:current.revision,confirm:true,certPEM:certPEM.value,
     keyPEM:keyPEM.value,caPassword:caPassword.value,caFingerprint:inspection.fingerprint};
   const stamp=++epoch;
+  const allowed=requestCurrent(stamp);
   busy.value=true;failed.value=false;caUnlockFailed.value=false;resetCAReview();
   try {
-    const result=await authenticationTransaction(()=>api<Response>(endpoint,body),()=>props.active&&stamp===epoch);
-    if(props.active&&stamp===epoch) view.value=result.state;
-  }catch(e){if(stamp===epoch)problem(e);}
+    const result=await authenticationTransaction(()=>api<Response>(endpoint,body),allowed);
+    if(allowed()) view.value=result.state;
+  }catch(e){if(allowed())problem(e);}
   finally{if(stamp===epoch)busy.value=false;}
 }
 async function retireCA() {
@@ -142,11 +154,12 @@ async function retireCA() {
   if(!current?.ca||review.value!=="retire-ca"||props.blocked||!props.active||busy.value) return;
   const body={action:"retire-ca",revision:current.revision,confirm:true,caFingerprint:current.ca.fingerprint};
   const stamp=++epoch;
+  const allowed=requestCurrent(stamp);
   busy.value=true;failed.value=false;caUnlockFailed.value=false;chooseReview();issueUnlock.value="";issuer.value="";
   try{
-    const result=await authenticationTransaction(()=>api<Response>(endpoint,body),()=>props.active&&stamp===epoch);
-    if(props.active&&stamp===epoch) view.value=result.state;
-  }catch(e){if(stamp===epoch)problem(e);}
+    const result=await authenticationTransaction(()=>api<Response>(endpoint,body),allowed);
+    if(allowed()) view.value=result.state;
+  }catch(e){if(allowed())problem(e);}
   finally{if(stamp===epoch)busy.value=false;}
 }
 function download(contents:string) {
@@ -180,24 +193,26 @@ async function mutate(action:"issue"|"save-site"|"clear-site"|"revoke"|"reissue"
       ...(deviceCA?{caFingerprint:deviceCA,caPassword:reissueUnlock.value}:{})}:{host:d.host,listen:d.listen}
   )};
   const stamp=++epoch;
+  const allowed=requestCurrent(stamp);
   busy.value=true;failed.value=false;caUnlockFailed.value=false;
   chooseReview();password.value="";issueUnlock.value="";confirmIssue.value=false;confirmProtect.value=false;
   try{
-    const result=await authenticationTransaction(()=>api<Response>(endpoint,body),()=>props.active&&stamp===epoch);
-    if(!props.active||stamp!==epoch) return;
+    const result=await authenticationTransaction(()=>api<Response>(endpoint,body),allowed);
+    if(!allowed()) return;
     view.value=result.state;
     if(action==="save-site"||action==="clear-site") editSite();
     if((action==="issue"||action==="reissue")&&result.pfx){
       download(result.pfx);
       if(action==="issue") {label.value="";issuer.value="";}
     }
-  }catch(e){if(stamp===epoch)problem(e);}
+  }catch(e){if(allowed())problem(e);}
   finally{if(stamp===epoch)busy.value=false;}
 }
-watch(()=>props.active,active=>{
-  if(active) void load();
-  else{++epoch;busy.value=false;view.value=null;password.value="";issueUnlock.value="";issuer.value="";resetCAReview();editSite();confirmIssue.value=false;}
+watch(()=>[props.active,props.blocked,props.authority],()=>{
+  retire();
+  if(props.active&&!props.blocked) void load();
 },{immediate:true});
+onUnmounted(retire);
 </script>
 
 <template>
@@ -206,7 +221,7 @@ watch(()=>props.active,active=>{
     <p>{{copy[14]}}</p>
     <p v-if="failed" role="alert">{{copy[12]}}</p>
     <p v-if="caUnlockFailed" role="alert">{{caCopy[9]}}</p>
-    <button type="button" id="frontend-device-refresh" :disabled="busy" @click="load">{{copy[15]}}</button>
+    <button type="button" id="frontend-device-refresh" :disabled="blocked||busy" @click="load">{{copy[15]}}</button>
     <template v-if="view">
       <h4>{{caCopy[0]}}</h4>
       <p>{{caCopy[8]}}</p>

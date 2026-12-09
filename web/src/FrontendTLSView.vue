@@ -909,6 +909,7 @@ onUnmounted(() => {
       </button>
     </div>
     <FrontendDeviceGate :active="active" :blocked="held || !!approval.plan" :locale="locale"
+      :authority="JSON.stringify([state.sessionStamp, state.ownerStamp, state.identityVersion])"
       @unauthorized="emit('unauthorized')" />
     <ComposePairRenewalSetup
       :active="active"
