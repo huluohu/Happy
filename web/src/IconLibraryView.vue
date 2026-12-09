@@ -73,7 +73,12 @@ const dirty = computed(
     ),
 );
 const locked = computed(
-  () => c.locked || !!c.plan || !props.active || fileReading.value,
+  () =>
+    c.locked ||
+    !!c.plan ||
+    c.version === null ||
+    !props.active ||
+    fileReading.value,
 );
 const items = computed(() => filterIcons(c.items, query.value, filter.value));
 const png = new BlobArtifact();
@@ -187,19 +192,22 @@ function guardPNGLink(event: MouseEvent) {
 }
 watch(dirty, (value) => emit("dirty", value), { flush: "sync" });
 watch(
-  () => [props.ownerKey, props.identityKey],
-  () => {
-    clearDraft();
-    c.reset(props.recovery);
-  },
-  { immediate: true },
-);
-watch(
-  () => [props.canManage, props.blocked, props.active],
-  () => {
-    c.configure(props.canManage, props.blocked);
-    if (props.active) void c.load();
-    else c.suspend();
+  () =>
+    [
+      props.ownerKey,
+      props.identityKey,
+      props.canManage,
+      props.blocked,
+      props.active,
+    ] as const,
+  ([owner, identity, canManage, blocked, active], previous) => {
+    if (!previous || owner !== previous[0] || identity !== previous[1]) {
+      clearDraft();
+      c.reset(props.recovery);
+    }
+    c.configure(canManage, blocked);
+    if (active) void c.load();
+    else c.deactivate();
   },
   { immediate: true },
 );
@@ -361,7 +369,9 @@ function clearSearch() {
         {{ t(f) }}
       </option>
     </select>
-    <p v-if="!items.length">{{ t("empty") }}</p>
+    <p v-if="!c.busy && !c.error && c.version !== null && !items.length">
+      {{ t("empty") }}
+    </p>
     <ul class="icon-grid">
       <li v-for="i in items" :key="i.id">
         <img :src="iconURL(i)" alt="" width="40" height="40" /><strong>{{

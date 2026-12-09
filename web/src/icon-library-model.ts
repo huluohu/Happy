@@ -214,6 +214,11 @@ export class IconLibraryController {
     if (this.recovery) this.uncertain = true;
     this.emit();
   }
+  deactivate() {
+    this.items = [];
+    this.version = null;
+    this.suspend();
+  }
   reset(saved: IconRecovery | null) {
     this.epoch.invalidate();
     this.items = [];

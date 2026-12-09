@@ -509,3 +509,44 @@ test("mounted own PNG download needs an explicit preparation and withdraws on lo
   assert.equal(get("icon-download-png"), undefined);
   assert.equal(urls.length, 1);
 });
+
+test("returning to icons suppresses stale cards until the active catalog is verified", async () => {
+  let reads = 0;
+  let fail!: (reason: Error) => void;
+  const m = mount(async <T>(path: string) => {
+    assert.equal(path, "icons");
+    reads++;
+    if (reads === 2)
+      return new Promise<T>((_resolve, reject) => {
+        fail = reject;
+      });
+    const current = reads === 1 ? item : { ...item, name: "Current home" };
+    return { items: [current], version: 1, blocked: false } as T;
+  });
+  const cards = () =>
+    m
+      .nodes()
+      .filter((n) => n.type === "strong")
+      .map((n) => n.text);
+  const editName = () => m.nodes().find((n) => n.type === "fieldset");
+  try {
+    await flush();
+    assert.deepEqual(cards(), ["Home"]);
+    m.props.active = false;
+    await flush();
+    m.props.active = true;
+    await flush();
+    assert.equal(reads, 2);
+    assert.deepEqual(cards(), []);
+    assert.equal(editName()?.props.disabled, true);
+    fail(Error("connection lost"));
+    await flush();
+    assert.deepEqual(cards(), []);
+    assert.equal(editName()?.props.disabled, true);
+    await click(m.nodes().find((n) => n.props.id === "icon-refresh"));
+    assert.deepEqual(cards(), ["Current home"]);
+    assert.equal(editName()?.props.disabled, false);
+  } finally {
+    m.app.unmount();
+  }
+});
