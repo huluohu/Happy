@@ -427,6 +427,7 @@ async function execute() {
     plan = target.review,
     grant = target.revokeGrant,
     process = list.value.processId,
+    credentialLease = secretGeneration,
     key = crypto.randomUUID().replaceAll("-", "");
   let dispatched = false,
     refreshNeeded = false;
@@ -496,7 +497,14 @@ async function execute() {
         throw Error("mcp_invalid_response");
       if (target.settle(outcome.receipt)) {
         confirmed.value = confirmedMCPAudit(outcome.receipt, original);
-        if (outcome.credential) {
+        // A matching receipt remains evidence, but a management lock
+        // retires the view's right to display a credential from this request.
+        if (
+          outcome.credential &&
+          credentialLease === secretGeneration &&
+          !props.blocked &&
+          !props.state.writeBlocked
+        ) {
           secretGeneration++;
           secret.value = JSON.stringify(outcome.credential);
         } else notice.value = "noCredential";

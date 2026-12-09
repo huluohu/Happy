@@ -555,3 +555,33 @@ test("a disappeared native grant preview is a known refusal of this mint, not a 
   assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
   assert.equal(x.calls.filter((c) => c.action === "receipt").length, 0);
 });
+
+test("a management lock prevents a delayed native mint receipt from re-exposing its credential", async (t) => {
+  for (const releaseFirst of [false, true]) {
+    await t.test(releaseFirst ? "lock cleared" : "still locked", async (t) => {
+      const x = setup({ waitExecute: true });
+      t.after(() => x.mounted.app.unmount());
+      await review(x);
+      const attempt = execute(x);
+      await flush();
+      assert.ok(x.recoveries.at(-1)?.pending);
+      x.mounted.props.blocked = true;
+      await flush();
+      if (releaseFirst) {
+        x.mounted.props.blocked = false;
+        await flush();
+      }
+      x.resolve();
+      await attempt;
+      await flush();
+      x.mounted.props.blocked = false;
+      await flush();
+      assert.ok(!text(x).includes(x.credential.token));
+      assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-credential"));
+      assert.ok(text(x).includes(mcpMessages.en.noCredential));
+      assert.equal(x.recoveries.at(-1), null);
+      assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+      assert.equal(x.calls.filter((c) => c.action === "receipt").length, 0);
+    });
+  }
+});
