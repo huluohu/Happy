@@ -3,6 +3,7 @@ import {
   computed,
   reactive,
   ref,
+  shallowRef,
   watch,
   nextTick,
   onMounted,
@@ -13,6 +14,11 @@ import ApprovalReview from "./ApprovalReview.vue";
 import ExternalMCPPanel from "./ExternalMCPPanel.vue";
 import { messages, type MessageKey } from "./locales";
 import { mcpMessages } from "./mcp-locales";
+import {
+  confirmedMCPAudit,
+  matchMCPAudit,
+  type MCPConfirmedAudit,
+} from "./mcp-confirmed-audit";
 import { formatLocale, type Locale } from "./preferences";
 import { pageSlice } from "./navigation-model";
 import {
@@ -118,6 +124,12 @@ const held = computed(
     !!secret.value ||
     list.value?.available !== true ||
     list.value.configVersion !== props.context.configVersion,
+);
+const confirmed = shallowRef<MCPConfirmedAudit | null>(null);
+const confirmedAudit = computed(() =>
+  current() && confirmed.value
+    ? matchMCPAudit(confirmed.value, props.state.jobs)
+    : null,
 );
 const names = computed(() => props.state.services.map((s) => s.name).sort());
 const invalid = computed(
@@ -431,6 +443,8 @@ async function execute() {
     );
     if (!valid(s)) return;
     if (!dispatched) throw Error("mcp_invalid_response");
+    const original = target.recovery();
+    if (!original) throw Error("mcp_invalid_response");
     if (plan) {
       const outcome = decodeMCPOutcome(raw);
       if (
@@ -439,6 +453,7 @@ async function execute() {
       )
         throw Error("mcp_invalid_response");
       if (target.settle(outcome.receipt)) {
+        confirmed.value = confirmedMCPAudit(outcome.receipt, original);
         if (outcome.credential) {
           secretGeneration++;
           secret.value = JSON.stringify(outcome.credential);
@@ -447,7 +462,9 @@ async function execute() {
         refreshNeeded = true;
       }
     } else {
-      if (target.settle(decodeMCPReceipt(raw))) {
+      const receipt = decodeMCPReceipt(raw);
+      if (target.settle(receipt)) {
+        confirmed.value = confirmedMCPAudit(receipt, original);
         notice.value = "confirmed";
         if (target === reduction) reduced();
         publish();
@@ -491,6 +508,7 @@ async function check(extra = false) {
       ),
     );
     if (valid(s) && target.settle(receipt)) {
+      confirmed.value = confirmedMCPAudit(receipt, r);
       if (target === reduction) reduced();
       notice.value =
         r.operation === "mcp.grant.create" ? "noCredential" : "confirmed";
@@ -552,6 +570,7 @@ watch(
   () => {
     generation++;
     clearSecret();
+    confirmed.value = null;
     approval.invalidate();
     reduction.invalidate();
     list.value = null;
@@ -609,6 +628,33 @@ onUnmounted(() => {
       </div>
       <p v-if="error" class="danger" role="alert">{{ copy.failed }}</p>
       <p v-if="notice" role="status">{{ copy[notice] }}</p>
+      <details
+        v-if="confirmedAudit"
+        id="mcp-confirmed-audit"
+        :key="confirmedAudit.id"
+      >
+        <summary>{{ t("auditLog") }}</summary>
+        <dl>
+          <dt>{{ t("jobId") }}</dt>
+          <dd class="technical-wrap">
+            <code>{{ confirmedAudit.id }}</code>
+          </dd>
+          <dt>{{ t("action") }}</dt>
+          <dd class="technical-wrap">
+            <code>{{ confirmedAudit.operation }}</code>
+          </dd>
+          <dt>{{ copy.exact }}</dt>
+          <dd class="technical-wrap">
+            {{ confirmedAudit.mcpGrant.names.join(", ") }}
+          </dd>
+          <dt>{{ t("time") }}</dt>
+          <dd>
+            <time :datetime="confirmedAudit.at">{{
+              date(confirmedAudit.at)
+            }}</time>
+          </dd>
+        </dl>
+      </details>
       <p v-if="list && !list.available" role="status">{{ copy.unavailable }}</p>
       <form v-if="list?.available" novalidate @submit.prevent="preview">
         <fieldset

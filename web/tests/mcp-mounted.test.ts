@@ -113,7 +113,12 @@ function setup(opts: any = {}) {
     }
     if (action === "revoke") {
       items = items.map((i) => ({ ...i, status: "revoked" }));
-      return { ...receipt, planId: "", operation: "mcp.grant.revoke" };
+      return {
+        ...receipt,
+        id: "e".repeat(48),
+        planId: "",
+        operation: "mcp.grant.revoke",
+      };
     }
     throw Error("unexpected action");
   };
@@ -123,6 +128,7 @@ function setup(opts: any = {}) {
       services: [{ name: "alpha" }, { name: "beta" }],
       canManageMCPGrants: opts.owner ?? true,
       writeBlocked: false,
+      jobs: [],
     },
     context: c,
     active: true,
@@ -368,5 +374,72 @@ test("credential copy never steals newer foreign focus", async () => {
   x.resolve();
   await copying;
   assert.equal(x.host.focused, "mcp-refresh");
+  x.mounted.app.unmount();
+});
+
+test("recovered grant receipt displays uniquely bound public audit and revoke replaces it, without reissue", async () => {
+  const x = setup({ lose: true });
+  const visible = () =>
+    x.host.nodes().some((n) => n.props.id === "mcp-confirmed-audit");
+  await review(x);
+  await execute(x);
+  const create = {
+    id: x.receipt.id,
+    planId: x.plan.id,
+    operation: x.receipt.operation,
+    status: "succeeded",
+    actor: "actor-" + "9".repeat(24),
+    version: 4,
+    at: "2026-11-18T00:00:00Z",
+    digest: "3".repeat(64),
+    mcpGrant: {
+      grantId: grant,
+      names: ["alpha"],
+      expires: expiry,
+      configVersion: 4,
+    },
+  };
+  x.mounted.props.state = { ...x.mounted.props.state, jobs: [create] };
+  await flush();
+  assert.equal(
+    visible(),
+    false,
+    "matching state alone is not the original receipt",
+  );
+  await click(x.host.id("mcp-check"));
+  await flush();
+  assert.equal(visible(), true);
+  assert.ok(text(x).includes(create.id));
+  assert.ok(!text(x).includes(x.credential.token));
+  for (const jobs of [
+    [{ ...create, mcpGrant: { ...create.mcpGrant, names: ["beta"] } }],
+    [create, create],
+    [{ ...create, status: "unknown", code: "interrupted" }],
+  ]) {
+    x.mounted.props.state = { ...x.mounted.props.state, jobs };
+    await flush();
+    assert.equal(visible(), false);
+  }
+  x.mounted.props.state = { ...x.mounted.props.state, jobs: [create] };
+  await click(x.host.id("mcp-refresh"));
+  await click(x.host.id("mcp-revoke-" + grant));
+  await execute(x);
+  await flush();
+  assert.equal(visible(), false, "create audit is not the revoke receipt");
+  const revoke = {
+    ...create,
+    id: "e".repeat(48),
+    planId: "",
+    operation: "mcp.grant.revoke",
+  };
+  x.mounted.props.state = { ...x.mounted.props.state, jobs: [create, revoke] };
+  await flush();
+  assert.ok(text(x).includes(revoke.id));
+  assert.ok(!text(x).includes(create.id));
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+  assert.equal(x.calls.filter((c) => c.action === "revoke").length, 1);
+  x.mounted.props.context = { ...x.mounted.props.context, identityVersion: 2 };
+  await flush();
+  assert.equal(visible(), false);
   x.mounted.app.unmount();
 });
