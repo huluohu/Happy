@@ -27,7 +27,7 @@ import (
 )
 
 // A stock player must decode the bytes advertised by the authenticated
-// product's Browse result, not a manually assembled /media URL or a direct
+// product's Search result, not a manually assembled /media URL or a direct
 // filesystem fixture. Only three generated media files are published on loopback.
 func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 	if os.Getenv("HAPPY_DLNA_STOCK_PLAYER") != "1" {
@@ -189,7 +189,7 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 	if err != nil {
 		t.Fatal("media control point did not discover the approved share", err)
 	}
-	read := func(method, destination, urn string, body io.Reader) []byte {
+	read := func(method, destination, urn, action string, body io.Reader) []byte {
 		t.Helper()
 		r, err := http.NewRequestWithContext(ctx, method, destination, body)
 		if err != nil {
@@ -197,7 +197,7 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 		}
 		if urn != "" {
 			r.Header.Set("Content-Type", "text/xml; charset=utf-8")
-			r.Header.Set("SOAPAction", "\""+urn+"#Browse\"")
+			r.Header.Set("SOAPAction", "\""+urn+"#"+action+"\"")
 		}
 		resp, err := client.Do(r)
 		if err != nil {
@@ -217,7 +217,7 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 			Control string `xml:"controlURL"`
 		} `xml:"device>serviceList>service"`
 	}
-	if err := xml.Unmarshal(read("GET", descriptionURL, "", nil), &description); err != nil {
+	if err := xml.Unmarshal(read("GET", descriptionURL, "", "", nil), &description); err != nil {
 		t.Fatal(err)
 	}
 	var control string
@@ -245,7 +245,7 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 			Result string `xml:"Body>BrowseResponse>Result"`
 			Count  int    `xml:"Body>BrowseResponse>TotalMatches"`
 		}
-		if err := xml.Unmarshal(read("POST", base+control, urn, strings.NewReader(body)), &response); err != nil {
+		if err := xml.Unmarshal(read("POST", base+control, urn, "Browse", strings.NewReader(body)), &response); err != nil {
 			t.Fatal(err)
 		}
 		var catalog struct {
@@ -261,6 +261,38 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 	groups, items := browse("0")
 	if len(groups) != 3 || len(items) != 0 {
 		t.Fatal("root must contain exactly the three approved media types", groups, items)
+	}
+	search := func(id, criteria string, start, count, wantTotal, wantReturned int) ([]object, []object) {
+		t.Helper()
+		body := fmt.Sprintf(`<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:Search xmlns:u="%s"><ContainerID>%s</ContainerID><SearchCriteria>%s</SearchCriteria><Filter>*</Filter><StartingIndex>%d</StartingIndex><RequestedCount>%d</RequestedCount><SortCriteria>+dc:title</SortCriteria></u:Search></s:Body></s:Envelope>`, urn, id, criteria, start, count)
+		var response struct {
+			Result   string `xml:"Body>SearchResponse>Result"`
+			Total    int    `xml:"Body>SearchResponse>TotalMatches"`
+			Returned int    `xml:"Body>SearchResponse>NumberReturned"`
+		}
+		if err := xml.Unmarshal(read("POST", base+control, urn, "Search", strings.NewReader(body)), &response); err != nil {
+			t.Fatal(err)
+		}
+		var catalog struct {
+			Groups []object `xml:"container"`
+			Items  []object `xml:"item"`
+		}
+		if err := xml.Unmarshal([]byte(response.Result), &catalog); err != nil ||
+			response.Total != wantTotal || response.Returned != wantReturned ||
+			response.Returned != len(catalog.Groups)+len(catalog.Items) ||
+			strings.Contains(response.Result, unselected.ID) {
+			t.Fatalf("wrong Search page %s/%d: total=%d returned=%d catalog=%+v err=%v", id, start, response.Total, response.Returned, catalog, err)
+		}
+		return catalog.Groups, catalog.Items
+	}
+	for i, want := range []string{"group:audio", "group:image", "group:video"} {
+		page, media := search("0", `upnp:class = &quot;object.container&quot;`, i, 1, 3, 1)
+		if len(page) != 1 || len(media) != 0 || page[0].ID != want || page[0].Parent != "0" || page[0].Media.URL != "" {
+			t.Fatalf("wrong sorted folder %d: %+v %+v", i, page, media)
+		}
+	}
+	if containers, media := search("group:audio", `upnp:class derivedfrom &quot;object.item.videoItem&quot;`, 0, 1, 0, 0); len(containers)+len(media) != 0 {
+		t.Fatal("Search escaped the selected media group")
 	}
 	decode := func(stream string, video bool) ([]byte, error) {
 		// A stock player follows the published local HTTP URI; it never opens the source.
@@ -292,7 +324,11 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 		if len(g) != 0 || len(rows) != 1 {
 			t.Fatal("folder must contain precisely its one approved media item", group.ID, rows)
 		}
-		got, want := rows[0], selections[i]
+		foundGroups, foundRows := search(group.ID, `upnp:class derivedfrom &quot;object.item&quot;`, 0, 1, 1, 1)
+		if len(foundGroups) != 0 || len(foundRows) != 1 || foundRows[0] != rows[0] {
+			t.Fatal("Browse and Search disagree on playable media", group.ID, rows, foundRows)
+		}
+		got, want := foundRows[0], selections[i]
 		if got.ID != want.FileID || got.Parent != group.ID || got.Title != want.Title || got.Media.Protocol != "http-get:*:"+want.MIME+":*" {
 			t.Fatal("incorrect DIDL resource", got)
 		}
