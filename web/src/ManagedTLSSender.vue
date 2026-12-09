@@ -182,10 +182,16 @@ function deactivate() {
 async function perform(
   action?: "generate" | "rotate" | "export" | "preview" | "pair",
 ) {
-  if (busy.value || !props.active || (action && props.blocked)) return;
+  if (busy.value || !props.active || props.blocked) return;
   const old = status.value;
-  if (action && !old) return;
+  if ((action && !old) || (action === "pair" && !review.value?.review)) return;
   const stamp = ++epoch;
+  const decision = props.decisionRevision;
+  const current = () =>
+    props.active &&
+    !props.blocked &&
+    stamp === epoch &&
+    props.decisionRevision === decision;
   busy.value = true;
   failed.value = false;
   const payload = action
@@ -202,9 +208,9 @@ async function perform(
     if (action) {
       const v = await authenticationTransaction(
         () => api<Reply>("http/tls/managed-sender", payload),
-        () => props.active && stamp === epoch,
+        current,
       );
-      if (!props.active || stamp !== epoch) return;
+      if (!current()) return;
       clean();
       if (action === "preview") {
         if (
@@ -223,15 +229,15 @@ async function perform(
     } else {
       const v = await authenticationTransaction(
         () => api<Sender>("http/tls/managed-sender"),
-        () => props.active && stamp === epoch,
+        current,
       );
-      if (props.active && stamp === epoch) {
+      if (current()) {
         clean();
         status.value = v;
       }
     }
   } catch (e) {
-    if (props.active && stamp === epoch) {
+    if (current()) {
       clean();
       failed.value = true;
       if (e instanceof APIError && e.code === "unauthorized")
@@ -242,15 +248,12 @@ async function perform(
   }
 }
 watch(
-  () => props.active,
-  (active) => (active ? void perform() : deactivate()),
-  { immediate: true },
-);
-watch(
-  () => props.decisionRevision,
+  () => [props.active, props.blocked, props.decisionRevision],
   () => {
-    if (props.active) void perform();
+    deactivate();
+    if (props.active && !props.blocked) void perform();
   },
+  { immediate: true },
 );
 onUnmounted(deactivate);
 </script>
@@ -370,7 +373,7 @@ onUnmounted(deactivate);
     <p v-if="status.phase === 'paired'" id="tls-sender-paired" role="status">
       {{ copy[6] }}
     </p>
-    <button type="button" :disabled="busy" @click="perform()">
+    <button type="button" :disabled="blocked || busy" @click="perform()">
       {{ common.refresh }}
     </button>
   </section>
