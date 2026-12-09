@@ -25,6 +25,9 @@ type forward struct {
 	httpTransfers          map[*httpTransferLease]struct{}
 	httpStats              HTTPDiagnostic
 	forwardStats           *forwardingObservation
+	tcpDial                func(context.Context, string, string) (net.Conn, error)
+	tcpDialCtx             context.Context
+	stopTCPDial            context.CancelFunc
 	httpDiagnosticTransfer *httpTransferDiagnostic
 	udp                    *udpRelay
 	revision               uint64
@@ -79,6 +82,8 @@ func newForward(s Spec, global chan struct{}, siteBases ...string) (*forward, er
 	f := &forward{tunnels: map[*websocketTunnel]bool{}, spec: s, l: &cappedListener{Listener: l, allow: sourceAdmission(s), local: make(chan struct{}, localLimit), global: global}, target: s.Target, kind: serviceKind(s), conns: map[net.Conn]bool{}}
 	if f.kind == "tcp" {
 		f.forwardStats = newForwardingObservation("tcp")
+		f.tcpDial = (&net.Dialer{Timeout: time.Second}).DialContext
+		f.tcpDialCtx, f.stopTCPDial = context.WithCancel(context.Background())
 		f.l.(*cappedListener).reject = f.forwardingReject
 	}
 	if f.kind == "static" {
@@ -212,7 +217,7 @@ func (f *forward) pipe(c net.Conn) {
 		diagnostic.update("dial_failed", func(v *ForwardingDiagnostic) { forwardingAdd(&v.TCP.DialFailures, 1) })
 		return
 	}
-	u, e := net.DialTimeout(network, target, time.Second)
+	u, e := f.tcpDial(f.tcpDialCtx, network, target)
 	if e != nil {
 		diagnostic.update("dial_failed", func(v *ForwardingDiagnostic) { forwardingAdd(&v.TCP.DialFailures, 1) })
 		return
@@ -268,6 +273,9 @@ func (f *forward) close() {
 	}
 	f.mu.Lock()
 	f.closed = true
+	if f.stopTCPDial != nil {
+		f.stopTCPDial()
+	}
 	f.forwardStats.stop()
 	cancels := make([]context.CancelFunc, 0, len(f.httpCancels))
 	for _, cancel := range f.httpCancels {
