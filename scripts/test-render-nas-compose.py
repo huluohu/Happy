@@ -36,7 +36,21 @@ class RenderNASCompose(unittest.TestCase):
         for content in ('build:', 'Dockerfile', '${', 'privileged:', 'network_mode:', '/var/run/docker.sock', '16666'):
             self.assertNotIn(content, result.stdout)
         self.assertEqual(result.stdout.count('      - happy_data:'), 1)
+        self.assertEqual(result.stdout.count('\n  happy:\n'), 1)
+        for forbidden in ('extends:', 'profiles:', '!override', 'happy-loopback-template',
+                          'happy-storage-template', 'happy_storage_management',
+                          '/var/lib/happy-storage', 'networks:', '/dev/null'):
+            self.assertNotIn(forbidden, result.stdout)
         self.assertTrue(result.stdout.endswith('volumes:\n  happy_data:\n'))
+
+    def test_both_supported_targets_and_port_edges(self):
+        for arch, port in (('amd64', '1024'), ('arm64', '65535')):
+            with self.subTest(arch=arch, port=port):
+                result = render('--revision', REVISION, '--arch', arch, '--port', port)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'    platform: linux/{arch}', result.stdout)
+                self.assertIn(f'      - "127.0.0.1:{port}:{port}"', result.stdout)
+                self.assertEqual(result.stdout.count('    pull_policy: never'), 1)
 
     def test_forbids_injected_values_and_unsupported_targets(self):
         for revision, arch, port in (
