@@ -6,7 +6,7 @@ import (
 	"unicode"
 )
 
-type predicate func(Resource) bool
+type predicate func(catalogEntry) bool
 type searchToken struct {
 	value  string
 	quoted bool
@@ -18,7 +18,7 @@ type searchParser struct {
 
 func searchPredicate(s string) (predicate, error) {
 	if s == "*" {
-		return func(Resource) bool { return true }, nil
+		return func(catalogEntry) bool { return true }, nil
 	}
 	if len(s) > 4096 {
 		return nil, errors.New("search budget")
@@ -98,7 +98,7 @@ func (p *searchParser) expression() (predicate, error) {
 			return nil, e
 		}
 		l, r := left, right
-		left = func(v Resource) bool { return l(v) || r(v) }
+		left = func(v catalogEntry) bool { return l(v) || r(v) }
 	}
 	return left, nil
 }
@@ -114,7 +114,7 @@ func (p *searchParser) and() (predicate, error) {
 			return nil, e
 		}
 		l, r := left, right
-		left = func(v Resource) bool { return l(v) && r(v) }
+		left = func(v catalogEntry) bool { return l(v) && r(v) }
 	}
 	return left, nil
 }
@@ -145,7 +145,7 @@ func (p *searchParser) term() (predicate, error) {
 		if value.quoted || (value.value != "true" && value.value != "false") {
 			return nil, errors.New("exists")
 		}
-		return func(Resource) bool { return value.value == "true" }, nil
+		return func(catalogEntry) bool { return value.value == "true" }, nil
 	}
 	if !value.quoted {
 		return nil, errors.New("value")
@@ -156,10 +156,10 @@ func (p *searchParser) term() (predicate, error) {
 		return nil, errors.New("operator")
 	}
 	target := strings.ToLower(value.value)
-	return func(r Resource) bool {
-		v := r.Title
+	return func(r catalogEntry) bool {
+		v := r.title
 		if prop.value == "upnp:class" {
-			v = mediaMIMEs[r.MIME]
+			v = r.class
 		}
 		v = strings.ToLower(v)
 		switch op.value {

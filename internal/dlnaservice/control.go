@@ -230,9 +230,19 @@ func (s *Service) query(action string, a map[string]string) (map[string]string, 
 		if e != nil {
 			return nil, 708
 		}
+		// Search visits descendants of the selected container. Our root
+		// includes the nonempty media groups as well as their media items.
+		if a["ContainerID"] == "0" && s.idx.groups != nil {
+			for _, spec := range mediaGroups {
+				if row, ok := s.catalogGroup(spec.id); ok && predicate(row) {
+					list = append(list, row)
+				}
+			}
+		}
 		for _, r := range rows {
-			if predicate(r) {
-				list = append(list, s.catalogItem(r))
+			row := s.catalogItem(r)
+			if predicate(row) {
+				list = append(list, row)
 			}
 		}
 	} else {

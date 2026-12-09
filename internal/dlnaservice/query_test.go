@@ -20,7 +20,7 @@ func TestSearchGrammarIsCaseInsensitiveAndRejectsUnadvertisedProperties(t *testi
 		want bool
 	}{{`dc:title contains "ALPHA"`, true}, {`upnp:class derivedfrom "object.item.audioItem"`, true}, {`upnp:class derivedfrom "object.item.audio"`, false}, {`dc:title doesNotContain "beta"`, true}, {`dc:title exists true`, true}, {`dc:title exists false`, false}, {`dc:title contains "no" or (dc:title = "Alpha & a \"quote\"" and upnp:class != "video")`, true}, {`dc:title > "z"`, false}} {
 		p, e := searchPredicate(tc.q)
-		if e != nil || p(r) != tc.want {
+		if e != nil || p(catalogEntry{title: r.Title, class: mediaMIMEs[r.MIME]}) != tc.want {
 			t.Fatalf("%s result %v err %v", tc.q, p, e)
 		}
 	}
@@ -200,5 +200,14 @@ func TestGroupedMediaCatalogBrowsesAndSearchesTheApprovedSnapshot(t *testing.T) 
 	code, body := soap(t, s, "content", "Search", `<ContainerID>group:video</ContainerID><SearchCriteria>*</SearchCriteria><Filter>*</Filter><StartingIndex>0</StartingIndex><RequestedCount>0</RequestedCount><SortCriteria></SortCriteria>`)
 	if code != 200 || !strings.Contains(body, `/media/b`) || strings.Contains(body, `/media/a`) {
 		t.Fatal("category search escaped its scope", code, body)
+	}
+
+	code, body = soap(t, s, "content", "Search", `<ContainerID>0</ContainerID><SearchCriteria>upnp:class = &quot;object.container&quot;</SearchCriteria><Filter>*</Filter><StartingIndex>1</StartingIndex><RequestedCount>1</RequestedCount><SortCriteria>+dc:title</SortCriteria>`)
+	if code != 200 || !strings.Contains(body, "<NumberReturned>1</NumberReturned>") || !strings.Contains(body, "<TotalMatches>2</TotalMatches>") || !strings.Contains(body, `id=&#34;group:video&#34; parentID=&#34;0&#34;`) || strings.Contains(body, "/media/") {
+		t.Fatal("wrong grouped search page", code, body)
+	}
+	code, body = soap(t, s, "content", "Search", `<ContainerID>group:video</ContainerID><SearchCriteria>upnp:class = &quot;object.container&quot;</SearchCriteria><Filter>*</Filter><StartingIndex>0</StartingIndex><RequestedCount>1</RequestedCount><SortCriteria></SortCriteria>`)
+	if code != 200 || !strings.Contains(body, "<TotalMatches>0</TotalMatches>") {
+		t.Fatal("category search returned the container itself or another category", code, body)
 	}
 }
