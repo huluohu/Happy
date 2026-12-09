@@ -192,3 +192,63 @@ test("operator can identify the exact active receiver enrollment before withdraw
   assert.equal(exists("frontend-tls-receiver-listening-boundary"), false);
   assert.deepEqual(calls, ["read", "revoke"]);
 });
+
+test("receiver survives a failed first status read and never offers old controls after a failed refresh", async (t) => {
+  let reads = 0;
+  let writes = 0;
+  const h = harness(
+    async (path, body) => {
+      assert.equal(path, "http/tls/managed-receiver");
+      if (body) {
+        writes++;
+        throw Error("no mutating request expected");
+      }
+      reads++;
+      if (reads === 1 || reads === 3)
+        throw Error("owned receiver status unavailable");
+      return reads === 2 ? active : withdrawn;
+    },
+    undefined,
+    { imports },
+  );
+  const view = h.mount("ManagedTLSReceiver.vue", {
+    active: true,
+    blocked: false,
+    locale: "en",
+    authority: "owner-fixture",
+  });
+  t.after(() => view.app.unmount());
+  const exists = (id: string) => h.nodes().some((n) => n.props.id === id);
+  const errorShown = () => h.nodes().some((n) => n.props.role === "alert");
+  const assertReadOnlyRecovery = () => {
+    assert.ok(
+      exists("tls-receiver-refresh"),
+      "status outage left no recovery control",
+    );
+    assert.ok(errorShown(), "status outage was not shown");
+    assert.equal(exists("tls-receiver-export"), false);
+    assert.equal(exists("tls-receiver-revoke"), false);
+    assert.equal(exists("tls-receiver-preview"), false);
+  };
+
+  await flush();
+  assert.equal(reads, 1);
+  assertReadOnlyRecovery();
+  await click(h.id("tls-receiver-refresh"));
+  assert.equal(reads, 2);
+  assert.equal(errorShown(), false);
+  assert.ok(exists("tls-receiver-export"));
+
+  await click(h.id("tls-receiver-refresh"));
+  assert.equal(reads, 3);
+  assertReadOnlyRecovery();
+  await click(h.id("tls-receiver-refresh"));
+  assert.equal(reads, 4);
+  assert.equal(errorShown(), false);
+  assert.equal(exists("tls-receiver-export"), false);
+  assert.ok(
+    exists("tls-receiver-preview"),
+    "fresh withdrawn state permits preview, not an automatic pairing",
+  );
+  assert.equal(writes, 0);
+});

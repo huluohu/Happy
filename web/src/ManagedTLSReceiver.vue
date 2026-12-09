@@ -140,7 +140,10 @@ async function refresh() {
       needsRefresh.value = false;
     }
   } catch (e) {
-    if (allowed()) unavailable(e);
+    if (allowed()) {
+      needsRefresh.value = true;
+      unavailable(e);
+    }
   } finally {
     if (stamp === epoch) busy.value = false;
   }
@@ -230,7 +233,9 @@ onUnmounted(forget);
 
 <template>
   <section
-    v-if="active && current && current.phase !== 'unsupported'"
+    v-if="
+      active && (needsRefresh || (current && current.phase !== 'unsupported'))
+    "
     :id="dom('tls-managed-receiver')"
     :aria-labelledby="dom('tls-managed-receiver-heading')"
   >
@@ -239,7 +244,7 @@ onUnmounted(forget);
     </h3>
     <p class="muted">{{ frontend ? siteCopy[1] : copy.intro }}</p>
     <p
-      v-if="!needsRefresh"
+      v-if="current && !needsRefresh"
       :id="dom('tls-managed-receiver-status')"
       role="status"
     >
@@ -274,7 +279,7 @@ onUnmounted(forget);
       </template>
     </dl>
     <p
-      v-if="current.phase === 'listening' && !needsRefresh"
+      v-if="current?.phase === 'listening' && !needsRefresh"
       :id="dom('tls-receiver-listening-boundary')"
       class="muted"
     >
@@ -318,7 +323,7 @@ onUnmounted(forget);
     <form
       v-else-if="
         !needsRefresh &&
-        (current.phase === 'idle' || current.phase === 'revoked')
+        (current?.phase === 'idle' || current?.phase === 'revoked')
       "
       @submit.prevent="command('preview')"
     >
@@ -375,7 +380,7 @@ onUnmounted(forget);
         {{ copy.review }}
       </button>
     </form>
-    <div v-else-if="!needsRefresh" class="actions">
+    <div v-else-if="current && !needsRefresh" class="actions">
       <button
         v-if="current.phase === 'listening'"
         :id="dom('tls-receiver-export')"
