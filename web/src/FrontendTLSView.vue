@@ -977,6 +977,7 @@ onUnmounted(() => {
         {{ mappingLabel }}
       </p>
       <ComposePairGrantExtension
+      :authority="operatorAuthority"
       v-if="pair.grantExtendable"
       :pair="pair"
       :active="active"

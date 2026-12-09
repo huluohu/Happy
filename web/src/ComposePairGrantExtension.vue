@@ -4,7 +4,7 @@ import { api, APIError, authenticationTransaction } from "./api";
 import type { FrontendPairRenewal } from "./frontend-tls-model";
 import type { Locale } from "./preferences";
 
-const props=defineProps<{pair:FrontendPairRenewal; active:boolean; blocked:boolean; locale:Locale}>();
+const props=defineProps<{pair:FrontendPairRenewal; active:boolean; blocked:boolean; locale:Locale; authority:string}>();
 const emit=defineEmits<{changed:[]; unauthorized:[]}>();
 type Review=NonNullable<FrontendPairRenewal["grantReview"]>;
 type Action="extend-preview"|"extend-confirm"|"extend-cancel";
@@ -20,33 +20,90 @@ const t=computed(()=>copy[props.locale]);
 const days=ref<number|string>("");
 const review=ref<Review>();
 const busy=ref(false), problem=ref(false);
-let epoch=0;
-function clear(){
-  ++epoch;review.value=undefined;busy.value=false;problem.value=false;days.value="";
+let epoch = 0;
+function clear() {
+  ++epoch;
+  review.value = undefined;
+  busy.value = false;
+  problem.value = false;
+  days.value = "";
 }
-watch(()=>[props.pair.binding,props.pair.revision,props.active],clear);
+const scope = computed(() => JSON.stringify([
+  props.pair.binding, props.pair.revision, props.pair.activeLeafSHA256,
+  props.pair.grantExpires, props.pair.enabled, props.pair.phase,
+  props.pair.grantExtendable, props.active, props.blocked, props.authority,
+]));
+watch(scope, clear, { flush: "sync" });
 onUnmounted(clear);
-async function act(action:Action){
-  if(!props.active||props.blocked||busy.value||!props.pair.grantExtendable)return;
-  const currentEpoch=++epoch;
-  const current=()=>epoch===currentEpoch&&props.active;
-  const data={action,binding:props.pair.binding,revision:props.pair.revision,
-    ...(action==="extend-preview" ? {renewalDays:Number(days.value)}:
-      {review:review.value?.token,confirm:action==="extend-confirm"})};
-  if(action!=="extend-preview"&&!review.value)return;
-  busy.value=true;problem.value=false;
-  try{
-    const out=await authenticationTransaction(()=>api<FrontendPairRenewal>("http/tls/pair-renewal",data),current);
-    if(!current())return;
-    review.value=out.grantReview;
-    if(action==="extend-confirm"){days.value="";emit("changed");}
-  }catch(e){
-    if(!current())return;
-    review.value=undefined;
-    if(e instanceof APIError&&e.code==="unauthorized")emit("unauthorized");else problem.value=true;
-    if(action==="extend-confirm")emit("changed");
-  }finally{
-    if(current())busy.value=false;
+function canReview() {
+  return props.active && !props.blocked && props.pair.grantExtendable &&
+    !props.pair.enabled && props.pair.phase === "paused";
+}
+function exactReview(value: Review | undefined, scope: FrontendPairRenewal): value is Review {
+  if (!value || !/^[0-9a-f]{48}$/.test(value.token) ||
+      !/^[0-9a-f]{64}$/.test(scope.activeLeafSHA256) ||
+      value.activeLeafSHA256 !== scope.activeLeafSHA256) return false;
+  const current = Date.parse(value.current);
+  const next = Date.parse(value.proposed);
+  const now = Date.now();
+  return value.current === scope.grantExpires && next > Math.max(current, now) &&
+    Date.parse(value.confirmationUntil) > now;
+}
+async function act(action: Action) {
+  if (!canReview() || busy.value) return;
+  const original = props.pair;
+  const approved = review.value;
+  const count = Number(days.value);
+  if (action === "extend-preview" ? !Number.isSafeInteger(count) || count < 1 || count > 730 : !exactReview(approved, original)) {
+    review.value = undefined;
+    problem.value = true;
+    return;
+  }
+  const started = ++epoch;
+  const base = scope.value;
+  const current = () => started === epoch && base === scope.value && canReview();
+  const dispatchable = () => current() &&
+    (action === "extend-preview" || exactReview(approved, original));
+  const data = {
+    action,
+    binding: original.binding,
+    revision: original.revision,
+    ...(action === "extend-preview" ? { renewalDays: count } :
+      { review: approved?.token, confirm: action === "extend-confirm" }),
+  };
+  busy.value = true;
+  problem.value = false;
+  let entered = false;
+  try {
+    const result = await authenticationTransaction(() => {
+      entered = true;
+      return api<FrontendPairRenewal>("http/tls/pair-renewal", data);
+    }, dispatchable);
+    if (!current()) return;
+    if (!result || result.binding !== original.binding ||
+        result.activeLeafSHA256 !== original.activeLeafSHA256 ||
+        result.enabled || result.phase !== "paused") throw new Error("unexpected renewal status");
+    if (action === "extend-preview") {
+      if (result.revision !== original.revision ||
+          !exactReview(result.grantReview, original)) throw new Error("unexpected extension review");
+      review.value = result.grantReview;
+    } else if (action === "extend-confirm") {
+      if (!approved || result.revision !== original.revision + 1 ||
+          result.grantExpires !== approved.proposed) {
+        throw new Error("unexpected extension result");
+      }
+      review.value = undefined;
+      days.value = "";
+      emit("changed");
+    } else review.value = undefined;
+  } catch (e) {
+    if (!current()) return;
+    review.value = undefined;
+    if (e instanceof APIError && e.code === "unauthorized") emit("unauthorized");
+    else problem.value = true;
+    if (entered && action === "extend-confirm") emit("changed");
+  } finally {
+    if (started === epoch) busy.value = false;
   }
 }
 </script>
