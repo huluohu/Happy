@@ -7,6 +7,7 @@ const en = {
     "Available only on the same native loopback management instance. Docker, HTTPS management and remote HTTP MCP are not supported here.",
   names: "Services to share",
   ttl: "Grant lifetime (seconds)",
+  requestedLifetime: "Requested access lifetime (seconds)",
   rules:
     "Select 1–32 services and 60–600 seconds. Any configuration change, session invalidation, expiry or process restart ends access. A grant does not authorize actions suggested by a model.",
   invalid:
@@ -68,6 +69,7 @@ export const mcpMessages: Record<Locale, Copy> = {
       "仅支持同一原生回环管理实例；此入口不支持 Docker、HTTPS 管理或远程 HTTP MCP。",
     names: "允许读取的服务",
     ttl: "授权时长（秒）",
+    requestedLifetime: "请求的授权时长（秒）",
     rules:
       "选择 1–32 个服务、60–600 秒。任何配置变化、会话失效、授权到期或进程重启都会终止访问。授权不允许执行模型建议的操作。",
     invalid: "请选择现有服务，并输入 60–600 之间的整数秒数。",
@@ -121,6 +123,7 @@ export const mcpMessages: Record<Locale, Copy> = {
       "僅支援同一原生回環管理實例；不支援 Docker、HTTPS 管理或遠端 HTTP MCP。",
     names: "允許讀取的服務",
     ttl: "授權時間（秒）",
+    requestedLifetime: "請求的授權時長（秒）",
     rules:
       "選擇 1–32 個服務、60–600 秒。設定變更、工作階段失效、到期或程序重啟均會終止存取。授權不允許執行模型建議的操作。",
     invalid: "請選擇現有服務，並輸入 60–600 之間的整數秒數。",
@@ -174,6 +177,7 @@ export const mcpMessages: Record<Locale, Copy> = {
       "限同一原生回環管理實例；Docker、HTTPS 管理與遠端 HTTP MCP 皆未支援。",
     names: "可讀服務",
     ttl: "授權時限（秒）",
+    requestedLifetime: "所請授權時限（秒）",
     rules:
       "選一至三十二服務，限六十至六百秒。配置變、會話失效、期滿或重啟，權即止。模型所言不得據此執行。",
     invalid: "須選現有服務，時限須為六十至六百之整數秒。",
@@ -224,6 +228,7 @@ export const mcpMessages: Record<Locale, Copy> = {
       "Uniquement sur la même instance native de gestion en boucle locale. Docker, la gestion HTTPS et MCP HTTP distant ne sont pas pris en charge.",
     names: "Services à partager",
     ttl: "Durée de l’autorisation (secondes)",
+    requestedLifetime: "Durée d’autorisation demandée (secondes)",
     rules:
       "Sélectionnez 1 à 32 services et 60 à 600 secondes. Toute modification de configuration, invalidation de session, expiration ou relance du processus termine l’accès. Les suggestions d’un modèle ne sont pas autorisées.",
     invalid:
@@ -283,6 +288,7 @@ export const mcpMessages: Record<Locale, Copy> = {
       "Nur en la sama denaska loka administra instanco. Docker, HTTPS-administrado kaj fora HTTP MCP ne estas subtenataj.",
     names: "Kunhavigotaj servoj",
     ttl: "Daŭro de permeso (sekundoj)",
+    requestedLifetime: "Petita alira daŭro (sekundoj)",
     rules:
       "Elektu 1–32 servojn kaj 60–600 sekundojn. Ĉiu agorda ŝanĝo, sesia malvalidigo, eksvalidiĝo aŭ proceza restartigo finas aliron. Modelaj proponoj ne rajtigas agojn.",
     invalid:

@@ -778,16 +778,23 @@ onUnmounted(() => {
               ><dt>{{ copy.endpoint }}</dt>
               <dd class="technical-wrap">
                 {{ reviewer.review.audience }}
-              </dd></template
+              </dd>
+              <dt>{{ copy.requestedLifetime }}</dt>
+              <dd>{{ reviewer.review.ttlSeconds }}</dd></template
             >
             <dt>{{ copy.grantExpiry }}</dt>
             <dd>
-              {{
-                date(
-                  reviewer.review?.grantExpires ??
-                    reviewer.revokeGrant!.expires,
-                )
-              }}
+              <time
+                :datetime="
+                  reviewer.review?.grantExpires ?? reviewer.revokeGrant!.expires
+                "
+                >{{
+                  date(
+                    reviewer.review?.grantExpires ??
+                      reviewer.revokeGrant!.expires,
+                  )
+                }}</time
+              >
             </dd>
           </dl></template
         >

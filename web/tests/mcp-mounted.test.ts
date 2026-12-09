@@ -585,3 +585,36 @@ test("a management lock prevents a delayed native mint receipt from re-exposing 
     });
   }
 });
+
+test("native mint review displays exact requested lifetime and separate server-bounded expiry before signing", async (t) => {
+  const x = setup();
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  const section = x.host.id("mcp-review");
+  const labels = x.host
+    .nodes()
+    .filter((n) => n.type === "dt" && section.contains(n))
+    .map((n) => n.text);
+  assert.ok(labels.includes("Requested access lifetime (seconds)"));
+  assert.ok(
+    x.host
+      .nodes()
+      .some(
+        (n) =>
+          section.contains(n) &&
+          n.type === "dd" &&
+          n.text === String(x.plan.ttlSeconds),
+      ),
+  );
+  assert.ok(
+    x.host
+      .nodes()
+      .some(
+        (n) =>
+          section.contains(n) &&
+          n.type === "time" &&
+          n.props.datetime === x.plan.grantExpires,
+      ),
+  );
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+});
