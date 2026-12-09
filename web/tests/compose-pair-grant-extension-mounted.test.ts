@@ -161,3 +161,15 @@ for (const fence of [
     assert.equal(s.changes(), 0);
   });
 }
+
+test("a paused pair without an explicit extension grant cannot start review", async (t) => {
+  const s = fixture(t);
+  const { grantExtendable, ...withoutExtensionGrant } = s.pair;
+  assert.equal(grantExtendable, true);
+  s.view.props.pair = withoutExtensionGrant;
+  await flush();
+  await s.review();
+  assert.equal(s.exists("compose-grant-extension-review"), false);
+  assert.deepEqual(s.calls, []);
+  assert.equal(s.changes(), 0);
+});

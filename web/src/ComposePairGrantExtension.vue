@@ -35,8 +35,8 @@ const scope = computed(() => JSON.stringify([
 ]));
 watch(scope, clear, { flush: "sync" });
 onUnmounted(clear);
-function canReview() {
-  return props.active && !props.blocked && props.pair.grantExtendable &&
+function canReview(): boolean {
+  return props.active && !props.blocked && props.pair.grantExtendable === true &&
     !props.pair.enabled && props.pair.phase === "paused";
 }
 function exactReview(value: Review | undefined, scope: FrontendPairRenewal): value is Review {
