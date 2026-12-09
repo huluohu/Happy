@@ -774,3 +774,28 @@ test("a mint receipt cannot resolve uncertainty against a conflicting grant alre
   assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
   assert.ok(!text(x).includes(x.credential.token));
 });
+
+test("one-time connector setup shows the exact grant beside the unmodified credential file payload", async (t) => {
+  const x = setup();
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  await execute(x);
+  const scope = x.host
+    .nodes()
+    .find((n) => n.props.id === "mcp-credential-scope");
+  assert.ok(scope, "one-time connector setup has no attached grant scope");
+  assert.ok(x.host.id("mcp-secret").contains(scope));
+  const within = x.host.nodes().filter((n) => scope.contains(n));
+  assert.ok(within.some((n) => n.type === "code" && n.text === grant));
+  assert.ok(within.some((n) => n.type === "dd" && n.text === "alpha"));
+  assert.ok(
+    within.some((n) => n.type === "time" && n.props.datetime === expiry),
+  );
+  assert.ok(!within.some((n) => n.text?.includes(x.credential.token)));
+  const calls = [...x.calls];
+  await click(x.host.id("mcp-copy"));
+  assert.deepEqual(x.copied, [JSON.stringify(x.credential)]);
+  assert.deepEqual(x.calls, calls);
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-credential-scope"));
+  assert.ok(!text(x).includes(x.credential.token));
+});

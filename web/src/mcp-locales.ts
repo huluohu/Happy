@@ -20,6 +20,7 @@ const en = {
   revoke: "Revoke access",
   revokeReview:
     "Revoke this exact grant. Access is denied even if saving its audit later fails; an uncertain audit is not a confirmed success.",
+  grantId: "Grant ID",
   credential: "One-time client credential",
   secretHelp:
     "This is a temporary secret, not your management password or cookie. Copy it only into a new owner-private file for the local stdio bridge. Do not paste it into a model conversation. Closing or leaving clears this view; it cannot be fetched again.",
@@ -83,6 +84,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     revoke: "撤销访问",
     revokeReview:
       "撤销这一项授权。即使随后保存审计失败，访问也会被拒绝；审计不确定不等于已确认成功。",
+    grantId: "授权 ID",
     credential: "一次性客户端凭证",
     secretHelp:
       "这是临时秘密，不是管理密码或 Cookie。仅复制到供本机 stdio 桥接使用的新建私有文件中，不要粘贴到模型对话。关闭或离开即清除此处内容，无法再次取回。",
@@ -138,6 +140,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     revoke: "撤銷存取",
     revokeReview:
       "撤銷此項授權。即使後續儲存稽核失敗，存取仍被拒絕；稽核未確認並非成功。",
+    grantId: "授權 ID",
     credential: "一次性用戶端憑證",
     secretHelp:
       "這是暫時祕密，不是管理密碼或 Cookie。僅複製到本機 stdio 橋接使用的新建私有檔案，不要貼入模型對話。關閉或離開即清除此處內容，無法再次取得。",
@@ -192,6 +195,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     grantExpiry: "權限止時",
     revoke: "撤權",
     revokeReview: "撤此一權。縱稽核存證失敗，亦拒存取；未確之稽核不得稱成。",
+    grantId: "授權之識",
     credential: "僅示一次之憑證",
     secretHelp:
       "此為暫時祕密，非管理密碼或 Cookie。僅存於本機 stdio 所用新建私有檔，勿貼模型對話。關閉離頁即清，不能復取。",
@@ -246,6 +250,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     revoke: "Révoquer l’accès",
     revokeReview:
       "Révoquez cette autorisation précise. L’accès est refusé même si l’enregistrement de l’audit échoue ; un audit incertain n’est pas une réussite confirmée.",
+    grantId: "Identifiant de l’autorisation",
     credential: "Identifiant client affiché une seule fois",
     secretHelp:
       "C’est un secret temporaire, pas le mot de passe ni le cookie de gestion. Copiez-le uniquement dans un nouveau fichier privé pour le pont stdio local, jamais dans une conversation avec un modèle. Quitter efface cet affichage ; aucune récupération du secret n’est possible.",
@@ -308,6 +313,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     revoke: "Revoki aliron",
     revokeReview:
       "Revoku ĉi tiun permeson. Aliro ĉesas eĉ se posta aŭdita konservado malsukcesas; necerta aŭdito ne estas konfirmita sukceso.",
+    grantId: "Permesidentigilo",
     credential: "Unufoje montrata klienta akreditaĵo",
     secretHelp:
       "Jen provizora sekreto, ne administra pasvorto aŭ kuketo. Kopiu nur en novan privatan dosieron por la loka stdio-ponto, ne en modelan konversacion. Fermado aŭ foriro forviŝas la montradon; la sekreto ne estas reprenebla.",

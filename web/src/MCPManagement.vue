@@ -83,7 +83,12 @@ const list = ref<MCPList | null>(null),
   notice = ref<
     "" | "copied" | "copyFailed" | "cleared" | "noCredential" | "confirmed"
   >(""),
-  secret = ref(""),
+  secret = shallowRef<{
+    serialized: string;
+    grantId: string;
+    names: string[];
+    expires: string;
+  } | null>(null),
   copying = ref(false),
   page = ref(1);
 let alive = true,
@@ -152,7 +157,7 @@ const date = (value: string) =>
   }).format(new Date(value));
 function clearSecret() {
   secretGeneration++;
-  secret.value = "";
+  secret.value = null;
   copying.value = false;
 }
 function capture() {
@@ -538,7 +543,12 @@ async function execute() {
           !props.state.writeBlocked
         ) {
           secretGeneration++;
-          secret.value = JSON.stringify(outcome.credential);
+          secret.value = {
+            serialized: JSON.stringify(outcome.credential),
+            grantId: outcome.receipt.grantId,
+            names: [...plan.names],
+            expires: outcome.receipt.expires,
+          };
         } else notice.value = "noCredential";
         publish();
         refreshNeeded = true;
@@ -628,7 +638,7 @@ async function check(extra = false) {
 }
 async function copyCredential() {
   if (!current() || !secret.value || copying.value) return;
-  const value = secret.value,
+  const value = secret.value.serialized,
     seq = secretGeneration,
     s = capture(),
     l = lease("mcp-secret");
@@ -911,7 +921,19 @@ onUnmounted(() => {
       >
         <h3 id="mcp-credential" tabindex="-1">{{ copy.credential }}</h3>
         <p data-orb-avoid>{{ copy.secretHelp }}</p>
-        <pre class="evidence">{{ secret }}</pre>
+        <dl id="mcp-credential-scope" class="diff">
+          <dt>{{ copy.grantId }}</dt>
+          <dd class="technical-wrap">
+            <code>{{ secret.grantId }}</code>
+          </dd>
+          <dt>{{ copy.exact }}</dt>
+          <dd class="technical-wrap">{{ secret.names.join(", ") }}</dd>
+          <dt>{{ copy.grantExpiry }}</dt>
+          <dd>
+            <time :datetime="secret.expires">{{ date(secret.expires) }}</time>
+          </dd>
+        </dl>
+        <pre class="evidence">{{ secret.serialized }}</pre>
         <p>{{ copy.connect }}</p>
         <div class="actions">
           <button
