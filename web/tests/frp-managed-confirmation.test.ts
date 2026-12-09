@@ -455,3 +455,82 @@ test("a changed FRP revoke scope requires a newly reviewed confirmation", async 
     m.app.unmount();
   }
 });
+
+test("managed FRP restart restores profile information without authorizing a new start", async () => {
+  const actor = "5".repeat(64);
+  type ClientRole = "connector" | "visitor";
+  const requests: [ClientRole, string][] = [];
+  const state: Record<ClientRole, "running" | "stopped"> = {
+    connector: "running",
+    visitor: "running",
+  };
+  let revision = rev1;
+  const fetcher: typeof fetch = async (url, init) => {
+    const role = String(url).split("/").at(-1) as ClientRole;
+    assert.ok(role === "connector" || role === "visitor");
+    const method = init!.method!;
+    requests.push([role, method]);
+    if (method === "POST") {
+      assert.deepEqual(JSON.parse(init!.body!.toString()), {
+        action: "start",
+        revision: rev2,
+        confirm: true,
+      });
+      state[role] = "running";
+    }
+    return Response.json({
+      state: state[role],
+      revision,
+      relayIP: "127.0.0.1",
+      relayPort: 18281,
+      ...(role === "connector"
+        ? { targetPort: 18282 }
+        : { visitorPort: 18283 }),
+    });
+  };
+  const beforeConnector = mount("connector", fetcher, actor);
+  const beforeVisitor = mount("visitor", fetcher, actor);
+  try {
+    await flush();
+    assert.equal(beforeConnector.get("state")?.props["data-state"], "running");
+    assert.equal(beforeVisitor.get("state")?.props["data-state"], "running");
+  } finally {
+    beforeConnector.app.unmount();
+    beforeVisitor.app.unmount();
+  }
+
+  state.connector = state.visitor = "stopped";
+  revision = rev2;
+  requests.length = 0;
+  const afterConnector = mount("connector", fetcher, actor);
+  const afterVisitor = mount("visitor", fetcher, actor);
+  try {
+    await flush();
+    assert.deepEqual(requests, [
+      ["connector", "GET"],
+      ["visitor", "GET"],
+    ]);
+    assert.equal(afterConnector.get("state")?.props["data-state"], "stopped");
+    assert.equal(afterVisitor.get("state")?.props["data-state"], "stopped");
+    assert.match(readText(afterConnector.get("visitor")), /127\.0\.0\.1:18282/);
+    assert.match(readText(afterVisitor.get("visitor")), /127\.0\.0\.1:18283/);
+    await afterConnector.click("start");
+    assert.equal(requests.length, 2);
+    await afterConnector.click("confirm");
+    assert.equal(afterConnector.get("state")?.props["data-state"], "running");
+    assert.equal(afterVisitor.get("state")?.props["data-state"], "stopped");
+    await afterVisitor.click("start");
+    await afterVisitor.click("confirm");
+    assert.equal(afterVisitor.get("state")?.props["data-state"], "running");
+    assert.deepEqual(
+      requests.filter(([, method]) => method === "POST"),
+      [
+        ["connector", "POST"],
+        ["visitor", "POST"],
+      ],
+    );
+  } finally {
+    afterConnector.app.unmount();
+    afterVisitor.app.unmount();
+  }
+});
