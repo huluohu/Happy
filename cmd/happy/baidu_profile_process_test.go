@@ -249,8 +249,29 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 			t.Fatal("retained file bytes changed")
 		}
 		base := "/api/cloud-storage/baidu/"
+		setup := func(mode, custody, consent string, directory bool) {
+			t.Helper()
+			// The explicitly selected previous binary predates this endpoint.
+			if previous && os.Getenv("HAPPY_TEST_BAIDU_PREVIOUS_EXECUTABLE") != "" {
+				return
+			}
+			raw := call("GET", base+"setup/status", "", 200)
+			var got cloudstorage.BaiduSetup
+			var fields map[string]json.RawMessage
+			want := cloudstorage.BaiduSetup{Mode: mode, WriteCustody: custody, Consent: consent, Directory: directory}
+			if json.Unmarshal([]byte(raw), &got) != nil || got != want ||
+				json.Unmarshal([]byte(raw), &fields) != nil || len(fields) != 5 || fields["settingsEditable"] == nil {
+				t.Fatal("live setup response crossed its fixed read-only contract")
+			}
+		}
 		status := call("GET", base+"status", "", 200)
 		if path == "" {
+			setup("not-configured", "not-applicable", "not-applicable", false)
+			if !previous || os.Getenv("HAPPY_TEST_BAIDU_PREVIOUS_EXECUTABLE") == "" {
+				call("POST", base+"setup/status", `{"clientSecret":"owned-fixture-refused-bootstrap"}`, 405)
+				setup("not-configured", "not-applicable", "not-applicable", false)
+				call("POST", base+"begin", "{}", 404)
+			}
 			if strings.Contains(status, `"available":true`) {
 				t.Fatal("Baidu profile not disabled")
 			}
@@ -263,6 +284,11 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 			t.Fatal("native directory did not advertise unconnected startup without old consent", status)
 		}
 		writer := path == writeProfile
+		mode, custody := "managed-read-only", "not-applicable"
+		if writer {
+			mode, custody = "managed-sync", "ready"
+		}
+		setup(mode, custody, "required", true)
 		if capability.BaiduUpload || capability.BaiduScheduleUpload != writer {
 			t.Fatal("native read and write profile capabilities were not kept separate", status)
 		}
@@ -294,6 +320,7 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 				t.Fatal("wrong native OAuth contract")
 			}
 			call("POST", base+"directory/finish", "{}", 409)
+			setup(mode, custody, "pending", true)
 			if writer {
 				// Receive an owned same-host callback without allowing any
 				// exchange. The next native process must not recover it.
@@ -307,6 +334,19 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 				localCallback.RawQuery = q.Encode()
 				local := &http.Client{Transport: &http.Transport{}, Timeout: time.Second}
 				defer local.CloseIdleConnections()
+				wrong := *localCallback
+				wrongState := wrong.Query()
+				wrongState.Set("state", "unrelated-owner-state")
+				wrong.RawQuery = wrongState.Encode()
+				invalid, err := local.Get(wrong.String())
+				if err != nil {
+					t.Fatal("synthetic mismatched callback:", err)
+				}
+				invalid.Body.Close()
+				if invalid.StatusCode != 400 {
+					t.Fatal("loopback alone was treated as callback authority", invalid.StatusCode)
+				}
+				setup(mode, custody, "pending", true)
 				res, err := local.Get(localCallback.String())
 				if err != nil {
 					t.Fatal("local Baidu callback:", err)
@@ -322,6 +362,7 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 					strings.Contains(raw, "owned-fixture-unexchanged-code") {
 					t.Fatal("received synthetic callback was not private and unexchanged")
 				}
+				setup(mode, custody, "review-required", true)
 				// Deliberately leave it pending. No finish call with a code.
 			} else {
 				call("POST", base+"disconnect", "{}", 200)
@@ -420,7 +461,8 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 		t.Fatal("mixed legacy/new profile did not fail safely")
 	}
 	b, e := os.ReadFile(state)
-	if e != nil || bytes.Contains(b, []byte(fake)) || bytes.Contains(b, []byte("owned-fixture-unexchanged-code")) {
+	if e != nil || bytes.Contains(b, []byte(fake)) || bytes.Contains(b, []byte("owned-fixture-unexchanged-code")) ||
+		bytes.Contains(b, []byte("owned-fixture-refused-bootstrap")) {
 		t.Fatal("provider credential or pending code written in normal data directory")
 	}
 	entries, e := os.ReadDir(journal)
