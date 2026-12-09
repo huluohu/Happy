@@ -15,7 +15,13 @@ import (
 	"time"
 )
 
-var tokenPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var (
+	tokenPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	// The gateway projects service identifiers and runtime tokens, not
+	// display names, free text or paths. Retain future technical tokens.
+	readServiceName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$`)
+	readServiceLabel = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+)
 
 type Credential struct{ endpoint, token string }
 
@@ -151,7 +157,7 @@ func decodeReadResult(raw []byte) (ReadResult, error) {
 		kind, kok := obj["kind"].(string)
 		enabled, eok := obj["enabled"].(bool)
 		runtime, rok := obj["runtime"].(string)
-		if !nok || !kok || !eok || !rok || name == "" || name <= last || len(name) > 256 || kind == "" || len(kind) > 64 || runtime == "" || len(runtime) > 64 {
+		if !nok || !kok || !eok || !rok || name <= last || !readServiceName.MatchString(name) || !readServiceLabel.MatchString(kind) || !readServiceLabel.MatchString(runtime) {
 			return ReadResult{}, errUnavailable
 		}
 		last = name
