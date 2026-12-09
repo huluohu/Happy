@@ -2,19 +2,18 @@
 import { computed, onUnmounted, ref, watch } from "vue";
 import { managementHeaders } from "./api";
 import { messages } from "./locales";
+import {
+  frpOutstanding,
+  type FRPManagedRole,
+  type FRPOperatorAction,
+} from "./frp-operator-outcome";
 import type { Locale } from "./preferences";
 
 const props = defineProps<{
   owner: string;
   session: string;
   locale: Locale;
-  role?:
-    | "visitor"
-    | "connector"
-    | "connector-secondary"
-    | "visitor-secondary"
-    | "relay"
-    | "relay-secondary";
+  role?: FRPManagedRole;
 }>();
 const copy: Record<Locale, readonly string[]> = {
   "zh-Hans": [
@@ -374,6 +373,38 @@ const namedCopy: Record<
     "Identigilo de la unua servo",
   ],
 };
+const outcomeCopy: Record<Locale, readonly [string, string, string]> = {
+  "zh-Hans": [
+    "操作结果未核实",
+    "读回的角色状态不能证明先前的操作已执行。请查询并核对当前状态，再继续操作。",
+    "已核对当前状态",
+  ],
+  "zh-Hant": [
+    "操作結果未核實",
+    "讀回的角色狀態不能證明先前的操作已執行。請查詢並核對目前狀態，再繼續操作。",
+    "已核對目前狀態",
+  ],
+  "lzh-Hant": [
+    "前事未明",
+    "此狀不足證前令已行。請察此位實況，核畢乃續。",
+    "已察實況",
+  ],
+  en: [
+    "Operation outcome not verified",
+    "The role’s current state does not prove the previous action ran. Read and review the state before continuing.",
+    "I reviewed the current state",
+  ],
+  fr: [
+    "Résultat de l’action non vérifié",
+    "L’état du rôle ne prouve pas que l’action précédente a été exécutée. Lisez et vérifiez l’état actuel avant de continuer.",
+    "J’ai vérifié l’état actuel",
+  ],
+  eo: [
+    "Ago-rezulto ne kontrolita",
+    "La aktuala stato de la rolo ne pruvas plenumon de la antaŭa ago. Legu kaj kontrolu la staton antaŭ ol daŭrigi.",
+    "Mi kontrolis la aktualan staton",
+  ],
+};
 const role = computed(() => props.role ?? "visitor");
 const isConnector = computed(() => role.value.startsWith("connector"));
 const isRelay = computed(() => role.value.startsWith("relay"));
@@ -426,7 +457,13 @@ type View = {
   serviceName?: string;
   secondServiceName?: string;
 };
-type Action = "start" | "stop" | "clear" | "revoke";
+type Action = Exclude<FRPOperatorAction, "save">;
+const outcome = ref<FRPOperatorAction>();
+const reviewedView = ref<View>();
+const actionLabel = (action: FRPOperatorAction) =>
+  action === "revoke"
+    ? revokeCopy[props.locale][0]
+    : t.value[{ save: 10, start: 11, stop: 12, clear: 13 }[action]];
 const view = ref<View>();
 const unavailable = ref(false);
 const failed = ref(false);
@@ -460,6 +497,7 @@ const active = computed(() =>
   ["starting", "running", "stopping"].includes(view.value?.state ?? ""),
 );
 let life: AbortController | undefined;
+let outstanding: ReturnType<typeof frpOutstanding> | undefined;
 let sequence = 0;
 let approvalEpoch = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -476,6 +514,9 @@ function resetSecrets() {
 function reset() {
   life?.abort();
   life = undefined;
+  outstanding = undefined;
+  outcome.value = undefined;
+  reviewedView.value = undefined;
   clearTimeout(timer);
   view.value = undefined;
   pending.value = undefined;
@@ -515,6 +556,7 @@ async function request(operation: AbortController, command?: object) {
   if (!command && res.status === 404) {
     unavailable.value = true;
     view.value = undefined;
+    reviewedView.value = undefined;
     invalidateDecision();
     return;
   }
@@ -529,6 +571,8 @@ async function request(operation: AbortController, command?: object) {
   )
     throw Error("frp_visitor_unavailable");
   if (view.value && !sameDecision(view.value, result)) invalidateDecision();
+  if (reviewedView.value && !sameDecision(reviewedView.value, result))
+    reviewedView.value = undefined;
   unavailable.value = false;
   view.value = result;
   return result;
@@ -540,6 +584,7 @@ async function refresh(operation: AbortController) {
   } catch {
     if (!operation.signal.aborted && !busy.value && sequence === expected) {
       view.value = undefined;
+      reviewedView.value = undefined;
       invalidateDecision();
       failed.value = true;
     }
@@ -553,9 +598,15 @@ async function retryStatus() {
   if (!operation || busy.value) return;
   busy.value = true;
   try {
-    await request(operation);
+    const observed = await request(operation);
+    if (life === operation && outcome.value) reviewedView.value = observed;
   } catch {
-    if (life === operation) failed.value = true;
+    if (life === operation) {
+      failed.value = true;
+      view.value = undefined;
+      reviewedView.value = undefined;
+      invalidateDecision();
+    }
   } finally {
     if (life === operation) busy.value = false;
   }
@@ -564,13 +615,31 @@ watch(
   () => [props.owner, props.session, props.role],
   () => {
     reset();
+    const scope = frpOutstanding(props.owner, props.session);
     if (!props.owner || !props.session) return;
+    outstanding = scope;
+    outcome.value = scope.get(role.value);
     life = new AbortController();
     void refresh(life);
   },
   { immediate: true, flush: "sync" },
 );
 onUnmounted(reset);
+
+function acknowledgeOutcome() {
+  if (
+    !outcome.value ||
+    busy.value ||
+    !view.value ||
+    !reviewedView.value ||
+    !sameDecision(view.value, reviewedView.value)
+  )
+    return;
+  outstanding?.delete(role.value);
+  outcome.value = undefined;
+  reviewedView.value = undefined;
+  failed.value = false;
+}
 
 function edit() {
   relayIP.value = view.value?.relayIP ?? "";
@@ -589,12 +658,16 @@ function invalidate() {
   approvalEpoch++;
   approved.value = false;
 }
-async function change(action: Action | "save") {
+async function change(action: FRPOperatorAction) {
   const operation = life,
-    current = view.value;
+    current = view.value,
+    scope = outstanding,
+    slot = role.value;
   if (
     !operation ||
     !current ||
+    !scope ||
+    outcome.value ||
     busy.value ||
     (action === "save" && !approved.value) ||
     (action !== "save" && pending.value !== action)
@@ -650,14 +723,20 @@ async function change(action: Action | "save") {
     };
     invalidateDecision();
     sent = true;
-    await request(operation, command);
-    if (life === operation) editing.value = false;
+    // Remember only the attempted action if a route change aborts the reply.
+    scope.set(slot, action);
+    const confirmed = await request(operation, command);
+    if (life === operation && confirmed) {
+      scope.delete(slot);
+      editing.value = false;
+    }
   } catch {
     if (life === operation) {
       failed.value = true;
       view.value = undefined;
       invalidateDecision();
       if (sent) {
+        outcome.value = action;
         try {
           await request(operation);
         } catch {
@@ -680,15 +759,30 @@ async function change(action: Action | "save") {
     <h2 :id="prefix + '-title'">{{ t[0] }}</h2>
     <p>{{ t[1] }}</p>
     <p v-if="unavailable" role="status">{{ t[24] }}</p>
-    <p v-if="failed" role="alert">{{ t[23] }}</p>
+    <p v-if="failed && !outcome" role="alert">{{ t[23] }}</p>
+    <div v-if="outcome" :id="prefix + '-outcome'" :data-action="outcome">
+      <p role="alert">
+        {{ outcomeCopy[locale][0] }}: {{ actionLabel(outcome) }}
+      </p>
+      <p>{{ outcomeCopy[locale][1] }}</p>
+    </div>
     <button
-      v-if="failed && !view"
+      v-if="outcome || (failed && !view)"
       :id="prefix + '-retry-state'"
       type="button"
       :disabled="busy"
       @click="retryStatus"
     >
       {{ messages[locale].refresh }}
+    </button>
+    <button
+      v-if="outcome"
+      :id="prefix + '-review-outcome'"
+      type="button"
+      :disabled="busy || !reviewedView"
+      @click="acknowledgeOutcome"
+    >
+      {{ outcomeCopy[locale][2] }}
     </button>
     <template v-if="view">
       <p :id="prefix + '-state'" role="status" :data-state="view.state">
@@ -709,7 +803,10 @@ async function change(action: Action | "save") {
         >
       </p>
       <p v-if="view.secondServiceName">{{ namedCopy[locale][4] }}</p>
-      <form v-if="showForm && !active" @submit.prevent="change('save')">
+      <form
+        v-if="!outcome && showForm && !active"
+        @submit.prevent="change('save')"
+      >
         <label
           >{{ t[2] }}
           <input
@@ -885,7 +982,7 @@ async function change(action: Action | "save") {
           {{ t[15] }}
         </button>
       </form>
-      <div v-else-if="pending">
+      <div v-else-if="!outcome && pending">
         <p v-if="pending === 'revoke'">{{ revokeCopy[locale][1] }}</p>
         <p v-else>
           {{ t[pending === "start" ? 11 : pending === "stop" ? 12 : 13] }}?
@@ -902,7 +999,7 @@ async function change(action: Action | "save") {
           {{ t[15] }}
         </button>
       </div>
-      <div v-else-if="view.state !== 'unconfigured'">
+      <div v-else-if="!outcome && view.state !== 'unconfigured'">
         <button
           v-if="
             isRelay && view.state !== 'revoked' && view.state !== 'stopping'

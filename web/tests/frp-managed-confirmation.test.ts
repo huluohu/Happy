@@ -7,6 +7,7 @@ import { compileScript, parse } from "@vue/compiler-sfc";
 import ts from "typescript";
 import { createRenderer, h, nextTick, type Component } from "vue";
 import { messages } from "../src/locales.ts";
+import { frpOutstanding } from "../src/frp-operator-outcome.ts";
 
 const require = createRequire(import.meta.url);
 const { descriptor } = parse(
@@ -31,7 +32,7 @@ type Node = {
 };
 const node = (): Node => ({ props: {}, children: [] });
 
-function mount(role: Role, fetcher: typeof fetch) {
+function mount(role: Role, fetcher: typeof fetch, actor = owner) {
   const exports: Record<string, unknown> = {};
   runInNewContext(code, {
     exports,
@@ -40,6 +41,7 @@ function mount(role: Role, fetcher: typeof fetch) {
       if (name === "./api")
         return { managementHeaders: () => ({ "X-Happy-Session": session }) };
       if (name === "./locales") return { messages };
+      if (name === "./frp-operator-outcome") return { frpOutstanding };
       throw Error(name);
     },
     AbortController,
@@ -76,7 +78,12 @@ function mount(role: Role, fetcher: typeof fetch) {
   const root = node();
   const app = renderer.createApp({
     render: () =>
-      h(exports.default as Component, { role, session, owner, locale: "en" }),
+      h(exports.default as Component, {
+        role,
+        session,
+        owner: actor,
+        locale: "en",
+      }),
   });
   app.mount(root);
   const prefix = role === "visitor" ? "frp-managed" : "frp-" + role;
@@ -162,7 +169,7 @@ test("unavailable same-role read blocks confirmation without attempting a POST",
   }
 });
 
-test("lost relay response is reconciled against the exact role without replay", async () => {
+test("lost relay response requires exact read and acknowledgement without replay", async () => {
   const calls: string[] = [];
   const m = mount("relay", async (path, init) => {
     assert.equal(path, "/api/frp-peer/relay");
@@ -179,7 +186,57 @@ test("lost relay response is reconciled against the exact role without replay", 
     assert.deepEqual(calls, ["GET", "GET", "POST", "GET"]);
     assert.equal(m.get("state")?.props["data-state"], "starting");
     assert.ok(!m.get("confirm"));
+    assert.equal(m.get("outcome")?.props["data-action"], "start");
+    assert.ok(!m.get("stop"));
+    assert.equal(m.get("review-outcome")?.props.disabled, true);
+    await m.click("retry-state");
+    assert.equal(m.get("review-outcome")?.props.disabled, false);
+    await m.click("review-outcome");
+    assert.ok(!m.get("outcome"));
+    assert.ok(m.get("stop"));
+    assert.deepEqual(calls, ["GET", "GET", "POST", "GET", "GET"]);
   } finally {
     m.app.unmount();
+  }
+});
+
+test("a dispatched operation survives remount only for its original managed role and actor", async () => {
+  let posted = false;
+  const actor = "c".repeat(64);
+  const fetcher: typeof fetch = async (_path, init) => {
+    if (init!.method === "POST") {
+      posted = true;
+      throw Error("reply lost");
+    }
+    return Response.json({ state: "failed", revision: rev1 });
+  };
+  const first = mount("connector-secondary", fetcher, actor);
+  try {
+    await flush();
+    await first.click("start");
+    await first.click("confirm");
+    assert.ok(posted);
+  } finally {
+    first.app.unmount();
+  }
+  const same = mount("connector-secondary", fetcher, actor);
+  const sibling = mount("connector", fetcher, actor);
+  try {
+    await flush();
+    assert.equal(same.get("outcome")?.props["data-action"], "start");
+    assert.ok(!same.get("start"));
+    assert.ok(!sibling.get("outcome"));
+    assert.ok(sibling.get("start"));
+  } finally {
+    same.app.unmount();
+    sibling.app.unmount();
+  }
+  const another = mount("connector-secondary", fetcher, "d".repeat(64));
+  try {
+    await flush();
+    assert.ok(!another.get("outcome"));
+    assert.ok(another.get("start"));
+  } finally {
+    another.app.unmount();
   }
 });
