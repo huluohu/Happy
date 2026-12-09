@@ -418,11 +418,8 @@ func TestWebDAVHTTPManagementToActualSharedTLS(t *testing.T) {
 	if code, body := call(t, "", "", "PUT", "/dav/anonymous", "denied"); code != 401 {
 		t.Fatal("anonymous write", code, body)
 	}
-	stockCurl := func(t *testing.T, user, password string) func(string, string, string, ...string) string {
+	curlFor := func(t *testing.T, user, password string) func(string, string, string, ...string) string {
 		t.Helper()
-		if os.Getenv("HAPPY_WEBDAV_STOCK_CURL") != "1" {
-			t.Skip("set HAPPY_WEBDAV_STOCK_CURL=1 to exercise the actual TLS listener with stock curl")
-		}
 		curl, err := exec.LookPath("curl")
 		if err != nil {
 			t.Fatal(err)
@@ -445,6 +442,13 @@ func TestWebDAVHTTPManagementToActualSharedTLS(t *testing.T) {
 			}
 			return string(out[:i])
 		}
+	}
+	stockCurl := func(t *testing.T, user, password string) func(string, string, string, ...string) string {
+		t.Helper()
+		if os.Getenv("HAPPY_WEBDAV_STOCK_CURL") != "1" {
+			t.Skip("set HAPPY_WEBDAV_STOCK_CURL=1 to exercise the actual TLS listener with stock curl")
+		}
+		return curlFor(t, user, password)
 	}
 	t.Run("stock-curl-reader", func(t *testing.T) {
 		invoke := stockCurl(t, "reader", readerPassword)
@@ -557,6 +561,59 @@ func TestWebDAVHTTPManagementToActualSharedTLS(t *testing.T) {
 		patch := `<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:happy-owned"><D:set><D:prop><X:note>` + persistedProperty + `</X:note></D:prop></D:set></D:propertyupdate>`
 		if code, body := call(t, "alice", "synthetic independent dav password", "PROPPATCH", "/dav/actual", patch); code != 207 {
 			t.Fatal("could not commit DAV property fixture", code, body)
+		}
+		type recoveredMetadata struct {
+			Href string
+			ETag string
+			Note string
+		}
+		var stockReader, stockWriter func(string, string, string, ...string) string
+		readRecoveredMetadata := func() recoveredMetadata {
+			t.Helper()
+			// The stock client browses the collection as the actual approved
+			// read-only subject; the version and note come from the server.
+			body := stockReader("PROPFIND", "/dav/", "207", "--header", "Depth: 1",
+				"--header", "Content-Type: application/xml",
+				"--data-binary", `<D:propfind xmlns:D="DAV:" xmlns:X="urn:happy-owned"><D:prop><D:getetag/><X:note/></D:prop></D:propfind>`)
+			var reply struct {
+				Responses []struct {
+					Href       string `xml:"href"`
+					Properties []struct {
+						Status string `xml:"status"`
+						ETag   string `xml:"prop>getetag"`
+						Note   string `xml:"prop>note"`
+					} `xml:"propstat"`
+				} `xml:"response"`
+			}
+			if err := xml.Unmarshal([]byte(body), &reply); err != nil {
+				t.Fatal("invalid recovered catalog", err)
+			}
+			var got recoveredMetadata
+			for _, row := range reply.Responses {
+				if row.Href != "/dav/actual" {
+					continue
+				}
+				if got.Href != "" {
+					t.Fatal("duplicate restored file row")
+				}
+				got.Href = row.Href
+				for _, prop := range row.Properties {
+					if strings.Contains(prop.Status, " 200 ") {
+						got.ETag += prop.ETag
+						got.Note += prop.Note
+					}
+				}
+			}
+			if got != (recoveredMetadata{Href: "/dav/actual", ETag: expectedTag, Note: persistedProperty}) {
+				t.Fatalf("stock reader did not see approved catalog metadata: %+v", got)
+			}
+			return got
+		}
+		var beforeRestore recoveredMetadata
+		if os.Getenv("HAPPY_WEBDAV_RECOVERY_STOCK_CURL") == "1" {
+			stockReader = curlFor(t, "reader", readerPassword)
+			stockWriter = curlFor(t, "alice", alicePassword)
+			beforeRestore = readRecoveredMetadata()
 		}
 		f.s.gateway.Close()
 		transport.CloseIdleConnections()
@@ -708,6 +765,14 @@ func TestWebDAVHTTPManagementToActualSharedTLS(t *testing.T) {
 		if j, e := newGateway.Execute(principal, approved.ID, core.NewID()); e != nil || j.Status != "succeeded" {
 			t.Fatal("restaged WebDAV authority unavailable", j, e)
 		}
+		if stockReader != nil {
+			if after := readRecoveredMetadata(); after != beforeRestore {
+				t.Fatalf("restored stock catalog differs: before=%+v after=%+v", beforeRestore, after)
+			}
+			if got := stockReader("GET", beforeRestore.Href, "200"); got != "private synthetic DAV payload" {
+				t.Fatal("stock reader retrieved different recovered bytes", got)
+			}
+		}
 		if code, body := call(t, "alice", "synthetic independent dav password", "GET", "/dav/actual", ""); code != 200 || body != "private synthetic DAV payload" {
 			t.Fatal("read after restore", code, body)
 		}
@@ -733,24 +798,13 @@ func TestWebDAVHTTPManagementToActualSharedTLS(t *testing.T) {
 		if _, e = os.Stat(filepath.Join(retained, "draft")); e != nil {
 			t.Fatal("original evidence changed", e)
 		}
-		if os.Getenv("HAPPY_WEBDAV_RECOVERY_STOCK_CURL") == "1" {
-			ca := filepath.Join(t.TempDir(), "owned-test-ca.pem")
-			if e = os.WriteFile(ca, cert, 0600); e != nil {
-				t.Fatal(e)
+		if stockReader != nil {
+			if got := stockWriter("GET", "/dav/new", "200"); got != "new on rescued copy" {
+				t.Fatal("stock writer did not see its new file on the restored deployment", got)
 			}
-			out, e := exec.CommandContext(t.Context(), "curl", "--silent", "--show-error", "--fail", "--noproxy", "*", "--max-time", "5", "--cacert", ca,
-				"--resolve", "dav.test:"+port+":127.0.0.1", "--user", "alice:synthetic independent dav password",
-				"https://"+spec.HTTPHost+"/dav/new").Output()
-			if e != nil || string(out) != "new on rescued copy" {
-				t.Fatal("stock client did not see restored data", e)
+			if got := stockReader("GET", "/dav/new", "200"); got != "new on rescued copy" {
+				t.Fatal("independent stock reader did not see the newly created file", got)
 			}
-			out, e = exec.CommandContext(t.Context(), "curl", "--silent", "--show-error", "--fail", "--noproxy", "*", "--max-time", "5", "--cacert", ca,
-				"--resolve", "dav.test:"+port+":127.0.0.1", "--user", "reader:"+readerPassword,
-				"https://"+spec.HTTPHost+"/dav/new").Output()
-			if e != nil || string(out) != "new on rescued copy" {
-				t.Fatal("independent client did not see writer's newly created file through the restored read-only account", e)
-			}
-
 		}
 		rebind := func(users []core.BusinessAuthUserInput) {
 			t.Helper()
