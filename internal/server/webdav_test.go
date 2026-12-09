@@ -418,7 +418,8 @@ func TestWebDAVHTTPManagementToActualSharedTLS(t *testing.T) {
 	if code, body := call(t, "", "", "PUT", "/dav/anonymous", "denied"); code != 401 {
 		t.Fatal("anonymous write", code, body)
 	}
-	t.Run("stock-curl-reader", func(t *testing.T) {
+	stockCurl := func(t *testing.T, user, password string) func(string, string, string, ...string) string {
+		t.Helper()
 		if os.Getenv("HAPPY_WEBDAV_STOCK_CURL") != "1" {
 			t.Skip("set HAPPY_WEBDAV_STOCK_CURL=1 to exercise the actual TLS listener with stock curl")
 		}
@@ -430,6 +431,23 @@ func TestWebDAVHTTPManagementToActualSharedTLS(t *testing.T) {
 		if err := os.WriteFile(caFile, cert, 0600); err != nil {
 			t.Fatal(err)
 		}
+		return func(method, path string, wantCode string, args ...string) string {
+			t.Helper()
+			base := []string{"-q", "--silent", "--show-error", "--noproxy", "*", "--max-time", "4",
+				"--proto", "=https", "--cacert", caFile, "--resolve", "dav.test:" + port + ":127.0.0.1",
+				"--user", user + ":" + password, "--request", method, "--write-out", "\n%{http_code}"}
+			base = append(base, args...)
+			base = append(base, "https://"+spec.HTTPHost+path)
+			out, err := exec.CommandContext(t.Context(), curl, base...).CombinedOutput()
+			i := bytes.LastIndexByte(out, '\n')
+			if err != nil || i < 0 || string(out[i+1:]) != wantCode {
+				t.Fatalf("stock curl %s %s: %q, %v", method, path, out, err)
+			}
+			return string(out[:i])
+		}
+	}
+	t.Run("stock-curl-reader", func(t *testing.T) {
+		invoke := stockCurl(t, "reader", readerPassword)
 		const escaped = "/dav/%E6%96%87%E6%A1%A3%20Q4.txt"
 		const contents = "stock-curl-range-payload"
 		defer func() {
@@ -439,20 +457,6 @@ func TestWebDAVHTTPManagementToActualSharedTLS(t *testing.T) {
 		}()
 		if code, body := call(t, "alice", alicePassword, "PUT", escaped, contents); code != 201 {
 			t.Fatal("fixture file not published", code, body)
-		}
-		invoke := func(method, path string, wantCode string, args ...string) string {
-			t.Helper()
-			base := []string{"-q", "--silent", "--show-error", "--noproxy", "*", "--max-time", "4",
-				"--proto", "=https", "--cacert", caFile, "--resolve", "dav.test:" + port + ":127.0.0.1",
-				"--user", "reader:" + readerPassword, "--request", method, "--write-out", "\n%{http_code}"}
-			base = append(base, args...)
-			base = append(base, "https://"+spec.HTTPHost+path)
-			out, err := exec.CommandContext(t.Context(), curl, base...).CombinedOutput()
-			i := bytes.LastIndexByte(out, '\n')
-			if err != nil || i < 0 || string(out[i+1:]) != wantCode {
-				t.Fatalf("stock curl %s %s: %q, %v", method, path, out, err)
-			}
-			return string(out[:i])
 		}
 		listing := invoke("PROPFIND", "/dav/", "207", "--header", "Depth: 1")
 		var responses struct {
@@ -474,6 +478,31 @@ func TestWebDAVHTTPManagementToActualSharedTLS(t *testing.T) {
 		invoke("PUT", escaped, "403", "--data-binary", "forbidden overwrite")
 		if got := invoke("GET", escaped, "200"); got != contents {
 			t.Fatal("read-only denial did not preserve file bytes", got)
+		}
+	})
+	t.Run("stock-curl-writer-move", func(t *testing.T) {
+		writer := stockCurl(t, "alice", alicePassword)
+		reader := stockCurl(t, "reader", readerPassword)
+		const folder = "/dav/%E5%AD%A3%E5%BA%A6%20Q4"
+		const source, collision, moved = folder + "/draft%20A.txt", folder + "/existing.txt", folder + "/final%20A.txt"
+		const original, occupant = "approved stock curl draft", "do not replace the existing file"
+		writer("MKCOL", folder, "201")
+		defer writer("DELETE", folder, "204")
+		writer("PUT", source, "201", "--data-binary", original)
+		writer("PUT", collision, "201", "--data-binary", occupant)
+		move := func(to, status string) {
+			t.Helper()
+			writer("MOVE", source, status, "--header", "Overwrite: F",
+				"--header", "Destination: https://"+spec.HTTPHost+to)
+		}
+		move(collision, "412")
+		if reader("GET", source, "200") != original || reader("GET", collision, "200") != occupant {
+			t.Fatal("refused MOVE modified the source or existing destination")
+		}
+		move(moved, "201")
+		reader("GET", source, "404")
+		if reader("GET", moved, "200") != original || reader("GET", collision, "200") != occupant {
+			t.Fatal("approved MOVE did not retain exact file bytes and the unrelated file")
 		}
 	})
 	t.Run("offline-recovery-to-new-deployment", func(t *testing.T) {
