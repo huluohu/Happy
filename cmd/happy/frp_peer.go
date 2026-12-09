@@ -31,7 +31,7 @@ type frpPeer struct {
 	ip                                      netip.Addr
 	control, relay, target, visitor, stun   int
 	standardLink                            bool
-	statusDir, probeSHA                     string
+	statusDir, probeSHA, service            string
 }
 
 func parseFRPPeer(args []string) (frpPeer, error) {
@@ -207,6 +207,10 @@ func runFRPPeerInstalled(ctx context.Context, args []string, out io.Writer, inst
 }
 
 func runFRPPeerWithRelayGrant(ctx context.Context, args []string, out io.Writer, installed, pinnedSecret string) error {
+	return runFRPPeerConfigured(ctx, args, out, installed, pinnedSecret, "", frpNamedGrants{})
+}
+
+func runFRPPeerConfigured(ctx context.Context, args []string, out io.Writer, installed, pinnedSecret, service string, grants frpNamedGrants) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("frp_peer_platform_unavailable")
 	}
@@ -217,6 +221,16 @@ func runFRPPeerWithRelayGrant(ctx context.Context, args []string, out io.Writer,
 	if pinnedSecret != "" && (installed == "" || peer.role != "relay" || peer.mode != "stcp" || !frpLocalDigest.MatchString(pinnedSecret)) {
 		return errFRPPeerMaterial
 	}
+	if service != "" {
+		if installed == "" || peer.role == "relay" || peer.mode != "stcp" || !validFRPServiceName(service) {
+			return errFRPPeerMaterial
+		}
+		peer.service = service
+	}
+	if grants != (frpNamedGrants{}) && (installed == "" || peer.role != "relay" || peer.mode != "stcp" || pinnedSecret != "") {
+		return errFRPPeerMaterial
+	}
+
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -269,7 +283,7 @@ func runFRPPeerWithRelayGrant(ctx context.Context, args []string, out io.Writer,
 		var addr, path string
 		if peer.role == "relay" {
 			var closeGate func()
-			addr, path, closeGate, err = openPinnedPrivateFRPAdmission(peer.control, peer.mode == "xtcp-local", pinnedSecret)
+			addr, path, closeGate, err = openPrivateFRPAdmissionWithServices(peer.control, peer.mode == "xtcp-local", pinnedSecret, grants)
 			if err != nil {
 				return errors.New("frp_peer_stcp_admission_unavailable")
 			}

@@ -320,6 +320,59 @@ const revokeCopy: Record<Locale, readonly [string, string]> = {
     "Revoko interrompas la konektojn de ĉi tiu servo. Nova ŝlosilo necesas por reŝalti ĝin. La alia servo ne estas tuŝita.",
   ],
 };
+const namedCopy: Record<
+  Locale,
+  readonly [string, string, string, string, string, string]
+> = {
+  "zh-Hans": [
+    "两个服务共用此中继端口",
+    "服务标识（留空则使用独立端口模式）",
+    "第二个服务标识",
+    "第二个服务密钥",
+    "停止或撤销这个中继会断开两个服务。",
+    "第一个服务标识",
+  ],
+  "zh-Hant": [
+    "兩個服務共用此中繼連接埠",
+    "服務識別碼（留空則使用獨立連接埠模式）",
+    "第二個服務識別碼",
+    "第二個服務金鑰",
+    "停止或撤銷此中繼會中斷兩個服務。",
+    "第一個服務識別碼",
+  ],
+  "lzh-Hant": [
+    "二務共用此轉接之埠",
+    "務之識名（闕則獨用其埠）",
+    "次務之識名",
+    "次務之密鑰",
+    "止或撤此轉接，二務皆斷。",
+    "首務之識名",
+  ],
+  en: [
+    "Share this relay port between two services",
+    "Service identifier (blank for dedicated mode)",
+    "Second service identifier",
+    "Second service key",
+    "Stopping or revoking this relay disconnects both services.",
+    "First service identifier",
+  ],
+  fr: [
+    "Partager ce port du relais entre deux services",
+    "Identifiant du service (vide pour le mode dédié)",
+    "Identifiant du second service",
+    "Clé du second service",
+    "Arrêter ou révoquer ce relais déconnecte les deux services.",
+    "Identifiant du premier service",
+  ],
+  eo: [
+    "Kunhavigi ĉi tiun relajsan pordon inter du servoj",
+    "Serva identigilo (malplena por dediĉita reĝimo)",
+    "Identigilo de la dua servo",
+    "Ŝlosilo de la dua servo",
+    "Haltigi aŭ nuligi ĉi tiun relajson malkonektas ambaŭ servojn.",
+    "Identigilo de la unua servo",
+  ],
+};
 const role = computed(() => props.role ?? "visitor");
 const isConnector = computed(() => role.value.startsWith("connector"));
 const isRelay = computed(() => role.value.startsWith("relay"));
@@ -369,6 +422,8 @@ type View = {
   visitorPort?: number;
   targetPort?: number;
   bindAddresses?: string[];
+  serviceName?: string;
+  secondServiceName?: string;
 };
 type Action = "start" | "stop" | "clear" | "revoke";
 const view = ref<View>();
@@ -384,6 +439,11 @@ const ca = ref(""),
   privateKey = ref(""),
   token = ref(""),
   visitorSecret = ref("");
+const shared = ref(false);
+const serviceName = ref("");
+const secondServiceName = ref("");
+const secondServiceSecret = ref("");
+const servicePattern = String.raw`[a-z][a-z0-9\-]{0,31}`;
 const approved = ref(false);
 const editing = ref(false);
 const showForm = computed(
@@ -402,6 +462,7 @@ function resetSecrets() {
   privateKey.value = "";
   token.value = "";
   visitorSecret.value = "";
+  secondServiceSecret.value = "";
   approved.value = false;
 }
 function reset() {
@@ -414,6 +475,9 @@ function reset() {
   busy.value = false;
   unavailable.value = false;
   editing.value = false;
+  shared.value = false;
+  serviceName.value = "";
+  secondServiceName.value = "";
   resetSecrets();
 }
 async function request(operation: AbortController, command?: object) {
@@ -487,6 +551,9 @@ onUnmounted(reset);
 
 function edit() {
   relayIP.value = view.value?.relayIP ?? "";
+  serviceName.value = view.value?.serviceName ?? "";
+  secondServiceName.value = view.value?.secondServiceName ?? "";
+  shared.value = Boolean(view.value?.secondServiceName);
   relayPort.value = view.value?.relayPort ?? defaultRelayPort.value;
   visitorPort.value = isConnector.value
     ? (view.value?.targetPort ?? defaultLocalPort.value)
@@ -528,6 +595,15 @@ async function change(action: Action | "save") {
             privateKey: privateKey.value,
             token: token.value.trim(),
             visitorSecret: visitorSecret.value.trim(),
+            ...(!isRelay.value || shared.value
+              ? { serviceName: serviceName.value.trim() }
+              : {}),
+            ...(isRelay.value && shared.value
+              ? {
+                  secondServiceName: secondServiceName.value.trim(),
+                  secondServiceSecret: secondServiceSecret.value.trim(),
+                }
+              : {}),
           },
         }
       : {}),
@@ -577,6 +653,13 @@ async function change(action: Action | "save") {
           }}</code
         >
       </p>
+      <p v-if="view.serviceName">
+        <code>{{ view.serviceName }}</code
+        ><code v-if="view.secondServiceName">
+          · {{ view.secondServiceName }}</code
+        >
+      </p>
+      <p v-if="view.secondServiceName">{{ namedCopy[locale][4] }}</p>
       <form v-if="showForm && !active" @submit.prevent="change('save')">
         <label
           >{{ t[2] }}
@@ -675,6 +758,57 @@ async function change(action: Action | "save") {
             required
             @input="invalidate"
         /></label>
+        <label v-if="isRelay">
+          <input
+            :id="prefix + '-shared'"
+            v-model="shared"
+            type="checkbox"
+            @change="invalidate"
+          />
+          {{ namedCopy[locale][0] }}
+        </label>
+        <label v-if="!isRelay || shared">
+          {{ isRelay ? namedCopy[locale][5] : namedCopy[locale][1] }}
+          <input
+            :id="prefix + '-service'"
+            v-model="serviceName"
+            :pattern="servicePattern"
+            maxlength="32"
+            :required="isRelay && shared"
+            autocomplete="off"
+            spellcheck="false"
+            @input="invalidate"
+          />
+        </label>
+        <template v-if="isRelay && shared">
+          <label
+            >{{ namedCopy[locale][2] }}
+            <input
+              :id="prefix + '-second-service'"
+              v-model="secondServiceName"
+              :pattern="servicePattern"
+              maxlength="32"
+              required
+              autocomplete="off"
+              spellcheck="false"
+              @input="invalidate"
+            />
+          </label>
+          <label
+            >{{ namedCopy[locale][3] }}
+            <input
+              :id="prefix + '-second-secret'"
+              v-model="secondServiceSecret"
+              type="password"
+              minlength="64"
+              maxlength="64"
+              autocomplete="off"
+              required
+              @input="invalidate"
+            />
+          </label>
+          <p>{{ namedCopy[locale][4] }}</p>
+        </template>
         <label
           ><input :id="prefix + '-review'" v-model="approved" type="checkbox" />
           {{ t[14] }}</label

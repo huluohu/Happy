@@ -12,15 +12,18 @@ const frpVisitorSecondaryPath = "/api/frp-peer/visitor-secondary"
 const frpConnectorSecondaryPath = "/api/frp-peer/connector-secondary"
 
 type FRPVisitorProfile struct {
-	RelayIP       string `json:"relayIP"`
-	RelayPort     int    `json:"relayPort"`
-	VisitorPort   int    `json:"visitorPort"`
-	TargetPort    int    `json:"targetPort,omitempty"`
-	CA            string `json:"ca"`
-	Certificate   string `json:"certificate"`
-	PrivateKey    string `json:"privateKey"`
-	Token         string `json:"token"`
-	VisitorSecret string `json:"visitorSecret"`
+	RelayIP             string `json:"relayIP"`
+	RelayPort           int    `json:"relayPort"`
+	VisitorPort         int    `json:"visitorPort"`
+	TargetPort          int    `json:"targetPort,omitempty"`
+	CA                  string `json:"ca"`
+	Certificate         string `json:"certificate"`
+	PrivateKey          string `json:"privateKey"`
+	Token               string `json:"token"`
+	VisitorSecret       string `json:"visitorSecret"`
+	ServiceName         string `json:"serviceName,omitempty"`
+	SecondServiceName   string `json:"secondServiceName,omitempty"`
+	SecondServiceSecret string `json:"secondServiceSecret,omitempty"`
 }
 
 type FRPVisitorCommand struct {
@@ -31,13 +34,15 @@ type FRPVisitorCommand struct {
 }
 
 type FRPVisitorView struct {
-	State         string   `json:"state"`
-	Revision      string   `json:"revision"`
-	RelayIP       string   `json:"relayIP,omitempty"`
-	RelayPort     int      `json:"relayPort,omitempty"`
-	VisitorPort   int      `json:"visitorPort,omitempty"`
-	TargetPort    int      `json:"targetPort,omitempty"`
-	BindAddresses []string `json:"bindAddresses,omitempty"`
+	State             string   `json:"state"`
+	Revision          string   `json:"revision"`
+	RelayIP           string   `json:"relayIP,omitempty"`
+	RelayPort         int      `json:"relayPort,omitempty"`
+	VisitorPort       int      `json:"visitorPort,omitempty"`
+	TargetPort        int      `json:"targetPort,omitempty"`
+	BindAddresses     []string `json:"bindAddresses,omitempty"`
+	ServiceName       string   `json:"serviceName,omitempty"`
+	SecondServiceName string   `json:"secondServiceName,omitempty"`
 }
 
 type FRPVisitorManager interface {

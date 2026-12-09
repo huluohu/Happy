@@ -87,3 +87,44 @@ func TestManagedFRPGrantRevocationSurvivesReopenAndCannotCrossSlots(t *testing.T
 		}
 	}
 }
+
+func TestManagedFRPSharedRetiresBothServiceKeys(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	digest := strings.Repeat("a", 64)
+	open := func() (*pairedManagedFRPRelay, *pairedManagedFRPRelay) {
+		a, b, err := openManagedFRPRelayPair(ctx, dir, "/root-owned/frps", digest, 16666)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a, b
+	}
+	a, b := open()
+	p := server.FRPVisitorProfile{RelayIP: "127.0.0.1", RelayPort: 17441, Token: strings.Repeat("b", 64), VisitorSecret: strings.Repeat("c", 64),
+		ServiceName: "camera", SecondServiceName: "files", SecondServiceSecret: strings.Repeat("d", 64)}
+	if !validManagedFRPService("relay", p) || validManagedFRPService("visitor", p) {
+		t.Fatal("shared mode accepted for wrong role")
+	}
+	other := server.FRPVisitorProfile{RelayIP: "127.0.0.1", RelayPort: 17442, Token: strings.Repeat("e", 64), VisitorSecret: p.SecondServiceSecret}
+	if !relaySharesKey(&p, &other) {
+		t.Fatal("second key reused between relays")
+	}
+	if err := a.worker.persist(p); err != nil {
+		t.Fatal(err)
+	}
+	a.worker.profile = &p
+	a.worker.state = "stopped"
+	v, err := a.Change(server.FRPVisitorCommand{Action: "revoke", Confirm: true, Revision: a.View().Revision})
+	if err != nil || v.State != "revoked" {
+		t.Fatalf("revoke: %s %v", v.State, err)
+	}
+	a.worker.Close()
+	b.worker.Close()
+	a, b = open()
+	defer a.worker.Close()
+	defer b.worker.Close()
+	_, err = b.Change(server.FRPVisitorCommand{Action: "save", Confirm: true, Revision: b.View().Revision, Profile: other})
+	if a.View().State != "revoked" || err == nil || err.Error() != "frp_visitor_retired_key" {
+		t.Fatal("retired second key was reusable", err)
+	}
+}

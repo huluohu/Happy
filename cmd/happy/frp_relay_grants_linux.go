@@ -67,7 +67,15 @@ func relayKeyFingerprint(key string) string {
 }
 
 func (r relayRetirement) rejects(p *server.FRPVisitorProfile) bool {
-	return p != nil && (r.Retired[relayKeyFingerprint(p.Token)] || r.Retired[relayKeyFingerprint(p.VisitorSecret)])
+	if p == nil {
+		return false
+	}
+	for _, key := range relayProfileKeys(p) {
+		if key != "" && r.Retired[relayKeyFingerprint(key)] {
+			return true
+		}
+	}
+	return false
 }
 
 func readRelayRetirement(root *os.Root) (relayRetirement, error) {
@@ -159,9 +167,22 @@ func (m *pairedManagedFRPRelay) View() server.FRPVisitorView {
 	return m.view()
 }
 
+func relayProfileKeys(p *server.FRPVisitorProfile) [3]string {
+	if p == nil {
+		return [3]string{}
+	}
+	return [3]string{p.Token, p.VisitorSecret, p.SecondServiceSecret}
+}
+
 func relaySharesKey(a, b *server.FRPVisitorProfile) bool {
-	return a != nil && b != nil && (a.Token == b.Token || a.Token == b.VisitorSecret ||
-		a.VisitorSecret == b.Token || a.VisitorSecret == b.VisitorSecret)
+	for _, x := range relayProfileKeys(a) {
+		for _, y := range relayProfileKeys(b) {
+			if x != "" && x == y {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (m *pairedManagedFRPRelay) Change(c server.FRPVisitorCommand) (server.FRPVisitorView, error) {
@@ -185,7 +206,7 @@ func (m *pairedManagedFRPRelay) Change(c server.FRPVisitorCommand) (server.FRPVi
 			return fail("frp_visitor_retired_key")
 		}
 		// Always leave room to retire credentials in BOTH slots.
-		if p != nil && len(pair.record.Retired)+4 > frpRelayRetirementLimit {
+		if p != nil && len(pair.record.Retired)+6 > frpRelayRetirementLimit {
 			return fail("frp_visitor_retirement_limit")
 		}
 		if p != nil && other != nil && !pair.record.rejects(other) {
@@ -204,8 +225,11 @@ func (m *pairedManagedFRPRelay) Change(c server.FRPVisitorCommand) (server.FRPVi
 		for k := range pair.record.Retired {
 			fingerprints[k] = true
 		}
-		fingerprints[relayKeyFingerprint(profile.Token)] = true
-		fingerprints[relayKeyFingerprint(profile.VisitorSecret)] = true
+		for _, key := range relayProfileKeys(profile) {
+			if key != "" {
+				fingerprints[relayKeyFingerprint(key)] = true
+			}
+		}
 		if len(fingerprints) > frpRelayRetirementLimit {
 			return fail("frp_visitor_retirement_limit")
 		}

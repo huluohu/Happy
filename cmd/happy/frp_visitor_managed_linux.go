@@ -200,11 +200,23 @@ func (m *managedFRPVisitor) args(p server.FRPVisitorProfile, credentials string)
 	}
 }
 
+func validManagedFRPService(role string, p server.FRPVisitorProfile) bool {
+	if role != "relay" {
+		return p.SecondServiceName == "" && p.SecondServiceSecret == "" &&
+			(p.ServiceName == "" || validFRPServiceName(p.ServiceName))
+	}
+	if p.ServiceName == "" && p.SecondServiceName == "" && p.SecondServiceSecret == "" {
+		return true
+	}
+	_, ok := frpSharedServiceGrants(p.ServiceName, p.VisitorSecret, p.SecondServiceName, p.SecondServiceSecret, p.Token)
+	return ok
+}
+
 func (m *managedFRPVisitor) validate(p server.FRPVisitorProfile, checkTime bool) error {
 	if m.role == "visitor" && (p.TargetPort != 0 || p.VisitorPort == m.managementPort) ||
 		m.role == "connector" && (p.VisitorPort != 0 || p.TargetPort == m.managementPort) ||
 		m.role == "relay" && (p.VisitorPort != 0 || p.TargetPort != 0 || p.RelayPort == m.managementPort) || len(p.CA) > 16<<10 || len(p.Certificate) > 16<<10 || len(p.PrivateKey) > 16<<10 ||
-		!frpLocalDigest.MatchString(p.Token) || !frpLocalDigest.MatchString(p.VisitorSecret) || p.Token == p.VisitorSecret {
+		!frpLocalDigest.MatchString(p.Token) || !frpLocalDigest.MatchString(p.VisitorSecret) || p.Token == p.VisitorSecret || !validManagedFRPService(m.role, p) {
 		return errors.New("frp_visitor_invalid")
 	}
 	peer, e := parseFRPPeer(m.args(p, "/not-used"))
@@ -296,6 +308,8 @@ func (m *managedFRPVisitor) snapshot() server.FRPVisitorView {
 		v.RelayPort = m.profile.RelayPort
 		v.VisitorPort = m.profile.VisitorPort
 		v.TargetPort = m.profile.TargetPort
+		v.ServiceName = m.profile.ServiceName
+		v.SecondServiceName = m.profile.SecondServiceName
 	}
 	return v
 }
@@ -439,10 +453,17 @@ func (m *managedFRPVisitor) run(ctx context.Context, p server.FRPVisitorProfile,
 			return e
 		}
 	}
+	if m.role == "relay" && p.ServiceName != "" {
+		grants, ok := frpSharedServiceGrants(p.ServiceName, p.VisitorSecret, p.SecondServiceName, p.SecondServiceSecret, p.Token)
+		if !ok {
+			return errFRPPeerMaterial
+		}
+		return runFRPPeerConfigured(ctx, m.args(p, dir), w, m.binary, "", "", grants)
+	}
 	if m.role == "relay" {
 		return runFRPPeerWithRelayGrant(ctx, m.args(p, dir), w, m.binary, p.VisitorSecret)
 	}
-	return runFRPPeerInstalled(ctx, m.args(p, dir), w, m.binary)
+	return runFRPPeerConfigured(ctx, m.args(p, dir), w, m.binary, "", p.ServiceName, frpNamedGrants{})
 }
 
 func (m *managedFRPVisitor) Close() {

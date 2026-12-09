@@ -85,9 +85,10 @@ func (s *managedFRPClientSlot) Change(c server.FRPVisitorCommand) (server.FRPVis
 				if w.role == "visitor" && p.VisitorPort == q.VisitorPort {
 					return now, errors.New("frp_visitor_port_in_use")
 				}
-				// The current private relay uses one fixed STCP service
-				// per endpoint. Do not configure it twice in one role.
-				if p.RelayIP == q.RelayIP && p.RelayPort == q.RelayPort {
+				// Only distinct explicitly named services may share an
+				// endpoint. A blank name is the legacy dedicated mode.
+				if p.RelayIP == q.RelayIP && p.RelayPort == q.RelayPort &&
+					(p.ServiceName == "" || q.ServiceName == "" || p.ServiceName == q.ServiceName) {
 					return now, errors.New("frp_visitor_conflict")
 				}
 			case w.role == "visitor" && p.VisitorPort == q.TargetPort,
