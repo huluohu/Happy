@@ -19,7 +19,10 @@ func (f *rejectBaiduSetupHTTP) RoundTrip(*http.Request) (*http.Response, error) 
 	return nil, errors.New("unexpected provider I/O")
 }
 
-type regionalRouteFixture struct{ downloads, disconnects int }
+type regionalRouteFixture struct {
+	downloads, disconnects int
+	listError              error
+}
 
 func (*regionalRouteFixture) Status(string) cloudstorage.BrowserStatus {
 	return cloudstorage.BrowserStatus{Available: true, Connected: true, Folder: "/approved"}
@@ -28,7 +31,10 @@ func (*regionalRouteFixture) Begin(string) (cloudstorage.BrowserStart, error) {
 	return cloudstorage.BrowserStart{URL: "https://provider.invalid", Folder: "/approved"}, nil
 }
 func (*regionalRouteFixture) Complete(context.Context, string, string, string) error { return nil }
-func (*regionalRouteFixture) List(context.Context, string) (cloudstorage.Catalog, error) {
+func (f *regionalRouteFixture) List(context.Context, string) (cloudstorage.Catalog, error) {
+	if f.listError != nil {
+		return cloudstorage.Catalog{}, f.listError
+	}
 	return cloudstorage.Catalog{Coverage: cloudstorage.AuthorizedSubset, Entries: []cloudstorage.Entry{{ID: "42", Kind: cloudstorage.KindBinary, Name: "报告.txt"}}}, nil
 }
 func (f *regionalRouteFixture) Download(_ context.Context, _, id string) (cloudstorage.Download, error) {
@@ -115,6 +121,21 @@ func TestRegionalStorageHTTPRequiresHTTPSOwnerAndExactSession(t *testing.T) {
 	w = call("POST", endpoint+"download", `{"id":"42"}`, owner, stamp)
 	if w.Code != 200 || w.Body.String() != "payload" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment;") || w.Header().Get("X-Happy-SHA256") == "" {
 		t.Fatal(w.Code, w.Header())
+	}
+	for _, tc := range []struct {
+		providerError error
+		code          int
+		problem       string
+	}{
+		{cloudstorage.ErrBaiduGrant, http.StatusGone, "cloud_storage_grant_expired"},
+		{cloudstorage.ErrProvider, http.StatusConflict, "cloud_storage_operation_refused"},
+	} {
+		f.listError = tc.providerError
+		w = call("GET", endpoint+"list", "", owner, stamp)
+		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.problem) ||
+			strings.Contains(w.Body.String(), tc.providerError.Error()) {
+			t.Fatalf("list returned wrong bounded error: %d %s", w.Code, w.Body.String())
+		}
 	}
 	if w = call("POST", endpoint+"disconnect", "{}", owner, stamp); w.Code != 200 || f.disconnects != 1 {
 		t.Fatal("disconnect", w.Code)

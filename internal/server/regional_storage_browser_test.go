@@ -295,6 +295,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	var baiduSelectedDownloadBodies atomic.Int32
 	const changedDownloadName, changedDownloadData = "provider-renamed.txt", "changed bytes after the reviewed directory listing"
 	var baiduManualBodies atomic.Int32
+	var baiduBrowseRevoked atomic.Bool
 	baiduManualGrantRevoke := os.Getenv("HAPPY_TEST_BAIDU_MANUAL_GRANT_REVOKE") == "1"
 	var fillRace atomic.Bool
 	fillRemote := map[string]string{"Equal.TXT": "exact same case-alias bytes", "Conflict.TXT": "their original bytes"}
@@ -726,6 +727,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if q.Get("dir") != "/approved" {
 					t.Error("Baidu directory escaped")
 					w.WriteHeader(403)
+					return
+				}
+				if baiduBrowseRevoked.Load() {
+					io.WriteString(w, `{"errno":-6}`)
 					return
 				}
 				entry := fmt.Sprintf(`{"fs_id":42,"path":"/approved/baidu.txt","server_filename":"baidu.txt","isdir":0,"size":%d}`, len(bBytes))
@@ -1684,6 +1689,37 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			js(`document.querySelector("#pickInside").click()`)
 		}
 		click("浏览目录")
+		if p.name == "baidu" && os.Getenv("HAPPY_TEST_BAIDU_BROWSE_REVOKED") == "1" {
+			if proof == nil {
+				t.Fatal("browse grant witness requires directory consent mode")
+			}
+			const row = `document.querySelector("#provider-baidu>ul")?.textContent.includes("baidu.txt")`
+			const ready = `[...document.querySelectorAll("#provider-baidu button")].some(x=>x.textContent==="准备目录授权")`
+			wait("initial Baidu list", func() bool { return js(row) == true })
+			baiduBrowseRevoked.Store(true)
+			before := calls.Load()
+			click("浏览目录")
+			wait("revoked list leaves authorization controls and a clear expiry notice", func() bool {
+				return js(ready) == true &&
+					js(`document.querySelector("#feedback")?.textContent.includes("百度网盘授权已失效")`) == true
+			})
+			if js(row) == true || calls.Load() != before+1 {
+				t.Fatal("revoked list retained file actions or contacted the provider again")
+			}
+			oldDocument := js(`performance.timeOrigin`)
+			call("Page.reload", map[string]any{"ignoreCache": true})
+			wait("reload keeps new consent mandatory", func() bool {
+				return js(`performance.timeOrigin`) != oldDocument && js(ready) == true
+			})
+			if calls.Load() != before+1 {
+				t.Fatal("reload retried revoked grant")
+			}
+			baiduBrowseRevoked.Store(false)
+			proof(directoryExchanges.Load() + 1)
+			click("浏览目录")
+			wait("fresh explicit grant restores list", func() bool { return js(row) == true })
+			t.Log("Baidu browse expiry: removed stale file controls, zero replay on reload, and fresh exact approved list restored")
+		}
 		if p.name == "baidu" && os.Getenv("HAPPY_TEST_BAIDU_SELECTED_DOWNLOAD") == "1" {
 			wait("original Baidu selection", func() bool {
 				return js(`document.querySelector("#provider-baidu>ul")?.textContent.includes("baidu.txt")`) == true

@@ -3,6 +3,7 @@ package cloudstorage
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -328,6 +329,15 @@ func (c *BrowserConnection) run(ctx context.Context, owner string, use func(cont
 		return ErrScope
 	}
 	if e := use(ctx, reader); e != nil {
+		if c.provider == "baidu" && errors.Is(e, ErrBaiduGrant) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.lease != l {
+				// A late reply must not affect a newer authorization.
+				return ErrScope
+			}
+			c.clear()
+		}
 		return e
 	}
 	c.mu.Lock()

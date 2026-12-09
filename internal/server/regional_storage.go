@@ -666,7 +666,7 @@ func (s *Server) regionalAfterProvider(w http.ResponseWriter, r *http.Request, p
 		problem(w, http.StatusServiceUnavailable, "cloud_storage_provider_unavailable")
 		return false
 	}
-	if errors.Is(e, cloudstorage.Err115Expired) {
+	if errors.Is(e, cloudstorage.Err115Expired) || errors.Is(e, cloudstorage.ErrBaiduGrant) {
 		problem(w, http.StatusGone, "cloud_storage_grant_expired")
 		return false
 	}

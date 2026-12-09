@@ -149,6 +149,13 @@ translations["lzh-Hant"].push("百度之授權已失效，今未納檔；請更�
 translations.en.push("Baidu Netdisk authorization expired. Nothing was imported. Authorize again before selecting a file.");
 translations.fr.push("L’autorisation Baidu Netdisk a expiré. Aucun fichier importé. Autorisez de nouveau avant de choisir un fichier.");
 translations.eo.push("La rajtigo de Baidu Netdisk eksvalidiĝis. Neniu dosiero estis importita. Rajtigu denove antaŭ ol elekti dosieron.");
+keys.push("baiduBrowseGrantExpired");
+translations["zh-Hans"].push("百度网盘授权已失效。请重新授权后再浏览或选择文件。");
+translations["zh-Hant"].push("百度網盤授權已失效。請重新授權後再瀏覽或選擇檔案。");
+translations["lzh-Hant"].push("百度之授權已失效；請更授權而後閱目擇檔。");
+translations.en.push("Baidu Netdisk authorization expired. Authorize again before browsing or selecting files.");
+translations.fr.push("L’autorisation Baidu Netdisk a expiré. Autorisez de nouveau avant de parcourir ou de sélectionner des fichiers.");
+translations.eo.push("La rajtigo de Baidu Netdisk eksvalidiĝis. Rajtigu denove antaŭ ol foliumi aŭ elekti dosierojn.");
 keys.push("baiduSchedule-check-remote-roster");
 translations["zh-Hans"].push("百度目录在核对时发生变化，本轮未复制文件。目录稳定后可重新启动。");
 translations["zh-Hant"].push("百度資料夾在核對時發生變化，本輪未複製檔案。資料夾穩定後可重新啟動。");

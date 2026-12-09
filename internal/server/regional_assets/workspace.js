@@ -1099,6 +1099,11 @@
           const refError=async(e)=>{
             if(generation!==pageGeneration)return;
             if(quark||openAli){rows.replaceChildren();report(t(openAli?"alipanOpenReadRefused":"quarkOwnedReadRefused"));return;}
+            if(provider==="baidu" && e?.status===410){
+              await paint();
+              if(pageGeneration===generation+1)report(t("baiduBrowseGrantExpired"));
+              return;
+            }
             if(!ref115)throw e;
             rows.replaceChildren();
             if(e.status===410){await paint();report(t("reference115Expired"));}
