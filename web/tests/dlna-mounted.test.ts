@@ -51,17 +51,19 @@ function setup(options: any = {}) {
       if (path === "files" && options.filesUnavailable?.())
         throw Error("owned catalog unavailable");
       if (path === "files")
-        return {
-          schema: 2,
-          storeId: "fs-" + "1".repeat(32),
-          version: 1,
-          blocked: false,
-          observation: "current",
-          items: structuredClone(options.items ?? [source]),
-          stages: [],
-          receipts: [],
-          limits: FILE_LIMITS,
-        };
+        return (
+          options.fileSnapshot?.() ?? {
+            schema: 2,
+            storeId: "fs-" + "1".repeat(32),
+            version: 1,
+            blocked: false,
+            observation: "current",
+            items: structuredClone(options.items ?? [source]),
+            stages: [],
+            receipts: [],
+            limits: FILE_LIMITS,
+          }
+        );
       if (path === "dlna/preview") {
         if (options.delayPreview) return options.delayPreview(body);
         const id = "e".repeat(48);
@@ -1098,5 +1100,211 @@ test("DLNA lets the owner adopt updated content in the draft before a fresh appr
     assert.equal(executions[0].body.confirm, true);
   } finally {
     x.view.app.unmount();
+  }
+});
+
+test("file publication makes the exact owned WAV available for separate DLNA approval", async () => {
+  const { filePlanDigest } = await import("../src/file-browser-model.ts");
+  const { default: contracts } = await import(
+    "./fixtures/file-browser-contracts.json",
+    { with: { type: "json" } }
+  );
+  const wav = Buffer.alloc(48);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(40, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(4, 40);
+  wav.writeInt16LE(-2222, 44);
+  wav.writeInt16LE(3333, 46);
+  const input = new File([wav], "approved-test.wav", { type: "audio/wav" });
+  const sha256 = Buffer.from(
+    await crypto.subtle.digest("SHA-256", wav),
+  ).toString("hex");
+  const original = structuredClone(contracts.digests[0]!.plan);
+  const item = {
+    ...original.after,
+    name: input.name,
+    bytes: input.size,
+    sha256,
+  };
+  const committed: (typeof item)[] = [];
+  const expires = new Date(Date.now() + 60000).toISOString();
+  const reserved = {
+    id: original.stageId,
+    name: item.name,
+    bytes: item.bytes,
+    sha256: null,
+    status: "reserved",
+    expiresAt: expires,
+  };
+  const ready = { ...reserved, sha256, status: "ready" };
+  let stage: typeof reserved | typeof ready | null = null;
+  let version = 0;
+  const snapshot = () => ({
+    schema: 1,
+    storeId: original.storeId,
+    version,
+    blocked: false,
+    observation: "current",
+    items: structuredClone(committed),
+    stages: stage ? [structuredClone(stage)] : [],
+    receipts: [],
+    limits: FILE_LIMITS,
+  });
+  const filePlan = {
+    ...original,
+    identityVersion: 3,
+    version,
+    before: null,
+    after: item,
+    expiresAt: expires,
+  };
+  filePlan.digest = await filePlanDigest(filePlan);
+  const fileCalls: string[] = [];
+  const fileHost = harness(async () => {
+    throw Error("unexpected bypass of the file transport");
+  });
+  const files = fileHost.mount("FileBrowserView.vue", {
+    active: true,
+    mainVersion: 7,
+    locale: "en",
+    canManage: true,
+    initialized: true,
+    externallyBlocked: false,
+    sessionStamp: "c".repeat(64),
+    identityVersion: 3,
+    recovery: null,
+    transport: {
+      async json(path: string, body: Record<string, unknown>) {
+        fileCalls.push(path);
+        if (path === "/api/files") return snapshot();
+        if (path === "/api/files/stages") {
+          stage = reserved;
+          return stage;
+        }
+        if (path === "/api/files/preview") {
+          assert.equal(body.stageId, ready.id);
+          assert.equal(stage?.status, "ready");
+          return filePlan;
+        }
+        if (path === "/api/files/execute") {
+          assert.equal(body.planId, filePlan.id);
+          assert.equal(version, 0);
+          version = 1;
+          committed.push(item);
+          stage = null;
+          return {
+            id: "r-" + "8".repeat(32),
+            planId: filePlan.id,
+            operation: "publish",
+            storeId: filePlan.storeId,
+            identityVersion: 3,
+            stageId: filePlan.stageId,
+            planDigest: filePlan.digest,
+            fileId: item.id,
+            baseVersion: 0,
+            resultVersion: 1,
+            before: null,
+            after: item,
+            status: "committed",
+            recordedAt: "2026-11-17T12:00:00Z",
+          };
+        }
+        throw Error(path);
+      },
+      async upload(id: string, value: File) {
+        assert.equal(id, ready.id);
+        assert.ok(Buffer.from(await value.arrayBuffer()).equals(wav));
+        stage = ready;
+        return ready;
+      },
+    },
+  });
+  const x = setup({ items: committed, fileSnapshot: snapshot });
+  const mediaVisible = () =>
+    x.host.nodes().some((n) => n.props.id === "dlna-select-" + item.id);
+  const approve = async (host: typeof fileHost) => {
+    const button = host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(button);
+    await click(button);
+    await flush();
+  };
+  try {
+    await flush();
+    await fileHost
+      .id("file-picker")
+      .props.onChange({ target: { files: [input] } });
+    await set(fileHost.id("file-name"), input.name);
+    await fileHost
+      .nodes()
+      .find((n) => n.type === "form")!
+      .props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.ok(fileHost.nodes().some((n) => n.props.id === "file-publish"));
+    await click(fileHost.id("file-publish"));
+    await flush();
+    await click(x.host.id("dlna-refresh"));
+    assert.equal(committed.length, 0);
+    assert.ok(!mediaVisible());
+    assert.ok(!fileCalls.includes("/api/files/execute"));
+    await approve(fileHost);
+    const until = Date.now() + 1500;
+    while (
+      (committed.length !== 1 || files.exposed.value.c.pending) &&
+      Date.now() < until
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await flush();
+    }
+    assert.equal(files.exposed.value.c.snapshot.version, 1);
+    assert.ok(!files.exposed.value.c.unknown);
+    await click(x.host.id("dlna-refresh"));
+    assert.ok(mediaVisible());
+    await set(x.host.id("dlna-name"), "media");
+    await click(x.host.id("dlna-select-" + item.id));
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.deepEqual(x.review().selections, [
+      {
+        fileId: item.id,
+        revision: item.revision,
+        sha256: item.sha256,
+        title: item.name,
+        mime: "audio/wav",
+      },
+    ]);
+    assert.equal(
+      fileCalls.filter((path) => path === "/api/files/execute").length,
+      1,
+    );
+    assert.equal(
+      x.calls.filter((call) => call.path === "dlna/execute").length,
+      0,
+    );
+    await approve(x.host);
+    assert.equal(
+      x.calls.filter((call) => call.path === "dlna/execute").length,
+      1,
+    );
+    assert.ok(
+      x.host
+        .nodes()
+        .some((n) => n.text?.includes(dlnaMessages.en.runtime_listening)),
+    );
+  } finally {
+    x.view.app.unmount();
+    files.app.unmount();
   }
 });
