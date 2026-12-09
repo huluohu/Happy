@@ -1531,6 +1531,16 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	js(`[...document.querySelectorAll("#nav-group-storage button .navigation-label")].find(x=>x.textContent==="文件管理")?.closest("button")?.click()`)
 	wait("Happy file manager cloud-drive entry", func() bool { return js(`!!document.querySelector('a[href="/cloud-storage"]')`) == true })
 	js(`document.querySelector('a[href="/cloud-storage"]').click()`)
+	if os.Getenv("HAPPY_TEST_BAIDU_SETUP_UI") == "1" {
+		before := calls.Load()
+		wait("safe host-managed Baidu setup status", func() bool {
+			return js(`(()=>{const p=document.querySelector("#provider-baidu [data-baidu-setup]");return p?.dataset.mode==="managed-read-only"&&p.textContent.includes("已由主机配置为只读")&&!p.querySelector("input,button,a")&&!p.textContent.includes("/approved")})()`) == true
+		})
+		if calls.Load() != before {
+			t.Fatal("Baidu setup display contacted the owned provider")
+		}
+		t.Log("Baidu owner workspace displays host-managed read-only setup without provider I/O or an editor")
+	}
 	if officialAlipan {
 		runOwnedAlipanOpen(t, officialAlipanFixture, download, js, wait)
 	}
