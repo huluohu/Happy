@@ -346,12 +346,27 @@ def upgrade(args, *, execute=run):
         stopped = check(source, old_image, "exited")["State"]
         need(stopped["StartedAt"] == started, "source_restarted")
 
+        archive_capture_started = False
+
         def capture(argv, out, limit):
+            nonlocal archive_capture_started
+            archive_capture_started = True
             return PAIR.restore.copy_bounded_readback(docker + argv, env, out, limit,
                                                        subprocess.Popen, timeout=900)
 
+        def backup_metadata(argv):
+            # Only completed, nonzero read-only metadata commands qualify.
+            need(tuple(argv[:2]) in (("container", "inspect"), ("container", "ls")),
+                 "unexpected_backup_metadata_command")
+            try:
+                return call(*argv)
+            except subprocess.CalledProcessError as exc:
+                if archive_capture_started:
+                    raise
+                raise ValueError("storage_backup_metadata_unavailable") from exc
+
         try:
-            pair, digest = PAIR.backup(source, str(parent), execute=lambda argv: call(*argv), capture=capture)
+            pair, digest = PAIR.backup(source, str(parent), execute=backup_metadata, capture=capture)
             PAIR.validate_pair(str(pair), digest)
         except (ValueError, OSError):
             if args.resume_on_backup_refusal:

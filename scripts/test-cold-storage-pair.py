@@ -1,3 +1,4 @@
+from contextlib import nullcontext, redirect_stdout
 import hashlib
 import importlib.util
 import io
@@ -8,11 +9,16 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 MODULE = importlib.util.spec_from_file_location("pair_tool", Path(__file__).resolve().parent.parent / "docker/cold-storage-pair.py")
 pair_tool = importlib.util.module_from_spec(MODULE)
 MODULE.loader.exec_module(pair_tool)
+UPGRADE = importlib.util.spec_from_file_location("upgrade_tool", Path(__file__).resolve().parent.parent / "docker/upgrade-storage-local.py")
+upgrade_tool = importlib.util.module_from_spec(UPGRADE)
+UPGRADE.loader.exec_module(upgrade_tool)
 
 
 def archive(path, members):
@@ -123,6 +129,117 @@ class PairedColdRestore(unittest.TestCase):
                     pair_tool.validate_archive(path,a,"media")
             finally:
                 pair_tool.MEDIA_LIMIT=old
+
+
+class UpgradeBackupRefusal(unittest.TestCase):
+    def test_failed_backup_read_only_probe_can_resume_only_original_epoch(self):
+        for fault, phase, should_resume in (
+            (subprocess.CalledProcessError(1, ["docker", "container", "inspect"]), "metadata", True),
+            (subprocess.CalledProcessError(1, ["docker", "container", "inspect"]), "changed", False),
+            (subprocess.TimeoutExpired(["docker", "container", "inspect"], 35), "timeout", False),
+            (subprocess.CalledProcessError(1, ["docker", "run"]), "archive", False),
+            (subprocess.CalledProcessError(1, ["docker", "container", "inspect"]), "unreadable", False),
+            (subprocess.CalledProcessError(1, ["docker", "container", "ls"]), "after_capture", False),
+        ):
+            with self.subTest(fault=type(fault).__name__, phase=phase):
+                self.check_refusal(fault, phase, should_resume)
+
+    def check_refusal(self, fault, phase, should_resume):
+        tool = upgrade_tool
+        old, new = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+        cid = "3" * 64
+        project, port, subnet = "test", "16971", "172.30.92.0/24"
+        app = {"Name": "test_happy_data", "Source": "/fixture/app"}
+        media = {"Source": "/fixture/media"}
+        state = {"Status": "running", "StartedAt": "original-start", "FinishedAt": "",
+                 "Health": {"Status": "healthy"}}
+        mutations = []
+        fail_metadata = False
+        fresh_guard_unreadable = False
+        captures = []
+
+        def execute(argv, env, timeout):
+            argv = argv[1:]
+            if argv[:2] == ["container", "inspect"]:
+                if fresh_guard_unreadable:
+                    raise fault
+                assert argv[2:] == [cid]
+                return json.dumps([{"Image": old, "State": state,
+                                    "Config": {"Image": "test-happy",
+                                               "Cmd": [], "Healthcheck": {"Test": []}}}]).encode()
+            if argv[:2] == ["image", "inspect"]:
+                return json.dumps([{"Id": new if argv[2] == new else old, "Os": "linux",
+                                    "Architecture": "amd64", "Config": {"User": tool.UID,
+                                    "Entrypoint": ["/usr/local/bin/happy"]}}]).encode()
+            if argv[:2] == ["volume", "inspect"]:
+                return json.dumps([{"Mountpoint": app["Source"]}]).encode()
+            if argv[:2] == ["network", "inspect"]:
+                return json.dumps([{"Id": "network", "Driver": "bridge",
+                                    "Labels": {"com.docker.compose.project": project,
+                                               "com.docker.compose.network": "happy_storage_management"},
+                                    "IPAM": {"Config": [{"Subnet": subnet}]}}]).encode()
+            if argv[:1] == ["compose"]:
+                if argv[-3:] == ["config", "--format", "json"]:
+                    return b"{}"
+                if argv[-4:] == ["ps", "--all", "--quiet", "happy"]:
+                    return cid.encode()
+            nonlocal fail_metadata
+            if argv[:2] == ["container", "ls"]:
+                if fail_metadata:
+                    fail_metadata = False
+                    raise fault
+                return cid.encode()
+            if argv[:2] == ["container", "exec"]:
+                return b"10:20"
+            if argv[:2] == ["container", "stop"]:
+                mutations.append(("stop", argv[-1]))
+                state.update(Status="exited", FinishedAt="original-stop")
+                return b""
+            if argv[:2] == ["container", "start"]:
+                mutations.append(("start", argv[-1]))
+                state.update(Status="running", StartedAt="resumed")
+                return b""
+            raise AssertionError(f"unexpected Docker command: {argv}")
+
+        def topology(record, target, requested_status, **kwargs):
+            self.assertEqual(record["State"]["Status"], requested_status)
+            self.assertEqual(target, cid)
+            return project, port, subnet, app, media
+
+        def failed_backup(*args, **kwargs):
+            nonlocal fail_metadata, fresh_guard_unreadable
+            if phase == "changed":
+                state.update(FinishedAt="different-stop")
+            if phase == "after_capture":
+                kwargs["capture"]([], io.BytesIO(), 10)
+            if phase in ("metadata", "changed", "unreadable", "after_capture"):
+                fresh_guard_unreadable = phase == "unreadable"
+                fail_metadata = True
+                return kwargs["execute"](["container", "ls", "-aq", "--no-trunc"])
+            raise fault
+
+        args = SimpleNamespace(source_container=cid, image=new, private_parent="/fixture/backup",
+                               apply=True, resume_on_backup_refusal=True)
+        output = io.StringIO()
+        with (patch.object(tool, "docker_connection", return_value=(["docker"], {})),
+              patch.object(tool.PAIR, "private_parent", side_effect=Path),
+              patch.object(tool, "topology", side_effect=topology),
+              patch.object(tool, "ambient_matches"),
+              patch.object(tool, "host_identity", return_value=(10, 20)),
+              patch.object(tool, "validate_render"),
+              patch.object(tool, "engine_identity", return_value="engine"),
+              patch.object(tool, "storage_lock", return_value=nullcontext()),
+              patch.object(tool.PAIR, "backup", side_effect=failed_backup) as backup,
+              patch.object(tool.PAIR.restore, "copy_bounded_readback", side_effect=lambda *a, **k: captures.append(1)),
+              redirect_stdout(output)):
+            expected_error = ValueError if phase in ("metadata", "changed") else type(fault)
+            with self.assertRaises(expected_error):
+                tool.upgrade(args, execute=execute)
+        self.assertEqual(backup.call_count, 1)
+        self.assertEqual(captures, [1] if phase == "after_capture" else [])
+        expected = [("stop", cid)] + ([("start", cid)] if should_resume else [])
+        self.assertEqual(mutations, expected)
+        self.assertEqual("storage_upgrade_refused_source_resumed" in output.getvalue(), should_resume)
 
 
 if __name__ == "__main__":
