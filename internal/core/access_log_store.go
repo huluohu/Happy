@@ -268,27 +268,43 @@ func (s *accessLogStore) flush() error {
 	if s.blocked {
 		return fail("access_log_blocked")
 	}
-	next := copyAccessDisk(s.data)
-	changed := false
+	// Work from shared read-only slices until there is something to persist.
+	// A full retained snapshot should not allocate or copy on every idle tick.
+	next := s.data
+	hasRows := false
 	for i := 0; i < 128; i++ {
 		select {
 		case q := <-s.queue:
 			if next.Policy.Enabled && q.version == next.Version {
+				if !hasRows {
+					next = copyAccessDisk(next)
+					hasRows = true
+				}
 				next.Next++
 				q.row.Sequence = next.Next
 				next.Events = append(next.Events, q.row)
-				changed = true
 			}
 		default:
 			i = 128
 		}
 	}
-	old := next.Pruned
-	pruneAccess(&next, s.now())
-	changed = changed || old != next.Pruned
-	if !changed {
-		return nil
+	now := s.now()
+	if !hasRows {
+		cutoff := now.Add(-time.Duration(next.Policy.RetentionHours) * time.Hour)
+		needsPrune := len(next.Events) > next.Policy.MaxEntries
+		// Capture order is not necessarily wall-clock order after time changes.
+		for _, row := range next.Events {
+			if row.At.Before(cutoff) {
+				needsPrune = true
+				break
+			}
+		}
+		if !needsPrune {
+			return nil
+		}
+		next = copyAccessDisk(next)
 	}
+	pruneAccess(&next, now)
 	return s.persistLocked(next)
 }
 func (s *accessLogStore) run() {
