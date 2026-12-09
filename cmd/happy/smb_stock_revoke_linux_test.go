@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -69,7 +70,61 @@ func readRecoveredStockSMBPeer(t *testing.T, ctx context.Context, addr, share, u
 	t.Logf("surviving stock SMB3.11 signed peer %s/%s: exact original bytes after reviewed restart", user, share)
 }
 
-func startStockSMBRevocationPeer(t *testing.T, ctx context.Context, addr, share, user, password, source string) func() {
+type stockSMBRevocationPeer struct {
+	readAgain   func()
+	checkClosed func()
+}
+
+// Check only this fixture's owned client. An interactive command that
+// transparently reconnected would change the local TCP port or socket inode.
+func stockSMBSessionSocket(t *testing.T, pid int, addr string) [2]string {
+	t.Helper()
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host != "127.0.0.1" {
+		t.Fatal("SMB fixture must use IPv4 loopback")
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join("/proc", strconv.Itoa(pid))
+	entries, err := os.ReadDir(filepath.Join(root, "fd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sockets := make(map[string]bool)
+	for _, fd := range entries {
+		link, err := os.Readlink(filepath.Join(root, "fd", fd.Name()))
+		if err == nil && strings.HasPrefix(link, "socket:[") && strings.HasSuffix(link, "]") {
+			sockets[link[len("socket:["):len(link)-1]] = true
+		}
+	}
+	tcp, err := os.ReadFile(filepath.Join(root, "net", "tcp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found [2]string
+	for _, line := range strings.Split(string(tcp), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 10 || fields[3] != "01" || !sockets[fields[9]] {
+			continue
+		}
+		remote := fields[2]
+		if remote != fmt.Sprintf("0100007F:%04X", number) && remote != fmt.Sprintf("7F000001:%04X", number) {
+			continue
+		}
+		if found[0] != "" {
+			t.Fatal("ambiguous SMB fixture TCP socket")
+		}
+		found = [2]string{fields[1], fields[9]}
+	}
+	if found[0] == "" {
+		t.Fatal("expected one established SMB fixture TCP socket")
+	}
+	return found
+}
+
+func startStockSMBRevocationPeer(t *testing.T, ctx context.Context, addr, share, user, password, source string) stockSMBRevocationPeer {
 	t.Helper()
 	client, root, want := stockSMBPeer(t, ctx, addr, share, user, password, source)
 	peer := client()
@@ -89,45 +144,58 @@ func startStockSMBRevocationPeer(t *testing.T, ctx context.Context, addr, share,
 			_ = peer.Wait()
 		}
 	})
-	if _, err := io.WriteString(input, "get witness.bin before.bin\n"); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		b, _ := os.ReadFile(filepath.Join(root, "before.bin"))
-		if bytes.Equal(b, want) {
-			break
+	readExact := func(name string) {
+		t.Helper()
+		if _, err := io.WriteString(input, "get witness.bin "+name+"\n"); err != nil {
+			t.Fatal(err)
 		}
-		if time.Now().After(deadline) {
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			b, _ := os.ReadFile(filepath.Join(root, name))
+			if bytes.Equal(b, want) {
+				return
+			}
+			if time.Now().After(deadline) {
+				_ = input.Close()
+				_ = peer.Process.Kill()
+				err := peer.Wait()
+				joined = true
+				t.Fatalf("%s did not read exact bytes through its signed session: %v %s", user, err, output.String())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	readExact("before.bin")
+	original := stockSMBSessionSocket(t, peer.Process.Pid, addr)
+	return stockSMBRevocationPeer{
+		readAgain: func() {
+			readExact("same-credential.bin")
+			if stockSMBSessionSocket(t, peer.Process.Pid, addr) != original {
+				t.Fatal("stock SMB client reconnected after unchanged credential replacement")
+			}
+		},
+		checkClosed: func() {
+			t.Helper()
+			if _, err := io.WriteString(input, "get witness.bin after.bin\nquit\n"); err != nil {
+				t.Fatalf("could not ask the original %s stock client to read again: %v", user, err)
+			}
 			_ = input.Close()
-			_ = peer.Process.Kill()
 			err := peer.Wait()
 			joined = true
-			t.Fatalf("%s did not read exact bytes through its signed session: %v %s", user, err, output.String())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	return func() {
-		t.Helper()
-		if _, err := io.WriteString(input, "get witness.bin after.bin\nquit\n"); err != nil {
-			t.Fatalf("could not ask the original %s stock client to read again: %v", user, err)
-		}
-		_ = input.Close()
-		err := peer.Wait()
-		joined = true
-		if ctx.Err() != nil || !strings.Contains(output.String(), "NT_STATUS_CONNECTION_DISCONNECTED") {
-			t.Fatalf("%s original stock session did not report a disconnected connection: %v %s", user, err, output.String())
-		}
-		if b, err := os.ReadFile(filepath.Join(root, "after.bin")); len(b) != 0 || (err != nil && !os.IsNotExist(err)) {
-			t.Fatalf("%s original stock session returned %d post-revocation bytes: %v", user, len(b), err)
-		}
-		freshLog, err := client("-c", "get witness.bin fresh.bin").CombinedOutput()
-		if err == nil || !bytes.Contains(freshLog, []byte("NT_STATUS_CONNECTION_REFUSED")) {
-			t.Fatalf("%s fresh connection did not report listener refusal: %v %s", user, err, freshLog)
-		}
-		if _, err := os.Stat(filepath.Join(root, "fresh.bin")); !os.IsNotExist(err) {
-			t.Fatalf("%s fresh client created a download: %v", user, err)
-		}
-		t.Logf("stock SMB3.11 signed peer %s/%s: exact bytes before; existing disconnected and new connection refused after", user, share)
+			if ctx.Err() != nil || !strings.Contains(output.String(), "NT_STATUS_CONNECTION_DISCONNECTED") {
+				t.Fatalf("%s original stock session did not report a disconnected connection: %v %s", user, err, output.String())
+			}
+			if b, err := os.ReadFile(filepath.Join(root, "after.bin")); len(b) != 0 || (err != nil && !os.IsNotExist(err)) {
+				t.Fatalf("%s original stock session returned %d post-revocation bytes: %v", user, len(b), err)
+			}
+			freshLog, err := client("-c", "get witness.bin fresh.bin").CombinedOutput()
+			if err == nil || !bytes.Contains(freshLog, []byte("NT_STATUS_CONNECTION_REFUSED")) {
+				t.Fatalf("%s fresh connection did not report listener refusal: %v %s", user, err, freshLog)
+			}
+			if _, err := os.Stat(filepath.Join(root, "fresh.bin")); !os.IsNotExist(err) {
+				t.Fatalf("%s fresh client created a download: %v", user, err)
+			}
+			t.Logf("stock SMB3.11 signed peer %s/%s: exact bytes before; existing disconnected and new connection refused after", user, share)
+		},
 	}
 }

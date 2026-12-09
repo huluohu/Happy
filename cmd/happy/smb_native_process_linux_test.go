@@ -416,7 +416,7 @@ func testNativeManagedSMBShares(t *testing.T, fixture smbNativeFixture) {
 				}
 				if !recovered && (fixture.liveRevoke || (teamWorkspace != nil && phase == 2)) {
 					var existing func(string, string)
-					var stockPeers []func()
+					var stockPeers []stockSMBRevocationPeer
 					if fixture.stockDualRevoke {
 						stockPeers = append(stockPeers,
 							startStockSMBRevocationPeer(t, ctx, ob, "happy", "main-collaborator", defaultReaderPassword, smbFile),
@@ -438,6 +438,26 @@ func testNativeManagedSMBShares(t *testing.T, fixture smbNativeFixture) {
 					}
 					if teamWorkspace != nil {
 						revokedFile = teamWorkspace.reader
+					}
+					if fixture.stockDualRevoke {
+						unchanged, err := os.ReadFile(revokedFile)
+						if err != nil {
+							t.Fatal(err)
+						}
+						replacement := revokedFile + ".replacement"
+						if err := os.WriteFile(replacement, unchanged, 0600); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Rename(replacement, revokedFile); err != nil {
+							t.Fatal(err)
+						}
+						// Allow multiple credential polls before reading with
+						// the same two running Samba client processes.
+						time.Sleep(3 * smbCredentialWatchInterval)
+						for _, peer := range stockPeers {
+							peer.readAgain()
+						}
+						t.Log("same valid credential atomically replaced; both existing signed sessions kept exact reads")
 					}
 					hidden := revokedFile + ".disabled"
 					if err = os.Rename(revokedFile, hidden); err != nil {
@@ -463,8 +483,8 @@ func testNativeManagedSMBShares(t *testing.T, fixture smbNativeFixture) {
 						t.Fatalf("existing SMB connection stayed open: %d %v", n, err)
 					}
 					assertNoSMB()
-					for _, check := range stockPeers {
-						check()
+					for _, peer := range stockPeers {
+						peer.checkClosed()
 					}
 					if existing != nil {
 						existing("revoke", "existing signed session closed")
