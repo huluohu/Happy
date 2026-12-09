@@ -2322,7 +2322,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					t.Log("Baidu outbound readback revoked the exact grant after create; the uncertain result remained visible and upload controls require fresh consent")
 				} else {
 					start("百度不确定样本")
-					state("check-remote", 1)
+					state("check-prior", 1)
+					if js(`document.querySelector("#provider-baidu [data-schedule-direction=outbound] [data-schedule-receipt]")?.textContent.includes("它不是网盘回执")`) != true {
+						t.Fatal("prior local record was not distinguished from a provider receipt")
+					}
 				}
 				stateMu.Lock()
 				saved, lost := fillStored, fillLost
@@ -4932,7 +4935,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					t.Fatal("fresh approved scheduled write could not verify fence", out)
 				}
 				wait("fresh grant blocked durable precreate record", func() bool {
-					return js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const r=await fetch("/api/cloud-storage/baidu/upload-schedule/status",{headers:{"X-Happy-Session":session.stamp}});return (await r.json()).state})()`) == "check-remote"
+					return js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const r=await fetch("/api/cloud-storage/baidu/upload-schedule/status",{headers:{"X-Happy-Session":session.stamp}});return (await r.json()).state})()`) == "check-prior"
 				})
 				if baiduFillWrites.Load() != wantAfterUnknown {
 					t.Fatal("restart replayed timed upload")

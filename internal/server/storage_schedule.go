@@ -466,6 +466,10 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) 
 			set("check-prior", false, nil, &result)
 			return
 		}
+		if errors.Is(e, cloudstorage.ErrBaiduScheduledPrior) {
+			set("check-prior", false, nil, &result)
+			return
+		}
 		if errors.Is(e, cloudstorage.ErrQuarkOutboundUncertain) || errors.Is(e, cloudstorage.ErrBaiduScheduledWrite) {
 			set("check-remote", false, nil, &result)
 			return

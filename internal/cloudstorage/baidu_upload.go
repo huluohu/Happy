@@ -30,6 +30,7 @@ var ErrBaiduUploadReserved = errors.New("baidu filename has a prior durable atte
 
 type baiduUploadFence interface {
 	bound() bool
+	priorExactBaidu(app, folder, name, digest string, size int) bool
 	reserveBaidu(app, folder, name, digest string, size int) error
 }
 type baiduBrowserUpload struct {

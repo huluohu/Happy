@@ -114,6 +114,13 @@ translations["lzh-Hant"].push("定時傳於百度","傳所擇本機目之一層�
 translations.en.push("Schedule uploads to Baidu Netdisk","Upload direct files from the selected local folder. Up to 4 files and 16 MiB per round. Add missing files only; never overwrite or delete. Check now, then at least 5 minutes apart for up to 30 minutes. Stops at disconnect or restart.","Confirm scheduled uploads","Stop scheduled uploads","Stopped. Upload is uncertain or already recorded; it will not be retried.");
 translations.fr.push("Planifier les téléversements vers Baidu","Téléverse les fichiers directs du dossier local choisi : 4 fichiers et 16 Mio par passage. N’ajoute que les fichiers manquants ; aucun écrasement ni suppression. Vérifie maintenant, puis à 5 minutes d’intervalle minimum pendant 30 minutes au plus. Arrêt à la déconnexion ou au redémarrage.","Confirmer les téléversements planifiés","Arrêter les téléversements planifiés","Arrêté. Résultat incertain ou déjà enregistré ; aucun réessai.");
 translations.eo.push("Plani alŝutojn al Baidu Netdisk","Alŝutu rektajn dosierojn el la elektita loka dosierujo. Ĝis 4 dosieroj kaj 16 MiB en rondo. Aldonu nur mankantajn dosierojn; neniu anstataŭigo aŭ forigo. Kontrolas nun, poste je intervaloj de almenaŭ 5 minutoj, ĝis 30 minutoj. Haltas ĉe malkonekto aŭ restartigo.","Konfirmi planitajn alŝutojn","Haltigi planitajn alŝutojn","Haltigita. Rezulto necerta aŭ jam registrita; ne reprovos.");
+keys.push("baiduSchedule-check-prior");
+translations["zh-Hans"].push("已停止：本机找到与当前文件完全匹配的旧上传尝试记录。它不是网盘回执；请核对网盘，本次未重传。");
+translations["zh-Hant"].push("已停止：本機找到與目前檔案完全相符的舊上傳嘗試記錄。它不是網盤回執；請核對網盤，本次未重傳。");
+translations["lzh-Hant"].push("已止：本機舊傳試錄與今檔悉合。非網盤之憑；請核其目，今未復傳。");
+translations.en.push("Stopped: a previous local attempt matches this file exactly. It is not a remote receipt. Check Baidu Netdisk; nothing was retried.");
+translations.fr.push("Arrêté : une ancienne tentative locale correspond exactement à ce fichier. Ceci n’est pas un reçu distant. Vérifiez Baidu Netdisk ; aucun réessai.");
+translations.eo.push("Haltigita: antaŭa loka provo precize kongruas kun ĉi tiu dosiero. Tio ne estas reta kvitanco. Kontrolu Baidu Netdisk; nenio estis reprovita.");
 keys.push("baiduManualImportExpired");
 translations["zh-Hans"].push("百度网盘授权已失效，本次未导入。请重新授权后再选择文件。");
 translations["zh-Hant"].push("百度網盤授權已失效，本次未匯入。請重新授權後再選擇檔案。");

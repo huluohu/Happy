@@ -141,12 +141,55 @@ func (f *pinnedBaiduFence) reserveBaidu(app, folder, name, digest string, size i
 	return nil
 }
 
+func baiduAttemptEntry(app, folder, name string) string {
+	key := sha256.Sum256([]byte(strings.Join([]string{"happy-baidu-upload-v1", app, folder, dropboxFoldName(name)}, "\x00")))
+	return fmt.Sprintf("baidu-%x.attempt", key)
+}
+
+func (f *pinnedBaiduFence) priorExactBaidu(app, folder, name, digest string, size int) bool {
+	return f.bound() && f.baiduFileFence.priorExactBaidu(app, folder, name, digest, size) && f.bound()
+}
+
+// A valid reservation is local evidence only, never proof that a provider
+// request was sent, accepted, or created a remote object.
+func (f *baiduFileFence) priorExactBaidu(app, folder, name, digest string, size int) bool {
+	if !f.bound() || !validBaiduUpload(name, digest, size) {
+		return false
+	}
+	entry := baiduAttemptEntry(app, folder, name)
+	want := fmt.Sprintf("v1 %d %s\n", size, digest)
+	valid := func(st os.FileInfo) bool {
+		if st == nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 ||
+			st.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || st.Size() != int64(len(want)) {
+			return false
+		}
+		sys, ok := st.Sys().(*syscall.Stat_t)
+		return ok && sys.Uid == uint32(os.Geteuid()) && sys.Nlink == 1
+	}
+	before, err := f.root.Lstat(entry)
+	if err != nil || !valid(before) {
+		return false
+	}
+	h, err := f.root.OpenFile(entry, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer h.Close()
+	opened, err := h.Stat()
+	if err != nil || !valid(opened) || !os.SameFile(before, opened) {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(h, int64(len(want)+1)))
+	visible, statErr := f.root.Lstat(entry)
+	return err == nil && statErr == nil && valid(visible) && os.SameFile(before, visible) &&
+		subtle.ConstantTimeCompare(raw, []byte(want)) == 1 && f.bound()
+}
+
 func (f *baiduFileFence) reserveBaidu(app, folder, name, digest string, size int) error {
 	if !f.bound() {
 		return ErrBaiduUploadReserved
 	}
-	key := sha256.Sum256([]byte(strings.Join([]string{"happy-baidu-upload-v1", app, folder, dropboxFoldName(name)}, "\x00")))
-	out, e := f.root.OpenFile(fmt.Sprintf("baidu-%x.attempt", key), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	out, e := f.root.OpenFile(baiduAttemptEntry(app, folder, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if e != nil {
 		return ErrBaiduUploadReserved
 	}

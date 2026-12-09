@@ -11,6 +11,10 @@ import (
 // reserve or any provider request that may already have created the object.
 var ErrBaiduScheduledWrite = errors.New("baidu scheduled upload needs reconciliation")
 
+// A matching prior local record is not a remote receipt. It prohibits retry
+// and allows the operator to distinguish an existing fence from new uncertainty.
+var ErrBaiduScheduledPrior = errors.New("baidu scheduled upload matches a prior local attempt")
+
 type BaiduScheduledUploadRound struct {
 	Added, Kept int
 }
@@ -97,6 +101,12 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 		}
 		if check(call) != nil {
 			return out, ErrScope
+		}
+		if c.baiduUpload.fence.priorExactBaidu(c.baiduUpload.app, s.folder, f.Name, f.sum, len(f.Data)) {
+			if check(call) != nil {
+				return out, ErrScope
+			}
+			return out, ErrBaiduScheduledPrior
 		}
 		if err := c.baiduUpload.fence.reserveBaidu(c.baiduUpload.app, s.folder, f.Name, f.sum, len(f.Data)); err != nil {
 			return out, ErrBaiduScheduledWrite

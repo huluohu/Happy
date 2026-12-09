@@ -61,12 +61,21 @@ func TestBaiduUploadIntentBytesAndRestartFence(t *testing.T) {
 	if files, _ := os.ReadDir(p); len(files) != 1 {
 		t.Fatal("invalid input wrote journal")
 	}
+	if f.priorExactBaidu("approved-app", "/approved", "owned.txt", digest, len(original)) {
+		t.Fatal("unattempted file had a prior reservation")
+	}
 	if e = f.reserveBaidu("approved-app", "/approved", "owned.txt", digest, len(original)); e != nil {
 		t.Fatal(e)
 	}
 	restarted, e := openBaiduUploadFence(p, identity)
 	if e != nil {
 		t.Fatal(e)
+	}
+	if !restarted.priorExactBaidu("approved-app", "/approved", "owned.txt", digest, len(original)) ||
+		restarted.priorExactBaidu("approved-app", "/approved", "owned.txt", digest, len(original)+1) ||
+		restarted.priorExactBaidu("approved-app", "/approved", "owned.txt", strings.Repeat("b", 64), len(original)) ||
+		restarted.priorExactBaidu("approved-app", "/wrong", "owned.txt", digest, len(original)) {
+		t.Fatal("prior-reservation readback did not bind exact scope and bytes")
 	}
 	if e = restarted.reserveBaidu("approved-app", "/approved", "OWNED.txt", digest, len(original)); e != ErrBaiduUploadReserved {
 		t.Fatal("restart allowed repeat", e)
@@ -121,6 +130,19 @@ func TestBaiduUploadIntentBytesAndRestartFence(t *testing.T) {
 	}
 	if err := restored.reserveBaidu("approved-app", "/approved", "owned.txt", digest, len(original)); err != ErrBaiduUploadReserved {
 		t.Fatal("original fence did not survive restore", err)
+	}
+	entry := filepath.Join(p, baiduAttemptEntry("approved-app", "/approved", "owned.txt"))
+	if err := os.Rename(entry, entry+".other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(entry+".other", entry); err != nil {
+		t.Fatal(err)
+	}
+	if restored.priorExactBaidu("approved-app", "/approved", "owned.txt", digest, len(original)) {
+		t.Fatal("symlink minted prior-record evidence")
+	}
+	if err := restored.reserveBaidu("approved-app", "/approved", "owned.txt", digest, len(original)); err != ErrBaiduUploadReserved {
+		t.Fatal("ambiguous local custody must still fence replay", err)
 	}
 }
 
