@@ -267,6 +267,7 @@ func TestExactHappyTLSHandoff(t *testing.T) {
 				return write(dir, name, payload)
 			}
 			siteInput, candidate := write(siteDir, "active.json", pairA), write(sendDir, "candidate.json", pairB)
+			operatorCA := write(sendDir, "public-site-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.der}))
 			capem := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: trans.der})
 			siteBind, receiverBind := handoffReserve(t), handoffReserve(t)
 			siteOrigin, endpoint := handoffOrigin(t, siteBind), handoffOrigin(t, receiverBind)
@@ -289,6 +290,9 @@ func TestExactHappyTLSHandoff(t *testing.T) {
 			run := func(args ...string) (string, error) {
 				out, e := exec.CommandContext(ctx, bin, args...).CombinedOutput()
 				return strings.TrimSpace(string(out)), e
+			}
+			publicConfirm := func(expected string) (string, error) {
+				return run("tls-confirm", "--origin="+siteOrigin, "--trust-ca="+operatorCA, "--expect-leaf-sha256="+expected)
 			}
 			site := func() handoffProc {
 				return startHandoffProc(t, ctx, bin, "--data="+siteDir, "--listen="+siteBind, "--management-origin="+siteOrigin,
@@ -413,6 +417,12 @@ func TestExactHappyTLSHandoff(t *testing.T) {
 				if out, err := run("tls-handoff", "send", "--profile="+senderCfg, "--candidate="+candidate, "--confirm"); err == nil || !strings.Contains(out, "tls_handoff_replay_or_stale") || connections.Load() != before {
 					t.Fatal("spent attempt reached transport", out, err, before, connections.Load())
 				}
+				if out, err := publicConfirm(a); err != nil || out != "live-leaf-confirmed "+a {
+					t.Fatal("public operator check lost the still-active original leaf", out, err)
+				}
+				if out, err := publicConfirm(b); err == nil || !strings.Contains(out, "tls_confirm_leaf_mismatch") {
+					t.Fatal("operator confirmed an unactivated candidate as live", out, err)
+				}
 				if disk, err := os.ReadFile(siteInput); err != nil || string(disk) != string(pairA) {
 					t.Fatal("old pair not preserved", err)
 				}
@@ -420,7 +430,7 @@ func TestExactHappyTLSHandoff(t *testing.T) {
 				if out, err := run("tls-handoff", "status", "--profile="+senderCfg); err != nil || out != "unconfirmed "+b {
 					t.Fatal("lost receiver must not erase known unresolved state", out, err)
 				}
-				t.Log("sender killed after durable intent; restarted receiver still serves old leaf, sender remains unresolved and retry never dials")
+				t.Log("sender killed after durable intent; restarted receiver still serves old leaf, sender remains unresolved and retry never dials; an operator using public CA verified only the original leaf")
 				return
 			}
 			out, e := run("tls-handoff", "send", "--profile="+senderCfg, "--candidate="+candidate, "--confirm")
@@ -452,6 +462,25 @@ func TestExactHappyTLSHandoff(t *testing.T) {
 			})
 			if out, e := run("tls-handoff", "status", "--profile="+senderCfg); e != nil || out != "live-confirmed "+b {
 				t.Fatal("fresh receipt after receiver restart", out, e)
+			}
+			// The operator can reconcile from a separate public root and the
+			// intended digest without using the receiver's key input, even
+			// after the dispatcher lost its acknowledgement and both processes restarted.
+			receiverReceipt := filepath.Join(recGuard, "certificate-handoff.json")
+			record, err := os.ReadFile(receiverReceipt)
+			if err != nil {
+				t.Fatal("receiver did not retain its durable receipt", err)
+			}
+			if out, err := publicConfirm(b); err != nil || out != "live-leaf-confirmed "+b {
+				t.Fatal("operator cannot independently confirm installed leaf", out, err)
+			}
+			if out, err := publicConfirm(a); err == nil || !strings.Contains(out, "tls_confirm_leaf_mismatch") {
+				t.Fatal("operator public-only confirmation did not reject predecessor", out, err)
+			}
+			recordAfter, err := os.ReadFile(receiverReceipt)
+			diskAfter, diskErr := os.ReadFile(siteInput)
+			if err != nil || diskErr != nil || string(recordAfter) != string(record) || string(diskAfter) != string(pairB) {
+				t.Fatal("public-only operator check changed receiver receipt or active input", err, diskErr)
 			}
 			if mode == "lost-ack" && connections.Load() != 3 {
 				t.Fatal("receiver status re-sent or retried", connections.Load())
@@ -530,7 +559,7 @@ func TestExactHappyTLSHandoff(t *testing.T) {
 			}
 			target.stop()
 			active.stop()
-			t.Log("actual Happy CLI staged a verified pair; restart and read-only fresh TLS confirmed it; stale predecessor refused")
+			t.Log("actual Happy CLI staged a verified pair; restart and public-CA-only fresh TLS confirmed it without changing the receipt or input; stale predecessor refused")
 		})
 	}
 }
