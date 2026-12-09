@@ -22,7 +22,7 @@ const source = {
 };
 function setup(options: any = {}) {
   const state: any = {
-    sessionStamp: "c".repeat(64),
+    sessionStamp: options.session ?? "c".repeat(64),
     ownerStamp: "d".repeat(64),
     identityVersion: options.identity ?? 3,
     version: 7,
@@ -803,6 +803,100 @@ test("mounted DLNA publishes approved grouped audio/video and reflects manual st
     assert.ok(visible(dlnaMessages.en.runtime_stopped));
     assert.ok(!visible(dlnaMessages.en.runtime_listening));
     assert.ok(!visible("http://" + x.review().config.HTTPListen));
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("fresh DLNA session shows approved grouped media without reopening it on restart", async () => {
+  const video = {
+    ...source,
+    id: "f-" + "7".repeat(32),
+    name: "owned-restart.mp4",
+    sha256: "9".repeat(64),
+    bytes: 2048,
+  };
+  const items = [source, video];
+  const original = setup({ items });
+  let reviewed;
+  try {
+    await flush();
+    await set(original.host.id("dlna-name"), "media");
+    await click(original.host.id("dlna-select-" + source.id));
+    await click(original.host.id("dlna-select-" + video.id));
+    original.host.id("dlna-group-media").props["onUpdate:modelValue"](true);
+    await original.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    reviewed = structuredClone(original.review());
+  } finally {
+    original.view.app.unmount();
+  }
+  const x = setup({ items, session: "8".repeat(64) });
+  const text = () =>
+    x.host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  const dispatched = () => x.calls.filter((c) => c.path === "dlna/execute");
+  try {
+    x.setModule({
+      version: 1,
+      services: [
+        {
+          name: reviewed.name,
+          revision: 1,
+          enabled: true,
+          runtime: "restart_locked",
+          digest: "4".repeat(64),
+          config: reviewed.config,
+          selections: reviewed.selections,
+        },
+      ],
+    });
+    await flush();
+    await click(x.host.id("dlna-refresh"));
+    const saved = x.host.id("dlna-saved-sources-media");
+    const labels = x.host
+      .nodes()
+      .filter((n) => saved.contains(n))
+      .map((n) => n.text ?? "")
+      .join(" ");
+    assert.match(labels, /owned\.wav.*audio\/wav/);
+    assert.match(labels, /owned-restart\.mp4.*video\/mp4/);
+    assert.ok(text().includes(dlnaMessages.en.runtime_restart_locked));
+    assert.ok(!text().includes("http://" + reviewed.config.HTTPListen));
+    assert.ok(x.host.id("dlna-restart-help-media"));
+    assert.match(text(), /Load the saved configuration.*review sharing again/);
+    assert.equal(x.calls.filter((c) => c.path.endsWith("preview")).length, 0);
+    assert.equal(dispatched().length, 0);
+
+    const load = x.host.id("dlna-load-media");
+    assert.equal(load.props["aria-describedby"], "dlna-restart-help-media");
+    await click(load);
+    await flush();
+    assert.equal(x.calls.filter((c) => c.path.endsWith("preview")).length, 0);
+    assert.equal(dispatched().length, 0);
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.ok(x.host.id("dlna-review"));
+    assert.deepEqual(x.review().selections, reviewed.selections);
+    assert.equal(x.review().config.GroupByMediaType, true);
+    assert.equal(dispatched().length, 0);
+    const approve = x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(approve);
+    await click(approve);
+    await flush();
+    assert.equal(dispatched().length, 1);
+    assert.equal(dispatched()[0].body.confirm, true);
+    assert.ok(text().includes(dlnaMessages.en.runtime_listening));
+    assert.ok(text().includes("http://" + reviewed.config.HTTPListen));
+    assert.ok(
+      !x.host.nodes().some((n) => n.props.id === "dlna-restart-help-media"),
+    );
   } finally {
     x.view.app.unmount();
   }

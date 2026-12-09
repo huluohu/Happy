@@ -1353,6 +1353,11 @@ onUnmounted(() => {
                 <div class="actions">
                   <button
                     :id="'dlna-load-' + service.name"
+                    :aria-describedby="
+                      service.runtime === 'restart_locked'
+                        ? 'dlna-restart-help-' + service.name
+                        : undefined
+                    "
                     :disabled="
                       held ||
                       !!plan ||
@@ -1371,6 +1376,13 @@ onUnmounted(() => {
                     {{ t("stop") }}
                   </button>
                 </div>
+                <p
+                  v-if="service.runtime === 'restart_locked'"
+                  :id="'dlna-restart-help-' + service.name"
+                  class="caption"
+                >
+                  {{ t("restartHelp") }}
+                </p>
                 <details
                   :id="'dlna-saved-sources-' + service.name"
                   class="service-published"

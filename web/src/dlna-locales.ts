@@ -109,6 +109,8 @@ const en = {
   discardPrompt:
     "Replace the current unsent media draft? This does not discard an unresolved receipt.",
   runtime_stopped: "Stopped",
+  restartHelp:
+    "Load the saved configuration, check its approved files, and review sharing again. Nothing starts until you confirm.",
   runtime_restart_locked: "Restart locked: fresh exact approval required",
   runtime_listening: "Listening (client playback unverified)",
   runtime_starting: "Starting",
@@ -225,6 +227,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     replaceDraft: "替换草稿",
     discardPrompt: "替换当前未提交的媒体草稿？不会丢弃未决回执。",
     runtime_stopped: "已停止",
+    restartHelp:
+      "载入保存的配置，核对已批准的文件，再次审阅共享。确认前不会启动。",
     runtime_restart_locked: "重启后锁定，须重新精确批准",
     runtime_listening: "正在监听（客户端播放未验证）",
     runtime_starting: "正在启动",
@@ -337,6 +341,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     replaceDraft: "取代草稿",
     discardPrompt: "取代目前未提交的媒體草稿？不會捨棄未決回條。",
     runtime_stopped: "已停止",
+    restartHelp:
+      "載入已儲存的設定，核對已核准的檔案，再次審閱共用。確認前不會啟動。",
     runtime_restart_locked: "重啟後鎖定，須重新精確核准",
     runtime_listening: "正在監聽（用戶端播放未驗證）",
     runtime_starting: "正在啟動",
@@ -443,6 +449,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     replaceDraft: "易草稿",
     discardPrompt: "欲易此未投草稿乎？未決回執不棄。",
     runtime_stopped: "已停",
+    restartHelp: "載其舊置，覆核已許之檔，復審共用；未確認則不啟。",
     runtime_restart_locked: "重啟已鎖，須重審精確許可",
     runtime_listening: "正監聽（客端播放未驗）",
     runtime_starting: "正啟",
@@ -565,6 +572,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     discardPrompt:
       "Remplacer ce brouillon non soumis ? Un reçu non résolu reste conservé.",
     runtime_stopped: "Arrêté",
+    restartHelp:
+      "Chargez la configuration enregistrée, vérifiez les fichiers approuvés, puis réexaminez le partage. Rien ne démarre sans confirmation.",
     runtime_restart_locked:
       "Verrouillé après redémarrage : nouvelle approbation exacte requise",
     runtime_listening: "À l’écoute (lecture client non vérifiée)",
@@ -688,6 +697,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     discardPrompt:
       "Ĉu anstataŭigi la nunan nesenditan malneton? Nesolvita kvitanco ne estos forĵetita.",
     runtime_stopped: "Haltigita",
+    restartHelp:
+      "Ŝargu la konservitan agordon, kontrolu la aprobitajn dosierojn kaj reviziu la kunhavigon denove. Nenio startas antaŭ via konfirmo.",
     runtime_restart_locked: "Restartige ŝlosita: nova preciza aprobo necesas",
     runtime_listening: "Aŭskultante (klienta reprodukto nekontrolita)",
     runtime_starting: "Startante",
