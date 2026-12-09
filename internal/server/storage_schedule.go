@@ -669,12 +669,17 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 	if len(files) == 0 {
 		return out, nil
 	}
-	if j.provider == cloudstorage.Official115Provider {
+	if j.provider == "baidu" || j.provider == cloudstorage.Official115Provider {
+		// Scoped offset pages are not a snapshot. Individual file checks
+		// cannot prove the candidate still belongs to the reviewed roster.
 		confirmed, e := readSource.List(guarded)
 		if e != nil {
 			return out, e
 		}
 		if !slices.Equal(rows, confirmed) {
+			if j.provider == "baidu" {
+				return out, cloudstorage.ErrBaiduRosterChanged
+			}
 			return out, cloudstorage.ErrIncomplete
 		}
 	}

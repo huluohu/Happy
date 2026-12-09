@@ -152,7 +152,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	baiduRosterDrift := os.Getenv("HAPPY_TEST_BAIDU_ROSTER_DRIFT") == "1"
 	var baiduDriftListings atomic.Int32
 	var scheduleNext atomic.Int32
-	var scheduleContent atomic.Int32
+	var scheduleContent, scheduleDriftContent atomic.Int32
+	baiduInboundRosterDrift := os.Getenv("HAPPY_TEST_BAIDU_INBOUND_ROSTER_DRIFT") == "1"
 	var baiduScheduleTarget string
 	var baiduWrites atomic.Int32
 	var baiduUnknown, baiduIncompletePart atomic.Bool
@@ -747,7 +748,11 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					}
 					switch q.Get("start") {
 					case "0":
-						rows := []string{entry, fmt.Sprintf(`{"fs_id":71,"path":"/approved/scheduled-new.txt","server_filename":"scheduled-new.txt","isdir":0,"size":%d}`, len(bExtra))}
+						candidate := fmt.Sprintf(`{"fs_id":71,"path":"/approved/scheduled-new.txt","server_filename":"scheduled-new.txt","isdir":0,"size":%d}`, len(bExtra))
+						if mode == 4 && scheduleDriftContent.Load() != 0 {
+							candidate = `{"fs_id":200,"path":"/approved/changed","server_filename":"changed","isdir":1}`
+						}
+						rows := []string{entry, candidate}
 						for i := range 198 {
 							rows = append(rows, fmt.Sprintf(`{"fs_id":%d,"path":"/approved/test-dir-%d","server_filename":"test-dir-%d","isdir":1}`, 300+i, i, i))
 						}
@@ -810,7 +815,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":74,"path":"/approved/%s","filename":%q,"isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/preset-new"}]}`, presetFile, presetFile, len(presetBytes), md5.Sum([]byte(presetBytes)))
 					return
 				}
-				if baiduSchedule && q.Get("fsids") == "[71]" && scheduleMode.Load() == 2 && isBaiduToken(q.Get("access_token")) {
+				if baiduSchedule && q.Get("fsids") == "[71]" && (scheduleMode.Load() == 2 || scheduleMode.Load() == 4) && isBaiduToken(q.Get("access_token")) {
 					fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":71,"path":"/approved/scheduled-new.txt","filename":"scheduled-new.txt","isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/scheduled"}]}`, len(bExtra), md5.Sum([]byte(bExtra)))
 					return
 				}
@@ -1144,7 +1149,11 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					w.WriteHeader(403)
 					return
 				}
-				scheduleContent.Add(1)
+				if scheduleMode.Load() == 4 {
+					scheduleDriftContent.Add(1)
+				} else {
+					scheduleContent.Add(1)
+				}
 				io.WriteString(w, bExtra)
 				return
 			}
@@ -1666,8 +1675,33 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			if calls.Load() != before || scheduleContent.Load() != 0 || scheduleNext.Load() != 1 || directoryExchanges.Load() != 2 {
 				t.Fatal("failed second page downloaded/retained/retried old grant")
 			}
-			scheduleMode.Store(2)
 			proof(3)
+			if baiduInboundRosterDrift {
+				scheduleMode.Store(4)
+				startSchedule()
+				state := func() string {
+					current, _ := js(`document.querySelector("[data-schedule-receipt]")?.dataset.state ?? ""`).(string)
+					return current
+				}
+				wait("Baidu inbound roster outcome", func() bool {
+					current := state()
+					return current == "check-remote-roster" || current == "complete"
+				})
+				if got := state(); got != "check-remote-roster" {
+					t.Fatalf("timed import trusted a changed remote roster: state=%q, local=%v", got, snapshot())
+				}
+				if js(`document.querySelector("[data-schedule-receipt]")?.textContent.includes("本轮未复制文件")`) != true {
+					t.Fatal("operator outcome did not say that no files were copied")
+				}
+				expected(snapshot(), map[string]string{"baidu.txt": "synthetic existing namesake"})
+				before := calls.Load()
+				time.Sleep(2700 * time.Millisecond)
+				if scheduleDriftContent.Load() != 1 || calls.Load() != before {
+					t.Fatal("changed inbound roster replayed or never read the original exact body")
+				}
+				t.Log("Baidu timed inbound: exact body withheld after candidate left approved roster; no local import or automatic retry")
+			}
+			scheduleMode.Store(2)
 			startSchedule()
 			waitStatus("complete", 1)
 			expected(snapshot(), map[string]string{"baidu.txt": "synthetic existing namesake", "scheduled-new.txt": bExtra})

@@ -115,12 +115,12 @@ translations.en.push("Schedule uploads to Baidu Netdisk","Upload direct files fr
 translations.fr.push("Planifier les téléversements vers Baidu","Téléverse les fichiers directs du dossier local choisi : 4 fichiers et 16 Mio par passage. N’ajoute que les fichiers manquants ; aucun écrasement ni suppression. Vérifie maintenant, puis à 5 minutes d’intervalle minimum pendant 30 minutes au plus. Arrêt à la déconnexion ou au redémarrage.","Confirmer les téléversements planifiés","Arrêter les téléversements planifiés","Arrêté. Résultat incertain ou déjà enregistré ; aucun réessai.");
 translations.eo.push("Plani alŝutojn al Baidu Netdisk","Alŝutu rektajn dosierojn el la elektita loka dosierujo. Ĝis 4 dosieroj kaj 16 MiB en rondo. Aldonu nur mankantajn dosierojn; neniu anstataŭigo aŭ forigo. Kontrolas nun, poste je intervaloj de almenaŭ 5 minutoj, ĝis 30 minutoj. Haltas ĉe malkonekto aŭ restartigo.","Konfirmi planitajn alŝutojn","Haltigi planitajn alŝutojn","Haltigita. Rezulto necerta aŭ jam registrita; ne reprovos.");
 keys.push("baiduSchedule-check-remote-roster");
-translations["zh-Hans"].push("百度目录在核对时发生变化，本轮未上传。目录稳定后可重新启动。");
-translations["zh-Hant"].push("百度資料夾在核對時發生變化，本輪未上傳。資料夾穩定後可重新啟動。");
-translations["lzh-Hant"].push("勘時百度之目有變，此輪未傳；俟其定而更啟。");
-translations.en.push("The Baidu folder changed during the check. Nothing was uploaded. Restart when it is stable.");
-translations.fr.push("Le dossier Baidu a changé pendant la vérification. Aucun téléversement. Relancez quand il sera stable.");
-translations.eo.push("La dosierujo de Baidu ŝanĝiĝis dum kontrolo. Nenio alŝutiĝis. Rekomencu kiam ĝi estas stabila.");
+translations["zh-Hans"].push("百度目录在核对时发生变化，本轮未复制文件。目录稳定后可重新启动。");
+translations["zh-Hant"].push("百度資料夾在核對時發生變化，本輪未複製檔案。資料夾穩定後可重新啟動。");
+translations["lzh-Hant"].push("勘時百度之目有變，此輪未複檔；俟其定而更啟。");
+translations.en.push("The Baidu folder changed during the check. No files were copied. Restart when it is stable.");
+translations.fr.push("Le dossier Baidu a changé pendant la vérification. Aucun fichier copié. Relancez quand il sera stable.");
+translations.eo.push("La dosierujo de Baidu ŝanĝiĝis dum kontrolo. Neniu dosiero estis kopiita. Rekomencu kiam ĝi estas stabila.");
 keys.push("baiduPair","baiduPairBoundary","baiduPairPreview","baiduPairConfirm","baiduPairStopped","baiduPairComplete","baiduPair-upload","baiduPair-import","baiduPair-planned","baiduPair-verified","baiduPair-kept","baiduPair-not-started","baiduPair-unknown","baiduPairCheck","baiduPairReopen");
 translations["zh-Hans"].push(...["百度网盘双向补齐", "仅对比这一层。只补缺失，不覆盖、不删除。某一侧删过、另一侧仍存在的文件可能补回。每轮最多上传 4 个文件、合计 16 MiB，导入 8 个、合计 32 MiB。", "预览双向补齐", "确认执行这次补齐", "已停止；已核对的结果仍有效。结果不明的文件请先核对，不要重传。", "本轮完成", "上传至百度", "导入 Happy", "待确认", "已写入并核对", "同名保留", "未执行", "结果不明", "没有收到回执，或预览已失效。请先核对两边的目录，再重新预览。", "重新查看目录"]);
 translations["zh-Hant"].push(...["百度網盤雙向補齊", "僅比對這一層。只補缺少的檔案，不覆蓋、不刪除。一側刪除但另一側仍有的檔案可能補回。每輪最多上傳 4 檔共 16 MiB，匯入 8 檔共 32 MiB。", "預覽雙向補齊", "確認執行本次補齊", "已停止；已驗證的結果仍有效。結果不明的檔案請先核對，不要重傳。", "本輪完成", "上傳至百度", "匯入 Happy", "待確認", "已寫入並驗證", "保留同名", "未執行", "結果不明", "未收到回執，或預覽已失效。請先檢查兩邊的資料夾，再重新預覽。", "重新查看資料夾"]);
