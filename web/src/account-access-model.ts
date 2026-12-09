@@ -210,3 +210,37 @@ export function parseScopePlan(
   if (JSON.stringify(actualBefore) !== JSON.stringify(before)) throw fail();
   return { ...parsed, operation: "identity.scope", before: actualBefore };
 }
+
+export interface AccessEditReceipt {
+  id: string;
+  status: "succeeded" | "failed";
+}
+
+// Direct replies and the authorized recent-job projection carry the same
+// operation, digest and version. The projection pseudonymizes the actor.
+export function accessEditReceipt(
+  plan: AccessPlan | ScopePlan,
+  jobs: unknown[],
+): AccessEditReceipt | null {
+  const matching = jobs.filter(
+    (v) =>
+      !!v &&
+      typeof v === "object" &&
+      (v as { planId?: unknown }).planId === plan.id,
+  );
+  if (matching.length !== 1) return null;
+  const job = matching[0] as {
+    id?: unknown;
+    status?: unknown;
+    operation?: unknown;
+    version?: unknown;
+    digest?: unknown;
+  };
+  return hex(job.id, 48) &&
+    job.operation === plan.operation &&
+    job.version === plan.version &&
+    job.digest === plan.digest &&
+    (job.status === "succeeded" || job.status === "failed")
+    ? { id: job.id, status: job.status }
+    : null;
+}

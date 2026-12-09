@@ -2,13 +2,11 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { api, APIError, type State } from "./api";
 import { ReadEpoch } from "./request-gate";
-import {
-  ProfileGate,
-  profileOutcome,
-  type ProfileAccount,
-} from "./profile-model";
+import { ProfileGate, type ProfileAccount } from "./profile-model";
 import {
   scopePayload,
+  accessEditReceipt,
+  type AccessEditReceipt,
   parseScopePlan,
   type ScopePlan,
   accessPayload,
@@ -21,7 +19,6 @@ import ApprovalReview from "./ApprovalReview.vue";
 import AccountCredentialView from "./AccountCredentialView.vue";
 import { messages, type MessageKey } from "./locales";
 import type { Locale } from "./preferences";
-import { resolveOutcome } from "./outcome";
 const props = defineProps<{
   locale: Locale;
   state: State;
@@ -45,6 +42,7 @@ const data = ref<AccountsState | null>(null),
   reading = ref(false),
   error = ref(""),
   notice = ref(""),
+  auditReceipt = ref(""),
   plan = ref<AccessPlan | ScopePlan | null>(null),
   uncertain = ref("");
 const editMode = ref<"access" | "scope" | "create" | "password">("access");
@@ -85,6 +83,7 @@ const current = computed(() =>
 const readGate = new ReadEpoch(),
   previewGate = new ProfileGate();
 let alive = true,
+  submitted = false,
   key = "",
   focusEpoch = 0;
 const draftKey = () =>
@@ -128,7 +127,7 @@ function report(e: unknown) {
 }
 function invalidate() {
   previewGate.invalidate();
-  if (!uncertain.value) plan.value = null;
+  if (!uncertain.value && !submitted) plan.value = null;
 }
 function focusChanged(e: FocusEvent) {
   if (e.target !== document.body) focusEpoch++;
@@ -168,7 +167,7 @@ function choose(a: ProfileAccount) {
   serviceNames.value = [...a.serviceNames];
   password.value = "";
   showPassword.value = false;
-  error.value = notice.value = "";
+  error.value = notice.value = auditReceipt.value = "";
   invalidate();
 }
 async function read() {
@@ -194,7 +193,7 @@ async function refresh() {
 }
 async function preview() {
   if (held.value || !current.value) return;
-  error.value = notice.value = "";
+  error.value = notice.value = auditReceipt.value = "";
   let payload:
     | ReturnType<typeof accessPayload>
     | ReturnType<typeof scopePayload>;
@@ -291,62 +290,78 @@ async function preview() {
     }
   }
 }
+async function settleAccessEdit(
+  approval: AccessPlan | ScopePlan,
+  receipt: AccessEditReceipt,
+) {
+  uncertain.value = "";
+  plan.value = null;
+  error.value = "";
+  notice.value = receipt.status;
+  auditReceipt.value = receipt.id;
+  emit("receipt", "");
+  if (receipt.status === "succeeded" && approval.after.id === approval.actor) {
+    emit("unauthorized");
+    return true;
+  }
+  await read();
+  const a = data.value?.accounts.find((a) => a.id === selected.value);
+  if (
+    alive &&
+    a &&
+    data.value?.identityVersion === props.state.identityVersion
+  ) {
+    role.value = a.role;
+    disabled.value = a.disabled;
+    scoped.value = a.scoped;
+    serviceNames.value = [...a.serviceNames];
+  }
+  return false;
+}
+function holdUnknown(approval: AccessPlan | ScopePlan, code: string) {
+  // The matching job may already be present before the execute reply fails.
+  const receipt = accessEditReceipt(approval, props.state.jobs);
+  if (receipt) return settleAccessEdit(approval, receipt);
+  uncertain.value = approval.id;
+  error.value = code;
+  return Promise.resolve(false);
+}
 async function execute() {
   if (held.value || !plan.value) return;
   const approval = plan.value,
     lease = focusLease();
   let completed = false;
   busy.value = true;
+  submitted = true;
   error.value = "";
   emit("receipt", approval.id);
   try {
     const job = await api<unknown>(
       `account/${approval.operation === "identity.scope" ? "scope" : "access"}-execute`,
-      {
-        planId: approval.id,
-        key,
-        confirm: true,
-      },
+      { planId: approval.id, key, confirm: true },
     );
     if (!alive) return;
-    const outcome = profileOutcome(approval.id, job);
-    if (outcome === "unknown") {
-      uncertain.value = approval.id;
-      error.value = "outcome_unknown";
-    } else {
-      notice.value = outcome;
-      plan.value = null;
-      emit("receipt", "");
+    const receipt = accessEditReceipt(approval, [job]);
+    if (receipt) {
       completed = true;
-      if (outcome === "succeeded" && approval.after.id === approval.actor) {
-        emit("unauthorized");
-        return;
-      }
-      await read();
-      const a = data.value?.accounts.find((a) => a.id === selected.value);
-      if (a) {
-        role.value = a.role;
-        disabled.value = a.disabled;
-        scoped.value = a.scoped;
-        serviceNames.value = [...a.serviceNames];
-      }
-    }
+      if (await settleAccessEdit(approval, receipt)) return;
+    } else if (await holdUnknown(approval, "outcome_unknown")) return;
     emit("refresh");
   } catch (e) {
     if (!alive) return;
-    if (e instanceof APIError && e.code === "unauthorized") emit("receipt", "");
     report(e);
     if (
       error.value === "connection_unknown" ||
       error.value === "outcome_unknown"
-    )
-      uncertain.value = approval.id;
-    else {
+    ) {
+      if (await holdUnknown(approval, error.value)) return;
+    } else {
       plan.value = null;
       emit("receipt", "");
     }
     emit("refresh");
   } finally {
+    submitted = false;
     if (alive) {
       busy.value = false;
       if (completed) await restoreFocus(lease, "access-heading");
@@ -420,16 +435,10 @@ watch(
 watch(
   () => props.state.jobs,
   () => {
-    if (!uncertain.value) return;
-    const result = resolveOutcome(uncertain.value, props.state.jobs);
-    if (result !== "unknown") {
-      uncertain.value = "";
-      plan.value = null;
-      notice.value = result;
-      error.value = "";
-      emit("receipt", "");
-      void read();
-    }
+    if (!plan.value || !uncertain.value || !props.state.canManageAccounts)
+      return;
+    const receipt = accessEditReceipt(plan.value, props.state.jobs);
+    if (receipt) void settleAccessEdit(plan.value, receipt);
   },
 );
 onMounted(() => {
@@ -482,6 +491,10 @@ onUnmounted(() => {
               ? t(notice in messages.en ? (notice as MessageKey) : "unknown")
               : ""
         }}
+      </p>
+      <p v-if="auditReceipt" class="caption technical-wrap">
+        {{ t("jobId") }}:
+        <code id="access-audit-receipt">{{ auditReceipt }}</code>
       </p>
       <button :disabled="busy || reading" @click="refresh">
         {{ t("refresh") }}
@@ -653,7 +666,7 @@ onUnmounted(() => {
       @unauthorized="emit('unauthorized')"
     />
     <ApprovalReview
-      v-if="plan"
+      v-if="plan && state.canManageAccounts"
       :locale="locale"
       :busy="held"
       :uncertain="!!uncertain"
@@ -731,7 +744,11 @@ onUnmounted(() => {
         </div></template
       >
       <template #recovery
-        ><p>{{ t("profileRecovery") }}</p></template
+        ><p>{{ t("profileRecovery") }}</p>
+        <p v-if="uncertain" class="caption technical-wrap">
+          {{ t("review") }}:
+          <code id="access-original-plan">{{ plan.id }}</code>
+        </p></template
       >
     </ApprovalReview>
   </div>
