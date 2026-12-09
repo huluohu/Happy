@@ -7,10 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-const [fixture, chromium] = process.argv.slice(2);
+const [fixture, chromium, mode] = process.argv.slice(2);
+const viewerMode = mode === "--viewer-switch";
+assert.ok(mode === undefined || viewerMode, "unrecognized test mode");
 assert.ok(
   fixture && chromium,
-  "usage: node <script> <layout-browser-fixture> <chromium>",
+  "usage: node <script> <layout-browser-fixture> <chromium> [--viewer-switch]",
 );
 const root = await mkdtemp(
   join(tmpdir(), "happy-m02-acceptance-assistant-idle-"),
@@ -20,7 +22,7 @@ await writeFile(join(root, ".happy-test-only"), "happy-m02-synthetic-v1\n", {
   mode: 0o600,
 });
 const origin = "http://127.0.0.1:16679";
-const name = "owned-idle",
+const name = viewerMode ? "alpha" : "owned-idle",
   other = "beta",
   targetIdle = 123;
 const jobId = /^[a-f0-9]{48}$/;
@@ -203,14 +205,14 @@ try {
         : data.body,
     );
   };
-  const signIn = async () => {
+  const signIn = async (role = "owner") => {
     await cdp("Page.navigate", { url: origin + "/" });
     await wait(
       () => js("!!document.querySelector('#login-username')"),
       "fixture login did not appear",
     );
-    await fill("#login-username", "fixture-owner");
-    await fill("#login-password", "synthetic browser owner fixture");
+    await fill("#login-username", "fixture-" + role);
+    await fill("#login-password", "synthetic browser " + role + " fixture");
     await click("form:has(#login-username) button.primary");
     await wait(
       () => js("!!document.querySelector('.console-connection.connected')"),
@@ -264,20 +266,124 @@ try {
   const originalIdle = baseline.tcpIdleSeconds || 60;
   assert.notEqual(targetIdle, originalIdle);
 
-  await wait(
-    () =>
-      js(`(()=>{
-    const e=document.querySelector("button.orb");
-    if(!e?.getClientRects().length)return false;
-    if(e.getAttribute("aria-expanded")==="true")return true;
-    e.click();
-    return false;
-  })()`),
-    "operator orb did not open",
-  );
-  await fill("#query", `Set TCP idle timeout ${name} ${targetIdle}`);
-  await click("form:has(#query) button.primary");
-  const forwardReview = await result("/api/preview", 0);
+  const openOrb = () =>
+    wait(
+      () =>
+        js(`(()=>{
+      const e=document.querySelector("button.orb");
+      if(!e?.getClientRects().length)return false;
+      if(e.getAttribute("aria-expanded")==="true")return true;
+      e.click();
+      return false;
+    })()`),
+      "operator orb did not open",
+    );
+  const ask = async (message) => {
+    await fill("#query", message);
+    await click("form:has(#query) button.primary");
+  };
+  const noAuthority = () =>
+    js(
+      `!document.querySelector("#assistant-service-review,#assistant-service-reverse,#assistant-service-audit")`,
+    );
+  async function signOut() {
+    await click("#account-trigger");
+    await wait(
+      () =>
+        js(`(()=>{
+        const button=[...document.querySelectorAll("#account-popover button[role=menuitem]")]
+          .find((b)=>b.textContent.trim()==="Sign out");
+        if(!button||button.disabled)return false;
+        button.click();
+        return true;
+      })()`),
+      "account menu did not allow explicit sign out",
+    );
+    await wait(
+      () => js("!!document.querySelector('#login-username')"),
+      "account did not sign out",
+    );
+  }
+  async function checkViewerThenReturn(expectedIdle, ownerSession) {
+    await signOut();
+    const scoped = await signIn("reader");
+    assert.notEqual(scoped.sessionStamp, ownerSession);
+    assert.equal(scoped.canWrite, false);
+    assert.deepEqual(scoped.services.map((s) => s.name).sort(), [
+      "alpha",
+      "beta",
+    ]);
+    assert.equal(
+      scoped.services.find((s) => s.name === name).tcpIdleSeconds,
+      expectedIdle,
+    );
+    const writes = calls.filter((r) =>
+      ["/api/preview", "/api/execute"].includes(r.path),
+    ).length;
+    await openOrb();
+    assert.equal(await noAuthority(), true, "viewer inherited owner authority");
+    await ask(`Show service status ${name}`);
+    await wait(
+      () =>
+        js(
+          `document.querySelector("#assistant-service-status-result")?.textContent.includes(${JSON.stringify(name)})`,
+        ),
+      "scoped viewer could not read its allowed service status",
+    );
+    await ask(`Set TCP idle timeout ${name} 88`);
+    await wait(
+      () =>
+        js(
+          `document.querySelector("#assistant-panel")?.innerText.includes("No available service operation in the current authorized context.")`,
+        ),
+      "scoped viewer's mutation command was not declined",
+    );
+    assert.equal(
+      await noAuthority(),
+      true,
+      "viewer obtained owner review or inverse",
+    );
+    assert.equal(
+      calls.filter((r) => ["/api/preview", "/api/execute"].includes(r.path))
+        .length,
+      writes,
+    );
+    await signOut();
+    const next = await signIn();
+    assert.notEqual(next.sessionStamp, ownerSession);
+    assert.notEqual(next.sessionStamp, scoped.sessionStamp);
+    assert.equal(next.canWrite, true);
+    assert.equal(
+      next.services.find((s) => s.name === name).tcpIdleSeconds,
+      expectedIdle,
+    );
+    await openOrb();
+    assert.equal(
+      await noAuthority(),
+      true,
+      "returning owner revived old authority",
+    );
+    return next;
+  }
+
+  await openOrb();
+  await ask(`Set TCP idle timeout ${name} ${targetIdle}`);
+  const firstReview = await result("/api/preview", 0);
+  let ownerSession = initial.sessionStamp;
+  if (viewerMode) {
+    await wait(
+      () => js('!!document.querySelector("#assistant-service-review")'),
+      "owner review did not appear before the switch",
+    );
+    ownerSession = (await checkViewerThenReturn(originalIdle, ownerSession))
+      .sessionStamp;
+    assert.equal(calls.filter((r) => r.path === "/api/execute").length, 0);
+    await ask(`Set TCP idle timeout ${name} ${targetIdle}`);
+  }
+  const forwardReview = viewerMode
+    ? await result("/api/preview", 1)
+    : firstReview;
+  if (viewerMode) assert.notEqual(forwardReview.id, firstReview.id);
   assert.deepEqual(forwardReview.before, baseline);
   assert.deepEqual(forwardReview.after, {
     ...baseline,
@@ -330,98 +436,125 @@ try {
     1,
   );
 
-  await click("#assistant-service-reverse");
-  const backwardReview = await result("/api/preview", 1);
-  assert.notEqual(backwardReview.id, forwardReview.id);
-  assert.deepEqual(backwardReview.before, forwardReview.after);
-  assert.equal(backwardReview.after.tcpIdleSeconds || 60, originalIdle);
-  assert.deepEqual(
-    { ...backwardReview.after, tcpIdleSeconds: originalIdle },
-    { ...baseline, tcpIdleSeconds: originalIdle },
-  );
-  assert.equal(calls.filter((r) => r.path === "/api/execute").length, 1);
-  assert.equal(
-    (await snapshot()).services.find((s) => s.name === name).tcpIdleSeconds,
-    targetIdle,
-  );
-  await click(confirm);
-  const backward = await result("/api/execute", 1);
-  assert.equal(backward.status, "succeeded");
-  assert.equal(backward.planId, backwardReview.id);
-  assert.equal(backward.digest, backwardReview.digest);
-  assert.match(backward.id, jobId);
-  assert.notEqual(backward.id, forward.id);
-  await wait(
-    () =>
-      js(
-        `document.querySelector("#assistant-service-audit")?.textContent.includes(${JSON.stringify(backward.id.slice(0, 12))})`,
-      ),
-    "inverse durable result did not bind to RuiShou",
-  );
-  assert.equal(calls.filter((r) => r.path === "/api/execute").length, 2);
-  assert.ok(
-    !calls.some((r) => r.path.startsWith("/api/assistant/local/execute")),
-  );
-  await stop(fixtureProcess);
-
-  // Assert exact public job IDs and corresponding private audit records are on
-  // disk, not merely in the UI or a successful execute response.
-  const disk = JSON.parse(await readFile(join(root, "state.json"), "utf8"));
-  for (const applied of [forward, backward]) {
+  if (viewerMode) {
+    await wait(
+      () => js('!!document.querySelector("#assistant-service-reverse")'),
+      "expected owner-only inverse to exist before switching",
+    );
+    const current = await checkViewerThenReturn(targetIdle, ownerSession);
+    assert.equal(current.runtime[name], "stopped");
+    assert.deepEqual(
+      current.services.find((s) => s.name === other),
+      sibling,
+    );
     assert.equal(
-      disk.jobs.filter(
+      current.jobs.filter(
         (j) =>
-          j.id === applied.id &&
-          j.planId === applied.planId &&
-          j.digest === applied.digest &&
-          j.service === name &&
+          j.id === forward.id &&
+          j.digest === forward.digest &&
           j.status === "succeeded",
       ).length,
       1,
     );
+    assert.ok(!current.jobs.some((j) => j.planId === firstReview.id));
+    assert.equal(calls.filter((r) => r.path === "/api/execute").length, 1);
+    console.log(
+      "PASS native scoped viewer can read the allowed stopped TCP rule but cannot inherit or obtain owner review, receipt shortcut, or inverse; fresh owner must explicitly review again",
+    );
+  } else {
+    await click("#assistant-service-reverse");
+    const backwardReview = await result("/api/preview", 1);
+    assert.notEqual(backwardReview.id, forwardReview.id);
+    assert.deepEqual(backwardReview.before, forwardReview.after);
+    assert.equal(backwardReview.after.tcpIdleSeconds || 60, originalIdle);
+    assert.deepEqual(
+      { ...backwardReview.after, tcpIdleSeconds: originalIdle },
+      { ...baseline, tcpIdleSeconds: originalIdle },
+    );
+    assert.equal(calls.filter((r) => r.path === "/api/execute").length, 1);
     assert.equal(
-      disk.audit.filter(
-        (a) =>
-          a.jobId === applied.id &&
-          a.digest === applied.digest &&
-          a.status === "succeeded" &&
-          a.service === name &&
-          a.action === "tcp.configure",
-      ).length,
-      1,
+      (await snapshot()).services.find((s) => s.name === name).tcpIdleSeconds,
+      targetIdle,
+    );
+    await click(confirm);
+    const backward = await result("/api/execute", 1);
+    assert.equal(backward.status, "succeeded");
+    assert.equal(backward.planId, backwardReview.id);
+    assert.equal(backward.digest, backwardReview.digest);
+    assert.match(backward.id, jobId);
+    assert.notEqual(backward.id, forward.id);
+    await wait(
+      () =>
+        js(
+          `document.querySelector("#assistant-service-audit")?.textContent.includes(${JSON.stringify(backward.id.slice(0, 12))})`,
+        ),
+      "inverse durable result did not bind to RuiShou",
+    );
+    assert.equal(calls.filter((r) => r.path === "/api/execute").length, 2);
+    assert.ok(
+      !calls.some((r) => r.path.startsWith("/api/assistant/local/execute")),
+    );
+    await stop(fixtureProcess);
+
+    // Assert exact public job IDs and corresponding private audit records are on
+    // disk, not merely in the UI or a successful execute response.
+    const disk = JSON.parse(await readFile(join(root, "state.json"), "utf8"));
+    for (const applied of [forward, backward]) {
+      assert.equal(
+        disk.jobs.filter(
+          (j) =>
+            j.id === applied.id &&
+            j.planId === applied.planId &&
+            j.digest === applied.digest &&
+            j.service === name &&
+            j.status === "succeeded",
+        ).length,
+        1,
+      );
+      assert.equal(
+        disk.audit.filter(
+          (a) =>
+            a.jobId === applied.id &&
+            a.digest === applied.digest &&
+            a.status === "succeeded" &&
+            a.service === name &&
+            a.action === "tcp.configure",
+        ).length,
+        1,
+      );
+    }
+    await openFixture();
+    await cdp("Network.clearBrowserCookies");
+    const reopened = await signIn();
+    assert.equal(reopened.runtime[name], "stopped");
+    assert.deepEqual(
+      reopened.services.find((s) => s.name === name),
+      backwardReview.after,
+    );
+    assert.deepEqual(
+      reopened.services.find((s) => s.name === other),
+      sibling,
+    );
+    for (const applied of [forward, backward])
+      assert.equal(
+        reopened.jobs.filter(
+          (j) =>
+            j.id === applied.id &&
+            j.digest === applied.digest &&
+            j.status === "succeeded",
+        ).length,
+        1,
+      );
+    await click("button.orb");
+    assert.equal(
+      await js("!!document.querySelector('#assistant-service-reverse')"),
+      false,
+      "a new session inherited inverse authority",
+    );
+    console.log(
+      `PASS native owner-reviewed stopped ${name} ${originalIdle}→${targetIdle}→${originalIdle}: exact durable jobs and audits survive restart; sibling unchanged and no resumed undo authority`,
     );
   }
-  await openFixture();
-  await cdp("Network.clearBrowserCookies");
-  const reopened = await signIn();
-  assert.equal(reopened.runtime[name], "stopped");
-  assert.deepEqual(
-    reopened.services.find((s) => s.name === name),
-    backwardReview.after,
-  );
-  assert.deepEqual(
-    reopened.services.find((s) => s.name === other),
-    sibling,
-  );
-  for (const applied of [forward, backward])
-    assert.equal(
-      reopened.jobs.filter(
-        (j) =>
-          j.id === applied.id &&
-          j.digest === applied.digest &&
-          j.status === "succeeded",
-      ).length,
-      1,
-    );
-  await click("button.orb");
-  assert.equal(
-    await js("!!document.querySelector('#assistant-service-reverse')"),
-    false,
-    "a new session inherited inverse authority",
-  );
-  console.log(
-    `PASS native owner-reviewed stopped ${name} ${originalIdle}→${targetIdle}→${originalIdle}: exact durable jobs and audits survive restart; sibling unchanged and no resumed undo authority`,
-  );
 } catch (error) {
   console.error(log, await debug?.());
   throw error;
