@@ -236,7 +236,15 @@ func (m *pairedManagedFRPRelay) Change(c server.FRPVisitorCommand) (server.FRPVi
 		record := pair.record
 		record.Retired = fingerprints
 		record.Slots[m.slot] = true
+		// Match the managed worker's lifecycle fence before publishing any
+		// retirement. Serialize this check and the write with worker.Close.
+		m.worker.mu.Lock()
+		if m.worker.closeDone != nil || m.worker.ctx.Err() != nil {
+			m.worker.mu.Unlock()
+			return fail("frp_visitor_unavailable")
+		}
 		publicationAttempted, err := pair.persist(record)
+		m.worker.mu.Unlock()
 		if err != nil && !publicationAttempted {
 			// The prior durable grant is unchanged; neither advertise retirement
 			// nor disrupt the active relay until a write can actually be attempted.

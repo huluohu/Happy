@@ -236,3 +236,37 @@ func TestManagedFRPDefiniteRetirementFailureKeepsCurrentRelay(t *testing.T) {
 		t.Fatalf("durable retirement disappeared: state=%s", fresh.View().State)
 	}
 }
+
+func TestManagedFRPCancelledAuthorityCannotDurablyRetireRelay(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dir := t.TempDir()
+	digest := strings.Repeat("a", 64)
+	a, b, err := openManagedFRPRelayPair(ctx, dir, "/root-owned/frps", digest, 16666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.worker.Close()
+	defer b.worker.Close()
+	profile := server.FRPVisitorProfile{RelayIP: "127.0.0.1", RelayPort: 17441, Token: strings.Repeat("b", 64), VisitorSecret: strings.Repeat("c", 64)}
+	if err := a.worker.persist(profile); err != nil {
+		t.Fatal(err)
+	}
+	a.worker.profile = &profile
+	a.worker.state = "stopped"
+	before := a.View()
+	cancel()
+	got, err := a.Change(server.FRPVisitorCommand{Action: "revoke", Confirm: true, Revision: before.Revision})
+	if err == nil || err.Error() != "frp_visitor_unavailable" {
+		t.Fatalf("cancelled management context returned %v", err)
+	}
+	fresh, sibling, err := openManagedFRPRelayPair(t.Context(), dir, "/root-owned/frps", digest, 16666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.worker.Close()
+	defer sibling.worker.Close()
+	if got.State != before.State || got.Revision != before.Revision || fresh.View().State != "stopped" || fresh.View().RelayPort != profile.RelayPort {
+		t.Fatalf("unavailable operation changed the authorized relay: returned %s; reopened %s", got.State, fresh.View().State)
+	}
+}
