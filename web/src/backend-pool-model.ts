@@ -13,7 +13,7 @@ import {
 } from "./service-network-model.ts";
 import type { BackendTarget } from "./api.ts";
 import type { MessageKey } from "./locales.ts";
-import type { BackendPoolPolicy } from "./api.ts";
+import type { BackendPoolPolicy, State } from "./api.ts";
 export function copyBackendPool(
   pool?: BackendPoolPolicy,
 ): BackendPoolPolicy | undefined {
@@ -231,4 +231,35 @@ export function poolHealthMessage(code: string): MessageKey {
     unavailable: "poolUnavailable",
   };
   return keys[code] || "poolUnknown";
+}
+
+type HTTPDiagnostic = NonNullable<State["httpDiagnostics"]>[string];
+export type BackendPoolObservation = NonNullable<HTTPDiagnostic["backendPool"]>;
+
+/** Passive UI projection only. Never renew evidence or choose a new member. */
+export function projectBackendPoolObservation(
+  pool: BackendPoolObservation,
+  now: number,
+): { view: BackendPoolObservation; nextExpiry?: number } {
+  let nextExpiry: number | undefined;
+  const members = pool.members.map((member) => {
+    if (member.code !== "healthy") return member;
+    const expires = Date.parse(member.expiresAt ?? "");
+    if (!Number.isFinite(expires) || expires <= now)
+      return { ...member, code: "stale" };
+    if (nextExpiry === undefined || expires < nextExpiry) nextExpiry = expires;
+    return member;
+  });
+  const eligible = (index: number) =>
+    (pool.mode !== "primary" || index === 0) &&
+    members[index]?.code === "healthy";
+  const code =
+    pool.code === "available" && !members.some((_, index) => eligible(index))
+      ? "stale"
+      : pool.code;
+  const selected =
+    code === "available" && pool.selected && eligible(pool.selected - 1)
+      ? pool.selected
+      : undefined;
+  return { view: { ...pool, code, selected, members }, nextExpiry };
 }

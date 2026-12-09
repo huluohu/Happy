@@ -53,6 +53,7 @@ const status = (healthy: boolean): State => ({
           target,
           code: healthy ? "healthy" : "unhealthy",
           status: healthy ? 200 : 503,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
         })),
       },
     },
@@ -71,7 +72,7 @@ test("an HTTP proxy status read failure hides old pool evidence until a new scop
       return {};
     },
     undefined,
-    { expose: ["refresh"] },
+    { expose: ["refresh"], components: ["./BackendPoolStatus.vue"] },
   );
   const view = host.mount("App.vue");
   t.after(() => view.app.unmount());

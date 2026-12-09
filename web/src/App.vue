@@ -87,11 +87,8 @@ import {
   type ServiceReceipt,
 } from "./service-receipt";
 import BackendPoolForm from "./BackendPoolForm.vue";
-import {
-  backendPoolError,
-  poolModeMessage,
-  poolHealthMessage,
-} from "./backend-pool-model";
+import BackendPoolStatus from "./BackendPoolStatus.vue";
+import { backendPoolError } from "./backend-pool-model";
 import {
   computed,
   nextTick,
@@ -7981,53 +7978,14 @@ onUnmounted(() => {
                               </dd>
                             </div>
                           </dl>
-                          <section
+                          <BackendPoolStatus
                             v-if="
                               isHTTPProxy(s) &&
                               currentHTTPDiagnostics?.[s.name]?.backendPool
                             "
-                            class="surface"
-                          >
-                            <h4>{{ t("poolEnable") }}</h4>
-                            <p>
-                              {{
-                                t(
-                                  poolModeMessage(
-                                    currentHTTPDiagnostics[s.name]!.backendPool!
-                                      .mode,
-                                  ),
-                                )
-                              }}
-                              ·
-                              {{
-                                t(
-                                  poolHealthMessage(
-                                    currentHTTPDiagnostics[s.name]!.backendPool!
-                                      .code,
-                                  ),
-                                )
-                              }}
-                              · {{ t("poolMember") }}
-                              {{
-                                currentHTTPDiagnostics[s.name]!.backendPool!
-                                  .selected || "—"
-                              }}
-                            </p>
-                            <ol>
-                              <li
-                                v-for="member in currentHTTPDiagnostics[s.name]!
-                                  .backendPool!.members"
-                                :key="member.target"
-                              >
-                                <code>{{ member.target }}</code> ·
-                                {{ t(poolHealthMessage(member.code)) }} ·
-                                {{ member.status || "—"
-                                }}<template v-if="member.expiresAt">
-                                  · {{ member.expiresAt }}</template
-                                >
-                              </li>
-                            </ol>
-                          </section>
+                            :pool="currentHTTPDiagnostics[s.name]!.backendPool!"
+                            :locale="prefs.locale"
+                          />
                           <p
                             v-if="
                               currentHTTPDiagnostics?.[s.name]?.at &&
