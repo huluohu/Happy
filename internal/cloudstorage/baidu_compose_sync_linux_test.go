@@ -138,4 +138,28 @@ func TestBaiduComposeSyncRequiresOriginalPinsAndStableWriteAccount(t *testing.T)
 	if out, err := bound.UploadMissing(ctx, input, active, verifyLocal); !errors.Is(err, ErrScope) || out.Kept != 0 || out.Added != 0 || rosterCalls != 2 || checks != 2 {
 		t.Fatalf("account changed while listing but round was accepted: %+v, err=%v, roster calls=%d, identity checks=%d", out, err, rosterCalls, checks)
 	}
+
+	work := BaiduPairWork{
+		Local: "owned", Binding: "exact-local-proof", Roster: []BaiduPairLocal{{Name: "existing.txt"}},
+		Active: active, Check: verifyLocal,
+		Read: func(context.Context, BaiduPairLocal) ([]byte, error) {
+			t.Fatal("retained namesake attempted a local read")
+			return nil, ErrScope
+		},
+		Save: func(context.Context, Download) (string, error) {
+			t.Fatal("retained namesake attempted a local save")
+			return "", ErrScope
+		},
+		ValidateImport: func(string) bool { return true },
+	}
+	id, rosterCalls, checks = 1234, 0, 0
+	changeAccountOnSecondList = false
+	if out, err := bound.RunPair(ctx, work); err != nil || out.Kept != 1 || out.Imported != 0 || out.Uploaded != 0 || rosterCalls != 2 {
+		t.Fatalf("live paired namesake round = %+v, err=%v, roster calls=%d", out, err, rosterCalls)
+	}
+	id, rosterCalls, checks = 1234, 0, 0
+	changeAccountOnSecondList = true
+	if out, err := bound.RunPair(ctx, work); !errors.Is(err, ErrScope) || out.Kept != 0 || out.Imported != 0 || out.Uploaded != 0 || rosterCalls != 2 || checks != 2 {
+		t.Fatalf("paired round accepted an account changed during listing: %+v, err=%v, roster calls=%d, identity checks=%d", out, err, rosterCalls, checks)
+	}
 }
