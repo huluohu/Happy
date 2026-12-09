@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Own TLS CA, real native roles, and actual Chromium. Linux-only QA.
-Usage: script HAPPY FRPS FRPC CHROMIUM (requires OpenSSL, certutil, websocket-client).
+Usage: script HAPPY FRPS FRPC CHROMIUM [--visitor-only-status]
+Requires OpenSSL, certutil and websocket-client.
 """
 import contextlib
 import errno
@@ -134,7 +135,7 @@ def browser_targets(port):
         return None
 
 
-def run_trial():
+def run_trial(visitor_only_status=False):
     accepted = threading.Event()
     good = threading.Event()
     visits = []
@@ -157,6 +158,17 @@ def run_trial():
         with contextlib.ExitStack() as ports:
             ctl, visitor, web, debug = [ports.enter_context(base.reserve(base.CONTROL_IP if i==0 else base.HOST)).getsockname()[1] for i in range(PORT_COUNT)]
         status=root/"status";status.mkdir(mode=0o700)
+        role_status = dict.fromkeys(("relay", "connector", "visitor"), status)
+        if visitor_only_status:
+            for role in ("relay", "connector"):
+                role_status[role] = root / (role + "-status")
+                role_status[role].mkdir(mode=0o700)
+
+        def separate_role_status(role, expected):
+            try:
+                return (role_status[role] / (role + ".status")).read_text().split()[1:] == [expected]
+            except FileNotFoundError:
+                return False
         shared, wrong, token = (secrets.token_hex(32) for _ in range(3))
         for role in ("relay","connector","visitor"):
             dest = base.credentials(root, role, base.CONTROL_IP if role=="relay" else None)
@@ -190,7 +202,7 @@ def run_trial():
         def start(role):
             binary=base.FRPS if role=="relay" else base.FRPC
             options=[base.HAPPY,"frp-peer","--mode=stcp",f"--role={role}",f"--binary={binary}",f"--sha256={base.digest(binary)}",
-                f"--credentials={listener_paths[role]}",f"--control-ip={base.CONTROL_IP}",f"--control-port={ctl}",f"--status-dir={status}"]
+                f"--credentials={listener_paths[role]}",f"--control-ip={base.CONTROL_IP}",f"--control-port={ctl}",f"--status-dir={role_status[role]}"]
             if role=="connector":options+=[f"--target-port={target.server_port}"]
             if role=="visitor":options+=[f"--visitor-port={visitor}",f"--probe-sha256={hashlib.sha256(BODY).hexdigest()}"]
             return spawn(role,options)
@@ -215,7 +227,10 @@ def run_trial():
         page.js('''[...document.querySelectorAll(".navigation-destination")].find(x=>x.textContent.includes("M23")).click()''')
         page.state("visitor","unknown")
         relay,_=start("relay");connector,_=start("connector");vp,_=start("visitor")
-        page.state("relay","running");page.state("connector","running");page.state("visitor","probe-failed")
+        for role in ("relay", "connector"):
+            until(lambda: separate_role_status(role, "running"))
+            page.state(role, "unknown" if visitor_only_status else "running")
+        page.state("visitor","probe-failed")
         assert visits==[], visits
         print("PASS real Chromium: processes are distinct from an authorized visitor request; wrong key reaches no target",flush=True)
         vkey=listener_paths["visitor"]/"visitor-secret"
@@ -231,15 +246,31 @@ def run_trial():
         page.state("visitor","probe-match");assert accepted.is_set() and set(visits)=={PATH}
         valid = page.js('''(async()=>{const s=await (await fetch("/api/state")).json();const p="/api/frp-peer/status";const auth={"X-Happy-Owner":s.ownerStamp,"X-Happy-Session":s.sessionStamp};let out=[];for (const [url, options] of [[p,{headers:auth}],[p+"?x",{headers:auth}],[p,{headers:{...auth,"X-Happy-Owner":"0".repeat(64)}}],[p,{method:"POST",headers:auth}]]){const r=await fetch(url,options);out.push([r.status,r.headers.get("Cache-Control"),await r.json()]);}return out})()''')
         assert [x[0] for x in valid]==[200,400,403,405], valid
-        assert valid[0][1]=="no-store" and set(valid[0][2])=={"enabled","relay","connector","visitor"}
+        assert valid[0][1]=="no-store" and valid[0][2]=={
+            "enabled":True, "visitor":"probe-match",
+            "relay":"unknown" if visitor_only_status else "running",
+            "connector":"unknown" if visitor_only_status else "running",
+        }
+        if visitor_only_status:
+            # Positive evidence of a live visitor path does not establish
+            # that this console can monitor either independently scoped role.
+            for role in ("relay", "connector"):
+                assert separate_role_status(role, "running")
+                page.state(role,"unknown")
+            page.after("""document.querySelector('[data-testid="frp-peer-panel"]')?.textContent.includes('仅查看本机部署')""")
+            print("PASS the visitor probe matches, while separately monitored processes remain unknown in this browser",flush=True)
         print("PASS exact target bytes, HTML owner login, read-only closed JSON, forged owner stamp and mutation denied",flush=True)
         vkey.unlink()
         page.state("visitor","revoked");until(lambda:vp.poll() is not None)
-        stop(connector);page.state("connector","stopped")
+        stop(connector)
+        until(lambda: separate_role_status("connector", "stopped"))
+        page.state("connector","unknown" if visitor_only_status else "stopped")
         final_count=len(visits);time.sleep(1.2);assert len(visits)==final_count
         assert all(secret not in console.read_text() for secret in (token,shared,wrong))
-        print("PASS credential withdrawal reaches the actual console, no subsequent target requests; graceful stop visible",flush=True)
+        print("PASS credential withdrawal reaches the actual console, no subsequent target requests; connector stop respects status scope",flush=True)
 
 
 if __name__ == "__main__":
-    run_trial()
+    if len(sys.argv) not in (5, 6) or (len(sys.argv) == 6 and sys.argv[5] != "--visitor-only-status"):
+        raise SystemExit(__doc__)
+    run_trial(visitor_only_status=len(sys.argv) == 6)
