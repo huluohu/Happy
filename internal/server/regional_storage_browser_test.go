@@ -211,9 +211,12 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		t.Fatal(e)
 	}
 	s.static = staticassets.New(assets)
-	var crossSiteCallbacks atomic.Int32
+	var crossSiteCallbacks, baiduSetupRequests atomic.Int32
 	startHTTPS := newOwnedRegionalHTTPS(t, baiduLifecycle || ref115Enabled || alipanWrite)
 	app := startHTTPS(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/cloud-storage/baidu/setup/status" {
+			baiduSetupRequests.Add(1)
+		}
 		if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/oauth/callback") && !strings.Contains(r.URL.Path, "/alipan-reference/") {
 			if r.Header.Get("Cookie") != "" {
 				t.Error("cross-site callback received an existing Strict management cookie")
@@ -1571,6 +1574,21 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				})
 				if auth.Scheme != "https" || auth.Host != "pan.baidu.com" || auth.Path != "/union/oauth/authorize" {
 					t.Fatal("wrong auth URL")
+				}
+				if os.Getenv("HAPPY_TEST_BAIDU_SETUP_UI") == "1" {
+					const selector = `#provider-baidu [data-baidu-setup-refresh]`
+					wait("host setup check available without changing pending consent", func() bool {
+						return js(`!!document.querySelector(`+strconv.Quote(selector)+`) && document.querySelector("#provider-baidu [data-baidu-setup]")?.dataset.mode==="managed-read-only"`) == true
+					})
+					beforeSetup, beforeProvider := baiduSetupRequests.Load(), calls.Load()
+					click("重新检查接入状态")
+					wait("explicit local setup refresh completed", func() bool {
+						return baiduSetupRequests.Load() > beforeSetup && js(`document.querySelector(`+strconv.Quote(selector)+`)?.disabled===false && document.querySelector("#provider-baidu [data-baidu-setup]")?.dataset.mode==="managed-read-only"`) == true
+					})
+					if baiduSetupRequests.Load() != beforeSetup+1 || calls.Load() != beforeProvider ||
+						js(`document.querySelector("#provider-baidu a[target=_blank]")?.href`) != auth.String() {
+						t.Fatal("local setup refresh replaced pending consent or contacted Baidu")
+					}
 				}
 				oldDocument := js(`performance.timeOrigin`)
 				call("Page.reload", map[string]any{"ignoreCache": true})

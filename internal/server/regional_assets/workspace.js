@@ -61,7 +61,8 @@
     if(provider==="alipan-reference"||openAli||open115||ref115||quark)pane.hidden=true;
     add(pane, "h2", label);
     const context = add(pane, "p");
-    const setup = provider === "baidu" ? add(pane, "p") : null;
+    const setupArea = provider === "baidu" ? add(pane, "div") : null;
+    const setup = setupArea ? add(setupArea, "p") : null;
     if (setup) {
       setup.dataset.baiduSetup = "";
       setup.setAttribute("role", "status");
@@ -609,13 +610,15 @@
         button(controls,t("cancelFill"),()=>{importLoad++;importPanel.replaceChildren()});
       });
     };
-    const paintBaiduSetup = async (ticket) => {
+    let setupRequest = 0;
+    const paintBaiduSetup = async () => {
       if (!setup) return;
-      setup.textContent = "";
+      const ticket = ++setupRequest;
+      setup.textContent = t("checking");
       delete setup.dataset.mode;
       try {
         const health = await (await req(provider, "setup/status")).json();
-        if (ticket !== paintRequest) return;
+        if (ticket !== setupRequest) return;
         const label = new Map([
           ["not-configured", "baiduSetupHostRequired"],
           ["managed-read-only", "baiduSetupReadOnly"],
@@ -626,12 +629,14 @@
         setup.dataset.mode = health.mode;
         setup.textContent = t(label) + (health.writeCustody === "blocked" ? " " + t("baiduSetupCustodyBlocked") : "");
       } catch {
-        if (ticket === paintRequest) setup.textContent = t("baiduSetupUnavailable");
+        if (ticket === setupRequest) setup.textContent = t("baiduSetupUnavailable");
       }
     };
+    if (setupArea)
+      button(setupArea,t("baiduSetupRefresh"),paintBaiduSetup).dataset.baiduSetupRefresh="";
     const paint = async () => {
       const paintID = ali || setup ? ++paintRequest : 0;
-      if (setup) void paintBaiduSetup(paintID);
+      if (setup) void paintBaiduSetup();
       try {
         const s = await (await req(provider, "status")).json();
         if (paintID!==paintRequest) return;

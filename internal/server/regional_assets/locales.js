@@ -128,6 +128,13 @@ translations["lzh-Hant"].push("尚未接。請先於 Happy 主機置專用設定
 translations.en.push("Not set up. Provide a private configuration file on the Happy host first. This page cannot accept app secrets or enable callbacks.","Read-only mode is set on the host. Complete authorization here.","Manual uploads are set on the host, which also manages callbacks.","Scheduled sync is set on the host, which also manages callbacks.","The original storage or upload journal could not be verified. Writes are blocked.","Could not read Baidu Netdisk setup status.");
 translations.fr.push("Non configuré. Fournissez d’abord un fichier de configuration privé sur l’hôte Happy. Cette page ne reçoit pas de secrets et n’active pas de rappels.","Le mode lecture seule est configuré sur l’hôte. Terminez l’autorisation ici.","Les téléversements manuels et les rappels sont configurés sur l’hôte.","La synchronisation planifiée et les rappels sont configurés sur l’hôte.","Le stockage d’origine ou le journal de téléversement n’a pas pu être vérifié. Écriture bloquée.","Impossible de lire l’état de configuration de Baidu Netdisk.");
 translations.eo.push("Ne agordita. Unue donu privatan agordodosieron sur la gastiganto de Happy. Ĉi tiu paĝo ne akceptas sekretojn nek ebligas revenajn alvokojn.","Nurlege agordita sur la gastiganto. Kompletigu la rajtigon ĉi tie.","Manaj alŝutoj kaj revenaj alvokoj estas agorditaj sur la gastiganto.","Planita sinkronigo kaj revenaj alvokoj estas agorditaj sur la gastiganto.","La origina konservejo aŭ alŝuta protokolo ne estis kontrolebla. Skribado estas blokita.","Ne eblis legi la agordan staton de Baidu Netdisk.");
+keys.push("baiduSetupRefresh");
+translations["zh-Hans"].push("重新检查接入状态");
+translations["zh-Hant"].push("重新檢查接入狀態");
+translations["lzh-Hant"].push("再察接入之狀");
+translations.en.push("Check setup status again");
+translations.fr.push("Vérifier à nouveau la configuration");
+translations.eo.push("Rekontroli la agordan staton");
 keys.push("baiduManualImportExpired");
 translations["zh-Hans"].push("百度网盘授权已失效，本次未导入。请重新授权后再选择文件。");
 translations["zh-Hant"].push("百度網盤授權已失效，本次未匯入。請重新授權後再選擇檔案。");
