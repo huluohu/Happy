@@ -264,9 +264,12 @@ func (u *udpRelay) stop(failed bool) {
 		return
 	}
 	if failed {
-		u.diagnostic.update("listener_failed", nil)
+		// Publish and freeze the terminal cause together; an upstream
+		// response already in flight cannot overwrite the failure.
+		u.diagnostic.stopWithCode("listener_failed")
+	} else {
+		u.diagnostic.stop()
 	}
-	u.diagnostic.stop()
 	u.closed = true
 	u.failed = failed
 	all := make([]*udpAssociation, 0, len(u.sessions))
