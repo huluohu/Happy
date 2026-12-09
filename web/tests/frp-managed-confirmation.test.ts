@@ -7,6 +7,7 @@ import { compileScript, parse } from "@vue/compiler-sfc";
 import ts from "typescript";
 import { createRenderer, h, nextTick, type Component } from "vue";
 import { messages } from "../src/locales.ts";
+import { frpPeerCopy } from "../src/frp-peer-locales.ts";
 import { frpOutstanding } from "../src/frp-operator-outcome.ts";
 
 const require = createRequire(import.meta.url);
@@ -41,6 +42,7 @@ function mount(role: Role, fetcher: typeof fetch, actor = owner) {
       if (name === "./api")
         return { managementHeaders: () => ({ "X-Happy-Session": session }) };
       if (name === "./locales") return { messages };
+      if (name === "./frp-peer-locales") return { frpPeerCopy };
       if (name === "./frp-operator-outcome") return { frpOutstanding };
       throw Error(name);
     },
@@ -238,5 +240,29 @@ test("a dispatched operation survives remount only for its original managed role
     assert.ok(another.get("start"));
   } finally {
     another.app.unmount();
+  }
+});
+
+test("a read-only outage clears after the same managed role returns healthy status", async () => {
+  let reads = 0;
+  const m = mount("relay", async (path, init) => {
+    assert.equal(path, "/api/frp-peer/relay");
+    assert.equal(init!.method, "GET");
+    if (++reads === 1) return new Response(null, { status: 503 });
+    return Response.json({ state: "running", revision: rev2 });
+  });
+  try {
+    await flush();
+    assert.ok(m.get("status-unavailable"));
+    assert.ok(!m.get("state"));
+    assert.ok(!m.get("operation-warning"));
+    await m.click("retry-state");
+    assert.equal(m.get("state")?.props["data-state"], "running");
+    assert.ok(!m.get("status-unavailable"));
+    assert.ok(!m.get("operation-warning"));
+    assert.ok(m.get("stop"));
+    assert.equal(reads, 2);
+  } finally {
+    m.app.unmount();
   }
 });

@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from "vue";
 import { managementHeaders } from "./api";
 import { messages } from "./locales";
+import { frpPeerCopy } from "./frp-peer-locales";
 import {
   frpOutstanding,
   type FRPManagedRole,
@@ -466,6 +467,7 @@ const actionLabel = (action: FRPOperatorAction) =>
     : t.value[{ save: 10, start: 11, stop: 12, clear: 13 }[action]];
 const view = ref<View>();
 const unavailable = ref(false);
+const statusFailed = ref(false);
 const failed = ref(false);
 const busy = ref(false);
 const pending = ref<Action>();
@@ -521,6 +523,7 @@ function reset() {
   view.value = undefined;
   pending.value = undefined;
   failed.value = false;
+  statusFailed.value = false;
   busy.value = false;
   unavailable.value = false;
   editing.value = false;
@@ -555,6 +558,7 @@ async function request(operation: AbortController, command?: object) {
     return;
   if (!command && res.status === 404) {
     unavailable.value = true;
+    statusFailed.value = false;
     view.value = undefined;
     reviewedView.value = undefined;
     invalidateDecision();
@@ -574,6 +578,7 @@ async function request(operation: AbortController, command?: object) {
   if (reviewedView.value && !sameDecision(reviewedView.value, result))
     reviewedView.value = undefined;
   unavailable.value = false;
+  statusFailed.value = false;
   view.value = result;
   return result;
 }
@@ -586,7 +591,8 @@ async function refresh(operation: AbortController) {
       view.value = undefined;
       reviewedView.value = undefined;
       invalidateDecision();
-      failed.value = true;
+      unavailable.value = false;
+      statusFailed.value = true;
     }
   } finally {
     if (!operation.signal.aborted)
@@ -602,7 +608,8 @@ async function retryStatus() {
     if (life === operation && outcome.value) reviewedView.value = observed;
   } catch {
     if (life === operation) {
-      failed.value = true;
+      unavailable.value = false;
+      statusFailed.value = true;
       view.value = undefined;
       reviewedView.value = undefined;
       invalidateDecision();
@@ -759,7 +766,16 @@ async function change(action: FRPOperatorAction) {
     <h2 :id="prefix + '-title'">{{ t[0] }}</h2>
     <p>{{ t[1] }}</p>
     <p v-if="unavailable" role="status">{{ t[24] }}</p>
-    <p v-if="failed && !outcome" role="alert">{{ t[23] }}</p>
+    <p v-if="statusFailed" :id="prefix + '-status-unavailable'" role="status">
+      {{ frpPeerCopy[locale][3] }}
+    </p>
+    <p
+      v-if="failed && !outcome"
+      :id="prefix + '-operation-warning'"
+      role="alert"
+    >
+      {{ t[23] }}
+    </p>
     <div v-if="outcome" :id="prefix + '-outcome'" :data-action="outcome">
       <p role="alert">
         {{ outcomeCopy[locale][0] }}: {{ actionLabel(outcome) }}
@@ -767,7 +783,7 @@ async function change(action: FRPOperatorAction) {
       <p>{{ outcomeCopy[locale][1] }}</p>
     </div>
     <button
-      v-if="outcome || (failed && !view)"
+      v-if="outcome || ((statusFailed || failed) && !view)"
       :id="prefix + '-retry-state'"
       type="button"
       :disabled="busy"
