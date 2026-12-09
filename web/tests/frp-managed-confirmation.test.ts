@@ -266,3 +266,30 @@ test("a read-only outage clears after the same managed role returns healthy stat
     m.app.unmount();
   }
 });
+
+test("missing FRP runtime stays parked until a role status read is explicitly requested", async () => {
+  let reads = 0;
+  let installed = false;
+  const m = mount("relay", async (path, init) => {
+    assert.equal(path, "/api/frp-peer/relay");
+    assert.equal(init!.method, "GET");
+    ++reads;
+    if (!installed) return new Response(null, { status: 404 });
+    return Response.json({ state: "stopped", revision: rev1 });
+  });
+  try {
+    await flush();
+    assert.equal(reads, 1);
+    assert.ok(!m.get("state"));
+    await new Promise<void>((resolve) => setTimeout(resolve, 1500));
+    assert.equal(reads, 1, "uninstalled role should not poll");
+    installed = true;
+    await m.click("retry-state");
+    assert.equal(m.get("state")?.props["data-state"], "stopped");
+    assert.equal(reads, 2);
+    await new Promise<void>((resolve) => setTimeout(resolve, 1500));
+    assert.equal(reads, 3, "available role should resume polling");
+  } finally {
+    m.app.unmount();
+  }
+});

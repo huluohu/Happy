@@ -582,6 +582,14 @@ async function request(operation: AbortController, command?: object) {
   view.value = result;
   return result;
 }
+function scheduleStatusRefresh(operation: AbortController) {
+  if (life !== operation || operation.signal.aborted) return;
+  clearTimeout(timer);
+  // A missing role is decided at server startup. Do not repeatedly query
+  // each uninstalled slot; an explicit read can detect a replacement startup.
+  if (!unavailable.value)
+    timer = setTimeout(() => void refresh(operation), 1400);
+}
 async function refresh(operation: AbortController) {
   const expected = sequence + 1;
   try {
@@ -595,8 +603,7 @@ async function refresh(operation: AbortController) {
       statusFailed.value = true;
     }
   } finally {
-    if (!operation.signal.aborted)
-      timer = setTimeout(() => void refresh(operation), 1400);
+    scheduleStatusRefresh(operation);
   }
 }
 async function retryStatus() {
@@ -615,7 +622,10 @@ async function retryStatus() {
       invalidateDecision();
     }
   } finally {
-    if (life === operation) busy.value = false;
+    if (life === operation) {
+      busy.value = false;
+      scheduleStatusRefresh(operation);
+    }
   }
 }
 watch(
@@ -783,7 +793,7 @@ async function change(action: FRPOperatorAction) {
       <p>{{ outcomeCopy[locale][1] }}</p>
     </div>
     <button
-      v-if="outcome || ((statusFailed || failed) && !view)"
+      v-if="outcome || unavailable || ((statusFailed || failed) && !view)"
       :id="prefix + '-retry-state'"
       type="button"
       :disabled="busy"
