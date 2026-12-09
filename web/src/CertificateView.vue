@@ -110,11 +110,18 @@ function clearExport() {
   downloadToken.value = null;
   exportBusy.value = "";
 }
+const canExposeExport = () =>
+  props.active && !props.blocked && !props.state.writeBlocked;
 watch(
-  () => props.active,
-  (active) => {
-    if (!active) clearExport();
-  },
+  () => [
+    props.active,
+    props.blocked,
+    props.state.writeBlocked,
+    props.state.sessionStamp,
+    props.state.ownerStamp,
+  ],
+  clearExport,
+  { flush: "sync" },
 );
 let alive = true,
   key = "";
@@ -380,14 +387,7 @@ function selectFile(event: Event) {
   file.value = (event.target as HTMLInputElement).files?.[0] ?? null;
 }
 async function prepareExport(spec: Spec) {
-  if (
-    !props.active ||
-    props.blocked ||
-    busy.value ||
-    exportBusy.value ||
-    props.state.writeBlocked
-  )
-    return;
+  if (!canExposeExport() || busy.value || exportBusy.value) return;
   clearExport();
   error.value = "";
   notice.value = "";
@@ -398,7 +398,7 @@ async function prepareExport(spec: Spec) {
     const response = await exportCertificate(spec.name, request.version, sha);
     if (
       !alive ||
-      !props.active ||
+      !canExposeExport() ||
       !exportGate.accepts(request, props.state.version)
     )
       return;
@@ -409,7 +409,12 @@ async function prepareExport(spec: Spec) {
       expiresAt: Date.now() + 60000,
     };
     if (
-      !certificateDownloadCurrent(token, props.state, Date.now(), props.active)
+      !certificateDownloadCurrent(
+        token,
+        props.state,
+        Date.now(),
+        canExposeExport(),
+      )
     )
       return;
     artifact.value = response;
@@ -435,7 +440,7 @@ function downloadClick(event: MouseEvent) {
       downloadToken.value,
       props.state,
       Date.now(),
-      props.active,
+      canExposeExport(),
     )
   ) {
     event.preventDefault();
