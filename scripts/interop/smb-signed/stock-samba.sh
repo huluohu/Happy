@@ -41,8 +41,15 @@ client() {
     "$stock" "//127.0.0.1/$1" -I 127.0.0.1 -p "$port" -s "$p/client.conf" \
     -A "$p/$2" --use-kerberos=off --client-protection=sign -c "$3")
 }
+reject_tree() {
+  if client "$1" samba.auth 'ls' >"$p/tree-denied.log" 2>&1; then
+    echo "Other-mode share $1 unexpectedly admitted" >&2; exit 1
+  fi
+  grep -q 'NT_STATUS_BAD_NETWORK_NAME' "$p/tree-denied.log"
+}
 start --scratch-store="$p/work" --workbench-rename=on
 client happy-workbench samba.auth 'ls'
+reject_tree happy
 printf 'owned native interoperability fixture\n' >"$p/source.bin"
 # A valid signed session, not a general-purpose mount or a host-path access test.
 client happy-workbench samba.auth 'put source.bin Source.bin; rename Source.bin Destination.bin; get Destination.bin result.bin'
@@ -54,6 +61,7 @@ grep -q 'NT_STATUS_LOGON_FAILURE\|NT_STATUS_ACCESS_DENIED' "$p/wrong.log"
 stop
 cp "$p/source.bin" "$p/readonly/original.bin"
 start --directory="$p/readonly"
+reject_tree happy-workbench
 client happy samba.auth 'get original.bin readonly-result.bin'
 cmp "$p/source.bin" "$p/readonly-result.bin"
 if client happy samba.auth 'put source.bin should-not-exist.bin' >"$p/write-denied.log" 2>&1; then
@@ -61,5 +69,19 @@ if client happy samba.auth 'put source.bin should-not-exist.bin' >"$p/write-deni
 fi
 grep -q 'NT_STATUS_ACCESS_DENIED\|NT_STATUS_MEDIA_WRITE_PROTECTED' "$p/write-denied.log"
 test ! -e "$p/readonly/should-not-exist.bin"
+printf 'different owned bytes\n' >"$p/replacement.bin"
+if client happy samba.auth 'put replacement.bin original.bin' >"$p/replace-denied.log" 2>&1; then
+  echo 'Read-only directory replaced an existing file' >&2; exit 1
+fi
+grep -q 'NT_STATUS_ACCESS_DENIED\|NT_STATUS_MEDIA_WRITE_PROTECTED' "$p/replace-denied.log"
+# Some smbclient commands report an NTSTATUS but still exit zero. Require
+# explicit server refusal and verify the original file itself below.
+client happy samba.auth 'del original.bin' >"$p/delete-denied.log" 2>&1 || true
+if ! grep -q 'NT_STATUS_ACCESS_DENIED\|NT_STATUS_MEDIA_WRITE_PROTECTED' "$p/delete-denied.log"; then
+  cat "$p/delete-denied.log" >&2
+  echo 'No server refusal witnessed for a read-only deletion' >&2; exit 1
+fi
 cmp "$p/source.bin" "$p/readonly/original.bin"
-echo 'Stock Samba signed workbench rename, wrong-password rejection and read-only snapshot passed'
+client happy samba.auth 'get original.bin readonly-after-denial.bin'
+cmp "$p/source.bin" "$p/readonly-after-denial.bin"
+echo 'Stock Samba signed workbench rename, wrong-password rejection, share-mode isolation and read-only protection passed'
