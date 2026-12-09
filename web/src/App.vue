@@ -428,6 +428,15 @@ import { orbPresentation } from "./orb-layout";
 import themeData from "./themes.json";
 import themeNameData from "./theme-names.json";
 
+const managedFRPRoles = [
+  "relay",
+  "connector",
+  "visitor",
+  "relay-secondary",
+  "connector-secondary",
+  "visitor-secondary",
+] as const;
+
 const props = defineProps<{ initialPreferences?: { raw: string | null } }>();
 const saved = props.initialPreferences
   ? props.initialPreferences.raw
@@ -7175,53 +7184,23 @@ onUnmounted(() => {
             :owner="state.ownerStamp ?? ''"
             :session="sessionStamp"
           />
-          <FRPVisitorPanel
+          <template
             v-if="
               placeholder === 'frp' &&
               authenticated &&
               authMode === 'local-account' &&
               state.canManageAccounts === true
             "
-            :locale="prefs.locale"
-            :owner="state.ownerStamp ?? ''"
-            :session="sessionStamp"
-          />
-          <FRPVisitorPanel
-            role="connector"
-            v-if="
-              placeholder === 'frp' &&
-              authenticated &&
-              authMode === 'local-account' &&
-              state.canManageAccounts === true
-            "
-            :locale="prefs.locale"
-            :owner="state.ownerStamp ?? ''"
-            :session="sessionStamp"
-          />
-          <FRPVisitorPanel
-            role="relay"
-            v-if="
-              placeholder === 'frp' &&
-              authenticated &&
-              authMode === 'local-account' &&
-              state.canManageAccounts === true
-            "
-            :locale="prefs.locale"
-            :owner="state.ownerStamp ?? ''"
-            :session="sessionStamp"
-          />
-          <FRPVisitorPanel
-            role="relay-secondary"
-            v-if="
-              placeholder === 'frp' &&
-              authenticated &&
-              authMode === 'local-account' &&
-              state.canManageAccounts === true
-            "
-            :locale="prefs.locale"
-            :owner="state.ownerStamp ?? ''"
-            :session="sessionStamp"
-          />
+          >
+            <FRPVisitorPanel
+              v-for="role in managedFRPRoles"
+              :key="role"
+              :role="role"
+              :locale="prefs.locale"
+              :owner="state.ownerStamp ?? ''"
+              :session="sessionStamp"
+            />
+          </template>
           <SMBNativePanel
             v-if="
               placeholder === 'smb' &&

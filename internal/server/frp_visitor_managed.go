@@ -8,6 +8,8 @@ const frpVisitorPath = "/api/frp-peer/visitor"
 const frpConnectorPath = "/api/frp-peer/connector"
 const frpRelayPath = "/api/frp-peer/relay"
 const frpRelaySecondaryPath = "/api/frp-peer/relay-secondary"
+const frpVisitorSecondaryPath = "/api/frp-peer/visitor-secondary"
+const frpConnectorSecondaryPath = "/api/frp-peer/connector-secondary"
 
 type FRPVisitorProfile struct {
 	RelayIP       string `json:"relayIP"`
@@ -67,6 +69,27 @@ func (s *Server) ConfigureFRPRelaySecondary(manager FRPVisitorManager) {
 	}
 }
 
+func (s *Server) ConfigureFRPVisitorSecondary(manager FRPVisitorManager) {
+	if s.requireTLS {
+		s.frpVisitorSecondary = manager
+	}
+}
+
+func (s *Server) ConfigureFRPConnectorSecondary(manager FRPVisitorManager) {
+	if s.requireTLS {
+		s.frpConnectorSecondary = manager
+	}
+}
+
+func managedFRPPeerPath(path string) bool {
+	switch path {
+	case frpVisitorPath, frpVisitorSecondaryPath, frpConnectorPath, frpConnectorSecondaryPath, frpRelayPath, frpRelaySecondaryPath:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) serveFRPVisitor(w http.ResponseWriter, r *http.Request) {
 	manager := s.frpVisitor
 	switch r.URL.Path {
@@ -76,6 +99,10 @@ func (s *Server) serveFRPVisitor(w http.ResponseWriter, r *http.Request) {
 		manager = s.frpRelay
 	case frpRelaySecondaryPath:
 		manager = s.frpRelaySecondary
+	case frpVisitorSecondaryPath:
+		manager = s.frpVisitorSecondary
+	case frpConnectorSecondaryPath:
+		manager = s.frpConnectorSecondary
 	}
 	p, ok := s.webdavManagementPrincipal(r)
 	if !s.requireTLS || !ok || p.Role != "owner" || p.Scoped || s.gateway.CheckMCPGrantOwner(p) != nil {

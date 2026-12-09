@@ -7,7 +7,13 @@ const props = defineProps<{
   owner: string;
   session: string;
   locale: Locale;
-  role?: "connector" | "relay" | "relay-secondary";
+  role?:
+    | "visitor"
+    | "connector"
+    | "connector-secondary"
+    | "visitor-secondary"
+    | "relay"
+    | "relay-secondary";
 }>();
 const copy: Record<Locale, readonly string[]> = {
   "zh-Hans": [
@@ -314,18 +320,22 @@ const revokeCopy: Record<Locale, readonly [string, string]> = {
     "Revoko interrompas la konektojn de ĉi tiu servo. Nova ŝlosilo necesas por reŝalti ĝin. La alia servo ne estas tuŝita.",
   ],
 };
-const isConnector = computed(() => props.role === "connector");
-const isSecondary = computed(() => props.role === "relay-secondary");
-const isRelay = computed(() => props.role === "relay" || isSecondary.value);
+const role = computed(() => props.role ?? "visitor");
+const isConnector = computed(() => role.value.startsWith("connector"));
+const isRelay = computed(() => role.value.startsWith("relay"));
+const isSecondary = computed(() => role.value.endsWith("-secondary"));
 const defaultRelayPort = computed(() => (isSecondary.value ? 17442 : 17441));
+const defaultLocalPort = computed(() =>
+  isConnector.value
+    ? isSecondary.value
+      ? 17446
+      : 17443
+    : isSecondary.value
+      ? 17447
+      : 17444,
+);
 const prefix = computed(() =>
-  isSecondary.value
-    ? "frp-relay-secondary"
-    : isRelay.value
-      ? "frp-relay"
-      : isConnector.value
-        ? "frp-connector"
-        : "frp-managed",
+  role.value === "visitor" ? "frp-managed" : "frp-" + role.value,
 );
 const t = computed(() => {
   const base = [...copy[props.locale]];
@@ -337,18 +347,10 @@ const t = computed(() => {
     [0, 1, 2, 3, 6, 7, 9, 11].forEach((slot, i) => {
       base[slot] = relayCopy[props.locale][i];
     });
-  if (isRelay.value) base[0] += isSecondary.value ? " B" : " A";
+  base[0] += isSecondary.value ? " B" : " A";
   return base;
 });
-const route = computed(() =>
-  isSecondary.value
-    ? "frp-peer/relay-secondary"
-    : isRelay.value
-      ? "frp-peer/relay"
-      : isConnector.value
-        ? "frp-peer/connector"
-        : "frp-peer/visitor",
-);
+const route = computed(() => "frp-peer/" + role.value);
 const states = [
   "unconfigured",
   "stopped",
@@ -376,7 +378,7 @@ const busy = ref(false);
 const pending = ref<Action>();
 const relayIP = ref(""),
   relayPort = ref(defaultRelayPort.value),
-  visitorPort = ref(isConnector.value ? 17443 : 17444);
+  visitorPort = ref(defaultLocalPort.value);
 const ca = ref(""),
   certificate = ref(""),
   privateKey = ref(""),
@@ -487,8 +489,8 @@ function edit() {
   relayIP.value = view.value?.relayIP ?? "";
   relayPort.value = view.value?.relayPort ?? defaultRelayPort.value;
   visitorPort.value = isConnector.value
-    ? (view.value?.targetPort ?? 17443)
-    : (view.value?.visitorPort ?? 17444);
+    ? (view.value?.targetPort ?? defaultLocalPort.value)
+    : (view.value?.visitorPort ?? defaultLocalPort.value);
   resetSecrets();
   pending.value = undefined;
   editing.value = true;

@@ -89,13 +89,12 @@ func managedFRPPackageDigest(binary string) string {
 func configureManagedFRPVisitor(ctx context.Context, h *server.Server, data string, managementPort int) func() {
 	var managed []*managedFRPVisitor
 	if digest := managedFRPPackageDigest(managedFRPVisitorBinary); digest != "" {
-		if v, e := openManagedFRPVisitor(ctx, data, managedFRPVisitorBinary, digest, managementPort); e == nil {
-			h.ConfigureFRPVisitor(v)
-			managed = append(managed, v)
-		}
-		if c, e := openManagedFRPConnector(ctx, data, managedFRPVisitorBinary, digest, managementPort); e == nil {
-			h.ConfigureFRPConnector(c)
-			managed = append(managed, c)
+		if clients, e := openManagedFRPClients(ctx, data, managedFRPVisitorBinary, digest, managementPort); e == nil {
+			h.ConfigureFRPVisitor(clients.slot(0))
+			h.ConfigureFRPVisitorSecondary(clients.slot(1))
+			h.ConfigureFRPConnector(clients.slot(2))
+			h.ConfigureFRPConnectorSecondary(clients.slot(3))
+			managed = append(managed, clients.workers[:]...)
 		}
 	}
 	if digest := managedFRPPackageDigest(managedFRPRelayBinary); digest != "" {
