@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -423,5 +424,45 @@ func TestDockerEngineV153RunningContainerKeepsDefaultOOMPolicyPin(t *testing.T) 
 	}
 	for _, value := range []any{true, 0, "false", ""} {
 		check(value, false)
+	}
+}
+func TestDockerManagerStopReviewIgnoresOnlyHealthLogRotation(t *testing.T) {
+	f := newEngineFixture(t)
+	setHealth := func(status, at string, streak int) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.running = true
+		f.health = map[string]any{"Status": status, "FailingStreak": streak,
+			"Log": []any{map[string]any{"Start": at, "End": at, "ExitCode": 0, "Output": "fixture probe"}}}
+	}
+	setHealth("healthy", "2026-12-09T08:00:00Z", 0)
+	m, err := Open(f.config, f.tls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close(context.Background())
+	before, err := m.Observe(t.Context(), "owned-container")
+	if err != nil || !before.Running {
+		t.Fatal(before, err)
+	}
+	admits := 0
+	admit := func() error { admits++; return nil }
+	setHealth("unhealthy", "2026-12-09T08:00:05Z", 1)
+	denied, err := m.Apply(t.Context(), before, "docker.stop", admit)
+	if !errors.Is(err, ErrChanged) || denied.Dispatched || admits != 0 {
+		t.Fatalf("changed health must invalidate the review without dispatch: %+v %v admits=%d", denied, err, admits)
+	}
+	setHealth("healthy", "2026-12-09T08:00:07Z", 1)
+	denied, err = m.Apply(t.Context(), before, "docker.stop", admit)
+	if !errors.Is(err, ErrChanged) || denied.Dispatched || admits != 0 {
+		t.Fatalf("changed failing streak must invalidate the review: %+v %v admits=%d", denied, err, admits)
+	}
+	setHealth("healthy", "2026-12-09T08:00:10Z", 0)
+	outcome, err := m.Apply(t.Context(), before, "docker.stop", admit)
+	f.mu.Lock()
+	posts := f.posts
+	f.mu.Unlock()
+	if err != nil || !outcome.Dispatched || !outcome.Verified || outcome.After.Running || admits != 1 || posts != 1 {
+		t.Fatalf("health check log-only rotation must retain the exact stop approval: %+v %v admits=%d posts=%d", outcome, err, admits, posts)
 	}
 }

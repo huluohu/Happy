@@ -312,7 +312,7 @@ func (m *Manager) observeWithHealth(ctx context.Context, name string) (Snapshot,
 	if !ok || running && statusText != "running" || !running && statusText != "created" && statusText != "exited" {
 		return Snapshot{}, "", ErrUnsafe
 	}
-	return Snapshot{Target: name, ContainerID: target.ContainerID, ImageID: target.ImageID, SecuritySHA256: sec, Binding: m.descriptor.Binding, StateSHA256: digest(state), Running: running, Status: statusText, ObservedAt: time.Now().UTC()}, observedEngineHealth(state, running), nil
+	return Snapshot{Target: name, ContainerID: target.ContainerID, ImageID: target.ImageID, SecuritySHA256: sec, Binding: m.descriptor.Binding, StateSHA256: stateApprovalDigest(state), Running: running, Status: statusText, ObservedAt: time.Now().UTC()}, observedEngineHealth(state, running), nil
 }
 func (m *Manager) observe(ctx context.Context, name string) (Snapshot, error) {
 	snapshot, _, err := m.observeWithHealth(ctx, name)
@@ -385,4 +385,28 @@ func (m *Manager) Apply(ctx context.Context, before Snapshot, operation string, 
 	out.Verified = true
 	out.After = after
 	return out, nil
+}
+
+// Health probe history rolls even when the reviewed lifecycle and health are
+// unchanged. Keep all other State and Health fields in the approval binding.
+func stateApprovalDigest(state map[string]any) string {
+	health, ok := state["Health"].(map[string]any)
+	if !ok {
+		return digest(state)
+	}
+	if _, ordinaryLog := health["Log"].([]any); !ordinaryLog {
+		return digest(state)
+	}
+	approvalHealth := make(map[string]any, len(health)-1)
+	for key, value := range health {
+		if key != "Log" {
+			approvalHealth[key] = value
+		}
+	}
+	approvalState := make(map[string]any, len(state))
+	for key, value := range state {
+		approvalState[key] = value
+	}
+	approvalState["Health"] = approvalHealth
+	return digest(approvalState)
 }
