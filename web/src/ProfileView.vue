@@ -80,6 +80,7 @@ async function restoreReviewFocus(
 }
 const held = computed(
   () =>
+    !props.active ||
     props.blocked ||
     busy.value ||
     reading.value ||
@@ -150,6 +151,8 @@ watch(
     if (!active) {
       password.value = "";
       showPassword.value = false;
+      readGate.invalidate();
+      reading.value = false;
     }
     if (active && !profile.value && props.state.canEditProfile) void read();
   },
@@ -157,26 +160,51 @@ watch(
 watch(
   () => props.state.jobs,
   () => {
-    if (!uncertain.value) return;
-    const result = resolveOutcome(uncertain.value, props.state.jobs);
-    if (result !== "unknown") {
-      uncertain.value = "";
-      plan.value = null;
-      notice.value = result;
-      error.value = "";
-      emit("receipt", "");
+    // Aggregate history is only a hint. The dedicated self-profile read
+    // filters receipts to this actor and this operation on the server.
+    if (
+      uncertain.value &&
+      !reading.value &&
+      resolveOutcome(uncertain.value, props.state.jobs) !== "unknown"
+    )
       void read();
-    }
   },
 );
+function settleFromProfile(value: ProfileState) {
+  if (!uncertain.value) return;
+  const original = value.jobs.filter((job) => job.planId === uncertain.value);
+  if (original.length !== 1) return;
+  const result = original[0]?.status;
+  if (result !== "succeeded" && result !== "failed") return;
+  uncertain.value = "";
+  plan.value = null;
+  notice.value = result;
+  error.value = "";
+  if (result === "succeeded") edited = false;
+  emit("receipt", "");
+}
 async function read() {
-  if (props.state.canEditProfile !== true) return;
+  if (!props.active || props.state.canEditProfile !== true) return;
   const request = readGate.begin();
+  const sessionStamp = props.state.sessionStamp;
+  const ownerStamp = props.state.ownerStamp;
+  const current = () =>
+    alive &&
+    props.active &&
+    props.state.canEditProfile === true &&
+    props.state.sessionStamp === sessionStamp &&
+    props.state.ownerStamp === ownerStamp &&
+    readGate.accepts(request);
   reading.value = true;
   if (!uncertain.value) error.value = "";
   try {
     const value = parseProfileState(await api<unknown>("account/profile"));
-    if (!alive || !readGate.accepts(request)) return;
+    if (
+      !current() ||
+      value.identityVersion < (props.state.identityVersion ?? 0)
+    )
+      return;
+    settleFromProfile(value);
     profile.value = value;
     if (!edited) {
       name.value = value.displayName;
@@ -184,7 +212,7 @@ async function read() {
       edited = false;
     }
   } catch (e) {
-    if (alive && readGate.accepts(request)) report(e);
+    if (current()) report(e);
   } finally {
     if (alive && readGate.accepts(request)) reading.value = false;
   }
