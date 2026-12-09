@@ -79,6 +79,7 @@ const list = ref<MCPList | null>(null),
   reading = ref(false),
   tried = ref(false),
   error = ref(false),
+  inventoryError = ref(false),
   notice = ref<
     "" | "copied" | "copyFailed" | "cleared" | "noCredential" | "confirmed"
   >(""),
@@ -210,9 +211,14 @@ function reduced() {
   publish();
 }
 
-function report(e: unknown, s: ReturnType<typeof capture>) {
+function report(
+  e: unknown,
+  s: ReturnType<typeof capture>,
+  source: "operation" | "inventory" = "operation",
+) {
   if (!valid(s)) return;
-  error.value = true;
+  if (source === "inventory") inventoryError.value = true;
+  else error.value = true;
   if (e instanceof APIError && e.code === "unauthorized") emit("unauthorized");
 }
 function focusEvent(e: FocusEvent) {
@@ -263,15 +269,29 @@ async function read() {
   reduction.invalidate();
   reading.value = true;
   error.value = false;
+  inventoryError.value = false;
   try {
     const v = decodeMCPList(await invoke("list", undefined, s));
     if (valid(s)) applyList(v);
   } catch (e) {
     if (valid(s)) list.value = null;
-    report(e, s);
+    report(e, s, "inventory");
   } finally {
     if (owns(s)) reading.value = false;
   }
+}
+async function finishReceiptView(
+  l: ReturnType<typeof lease>,
+  s: ReturnType<typeof capture>,
+  focusId: string,
+  confirmed: boolean,
+) {
+  // Inventory is a separate read: it never creates, retries or recovers
+  // credentials, and a failure must not reinterpret the confirmed receipt.
+  const inventory = confirmed && valid(s) ? read() : undefined;
+  await restore(l, focusId, s);
+  await inventory;
+  if (confirmed && valid(s)) emit("refresh");
 }
 function choose(name: string, event: Event) {
   if (held.value || approval.review || approval.revokeGrant) return;
@@ -531,8 +551,12 @@ async function execute() {
     if (owns(s)) {
       busy.value = false;
       emit("pending", false);
-      await restore(l, secret.value ? "mcp-credential" : "mcp-heading", s);
-      if (refreshNeeded && valid(s)) emit("refresh");
+      await finishReceiptView(
+        l,
+        s,
+        secret.value ? "mcp-credential" : "mcp-heading",
+        refreshNeeded,
+      );
     }
   }
 }
@@ -571,8 +595,7 @@ async function check(extra = false) {
     if (owns(s)) {
       busy.value = false;
       emit("pending", false);
-      await restore(l, "mcp-heading", s);
-      if (refreshNeeded && valid(s)) emit("refresh");
+      await finishReceiptView(l, s, "mcp-heading", refreshNeeded);
     }
   }
 }
@@ -627,6 +650,7 @@ watch(
     busy.value = false;
     reading.value = false;
     error.value = false;
+    inventoryError.value = false;
     notice.value = "";
     emit("pending", false);
     if (current()) void read();
@@ -878,6 +902,9 @@ onUnmounted(() => {
         </div>
       </section>
       <h3>{{ copy.list }}</h3>
+      <p v-if="inventoryError" class="danger" role="alert">
+        {{ copy.inventoryFailed }}
+      </p>
       <p v-if="list && !list.items.length">{{ copy.empty }}</p>
       <div v-if="list?.items.length" class="table-scroll">
         <table>

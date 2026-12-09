@@ -213,7 +213,10 @@ test("lost response never replays: original receipt confirms but cannot reissue 
   assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
   await click(x.host.id("mcp-check"));
   assert.ok(text(x).includes(mcpMessages.en.noCredential));
-  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list", "preview", "execute", "receipt", "list"],
+  );
   assert.ok(!text(x).includes(x.credential.token));
   x.mounted.app.unmount();
 });
@@ -276,7 +279,7 @@ test("unknown mint permits exact explicit reduction while keeping delivery histo
   await execute(x);
   assert.deepEqual(
     x.calls.slice(before).map((entry) => entry.action),
-    ["list", "revoke"],
+    ["list", "revoke", "list"],
   );
   const recovery = x.recoveries.at(-1);
   assert.equal(recovery.pending, null);
@@ -617,4 +620,60 @@ test("native mint review displays exact requested lifetime and separate server-b
       ),
   );
   assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+});
+
+test("confirmed native mint and revoke refresh grant metadata without recovering or reissuing a credential", async (t) => {
+  const x = setup();
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  const actions = () => x.calls.map((c) => c.action);
+  await execute(x);
+  assert.deepEqual(actions(), ["list", "preview", "execute", "list"]);
+  assert.ok(text(x).includes(x.credential.token));
+  const revoke = () => x.host.id("mcp-revoke-" + grant);
+  assert.equal(revoke().props.disabled, false);
+  await click(x.host.id("mcp-clear"));
+  assert.equal(text(x).includes(x.credential.token), false);
+  assert.equal(revoke().props.disabled, false);
+  assert.equal(actions().at(-1), "list");
+
+  await click(revoke());
+  await execute(x);
+  assert.deepEqual(actions(), [
+    "list",
+    "preview",
+    "execute",
+    "list",
+    "list",
+    "revoke",
+    "list",
+  ]);
+  assert.equal(text(x).includes(x.credential.token), false);
+  assert.equal(revoke().props.disabled, true);
+  assert.ok(text(x).includes(mcpMessages.en.revoked));
+});
+
+test("failed metadata refresh does not turn a confirmed grant into an unknown operation", async (t) => {
+  const options = { listFailure: false };
+  const x = setup(options);
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  options.listFailure = true;
+  await execute(x);
+  assert.ok(text(x).includes(mcpMessages.en.inventoryFailed));
+  assert.ok(!text(x).includes(mcpMessages.en.failed));
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-unknown"));
+  assert.ok(text(x).includes(x.credential.token));
+  assert.equal(x.recoveries.at(-1), null);
+  await click(x.host.id("mcp-clear"));
+  assert.ok(!text(x).includes(x.credential.token));
+  options.listFailure = false;
+  await click(x.host.id("mcp-refresh"));
+  assert.ok(!text(x).includes(mcpMessages.en.inventoryFailed));
+  assert.ok(!text(x).includes(x.credential.token));
+  assert.equal(x.host.id("mcp-revoke-" + grant).props.disabled, false);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list", "preview", "execute", "list", "list"],
+  );
 });
