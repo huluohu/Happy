@@ -12,6 +12,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"encoding/xml"
 	"fmt"
 	"happy.local/happy/internal/core"
 	"happy.local/happy/internal/identity"
@@ -417,6 +418,64 @@ func TestWebDAVHTTPManagementToActualSharedTLS(t *testing.T) {
 	if code, body := call(t, "", "", "PUT", "/dav/anonymous", "denied"); code != 401 {
 		t.Fatal("anonymous write", code, body)
 	}
+	t.Run("stock-curl-reader", func(t *testing.T) {
+		if os.Getenv("HAPPY_WEBDAV_STOCK_CURL") != "1" {
+			t.Skip("set HAPPY_WEBDAV_STOCK_CURL=1 to exercise the actual TLS listener with stock curl")
+		}
+		curl, err := exec.LookPath("curl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		caFile := filepath.Join(t.TempDir(), "owned-ca.pem")
+		if err := os.WriteFile(caFile, cert, 0600); err != nil {
+			t.Fatal(err)
+		}
+		const escaped = "/dav/%E6%96%87%E6%A1%A3%20Q4.txt"
+		const contents = "stock-curl-range-payload"
+		defer func() {
+			if code, body := call(t, "alice", alicePassword, "DELETE", escaped, ""); code != 204 {
+				t.Errorf("stock-curl fixture cleanup: %d %s", code, body)
+			}
+		}()
+		if code, body := call(t, "alice", alicePassword, "PUT", escaped, contents); code != 201 {
+			t.Fatal("fixture file not published", code, body)
+		}
+		invoke := func(method, path string, wantCode string, args ...string) string {
+			t.Helper()
+			base := []string{"-q", "--silent", "--show-error", "--noproxy", "*", "--max-time", "4",
+				"--proto", "=https", "--cacert", caFile, "--resolve", "dav.test:" + port + ":127.0.0.1",
+				"--user", "reader:" + readerPassword, "--request", method, "--write-out", "\n%{http_code}"}
+			base = append(base, args...)
+			base = append(base, "https://"+spec.HTTPHost+path)
+			out, err := exec.CommandContext(t.Context(), curl, base...).CombinedOutput()
+			i := bytes.LastIndexByte(out, '\n')
+			if err != nil || i < 0 || string(out[i+1:]) != wantCode {
+				t.Fatalf("stock curl %s %s: %q, %v", method, path, out, err)
+			}
+			return string(out[:i])
+		}
+		listing := invoke("PROPFIND", "/dav/", "207", "--header", "Depth: 1")
+		var responses struct {
+			Hrefs []string `xml:"response>href"`
+		}
+		if err := xml.Unmarshal([]byte(listing), &responses); err != nil {
+			t.Fatal("stock curl did not receive valid WebDAV multistatus XML", err)
+		}
+		found := false
+		for _, href := range responses.Hrefs {
+			found = found || href == escaped
+		}
+		if !found {
+			t.Fatal("WebDAV listing omitted the UTF-8 file", responses.Hrefs)
+		}
+		if got := invoke("GET", escaped, "206", "--range", "6-9"); got != "curl" {
+			t.Fatal("range bytes differ from approved file", got)
+		}
+		invoke("PUT", escaped, "403", "--data-binary", "forbidden overwrite")
+		if got := invoke("GET", escaped, "200"); got != contents {
+			t.Fatal("read-only denial did not preserve file bytes", got)
+		}
+	})
 	t.Run("offline-recovery-to-new-deployment", func(t *testing.T) {
 		if runtime.GOOS != "linux" {
 			t.Skip("native offline recovery is currently Linux-only")
