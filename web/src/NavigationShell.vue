@@ -16,6 +16,7 @@ import {
   revealGroup,
   revealScrollTop,
   focusIndex,
+  drawerTabBoundary,
   type GroupId,
 } from "./navigation-model";
 import { messages } from "./locales";
@@ -169,29 +170,44 @@ function keyboard(event: KeyboardEvent) {
     ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)
   )
     return;
-  const items = Array.from(
-    aside.value?.querySelectorAll<HTMLElement>("button, a") ?? [],
-  ).filter((el) => el.getClientRects().length);
-  const index = items.indexOf(document.activeElement as HTMLElement);
+  const active = document.activeElement as HTMLElement;
   if (open.value && event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
     close();
     return;
   }
-  if (open.value && event.key === "Tab" && items.length) {
-    if (event.shiftKey && index === 0) {
+  if (open.value && event.key === "Tab") {
+    const candidates = Array.from(
+      aside.value?.querySelectorAll<HTMLElement>(
+        'button, a[href], input:not([type="hidden"]), select, textarea, summary, [tabindex], [contenteditable="true"]',
+      ) ?? [],
+    ).filter(
+      (el) =>
+        el.getClientRects().length &&
+        !el.matches(":disabled") &&
+        !el.closest("[inert]") &&
+        getComputedStyle(el).visibility === "visible",
+    );
+    // Roving account menu items can be focused by arrows, but tabindex=-1
+    // excludes them from the browser's normal sequential drawer stops.
+    const target = drawerTabBoundary(
+      candidates.map((el) => el.tabIndex >= 0),
+      candidates.indexOf(active),
+      event.shiftKey,
+    );
+    if (target !== null) {
       event.preventDefault();
-      items.at(-1)?.focus();
-    } else if (!event.shiftKey && index === items.length - 1) {
-      event.preventDefault();
-      items[0]?.focus();
+      candidates[target]?.focus();
     }
     return;
   }
   if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+    const items = Array.from(
+      aside.value?.querySelectorAll<HTMLElement>("button, a[href]") ?? [],
+    ).filter((el) => el.getClientRects().length && !el.matches(":disabled"));
     event.preventDefault();
-    items[focusIndex(index, items.length, event.key)]?.focus();
+    items[focusIndex(items.indexOf(active), items.length, event.key)]?.focus();
   }
 }
 let media: MediaQueryList;

@@ -318,6 +318,20 @@ export function focusIndex(index: number, count: number, key: string): number {
   return (index + (key === "ArrowUp" ? -1 : 1) + count) % count;
 }
 
+// Return an index only when normal sequential navigation would leave the drawer.
+export function drawerTabBoundary(
+  stops: readonly boolean[],
+  active: number,
+  reverse: boolean,
+): number | null {
+  const first = stops.indexOf(true),
+    last = stops.lastIndexOf(true);
+  if (first < 0 || active < 0) return null;
+  if (reverse && active <= first) return last;
+  if (!reverse && active >= last) return first;
+  return null;
+}
+
 export function revealScrollTop(
   current: number,
   top: number,

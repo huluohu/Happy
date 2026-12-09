@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   destinations,
+  drawerTabBoundary,
   groups,
   readNavigation,
   pageSlice,
@@ -106,4 +107,14 @@ test("owner-only management destinations are hidden without confusing self-servi
     assert.equal(m.ownerManagementDestination(id), true);
   for (const id of ["passkey", "profile", "sessions", "overview"])
     assert.equal(m.ownerManagementDestination(id), false);
+});
+
+test("drawer Tab boundaries ignore roving controls outside sequential stops", () => {
+  const stops = [true, true, true, false, false]; // drawer close, navigation, account trigger, account popup
+  assert.equal(drawerTabBoundary(stops, 2, false), 0);
+  assert.equal(drawerTabBoundary(stops, 4, false), 0);
+  assert.equal(drawerTabBoundary(stops, 0, true), 2);
+  assert.equal(drawerTabBoundary(stops, 3, true), null);
+  assert.equal(drawerTabBoundary(stops, 1, false), null);
+  assert.equal(drawerTabBoundary([false], 0, false), null);
 });
