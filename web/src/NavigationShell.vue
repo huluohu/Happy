@@ -114,24 +114,36 @@ function toggle(group: GroupId) {
     ? prefs.expanded.filter((g) => g !== group)
     : [...prefs.expanded, group];
 }
-let previousOverflow = "";
+let previousOverflow: string | null = null;
+let drawerEpoch = 0;
 let inactive: { element: HTMLElement; value: boolean }[] = [];
 function restore() {
-  if (inactive.length) document.body.style.overflow = previousOverflow;
+  if (previousOverflow !== null) {
+    document.body.style.overflow = previousOverflow;
+    previousOverflow = null;
+  }
   for (const item of inactive) item.element.inert = item.value;
   inactive = [];
 }
 function close(restoreFocus = true) {
   if (!open.value) return;
+  const epoch = ++drawerEpoch;
   open.value = false;
   restore();
-  if (restoreFocus) nextTick(() => trigger.value?.focus());
+  if (restoreFocus)
+    nextTick(() => {
+      if (epoch === drawerEpoch && !open.value) trigger.value?.focus();
+    });
 }
 async function show() {
+  if (open.value || !narrow.value) return;
+  const epoch = ++drawerEpoch;
+  const current = () => open.value && epoch === drawerEpoch;
   previousOverflow = document.body.style.overflow;
   document.body.style.overflow = "hidden";
   open.value = true;
   await nextTick();
+  if (!current()) return;
   const shell = aside.value?.parentElement;
   if (shell)
     for (const el of Array.from(shell.children))
@@ -144,6 +156,7 @@ async function show() {
         el.inert = true;
       }
   await revealCurrent();
+  if (!current()) return;
   const initialFocus =
     aside.value?.querySelector<HTMLElement>('[aria-current="page"]') ??
     aside.value?.querySelector<HTMLButtonElement>("button");
@@ -194,7 +207,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   media?.removeEventListener("change", resize);
-  restore();
+  close(false);
 });
 </script>
 <template>
