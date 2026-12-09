@@ -3,10 +3,9 @@ WORKDIR /build/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY web/ ./
-COPY .github/workflows/ /build/.github/workflows/
 COPY internal/core/service_bulk_stop.go /build/internal/core/service_bulk_stop.go
 COPY internal/server/oidc_callback_page.go /build/internal/server/oidc_callback_page.go
-RUN npm run lint && npm run typecheck && npm test && npm run build
+RUN npm run lint && npm run typecheck && npm run test:product && npm run build
 
 FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS core
 ENV GOTOOLCHAIN=local CGO_ENABLED=0

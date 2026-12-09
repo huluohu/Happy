@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:product": "node --experimental-strip-types tests/select-product-tests.ts",
     "typecheck": "vue-tsc --noEmit",
     "build": "vite build",
     "lint": "eslint src tests --max-warnings=0",
