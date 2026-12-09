@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -57,6 +58,18 @@ func TestStockCurlExplicitAndImplicitOwnedFTPS(t *testing.T) {
 			call(body, "--upload-file", "-", url)
 			if got := call(nil, url); !bytes.Equal(got, body) {
 				t.Fatalf("incorrect file bytes: %q", got)
+			}
+			const offset = 11
+			partial := filepath.Join(t.TempDir(), "partial.bin")
+			if err := os.WriteFile(partial, body[:offset], 0600); err != nil {
+				t.Fatal(err)
+			}
+			received := call(nil, "--continue-at", "-", "--output", partial, "--write-out", "%{size_download}", url)
+			if want := strconv.Itoa(len(body) - offset); string(received) != want {
+				t.Fatalf("resumed download transferred %q bytes, want only remaining %s", received, want)
+			}
+			if got, err := os.ReadFile(partial); err != nil || !bytes.Equal(got, body) {
+				t.Fatalf("resumed binary differs: %q, %v", got, err)
 			}
 		})
 	}
