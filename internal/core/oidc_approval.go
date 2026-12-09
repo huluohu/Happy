@@ -62,7 +62,7 @@ func (g *Gateway) oidcProviderCandidateLocked(d OIDCProviderDraft) (OIDCPlan, er
 	if !oidcProviderValid(after) {
 		return OIDCPlan{}, fail("oidc_invalid")
 	}
-	if after.Enabled && after.Config.ClientAuth != "none" && g.oidcCredentials == nil {
+	if after.Enabled && !g.oidcProviderCredentialReadyLocked(after.Config) {
 		return OIDCPlan{}, fail("oidc_credential_unavailable")
 	}
 	plan := OIDCPlan{Operation: oidcProviderOperation, ProviderAfter: &after}
@@ -333,6 +333,9 @@ func (g *Gateway) ExecuteOIDCChange(p Principal, id, key string) (Job, error) {
 	}
 	if g.oidcVersionLocked() != plan.OIDCVersion {
 		return Job{}, fail("oidc_conflict")
+	}
+	if after := plan.ProviderAfter; after != nil && after.Enabled && !g.oidcProviderCredentialReadyLocked(after.Config) {
+		return Job{}, fail("oidc_credential_unavailable")
 	}
 	if len(g.state.Jobs) >= 10000 || len(g.state.Audit) >= 20000 {
 		return Job{}, fail("capacity")

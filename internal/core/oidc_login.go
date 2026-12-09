@@ -32,6 +32,20 @@ type OIDCLoginProvider struct {
 	RedirectURI string `json:"redirectURI"`
 }
 
+// Native provisioning is an immutable local snapshot. Test exact membership
+// instead of advertising every confidential login when any credential file is
+// present. Other approved resolvers may perform external I/O, so their secret
+// resolution remains in the token exchange, never under the gateway lock.
+func (g *Gateway) oidcProviderCredentialReadyLocked(config oidcauth.Config) bool {
+	if config.ClientAuth == "none" {
+		return true
+	}
+	if native, ok := g.oidcCredentials.(*OIDCCredentials); ok {
+		return native.hasClientSecret(config.ProviderID)
+	}
+	return g.oidcCredentials != nil
+}
+
 func (g *Gateway) OIDCLoginProviders() []OIDCLoginProvider {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -40,7 +54,7 @@ func (g *Gateway) OIDCLoginProviders() []OIDCLoginProvider {
 		return out
 	}
 	for _, p := range g.state.OIDC.Providers {
-		if p.Enabled && (p.Config.ClientAuth == "none" || g.oidcCredentials != nil) {
+		if p.Enabled && g.oidcProviderCredentialReadyLocked(p.Config) {
 			out = append(out, OIDCLoginProvider{p.Config.ProviderID, p.Config.Issuer, p.Config.RedirectURI})
 		}
 	}
@@ -138,7 +152,7 @@ func (g *Gateway) BeginOIDC(ctx context.Context, providerID, browserBinding stri
 		return oidcauth.Authorization{}, fail("oidc_authentication_failed")
 	}
 	provider, exists := g.oidcProviderLocked(providerID)
-	if !exists || !provider.Enabled {
+	if !exists || !provider.Enabled || !g.oidcProviderCredentialReadyLocked(provider.Config) {
 		g.mu.Unlock()
 		return oidcauth.Authorization{}, fail("oidc_authentication_failed")
 	}

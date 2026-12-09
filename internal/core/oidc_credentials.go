@@ -92,6 +92,17 @@ func parseOIDCCredentials(raw []byte) (*OIDCCredentials, error) {
 	success = true
 	return out, nil
 }
+
+// hasClientSecret reports only local snapshot membership; it never copies or exposes bytes.
+func (c *OIDCCredentials) hasClientSecret(providerID string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && len(c.secrets[providerID]) != 0
+}
+
 func (c *OIDCCredentials) ResolveOIDCSecret(ctx context.Context, providerID string) ([]byte, error) {
 	if c == nil || ctx == nil || ctx.Err() != nil {
 		return nil, fail("oidc_credentials_unavailable")
