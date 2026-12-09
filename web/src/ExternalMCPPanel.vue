@@ -347,6 +347,7 @@ async function execute() {
   const op = start();
   if (!op) return;
   const originMode = props.assistantMode;
+  const fence = reviewFence;
   result.value = null;
   try {
     const r = await executeExternalMCP(approved, props.context, op.signal);
@@ -367,6 +368,12 @@ async function execute() {
         return;
       }
       if (r.state === "resource_review") {
+        // Metadata approval is not body approval. If management became
+        // blocked while identifying this resource, retire the unused plan.
+        if (fence !== reviewFence || props.blocked) {
+          await cancelExternalMCP(r.review.id, props.context, op.signal);
+          return;
+        }
         review.value = r.review;
         void nextTick(() => {
           if (active.value && review.value?.id === r.review.id)

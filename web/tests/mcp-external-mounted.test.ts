@@ -926,121 +926,135 @@ test("late external text cannot be inherited by a new assistant visit", async ()
   }
 });
 
-test("closing resource review retires a second approval arriving after the assistant closes", async () => {
-  const endpoint = "https://localhost:19433/mcp";
-  const ctx = {
-    owner: "a".repeat(64),
-    session: "b".repeat(64),
-    configVersion: 11,
-    identityVersion: 12,
-  };
-  const resource = "项目指南";
-  const bodyReview = {
-    id: "d".repeat(48),
-    action: "resource-read",
-    target: endpoint,
-    expires: "2030-01-01T00:00:00Z",
-    resource,
-    resourceURI: "fixture://owned/text",
-  };
-  const activity: string[] = [];
-  let finishMetadata!: (result: unknown) => void;
-  const delayed = new Promise((resolve) => {
-    finishMetadata = resolve;
-  });
-  const host = harness(
-    async () => {
-      throw Error("no ambient network");
-    },
-    undefined,
-    {
-      imports: {
-        "./mcp-external-api": {
-          readExternalMCP: async () => ({
-            state: "connected",
-            endpoint,
-            resourceNames: true,
-            tool: "version_info",
-          }),
-          previewExternalMCP: async (action: string) => ({
-            id: "c".repeat(48),
-            action,
-            target: endpoint,
-            resource,
-            expires: bodyReview.expires,
-          }),
-          executeExternalMCP: async (review: { action: string }) => {
-            activity.push(review.action);
-            if (review.action === "resources")
-              return {
-                state: "resources_listed",
-                names: [resource],
-                limited: false,
-              };
-            assert.equal(review.action, "resource-preview");
-            return delayed;
-          },
-          cancelExternalMCP: async (id: string) => {
-            assert.equal(id, bodyReview.id);
-            activity.push("cancel-resource-read");
+test("retire an unused second resource approval after the assistant closes or a management block intervenes", async (t) => {
+  for (const interruption of ["close", "blocked", "released"] as const) {
+    await t.test(interruption, async () => {
+      const endpoint = "https://localhost:19433/mcp";
+      const ctx = {
+        owner: "a".repeat(64),
+        session: "b".repeat(64),
+        configVersion: 11,
+        identityVersion: 12,
+      };
+      const resource = "项目指南";
+      const bodyReview = {
+        id: "d".repeat(48),
+        action: "resource-read",
+        target: endpoint,
+        expires: "2030-01-01T00:00:00Z",
+        resource,
+        resourceURI: "fixture://owned/text",
+      };
+      const activity: string[] = [];
+      let finishMetadata!: (result: unknown) => void;
+      const delayed = new Promise((resolve) => {
+        finishMetadata = resolve;
+      });
+      const host = harness(
+        async () => {
+          throw Error("no ambient network");
+        },
+        undefined,
+        {
+          imports: {
+            "./mcp-external-api": {
+              readExternalMCP: async () => ({
+                state: "connected",
+                endpoint,
+                resourceNames: true,
+                tool: "version_info",
+              }),
+              previewExternalMCP: async (action: string) => ({
+                id: "c".repeat(48),
+                action,
+                target: endpoint,
+                resource,
+                expires: bodyReview.expires,
+              }),
+              executeExternalMCP: async (review: { action: string }) => {
+                activity.push(review.action);
+                if (review.action === "resources")
+                  return {
+                    state: "resources_listed",
+                    names: [resource],
+                    limited: false,
+                  };
+                assert.equal(review.action, "resource-preview");
+                return delayed;
+              },
+              cancelExternalMCP: async (id: string) => {
+                assert.equal(id, bodyReview.id);
+                activity.push("cancel-resource-read");
+              },
+            },
           },
         },
-      },
-    },
-  );
-  const mounted = host.mount("ExternalMCPPanel.vue", {
-    active: true,
-    blocked: false,
-    assistantMode: "resource",
-    locale: "en",
-    context: ctx,
-    current: () => ctx,
-  });
-  try {
-    const control = (name: string) =>
-      host
-        .nodes()
-        .find((n) => n.props["data-testid"] === "external-mcp-" + name);
-    function approve(label: string) {
-      const button = host
-        .nodes()
-        .find(
-          (n) =>
-            n.type === "button" &&
-            n.props.class === "primary" &&
-            n.text?.includes(label),
+      );
+      const mounted = host.mount("ExternalMCPPanel.vue", {
+        active: true,
+        blocked: false,
+        assistantMode: "resource",
+        locale: "en",
+        context: ctx,
+        current: () => ctx,
+      });
+      try {
+        const control = (name: string) =>
+          host
+            .nodes()
+            .find((n) => n.props["data-testid"] === "external-mcp-" + name);
+        function approve(label: string) {
+          const button = host
+            .nodes()
+            .find(
+              (n) =>
+                n.type === "button" &&
+                n.props.class === "primary" &&
+                n.text?.includes(label),
+            );
+          assert.ok(button);
+          return button.props.onClick();
+        }
+        await control("check")?.props.onClick();
+        await flush();
+        assert.equal(control("call"), undefined);
+        await control("resources")?.props.onClick();
+        await flush();
+        await approve("List resource names");
+        await flush();
+        await control("resource-select")?.props.onClick();
+        await flush();
+        const reviewing = approve("Identify resource");
+        if (interruption === "close") mounted.props.assistantMode = null;
+        else mounted.props.blocked = true;
+        await flush();
+        if (interruption === "released") {
+          mounted.props.blocked = false;
+          await flush();
+        }
+        assert.equal(mounted.exposed.value.prepareAssistantRead(), false);
+        finishMetadata({ state: "resource_review", review: bodyReview });
+        await reviewing;
+        await flush();
+        mounted.props.blocked = false;
+        await flush();
+        assert.ok(
+          !host.nodes().some((n) => n.props.id === "mcp-external-review"),
         );
-      assert.ok(button);
-      return button.props.onClick();
-    }
-    await control("check")?.props.onClick();
-    await flush();
-    assert.equal(control("call"), undefined);
-    await control("resources")?.props.onClick();
-    await flush();
-    await approve("List resource names");
-    await flush();
-    await control("resource-select")?.props.onClick();
-    await flush();
-    const reviewing = approve("Identify resource");
-    mounted.props.assistantMode = null;
-    await flush();
-    assert.equal(mounted.exposed.value.prepareAssistantRead(), false);
-    finishMetadata({ state: "resource_review", review: bodyReview });
-    await reviewing;
-    await flush();
-    assert.deepEqual(activity, [
-      "resources",
-      "resource-preview",
-      "cancel-resource-read",
-    ]);
-    assert.equal(
-      host.nodes().some((n) => n.text?.includes(bodyReview.resourceURI)),
-      false,
-    );
-    assert.equal(mounted.exposed.value.prepareAssistantRead(), true);
-  } finally {
-    mounted.app.unmount();
+        assert.deepEqual(activity, [
+          "resources",
+          "resource-preview",
+          "cancel-resource-read",
+        ]);
+        assert.equal(
+          host.nodes().some((n) => n.text?.includes(bodyReview.resourceURI)),
+          false,
+        );
+        assert.equal(mounted.exposed.value.prepareAssistantRead(), true);
+      } finally {
+        mounted.app.unmount();
+      }
+    });
   }
 });
 
