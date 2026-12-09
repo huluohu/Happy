@@ -83,3 +83,85 @@ func TestCertificateCatchUpCannotOutliveItsApprovedPreviousLeaf(t *testing.T) {
 		t.Fatal("unknown approval was allowed")
 	}
 }
+
+// An expired second grant remains closed after a cold reopen even if the
+// observed wall clock could otherwise put its recorded deadline in the future.
+func TestCertificateCatchUpSecondGenerationClosurePersistsWithoutChangingFirst(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "scope")
+	raw := []byte("synthetic owned two-generation certificate scope")
+	if err := os.WriteFile(source, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	a, b, c := strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64)
+	open := func() (*handoffScope, *os.File) {
+		t.Helper()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = root.Close() })
+		scope := &handoffScope{cfg: handoffProfile{
+			Version: 3, Previous: a, Next: b, SiteOrigin: "https://owned.test:18080", GuardDirectory: dir,
+		}, source: source, digest: sha256.Sum256(raw), guard: root, generation: 1}
+		handle, err := scope.lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = handle.Close() })
+		return scope, handle
+	}
+	first, handle := open()
+	if err := first.storePending(handle, time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.spendPending(handle); err != nil {
+		t.Fatal(err)
+	}
+	second := *first
+	second.generation, second.cfg.Previous, second.cfg.Next = 2, b, c
+	expired := time.Now().UTC().Truncate(time.Second).Add(-time.Second)
+	if err := second.storePending(handle, expired); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := second.pendingRecord()
+	if err != nil || pending.Before != b || pending.After != c || pending.Closed {
+		t.Fatalf("wrong second permission: %+v: %v", pending, err)
+	}
+	if err := second.spendPending(handle); err == nil {
+		t.Fatal("expired second generation was spent")
+	}
+	if err := second.closeExpiredPending(handle, pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := handle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.guard.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	first, handle = open()
+	spent, err := first.record()
+	if err != nil || spent.Before != a || spent.After != b {
+		t.Fatalf("second closure altered the first dispatch fence: %+v: %v", spent, err)
+	}
+	second = *first
+	second.generation, second.cfg.Previous, second.cfg.Next = 2, b, c
+	pending, err = second.pendingRecord()
+	if err != nil || pending.Before != b || pending.After != c || !pending.Closed || !catchUpOpenAt(pending.Until, expired.Add(-time.Second)) {
+		t.Fatalf("second closure or original deadline lost after reopen: %+v: %v", pending, err)
+	}
+	if err := second.storePending(handle, time.Now().UTC().Add(time.Hour)); err == nil {
+		t.Fatal("cold restart extended a closed grant")
+	}
+	if err := second.spendPending(handle); err == nil {
+		t.Fatal("closed grant spent after restart")
+	}
+	if spent, err := second.record(); err != nil || spent.After != "" {
+		t.Fatalf("expired generation manufactured a dispatch fence: %+v: %v", spent, err)
+	}
+}
