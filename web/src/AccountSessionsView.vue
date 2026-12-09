@@ -402,6 +402,17 @@ async function cancel() {
     }
   }
 }
+function recordUncertain(id: string, endsCurrent: boolean, code: string) {
+  // The root may already hold the exact receipt while execute is still pending.
+  // Its jobs watcher could not match this proposal until uncertainty was set.
+  const observed = resolveOutcome(id, props.state.jobs);
+  if (observed !== "unknown") return settle(observed, endsCurrent);
+  uncertainEndsCurrent = endsCurrent;
+  uncertain.value = id;
+  error.value = code;
+  return false;
+}
+
 async function execute() {
   if (held.value || !plan.value) return;
   const approval = plan.value,
@@ -425,9 +436,7 @@ async function execute() {
     if (!alive) return;
     const result = profileOutcome(approval.id, job);
     if (result === "unknown") {
-      uncertainEndsCurrent = endsCurrent;
-      uncertain.value = approval.id;
-      error.value = "outcome_unknown";
+      if (recordUncertain(approval.id, endsCurrent, "outcome_unknown")) return;
     } else {
       if (settle(result, endsCurrent)) return;
       focusTarget = "sessions-heading";
@@ -441,8 +450,7 @@ async function execute() {
       error.value === "connection_unknown" ||
       error.value === "outcome_unknown"
     ) {
-      uncertainEndsCurrent = endsCurrent;
-      uncertain.value = approval.id;
+      if (recordUncertain(approval.id, endsCurrent, error.value)) return;
     } else {
       plan.value = null;
       emit("receipt", "");

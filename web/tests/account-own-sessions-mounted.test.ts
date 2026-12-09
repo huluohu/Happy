@@ -146,6 +146,7 @@ async function dispatchUncertainSessionRevoke(
   t: TestContext,
   account: typeof owner,
   chosen?: "current" | "other",
+  earlyReceipt?: "unmatched" | "fetch-loss",
 ) {
   const planId = "3".repeat(48);
   const calls: { path: string; body?: unknown }[] = [];
@@ -165,68 +166,80 @@ async function dispatchUncertainSessionRevoke(
     ids: [chosen === "current" ? current.id : second.id],
     actorSelected: chosen === "current",
   };
-  const h = harness(async (path, body) => {
-    calls.push({ path, body });
-    if (path === "account/list")
-      return { accounts: [owner, other], identityVersion: 7 };
-    if (
-      path === "account/sessions" ||
-      path === "account/sessions?accountId=" + owner.id
-    )
-      return {
-        ...sessions(owner),
-        ...(chosen ? { sessions: [current, second] } : {}),
-        jobs: readJobs,
-      };
-    if (path === "account/sessions?accountId=" + other.id)
-      return { ...sessions(other), jobs: readJobs };
-    if (path === "account/sessions-selective-preview") {
-      assert.equal(body.targetId, owner.id);
-      assert.equal(body.sessionId, selection.ids[0]);
-      return {
-        id: planId,
-        actor: owner.id,
-        operation: "identity.sessions.selected.self",
-        version: 2,
-        identityVersion: 7,
-        before: owner,
-        after: owner,
-        sessionSelection: selection,
-        expires: new Date(Date.now() + 60000).toISOString(),
-        digest: "d".repeat(64),
-      };
-    }
-    if (path === "account/sessions-preview") {
-      assert.equal(body.targetId, account.id);
-      return {
-        id: planId,
-        actor: owner.id,
-        operation:
-          account === owner
-            ? "identity.sessions.self"
-            : "identity.sessions.admin",
-        version: 2,
-        identityVersion: 7,
-        before: account,
-        after: {
-          ...account,
-          revision: account.revision + 1,
-          authVersion: account.authVersion + 1,
-        },
-        expires: new Date(Date.now() + 60_000).toISOString(),
-        digest: "d".repeat(64),
-      };
-    }
-    if (
-      path === "account/sessions-execute" ||
-      path === "account/sessions-selective-execute"
-    ) {
-      assert.equal(body.planId, planId);
-      assert.equal(body.confirm, true);
-      return {}; // no authoritative matching result in dispatch response
-    }
-    throw Error("unexpected " + path);
-  });
+  class FixtureAPIError extends Error {
+    readonly code = "connection_unknown";
+  }
+  const h = harness(
+    async (path, body) => {
+      calls.push({ path, body });
+      if (path === "account/list")
+        return { accounts: [owner, other], identityVersion: 7 };
+      if (
+        path === "account/sessions" ||
+        path === "account/sessions?accountId=" + owner.id
+      )
+        return {
+          ...sessions(owner),
+          ...(chosen ? { sessions: [current, second] } : {}),
+          jobs: readJobs,
+        };
+      if (path === "account/sessions?accountId=" + other.id)
+        return { ...sessions(other), jobs: readJobs };
+      if (path === "account/sessions-selective-preview") {
+        assert.equal(body.targetId, owner.id);
+        assert.equal(body.sessionId, selection.ids[0]);
+        return {
+          id: planId,
+          actor: owner.id,
+          operation: "identity.sessions.selected.self",
+          version: 2,
+          identityVersion: 7,
+          before: owner,
+          after: owner,
+          sessionSelection: selection,
+          expires: new Date(Date.now() + 60000).toISOString(),
+          digest: "d".repeat(64),
+        };
+      }
+      if (path === "account/sessions-preview") {
+        assert.equal(body.targetId, account.id);
+        return {
+          id: planId,
+          actor: owner.id,
+          operation:
+            account === owner
+              ? "identity.sessions.self"
+              : "identity.sessions.admin",
+          version: 2,
+          identityVersion: 7,
+          before: account,
+          after: {
+            ...account,
+            revision: account.revision + 1,
+            authVersion: account.authVersion + 1,
+          },
+          expires: new Date(Date.now() + 60_000).toISOString(),
+          digest: "d".repeat(64),
+        };
+      }
+      if (
+        path === "account/sessions-execute" ||
+        path === "account/sessions-selective-execute"
+      ) {
+        assert.equal(body.planId, planId);
+        assert.equal(body.confirm, true);
+        if (earlyReceipt) {
+          v.props.state = { ...v.props.state, jobs: [receipt("succeeded")] };
+          await flush();
+          if (earlyReceipt === "fetch-loss") throw new FixtureAPIError();
+        }
+        return {}; // no authoritative matching result in dispatch response
+      }
+      throw Error("unexpected " + path);
+    },
+    undefined,
+    { api: { APIError: FixtureAPIError } },
+  );
   const v = h.mount("AccountSessionsView.vue", {
     active: true,
     blocked: false,
@@ -265,14 +278,14 @@ async function dispatchUncertainSessionRevoke(
         review.contains(n),
     );
   assert.ok(execute);
-  await click(execute);
-  assert.deepEqual(events, ["receipt:" + planId]);
   const receipt = (status: string, id = planId) => ({
     id: "4".repeat(48),
     planId: id,
     status,
     at: new Date().toISOString(),
   });
+  await click(execute);
+  if (!earlyReceipt) assert.deepEqual(events, ["receipt:" + planId]);
   const writes = () => calls.filter(({ body }) => body !== undefined);
   const refresh = async (rows: TestJob[]) => {
     readJobs = rows;
@@ -353,6 +366,33 @@ test("selective recovered receipt ends only the explicitly chosen current sessio
           "account/sessions-selective-preview",
           "account/sessions-selective-execute",
         ],
+      );
+    });
+  }
+});
+
+test("a matching receipt seen before the execute reply settles without a second observation", async (t) => {
+  for (const reply of ["unmatched", "fetch-loss"] as const) {
+    await t.test(reply, async (t) => {
+      const x = await dispatchUncertainSessionRevoke(
+        t,
+        owner,
+        "current",
+        reply,
+      );
+      assert.deepEqual(x.events, [
+        "receipt:" + x.planId,
+        "receipt:",
+        "unauthorized",
+      ]);
+      assert.equal(visible(x.h, "sessions-review"), false);
+      assert.equal(x.writes().length, 2);
+      assert.equal(
+        x.calls.filter(
+          ({ path }) =>
+            path.startsWith("account/sessions") && !path.includes("-"),
+        ).length,
+        1,
       );
     });
   }
