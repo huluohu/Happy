@@ -43,8 +43,15 @@ func TestMountedEnrolledFoldersHTTPRestartOwnedLinux(t *testing.T) {
 		}
 		bound = true
 		if mode == "readonly" {
-			if e := unix.Mount("", target, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, ""); e != nil {
+			// A bind remount must not relax inherited mount restrictions.
+			// In an unprivileged owned namespace the kernel locks them.
+			flags := uintptr(unix.MS_BIND | unix.MS_REMOUNT | unix.MS_RDONLY | unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC)
+			if e := unix.Mount("", target, "", flags, ""); e != nil {
 				t.Fatal(e)
+			}
+			var effective unix.Statfs_t
+			if e := unix.Statfs(target, &effective); e != nil || effective.Flags&unix.ST_RDONLY == 0 {
+				t.Fatal("fixture mount is not read-only", e)
 			}
 		}
 	}
