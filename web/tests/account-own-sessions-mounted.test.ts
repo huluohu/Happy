@@ -284,6 +284,7 @@ async function dispatchUncertainSessionRevoke(
     planId: id,
     status,
     at: new Date().toISOString(),
+    ...(chosen ? { sessionSelection: selection } : {}),
   });
   await click(execute);
   if (!earlyReceipt) assert.deepEqual(events, ["receipt:" + planId]);
@@ -408,4 +409,29 @@ test("losing manage-accounts authority clears another target and reloads own ses
   assert.equal(visible(x.h, "sessions-choice-" + "2".repeat(48)), false);
   assert.ok(visible(x.h, "sessions-choice-" + "1".repeat(48)));
   assert.equal(x.calls.at(-1), "account/sessions");
+});
+
+test("a receipt for another selective session cannot sign out the current client", async (t) => {
+  const x = await dispatchUncertainSessionRevoke(t, owner, "current");
+  const exact = x.receipt("succeeded");
+  const wrong = {
+    ...exact,
+    sessionSelection: {
+      ...exact.sessionSelection!,
+      ids: ["2".repeat(48)],
+      actorSelected: false,
+    },
+  };
+  await x.refresh([wrong]);
+  assert.deepEqual(x.events, ["receipt:" + x.planId]);
+  x.v.props.state = { ...x.v.props.state, jobs: [wrong, exact] };
+  await flush();
+  assert.deepEqual(x.events, ["receipt:" + x.planId]);
+  await x.refresh([exact]);
+  assert.deepEqual(x.events, [
+    "receipt:" + x.planId,
+    "receipt:",
+    "unauthorized",
+  ]);
+  assert.equal(x.writes().length, 2);
 });

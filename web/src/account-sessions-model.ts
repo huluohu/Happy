@@ -228,3 +228,48 @@ export function parseSelectiveSessionPlan(
     sessionSelection: selection,
   };
 }
+
+// Both the native execute job and the account-specific history preserve the
+// captured selection. Never infer it from the UI or from a plan ID alone.
+export function sessionRevokeOutcome(approval: SessionPlan, jobs: unknown[]) {
+  type Receipt = Partial<ProfileReceipt> & {
+    operation?: string;
+    digest?: string;
+    version?: number;
+  };
+  const matching = jobs.filter(
+    (j): j is Receipt =>
+      !!j && typeof j === "object" && (j as Receipt).planId === approval.id,
+  );
+  const job = matching[0];
+  if (
+    matching.length !== 1 ||
+    !job ||
+    typeof job.id !== "string" ||
+    !/^[a-f0-9]{48}$/.test(job.id) ||
+    (job.operation !== undefined && job.operation !== approval.operation) ||
+    (job.digest !== undefined && job.digest !== approval.digest) ||
+    (job.version !== undefined && job.version !== approval.version)
+  )
+    return "unknown";
+  const expected = approval.sessionSelection;
+  if (!!expected !== (job.sessionSelection !== undefined)) return "unknown";
+  if (expected) {
+    try {
+      const seen = parseSessionSelection(job.sessionSelection);
+      if (
+        seen.mode !== expected.mode ||
+        seen.targetId !== expected.targetId ||
+        seen.actorSelected !== expected.actorSelected ||
+        seen.ids.length !== expected.ids.length ||
+        seen.ids.some((id, index) => id !== expected.ids[index])
+      )
+        return "unknown";
+    } catch {
+      return "unknown";
+    }
+  }
+  return job.status === "succeeded" || job.status === "failed"
+    ? job.status
+    : "unknown";
+}

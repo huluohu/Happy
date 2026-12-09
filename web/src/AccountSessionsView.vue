@@ -2,14 +2,11 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { api, APIError, type State } from "./api";
 import { ReadEpoch } from "./request-gate";
-import {
-  ProfileGate,
-  profileOutcome,
-  type ProfileAccount,
-} from "./profile-model";
+import { ProfileGate, type ProfileAccount } from "./profile-model";
 import { parseAccountsState } from "./account-access-model";
 import {
   parseSessionsState,
+  sessionRevokeOutcome,
   sessionRevokePayload,
   parseSessionPlan,
   parseSelectiveSessionPlan,
@@ -18,7 +15,6 @@ import {
   type SessionsState,
   type SessionPlan,
 } from "./account-sessions-model";
-import { resolveOutcome } from "./outcome";
 import ApprovalReview from "./ApprovalReview.vue";
 import { messages, type MessageKey } from "./locales";
 import { formatLocale, type Locale } from "./preferences";
@@ -64,6 +60,7 @@ let alive = true,
   key = "",
   focusEpoch = 0,
   uncertainEndsCurrent = false,
+  uncertainApproval: SessionPlan | null = null,
   reviewReturn = "sessions-mode";
 const target = () => selected.value || ownID.value;
 const selectHeld = computed(
@@ -171,6 +168,7 @@ async function restoreFocus(lease: ReturnType<typeof focusLease>, id: string) {
 function settle(result: "succeeded" | "failed", endsCurrent: boolean) {
   uncertain.value = "";
   uncertainEndsCurrent = false;
+  uncertainApproval = null;
   plan.value = null;
   error.value = "";
   notice.value = result;
@@ -212,8 +210,8 @@ async function read() {
     if (!alive || !props.active || !readGate.accepts(request)) return;
     const value = parseSessionsState(raw);
     if (id && value.account.id !== id) throw new Error("account_access_failed");
-    const result = uncertain.value
-      ? resolveOutcome(uncertain.value, value.jobs)
+    const result = uncertainApproval
+      ? sessionRevokeOutcome(uncertainApproval, value.jobs)
       : "unknown";
     if (result !== "unknown" && settle(result, uncertainEndsCurrent)) return;
     if (!ownID.value) ownID.value = value.account.id;
@@ -402,13 +400,18 @@ async function cancel() {
     }
   }
 }
-function recordUncertain(id: string, endsCurrent: boolean, code: string) {
+function recordUncertain(
+  approval: SessionPlan,
+  endsCurrent: boolean,
+  code: string,
+) {
   // The root may already hold the exact receipt while execute is still pending.
   // Its jobs watcher could not match this proposal until uncertainty was set.
-  const observed = resolveOutcome(id, props.state.jobs);
+  const observed = sessionRevokeOutcome(approval, props.state.jobs);
   if (observed !== "unknown") return settle(observed, endsCurrent);
   uncertainEndsCurrent = endsCurrent;
-  uncertain.value = id;
+  uncertainApproval = approval;
+  uncertain.value = approval.id;
   error.value = code;
   return false;
 }
@@ -434,9 +437,9 @@ async function execute() {
       },
     );
     if (!alive) return;
-    const result = profileOutcome(approval.id, job);
+    const result = sessionRevokeOutcome(approval, [job]);
     if (result === "unknown") {
-      if (recordUncertain(approval.id, endsCurrent, "outcome_unknown")) return;
+      if (recordUncertain(approval, endsCurrent, "outcome_unknown")) return;
     } else {
       if (settle(result, endsCurrent)) return;
       focusTarget = "sessions-heading";
@@ -450,7 +453,7 @@ async function execute() {
       error.value === "connection_unknown" ||
       error.value === "outcome_unknown"
     ) {
-      if (recordUncertain(approval.id, endsCurrent, error.value)) return;
+      if (recordUncertain(approval, endsCurrent, error.value)) return;
     } else {
       plan.value = null;
       emit("receipt", "");
@@ -514,8 +517,8 @@ watch(
 watch(
   () => props.state.jobs,
   () => {
-    if (!uncertain.value) return;
-    const result = resolveOutcome(uncertain.value, props.state.jobs);
+    if (!uncertainApproval) return;
+    const result = sessionRevokeOutcome(uncertainApproval, props.state.jobs);
     if (
       result !== "unknown" &&
       !settle(result, uncertainEndsCurrent) &&
