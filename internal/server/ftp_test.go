@@ -137,6 +137,13 @@ func TestFTPHTTPApprovedBusinessTLSUploadDownloadAndStop(t *testing.T) {
 	}
 	dataPort := netip.MustParseAddrPort(ftpHTTPPort(t)).Port()
 	draft := core.FTPDraft{Name: "private-ftp", Config: ftpservice.Config{ControlListen: ftpHTTPPort(t), PassiveFirst: int(dataPort), PassiveLast: int(dataPort), AllowedClients: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}}, AuthStageID: auth.ID, MaterialID: material.ID, Certificate: "ftp-cert"}
+	conflict := draft
+	controlPort := int(netip.MustParseAddrPort(draft.Config.ControlListen).Port())
+	conflict.Config.PassiveFirst, conflict.Config.PassiveLast = controlPort, controlPort
+	r = f.json(t, "/api/ftp/preview", conflict)
+	if r.status != 400 || !bytes.Contains(r.body, []byte("ftp_invalid")) {
+		t.Fatal("overlapping FTPS ports must be rejected in owner review", r.status, string(r.body))
+	}
 	r = f.json(t, "/api/ftp/preview", draft)
 	var review core.FTPReview
 	if r.status != 200 || json.Unmarshal(r.body, &review) != nil {

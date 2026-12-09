@@ -191,4 +191,65 @@ func TestFTPGatewayRealStagedBusinessTLSOwnedUploadStopAndRestartLock(t *testing
 	if _, e = localDecodeState(raw); e != nil {
 		t.Fatal("schema26 decode", e)
 	}
+
+	// Recreate the valid on-disk shape written by older versions when they
+	// persisted a service with overlapping control and passive ports.
+	legacy, e := localDecodeState(raw)
+	if e != nil {
+		t.Fatal(e)
+	}
+	old := &legacy.FTP.Services[0]
+	controlPort := int(netip.MustParseAddrPort(old.Config.ControlListen).Port())
+	old.Config.PassiveFirst, old.Config.PassiveLast = controlPort, controlPort
+	old.Digest = ftpRecordDigest(*old)
+	reopened.Close()
+	if e = save(file, legacy); e != nil {
+		t.Fatal(e)
+	}
+	repair, e := OpenWithOptions(file, OpenOptions{PasswordPolicy: policy})
+	if e != nil {
+		t.Fatal("older non-runnable FTP record blocked management reopen", e)
+	}
+	defer repair.Close()
+	operator, e := repair.AuthenticateIdentity("fixture-owner", "synthetic persistent identity fixture", "ftp-repair-management")
+	if e != nil {
+		t.Fatal(e)
+	}
+	locked := ftpWait(t, repair, operator, draft.Name, "restart_locked")
+	staged, e := repair.StageFTPBusinessAuth(t.Context(), operator, draft.Name, []BusinessAuthUserInput{{Username: "alice", Password: newSyntheticSecret}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	newMaterial, e := repair.StageFTPTLSMaterial(operator, draft.Name, "ftp-cert", repair.state.Version, key)
+	if e != nil {
+		t.Fatal(e)
+	}
+	draft.AuthStageID, draft.MaterialID, draft.Version = staged.ID, newMaterial.ID, locked.Version
+	repaired, e := repair.PreviewFTP(operator, draft)
+	if e != nil || repaired.Record.ResourceID != old.ResourceID {
+		t.Fatal("repair did not keep the existing data resource", e)
+	}
+	if _, e = repair.ExecuteFTP(operator, repaired.ID, repaired.Digest, "ftp-port-repair"); e != nil {
+		t.Fatal(e)
+	}
+	ftpWait(t, repair, operator, draft.Name, "listening")
+	repairClient, e := ftpclient.Dial(draft.Config.ControlListen, ftpclient.DialWithTimeout(2*time.Second), ftpclient.DialWithExplicitTLS(tlsConfig))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer repairClient.Quit()
+	if e = repairClient.Login("alice", newSyntheticSecret); e != nil {
+		t.Fatal(e)
+	}
+	restored, e := repairClient.Retr("/owned.bin")
+	if e != nil {
+		t.Fatal(e)
+	}
+	exact, readErr := io.ReadAll(restored)
+	closeErr := restored.Close()
+	if readErr != nil || closeErr != nil || !bytes.Equal(exact, payload) {
+		t.Fatal("correcting the legacy port pairing lost prior bytes", readErr, closeErr)
+	}
+	t.Log("cold reopen preserved old FTP record, and approved port repair retained exact prior bytes")
+
 }

@@ -93,7 +93,7 @@ func validateEndpoint(c Config, private bool) (Config, error) {
 		return c, ErrPolicy
 	}
 	if private {
-		if c.ControlListen != a.String() || a.Port() == 0 || int(a.Port()) >= c.PassiveFirst && int(a.Port()) <= c.PassiveLast ||
+		if c.ControlListen != a.String() || a.Port() == 0 || c.passivePort(int(a.Port())) ||
 			len(c.AllowedClients) != 1 || c.AllowedClients[0].Bits() != 32 ||
 			!PrivatePair(a.Addr(), c.AllowedClients[0].Addr()) {
 			return c, ErrPolicy
@@ -123,6 +123,33 @@ func validateEndpoint(c Config, private bool) (Config, error) {
 	c.AllowedClients = append([]netip.Prefix(nil), c.AllowedClients...)
 	return c, nil
 }
+func (c Config) passivePort(port int) bool {
+	return port >= c.PassiveFirst && port <= c.PassiveLast
+}
+
+// With an automatic control port, the kernel can choose a passive port.
+// Hold each such choice temporarily so the next bind cannot pick it again.
+// There are at most 32 validated passive ports.
+func listenControl(c Config, listen func(string, string) (net.Listener, error)) (net.Listener, error) {
+	var overlaps []net.Listener
+	defer func() {
+		for _, l := range overlaps {
+			_ = l.Close()
+		}
+	}()
+	for attempts := c.PassiveLast - c.PassiveFirst + 2; attempts > 0; attempts-- {
+		l, err := listen("tcp4", c.ControlListen)
+		if err != nil {
+			return nil, err
+		}
+		if !c.passivePort(l.Addr().(*net.TCPAddr).Port) {
+			return l, nil
+		}
+		overlaps = append(overlaps, l)
+	}
+	return nil, ErrPolicy
+}
+
 func Start(parent context.Context, c Config, tlsConfig *tls.Config, authority Authority, resources Resources) (*Service, error) {
 	return start(parent, c, tlsConfig, authority, resources, false)
 }
@@ -136,7 +163,11 @@ func StartPrivate(parent context.Context, c Config, tlsConfig *tls.Config, autho
 
 func start(parent context.Context, c Config, tlsConfig *tls.Config, authority Authority, resources Resources, private bool) (*Service, error) {
 	var e error
-	c, e = validateEndpoint(c, private)
+	if private {
+		c, e = validateEndpoint(c, true)
+	} else {
+		c, e = ResolveLaunchConfig(c)
+	}
 	if e != nil || parent == nil || parent.Err() != nil || authority == nil || resources == nil || resources.ServiceID() != c.ServiceID {
 		return nil, ErrPolicy
 	}
@@ -160,7 +191,7 @@ func start(parent context.Context, c Config, tlsConfig *tls.Config, authority Au
 	template.SessionTicketsDisabled = false
 	ctx, cancel := context.WithCancel(parent)
 	s := &Service{cfg: c, authority: authority, resources: resources, tls: template, ctx: ctx, cancel: cancel, sessions: map[string]*session{}, passive: map[int]*session{}, listeners: map[net.Listener]*session{}, sockets: map[*ownedConn]bool{}, serveDone: make(chan struct{}), done: make(chan struct{})}
-	l, e := net.Listen("tcp4", c.ControlListen)
+	l, e := listenControl(c, net.Listen)
 	if e != nil {
 		cancel()
 		return nil, e
@@ -403,5 +434,20 @@ func (s *Service) Close(ctx context.Context) error {
 	}
 }
 
-// ResolveConfig validates/copies policy without opening sockets or touching storage.
+// ResolveConfig normalizes the persisted contract without opening sockets or
+// touching storage. Older records may contain a non-runnable port pairing.
 func ResolveConfig(c Config) (Config, error) { return validate(c) }
+
+// ResolveLaunchConfig also checks that the selected control socket does not
+// consume a passive port. Apply at review and startup, not when decoding
+// persisted records: an operator must still be able to reopen and fix them.
+func ResolveLaunchConfig(c Config) (Config, error) {
+	c, err := ResolveConfig(c)
+	if err != nil {
+		return c, err
+	}
+	if c.passivePort(int(netip.MustParseAddrPort(c.ControlListen).Port())) {
+		return c, ErrPolicy
+	}
+	return c, nil
+}

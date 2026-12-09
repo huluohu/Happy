@@ -201,7 +201,7 @@ func (g *Gateway) PreviewFTP(p Principal, d FTPDraft) (FTPReview, error) {
 		}
 	}
 	d.Config.ServiceID = record.ResourceID
-	c, e := ftpservice.ResolveConfig(d.Config)
+	c, e := ftpservice.ResolveLaunchConfig(d.Config)
 	if e != nil {
 		return FTPReview{}, e
 	}
