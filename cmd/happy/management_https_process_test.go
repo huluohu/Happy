@@ -158,7 +158,7 @@ func TestManagementHTTPSActualNativeFormalPasskey(t *testing.T) {
 	if out, e := health.CombinedOutput(); e != nil {
 		t.Fatal("exact configured healthcheck failed", e, string(out))
 	}
-	stamp := ""
+	stamp, grantOwnerStamp := "", ""
 	call := func(path string, v any) []byte {
 		t.Helper()
 		method := "GET"
@@ -178,6 +178,9 @@ func TestManagementHTTPSActualNativeFormalPasskey(t *testing.T) {
 		}
 		if stamp != "" {
 			r.Header.Set("X-Happy-Session", stamp)
+		}
+		if path == "/api/mcp/grants" {
+			r.Header.Set("X-Happy-Owner", grantOwnerStamp)
 		}
 		resp, e := client.Do(r)
 		if e != nil {
@@ -204,6 +207,21 @@ func TestManagementHTTPSActualNativeFormalPasskey(t *testing.T) {
 		t.Fatal(e)
 	}
 	stamp = me.Session.Stamp
+	var management struct{ OwnerStamp string }
+	if e = json.Unmarshal(call("/api/state", nil), &management); e != nil || management.OwnerStamp == "" {
+		t.Fatal("could not read the ordinary owner context", e)
+	}
+	grantOwnerStamp = management.OwnerStamp
+	var grants struct {
+		Available *bool
+		Reason    string
+		Items     []core.MCPGrantView
+	}
+	if e = json.Unmarshal(call("/api/mcp/grants", nil), &grants); e != nil ||
+		grants.Available == nil || *grants.Available || grants.Reason != "mcp_native_local_required" ||
+		grants.Items == nil || len(grants.Items) != 0 {
+		t.Fatal("enrolled HTTPS owner must see unsupported native local grants, not transport or account refusal", e)
+	}
 	var creation passkey.Registration
 	if e = json.Unmarshal(call("/api/passkey/enroll-begin", map[string]string{"currentPassword": password, "label": "Native fixture key"}), &creation); e != nil {
 		t.Fatal(e)

@@ -269,13 +269,32 @@ test("viewer and unavailable deployment cannot create; all six locales render sa
       text(x).includes(mcpMessages[locale as keyof typeof mcpMessages].owner),
     );
     assert.equal(x.calls.length, 0);
+    assert.ok(
+      !text(x).includes(
+        mcpMessages[locale as keyof typeof mcpMessages].unavailable,
+      ),
+    );
+    assert.ok(
+      !text(x).includes(
+        mcpMessages[locale as keyof typeof mcpMessages].inventoryFailed,
+      ),
+    );
     assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-preview"));
     x.mounted.app.unmount();
   }
-  const x = setup({ available: false });
-  await flush();
-  assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-preview"));
-  x.mounted.app.unmount();
+  for (const failure of [false, true]) {
+    const x = setup(failure ? { listFailure: true } : { available: false });
+    await flush();
+    assert.equal(text(x).includes(mcpMessages.en.unavailable), !failure);
+    assert.equal(text(x).includes(mcpMessages.en.inventoryFailed), failure);
+    assert.ok(!text(x).includes(mcpMessages.en.owner));
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-preview"));
+    assert.deepEqual(
+      x.calls.map((c) => c.action),
+      ["list"],
+    );
+    x.mounted.app.unmount();
+  }
 });
 
 test("unknown mint permits exact explicit reduction while keeping delivery history unconfirmed", async () => {
