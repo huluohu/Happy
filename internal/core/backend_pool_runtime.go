@@ -231,12 +231,17 @@ func (r *backendPoolRuntime) start() {
 		}
 		go func() {
 			defer close(r.done)
-			for {
+			for r.ctx.Err() == nil {
+				// The reviewed pool has at most four members. Each has its own
+				// probe timeout; a stalled member must not mask a healthy peer.
+				// Join the round before scheduling another or closing the pool.
+				var round sync.WaitGroup
 				for _, m := range r.members {
-					if r.ctx.Err() != nil {
-						return
-					}
-					r.probeMember(m)
+					round.Go(func() { r.probeMember(m) })
+				}
+				round.Wait()
+				if r.ctx.Err() != nil {
+					return
 				}
 				timer := time.NewTimer(time.Duration(r.policy.IntervalSeconds) * time.Second)
 				select {

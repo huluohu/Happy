@@ -355,3 +355,59 @@ func TestBackendPoolOrdinaryHealthFailureKeepsExistingStream(t *testing.T) {
 		t.Fatal(code, body)
 	}
 }
+
+func TestBackendPoolUsesHealthyBackupWhilePrimaryCheckIsInFlight(t *testing.T) {
+	primaryStarted := make(chan struct{}, 1)
+	primaryFinished := make(chan struct{}, 1)
+	allowPrimary := make(chan struct{})
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "HEAD" && r.URL.Path == "/health" {
+			select {
+			case primaryStarted <- struct{}{}:
+			default:
+			}
+			defer func() {
+				select {
+				case primaryFinished <- struct{}{}:
+				default:
+				}
+			}()
+			select {
+			case <-allowPrimary:
+				w.WriteHeader(http.StatusOK)
+			case <-r.Context().Done():
+			}
+			return
+		}
+		fmt.Fprint(w, "primary")
+	}))
+	defer primary.Close()
+	backup := newPoolTestPeer(t, "backup")
+	s := poolFixtureSpec(t, &poolTestPeer{server: primary}, backup, "priority")
+	s.BackendPool.TimeoutMillis = 1000
+	f, err := newForward(s, make(chan struct{}, 128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.close()
+	f.start()
+	select {
+	case <-primaryStarted:
+	case <-time.After(time.Second):
+		t.Fatal("primary health request did not reach owned peer")
+	}
+	waitPoolCode(t, f, 1, "healthy")
+	select {
+	case <-primaryFinished:
+		t.Fatal("healthy backup was not admitted until the stalled primary probe ended")
+	default:
+	}
+	if status, body := poolFetch(t, s, http.MethodGet, "/"); status != 200 || body != "backup" {
+		t.Fatalf("healthy backup could not serve during primary health check: %d %q", status, body)
+	}
+	close(allowPrimary)
+	waitPoolCode(t, f, 0, "healthy")
+	if status, body := poolFetch(t, s, http.MethodGet, "/"); status != 200 || body != "primary" {
+		t.Fatalf("priority did not recover once primary declared healthy: %d %q", status, body)
+	}
+}
