@@ -91,7 +91,8 @@ const readGate = new ReadEpoch(),
 let alive = true,
   submitted = false,
   key = "",
-  focusEpoch = 0;
+  focusEpoch = 0,
+  managementEpoch = 0;
 const draftKey = () =>
   JSON.stringify([
     selected.value,
@@ -398,10 +399,21 @@ function holdUnknown(approval: AccessPlan | ScopePlan, code: string) {
   error.value = code;
   return Promise.resolve(false);
 }
+function managementLease() {
+  const { sessionStamp, ownerStamp } = props.state;
+  const epoch = managementEpoch;
+  return () =>
+    alive &&
+    props.state.canManageAccounts === true &&
+    managementEpoch === epoch &&
+    props.state.sessionStamp === sessionStamp &&
+    props.state.ownerStamp === ownerStamp;
+}
 async function execute() {
   if (held.value || !plan.value) return;
   const approval = plan.value,
-    lease = focusLease();
+    lease = focusLease(),
+    currentManagement = managementLease();
   let completed = false;
   busy.value = true;
   submitted = true;
@@ -412,15 +424,15 @@ async function execute() {
       `account/${approval.operation === "identity.scope" ? "scope" : "access"}-execute`,
       { planId: approval.id, key, confirm: true },
     );
-    if (!alive) return;
+    if (!currentManagement()) return;
     const receipt = accessEditReceipt(approval, [job]);
     if (receipt) {
       completed = true;
       if (await settleAccessEdit(approval, receipt)) return;
     } else if (await holdUnknown(approval, "outcome_unknown")) return;
-    emit("refresh");
+    if (currentManagement()) emit("refresh");
   } catch (e) {
-    if (!alive) return;
+    if (!currentManagement()) return;
     report(e);
     if (
       error.value === "connection_unknown" ||
@@ -431,18 +443,28 @@ async function execute() {
       plan.value = null;
       emit("receipt", "");
     }
-    emit("refresh");
+    if (currentManagement()) emit("refresh");
   } finally {
     submitted = false;
     if (alive) {
       busy.value = false;
-      if (completed) await restoreFocus(lease, "access-heading");
+      if (completed && currentManagement())
+        await restoreFocus(lease, "access-heading");
     }
   }
 }
 async function cancel() {
-  if (props.blocked || busy.value || !plan.value || uncertain.value) return;
+  if (
+    !props.active ||
+    !props.state.canManageAccounts ||
+    props.blocked ||
+    busy.value ||
+    !plan.value ||
+    uncertain.value
+  )
+    return;
   const lease = focusLease(),
+    currentManagement = managementLease(),
     returnTarget =
       plan.value.operation === "identity.scope"
         ? "access-scoped"
@@ -454,16 +476,17 @@ async function cancel() {
       `account/${plan.value.operation === "identity.scope" ? "scope" : "access"}-cancel`,
       { planId: plan.value.id },
     );
-    if (alive) {
+    if (currentManagement()) {
       plan.value = null;
       completed = true;
     }
   } catch (e) {
-    if (alive) report(e);
+    if (currentManagement()) report(e);
   } finally {
     if (alive) {
       busy.value = false;
-      if (completed) await restoreFocus(lease, returnTarget);
+      if (completed && currentManagement())
+        await restoreFocus(lease, returnTarget);
     }
   }
 }
@@ -488,6 +511,29 @@ watch(
 watch([selected, role, disabled, scoped, serviceNames, editMode], invalidate, {
   deep: true,
 });
+watch(
+  [
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
+    () => props.state.canManageAccounts,
+  ],
+  () => {
+    managementEpoch++;
+    readGate.invalidate();
+    previewGate.invalidate();
+    if (submitted || uncertain.value) emit("receipt", "");
+    data.value = null;
+    selected.value = "";
+    editMode.value = "access";
+    plan.value = null;
+    password.value = "";
+    showPassword.value = false;
+    uncertain.value = error.value = notice.value = auditReceipt.value = "";
+    scopeRebased.value = false;
+    reading.value = false;
+    if (props.active && props.state.canManageAccounts) void read();
+  },
+);
 watch([() => props.state.version, () => props.state.identityVersion], () => {
   invalidate();
   password.value = "";

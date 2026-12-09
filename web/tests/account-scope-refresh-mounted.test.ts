@@ -32,6 +32,7 @@ async function setup(t: test.TestContext) {
   let holding = false;
   let release!: () => void;
   let executionCount = 0;
+  let executionHold: Promise<void> | undefined;
   let reviewed: typeof target | undefined;
   const host = harness(
     async (path, body) => {
@@ -48,6 +49,7 @@ async function setup(t: test.TestContext) {
         assert.equal(body.confirm, true);
         assert.ok(reviewed);
         executionCount++;
+        await executionHold;
         canonical = reviewed;
         revision++;
         return {
@@ -142,12 +144,18 @@ async function setup(t: test.TestContext) {
     );
   return {
     host,
+    view,
     requestedScopes,
     chooseScope,
     submit,
     change,
     confirm,
     executions: () => executionCount,
+    pauseExecution: () => {
+      let resume!: () => void;
+      executionHold = new Promise<void>((resolve) => (resume = resolve));
+      return resume;
+    },
   };
 }
 
@@ -231,4 +239,44 @@ test("an unrelated display-name refresh preserves an unsaved explicit scope sele
   await x.submit();
   assert.deepEqual(x.requestedScopes, [["owned-new"]]);
   assert.ok(x.host.id("access-review"));
+});
+
+test("same-version management session replacement discards an unsubmitted review", async (t) => {
+  const x = await setup(t);
+  await x.chooseScope(["owned-new"]);
+  await x.submit();
+  assert.ok(x.host.id("access-review"));
+  x.view.props.state = {
+    ...x.view.props.state,
+    sessionStamp: "new-owned-session",
+  };
+  await flush();
+  assert.equal(
+    x.host.nodes().some((n) => n.props.id === "access-review"),
+    false,
+  );
+  assert.equal(x.executions(), 0);
+});
+
+test("the previous session's delayed receipt stays out of the refreshed account view", async (t) => {
+  const x = await setup(t);
+  await x.chooseScope(["owned-new"]);
+  await x.submit();
+  const resume = x.pauseExecution();
+  const dispatched = x.confirm();
+  await flush();
+  assert.equal(x.executions(), 1);
+  x.view.props.state = {
+    ...x.view.props.state,
+    sessionStamp: "other-owned-session",
+  };
+  await flush();
+  resume();
+  await dispatched;
+  await flush();
+  assert.equal(
+    x.host.nodes().some((n) => n.props.id === "access-audit-receipt"),
+    false,
+  );
+  assert.equal(x.executions(), 1);
 });
