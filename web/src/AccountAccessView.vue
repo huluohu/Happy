@@ -18,6 +18,7 @@ import {
 import ApprovalReview from "./ApprovalReview.vue";
 import AccountCredentialView from "./AccountCredentialView.vue";
 import { accountEditReceiptCopy } from "./account-edit-receipt-locales";
+import { accountScopeRefreshCopy } from "./account-scope-refresh-locales";
 import { messages, type MessageKey } from "./locales";
 import type { Locale } from "./preferences";
 const props = defineProps<{
@@ -34,6 +35,7 @@ const emit = defineEmits<{
 }>();
 const t = (key: MessageKey) => messages[props.locale][key];
 const receiptCopy = computed(() => accountEditReceiptCopy[props.locale]);
+const scopeCopy = computed(() => accountScopeRefreshCopy[props.locale]);
 const data = ref<AccountsState | null>(null),
   selected = ref(""),
   role = ref<"owner" | "viewer">("viewer"),
@@ -44,6 +46,7 @@ const data = ref<AccountsState | null>(null),
   reading = ref(false),
   error = ref(""),
   notice = ref(""),
+  scopeRebased = ref(false),
   auditReceipt = ref(""),
   copyResult = ref<"" | "copied" | "manual">(""),
   plan = ref<AccessPlan | ScopePlan | null>(null),
@@ -113,11 +116,13 @@ const held = computed(
     data.value?.identityVersion !== props.state.identityVersion,
 );
 const errorText = computed(() =>
-  t(
-    error.value in messages.en
-      ? (error.value as MessageKey)
-      : "account_access_failed",
-  ),
+  error.value === "identity_unchanged"
+    ? scopeCopy.value.unchanged
+    : t(
+        error.value in messages.en
+          ? (error.value as MessageKey)
+          : "account_access_failed",
+      ),
 );
 function report(e: unknown) {
   error.value =
@@ -154,6 +159,27 @@ async function restoreFocus(lease: ReturnType<typeof focusLease>, id: string) {
   )
     document.getElementById(id)?.focus();
 }
+function sameNames(left: string[], right: string[]) {
+  return (
+    left.length === right.length && left.every((name, i) => name === right[i])
+  );
+}
+function syncAuthorityDraft(a: ProfileAccount) {
+  role.value = a.role;
+  disabled.value = a.disabled;
+  scoped.value = a.scoped;
+  serviceNames.value = [...a.serviceNames];
+  password.value = "";
+  showPassword.value = false;
+}
+function draftDiffers(a: ProfileAccount) {
+  return (
+    role.value !== a.role ||
+    disabled.value !== a.disabled ||
+    scoped.value !== a.scoped ||
+    !sameNames(serviceNames.value, a.serviceNames)
+  );
+}
 function choose(a: ProfileAccount) {
   if (
     busy.value ||
@@ -164,28 +190,50 @@ function choose(a: ProfileAccount) {
     return;
   editMode.value = "access";
   selected.value = a.id;
-  role.value = a.role;
-  disabled.value = a.disabled;
-  scoped.value = a.scoped;
-  serviceNames.value = [...a.serviceNames];
-  password.value = "";
-  showPassword.value = false;
+  syncAuthorityDraft(a);
+  scopeRebased.value = false;
   error.value = notice.value = auditReceipt.value = "";
   invalidate();
 }
 async function read() {
   if (props.state.canManageAccounts !== true) return;
   const request = readGate.begin();
+  const session = props.state.sessionStamp;
+  const owner = props.state.ownerStamp;
+  const currentRead = () =>
+    alive &&
+    props.state.canManageAccounts === true &&
+    session === props.state.sessionStamp &&
+    owner === props.state.ownerStamp &&
+    readGate.accepts(request);
   reading.value = true;
   if (!uncertain.value) error.value = "";
   try {
     const value = parseAccountsState(await api<unknown>("account/list"));
-    if (!alive || !readGate.accepts(request)) return;
+    if (
+      !currentRead() ||
+      value.identityVersion < (props.state.identityVersion ?? 0)
+    )
+      return;
+    const previous = current.value;
     data.value = value;
     const chosen = value.accounts.find((a) => a.id === selected.value);
     if (!chosen && value.accounts[0]) choose(value.accounts[0]);
+    else if (
+      chosen &&
+      previous &&
+      (chosen.role !== previous.role ||
+        chosen.disabled !== previous.disabled ||
+        chosen.scoped !== previous.scoped ||
+        !sameNames(chosen.serviceNames, previous.serviceNames))
+    ) {
+      if (draftDiffers(previous) && !submitted && !uncertain.value)
+        scopeRebased.value = true;
+      syncAuthorityDraft(chosen);
+      invalidate();
+    }
   } catch (e) {
-    if (alive && readGate.accepts(request)) report(e);
+    if (currentRead()) report(e);
   } finally {
     if (alive && readGate.accepts(request)) reading.value = false;
   }
@@ -217,11 +265,18 @@ async function preview() {
             password.value,
           );
     if (
-      payload.operation === "access" &&
-      current.value.role === role.value &&
-      current.value.disabled === disabled.value
-    )
-      throw new Error("identity_unchanged");
+      payload.operation === "access"
+        ? current.value.role === payload.role &&
+          current.value.disabled === payload.disabled
+        : current.value.scoped === payload.scoped &&
+          sameNames(current.value.serviceNames, payload.serviceNames)
+    ) {
+      error.value = "identity_unchanged";
+      password.value = "";
+      showPassword.value = false;
+      return;
+    }
+    scopeRebased.value = false;
   } catch (e) {
     report(e);
     return;
@@ -331,10 +386,7 @@ async function settleAccessEdit(
     a &&
     data.value?.identityVersion === props.state.identityVersion
   ) {
-    role.value = a.role;
-    disabled.value = a.disabled;
-    scoped.value = a.scoped;
-    serviceNames.value = [...a.serviceNames];
+    syncAuthorityDraft(a);
   }
   return false;
 }
@@ -501,6 +553,9 @@ onUnmounted(() => {
       </div>
       <p v-if="data && !data.canWriteCredentials" class="caption">
         {{ t("credentialPolicyMissing") }}
+      </p>
+      <p v-if="scopeRebased" class="feedback" role="status">
+        {{ scopeCopy.rebased }}
       </p>
       <p v-if="error" class="feedback danger" role="alert">{{ errorText }}</p>
       <p role="status" aria-live="polite">

@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { click, flush, harness, set } from "./auth-static-harness.ts";
+import { messages } from "../src/locales.ts";
+
+const owner = {
+  id: "a".repeat(64),
+  username: "fixture-owner",
+  displayName: "Owned manager",
+  role: "owner",
+  scoped: false,
+  serviceNames: [],
+  disabled: false,
+  deleted: false,
+  revision: 1,
+  authVersion: 1,
+};
+const target = {
+  ...owner,
+  id: "b".repeat(64),
+  username: "fixture-target",
+  displayName: "Owned target",
+  role: "viewer",
+  scoped: true,
+  serviceNames: ["owned-keep", "owned-removed"],
+};
+
+async function setup(t: test.TestContext) {
+  const requestedScopes: string[][] = [];
+  let canonical = target;
+  let revision = 3;
+  let holding = false;
+  let release!: () => void;
+  let executionCount = 0;
+  let reviewed: typeof target | undefined;
+  const host = harness(
+    async (path, body) => {
+      if (path === "account/list") {
+        if (holding) await new Promise<void>((resolve) => (release = resolve));
+        return {
+          identityVersion: revision,
+          accounts: [owner, canonical],
+          canWriteCredentials: false,
+        };
+      }
+      if (path === "account/scope-execute") {
+        assert.equal(body.planId, "1".repeat(48));
+        assert.equal(body.confirm, true);
+        assert.ok(reviewed);
+        executionCount++;
+        canonical = reviewed;
+        revision++;
+        return {
+          id: "2".repeat(48),
+          planId: body.planId,
+          operation: "identity.scope",
+          digest: "d".repeat(64),
+          status: "succeeded",
+          version: 7,
+        };
+      }
+      assert.equal(path, "account/scope-preview");
+      requestedScopes.push([...body.serviceNames]);
+      reviewed = {
+        ...canonical,
+        serviceNames: [...body.serviceNames],
+        revision: canonical.revision + 1,
+        authVersion: canonical.authVersion + 1,
+      };
+      return {
+        actor: owner.id,
+        id: "1".repeat(48),
+        operation: "identity.scope",
+        version: 7,
+        identityVersion: revision,
+        before: canonical,
+        after: reviewed,
+        digest: "d".repeat(64),
+        expires: new Date(Date.now() + 120000).toISOString(),
+      };
+    },
+    undefined,
+    { components: ["./AccountCredentialView.vue"] },
+  );
+  const view = host.mount("AccountAccessView.vue", {
+    active: true,
+    blocked: false,
+    locale: "en",
+    state: {
+      version: 7,
+      identityVersion: revision,
+      canManageAccounts: true,
+      writeBlocked: false,
+      services: ["owned-keep", "owned-removed", "owned-new"].map((name) => ({
+        name,
+      })),
+      jobs: [],
+    },
+  });
+  t.after(() => view.app.unmount());
+  await flush();
+  await click(
+    host
+      .nodes()
+      .filter(
+        (n) => n.type === "button" && n.props["aria-pressed"] !== undefined,
+      )[1]!,
+  );
+  await click(
+    host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text === messages.en.accountScopeEdit,
+      )!,
+  );
+  const change = async (next: typeof target, delay = false) => {
+    holding = delay;
+    canonical = next;
+    view.props.state = { ...view.props.state, identityVersion: ++revision };
+    await flush();
+    return async () => {
+      holding = false;
+      release();
+      await flush();
+    };
+  };
+  const chooseScope = (values: string[]) =>
+    set(host.id("access-services"), values);
+  const submit = async () => {
+    await set(host.id("access-password"), "owned synthetic proof");
+    await host
+      .nodes()
+      .find((n) => n.type === "form" && n.parent?.props.class === "surface")!
+      .props.onSubmit({ preventDefault() {} });
+    await flush();
+  };
+  const confirm = () =>
+    click(
+      host
+        .nodes()
+        .find((n) => n.type === "button" && n.text === messages.en.execute)!,
+    );
+  return {
+    host,
+    requestedScopes,
+    chooseScope,
+    submit,
+    change,
+    confirm,
+    executions: () => executionCount,
+  };
+}
+
+test("a refreshed scope removal is never inherited into a later preview", async (t) => {
+  const x = await setup(t);
+  await x.chooseScope(["owned-keep", "owned-removed", "owned-new"]);
+  const unblock = await x.change(
+    {
+      ...target,
+      serviceNames: ["owned-keep"],
+      revision: 2,
+      authVersion: 2,
+    },
+    true,
+  );
+  await x.submit();
+  assert.deepEqual(
+    x.requestedScopes,
+    [],
+    "while the fresh account read is pending, no approval is prepared",
+  );
+  await unblock();
+  assert.ok(
+    x.host
+      .nodes()
+      .some(
+        (n) =>
+          n.props.role === "status" &&
+          n.text?.includes("The unsaved settings were replaced"),
+      ),
+  );
+  await x.submit();
+  assert.equal(x.host.id("access-password").value, "");
+  assert.deepEqual(
+    x.requestedScopes,
+    [],
+    "the rebased draft equals the now-authoritative scope",
+  );
+  await x.chooseScope(["owned-keep", "owned-new"]);
+  await x.submit();
+  assert.deepEqual(x.requestedScopes, [["owned-keep", "owned-new"]]);
+  const review = x.host.id("access-review");
+  assert.ok(
+    x.host
+      .nodes()
+      .some(
+        (n) => review.contains(n) && n.text?.includes("owned-keep, owned-new"),
+      ),
+  );
+  assert.ok(
+    !x.host
+      .nodes()
+      .some((n) => review.contains(n) && n.text?.includes("owned-removed")),
+  );
+  await x.confirm();
+  await flush();
+  const row = x.host
+    .nodes()
+    .find(
+      (n) =>
+        n.type === "tr" &&
+        n.children.some((cell) =>
+          cell.children.some((child) => child.text === target.username),
+        ),
+    );
+  assert.ok(
+    row?.children.some((cell) => cell.text === "owned-keep, owned-new"),
+  );
+  assert.equal(x.executions(), 1);
+  assert.equal(x.host.id("access-audit-receipt").text, "2".repeat(48));
+});
+
+test("an unrelated display-name refresh preserves an unsaved explicit scope selection", async (t) => {
+  const x = await setup(t);
+  await x.chooseScope(["owned-new"]);
+  await x.change({
+    ...target,
+    displayName: "Fresh non-authority label",
+    revision: 2,
+  });
+  await x.submit();
+  assert.deepEqual(x.requestedScopes, [["owned-new"]]);
+  assert.ok(x.host.id("access-review"));
+});
