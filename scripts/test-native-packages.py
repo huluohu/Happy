@@ -24,7 +24,7 @@ LEGACY = ['happy-' + VERSION + '-' + os + '-' + arch + '.tar.gz' for os, arch in
 
 OPERATOR_GUIDES = ('docs/native-operator-guide.md', 'docs/mcp/external-management.md',
                    'docs/webdav/native-files-source.md', 'docs/acme/native-renewal-preflight.md',
-                   'docs/smb-local-serve.md', 'docs/acme/native-resumed-controller.md', 'docs/grpc-operator.md', 'docs/onedrive-personal-readonly.md', 'docs/onedrive-personal-create-only.md', 'docs/cloud-storage/onedrive-one-way-fill.md', 'docs/cloud-storage/provider-scope.md',
+                   'docs/smb-local-serve.md', 'docs/ftp-management.md', 'docs/acme/native-resumed-controller.md', 'docs/grpc-operator.md', 'docs/onedrive-personal-readonly.md', 'docs/onedrive-personal-create-only.md', 'docs/cloud-storage/onedrive-one-way-fill.md', 'docs/cloud-storage/provider-scope.md',
                    'docs/cloud-storage/baidu-native-profile.md', 'docs/cloud-storage/baidu-directory-oauth.md',
                    'docs/cloud-storage/baidu-directory-compare.md', 'docs/cloud-storage/baidu-manual-upload.md',
                    'docs/cloud-storage/baidu-one-way-fill.md', 'docs/cloud-storage/baidu-two-way-fill.md', 'docs/cloud-storage/baidu-scheduled-import.md',
@@ -66,7 +66,7 @@ class PackageContractTests(unittest.TestCase):
         self.assertEqual(build.OPERATOR_GUIDES, OPERATOR_GUIDES)
 
     def test_offline_operator_guides_are_exact_not_just_present(self):
-        for replacement, expected in [(False, "missing"), ((OPERATOR_GUIDES[1], b"stale guide"), "stale"), (("docs/grpc-operator.md", b"stale gRPC guide"), "grpc-stale"), (("docs/cloud-storage/baidu-native-profile.md", b"stale Baidu guide"), "baidu-profile-stale"), (("docs/cloud-storage/alipan-native-write.md", b"stale Alipan guide"), "alipan-profile-stale")]:
+        for replacement, expected in [(False, "missing"), ((OPERATOR_GUIDES[1], b"stale guide"), "stale"), (("docs/grpc-operator.md", b"stale gRPC guide"), "grpc-stale"), (("docs/ftp-management.md", b"stale FTPS guide"), "ftps-stale"), (("docs/cloud-storage/baidu-native-profile.md", b"stale Baidu guide"), "baidu-profile-stale"), (("docs/cloud-storage/alipan-native-write.md", b"stale Alipan guide"), "alipan-profile-stale")]:
             with self.subTest(expected=expected), tempfile.TemporaryDirectory() as temporary:
                 packages = make_legacy(pathlib.Path(temporary), guide_replacement=replacement)
                 # make_legacy computes current archive checksums even for missing or stale guides.

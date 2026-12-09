@@ -144,7 +144,7 @@ def verified_program(root, version, arch, kind, source):
 # Pack only these exact maintained documents, not the entire repo docs tree.
 OPERATOR_GUIDES = ('docs/native-operator-guide.md', 'docs/mcp/external-management.md',
                    'docs/webdav/native-files-source.md', 'docs/acme/native-renewal-preflight.md',
-                   'docs/smb-local-serve.md', 'docs/acme/native-resumed-controller.md', 'docs/grpc-operator.md', 'docs/onedrive-personal-readonly.md', 'docs/onedrive-personal-create-only.md', 'docs/cloud-storage/onedrive-one-way-fill.md', 'docs/cloud-storage/provider-scope.md',
+                   'docs/smb-local-serve.md', 'docs/ftp-management.md', 'docs/acme/native-resumed-controller.md', 'docs/grpc-operator.md', 'docs/onedrive-personal-readonly.md', 'docs/onedrive-personal-create-only.md', 'docs/cloud-storage/onedrive-one-way-fill.md', 'docs/cloud-storage/provider-scope.md',
                    'docs/cloud-storage/baidu-native-profile.md', 'docs/cloud-storage/baidu-directory-oauth.md',
                    'docs/cloud-storage/baidu-directory-compare.md', 'docs/cloud-storage/baidu-manual-upload.md',
                    'docs/cloud-storage/baidu-one-way-fill.md', 'docs/cloud-storage/baidu-two-way-fill.md', 'docs/cloud-storage/baidu-scheduled-import.md',
