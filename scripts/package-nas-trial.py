@@ -41,6 +41,82 @@ def entry(name):
     return info
 
 
+def storage_guide(args, guide):
+    # Keep the already documented single-volume trial text byte-for-byte by default.
+    start, rest = guide.split("## 2. 创建测试应用\n", 1)
+    _, references = rest.split("[QNAP 镜像格式说明]", 1)
+    return start + f"""## 2. 创建独立文件目录试装
+
+先在 NAS 上准备实际的专用目录 `{args.storage_dir}`。它须已存在、可写、归容器
+用户 `10001:10001` 所有、权限 `0700`，不与任何旧部署共用。目录缺失时不会自动
+创建。账户和设置放在新项目的命名卷，文件写入单独目录。只在隔离测试环境内操作。
+可在 Container Station 验证 `happy-qnap.yml`，但先不要启动；用下面的私有输入流程
+准备管理 HTTPS 和管理员。项目名、镜像 ID 和端口必须与导入后的核对结果一致。
+
+## 3. 配置 HTTPS、管理员与文件库
+
+在已有且获准的 NAS 终端中，进入解包目录。用自己的 `0600` 私有文件准备：
+- `password-policy.json`：按[密码策略格式](docs/password-policy.md)准备。
+- `management-tls.json`：只含 `certificatePEM` 和 `privateKeyPEM` 两个字符串；
+  证书 SAN 须含 `localhost`。将对应的可信 CA 单独存为 `management-ca.pem`。
+- `owner-input.json`：在登记管理员后填入同一现有管理员的 `username` 和
+  `password` 两个字段。不要把凭据放进命令行或环境变量。
+
+以下命令不拉取镜像。确认是全新测试项目与全新卷，任何一步失败都应停止：
+
+~~~sh
+P=happy-qnap-trial
+dc() {{ docker compose -p "$P" -f happy-qnap.yml "$@"; }}
+dc create --no-build --pull never happy
+dc run --rm --no-deps -T --entrypoint /bin/sh happy \\
+  -c "$(cat docker/receive-private-file.sh)" -- password-policy.json < /your/private/password-policy.json
+# 将本机私有输入通过 stdin 存入尚未启动的新卷；拒绝覆盖已有文件。
+for name in management-tls.json management-ca.pem; do
+  dc run --rm --no-deps -T --entrypoint /bin/sh happy -eu -c '
+    case "$1" in management-tls.json|management-ca.pem) ;; *) exit 1;; esac
+    umask 077
+    f=$(mktemp /var/lib/happy/.private-tls.XXXXXX)
+    cleanup() {{ rm -f -- "$f"; }}
+    trap cleanup 0
+    cat > "$f"
+    test -s "$f"
+    ln -T "$f" "/var/lib/happy/$1"
+  ' -- "$name" < "/your/private/$name" || exit 1
+done
+dc run --rm --no-deps -it happy \\
+  -data /var/lib/happy -identity-action initialize-interactive \\
+  -password-policy /var/lib/happy/password-policy.json
+~~~
+
+先核对并输入管理员登记提示中的完整计划 ID。登记成功后才准备上述
+`owner-input.json`，并继续执行：
+
+~~~sh
+dc run --rm --no-deps -T --entrypoint /bin/sh happy \\
+  -c "$(cat docker/receive-private-file.sh)" -- owner-input.json < /your/private/owner-input.json
+dc run --rm --no-deps -it happy folders-enroll \\
+  --data=/var/lib/happy --media-root=/var/lib/happy-storage \\
+  --owner-input=/var/lib/happy/owner-input.json
+~~~
+
+核对计划中的独立文件根目录，输入显示的完整计划 ID。仅在登记成功后删除临时输入
+（同时依本地规则清理终端上的私有输入副本），再启动：
+
+~~~sh
+dc run --rm --no-deps -T --entrypoint /bin/rm happy -- /var/lib/happy/owner-input.json
+dc up --no-build --pull never -d --wait happy
+~~~
+
+从已获准的客户端运行 `ssh -N -L 127.0.0.1:{args.port}:127.0.0.1:{args.port} user@nas`，
+配置浏览器信任自己准备的 CA，再打开 `https://localhost:{args.port}`。不要忽略证书错误
+或改用 HTTP。登录后在「文件」页保存、下载一个测试文件，并在保留两处挂载的情况下
+重建测试容器，重新登录并核对文件。只读运行核对工具
+`docker/verify-nas-runtime.py --help` 支持用 `--storage-dir` 核对单独目录。
+尚未通过真机、升级或成对恢复验收。
+
+[QNAP 镜像格式说明]""" + references
+
+
 def default_guide(args):
     arch = "Intel/AMD 64 位" if args.arch == "amd64" else "ARM 64 位"
     return f"""# 大喜 Happy：威联通 QNAP 离线试装
@@ -131,11 +207,11 @@ def package(args):
     report = IMAGE.verify(args)
     IMAGE.require(report["repo_tags"] == ["happy-private:" + args.revision],
                   "the archive must retain the exact local Happy tag")
-    compose = subprocess.run(
-        [sys.executable, "-B", str(ROOT / "scripts/render-nas-compose.py"),
-         "--revision", args.revision, "--arch", args.arch, "--port", str(args.port)],
-        check=True, capture_output=True, timeout=15,
-    ).stdout
+    renderer = [sys.executable, "-B", str(ROOT / "scripts/render-nas-compose.py"),
+                "--revision", args.revision, "--arch", args.arch, "--port", str(args.port)]
+    if args.storage_dir is not None:
+        renderer += ["--storage-dir", args.storage_dir]
+    compose = subprocess.run(renderer, check=True, capture_output=True, timeout=15).stdout
     manifest = {
         "kind": "happy-qnap-offline-trial",
         "qualification": "archive-and-config-preflight-only",
@@ -146,8 +222,12 @@ def package(args):
         "platform": report["platform"], "port": args.port,
     }
     contents = {name: (ROOT / name).read_bytes() for name in PAYLOAD}
+    guide = default_guide(args)
+    if args.storage_dir is not None:
+        manifest["storage"] = {"profile": "separate-files", "directory": args.storage_dir}
+        guide = storage_guide(args, guide)
     contents.update({"happy-qnap.yml": compose, "manifest.json": json_bytes(manifest),
-                     "开始.md": default_guide(args).encode()})
+                     "开始.md": guide.encode()})
     sums = {name: hashlib.sha256(raw).hexdigest() for name, raw in contents.items()}
     sums["happy-image.tar"] = args.sha256
     contents["SHA256SUMS"] = "".join(f"{digest}  {name}\n" for name, digest in sorted(sums.items())).encode()
@@ -189,6 +269,7 @@ def main():
         parser.add_argument("--" + flag, required=True)
     parser.add_argument("--arch", choices=("amd64", "arm64"), required=True)
     parser.add_argument("--port", type=int, default=16666)
+    parser.add_argument("--storage-dir", help="dedicated existing NAS files directory under /share; enables private HTTPS")
     args = parser.parse_args()
     try:
         result = package(args)

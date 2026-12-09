@@ -46,8 +46,10 @@ class PackageNASTrial(unittest.TestCase):
             self.assertIn("pull_policy: never", yaml)
             self.assertIn(FIXTURE.TAG, yaml)
             self.assertNotIn("build:", yaml)
+            self.assertNotIn("/var/lib/happy-storage", yaml)
             manifest = json.loads(bundle.read("manifest.json"))
             self.assertEqual(manifest["image_id"], self.id)
+            self.assertNotIn("storage", manifest)
             self.assertEqual(manifest["qualification"], "archive-and-config-preflight-only")
             expected = {}
             for line in bundle.read("SHA256SUMS").decode().splitlines():
@@ -59,11 +61,48 @@ class PackageNASTrial(unittest.TestCase):
             self.assertIn("docker/verify-nas-engine.py", bundle.namelist())
             self.assertEqual(manifest["network_scope"], "isolated-trial-only")
             guide = bundle.read("开始.md").decode()
+            self.assertIn(chr(96) + "http://127.0.0.1:16971" + chr(96), guide)
+            self.assertNotIn("folders-enroll", guide)
             for fragment in ("真机", "28.0.0", "日常局域网隔离", "verify-nas-engine.py"):
                 self.assertIn(fragment, guide)
         alternate = self.output.with_name("copy.zip")
         self.assertEqual(self.package(output=alternate).returncode, 0)
         self.assertEqual(alternate.read_bytes(), original)
+
+    def test_separate_storage_trial_packages_exact_reviewed_renderer_output_and_https_guide(self):
+        self.make(tags=[FIXTURE.TAG])
+        media = "/share/Happy Trial Media"
+        result = self.package(storage_dir=media)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected_yml = subprocess.check_output([
+            sys.executable, "-B", str(SCRIPTS / "render-nas-compose.py"),
+            "--revision", FIXTURE.REVISION, "--arch", "amd64", "--port", "16971", "--storage-dir", media],
+            timeout=10)
+        with zipfile.ZipFile(self.output) as bundle:
+            self.assertEqual(bundle.read("happy-image.tar"), self.archive.read_bytes())
+            self.assertEqual(bundle.read("happy-qnap.yml"), expected_yml)
+            self.assertIn(b"create_host_path: false", expected_yml)
+            self.assertIn(b"target: /var/lib/happy-storage", expected_yml)
+            doc = json.loads(bundle.read("manifest.json"))
+            self.assertEqual(doc["storage"], {"profile": "separate-files", "directory": media})
+            self.assertEqual(doc["qualification"], "archive-and-config-preflight-only")
+            self.assertFalse(doc["qnap_hardware_verified"])
+            guide = bundle.read("开始.md").decode()
+            for expected in (media, "https://localhost:16971", "management-tls.json",
+                             "management-ca.pem", "owner-input.json", "folders-enroll",
+                             "--media-root=/var/lib/happy-storage", "10001:10001"):
+                self.assertIn(expected, guide)
+            self.assertNotIn("http://127.0.0.1:16971", guide)
+            self.assertNotIn("privateKeyPEM", " ".join(bundle.namelist()))
+
+    def test_separate_storage_trial_fails_closed_for_unreviewed_path(self):
+        self.make(tags=[FIXTURE.TAG])
+        for media in ("", "/tmp/Happy", "/share/../wrong", "/share/Happy${UNSAFE}"):
+            with self.subTest(media=media):
+                result = self.package(storage_dir=media)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("reviewed Compose", result.stderr)
+                self.assertFalse(self.output.exists())
 
     def test_refuses_untrusted_input_without_creating_trial(self):
         self.make(tags=[FIXTURE.TAG])
