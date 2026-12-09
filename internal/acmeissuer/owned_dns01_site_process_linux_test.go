@@ -375,10 +375,14 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		}
 		_ = r.Body.Close()
 	}
-	if r, e := c.Get("https://unconfigured.owned.test:" + port + "/proof"); e == nil {
-		r.Body.Close()
-		t.Fatal("wildcard opened an unconfigured website")
+	assertClosedWildcard := func() {
+		t.Helper()
+		if r, e := c.Get("https://unconfigured.owned.test:" + port + "/proof"); e == nil {
+			r.Body.Close()
+			t.Fatal("wildcard opened an unconfigured website")
+		}
 	}
+	assertClosedWildcard()
 	if count[0].Load() == 0 || count[1].Load() == 0 || !unrelated() || shared && count[2].Load() == 0 {
 		t.Fatal("one of the routes or unrelated process was not running")
 	}
@@ -463,7 +467,7 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 			withoutConsent.MappingDirectory = ""
 			pairOwnerChange(t, client, manager, withoutConsent, "enable", 400)
 			chrome := os.Getenv("HAPPY_PAIRED_CHROMIUM_BIN")
-			if mode == "mapped-rolling" && chrome != "" {
+			if (mode == "mapped-rolling" || mode == "mapped-refused") && chrome != "" {
 				script, err := filepath.Abs("../../web/tests/paired-renewal-browser.mjs")
 				if err != nil {
 					t.Fatal(err)
@@ -787,7 +791,13 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 			second = probe()
 			return second[0] != "" && second[0] == second[1] && second != oldPair && checkMap(second[0]) && unrelated()
 		})
+		var priorPointer []byte
 		if mode == "mapped-refused" {
+			var err error
+			priorPointer, err = os.ReadFile(filepath.Join(mapDir, "current.json"))
+			if err != nil || len(priorPointer) == 0 {
+				t.Fatal("independent consumer did not receive its pinned pointer", err)
+			}
 			if err := os.Chmod(mapDir, 0500); err != nil {
 				t.Fatal(err)
 			}
@@ -800,6 +810,12 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 			wait(5*time.Second, func() bool { return pairOwnerRead(t, mapOwner, manager).MappingPhase == "refused" })
 			if consumer() != second[0] {
 				t.Fatal("pre-switch refusal did not preserve the previous matched pair")
+			}
+			if pointer, err := os.ReadFile(filepath.Join(mapDir, "current.json")); err != nil || !bytes.Equal(pointer, priorPointer) {
+				t.Fatal("refused output changed the consumer's pointer bytes", err)
+			}
+			if _, err := os.Stat(filepath.Join(mapDir, "pair-"+third[0])); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("refused output left replacement files in the consumer directory", err)
 			}
 			if err := os.Chmod(mapDir, 0700); err != nil {
 				t.Fatal(err)
@@ -825,6 +841,7 @@ func verifyOwnedDNS01WebsitePair(t *testing.T, bin, mode, seed string) {
 		wait(8*time.Second, func() bool { return probe() == third && unrelated() })
 		mapOwner = pairOwnerHTTP(t, manager)
 		wait(5*time.Second, func() bool { return checkMap(third[0]) })
+		assertClosedWildcard()
 		time.Sleep(400 * time.Millisecond)
 		if n, p := counts(); n != orders || p != posts {
 			t.Fatal("mapping recovery created another order")
