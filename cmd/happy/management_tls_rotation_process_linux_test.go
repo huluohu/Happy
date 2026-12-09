@@ -24,14 +24,18 @@ import (
 )
 
 func TestNativeScheduledTLSRotationServesApprovedLeaf(t *testing.T) {
-	testNativeScheduledTLSRotation(t, false)
+	testNativeScheduledTLSRotation(t, false, false)
 }
 
 func TestNativeScheduledTLSRotationFromPublicPEM(t *testing.T) {
-	testNativeScheduledTLSRotation(t, true)
+	testNativeScheduledTLSRotation(t, true, false)
 }
 
-func testNativeScheduledTLSRotation(t *testing.T, publicOnly bool) {
+func TestNativeScheduledTLSRotationRecoversWhenApprovedPublicChainIsRestored(t *testing.T) {
+	testNativeScheduledTLSRotation(t, true, true)
+}
+
+func testNativeScheduledTLSRotation(t *testing.T, publicOnly, repairCandidate bool) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "private")
 	if err := os.Mkdir(dir, 0700); err != nil {
@@ -43,7 +47,11 @@ func testNativeScheduledTLSRotation(t *testing.T, publicOnly bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, old := ca.materialWithKey(t, 2, now.Add(25*time.Second), key)
+	lifetime := 25 * time.Second
+	if repairCandidate {
+		lifetime = 34 * time.Second
+	}
+	initial, old := ca.materialWithKey(t, 2, now.Add(lifetime), key)
 	replacement, fresh := ca.material(t, 3, now.Add(time.Hour))
 	active, candidate := filepath.Join(dir, "tls.json"), filepath.Join(dir, "approved.json")
 	source := replacement
@@ -57,7 +65,18 @@ func testNativeScheduledTLSRotation(t *testing.T, publicOnly bool) {
 		source = []byte(only.CertificatePEM)
 		candidateFlag = "--management-tls-rotation-public-chain="
 	}
-	for path, raw := range map[string][]byte{active: initial, candidate: source} {
+	initialSource := source
+	if repairCandidate {
+		// Real chain signed by the same CA and using the right site key,
+		// but not the certificate fingerprint the operator approved.
+		other, _ := ca.materialWithKey(t, 4, now.Add(2*time.Hour), key)
+		var only struct{ CertificatePEM string }
+		if err := json.Unmarshal(other, &only); err != nil || only.CertificatePEM == "" {
+			t.Fatal("missing wrong-fingerprint fixture chain")
+		}
+		initialSource = []byte(only.CertificatePEM)
+	}
+	for path, raw := range map[string][]byte{active: initial, candidate: initialSource} {
 		if err := os.WriteFile(path, raw, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +122,11 @@ func testNativeScheduledTLSRotation(t *testing.T, publicOnly bool) {
 	}
 	for i := range 2 {
 		func() {
-			ctx, cancel := context.WithTimeout(t.Context(), 18*time.Second)
+			budget := 18 * time.Second
+			if repairCandidate {
+				budget = 35 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), budget)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestRcloneCLIHelperProcess$", "--"}, args...)...)
 			cmd.Env = append(os.Environ(), "HAPPY_TEST_RCLONE_CLI=1")
@@ -131,6 +154,30 @@ func testNativeScheduledTLSRotation(t *testing.T, publicOnly bool) {
 			}()
 			if i == 0 && !poll(old, time.Now().Add(4*time.Second)) {
 				t.Fatal("old certificate not first visible on wire")
+			}
+			if i == 0 && repairCandidate {
+				rejected := false
+				for deadline := time.Now().Add(13 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+					logs, err := os.ReadFile(log.Name())
+					if err == nil && bytes.Contains(logs, []byte("management_tls_rotation_not_staged")) {
+						rejected = true
+						break
+					}
+				}
+				if !rejected || !poll(old, time.Now().Add(time.Second)) {
+					t.Fatal("wrong candidate was not refused while the original leaf kept serving")
+				}
+				if got, err := os.ReadFile(active); err != nil || !bytes.Equal(got, initial) {
+					t.Fatal("wrong candidate touched active private input", err)
+				}
+				fixed := filepath.Join(dir, "corrected-chain.pem")
+				if err := os.WriteFile(fixed, source, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(fixed, candidate); err != nil {
+					t.Fatal(err)
+				}
+				t.Log("wrong same-key chain left the old leaf and disk untouched; restored the exact approved public chain without restarting Happy")
 			}
 			if !poll(fresh, time.Now().Add(13*time.Second)) {
 				t.Fatal("scheduled replacement was not served on a fresh TLS connection")
