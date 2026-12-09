@@ -237,6 +237,7 @@ class UpgradeBackupRefusal(unittest.TestCase):
             if argv[:2] == ["container", "exec"]:
                 return b"10:20"
             if argv[:2] == ["container", "stop"]:
+                self.assertEqual(argv, ["container", "stop", "--time", "15", cid])
                 mutations.append(("stop", argv[-1]))
                 state.update(Status="exited", FinishedAt="original-stop")
                 return b""

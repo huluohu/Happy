@@ -348,7 +348,7 @@ def upgrade(args, *, execute=run):
         unchanged()
         need(check(source, old_image, "running")["State"]["StartedAt"] == started, "source_restarted")
         exclusive(source)
-        call("container", "stop", "--timeout", "15", source)
+        call("container", "stop", "--time", "15", source)
         stopped = check(source, old_image, "exited")["State"]
         need(stopped["StartedAt"] == started, "source_restarted")
 
