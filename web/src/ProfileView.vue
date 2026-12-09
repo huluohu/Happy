@@ -29,6 +29,14 @@ const emit = defineEmits<{
   history: [];
 }>();
 const t = (key: MessageKey) => messages[props.locale][key];
+const discardLabel: Record<Locale, string> = {
+  "zh-Hans": "放弃未保存的修改",
+  "zh-Hant": "捨棄未儲存的修改",
+  "lzh-Hant": "棄未存之改",
+  en: "Discard unsaved changes",
+  fr: "Abandonner les modifications non enregistrées",
+  eo: "Forĵeti nekonservitajn ŝanĝojn",
+};
 const profile = ref<ProfileState | null>(null),
   name = ref(""),
   password = ref(""),
@@ -81,6 +89,21 @@ const held = computed(
     !profile.value ||
     profile.value.identityVersion !== props.state.identityVersion,
 );
+// Only the current verified self-profile can supply a reset baseline.
+const canDiscardDraft = computed(
+  () =>
+    props.active &&
+    props.state.canEditProfile === true &&
+    !!profile.value &&
+    profile.value.identityVersion === props.state.identityVersion &&
+    !busy.value &&
+    !reading.value &&
+    !plan.value &&
+    !uncertain.value &&
+    (name.value !== profile.value.displayName ||
+      !!password.value ||
+      showPassword.value),
+);
 const errorText = computed(() =>
   t(
     error.value in messages.en
@@ -112,7 +135,7 @@ watch(
   { immediate: true },
 );
 watch(name, () => {
-  edited = true;
+  edited = name.value !== profile.value?.displayName;
   invalidate();
 });
 watch([() => props.state.version, () => props.state.identityVersion], () => {
@@ -165,6 +188,26 @@ async function read() {
   } finally {
     if (alive && readGate.accepts(request)) reading.value = false;
   }
+}
+async function discardDraft() {
+  if (!canDiscardDraft.value || !profile.value) return;
+  const heldFocus =
+    document.activeElement === document.getElementById("profile-discard-draft");
+  const generation = focusGeneration;
+  name.value = profile.value.displayName;
+  edited = false;
+  password.value = "";
+  showPassword.value = false;
+  error.value = notice.value = "";
+  await nextTick();
+  if (
+    alive &&
+    props.active &&
+    heldFocus &&
+    generation === focusGeneration &&
+    document.activeElement === document.body
+  )
+    document.getElementById("profile-name")?.focus();
 }
 async function refresh() {
   emit("refresh");
@@ -382,6 +425,14 @@ onUnmounted(() => {
           </div>
           <button class="primary">{{ t("preview") }}</button>
         </fieldset>
+        <button
+          v-if="canDiscardDraft"
+          id="profile-discard-draft"
+          type="button"
+          @click="discardDraft"
+        >
+          {{ discardLabel[locale] }}
+        </button>
       </form>
     </section>
     <ApprovalReview
