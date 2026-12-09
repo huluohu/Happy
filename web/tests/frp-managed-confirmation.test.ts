@@ -31,6 +31,7 @@ type Node = {
   props: Record<string, unknown>;
   children: Node[];
   parent?: Node;
+  text?: string;
 };
 const node = (): Node => ({ props: {}, children: [] });
 
@@ -55,10 +56,16 @@ function mount(role: Role, fetcher: typeof fetch, actor = owner) {
   });
   const renderer = createRenderer<Node, Node>({
     createElement: node,
-    createText: node,
+    createText(text) {
+      return { ...node(), text };
+    },
     createComment: node,
-    setText() {},
-    setElementText() {},
+    setText(n, text) {
+      n.text = text;
+    },
+    setElementText(n, text) {
+      n.text = text;
+    },
     parentNode: (n) => n.parent ?? null,
     nextSibling: (n) =>
       n.parent?.children[n.parent.children.indexOf(n) + 1] ?? null,
@@ -362,6 +369,88 @@ test("unexpected FRP 400 body stays ambiguous even when it contains a known code
     assert.equal(m.get("outcome")?.props["data-action"], "start");
     assert.ok(!m.get("validation-rejected"));
     assert.ok(!m.get("start"));
+  } finally {
+    m.app.unmount();
+  }
+});
+
+const readText = (n?: Node): string =>
+  n ? (n.text ?? "") + n.children.map(readText).join(" ") : "";
+
+test("a shared relay explicitly reviews both named services before one relay-wide revoke", async () => {
+  const calls: string[] = [];
+  const m = mount(
+    "relay",
+    async (_path, init) => {
+      calls.push(init!.method!);
+      if (init!.method === "POST") {
+        assert.deepEqual(JSON.parse(init!.body!.toString()), {
+          action: "revoke",
+          confirm: true,
+          revision: rev1,
+        });
+        return Response.json({ state: "revoked", revision: rev2 });
+      }
+      return Response.json({
+        state: "running",
+        revision: rev1,
+        serviceName: "camera",
+        secondServiceName: "files",
+      });
+    },
+    "3".repeat(64),
+  );
+  try {
+    await flush();
+    assert.match(readText(m.get("revoke")), /both services/i);
+    await m.click("revoke");
+    const impact = readText(m.get("revoke-impact"));
+    assert.match(impact, /both services/i);
+    assert.match(impact, /camera/);
+    assert.match(impact, /files/);
+    assert.doesNotMatch(impact, /unaffected/i);
+    assert.deepEqual(calls, ["GET"]);
+    await m.click("confirm");
+    assert.deepEqual(calls, ["GET", "GET", "POST"]);
+    assert.equal(m.get("state")?.props["data-state"], "revoked");
+  } finally {
+    m.app.unmount();
+  }
+});
+
+test("a changed FRP revoke scope requires a newly reviewed confirmation", async () => {
+  let shared = true;
+  const calls: string[] = [];
+  const m = mount(
+    "relay",
+    async (_path, init) => {
+      calls.push(init!.method!);
+      if (init!.method === "POST")
+        return Response.json({ state: "revoked", revision: rev2 });
+      return Response.json({
+        state: "running",
+        revision: rev1,
+        ...(shared
+          ? { serviceName: "camera", secondServiceName: "files" }
+          : {}),
+      });
+    },
+    "4".repeat(64),
+  );
+  try {
+    await flush();
+    await m.click("revoke");
+    shared = false;
+    await m.click("confirm");
+    assert.deepEqual(calls, ["GET", "GET"]);
+    assert.ok(!m.get("confirm"));
+    await m.click("revoke");
+    assert.match(
+      readText(m.get("revoke-impact")),
+      /other relay is unaffected/i,
+    );
+    await m.click("confirm");
+    assert.deepEqual(calls, ["GET", "GET", "GET", "POST"]);
   } finally {
     m.app.unmount();
   }

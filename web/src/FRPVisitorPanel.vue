@@ -301,27 +301,62 @@ const relayCopy: Record<Locale, readonly string[]> = {
     "Startigi relajson",
   ],
 };
-const revokeCopy: Record<Locale, readonly [string, string]> = {
+const revokeCopy: Record<Locale, readonly [string, string, string]> = {
   "zh-Hans": [
     "撤销此服务",
-    "撤销会断开此服务的已有连接。重新启用必须使用新密钥；另一项服务不受影响。",
+    "撤销会断开此服务的已有连接。重新启用必须更换中继令牌和服务密钥；另一个中继不受影响。",
+    "撤销中继",
   ],
   "zh-Hant": [
     "撤銷此服務",
-    "撤銷會中斷此服務的現有連線。重新啟用須使用新金鑰；另一項服務不受影響。",
+    "撤銷會中斷此服務的現有連線。重新啟用須更換中繼權杖和服務金鑰；另一個中繼不受影響。",
+    "撤銷中繼",
   ],
-  "lzh-Hant": ["罷此役之許", "罷許則此役既通者斷。復許須易其鑰，他役如故。"],
+  "lzh-Hant": [
+    "罷此役之許",
+    "罷許則此役既通者斷。復許須易符與鑰，他中繼如故。",
+    "罷中繼之許",
+  ],
   en: [
     "Revoke this service",
-    "Revoking disconnects this service. A new key is required to enable it again. The other service is unaffected.",
+    "Revoking disconnects this service. A new relay token and service key are required to enable it again. The other relay is unaffected.",
+    "Revoke relay",
   ],
   fr: [
     "Révoquer ce service",
-    "La révocation coupe les connexions de ce service. Une nouvelle clé est nécessaire pour le réactiver. L’autre service n’est pas affecté.",
+    "La révocation coupe les connexions de ce service. Un nouveau jeton de relais et une nouvelle clé de service sont nécessaires pour le réactiver. L’autre relais n’est pas affecté.",
+    "Révoquer le relais",
   ],
   eo: [
     "Revoki ĉi tiun servon",
-    "Revoko interrompas la konektojn de ĉi tiu servo. Nova ŝlosilo necesas por reŝalti ĝin. La alia servo ne estas tuŝita.",
+    "Revoko interrompas la konektojn de ĉi tiu servo. Novaj relajsa ĵetono kaj serva ŝlosilo necesas por reŝalti ĝin. La alia relajso ne estas tuŝita.",
+    "Revoki relajson",
+  ],
+};
+const sharedRevokeCopy: Record<Locale, readonly [string, string]> = {
+  "zh-Hans": [
+    "撤销两个服务",
+    "此操作会断开该中继上的两个服务，并撤销中继令牌和两个服务密钥。重新启用必须更换这些凭据。",
+  ],
+  "zh-Hant": [
+    "撤銷兩個服務",
+    "此操作會中斷該中繼上的兩個服務，並撤銷中繼權杖和兩個服務金鑰。重新啟用須更換這些憑證。",
+  ],
+  "lzh-Hant": [
+    "罷二役之許",
+    "此令斷中繼上之二役，罷其符及二鑰。復行須易其符鑰。",
+  ],
+  en: [
+    "Revoke both services",
+    "This disconnects both services on this relay and retires its token and both service keys. New credentials are required to enable them again.",
+  ],
+  fr: [
+    "Révoquer les deux services",
+    "Les deux services de ce relais sont déconnectés et le jeton du relais ainsi que leurs deux clés sont révoqués. De nouveaux identifiants sont nécessaires pour les réactiver.",
+  ],
+  eo: [
+    "Revoki ambaŭ servojn",
+    "Ambaŭ servoj de ĉi tiu relajso estas malkonektitaj kaj ĝia ĵetono kaj ambaŭ servaj ŝlosiloj estas revokitaj. Novaj akreditaĵoj necesas por reŝalti ilin.",
   ],
 };
 const namedCopy: Record<
@@ -493,16 +528,23 @@ const validationRejected = ref<FRPValidationCode>();
 const reviewedView = ref<View>();
 const actionLabel = (action: FRPOperatorAction) =>
   action === "revoke"
-    ? revokeCopy[props.locale][0]
+    ? revokeCopy[props.locale][2]
     : t.value[{ save: 10, start: 11, stop: 12, clear: 13 }[action]];
 const view = ref<View>();
+const sharedRelay = computed(
+  () => isRelay.value && !!view.value?.secondServiceName,
+);
 const unavailable = ref(false);
 const statusFailed = ref(false);
 const failed = ref(false);
 const busy = ref(false);
 const pending = ref<Action>();
 const sameDecision = (before: View, after: View) =>
-  before.state === after.state && before.revision === after.revision;
+  before.state === after.state &&
+  before.revision === after.revision &&
+  (!isRelay.value ||
+    (before.serviceName === after.serviceName &&
+      before.secondServiceName === after.secondServiceName));
 function invalidateDecision() {
   pending.value = undefined;
   resetSecrets();
@@ -1064,7 +1106,15 @@ async function change(action: FRPOperatorAction) {
         </button>
       </form>
       <div v-else-if="!outcome && pending">
-        <p v-if="pending === 'revoke'">{{ revokeCopy[locale][1] }}</p>
+        <p v-if="pending === 'revoke'" :id="prefix + '-revoke-impact'">
+          {{
+            sharedRelay ? sharedRevokeCopy[locale][1] : revokeCopy[locale][1]
+          }}
+          <template v-if="sharedRelay">
+            <code>{{ view.serviceName }}</code> ·
+            <code>{{ view.secondServiceName }}</code>
+          </template>
+        </p>
         <p v-else>
           {{ t[pending === "start" ? 11 : pending === "stop" ? 12 : 13] }}?
         </p>
@@ -1090,7 +1140,9 @@ async function change(action: FRPOperatorAction) {
           :disabled="busy"
           @click="pending = 'revoke'"
         >
-          {{ revokeCopy[locale][0] }}
+          {{
+            sharedRelay ? sharedRevokeCopy[locale][0] : revokeCopy[locale][0]
+          }}
         </button>
         <button
           v-if="active"
