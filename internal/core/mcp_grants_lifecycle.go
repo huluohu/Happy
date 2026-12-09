@@ -336,6 +336,15 @@ func (g *Gateway) RevokeMCPGrant(p Principal, id, key string) (MCPGrantReceipt, 
 	if r.revokeKey != "" {
 		return MCPGrantReceipt{}, fail("idempotency_conflict")
 	}
+	// The owner reviewed an active grant. Recheck under the mutation lock:
+	// expiry or invalidation after the inventory read is not a successful revoke.
+	// An exact retry above can still recover a previously committed receipt.
+	if !g.mcpLiveLocked(r) {
+		if r.view.Status == "expired" {
+			return MCPGrantReceipt{}, fail("mcp_expired")
+		}
+		return MCPGrantReceipt{}, fail("mcp_invalidated")
+	}
 	r.view.Status = "revoked"
 	r.retainUntil = g.now().Add(15 * time.Minute)
 	r.revokeKey = rk

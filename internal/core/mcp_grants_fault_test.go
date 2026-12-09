@@ -145,3 +145,75 @@ func TestMCPGrantReadDoesNotQueueBehindWriter(t *testing.T) {
 	cancel()
 	g.mu.Unlock()
 }
+
+func TestMCPGrantRevokeDoesNotRewriteExpiredReview(t *testing.T) {
+	g, p := mcpIssuedFixture(t)
+	g.mu.Lock()
+	now := g.now().UTC()
+	g.now = func() time.Time { return now }
+	g.mu.Unlock()
+	const audience = "http://127.0.0.1:16666/api/mcp/read"
+	issue := func(seconds uint32, key string) MCPGrantOutcome {
+		t.Helper()
+		plan, err := g.PreviewMCPGrant(p, MCPGrantRequest{
+			Version: g.state.Version, Names: []string{"alpha"}, TTLSeconds: seconds,
+		}, audience)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := g.ExecuteMCPGrant(p, plan.ID, key, audience)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	old := issue(60, "mcp-ttl-first")
+	sibling := issue(120, "mcp-ttl-sibling")
+	oldToken, siblingToken := old.Secret.Take(), sibling.Secret.Take()
+	list, err := g.ListMCPGrants(p)
+	if err != nil || len(list.Items) != 2 || list.Items[0].Status != "active" || list.Items[1].Status != "active" {
+		t.Fatal("review requires both grants active", err)
+	}
+	jobsBefore := len(g.state.Jobs)
+	g.mu.Lock()
+	now = old.Receipt.Expires
+	g.mu.Unlock()
+	const staleKey = "mcp-ttl-stale-revoke"
+	if receipt, err := g.RevokeMCPGrant(p, old.Receipt.GrantID, staleKey); err == nil || err.Error() != "mcp_expired" || receipt.ID != "" {
+		t.Fatal("stale revoke claimed an action", receipt, err)
+	}
+	if len(g.state.Jobs) != jobsBefore {
+		t.Fatal("expired grant must not acquire a revoke audit")
+	}
+	list, err = g.ListMCPGrants(p)
+	if err != nil || len(list.Items) != 2 {
+		t.Fatal("cannot inspect both grant statuses", err)
+	}
+	for _, grant := range list.Items {
+		want := "active"
+		if grant.ID == old.Receipt.GrantID {
+			want = "expired"
+		}
+		if grant.Status != want {
+			t.Fatalf("grant status = %q, want %q", grant.Status, want)
+		}
+	}
+	if _, err := g.MCPGrantReceipt(p, "", staleKey); err == nil || err.Error() != "mcp_receipt_missing" {
+		t.Fatal("expired grant must not acquire a revoke receipt", err)
+	}
+	if _, err := g.ReadMCPGrant(context.Background(), oldToken, audience); err == nil {
+		t.Fatal("expired token still readable")
+	}
+	if _, err := g.ReadMCPGrant(context.Background(), siblingToken, audience); err != nil {
+		t.Fatal("stale revoke affected sibling", err)
+	}
+	const exactKey = "mcp-ttl-real-revoke"
+	receipt, err := g.RevokeMCPGrant(p, sibling.Receipt.GrantID, exactKey)
+	if err != nil || receipt.Status != "succeeded" || receipt.GrantID != sibling.Receipt.GrantID {
+		t.Fatal("active sibling cannot be revoked", receipt, err)
+	}
+	again, err := g.RevokeMCPGrant(p, sibling.Receipt.GrantID, exactKey)
+	if err != nil || again != receipt || len(g.state.Jobs) != jobsBefore+1 {
+		t.Fatal("same-key recovery did not return exact original receipt", again, err)
+	}
+}
