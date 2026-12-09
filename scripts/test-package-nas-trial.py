@@ -90,7 +90,8 @@ class PackageNASTrial(unittest.TestCase):
             guide = bundle.read("开始.md").decode()
             for expected in (media, "https://localhost:16971", "management-tls.json",
                              "management-ca.pem", "owner-input.json", "folders-enroll",
-                             "--media-root=/var/lib/happy-storage", "10001:10001"):
+                             "--media-root=/var/lib/happy-storage", "10001:10001",
+                             "172.30.92.0/24", "已有 Docker 网络", "主机路由"):
                 self.assertIn(expected, guide)
             self.assertNotIn("http://127.0.0.1:16971", guide)
             self.assertNotIn("privateKeyPEM", " ".join(bundle.namelist()))
