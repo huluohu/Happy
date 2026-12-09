@@ -78,6 +78,11 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 	if view.Coverage != AuthorizedSubset {
 		return out, ErrIncomplete
 	}
+	// A round with only existing names reaches no mutation gate. Revalidate
+	// the original local selection and authority before reporting it as kept.
+	if check(call) != nil {
+		return out, ErrScope
+	}
 	kept := map[string]bool{}
 	for _, row := range view.Entries {
 		kept[baiduCompareKey(row.Name)] = true
