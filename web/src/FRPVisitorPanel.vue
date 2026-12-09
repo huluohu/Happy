@@ -301,6 +301,32 @@ const relayCopy: Record<Locale, readonly string[]> = {
     "Startigi relajson",
   ],
 };
+const relayBindCopy: Record<Locale, readonly [string, string]> = {
+  "zh-Hans": [
+    "此中继报告的可用本机监听地址：",
+    "此中继未报告可用的本机监听地址。请核对部署是否提供本机地址列表，再刷新状态。",
+  ],
+  "zh-Hant": [
+    "此中繼回報的可用本機監聽地址：",
+    "此中繼未回報可用的本機監聽地址。請核對部署是否提供本機地址清單，再重新整理狀態。",
+  ],
+  "lzh-Hant": [
+    "中繼所報可聽之本址：",
+    "中繼未報可聽之本址。請察所設能否列本址，而復讀其況。",
+  ],
+  en: [
+    "Eligible local bind addresses reported by this relay:",
+    "This relay reported no eligible local bind addresses. Check that the deployment provides its local address list, then refresh the role status.",
+  ],
+  fr: [
+    "Adresses locales d’écoute admissibles signalées par ce relais :",
+    "Ce relais n’a signalé aucune adresse locale d’écoute admissible. Vérifiez que le déploiement fournit sa liste d’adresses locales, puis actualisez l’état du rôle.",
+  ],
+  eo: [
+    "Elekteblaj lokaj aŭskultaj adresoj raportitaj de ĉi tiu relajso:",
+    "Ĉi tiu relajso raportis neniun elekteblan lokan aŭskultan adreson. Kontrolu, ke la deplojo liveras sian lokan adresliston, kaj poste aktualigu la rolstaton.",
+  ],
+};
 const revokeCopy: Record<Locale, readonly [string, string, string]> = {
   "zh-Hans": [
     "撤销此服务",
@@ -569,6 +595,15 @@ const showForm = computed(
 );
 const active = computed(() =>
   ["starting", "running", "stopping"].includes(view.value?.state ?? ""),
+);
+const relayBindAddresses = computed(() => view.value?.bindAddresses ?? []);
+const missingRelayBindAddresses = computed(
+  () =>
+    isRelay.value &&
+    !!view.value &&
+    showForm.value &&
+    !active.value &&
+    relayBindAddresses.value.length === 0,
 );
 let life: AbortController | undefined;
 let outstanding: ReturnType<typeof frpOutstanding> | undefined;
@@ -890,7 +925,12 @@ async function change(action: FRPOperatorAction) {
       <p>{{ outcomeCopy[locale][1] }}</p>
     </div>
     <button
-      v-if="outcome || unavailable || ((statusFailed || failed) && !view)"
+      v-if="
+        outcome ||
+        unavailable ||
+        missingRelayBindAddresses ||
+        ((statusFailed || failed) && !view)
+      "
       :id="prefix + '-retry-state'"
       type="button"
       :disabled="busy"
@@ -935,6 +975,7 @@ async function change(action: FRPOperatorAction) {
           <input
             :id="prefix + '-relay'"
             :list="isRelay ? prefix + '-addresses' : undefined"
+            :aria-describedby="isRelay ? prefix + '-bind-guidance' : undefined"
             v-model="relayIP"
             maxlength="15"
             required
@@ -942,11 +983,18 @@ async function change(action: FRPOperatorAction) {
         /></label>
         <datalist v-if="isRelay" :id="prefix + '-addresses'">
           <option
-            v-for="address in view.bindAddresses"
+            v-for="address in relayBindAddresses"
             :key="address"
             :value="address"
           />
         </datalist>
+        <p v-if="isRelay" :id="prefix + '-bind-guidance'" role="status">
+          {{ relayBindCopy[locale][relayBindAddresses.length ? 0 : 1] }}
+          <template v-for="address in relayBindAddresses" :key="address">
+            <code>{{ address }}</code
+            >{{ " " }}
+          </template>
+        </p>
         <label
           >{{ t[3] }}
           <input

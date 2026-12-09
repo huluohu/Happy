@@ -32,8 +32,17 @@ type Node = {
   children: Node[];
   parent?: Node;
   text?: string;
+  addEventListener(): void;
+  removeEventListener(): void;
+  getRootNode(): { activeElement: null };
 };
-const node = (): Node => ({ props: {}, children: [] });
+const node = (): Node => ({
+  props: {},
+  children: [],
+  addEventListener() {},
+  removeEventListener() {},
+  getRootNode: () => ({ activeElement: null }),
+});
 
 function mount(role: Role, fetcher: typeof fetch, actor = owner) {
   const exports: Record<string, unknown> = {};
@@ -532,5 +541,46 @@ test("managed FRP restart restores profile information without authorizing a new
   } finally {
     afterConnector.app.unmount();
     afterVisitor.app.unmount();
+  }
+});
+
+test("relay configuration surfaces backend bind candidates after an explicit read-only refresh", async () => {
+  const requests: string[] = [];
+  const relay = mount(
+    "relay",
+    async (_path, init) => {
+      requests.push(init!.method!);
+      assert.equal(init!.method, "GET");
+      return Response.json({
+        state: "unconfigured",
+        revision: rev1,
+        ...(requests.length > 1 ? { bindAddresses: ["127.0.0.1"] } : {}),
+      });
+    },
+    "6".repeat(64),
+  );
+  const connector = mount(
+    "connector",
+    async () => Response.json({ state: "unconfigured", revision: rev1 }),
+    "6".repeat(64),
+  );
+  try {
+    await flush();
+    assert.match(readText(relay.get("bind-guidance")), /no eligible/i);
+    assert.equal(
+      relay.get("relay")?.props["aria-describedby"],
+      "frp-relay-bind-guidance",
+    );
+    assert.ok(!connector.get("bind-guidance"));
+    assert.ok(!connector.get("retry-state"));
+    await relay.click("retry-state");
+    assert.match(readText(relay.get("bind-guidance")), /127\.0\.0\.1/);
+    assert.doesNotMatch(readText(relay.get("bind-guidance")), /no eligible/i);
+    assert.ok(!relay.get("retry-state"));
+    assert.equal(relay.get("relay")?.props.disabled, undefined);
+    assert.deepEqual(requests, ["GET", "GET"]);
+  } finally {
+    relay.app.unmount();
+    connector.app.unmount();
   }
 });
