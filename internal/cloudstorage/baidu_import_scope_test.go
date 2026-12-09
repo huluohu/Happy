@@ -1,0 +1,81 @@
+package cloudstorage
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+)
+
+type baiduImportScopeFixture struct {
+	selected Entry
+	after    Catalog
+	afterErr error
+	lists    int
+	bodies   int
+}
+
+func (*baiduImportScopeFixture) Features() Features { return Features{} }
+func (f *baiduImportScopeFixture) List(context.Context) (Catalog, error) {
+	f.lists++
+	if f.bodies == 0 {
+		return Catalog{Coverage: AuthorizedSubset, Entries: []Entry{f.selected}}, nil
+	}
+	return f.after, f.afterErr
+}
+func (f *baiduImportScopeFixture) Download(_ context.Context, id string) (Download, error) {
+	if id != f.selected.ID {
+		return Download{}, ErrScope
+	}
+	f.bodies++
+	data := []byte("owned fixture")
+	return Download{Entry: f.selected, Data: data, SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}, nil
+}
+
+func TestBaiduManualImportRechecksSelectedFolderAfterRead(t *testing.T) {
+	row := Entry{ID: "42", Name: "sample.txt", Kind: KindBinary, Bytes: int64(len("owned fixture"))}
+	catalog := func(rows ...Entry) Catalog { return Catalog{Coverage: AuthorizedSubset, Entries: rows} }
+	renamed := row
+	renamed.Name = "moved.txt"
+	for _, tc := range []struct {
+		name    string
+		after   Catalog
+		listErr error
+		wantErr error
+	}{
+		{name: "file left folder", after: catalog(), wantErr: ErrScope},
+		{name: "row changed", after: catalog(renamed), wantErr: ErrScope},
+		{name: "duplicate", after: catalog(row, row), wantErr: ErrScope},
+		{name: "incomplete roster", wantErr: ErrIncomplete},
+		{name: "grant retired", listErr: ErrBaiduGrant, wantErr: ErrBaiduGrant},
+		{name: "same selected row", after: catalog(row)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &baiduImportScopeFixture{selected: row, after: tc.after, afterErr: tc.listErr}
+			leaseCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c := &BrowserConnection{provider: "baidu", clock: time.Now,
+				lease: &browserLease{owner: "fixture-owner", reader: f, expires: time.Now().Add(time.Minute), ctx: leaseCtx, cancel: cancel}}
+			publications := 0
+			err := c.WithBaiduImportSource(context.Background(), "fixture-owner", row, func(_ context.Context, file Download) error {
+				publications++
+				if file.Entry != row || string(file.Data) != "owned fixture" {
+					t.Fatal("local commit was given different bytes or row")
+				}
+				return nil
+			})
+			wantPublications := 0
+			if tc.wantErr == nil {
+				wantPublications = 1
+			}
+			if !errors.Is(err, tc.wantErr) || publications != wantPublications || f.lists != 2 || f.bodies != 1 {
+				t.Fatalf("err=%v publications=%d lists=%d bodies=%d", err, publications, f.lists, f.bodies)
+			}
+			if tc.wantErr == ErrBaiduGrant && c.lease != nil {
+				t.Fatal("expired grant stayed active")
+			}
+		})
+	}
+}

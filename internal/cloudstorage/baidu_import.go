@@ -71,25 +71,31 @@ func (c *BrowserConnection) withRegionalImportSource(ctx context.Context, sessio
 	if ctx.Err() != nil {
 		return ErrScope
 	}
-	cat, e := reader.List(ctx)
-	if c.provider == "baidu" && errors.Is(e, ErrBaiduGrant) {
-		return retireBaiduGrant(e)
-	}
-	if e != nil || cat.Coverage != AuthorizedSubset {
-		return ErrIncomplete
-	}
-	found := false
-	for _, f := range cat.Entries {
-		if f.ID != selected.ID {
-			continue
+	verifySelected := func() error {
+		cat, e := reader.List(ctx)
+		if c.provider == "baidu" && errors.Is(e, ErrBaiduGrant) {
+			return retireBaiduGrant(e)
 		}
-		if found || f != selected {
+		if e != nil || cat.Coverage != AuthorizedSubset {
+			return ErrIncomplete
+		}
+		found := false
+		for _, f := range cat.Entries {
+			if f.ID != selected.ID {
+				continue
+			}
+			if found || f != selected {
+				return ErrScope
+			}
+			found = true
+		}
+		if !found {
 			return ErrScope
 		}
-		found = true
+		return nil
 	}
-	if !found {
-		return ErrScope
+	if e := verifySelected(); e != nil {
+		return e
 	}
 	file, e := reader.Download(ctx, selected.ID)
 	if e != nil {
@@ -100,6 +106,16 @@ func (c *BrowserConnection) withRegionalImportSource(ctx context.Context, sessio
 	if file.Entry != selected || int64(len(file.Data)) != selected.Bytes ||
 		hex.EncodeToString(sum[:]) != file.SHA256 || ctx.Err() != nil {
 		return ErrIncomplete
+	}
+	// Baidu's metadata describes the object, not its current membership
+	// in the approved folder. Recheck the selected row before local custody.
+	if c.provider == "baidu" {
+		if e := verifySelected(); e != nil {
+			return e
+		}
+		if ctx.Err() != nil {
+			return ErrScope
+		}
 	}
 	return use(ctx, file)
 }
