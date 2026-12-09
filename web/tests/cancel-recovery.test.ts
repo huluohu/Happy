@@ -646,16 +646,40 @@ for (const variant of variants) {
       const x = setup(variant);
       t.after(() => x.v.app.unmount());
       await x.review();
+      const originalCancel = x.button(messages.en.cancel);
+      assert.equal(disabled(originalCancel), false);
+      const assertCancellationUnavailable = () => {
+        const current = x.h
+          .nodes()
+          .find(
+            (n) => n.type === "button" && n.text?.trim() === messages.en.cancel,
+          );
+        if (x.prefix === "schedule")
+          assert.equal(
+            current,
+            undefined,
+            "dispatch captures the exact recovery tuple and removes Cancel",
+          );
+        else if (current)
+          assert.equal(
+            disabled(current),
+            true,
+            "a pending operation cannot be cancelled",
+          );
+        // Also challenge the original mounted handler; unavailable controls may
+        // not cancel the submitted operation even if a click was already queued.
+        originalCancel.props.onClick();
+      };
       const executing = deferred();
       x.pending.execute.push(executing);
       x.button(messages.en.execute).props.onClick();
       await flush();
-      x.cancel();
+      assertCancellationUnavailable();
       x.v.props.active = false;
       await flush();
       x.v.props.active = true;
       await flush();
-      x.cancel();
+      assertCancellationUnavailable();
       assert.equal(x.calls.filter((c) => c.path.endsWith("/cancel")).length, 0);
       assert.equal(
         x.calls.filter((c) => c.path.endsWith("/execute")).length,
