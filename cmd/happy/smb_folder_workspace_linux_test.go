@@ -4,9 +4,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	filesystem "github.com/go-filesystems/interface"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -181,4 +184,70 @@ func TestSMBManagedFolderMovesOnlySubtreesThatFitAtDestination(t *testing.T) {
 	}
 	verify(f, "/Archive/Inbox/Child/Grand/Report.bin", want)
 	verify(f, "/Archive/Occupied/preserved.bin", []byte("existing destination"))
+}
+
+func TestSMBManagedFolderFullDirectoryStillAllowsOrdinaryOperations(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(dir, "Full")
+	if err := os.Mkdir(full, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < smbManagedFolderListingLimit; i++ {
+		if err := os.WriteFile(filepath.Join(full, fmt.Sprintf("entry-%04d", i)), []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := openSMBManagedFolder(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.MkDir("/Other", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WriteFile("/Other/source", []byte("source"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		op   func() error
+	}{
+		{"new file", func() error { return f.WriteFile("/Full/new", []byte("new"), 0600) }},
+		{"new directory", func() error { return f.MkDir("/Full/new-dir", 0700) }},
+		{"incoming rename", func() error { return f.Rename("/Other/source", "/Full/incoming") }},
+	} {
+		if err := tt.op(); !errors.Is(err, syscall.ENOSPC) {
+			t.Fatalf("%s at capacity: %v", tt.name, err)
+		}
+	}
+	if names, err := f.ListDir("/Full"); err != nil || len(names) != smbManagedFolderListingLimit {
+		t.Fatalf("full missing: %d %v", len(names), err)
+	}
+	if data, err := f.ReadFile("/Other/source"); err != nil || string(data) != "source" {
+		t.Fatalf("source not kept: %q %v", data, err)
+	}
+	if err := f.WriteFile("/Full/entry-0000", []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Rename("/Full/entry-0000", "/Full/renamed"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := f.ReadFile("/Full/renamed"); err != nil || string(data) != "changed" {
+		t.Fatalf("entry not retained: %q %v", data, err)
+	}
+	if err := f.DeleteFile("/Full/entry-0001"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Rename("/Other/source", "/Full/incoming"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := f.ReadFile("/Full/incoming"); err != nil || string(data) != "source" {
+		t.Fatalf("moved entry: %q %v", data, err)
+	}
+	if names, err := f.ListDir("/Full"); err != nil || len(names) != smbManagedFolderListingLimit {
+		t.Fatalf("full no longer usable: %d %v", len(names), err)
+	}
 }

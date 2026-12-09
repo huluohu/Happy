@@ -130,6 +130,18 @@ func smbFolderNames(dir *os.File) ([]string, error) {
 	}
 	return names, nil
 }
+
+// smbFolderRequireRoom is called with a workspace lock before adding an entry.
+func smbFolderRequireRoom(dir *os.File) error {
+	names, err := smbFolderNames(dir)
+	if err != nil {
+		return err
+	}
+	if len(names) >= smbManagedFolderListingLimit {
+		return syscall.ENOSPC
+	}
+	return nil
+}
 func smbFolderLookup(parent *os.File, input string) (name string, exists bool, err error) {
 	want := core.SMBDirectoryLookupKey("/" + input)
 	if want == "" || want == "/" || strings.Contains(input, "/") {
@@ -313,6 +325,9 @@ func (f *smbManagedFolder) openLeaf(parent *os.File, name string, exists bool) (
 			return nil, os.ErrPermission
 		}
 	} else {
+		if e := smbFolderRequireRoom(parent); e != nil {
+			return nil, e
+		}
 		flags |= unix.O_CREAT | unix.O_EXCL
 	}
 	h, e := smbFolderOpenAt(parent, name, flags, 0600)
@@ -395,6 +410,9 @@ func (f *smbManagedFolder) MkDir(path string, _ os.FileMode) error {
 	if exists {
 		return os.ErrExist
 	}
+	if e = smbFolderRequireRoom(d); e != nil {
+		return e
+	}
 	if e = unix.Mkdirat(int(d.Fd()), name, 0700); e != nil {
 		return e
 	}
@@ -446,6 +464,18 @@ func (f *smbManagedFolder) Rename(from, to string) error {
 		return e
 	}
 	defer dst.Close()
+	if !already {
+		a, ae := src.Stat()
+		b, be := dst.Stat()
+		if ae != nil || be != nil {
+			return os.ErrPermission
+		}
+		if !os.SameFile(a, b) {
+			if e = smbFolderRequireRoom(dst); e != nil {
+				return e
+			}
+		}
+	}
 	if already {
 		a, ae := src.Stat()
 		b, be := dst.Stat()
