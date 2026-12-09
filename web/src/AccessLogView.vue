@@ -43,7 +43,7 @@ const owner = computed(() => props.state.canManageAccessLog === true);
 const pager = reactive(new AuditPager<AccessQuery, AccessPage>()),
   approval = reactive(new AccessApproval());
 if (props.recovery) approval.restore(props.recovery);
-const draft = reactive({
+const accessDraft = () => ({
   service: "",
   method: "",
   statusClass: "",
@@ -51,6 +51,7 @@ const draft = reactive({
   until: "",
   limit: 25,
 });
+const draft = reactive(accessDraft());
 const policy = reactive({
   enabled: false,
   retentionHours: 24,
@@ -62,6 +63,7 @@ const status = ref<AccessStatus | null>(null),
   error = ref(""),
   notice = ref("");
 const gate = new ReadEpoch();
+const queryGate = new ReadEpoch();
 let alive = true,
   focusEpoch = 0,
   cancelGeneration = 0;
@@ -166,13 +168,14 @@ async function readPolicy() {
   }
 }
 async function send(q: AuditRequest<AccessQuery>) {
+  const epoch = queryGate.begin();
+  const current = () => alive && props.active && queryGate.accepts(epoch);
   try {
-    const p = await request<AccessPage>("query", q.query);
-    if (alive && props.active) pager.accept(q, p);
+    const p = await request<AccessPage>("query", q.query, current);
+    if (current()) pager.accept(q, p);
   } catch (e) {
     if (
-      alive &&
-      props.active &&
+      current() &&
       pager.reject(q, e instanceof APIError ? e.code : "accessFailed") &&
       e instanceof APIError &&
       e.code === "unauthorized"
@@ -185,6 +188,7 @@ async function search() {
   try {
     await send(pager.begin(accessQuery(draft)));
   } catch {
+    queryGate.invalidate();
     pager.invalidate();
     pager.error = "accessInvalid";
     document.getElementById("access-from")?.focus();
@@ -424,8 +428,13 @@ const accessScope = [
 // A distinct generation survives read refreshes and rejects leave/return callbacks.
 watch(
   accessScope,
-  () => {
+  (scope, previous) => {
     gate.invalidate();
+    queryGate.invalidate();
+    pager.reset();
+    // Search criteria belong to the operator, not to a future session.
+    if (scope.slice(2).some((value, i) => value !== previous[i + 2]))
+      Object.assign(draft, accessDraft());
     status.value = null;
     reading.value = false;
     cancelGeneration++;
@@ -439,7 +448,6 @@ watch(
   { flush: "sync" },
 );
 watch(accessScope, () => {
-  pager.reset();
   if (!approval.unknown && !busy.value) approval.clear();
   if (props.active) {
     void readPolicy();
@@ -458,6 +466,7 @@ onUnmounted(() => {
   cancelGeneration++;
   cancelOwner = null;
   gate.invalidate();
+  queryGate.invalidate();
   pager.reset();
   document.removeEventListener("focusin", focused);
 });
