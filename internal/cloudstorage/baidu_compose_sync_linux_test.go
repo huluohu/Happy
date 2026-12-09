@@ -43,11 +43,17 @@ func TestBaiduComposeSyncRequiresOriginalPinsAndStableWriteAccount(t *testing.T)
 	id, checks := 1234, 0
 	rosterCalls := 0
 	rosterEnabled, localCurrent, invalidateOnSecondList := false, true, false
+	changeAccountOnSecondList := false
 	peer := baiduDirectoryFixtureTransport(func(r *http.Request) (*http.Response, error) {
 		if rosterEnabled && r.Method == http.MethodGet && r.URL.Path == "/rest/2.0/xpan/file" && r.URL.Query().Get("method") == "list" && r.URL.Query().Get("dir") == folder {
 			rosterCalls++
-			if invalidateOnSecondList && rosterCalls == 2 {
-				localCurrent = false
+			if rosterCalls == 2 {
+				if invalidateOnSecondList {
+					localCurrent = false
+				}
+				if changeAccountOnSecondList {
+					id++
+				}
 			}
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"errno":0,"list":[{"fs_id":42,"path":"/approved/existing.txt","server_filename":"existing.txt","isdir":0,"size":9}]}`))}, nil
 		}
@@ -123,5 +129,13 @@ func TestBaiduComposeSyncRequiresOriginalPinsAndStableWriteAccount(t *testing.T)
 	invalidateOnSecondList = true
 	if out, err := bound.UploadMissing(ctx, input, active, verifyLocal); !errors.Is(err, ErrScope) || out.Kept != 0 || out.Added != 0 || rosterCalls != 2 {
 		t.Fatalf("stale local proof published a successful round: %+v, err=%v, roster calls=%d", out, err, rosterCalls)
+	}
+
+	invalidateOnSecondList = false
+	changeAccountOnSecondList = true
+	localCurrent = true
+	rosterCalls, checks = 0, 0
+	if out, err := bound.UploadMissing(ctx, input, active, verifyLocal); !errors.Is(err, ErrScope) || out.Kept != 0 || out.Added != 0 || rosterCalls != 2 || checks != 2 {
+		t.Fatalf("account changed while listing but round was accepted: %+v, err=%v, roster calls=%d, identity checks=%d", out, err, rosterCalls, checks)
 	}
 }

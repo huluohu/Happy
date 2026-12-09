@@ -78,9 +78,9 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 	if view.Coverage != AuthorizedSubset {
 		return out, ErrIncomplete
 	}
-	// A round with only existing names reaches no mutation gate. Revalidate
-	// the original local selection and authority before reporting it as kept.
-	if check(call) != nil {
+	// The identity may have changed while fetching the roster. Recheck the
+	// pinned account, then the original local selection before trusting it.
+	if !baiduScheduledAllowed(call) || s.verifyWriteAccount(call) != nil || check(call) != nil {
 		return out, ErrScope
 	}
 	kept := map[string]bool{}
