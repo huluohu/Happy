@@ -150,14 +150,17 @@ async function restore(
 async function readPolicy() {
   if (!owner.value || !props.active) return;
   const epoch = gate.begin();
+  const current = () =>
+    alive && props.active && owner.value && gate.accepts(epoch);
+  status.value = null;
   reading.value = true;
   try {
-    const v = await request<AccessStatus>("policy");
-    if (!alive || !props.active || !gate.accepts(epoch)) return;
+    const v = await request<AccessStatus>("policy", undefined, current);
+    if (!current()) return;
     status.value = v;
     if (!approval.plan) Object.assign(policy, v.policy);
   } catch (e) {
-    if (alive && props.active && gate.accepts(epoch)) report(e);
+    if (current()) report(e);
   } finally {
     if (alive && gate.accepts(epoch)) reading.value = false;
   }
@@ -409,16 +412,22 @@ watch(
   () => emit("mutation-state", busy.value, approval.unknown, !!approval.plan),
   { immediate: true },
 );
+const accessScope = [
+  () => props.active,
+  () => props.state.version,
+  () => props.state.identityVersion,
+  () => props.state.sessionStamp,
+  () => props.state.ownerStamp,
+  () => owner.value,
+];
 // Cancellation owns only its ordinary review/busy state, never submitted evidence.
 // A distinct generation survives read refreshes and rejects leave/return callbacks.
 watch(
-  [
-    () => props.active,
-    () => props.state.version,
-    () => props.state.identityVersion,
-    () => props.state.sessionStamp,
-  ],
+  accessScope,
   () => {
+    gate.invalidate();
+    status.value = null;
+    reading.value = false;
     cancelGeneration++;
     if (cancelOwner !== null) {
       cancelOwner = null;
@@ -429,24 +438,14 @@ watch(
   },
   { flush: "sync" },
 );
-watch(
-  [
-    () => props.active,
-    () => props.state.version,
-    () => props.state.identityVersion,
-    () => props.state.sessionStamp,
-  ],
-  () => {
-    gate.invalidate();
-    pager.reset();
-    reading.value = false;
-    if (!approval.unknown && !busy.value) approval.clear();
-    if (props.active) {
-      void readPolicy();
-      void search();
-    }
-  },
-);
+watch(accessScope, () => {
+  pager.reset();
+  if (!approval.unknown && !busy.value) approval.clear();
+  if (props.active) {
+    void readPolicy();
+    void search();
+  }
+});
 onMounted(() => {
   document.addEventListener("focusin", focused);
   if (props.active) {
