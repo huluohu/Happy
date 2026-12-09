@@ -202,13 +202,35 @@ func testNativeManagedSMBShares(t *testing.T, fixture smbNativeFixture) {
 		}
 	}
 	cases := []bool{false, true}
-	if fixture.workspace {
+	if fixture.workspace || fixture.stockDualRevoke {
 		cases = append(cases, true)
 	}
 	for phase, active := range cases {
 		t.Run(fmt.Sprintf("enabled-%t-phase-%d", active, phase), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
+			recovered := fixture.stockDualRevoke && phase == 2
+			if recovered {
+				assertNoSMB()
+				// Change only the reviewed synthetic profile and leave the removed collaborator absent.
+				delete(hostProfile, "readerCredentialFiles")
+				updated, err := json.Marshal(hostProfile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(profile, updated, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(defaultReaderFile); err != nil {
+					t.Fatal(err)
+				}
+				var checked bytes.Buffer
+				if err := runSMBProfileCheck(ctx, []string{"--profile=" + profile, "--data=" + data, "--management-listen=" + oa}, &checked); err != nil ||
+					checked.String() != "smb_profile_snapshot_verified shares=2 accounts=2 listeners_not_checked\n" {
+					t.Fatalf("revised synthetic profile could not be reviewed offline: %v %q", err, checked.String())
+				}
+				assertNoSMB()
+			}
 			args := []string{"--data=" + data, "--listen=" + oa, "--management-origin=" + origin, "--management-tls-input=" + tlsJSON}
 			if active {
 				args = append(args, "--smb-native-profile="+profile)
@@ -326,7 +348,13 @@ func testNativeManagedSMBShares(t *testing.T, fixture smbNativeFixture) {
 				if status.Address != ob || status.Share != "happy" || !status.ReadOnly || !status.SigningRequired {
 					t.Fatal("managed status lost signing or authority", status)
 				}
-				if witness := os.Getenv("HAPPY_NATIVE_SMB_SIGNED_CLIENT"); witness != "" {
+				if recovered {
+					readRecoveredStockSMBPeer(t, ctx, ob, "happy", "smb-reader", fixturePassword, smbFile)
+					readRecoveredStockSMBPeer(t, ctx, ob, "team-files", "team-reader", teamPassword, teamFile)
+					if _, err := os.Stat(defaultReaderFile); !os.IsNotExist(err) {
+						t.Fatal("reviewed restart recreated the removed collaborator credential")
+					}
+				} else if witness := os.Getenv("HAPPY_NATIVE_SMB_SIGNED_CLIENT"); witness != "" {
 					firstArgs := []string{ob, credentialFile, smbFile, witnessMode}
 					if separate {
 						firstArgs = append(firstArgs, "happy", "team-files")
@@ -386,7 +414,7 @@ func testNativeManagedSMBShares(t *testing.T, fixture smbNativeFixture) {
 					}
 					teamWorkspace.verify(t, ctx, ob, phase == 1, fixture.ordinary)
 				}
-				if fixture.liveRevoke || (teamWorkspace != nil && phase == 2) {
+				if !recovered && (fixture.liveRevoke || (teamWorkspace != nil && phase == 2)) {
 					var existing func(string, string)
 					var stockPeers []func()
 					if fixture.stockDualRevoke {

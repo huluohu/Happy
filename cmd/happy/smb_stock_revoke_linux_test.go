@@ -25,7 +25,7 @@ func TestNativeManagedSMBStockAccountRevocation(t *testing.T) {
 	})
 }
 
-func startStockSMBRevocationPeer(t *testing.T, ctx context.Context, addr, share, user, password, source string) func() {
+func stockSMBPeer(t *testing.T, ctx context.Context, addr, share, user, password, source string) (func(...string) *exec.Cmd, string, []byte) {
 	t.Helper()
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || host != "127.0.0.1" {
@@ -51,6 +51,27 @@ func startStockSMBRevocationPeer(t *testing.T, ctx context.Context, addr, share,
 		cmd.Env = append(os.Environ(), "HOME="+root)
 		return cmd
 	}
+	return client, root, want
+}
+
+func readRecoveredStockSMBPeer(t *testing.T, ctx context.Context, addr, share, user, password, source string) {
+	t.Helper()
+	client, root, want := stockSMBPeer(t, ctx, addr, share, user, password, source)
+	log, err := client("-c", "get witness.bin recovered.bin").CombinedOutput()
+	if err != nil {
+		t.Fatalf("surviving signed client %s/%s failed: %v %s", user, share, err, log)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "recovered.bin"))
+	still, statErr := os.ReadFile(source)
+	if err != nil || statErr != nil || !bytes.Equal(got, want) || !bytes.Equal(still, want) {
+		t.Fatal("signed readback or original source bytes differ after restart")
+	}
+	t.Logf("surviving stock SMB3.11 signed peer %s/%s: exact original bytes after reviewed restart", user, share)
+}
+
+func startStockSMBRevocationPeer(t *testing.T, ctx context.Context, addr, share, user, password, source string) func() {
+	t.Helper()
+	client, root, want := stockSMBPeer(t, ctx, addr, share, user, password, source)
 	peer := client()
 	input, err := peer.StdinPipe()
 	if err != nil {
