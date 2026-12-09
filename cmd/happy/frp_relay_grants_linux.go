@@ -114,20 +114,20 @@ func readRelayRetirement(root *os.Root) (relayRetirement, error) {
 	return record, nil
 }
 
-func (m *managedFRPRelayPair) persist(record relayRetirement) error {
+func (m *managedFRPRelayPair) persist(record relayRetirement) (publicationAttempted bool, err error) {
 	raw, err := json.Marshal(record)
 	if err != nil || len(raw) > frpRelayRetirementBytes {
-		return errors.New("frp_visitor_storage_failed")
+		return false, errors.New("frp_visitor_storage_failed")
 	}
 	dir, err := m.root.Open(".")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer dir.Close()
 	name := ".frp-retirement-" + visitorRevision()
 	f, err := m.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer m.root.Remove(name)
 	_, err = f.Write(raw)
@@ -138,12 +138,12 @@ func (m *managedFRPRelayPair) persist(record relayRetirement) error {
 		err = closeErr
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err = m.root.Rename(name, frpRelayRetirementFile); err != nil {
-		return err
+		return true, err
 	}
-	return dir.Sync()
+	return true, dir.Sync()
 }
 
 func relayWorkerProfile(m *managedFRPVisitor) *server.FRPVisitorProfile {
@@ -236,7 +236,12 @@ func (m *pairedManagedFRPRelay) Change(c server.FRPVisitorCommand) (server.FRPVi
 		record := pair.record
 		record.Retired = fingerprints
 		record.Slots[m.slot] = true
-		err := pair.persist(record)
+		publicationAttempted, err := pair.persist(record)
+		if err != nil && !publicationAttempted {
+			// The prior durable grant is unchanged; neither advertise retirement
+			// nor disrupt the active relay until a write can actually be attempted.
+			return cur, errors.New("frp_visitor_storage_failed")
+		}
 		// Even if a write is uncertain, deny this profile in-process and stop
 		// its worker before replying. Only a durable write counts as success.
 		pair.record = record

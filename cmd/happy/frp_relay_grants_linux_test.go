@@ -163,3 +163,76 @@ func TestManagedFRPRelayRejectsAmbiguousRetirementJournalOnReopen(t *testing.T) 
 		})
 	}
 }
+func TestManagedFRPDefiniteRetirementFailureKeepsCurrentRelay(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	digest := strings.Repeat("a", 64)
+	open := func() (*pairedManagedFRPRelay, *pairedManagedFRPRelay) {
+		t.Helper()
+		a, b, err := openManagedFRPRelayPair(ctx, dir, "/root-owned/frps", digest, 16666)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a, b
+	}
+	a, b := open()
+	p := server.FRPVisitorProfile{RelayIP: "127.0.0.1", RelayPort: 17441, Token: strings.Repeat("b", 64), VisitorSecret: strings.Repeat("c", 64)}
+	if err := a.worker.persist(p); err != nil {
+		t.Fatal(err)
+	}
+	a.worker.profile = &p
+	a.worker.state = "running"
+	live, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	a.worker.active = &visitorRun{cancel: cancel, done: done}
+	go func() {
+		<-live.Done()
+		a.worker.mu.Lock()
+		a.worker.active = nil
+		a.worker.state = "stopped"
+		a.worker.mu.Unlock()
+		close(done)
+	}()
+	defer b.worker.Close()
+	defer a.worker.Close()
+
+	// Close a distinct staging descriptor, without closing the live worker's
+	// root. All possible writes now fail before any publication attempt.
+	broken, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broken.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a.pair.root = broken
+	before := a.View()
+	old := server.FRPVisitorCommand{Action: "revoke", Confirm: true, Revision: before.Revision}
+	got, err := a.Change(old)
+	if err == nil || err.Error() != "frp_visitor_storage_failed" ||
+		got.State != "running" || got.Revision != before.Revision ||
+		a.View().State != "running" || live.Err() != nil {
+		t.Fatalf("definite failure was treated as retirement: state=%s, live=%v, error=%v", got.State, live.Err(), err)
+	}
+
+	fresh, sibling := open()
+	defer fresh.worker.Close()
+	defer sibling.worker.Close()
+	if fresh.View().State != "stopped" || fresh.View().RelayPort != p.RelayPort {
+		t.Fatalf("failed write changed the durable relay profile: state=%s", fresh.View().State)
+	}
+	fresh.worker.Close()
+	sibling.worker.Close()
+
+	a.pair.root = a.worker.root
+	got, err = a.Change(old)
+	if err != nil || got.State != "revoked" || live.Err() == nil || b.View().State != "unconfigured" {
+		t.Fatalf("durable retry did not retire exact relay: state=%s, error=%v", got.State, err)
+	}
+	fresh, sibling = open()
+	defer fresh.worker.Close()
+	defer sibling.worker.Close()
+	if fresh.View().State != "revoked" {
+		t.Fatalf("durable retirement disappeared: state=%s", fresh.View().State)
+	}
+}
