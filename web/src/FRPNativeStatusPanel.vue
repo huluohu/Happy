@@ -53,7 +53,9 @@ const copy: Record<Locale, readonly [string, string, string, string, string]> =
   };
 const t = computed(() => copy[props.locale]);
 const view = shallowRef<FRPNativeStatus>();
-const operationState = shallowRef<"reading" | "unavailable">("reading");
+const operationState = shallowRef<"reading" | "unavailable" | "stale">(
+  "reading",
+);
 const state = computed(() =>
   view.value === undefined
     ? operationState.value
@@ -66,12 +68,12 @@ const state = computed(() =>
 let current: AbortController | undefined;
 let expires: ReturnType<typeof setTimeout> | undefined;
 
-function reset() {
+function reset(next: "unavailable" | "stale" = "unavailable") {
   current?.abort();
   current = undefined;
   clearTimeout(expires);
   view.value = undefined;
-  operationState.value = "unavailable";
+  operationState.value = next;
 }
 async function refresh() {
   reset();
@@ -85,10 +87,11 @@ async function refresh() {
     const observed = await readFRPNativeStatus(owner, session, read.signal);
     if (read.signal.aborted || current !== read) return;
     view.value = observed;
-    if (observed.enabled)
-      expires = setTimeout(() => {
-        if (current === read) reset();
-      }, 8000);
+    // An off snapshot can also be superseded by a local deployment change.
+    // Retire every old observation without starting any background reads.
+    expires = setTimeout(() => {
+      if (current === read) reset("stale");
+    }, 8000);
   } catch {
     if (current === read) reset();
   }
@@ -110,7 +113,9 @@ onUnmounted(reset);
           ? messages[locale].pending
           : state === "unavailable"
             ? frpPeerCopy[locale][3]
-            : t[state === "disabled" ? 2 : state === "running" ? 3 : 4]
+            : state === "stale"
+              ? frpPeerCopy[locale][7]
+              : t[state === "disabled" ? 2 : state === "running" ? 3 : 4]
       }}
     </p>
     <p v-if="view?.enabled">

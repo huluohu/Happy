@@ -132,3 +132,59 @@ test("native supervisor status reads only its exact owner/session route", async 
   await assert.rejects(readFRPNativeStatus(owner, "c".repeat(64), t.signal));
   assert.equal(read.mock.callCount(), 1);
 });
+
+test("an off snapshot expires without polling and needs a fresh review", async (t) => {
+  let reads = 0;
+  let expire: (() => void) | undefined;
+  const host = harness(
+    async () => assert.fail("only the requested native status read is allowed"),
+    undefined,
+    {
+      imports: {
+        "./frp-peer-api": {
+          async readFRPNativeStatus() {
+            if (++reads === 1) return { enabled: false };
+            return {
+              enabled: true,
+              running: false,
+              mode: "stcp",
+              localRelay: "127.0.0.1:18441",
+            };
+          },
+        },
+      },
+      globals: {
+        setTimeout(callback: () => void, milliseconds: number) {
+          assert.equal(milliseconds, 8000);
+          expire = callback;
+          return 1;
+        },
+        clearTimeout() {
+          expire = undefined;
+        },
+      },
+    },
+  );
+  const m = host.mount("FRPNativeStatusPanel.vue", {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    locale: "en",
+  });
+  t.after(() => m.app.unmount());
+  const state = () => host.id("frp-native-state");
+  await flush();
+  assert.equal(state().props["data-state"], "disabled");
+  assert.equal(reads, 1);
+  assert.ok(expire, "disabled process evidence should not live forever");
+  expire();
+  await flush();
+  assert.equal(state().props["data-state"], "stale");
+  assert.match(state().text ?? "", /no recent status/i);
+  assert.doesNotMatch(state().text ?? "", /not enabled|unavailable/i);
+  assert.equal(reads, 1, "expiry is not permission to poll");
+  await host.id("frp-native-refresh").props.onClick();
+  await flush();
+  assert.equal(state().props["data-state"], "stopped");
+  assert.equal(reads, 2);
+  assert.ok(expire, "successful refresh should restart the freshness window");
+});
