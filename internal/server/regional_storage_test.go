@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"happy.local/happy/internal/cloudstorage"
 	"happy.local/happy/internal/identity"
 	"net/http"
@@ -10,6 +11,13 @@ import (
 	"strings"
 	"testing"
 )
+
+type rejectBaiduSetupHTTP struct{ calls int }
+
+func (f *rejectBaiduSetupHTTP) RoundTrip(*http.Request) (*http.Response, error) {
+	f.calls++
+	return nil, errors.New("unexpected provider I/O")
+}
 
 type regionalRouteFixture struct{ downloads, disconnects int }
 
@@ -110,5 +118,45 @@ func TestRegionalStorageHTTPRequiresHTTPSOwnerAndExactSession(t *testing.T) {
 	}
 	if w = call("POST", endpoint+"disconnect", "{}", owner, stamp); w.Code != 200 || f.disconnects != 1 {
 		t.Fatal("disconnect", w.Code)
+	}
+	delete(s.regionalStorage, "baidu")
+	const setup = endpoint + "setup/status"
+	for _, v := range []struct {
+		c     *http.Cookie
+		stamp string
+		want  int
+	}{{nil, "", 401}, {owner, "", 401}, {viewer, viewerStamp, 403}, {owner, "bad", 401}} {
+		if got := call("GET", setup, "", v.c, v.stamp); got.Code != v.want {
+			t.Fatalf("setup disclosed management status to another audience: got %d want %d", got.Code, v.want)
+		}
+	}
+	if got := call("POST", setup, `{"clientSecret":"not-authorized"}`, owner, stamp); got.Code != 405 {
+		t.Fatalf("setup admitted a mutation: %d", got.Code)
+	}
+	if got := call("GET", setup+"?clientSecret=no", "", owner, stamp); got.Code != 400 {
+		t.Fatalf("setup accepted configuration in a query: %d", got.Code)
+	}
+	inspect := func(want cloudstorage.BaiduSetup) {
+		t.Helper()
+		resp := call("GET", setup, "", owner, stamp)
+		var got cloudstorage.BaiduSetup
+		var wire map[string]any
+		if resp.Code != 200 || resp.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(resp.Body.Bytes(), &got) != nil || got != want ||
+			json.Unmarshal(resp.Body.Bytes(), &wire) != nil || len(wire) != 5 || wire["settingsEditable"] != false {
+			t.Fatalf("unexpected bounded setup response: %d %s", resp.Code, resp.Body.String())
+		}
+	}
+	inspect(cloudstorage.BaiduSetup{Mode: "not-configured", WriteCustody: "not-applicable", Consent: "not-applicable"})
+	if got := call("POST", endpoint+"begin", "{}", owner, stamp); got.Code != 404 {
+		t.Fatalf("inspection enabled a default provider: %d", got.Code)
+	}
+	const callback = "http://127.0.0.1:17917/baidu/oauth"
+	transport := &rejectBaiduSetupHTTP{}
+	if e := s.ConfigureRegionalBaiduDirectory("setupFixture", "owned-synthetic-app-secret", "/private-fixture-directory", callback, transport); e != nil {
+		t.Fatal(e)
+	}
+	inspect(cloudstorage.BaiduSetup{Mode: "managed-read-only", WriteCustody: "not-applicable", Consent: "required", Directory: true})
+	if transport.calls != 0 {
+		t.Fatal("setup read contacted a provider")
 	}
 }

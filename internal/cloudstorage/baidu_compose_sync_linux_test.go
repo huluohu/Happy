@@ -75,6 +75,12 @@ func TestBaiduComposeSyncRequiresOriginalPinsAndStableWriteAccount(t *testing.T)
 	if err != nil || !sync.Status("owner").BaiduScheduleUpload || checks != 0 {
 		t.Fatalf("expected opt-in capability without provider traffic: %v; calls %d", err, checks)
 	}
+	if got := manual.BaiduSetupStatus("owner"); got.Mode != "managed-manual-upload" || got.WriteCustody != "ready" || got.Consent != "required" || got.SettingsEditable {
+		t.Fatalf("unexpected manual setup: %+v", got)
+	}
+	if got := sync.BaiduSetupStatus("owner"); got.Mode != "managed-sync" || got.WriteCustody != "ready" || got.Consent != "required" || got.SettingsEditable || checks != 0 {
+		t.Fatalf("unexpected sync setup or provider traffic: %+v, checks=%d", got, checks)
+	}
 	if _, err := sync.BindBaiduScheduledUpload("owner", folder); !errors.Is(err, ErrScope) {
 		t.Fatal("timed write bound without owner grant")
 	}
@@ -107,6 +113,12 @@ func TestBaiduComposeSyncRequiresOriginalPinsAndStableWriteAccount(t *testing.T)
 		t.Fatal("saved-pair verifier accepted a different account than the armed write job")
 	}
 	current = false
+	if got := sync.BaiduSetupStatus("owner"); got.Mode != "managed-sync" || got.WriteCustody != "blocked" || got.Consent != "connected" || got.SettingsEditable || checks != 4 {
+		t.Fatalf("changed original data volume was not reflected locally: %+v, checks=%d", got, checks)
+	}
+	if got := sync.BaiduSetupStatus("non-owner"); got.Consent != "required" || checks != 4 {
+		t.Fatalf("setup disclosed the original session's consent: %+v, checks=%d", got, checks)
+	}
 	if bound.Active() || !errors.Is(bound.verifyWriteAccount(ctx), ErrScope) || checks != 4 {
 		t.Fatal("changed volume did not stop without a provider call")
 	}

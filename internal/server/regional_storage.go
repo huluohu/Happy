@@ -156,6 +156,23 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := s.regionalStorage[provider]
+	if provider == "baidu" && action == "setup/status" {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			problem(w, http.StatusMethodNotAllowed, "method")
+			return
+		}
+		if len(r.Header.Values("Content-Encoding")) != 0 || len(r.Trailer) != 0 {
+			problem(w, http.StatusBadRequest, "invalid_input")
+			return
+		}
+		setup := cloudstorage.BaiduSetup{Mode: "not-configured", WriteCustody: "not-applicable", Consent: "not-applicable"}
+		if v, ok := c.(*cloudstorage.BrowserConnection); ok {
+			setup = v.BaiduSetupStatus(p.Session)
+		}
+		write(w, http.StatusOK, setup)
+		return
+	}
 	if action == "status" {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != "GET" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
