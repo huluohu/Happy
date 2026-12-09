@@ -74,17 +74,24 @@ function setup(options: any = {}) {
           digest: "f".repeat(64),
           expires: new Date(Date.now() + 60000).toISOString(),
           selections: body.selections,
-          resources: [
-            {
-              ID: source.id,
-              Version: source.sha256,
-              Title: source.name,
-              MIME: "audio/wav",
-              Size: source.bytes,
-              ETag: source.sha256,
+          resources: body.selections.map((selection: any) => {
+            const file = (options.items ?? [source]).find(
+              (item: any) => item.id === selection.fileId,
+            );
+            assert.ok(
+              file,
+              "review only contains selected files from the owned picker",
+            );
+            return {
+              ID: file.id,
+              Version: file.sha256,
+              Title: selection.title,
+              MIME: selection.mime,
+              Size: file.bytes,
+              ETag: file.sha256,
               Modified: "0001-01-01T00:00:00Z",
-            },
-          ],
+            };
+          }),
           config: {
             ...body.config,
             ApprovedShareID: "dlna-" + id,
@@ -735,12 +742,29 @@ test("mounted DLNA explicitly rebinds an unchanged source revision without disca
   );
 });
 
-test("mounted DLNA reviews grouped device browsing before publishing any media", async () => {
-  const x = setup();
+test("mounted DLNA publishes approved grouped audio/video and reflects manual stop", async () => {
+  const video = {
+    ...source,
+    id: "f-" + "b".repeat(32),
+    name: "owned.mp4",
+    sha256: "a".repeat(64),
+    bytes: 2048,
+  };
+  const x = setup({ items: [source, video] });
+  const visible = (text: string) =>
+    x.host.nodes().some((n) => n.text?.includes(text));
+  const executions = () => x.calls.filter((c) => c.path === "dlna/execute");
+  const apply = () =>
+    x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
   try {
     await flush();
     await set(x.host.id("dlna-name"), "media");
     await click(x.host.id("dlna-select-" + source.id));
+    await click(x.host.id("dlna-select-" + video.id));
     const toggle = x.host.id("dlna-group-media");
     assert.ok(toggle);
     toggle.props["onUpdate:modelValue"](true);
@@ -750,16 +774,35 @@ test("mounted DLNA reviews grouped device browsing before publishing any media",
     await flush();
     assert.ok(x.host.id("dlna-review"));
     assert.equal(x.review().config.GroupByMediaType, true);
-    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 0);
-    const apply = x.host
-      .nodes()
-      .find(
-        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
-      );
-    assert.ok(apply);
-    await click(apply);
+    assert.deepEqual(
+      x.review().resources.map((r: any) => [r.ID, r.MIME]),
+      [
+        [source.id, "audio/wav"],
+        [video.id, "video/mp4"],
+      ],
+    );
+    assert.equal(executions().length, 0);
+    assert.ok(!visible(dlnaMessages.en.runtime_listening));
+    assert.ok(apply());
+    await click(apply()!);
     await flush();
-    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 1);
+    assert.equal(executions().length, 1);
+    assert.ok(visible(dlnaMessages.en.runtime_listening));
+    assert.ok(visible("http://" + x.review().config.HTTPListen));
+
+    await click(x.host.id("dlna-stop-media"));
+    await flush();
+    assert.equal(x.review().operation, "dlna.stop");
+    assert.equal(executions().length, 1);
+    assert.ok(visible(dlnaMessages.en.runtime_listening));
+    assert.ok(apply());
+    await click(apply()!);
+    await flush();
+    assert.equal(executions().length, 2);
+    assert.ok(executions().every((c) => c.body.confirm));
+    assert.ok(visible(dlnaMessages.en.runtime_stopped));
+    assert.ok(!visible(dlnaMessages.en.runtime_listening));
+    assert.ok(!visible("http://" + x.review().config.HTTPListen));
   } finally {
     x.view.app.unmount();
   }
