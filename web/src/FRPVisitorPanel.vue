@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import { managementHeaders } from "./api";
+import { messages } from "./locales";
 import type { Locale } from "./preferences";
 
 const props = defineProps<{
@@ -40,7 +41,7 @@ const copy: Record<Locale, readonly string[]> = {
     "正在断开",
     "已撤权",
     "启动失败",
-    "操作未确认，已重新读取状态。",
+    "操作未确认。请核对当前状态后再决定是否重试。",
     "此部署没有可用的 FRP 运行程序。",
   ],
   "zh-Hant": [
@@ -67,7 +68,7 @@ const copy: Record<Locale, readonly string[]> = {
     "正在中斷",
     "已撤權",
     "啟動失敗",
-    "操作未確認，已重新讀取狀態。",
+    "操作未確認。請核對目前狀態後再決定是否重試。",
     "此部署沒有可用的 FRP 執行程式。",
   ],
   "lzh-Hant": [
@@ -94,7 +95,7 @@ const copy: Record<Locale, readonly string[]> = {
     "將斷",
     "許已撤",
     "未能啟",
-    "事未定，已再核其狀。",
+    "事未定；察其實況，而後議再行。",
     "此處無可行之 FRP。",
   ],
   en: [
@@ -121,7 +122,7 @@ const copy: Record<Locale, readonly string[]> = {
     "Disconnecting",
     "Revoked",
     "Start failed",
-    "The change was not confirmed. Status was refreshed.",
+    "The change was not confirmed. Check the current state before retrying.",
     "This installation has no available FRP runtime.",
   ],
   fr: [
@@ -148,7 +149,7 @@ const copy: Record<Locale, readonly string[]> = {
     "Déconnexion",
     "Révoqué",
     "Échec du démarrage",
-    "Action non confirmée. État actualisé.",
+    "Action non confirmée. Vérifiez l’état actuel avant de réessayer.",
     "Cette installation ne dispose pas d’un moteur FRP.",
   ],
   eo: [
@@ -175,7 +176,7 @@ const copy: Record<Locale, readonly string[]> = {
     "Malkonektata",
     "Revokita",
     "Startigo malsukcesis",
-    "Ago ne konfirmita. Stato refreŝigita.",
+    "Ago ne konfirmita. Kontrolu la aktualan staton antaŭ reprovo.",
     "Ĉi tiu instalaĵo ne havas disponeblan FRP-rultempon.",
   ],
 };
@@ -431,6 +432,12 @@ const unavailable = ref(false);
 const failed = ref(false);
 const busy = ref(false);
 const pending = ref<Action>();
+const sameDecision = (before: View, after: View) =>
+  before.state === after.state && before.revision === after.revision;
+function invalidateDecision() {
+  pending.value = undefined;
+  resetSecrets();
+}
 const relayIP = ref(""),
   relayPort = ref(defaultRelayPort.value),
   visitorPort = ref(defaultLocalPort.value);
@@ -454,16 +461,17 @@ const active = computed(() =>
 );
 let life: AbortController | undefined;
 let sequence = 0;
+let approvalEpoch = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 function resetSecrets() {
+  invalidate();
   ca.value = "";
   certificate.value = "";
   privateKey.value = "";
   token.value = "";
   visitorSecret.value = "";
   secondServiceSecret.value = "";
-  approved.value = false;
 }
 function reset() {
   life?.abort();
@@ -507,6 +515,7 @@ async function request(operation: AbortController, command?: object) {
   if (!command && res.status === 404) {
     unavailable.value = true;
     view.value = undefined;
+    invalidateDecision();
     return;
   }
   if (!res.ok) throw Error("frp_visitor_unavailable");
@@ -519,9 +528,10 @@ async function request(operation: AbortController, command?: object) {
     !/^[a-f0-9]{32}$/.test(result.revision)
   )
     throw Error("frp_visitor_unavailable");
-  if (view.value?.revision !== result.revision) pending.value = undefined;
+  if (view.value && !sameDecision(view.value, result)) invalidateDecision();
   unavailable.value = false;
   view.value = result;
+  return result;
 }
 async function refresh(operation: AbortController) {
   const expected = sequence + 1;
@@ -530,11 +540,24 @@ async function refresh(operation: AbortController) {
   } catch {
     if (!operation.signal.aborted && !busy.value && sequence === expected) {
       view.value = undefined;
+      invalidateDecision();
       failed.value = true;
     }
   } finally {
     if (!operation.signal.aborted)
       timer = setTimeout(() => void refresh(operation), 1400);
+  }
+}
+async function retryStatus() {
+  const operation = life;
+  if (!operation || busy.value) return;
+  busy.value = true;
+  try {
+    await request(operation);
+  } catch {
+    if (life === operation) failed.value = true;
+  } finally {
+    if (life === operation) busy.value = false;
   }
 }
 watch(
@@ -563,6 +586,7 @@ function edit() {
   editing.value = true;
 }
 function invalidate() {
+  approvalEpoch++;
   approved.value = false;
 }
 async function change(action: Action | "save") {
@@ -576,53 +600,69 @@ async function change(action: Action | "save") {
     (action !== "save" && pending.value !== action)
   )
     return;
-  const command = {
-    action,
-    revision: current.revision,
-    confirm: true,
-    ...(action === "save"
-      ? {
-          profile: {
-            relayIP: relayIP.value.trim(),
-            relayPort: relayPort.value,
-            ...(isRelay.value
-              ? {}
-              : isConnector.value
-                ? { targetPort: visitorPort.value }
-                : { visitorPort: visitorPort.value }),
-            ca: ca.value,
-            certificate: certificate.value,
-            privateKey: privateKey.value,
-            token: token.value.trim(),
-            visitorSecret: visitorSecret.value.trim(),
-            ...(!isRelay.value || shared.value
-              ? { serviceName: serviceName.value.trim() }
-              : {}),
-            ...(isRelay.value && shared.value
-              ? {
-                  secondServiceName: secondServiceName.value.trim(),
-                  secondServiceSecret: secondServiceSecret.value.trim(),
-                }
-              : {}),
-          },
-        }
-      : {}),
-  };
-  resetSecrets();
-  pending.value = undefined;
+  const approval = approvalEpoch;
   failed.value = false;
   busy.value = true;
+  let sent = false;
   try {
+    // This read belongs to this exact role and session, not the external
+    // peer-status monitor. Keep the server's revision check on the write.
+    const fresh = await request(operation);
+    if (life !== operation || operation.signal.aborted) return;
+    if (!fresh || !sameDecision(current, fresh)) {
+      invalidateDecision();
+      failed.value = true;
+      return;
+    }
+    if (action === "save" && (approval !== approvalEpoch || !approved.value))
+      return;
+    const command = {
+      action,
+      revision: current.revision,
+      confirm: true,
+      ...(action === "save"
+        ? {
+            profile: {
+              relayIP: relayIP.value.trim(),
+              relayPort: relayPort.value,
+              ...(isRelay.value
+                ? {}
+                : isConnector.value
+                  ? { targetPort: visitorPort.value }
+                  : { visitorPort: visitorPort.value }),
+              ca: ca.value,
+              certificate: certificate.value,
+              privateKey: privateKey.value,
+              token: token.value.trim(),
+              visitorSecret: visitorSecret.value.trim(),
+              ...(!isRelay.value || shared.value
+                ? { serviceName: serviceName.value.trim() }
+                : {}),
+              ...(isRelay.value && shared.value
+                ? {
+                    secondServiceName: secondServiceName.value.trim(),
+                    secondServiceSecret: secondServiceSecret.value.trim(),
+                  }
+                : {}),
+            },
+          }
+        : {}),
+    };
+    invalidateDecision();
+    sent = true;
     await request(operation, command);
     if (life === operation) editing.value = false;
   } catch {
     if (life === operation) {
       failed.value = true;
       view.value = undefined;
-      try {
-        await request(operation);
-      } catch {
-        /* status stays unconfirmed */
+      invalidateDecision();
+      if (sent) {
+        try {
+          await request(operation);
+        } catch {
+          /* status stays unconfirmed; never replay an ambiguous mutation */
+        }
       }
     }
   } finally {
@@ -641,6 +681,15 @@ async function change(action: Action | "save") {
     <p>{{ t[1] }}</p>
     <p v-if="unavailable" role="status">{{ t[24] }}</p>
     <p v-if="failed" role="alert">{{ t[23] }}</p>
+    <button
+      v-if="failed && !view"
+      :id="prefix + '-retry-state'"
+      type="button"
+      :disabled="busy"
+      @click="retryStatus"
+    >
+      {{ messages[locale].refresh }}
+    </button>
     <template v-if="view">
       <p :id="prefix + '-state'" role="status" :data-state="view.state">
         {{ t[16 + states.indexOf(view.state)] }}
@@ -810,7 +859,12 @@ async function change(action: Action | "save") {
           <p>{{ namedCopy[locale][4] }}</p>
         </template>
         <label
-          ><input :id="prefix + '-review'" v-model="approved" type="checkbox" />
+          ><input
+            :id="prefix + '-review'"
+            v-model="approved"
+            type="checkbox"
+            :disabled="busy"
+          />
           {{ t[14] }}</label
         >
         <button
