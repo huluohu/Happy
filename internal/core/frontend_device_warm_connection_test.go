@@ -9,14 +9,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	pkcs12 "software.sslmate.com/src/go-pkcs12"
 )
 
-// A device retirement must take effect on the next request even if the
-// browser keeps using a previously authenticated HTTPS connection.
+// Replacement and revocation apply on the next request even if the client
+// keeps using an already authenticated HTTPS connection.
 func TestFrontendDeviceRetirementRechecksAlreadyOpenHTTPSConnections(t *testing.T) {
 	g, owner, route, serverCertificates, _, draft := frontendSNISetupWithSecond(t, true)
 	plan, err := g.PreviewFrontendTLS(owner, draft)
@@ -38,25 +39,28 @@ func TestFrontendDeviceRetirementRechecksAlreadyOpenHTTPSConnections(t *testing.
 		return out
 	}
 	const packagePassword = "Owned test credential package passphrase"
-	issue := func(label string) (string, tls.Certificate) {
+	decodeCredential := func(result FrontendDeviceReply) (string, tls.Certificate) {
 		t.Helper()
-		result := apply(FrontendDeviceCommand{Action: "issue", Label: label, Password: packagePassword})
 		raw, err := base64.StdEncoding.DecodeString(result.PFX)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer clear(raw)
 		key, leaf, _, err := pkcs12.DecodeChain(raw, packagePassword)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(result.State.Devices) == 0 {
-			t.Fatal("no device registered")
-		}
-		id := result.State.Devices[len(result.State.Devices)-1].ID
-		if certificateHash(leaf.Raw) != id {
-			t.Fatal("export does not match registered leaf")
+		id := certificateHash(leaf.Raw)
+		if !slices.ContainsFunc(result.State.Devices, func(device FrontendDeviceInfo) bool {
+			return device.ID == id && !device.Revoked
+		}) {
+			t.Fatal("export does not match an active registered leaf")
 		}
 		return id, tls.Certificate{Certificate: [][]byte{leaf.Raw}, PrivateKey: key}
+	}
+	issue := func(label string) (string, tls.Certificate) {
+		t.Helper()
+		return decodeCredential(apply(FrontendDeviceCommand{Action: "issue", Label: label, Password: packagePassword}))
 	}
 	retiringID, retiringCert := issue("Retiring laptop")
 	siblingID, siblingCert := issue("Sibling laptop")
@@ -108,8 +112,26 @@ func TestFrontendDeviceRetirementRechecksAlreadyOpenHTTPSConnections(t *testing.
 	for _, request := range []func(int, string){retiring, sibling, neighbor} {
 		request(http.StatusOK, "owned-upstream")
 	}
-	apply(FrontendDeviceCommand{Action: "revoke", ID: retiringID})
+	rotated := apply(FrontendDeviceCommand{Action: "reissue", ID: retiringID, Password: packagePassword})
+	replacementID, replacementCert := decodeCredential(rotated)
+	readback, err := g.ReadFrontendDeviceGate(owner)
+	if err != nil || readback.Revision != rotated.State.Revision || replacementID == retiringID ||
+		len(readback.Devices) != 2 || readback.Devices[0].ID != replacementID || readback.Devices[0].Label != "Retiring laptop" ||
+		readback.Devices[1].ID != siblingID || len(readback.Sites) != 1 || readback.Sites[0].Host != "business.test" ||
+		readback.Sites[0].Listen != route.Listen || !slices.Equal(readback.Sites[0].DeviceIDs, []string{replacementID, siblingID}) {
+		t.Fatal("readback did not show exactly the chosen credential and site membership replaced", err)
+	}
+
+	// The first request after reissue uses the same TLS connection. Closing it
+	// or merely rejecting a fresh handshake would not satisfy this assertion.
 	retiring(http.StatusForbidden, "device_certificate_required\n")
+	sibling(http.StatusOK, "owned-upstream")
+	neighbor(http.StatusOK, "owned-upstream")
+	replacement := open("business.test", replacementCert)
+	replacement(http.StatusOK, "owned-upstream")
+
+	apply(FrontendDeviceCommand{Action: "revoke", ID: replacementID})
+	replacement(http.StatusForbidden, "device_certificate_required\n")
 	sibling(http.StatusOK, "owned-upstream")
 	neighbor(http.StatusOK, "owned-upstream")
 }
