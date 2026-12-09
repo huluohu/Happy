@@ -593,7 +593,22 @@ async function check(extra = false) {
         s,
       ),
     );
-    if (valid(s) && target.settle(receipt)) {
+    if (!valid(s)) return;
+    if (
+      r.operation === "mcp.grant.create" &&
+      list.value?.processId === r.processId
+    ) {
+      const planId = r.plan.id;
+      const observed = list.value.items.find((item) => item.planId === planId);
+      // A receipt alone is enough when the grant is no longer listed, but an
+      // existing row for the same plan and process must identify the same grant.
+      if (
+        observed &&
+        (observed.id !== receipt.grantId || !mcpReductionMatches(r, observed))
+      )
+        throw Error("mcp_invalid_response");
+    }
+    if (target.settle(receipt)) {
       confirmed.value = confirmedMCPAudit(receipt, r);
       if (target === reduction) reduced();
       notice.value =

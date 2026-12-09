@@ -119,7 +119,7 @@ function setup(opts: any = {}) {
     }
     if (action === "receipt") {
       if (opts.missing) throw Error("mcp_receipt_missing");
-      return receipt;
+      return { ...receipt, grantId: opts.receiptGrantId ?? receipt.grantId };
     }
     if (action === "revoke") {
       items = items.map((i) => ({ ...i, status: "revoked" }));
@@ -725,4 +725,52 @@ test("a native mint preview arriving across a management lock does not regain co
       },
     );
   }
+});
+
+test("a mint receipt cannot resolve uncertainty against a conflicting grant already observed in the same process", async (t) => {
+  const options = { lose: true, receiptGrantId: "9".repeat(48) };
+  const x = setup(options);
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  await execute(x);
+  await click(x.host.id("mcp-refresh"));
+  assert.ok(x.host.id("mcp-revoke-" + grant));
+  const start = x.calls.length;
+  await click(x.host.id("mcp-check"));
+  assert.deepEqual(
+    x.calls.slice(start).map((c) => c.action),
+    ["receipt"],
+  );
+  assert.ok(x.host.id("mcp-check"));
+  assert.ok(text(x).includes(mcpMessages.en.failed));
+  assert.ok(!text(x).includes(mcpMessages.en.noCredential));
+  assert.ok(!text(x).includes(x.credential.token));
+  assert.equal(x.recoveries.at(-1)?.pending?.plan.id, x.plan.id);
+
+  const exact = {
+    id: grant,
+    planId: x.plan.id,
+    names: ["alpha"],
+    expires: expiry,
+    configVersion: 4,
+    status: "active",
+  };
+  options.receiptGrantId = grant;
+  x.setItems([{ ...exact, names: ["beta"] }]);
+  await click(x.host.id("mcp-refresh"));
+  await click(x.host.id("mcp-check"));
+  assert.ok(x.host.id("mcp-check"));
+  assert.equal(x.recoveries.at(-1)?.pending?.plan.id, x.plan.id);
+  assert.ok(!text(x).includes(mcpMessages.en.noCredential));
+  x.setItems([exact]);
+  await click(x.host.id("mcp-refresh"));
+  await click(x.host.id("mcp-check"));
+  assert.deepEqual(
+    x.calls.slice(start).map((c) => c.action),
+    ["receipt", "list", "receipt", "list", "receipt", "list"],
+  );
+  assert.ok(text(x).includes(mcpMessages.en.noCredential));
+  assert.equal(x.recoveries.at(-1), null);
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+  assert.ok(!text(x).includes(x.credential.token));
 });
