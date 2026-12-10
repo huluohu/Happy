@@ -18,30 +18,36 @@ const roles = [
 const observations = reactive<
   Partial<Record<FRPManagedRole, FRPDashboardStatus>>
 >({});
-const copy: Record<Locale, readonly [string, string]> = {
+const copy: Record<Locale, readonly [string, string, string]> = {
   "zh-Hans": [
     "私有 FRP 运行总览",
     "这里显示本机各角色的状态。只有访客的远端检查成功，才表示目标已通过本次检查。",
+    "已保存的监听地址",
   ],
   "zh-Hant": [
     "私有 FRP 運行總覽",
     "這裡顯示本機各角色的狀態。只有訪客的遠端檢查成功，才表示目標已通過本次檢查。",
+    "已儲存的監聽位址",
   ],
   "lzh-Hant": [
     "私用 FRP 諸役",
     "此列本機諸役之狀。惟訪客遠驗有成，方證此驗之所向可達。",
+    "所藏之聽址",
   ],
   en: [
     "Private FRP overview",
     "These are local role states. A successful visitor probe confirms only the remote check shown for that visitor.",
+    "Saved listener address",
   ],
   fr: [
     "Vue d’ensemble du FRP privé",
     "Voici les états des rôles locaux. Seule une vérification réussie du visiteur confirme le contrôle distant affiché pour ce visiteur.",
+    "Adresse d’écoute enregistrée",
   ],
   eo: [
     "Superrigardo de privata FRP",
     "Jen la statoj de la lokaj roloj. Sukcesa vizitanta kontrolo konfirmas nur la montritan foran kontrolon por tiu vizitanto.",
+    "Konservita aŭskulta adreso",
   ],
 };
 const t = computed(() => copy[props.locale]);
@@ -72,6 +78,12 @@ function focusRole(id: string) {
             :data-readiness="observations[role]?.readiness"
           >
             {{ observations[role]?.label }}
+            <div
+              v-if="observations[role]?.savedListener"
+              data-frp-saved-listener
+            >
+              {{ t[2] }}: <code>{{ observations[role]?.savedListener }}</code>
+            </div>
             <div v-if="observations[role]?.detail">
               {{ observations[role]?.detail }}
             </div>

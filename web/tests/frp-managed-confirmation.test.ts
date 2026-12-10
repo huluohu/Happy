@@ -201,6 +201,116 @@ function captureTimers() {
   };
 }
 
+test("relay overview reports only freshly saved distinct A and B listeners", async () => {
+  const aStates: { state: string; savedListener?: string }[] = [];
+  const bStates: { state: string; savedListener?: string }[] = [];
+  const timerA = captureTimers(),
+    timerB = captureTimers();
+  let aReads = 0;
+  const ip = "10.42.0.6";
+  const a = mount(
+    "relay",
+    async (path, init) => {
+      assert.equal(path, "/api/frp-peer/relay");
+      assert.equal(init?.method, "GET");
+      if (++aReads === 2) return new Response(null, { status: 503 });
+      return Response.json({
+        state: "stopped",
+        revision: rev1,
+        relayIP: ip,
+        relayPort: 17451,
+      });
+    },
+    owner,
+    { now: () => 0 },
+    (state) => aStates.push(state),
+    timerA.timers,
+  );
+  const b = mount(
+    "relay-secondary",
+    async (path, init) => {
+      assert.equal(path, "/api/frp-peer/relay-secondary");
+      assert.equal(init?.method, "GET");
+      return Response.json({
+        state: "running",
+        revision: rev2,
+        relayIP: ip,
+        relayPort: 17452,
+      });
+    },
+    owner,
+    { now: () => 0 },
+    (state) => bStates.push(state),
+    timerB.timers,
+  );
+  try {
+    await flush();
+    assert.equal(aStates.at(-1)?.state, "stopped");
+    assert.equal(bStates.at(-1)?.state, "running");
+    assert.equal(aStates.at(-1)?.savedListener, "10.42.0.6:17451");
+    assert.equal(bStates.at(-1)?.savedListener, "10.42.0.6:17452");
+    timerA.expire(1400);
+    await flush();
+    assert.equal(aStates.at(-1)?.state, "unknown");
+    assert.equal(aStates.at(-1)?.savedListener, undefined);
+    assert.equal(bStates.at(-1)?.savedListener, "10.42.0.6:17452");
+    timerB.expire(3000);
+    await flush();
+    assert.equal(bStates.at(-1)?.state, "unknown");
+    assert.equal(bStates.at(-1)?.savedListener, undefined);
+  } finally {
+    b.app.unmount();
+    a.app.unmount();
+  }
+});
+
+test("relay overview distinguishes first install from a stopped saved listener", async () => {
+  const states: {
+    state: string;
+    savedListener?: string;
+    readiness?: string;
+  }[] = [];
+  const timer = captureTimers();
+  let reads = 0;
+  const ip = "10.42.0.8";
+  const m = mount(
+    "relay-secondary",
+    async (path, init) => {
+      assert.equal(path, "/api/frp-peer/relay-secondary");
+      assert.equal(init?.method, "GET");
+      if (++reads === 1)
+        return Response.json({
+          state: "unconfigured",
+          revision: rev1,
+          bindAddresses: [ip],
+        });
+      return Response.json({
+        state: "stopped",
+        revision: rev2,
+        bindAddresses: [ip],
+        relayIP: ip,
+        relayPort: 17454,
+      });
+    },
+    owner,
+    { now: () => 0 },
+    (state) => states.push(state),
+    timer.timers,
+  );
+  try {
+    await flush();
+    assert.equal(states.at(-1)?.state, "unconfigured");
+    assert.equal(states.at(-1)?.savedListener, undefined);
+    timer.expire(1400);
+    await flush();
+    assert.equal(states.at(-1)?.state, "stopped");
+    assert.equal(states.at(-1)?.savedListener, "10.42.0.8:17454");
+    assert.equal(states.at(-1)?.readiness, undefined);
+  } finally {
+    m.app.unmount();
+  }
+});
+
 test("stalled role status retires stale details and a reviewed stop before it can dispatch", async () => {
   const timed = captureTimers();
   const visits: string[] = [];

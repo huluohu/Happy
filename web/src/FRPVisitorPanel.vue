@@ -753,6 +753,20 @@ watch(
           : awaitingFirstObservation.value
             ? messages[props.locale].pending
             : frpPeerCopy[props.locale][3],
+      savedListener:
+        current &&
+        isRelay.value &&
+        reading.state !== "unconfigured" &&
+        reading.state !== "revoked" &&
+        typeof reading.relayIP === "string" &&
+        /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(reading.relayIP) &&
+        reading.relayIP.split(".").every((part) => Number(part) <= 255) &&
+        typeof reading.relayPort === "number" &&
+        Number.isInteger(reading.relayPort) &&
+        reading.relayPort >= 1024 &&
+        reading.relayPort <= 65535
+          ? `${reading.relayIP}:${reading.relayPort}`
+          : undefined,
       detail:
         current && isVisitor.value && reading.state === "running"
           ? readinessText.value

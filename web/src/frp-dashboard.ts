@@ -3,6 +3,7 @@ export interface FRPDashboardStatus {
   target: string;
   state: string;
   label: string;
+  savedListener?: string;
   detail?: string;
   readiness?: "unverified" | "listener-bound" | "probe-match" | "probe-failed";
 }
