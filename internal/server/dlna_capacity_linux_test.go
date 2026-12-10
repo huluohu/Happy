@@ -4,12 +4,15 @@ package server
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -19,6 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 	"happy.local/happy/internal/core"
 	"happy.local/happy/internal/dlnaservice"
+	"happy.local/happy/internal/filebrowser"
 )
 
 // This acceptance uses private disposable mounts and a native Happy process.
@@ -27,8 +31,8 @@ func TestDLNALowSpaceNativeTwoMounts(t *testing.T) {
 	if os.Getenv("HAPPY_DLNA_SPACE_WITNESS") != "1" {
 		t.Skip("requires owned Linux user/mount namespace and native binary")
 	}
-	binary := os.Getenv("HAPPY_DLNA_WITNESS_BINARY")
-	if binary == "" {
+	happyBinary := os.Getenv("HAPPY_DLNA_WITNESS_BINARY")
+	if happyBinary == "" {
 		t.Fatal("native Happy binary required")
 	}
 	root := t.TempDir()
@@ -132,10 +136,16 @@ func TestDLNALowSpaceNativeTwoMounts(t *testing.T) {
 		return int64(stat.Bavail) * int64(unit)
 	}
 	data := filepath.Join(dataMount, "happy")
-	f, restart := nativeDLNAPlayerFixtureAt(t, binary, true, data, mediaMount)
+	f, restart := nativeDLNAPlayerFixtureAt(t, happyBinary, true, data, mediaMount)
 	mkdir, put := dlnaStockFolderOperations(t, f)
-	folder := mkdir("root", "Owned pressure fixture")
-	media := bytes.Repeat([]byte("synthetic media fixture bytes"), (3<<20)/29)
+	parent := mkdir("root", "Owned pressure fixture")
+	folder := mkdir(parent, "Approved nested folder")
+	media := dlnaCapacityWAV()
+	if int64(len(media)) != filebrowser.MaxFileBytes {
+		t.Fatal("media no longer exercises the exact supported upload size")
+	}
+	sibling := mkdir(parent, "Not approved")
+	siblingItem := put(sibling, "not-approved.wav", media[:64])
 	item := put(folder, "owned.wav", media)
 	pick := f.json(t, "/api/dlna/folder", map[string]string{"id": folder})
 	var folderView core.DLNAFolderView
@@ -308,11 +318,21 @@ func TestDLNALowSpaceNativeTwoMounts(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	raw, e := io.ReadAll(response.Body)
+	raw, e := io.ReadAll(io.LimitReader(response.Body, int64(len(media))+1))
 	response.Body.Close()
 	if e != nil || response.StatusCode != 200 || !bytes.Equal(raw, media) {
 		t.Fatal("approved media mismatch", response.StatusCode, e)
 	}
+	if response, e := c.Get("http://" + listener + "/media/" + siblingItem.ID); e != nil {
+		t.Fatal(e)
+	} else {
+		response.Body.Close()
+		if response.StatusCode != http.StatusNotFound {
+			t.Fatal("unapproved sibling crossed the selected nested-folder boundary", response.StatusCode)
+		}
+	}
+	checkDLNAFFmpegPlayback(t, dlnaCapacityCatalogURL(t, &c, "http://"+listener, item.ID, int64(len(media))), media)
+
 	var stop core.DLNAReview
 	if r := f.json(t, "/api/dlna/stop-preview", map[string]any{"name": draft.Name, "version": status.Version}); r.status != 200 || json.Unmarshal(r.body, &stop) != nil {
 		t.Fatal("stop preview", r.status, string(r.body))
@@ -345,4 +365,98 @@ func TestDLNALowSpaceNativeTwoMounts(t *testing.T) {
 		t.Fatal("the original media or named directory blocks changed", original.status)
 	}
 	t.Logf("private state free at refusal=%d and owned file disk free=%d; rejected without bytes/listener, exact anonymous copy charged=%d bytes only on user-files mount, cancel/stale/stop/restart reclaimed it; detached, wrong and read-only mounts refused without fallback", before, beforeMedia, charge)
+}
+
+// The exact File Browser limit is legal. Use a genuine PCM container rather
+// than MIME-labeled dummy bytes, and vary every frame so a decoder seeking to
+// the end cannot pass by decoding the start or an all-silent fixture.
+func dlnaCapacityWAV() []byte {
+	const rate = 48000
+	const bytesPerFrame = 4
+	b := make([]byte, filebrowser.MaxFileBytes)
+	copy(b, "RIFF")
+	binary.LittleEndian.PutUint32(b[4:], uint32(len(b)-8))
+	copy(b[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(b[16:], 16)
+	binary.LittleEndian.PutUint16(b[20:], 1) // PCM
+	binary.LittleEndian.PutUint16(b[22:], 2)
+	binary.LittleEndian.PutUint32(b[24:], rate)
+	binary.LittleEndian.PutUint32(b[28:], rate*bytesPerFrame)
+	binary.LittleEndian.PutUint16(b[32:], bytesPerFrame)
+	binary.LittleEndian.PutUint16(b[34:], 16)
+	copy(b[36:], "data")
+	binary.LittleEndian.PutUint32(b[40:], uint32(len(b)-44))
+	for i := 44; i < len(b); i += 4 {
+		x := uint32((i-44)/4)*1597334677 + 12345
+		binary.LittleEndian.PutUint32(b[i:], x^(x>>19))
+	}
+	return b
+}
+
+func dlnaCapacityCatalogURL(t *testing.T, c *http.Client, base, exactID string, size int64) string {
+	t.Helper()
+	const urn = "urn:schemas-upnp-org:service:ContentDirectory:1"
+	const soap = `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:Browse xmlns:u="` + urn + `"><ObjectID>0</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>0</StartingIndex><RequestedCount>8</RequestedCount><SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>`
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/upnp/control/content", strings.NewReader(soap))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "text/xml")
+	req.Header.Set("SOAPAction", `"`+urn+`#Browse"`)
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var result struct {
+		Catalog string `xml:"Body>BrowseResponse>Result"`
+		Count   int    `xml:"Body>BrowseResponse>TotalMatches"`
+		Fault   string `xml:"Body>Fault>detail>UPnPError>errorCode"`
+	}
+	if err = xml.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result); err != nil || resp.StatusCode != http.StatusOK || result.Count != 1 {
+		t.Fatalf("catalog did not expose exactly one approved item: status=%d count=%d fault=%s err=%v", resp.StatusCode, result.Count, result.Fault, err)
+	}
+	var catalog struct {
+		Items []struct {
+			ID       string `xml:"id,attr"`
+			Resource struct {
+				URL  string `xml:",chardata"`
+				Size int64  `xml:"size,attr"`
+			} `xml:"res"`
+		} `xml:"item"`
+	}
+	if err = xml.Unmarshal([]byte(result.Catalog), &catalog); err != nil || len(catalog.Items) != 1 {
+		t.Fatalf("unexpected catalog: items=%d err=%v", len(catalog.Items), err)
+	}
+	item := catalog.Items[0]
+	if item.ID != exactID || item.Resource.Size != size || item.Resource.URL != base+"/media/"+exactID {
+		t.Fatal("catalog playback resource is not the exact approved fixture")
+	}
+	return item.Resource.URL
+}
+
+func checkDLNAFFmpegPlayback(t *testing.T, url string, media []byte) {
+	t.Helper()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Fatal("real decoder required by the opt-in capacity witness", err)
+	}
+	for _, tc := range []struct {
+		name, position string
+		start          int
+	}{{"start", "0", 44}, {"seek", "70", 44 + 70*48000*4}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var trace bytes.Buffer
+			cmd := exec.CommandContext(t.Context(), ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "debug", "-protocol_whitelist", "http,tcp,pipe", "-ss", tc.position, "-i", url, "-t", "0.125", "-f", "s16le", "pipe:1")
+			cmd.Stderr = &trace
+			audio, err := cmd.Output()
+			const decoded = 6000 * 4
+			if err != nil || !bytes.Equal(audio, media[tc.start:tc.start+decoded]) {
+				t.Fatalf("decoder did not emit the exact approved samples: bytes=%d err=%v\n%s", len(audio), err, trace.String())
+			}
+			if tc.name == "seek" && !strings.Contains(trace.String(), fmt.Sprintf("Range: bytes=%d-", tc.start)) {
+				t.Fatalf("decoder did not issue a real nonzero seek at %d\n%s", tc.start, trace.String())
+			}
+		})
+	}
 }
