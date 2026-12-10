@@ -98,6 +98,7 @@
     let importLoad = 0;
     let openBaiduScheduleCheck = null;
     let refusedBaiduOutboundGrant = null;
+    let baiduManualFillScope = null;
     const setupSchedule = (mode) => {
       const pair=mode==="pair", outbound=mode==="outbound";
       const baiduPair=provider==="baidu"&&pair, baiduOutbound=provider==="baidu"&&outbound;
@@ -535,6 +536,7 @@
     const renderBaiduCompare = async (folder, write=false) => {
       if (!/^(root|d-[a-f0-9]{32})$/.test(folder)) throw Error();
       const generation = ++folderLoad;
+      const scope=write?baiduManualFillScope:null;
       const current = () => generation === folderLoad;
       const again = () => renderBaiduCompare(folder,write);
       const cancel = () => { folderLoad++; fill.replaceChildren(); };
@@ -577,6 +579,41 @@
           else line.dataset.baiduCompareResult=row.result;
         }
       };
+      const offerStoppedReceiptCheck=(result,draft,waiting)=>{
+        if(!scope||baiduManualFillScope!==scope||result.destination!==scope.folder||
+           draft.destination!==scope.folder||result.source!==draft.source)return;
+        const unresolved=result.rows.filter(row=>["unknown","reserved"].includes(row.result));
+        if(unresolved.length!==1)return;
+        const row=unresolved[0];
+        const reviewed=draft.rows.filter(x=>x.name===row.name);
+        if(reviewed.length!==1||reviewed[0].result!=="not-visible"||reviewed[0].bytes!==row.bytes||
+           reviewed[0].sha256!==row.sha256||row.bytes<1||row.bytes>16*1024*1024)return;
+        const exact=reviewed[0];
+        const body=Object.freeze({name:exact.name,size:exact.bytes,sha256:exact.sha256,grant:scope.grant});
+        const panel=add(fill,"div");
+        add(panel,"p",t("baiduStoppedFillSnapshotScope"));
+        const output=add(panel,"p");
+        output.setAttribute("role","status");
+        const live=()=>waiting===folderLoad&&scope===baiduManualFillScope&&panel.isConnected;
+        const check=button(panel,t("baiduVerifyFileRun")+" · "+row.name,async()=>{
+          if(!live())return;
+          check.remove();
+          output.textContent=t("checking");
+          try{
+            const current=await(await req(provider,"verify-file",body)).json();
+            if(!live())return;
+            const result=["equal","conflict","not-visible","unverified"].includes(current.result)?current.result:"unverified";
+            output.dataset.baiduFillVerifyOutcome=result;
+            output.textContent=t(result==="equal"?"baiduVerifyFileMatch":"baiduCompare-"+result);
+          }catch(error){
+            if(!live())return;
+            const closed=[401,403,404,410,412].includes(error.status);
+            output.dataset.baiduFillVerifyOutcome=closed?"closed":"unverified";
+            output.textContent=t(closed?"baiduManualRecoveryClosed":"baiduCompare-unverified");
+          }
+        });
+        check.dataset.baiduFillVerify="";
+      };
       button(choices,t(write?"preview":"baiduCompareRun"),async()=>{
         if(!current())return;
         const reply=await(await req(provider,write?"fill/preview":"compare",{folder})).json();
@@ -593,6 +630,7 @@
               const result=await(await req(provider,"fill/commit",{folder,review:reply.review,confirm:true})).json();
               if(waiting!==folderLoad)return;
               draw(result,true);
+              offerStoppedReceiptCheck(result,reply,waiting);
             }catch{
               if(waiting!==folderLoad)return;
               fill.replaceChildren();add(fill,"p",t("unknownFill"));
@@ -772,6 +810,7 @@
         if(provider==="alipan-reference"||openAli||open115||ref115||quark){pane.hidden=!s.available;}
         if(provider==="baidu"){
           openBaiduScheduleCheck=null;
+          baiduManualFillScope=null;
           if(s.connected)baiduConsentNotice="";
           scheduleView(s);uploadScheduleView(s);pairScheduleView(s);
         }
@@ -1078,6 +1117,7 @@
         };
         if (provider === "baidu" && s.directory) {
           if(typeof s.baiduDirectoryGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)){
+            baiduManualFillScope=Object.freeze({folder:s.folder,grant:s.baiduDirectoryGrant});
             openBaiduScheduleCheck=(review,current,name,mode)=>{
               add(review,"p",t("baiduScheduledCheckScope"));
               mountBaiduVerifier(review,current,()=>{

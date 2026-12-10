@@ -380,6 +380,13 @@ translations["lzh-Hant"].push("唯核今許目中之同名檔。請擇本機同�
 translations.en.push("Compare a local file with the same name in the currently authorized folder only. This does not confirm or retry the earlier upload.","The filename differs from this receipt. No check was sent to Netdisk.");
 translations.fr.push("Comparez un fichier local avec le fichier de même nom dans le dossier actuellement autorisé. Cela ne confirme ni ne relance l’envoi précédent.","Le nom diffère de celui du reçu. Aucune vérification n’a été envoyée.");
 translations.eo.push("Komparu lokan dosieron kun la samnoma dosiero en la nun rajtigita dosierujo. Tio nek konfirmas nek reprovas la antaŭan alŝuton.","La dosiernomo malsamas al tiu de la kvitanco. Neniu kontrolo estis sendita.");
+keys.push("baiduStoppedFillSnapshotScope");
+translations["zh-Hans"].push("只核对网盘当前授权目录里同名文件是否与当时审核的内容一致。不会重新读取或上传本机文件，也不能确认上次上传是否成功。");
+translations["zh-Hant"].push("只核對網盤目前授權資料夾裡的同名檔案是否與當時審核的內容一致。不會重新讀取或上傳本機檔案，也不能確認上次上傳是否成功。");
+translations["lzh-Hant"].push("唯核今許之目中同名檔，視與先審之文同否。不復讀或傳本機之檔，亦不能斷前傳成敗。");
+translations.en.push("Check whether the file with this name in the currently authorized folder matches what you reviewed. No local file is reread or uploaded, and the result does not confirm the earlier upload.");
+translations.fr.push("Vérifiez si le fichier de même nom dans le dossier actuellement autorisé correspond au contenu que vous avez examiné. Aucun fichier local n’est relu ni envoyé, et le résultat ne confirme pas l’envoi précédent.");
+translations.eo.push("Kontrolu ĉu la samnoma dosiero en la nun rajtigita dosierujo kongruas kun la enhavo, kiun vi reviziis. Neniu loka dosiero estas relegata aŭ alŝutata, kaj la rezulto ne konfirmas la antaŭan alŝuton.");
 keys.push("baiduScheduledUploadRecoveryExpired","baiduScheduledUploadGoToAuth");
 translations["zh-Hans"].push("无法核对这次定时上传使用的授权。请查看百度授权，必要时断开并用原账号重新授权。旧核对入口不会恢复，文件不会重传；如需核对当前文件，请重新选择同名文件。","查看百度授权");
 translations["zh-Hant"].push("無法核對這次定時上傳使用的授權。請查看百度授權，必要時中斷連線並以原帳號重新授權。舊核對入口不會恢復，檔案不會重傳；若要核對目前的檔案，請重新選取同名檔案。","查看百度授權");
