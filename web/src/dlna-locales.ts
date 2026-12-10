@@ -8,6 +8,8 @@ const en = {
   folderBrowse: "Browse owned folders",
   folderClear: "Clear folder selection",
   folderUnavailable: "Could not read the owned folder.",
+  previewRefreshAgain:
+    "Refreshing discarded the pending review. Select the files again if needed, then choose Review again.",
   folderReselect: "Open and select this folder again to review the share.",
   folderUp: "Parent folder",
   folderEligible: "Eligible media",
@@ -164,6 +166,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderBrowse: "浏览自有文件夹",
     folderClear: "清除文件夹选择",
     folderUnavailable: "无法读取自有文件夹。",
+    previewRefreshAgain:
+      "刷新使本次待确认的审核失效。如有需要，请重新选择文件，再点一次审核。",
     folderReselect: "重新打开并选择此文件夹，才能审阅共享。",
     folderUp: "上一级",
     folderEligible: "可纳入的媒体",
@@ -307,6 +311,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderBrowse: "瀏覽自有資料夾",
     folderClear: "清除資料夾選擇",
     folderUnavailable: "無法讀取自有資料夾。",
+    previewRefreshAgain:
+      "重新整理使這次待確認的審閱失效。如有需要，請重新選擇檔案，再審閱一次。",
     folderReselect: "請重新開啟並選擇此資料夾。",
     folderUp: "上一層",
     folderEligible: "可納入的媒體",
@@ -449,6 +455,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderBrowse: "覽自有藏目",
     folderClear: "去所擇之目",
     folderUnavailable: "自有藏目不可讀。",
+    previewRefreshAgain: "重讀既行，待審之議遂廢；若需，復擇其檔而再審之。",
     folderReselect: "重啟而擇此目，乃可審共用。",
     folderUp: "上一目",
     folderEligible: "可入之檔",
@@ -581,6 +588,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderBrowse: "Parcourir les dossiers personnels",
     folderClear: "Effacer la sélection",
     folderUnavailable: "Impossible de lire le dossier personnel.",
+    previewRefreshAgain:
+      "L’actualisation a annulé la révision en attente. Si nécessaire, resélectionnez les fichiers, puis relancez la révision.",
     folderReselect:
       "Rouvrez et sélectionnez ce dossier pour examiner le partage.",
     folderUp: "Dossier parent",
@@ -738,6 +747,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderBrowse: "Trarigardi posedatajn dosierujojn",
     folderClear: "Forigi la elekton",
     folderUnavailable: "Ne eblis legi la posedatan dosierujon.",
+    previewRefreshAgain:
+      "La refreŝigo nuligis la atendatan revizion. Se necese, reelektu la dosierojn kaj denove elektu revizii.",
     folderReselect:
       "Remalfermu kaj elektu ĉi tiun dosierujon por kontroli la kunhavigon.",
     folderUp: "Gepatra dosierujo",

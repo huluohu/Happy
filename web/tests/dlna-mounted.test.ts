@@ -106,6 +106,7 @@ function setup(options: any = {}) {
             ApprovedDigest: "1".repeat(64),
           },
         };
+        await options.beforePreviewReply?.();
         return structuredClone(review);
       }
       if (path === "dlna/stop-preview") {
@@ -202,6 +203,151 @@ async function fill(x: ReturnType<typeof setup>) {
   await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
   await flush();
 }
+test("mounted DLNA guides manual recovery only after a same-scope root read discards pending review", async () => {
+  const id = "d-" + "4".repeat(32);
+  const folder = { id, parent: "root", name: "Music", revision: 5 };
+  const item = { ...source, bytes: 16 * 1024 * 1024 + 4 };
+
+  for (const transition of [
+    "same-publication",
+    "same-root-read",
+    "changed-identity",
+    "session-replaced",
+    "owner-replaced",
+    "navigation",
+    "authorization",
+  ] as const) {
+    const rootRead = transition !== "same-publication";
+    let release!: () => void;
+    const response = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const x = setup({
+      filesUnavailable: () => true,
+      previewItems: [item],
+      beforePreviewReply: () => response,
+      folder: (target: string) => ({
+        version: 7,
+        generation: 7,
+        current:
+          target === "root"
+            ? { id: "root", parent: "", name: "root", revision: 2 }
+            : folder,
+        children: target === "root" ? [folder] : [],
+        items: target === "root" ? [] : [item],
+        excluded: 0,
+        overLimit: false,
+        ...(target === "root" ? {} : { mountedMedia: "mounted-media-v1" }),
+      }),
+    });
+    const hasReview = () =>
+      x.host.nodes().some((node) => node.props.id === "dlna-review");
+    try {
+      await flush();
+      await set(x.host.id("dlna-name"), "media");
+      await click(x.host.id("dlna-folder-root"));
+      await flush();
+      await click(x.host.id("dlna-folder-open-" + id));
+      await flush();
+      await click(x.host.id("dlna-folder-select"));
+      await flush();
+      assert.equal(x.host.id("dlna-prepare").props.disabled, false);
+
+      const pending = x.host.id("dlna-form").props.onSubmit({
+        preventDefault() {},
+      });
+      await flush();
+      assert.equal(x.review().operation, "dlna.start", "valid reply is queued");
+      assert.deepEqual(
+        x.review().selections.map((row: { fileId: string }) => row.fileId),
+        [item.id],
+      );
+      assert.equal(hasReview(), false, "the reply is still delayed");
+
+      if (rootRead) {
+        // App.refresh() withdraws current during its read, even when it
+        // republishes the same owner, versions and values.
+        x.context.current = false;
+        x.view.props.readStatus = "reading";
+        await flush();
+      }
+      if (transition === "changed-identity") {
+        x.context.identity++;
+        x.view.props.state = {
+          ...structuredClone(x.state),
+          identityVersion: x.context.identity,
+        };
+      } else {
+        x.view.props.state = structuredClone(x.state);
+      }
+      if (transition === "session-replaced") {
+        x.context.session = "8".repeat(64);
+        x.view.props.state = {
+          ...structuredClone(x.state),
+          sessionStamp: x.context.session,
+        };
+      }
+      if (transition === "owner-replaced") {
+        x.context.owner = "9".repeat(64);
+        x.view.props.state = {
+          ...structuredClone(x.state),
+          ownerStamp: x.context.owner,
+        };
+      }
+      if (transition === "navigation") {
+        x.context.active = false;
+        x.view.props.active = false;
+      }
+      if (transition === "authorization") {
+        x.context.allowed = false;
+        x.view.props.state = {
+          ...structuredClone(x.state),
+          canWrite: false,
+        };
+      }
+      x.context.current = true;
+      x.view.props.readStatus = "current";
+      await flush();
+      release();
+      await pending;
+      await flush();
+
+      assert.equal(
+        hasReview(),
+        !rootRead,
+        rootRead
+          ? "a response from the earlier read epoch cannot install a review"
+          : "a same-valued publication alone preserves the exact review",
+      );
+      const notice = x.host
+        .nodes()
+        .find((node) => node.props.id === "dlna-preview-refresh-notice");
+      assert.equal(
+        !!notice,
+        transition === "same-root-read",
+        "only a same-owner, same-active-module refresh may invite another review",
+      );
+      if (notice) {
+        assert.equal(notice.props.role, "status");
+        assert.match(notice.text ?? "", /review.*again/i);
+        assert.equal(x.host.id("dlna-new").props.disabled, false);
+      }
+      assert.deepEqual(
+        x.calls
+          .filter((call) =>
+            ["dlna/preview", "dlna/execute", "dlna/cancel"].includes(call.path),
+          )
+          .map((call) => call.path),
+        ["dlna/preview"],
+        "neither execution nor a replay is authorized",
+      );
+    } finally {
+      release();
+      x.view.app.unmount();
+    }
+  }
+});
+
 test("mounted DLNA refresh binds review to the refreshed whole selected folder", async () => {
   const id = "d-" + "4".repeat(32);
   const folder = { id, parent: "root", name: "Music", revision: 5 };

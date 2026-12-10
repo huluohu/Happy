@@ -198,6 +198,8 @@ let readController: AbortController | null = null,
   expiry: ReturnType<typeof setTimeout> | undefined,
   poll: ReturnType<typeof setTimeout> | undefined,
   polls = 0;
+let pendingStart: { epoch: number; origin: DLNAContext } | null = null;
+const interruptedStart = ref<DLNAContext | null>(null);
 let focusLease: {
   origin: DLNAContext;
   review: HTMLElement;
@@ -293,6 +295,38 @@ function current(origin: DLNAContext) {
     dlnaContextSame(origin, props.currentContext())
   );
 }
+function sameReviewScope(origin: DLNAContext) {
+  const now = props.currentContext();
+  return (
+    sameOwner() &&
+    props.active &&
+    baseAllowed.value &&
+    !props.state.writeBlocked &&
+    now.active &&
+    now.allowed &&
+    now.session === origin.session &&
+    now.owner === origin.owner &&
+    now.identity === origin.identity &&
+    now.version === origin.version
+  );
+}
+const showInterruptedStart = computed(
+  () =>
+    !!interruptedStart.value &&
+    current(interruptedStart.value) &&
+    sameReviewScope(interruptedStart.value) &&
+    readCurrent.value &&
+    !plan.value &&
+    !receipt.value,
+);
+watch(
+  [baseAllowed, () => props.state.writeBlocked],
+  () => {
+    if (interruptedStart.value && !sameReviewScope(interruptedStart.value))
+      interruptedStart.value = null;
+  },
+  { flush: "sync" },
+);
 function publish() {
   if (!sameOwner()) return;
   emit("recovery", { receipts: dlnaCopy(evidence.value) });
@@ -334,7 +368,14 @@ function invalidate(retireRemote = true) {
   clearPlan();
   if (retireRemote) retire(old, origin);
 }
-watch(draft, () => invalidate(), { deep: true, flush: "sync" });
+watch(
+  draft,
+  () => {
+    interruptedStart.value = null;
+    invalidate();
+  },
+  { deep: true, flush: "sync" },
+);
 watch(
   [
     () => props.state.version,
@@ -342,8 +383,26 @@ watch(
     () => props.active,
     () => props.readStatus,
   ],
-  () => {
+  ([, , , status], [, , , previous]) => {
+    const interrupted =
+      previous === "current" &&
+      status === "reading" &&
+      pendingStart?.epoch === generation &&
+      !plan.value &&
+      !receipt.value &&
+      sameReviewScope(pendingStart.origin)
+        ? pendingStart.origin
+        : null;
+    if (interruptedStart.value && !sameReviewScope(interruptedStart.value))
+      interruptedStart.value = null;
     invalidate();
+    if (interrupted) {
+      // Retire only this pending preview's busy latch. Do not restore the
+      // review, selection, receipt or confirmation key.
+      pendingStart = null;
+      interruptedStart.value = interrupted;
+      busy.value = false;
+    }
     readGate.invalidate();
     readGeneration++;
     readController?.abort();
@@ -362,6 +421,7 @@ watch(
 watch(
   [() => props.currentContext().session, () => props.currentContext().owner],
   () => {
+    interruptedStart.value = null;
     invalidate(false);
     readGate.invalidate();
     readController?.abort();
@@ -667,6 +727,7 @@ async function checkReceipt(automatic = false) {
 }
 async function prepare(stop?: DLNAService) {
   if (held.value || composing.value || !data.value) return;
+  interruptedStart.value = null;
   error.value = false;
   tried.value = true;
   const origin = { ...props.currentContext() };
@@ -706,6 +767,7 @@ async function prepare(stop?: DLNAService) {
   invalidate();
   const ticket = gate.begin(origin.version, origin.identity),
     epoch = ++generation;
+  if (!stop) pendingStart = { epoch, origin };
   busy.value = true;
   publish();
   try {
@@ -778,6 +840,7 @@ async function prepare(stop?: DLNAService) {
         emit("unauthorized");
     }
   } finally {
+    if (pendingStart?.epoch === epoch) pendingStart = null;
     if (sameOwner() && epoch === generation) {
       busy.value = false;
       publish();
@@ -1213,6 +1276,13 @@ onUnmounted(() => {
         </button>
       </div>
     </section>
+    <p
+      v-if="showInterruptedStart"
+      id="dlna-preview-refresh-notice"
+      role="status"
+    >
+      {{ t("previewRefreshAgain") }}
+    </p>
     <form
       v-if="baseAllowed"
       id="dlna-form"
