@@ -279,6 +279,12 @@ func run() error {
 	if slices.Contains(os.Args[1:], tlsDeployCommand) {
 		return errTLSDeployUsage
 	}
+	if len(os.Args) > 1 && os.Args[1] == tlsMapCommand {
+		return runTLSMap(os.Args[2:], os.Stdout)
+	}
+	if slices.Contains(os.Args[1:], tlsMapCommand) {
+		return errTLSMapUsage
+	}
 	if len(os.Args) > 1 && os.Args[1] == tlsHandoffCommand {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
