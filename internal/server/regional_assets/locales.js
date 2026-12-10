@@ -366,6 +366,13 @@ translations["lzh-Hant"].push("請復擇原檔。唯核原許目錄之原名；�
 translations.en.push("Select the original file again. This checks its original name, not renamed copies or whether the previous upload succeeded.","This is not the original file. No check was sent to Netdisk.","The original authorization could not be verified. This receipt cannot be used with a new authorization.");
 translations.fr.push("Sélectionnez de nouveau le fichier d’origine. Seul son nom d’origine est vérifié, sans vérifier les copies renommées ni confirmer l’envoi précédent.","Ce n’est pas le fichier d’origine. Aucune vérification n’a été envoyée.","Impossible de vérifier l’autorisation d’origine. Le reçu ne peut pas être utilisé avec une nouvelle autorisation.");
 translations.eo.push("Reelektu la originalan dosieron. Tio kontrolas nur ĝian originan nomon, ne alinomitajn kopiojn nek la sukceson de la antaŭa alŝuto.","Ĉi tiu ne estas la originala dosiero. Neniu kontrolo estis sendita.","La origina rajtigo ne estas konfirmita. La kvitanco ne uzeblas kun nova rajtigo.");
+keys.push("baiduScheduledCheckScope","baiduScheduledCheckWrongName");
+translations["zh-Hans"].push("只核对当前授权目录中的同名文件。请选择本地同名文件；结果不代表上次上传成功，也不会重试。","文件名与这条记录不一致。未向网盘发出核对请求。");
+translations["zh-Hant"].push("只核對目前授權資料夾中的同名檔案。請選取本機同名檔案；結果不代表上次上傳成功，也不會重試。","檔名與這筆紀錄不符。未向網盤發出核對請求。");
+translations["lzh-Hant"].push("唯核今許目中之同名檔。請擇本機同名之檔；不斷前傳成敗，亦不復傳。","檔名與此錄異，未請雲盤核驗。");
+translations.en.push("Compare a local file with the same name in the currently authorized folder only. This does not confirm or retry the earlier upload.","The filename differs from this receipt. No check was sent to Netdisk.");
+translations.fr.push("Comparez un fichier local avec le fichier de même nom dans le dossier actuellement autorisé. Cela ne confirme ni ne relance l’envoi précédent.","Le nom diffère de celui du reçu. Aucune vérification n’a été envoyée.");
+translations.eo.push("Komparu lokan dosieron kun la samnoma dosiero en la nun rajtigita dosierujo. Tio nek konfirmas nek reprovas la antaŭan alŝuton.","La dosiernomo malsamas al tiu de la kvitanco. Neniu kontrolo estis sendita.");
 keys.push("baiduVerifyFilesLimit");
 translations["zh-Hans"].push("最多选 8 个文件，每个不超过 16 MiB，合计不超过 64 MiB。");
 translations["zh-Hant"].push("最多選 8 個檔案，每個不超過 16 MiB，合計不超過 64 MiB。");

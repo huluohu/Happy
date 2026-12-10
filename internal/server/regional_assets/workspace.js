@@ -89,6 +89,7 @@
     const importPanel = add(pane, "div");
     importPanel.className = "regional-import";
     let importLoad = 0;
+    let openBaiduScheduleCheck = null;
     const setupSchedule = (mode) => {
       const pair=mode==="pair", outbound=mode==="outbound";
       const baiduPair=provider==="baidu"&&pair, showJobTotals=ali||(quark&&pair)||baiduPair;
@@ -97,7 +98,7 @@
       schedulePanel.className="regional-import baidu-schedule";
       schedulePanel.dataset.scheduleDirection=mode;
       let scheduleEnabled=false, scheduleConnected=false, scheduleFolder="", scheduleSelection="", schedulePick=0;
-      let scheduleStatusBusy=false, scheduleMutation=false;
+      let scheduleStatusBusy=false, scheduleMutation=false, scheduledCheckName=null;
       const supportsPreset=(provider==="baidu"||ref115||ali)&&pair;
       const requireSavedResume=(ref115||ali)&&pair;
       let preset=null,presetLoaded=false,scheduleActive=false,presetGeneration=0;
@@ -187,6 +188,27 @@
               }
             }
           }
+          if(baiduPair){
+            const entry=schedulePanel.querySelector("[data-baidu-scheduled-recovery]");
+            const names=Array.isArray(result.pairRows)?result.pairRows.filter(row=>row.direction==="upload"&&row.state==="unknown"&&typeof row.name==="string"&&row.name):[];
+            const opener=openBaiduScheduleCheck;
+            const name=!result.active&&result.state==="check-remote"&&scheduleConnected&&result.destination===scheduleFolder&&opener&&names.length===1?names[0].name:null;
+            if(entry&&name!==scheduledCheckName){
+              scheduledCheckName=name;
+              entry.replaceChildren();
+              if(name){
+                const check=button(entry,t("baiduVerifyFileOpen")+" · "+name,()=>{
+                  if(!current())return;
+                  check.remove();
+                  const review=add(entry,"section");
+                  review.dataset.baiduScheduledVerifier="";
+                  opener(review,()=>current()&&review.isConnected,name);
+                });
+                const current=()=>generation===pageGeneration&&scheduledCheckName===name&&!scheduleMutation&&openBaiduScheduleCheck===opener&&entry.isConnected;
+                check.dataset.baiduScheduledCheck="";
+              }
+            }
+          }
           const before=scheduleActive;
           scheduleActive=!!result.active;
           if(requireSavedResume&&preset&&before!==scheduleActive)await paintPreset();
@@ -210,6 +232,7 @@
         scheduleConnected=!!state.connected;
         scheduleFolder=state.folder;
         scheduleSelection="";
+        scheduledCheckName=null;
         scheduleEnabled=(open115&&!pair&&!outbound&&state.available)||(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||(pair&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
         schedulePick++;
         if(!scheduleEnabled) {
@@ -230,6 +253,7 @@
         if(quark&&pair)add(schedulePanel,"ul").dataset.quarkTimedPairRows="";
         if(ali&&pair)add(schedulePanel,"ul").dataset.alipanTimedPairRows="";
         if(pair&&(provider==="baidu"||ref115))add(schedulePanel,"ul").dataset.regionalTimedPairRows="";
+        if(baiduPair)add(schedulePanel,"div").dataset.baiduScheduledRecovery="";
         const choose=button(schedulePanel,t("baiduScheduleChoose"),()=>chooseScheduleFolder("root",pick));
         choose.dataset.scheduleChoose="";choose.hidden=!scheduleConnected||requireSavedResume;
         if(ali&&pair) choose.textContent=t("baiduScheduleChoose")+" · "+scheduleFolder;
@@ -675,6 +699,7 @@
         context.textContent = s.available ? (s.folder ? t("folder") + s.folder : t("wait")) : t("off");
         if(provider==="alipan-reference"||openAli||open115||ref115||quark){pane.hidden=!s.available;}
         if(provider==="baidu"){
+          openBaiduScheduleCheck=null;
           if(s.connected)baiduConsentNotice="";
           scheduleView(s);uploadScheduleView(s);pairScheduleView(s);
         }
@@ -940,8 +965,8 @@
             const files=Array.from(picker.files||[]);
             if(!files.length||files.length>8||files.some(f=>f.size<1||f.size>16*1024*1024)||
               files.reduce((size,f)=>size+f.size,0)>64*1024*1024){report(t("baiduVerifyFilesLimit"));return}
-            const mismatch=()=>add(output,"p",t("baiduManualRecoveryMismatch")).dataset.baiduManualRecoveryMismatch="";
-            if(expected&&(files.length!==1||files[0].name!==expected.name||files[0].size!==expected.size)){mismatch();return;}
+            const mismatch=()=>add(output,"p",t(expected?.scheduled?"baiduScheduledCheckWrongName":"baiduManualRecoveryMismatch")).dataset.baiduManualRecoveryMismatch="";
+            if(expected&&(files.length!==1||files[0].name!==expected.name||(!expected.scheduled&&files[0].size!==expected.size))){mismatch();return;}
             const digests=[];
             for(const file of files){
               if(!current()||selected!==selection)return;
@@ -952,7 +977,7 @@
               } finally {bytes.fill(0)}
             }
             if(!current()||selected!==selection)return;
-            if(expected&&digests[0].sha256!==expected.sha256){mismatch();return;}
+            if(expected&&!expected.scheduled&&digests[0].sha256!==expected.sha256){mismatch();return;}
             const isBatch=digests.length>1;
             const payload=isBatch?{files:digests}:expected?{...digests[0],grant:expected.grant}:digests[0];
             let response;
@@ -980,6 +1005,15 @@
           }).dataset.baiduVerifyFileRun="";
         };
         if (provider === "baidu" && s.directory) {
+          if(typeof s.baiduDirectoryGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)){
+            openBaiduScheduleCheck=(review,current,name)=>{
+              add(review,"p",t("baiduScheduledCheckScope"));
+              mountBaiduVerifier(review,current,()=>{
+                review.replaceChildren();
+                add(review,"p",t("baiduVerifyAccountUnverified"));
+              },{name,grant:s.baiduDirectoryGrant,scheduled:true});
+            };
+          }
           button(actions,t("baiduVerifyFileOpen"),()=>{
             const page=pageGeneration, generation=++importLoad;
             const current=()=>page===pageGeneration&&generation===importLoad;

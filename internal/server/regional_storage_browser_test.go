@@ -5554,6 +5554,44 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					t.Fatal("cold pair skipped the fresh roster or replayed/changed an uncertain transfer", baiduFillWrites.Load())
 				}
 				t.Log("Baidu cold scheduled uncertainty: explicit fresh grant and start re-read the owned roster; exact original journal fenced the same absent name before all provider writes or local imports")
+				action := zone + " [data-baidu-scheduled-check]"
+				wait("same-name read-only action directly on fenced scheduled pair", func() bool {
+					return js(`!!document.querySelector(`+strconv.Quote(action)+`)`) == true
+				})
+				beforeCheck := calls.Load()
+				js(`(()=>{const fetchOriginal=window.fetch.bind(window);window.scheduledVerify=[];window.fetch=(url,init)=>{
+					if(url==="/api/cloud-storage/baidu/verify-file"){const b=JSON.parse(init.body);window.scheduledVerify.push({
+						fields:Object.keys(b).sort().join(","),name:b.name,sha256:b.sha256,size:b.size,scoped:/^[A-Za-z0-9_-]{43}$/.test(b.grant)});
+					}
+					return fetchOriginal(url,init)
+				};})()`)
+				js(`document.querySelector(` + strconv.Quote(action) + `).click()`)
+				pickCheckFile := func(name string) {
+					t.Helper()
+					js(`(()=>{const input=document.querySelector("[data-baidu-scheduled-verifier] input[type=file]"),d=new DataTransfer();d.items.add(new File([` + strconv.Quote(fillNewPayload) + `],` + strconv.Quote(name) + `));input.files=d.files;input.dispatchEvent(new Event("change",{bubbles:true}));document.querySelector("[data-baidu-scheduled-verifier] [data-baidu-verify-file-run]").click()})()`)
+				}
+				pickCheckFile("unrelated.txt")
+				wait("wrong filename is refused before reading Netdisk", func() bool {
+					return js(`!!document.querySelector("[data-baidu-scheduled-verifier] [data-baidu-manual-recovery-mismatch]")`) == true
+				})
+				if calls.Load() != beforeCheck {
+					t.Fatal("opening the verifier or rejecting a different name caused provider I/O")
+				}
+				pickCheckFile(fillUnknownName)
+				wait("fresh read-only authorized roster reports original name not visible", func() bool {
+					return js(`document.querySelector("[data-baidu-scheduled-verifier] [data-baidu-verify-file-result]")?.dataset.baiduVerifyFileResult==="not-visible"`) == true
+				})
+				if calls.Load() < beforeCheck+2 || baiduFillWrites.Load() != 7 {
+					t.Fatal("explicit comparison did not read the two rosters or performed a write")
+				}
+				if js(`(()=>{const rows=window.scheduledVerify;return rows.length===1&&rows[0].fields==="grant,name,sha256,size"&&rows[0].scoped&&rows[0].name===`+strconv.Quote(fillUnknownName)+`&&rows[0].size===`+strconv.Itoa(len(fillNewPayload))+`&&/^[0-9a-f]{64}$/.test(rows[0].sha256)})()`) != true {
+					t.Fatal("comparison sent more than one request, lacked exact grant or included file contents")
+				}
+				finalJSON, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairUncertainTarget)))
+				if string(beforeJSON) != string(finalJSON) {
+					t.Fatal("read-only comparison changed local folder")
+				}
+				t.Log("Baidu exact scheduled receipt directly launches an explicit same-name read-only comparison; wrong names never reach provider and no writes are replayed")
 				click("断开连接")
 				t.Log("Baidu preset exact Chromium: independent cold archive kept paused pair; wrong account same path refused; correct fresh approval and confirmation moved one fresh exact file in each direction; namesake unchanged, next round made no mutations, old attempts not replayed, forgetting generated no provider calls")
 			}
