@@ -74,6 +74,7 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 	if current.Unit.UnitFileState != "disabled" {
 		return out, errors.New("maintenance_not_disabled")
 	}
+	stoppedByUpgrade := false
 	if e = validateStoppedObservation(current); e != nil {
 		if current.Unit.Job != "" {
 			return out, errors.New("manager_job_pending")
@@ -81,6 +82,7 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 		if _, e = h.Manager(ctx, ManagerStop); e != nil {
 			return out, e
 		}
+		stoppedByUpgrade = s.Unit.MainPID != 0 && current.Unit.MainPID == s.Unit.MainPID
 	}
 	lease, current, e := lockStopped(ctx, h, c)
 	if e != nil {
@@ -105,6 +107,20 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 		if e = AdmitInspection(inspected, UpgradeAdmission); e != nil {
 			if errors.Is(e, errUpgradeUnresolvedJobs) {
 				out.Code = "upgrade_unresolved_jobs"
+				// Report this upgrade's stop only from a fresh, exact owned
+				// observation while the operation and state are still locked.
+				if stoppedByUpgrade {
+					fresh, owner, observed := observeOwned(ctx, h)
+					var gate Activation
+					if observed == nil && owner == tx.Owner && fresh.BootID == current.BootID &&
+						fresh.Arch == current.Arch && fresh.Unit.UnitFileState == "disabled" &&
+						validateOwnedUnit(fresh.Unit) == nil && validateStoppedObservation(fresh) == nil &&
+						verifySelectedUnit(c, old, owner, tx.OldUnitSHA256) == nil &&
+						readRecord(c, "activation.json", &gate) == nil &&
+						gate == activationFor(tx, receipt.InstallID, fresh.BootID, "blocked") {
+						out.StopStatus = "verified_stopped"
+					}
+				}
 			}
 			return out, e
 		}
