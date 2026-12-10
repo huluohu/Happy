@@ -51,6 +51,7 @@ function mount(
   clock: Pick<Performance, "now"> = performance,
   onStatus?: (status: { state: string; detail?: string }) => void,
   timers = { setTimeout, clearTimeout },
+  wallClock = clock === performance ? Date.now : () => 10000,
 ) {
   const exports: Record<string, unknown> = {};
   runInNewContext(code, {
@@ -68,6 +69,7 @@ function mount(
     AbortSignal,
     fetch: fetcher,
     performance: clock,
+    Date: { now: wallClock },
     ...timers,
   });
   const renderer = createRenderer<Node, Node>({
@@ -265,6 +267,45 @@ test("a slow preflight cannot revive a stop decision even if the same revision r
     assert.deepEqual(calls, ["GET", "GET"]);
   } finally {
     m.app.unmount();
+  }
+});
+
+test("a clamped timer cannot extend the exact role confirmation beyond wall or monotonic time", async () => {
+  for (const updated of [
+    { monotonic: 100, wall: 14000 }, // The process slept; monotonic clock did not advance.
+    { monotonic: 3500, wall: 9000 }, // Wall-clock rollback cannot restore monotonic time.
+  ]) {
+    const timed = captureTimers();
+    const calls: string[] = [];
+    let time = { monotonic: 100, wall: 10000 };
+    const m = mount("relay", async (path, init) => {
+      assert.equal(path, "/api/frp-peer/relay");
+      calls.push(init!.method!);
+      return Response.json(init!.method === "POST"
+        ? { state: "stopped", revision: rev2 } : { state: "running", revision: rev1 });
+    }, "9".repeat(64), { now: () => time.monotonic }, undefined, timed.timers,
+    () => time.wall);
+    try {
+      await flush();
+      await m.click("stop");
+      time = updated;
+      await m.click("confirm");
+      assert.deepEqual(calls, ["GET"], "stale confirmation must not dispatch or reread");
+      assert.ok(m.get("status-unavailable"));
+      assert.ok(!m.get("state"));
+      assert.ok(!m.get("confirm"));
+      await m.click("retry-state");
+      assert.equal(m.get("state")?.props["data-state"], "running");
+      assert.ok(!m.get("confirm"));
+      // A new positive review with healthy timing still uses the exact
+      // authority and executes once through native revisions.
+      await m.click("stop");
+      await m.click("confirm");
+      assert.deepEqual(calls, ["GET", "GET", "GET", "POST"]);
+      assert.equal(m.get("state")?.props["data-state"], "stopped");
+    } finally {
+      m.app.unmount();
+    }
   }
 });
 

@@ -229,6 +229,22 @@ async function verifyRecoverableTarget(page, row, waitRow, mutations) {
       stalled.promise,
       page.waitForTimeout(3500).then(() => assert.fail("exact visitor poll did not stall")),
     ]);
+    // Advance only the synthetic browser wall clock, leaving native timers
+    // and monotonic time untouched. The still-rendered old confirm must
+    // authorise no request even before the regular timeout callback.
+    await page.evaluate(() => {
+      const original = Date.now;
+      window.happyFixtureRestoreWallClock = () => { Date.now = original; };
+      Date.now = () => original() + 4000;
+    });
+    try {
+      await page.locator("#frp-managed-confirm").click();
+    } finally {
+      await page.evaluate(() => {
+        window.happyFixtureRestoreWallClock();
+        delete window.happyFixtureRestoreWallClock;
+      });
+    }
     await waitRow("visitor", "unknown");
     await page.locator("#frp-managed-status-unavailable").waitFor();
     assert.equal(await page.locator("#frp-managed-state").count(), 0);
@@ -291,6 +307,6 @@ async function verifyRecoverableTarget(page, row, waitRow, mutations) {
     { path: "/api/frp-peer/visitor", action: "start", confirm: true },
   ]);
   console.log(
-    "PASS actual owner Chromium: expired visitor A details and review while B remains current; explicit refresh then isolated probe failure, reviewed stop and restart",
+    "PASS actual owner Chromium: elapsed wall time denies the old visitor A confirm before timer progress, while B remains current; explicit refresh then reviewed stop and restart",
   );
 }

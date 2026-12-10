@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { managementHeaders } from "./api";
 import { messages } from "./locales";
 import { frpPeerCopy } from "./frp-peer-locales";
@@ -671,6 +671,25 @@ const observationExpired = computed(
 );
 const awaitingFirstObservation = ref(true);
 let observationTimer: ReturnType<typeof setTimeout> | undefined;
+const OBSERVATION_MS = 3000;
+type LocalClock = { monotonic: number; wall: number };
+let observationAt: LocalClock | undefined;
+
+const readClocks = (): LocalClock => ({
+  monotonic: performance.now(),
+  wall: Date.now(),
+});
+function elapsedSince(start: LocalClock) {
+  const current = readClocks();
+  const monotonic = current.monotonic - start.monotonic;
+  const wall = current.wall - start.wall;
+  // A browser can suspend delivery of timers and a platform may pause
+  // performance.now during sleep. Neither clock may extend authorization.
+  return monotonic < 0 || wall < 0 ? Infinity : Math.max(monotonic, wall);
+}
+const pageHidden = () =>
+  typeof document !== "undefined" && document.visibilityState === "hidden";
+
 const readinessText = computed(() =>
   readiness.value === "listener-bound"
     ? readinessCopy[props.locale][3]
@@ -678,6 +697,7 @@ const readinessText = computed(() =>
 );
 function clearObservation() {
   clearTimeout(observationTimer);
+  observationAt = undefined;
   observationFresh.value = false;
 }
 function expireObservation() {
@@ -685,14 +705,24 @@ function expireObservation() {
   reviewedView.value = undefined;
   invalidateDecision();
 }
-function publishObservation(elapsed: number) {
+function publishObservation(started: LocalClock) {
+  const elapsed = elapsedSince(started);
   clearObservation();
-  if (elapsed < 3000) {
+  if (!pageHidden() && elapsed < OBSERVATION_MS) {
+    observationAt = started;
     observationFresh.value = true;
-    observationTimer = setTimeout(expireObservation, 3000 - elapsed);
+    observationTimer = setTimeout(expireObservation, OBSERVATION_MS - elapsed);
   } else {
     expireObservation();
   }
+}
+function observationIsCurrent() {
+  if (!observationAt || !observationFresh.value) return false;
+  if (pageHidden() || elapsedSince(observationAt) >= OBSERVATION_MS) {
+    expireObservation();
+    return false;
+  }
+  return true;
 }
 watch(
   () => {
@@ -818,7 +848,7 @@ async function request(
   command?: { action: FRPOperatorAction },
 ) {
   const ongoing = ++sequence;
-  const started = performance.now();
+  const started = readClocks();
   const headers = managementHeaders(route.value);
   if (
     !/^[a-f0-9]{64}$/.test(props.owner) ||
@@ -878,9 +908,8 @@ async function request(
   view.value = result;
   if (savedRelayBindUnavailable.value && pending.value === "start")
     pending.value = undefined;
-  const elapsed = Math.max(0, performance.now() - started);
-  setReadiness(result, elapsed);
-  publishObservation(elapsed);
+  setReadiness(result, elapsedSince(started));
+  publishObservation(started);
   return result;
 }
 function scheduleStatusRefresh(operation: AbortController) {
@@ -916,7 +945,7 @@ async function retryStatus() {
   busy.value = true;
   try {
     const observed = await request(operation);
-    if (life === operation && outcome.value && observationFresh.value)
+    if (life === operation && outcome.value && observationIsCurrent())
       reviewedView.value = observed;
   } catch {
     if (life === operation) {
@@ -949,13 +978,28 @@ watch(
   },
   { immediate: true, flush: "sync" },
 );
-onUnmounted(reset);
+function recheckVisibility() {
+  observationIsCurrent();
+}
+onMounted(() => {
+  if (typeof document !== "undefined")
+    document.addEventListener("visibilitychange", recheckVisibility);
+  if (typeof window !== "undefined")
+    window.addEventListener("focus", recheckVisibility);
+});
+onUnmounted(() => {
+  if (typeof document !== "undefined")
+    document.removeEventListener("visibilitychange", recheckVisibility);
+  if (typeof window !== "undefined")
+    window.removeEventListener("focus", recheckVisibility);
+  reset();
+});
 
 function acknowledgeOutcome() {
   if (
     !outcome.value ||
     busy.value ||
-    !observationFresh.value ||
+    !observationIsCurrent() ||
     !view.value ||
     !reviewedView.value ||
     !sameDecision(view.value, reviewedView.value)
@@ -993,7 +1037,7 @@ async function change(action: FRPOperatorAction) {
   if (
     !operation ||
     !current ||
-    !observationFresh.value ||
+    !observationIsCurrent() ||
     !scope ||
     outcome.value ||
     busy.value ||
@@ -1007,13 +1051,13 @@ async function change(action: FRPOperatorAction) {
   failed.value = false;
   busy.value = true;
   let sent = false;
-  const reviewStarted = performance.now();
+  const reviewStarted = readClocks();
   try {
     // This read belongs to this exact role and session, not the external
     // peer-status monitor. Keep the server's revision check on the write.
     const fresh = await request(operation);
     if (life !== operation || operation.signal.aborted) return;
-    if (!fresh || !observationFresh.value || !sameDecision(current, fresh)) {
+    if (!fresh || !observationIsCurrent() || !sameDecision(current, fresh)) {
       invalidateDecision();
       failed.value = true;
       return;
@@ -1075,7 +1119,7 @@ async function change(action: FRPOperatorAction) {
         validationRejected.value = err.code;
         // Exact validation refusals are pre-mutation. Reuse only what
         // remains of the same role's immediately preceding read window.
-        publishObservation(Math.max(0, performance.now() - reviewStarted));
+        publishObservation(reviewStarted);
         return;
       }
       failed.value = true;
