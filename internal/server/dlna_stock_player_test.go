@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -142,17 +143,49 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 		conn.Close()
 		t.Fatal("preview published media before the owner confirmed")
 	}
-	execute(p, "approved-stock-playback")
-	started := dlnaHTTPStatus(t, f, draft.Name, "listening")
-
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	client := &http.Client{
 		Transport:     &http.Transport{DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	base := "http://" + address
+	stockControl := os.Getenv("HAPPY_DLNA_STOCK_CONTROL")
+	if stockControl != "" && !filepath.IsAbs(stockControl) {
+		t.Fatal("stock control point requires an explicit absolute executable path")
+	}
+	runControl := func(args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, stockControl, args...)
+		cmd.Env = append(cmd.Environ(), "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1")
+		return cmd.CombinedOutput()
+	}
 	discover := func(wait time.Duration) (string, error) {
+		const mediaServer = "urn:schemas-upnp-org:device:MediaServer:1"
+		if stockControl != "" {
+			raw, err := runControl("--timeout", "1", "search", "--bind", "127.0.0.1",
+				"--target", "127.0.0.1", "--target_port", fmt.Sprint(ssdpAddress.Port), "--search_target", mediaServer)
+			if err != nil {
+				return "", fmt.Errorf("stock SSDP search: %w: %s", err, raw)
+			}
+			var location string
+			for line := range strings.Lines(string(raw)) {
+				var fields struct {
+					Location string `json:"location"`
+					ST       string `json:"st"`
+					USN      string `json:"usn"`
+				}
+				if err := json.Unmarshal([]byte(line), &fields); err != nil {
+					return "", fmt.Errorf("stock SSDP output is not JSON: %w", err)
+				}
+				if location != "" || fields.Location != base+"/description.xml" || fields.ST != mediaServer ||
+					!strings.HasPrefix(fields.USN, "uuid:"+draft.Config.DeviceID+"::") {
+					return "", fmt.Errorf("stock SSDP returned a non-owned identity or location: %v", fields)
+				}
+				location = fields.Location
+			}
+			return location, nil
+		}
+
 		probe, err := net.DialUDP("udp4", nil, ssdpAddress)
 		if err != nil {
 			return "", err
@@ -161,7 +194,6 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 		if err := probe.SetDeadline(time.Now().Add(wait)); err != nil {
 			return "", err
 		}
-		const mediaServer = "urn:schemas-upnp-org:device:MediaServer:1"
 		if _, err := fmt.Fprintf(probe, "M-SEARCH * HTTP/1.1\r\nHOST: %s\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: %s\r\n\r\n", ssdpAddress, mediaServer); err != nil {
 			return "", err
 		}
@@ -185,8 +217,15 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 		}
 		return locations[0], nil
 	}
+	if stockControl != "" {
+		if location, err := discover(time.Second); location != "" || err != nil {
+			t.Fatalf("stock discovery before approval was not empty: %s, %v", location, err)
+		}
+	}
+	execute(p, "approved-stock-playback")
+	started := dlnaHTTPStatus(t, f, draft.Name, "listening")
 	descriptionURL, err := discover(2 * time.Second)
-	if err != nil {
+	if err != nil || descriptionURL == "" {
 		t.Fatal("media control point did not discover the approved share", err)
 	}
 	read := func(method, destination, urn, action string, body io.Reader) []byte {
@@ -245,8 +284,28 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 			Result string `xml:"Body>BrowseResponse>Result"`
 			Count  int    `xml:"Body>BrowseResponse>TotalMatches"`
 		}
-		if err := xml.Unmarshal(read("POST", base+control, urn, "Browse", strings.NewReader(body)), &response); err != nil {
-			t.Fatal(err)
+		if stockControl == "" {
+			if err := xml.Unmarshal(read("POST", base+control, urn, "Browse", strings.NewReader(body)), &response); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			raw, err := runControl("--strict", "--timeout", "2", "call-action", descriptionURL,
+				"ContentDirectory/Browse", "ObjectID="+id, "BrowseFlag=BrowseDirectChildren",
+				"Filter=*", "StartingIndex=0", "RequestedCount=8", "SortCriteria=")
+			var reply struct {
+				Service string `json:"service_type"`
+				Action  string `json:"action"`
+				Out     struct {
+					Result         string
+					TotalMatches   int
+					NumberReturned int
+				} `json:"out_parameters"`
+			}
+			if err != nil || json.Unmarshal(raw, &reply) != nil || reply.Service != urn || reply.Action != "Browse" ||
+				reply.Out.TotalMatches != reply.Out.NumberReturned {
+				t.Fatalf("stock ContentDirectory browse failed: %v %s", err, raw)
+			}
+			response.Result, response.Count = reply.Out.Result, reply.Out.TotalMatches
 		}
 		var catalog struct {
 			Groups []object `xml:"container"`
@@ -331,7 +390,7 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 		if len(foundGroups) != 0 || len(foundRows) != 1 || foundRows[0] != rows[0] {
 			t.Fatal("Browse and Search disagree on playable media", group.ID, rows, foundRows)
 		}
-		got, want := foundRows[0], selections[i]
+		got, want := rows[0], selections[i]
 		if got.ID != want.FileID || got.Parent != group.ID || got.Title != want.Title || got.Media.Protocol != "http-get:*:"+want.MIME+":*" {
 			t.Fatal("incorrect DIDL resource", got)
 		}
@@ -400,8 +459,11 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 	stop := approved("/api/dlna/stop-preview", map[string]any{"name": draft.Name, "version": started.Version})
 	execute(stop, "retire-stock-playback")
 	dlnaHTTPStatus(t, f, draft.Name, "stopped")
-	if location, err := discover(350 * time.Millisecond); err == nil || location != "" {
-		t.Fatalf("a fresh control point discovered a stopped share: %s, %v", location, err)
+	if location, err := discover(350 * time.Millisecond); location != "" || (stockControl != "" && err != nil) || (stockControl == "" && err == nil) {
+		t.Fatalf("a fresh control point did not confirm SSDP withdrawal: %s, %v", location, err)
+	}
+	if stockControl != "" {
+		t.Log("independent UPnP control point discovered and listed the approved catalog; fresh discovery returned no device after stop")
 	}
 	for i, stream := range streams {
 		if decoded, err := decode(stream, i != 0); err == nil || len(decoded) != 0 {

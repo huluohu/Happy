@@ -156,6 +156,29 @@ check-original, never replay. Late queued callbacks cannot cross auth/route stat
 已有共享仍使用平铺清单。要修改已有共享，按原流程停止，加载配置后勾选或取消分组，
 重新预览并确认。Happy 重启后配置仍保留，但不会自行重新开放共享。
 
+## Linux 本机：诊断发现、浏览和播放
+
+在「媒体共享 · DLNA / UPnP」选择文件，设置本机回环模式的 SSDP 监听端口，核对预览后确认。
+没有确认的草稿不会出现在播放器里。Linux 上可用已安装的 `upnp-client` 对**这一个回环端口**
+发单播查询（把 `PORT` 换成你批准的端口）：
+
+```sh
+upnp-client --timeout 2 search --bind 127.0.0.1 --target 127.0.0.1 \
+  --target_port "$PORT" --search_target urn:schemas-upnp-org:device:MediaServer:1
+```
+
+核对结果的设备标识和描述地址，确认地址使用 `127.0.0.1` 和已批准的媒体 HTTP 端口，再把该条结果中的 `LOCATION` 交给同一客户端：
+
+```sh
+upnp-client --strict --timeout 2 call-action "$LOCATION" ContentDirectory/Browse \
+  ObjectID=0 BrowseFlag=BrowseDirectChildren 'Filter=*' StartingIndex=0 RequestedCount=8 SortCriteria=
+```
+
+按类型分组时，将 `ObjectID=0` 换成结果里的分类 ID，再浏览一次；文件条目的
+`res` 是可交给媒体播放器的 HTTP 地址。不要将媒体端口转发到公网。若不想继续分享，
+在 Happy 中审阅并确认停止，再重新查询：设备不会被新查询发现，原来的文件地址也不能再打开。
+本机单播诊断成功不代表电视组播、Docker 或真实局域网环境已通过。
+
 ## Verification and boundaries
 
 Owned loopback tests exercise real UDP discovery/alive/byebye; real HTTP device,
