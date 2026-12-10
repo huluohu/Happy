@@ -128,6 +128,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	const pairLater = "independent file added after the first timed round"
 	var pairInboundUnavailable atomic.Bool
 	var baiduPairTarget string
+	var baiduPairUncertainTarget string
 	const pairSecond = "second independent inbound fixture"
 	baiduDeviceBatch := os.Getenv("HAPPY_TEST_BAIDU_DEVICE_BATCH") == "1"
 	baiduFill := os.Getenv("HAPPY_TEST_BAIDU_FILL") == "1" || baiduLifecycle || baiduPair || baiduDeviceBatch
@@ -1581,6 +1582,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		}
 	}
 	js := func(expr string) any {
+		t.Helper()
 		var r struct {
 			Result           struct{ Value any }
 			ExceptionDetails json.RawMessage
@@ -2492,7 +2494,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			t.Log("Scheduled pair: same directories filled on both sides, read back exact bytes, and repeated with zero mutations")
 			const failFolder = "百度定时双向失败样本"
 			failure := js(ownedStageFilesJS(failFolder, [][]string{{"baidu.txt", bBytes}, {fillNewName, fillNewPayload}, {"z-inbound.txt", pairSecond}, {"later-remote.txt", pairLater}, {fillUnknownName, fillNewPayload}}))
-			if _, ok := failure.(string); !ok {
+			baiduPairUncertainTarget, ok = failure.(string)
+			if !ok || !folderIDWire.MatchString(baiduPairUncertainTarget) {
 				t.Fatal("negative fixture", failure)
 			}
 			start(failFolder)
@@ -2509,7 +2512,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			if calls.Load() != prior || baiduFillWrites.Load() != 4 {
 				t.Fatal("scheduled pair retried uncertain write")
 			}
-			got, _ = json.Marshal(js(ownedBaiduScheduleSnapshotJS(failure.(string))))
+			got, _ = json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairUncertainTarget)))
 			if strings.Contains(string(got), "附录.txt") {
 				t.Fatal("continued import after unknown upload")
 			}
@@ -5517,6 +5520,34 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if calls.Load() != idleCalls {
 					t.Fatal("forget caused provider I/O")
 				}
+				// The provider deliberately still omits the first uncertain name.
+				// With a fresh grant and a separately cold-staged gateway, the
+				// original journal must stop the same pair before any mutation.
+				uncertainBefore, _ := js(ownedBaiduScheduleSnapshotJS(baiduPairUncertainTarget)).(map[string]any)
+				if uncertainBefore[fillUnknownName] != fillNewPayload || uncertainBefore["附录.txt"] != nil {
+					t.Fatal("the cold fixture did not retain the original pending upload and missing import")
+				}
+				wait("cold pair folder picker", func() bool {
+					return js(`document.querySelector(`+strconv.Quote(zone+" [data-schedule-choose]")+`)?.hidden===false`) == true
+				})
+				js(`document.querySelector(` + strconv.Quote(zone+" [data-schedule-choose]") + `).click()`)
+				click("百度定时双向失败样本")
+				wait("exact failed folder selected for fresh admission", func() bool {
+					return js(`(()=>{const pick=document.querySelector(`+strconv.Quote(zone+" [data-schedule-target]")+`);return pick?.firstElementChild?.textContent==="百度定时双向失败样本 ↔ /approved"&&!!pick.querySelector("[data-schedule-start]:enabled")})()`) == true
+				})
+				readsBefore := calls.Load()
+				js(`document.querySelector(` + strconv.Quote(zone+" [data-schedule-start]") + `).click()`)
+				wait("cold scheduled pair is fenced on the exact uncertain name", func() bool {
+					return js(`(()=>{const panel=document.querySelector(`+strconv.Quote(zone)+`),r=panel?.querySelector("[data-schedule-receipt]"),rows=panel?.querySelector("[data-regional-timed-pair-rows]");
+						const named=(direction,outcome,name)=>Array.from(rows?.querySelectorAll("li")||[]).some(row=>row.dataset.direction===direction&&row.dataset.outcome===outcome&&row.textContent.startsWith(name+" · "));
+						return r?.dataset.state==="check-remote"&&+r.dataset.rounds===1&&+r.dataset.uploaded===0&&+r.dataset.imported===0&&panel?.querySelector("[data-schedule-stop]")?.hidden===true&&named("upload","unknown",`+strconv.Quote(fillUnknownName)+`)&&named("import","not-started","附录.txt")})()`) == true
+				})
+				beforeJSON, _ := json.Marshal(uncertainBefore)
+				afterJSON, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairUncertainTarget)))
+				if calls.Load() <= readsBefore || baiduFillWrites.Load() != 7 || string(beforeJSON) != string(afterJSON) {
+					t.Fatal("cold pair skipped the fresh roster or replayed/changed an uncertain transfer", baiduFillWrites.Load())
+				}
+				t.Log("Baidu cold scheduled uncertainty: explicit fresh grant and start re-read the owned roster; exact original journal fenced the same absent name before all provider writes or local imports")
 				click("断开连接")
 				t.Log("Baidu preset exact Chromium: independent cold archive kept paused pair; wrong account same path refused; correct fresh approval and confirmation moved one fresh exact file in each direction; namesake unchanged, next round made no mutations, old attempts not replayed, forgetting generated no provider calls")
 			}
