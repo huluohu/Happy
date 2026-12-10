@@ -713,6 +713,48 @@ func TestManagerLoadedDefinitionRejectsStaleOrForeignExecution(t *testing.T) {
 	}
 }
 
+func TestManagerLoadedDefinitionOmittedEnvironmentFilesRequiresTypedProof(t *testing.T) {
+	r, o := testRelease(), goodOwner()
+	exec := func(path, argv string) string {
+		return "{ path=" + path + " ; argv[]=" + argv + " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+	}
+	raw := []byte(strings.Join([]string{"NeedDaemonReload=no", "Type=exec", "User=1001", "Group=1001", "DynamicUser=no",
+		"SupplementaryGroups=", "WorkingDirectory=/var/lib/happy", "Restart=no", "KillMode=control-group",
+		"SendSIGKILL=no", "UMask=0077", "LimitCORE=0", "Environment=",
+		"ExecStart=" + exec(r.Directory+"/happy", r.Directory+"/happy -listen 127.0.0.1:16666 -data /var/lib/happy -password-policy /var/lib/happy/password-policy.json"),
+		"ExecStartPre=" + exec(r.Directory+"/happy-native", r.Directory+"/happy-native service-check"), ""}, "\n"))
+	for _, tc := range []struct {
+		name       string
+		projection []byte
+		proof      func() ([]byte, error)
+		calls      int
+		allow      bool
+	}{
+		{"stock", raw, func() ([]byte, error) { return []byte("a(sb) 0\n"), nil }, 1, true},
+		{"no verifier", raw, nil, 0, false},
+		{"nonempty", raw, func() ([]byte, error) { return []byte("a(sb) 1 \"/foreign\" false\n"), nil }, 1, false},
+		{"wrong signature", raw, func() ([]byte, error) { return []byte("as 0\n"), nil }, 1, false},
+		{"multiple replies", raw, func() ([]byte, error) { return []byte("a(sb) 0\na(sb) 0\n"), nil }, 1, false},
+		{"changed", raw, func() ([]byte, error) { return nil, fmt.Errorf("snapshot changed") }, 1, false},
+		{"missing environment too", bytes.Replace(raw, []byte("Environment=\n"), nil, 1), func() ([]byte, error) { return []byte("a(sb) 0\n"), nil }, 0, false},
+		{"foreign executable", bytes.Replace(raw, []byte("service-check"), []byte("other"), 1), func() ([]byte, error) { return []byte("a(sb) 0\n"), nil }, 0, false},
+		{"configured environment file", append(bytes.Clone(raw), []byte("EnvironmentFiles=/foreign\n")...), func() ([]byte, error) { return []byte("a(sb) 0\n"), nil }, 0, false},
+		{"explicit empty as before", append(bytes.Clone(raw), []byte("EnvironmentFiles=\n")...), nil, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := 0
+			var verify func() ([]byte, error)
+			if tc.proof != nil {
+				verify = func() ([]byte, error) { n++; return tc.proof() }
+			}
+			got := validateLoadedDefinitionWithTypedEnvironmentFiles(tc.projection, r, o, verify)
+			if (got == nil) != tc.allow || n != tc.calls {
+				t.Fatalf("allowed=%t error=%v proof calls=%d", got == nil, got, n)
+			}
+		})
+	}
+}
+
 func TestReconcileOrdinaryStopPreservesReadyProvenance(t *testing.T) {
 	h, _ := transitionFixture(t)
 	if _, e := Start(context.Background(), h, true); e != nil {
@@ -1493,5 +1535,40 @@ func TestFinishInstallRejectsArtifactReplacementDuringResync(t *testing.T) {
 				t.Fatal("replacement cleared pending or authorized execution")
 			}
 		})
+	}
+}
+
+func TestSystemdBusOwnerOnlyOneUniqueName(t *testing.T) {
+	if got, err := systemdBusOwner([]byte("s \":1.42\"\n")); err != nil || got != ":1.42" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	for _, raw := range []string{"s \"org.freedesktop.systemd1\"\n", "s \":1.42\"\ns \":1.43\"\n", "s \":1.42 \"\n", "s \":1.42\"", "o \":1.42\"\n", "s \":1.42.3\"\n"} {
+		if _, err := systemdBusOwner([]byte(raw)); err == nil {
+			t.Fatalf("accepted unknown owner serialization %q", raw)
+		}
+	}
+}
+
+func TestManagerEnvironmentFilesProofDoesNotCrossObservationChanges(t *testing.T) {
+	first := managerDefinitionStamp{
+		owner:      ":1.42",
+		definition: []byte("NeedDaemonReload=no\n"),
+		unit:       UnitSnapshot{LoadState: "loaded", FragmentPath: "/etc/systemd/system/happy.service"},
+		file:       ObjectIdentity{Inode: 9},
+	}
+	if e := verifyStableDefinitionStamp(first, first); e != nil {
+		t.Fatal(e)
+	}
+	for _, mutate := range []func(*managerDefinitionStamp){
+		func(v *managerDefinitionStamp) { v.owner = ":1.43" },
+		func(v *managerDefinitionStamp) { v.definition = []byte("NeedDaemonReload=yes\n") },
+		func(v *managerDefinitionStamp) { v.unit.FragmentPath += ".foreign" },
+		func(v *managerDefinitionStamp) { v.file.Inode++ },
+	} {
+		later := first
+		mutate(&later)
+		if verifyStableDefinitionStamp(first, later) == nil {
+			t.Fatal("accepted a proof across a changed observation")
+		}
 	}
 }

@@ -635,5 +635,96 @@ func (h *linuxHost) verifyLoadedDefinition(ctx context.Context, r Release, o Own
 	if e != nil {
 		return e
 	}
-	return validateLoadedDefinition(raw, r, o)
+	return validateLoadedDefinitionWithTypedEnvironmentFiles(raw, r, o, func() ([]byte, error) {
+		return h.observeEmptyEnvironmentFiles(ctx, raw, r, o)
+	})
+}
+
+func (h *linuxHost) observeEmptyEnvironmentFiles(ctx context.Context, definition []byte, r Release, o Owner) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	if os.Geteuid() != 0 {
+		return nil, errors.New("root_controller_required")
+	}
+	const binary = "/usr/bin/busctl"
+	f, ident, e := h.filesystem().Open(binary)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	if ident.UID != 0 || ident.GID != 0 || ident.Mode&0111 == 0 || ident.Mode&0022 != 0 || ident.Kind != "file" {
+		return nil, errors.New("busctl_not_trusted")
+	}
+	bus := func(args ...string) ([]byte, error) {
+		return runDescriptor(ctx, f, binary, append([]string{"--system", "--no-pager"}, args...), nil, 256, 10*time.Second)
+	}
+	const destination = "org.freedesktop.systemd1"
+	owner := func() (string, error) {
+		reply, e := bus("call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "s", destination)
+		if e != nil {
+			return "", e
+		}
+		return systemdBusOwner(reply)
+	}
+	want, e := RenderUnit(r, o)
+	if e != nil {
+		return nil, e
+	}
+	unitPath := ProductionPaths().Unit
+	unit := func() (UnitSnapshot, ObjectIdentity, error) {
+		s, e := h.unit(ctx)
+		if e != nil {
+			return s, ObjectIdentity{}, e
+		}
+		if e = validateOwnedUnit(s); e != nil {
+			return s, ObjectIdentity{}, e
+		}
+		if e = h.verifyUnitFiles(s); e != nil {
+			return s, ObjectIdentity{}, e
+		}
+		fs := h.filesystem()
+		a, e := fs.Stat(unitPath)
+		if e != nil {
+			return s, a, e
+		}
+		raw, e := readBounded(fs, unitPath, 64<<10)
+		if e != nil || !bytes.Equal(raw, want) {
+			return s, a, errors.New("manager_unit_definition_changed")
+		}
+		b, e := fs.Stat(unitPath)
+		if e != nil || b != a {
+			return s, a, errors.New("manager_unit_identity_changed")
+		}
+		return s, a, nil
+	}
+	boundOwner, e := owner()
+	if e != nil {
+		return nil, e
+	}
+	before, identity, e := unit()
+	if e != nil {
+		return nil, e
+	}
+	proof, e := bus("get-property", boundOwner, "/org/freedesktop/systemd1/unit/happy_2eservice", "org.freedesktop.systemd1.Service", "EnvironmentFiles")
+	if e != nil {
+		return nil, e
+	}
+	current, e := h.systemctl(ctx, "show", "--all", "--property="+definitionProperties, "happy.service")
+	if e != nil {
+		return nil, e
+	}
+	after, newIdentity, e := unit()
+	if e != nil {
+		return nil, e
+	}
+	currentOwner, e := owner()
+	if e != nil {
+		return nil, e
+	}
+	beforeStamp := managerDefinitionStamp{owner: boundOwner, definition: definition, unit: before, file: identity}
+	afterStamp := managerDefinitionStamp{owner: currentOwner, definition: current, unit: after, file: newIdentity}
+	if e = verifyStableDefinitionStamp(beforeStamp, afterStamp); e != nil {
+		return nil, e
+	}
+	return proof, nil
 }
