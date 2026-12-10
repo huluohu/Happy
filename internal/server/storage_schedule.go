@@ -120,6 +120,25 @@ func (s *Server) storageScheduleAuthority(p core.Principal) bool {
 	return false
 }
 
+// Only one unsettled upload can support a scoped, read-only comparison.
+// The historical rows remain visible even when no action is allowed.
+func baiduTerminalPairCheckName(state storageScheduleStatus) string {
+	if state.State != "check-remote" || state.Active || state.PresetLocked {
+		return ""
+	}
+	var name string
+	for _, row := range state.PairRows {
+		if row.Direction != "upload" || row.State != "unknown" {
+			continue
+		}
+		if row.Name == "" || name != "" {
+			return ""
+		}
+		name = row.Name
+	}
+	return name
+}
+
 func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p core.Principal, provider string) {
 	if !s.requireTLS || r.TLS == nil || (provider == oneDrivePairSchedule && (s.oneDrive == nil || s.oneDriveUpload == nil)) || (provider == "onedrive" && s.oneDrive == nil) || ((provider == cloudstorage.QuarkOwnedProvider || provider == quarkUploadSchedule || provider == quarkPairSchedule) && s.regionalStorage[cloudstorage.QuarkOwnedProvider] == nil) || (provider == reference115PairSchedule && s.regionalStorage[cloudstorage.Reference115Provider] == nil) || (provider == alipanPairSchedule && s.regionalStorage["alipan-reference"] == nil) || ((provider == "baidu" || provider == baiduUploadSchedule || provider == baiduPairSchedule) && s.regionalStorage["baidu"] == nil) {
 		problem(w, 404, "cloud_storage_unavailable")
@@ -150,8 +169,10 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			state = j.status
 			original = j.baiduGrantFingerprint
 			if provider == baiduPairSchedule {
+				state.CheckUploadName = ""
 				select {
 				case <-j.done:
+					state.CheckUploadName = baiduTerminalPairCheckName(state)
 				default:
 					state.PresetLocked = true
 				}
@@ -163,7 +184,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		// even if the textual directory path is identical.
 		if state.CheckUploadName != "" {
 			connection := s.regionalStorage["baidu"]
-			if provider != baiduUploadSchedule || connection == nil || original == ([32]byte{}) {
+			if (provider != baiduUploadSchedule && provider != baiduPairSchedule) || connection == nil || original == ([32]byte{}) {
 				state.CheckUploadName = ""
 			} else if current := connection.Status(p.Session); !current.Connected || current.Folder != state.Target ||
 				len(current.BaiduGrantID) != 43 || sha256.Sum256([]byte(current.BaiduGrantID)) != original {
@@ -269,9 +290,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			bound, e = b.BindBaiduScheduledUpload(p.Session, in.SourceFolder)
 			if e == nil {
 				source, e = bound.WithWriteAccount(r.Context())
-				if provider == baiduUploadSchedule {
-					grantFingerprint = bound.DirectoryGrantFingerprint()
-				}
+				grantFingerprint = bound.DirectoryGrantFingerprint()
 			}
 		} else if provider == cloudstorage.Official115Provider {
 			c, ok := s.regionalStorage[provider].(*cloudstorage.BrowserConnection)

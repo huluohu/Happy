@@ -5791,6 +5791,46 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					t.Fatal("read-only comparison changed local folder")
 				}
 				t.Log("Baidu exact scheduled receipt directly launches an explicit same-name read-only comparison; wrong names never reach provider and no writes are replayed")
+				originalGrant := grantSnapshot()
+				if originalGrant == "" {
+					t.Fatal("missing original pair grant")
+				}
+				click("断开连接")
+				click("准备目录授权")
+				var samePathApproval string
+				wait("explicit same-path replacement approval", func() bool {
+					samePathApproval, _ = js(`document.querySelector("#provider-baidu a[target=_blank]")?.href`).(string)
+					return strings.HasPrefix(samePathApproval, "https://pan.baidu.com/")
+				})
+				newConsent, e := url.Parse(samePathApproval)
+				if e != nil || newConsent.Host != "pan.baidu.com" {
+					t.Fatal("expected owned replacement consent")
+				}
+				call("Page.navigate", map[string]any{"url": strings.Replace(peer.URL, "127.0.0.1", "localhost", 1) + "/owned/baidu-dir?" + newConsent.RawQuery})
+				wait("replacement consent button", func() bool { return js(`!!document.querySelector("#approve")`) == true })
+				js(`document.querySelector("#approve").click()`)
+				wait("replacement approval received", func() bool { return js(`document.body.innerText.includes("Authorization was received")`) == true })
+				call("Page.navigate", map[string]any{"url": replacement.URL + "/cloud-storage"})
+				click("授权后完成连接")
+				wait("new grant and old terminal receipt rendered together", func() bool {
+					g := grantSnapshot()
+					return g != "" && g != originalGrant &&
+						js(`document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`)?.dataset.state==="check-remote"`) == true
+				})
+				noProvider := calls.Load()
+				receipt := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const headers={"X-Happy-Session":session.stamp};
+					for(let i=0;i<2;i++){
+						const r=await fetch("/api/cloud-storage/baidu/pair-schedule/status",{headers});const st=await r.json();
+						if(!r.ok||st.active||st.presetLocked||st.state!=="check-remote"||st.checkUploadName||
+							!st.pairRows?.some(row=>row.state==="unknown"&&row.direction==="upload"&&row.name===` + strconv.Quote(fillUnknownName) + `))return false;
+					}
+					return !document.querySelector(` + strconv.Quote(action) + `);
+				})()`)
+				stillLocal, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairUncertainTarget)))
+				if receipt != true || calls.Load() != noProvider || baiduFillWrites.Load() != 7 || string(beforeJSON) != string(stillLocal) {
+					t.Fatal("replacement grant inherited old pair action, lost history, or caused a transfer")
+				}
+				t.Log("Baidu terminal pair keeps history without inheriting a comparison action across a same-path grant replacement")
 				click("断开连接")
 				t.Log("Baidu preset exact Chromium: independent cold archive kept paused pair; wrong account same path refused; correct fresh approval and confirmation moved one fresh exact file in each direction; namesake unchanged, next round made no mutations, old attempts not replayed, forgetting generated no provider calls")
 			}

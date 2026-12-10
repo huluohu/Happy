@@ -223,9 +223,9 @@
           }
           if(baiduPair||baiduOutbound){
             const entry=schedulePanel.querySelector("[data-baidu-scheduled-recovery]");
-            const names=Array.isArray(result.pairRows)?result.pairRows.filter(row=>row.direction==="upload"&&row.state==="unknown"&&typeof row.name==="string"&&row.name):[];
-            const unresolved=(baiduPair&&result.state==="check-remote"&&names.length===1)?names[0].name:
-              (baiduOutbound&&["check-remote","check-prior"].includes(result.state)&&typeof result.checkUploadName==="string")?result.checkUploadName:"";
+            const comparable=(baiduPair&&result.state==="check-remote"&&result.presetLocked!==true)||
+              (baiduOutbound&&["check-remote","check-prior"].includes(result.state));
+            const unresolved=comparable&&typeof result.checkUploadName==="string"?result.checkUploadName:"";
             const opener=openBaiduScheduleCheck;
             const eligibleGrant=!baiduOutbound||scheduleGrant!==refusedBaiduOutboundGrant;
             const name=!result.active&&scheduleConnected&&result.destination===scheduleFolder&&opener&&unresolved&&eligibleGrant?unresolved:null;
