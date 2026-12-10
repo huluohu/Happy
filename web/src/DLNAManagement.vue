@@ -123,6 +123,7 @@ const sourceCurrent = computed(() => {
   const id = folderSelected.value;
   if (!id) return catalogCurrent.value;
   const observed = pickedFolder.value;
+  // The selected folder is authoritative here even when the flat catalog is unavailable.
   // Folder mode approves the entire directly eligible roster, not a subset.
   // The draft remains frozen until the operator explicitly selects it again.
   return (
@@ -1614,7 +1615,6 @@ onUnmounted(() => {
         :disabled="
           held ||
           !!plan ||
-          !catalogCurrent ||
           !sourceCurrent ||
           (draft.mode === 'lan' && !canConfigureLAN)
         "

@@ -213,6 +213,7 @@ test("mounted DLNA refresh binds review to the refreshed whole selected folder",
   const x = setup({
     items: [source, { ...b, bytes: 1024 }, { ...c, bytes: 1024 }],
     previewItems: [a, b, c],
+    filesUnavailable: () => true,
     folder: (target: string) => {
       if (target === "root")
         return {
@@ -241,6 +242,11 @@ test("mounted DLNA refresh binds review to the refreshed whole selected folder",
   try {
     await flush();
     await set(x.host.id("dlna-name"), "media");
+    assert.equal(
+      x.host.id("dlna-prepare").props.disabled,
+      true,
+      "without a selected owned folder the unavailable flat catalog still blocks review",
+    );
     await click(x.host.id("dlna-folder-root"));
     await flush();
     await click(x.host.id("dlna-folder-open-" + id));
@@ -295,6 +301,11 @@ test("mounted DLNA refresh binds review to the refreshed whole selected folder",
     await flush();
     await click(x.host.id("dlna-folder-select"));
     await flush();
+    assert.equal(
+      x.host.id("dlna-prepare").props.disabled,
+      false,
+      "a freshly selected owned folder does not require the unavailable flat catalog",
+    );
     await submit();
     assert.equal(
       previewCount(),
