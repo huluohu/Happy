@@ -695,23 +695,66 @@
               await paint();
             });
           } else {
+            let link;
             if (s.baiduPendingUrl) {
               const u=new URL(s.baiduPendingUrl);
               if(u.origin!=="https://pan.baidu.com" || u.pathname!=="/union/oauth/authorize" ||
                  u.username || u.password || u.hash || u.searchParams.get("authorization_type")!=="directory")throw Error();
-              const link=add(actions,"a",t("authorize"));
+              link=add(actions,"a",t("authorize"));
               link.href=u.href;link.target="_blank";link.rel="noopener noreferrer";
             }
-            button(actions,t("baiduDirectoryFinish"),async()=>{
-              const current=await(await req(provider,"status")).json();
-              if(!current.ready){report(t("baiduDirectoryWaiting"));return}
-              try{await req(provider,"directory/finish",{});}
+            const consent=add(actions,"p");
+            consent.setAttribute("role","status");
+            consent.dataset.baiduDirectoryStatus="";
+            let finishing=false;
+            const finish=add(actions,"button",t("baiduDirectoryFinish"));
+            finish.type="button";
+            finish.dataset.baiduDirectoryFinish="";
+            finish.addEventListener("click",async()=>{
+              if(finishing||finish.disabled)return;
+              finishing=true;
+              finish.disabled=true;
+              cancel.disabled=true;
+              try {
+                const current=await(await req(provider,"status")).json();
+                if(!current.ready){report(t("baiduDirectoryWaiting"));return}
+                await req(provider,"directory/finish",{});
+              } catch {report(t("fail"));}
+              finally {await paint();}
+            });
+            const showConsent=(ready,available=true)=>{
+              const message=t(!available?"baiduSetupUnavailable":ready?"baiduDirectoryReady":"baiduDirectoryWaiting");
+              if(consent.textContent!==message)consent.textContent=message;
+              finish.disabled=!ready;
+              if(ready)link?.remove();
+            };
+            showConsent(s.ready===true);
+            const cancel=button(actions,t("disconnect"),async()=>{
+              if(finishing)return;
+              finishing=true;
+              finish.disabled=true;
+              try{await req(provider,"disconnect",{});}
               finally{await paint();}
             });
-            button(actions,t("disconnect"),async()=>{
-              await req(provider,"disconnect",{});
-              await paint();
-            });
+            const pending=()=>paintID===paintRequest&&finish.isConnected&&!finishing;
+            const checkConsent=async()=>{
+              if(!pending())return;
+              if(!document.hidden){
+                try {
+                  // Local session status only. The callback cannot exchange
+                  // credentials without the owner's explicit Finish click.
+                  const current=await(await req(provider,"status")).json();
+                  if(!pending())return;
+                  if(!current.awaiting||current.connected){await paint();return;}
+                  showConsent(current.ready===true);
+                } catch (error) {
+                  if(pending())showConsent(false,false);
+                  if(error.status===401||error.status===403)return;
+                }
+              }
+              if(pending())window.setTimeout(checkConsent,1000);
+            };
+            window.setTimeout(checkConsent,1000);
           }
           return;
         }

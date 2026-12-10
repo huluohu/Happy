@@ -58,6 +58,13 @@ translations["lzh-Hant"].push("官許須於運行大喜之同機而成。","備�
 translations.en.push("Authorize on the same device as Happy.","Prepare directory authorization","Finish after authorization","No callback yet. Finish granting access on this device first.");
 translations.fr.push("Autorisez sur le même appareil que Happy.","Préparer l’autorisation du dossier","Terminer après autorisation","Aucun retour reçu. Autorisez d’abord l’accès sur cet appareil.");
 translations.eo.push("Rajtigu sur la sama aparato kiel Happy.","Prepari dosierujan rajtigon","Fini post rajtigo","Ankoraŭ neniu respondo. Unue rajtigu sur ĉi tiu aparato.");
+keys.push("baiduDirectoryReady");
+translations["zh-Hans"].push("已收到百度授权回调。请确认完成连接；尚未连接百度网盘。");
+translations["zh-Hant"].push("已收到百度授權回呼。請確認完成連線；尚未連線至百度網盤。");
+translations["lzh-Hant"].push("百度之回報已至，請確認而聯；尚未通網盤。");
+translations.en.push("Baidu returned authorization. Confirm to finish connecting. Netdisk is not connected yet.");
+translations.fr.push("Baidu a renvoyé l’autorisation. Confirmez pour terminer la connexion. Le disque n’est pas encore connecté.");
+translations.eo.push("Baidu redonis la rajtigon. Konfirmu por fini la konekton. La nubdisko ankoraŭ ne estas konektita.");
 keys.push("googleBatchReceipt","googleBatchScope","batch-source-conflict");
 translations["zh-Hans"].push("Google Drive 导入回执","仅能导入最近一次 Google 选择器明确授权的文件。请取消其他勾选。","本批多个源文件同名，均未保存");
 translations["zh-Hant"].push("Google Drive 匯入回執","只能匯入最近一次 Google 選擇器明確授權的檔案。請取消其他勾選。","本批多個來源檔案同名，全部未儲存");

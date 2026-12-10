@@ -1454,6 +1454,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		t.Fatal(e)
 	}
 	var tabs []struct {
+		ID string `json:"id"`
 		WS string `json:"webSocketDebuggerUrl"`
 	}
 	e = json.NewDecoder(res.Body).Decode(&tabs)
@@ -1647,15 +1648,58 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if statusPolicy != "no-store:401" {
 					t.Fatalf("pending authorization status policy: %v", statusPolicy)
 				}
-				click("授权后完成连接")
-				wait("finish waits for callback", func() bool {
-					return js(`document.querySelector("#feedback")?.textContent.includes("尚未收到回调")`) == true
+				wait("finish stays disabled until callback", func() bool {
+					return js(`(()=>{const x=document.querySelector("#provider-baidu");return x?.querySelector("[data-baidu-directory-finish]")?.disabled===true&&x?.querySelector("[data-baidu-directory-status]")?.textContent.includes("尚未收到回调")})()`) == true
 				})
 				fakeAddress := strings.Replace(peer.URL, "127.0.0.1", "localhost", 1) + "/owned/baidu-dir?" + auth.RawQuery
-				call("Page.navigate", map[string]any{"url": fakeAddress})
-				wait("owned directory consent", func() bool { return js(`!!document.querySelector("#approve")`) == true })
-				js(`document.querySelector("#approve")?.click()`)
-				wait("native HTTP loopback received", func() bool { return js(`document.body?.innerText.includes("Authorization was received")`) == true })
+				separateTab := os.Getenv("HAPPY_TEST_BAIDU_AUTH_TAB") == "1"
+				var originalTabDocument any
+				beforeProvider := calls.Load()
+				if separateTab {
+					originalTabDocument = js(`performance.timeOrigin`)
+					var target struct{ TargetID string }
+					if e := json.Unmarshal(call("Target.createTarget", map[string]any{"url": fakeAddress}), &target); e != nil || target.TargetID == "" || tabs[0].ID == "" {
+						t.Fatal("could not open the owned approval tab", e)
+					}
+					secondary, _, e := websocket.DefaultDialer.Dial("ws://127.0.0.1:"+port+"/devtools/page/"+target.TargetID, nil)
+					if e != nil {
+						t.Fatal(e)
+					}
+					defer secondary.Close()
+					id := 0
+					evaluate := func(expr string) bool {
+						t.Helper()
+						id++
+						_ = secondary.SetReadDeadline(time.Now().Add(3 * time.Second))
+						if e := secondary.WriteJSON(map[string]any{"id": id, "method": "Runtime.evaluate", "params": map[string]any{"expression": expr, "returnByValue": true}}); e != nil {
+							t.Fatal(e)
+						}
+						for {
+							var answer struct {
+								ID     int
+								Result struct{ Result struct{ Value bool } }
+							}
+							if e := secondary.ReadJSON(&answer); e != nil {
+								t.Fatal(e)
+							}
+							if answer.ID == id {
+								return answer.Result.Result.Value
+							}
+						}
+					}
+					wait("owned directory consent in a second browser tab", func() bool { return evaluate(`!!document.querySelector("#approve")`) })
+					evaluate(`document.querySelector("#approve")?.click(); true`)
+					wait("native HTTP loopback received", func() bool {
+						return evaluate(`document.body?.innerText.includes("Authorization was received")`)
+					})
+					call("Target.closeTarget", map[string]any{"targetId": target.TargetID})
+					call("Target.activateTarget", map[string]any{"targetId": tabs[0].ID})
+				} else {
+					call("Page.navigate", map[string]any{"url": fakeAddress})
+					wait("owned directory consent", func() bool { return js(`!!document.querySelector("#approve")`) == true })
+					js(`document.querySelector("#approve")?.click()`)
+					wait("native HTTP loopback received", func() bool { return js(`document.body?.innerText.includes("Authorization was received")`) == true })
+				}
 				if directoryExchanges.Load() != expectExchanges-1 {
 					t.Fatal("callback exchanged without management approval")
 				}
@@ -1677,10 +1721,15 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					check.Close()
 					t.Fatal("callback listener remained reachable before management approval")
 				}
-				call("Page.navigate", map[string]any{"url": app.URL + "/cloud-storage"})
-				wait("consumed authorization link stays hidden", func() bool {
-					return js(`[...document.querySelectorAll("#provider-baidu button")].some(b=>b.textContent==="授权后完成连接") && !document.querySelector("#provider-baidu a[target=_blank]")`) == true
+				if !separateTab {
+					call("Page.navigate", map[string]any{"url": app.URL + "/cloud-storage"})
+				}
+				wait("received callback is visible, enables Finish, and removes the old authorization link", func() bool {
+					return js(`(()=>{const x=document.querySelector("#provider-baidu");return x?.querySelector("[data-baidu-directory-finish]")?.disabled===false&&x?.querySelector("[data-baidu-directory-status]")?.textContent.includes("已收到百度授权回调")&&!x?.querySelector("a[target=_blank]")&&!x?.innerText.includes("浏览目录")})()`) == true
 				})
+				if (separateTab && js(`performance.timeOrigin`) != originalTabDocument) || calls.Load() != beforeProvider || directoryExchanges.Load() != expectExchanges-1 {
+					t.Fatal("callback review reloaded the original tab, called the provider or automatically exchanged the credential")
+				}
 				click("授权后完成连接")
 				wait("native directory code exchanged in management", func() bool { return directoryExchanges.Load() == expectExchanges })
 			}
@@ -1692,6 +1741,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			directoryNarrow.Store(false)
 			proof(2)
 			t.Log("Baidu directory: actual Chromium recovered the same pending link after refresh, then used fixed loopback; callback port closed before management approval; same-session finish required; lookalike provider grant refused")
+			if os.Getenv("HAPPY_TEST_BAIDU_AUTH_TAB") == "1" {
+				t.Log("Baidu callback in a second Chromium tab: original document disabled Finish while waiting, reported readiness without a reload or provider request, and connected only after explicit Finish")
+			}
 		} else {
 			click("前往官方授权")
 			wait("owned "+p.name+" provider approval", func() bool { return js(`!!document.querySelector("#approve")`) == true })
