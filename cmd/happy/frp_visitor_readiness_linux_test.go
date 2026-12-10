@@ -70,12 +70,14 @@ func TestManagedVisitorProvesOwnedTargetForOnlyTheCurrentRun(t *testing.T) {
 	defer cancel()
 	const response = "owned readiness fixture"
 	var available atomic.Bool
+	var requests atomic.Int64
 	available.Store(true)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/happy-frp-readiness" {
 			http.NotFound(w, r)
 			return
 		}
+		requests.Add(1)
 		if !available.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -225,6 +227,19 @@ func TestManagedVisitorProvesOwnedTargetForOnlyTheCurrentRun(t *testing.T) {
 	if connector.View().Readiness != "" {
 		t.Fatal("visitor proof leaked to another role")
 	}
+	apply(visitor, "stop", server.FRPVisitorProfile{})
+	probe := visitorProfile.ProbeSHA256
+	visitorProfile.ProbeSHA256 = ""
+	apply(visitor, "save", visitorProfile)
+	count := requests.Load()
+	apply(visitor, "start", server.FRPVisitorProfile{})
+	waitFor("listener-bound")
+	if requests.Load() != count {
+		t.Fatal("listener-only evidence sent a request to the target")
+	}
+	apply(visitor, "stop", server.FRPVisitorProfile{})
+	visitorProfile.ProbeSHA256 = probe
+	apply(visitor, "save", visitorProfile)
 	visitor.Close()
 	reopen := open(frpc, "visitor", managedFRPVisitorFile)
 	if v := reopen.View(); v.State != "stopped" || v.Readiness != "unverified" || v.ProbeSHA256 != visitorProfile.ProbeSHA256 || v.ReadinessValidForMS != 0 {

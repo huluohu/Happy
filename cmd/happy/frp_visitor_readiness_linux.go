@@ -25,8 +25,13 @@ func managedFRPReadiness(ctx context.Context, pid, port int, expected string) st
 	}
 	defer process.Close()
 	before := managedFRPListener(process, port)
-	if before == "" {
+	if before == "" || ctx.Err() != nil {
 		return ""
+	}
+	// The passive observation serves arbitrary private TCP services without
+	// connecting to the visitor or sending any data through the tunnel.
+	if expected == "" {
+		return "listener-bound"
 	}
 	match := frpPeerProbe(ctx, port, expected)
 	if ctx.Err() != nil || managedFRPListener(process, port) != before {

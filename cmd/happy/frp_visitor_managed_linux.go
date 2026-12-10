@@ -317,7 +317,7 @@ func (m *managedFRPVisitor) snapshot() server.FRPVisitorView {
 		v.TargetPort = m.profile.TargetPort
 		v.ServiceName = m.profile.ServiceName
 		v.SecondServiceName = m.profile.SecondServiceName
-		if m.role == "visitor" && m.profile.ProbeSHA256 != "" {
+		if m.role == "visitor" {
 			v.ProbeSHA256 = m.profile.ProbeSHA256
 			v.Readiness = "unverified"
 			if m.state == "running" && m.active != nil && m.closeDone == nil && m.ctx.Err() == nil {
@@ -435,7 +435,7 @@ func (m *managedFRPVisitor) start(p server.FRPVisitorProfile) {
 		defer close(run.done)
 		defer cancel()
 		var observe func(context.Context, int)
-		if m.role == "visitor" && p.ProbeSHA256 != "" {
+		if m.role == "visitor" {
 			observe = func(ctx context.Context, pid int) {
 				state := managedFRPReadiness(ctx, pid, p.VisitorPort, p.ProbeSHA256)
 				m.mu.Lock()

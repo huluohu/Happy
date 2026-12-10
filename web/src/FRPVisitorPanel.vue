@@ -555,38 +555,45 @@ const t = computed(() => {
 });
 const route = computed(() => "frp-peer/" + role.value);
 const isVisitor = computed(() => !isRelay.value && !isConnector.value);
-const readinessCopy: Record<Locale, readonly [string, string, string]> = {
-  "zh-Hans": [
-    "访问就绪",
-    "预期响应的 SHA-256（可选）",
-    "仅检查此访客回环端口上的固定路径 /.well-known/happy-frp-readiness。留空不检查。",
-  ],
-  "zh-Hant": [
-    "存取就緒",
-    "預期回應的 SHA-256（選填）",
-    "僅檢查此訪客回環連接埠上的固定路徑 /.well-known/happy-frp-readiness。留空即不檢查。",
-  ],
-  "lzh-Hant": [
-    "訪端可用",
-    "預期之應 SHA-256（可闕）",
-    "惟驗此訪端回環之固定路徑 /.well-known/happy-frp-readiness。闕則弗驗。",
-  ],
-  en: [
-    "Visitor readiness",
-    "Expected response SHA-256 (optional)",
-    "Checks only /.well-known/happy-frp-readiness on this visitor’s loopback port. Leave blank to disable.",
-  ],
-  fr: [
-    "Disponibilité du visiteur",
-    "SHA-256 de la réponse attendue (facultatif)",
-    "Vérifie uniquement /.well-known/happy-frp-readiness sur le port de boucle locale de ce visiteur. Laisser vide pour désactiver.",
-  ],
-  eo: [
-    "Preteco de la vizitanto",
-    "SHA-256 de la atendata respondo (nedeviga)",
-    "Kontrolas nur /.well-known/happy-frp-readiness sur la loka buklopordo de ĉi tiu vizitanto. Lasu malplena por malŝalti.",
-  ],
-};
+const readinessCopy: Record<Locale, readonly [string, string, string, string]> =
+  {
+    "zh-Hans": [
+      "访客连通状态",
+      "预期响应的 SHA-256（可选）",
+      "仅检查此访客回环端口上的固定路径 /.well-known/happy-frp-readiness。留空仅确认本机监听，不请求远端。",
+      "本机监听已确认；未检查远端服务。",
+    ],
+    "zh-Hant": [
+      "訪客連通狀態",
+      "預期回應的 SHA-256（選填）",
+      "僅檢查此訪客回環連接埠上的固定路徑 /.well-known/happy-frp-readiness。留空僅確認本機監聽，不請求遠端。",
+      "本機監聽已確認；未檢查遠端服務。",
+    ],
+    "lzh-Hant": [
+      "訪端通否",
+      "預期之應 SHA-256（可闕）",
+      "惟驗此訪端回環之固定路徑 /.well-known/happy-frp-readiness。闕則惟察本機之聽，不求遠端。",
+      "本機之聽已驗；遠端未驗。",
+    ],
+    en: [
+      "Visitor connectivity",
+      "Expected response SHA-256 (optional)",
+      "Checks only /.well-known/happy-frp-readiness on this visitor’s loopback port. Leave blank to check just the local listener, without contacting the remote service.",
+      "Local listener verified; remote service not checked.",
+    ],
+    fr: [
+      "Connectivité du visiteur",
+      "SHA-256 de la réponse attendue (facultatif)",
+      "Vérifie uniquement /.well-known/happy-frp-readiness sur le port de boucle locale de ce visiteur. Laisser vide pour vérifier uniquement l’écoute locale sans contacter le service distant.",
+      "Écoute locale vérifiée ; service distant non vérifié.",
+    ],
+    eo: [
+      "Konekteblo de la vizitanto",
+      "SHA-256 de la atendata respondo (nedeviga)",
+      "Kontrolas nur /.well-known/happy-frp-readiness sur la loka buklopordo de ĉi tiu vizitanto. Lasu malplena por kontroli nur la lokan aŭskulton sen kontakti la foran servon.",
+      "Loka aŭskulto kontrolita; fora servo ne kontrolita.",
+    ],
+  };
 const states = [
   "unconfigured",
   "stopped",
@@ -609,7 +616,7 @@ type View = {
   serviceName?: string;
   secondServiceName?: string;
   probeSHA256?: string;
-  readiness?: "unverified" | "probe-match" | "probe-failed";
+  readiness?: "unverified" | "listener-bound" | "probe-match" | "probe-failed";
   readinessValidForMS?: number;
 };
 type Action = Exclude<FRPOperatorAction, "save">;
@@ -638,7 +645,8 @@ function setReadiness(result?: View, elapsed = 0) {
   const left = result.readinessValidForMS;
   if (
     (result.readiness !== "probe-match" &&
-      result.readiness !== "probe-failed") ||
+      result.readiness !== "probe-failed" &&
+      result.readiness !== "listener-bound") ||
     typeof left !== "number" ||
     !Number.isInteger(left) ||
     left > 3000 ||
@@ -1071,7 +1079,11 @@ async function change(action: FRPOperatorAction) {
         :data-readiness="readiness"
       >
         {{ readinessCopy[locale][0] }}:
-        {{ frpPeerCopy[locale][readinessDisplay] }}
+        {{
+          readiness === "listener-bound"
+            ? readinessCopy[locale][3]
+            : frpPeerCopy[locale][readinessDisplay]
+        }}
       </p>
       <p v-if="view.relayIP">
         <code>{{ view.relayIP }}:{{ view.relayPort }}</code>

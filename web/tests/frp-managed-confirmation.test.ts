@@ -839,3 +839,30 @@ test("retirement-code reply after a revoke stays unconfirmed instead of reclassi
     ui.app.unmount();
   }
 });
+
+test("local visitor listener evidence is not remote target readiness", async () => {
+  const ui = mount("visitor", (async () =>
+    Response.json({
+      state: "running",
+      revision: rev1,
+      readiness: "listener-bound",
+      readinessValidForMS: 250,
+    })) as typeof fetch);
+  try {
+    await flush();
+    assert.equal(ui.get("state")?.props["data-state"], "running");
+    assert.equal(
+      ui.get("readiness")?.props["data-readiness"],
+      "listener-bound",
+    );
+    assert.match(
+      readText(ui.get("readiness")),
+      /local listener.*remote service not checked/i,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    await flush();
+    assert.equal(ui.get("readiness")?.props["data-readiness"], "unverified");
+  } finally {
+    ui.app.unmount();
+  }
+});
