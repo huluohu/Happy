@@ -148,6 +148,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	baiduImport := os.Getenv("HAPPY_TEST_BAIDU_IMPORT") == "1"
 	baiduUpload := os.Getenv("HAPPY_TEST_BAIDU_UPLOAD") == "1"
 	baiduUploadRecovery := baiduUpload && os.Getenv("HAPPY_TEST_BAIDU_UPLOAD_RECOVERY") == "1"
+	baiduColdManual := baiduUploadRecovery && os.Getenv("HAPPY_TEST_BAIDU_COLD_MANUAL") == "1"
+	var baiduOriginalManualGrant string
 	baiduCompare := os.Getenv("HAPPY_TEST_BAIDU_COMPARE") == "1"
 	baiduSchedule := os.Getenv("HAPPY_TEST_BAIDU_SCHEDULE") == "1" || baiduLifecycle
 	baiduDirectory := os.Getenv("HAPPY_TEST_BAIDU_DIRECTORY") == "1" || baiduUpload || baiduFill || baiduSchedule
@@ -214,7 +216,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	}
 	s.static = staticassets.New(assets)
 	var crossSiteCallbacks, baiduSetupRequests atomic.Int32
-	startHTTPS := newOwnedRegionalHTTPS(t, baiduLifecycle || ref115Enabled || alipanWrite)
+	startHTTPS := newOwnedRegionalHTTPS(t, baiduLifecycle || ref115Enabled || alipanWrite || baiduColdManual)
 	app := startHTTPS(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/cloud-storage/baidu/setup/status" {
 			baiduSetupRequests.Add(1)
@@ -2337,6 +2339,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			if baiduUploadRecovery {
 				readPriorGrant := js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();return (await(await fetch("/api/cloud-storage/baidu/status",{headers:{"X-Happy-Session":sessionStamp}})).json()).baiduDirectoryGrant})()`)
 				previousGrant, _ = readPriorGrant.(string)
+				baiduOriginalManualGrant = previousGrant
 				if len(previousGrant) != 43 {
 					t.Fatal("missing exact authorization continuity marker")
 				}
@@ -3840,7 +3843,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	if calls.Load() != beforeLocales {
 		t.Fatal("reopening localized disconnected workspace contacted a provider")
 	}
-	if officialAlipan || official115 || baiduImport || googleImport || dropboxImport || alipanReference || ref115Enabled || baiduCompare || baiduFill || googleUpload || baiduSchedule || quarkEnabled {
+	if officialAlipan || official115 || baiduImport || googleImport || dropboxImport || alipanReference || ref115Enabled || baiduCompare || baiduFill || googleUpload || baiduSchedule || quarkEnabled || baiduColdManual {
 		if alipanWrite {
 			got := js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();const h={"X-Happy-Session":sessionStamp,"Content-Type":"application/json"};const p=await fetch("/api/preview",{method:"POST",headers:h,body:JSON.stringify({name:"alipan-cold-marker",listen:"127.0.0.1:28081",target:"127.0.0.1:28082",enabled:false})});if(!p.ok)return p.status;const plan=await p.json();return (await fetch("/api/execute",{method:"POST",headers:h,body:JSON.stringify({planId:plan.id,key:"alipan-cold-marker",confirm:true})})).status})()`)
 			if got != float64(200) {
@@ -4230,7 +4233,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			}()
 		}
 		reopenedState := enrolledState
-		if officialAlipan || official115 || quarkCold || quarkProcessEnabled || ref115Write || baiduPreset || alipanPreset || alipanProfile {
+		if officialAlipan || official115 || quarkCold || quarkProcessEnabled || ref115Write || baiduPreset || alipanPreset || alipanProfile || baiduColdManual {
 			reopenedState = stageOwnedColdCopy(t, enrolledState)
 		}
 		if quarkCold {
@@ -4260,7 +4263,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		if quarkEnabled && os.Getenv("HAPPY_TEST_QUARK_TIMED_PAIR") == "1" {
 			fresh.storageScheduleInterval = 4 * time.Second
 		}
-		if baiduFill {
+		if baiduFill || baiduColdManual {
 			if e := configureBaiduWriter(fresh); e != nil {
 				t.Fatal(e)
 			}
@@ -4275,6 +4278,85 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		wait("restarted management TLS", func() bool {
 			return js(`document.querySelector("#workspace")!==null && location.origin===`+strconv.Quote(replacement.URL)) == true
 		})
+
+		if baiduColdManual {
+			const coldZone = `#provider-baidu`
+			coldClick := func(label string) {
+				t.Helper()
+				if js(`(()=>{const b=[...document.querySelectorAll("#provider-baidu button")].find(b=>b.textContent===`+strconv.Quote(label)+`&&!b.disabled);if(!b)return false;b.click();return true})()`) != true {
+					t.Fatalf("missing enabled cold Baidu control: %s", label)
+				}
+			}
+			login := js(`(async()=>{await fetch("/api/auth/mode");return (await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:"fixture-owner",password:"synthetic enrolled server fixture"})})).status})()`)
+			if login != float64(200) {
+				t.Fatal("cold owner login failed", login)
+			}
+			js(`localStorage.setItem("happy.preferences",JSON.stringify({locale:"zh-Hans"}))`)
+			call("Page.reload", map[string]any{})
+			wait("cold disconnected Baidu workspace", func() bool {
+				return js(`(()=>{const p=document.querySelector("#provider-baidu");return !!p&&!p.querySelector("[data-baidu-manual-recovery],[data-action=baidu-upload-confirm]")&&[...p.querySelectorAll("button")].some(b=>b.textContent==="准备目录授权")})()`) == true
+			})
+			before := calls.Load()
+			if before != beforeLocales || baiduWrites.Load() != 11 {
+				t.Fatal("cold load contacted provider or restored a write")
+			}
+			begin := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const r=await fetch("/api/cloud-storage/baidu/begin",{method:"POST",headers:{"X-Happy-Session":session.stamp,"Content-Type":"application/json"},body:"{}"});return r.ok?(await r.json()).url:r.status})()`)
+			addr, ok := begin.(string)
+			if !ok {
+				t.Fatal("fresh Baidu directory authorization did not start", begin)
+			}
+			u, err := url.Parse(addr)
+			if err != nil || u.Host != "pan.baidu.com" {
+				t.Fatal("unexpected Baidu authorization destination")
+			}
+			call("Page.navigate", map[string]any{"url": strings.Replace(peer.URL, "127.0.0.1", "localhost", 1) + "/owned/baidu-dir?" + u.RawQuery})
+			wait("independent fresh operator consent", func() bool { return js(`!!document.querySelector("#approve")`) == true })
+			js(`document.querySelector("#approve").click()`)
+			wait("fresh loopback receipt", func() bool { return js(`document.body?.innerText.includes("Authorization was received")`) == true })
+			call("Page.navigate", map[string]any{"url": replacement.URL + "/cloud-storage"})
+			wait("new management workspace", func() bool {
+				return js(`location.origin===`+strconv.Quote(replacement.URL)+` && !!document.querySelector("#provider-baidu")`) == true
+			})
+			wait("explicit local confirmation after restart", func() bool {
+				return js(`!!document.querySelector("#provider-baidu [data-baidu-directory-finish]")`) == true
+			})
+			coldClick("授权后完成连接")
+			wait("fresh manual control after separate approval", func() bool {
+				return js(`[...document.querySelectorAll("#provider-baidu button")].some(b=>b.textContent==="上传到百度网盘")`) == true
+			})
+			grant := js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();return (await(await fetch("/api/cloud-storage/baidu/status",{headers:{"X-Happy-Session":sessionStamp}})).json()).baiduDirectoryGrant})()`)
+			freshGrant, ok := grant.(string)
+			if !ok || len(freshGrant) != 43 || freshGrant == baiduOriginalManualGrant {
+				t.Fatal("fresh grant did not replace prior grant")
+			}
+			call("Page.reload", map[string]any{})
+			wait("cold browser exposes a fresh manual write control", func() bool {
+				return js(`[...document.querySelectorAll("#provider-baidu button")].some(b=>b.textContent==="上传到百度网盘")`) == true
+			})
+			before = calls.Load()
+			stale := js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();const h={"X-Happy-Session":sessionStamp,"Content-Type":"application/json"};const body=JSON.stringify({grant:` + strconv.Quote(baiduOriginalManualGrant) + `,name:"unknown.txt",sha256:` + strconv.Quote(fmt.Sprintf("%x", sha256.Sum256([]byte(uploadBytes)))) + `,size:` + strconv.Itoa(len(uploadBytes)) + `});return (await fetch("/api/cloud-storage/baidu/verify-file",{method:"POST",headers:h,body})).status})()`)
+			if stale != float64(412) || calls.Load() != before {
+				t.Fatal("original grant reused after reopening or reached provider", stale)
+			}
+			coldClick("上传到百度网盘")
+			js(`(()=>{const i=document.querySelector(` + strconv.Quote(coldZone+` input[type=file]`) + `);const dt=new DataTransfer();dt.items.add(new File(["w".repeat(` + strconv.Itoa(uploadPartSize) + `),` + strconv.Quote(uploadBytes[uploadPartSize:]) + `],"unknown.txt"));i.files=dt.files})()`)
+			coldClick("预览上传")
+			wait("fresh write requires explicit review", func() bool {
+				return js(`!!document.querySelector("#provider-baidu [data-action=baidu-upload-confirm]")`) == true
+			})
+			if calls.Load() != before {
+				t.Fatal("cold preview contacted provider")
+			}
+			coldClick("确认上传到此目录")
+			wait("manual cold journal fence keeps prior exact name reserved", func() bool {
+				return js(`document.querySelector("#provider-baidu .regional-import")?.textContent.includes("该文件名有此前的上传记录")&&!document.querySelector("#provider-baidu [data-action=baidu-upload-confirm]")`) == true
+			})
+			if calls.Load() != before || baiduWrites.Load() != 11 {
+				t.Fatal("manual cold duplicate reached provider or replayed mutation", calls.Load()-before, baiduWrites.Load())
+			}
+			t.Log("Baidu manual upload: cold archive and owner login restored neither old approval nor grant; fresh explicit authorization could not give the old grant read authority or replay the retained uncertain filename; no provider request on either denial")
+		}
+
 		if officialAlipan {
 			cold := js(`(async()=>{
 	await fetch("/api/auth/mode");
