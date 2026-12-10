@@ -5,10 +5,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"happy.local/happy/internal/server"
@@ -56,6 +59,37 @@ func TestManagedFRPRelayAcceptsOnlyLocalPrivateBinding(t *testing.T) {
 	defer other.Close()
 	if v := other.View(); v.State != "stopped" || v.RelayIP != p.RelayIP || v.RelayPort != p.RelayPort {
 		t.Fatal("relay profile failed stopped recovery")
+	}
+}
+
+func TestManagedFRPRelayRestrictedAddressDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		addrs    []net.Addr
+		err      error
+		exact    bool
+		checked  bool
+		expected []string
+	}{
+		{name: "denied netlink, confirmed loopback", err: fmt.Errorf("netlink: %w", syscall.EPERM), exact: true, checked: true, expected: []string{"127.0.0.1"}},
+		{name: "denied netlink, no loopback", err: syscall.EACCES, checked: true},
+		{name: "unrelated discovery failure", err: errors.New("malformed result"), exact: true},
+		{name: "successful empty discovery stays empty", exact: true},
+		{name: "ordinary discovery stays authoritative", exact: true, addrs: []net.Addr{
+			&net.IPNet{IP: net.ParseIP("192.168.1.2"), Mask: net.CIDRMask(24, 32)},
+			&net.IPNet{IP: net.ParseIP("198.51.100.2"), Mask: net.CIDRMask(24, 32)},
+		}, expected: []string{"192.168.1.2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checked := false
+			got := discoverManagedFRPRelayAddresses(
+				func() ([]net.Addr, error) { return tc.addrs, tc.err },
+				func() bool { checked = true; return tc.exact },
+			)
+			if !slices.Equal(got, tc.expected) || checked != tc.checked {
+				t.Fatalf("discovered=%v checkedLoopback=%v", got, checked)
+			}
+		})
 	}
 }
 

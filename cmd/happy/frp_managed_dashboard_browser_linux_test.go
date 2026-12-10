@@ -30,9 +30,9 @@ import (
 )
 
 // Use the actual managed supervisors and owner HTTPS API with embedded assets;
-// stock relays bind only owned loopback through the standalone native runner;
-// managed relay discovery, package installation and container runtime are separate.
-func testManagedFRPDashboardOwnerBrowser(t *testing.T, frps, frpc string, digest func(string) string, relay, connector, visitor, passive server.FRPVisitorProfile, available *atomic.Bool, requests *atomic.Int64) {
+// Each stock relay binds only owned loopback. One scenario keeps standalone
+// relays for an injected upstream failure; the other configures primary via Happy.
+func testManagedFRPDashboardOwnerBrowser(t *testing.T, frps, frpc string, digest func(string) string, relay, connector, visitor, passive server.FRPVisitorProfile, available *atomic.Bool, requests *atomic.Int64, managePrimary bool) {
 	t.Helper()
 	chromium, node, driver := os.Getenv("HAPPY_FRP_MANAGED_BROWSER"), os.Getenv("HAPPY_FRP_BROWSER_NODE"), os.Getenv("HAPPY_FRP_BROWSER_DRIVER")
 	if node == "" || driver == "" {
@@ -124,6 +124,9 @@ func testManagedFRPDashboardOwnerBrowser(t *testing.T, frps, frpc string, digest
 	secondaryRelay := relay
 	secondaryRelay.RelayPort = passive.RelayPort
 	for i, profile := range []server.FRPVisitorProfile{relay, secondaryRelay} {
+		if i == 0 && managePrimary {
+			continue
+		}
 		dir := filepath.Join(root, "external-relay-"+strconv.Itoa(i))
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
@@ -158,23 +161,32 @@ func testManagedFRPDashboardOwnerBrowser(t *testing.T, frps, frpc string, digest
 			t.Fatalf("native fixture %s: %v", action, e)
 		}
 	}
-	for _, row := range []struct {
+	type configuredClient struct {
 		manager server.FRPVisitorManager
 		profile server.FRPVisitorProfile
-	}{
-		{clients.slot(2), connector}, {clients.slot(3), secondaryConnector}, {clients.slot(0), visitor}, {clients.slot(1), passive},
-	} {
-		apply(row.manager, "save", row.profile)
 	}
-	for _, row := range []server.FRPVisitorManager{clients.slot(2), clients.slot(3), clients.slot(0), clients.slot(1)} {
-		apply(row, "start", server.FRPVisitorProfile{})
+	rows := []configuredClient{
+		{clients.slot(3), secondaryConnector}, {clients.slot(1), passive},
+	}
+	if !managePrimary {
+		rows = append(rows, configuredClient{clients.slot(2), connector}, configuredClient{clients.slot(0), visitor})
+	}
+	for _, row := range rows {
+		apply(row.manager, "save", row.profile)
+		apply(row.manager, "start", server.FRPVisitorProfile{})
 	}
 
 	// Browser can move the synthetic upstream to unavailable, but only the
 	// normal reviewed Happy controls can stop and restart visitor A.
 	control := httptest.NewServer(newFRPOwnedFixtureControl(available))
 	defer control.Close()
-	input, err := json.Marshal(map[string]string{"origin": origin, "fixture": control.URL, "pin": base64.StdEncoding.EncodeToString(pin[:]), "browser": chromium, "driver": driver, "password": password})
+	options := map[string]any{"origin": origin, "fixture": control.URL, "pin": base64.StdEncoding.EncodeToString(pin[:]), "browser": chromium, "driver": driver, "password": password}
+	wantRelay := "unconfigured"
+	if managePrimary {
+		options["configure"] = map[string]server.FRPVisitorProfile{"relay": relay, "connector": connector, "visitor": visitor}
+		wantRelay = "running"
+	}
+	input, err := json.Marshal(options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +201,7 @@ func testManagedFRPDashboardOwnerBrowser(t *testing.T, frps, frpc string, digest
 		t.Fatalf("native dashboard browser fixture: %v\n%s", err, output)
 	}
 	t.Log(string(output))
-	if requests.Load() == 0 || clients.slot(0).View().State != "running" || clients.slot(1).View().State != "running" || clients.slot(2).View().State != "running" || clients.slot(3).View().State != "running" || a.View().State != "unconfigured" || b.View().State != "unconfigured" {
+	if requests.Load() == 0 || clients.slot(0).View().State != "running" || clients.slot(1).View().State != "running" || clients.slot(2).View().State != "running" || clients.slot(3).View().State != "running" || a.View().State != wantRelay || b.View().State != "unconfigured" {
 		t.Fatal("dashboard observations did not match actual supervisor state")
 	}
 }

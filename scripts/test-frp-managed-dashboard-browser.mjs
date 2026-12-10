@@ -68,6 +68,81 @@ try {
       [role, state, readiness],
       { timeout: 12000 },
     );
+  async function configurePrimary() {
+    for (const role of ["relay", "connector", "visitor"])
+      await waitRow(role, "unconfigured");
+    await waitRow("visitor-secondary", "running", "listener-bound");
+    for (const role of ["relay", "connector", "visitor"]) {
+      const prefix = role === "visitor" ? "frp-managed" : "frp-" + role;
+      const control = (suffix) => page.locator("#" + prefix + "-" + suffix);
+      await row(role).locator("a").click();
+      assert.equal(
+        await page.evaluate(() => document.activeElement.id),
+        prefix + "-title",
+      );
+      const profile = options.configure[role];
+      const fields = {
+        relay: profile.relayIP,
+        "relay-port": profile.relayPort,
+        ca: profile.ca,
+        cert: profile.certificate,
+        key: profile.privateKey,
+        token: profile.token,
+        secret: profile.visitorSecret,
+      };
+      if (role !== "relay")
+        fields["local-port"] =
+          role === "visitor" ? profile.visitorPort : profile.targetPort;
+      if (role === "visitor") fields["probe-sha256"] = profile.probeSHA256;
+      const before = mutations.length;
+      for (const [name, value] of Object.entries(fields))
+        await control(name).fill(String(value));
+      assert.equal(await control("save").isDisabled(), true);
+      assert.equal(mutations.length, before);
+      await control("review").check();
+      const invalid = await control("save").evaluate((button) =>
+        Array.from(button.form.querySelectorAll(":invalid"), (field) => field.id),
+      );
+      assert.deepEqual(invalid, [], role + " form invalid");
+      const savedResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/frp-peer/" + role &&
+          response.request().method() === "POST",
+      );
+      await control("save").click();
+      const save = await savedResponse;
+      const result = await save.json();
+      assert.equal(save.status(), 200, role + " save: " + (result.code ?? "unknown"));
+      assert.equal(result.state, "stopped", role + " save state");
+      await waitRow(role, "stopped");
+      assert.equal(await control("key").count(), 0);
+      assert.equal(mutations.length, before + 1);
+      await control("start").click();
+      assert.equal(mutations.length, before + 1);
+      await control("confirm").click();
+      await waitRow(role, "running", role === "visitor" ? "probe-match" : null);
+      assert.deepEqual(
+        mutations.slice(before),
+        ["save", "start"].map((action) => ({
+          path: "/api/frp-peer/" + role,
+          action,
+          confirm: true,
+        })),
+      );
+      await waitRow("visitor-secondary", "running", "listener-bound");
+    }
+    assert.equal(mutations.length, 6);
+    console.log(
+      "PASS actual owner Chromium: reviewed exact save/start of managed primary relay, connector and visitor; primary target matches and secondary visitor stays bound",
+    );
+  }
+  if (options.configure) await configurePrimary();
+  else await verifyRecoverableTarget(page, row, waitRow, mutations);
+} finally {
+  await browser.close();
+}
+
+async function verifyRecoverableTarget(page, row, waitRow, mutations) {
   for (const [role, state, ready = null] of [
     ["relay", "unconfigured"],
     ["connector", "running"],
@@ -132,6 +207,4 @@ try {
   console.log(
     "PASS actual owner Chromium: six native role statuses and four managed roles running; isolated probe failure; reviewed visitor A stop and fresh restart preserve passive visitor B",
   );
-} finally {
-  await browser.close();
 }

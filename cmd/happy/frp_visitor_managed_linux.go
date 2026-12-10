@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"happy.local/happy/internal/server"
 )
 
@@ -119,11 +121,39 @@ func openManagedFRPRelay(ctx context.Context, data, binary, digest string, manag
 }
 
 func managedFRPRelayAddresses() []string {
-	addrs, e := net.InterfaceAddrs()
-	if e != nil {
-		return nil
+	return discoverManagedFRPRelayAddresses(net.InterfaceAddrs, managedFRPPrimaryLoopback)
+}
+
+func discoverManagedFRPRelayAddresses(list func() ([]net.Addr, error), exactLoopback func() bool) []string {
+	addrs, err := list()
+	if err == nil {
+		return privateFRPRelayAddresses(addrs)
 	}
-	return privateFRPRelayAddresses(addrs)
+	// A confined Linux process may be denied route netlink even though it
+	// can bind to its own loopback. Never infer any LAN or wildcard address.
+	if (errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES)) && exactLoopback() {
+		return []string{"127.0.0.1"}
+	}
+	return nil
+}
+
+func managedFRPPrimaryLoopback() bool {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	flags, err := unix.NewIfreq("lo")
+	if err != nil || unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, flags) != nil ||
+		flags.Uint16()&(unix.IFF_UP|unix.IFF_LOOPBACK) != unix.IFF_UP|unix.IFF_LOOPBACK {
+		return false
+	}
+	addr, err := unix.NewIfreq("lo")
+	if err != nil || unix.IoctlIfreq(fd, unix.SIOCGIFADDR, addr) != nil {
+		return false
+	}
+	ip, err := addr.Inet4Addr()
+	return err == nil && net.IP(ip).Equal(net.IPv4(127, 0, 0, 1))
 }
 
 func privateFRPRelayAddresses(addrs []net.Addr) []string {

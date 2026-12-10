@@ -149,7 +149,10 @@ func TestManagedVisitorProvesOwnedTargetForOnlyTheCurrentRun(t *testing.T) {
 	}
 	if os.Getenv("HAPPY_FRP_MANAGED_BROWSER") != "" {
 		t.Run("owner_browser_dashboard", func(t *testing.T) {
-			testManagedFRPDashboardOwnerBrowser(t, frps, frpc, digest, relayProfile, connectorProfile, visitorProfile, passiveProfile, &available, &requests)
+			testManagedFRPDashboardOwnerBrowser(t, frps, frpc, digest, relayProfile, connectorProfile, visitorProfile, passiveProfile, &available, &requests, false)
+		})
+		t.Run("owner_browser_configures_primary", func(t *testing.T) {
+			testManagedFRPDashboardOwnerBrowser(t, frps, frpc, digest, relayProfile, connectorProfile, visitorProfile, passiveProfile, &available, &requests, true)
 		})
 		return
 	}
