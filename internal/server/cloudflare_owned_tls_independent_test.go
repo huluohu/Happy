@@ -301,6 +301,86 @@ func TestIndependentOwnedTLSCloudflareAuthorityAndReceipt(t *testing.T) {
 				if count.Load() != before || patches.Load() != 1 {
 					t.Fatal("unknown fence allowed additional IO")
 				}
+				_ = hs.Close()
+				g.Close()
+				reopened, err := core.OpenWithOptions(statePath, core.OpenOptions{PasswordPolicy: policy})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer reopened.Close()
+				if err := reopened.ConfigureCloudflareDNS(custody); err != nil {
+					t.Fatal(err)
+				}
+				fresh := httptest.NewUnstartedServer(nil)
+				fresh.Config.Handler = New(reopened, "synthetic-unused-bootstrap", fresh.Listener.Addr().String(), nil)
+				fresh.Start()
+				defer fresh.Close()
+				freshJar, _ := cookiejar.New(nil)
+				browser := cfWire{t: t, client: &http.Client{Jar: freshJar, Timeout: 3 * time.Second}, origin: fresh.URL}
+				defer browser.client.CloseIdleConnections()
+				browser.login()
+				raw := browser.call("GET", "/api/ddns/cloudflare/descriptor", nil, 200)
+				var descriptor struct {
+					RecentUnresolved []struct {
+						ID, Service, RecordName, RecordType, After string
+					} `json:"recentUnresolved"`
+				}
+				if json.Unmarshal(raw, &descriptor) != nil || len(descriptor.RecentUnresolved) != 1 {
+					t.Fatal("original unknown is not discoverable after both sessions restart")
+				}
+				row := descriptor.RecentUnresolved[0]
+				if row.ID != job.ID || row.Service != "home" || row.RecordName != "home.example" || row.RecordType != kind || row.After != after ||
+					strings.Contains(string(raw), token) || strings.Contains(string(raw), job.PlanID) || strings.Contains(string(raw), "provider-key") || count.Load() != before {
+					t.Fatal("discovery changed evidence, exposed replay material, or contacted provider")
+				}
+				raw = browser.call("POST", "/api/ddns/cloudflare/read-current", map[string]any{"jobId": row.ID, "readConsent": true}, 200)
+				var current core.CloudflareDNSReadCurrent
+				if json.Unmarshal(raw, &current) != nil || !current.MatchesTarget || current.HistoricalOutcome != "unknown" || current.JobID != job.ID {
+					t.Fatal("cold observation laundered history")
+				}
+				browser.call("POST", "/api/ddns/cloudflare/preview", map[string]any{"name": "home", "readConsent": true}, 409)
+				if count.Load() != before+1 || patches.Load() != 1 {
+					t.Fatal("cold observation replayed write")
+				}
+				admin, err := reopened.AuthenticateIdentity("tls-owner", "synthetic independent TLS owner passphrase", "new owner setup")
+				if err != nil {
+					t.Fatal(err)
+				}
+				second, err := reopened.PreviewAccountCredential(admin, core.AccountDraft{Operation: "create", Username: "other-owner", DisplayName: "Other owner", Role: "owner", ServiceNames: []string{}}, "synthetic independent TLS owner passphrase", "a second independent test-only secret")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if receipt, err := reopened.ExecuteAccountChange(admin, second.ID, "different-owner-setup"); err != nil || receipt.Status != "succeeded" {
+					t.Fatal("second owner setup", err)
+				}
+				otherJar, _ := cookiejar.New(nil)
+				another := cfWire{t: t, client: &http.Client{Jar: otherJar, Timeout: 3 * time.Second}, origin: fresh.URL}
+				defer another.client.CloseIdleConnections()
+				another.call("GET", "/api/auth/mode", nil, 200)
+				another.call("POST", "/api/login", map[string]any{"username": "other-owner", "password": "a second independent test-only secret"}, 200)
+				raw = another.call("GET", "/api/ddns/cloudflare/descriptor", nil, 200)
+				if strings.Contains(string(raw), row.ID) {
+					t.Fatal("different owner saw the original unresolved attempt")
+				}
+				another.call("POST", "/api/ddns/cloudflare/read-current", map[string]any{"jobId": row.ID, "readConsent": true}, 400)
+				if count.Load() != before+1 || patches.Load() != 1 {
+					t.Fatal("different owner crossed provider boundary")
+				}
+				spec["enabled"] = false
+				raw = browser.call("POST", "/api/preview", spec, 200)
+				var disable core.Plan
+				if json.Unmarshal(raw, &disable) != nil || disable.ID == "" {
+					t.Fatal("cannot review disabling saved policy")
+				}
+				browser.call("POST", "/api/execute", map[string]any{"planId": disable.ID, "key": "disable-policy", "confirm": true}, 200)
+				raw = browser.call("GET", "/api/ddns/cloudflare/descriptor", nil, 200)
+				if strings.Contains(string(raw), row.ID) {
+					t.Fatal("disabled policy exposed unresolved participant")
+				}
+				browser.call("POST", "/api/ddns/cloudflare/read-current", map[string]any{"jobId": row.ID, "readConsent": true}, 400)
+				if count.Load() != before+1 || patches.Load() != 1 {
+					t.Fatal("stale policy read crossed provider boundary")
+				}
 			}
 			if dest := os.Getenv("HAPPY_CF_TLS_PUBLIC_CAPTURE"); dest != "" {
 				b, _ := json.MarshalIndent(w.captures, "", "  ")

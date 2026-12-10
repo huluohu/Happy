@@ -249,11 +249,21 @@ func (g *Gateway) runCloudflareDNS(a *cloudflareDNSController, active *cloudflar
 }
 
 // These DTOs freeze the independent transport contract, not operational readiness.
+type CloudflareDNSUnresolvedView struct {
+	ID         string    `json:"id"`
+	Service    string    `json:"service"`
+	RecordName string    `json:"recordName"`
+	RecordType string    `json:"recordType"`
+	After      string    `json:"after"`
+	At         time.Time `json:"at"`
+}
+
 type CloudflareDNSCapability struct {
-	Available     bool                         `json:"available"`
-	Provider      string                       `json:"provider"`
-	Credentials   []CloudflareDNSCredentialRef `json:"credentials"`
-	MaxConcurrent int                          `json:"maxConcurrent"`
+	Available        bool                          `json:"available"`
+	Provider         string                        `json:"provider"`
+	Credentials      []CloudflareDNSCredentialRef  `json:"credentials"`
+	MaxConcurrent    int                           `json:"maxConcurrent"`
+	RecentUnresolved []CloudflareDNSUnresolvedView `json:"recentUnresolved,omitempty"`
 }
 type CloudflareDNSReadCurrent struct {
 	JobID             string    `json:"jobId"`
@@ -282,8 +292,41 @@ func (g *Gateway) CloudflareDNSDescriptor(p Principal) (CloudflareDNSCapability,
 	if g.cloudflareDNS != nil {
 		out.Credentials = g.cloudflareDNS.credentials.cloudflareDNSCredentialRefs()
 		out.Available = len(out.Credentials) > 0
+		if out.Available && !g.state.WriteBlocked {
+			configured := make(map[string]string)
+			for _, spec := range g.state.Services {
+				if spec.Enabled && spec.CloudflareDNS != nil {
+					configured[spec.Name] = digest(spec)
+				}
+			}
+			for i := len(g.state.Jobs) - 1; i >= 0 && len(out.RecentUnresolved) < 8; i-- {
+				j := g.state.Jobs[i]
+				m := j.CloudflareDNS
+				if j.Actor != p.Actor || j.Status != "unknown" || j.Operation != cloudflareDNSUpdateOperation || m == nil || configured[j.Service] != m.ConfigDigest {
+					continue
+				}
+				for _, credential := range out.Credentials {
+					if credential.Ref == m.CredentialRef && credential.ZoneID == m.ZoneID {
+						out.RecentUnresolved = append(out.RecentUnresolved, CloudflareDNSUnresolvedView{j.ID, j.Service, m.RecordName, m.RecordType, m.After, j.At})
+						break
+					}
+				}
+			}
+		}
 	}
 	return out, nil
+}
+
+func (g *Gateway) cloudflareDNSCurrentPolicyLocked(j Job) bool {
+	if j.CloudflareDNS == nil {
+		return false
+	}
+	for _, spec := range g.state.Services {
+		if spec.Name == j.Service && spec.Enabled && spec.CloudflareDNS != nil {
+			return digest(spec) == j.CloudflareDNS.ConfigDigest
+		}
+	}
+	return false
 }
 func (g *Gateway) ReadCurrentCloudflareDNS(ctx context.Context, p Principal, jobID string, readConsent bool) (CloudflareDNSReadCurrent, error) {
 	bad := func(code string) (CloudflareDNSReadCurrent, error) { return CloudflareDNSReadCurrent{}, fail(code) }
@@ -303,7 +346,7 @@ func (g *Gateway) ReadCurrentCloudflareDNS(ctx context.Context, p Principal, job
 	}
 	var metadata *CloudflareDNSIntent
 	for _, j := range g.state.Jobs {
-		if j.ID == jobID && j.Actor == p.Actor && j.Operation == cloudflareDNSUpdateOperation && j.Status == "unknown" {
+		if j.ID == jobID && j.Actor == p.Actor && j.Operation == cloudflareDNSUpdateOperation && j.Status == "unknown" && g.cloudflareDNSCurrentPolicyLocked(j) {
 			metadata = copyCloudflareDNSIntent(j.CloudflareDNS)
 			break
 		}
@@ -341,7 +384,7 @@ func (g *Gateway) ReadCurrentCloudflareDNS(ctx context.Context, p Principal, job
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(a.reads, active)
-	if call.Err() != nil || readErr != nil || g.closed || g.now().Before(started) || g.cloudflareDNSOwnerLocked(p) != nil {
+	if call.Err() != nil || readErr != nil || g.closed || g.state.WriteBlocked || g.now().Before(started) || g.cloudflareDNSOwnerLocked(p) != nil {
 		return bad("cloudflare_dns_read_failed")
 	}
 	_, nowInc, e := a.credentials.resolveCloudflareDNSCredential(ctx, metadata.CredentialRef, metadata.ZoneID)
@@ -350,7 +393,7 @@ func (g *Gateway) ReadCurrentCloudflareDNS(ctx context.Context, p Principal, job
 	}
 	valid := false
 	for _, j := range g.state.Jobs {
-		if j.ID == jobID && j.Actor == p.Actor && j.Status == "unknown" && j.Operation == cloudflareDNSUpdateOperation {
+		if j.ID == jobID && j.Actor == p.Actor && j.Status == "unknown" && j.Operation == cloudflareDNSUpdateOperation && g.cloudflareDNSCurrentPolicyLocked(j) {
 			valid = true
 			break
 		}

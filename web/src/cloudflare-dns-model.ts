@@ -71,7 +71,7 @@ function decodeACE(label: string): string | undefined {
   if (!output.length || output.every((c) => c < 128)) return;
   return String.fromCodePoint(...output);
 }
-function recordName(value: string): boolean {
+export function cloudflareRecordName(value: string): boolean {
   if (
     !value ||
     value.length > 253 ||
@@ -155,7 +155,7 @@ export function decodeCloudflareDNSSpec(value: unknown): CloudflareDNSSpec {
     !/^[a-z][a-z0-9-]{0,31}$/.test(c.credentialRef as string) ||
     !/^[a-f0-9]{32}$/.test(c.zoneId as string) ||
     !/^[a-f0-9]{32}$/.test(c.recordId as string) ||
-    !recordName(c.recordName as string) ||
+    !cloudflareRecordName(c.recordName as string) ||
     !content(c.recordType as string, c.content as string)
   )
     return bad();

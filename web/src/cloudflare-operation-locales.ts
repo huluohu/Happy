@@ -1,7 +1,7 @@
 import type { Locale } from "./preferences";
 const en = {
   title: "Cloudflare DNS update",
-  load: "Check installed credentials",
+  load: "Check credentials and unresolved operations",
   unavailable: "Provider unavailable. No credentials are collected here.",
   consent: "Allow one Cloudflare GET to inspect this record",
   preview: "Inspect and prepare review",
@@ -10,6 +10,7 @@ const en = {
     "This changes the external DNS record. There is no external compare-and-swap guarantee. Saving configuration does not synchronize DNS.",
   recover: "Read original operation receipt",
   observe: "Allow one GET to observe current DNS",
+  unresolved: "Recent unresolved operations (up to 8)",
   unknown:
     "Outcome unconfirmed. Observing matching DNS does not prove this operation succeeded and does not permit another PATCH.",
   failed: "Request failed or context changed. No automatic retry.",
@@ -26,7 +27,7 @@ export const cloudflareOperationText: Record<Locale, typeof en> = {
   en,
   "zh-Hans": {
     title: "Cloudflare DNS 更新",
-    load: "检查已安装凭据",
+    load: "检查凭据和未确认操作",
     unavailable: "提供方不可用。此处不收集凭据。",
     consent: "允许一次 Cloudflare GET 查询此记录",
     preview: "查询并生成审阅",
@@ -35,6 +36,7 @@ export const cloudflareOperationText: Record<Locale, typeof en> = {
       "此操作更改外部 DNS 记录，不提供外部原子比较交换保证。保存配置不等于同步 DNS。",
     recover: "查询原操作回执",
     observe: "允许一次 GET 观察当前 DNS",
+    unresolved: "最近结果未确认的操作（最多 8 条）",
     unknown: "结果未确认。当前 DNS 相符不证明原操作成功，也不允许再次 PATCH。",
     failed: "请求失败或上下文已改变，不自动重试。",
     noOp: "查询值已与目标相符，不允许 PATCH。",
@@ -48,7 +50,7 @@ export const cloudflareOperationText: Record<Locale, typeof en> = {
   },
   "zh-Hant": {
     title: "Cloudflare DNS 更新",
-    load: "檢查已安裝憑據",
+    load: "檢查憑據和未確認操作",
     unavailable: "提供方不可用。此處不收集憑據。",
     consent: "允許一次 Cloudflare GET 查詢此記錄",
     preview: "查詢並產生審閱",
@@ -57,6 +59,7 @@ export const cloudflareOperationText: Record<Locale, typeof en> = {
       "此操作變更外部 DNS 記錄，不提供外部原子比較交換保證。儲存設定不等於同步 DNS。",
     recover: "查詢原操作回執",
     observe: "允許一次 GET 觀察目前 DNS",
+    unresolved: "最近結果未確認的操作（最多 8 筆）",
     unknown: "結果未確認。目前 DNS 相符不證明原操作成功，亦不允許再次 PATCH。",
     failed: "請求失敗或上下文已改變，不自動重試。",
     noOp: "查詢值已符合目標，不允許 PATCH。",
@@ -70,7 +73,7 @@ export const cloudflareOperationText: Record<Locale, typeof en> = {
   },
   "lzh-Hant": {
     title: "Cloudflare DNS 更新",
-    load: "驗已備憑據",
+    load: "驗憑據及未明之事",
     unavailable: "供應未備，此處不納密鑰。",
     consent: "許一次 Cloudflare GET 察此記錄",
     preview: "查詢而呈審",
@@ -78,6 +81,7 @@ export const cloudflareOperationText: Record<Locale, typeof en> = {
     boundary: "此舉更外部 DNS，無外部原子比換之保。存設定非同步 DNS。",
     recover: "讀原事回執",
     observe: "許一次 GET 察今 DNS",
+    unresolved: "近事未明（至多八條）",
     unknown: "結果未明。今值相符非原事成功之證，亦不得再 PATCH。",
     failed: "請求失敗或情境已易，不自重試。",
     noOp: "今值已合目標，不許 PATCH。",
@@ -91,7 +95,7 @@ export const cloudflareOperationText: Record<Locale, typeof en> = {
   },
   fr: {
     title: "Mise à jour DNS Cloudflare",
-    load: "Vérifier les identifiants installés",
+    load: "Vérifier les identifiants et les opérations non résolues",
     unavailable: "Fournisseur indisponible. Aucun secret n’est demandé ici.",
     consent: "Autoriser un GET Cloudflare pour examiner cet enregistrement",
     preview: "Examiner et préparer la validation",
@@ -100,6 +104,7 @@ export const cloudflareOperationText: Record<Locale, typeof en> = {
       "Cette action modifie le DNS externe, sans garantie de comparaison atomique externe. Enregistrer la configuration ne synchronise pas le DNS.",
     recover: "Lire le reçu de l’opération originale",
     observe: "Autoriser un GET pour observer le DNS actuel",
+    unresolved: "Opérations récentes non résolues (8 au plus)",
     unknown:
       "Résultat non confirmé. Une valeur correspondante ne prouve pas la réussite et n’autorise pas un autre PATCH.",
     failed: "Échec ou contexte modifié. Aucun nouvel essai automatique.",
@@ -114,7 +119,7 @@ export const cloudflareOperationText: Record<Locale, typeof en> = {
   },
   eo: {
     title: "Ĝisdatigo de Cloudflare DNS",
-    load: "Kontroli instalitajn atestilojn",
+    load: "Kontroli atestilojn kaj nekonfirmitajn operaciojn",
     unavailable:
       "Provizanto ne disponeblas. Sekretoj ne estas kolektataj ĉi tie.",
     consent: "Permesi unu Cloudflare GET por kontroli ĉi tiun rikordon",
@@ -124,6 +129,7 @@ export const cloudflareOperationText: Record<Locale, typeof en> = {
       "Tio ŝanĝas eksteran DNS-rikordon sen ekstera atoma kompar-interŝanĝa garantio. Konservi agordon ne sinkronigas DNS.",
     recover: "Legi la kvitancon de la origina operacio",
     observe: "Permesi unu GET por observi nunan DNS",
+    unresolved: "Lastaj nekonfirmitaj operacioj (ĝis 8)",
     unknown:
       "Rezulto nekonfirmita. Kongrua nuna DNS ne pruvas sukceson kaj ne permesas plian PATCH.",
     failed: "Peto malsukcesis aŭ kunteksto ŝanĝiĝis. Neniu aŭtomata reprovo.",

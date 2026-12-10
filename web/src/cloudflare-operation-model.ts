@@ -1,4 +1,7 @@
-import { decodeCloudflareDNSSpec } from "./cloudflare-dns-model.ts";
+import {
+  cloudflareRecordName,
+  decodeCloudflareDNSSpec,
+} from "./cloudflare-dns-model.ts";
 import { nativeIPv6 } from "./backend-address.ts";
 export const CLOUDFLARE_OPERATION = "ddns.cloudflare_update" as const;
 export interface CloudflareIntent {
@@ -304,21 +307,30 @@ export function decodeCloudflareReview(value: unknown): CloudflareReview {
   });
   return { ...v } as unknown as CloudflareReview;
 }
+export interface CloudflareUnresolvedView {
+  id: string;
+  service: string;
+  recordName: string;
+  recordType: "A" | "AAAA";
+  after: string;
+  at: string;
+}
+
 export interface CloudflareCapability {
   available: boolean;
   provider: "cloudflare-v1";
   credentials: { ref: string; zoneId: string }[];
   maxConcurrent: 2;
+  recentUnresolved?: CloudflareUnresolvedView[];
 }
 export function decodeCloudflareCapability(
   value: unknown,
 ): CloudflareCapability {
-  const v = cloudflareObject(value, [
-    "available",
-    "provider",
-    "credentials",
-    "maxConcurrent",
-  ]);
+  const v = cloudflareObject(
+    value,
+    ["available", "provider", "credentials", "maxConcurrent"],
+    ["recentUnresolved"],
+  );
   if (
     typeof v.available !== "boolean" ||
     v.provider !== "cloudflare-v1" ||
@@ -341,11 +353,46 @@ export function decodeCloudflareCapability(
     seen.add(c.ref);
     return { ref: c.ref, zoneId: c.zoneId };
   });
+  let recentUnresolved: CloudflareUnresolvedView[] | undefined;
+  if (Object.hasOwn(v, "recentUnresolved")) {
+    if (
+      !v.available ||
+      !Array.isArray(v.recentUnresolved) ||
+      v.recentUnresolved.length < 1 ||
+      v.recentUnresolved.length > 8
+    )
+      return bad();
+    const ids = new Set<string>();
+    recentUnresolved = v.recentUnresolved.map((item) => {
+      const r = cloudflareObject(item, [
+        "id",
+        "service",
+        "recordName",
+        "recordType",
+        "after",
+        "at",
+      ]);
+      if (
+        !cloudflareHex(r.id, 48) ||
+        ids.has(r.id) ||
+        !cloudflareServiceName(r.service) ||
+        typeof r.recordName !== "string" ||
+        !cloudflareRecordName(r.recordName) ||
+        (r.recordType !== "A" && r.recordType !== "AAAA") ||
+        !cloudflareProviderIP(r.recordType, r.after) ||
+        cloudflareInstant(r.at, true) === null
+      )
+        return bad();
+      ids.add(r.id);
+      return r as unknown as CloudflareUnresolvedView;
+    });
+  }
   return {
     available: v.available,
     provider: "cloudflare-v1",
     maxConcurrent: 2,
     credentials,
+    ...(recentUnresolved ? { recentUnresolved } : {}),
   };
 }
 export interface CloudflareCurrent {
@@ -358,7 +405,7 @@ export interface CloudflareCurrent {
 }
 export function decodeCloudflareCurrent(
   value: unknown,
-  job: CloudflareJob,
+  job: CloudflareJob | CloudflareUnresolvedView,
 ): CloudflareCurrent {
   const v = cloudflareObject(value, [
     "jobId",
@@ -368,15 +415,17 @@ export function decodeCloudflareCurrent(
     "matchesTarget",
     "historicalOutcome",
   ]);
+  const knownJob = "cloudflareDNS" in job ? job : null;
+  const target = "cloudflareDNS" in job ? job.cloudflareDNS : job;
   if (
-    job.status !== "unknown" ||
+    (knownJob !== null && knownJob.status !== "unknown") ||
     v.jobId !== job.id ||
     v.operationStatus !== "unknown" ||
     v.historicalOutcome !== "unknown" ||
     cloudflareInstant(v.observedAt, true) === null ||
-    !cloudflareProviderIP(job.cloudflareDNS.recordType, v.content) ||
+    !cloudflareProviderIP(target.recordType, v.content) ||
     typeof v.matchesTarget !== "boolean" ||
-    v.matchesTarget !== (v.content === job.cloudflareDNS.after)
+    v.matchesTarget !== (v.content === target.after)
   )
     return bad();
   return { ...v } as unknown as CloudflareCurrent;

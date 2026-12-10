@@ -17,7 +17,10 @@ import {
 } from "./cloudflare-operation-controller";
 import {
   decodeCloudflareCapability,
+  decodeCloudflareCurrent,
   type CloudflareCapability,
+  type CloudflareCurrent,
+  type CloudflareUnresolvedView,
 } from "./cloudflare-operation-model";
 import { decodeCloudflareDNSSpec } from "./cloudflare-dns-model";
 function isCloudflareDNSSpec(value: unknown): boolean {
@@ -60,6 +63,9 @@ const revision = ref(0),
   loading = ref(false),
   loadError = ref(false);
 const capability = shallowRef<CloudflareCapability | null>(null);
+const historyBusy = ref(false);
+const historyError = ref(false);
+const historyObservation = shallowRef<CloudflareCurrent | null>(null);
 const controller = new CloudflareController(
   props.current,
   () => props.active && props.liveActive() && !props.blocked,
@@ -72,7 +78,7 @@ const controller = new CloudflareController(
         owner,
         flow: controller.flow ? copyCloudflareFlow(controller.flow) : null,
       });
-    emit("pending", controller.pending || loading.value);
+    emit("pending", controller.pending || loading.value || historyBusy.value);
   },
   Date.now,
   props.cancelReview,
@@ -129,12 +135,15 @@ async function load() {
     !props.active ||
     props.blocked ||
     loading.value ||
+    historyBusy.value ||
     controller.pending
   )
     return;
   const e = generation;
   loading.value = true;
   loadError.value = false;
+  historyObservation.value = null;
+  historyError.value = false;
   emit("pending", true);
   try {
     const v = await props.request("descriptor", undefined, c);
@@ -152,12 +161,54 @@ async function load() {
     emit("pending", controller.pending);
   }
 }
+async function observeHistory(row: CloudflareUnresolvedView) {
+  const c = props.current();
+  if (
+    !c ||
+    !props.active ||
+    !props.liveActive() ||
+    props.blocked ||
+    historyBusy.value ||
+    loading.value ||
+    controller.pending ||
+    controller.review ||
+    controller.flow ||
+    !capability.value?.recentUnresolved?.includes(row)
+  )
+    return;
+  const e = generation;
+  const current = () =>
+    e === generation &&
+    props.active &&
+    props.liveActive() &&
+    !props.blocked &&
+    JSON.stringify(c) === JSON.stringify(props.current());
+  historyBusy.value = true;
+  historyObservation.value = null;
+  historyError.value = false;
+  emit("pending", true);
+  try {
+    const result = await props.request(
+      "read-current",
+      { jobId: row.id, readConsent: true },
+      c,
+    );
+    if (current())
+      historyObservation.value = decodeCloudflareCurrent(result, row);
+  } catch {
+    if (current()) historyError.value = true;
+  } finally {
+    historyBusy.value = false;
+    emit("pending", controller.pending || loading.value);
+  }
+}
 async function prepare(event?: Event) {
   event?.preventDefault();
   if (
     (Object.keys(props.recovery ?? {}).length >= 64 &&
       !props.recovery?.[props.context?.owner ?? ""]) ||
     composing.value ||
+    historyBusy.value ||
     (event as Event & { isComposing?: boolean })?.isComposing ||
     !available.value ||
     !selected.value ||
@@ -223,6 +274,8 @@ watch(
       : null;
     revision.value++;
     capability.value = null;
+    historyObservation.value = null;
+    historyError.value = false;
     name.value = "";
     consent.value = false;
   },
@@ -243,12 +296,48 @@ onBeforeUnmount(() => {
     <p>{{ text.boundary }}</p>
     <button
       id="cf-operation-load"
-      :disabled="loading || model.pending || blocked || !context"
+      :disabled="loading || historyBusy || model.pending || blocked || !context"
       @click="load"
     >
       {{ text.load }}
     </button>
     <p v-if="capability && !capability.available">{{ text.unavailable }}</p>
+    <section v-if="capability?.recentUnresolved?.length && !model.flow">
+      <h3>{{ text.unresolved }}</h3>
+      <p>{{ text.unknown }}</p>
+      <p v-if="historyError" role="alert">{{ text.failed }}</p>
+      <ul>
+        <li v-for="row in capability.recentUnresolved" :key="row.id">
+          <p>
+            {{ row.service }} · {{ row.recordName }} · {{ row.recordType }} ·
+            {{ row.at }}
+          </p>
+          <button
+            :id="'cf-operation-history-observe-' + row.id"
+            type="button"
+            :disabled="
+              loading ||
+              historyBusy ||
+              model.pending ||
+              !!model.review ||
+              blocked ||
+              !context
+            "
+            @click="observeHistory(row)"
+          >
+            {{ text.observe }}
+          </button>
+          <p
+            v-if="historyObservation?.jobId === row.id"
+            :id="'cf-operation-history-result-' + row.id"
+            role="status"
+          >
+            {{ text.observed }}: {{ historyObservation.content }} ·
+            {{ historyObservation.observedAt }} · {{ labels.unknown }}
+          </p>
+        </li>
+      </ul>
+    </section>
     <p v-if="!choices.length" id="cf-operation-empty">{{ labels.empty }}</p>
     <p v-if="!context">{{ labels.permission }}</p>
     <form
@@ -284,6 +373,7 @@ onBeforeUnmount(() => {
           retentionFull ||
           !available ||
           !consent ||
+          historyBusy ||
           model.pending ||
           !!model.flow ||
           blocked ||

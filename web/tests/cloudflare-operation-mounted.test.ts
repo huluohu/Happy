@@ -256,3 +256,77 @@ test("empty provider form explains enabled config requirement and owns validatio
   assert.ok(h.id("cf-operation-empty"));
   assert.equal(h.id("cf-operation-preview").parent!.props.novalidate, "");
 });
+
+test("fresh panel discovers original unknown only after load and checks without replay", async (t) => {
+  const context = {
+    session: "a".repeat(64),
+    owner: "b".repeat(64),
+    identityVersion: fixture.review.identityVersion,
+    configVersion: fixture.review.version,
+  };
+  const id = "a".repeat(48);
+  const calls: [string, unknown][] = [];
+  const h = harness(async () => {});
+  const m = h.mount("CloudflareOperation.vue", {
+    active: true,
+    locale: "en",
+    services: fixture.state.services,
+    context,
+    current: () => context,
+    liveActive: () => true,
+    blocked: false,
+    request: async (action: string, body: unknown) => {
+      calls.push([action, body]);
+      if (action === "descriptor")
+        return {
+          available: true,
+          provider: "cloudflare-v1",
+          maxConcurrent: 2,
+          credentials: [
+            {
+              ref: fixture.review.credentialRef,
+              zoneId: fixture.review.zoneId,
+            },
+          ],
+          recentUnresolved: [
+            {
+              id,
+              service: fixture.review.service,
+              recordName: fixture.review.recordName,
+              recordType: fixture.review.recordType,
+              after: fixture.review.after,
+              at: fixture.review.observedAt,
+            },
+          ],
+        };
+      if (action === "read-current")
+        return {
+          jobId: id,
+          operationStatus: "unknown",
+          historicalOutcome: "unknown",
+          observedAt: fixture.review.observedAt,
+          content: fixture.review.after,
+          matchesTarget: true,
+        };
+      throw Error(action);
+    },
+    cancelReview: async () => {},
+  });
+  t.after(() => m.app.unmount());
+  await flush();
+  assert.equal(calls.length, 0);
+  await click(h.id("cf-operation-load"));
+  assert.deepEqual(calls, [["descriptor", undefined]]);
+  await click(h.id("cf-operation-history-observe-" + id));
+  assert.deepEqual(
+    calls.map(([action]) => action),
+    ["descriptor", "read-current"],
+  );
+  assert.equal(
+    JSON.stringify(calls[1][1]),
+    JSON.stringify({ jobId: id, readConsent: true }),
+  );
+  const outcome = h.id("cf-operation-history-result-" + id);
+  assert.match(outcome?.text ?? "", /historical.*unconfirmed/i);
+  assert.ok(h.nodes().every((n) => n.props.id !== "cf-operation-recover"));
+});
