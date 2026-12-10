@@ -188,9 +188,9 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			problem(w, 400, "invalid_input")
 			return
 		}
-		if provider == reference115PairSchedule || provider == alipanPairSchedule {
-			// Serialize against replacement/forget so admission cannot use a stale
-			// saved choice or pass as an unsaved start during a save.
+		if provider == baiduPairSchedule || provider == reference115PairSchedule || provider == alipanPairSchedule {
+			// Serialize admission against replacement/forget so a stale saved
+			// choice cannot start while another request changes the preset.
 			s.storagePairPresetMu.Lock()
 			defer s.storagePairPresetMu.Unlock()
 		}

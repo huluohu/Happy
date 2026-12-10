@@ -24,9 +24,25 @@ func (s *Server) regionalStoragePreset(w http.ResponseWriter, r *http.Request, p
 		if kind == core.PairPresetAlipan {
 			failure = "alipan_preset_unavailable"
 		}
-		if operation != "read" {
-			s.storagePairPresetMu.Lock()
-			defer s.storagePairPresetMu.Unlock()
+	}
+	if operation != "read" {
+		s.storagePairPresetMu.Lock()
+		defer s.storagePairPresetMu.Unlock()
+	}
+	if kind == core.PairPresetBaidu && operation == "save" {
+		s.storageScheduleMu.Lock()
+		running := false
+		if job := s.storageSchedule; job != nil && job.provider == baiduPairSchedule {
+			select {
+			case <-job.done:
+			default:
+				running = true
+			}
+		}
+		s.storageScheduleMu.Unlock()
+		if running {
+			problem(w, 409, failure)
+			return
 		}
 	}
 	change := core.BaiduPresetChange{Action: operation}

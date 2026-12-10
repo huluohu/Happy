@@ -73,6 +73,17 @@ func TestBaiduPairPresetBoundAndLocalOnly(t *testing.T) {
 	if x, e := g.BaiduPairPreset(ctx, p, wrong); e == nil || x != nil {
 		t.Fatal("wrong account matched")
 	}
+	for _, edit := range []BaiduPresetChange{
+		{Action: "save", Expected: original.ID, Remote: set.Remote, Binding: wrong.Binding, Folder: set.Folder, Revision: set.Revision, Version: set.Version, Generation: set.Generation},
+		{Action: "save", Expected: original.ID, Remote: "/elsewhere", Binding: set.Binding, Folder: set.Folder, Revision: set.Revision, Version: set.Version, Generation: set.Generation},
+	} {
+		if x, e := g.BaiduPairPreset(ctx, p, edit); e == nil || x != nil {
+			t.Fatal("existing preset was rebound", x, e)
+		}
+		if got := privateTestBytes(t, filepath.Join(root, baiduPairPresetFile)); string(got) != string(wire) {
+			t.Fatal("rejected edit changed persistent preset")
+		}
+	}
 	stale := set
 	stale.Revision++
 	if x, e := g.BaiduPairPreset(ctx, p, stale); e == nil || x != nil {

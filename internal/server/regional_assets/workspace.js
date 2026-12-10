@@ -102,6 +102,12 @@
       const supportsPreset=(provider==="baidu"||ref115||ali)&&pair;
       const requireSavedResume=(ref115||ali)&&pair;
       let preset=null,presetLoaded=false,scheduleActive=false,presetGeneration=0;
+      let baiduScheduleKnown=false,baiduEditing=false;
+      const clearBaiduEdit=()=>{
+        if(!baiduEditing)return;
+        baiduEditing=false;schedulePick++;
+        schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+      };
       async function paintPreset(retries=4) {
         const box=schedulePanel.querySelector("[data-baidu-preset]");
         if (!supportsPreset||!box) return;
@@ -123,7 +129,17 @@
         const p=preset;
         add(box,"p",t("baiduPresetPaused")+" · "+p.local.name+" ↔ "+p.remote).dataset.baiduPresetPaused="";
         if(scheduleEnabled && scheduleConnected && (!requireSavedResume||!scheduleActive) && (!ali||!!scheduleSelection) && p.remote===scheduleFolder) {
-          button(box,t("baiduPresetUse"),()=>chooseScheduleFolder(p.local.id,schedulePanel.querySelector("[data-schedule-target]"),p)).dataset.baiduPresetUse="";
+          button(box,t("baiduPresetUse"),()=>{
+            clearBaiduEdit();
+            return chooseScheduleFolder(p.local.id,schedulePanel.querySelector("[data-schedule-target]"),p);
+          }).dataset.baiduPresetUse="";
+          if(baiduPair&&baiduScheduleKnown&&!scheduleActive){
+            button(box,t("baiduPresetEditLocal"),()=>{
+              if(scheduleActive||scheduleMutation||preset?.id!==p.id)return;
+              baiduEditing=true;
+              return chooseScheduleFolder("root",schedulePanel.querySelector("[data-schedule-target]"),null,p);
+            }).dataset.baiduPresetEdit="";
+          }
         } else if(ali&&scheduleEnabled&&!scheduleActive) {
           add(box,"p",t("alipanPresetFind"));
         }
@@ -211,7 +227,12 @@
           }
           const before=scheduleActive;
           scheduleActive=!!result.active;
-          if(requireSavedResume&&preset&&before!==scheduleActive)await paintPreset();
+          const firstBaiduStatus=baiduPair&&!baiduScheduleKnown;
+          if(baiduPair){
+            baiduScheduleKnown=true;
+            if(scheduleActive)clearBaiduEdit();
+          }
+          if((requireSavedResume||baiduPair)&&preset&&(firstBaiduStatus||before!==scheduleActive))await paintPreset();
           const start=schedulePanel.querySelector("[data-schedule-choose]");
           const stop=schedulePanel.querySelector("[data-schedule-stop]");
           if(start)start.hidden=result.active||!scheduleConnected||(requireSavedResume&&(!presetLoaded||!!preset));
@@ -229,6 +250,7 @@
       function scheduleView(state){
         schedulePanel.replaceChildren();
         preset=null;presetLoaded=false;scheduleActive=false;
+        baiduScheduleKnown=false;baiduEditing=false;
         scheduleConnected=!!state.connected;
         scheduleFolder=state.folder;
         scheduleSelection="";
@@ -254,7 +276,10 @@
         if(ali&&pair)add(schedulePanel,"ul").dataset.alipanTimedPairRows="";
         if(pair&&(provider==="baidu"||ref115))add(schedulePanel,"ul").dataset.regionalTimedPairRows="";
         if(baiduPair)add(schedulePanel,"div").dataset.baiduScheduledRecovery="";
-        const choose=button(schedulePanel,t("baiduScheduleChoose"),()=>chooseScheduleFolder("root",pick));
+        const choose=button(schedulePanel,t("baiduScheduleChoose"),()=>{
+          clearBaiduEdit();
+          return chooseScheduleFolder("root",pick);
+        });
         choose.dataset.scheduleChoose="";choose.hidden=!scheduleConnected||requireSavedResume;
         if(ali&&pair) choose.textContent=t("baiduScheduleChoose")+" · "+scheduleFolder;
         const stop=button(schedulePanel,t(pair?"baiduPairScheduleStop":outbound?"baiduUploadScheduleStop":"baiduScheduleStop"),async()=>{
@@ -265,15 +290,17 @@
         stop.dataset.scheduleStop="";stop.hidden=true;
         queueMicrotask(()=>showScheduledImport().catch(()=>{}));
       }
-      async function chooseScheduleFolder(id,pick,prior=null) {
+      async function chooseScheduleFolder(id,pick,prior=null,edit=null) {
         if(!/^(root|d-[a-f0-9]{32})$/.test(id)||!scheduleConnected||scheduleSelection===null)throw Error();
         const generation=++schedulePick;
+        const currentEdit=()=>generation===schedulePick&&pick.isConnected&&baiduEditing&&scheduleConnected&&
+          !scheduleActive&&preset?.id===edit.id&&edit.remote===scheduleFolder;
         pick.replaceChildren();
         add(pick,"p",t("checking"));
         const response=await fetch("/api/files/folders?parent="+id,{...base,headers:{"X-Happy-Session":stamp}});
         if(!response.ok)throw Error();
         const f=await response.json();
-        if(generation!==schedulePick)return;
+        if(generation!==schedulePick||(edit&&!currentEdit()))return;
         if(f.current?.id!==id||!Array.isArray(f.children)||
            ![f.current.revision,f.version,f.generation].every(Number.isSafeInteger))throw Error();
         if(prior&&(f.current.name!==prior.local.name||f.current.parent!==prior.local.parent||prior.remote!==scheduleFolder)){
@@ -282,10 +309,33 @@
         pick.replaceChildren();
         add(pick,"p",pair?f.current.name+" ↔ "+scheduleFolder:outbound?f.current.name+" → "+scheduleFolder:scheduleFolder+" → "+f.current.name);
         if(!prior){
-          if(id!=="root")button(pick,t("rootCompare"),()=>chooseScheduleFolder("root",pick));
-          for(const child of f.children)button(pick,child.name,()=>chooseScheduleFolder(child.id,pick));
-          if(supportsPreset&&(!ali||!!scheduleSelection))button(pick,t("baiduPresetSave"),async()=>{
-            if(generation!==schedulePick||!scheduleConnected)return;
+          if(id!=="root")button(pick,t("rootCompare"),()=>chooseScheduleFolder("root",pick,null,edit));
+          for(const child of f.children)button(pick,child.name,()=>chooseScheduleFolder(child.id,pick,null,edit));
+          if(edit){
+            const denial=add(pick,"p");denial.dataset.baiduPresetEditDenied="";denial.setAttribute("role","status");
+            button(pick,t("baiduPresetApplyEdit"),async()=>{
+              if(!currentEdit()||scheduleMutation)return;
+              denial.textContent="";
+              scheduleMutation=true;
+              try{
+                const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
+                await req(provider,"pair-preset/save",{id:edit.id,local});
+                if(!currentEdit())return;
+                clearBaiduEdit();
+                report(t("baiduPresetSaved"));
+                await paintPreset();
+              }catch{
+                if(currentEdit())denial.textContent=t("baiduPresetDenied");
+              }finally{
+                scheduleMutation=false;
+                await showScheduledImport();
+              }
+            }).dataset.baiduPresetApplyEdit="";
+            button(pick,t("cancelFill"),()=>clearBaiduEdit());
+            return;
+          }
+          if(supportsPreset&&!(baiduPair&&preset)&&(!ali||!!scheduleSelection))button(pick,t("baiduPresetSave"),async()=>{
+            if(generation!==schedulePick||!scheduleConnected||baiduPair&&preset)return;
             const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
             await req(provider,"pair-preset/save",{id:preset?.id||"",local,...(ali?{remoteFolder:scheduleSelection}:{})});
             report(t("baiduPresetSaved"));

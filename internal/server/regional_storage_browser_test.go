@@ -2453,6 +2453,21 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			}
 			start(folder)
 			check("complete", 1, 0, 2)
+
+			if baiduPreset {
+				wait("active job has no saved local folder edit control", func() bool {
+					return js(`!document.querySelector("#provider-baidu [data-baidu-preset-edit]")`) == true
+				})
+				activeEdit := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json(),headers={"X-Happy-Session":session.stamp,"Content-Type":"application/json"};
+					const url="/api/cloud-storage/baidu/pair-preset", before=await(await fetch(url,{headers})).json(), f=await(await fetch("/api/files/folders?parent="+before.preset.local.id,{headers})).json();
+					const local={parent:f.current.id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
+					const r=await fetch(url+"/save",{headers,method:"POST",body:JSON.stringify({id:before.preset.id,local})}), after=await(await fetch(url,{headers})).json();
+					return r.status+":"+(before.preset.id===after.preset.id);
+				})()`)
+				if activeEdit != "409:true" {
+					t.Fatal("running exact pair did not fence direct saved-folder changes", activeEdit)
+				}
+			}
 			if baiduFillWrites.Load() != 0 {
 				t.Fatal("first pair round made remote writes")
 			}
@@ -5478,6 +5493,76 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				wait("preset ready to use after new consent", func() bool { return js(`!!document.querySelector("[data-baidu-preset-use]")`) == true })
 				const zone = `#provider-baidu [data-schedule-direction=pair]`
+				// Editing the saved local folder must never arm either direction
+				// or silently bind the preset to a different Netdisk account.
+				presetRead := func() string {
+					t.Helper()
+					got, _ := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const r=await fetch("/api/cloud-storage/baidu/pair-preset",{headers:{"X-Happy-Session":session.stamp}});const {preset}=await r.json();return preset?.id+":"+preset?.local.name+":"+preset?.remote})()`).(string)
+					return got
+				}
+				savedBefore := presetRead()
+				grantSnapshot := func() string {
+					t.Helper()
+					value, _ := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const st=await(await fetch("/api/cloud-storage/baidu/status",{headers:{"X-Happy-Session":session.stamp}})).json();return st.connected&&st.folder==="/approved"&&/^[A-Za-z0-9_-]{43}$/.test(st.baiduDirectoryGrant)?st.baiduDirectoryGrant:""})()`).(string)
+					return value
+				}
+				grantBefore := grantSnapshot()
+				if grantBefore == "" {
+					t.Fatal("current directory grant not established")
+				}
+				editBefore := calls.Load()
+				editWrites := baiduFillWrites.Load()
+				editChoose := func(name string) {
+					t.Helper()
+					click("更改已保存配对的本地目录")
+					click(name)
+					wait("editing is separated from starting sync", func() bool {
+						return js(`(()=>{const edit=document.querySelector(`+strconv.Quote(zone+" [data-schedule-target]")+`);return !!edit?.querySelector("[data-baidu-preset-apply-edit]")&&!edit.querySelector("[data-schedule-start]")})()`) == true
+					})
+				}
+				editChoose("百度定时双向失败样本")
+				if calls.Load() != editBefore || baiduFillWrites.Load() != editWrites {
+					t.Fatal("looking at alternative local folders accessed Netdisk")
+				}
+				presetWrong.Store(true)
+				click("保存本地目录更改（不启动）")
+				wait("wrong same-path account cannot change the saved pair", func() bool {
+					return js(`document.querySelector("[data-baidu-preset-edit-denied]")?.textContent.includes("核对网盘账号和原目录")`) == true
+				})
+				if presetRead() != savedBefore || calls.Load() != editBefore+1 || baiduFillWrites.Load() != editWrites {
+					t.Fatal("editing a same-path preset under the wrong account was not a no-transfer refusal")
+				}
+				presetWrong.Store(false)
+				click("保存本地目录更改（不启动）")
+				wait("new local folder saved without arming", func() bool {
+					return js(`(()=>{const panel=document.querySelector(`+strconv.Quote(zone)+`);return panel?.querySelector("[data-baidu-preset-paused]")?.textContent.includes("百度定时双向失败样本 ↔ /approved")&&panel?.querySelector("[data-schedule-receipt]")?.dataset.state==="idle"&&panel?.querySelector("[data-schedule-stop]")?.hidden===true})()`) == true
+				})
+				changedPair := presetRead()
+				if changedPair == savedBefore || !strings.HasSuffix(changedPair, ":百度定时双向失败样本:/approved") || calls.Load() != editBefore+2 || baiduFillWrites.Load() != editWrites {
+					t.Fatal("saved local folder edit changed remote scope or dispatched transfers", changedPair)
+				}
+				oldStart := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json(),headers={"X-Happy-Session":session.stamp,"Content-Type":"application/json"};
+					const url="/api/cloud-storage/baidu/pair-schedule", f=await(await fetch("/api/files/folders?parent="+` + strconv.Quote(baiduPairTarget) + `,{headers})).json();
+					const localSource={parent:f.current.id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
+					const r=await fetch(url+"/start",{headers,method:"POST",body:JSON.stringify({presetId:` + strconv.Quote(strings.SplitN(savedBefore, ":", 2)[0]) + `,confirm:true,remoteFolder:"/approved",localSource})});
+					const job=await(await fetch(url+"/status",{headers})).json();return r.status+":"+job.state;
+				})()`)
+				if oldStart != "409:idle" || calls.Load() != editBefore+3 || baiduFillWrites.Load() != editWrites {
+					t.Fatal("the earlier preset could still arm a job after the local folder had changed", oldStart)
+				}
+				call("Page.reload", map[string]any{})
+				wait("saved alternate local folder survives page reload without arming", func() bool {
+					return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`);return p?.querySelector("[data-baidu-preset-paused]")?.textContent.includes("百度定时双向失败样本 ↔ /approved")&&p?.querySelector("[data-schedule-receipt]")?.dataset.state==="idle"})()`) == true
+				})
+				editChoose("百度定时双向样本")
+				click("保存本地目录更改（不启动）")
+				wait("original local folder explicitly restored, still paused", func() bool {
+					return js(`document.querySelector("[data-baidu-preset-paused]")?.textContent.includes("百度定时双向样本 ↔ /approved")`) == true
+				})
+				if grantSnapshot() != grantBefore || calls.Load() != editBefore+4 || baiduFillWrites.Load() != editWrites {
+					t.Fatal("restoring the paused preset changed the grant or started transfers")
+				}
+				t.Log("Baidu saved-pair edit: actual browser switched the paused local folder and restored it under fresh exact account confirmation, rejected a different account with the same remote path, and ran no transfers")
 				added := js(`(async()=>{const parent=` + strconv.Quote(baiduPairTarget) + `;const name=` + strconv.Quote(presetOutFile) + `;const data=` + strconv.Quote(presetOutBytes) + `;const {session}=await(await fetch("/api/account/me")).json();const headers={"X-Happy-Session":session.stamp};const f=await(await fetch("/api/files/folders?parent="+parent,{headers})).json();const token=btoa(JSON.stringify({parent,name,parentRevision:f.current.revision,version:f.version,generation:f.generation})).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");return (await fetch("/api/files/folders/upload",{method:"POST",headers:{...headers,"Content-Type":"application/octet-stream","X-Happy-Folder-Upload":token},body:data})).status})()`)
 				if added != float64(201) {
 					t.Fatal("could not save new local file in restored pair", added)

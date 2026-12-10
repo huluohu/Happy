@@ -338,6 +338,13 @@ translations["lzh-Hant"].push(...["目錄已配 · 復啟不行", "用舊配目"
 translations["en"].push(...["Saved folder pair · never starts on reboot", "Use saved pair", "Forget saved pair", "Save this pair without starting", "Pair saved. Sync has not started.", "Saved pair unavailable. Check the drive account and original folders."]);
 translations["fr"].push(...["Dossiers enregistrés · aucun démarrage automatique", "Utiliser la paire enregistrée", "Oublier la paire", "Enregistrer sans démarrer", "Paire enregistrée. Aucune synchronisation démarrée.", "Paire indisponible. Vérifiez le compte et les dossiers d’origine."]);
 translations["eo"].push(...["Konservita paro · ne startas dum restartigo", "Uzi la konservitan paron", "Forgesi la paron", "Konservi sen startigi", "Paro konservita. Sinkronigo ne komenciĝis.", "Paro ne disponebla. Kontrolu la konton kaj la originajn dosierujojn."]);
+keys.push("baiduPresetEditLocal","baiduPresetApplyEdit");
+translations["zh-Hans"].push("更改已保存配对的本地目录","保存本地目录更改（不启动）");
+translations["zh-Hant"].push("更改已儲存配對的本機資料夾","儲存本機資料夾變更（不啟動）");
+translations["lzh-Hant"].push("易舊配之本目","存本目之易（不啟）");
+translations["en"].push("Change the saved pair’s local folder","Save local folder change without starting");
+translations["fr"].push("Changer le dossier local de la paire enregistrée","Enregistrer le changement de dossier sans démarrer");
+translations["eo"].push("Ŝanĝi la lokan dosierujon de la konservita paro","Konservi la ŝanĝon sen startigi");
 keys.push("baiduPresetReadOnly");
 translations["zh-Hans"].push("当前为只读恢复。只显示上次保存的配对，不会启动同步或修改配对。");
 translations["zh-Hant"].push("目前為唯讀復原。只顯示上次儲存的配對，不會啟動同步或修改配對。");

@@ -117,6 +117,13 @@ func (g *Gateway) StoragePairPreset(ctx context.Context, p Principal, kind PairP
 				}
 				return syncBaiduPresetRoot(root)
 			}
+			// Editing a Baidu preset only changes the local side. A different
+			// account or remote directory requires an intentional forget and
+			// a new saved pair, rather than inheriting the existing preset.
+			if kind == PairPresetBaidu && current.View.ID != "" &&
+				(current.View.Remote != change.Remote || current.Binding != change.Binding) {
+				return bad()
+			}
 			if (kind == PairPresetBaidu && (!strings.HasPrefix(change.Remote, "/") || len(change.Remote) > 512)) ||
 				(kind == PairPresetReference115 && !reference115PresetFolder.MatchString(change.Remote)) ||
 				(kind == PairPresetAlipan && (change.Remote == "" || len(change.Remote) > 1024 || strings.ContainsAny(change.Remote, "\r\n\x00"))) || !baiduPresetHash.MatchString(change.Binding) {
