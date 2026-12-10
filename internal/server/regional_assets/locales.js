@@ -199,12 +199,12 @@ translations["en"].push(...["Scheduled two-way fill", "Adds missing direct files
 translations["fr"].push(...["Complément planifié dans les deux sens", "Ajoute les fichiers manquants de ces deux dossiers, sans écraser ni supprimer. Un fichier supprimé d’un côté peut revenir. Contrôle immédiat puis à 5 minutes d’intervalle minimum, pendant 30 minutes au plus. Arrêt après déconnexion, résultat incertain ou redémarrage.", "Démarrer le complément dans les deux sens", "Arrêter le complément planifié", "Arrêté. Vérifiez les deux dossiers ; les écritures vérifiées ne sont pas annulées."]);
 translations["eo"].push(...["Planita dudirekta kompletigo", "Aldonas mankantajn rektajn dosierojn nur al ĉi tiu paro, sen anstataŭigo aŭ forigo. Forigita dosiero povas reveni se ĝi restas aliflanke. Kontrolas nun, poste je intervaloj de almenaŭ 5 minutoj, ĝis 30 minutoj. Haltas ĉe malkonekto, necerta rezulto aŭ restartigo.", "Komenci planitan dudirektan kompletigon", "Haltigi planitan dudirektan kompletigon", "Haltigita. Kontrolu ambaŭ dosierujojn; kontrolitaj skriboj ne estas malfaritaj."]);
 keys.push("baiduSchedule-pair-account-changed");
-translations["zh-Hans"].push("同步已停止：网盘账号与保存配对时不同。请连接原账号，再手动启动。");
-translations["zh-Hant"].push("同步已停止：網盤帳號與儲存配對時不同。請連線原帳號，再手動啟動。");
-translations["lzh-Hant"].push("同步已止：雲帳非昔所配。請連原帳，再手啟之。");
-translations["en"].push("Sync stopped: the current account differs from the saved pair. Reconnect the original account, then start the sync manually.");
-translations["fr"].push("Synchronisation arrêtée : le compte actuel diffère de celui de la paire enregistrée. Reconnectez le compte d’origine, puis redémarrez la synchronisation manuellement.");
-translations["eo"].push("Sinkronigo haltis: la nuna konto malsamas ol tiu de la konservita paro. Rekonektu la originalan konton, poste rekomencu la sinkronigon permane.");
+translations["zh-Hans"].push("上次同步已停止：当时的网盘账号与保存配对时不同。需要继续时，请确认已连接原账号，再手动启动。");
+translations["zh-Hant"].push("上次同步已停止：當時的網盤帳號與儲存配對時不同。若要繼續，請確認已連線原帳號，再手動啟動。");
+translations["lzh-Hant"].push("前次同步已止：其時雲帳非昔所配。若欲續之，請驗已連原帳，再手啟之。");
+translations["en"].push("The last sync stopped because the account in use did not match the saved pair. To continue, confirm the original account is connected, then start the sync manually.");
+translations["fr"].push("La dernière synchronisation s’est arrêtée parce que le compte utilisé ne correspondait pas à la paire enregistrée. Pour continuer, vérifiez que le compte d’origine est connecté, puis redémarrez la synchronisation manuellement.");
+translations["eo"].push("La lasta sinkronigo haltis ĉar la uzata konto ne kongruis kun la konservita paro. Por daŭrigi, konfirmu ke la origina konto estas konektita, poste rekomencu la sinkronigon permane.");
 keys.push("official115Schedule","official115ScheduleScope");
 translations["zh-Hans"].push("定时导入 115 网盘","只从这个目录补到 Happy，不改网盘，不覆盖同名。立即检查，至少间隔 5 分钟，最多 30 分钟。断开或重启即停止。");
 translations["zh-Hant"].push("定時匯入 115 網盤","僅從此資料夾補入 Happy，不改網盤、不覆蓋同名。立即檢查，至少間隔 5 分鐘，最多 30 分鐘。中斷或重啟即停止。");

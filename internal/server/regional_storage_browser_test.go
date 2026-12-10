@@ -5721,8 +5721,51 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					if calls.Load() != beforeDriftCalls+1 || baiduFillWrites.Load() != beforeDriftWrites || string(afterDriftLocal) != string(beforeDriftLocal) {
 						t.Fatal("wrong account did more than one identity lookup, or changed files")
 					}
+					oldGrant, retainedPreset := grantSnapshot(), presetRead()
+					if oldGrant == "" || oldGrant != grantBefore || !strings.HasSuffix(retainedPreset, ":百度新同步目录:/approved") {
+						t.Fatal("native reconnect fixture lost the exact original saved pair/grant")
+					}
+					beforeReconnect, beforeExchange := calls.Load(), directoryExchanges.Load()
+					click("断开连接")
+					wait("disconnect retains paused pair but removes grant and Start", func() bool {
+						return grantSnapshot() == "" && presetRead() == retainedPreset && js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`);return !!p?.querySelector("[data-baidu-preset-paused]")&&!p.querySelector("[data-baidu-preset-use], [data-schedule-start], [data-baidu-scheduled-check]")})()`) == true
+					})
 					presetWrong.Store(false)
+					click("准备目录授权")
+					var again string
+					wait("new owned original-account authorization link", func() bool {
+						again, _ = js(`document.querySelector("#provider-baidu a[target=_blank]")?.href`).(string)
+						return strings.HasPrefix(again, "https://pan.baidu.com/")
+					})
+					u, e := url.Parse(again)
+					if e != nil || u.Host != "pan.baidu.com" || u.Path != "/union/oauth/authorize" {
+						t.Fatal("bad fixture consent URL", e)
+					}
+					call("Page.navigate", map[string]any{"url": strings.Replace(peer.URL, "127.0.0.1", "localhost", 1) + "/owned/baidu-dir?" + u.RawQuery})
+					wait("owned callback approval control", func() bool { return js(`!!document.querySelector("#approve")`) == true })
+					js(`document.querySelector("#approve").click()`)
+					wait("original-account callback reached local relay", func() bool { return js(`document.body.innerText.includes("Authorization was received")`) == true })
+					if calls.Load() != beforeReconnect || directoryExchanges.Load() != beforeExchange {
+						t.Fatal("callback exchanged credentials or contacted provider prior to explicit Finish")
+					}
+					call("Page.navigate", map[string]any{"url": replacement.URL + "/cloud-storage"})
+					click("授权后完成连接")
+					var newGrant string
+					wait("replacement grant shows same paused pair and no live action", func() bool {
+						newGrant = grantSnapshot()
+						return newGrant != "" && newGrant != oldGrant && presetRead() == retainedPreset && js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`),r=p?.querySelector("[data-schedule-receipt]");return r?.dataset.state==="pair-account-changed"&&!!p.querySelector("[data-baidu-preset-use]")&&p.querySelector("[data-schedule-stop]")?.hidden===true&&!p.querySelector("[data-schedule-start], [data-baidu-scheduled-check]")})()`) == true
+					})
+					if calls.Load() != beforeReconnect+1 || directoryExchanges.Load() != beforeExchange+1 || baiduFillWrites.Load() != beforeDriftWrites {
+						t.Fatal("reauthorization did more than one exchange before manual restart")
+					}
+					wait("old mismatch receipt is clearly historical after fresh grant", func() bool {
+						return js(`document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`)?.textContent.includes("上次同步")`) == true
+					})
+					grantBefore = newGrant
 					click("使用已保存配对")
+					if calls.Load() != beforeReconnect+1 || baiduFillWrites.Load() != beforeDriftWrites {
+						t.Fatal("reviewing saved pair triggered provider work before Start")
+					}
 					click("启动定时双向补齐")
 					wait("explicit correct-account recovery is a first-round no-op", func() bool {
 						return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`),r=p?.querySelector("[data-schedule-receipt]");return r?.dataset.state==="complete"&&+r.dataset.rounds>=1&&+r.dataset.uploaded===0&&+r.dataset.imported===0&&p.querySelector("[data-schedule-stop]")?.hidden===false&&!r.textContent.includes("网盘账号与保存配对时不同")})()`) == true
