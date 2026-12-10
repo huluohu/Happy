@@ -70,6 +70,19 @@ func readRecoveredStockSMBPeer(t *testing.T, ctx context.Context, addr, share, u
 	t.Logf("surviving stock SMB3.11 signed peer %s/%s: exact original bytes after reviewed restart", user, share)
 }
 
+func assertRevokedStockSMBPeer(t *testing.T, ctx context.Context, addr, share, user, password, source string) {
+	t.Helper()
+	client, root, _ := stockSMBPeer(t, ctx, addr, share, user, password, source)
+	log, err := client("-c", "get witness.bin revoked.bin").CombinedOutput()
+	if err == nil || ctx.Err() != nil || !bytes.Contains(log, []byte("session setup failed: NT_STATUS_LOGON_FAILURE")) {
+		t.Fatalf("removed SMB account must fail authentication on the restarted listener: %v %s", err, log)
+	}
+	if _, err := os.Stat(filepath.Join(root, "revoked.bin")); !os.IsNotExist(err) {
+		t.Fatal("removed SMB account produced a local output file", err)
+	}
+	t.Log("removed stock SMB account refused at authentication after reviewed restart")
+}
+
 type stockSMBRevocationPeer struct {
 	readAgain   func()
 	checkClosed func()

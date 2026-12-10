@@ -351,6 +351,7 @@ func testNativeManagedSMBShares(t *testing.T, fixture smbNativeFixture) {
 				if recovered {
 					readRecoveredStockSMBPeer(t, ctx, ob, "happy", "smb-reader", fixturePassword, smbFile)
 					readRecoveredStockSMBPeer(t, ctx, ob, "team-files", "team-reader", teamPassword, teamFile)
+					assertRevokedStockSMBPeer(t, ctx, ob, "happy", "main-collaborator", defaultReaderPassword, smbFile)
 					if _, err := os.Stat(defaultReaderFile); !os.IsNotExist(err) {
 						t.Fatal("reviewed restart recreated the removed collaborator credential")
 					}
