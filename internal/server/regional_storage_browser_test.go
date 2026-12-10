@@ -5491,7 +5491,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				presetWrong.Store(true)
 				click("启动定时双向补齐")
 				wait("wrong Baidu account refused", func() bool {
-					return js(`document.querySelector("#feedback")?.textContent.includes("核对网盘账号和原目录")`) == true
+					return js(`[...document.querySelectorAll("#feedback, #provider-baidu [data-baidu-preset-denied]")].some(node=>node.textContent.includes("核对网盘账号和原目录"))`) == true
 				})
 				if calls.Load() != before+1 || baiduFillWrites.Load() != 4 {
 					t.Fatal("same path on wrong account dispatched mutation or listing")
@@ -5501,6 +5501,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				wait("exactly one fresh upload and one fresh import", func() bool {
 					return js(`(()=>{const r=document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`);return r?.dataset.state==="complete"&&+r.dataset.imported===1&&+r.dataset.uploaded===1})()`) == true
 				})
+				if js(`[...document.querySelectorAll("#feedback, #provider-baidu [data-baidu-preset-denied]")].some(node=>node.textContent.includes("核对网盘账号和原目录"))`) != false {
+					t.Fatal("a successful, exact saved-pair retry still shows the previous account denial")
+				}
 				wait("next cold pair round does not repeat mutations", func() bool {
 					return js(`(()=>{const r=document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`);return r?.dataset.state==="complete"&&+r.dataset.rounds>=2&&+r.dataset.imported===0&&+r.dataset.uploaded===0})()`) == true
 				})
@@ -5542,6 +5545,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 						const named=(direction,outcome,name)=>Array.from(rows?.querySelectorAll("li")||[]).some(row=>row.dataset.direction===direction&&row.dataset.outcome===outcome&&row.textContent.startsWith(name+" · "));
 						return r?.dataset.state==="check-remote"&&+r.dataset.rounds===1&&+r.dataset.uploaded===0&&+r.dataset.imported===0&&panel?.querySelector("[data-schedule-stop]")?.hidden===true&&named("upload","unknown",`+strconv.Quote(fillUnknownName)+`)&&named("import","not-started","附录.txt")})()`) == true
 				})
+				if js(`document.querySelector("#feedback")?.textContent.includes("核对网盘账号和原目录")`) != false {
+					t.Fatal("the new recovery status was contradicted by a retired saved-pair denial")
+				}
 				beforeJSON, _ := json.Marshal(uncertainBefore)
 				afterJSON, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairUncertainTarget)))
 				if calls.Load() <= readsBefore || baiduFillWrites.Load() != 7 || string(beforeJSON) != string(afterJSON) {

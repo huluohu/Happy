@@ -269,17 +269,28 @@
             await paintPreset();
           }).dataset.baiduPresetSave="";
         }
+        const denial=baiduPair&&prior?add(pick,"div"):null;
+        const selectedPage=pageGeneration;
+        const current=()=>generation===schedulePick&&selectedPage===pageGeneration&&scheduleConnected&&pick.isConnected;
+        if(denial){
+          denial.dataset.baiduPresetDenied="";
+          denial.setAttribute("role","status");
+        }
         button(pick,t(pair?"baiduPairScheduleStart":outbound?"baiduUploadScheduleStart":"baiduScheduleStart"),async()=>{
-          if(generation!==schedulePick||!scheduleConnected)return;
+          if(generation!==schedulePick||!scheduleConnected||(denial&&!current()))return;
+          if(denial)denial.textContent="";
           scheduleMutation=true;
           try{
             const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
             await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:scheduleSelection||scheduleFolder,localSource:local,...(prior?{presetId:prior.id}:{})}:
               {confirm:true,sourceFolder:scheduleFolder,destination:local});
+            if(denial&&!current())return;
             pick.replaceChildren();schedulePick++;
           }catch(e){
             if(!prior)throw e;
-            report(t("baiduPresetDenied"));
+            if(denial){
+              if(current())denial.textContent=t("baiduPresetDenied");
+            }else report(t("baiduPresetDenied"));
           }finally{scheduleMutation=false;await showScheduledImport()}
         }).dataset.scheduleStart="";
         button(pick,t("cancelFill"),()=>{schedulePick++;pick.replaceChildren()});
