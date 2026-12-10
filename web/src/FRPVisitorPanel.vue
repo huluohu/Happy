@@ -476,31 +476,52 @@ const outcomeCopy: Record<Locale, readonly [string, string, string]> = {
     "Mi kontrolis la aktualan staton",
   ],
 };
-const validationCopy: Record<Locale, readonly [string, string]> = {
+const validationCopy: Record<
+  Locale,
+  readonly [string, string, string, string]
+> = {
   "zh-Hans": [
     "已拒绝：请检查此角色的地址、端口和配置。",
     "已拒绝：请检查此角色的证书和密钥。",
+    "已拒绝：已撤销的凭据不能再用。请提供新的中继令牌和服务密钥。",
+    "已拒绝：无法使用该端口。请检查端口是否被占用，或选择其他端口。",
   ],
   "zh-Hant": [
     "已拒絕：請檢查此角色的地址、連接埠和設定。",
     "已拒絕：請檢查此角色的憑證和金鑰。",
+    "已拒絕：已撤銷的憑據不能再用。請提供新的中繼權杖和服務金鑰。",
+    "已拒絕：無法使用該連接埠。請檢查是否已被占用，或選擇其他連接埠。",
   ],
   "lzh-Hant": [
     "此令不受；請察此位之址、埠及所設。",
     "此令不受；請察此位之憑與鑰。",
+    "此令不受；已罷之符鑰不可復用，請易中繼之符與役鑰。",
+    "此令不受；此埠不可用，請察有無所占，或另擇一埠。",
   ],
   en: [
     "Rejected: check this role’s address, port and configuration.",
     "Rejected: check this role’s certificates and keys.",
+    "Rejected: retired credentials cannot be reused. Use a new relay token and service key.",
+    "Rejected: this port cannot be used. Check whether it is occupied, or choose a different port.",
   ],
   fr: [
     "Refusé : vérifiez l’adresse, le port et la configuration de ce rôle.",
     "Refusé : vérifiez les certificats et les clés de ce rôle.",
+    "Refusé : les identifiants révoqués ne sont pas réutilisables. Utilisez un nouveau jeton de relais et une nouvelle clé de service.",
+    "Refusé : ce port ne peut pas être utilisé. Vérifiez s’il est occupé ou choisissez un autre port.",
   ],
   eo: [
     "Malakceptita: kontrolu la adreson, pordon kaj agordon de ĉi tiu rolo.",
     "Malakceptita: kontrolu la atestilojn kaj ŝlosilojn de ĉi tiu rolo.",
+    "Malakceptita: revokitaj akreditaĵoj ne estas reuzeblaj. Uzu novajn relajsilan ĵetonon kaj servan ŝlosilon.",
+    "Malakceptita: ĉi tiu pordo ne estas uzebla. Kontrolu ĉu ĝi estas okupita, aŭ elektu alian pordon.",
   ],
+};
+const validationIndex: Record<FRPValidationCode, 0 | 1 | 2 | 3> = {
+  frp_visitor_invalid: 0,
+  frp_visitor_credentials_invalid: 1,
+  frp_visitor_retired_key: 2,
+  frp_visitor_port_in_use: 3,
 };
 const role = computed(() => props.role ?? "visitor");
 const isConnector = computed(() => role.value.startsWith("connector"));
@@ -717,7 +738,10 @@ function reset() {
   secondServiceName.value = "";
   resetSecrets();
 }
-async function request(operation: AbortController, command?: object) {
+async function request(
+  operation: AbortController,
+  command?: { action: FRPOperatorAction },
+) {
   const ongoing = ++sequence;
   const started = performance.now();
   const headers = managementHeaders(route.value);
@@ -752,7 +776,8 @@ async function request(operation: AbortController, command?: object) {
     return;
   }
   if (!res.ok) {
-    const rejection = command && (await readFRPValidationRejection(res));
+    const rejection =
+      command && (await readFRPValidationRejection(res, command.action));
     if (operation.signal.aborted || life !== operation || ongoing !== sequence)
       return;
     if (rejection) throw new FRPValidationRejection(rejection);
@@ -1003,11 +1028,7 @@ async function change(action: FRPOperatorAction) {
       :data-code="validationRejected"
       role="alert"
     >
-      {{
-        validationCopy[locale][
-          validationRejected === "frp_visitor_invalid" ? 0 : 1
-        ]
-      }}
+      {{ validationCopy[locale][validationIndex[validationRejected]] }}
     </p>
     <div v-if="outcome" :id="prefix + '-outcome'" :data-action="outcome">
       <p role="alert">

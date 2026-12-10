@@ -693,3 +693,149 @@ test("saved relay bind failure invalidates pending start until the operator repa
     ui.app.unmount();
   }
 });
+
+function exactFRPConflict(code: string) {
+  const body = JSON.stringify({ code });
+  return new Response(body, {
+    status: 409,
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Length": String(body.length),
+    },
+  });
+}
+
+test("dedicated relay replacement distinguishes a retired grant and unavailable listener, then saves only newly approved inputs", async (t) => {
+  for (const tag of ["Document", "ShadowRoot"]) {
+    if (!(tag in globalThis)) {
+      Object.defineProperty(globalThis, tag, {
+        value: class {},
+        configurable: true,
+      });
+      t.after(() => {
+        Reflect.deleteProperty(globalThis, tag);
+      });
+    }
+  }
+  const calls: string[] = [];
+  const writes: Array<{
+    action: string;
+    profile: { relayPort: number; token: string; visitorSecret: string };
+  }> = [];
+  const actor = "4".repeat(64);
+  const ui = mount(
+    "relay",
+    async (_path, init) => {
+      const method = init!.method!;
+      calls.push(method);
+      if (method === "GET")
+        return Response.json({
+          state: "revoked",
+          revision: rev1,
+          bindAddresses: ["127.0.0.1"],
+        });
+      writes.push(JSON.parse(init!.body!.toString()));
+      if (writes.length === 1)
+        return exactFRPConflict("frp_visitor_retired_key");
+      if (writes.length === 2)
+        return exactFRPConflict("frp_visitor_port_in_use");
+      return Response.json({
+        state: "stopped",
+        revision: rev2,
+        relayIP: "127.0.0.1",
+        relayPort: 17446,
+      });
+    },
+    actor,
+  );
+  async function submit(port: number, token: string, secret: string) {
+    for (const [suffix, value] of Object.entries({
+      relay: "127.0.0.1",
+      "relay-port": port,
+      ca: "owned CA",
+      cert: "owned certificate",
+      key: "owned private key",
+      token,
+      secret,
+      review: true,
+    })) {
+      const field = ui.get(suffix);
+      assert.ok(field, suffix);
+      (field.props["onUpdate:modelValue"] as (value: unknown) => void)(value);
+      if (suffix !== "review")
+        (field.props.onInput as (() => void) | undefined)?.();
+    }
+    await flush();
+    const button = ui.get("save");
+    assert.equal(button?.props.disabled, false);
+    await (button?.parent?.props.onSubmit as (event: object) => Promise<void>)({
+      preventDefault() {},
+    });
+    await flush();
+  }
+  try {
+    await flush();
+    await ui.click("edit");
+    await submit(17441, "a".repeat(64), "b".repeat(64));
+    assert.match(
+      readText(ui.get("validation-rejected")),
+      /new relay token and service key/i,
+    );
+    assert.ok(!ui.get("outcome"));
+    assert.equal(ui.get("save")?.props.disabled, true);
+    assert.equal(frpOutstanding(actor, session).size, 0);
+    await submit(17441, "c".repeat(64), "d".repeat(64));
+    assert.match(
+      readText(ui.get("validation-rejected")),
+      /port cannot be used.*check whether it is occupied.*different port/i,
+    );
+    assert.ok(!ui.get("outcome"));
+    assert.equal(ui.get("save")?.props.disabled, true);
+    await submit(17446, "c".repeat(64), "d".repeat(64));
+    assert.equal(ui.get("state")?.props["data-state"], "stopped");
+    assert.deepEqual(calls, [
+      "GET",
+      "GET",
+      "POST",
+      "GET",
+      "POST",
+      "GET",
+      "POST",
+    ]);
+    assert.deepEqual(
+      writes.map(({ action, profile: { relayPort, token, visitorSecret } }) => [
+        action,
+        relayPort,
+        token[0],
+        visitorSecret[0],
+      ]),
+      [
+        ["save", 17441, "a", "b"],
+        ["save", 17441, "c", "d"],
+        ["save", 17446, "c", "d"],
+      ],
+    );
+  } finally {
+    ui.app.unmount();
+  }
+});
+
+test("retirement-code reply after a revoke stays unconfirmed instead of reclassifying the action", async () => {
+  const ui = mount(
+    "relay",
+    async (_path, init) =>
+      init!.method === "POST"
+        ? exactFRPConflict("frp_visitor_retired_key")
+        : Response.json({ state: "running", revision: rev1 }),
+    "3".repeat(64),
+  );
+  try {
+    await flush();
+    await ui.click("revoke");
+    await ui.click("confirm");
+    assert.equal(ui.get("outcome")?.props["data-action"], "revoke");
+    assert.ok(!ui.get("validation-rejected"));
+  } finally {
+    ui.app.unmount();
+  }
+});

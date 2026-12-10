@@ -24,10 +24,12 @@ export function frpOutstanding(owner: string, session: string) {
 }
 
 const validationRejections = [
-  "frp_visitor_invalid",
-  "frp_visitor_credentials_invalid",
+  [400, "frp_visitor_invalid"],
+  [400, "frp_visitor_credentials_invalid"],
+  [409, "frp_visitor_retired_key"],
+  [409, "frp_visitor_port_in_use"],
 ] as const;
-export type FRPValidationCode = (typeof validationRejections)[number];
+export type FRPValidationCode = (typeof validationRejections)[number][1];
 
 export class FRPValidationRejection extends Error {
   readonly code: FRPValidationCode;
@@ -39,36 +41,41 @@ export class FRPValidationRejection extends Error {
 }
 
 // Only the exact rejection emitted before a managed role mutation is trusted.
-// An arbitrary 400, wrong code, malformed body or transport error stays unknown.
+// Only save/start can emit the two definite 409s before mutation.
+// An arbitrary error status, unexpected code or transport error stays unknown.
 export async function readFRPValidationRejection(
   response: Response,
+  action: FRPOperatorAction,
 ): Promise<FRPValidationCode | undefined> {
   if (
-    response.status !== 400 ||
+    (response.status !== 400 &&
+      (response.status !== 409 || (action !== "save" && action !== "start"))) ||
     response.headers.get("Content-Type") !== "application/json" ||
     !response.body
   )
     return;
   const declared = response.headers.get("Content-Length");
-  const code = validationRejections.find(
-    (value) => declared === String(value.length + 11),
-  );
-  if (!code) return;
-  const expected = '{"code":"' + code + '"}';
+  const candidates = validationRejections
+    .filter(
+      ([status, code]) =>
+        status === response.status && declared === String(code.length + 11),
+    )
+    .map(([, code]) => ({ code, wire: '{"code":"' + code + '"}' }));
+  const limit = candidates[0]?.wire.length;
+  if (!limit) return;
   const reader = response.body.getReader();
-  let offset = 0;
+  let body = "";
   let completed = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) {
         completed = true;
-        return offset === expected.length ? code : undefined;
+        return candidates.find(({ wire }) => body === wire)?.code;
       }
-      if (!value.length || value.length > expected.length - offset) return;
-      for (const byte of value) {
-        if (byte !== expected.charCodeAt(offset++)) return;
-      }
+      if (!value.length || value.length > limit - body.length) return;
+      body += String.fromCharCode(...value);
+      if (!candidates.some(({ wire }) => wire.startsWith(body))) return;
     }
   } finally {
     if (!completed) void reader.cancel().catch(() => {});
