@@ -598,6 +598,88 @@ test("unexpected FRP 400 body stays ambiguous even when it contains a known code
 const readText = (n?: Node): string =>
   n ? (n.text ?? "") + n.children.map(readText).join(" ") : "";
 
+test("a shared relay stop reviews both named services without revoking access", async () => {
+  const calls: string[] = [];
+  const m = mount(
+    "relay",
+    async (_path, init) => {
+      calls.push(init!.method!);
+      if (init!.method === "POST") {
+        assert.deepEqual(JSON.parse(init!.body!.toString()), {
+          action: "stop",
+          confirm: true,
+          revision: rev1,
+        });
+        return Response.json({
+          state: "stopped",
+          revision: rev2,
+          serviceName: "camera",
+          secondServiceName: "files",
+        });
+      }
+      return Response.json({
+        state: "running",
+        revision: rev1,
+        serviceName: "camera",
+        secondServiceName: "files",
+      });
+    },
+    "6".repeat(64),
+  );
+  try {
+    await flush();
+    await m.click("stop");
+    const impact = readText(m.get("stop-impact"));
+    assert.match(impact, /disconnects both services/i);
+    assert.match(impact, /camera/);
+    assert.match(impact, /files/);
+    assert.match(impact, /does not revoke the saved credentials/i);
+    assert.deepEqual(calls, ["GET"]);
+    await m.click("confirm");
+    assert.deepEqual(calls, ["GET", "GET", "POST"]);
+    assert.equal(m.get("state")?.props["data-state"], "stopped");
+    assert.ok(m.get("start"));
+  } finally {
+    m.app.unmount();
+  }
+});
+
+test("a shared relay stop cannot dispatch a previously reviewed service scope", async () => {
+  let second = "files";
+  const calls: string[] = [];
+  const m = mount(
+    "relay",
+    async (_path, init) => {
+      calls.push(init!.method!);
+      assert.equal(init!.method, "GET");
+      return Response.json({
+        state: "running",
+        revision: rev1,
+        serviceName: "camera",
+        secondServiceName: second,
+      });
+    },
+    "7".repeat(64),
+  );
+  try {
+    await flush();
+    await m.click("stop");
+    assert.match(readText(m.get("stop-impact")), /files/);
+    second = "archive";
+    await m.click("confirm");
+    assert.deepEqual(calls, ["GET", "GET"]);
+    assert.ok(!m.get("confirm"));
+    await m.click("stop");
+    const impact = readText(m.get("stop-impact"));
+    assert.match(impact, /camera/);
+    assert.match(impact, /archive/);
+    assert.doesNotMatch(impact, /files/);
+    assert.deepEqual(calls, ["GET", "GET"]);
+  } finally {
+    m.app.unmount();
+  }
+});
+
 test("a shared relay explicitly reviews both named services before one relay-wide revoke", async () => {
   const calls: string[] = [];
   const m = mount(

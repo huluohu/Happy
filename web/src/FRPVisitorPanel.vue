@@ -393,6 +393,14 @@ const sharedRevokeCopy: Record<Locale, readonly [string, string]> = {
     "Ambaŭ servoj de ĉi tiu relajso estas malkonektitaj kaj ĝia ĵetono kaj ambaŭ servaj ŝlosiloj estas revokitaj. Novaj akreditaĵoj necesas por reŝalti ilin.",
   ],
 };
+const sharedStopCopy: Record<Locale, string> = {
+  "zh-Hans": "停止此中继会断开两个服务，但不会撤销已保存的凭据。",
+  "zh-Hant": "停止此中繼會中斷兩個服務，但不會撤銷已儲存的憑證。",
+  "lzh-Hant": "止此中繼，二務皆斷，所藏之符鑰不廢。",
+  en: "Stopping this relay disconnects both services. It does not revoke the saved credentials.",
+  fr: "Arrêter ce relais déconnecte les deux services sans révoquer les identifiants enregistrés.",
+  eo: "Haltigi ĉi tiun relajson malkonektas ambaŭ servojn sen revoki la konservitajn akreditaĵojn.",
+};
 const namedCopy: Record<
   Locale,
   readonly [string, string, string, string, string, string]
@@ -1450,6 +1458,14 @@ async function change(action: FRPOperatorAction) {
             <code>{{ view.serviceName }}</code> ·
             <code>{{ view.secondServiceName }}</code>
           </template>
+        </p>
+        <p
+          v-else-if="sharedRelay && pending === 'stop'"
+          :id="prefix + '-stop-impact'"
+        >
+          {{ sharedStopCopy[locale] }}
+          <code>{{ view.serviceName }}</code> ·
+          <code>{{ view.secondServiceName }}</code>
         </p>
         <p v-else>
           {{ t[pending === "start" ? 11 : pending === "stop" ? 12 : 13] }}?
