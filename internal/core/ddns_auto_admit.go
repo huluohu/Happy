@@ -59,6 +59,13 @@ func (g *Gateway) reserveAutoDDNSDueExact(p Principal, id string, expected *auto
 			}
 			return bad()
 		}
+		// The late-window path above must still record the observed
+		// clock. A valid-window run cannot reserve a slot or fence DNS
+		// without the exact queued console review's credential custody.
+		work := g.autoDNSConsoleTimer
+		if work != nil && work.lease == lease && !g.ddnsConsoleCredentialCurrentLocked(work.review) {
+			return bad()
+		}
 		view, e := decodeAutoDomain(g.state.AutoDNS)
 		if e != nil {
 			return nil, e

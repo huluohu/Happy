@@ -312,6 +312,8 @@ func (g *Gateway) DDNSReadOnlyStatus(p Principal, service string) (DDNSCheckStat
 				// The callback might not have obtained the lock yet. The
 				// admission window is nevertheless closed, so no cancel ID.
 				state = "expired_before_read"
+			} else if lease == active.lease && !g.ddnsConsoleCredentialCurrentLocked(active.review) {
+				state = "interrupted"
 			} else if p.authority == active.authority {
 				scheduleID = active.review.public.ID
 			}
