@@ -29,18 +29,19 @@ type dlnaRun struct {
 	done      chan struct{}
 }
 type dlnaController struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	workers   sync.WaitGroup
-	plans     map[string]*dlnaPlan
-	active    map[string]*dlnaRun
-	runtime   map[string]string
-	preparing int
+	ctx        context.Context
+	cancel     context.CancelFunc
+	workers    sync.WaitGroup
+	plans      map[string]*dlnaPlan
+	active     map[string]*dlnaRun
+	runtime    map[string]string
+	preparing  int
+	importSlot chan struct{}
 }
 
 func (g *Gateway) initDLNA() {
 	ctx, cancel := context.WithCancel(context.Background())
-	g.dlna = &dlnaController{ctx: ctx, cancel: cancel, plans: map[string]*dlnaPlan{}, active: map[string]*dlnaRun{}, runtime: map[string]string{}}
+	g.dlna = &dlnaController{ctx: ctx, cancel: cancel, plans: map[string]*dlnaPlan{}, active: map[string]*dlnaRun{}, runtime: map[string]string{}, importSlot: make(chan struct{}, 1)}
 	g.dlna.workers.Add(1)
 	go g.dlnaJanitor()
 }

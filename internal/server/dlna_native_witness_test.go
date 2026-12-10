@@ -29,7 +29,11 @@ func nativeDLNAPlayerFixture(t *testing.T, binary string) *fileServerFixture {
 }
 func nativeDLNAPlayerFixtureMode(t *testing.T, binary string, folder bool) (*fileServerFixture, func()) {
 	t.Helper()
-	data := filepath.Join(t.TempDir(), "private")
+	return nativeDLNAPlayerFixtureAt(t, binary, folder, filepath.Join(t.TempDir(), "private"), "")
+}
+
+func nativeDLNAPlayerFixtureAt(t *testing.T, binary string, folder bool, data, userFilesMount string) (*fileServerFixture, func()) {
+	t.Helper()
 	if err := os.Mkdir(data, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +62,12 @@ func nativeDLNAPlayerFixtureMode(t *testing.T, binary string, folder bool) (*fil
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = owner.EnrollOwnedFolders(t.Context(), input, func(core.LocalFolderEnrollmentPlan) bool { return true })
+		confirm := func(core.LocalFolderEnrollmentPlan) bool { return true }
+		if userFilesMount == "" {
+			err = owner.EnrollOwnedFolders(t.Context(), input, confirm)
+		} else {
+			err = owner.EnrollOwnedFoldersOnMount(t.Context(), input, userFilesMount, confirm)
+		}
 		owner.Close()
 		if err != nil {
 			t.Fatal(err)

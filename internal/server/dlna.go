@@ -47,7 +47,9 @@ func dlnaError(w http.ResponseWriter, e error) {
 		status = 429
 	case "approval_binding", "approval_expired", "config_conflict", "idempotency_conflict", "dlna_requires_stop", "files_conflict", "dlna_folder_changed":
 		status = 409
-	case "recovery_required", "outcome_unknown", "files_storage_uncertain", "files_storage_unavailable":
+	case "dlna_state_space_low":
+		status = http.StatusInsufficientStorage
+	case "recovery_required", "outcome_unknown", "files_storage_uncertain", "files_storage_unavailable", "dlna_state_space_unavailable":
 		status = 503
 	default:
 		code = "dlna_unavailable"

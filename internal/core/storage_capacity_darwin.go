@@ -39,6 +39,14 @@ func (s *darwinStorageCapacitySource) namedDirectoryMatches() bool {
 }
 
 func (s *darwinStorageCapacitySource) Read() (storageCapacitySample, error) {
+	return s.readCapacity(true)
+}
+
+func (s *darwinStorageCapacitySource) readDLNASpoolCapacity() (storageCapacitySample, error) {
+	return s.readCapacity(false)
+}
+
+func (s *darwinStorageCapacitySource) readCapacity(apfsOnly bool) (storageCapacitySample, error) {
 	if !s.namedDirectoryMatches() {
 		return storageCapacitySample{}, capacityObservationFailed
 	}
@@ -49,8 +57,12 @@ func (s *darwinStorageCapacitySource) Read() (storageCapacitySample, error) {
 	}
 	// Darwin Bsize is the fundamental allocation unit. Iosize is a preferred
 	// transfer size; it never participates in capacity calculation.
-	return storageCapacityAPFS(stat.Fstypename, stat.Flags&unix.MNT_LOCAL != 0, stat.Flags&unix.MNT_RDONLY != 0,
-		stat.Blocks, stat.Bfree, stat.Bavail, stat.Bsize)
+	readOnly := stat.Flags&unix.MNT_RDONLY != 0
+	if apfsOnly {
+		return storageCapacityAPFS(stat.Fstypename, stat.Flags&unix.MNT_LOCAL != 0, readOnly,
+			stat.Blocks, stat.Bfree, stat.Bavail, stat.Bsize)
+	}
+	return storageCapacityFromBlocks(stat.Blocks, stat.Bfree, stat.Bavail, uint64(stat.Bsize), readOnly)
 }
 
 func (s *darwinStorageCapacitySource) Close() error { return s.file.Close() }

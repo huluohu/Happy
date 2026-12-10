@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Real compiled Vue host with a synthetic management transport. */
 import test from "node:test";
 import { reactive } from "vue";
+import { APIError } from "../src/api.ts";
 import assert from "node:assert/strict";
 import { harness, flush, click, set } from "./auth-static-harness.ts";
 import {
@@ -65,6 +66,8 @@ function setup(options: any = {}) {
           }
         );
       if (path === "dlna/preview") {
+        const denial = options.previewDenial?.();
+        if (denial) throw new APIError(denial);
         if (options.delayPreview) return options.delayPreview(body);
         const id = "e".repeat(48);
         review = {
@@ -146,6 +149,7 @@ function setup(options: any = {}) {
     {
       randomUUID: () => "12345678-1234-1234-1234-123456789abc",
       components: ["./ApprovalReview.vue"],
+      api: { APIError },
     },
   );
   function job(status: string) {
@@ -228,6 +232,29 @@ test("mounted DLNA selects owned media, reviews exact sharing and separately app
     await click(stop);
     await flush();
     assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 2);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+test("DLNA low state space keeps the exact draft and does not approve or retry", async () => {
+  let denial = "dlna_state_space_low";
+  const x = setup({ previewDenial: () => denial });
+  try {
+    await fill(x);
+    assert.ok(
+      x.host
+        .nodes()
+        .some((n) => n.text?.includes("application-data disk is low on space")),
+    );
+    const preview = () => x.calls.filter((c) => c.path === "dlna/preview");
+    assert.equal(preview().length, 1);
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 0);
+    denial = "";
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.equal(preview().length, 2);
+    assert.deepEqual(preview()[1].body, preview()[0].body);
+    assert.ok(x.host.id("dlna-review"));
   } finally {
     x.view.app.unmount();
   }

@@ -160,7 +160,7 @@ const busy = ref(false),
   reading = ref(false),
   readCurrent = ref(false),
   filesFailed = ref(false),
-  error = ref(false),
+  error = ref<boolean | "storageLow" | "storageUnavailable">(false),
   tried = ref(false),
   composing = ref(false),
   replacement = ref<DLNAService | "new" | null>(null);
@@ -703,7 +703,12 @@ async function prepare(stop?: DLNAService) {
       document.getElementById("dlna-review")?.focus();
   } catch (e) {
     if (current(origin) && epoch === generation) {
-      error.value = true;
+      error.value =
+        e instanceof APIError && e.code === "dlna_state_space_low"
+          ? "storageLow"
+          : e instanceof APIError && e.code === "dlna_state_space_unavailable"
+            ? "storageUnavailable"
+            : true;
       if (e instanceof APIError && e.code === "unauthorized")
         emit("unauthorized");
     }
@@ -1080,7 +1085,11 @@ onUnmounted(() => {
         role="alert"
         data-orb-avoid
       >
-        {{ receipt ? t("receiptUnverified") : t("error") }}
+        {{
+          receipt
+            ? t("receiptUnverified")
+            : t(typeof error === "string" ? error : "error")
+        }}
       </p>
       <p v-if="receipt" role="status" data-orb-avoid>
         {{ t(receipt.state === "pending" ? "pending" : "unknown") }}

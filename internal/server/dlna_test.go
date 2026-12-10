@@ -2,11 +2,13 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"happy.local/happy/internal/core"
 	"happy.local/happy/internal/dlnaservice"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -110,5 +112,22 @@ func TestDLNAHTTPClosedRoutesAndManagementSession(t *testing.T) {
 	req.AddCookie(f.cookie)
 	if r := f.send(t, req); r.status != 403 {
 		t.Fatalf("cross-origin %d", r.status)
+	}
+}
+
+func TestDLNAHTTPStorageDenialsAreTypedAndSanitized(t *testing.T) {
+	for _, tc := range []struct {
+		err, code string
+		status    int
+	}{
+		{"dlna_state_space_low", "dlna_state_space_low", http.StatusInsufficientStorage},
+		{"dlna_state_space_unavailable", "dlna_state_space_unavailable", http.StatusServiceUnavailable},
+		{"private unclassified storage I/O error", "dlna_unavailable", http.StatusServiceUnavailable},
+	} {
+		rec := httptest.NewRecorder()
+		dlnaError(rec, errors.New(tc.err))
+		if rec.Code != tc.status || rec.Body.String() != `{"code":"`+tc.code+`"}` {
+			t.Errorf("denial: got %d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.code)
+		}
 	}
 }

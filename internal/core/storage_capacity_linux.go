@@ -38,6 +38,17 @@ func (s *linuxStorageCapacitySource) namedDirectoryMatches() bool {
 }
 
 func (s *linuxStorageCapacitySource) Read() (storageCapacitySample, error) {
+	return s.readCapacity(true)
+}
+
+// The public diagnostic recognizes specific filesystem types. For this local
+// spool guard, validated native block counts can still protect other filesystem
+// types that supported anonymous media files before the guard existed.
+func (s *linuxStorageCapacitySource) readDLNASpoolCapacity() (storageCapacitySample, error) {
+	return s.readCapacity(false)
+}
+
+func (s *linuxStorageCapacitySource) readCapacity(allowlisted bool) (storageCapacitySample, error) {
 	if !s.namedDirectoryMatches() {
 		return storageCapacitySample{}, capacityObservationFailed
 	}
@@ -50,7 +61,9 @@ func (s *linuxStorageCapacitySource) Read() (storageCapacitySample, error) {
 	switch stat.Type {
 	case unix.EXT4_SUPER_MAGIC, unix.BTRFS_SUPER_MAGIC, unix.XFS_SUPER_MAGIC, unix.TMPFS_MAGIC, unix.OVERLAYFS_SUPER_MAGIC:
 	default:
-		return storageCapacitySample{}, capacityFilesystemUnsupported
+		if allowlisted {
+			return storageCapacitySample{}, capacityFilesystemUnsupported
+		}
 	}
 	// Linux Frsize is the fundamental allocation unit. Bsize is used only when
 	// the kernel explicitly reports Frsize=0, never for a negative observation.

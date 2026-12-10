@@ -66,6 +66,10 @@ const en = {
   failed:
     "The original operation receipt failed. Inspect current state before preparing a new review.",
   error: "The request could not be verified. Your draft is retained.",
+  storageLow:
+    "Happy’s application-data disk is low on space. Free space or choose less media, then review again. Your draft is retained.",
+  storageUnavailable:
+    "Happy could not verify writable application-data space. Check the application-data mount, then review again. Your draft is retained.",
   invalid:
     "Correct the indicated field or reselect an unchanged owned resource.",
   blocked:
@@ -208,6 +212,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     success: "原操作回执成功，不代表电视已能播放。",
     failed: "原操作回执失败。请核对当前状态后重新审阅。",
     error: "未能验证请求，已保留草稿。",
+    storageLow:
+      "Happy 应用数据盘空间不足。请释放空间或减少所选媒体，再重新审阅；草稿已保留。",
+    storageUnavailable:
+      "无法确认 Happy 应用数据盘可写且能查询可用空间。请检查挂载后重新审阅；草稿已保留。",
     invalid: "请修正所示字段，或重新选择未变化的自有资源。",
     blocked: "需要当前所有者权限及最新读取。其它变更或未决回执会阻止新分享。",
     denied: "仅已注册且不受范围限制的所有者可管理媒体分享。",
@@ -342,6 +350,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     success: "原操作回條成功，不代表電視已能播放。",
     failed: "原操作回條失敗。請核對目前狀態後重新檢閱。",
     error: "無法驗證要求，已保留草稿。",
+    storageLow:
+      "Happy 應用資料磁碟空間不足。請釋出空間或減少所選媒體，再重新檢閱；草稿已保留。",
+    storageUnavailable:
+      "無法確認 Happy 應用資料磁碟可寫入且能查詢可用空間。請檢查掛載後重新檢閱；草稿已保留。",
     invalid: "請修正所示欄位，或重新選擇未變更的自有資源。",
     blocked: "需要目前擁有者權限及最新讀取。其他變更或未決回條會阻止新分享。",
     denied: "僅已註冊且不受範圍限制的擁有者可管理媒體分享。",
@@ -473,6 +485,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     success: "原回執成，非謂電視已能播放。",
     failed: "原回執敗，先核今況再審。",
     error: "請求未能核實，草稿仍存。",
+    storageLow:
+      "Happy 所用資料之盤，餘處不足。請騰其處，或少擇媒件，再行審閱；草稿仍存。",
+    storageUnavailable:
+      "Happy 資料之盤，未能驗其可書與餘處。請核其掛載，再行審閱；草稿仍存。",
     invalid: "請正所指欄，或重選未變之自有版。",
     blocked: "須今主權及新讀；他事或未決回執在，則不新享。",
     denied: "惟已註冊且無範圍之限的主人可理共享。",
@@ -609,6 +625,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     failed:
       "Le reçu original indique un échec. Vérifiez l’état courant avant un nouvel examen.",
     error: "La requête n’a pas pu être vérifiée. Le brouillon est conservé.",
+    storageLow:
+      "Le disque de données de Happy manque d’espace. Libérez de la place ou sélectionnez moins de médias, puis réexaminez le partage. Le brouillon est conservé.",
+    storageUnavailable:
+      "Happy n’a pas pu vérifier l’espace disponible en écriture sur le disque de données. Vérifiez le montage, puis réexaminez le partage. Le brouillon est conservé.",
     invalid:
       "Corrigez le champ indiqué ou sélectionnez à nouveau une version inchangée.",
     blocked:
@@ -758,6 +778,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     failed:
       "La origina kvitanco malsukcesis. Kontrolu la nunan staton antaŭ nova revizio.",
     error: "La peto ne povis esti kontrolita. La malneto restas.",
+    storageLow:
+      "La diskospaco por la datumoj de Happy ne sufiĉas. Liberigu spacon aŭ elektu malpli da dosieroj, poste rekontrolu la kunhavon. La malneto restas.",
+    storageUnavailable:
+      "Happy ne povis kontroli la disponeblan skribeblan spacon por siaj datumoj. Kontrolu la muntadon, poste rekontrolu la kunhavon. La malneto restas.",
     invalid:
       "Korektu la indikitan kampon aŭ reelektu senŝanĝan propran version.",
     blocked:

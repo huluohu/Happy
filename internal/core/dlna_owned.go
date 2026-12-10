@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"sync"
+	"syscall"
 )
 
 const fileDLNAMaxSelections = 8
@@ -44,9 +45,6 @@ func (g *Gateway) importDLNAOwned(ctx context.Context, selected []DLNASelection,
 	for _, selection := range selected {
 		item, e := metadata(selection)
 		if e != nil {
-			for _, v := range imports {
-				v.Reader.Close()
-			}
 			return nil, e
 		}
 		total += item.Bytes
@@ -59,8 +57,37 @@ func (g *Gateway) importDLNAOwned(ctx context.Context, selected []DLNASelection,
 	if selected[0].FolderID != "" && total > folderDLNAMaxBytes {
 		return nil, fail("dlna_resources_invalid")
 	}
-	return dlnaservice.Import(ctx, dlnaservice.DiskOptions{Directory: filepath.Dir(g.path), MaxBytes: total,
+	// A single in-flight copy per Gateway. Pending and active snapshots have
+	// already charged the filesystem by the time the next preview samples it.
+	// Do not hold the management/state mutex while reading or copying media.
+	select {
+	case g.dlna.importSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-g.dlna.importSlot }()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := g.checkDLNASpoolHeadroom(uint64(total) + dlnaSpoolAllowance); err != nil {
+		return nil, err
+	}
+	provider, err := dlnaservice.Import(ctx, dlnaservice.DiskOptions{Directory: filepath.Dir(g.path), MaxBytes: total,
 		MaxItems: fileDLNASelectionLimit(selected[0].FolderID)}, shareID, imports)
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		return nil, fail("dlna_state_space_low")
+	}
+	if errors.Is(err, syscall.EROFS) {
+		return nil, fail("dlna_state_space_unavailable")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = g.checkDLNASpoolHeadroom(0); err != nil {
+		_ = provider.Close()
+		return nil, err
+	}
+	return provider, nil
 }
 
 // Opening each download lazily preserves the filebrowser's two-transfer bound.
