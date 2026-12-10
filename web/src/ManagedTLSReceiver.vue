@@ -76,6 +76,11 @@ const senderCertificate = ref("");
 const busy = ref(false);
 const failing = ref(false);
 const needsRefresh = ref(false);
+const deadlineElapsed = ref(false);
+const expiresAt = (value: Status | undefined) =>
+  Date.parse(value?.expires ?? "");
+const canExport = (value: Status | undefined) =>
+  value?.phase === "listening" && expiresAt(value) > Date.now();
 let epoch = 0;
 const phases = [
   "idle",
@@ -86,8 +91,11 @@ const phases = [
 ] as const;
 const phaseText = computed(
   () =>
-    copy.value.phases[phases.findIndex((p) => p === current.value?.phase)] ??
-    "",
+    copy.value.phases[
+      phases.findIndex(
+        (p) => p === (deadlineElapsed.value ? "expired" : current.value?.phase),
+      )
+    ] ?? "",
 );
 
 function resetReview() {
@@ -106,6 +114,7 @@ function forget() {
   busy.value = false;
   failing.value = false;
   needsRefresh.value = false;
+  deadlineElapsed.value = false;
 }
 function stillCurrent(stamp: number) {
   const authority = props.authority;
@@ -156,6 +165,7 @@ async function command(action: "preview" | "enable" | "export" | "revoke") {
     props.blocked ||
     busy.value ||
     needsRefresh.value ||
+    (action === "export" && !canExport(old)) ||
     (action === "enable" && !preview.value?.review) ||
     (action === "revoke" && !revokeReview.value)
   )
@@ -194,9 +204,17 @@ async function command(action: "preview" | "enable" | "export" | "revoke") {
       )
         throw new Error("unexpected review");
       preview.value = got;
+    } else if (action === "export") {
+      if (
+        !canExport(got.status) ||
+        got.status.revision !== old.revision ||
+        got.status.expires !== old.expires ||
+        !got.enrollment
+      )
+        throw new Error("expired or changed pairing");
+      invitation.value = got.enrollment;
     } else {
       current.value = got.status;
-      invitation.value = got.enrollment ?? "";
       if (action === "enable") {
         senderCA.value = "";
         senderCertificate.value = "";
@@ -204,13 +222,33 @@ async function command(action: "preview" | "enable" | "export" | "revoke") {
     }
   } catch (e) {
     if (allowed()) {
-      if (action === "enable" || action === "revoke") needsRefresh.value = true;
+      if (action !== "preview") needsRefresh.value = true;
       unavailable(e);
     }
   } finally {
     if (stamp === epoch) busy.value = false;
   }
 }
+watch(current, (status, _, onCleanup) => {
+  deadlineElapsed.value = false;
+  const deadline = expiresAt(status);
+  if (status?.phase !== "listening" || !Number.isFinite(deadline)) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function expire() {
+    if (current.value !== status || !props.active || props.blocked) return;
+    const remaining = deadline - Date.now();
+    if (remaining > 0) {
+      timer = setTimeout(expire, Math.min(remaining, 2_147_483_647));
+      return;
+    }
+    deadlineElapsed.value = true;
+    invitation.value = "";
+  }
+  expire();
+  onCleanup(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+});
 const shown = computed(() => preview.value?.status ?? current.value);
 const publicDigest = (value: string | undefined) =>
   !!value && /^[0-9a-f]{64}$/.test(value);
@@ -279,11 +317,18 @@ onUnmounted(forget);
       </template>
     </dl>
     <p
-      v-if="current?.phase === 'listening' && !needsRefresh"
+      v-if="current?.phase === 'listening' && !deadlineElapsed && !needsRefresh"
       :id="dom('tls-receiver-listening-boundary')"
       class="muted"
     >
       {{ copy.listeningBoundary }}
+    </p>
+    <p
+      v-if="current?.phase === 'expired' || deadlineElapsed"
+      :id="dom('tls-receiver-expired-boundary')"
+      class="muted"
+    >
+      {{ copy.expiredBoundary }}
     </p>
     <p v-if="failing" role="alert">{{ copy.error }}</p>
     <template v-if="preview">
@@ -382,7 +427,7 @@ onUnmounted(forget);
     </form>
     <div v-else-if="current && !needsRefresh" class="actions">
       <button
-        v-if="current.phase === 'listening'"
+        v-if="!deadlineElapsed && canExport(current)"
         :id="dom('tls-receiver-export')"
         type="button"
         :disabled="busy || blocked"

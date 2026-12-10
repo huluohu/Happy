@@ -16,6 +16,7 @@ type Copy = {
   previous: string;
   pairedLeaf: string;
   listeningBoundary: string;
+  expiredBoundary: string;
   enable: string;
   revoke: string;
   revokeReview: string;
@@ -43,6 +44,8 @@ export const receiverCopy: Record<Locale, Copy> = {
     previous: "当前在线证书指纹",
     pairedLeaf: "配对时的证书指纹",
     listeningBoundary: "正在监听续签请求，不代表新证书已生效。",
+    expiredBoundary:
+      "这次配对已到期，不会更换本机正在使用的 HTTPS 证书。如需继续同步，请刷新状态、撤销旧授权，再核对并确认发送端。",
     enable: "确认并开启接收",
     revoke: "撤销接收授权",
     revokeReview: "撤销后旧发送端不能再连接，本机保留已经启用的证书。",
@@ -69,6 +72,8 @@ export const receiverCopy: Record<Locale, Copy> = {
     previous: "目前線上憑證指紋",
     pairedLeaf: "配對時的憑證指紋",
     listeningBoundary: "正在監聽續簽請求，不代表新憑證已生效。",
+    expiredBoundary:
+      "這次配對已到期，不會更換本機正在使用的 HTTPS 憑證。如需繼續同步，請重新整理狀態、撤銷舊授權，再核對並確認傳送端。",
     enable: "確認並啟用接收",
     revoke: "撤銷接收授權",
     revokeReview: "撤銷後舊傳送端無法連線，本機仍保有已啟用的憑證。",
@@ -95,6 +100,8 @@ export const receiverCopy: Record<Locale, Copy> = {
     previous: "今用憑證之指紋",
     pairedLeaf: "配時憑證之指紋",
     listeningBoundary: "正在候納續證，未可據此謂新證已用。",
+    expiredBoundary:
+      "配期既終，本機在用之 HTTPS 憑證不易。欲續受者，宜再察其狀，撤故許，而核允授端。",
     enable: "允而啟受",
     revoke: "撤受證之許",
     revokeReview: "許既撤，舊授端不得通；本機仍用所啟之憑證。",
@@ -124,6 +131,8 @@ export const receiverCopy: Record<Locale, Copy> = {
     pairedLeaf: "Certificate fingerprint at pairing",
     listeningBoundary:
       "Listening for renewals does not confirm that a new certificate is in use.",
+    expiredBoundary:
+      "Expiry does not change the HTTPS certificate in use. To resume syncing, refresh the receiver status, revoke the old pairing, and review and confirm the sender again.",
     enable: "Confirm and enable receiver",
     revoke: "Revoke receiver authorization",
     revokeReview:
@@ -162,6 +171,8 @@ export const receiverCopy: Record<Locale, Copy> = {
     pairedLeaf: "Empreinte du certificat lors de l’association",
     listeningBoundary:
       "Le récepteur écoute les renouvellements, sans confirmer qu’un nouveau certificat est en service.",
+    expiredBoundary:
+      "L’expiration ne change pas le certificat HTTPS en service. Pour reprendre la synchronisation, actualisez le statut, révoquez l’ancienne association, puis vérifiez et confirmez à nouveau l’expéditeur.",
     enable: "Confirmer et activer la réception",
     revoke: "Révoquer l’autorisation de réception",
     revokeReview:
@@ -199,6 +210,8 @@ export const receiverCopy: Record<Locale, Copy> = {
     pairedLeaf: "Atestila fingrospuro dum parigo",
     listeningBoundary:
       "Aŭskultado de renovigoj ne konfirmas, ke nova atestilo estas uzata.",
+    expiredBoundary:
+      "Eksvalidiĝo ne ŝanĝas la aktivan HTTPS-atestilon. Por rekomenci sinkronigon, aktualigu la staton, revoku la malnovan parigon, kaj kontrolu kaj konfirmu la sendanton denove.",
     enable: "Konfirmi kaj aktivigi ricevado",
     revoke: "Revoki la ricevan rajtigon",
     revokeReview:
