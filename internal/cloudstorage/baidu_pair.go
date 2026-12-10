@@ -20,14 +20,15 @@ type BaiduPairLocal struct {
 }
 
 type BaiduPairView struct {
-	Local    string          `json:"local"`
-	Remote   string          `json:"remote"`
-	Review   string          `json:"review,omitempty"`
-	Steps    []baiduPairStep `json:"steps"`
-	Uploaded int             `json:"uploaded"`
-	Imported int             `json:"imported"`
-	Kept     int             `json:"kept"`
-	Stopped  bool            `json:"stopped"`
+	Local       string          `json:"local"`
+	Remote      string          `json:"remote"`
+	Review      string          `json:"review,omitempty"`
+	Steps       []baiduPairStep `json:"steps"`
+	Uploaded    int             `json:"uploaded"`
+	Imported    int             `json:"imported"`
+	Kept        int             `json:"kept"`
+	Stopped     bool            `json:"stopped"`
+	CheckUpload BaiduFileDigest `json:"-"`
 }
 
 type baiduPairReview struct {
@@ -181,11 +182,26 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 		if e = check(ctx); e != nil {
 			return "not-started", e
 		}
+		saveProof := func() {
+			if scheduled {
+				out.CheckUpload = BaiduFileDigest{Name: f.name, SHA256: f.sum, Size: f.size}
+			}
+		}
 		if e = c.baiduUpload.fence.reserveBaidu(c.baiduUpload.app, remote, f.name, f.sum, f.size); e != nil {
+			// A name collision alone does not identify the bytes recorded in
+			// the durable fence. Never attribute a prior attempt to a new file.
+			if scheduled {
+				if !errors.Is(e, ErrBaiduUploadReserved) ||
+					!c.baiduUpload.fence.priorExactBaidu(c.baiduUpload.app, remote, f.name, f.sum, f.size) || check(ctx) != nil {
+					return "not-started", e
+				}
+				saveProof()
+			}
 			return "unknown", ErrBaiduScheduledWrite
 		}
 		r, e := cat.sendBaiduUpload(ctx, f.name, data, f.sum, true, check)
 		if e != nil {
+			saveProof()
 			return "unknown", e
 		}
 		if r.Status == "stored" && r.Name == f.name && r.SHA256 == f.sum {
@@ -194,6 +210,7 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 		if r.Status == "conflict" {
 			return "kept", nil
 		}
+		saveProof()
 		return "unknown", ErrBaiduScheduledWrite
 	}
 	save := func(ctx context.Context, f Entry) (string, error) {

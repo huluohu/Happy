@@ -62,6 +62,7 @@ type storageScheduleStatus struct {
 
 	CheckUploadName string `json:"checkUploadName,omitempty"`
 	PresetLocked    bool   `json:"presetLocked,omitempty"`
+	baiduPairProof  cloudstorage.BaiduFileDigest
 }
 
 type scheduledAlipanBinder interface {
@@ -131,7 +132,8 @@ func baiduTerminalPairCheckName(state storageScheduleStatus) string {
 		if row.Direction != "upload" || row.State != "unknown" {
 			continue
 		}
-		if row.Name == "" || name != "" {
+		if row.Name == "" || name != "" || row.Name != state.baiduPairProof.Name ||
+			state.baiduPairProof.Size < 1 || len(state.baiduPairProof.SHA256) != 64 {
 			return ""
 		}
 		name = row.Name
@@ -458,6 +460,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) 
 			j.status.Rows = result.Rows
 			j.status.PairRows = result.PairRows
 			j.status.CheckUploadName = result.CheckUploadName
+			j.status.baiduPairProof = result.baiduPairProof
 			j.status.Copied, j.status.Kept, j.status.Skipped = result.Copied, result.Kept, result.Skipped
 			j.status.Uploaded, j.status.Imported = result.Uploaded, result.Imported
 			j.status.TotalUploaded += result.Uploaded
@@ -607,6 +610,9 @@ func regionalScheduledPairStatus(provider string, result cloudstorage.BaiduPairV
 		// Preserve its existing success and partial receipts.
 	default:
 		return out
+	}
+	if provider == baiduPairSchedule {
+		out.baiduPairProof = result.CheckUpload
 	}
 	for _, step := range result.Steps {
 		out.PairRows = append(out.PairRows, storageSchedulePairRow{step.Name, step.Direction, step.State})

@@ -1095,9 +1095,13 @@
             const payload=isBatch?{files:digests}:expected?{...digests[0],grant:expected.grant}:digests[0];
             let response;
             try {
-              response=await(await req(provider,isBatch?"verify-files":"verify-file",payload)).json();
+              response=await(await req(provider,isBatch?"verify-files":expected?.pairReceipt?"verify-pair-receipt":"verify-file",payload)).json();
             } catch(error) {
               if(!current()||selected!==selection)return;
+              if(expected?.pairReceipt&&error.status===422){
+                add(output,"p",t("baiduManualRecoveryMismatch")).dataset.baiduManualRecoveryMismatch="";
+                return;
+              }
               if(error.status===410||expected&&[404,412].includes(error.status)){
                 await onExpired();
                 return;
@@ -1149,7 +1153,7 @@
                   target.focus();
                 });
                 if(wasFocused)go.focus({preventScroll:true});
-              },{name,grant:s.baiduDirectoryGrant,scheduled:true});
+              },{name,grant:s.baiduDirectoryGrant,scheduled:true,pairReceipt:mode==="pair"});
             };
           }
           button(actions,t("baiduVerifyFileOpen"),()=>{

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"time"
@@ -14,7 +15,7 @@ type regionalBaiduFilesVerifier interface {
 	VerifyBaiduFiles(context.Context, string, string, []cloudstorage.BaiduFileDigest, func() bool, func(string, string) bool) ([]string, error)
 }
 
-func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider, batch bool) {
+func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider, batch, pairReceipt bool) {
 	verify, ok := c.(regionalBaiduFilesVerifier)
 	state := c.Status(p.Session)
 	if !ok || !state.Directory || !state.Connected {
@@ -22,6 +23,7 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 		return
 	}
 	timeout := 45 * time.Second
+	var pairJob *storageScheduleJob
 	var files []cloudstorage.BaiduFileDigest
 	var grant string
 	if batch {
@@ -45,6 +47,30 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 		}
 		files = []cloudstorage.BaiduFileDigest{{Name: in.Name, SHA256: in.SHA256, Size: in.Size}}
 		grant = in.Grant
+		if pairReceipt {
+			if len(grant) != 43 || state.BaiduGrantID != grant {
+				problem(w, http.StatusPreconditionFailed, "baidu_recovery_grant_unverified")
+				return
+			}
+			job, proof := s.currentBaiduPairReceipt(p.Session, state.Folder, sha256.Sum256([]byte(grant)))
+			if job == nil {
+				problem(w, http.StatusPreconditionFailed, "baidu_recovery_grant_unverified")
+				return
+			}
+			if proof != files[0] {
+				problem(w, http.StatusUnprocessableEntity, "baidu_recovery_snapshot_mismatch")
+				return
+			}
+			pairJob = job
+		}
+	}
+	jobCurrent := func() bool {
+		if pairJob == nil {
+			return true
+		}
+		s.storageScheduleMu.Lock()
+		defer s.storageScheduleMu.Unlock()
+		return s.storageSchedule == pairJob
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
@@ -64,9 +90,17 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 	if binding.Pinned() {
 		pinned = binding.Matches
 	}
+	if !jobCurrent() {
+		refuseBinding("baidu_recovery_grant_unverified")
+		return
+	}
 	results, err := verify.VerifyBaiduFiles(ctx, p.Session, grant, files, func() bool {
-		return s.runningBuildAuthority(r, p) == http.StatusOK
+		return s.runningBuildAuthority(r, p) == http.StatusOK && jobCurrent()
 	}, pinned)
+	if !jobCurrent() {
+		refuseBinding("baidu_recovery_grant_unverified")
+		return
+	}
 	if errors.Is(err, cloudstorage.ErrBaiduRecoveryGrant) {
 		refuseBinding("baidu_recovery_grant_unverified")
 		return
@@ -79,7 +113,7 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 		return
 	}
 	latest, err := s.gateway.BaiduRecoveryBinding(ctx, p)
-	if err != nil || latest != binding {
+	if err != nil || latest != binding || !jobCurrent() {
 		refuseBinding("baidu_recovery_account_unverified")
 		return
 	}
@@ -88,4 +122,22 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 	} else {
 		write(w, http.StatusOK, map[string]string{"result": results[0]})
 	}
+}
+
+func (s *Server) currentBaiduPairReceipt(session, folder string, grant [32]byte) (*storageScheduleJob, cloudstorage.BaiduFileDigest) {
+	s.storageScheduleMu.Lock()
+	defer s.storageScheduleMu.Unlock()
+	j := s.storageSchedule
+	if j == nil || j.provider != baiduPairSchedule || j.owner.Session != session ||
+		folder == "" || j.status.Target != folder || grant == ([32]byte{}) || j.baiduGrantFingerprint != grant {
+		return nil, cloudstorage.BaiduFileDigest{}
+	}
+	select {
+	case <-j.done:
+		if baiduTerminalPairCheckName(j.status) != "" {
+			return j, j.status.baiduPairProof
+		}
+	default:
+	}
+	return nil, cloudstorage.BaiduFileDigest{}
 }

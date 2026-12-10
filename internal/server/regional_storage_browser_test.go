@@ -5563,6 +5563,17 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				wait("preset ready to use after new consent", func() bool { return js(`!!document.querySelector("[data-baidu-preset-use]")`) == true })
 				const zone = `#provider-baidu [data-schedule-direction=pair]`
+				snapshotPairFolder := func(label, id string) map[string]any {
+					t.Helper()
+					var snapshot map[string]any
+					// A local read may see an in-process catalog write lock.
+					// Do not treat an HTTP status as an observed byte map.
+					wait(label, func() bool {
+						snapshot, _ = js(ownedBaiduScheduleSnapshotJS(id)).(map[string]any)
+						return snapshot != nil
+					})
+					return snapshot
+				}
 				// Editing the saved local folder must never arm either direction
 				// or silently bind the preset to a different Netdisk account.
 				presetRead := func() string {
@@ -5625,7 +5636,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`);return p?.querySelector("[data-baidu-preset-paused]")?.textContent.includes("百度定时双向失败样本 ↔ /approved")&&p?.querySelector("[data-schedule-receipt]")?.dataset.state==="idle"})()`) == true
 				})
 				const editedFolder = "百度新同步目录"
-				oldLocal, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairTarget)))
+				oldLocal, _ := json.Marshal(snapshotPairFolder("exact original local folder is readable", baiduPairTarget))
 				editedID, _ := js(ownedStageFilesJS(editedFolder, [][]string{
 					{"baidu.txt", "new folder local namesake"}, {"z-inbound.txt", pairSecond},
 					{fillNewName, fillNewPayload}, {"附录.txt", bExtra}, {"later-remote.txt", pairLater},
@@ -5692,16 +5703,16 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				wait("stopped pair again allows explicit use and forget", func() bool {
 					return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`);return !!p?.querySelector("[data-baidu-preset-paused]")&&!!p.querySelector("[data-baidu-preset-use]")&&!!p.querySelector("[data-baidu-preset-forget]")})()`) == true
 				})
-				firstLocal, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(editedID)))
+				firstLocal, _ := json.Marshal(snapshotPairFolder("edited local folder read after stop", editedID))
 				click("使用已保存配对")
 				click("启动定时双向补齐")
 				wait("explicit restart of edited exact pair does not repeat completed bytes", func() bool {
 					return js(`(()=>{const r=document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`);return r?.dataset.state==="complete"&&+r.dataset.rounds>=1&&+r.dataset.imported===0&&+r.dataset.uploaded===0})()`) == true
 				})
 				stopEdited()
-				newFolder, _ := js(ownedBaiduScheduleSnapshotJS(editedID)).(map[string]any)
+				newFolder := snapshotPairFolder("edited local folder read after second stop", editedID)
 				endedLocal, _ := json.Marshal(newFolder)
-				endedOld, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairTarget)))
+				endedOld, _ := json.Marshal(snapshotPairFolder("exact original local folder is readable", baiduPairTarget))
 				wantNew, _ := json.Marshal(map[string]string{
 					"baidu.txt": "new folder local namesake", "z-inbound.txt": pairSecond,
 					fillNewName: fillNewPayload, "附录.txt": bExtra, "later-remote.txt": pairLater,
@@ -5725,7 +5736,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				// The provider deliberately still omits the first uncertain name.
 				// With a fresh grant and a separately cold-staged gateway, the
 				// original journal must stop the same pair before any mutation.
-				uncertainBefore, _ := js(ownedBaiduScheduleSnapshotJS(baiduPairUncertainTarget)).(map[string]any)
+				uncertainBefore := snapshotPairFolder("exact cold uncertain local folder is readable", baiduPairUncertainTarget)
 				if uncertainBefore[fillUnknownName] != fillNewPayload || uncertainBefore["附录.txt"] != nil {
 					t.Fatal("the cold fixture did not retain the original pending upload and missing import")
 				}
@@ -5748,7 +5759,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					t.Fatal("the new recovery status was contradicted by a retired saved-pair denial")
 				}
 				beforeJSON, _ := json.Marshal(uncertainBefore)
-				afterJSON, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairUncertainTarget)))
+				afterJSON, _ := json.Marshal(snapshotPairFolder("uncertain folder is readable", baiduPairUncertainTarget))
 				if calls.Load() <= readsBefore || baiduFillWrites.Load() != 7 || string(beforeJSON) != string(afterJSON) {
 					t.Fatal("cold pair skipped the fresh roster or replayed/changed an uncertain transfer", baiduFillWrites.Load())
 				}
@@ -5759,34 +5770,41 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				})
 				beforeCheck := calls.Load()
 				js(`(()=>{const fetchOriginal=window.fetch.bind(window);window.scheduledVerify=[];window.fetch=(url,init)=>{
-					if(url==="/api/cloud-storage/baidu/verify-file"){const b=JSON.parse(init.body);window.scheduledVerify.push({
+					if(url==="/api/cloud-storage/baidu/verify-pair-receipt"){const b=JSON.parse(init.body);window.scheduledVerify.push({
 						fields:Object.keys(b).sort().join(","),name:b.name,sha256:b.sha256,size:b.size,scoped:/^[A-Za-z0-9_-]{43}$/.test(b.grant)});
 					}
 					return fetchOriginal(url,init)
 				};})()`)
 				js(`document.querySelector(` + strconv.Quote(action) + `).click()`)
-				pickCheckFile := func(name string) {
+				pickCheckFile := func(name, content string) {
 					t.Helper()
-					js(`(()=>{const input=document.querySelector("[data-baidu-scheduled-verifier] input[type=file]"),d=new DataTransfer();d.items.add(new File([` + strconv.Quote(fillNewPayload) + `],` + strconv.Quote(name) + `));input.files=d.files;input.dispatchEvent(new Event("change",{bubbles:true}));document.querySelector("[data-baidu-scheduled-verifier] [data-baidu-verify-file-run]").click()})()`)
+					js(`(()=>{const input=document.querySelector("[data-baidu-scheduled-verifier] input[type=file]"),d=new DataTransfer();d.items.add(new File([` + strconv.Quote(content) + `],` + strconv.Quote(name) + `));input.files=d.files;input.dispatchEvent(new Event("change",{bubbles:true}));document.querySelector("[data-baidu-scheduled-verifier] [data-baidu-verify-file-run]").click()})()`)
 				}
-				pickCheckFile("unrelated.txt")
+				pickCheckFile("unrelated.txt", fillNewPayload)
 				wait("wrong filename is refused before reading Netdisk", func() bool {
 					return js(`!!document.querySelector("[data-baidu-scheduled-verifier] [data-baidu-manual-recovery-mismatch]")`) == true
 				})
 				if calls.Load() != beforeCheck {
 					t.Fatal("opening the verifier or rejecting a different name caused provider I/O")
 				}
-				pickCheckFile(fillUnknownName)
+				pickCheckFile(fillUnknownName, strings.Repeat("X", len(fillNewPayload)))
+				wait("wrong bytes under the exact name are refused before reading Netdisk", func() bool {
+					return js(`window.scheduledVerify.length===1&&!!document.querySelector("[data-baidu-scheduled-verifier] [data-baidu-manual-recovery-mismatch]")`) == true
+				})
+				if calls.Load() != beforeCheck {
+					t.Fatal("different bytes under the original name caused provider I/O")
+				}
+				pickCheckFile(fillUnknownName, fillNewPayload)
 				wait("fresh read-only authorized roster reports original name not visible", func() bool {
 					return js(`document.querySelector("[data-baidu-scheduled-verifier] [data-baidu-verify-file-result]")?.dataset.baiduVerifyFileResult==="not-visible"`) == true
 				})
 				if calls.Load() < beforeCheck+2 || baiduFillWrites.Load() != 7 {
 					t.Fatal("explicit comparison did not read the two rosters or performed a write")
 				}
-				if js(`(()=>{const rows=window.scheduledVerify;return rows.length===1&&rows[0].fields==="grant,name,sha256,size"&&rows[0].scoped&&rows[0].name===`+strconv.Quote(fillUnknownName)+`&&rows[0].size===`+strconv.Itoa(len(fillNewPayload))+`&&/^[0-9a-f]{64}$/.test(rows[0].sha256)})()`) != true {
-					t.Fatal("comparison sent more than one request, lacked exact grant or included file contents")
+				if js(`(()=>{const rows=window.scheduledVerify;return rows.length===2&&rows[0].sha256!==rows[1].sha256&&rows.every(r=>r.fields==="grant,name,sha256,size"&&r.scoped&&r.name===`+strconv.Quote(fillUnknownName)+`&&r.size===`+strconv.Itoa(len(fillNewPayload))+`&&/^[0-9a-f]{64}$/.test(r.sha256))})()`) != true {
+					t.Fatal("comparison did not send exactly the two selected digests, lacked exact grant or included file contents")
 				}
-				finalJSON, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairUncertainTarget)))
+				finalJSON, _ := json.Marshal(snapshotPairFolder("uncertain folder is readable", baiduPairUncertainTarget))
 				if string(beforeJSON) != string(finalJSON) {
 					t.Fatal("read-only comparison changed local folder")
 				}
@@ -5826,11 +5844,49 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					}
 					return !document.querySelector(` + strconv.Quote(action) + `);
 				})()`)
-				stillLocal, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairUncertainTarget)))
+				stillLocal, _ := json.Marshal(snapshotPairFolder("uncertain folder is readable", baiduPairUncertainTarget))
 				if receipt != true || calls.Load() != noProvider || baiduFillWrites.Load() != 7 || string(beforeJSON) != string(stillLocal) {
 					t.Fatal("replacement grant inherited old pair action, lost history, or caused a transfer")
 				}
 				t.Log("Baidu terminal pair keeps history without inheriting a comparison action across a same-path grant replacement")
+				const changedFolder = "百度同名但内容不同"
+				changedBytes := strings.Repeat("X", len(fillNewPayload))
+				if changedBytes == fillNewPayload {
+					t.Fatal("bad changed-file fixture")
+				}
+				changedID, _ := js(ownedStageFilesJS(changedFolder, [][]string{{fillUnknownName, changedBytes}})).(string)
+				if !folderIDWire.MatchString(changedID) {
+					t.Fatal("could not stage a different same-name file")
+				}
+				changedBefore, _ := json.Marshal(snapshotPairFolder("changed-name local fixture is readable", changedID))
+				providersBefore := calls.Load()
+				dispatched := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json(),headers={"X-Happy-Session":session.stamp,"Content-Type":"application/json"};
+					const parent=` + strconv.Quote(changedID) + `;
+					const f=await(await fetch("/api/files/folders?parent="+parent,{headers})).json();
+					const localSource={parent,parentRevision:f.current.revision,version:f.version,generation:f.generation};
+					const r=await fetch("/api/cloud-storage/baidu/pair-schedule/start",{headers,method:"POST",body:JSON.stringify({confirm:true,remoteFolder:"/approved",localSource})});
+					return r.status;
+				})()`)
+				if dispatched != float64(200) {
+					t.Fatal("the approved changed local roster did not reach the safety fence", dispatched)
+				}
+				var stoppedPair any
+				wait("changed-byte pair reaches local durable reservation stop", func() bool {
+					stoppedPair = js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();
+						return await(await fetch("/api/cloud-storage/baidu/pair-schedule/status",{headers:{"X-Happy-Session":session.stamp}})).json();
+					})()`)
+					st, _ := stoppedPair.(map[string]any)
+					return st["active"] == false && st["rounds"] == float64(1) && (st["state"] == "check-remote" || st["state"] == "pair-stopped")
+				})
+				changedAfter, _ := json.Marshal(snapshotPairFolder("changed-name local fixture is readable", changedID))
+				checked, _ := json.Marshal(stoppedPair)
+				if !strings.Contains(string(checked), `"state":"pair-stopped"`) ||
+					strings.Contains(string(checked), `"checkUploadName"`) ||
+					!strings.Contains(string(checked), `"direction":"upload","name":`+strconv.Quote(fillUnknownName)+`,"state":"not-started"`) ||
+					string(changedBefore) != string(changedAfter) || baiduFillWrites.Load() != 7 || calls.Load() <= providersBefore {
+					t.Fatal("different same-name bytes acquired an uncertain-write action or changed transferred data")
+				}
+				t.Log("Baidu changed same-name bytes are stopped as not-started before replay or imports; old reservation is not reinterpreted")
 				click("断开连接")
 				t.Log("Baidu preset exact Chromium: independent cold archive kept paused pair; wrong account same path refused; correct fresh approval and confirmation moved one fresh exact file in each direction; namesake unchanged, next round made no mutations, old attempts not replayed, forgetting generated no provider calls")
 			}
