@@ -71,6 +71,17 @@ func (s *Server) ddnsReadOnlyCheck(w http.ResponseWriter, r *http.Request, p cor
 			return
 		}
 		out, err = s.gateway.EnableDDNSCheck(p, in.ID, in.Confirm)
+	case "/api/ddns/read-check/discard-review":
+		var in struct {
+			Name   string `json:"name"`
+			ID     string `json:"id"`
+			DueUTC string `json:"dueUTC"`
+		}
+		if !localAIJSON(raw, []string{"name", "id", "dueUTC"}, &in) || in.Name == "" || len(in.Name) > 48 {
+			problem(w, 400, "invalid_input")
+			return
+		}
+		out, err = s.gateway.DiscardDDNSCheckReview(p, in.Name, in.ID, in.DueUTC)
 	case "/api/ddns/read-check/cancel":
 		var in struct {
 			Name       string `json:"name"`
@@ -88,7 +99,7 @@ func (s *Server) ddnsReadOnlyCheck(w http.ResponseWriter, r *http.Request, p cor
 	}
 	if err != nil {
 		switch err.Error() {
-		case "auto_check_unavailable", "auto_check_busy", "auto_check_capacity", "auto_clock_rollback", "auto_check_too_late", "auto_check_expired":
+		case "auto_check_unavailable", "auto_check_busy", "auto_check_capacity", "auto_clock_rollback", "auto_check_too_late", "auto_check_expired", "auto_check_review_unavailable", "auto_check_review_already_enabled":
 			problem(w, 409, err.Error())
 		default:
 			cloudflareDNSError(w, err)

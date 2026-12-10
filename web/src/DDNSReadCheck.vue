@@ -27,6 +27,12 @@ type CheckStatus = {
   recordContent: string;
   scheduleId: string;
 };
+type DiscardReceipt = {
+  id: string;
+  service: string;
+  dueUTC: string;
+  discarded: boolean;
+};
 const labels: Record<Locale, string[]> = {
   "zh-Hans": [
     "安排一次只读检查",
@@ -48,6 +54,8 @@ const labels: Record<Locale, string[]> = {
     "正在只读检查",
     "检查已开始或结束，无法取消。请查看状态。",
     "检查已过期，未开始。",
+    "审阅已撤回，没有安排检查。",
+    "该检查已安排。请查看状态，确认是否仍可取消。",
   ],
   "zh-Hant": [
     "安排一次唯讀檢查",
@@ -69,6 +77,8 @@ const labels: Record<Locale, string[]> = {
     "正在唯讀檢查",
     "檢查已開始或結束，無法取消。請查看狀態。",
     "檢查已過期，未開始。",
+    "審閱已撤回，沒有安排檢查。",
+    "該檢查已安排。請查看狀態，確認是否仍可取消。",
   ],
   "lzh-Hant": [
     "約行一次唯讀檢驗",
@@ -90,6 +100,8 @@ const labels: Record<Locale, string[]> = {
     "正在唯讀察驗",
     "察驗已行或已畢，不可罷。請察其狀。",
     "已逾期，未行其驗。",
+    "審閱已撤，未約其驗。",
+    "已約其驗。察其狀，以知可罷否。",
   ],
   en: [
     "Schedule one read-only check",
@@ -111,6 +123,8 @@ const labels: Record<Locale, string[]> = {
     "Read-only check in progress",
     "The check already started or finished. Check its status.",
     "The check expired before it started.",
+    "Review discarded. This check was not scheduled.",
+    "This check was already scheduled. Check its status before trying to cancel.",
   ],
   fr: [
     "Planifier une vérification en lecture seule",
@@ -132,6 +146,8 @@ const labels: Record<Locale, string[]> = {
     "Vérification en cours",
     "La vérification a commencé ou est terminée. Consultez son état.",
     "La vérification a expiré avant de démarrer.",
+    "Examen annulé. Aucune vérification n’a été planifiée.",
+    "Cette vérification est déjà planifiée. Consultez son état avant d’essayer de l’annuler.",
   ],
   eo: [
     "Plani unu nurlegan kontrolon",
@@ -153,6 +169,8 @@ const labels: Record<Locale, string[]> = {
     "Nurlega kontrolo okazas",
     "La kontrolo jam komenciĝis aŭ finiĝis. Kontrolu ĝian staton.",
     "La kontrolo eksvalidiĝis antaŭ ol komenciĝi.",
+    "Revizio nuligita. Neniu kontrolo estis planita.",
+    "Ĉi tiu kontrolo jam estas planita. Kontrolu ĝian staton antaŭ ol nuligi.",
   ],
 };
 const text = computed(() => labels[props.locale]);
@@ -160,7 +178,9 @@ const review = ref<Review | null>(null),
   result = ref<CheckStatus | null>(null),
   busy = ref(false),
   unknown = ref(false),
-  late = ref(false);
+  late = ref(false),
+  reviewDiscarded = ref(false),
+  reviewAlreadyScheduled = ref(false);
 const states: Record<string, number> = {
   idle: 4,
   scheduled_read_only: 5,
@@ -184,6 +204,8 @@ function reset() {
   result.value = null;
   unknown.value = false;
   late.value = false;
+  reviewDiscarded.value = false;
+  reviewAlreadyScheduled.value = false;
   busy.value = false;
 }
 watch(
@@ -226,7 +248,9 @@ function exactStatus(v: CheckStatus): boolean {
       : v.address === "" && v.recordContent === "")
   );
 }
-async function call(action: "prepare" | "enable" | "status" | "cancel") {
+async function call(
+  action: "prepare" | "enable" | "status" | "cancel" | "discard-review",
+) {
   if (
     disabled.value ||
     !props.state.canManageAccounts ||
@@ -244,8 +268,14 @@ async function call(action: "prepare" | "enable" | "status" | "cancel") {
   )
     return;
   late.value = false;
-  if (action === "enable" && (!held || !exactReview(held))) return;
-  if (action === "enable") review.value = null;
+  reviewDiscarded.value = false;
+  reviewAlreadyScheduled.value = false;
+  if (
+    (action === "enable" || action === "discard-review") &&
+    (!held || !exactReview(held))
+  )
+    return;
+  if (action === "enable" || action === "discard-review") review.value = null;
   const controller = new AbortController();
   request = controller;
   busy.value = true;
@@ -259,6 +289,22 @@ async function call(action: "prepare" | "enable" | "status" | "cancel") {
       if (request !== controller) return;
       if (!exactReview(next)) throw new Error("invalid review");
       review.value = next;
+    } else if (action === "discard-review" && held) {
+      const receipt = await api<DiscardReceipt>(
+        "ddns/read-check/discard-review",
+        { name: held.service, id: held.id, dueUTC: held.dueUTC },
+        controller.signal,
+      );
+      if (request !== controller) return;
+      if (
+        receipt?.discarded !== true ||
+        receipt.id !== held.id ||
+        receipt.service !== held.service ||
+        receipt.dueUTC !== held.dueUTC
+      )
+        throw new Error("invalid review discard receipt");
+      reviewDiscarded.value = true;
+      unknown.value = false;
     } else {
       const data =
         action === "enable" && held
@@ -292,6 +338,14 @@ async function call(action: "prepare" | "enable" | "status" | "cancel") {
     }
   } catch (error) {
     if (request !== controller) return;
+    if (
+      action === "discard-review" &&
+      error instanceof APIError &&
+      error.code === "auto_check_review_already_enabled"
+    ) {
+      reviewAlreadyScheduled.value = true;
+      return;
+    }
     if (action === "cancel") {
       result.value = null;
       if (
@@ -353,7 +407,13 @@ async function call(action: "prepare" | "enable" | "status" | "cancel") {
       <button type="button" :disabled="disabled" @click="call('enable')">
         {{ text[1] }}
       </button>
-      <button type="button" @click="review = null">{{ text[10] }}</button>
+      <button
+        type="button"
+        :disabled="disabled"
+        @click="call('discard-review')"
+      >
+        {{ text[10] }}
+      </button>
     </div>
     <p v-if="result" role="status">
       {{ text[states[result.state]] }}
@@ -375,6 +435,8 @@ async function call(action: "prepare" | "enable" | "status" | "cancel") {
         </dd>
       </div>
     </dl>
+    <p v-if="reviewDiscarded" role="status">{{ text[19] }}</p>
+    <p v-if="reviewAlreadyScheduled" role="alert">{{ text[20] }}</p>
     <p v-if="late" role="alert">{{ text[17] }}</p>
     <p v-if="unknown" role="alert">{{ text[9] }}</p>
   </div>
