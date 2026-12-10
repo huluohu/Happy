@@ -305,7 +305,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/api/ddns/read-check/prepare", "/api/ddns/read-check/enable", "/api/ddns/read-check/status":
+	case "/api/ddns/read-check/prepare", "/api/ddns/read-check/enable", "/api/ddns/read-check/status", "/api/ddns/read-check/cancel":
 		s.ddnsReadOnlyCheck(w, r, p)
 	case "/api/ddns/cloudflare/descriptor", "/api/ddns/cloudflare/preview", "/api/ddns/cloudflare/execute", "/api/ddns/cloudflare/receipt", "/api/ddns/cloudflare/read-current":
 		s.cloudflareDNS(w, r, p)

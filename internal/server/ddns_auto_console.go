@@ -71,13 +71,24 @@ func (s *Server) ddnsReadOnlyCheck(w http.ResponseWriter, r *http.Request, p cor
 			return
 		}
 		out, err = s.gateway.EnableDDNSCheck(p, in.ID, in.Confirm)
+	case "/api/ddns/read-check/cancel":
+		var in struct {
+			Name       string `json:"name"`
+			ScheduleID string `json:"scheduleId"`
+			DueUTC     string `json:"dueUTC"`
+		}
+		if !localAIJSON(raw, []string{"name", "scheduleId", "dueUTC"}, &in) || in.Name == "" || len(in.Name) > 48 {
+			problem(w, 400, "invalid_input")
+			return
+		}
+		out, err = s.gateway.CancelDDNSCheck(p, in.Name, in.ScheduleID, in.DueUTC)
 	default:
 		problem(w, 404, "not_found")
 		return
 	}
 	if err != nil {
 		switch err.Error() {
-		case "auto_check_unavailable", "auto_check_busy", "auto_check_capacity", "auto_clock_rollback":
+		case "auto_check_unavailable", "auto_check_busy", "auto_check_capacity", "auto_clock_rollback", "auto_check_too_late":
 			problem(w, 409, err.Error())
 		default:
 			cloudflareDNSError(w, err)

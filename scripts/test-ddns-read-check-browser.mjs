@@ -65,20 +65,44 @@ try {
   assert.match(notice, /ipify/);
   assert.match(notice, /Cloudflare/);
   assert.match(notice, /各查一次/);
-  assert.match(notice, /确认后没有取消入口/);
+  assert.match(notice, /开始前可以取消/);
   const confirmed = request("enable");
   await row.getByRole("button", { name: "确认只读检查" }).click();
   const confirmResponse = await confirmed;
   assert.equal(confirmResponse.status(), 200);
   assert.equal((await confirmResponse.json()).state, "scheduled_read_only");
+  const cancelCheck = request("cancel");
+  await row.getByRole("button", { name: "取消待执行检查" }).click();
+  const cancelled = await cancelCheck;
+  assert.equal(cancelled.status(), 200);
+  assert.equal((await cancelled.json()).state, "cancelled_before_read");
+  await row.getByText("已取消，未发送查询", { exact: false }).waitFor();
+  const statusAfterCancel = request("status");
+  await row.getByRole("button", { name: "查看检查状态" }).click();
+  assert.equal(
+    (await (await statusAfterCancel).json()).state,
+    "cancelled_before_read",
+  );
+  const prepareSecond = request("prepare");
+  await row.getByRole("button", { name: "安排一次只读检查" }).click();
+  const second = await prepareSecond;
+  assert.equal(second.status(), 200);
+  assert.notEqual((await second.json()).id, review.id);
+  const enableSecond = request("enable");
+  await row.getByRole("button", { name: "确认只读检查" }).click();
+  assert.equal((await enableSecond).status(), 200);
   let status = "scheduled_read_only";
-  for (let i = 0; i < 10 && status === "scheduled_read_only"; ++i) {
+  for (
+    let i = 0;
+    i < 10 && ["scheduled_read_only", "reading_read_only"].includes(status);
+    ++i
+  ) {
     const waited = request("status");
     await row.getByRole("button", { name: "查看检查状态" }).click();
     const response = await waited;
     assert.equal(response.status(), 200);
     status = (await response.json()).state;
-    if (status === "scheduled_read_only")
+    if (["scheduled_read_only", "reading_read_only"].includes(status))
       await new Promise((done) => setTimeout(done, 150));
   }
   assert.equal(status, "manual_review_required");
@@ -93,7 +117,7 @@ try {
     "8.8.8.8,1.1.1.1",
   );
   console.log(
-    "Native Chromium signed-owner DDNS status: explicit review → scheduled → separate manual review required",
+    "Native Chromium DDNS: pending cancellation without query; new reviewed read requires separate manual update review",
   );
 } finally {
   await browser.close();

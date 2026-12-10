@@ -31,6 +31,7 @@ type Gateway struct {
 	autoDNSConsoleReview      *ddnsCheckConsoleReview                 // guarded by mu
 	autoDNSConsoleTestSource  autoDNSDiscoveryReader                  // test-only injection, not configurable
 	autoDNSConsoleTestTimer   func(time.Duration, func()) *time.Timer // test-only, not configurable
+	autoDNSConsoleCancelled   *ddnsCheckConsoleTimer                  // guarded by mu
 	autoDNSConsoleFailed      *ddnsCheckConsoleTimer                  // guarded by mu
 	autoDNSConsoleTimer       *ddnsCheckConsoleTimer                  // guarded by mu
 	autoDNSReservedCandidates [2]*autoDDNSReservedRun                 // guarded by mu
@@ -511,6 +512,7 @@ func (g *Gateway) Close() {
 	clear(g.autoDNSReservedCandidates[:])
 	g.autoDNSConsoleReview = nil
 	g.autoDNSConsoleFailed = nil
+	g.autoDNSConsoleCancelled = nil
 	if g.autoDNSConsoleTimer != nil {
 		g.autoDNSConsoleTimer.timer.Stop()
 		g.autoDNSConsoleTimer = nil

@@ -22,6 +22,9 @@ type autoDDNSReservedRun struct {
 // The separate observation/dispatch will need exact active ledger identity,
 // authority expiry checks around I/O and a budgeted, durable write fence.
 func (g *Gateway) reserveAutoDDNSDue(p Principal, id string) (*autoDDNSReservedRun, error) {
+	return g.reserveAutoDDNSDueExact(p, id, nil)
+}
+func (g *Gateway) reserveAutoDDNSDueExact(p Principal, id string, expected *autoDNSRearmLease) (*autoDDNSReservedRun, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if e := g.autoDNSPasswordOwnerLocked(p); e != nil {
@@ -29,7 +32,7 @@ func (g *Gateway) reserveAutoDDNSDue(p Principal, id string) (*autoDDNSReservedR
 	}
 	bad := func() (*autoDDNSReservedRun, error) { return nil, fail("auto_due_unavailable") }
 	for i, lease := range g.autoDNSRearmLeases {
-		if lease == nil || lease.review.authority != p.authority || lease.review.id != id {
+		if lease == nil || lease.review.authority != p.authority || lease.review.id != id || expected != nil && lease != expected {
 			continue
 		}
 		r := lease.review

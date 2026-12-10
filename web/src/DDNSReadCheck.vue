@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { api, type State } from "./api";
+import { api, APIError, type State } from "./api";
 import type { Locale } from "./preferences";
 
 const props = defineProps<{
@@ -25,6 +25,7 @@ type CheckStatus = {
   dueUTC: string;
   address: string;
   recordContent: string;
+  scheduleId: string;
 };
 const labels: Record<Locale, string[]> = {
   "zh-Hans": [
@@ -41,7 +42,11 @@ const labels: Record<Locale, string[]> = {
     "取消",
     "探测到的地址",
     "当前 DNS 记录",
-    "本次仅向 ipify 查询公网地址，并向 Cloudflare 查询这条 DNS 记录，各查一次。可在确认前取消；确认后没有取消入口。",
+    "本次仅向 ipify 查询公网地址，并向 Cloudflare 查询这条 DNS 记录，各查一次。开始前可以取消。",
+    "取消待执行检查",
+    "已取消，未发送查询",
+    "正在只读检查",
+    "检查已开始或结束，无法取消。请查看状态。",
   ],
   "zh-Hant": [
     "安排一次唯讀檢查",
@@ -57,7 +62,11 @@ const labels: Record<Locale, string[]> = {
     "取消",
     "偵測到的位址",
     "目前 DNS 記錄",
-    "本次僅向 ipify 查詢公網位址，並向 Cloudflare 查詢這筆 DNS 記錄，各查一次。可在確認前取消；確認後沒有取消入口。",
+    "本次僅向 ipify 查詢公網位址，並向 Cloudflare 查詢這筆 DNS 記錄，各查一次。開始前可以取消。",
+    "取消待執行的檢查",
+    "已取消，未傳送查詢",
+    "正在唯讀檢查",
+    "檢查已開始或結束，無法取消。請查看狀態。",
   ],
   "lzh-Hant": [
     "約行一次唯讀檢驗",
@@ -73,7 +82,11 @@ const labels: Record<Locale, string[]> = {
     "罷",
     "所察位址",
     "今之 DNS 籙",
-    "此番惟向 ipify 察公網位址，向 Cloudflare 察此 DNS 籙，各一次。未允可罷，既允無罷處。",
+    "此番惟向 ipify 察公網位址，向 Cloudflare 察此 DNS 籙，各一次。未行可罷。",
+    "罷待行之驗",
+    "已罷，查詢未發",
+    "正在唯讀察驗",
+    "察驗已行或已畢，不可罷。請察其狀。",
   ],
   en: [
     "Schedule one read-only check",
@@ -89,7 +102,11 @@ const labels: Record<Locale, string[]> = {
     "Cancel",
     "Detected address",
     "Current DNS record",
-    "This checks your public IP address with ipify and reads this DNS record from Cloudflare, once each. You can cancel before confirming, but not afterward.",
+    "This checks your public IP address with ipify and reads this DNS record from Cloudflare, once each. You can cancel before the check starts.",
+    "Cancel scheduled check",
+    "Cancelled before any lookup",
+    "Read-only check in progress",
+    "The check already started or finished. Check its status.",
   ],
   fr: [
     "Planifier une vérification en lecture seule",
@@ -105,7 +122,11 @@ const labels: Record<Locale, string[]> = {
     "Annuler",
     "Adresse détectée",
     "Enregistrement DNS actuel",
-    "Cette vérification demande une seule fois votre adresse IP publique à ipify et lit cet enregistrement DNS auprès de Cloudflare. Vous pouvez l’annuler avant de confirmer, mais pas après.",
+    "Cette vérification demande une seule fois votre adresse IP publique à ipify et lit cet enregistrement DNS auprès de Cloudflare. Vous pouvez l’annuler avant son démarrage.",
+    "Annuler la vérification planifiée",
+    "Annulée avant toute consultation",
+    "Vérification en cours",
+    "La vérification a commencé ou est terminée. Consultez son état.",
   ],
   eo: [
     "Plani unu nurlegan kontrolon",
@@ -121,14 +142,19 @@ const labels: Record<Locale, string[]> = {
     "Nuligi",
     "Detektita adreso",
     "Nuna DNS-rekordo",
-    "La kontrolo unufoje petas vian publikan IP-adreson de ipify kaj unufoje legas ĉi tiun DNS-rekordon de Cloudflare. Vi povas nuligi antaŭ konfirmo, sed ne poste.",
+    "La kontrolo unufoje petas vian publikan IP-adreson de ipify kaj unufoje legas ĉi tiun DNS-rekordon de Cloudflare. Vi povas nuligi antaŭ ol ĝi komenciĝas.",
+    "Nuligi planitan kontrolon",
+    "Nuligita antaŭ ĉiu konsulto",
+    "Nurlega kontrolo okazas",
+    "La kontrolo jam komenciĝis aŭ finiĝis. Kontrolu ĝian staton.",
   ],
 };
 const text = computed(() => labels[props.locale]);
 const review = ref<Review | null>(null),
   result = ref<CheckStatus | null>(null),
   busy = ref(false),
-  unknown = ref(false);
+  unknown = ref(false),
+  late = ref(false);
 const states: Record<string, number> = {
   idle: 4,
   scheduled_read_only: 5,
@@ -136,6 +162,8 @@ const states: Record<string, number> = {
   manual_review_required: 7,
   interrupted: 8,
   read_failed: 8,
+  cancelled_before_read: 15,
+  reading_read_only: 16,
 };
 const disabled = computed(
   () =>
@@ -148,6 +176,7 @@ function reset() {
   review.value = null;
   result.value = null;
   unknown.value = false;
+  late.value = false;
   busy.value = false;
 }
 watch(
@@ -182,19 +211,32 @@ function exactStatus(v: CheckStatus): boolean {
     v?.service === props.name &&
     Object.hasOwn(states, v.state) &&
     (v.state === "idle" ? v.dueUTC === "" : iso(v.dueUTC)) &&
+    (v.scheduleId === "" ||
+      (v.state === "scheduled_read_only" &&
+        /^[a-f0-9]{48}$/.test(v.scheduleId))) &&
     (v.state === "matches" || v.state === "manual_review_required"
       ? ip(v.address) && ip(v.recordContent)
       : v.address === "" && v.recordContent === "")
   );
 }
-async function call(action: "prepare" | "enable" | "status") {
+async function call(action: "prepare" | "enable" | "status" | "cancel") {
   if (
     disabled.value ||
     !props.state.canManageAccounts ||
     (action === "prepare" && unknown.value)
   )
     return;
-  const held = review.value;
+  const held = review.value,
+    scheduled = result.value;
+  if (
+    action === "cancel" &&
+    (unknown.value ||
+      scheduled?.state !== "scheduled_read_only" ||
+      !scheduled.scheduleId ||
+      !exactStatus(scheduled))
+  )
+    return;
+  late.value = false;
   if (action === "enable" && (!held || !exactReview(held))) return;
   if (action === "enable") review.value = null;
   const controller = new AbortController();
@@ -214,7 +256,13 @@ async function call(action: "prepare" | "enable" | "status") {
       const data =
         action === "enable" && held
           ? { id: held.id, confirm: held.id }
-          : { name: props.name };
+          : action === "cancel" && scheduled
+            ? {
+                name: props.name,
+                scheduleId: scheduled.scheduleId,
+                dueUTC: scheduled.dueUTC,
+              }
+            : { name: props.name };
       const next = await api<CheckStatus>(
         "ddns/read-check/" + action,
         data,
@@ -225,14 +273,25 @@ async function call(action: "prepare" | "enable" | "status") {
         !exactStatus(next) ||
         (action === "enable" &&
           (next.state !== "scheduled_read_only" ||
-            next.dueUTC !== held?.dueUTC))
+            next.dueUTC !== held?.dueUTC ||
+            next.scheduleId !== held?.id)) ||
+        (action === "cancel" &&
+          (next.state !== "cancelled_before_read" ||
+            next.dueUTC !== scheduled?.dueUTC))
       )
         throw new Error("invalid status");
       result.value = next;
       unknown.value = false;
     }
-  } catch {
+  } catch (error) {
     if (request !== controller) return;
+    if (action === "cancel") {
+      result.value = null;
+      if (error instanceof APIError && error.code === "auto_check_too_late") {
+        late.value = true;
+        return;
+      }
+    }
     unknown.value = true;
   } finally {
     if (request === controller) {
@@ -253,6 +312,14 @@ async function call(action: "prepare" | "enable" | "status") {
         @click="call('prepare')"
       >
         {{ text[0] }}
+      </button>
+      <button
+        v-if="result?.state === 'scheduled_read_only' && result.scheduleId"
+        type="button"
+        :disabled="disabled || unknown"
+        @click="call('cancel')"
+      >
+        {{ text[14] }}
       </button>
       <button type="button" :disabled="disabled" @click="call('status')">
         {{ text[2] }}
@@ -289,6 +356,7 @@ async function call(action: "prepare" | "enable" | "status") {
         </dd>
       </div>
     </dl>
+    <p v-if="late" role="alert">{{ text[17] }}</p>
     <p v-if="unknown" role="alert">{{ text[9] }}</p>
   </div>
 </template>

@@ -1,0 +1,192 @@
+package core
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"happy.local/happy/internal/autoddnsmodel"
+	"happy.local/happy/internal/publicipdiscovery"
+)
+
+type autoDNSBlockingRead struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *autoDNSBlockingRead) Read(ctx context.Context, family publicipdiscovery.Family) (publicipdiscovery.Observation, error) {
+	close(f.entered)
+	select {
+	case <-f.release:
+		return publicipdiscovery.Observation{Family: family, Address: "8.8.8.8"}, nil
+	case <-ctx.Done():
+		return publicipdiscovery.Observation{}, ctx.Err()
+	}
+}
+
+func TestDDNSConsoleCancelExactQueuedBeforeObserver(t *testing.T) {
+	g, p, driver := autoManualFixture(t)
+	now, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
+	g.now = func() time.Time { return now }
+	var callback func()
+	g.autoDNSConsoleTestTimer = func(_ time.Duration, run func()) *time.Timer {
+		callback = run
+		return time.AfterFunc(time.Hour, func() {})
+	}
+	reviewed, e := g.PrepareDDNSCheck(p, "cloud-home")
+	if e != nil {
+		t.Fatal(e)
+	}
+	started, e := g.EnableDDNSCheck(p, reviewed.ID, reviewed.ID)
+	if e != nil || started.State != "scheduled_read_only" {
+		t.Fatal(started, e)
+	}
+	if visible, e := g.DDNSReadOnlyStatus(p, "cloud-home"); e != nil || visible.ScheduleID != reviewed.ID {
+		t.Fatal("missing exact scheduled identity", visible, e)
+	}
+	if _, e = g.CancelDDNSCheck(p, "cloud-home", strings.Repeat("0", 48), reviewed.DueUTC); e == nil {
+		t.Fatal("wrong schedule cancelled")
+	}
+	if _, e = g.CancelDDNSCheck(p, "cloud-home", reviewed.ID, now.Format(autoDDNSUTCLayout)); e == nil {
+		t.Fatal("wrong schedule instant cancelled")
+	}
+	other, e := g.AuthenticateIdentity("auto-owner", localSyntheticPassword, "other-cancel")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = g.IssueManagementSession(other); e != nil {
+		t.Fatal(e)
+	}
+	if visible, e := g.DDNSReadOnlyStatus(other, "cloud-home"); e != nil || visible.ScheduleID != "" {
+		t.Fatal("other session got cancel identity", visible, e)
+	}
+	if _, e = g.CancelDDNSCheck(other, "cloud-home", reviewed.ID, reviewed.DueUTC); e == nil {
+		t.Fatal("wrong issued session cancelled")
+	}
+	cancelled, e := g.CancelDDNSCheck(p, "cloud-home", reviewed.ID, reviewed.DueUTC)
+	if e != nil || cancelled.State != "cancelled_before_read" {
+		t.Fatal(cancelled, e)
+	}
+	if repeat, e := g.CancelDDNSCheck(p, "cloud-home", reviewed.ID, reviewed.DueUTC); e != nil || repeat != cancelled {
+		t.Fatal("cancel receipt is not exact", repeat, e)
+	}
+	due, _ := autoddnsmodel.ParseUTC(reviewed.DueUTC)
+	g.now = func() time.Time { return due }
+	callback() // Simulate an already awakened timer racing with cancellation.
+	if status, e := g.DDNSReadOnlyStatus(p, "cloud-home"); e != nil || status.State != "cancelled_before_read" {
+		t.Fatal(status, e)
+	}
+	if r, w := driver.counts(); r != 0 || w != 0 {
+		t.Fatal("provider traffic from cancelled schedule", r, w)
+	}
+	path := g.path
+	g.Close()
+	cold, e := Open(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer cold.Close()
+	if cold.autoDNSConsoleTimer != nil {
+		t.Fatal("queued check restored on restart")
+	}
+	d, e := decodeAutoDomain(cold.state.AutoDNS)
+	if e != nil || len(d.known) != 0 || len(d.active) != 0 {
+		t.Fatal("denied cancellation created a run", e)
+	}
+}
+
+func TestDDNSConsoleCancelCannotClaimInFlightObservation(t *testing.T) {
+	g, p, driver := autoManualFixture(t)
+	now, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
+	g.now = func() time.Time { return now }
+	var callback func()
+	g.autoDNSConsoleTestTimer = func(_ time.Duration, run func()) *time.Timer {
+		callback = run
+		return time.AfterFunc(time.Hour, func() {})
+	}
+	blocking := &autoDNSBlockingRead{make(chan struct{}), make(chan struct{})}
+	g.autoDNSConsoleTestSource = blocking
+	reviewed, e := g.PrepareDDNSCheck(p, "cloud-home")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = g.EnableDDNSCheck(p, reviewed.ID, reviewed.ID); e != nil {
+		t.Fatal(e)
+	}
+	g.mu.Lock()
+	due, _ := autoddnsmodel.ParseUTC(reviewed.DueUTC)
+	g.now = func() time.Time { return due }
+	g.autoDNSConsoleTimer.timer.Stop() // Test controls exact wake manually.
+	g.mu.Unlock()
+	done := make(chan struct{})
+	go func() { defer close(done); callback() }()
+	select {
+	case <-blocking.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("owned read did not reach dispatch")
+	}
+	if status, e := g.DDNSReadOnlyStatus(p, "cloud-home"); e != nil || status.State != "reading_read_only" || status.ScheduleID != "" {
+		t.Fatal(status, e)
+	}
+	if _, e = g.CancelDDNSCheck(p, "cloud-home", reviewed.ID, reviewed.DueUTC); e == nil || e.Error() != "auto_check_too_late" {
+		t.Fatal("must report too late, never cancelled", e)
+	}
+	close(blocking.release)
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("owned terminal read did not finish")
+	}
+	if r, w := driver.counts(); r != 1 || w != 0 {
+		t.Fatal(r, w)
+	}
+}
+
+func TestDDNSConsoleStaleTimerCannotTakeReplacementLease(t *testing.T) {
+	g, p, driver := autoManualFixture(t)
+	now, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
+	g.now = func() time.Time { return now }
+	callbacks := []func(){}
+	g.autoDNSConsoleTestTimer = func(_ time.Duration, run func()) *time.Timer {
+		callbacks = append(callbacks, run)
+		return time.AfterFunc(time.Hour, func() {})
+	}
+	g.autoDNSConsoleTestSource = &autoDNSDiscoveryFixture{address: "8.8.8.8"}
+	first, e := g.PrepareDDNSCheck(p, "cloud-home")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = g.EnableDDNSCheck(p, first.ID, first.ID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = g.CancelDDNSCheck(p, first.Service, first.ID, first.DueUTC); e != nil {
+		t.Fatal(e)
+	}
+	second, e := g.PrepareDDNSCheck(p, "cloud-home")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if first.ID == second.ID || first.DueUTC != second.DueUTC {
+		t.Fatal("fixture expected same policy and time")
+	}
+	if _, e = g.EnableDDNSCheck(p, second.ID, second.ID); e != nil {
+		t.Fatal(e)
+	}
+	g.mu.Lock()
+	due, _ := autoddnsmodel.ParseUTC(second.DueUTC)
+	g.now = func() time.Time { return due }
+	g.autoDNSConsoleTimer.timer.Stop()
+	g.mu.Unlock()
+	callbacks[0]()
+	if r, w := driver.counts(); r != 0 || w != 0 {
+		t.Fatal("stale callback took replacement lease", r, w)
+	}
+	if status, e := g.DDNSReadOnlyStatus(p, "cloud-home"); e != nil || status.ScheduleID != second.ID {
+		t.Fatal(status, e)
+	}
+	callbacks[1]()
+	if r, w := driver.counts(); r != 1 || w != 0 {
+		t.Fatal("replacement own callback cannot run", r, w)
+	}
+}

@@ -23,10 +23,17 @@ func ConfigureOwnedDDNSConsoleWitnessForTest(g *Gateway) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var advance atomic.Int64
+	var schedules atomic.Uint32
 	base := g.now
 	g.now = func() time.Time { return base().Add(time.Duration(advance.Load())) }
 	g.autoDNSConsoleTestSource = ddnsConsoleOwnedAddress{"8.8.8.8"}
 	g.autoDNSConsoleTestTimer = func(wait time.Duration, run func()) *time.Timer {
-		return time.AfterFunc(10*time.Millisecond, func() { advance.Add(int64(wait)); run() })
+		delay := 10 * time.Millisecond
+		// The first browser schedule is deliberately left queued so it can
+		// exercise the real Cancel action without timing dependence.
+		if schedules.Add(1) == 1 {
+			delay = time.Minute
+		}
+		return time.AfterFunc(delay, func() { advance.Add(int64(wait)); run() })
 	}
 }

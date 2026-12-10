@@ -22,6 +22,7 @@ type DDNSCheckStatus struct {
 	DueUTC        string `json:"dueUTC"`
 	Address       string `json:"address"`
 	RecordContent string `json:"recordContent"`
+	ScheduleID    string `json:"scheduleId"`
 }
 type ddnsCheckConsoleReview struct {
 	public           DDNSCheckReview
@@ -211,9 +212,13 @@ func (g *Gateway) armDDNSConsoleCheckLocked(p Principal, review *ddnsCheckConsol
 		return DDNSCheckStatus{}, fail("auto_check_unavailable")
 	}
 	l := autoDNSRearmPending{authority: p.authority, id: q.ID, instance: q.InstanceID, revision: q.Revision, preview: pv}
-	g.autoDNSRearmLeases[entry] = &autoDNSRearmLease{review: l, lastObserved: after}
+	expected := &autoDNSRearmLease{review: l, lastObserved: after}
+	g.autoDNSRearmLeases[entry] = expected
 	work := &ddnsCheckConsoleTimer{checkName: service, due: review.due, authority: p.authority, review: review, policySlot: entry, policyID: q.ID}
 	g.autoDNSConsoleTimer = work
+	if cancelled := g.autoDNSConsoleCancelled; cancelled != nil && cancelled.authority.actor == p.Actor && cancelled.checkName == service {
+		g.autoDNSConsoleCancelled = nil
+	}
 	fixture := g.autoDNSConsoleTestSource
 	timerFactory := time.AfterFunc
 	if g.autoDNSConsoleTestTimer != nil {
@@ -226,7 +231,7 @@ func (g *Gateway) armDDNSConsoleCheckLocked(p Principal, review *ddnsCheckConsol
 			defer g.mu.Unlock()
 			if g.autoDNSConsoleTimer == work {
 				g.autoDNSConsoleTimer = nil
-				if lease := g.autoDNSRearmLeases[work.policySlot]; lease != nil && lease.review.id == work.policyID {
+				if lease := g.autoDNSRearmLeases[work.policySlot]; lease == expected {
 					g.autoDNSRearmLeases[work.policySlot] = nil
 				}
 				if failed {
@@ -234,7 +239,7 @@ func (g *Gateway) armDDNSConsoleCheckLocked(p Principal, review *ddnsCheckConsol
 				}
 			}
 		}()
-		token, err := g.reserveAutoDDNSDue(p, q.ID)
+		token, err := g.reserveAutoDDNSDueExact(p, q.ID, expected)
 		if err != nil || token == nil {
 			failed = true
 			return
@@ -247,7 +252,7 @@ func (g *Gateway) armDDNSConsoleCheckLocked(p Principal, review *ddnsCheckConsol
 		defer source.Close()
 		failed = g.observeAutoDDNSReserved(context.Background(), p, token, source) != nil
 	})
-	return DDNSCheckStatus{Service: service, State: "scheduled_read_only", DueUTC: review.public.DueUTC}, nil
+	return DDNSCheckStatus{Service: service, State: "scheduled_read_only", DueUTC: review.public.DueUTC, ScheduleID: review.public.ID}, nil
 }
 
 func (g *Gateway) DDNSReadOnlyStatus(p Principal, service string) (DDNSCheckStatus, error) {
@@ -265,7 +270,16 @@ func (g *Gateway) DDNSReadOnlyStatus(p Principal, service string) (DDNSCheckStat
 		if active.review.target != target || g.state.Version != active.review.version || g.state.AppliedVersion != active.review.applied || !g.activeIssuedAuthorityLocked(active.authority) {
 			state = "interrupted"
 		}
-		return DDNSCheckStatus{Service: service, State: state, DueUTC: active.due.Format(autoDDNSUTCLayout)}, nil
+		scheduleID := ""
+		lease := g.autoDNSRearmLeases[active.policySlot]
+		if state == "scheduled_read_only" {
+			if lease == nil || lease.review.id != active.policyID {
+				state = "reading_read_only"
+			} else if p.authority == active.authority {
+				scheduleID = active.review.public.ID
+			}
+		}
+		return DDNSCheckStatus{Service: service, State: state, DueUTC: active.due.Format(autoDDNSUTCLayout), ScheduleID: scheduleID}, nil
 	}
 	if g.state.AutoDNS == nil {
 		return DDNSCheckStatus{Service: service, State: "idle"}, nil
@@ -294,6 +308,9 @@ func (g *Gateway) DDNSReadOnlyStatus(p Principal, service string) (DDNSCheckStat
 	}
 	if latest.ID != "" {
 		due = latest.DueAt
+	}
+	if canceled := g.autoDNSConsoleCancelled; canceled != nil && canceled.checkName == service && canceled.authority.actor == p.Actor && canceled.review.target == target && canceled.review.public.DueUTC > due {
+		return DDNSCheckStatus{Service: service, State: "cancelled_before_read", DueUTC: canceled.review.public.DueUTC}, nil
 	}
 	if failed := g.autoDNSConsoleFailed; failed != nil && failed.checkName == service && failed.authority.actor == p.Actor && failed.review.target == target && failed.review.public.DueUTC > due {
 		return DDNSCheckStatus{Service: service, State: "interrupted", DueUTC: failed.review.public.DueUTC}, nil
