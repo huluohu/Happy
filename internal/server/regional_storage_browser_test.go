@@ -147,6 +147,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	const fillNewPayload = "synthetic Baidu folder fill exact bytes"
 	baiduImport := os.Getenv("HAPPY_TEST_BAIDU_IMPORT") == "1"
 	baiduUpload := os.Getenv("HAPPY_TEST_BAIDU_UPLOAD") == "1"
+	baiduUploadRecovery := baiduUpload && os.Getenv("HAPPY_TEST_BAIDU_UPLOAD_RECOVERY") == "1"
 	baiduCompare := os.Getenv("HAPPY_TEST_BAIDU_COMPARE") == "1"
 	baiduSchedule := os.Getenv("HAPPY_TEST_BAIDU_SCHEDULE") == "1" || baiduLifecycle
 	baiduDirectory := os.Getenv("HAPPY_TEST_BAIDU_DIRECTORY") == "1" || baiduUpload || baiduFill || baiduSchedule
@@ -193,7 +194,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	var s *Server
 	var alipanStaleJournal, quarkTarget string
 	var enrolledState, importedTarget, batchTarget, googleTarget, dropboxTarget, baiduCompareTarget, alipanTarget, baiduFillUnknownTarget string
-	if officialAlipan || official115 || fillEnabled || baiduImport || googleImport || dropboxImport || alipanReference || ref115Enabled || baiduCompare || baiduFill || googleUpload || baiduSchedule || quarkEnabled {
+	if officialAlipan || official115 || fillEnabled || baiduImport || googleImport || dropboxImport || alipanReference || ref115Enabled || baiduCompare || baiduFill || googleUpload || baiduSchedule || quarkEnabled || baiduUploadRecovery {
 		s, enrolledState = regionalEnrolledFiles(t)
 	} else {
 		s = enrolledFixture(t)
@@ -813,6 +814,13 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					fmt.Fprint(w, `{"errno":0,"list":[]}`)
 					return
 				}
+				if baiduUploadRecovery {
+					stateMu.Lock()
+					if baiduLost != "" {
+						entry += fmt.Sprintf(`,{"fs_id":52,"path":"/approved/unknown.txt","server_filename":"unknown.txt","isdir":0,"size":%d}`, len(baiduLost))
+					}
+					stateMu.Unlock()
+				}
 				if exportEnabled {
 					entry += fmt.Sprintf(`,{"fs_id":43,"path":"/approved/附录.txt","server_filename":"附录.txt","isdir":0,"size":%d}`, len(bExtra))
 				}
@@ -869,6 +877,17 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 						return
 					}
 					fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":61,"path":"/approved/%s","filename":%q,"isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/fill"}]}`, fillNewName, fillNewName, len(data), md5.Sum([]byte(data)))
+					return
+				}
+				if baiduUploadRecovery && q.Get("fsids") == "[52]" {
+					stateMu.Lock()
+					data := baiduLost
+					stateMu.Unlock()
+					if data == "" {
+						w.WriteHeader(404)
+						return
+					}
+					fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":52,"path":"/approved/unknown.txt","filename":"unknown.txt","isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/manual-unknown"}]}`, len(data), md5.Sum([]byte(data)))
 					return
 				}
 				if baiduUpload && q.Get("fsids") == "[51]" {
@@ -1188,6 +1207,13 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				baiduSlice += string(data)
 				stateMu.Unlock()
 				fmt.Fprintf(w, `{"errno":0,"md5":"%x"}`, md5.Sum(data))
+				return
+			}
+			if baiduUploadRecovery && r.URL.Path == "/file/manual-unknown" && isBaiduToken(q.Get("access_token")) {
+				stateMu.Lock()
+				stored := baiduLost
+				stateMu.Unlock()
+				io.WriteString(w, stored)
 				return
 			}
 			if baiduUpload && r.URL.Path == "/file/new" && isBaiduToken(q.Get("access_token")) {
@@ -2307,6 +2333,46 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			if storedWithoutReceipt != uploadBytes || baiduWrites.Load() != 8 {
 				t.Fatal("unknown upload was retried automatically or fixture did not persist it")
 			}
+			var previousGrant string
+			if baiduUploadRecovery {
+				readPriorGrant := js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();return (await(await fetch("/api/cloud-storage/baidu/status",{headers:{"X-Happy-Session":sessionStamp}})).json()).baiduDirectoryGrant})()`)
+				previousGrant, _ = readPriorGrant.(string)
+				if len(previousGrant) != 43 {
+					t.Fatal("missing exact authorization continuity marker")
+				}
+				wait("uncertain receipt retains exact name without offering a retry", func() bool {
+					return js(`(()=>{const p=document.querySelector("#provider-baidu .regional-import");return p?.querySelector("[data-baidu-manual-recovery]")&&p.textContent.includes("unknown.txt → /approved")&&!p.querySelector("[data-action=baidu-upload-confirm]")})()`) == true
+				})
+				before := calls.Load()
+				js(`document.querySelector("#provider-baidu [data-baidu-manual-recovery]").click()`)
+				lastProbe := browserProbe
+				browserProbe = func() any {
+					return js(`({panel:document.querySelector("#provider-baidu .regional-import")?.innerText,feedback:document.querySelector("#feedback")?.textContent,local:window.ownedManualRecoveryStatus})`)
+				}
+				js(`{const old=window.fetch;window.fetch=async function(input,opts){const r=await old(input,opts);if(typeof input==="string"&&input.endsWith("/baidu/verify-file")){const body=await r.clone().json();window.ownedManualRecoveryStatus=[r.status,body.result||body.code||body.error||""];}return r;}}`)
+				selectOriginal := func(ch string) {
+					js(`(()=>{const i=document.querySelector("#provider-baidu [data-baidu-verify-file-input]");const dt=new DataTransfer();dt.items.add(new File([` + strconv.Quote(ch) + `.repeat(` + strconv.Itoa(uploadPartSize) + `),` + strconv.Quote(uploadBytes[uploadPartSize:]) + `],"unknown.txt"));i.files=dt.files;i.dispatchEvent(new Event("change"))})()`)
+					wait("manual recovery control is enabled", func() bool {
+						return js(`!!document.querySelector("#provider-baidu [data-baidu-verify-file-run]:not(:disabled)")`) == true
+					})
+					js(`document.querySelector("#provider-baidu [data-baidu-verify-file-run]").click()`)
+				}
+				selectOriginal("q")
+				wait("same-name, same-size wrong local file rejected before any provider call", func() bool {
+					return js(`!!document.querySelector("#provider-baidu [data-baidu-manual-recovery-mismatch]")`) == true
+				})
+				if calls.Load() != before || baiduWrites.Load() != 8 {
+					t.Fatal("invalid local file contacted provider or caused a write")
+				}
+				selectOriginal("w")
+				wait("specific original file matched actual owned provider bytes", func() bool {
+					return js(`(()=>{const p=document.querySelector("#provider-baidu .regional-import");return p.querySelector('[data-baidu-verify-file-result="equal"]')&&p.textContent.includes("不能确认上次是否上传成功")&&!p.textContent.includes("已上传并读回校验")})()`) == true
+				})
+				browserProbe = lastProbe
+				if calls.Load() <= before || baiduWrites.Load() != 8 {
+					t.Fatal("exact local file verification skipped the provider or replayed a write")
+				}
+			}
 			runUpload("unknown.txt", "该文件名有此前的上传记录")
 			if baiduWrites.Load() != 8 {
 				t.Fatal("prior attempt was not fenced")
@@ -2325,6 +2391,21 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			fresh := js(`(async()=>{const me=await(await fetch("/api/account/me")).json();return (await fetch("/api/cloud-storage/baidu/download",{method:"POST",headers:{"X-Happy-Session":me.session.stamp,"Content-Type":"application/json"},body:JSON.stringify({id:"42"})})).text()})()`)
 			if fresh != bBytes {
 				t.Fatal("original content changed", fresh)
+			}
+			if baiduUploadRecovery {
+				baiduIncompletePart.Store(false)
+				click("断开连接")
+				proof(directoryExchanges.Load() + 1)
+				wait("new synthetic authorization connected", func() bool {
+					return js(`[...document.querySelectorAll("#provider-baidu button")].some(b=>b.textContent==="浏览目录")`) == true
+				})
+				before := calls.Load()
+				recheck := js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();const rsp=await fetch("/api/cloud-storage/baidu/verify-file",{method:"POST",headers:{"X-Happy-Session":sessionStamp,"Content-Type":"application/json"},body:JSON.stringify({grant:` + strconv.Quote(previousGrant) + `,name:"unknown.txt",sha256:` + strconv.Quote(fmt.Sprintf("%x", sha256.Sum256([]byte(uploadBytes)))) + `,size:` + strconv.Itoa(len(uploadBytes)) + `})});return rsp.status})()`)
+				stalePreview := js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();return (await fetch("/api/cloud-storage/baidu/upload/preview",{method:"POST",headers:{"X-Happy-Session":sessionStamp,"Content-Type":"application/json"},body:JSON.stringify({grant:` + strconv.Quote(previousGrant) + `,name:"unknown.txt",sha256:` + strconv.Quote(fmt.Sprintf("%x", sha256.Sum256([]byte(uploadBytes)))) + `,size:` + strconv.Itoa(len(uploadBytes)) + `})})).status})()`)
+				if recheck != float64(412) || stalePreview != float64(409) || calls.Load() != before || baiduWrites.Load() != 11 {
+					t.Fatal("stale receipt or stale preview acquired a replacement grant or reached provider")
+				}
+				t.Log("Baidu manual uncertain upload: operator reselected exact original; same-name wrong bytes made zero provider requests; read-only match proved content only and no write replay; replacement grant refused the old receipt without provider contact")
 			}
 			t.Log("Baidu browser upload confirms exact multi-part bytes, preserves same-name original, refuses final create on a bad last-block receipt and fences a lost-result retry")
 		}

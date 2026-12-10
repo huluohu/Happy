@@ -911,12 +911,12 @@
         if (provider === "baidu") {
           button(actions,t("baiduCompare"),()=>renderBaiduCompare("root"));
         }
-        const mountBaiduVerifier=(mount,current,onExpired)=>{
+        const mountBaiduVerifier=(mount,current,onExpired,expected=null)=>{
           add(mount,"p",t("baiduVerifyFileScope"));
           const label=add(mount,"label",t("baiduUploadFile"));
           const picker=add(label,"input");
           picker.type="file";
-          picker.multiple=true;
+          picker.multiple=!expected;
           picker.dataset.baiduVerifyFileInput="";
           const output=add(mount,"div");
           output.setAttribute("role","status");
@@ -929,6 +929,8 @@
             const files=Array.from(picker.files||[]);
             if(!files.length||files.length>8||files.some(f=>f.size<1||f.size>16*1024*1024)||
               files.reduce((size,f)=>size+f.size,0)>64*1024*1024){report(t("baiduVerifyFilesLimit"));return}
+            const mismatch=()=>add(output,"p",t("baiduManualRecoveryMismatch")).dataset.baiduManualRecoveryMismatch="";
+            if(expected&&(files.length!==1||files[0].name!==expected.name||files[0].size!==expected.size)){mismatch();return;}
             const digests=[];
             for(const file of files){
               if(!current()||selected!==selection)return;
@@ -939,13 +941,15 @@
               } finally {bytes.fill(0)}
             }
             if(!current()||selected!==selection)return;
+            if(expected&&digests[0].sha256!==expected.sha256){mismatch();return;}
             const isBatch=digests.length>1;
+            const payload=isBatch?{files:digests}:expected?{...digests[0],grant:expected.grant}:digests[0];
             let response;
             try {
-              response=await(await req(provider,isBatch?"verify-files":"verify-file",isBatch?{files:digests}:digests[0])).json();
+              response=await(await req(provider,isBatch?"verify-files":"verify-file",payload)).json();
             } catch(error) {
               if(!current()||selected!==selection)return;
-              if(error.status===410){
+              if(error.status===410||expected&&[404,412].includes(error.status)){
                 await onExpired();
                 return;
               }
@@ -1106,7 +1110,7 @@
               const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),x=>x.toString(16).padStart(2,"0")).join("");
               if(!current()){new Uint8Array(data).fill(0);return}
               let prepared;
-              try{prepared=await(await req(provider,"upload/preview",{name:file.name,sha256:digest,size:file.size})).json()}
+              try{prepared=await(await req(provider,"upload/preview",{name:file.name,sha256:digest,size:file.size,grant:s.baiduDirectoryGrant})).json()}
               catch(e){new Uint8Array(data).fill(0);throw e}
               if(!current()){new Uint8Array(data).fill(0);return}
               importPanel.replaceChildren();
@@ -1114,6 +1118,25 @@
               add(importPanel,"p","SHA-256 "+digest);
               add(importPanel,"p",t(s.baiduScheduleUpload&&!s.baiduAddOnly?"baiduUploadBoundary":"onlyNew"));
               const cancel=button(importPanel,t("cancelFill"),()=>{new Uint8Array(data).fill(0);importLoad++;importPanel.replaceChildren()});
+              const original={name:file.name,size:file.size,sha256:digest,grant:s.baiduDirectoryGrant};
+              const showUnconfirmed=(message)=>{
+                importPanel.replaceChildren();
+                add(importPanel,"p",t(message));
+                add(importPanel,"p",original.name+" → "+s.folder);
+                add(importPanel,"p","SHA-256 "+original.sha256);
+                if(!s.directory||typeof original.grant!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(original.grant))return;
+                const recover=button(importPanel,t("baiduVerifyFileOpen"),()=>{
+                  if(!current()||!recover.isConnected)return;
+                  recover.remove();
+                  const readOnly=add(importPanel,"section");
+                  add(readOnly,"p",t("baiduManualRecoveryScope"));
+                  mountBaiduVerifier(readOnly,()=>current()&&readOnly.isConnected,()=>{
+                    readOnly.replaceChildren();
+                    add(readOnly,"p",t("baiduManualRecoveryClosed"));
+                  },original);
+                });
+                recover.dataset.baiduManualRecovery="";
+              };
               button(importPanel,t("baiduUploadConfirm"),async()=>{
                 if(!current())return;
                 cancel.disabled=true;
@@ -1121,13 +1144,16 @@
                   const reply=await fetch("/api/cloud-storage/baidu/upload/commit",{...base,method:"POST",headers:{"X-Happy-Session":stamp,"Content-Type":"application/octet-stream","X-Happy-Upload-Review":prepared.review},body:data});
                   const result=reply.ok?await reply.json():{status:"unknown"};
                   if(!current())return;
-                  importPanel.replaceChildren();
-                  if(result.status==="stored") {
+                  if(result?.status==="stored"&&typeof result.name==="string"&&result.name&&result.sha256===digest) {
+                    importPanel.replaceChildren();
                     add(importPanel,"p",t("baiduUploadStored")+" "+result.name);
                     add(importPanel,"p","SHA-256 "+result.sha256);
-                  } else add(importPanel,"p",t(result.status==="reserved"?"baiduUploadReserved":result.status==="conflict"?"fill-conflict":"baiduUploadUnknown"));
+                  } else if(result?.status==="conflict"){
+                    importPanel.replaceChildren();
+                    add(importPanel,"p",t("fill-conflict"));
+                  } else showUnconfirmed(result?.status==="reserved"?"baiduUploadReserved":"baiduUploadUnknown");
                 } catch {
-                  if(current()){importPanel.replaceChildren();add(importPanel,"p",t("baiduUploadUnknown"));}
+                  if(current())showUnconfirmed("baiduUploadUnknown");
                 } finally {new Uint8Array(data).fill(0);}
               }).dataset.action="baidu-upload-confirm";
             });

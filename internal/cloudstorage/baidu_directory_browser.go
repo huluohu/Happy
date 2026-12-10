@@ -107,6 +107,7 @@ func (c *BrowserConnection) FinishDirectoryReview(ctx context.Context, owner, re
 	}
 	l.directoryPending = nil
 	l.directoryBusy = false
+	l.baiduDirectoryGrant = pending.reviewID
 	l.reader = reader
 	l.expires = c.clock().Add(30 * time.Minute)
 	if grant.expires.Before(l.expires) {

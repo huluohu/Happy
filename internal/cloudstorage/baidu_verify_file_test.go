@@ -96,7 +96,7 @@ func TestBaiduRecoveryVerifyRetiresOnlyRejectedGrant(t *testing.T) {
 			replacement = &browserLease{owner: "owner", reader: reader, ctx: nextCtx, cancel: nextStop, expires: time.Now().Add(time.Minute)}
 			files := []BaiduFileDigest{{Name: "report.txt", Size: 3, SHA256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}
 			live := func() bool { return true }
-			got, err := c.VerifyBaiduFiles(context.Background(), "owner", files, live, nil)
+			got, err := c.VerifyBaiduFiles(context.Background(), "owner", "", files, live, nil)
 			wantErr := ErrBaiduGrant
 			if tc.replaced {
 				wantErr = ErrScope
@@ -113,7 +113,7 @@ func TestBaiduRecoveryVerifyRetiresOnlyRejectedGrant(t *testing.T) {
 			if c.Status("owner").Connected || ctx.Err() == nil {
 				t.Fatal("rejected authority still active")
 			}
-			if got, err = c.VerifyBaiduFiles(context.Background(), "owner", files, live, nil); got != nil || !errors.Is(err, ErrScope) || n != tc.at+1 {
+			if got, err = c.VerifyBaiduFiles(context.Background(), "owner", "", files, live, nil); got != nil || !errors.Is(err, ErrScope) || n != tc.at+1 {
 				t.Fatalf("recovery replayed retired authority: %v %v (%d requests)", got, err, n)
 			}
 		})

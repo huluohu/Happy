@@ -39,11 +39,11 @@ func TestBaiduUploadIntentBytesAndRestartFence(t *testing.T) {
 	original := []byte("synthetic product input")
 	digest := fmt.Sprintf("%x", sha256.Sum256(original))
 	for _, name := range []string{"/escape", "../escape", "..", "x\\evil", " ", strings.Repeat("x", 201)} {
-		if _, e = c.PrepareBaiduUpload("owner", name, digest, len(original)); e == nil {
+		if _, e = c.PrepareBaiduUpload("owner", "", name, digest, len(original)); e == nil {
 			t.Fatal("unsafe name", name)
 		}
 	}
-	ticket, e := c.PrepareBaiduUpload("owner", "owned.txt", digest, len(original))
+	ticket, e := c.PrepareBaiduUpload("owner", "", "owned.txt", digest, len(original))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -80,7 +80,7 @@ func TestBaiduUploadIntentBytesAndRestartFence(t *testing.T) {
 	if e = restarted.reserveBaidu("approved-app", "/approved", "OWNED.txt", digest, len(original)); e != ErrBaiduUploadReserved {
 		t.Fatal("restart allowed repeat", e)
 	}
-	ticket, e = c.PrepareBaiduUpload("owner", "owned.txt", digest, len(original))
+	ticket, e = c.PrepareBaiduUpload("owner", "", "owned.txt", digest, len(original))
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -359,6 +359,13 @@ translations["lzh-Hant"].push("核雲盤同名之檔","唯送檔名、長短與�
 translations.en.push("Verify a matching file on Netdisk","Send only the filename, size and digest. This neither uploads content nor identifies which upload created the file.","Verify without writing","Same name and content.");
 translations.fr.push("Vérifier un fichier de même nom","Seuls le nom, la taille et l’empreinte sont envoyés. Aucun fichier n’est envoyé et l’origine du transfert n’est pas déterminée.","Vérifier sans écrire","Même nom et même contenu.");
 translations.eo.push("Kontroli samnoman dosieron","Nur la nomo, grando kaj haketaĵo estas sendataj. Nenio estas alŝutata, kaj la origina alŝuto ne estas identigita.","Nurlege kontroli","Sama nomo kaj enhavo.");
+keys.push("baiduManualRecoveryScope","baiduManualRecoveryMismatch","baiduManualRecoveryClosed");
+translations["zh-Hans"].push("请重选原文件。只核对原授权目录里的原文件名；结果不能确认上次是否上传成功，也不会检查另存的文件。","这不是原文件。未向网盘发出核对请求。","无法核对原授权。旧回执不能在新授权下使用。");
+translations["zh-Hant"].push("請重新選取原檔。只核對原授權資料夾內的原名稱；結果不能確認上次是否上傳成功，也不會檢查另存的檔案。","這不是原檔。未向網盤發出核對請求。","無法核對原授權。舊明細不能在新授權下使用。");
+translations["lzh-Hant"].push("請復擇原檔。唯核原許目錄之原名；毋以此斷前傳成敗，別名不核。","非其原檔，未請雲盤核驗。","原許不可核；舊錄不得用於新許。");
+translations.en.push("Select the original file again. This checks its original name, not renamed copies or whether the previous upload succeeded.","This is not the original file. No check was sent to Netdisk.","The original authorization could not be verified. This receipt cannot be used with a new authorization.");
+translations.fr.push("Sélectionnez de nouveau le fichier d’origine. Seul son nom d’origine est vérifié, sans vérifier les copies renommées ni confirmer l’envoi précédent.","Ce n’est pas le fichier d’origine. Aucune vérification n’a été envoyée.","Impossible de vérifier l’autorisation d’origine. Le reçu ne peut pas être utilisé avec une nouvelle autorisation.");
+translations.eo.push("Reelektu la originalan dosieron. Tio kontrolas nur ĝian originan nomon, ne alinomitajn kopiojn nek la sukceson de la antaŭa alŝuto.","Ĉi tiu ne estas la originala dosiero. Neniu kontrolo estis sendita.","La origina rajtigo ne estas konfirmita. La kvitanco ne uzeblas kun nova rajtigo.");
 keys.push("baiduVerifyFilesLimit");
 translations["zh-Hans"].push("最多选 8 个文件，每个不超过 16 MiB，合计不超过 64 MiB。");
 translations["zh-Hant"].push("最多選 8 個檔案，每個不超過 16 MiB，合計不超過 64 MiB。");

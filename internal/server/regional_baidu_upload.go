@@ -55,7 +55,7 @@ func (s *Server) configureBaiduUpload(id, secret, folder, callback, relay, journ
 }
 
 type regionalBaiduUploadSource interface {
-	PrepareBaiduUpload(string, string, string, int) (string, error)
+	PrepareBaiduUpload(string, string, string, string, int) (string, error)
 	CommitBaiduUpload(context.Context, string, string, []byte) (cloudstorage.BaiduUploadReceipt, error)
 }
 
@@ -70,11 +70,12 @@ func (s *Server) regionalBaiduUpload(w http.ResponseWriter, r *http.Request, p c
 			Name   string `json:"name"`
 			SHA256 string `json:"sha256"`
 			Size   int    `json:"size"`
+			Grant  string `json:"grant"`
 		}
 		if !decodeFrontendTLS(w, r, &in) {
 			return
 		}
-		key, e := up.PrepareBaiduUpload(p.Session, in.Name, in.SHA256, in.Size)
+		key, e := up.PrepareBaiduUpload(p.Session, in.Grant, in.Name, in.SHA256, in.Size)
 		if s.regionalAfterProvider(w, r, p, e) {
 			write(w, 200, map[string]string{"review": key})
 		}

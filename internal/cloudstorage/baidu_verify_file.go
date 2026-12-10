@@ -7,6 +7,7 @@ import (
 )
 
 var ErrBaiduRecoveryAccount = errors.New("baidu_recovery_account_unverified")
+var ErrBaiduRecoveryGrant = errors.New("baidu_recovery_grant_unverified")
 
 type BaiduFileDigest struct {
 	Name   string `json:"name"`
@@ -41,9 +42,9 @@ func baiduVerifyKeys(files []BaiduFileDigest) (map[string]int, error) {
 // authorized directory. Both listings must describe the same requested rows;
 // if any selected row changes, no result from that batch remains conclusive.
 // It never alters an attempt journal or enables a write.
-func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner string, files []BaiduFileDigest, live func() bool, pinned func(string, string) bool) ([]string, error) {
+func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner, expectedGrant string, files []BaiduFileDigest, live func() bool, pinned func(string, string) bool) ([]string, error) {
 	keys, err := baiduVerifyKeys(files)
-	if err != nil || c.provider != "baidu" || c.openDirectory == nil || live == nil {
+	if err != nil || c.provider != "baidu" || c.openDirectory == nil || live == nil || expectedGrant != "" && len(expectedGrant) != 43 {
 		return nil, ErrInvalid
 	}
 	if !c.archiveBusy.CompareAndSwap(false, true) {
@@ -51,7 +52,7 @@ func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner string, 
 	}
 	defer c.archiveBusy.Store(false)
 	results := make([]string, len(files))
-	err = c.run(ctx, owner, func(ctx context.Context, r BinaryReader) error {
+	err = c.runForBaiduGrant(ctx, owner, expectedGrant, func(ctx context.Context, r BinaryReader) error {
 		reader, ok := r.(*BaiduApprovedCatalog)
 		if !ok || !live() {
 			return ErrScope

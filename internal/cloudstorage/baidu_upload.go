@@ -106,7 +106,7 @@ func newBaiduRelayedUploadBrowser(id, secret, callback, folder, relay, journal, 
 	return c, nil
 }
 
-func (c *BrowserConnection) PrepareBaiduUpload(owner, name, digest string, size int) (string, error) {
+func (c *BrowserConnection) PrepareBaiduUpload(owner, expectedGrant, name, digest string, size int) (string, error) {
 	if !c.baiduUploadReady() || !validBaiduUpload(name, digest, size) {
 		return "", ErrInvalid
 	}
@@ -115,7 +115,8 @@ func (c *BrowserConnection) PrepareBaiduUpload(owner, name, digest string, size 
 	now := c.clock()
 	c.prune(now)
 	l := c.lease
-	if !l.owned(owner) || l.reader == nil {
+	if !l.owned(owner) || l.reader == nil ||
+		(expectedGrant != "" && subtle.ConstantTimeCompare([]byte(l.baiduDirectoryGrant), []byte(expectedGrant)) != 1) {
 		return "", ErrScope
 	}
 	var raw [32]byte

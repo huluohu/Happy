@@ -42,6 +42,7 @@ type BrowserStatus struct {
 	Ready               bool     `json:"ready,omitempty"`
 	BaiduPendingURL     string   `json:"baiduPendingUrl,omitempty"`
 	BaiduReviewID       string   `json:"baiduDirectoryReview,omitempty"`
+	BaiduGrantID        string   `json:"baiduDirectoryGrant,omitempty"`
 	GoogleUpload        bool     `json:"googleUpload,omitempty"`
 	GoogleImport        bool     `json:"googleImport,omitempty"`
 	GoogleImportIDs     []string `json:"googleImportIds,omitempty"`
@@ -84,6 +85,7 @@ type browserLease struct {
 	alipanPairReview       *baiduPairReview
 	directoryPending       *baiduDirectorySession
 	directoryBusy          bool
+	baiduDirectoryGrant    string
 	pending                *regionalConsent
 	expires                time.Time
 	ctx                    context.Context
@@ -208,6 +210,9 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 	if l := c.lease; l.owned(owner) {
 		s.Authorized = l.reader != nil || l.grant != ""
 		s.Connected = l.reader != nil
+		if s.Connected {
+			s.BaiduGrantID = l.baiduDirectoryGrant
+		}
 		if c.alipanQR != nil && s.Connected {
 			s.AlipanGrantMillis = max(1, l.expires.Sub(now).Milliseconds())
 		}
@@ -319,9 +324,18 @@ func (c *BrowserConnection) Complete(ctx context.Context, owner, state, code str
 	return nil
 }
 func (c *BrowserConnection) run(ctx context.Context, owner string, use func(context.Context, BinaryReader) error) error {
+	return c.runForBaiduGrant(ctx, owner, "", use)
+}
+
+func (c *BrowserConnection) runForBaiduGrant(ctx context.Context, owner, expectedGrant string, use func(context.Context, BinaryReader) error) error {
 	c.mu.Lock()
 	c.prune(c.clock())
 	l := c.lease
+	if expectedGrant != "" && (!l.owned(owner) || l.reader == nil ||
+		subtle.ConstantTimeCompare([]byte(l.baiduDirectoryGrant), []byte(expectedGrant)) != 1) {
+		c.mu.Unlock()
+		return ErrBaiduRecoveryGrant
+	}
 	if !l.owned(owner) || l.reader == nil {
 		c.mu.Unlock()
 		return ErrScope
