@@ -66,6 +66,7 @@ const status = ref<DockerStatus | null>(null),
   busy = ref(false),
   error = ref(false),
   invalidRecovery = ref(false),
+  checkedDurable = ref(""),
   evidence = ref<DockerEvidence[]>([]),
   targetInput = ref<HTMLSelectElement | null>(null),
   reviewContext = ref<DockerContext | null>(null);
@@ -111,6 +112,18 @@ function readScope(c: DockerContext, e: DockerEvidence) {
 const pending = computed(() =>
   evidence.value.filter((e) => e.ownerStamp === props.context.ownerStamp),
 );
+// Native status already filters durable records to the current owner and
+// identity epoch. Show these as history, not reconstructed local authority.
+const durableUnknown = computed(() =>
+  visibleAuthority.value && status.value?.blocked
+    ? status.value.receipts.filter(
+        (r) =>
+          r.job.status === "unknown" &&
+          r.job.version <= props.context.configVersion &&
+          !pending.value.some((e) => e.planId === r.job.planId),
+      )
+    : [],
+);
 // A pinned observation can help the owner diagnose an unresolved change.
 // It never replaces the original receipt and cannot unlock a mutation.
 function observationAllowed() {
@@ -147,6 +160,7 @@ function invalidate() {
   controller = null;
   busy.value = false;
   status.value = null;
+  checkedDurable.value = "";
   observed.value = null;
   resources.value = null;
   resourceError.value = false;
@@ -236,6 +250,7 @@ function finish(a: ReturnType<typeof start>) {
 async function refresh() {
   if (!live(snapshot()) || busy.value) return;
   const a = start();
+  checkedDurable.value = "";
   try {
     const v = await props.request("status", {}, a.c, a.signal, () => check(a));
     if (!current(a)) return;
@@ -360,6 +375,41 @@ async function preview() {
     await nextTick();
     if (current(a) && document.activeElement === a.focus)
       document.getElementById("docker-review")?.focus();
+  } catch {
+    if (current(a)) error.value = true;
+  } finally {
+    finish(a);
+  }
+}
+async function checkDurableReceipt(original: DockerReceipt) {
+  if (
+    busy.value ||
+    !live(snapshot()) ||
+    !durableUnknown.value.includes(original)
+  )
+    return;
+  const a = start();
+  checkedDurable.value = "";
+  try {
+    const fresh = decodeDockerReceipt(
+      await props.request(
+        "receipt",
+        { planId: original.job.planId, digest: original.job.digest },
+        a.c,
+        a.signal,
+        () => {
+          check(a);
+          if (!durableUnknown.value.includes(original))
+            throw Error("docker_context_changed");
+        },
+      ),
+    );
+    if (!current(a) || !durableUnknown.value.includes(original)) return;
+    // Use the closed decoder's stable projection to check every original
+    // receipt field. This path never publishes a settlement or local evidence.
+    if (JSON.stringify(fresh) !== JSON.stringify(original))
+      throw Error("docker_receipt_unresolved");
+    checkedDurable.value = original.job.id;
   } catch {
     if (current(a)) error.value = true;
   } finally {
@@ -642,6 +692,34 @@ onUnmounted(() => {
       >
         {{ t("verify") }}
       </button>
+    </div>
+    <div
+      v-for="entry in durableUnknown"
+      :id="'docker-durable-unknown-' + entry.job.id"
+      :key="entry.job.id"
+      class="actions"
+    >
+      <span>
+        {{ entry.target }} ·
+        {{ t(entry.job.operation === "docker.start" ? "start" : "stop") }} ·
+        <time :datetime="entry.job.at">{{ entry.job.at }}</time> ·
+        <code>{{ entry.job.id }}</code>
+      </span>
+      <button
+        :id="'docker-durable-check-' + entry.job.id"
+        :disabled="busy || !live(snapshot())"
+        type="button"
+        @click="checkDurableReceipt(entry)"
+      >
+        {{ t("verify") }}
+      </button>
+      <p
+        v-if="checkedDurable === entry.job.id"
+        :id="'docker-durable-checked-' + entry.job.id"
+        role="status"
+      >
+        {{ t("unknownChecked") }}
+      </p>
     </div>
     <ApprovalReview
       v-if="review"

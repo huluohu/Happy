@@ -810,3 +810,74 @@ test("Docker permits pinned observations while exact mutation receipt remains un
   await x.host.id("docker-resource-sample").props.onClick();
   assert.equal(x.calls.length, locked);
 });
+
+test("a reopened Docker page checks the exact durable unknown without recreating settlement authority", async (t) => {
+  const initial = golden.blocked.receipts.find(
+    (r: any) => r.job.status === "unknown",
+  );
+  assert.ok(initial);
+  const x = setup({
+    statusReply: golden.blocked,
+    receiptReply: initial,
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  const row = x.host.id("docker-durable-unknown-" + initial.job.id);
+  const display = x.host
+    .nodes()
+    .filter((n: any) => row.contains(n))
+    .map((n: any) => n.text ?? "")
+    .join(" ");
+  assert.ok(display.includes(initial.target));
+  assert.ok(display.includes(initial.job.id));
+  assert.deepEqual(
+    x.calls.map((c: any) => c.action),
+    ["status"],
+  );
+  await x.host.id("docker-durable-check-" + initial.job.id).props.onClick();
+  await flush();
+  assert.deepEqual(
+    x.calls.map((c: any) => c.action),
+    ["status", "receipt"],
+  );
+  assert.deepEqual(structuredClone(x.calls.at(-1).body), {
+    planId: initial.job.planId,
+    digest: initial.job.digest,
+  });
+  assert.ok(x.host.id("docker-durable-checked-" + initial.job.id));
+  assert.equal(x.events.length, 0);
+  assert.equal(x.settled.length, 0);
+  assert.equal(x.host.id("docker-preview").props.disabled, true);
+});
+
+test("a durable history check rejects another receipt or changed owner without publishing success", async (t) => {
+  const initial = golden.blocked.receipts.find(
+    (r: any) => r.job.status === "unknown",
+  );
+  assert.ok(initial);
+  const x = setup({
+    statusReply: golden.blocked,
+    receiptReply: { ...initial, job: { ...initial.job, id: "e".repeat(48) } },
+    authority: true,
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  const check = x.host.id("docker-durable-check-" + initial.job.id);
+  await check.props.onClick();
+  await flush();
+  assert.ok(x.host.id("docker-error"));
+  assert.ok(
+    !x.host
+      .nodes()
+      .some(
+        (n: any) => n.props.id === "docker-durable-checked-" + initial.job.id,
+      ),
+  );
+  const previous = x.calls.length;
+  x.setCurrent({ ...x.context, ownerStamp: "9".repeat(64) });
+  await check.props.onClick();
+  await flush();
+  assert.equal(x.calls.length, previous);
+  assert.equal(x.events.length, 0);
+  assert.equal(x.settled.length, 0);
+});

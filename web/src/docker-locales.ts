@@ -37,6 +37,7 @@ const en = {
   observationTime: "Observed at (UTC)",
   unobserved: "Not observed",
   unknown: "Outcome unknown. Do not repeat or reverse the action.",
+  unknownChecked: "Original receipt checked: the outcome remains unknown.",
   verify: "Check original receipt",
   failed:
     "This step could not be verified. Preserve the original receipt and check again.",
@@ -85,6 +86,7 @@ export const dockerMessages: Record<Locale, Copy> = {
     observationTime: "检查时间（UTC）",
     unobserved: "尚未观察",
     unknown: "结果未知。不要重试或反向操作。",
+    unknownChecked: "已核查原始回执，结果仍未知。",
     verify: "核查原始回执",
     failed: "本步骤未能核实。保留原回执后再次核查。",
     invalid: "请选择批准的目标并先检查。",
@@ -128,6 +130,7 @@ export const dockerMessages: Record<Locale, Copy> = {
     observationTime: "檢查時間（UTC）",
     unobserved: "尚未觀察",
     unknown: "結果未知。不要重試或反向操作。",
+    unknownChecked: "已核查原始回執，結果仍未知。",
     verify: "核查原始回執",
     failed: "本步驟未能核實。保留原回執後再次核查。",
     invalid: "請選擇批准的目標並先檢查。",
@@ -171,6 +174,7 @@ export const dockerMessages: Record<Locale, Copy> = {
     observationTime: "察驗時（UTC）",
     unobserved: "尚未察驗",
     unknown: "結果未明。勿重行或反行。",
+    unknownChecked: "原執已核，結果猶未明。",
     verify: "核原回執",
     failed: "此步未核實。留原回執，再核之。",
     invalid: "擇已准目標，先察之。",
@@ -215,6 +219,7 @@ export const dockerMessages: Record<Locale, Copy> = {
     observationTime: "Heure d’observation (UTC)",
     unobserved: "Non observé",
     unknown: "Résultat inconnu. Ne répétez pas et n’inversez pas l’action.",
+    unknownChecked: "Reçu original vérifié : le résultat reste inconnu.",
     verify: "Vérifier le reçu original",
     failed:
       "Cette étape n’a pas pu être vérifiée. Conservez le reçu original et vérifiez à nouveau.",
@@ -262,6 +267,8 @@ export const dockerMessages: Record<Locale, Copy> = {
     observationTime: "Tempo de observado (UTC)",
     unobserved: "Ne observita",
     unknown: "Rezulto nekonata. Ne ripetu aŭ inversigu la agon.",
+    unknownChecked:
+      "Originala kvitanco kontrolita: la rezulto restas nekonata.",
     verify: "Kontroli originalan kvitancon",
     failed:
       "La paŝo ne estis konfirmita. Konservu la originalan kvitancon kaj rekontrolu.",
