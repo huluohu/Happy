@@ -64,4 +64,11 @@ happy stun-diagnose --scope=private --transport=udp \
   --server="$TRUSTED_STUN_IP_PORT" --source="$LOCAL_IP" --count=3 --interval=3s
 ```
 
-指定源 IP 时，JSON 另有 `local`（本机实际套接字的 IP 和端口）；`mapped` 仍是服务端观察到的地址。两者不同表示这个对端观察到地址或端口不同，不表示公网能回连。选定源 IP 不等于强制某块网卡，流量仍按系统路由发送。
+如果只是想确认系统路由实际选了哪个源地址，不必固定源 IP。在 TCP／UDP 单次探测或 UDP 连续观察中加 `--show-local`，就能查看本机实际使用的 IP 和端口：
+
+```sh
+happy stun-diagnose --scope=private --transport=udp \
+  --server="$TRUSTED_STUN_IP_PORT" --show-local
+```
+
+使用 `--show-local` 或指定 `--source` 后，JSON 另有 `local`（本机实际套接字的 IP 和端口）；`mapped` 仍是服务端观察到的地址。连续观察的 `local` 对应整次复用的套接字，即使未收到任何映射结果。两者不同只表示该对端观察到的地址或端口不同，不表示公网能回连。选定源 IP 不等于强制某块网卡，流量仍按系统路由发送。

@@ -55,9 +55,9 @@ func MonitorUDPFrom(ctx context.Context, scope, server, source string, count int
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	out := UDPMonitorResult{Samples: make([]UDPMonitorSample, 0, count)}
-	if src.IsValid() {
-		out.Local = canonicalLocal(c.LocalAddr().(*net.UDPAddr).AddrPort()).String()
+	out := UDPMonitorResult{
+		Local:   canonicalLocal(c.LocalAddr().(*net.UDPAddr).AddrPort()).String(),
+		Samples: make([]UDPMonitorSample, 0, count),
 	}
 	var last netip.AddrPort
 	for i := 1; i <= count; i++ {

@@ -18,11 +18,19 @@ const stunDiagnoseCommand = "stun-diagnose"
 var errSTUNDiagnoseUsage = errors.New("stun_diagnose_usage")
 
 func runSTUNDiagnose(ctx context.Context, args []string, stdout io.Writer) error {
-	if len(args) < 3 || len(args) > 6 || ctx == nil || stdout == nil {
+	if len(args) < 3 || len(args) > 7 || ctx == nil || stdout == nil {
 		return errSTUNDiagnoseUsage
 	}
 	values := make(map[string]string, len(args))
+	showLocal := false
 	for _, arg := range args {
+		if arg == "--show-local" {
+			if showLocal {
+				return errSTUNDiagnoseUsage
+			}
+			showLocal = true
+			continue
+		}
 		key, val, ok := strings.Cut(arg, "=")
 		if !ok || val == "" || values[key] != "" {
 			return errSTUNDiagnoseUsage
@@ -37,6 +45,7 @@ func runSTUNDiagnose(ctx context.Context, args []string, stdout io.Writer) error
 	if values["--scope"] == "" || values["--transport"] == "" || values["--server"] == "" {
 		return errSTUNDiagnoseUsage
 	}
+	showLocal = showLocal || values["--source"] != ""
 	if values["--count"] != "" || values["--interval"] != "" {
 		countText, intervalText := values["--count"], values["--interval"]
 		count, cErr := strconv.Atoi(countText)
@@ -50,6 +59,9 @@ func runSTUNDiagnose(ctx context.Context, args []string, stdout io.Writer) error
 		if err != nil {
 			return err
 		}
+		if !showLocal {
+			out.Local = ""
+		}
 		return json.NewEncoder(stdout).Encode(struct {
 			Scope           string `json:"scope"`
 			Transport       string `json:"transport"`
@@ -61,7 +73,7 @@ func runSTUNDiagnose(ctx context.Context, args []string, stdout io.Writer) error
 	if err != nil {
 		return err
 	}
-	return encodeSTUNObservation(stdout, values["--scope"], values["--transport"], result, values["--source"] != "")
+	return encodeSTUNObservation(stdout, values["--scope"], values["--transport"], result, showLocal)
 }
 
 func runSTUNTCPLocal(ctx context.Context, args []string, stdout io.Writer) error {

@@ -55,14 +55,14 @@ func TestSTUNMonitorRecordsMissedSamplesWithoutReopeningSocket(t *testing.T) {
 	var out bytes.Buffer
 	err = runSTUNDiagnose(context.Background(), []string{
 		"--scope=loopback", "--transport=udp", "--server=" + conn.LocalAddr().String(),
-		"--count=2", "--interval=2s",
+		"--count=2", "--interval=2s", "--show-local",
 	}, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var value struct {
-		Scope, Transport string
-		Samples          []struct {
+		Scope, Transport, Local string
+		Samples                 []struct {
 			Sample int
 			Status string
 			Mapped string
@@ -79,8 +79,8 @@ func TestSTUNMonitorRecordsMissedSamplesWithoutReopeningSocket(t *testing.T) {
 		}
 	}
 	packets := <-received
-	if len(packets) != 2 || packets[0].remote != packets[1].remote || packets[0].transaction == packets[1].transaction {
-		t.Fatal("expected one source socket and fresh transactions", packets)
+	if len(packets) != 2 || value.Local != packets[0].remote || packets[0].remote != packets[1].remote || packets[0].transaction == packets[1].transaction {
+		t.Fatal("expected reported local endpoint, one source socket and fresh transactions", value.Local, packets)
 	}
 }
 
