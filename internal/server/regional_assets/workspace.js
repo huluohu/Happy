@@ -307,7 +307,13 @@
           const firstBaiduStatus=baiduPair&&!baiduScheduleKnown;
           if(baiduPair){
             baiduScheduleKnown=true;
-            if(scheduleActive)clearBaiduEdit();
+            if(scheduleActive){
+              clearBaiduEdit();
+              if(!before){
+                schedulePick++;
+                schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+              }
+            }
           }
           if(baiduEditFenced())await reconcileBaiduEdit(result);
           else if((requireSavedResume||baiduPair)&&preset&&(firstBaiduStatus||before!==scheduleActive))await paintPreset();
@@ -379,13 +385,37 @@
           !scheduleActive&&preset?.id===edit.id&&edit.remote===scheduleFolder;
         pick.replaceChildren();
         add(pick,"p",t("checking"));
-        const response=await fetch("/api/files/folders?parent="+id,{...base,headers:{"X-Happy-Session":stamp}});
-        if(!response.ok)throw Error();
-        const f=await response.json();
-        if(generation!==schedulePick||(edit&&!currentEdit()))return;
-        if(f.current?.id!==id||!Array.isArray(f.children)||
-           ![f.current.revision,f.version,f.generation].every(Number.isSafeInteger))throw Error();
+        const reviewingSavedBaidu=baiduPair&&!!prior;
+        const savedReviewCurrent=()=>generation===schedulePick&&editPage===pageGeneration&&editGrant===scheduleGrant&&
+          typeof editGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(editGrant)&&
+          pick.isConnected&&pick===schedulePanel.querySelector("[data-schedule-target]")&&scheduleConnected&&!scheduleActive&&
+          !baiduEditFenced()&&prior.remote===scheduleFolder&&sameBaiduPreset(preset,prior);
+        const localUnverified=()=>{
+          if(!savedReviewCurrent())return;
+          pick.replaceChildren();
+          const notice=add(pick,"p",t("baiduPresetLocalUnverified"));
+          notice.dataset.baiduPresetLocalUnverified="";
+          notice.setAttribute("role","status");
+        };
+        let response;
+        try{response=await fetch("/api/files/folders?parent="+id,{...base,headers:{"X-Happy-Session":stamp}});}
+        catch(e){if(reviewingSavedBaidu){localUnverified();return;}throw e;}
+        if(reviewingSavedBaidu&&!savedReviewCurrent())return;
+        if(!response.ok){
+          if(reviewingSavedBaidu&&[404,409,503].includes(response.status)){localUnverified();return;}
+          throw Error();
+        }
+        let f;
+        try{f=await response.json();}
+        catch(e){if(reviewingSavedBaidu){localUnverified();return;}throw e;}
+        if(generation!==schedulePick||(edit&&!currentEdit())||(reviewingSavedBaidu&&!savedReviewCurrent()))return;
+        if(f?.current?.id!==id||!Array.isArray(f.children)||
+           ![f.current.revision,f.version,f.generation].every(Number.isSafeInteger)){
+          if(reviewingSavedBaidu){localUnverified();return;}
+          throw Error();
+        }
         if(prior&&(f.current.name!==prior.local.name||f.current.parent!==prior.local.parent||prior.remote!==scheduleFolder)){
+          if(reviewingSavedBaidu){localUnverified();return;}
           pick.replaceChildren();add(pick,"p",t("baiduPresetDenied"));return;
         }
         pick.replaceChildren();
@@ -458,7 +488,8 @@
         }
         const denial=baiduPair&&prior?add(pick,"div"):null;
         const selectedPage=pageGeneration;
-        const current=()=>generation===schedulePick&&selectedPage===pageGeneration&&scheduleConnected&&pick.isConnected;
+        const current=()=>generation===schedulePick&&selectedPage===pageGeneration&&scheduleConnected&&pick.isConnected&&
+          (!reviewingSavedBaidu||savedReviewCurrent());
         if(denial){
           denial.dataset.baiduPresetDenied="";
           denial.setAttribute("role","status");

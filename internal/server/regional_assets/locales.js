@@ -345,6 +345,13 @@ translations["lzh-Hant"].push(...["夸克試目定時兩向補闕", "允一對�
 translations["en"].push(...["Scheduled two-way sync for the isolated Quark folder", "Approve one folder pair to fill missing files on both sides on a schedule. Nothing is overwritten or deleted. Disconnecting or restarting never resumes the job.", "A previously verified upload does not match this listing. The job stopped without reuploading.", "Import stopped. Completed files were kept."]);
 translations["fr"].push(...["Synchronisation planifiée du dossier Quark isolé", "Confirmez deux dossiers pour compléter les fichiers manquants dans les deux sens. Aucun remplacement ni suppression. Aucune reprise après déconnexion ou redémarrage.", "Un envoi précédemment vérifié ne correspond pas à ce catalogue. Le travail s’arrête sans le renvoyer.", "Importation arrêtée. Les fichiers terminés sont conservés."]);
 translations["eo"].push(...["Planita dudirekta sinkronigo por la izolita dosierujo de Quark", "Konfirmu unu dosierujan paron por plane kompletigi mankantajn dosierojn ambaŭflanke. Nek anstataŭigo nek forigo. Malkonekto aŭ rekomenco ne restarigas la taskon.", "Antaŭe kontrolita alŝuto ne kongruas kun ĉi tiu listo. La tasko haltis sen resendi.", "Importo haltis. Finitaj dosieroj restas."]);
+keys.push("baiduPresetLocalUnverified");
+translations["zh-Hans"].push("未启动：无法核对本地原始目录。请检查原存储是否可读，以及目录是否改名或移动。已保存的配对未改动。");
+translations["zh-Hant"].push("未啟動：無法核對本機原始資料夾。請檢查原儲存位置是否可讀，以及資料夾是否已更名或移動。已儲存的配對未變更。");
+translations["lzh-Hant"].push("未啟：本機原目未可勘。請察原所藏可讀否，及其目易名或徙否；所存配目未改。");
+translations.en.push("Not started: the original local folder could not be verified. Check that the original storage is readable and whether the folder was renamed or moved. The saved pair was not changed.");
+translations.fr.push("Non démarré : le dossier local d’origine n’a pas pu être vérifié. Vérifiez l’accès au stockage d’origine et si le dossier a été renommé ou déplacé. La paire enregistrée n’a pas changé.");
+translations.eo.push("Ne startigita: la origina loka dosierujo ne povis esti kontrolita. Kontrolu ĉu la origina konservejo legeblas kaj ĉu la dosierujo estis renomita aŭ movita. La konservita paro ne ŝanĝiĝis.");
 keys.push("baiduPresetPaused","baiduPresetUse","baiduPresetForget","baiduPresetSave","baiduPresetSaved","baiduPresetDenied");
 translations["zh-Hans"].push(...["已保存目录配对 · 重启不运行", "使用已保存配对", "移除已保存配对", "保存这对目录（不启动）", "已保存配对，未启动同步。", "无法使用已保存配对。请核对网盘账号和原目录。"]);
 translations["zh-Hant"].push(...["已儲存資料夾配對 · 重啟不執行", "使用已儲存配對", "移除已儲存配對", "儲存這對資料夾（不啟動）", "配對已儲存，未啟動同步。", "無法使用已儲存配對。請核對帳號與原資料夾。"]);

@@ -59,12 +59,13 @@ const updated={id:b,remote:"/approved",local:child};
 const grantA="A".repeat(43), grantB="B".repeat(43);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
-  const journalReceipt=typeof kind==="object"?kind:null;
+  const reopening=typeof kind==="object"?kind.reopen:null;
+  const journalReceipt=typeof kind==="object"&&!reopening?kind:null;
   const body=new Element("body"), root=new Element("main"), feedback=new Element("p");
   body.append(root);body.append(feedback);
   const traces=[], intervals=[], unexpected=[];
-  let pairReceipt=journalReceipt?.initial;
-  let record=original, lost, readbackBlocked=false, readOnly=false, grant=grantA, folderReads=0;
+  let pairReceipt=journalReceipt?.initial, finishRead;
+  let record=reopening?updated:original, lost, readbackBlocked=false, readOnly=false, grant=grantA, folderReads=0;
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const fetch=async(url,init)=>{
     const method=init?.method??"GET";
@@ -77,6 +78,11 @@ async function scenario(kind){
     if(init?.headers?.["X-Happy-Session"]!=="local-fixture")return reject("unexpected session");
     if(method==="GET"&&(url==="/api/files/folders?parent=root"||url==="/api/files/folders?parent="+d)){
       folderReads++;
+      if(url.endsWith(d)&&reopening==="missing")return result({code:"files_not_found"},404);
+      if(url.endsWith(d)&&reopening==="moved")return result({current:{...child,name:"moved folder"},children:[],version:3,generation:1});
+      if(url.endsWith(d)&&reopening==="stale")return new Promise(resolve=>{
+        finishRead=()=>resolve(result({current:child,children:[],version:3,generation:1}));
+      });
       return result({current:url.endsWith("root")?rootFolder:child,children:url.endsWith("root")?[child]:[],version:3,generation:1});
     }
     const prefix="/api/cloud-storage/baidu/";
@@ -118,11 +124,47 @@ async function scenario(kind){
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(journalReceipt)vm.runInNewContext(localeSource,env,vmOptions);
+  if(journalReceipt||reopening)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(reopening){
+    const shown=panel.querySelector("[data-schedule-target]");
+    const currentSaved=()=>button("paused")?.textContent??"";
+    assert.match(currentSaved(),/new folder/,"a saved pair initially loads paused, without any report from before restart");
+    assert.equal(button("start"),null);
+    assert.equal(folderReads,0,"warmup never reads the original folder automatically");
+    const use=button("use").click();
+    if(reopening==="stale"){
+      await tick();
+      assert.equal(typeof finishRead,"function");
+      pairReceipt={state:"scanning",active:true,source:child.name,destination:"/approved",rounds:0,
+        copied:0,kept:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0};
+      for(const refresh of intervals)await refresh();
+      finishRead();
+    }
+    await use;
+    await tick();
+    assert.equal(folderReads,1);
+    assert.equal(record,updated,"local review cannot change saved pair or original folder identity");
+    assert.deepEqual(traces.filter(([,m])=>m==="POST"),[]);
+    assert.deepEqual(unexpected,[]);
+    if(reopening==="available"){
+      assert.ok(button("start"),"fresh and explicit local review allows an explicit Start, not an automatic one");
+      assert.match(shown.children[0].textContent,/new folder/);
+      assert.match(currentSaved(),/new folder/);
+    }else if(reopening==="stale"){
+      assert.equal(!!button("start"),false,"BAIDU_COLD_LOCAL_STALE_REVIEW: delayed local read offered start after a newer active job");
+    }else{
+      assert.equal(button("start"),null);
+      assert.match(currentSaved(),/new folder/);
+      const note=panel.querySelector("[data-baidu-preset-local-unverified]");
+      assert.ok(note&&/本地.{0,6}(原|保存)/.test(note.textContent)&&/不要|未启动/.test(note.textContent)&&!/重新授权|网盘账号/.test(note.textContent),
+        "BAIDU_COLD_LOCAL_GUIDANCE_MISSING: "+reopening+" "+shown.children.map(x=>x.textContent).join(" ")+" "+feedback.textContent);
+    }
+    return;
+  }
   if(journalReceipt){
     const check=()=>panel.querySelector("[data-baidu-scheduled-check]");
     const stop=()=>panel.querySelector("[data-schedule-stop]");
@@ -246,3 +288,8 @@ test("Baidu local journal receipt: a different original suppresses stale exact a
   initial:exactCold,after:{...stoppedLocal,checkUploadName:"original.txt"}
 }));
 test("Baidu local journal receipt: ordinary unrelated namesake still completes without a recovery action",()=>scenario({initial:completedPair}));
+
+test("Baidu cold saved pair: missing original local folder remains paused with local guidance",()=>scenario({reopen:"missing"}));
+test("Baidu cold saved pair: moved original local folder remains paused with local guidance",()=>scenario({reopen:"moved"}));
+test("Baidu cold saved pair: explicit review keeps unchanged original and does not start",()=>scenario({reopen:"available"}));
+test("Baidu cold saved pair: a delayed local read cannot offer start once a newer job is active",()=>scenario({reopen:"stale"}));
