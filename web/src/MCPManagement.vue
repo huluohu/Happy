@@ -166,10 +166,46 @@ const date = (value: string) =>
     dateStyle: "medium",
     timeStyle: "medium",
   }).format(new Date(value));
+let credentialExpiryTimer: ReturnType<typeof setTimeout> | undefined;
+let credentialDeadline = 0,
+  credentialWallDeadline = 0;
 function clearSecret() {
+  clearTimeout(credentialExpiryTimer);
+  credentialDeadline = 0;
+  credentialWallDeadline = 0;
   secretGeneration++;
   secret.value = null;
   copying.value = false;
+}
+function retireElapsedCredential() {
+  if (
+    !secret.value ||
+    (performance.now() < credentialDeadline &&
+      Date.now() < credentialWallDeadline)
+  )
+    return false;
+  const l = lease("mcp-secret"),
+    s = capture();
+  clearSecret();
+  if (valid(s)) {
+    notice.value = "credentialRetired";
+    void restore(l, "mcp-heading", s);
+  }
+  return true;
+}
+function watchCredentialDeadline(deadline: number, wallDeadline: number) {
+  credentialDeadline = deadline;
+  credentialWallDeadline = wallDeadline;
+  const generation = secretGeneration;
+  const tick = () => {
+    if (generation !== secretGeneration || !secret.value) return;
+    if (!retireElapsedCredential())
+      credentialExpiryTimer = setTimeout(
+        tick,
+        Math.ceil(deadline - performance.now()),
+      );
+  };
+  tick();
 }
 function capture() {
   return { g: generation, c: decodeMCPContext(props.context) };
@@ -514,7 +550,10 @@ async function execute() {
     credentialLease = secretGeneration,
     key = crypto.randomUUID().replaceAll("-", "");
   let dispatched = false,
-    refreshNeeded = false;
+    refreshNeeded = false,
+    lifetimeStart: number,
+    lifetimeWallStart: number,
+    observedAt: bigint;
   busy.value = true;
   emit("pending", true);
   error.value = false;
@@ -539,7 +578,10 @@ async function execute() {
       // inventory is never proof that a mutation succeeded.
       let fresh: ReturnType<typeof decodeMCPList>;
       try {
+        lifetimeStart = performance.now();
+        lifetimeWallStart = Date.now();
         fresh = decodeMCPList(await invoke("list", undefined, s));
+        observedAt = mcpNanoseconds(fresh.observedAt);
       } catch (e) {
         if (valid(s)) {
           target.invalidate();
@@ -597,6 +639,17 @@ async function execute() {
           !props.state.writeBlocked
         ) {
           secretGeneration++;
+          // Anchor in server observation time, not the client wall clock.
+          // Counting time from before the fresh read is deliberately conservative;
+          // a delayed dispatch or response must not extend the reveal. Also
+          // count forward wall-clock jumps for clocks that stop during sleep;
+          // a backward wall-clock jump cannot override the monotonic guard.
+          const remainingMS = Math.min(
+            plan.ttlSeconds * 1000,
+            Number(
+              (mcpNanoseconds(outcome.receipt.expires) - observedAt) / 1000000n,
+            ),
+          );
           secret.value = {
             serialized: JSON.stringify(outcome.credential),
             grantId: outcome.receipt.grantId,
@@ -606,6 +659,10 @@ async function execute() {
             names: [...plan.names],
             expires: outcome.receipt.expires,
           };
+          watchCredentialDeadline(
+            lifetimeStart + remainingMS,
+            lifetimeWallStart + remainingMS,
+          );
         } else notice.value = "noCredential";
         publish();
         refreshNeeded = true;
@@ -698,7 +755,8 @@ async function check(extra = false) {
   }
 }
 async function copyCredential() {
-  if (!current() || !secret.value || copying.value) return;
+  if (!current() || !secret.value || copying.value || retireElapsedCredential())
+    return;
   const value = secret.value.serialized,
     seq = secretGeneration,
     s = capture(),
@@ -769,6 +827,7 @@ watch(
 );
 onMounted(() => {
   document.addEventListener("focusin", focusEvent);
+  document.addEventListener("visibilitychange", retireElapsedCredential);
   void read();
 });
 onUnmounted(() => {
@@ -776,6 +835,7 @@ onUnmounted(() => {
   generation++;
   clearSecret();
   document.removeEventListener("focusin", focusEvent);
+  document.removeEventListener("visibilitychange", retireElapsedCredential);
   emit("pending", false);
 });
 </script>

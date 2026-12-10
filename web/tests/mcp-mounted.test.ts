@@ -54,6 +54,7 @@ function setup(opts: any = {}) {
       randomUUID: () => "12345678-1234-1234-1234-123456789012",
       api: { APIError },
       globals: {
+        ...opts.globals,
         navigator: {
           clipboard: {
             writeText: async (value: string) => {
@@ -90,7 +91,7 @@ function setup(opts: any = {}) {
     if (action === "list")
       return {
         processId,
-        observedAt: "2026-11-18T00:00:00Z",
+        observedAt: opts.observedAt ?? "2026-11-18T00:00:00Z",
         available: opts.available ?? true,
         ...(opts.available === false
           ? { reason: "mcp_native_local_required" }
@@ -1031,4 +1032,64 @@ test("a briefly locked queued native mint cannot dispatch the retired review", a
     false,
   );
   assert.ok(!text(x).includes(x.credential.token));
+});
+
+test("one-time connector credential retires on its observed lifetime without another request", async (t) => {
+  let now = 0;
+  const timers = new Map<number, () => void>();
+  let next = 0;
+  const x = setup({
+    failAfterExecute: true,
+    observedAt: "2098-12-31T23:59:59.997Z",
+    globals: {
+      performance: { now: () => now },
+      setTimeout: (fn: () => void) => {
+        timers.set(++next, fn);
+        return next;
+      },
+      clearTimeout: (id: number) => timers.delete(id),
+    },
+  });
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  await execute(x);
+  assert.ok(x.host.id("mcp-secret"));
+  const calls = x.calls.length;
+  now = 127;
+  for (const timer of [...timers.values()]) timer();
+  await flush();
+  assert.ok(!text(x).includes(x.credential.token));
+  assert.ok(text(x).includes(mcpMessages.en.credentialRetired));
+  assert.equal(x.calls.length, calls);
+  assert.equal(x.copied.length, 0);
+  assert.equal(x.recoveries.at(-1), null);
+});
+
+test("copy cannot hand off a locally expired credential when browser timers are throttled", async (t) => {
+  let wall = 0;
+  class SleepClock extends Date {
+    static now() {
+      return wall;
+    }
+  }
+  const x = setup({
+    failAfterExecute: true,
+    observedAt: "2098-12-31T23:59:59.997Z",
+    globals: {
+      performance: { now: () => 0 },
+      Date: SleepClock,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    },
+  });
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  await execute(x);
+  assert.ok(x.host.id("mcp-secret"));
+  wall = 127;
+  await click(x.host.id("mcp-copy"));
+  assert.ok(!text(x).includes(x.credential.token));
+  assert.ok(text(x).includes(mcpMessages.en.credentialRetired));
+  assert.equal(x.copied.length, 0);
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
 });
