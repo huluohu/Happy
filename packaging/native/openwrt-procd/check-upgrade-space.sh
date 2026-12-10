@@ -1,0 +1,109 @@
+#!/bin/sh
+# Read-only preflight for an already installed Happy APK on OpenWrt 25.12.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+export PATH LC_ALL
+
+refuse() { printf 'Happy APK space check refused: %s\n' "$1" >&2; exit 1; }
+
+[ "$#" -eq 2 ] || refuse 'usage: check-upgrade-space.sh /absolute/package.apk APPROVED_SHA256'
+[ "$(id -u)" = 0 ] || refuse 'run as the authorized OpenWrt administrator'
+candidate=$1
+approved=$2
+case "$candidate" in /*.apk) ;; *) refuse 'provide an absolute APK path' ;; esac
+case "$approved" in *[!0-9a-f]*) refuse 'invalid approved SHA-256' ;; esac
+[ "${#approved}" -eq 64 ] || refuse 'invalid approved SHA-256'
+# Check the entire pathname before opening it as root: an unchecked path
+# could resolve through a writable directory or replace the final object.
+canonical="$(readlink -f "$candidate")" || refuse 'cannot resolve the canonical APK path'
+[ "$canonical" = "$candidate" ] || refuse 'use the canonical APK path without symlinks'
+check_directory() {
+	directory="$(stat -c '%u:%a:%F' "$1")" || refuse 'cannot read trusted directory ancestry'
+	case "$directory" in 0:*:directory) ;; *) refuse 'APK requires trusted directory ancestry' ;; esac
+	mode=${directory#0:}
+	mode=${mode%:directory}
+	case "$mode" in [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;;
+		*) refuse 'invalid trusted directory ancestry mode' ;; esac
+	[ "$((0$mode & 022))" -eq 0 ] || refuse 'APK requires trusted directory ancestry'
+}
+parent=/
+check_directory "$parent"
+remaining=${candidate#/}
+while [ "${remaining#*/}" != "$remaining" ]; do
+	parent=${parent%/}/${remaining%%/*}
+	check_directory "$parent"
+	remaining=${remaining#*/}
+done
+file_shape='%F:%u:%a:%h:%s:%d:%i'
+shape="$(stat -c "$file_shape" "$candidate")" || refuse 'cannot inspect APK before opening'
+case "$shape" in
+	'regular file:0:400:1:'*|'regular file:0:440:1:'*|'regular file:0:444:1:'*|	'regular file:0:600:1:'*|'regular file:0:640:1:'*|'regular file:0:644:1:'*) ;;
+	*) refuse 'APK must be an administrator-owned, non-writable-to-others regular file' ;;
+esac
+size=${shape#regular file:}
+size=${size#*:*:*:}
+size=${size%%:*}
+case "$size" in ''|*[!0-9]*) refuse 'invalid APK file size' ;; esac
+[ "$size" -gt 0 ] && [ "$size" -lt 83886080 ] || refuse 'invalid APK file size'
+exec 3< "$candidate"
+held=/proc/self/fd/3
+[ "$(stat -Lc "$file_shape" "$held")" = "$shape" ] || refuse 'opened APK is not the inspected file'
+check_digest() {
+	digest="$(sha256sum "$held")" && [ "${digest%% *}" = "$approved" ]
+}
+check_digest || refuse 'APK does not match the independently approved SHA-256'
+
+# Never feed unverified metadata into the space calculation.
+apk_local() { apk --no-network --no-cache --no-logfile "$@"; }
+apk_local verify "$held" >/dev/null 2>&1 || refuse 'APK not verified by the existing OpenWrt trust store'
+arch="$(apk_local --print-arch)" || refuse 'cannot identify installed OpenWrt APK architecture'
+case "$arch" in x86_64|aarch64_generic) ;; *) refuse 'OpenWrt APK architecture not supported' ;; esac
+installed="$(
+	{ apk_local adbdump "$held" 2>/dev/null || printf '\nINVALID_APK_DUMP\n'; } |
+	awk -v arch="$arch" '
+		/^#%SCHEMA: 676[Bb]6370$/ { schema++ }
+		/^info:$/ { section = 1; info++; next }
+		/^paths: #[[:space:]]+[0-9]+ items?$/ { section = 0; paths++; next }
+		/^INVALID_APK_DUMP$/ { invalid = 1 }
+		section && /^  name:/ { names++; pkg = $2; name_fields = NF }
+		section && /^  arch:/ { arches++; actual = $2; arch_fields = NF }
+		section && /^  installed-size:/ { sizes++; size = $2; size_fields = NF }
+		END {
+			if (schema != 1 || info != 1 || paths != 1 || invalid ||
+			    names != 1 || arches != 1 || sizes != 1 || name_fields != 2 ||
+			    arch_fields != 2 || size_fields != 2 ||
+			    pkg != "happy" || actual != arch || size !~ /^[1-9][0-9]*$/ || size > 83886080)
+				exit 1
+			print size
+		}
+	'
+)" || refuse 'unsupported signed Happy APK metadata'
+check_digest && [ "$(stat -Lc "$file_shape" "$held")" = "$shape" ] || refuse 'APK changed during inspection'
+for pkg in happy procd uci coreutils-stat; do
+	apk_local info --installed "$pkg" >/dev/null 2>&1 ||
+		refuse 'expected installed Happy and original dependencies; this is not a fresh-install check'
+done
+
+# This workflow is qualified for one firmware filesystem. Do not estimate
+# space for separate package destination mounts or other installations.
+device="$(stat -Lc '%F:%d' /usr/sbin)" || refuse 'cannot identify the package filesystem'
+case "$device" in directory:[0-9]*) ;; *) refuse 'cannot identify the package filesystem' ;; esac
+for dir in / /usr/sbin /usr/share/doc/happy /etc/config /etc/init.d /lib/apk /lib/apk/packages; do
+	[ "$(stat -Lc '%F:%d' "$dir")" = "$device" ] ||
+		refuse 'package paths are not on one supported firmware filesystem'
+done
+available="$(stat -fLc '%a %S' /usr/sbin)" || refuse 'cannot read available package filesystem space'
+# The new unpacked package must fit beside the old program. The reserve
+# covers filesystem allocation, package bookkeeping and backup/config
+# overhead for this bounded package, not a claim that upgrade will succeed.
+report="$(printf '%s\n' "$available" | awk -v installed="$installed" '
+	NR != 1 || NF != 2 || $1 !~ /^[0-9]+$/ || $2 !~ /^[1-9][0-9]*$/ { bad = 1 }
+	{ free = $1 * $2; needed = installed + 8 * 1024 * 1024 }
+	END {
+		if (NR != 1 || bad || free < 0 || free > 9007199254740991) exit 2
+		printf "available=%.0f bytes, required=%.0f bytes (includes 8 MiB reserve)", free, needed
+		if (free < needed) exit 1
+	}'
+)" || refuse "${report:+insufficient available space: }${report:-invalid filesystem capacity reading}"
+printf 'Happy APK space-only check passed: %s\n' "$report"
