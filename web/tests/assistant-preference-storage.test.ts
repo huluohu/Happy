@@ -168,3 +168,61 @@ test("confirmed local theme reversal restores only the exact previous theme and 
   await flush();
   assert.ok(!x.h.nodes().some((n) => n.props.id === "assistant-theme-change"));
 });
+
+test("saved local mascot offers a separately reviewed one-step inverse", async (t) => {
+  const x = await setup(t);
+  const before = { ...x.r.prefs };
+  const n = x.writes();
+  x.r.query.value = "Set mascot to baize";
+  await x.r.ask();
+  await flush();
+  assert.equal(x.r.prefs.candidate, before.candidate);
+  assert.equal(x.writes(), n);
+  await click(x.h.id("assistant-preference-confirm"));
+  assert.deepEqual(JSON.parse(x.values.get("happy.preferences")!), {
+    ...before,
+    candidate: "baize",
+  });
+  const receipt = x.h.id("assistant-mascot-change");
+  assert.equal(receipt.props["data-from"], before.candidate);
+  assert.equal(receipt.props["data-to"], "baize");
+  assert.equal(x.writes(), n + 1);
+
+  await click(x.h.id("assistant-mascot-reverse"));
+  assert.equal(
+    x.h.id("assistant-mascot-review").props.id,
+    "assistant-mascot-review",
+  );
+  assert.equal(x.r.assistantPreference.value.after.candidate, before.candidate);
+  assert.equal(x.writes(), n + 1);
+  await click(x.h.id("assistant-preference-cancel"));
+  assert.equal(x.r.prefs.candidate, "baize");
+  assert.equal(x.writes(), n + 1);
+  await click(x.h.id("assistant-mascot-reverse"));
+  await click(x.h.id("assistant-preference-confirm"));
+  assert.deepEqual({ ...x.r.prefs }, before);
+  assert.deepEqual(JSON.parse(x.values.get("happy.preferences")!), before);
+  assert.equal(x.writes(), n + 2);
+  assert.ok(
+    !x.h.nodes().some((node) => node.props.id === "assistant-mascot-reverse"),
+  );
+});
+
+test("mascot inverse preserves a foreign-tab edit and writes nothing", async (t) => {
+  const x = await setup(t);
+  x.r.query.value = "Set mascot to baize";
+  await x.r.ask();
+  await click(x.h.id("assistant-preference-confirm"));
+  await click(x.h.id("assistant-mascot-reverse"));
+  const n = x.writes();
+  const foreign = JSON.stringify({ ...x.r.prefs, name: "other-tab" });
+  x.values.set("happy.preferences", foreign);
+  await click(x.h.id("assistant-preference-confirm"));
+  assert.equal(x.values.get("happy.preferences"), foreign);
+  assert.equal(x.r.prefs.candidate, "baize");
+  assert.equal(x.r.assistantPreferenceNotice.value, "storageChanged");
+  assert.equal(x.writes(), n);
+  assert.ok(
+    !x.h.nodes().some((node) => node.props.id === "assistant-mascot-reverse"),
+  );
+});

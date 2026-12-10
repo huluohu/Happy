@@ -27,8 +27,8 @@ import {
   parseAssistantCommand,
   previewAssistantPreference,
   preferencePreviewCurrent,
-  assistantThemeInverse,
-  type AssistantThemeChange,
+  assistantPreferenceInverse,
+  type AssistantReversiblePreferenceChange,
   type PreferencePreview,
 } from "./assistant-operation-model.ts";
 import { assistantEventText } from "./assistant-event-locales.ts";
@@ -467,7 +467,7 @@ onUnmounted(() => localeChoice.dispose());
 const preferenceRevision = ref(0);
 const preferencesStored = ref(true);
 let preferencePersistedRaw = saved;
-let assistantThemePersistedSnapshot: string | null = null;
+let assistantAlreadyPersistedSnapshot: string | null = null;
 let preferenceWriteGuard: { raw: string | null } | null =
   props.initialPreferences ? { raw: saved } : null;
 const preferenceStorageBaseline = new WeakMap<
@@ -507,8 +507,8 @@ watch(
   () => {
     const guard = preferenceWriteGuard;
     preferenceWriteGuard = null;
-    const alreadyPersisted = assistantThemePersistedSnapshot;
-    assistantThemePersistedSnapshot = null;
+    const alreadyPersisted = assistantAlreadyPersistedSnapshot;
+    assistantAlreadyPersistedSnapshot = null;
     try {
       if (guard && localStorage.getItem("happy.preferences") !== guard.raw)
         throw Error("preference_storage_changed");
@@ -1226,10 +1226,11 @@ const assistantServiceNotice = ref<
   | ""
 >("");
 const assistantPreference = shallowRef<PreferencePreview | null>(null);
-const assistantThemeChange = shallowRef<AssistantThemeChange | null>(null);
-const assistantThemeReversals = new WeakSet<PreferencePreview>();
-const assistantThemeCurrent = computed(() => {
-  const change = assistantThemeChange.value;
+const assistantReversibleChange =
+  shallowRef<AssistantReversiblePreferenceChange | null>(null);
+const assistantPreferenceReversals = new WeakSet<PreferencePreview>();
+const assistantReversibleCurrent = computed(() => {
+  const change = assistantReversibleChange.value;
   return change &&
     change.revision === preferenceRevision.value &&
     change.persisted === JSON.stringify(prefs)
@@ -1259,7 +1260,7 @@ watch(
   () => {
     assistantPreference.value = null;
     assistantPreferenceNotice.value = "";
-    assistantThemeChange.value = null;
+    assistantReversibleChange.value = null;
   },
   { flush: "sync" },
 );
@@ -6534,24 +6535,24 @@ async function cancelAssistantPreference() {
   await nextTick();
   restoreAssistantPreferenceFocus(lease);
 }
-function invalidateThemeReversalOnStorage(event: StorageEvent) {
+function invalidatePreferenceReversalOnStorage(event: StorageEvent) {
   if (event.key !== null && event.key !== "happy.preferences") return;
-  assistantThemeChange.value = null;
+  assistantReversibleChange.value = null;
   const review = assistantPreference.value;
-  if (review && assistantThemeReversals.has(review)) {
+  if (review && assistantPreferenceReversals.has(review)) {
     assistantPreference.value = null;
     assistantPreferenceNotice.value = "storageChanged";
   }
 }
 onMounted(() =>
-  window.addEventListener("storage", invalidateThemeReversalOnStorage),
+  window.addEventListener("storage", invalidatePreferenceReversalOnStorage),
 );
 onUnmounted(() =>
-  window.removeEventListener("storage", invalidateThemeReversalOnStorage),
+  window.removeEventListener("storage", invalidatePreferenceReversalOnStorage),
 );
 
-function reviewAssistantThemeReversal() {
-  const change = assistantThemeCurrent.value;
+function reviewAssistantPreferenceReversal() {
+  const change = assistantReversibleCurrent.value;
   if (
     !change ||
     assistantPreference.value ||
@@ -6560,23 +6561,27 @@ function reviewAssistantThemeReversal() {
     !prefs.orb
   )
     return;
-  const review = assistantThemeInverse(change, prefs, preferenceRevision.value);
+  const review = assistantPreferenceInverse(
+    change,
+    prefs,
+    preferenceRevision.value,
+  );
   if (!review) return;
   let raw: string | null;
   try {
     raw = localStorage.getItem("happy.preferences");
   } catch {
-    assistantThemeChange.value = null;
+    assistantReversibleChange.value = null;
     assistantPreferenceNotice.value = "storageUnreadable";
     return;
   }
   if (raw !== change.persisted || raw !== preferencePersistedRaw) {
-    assistantThemeChange.value = null;
+    assistantReversibleChange.value = null;
     assistantPreferenceNotice.value = "storageChanged";
     return;
   }
   preferenceStorageBaseline.set(review, raw);
-  assistantThemeReversals.add(review);
+  assistantPreferenceReversals.add(review);
   assistantPreference.value = review;
   assistantPreferenceNotice.value = "";
 }
@@ -6584,9 +6589,9 @@ function reviewAssistantThemeReversal() {
 async function confirmAssistantPreference() {
   const lease = assistantPreferenceFocusLease();
   const review = assistantPreference.value;
-  const reversing = !!review && assistantThemeReversals.has(review);
+  const reversing = !!review && assistantPreferenceReversals.has(review);
   assistantPreference.value = null;
-  if (reversing) assistantThemeChange.value = null;
+  if (reversing) assistantReversibleChange.value = null;
   if (
     !review ||
     !assistantOpen.value ||
@@ -6615,7 +6620,12 @@ async function confirmAssistantPreference() {
     return;
   }
   const ticket = workspace.ticket();
-  if (review.intent.kind === "preferences.set-theme") {
+  if (
+    review.intent.kind === "preferences.set-theme" ||
+    review.intent.kind === "preferences.set-candidate"
+  ) {
+    const field =
+      review.intent.kind === "preferences.set-theme" ? "theme" : "candidate";
     const expected = JSON.stringify(review.after);
     try {
       if (raw !== expected) localStorage.setItem("happy.preferences", expected);
@@ -6629,11 +6639,12 @@ async function confirmAssistantPreference() {
       return;
     }
     preferencePersistedRaw = expected;
-    assistantThemePersistedSnapshot = expected;
-    prefs.theme = review.after.theme;
+    assistantAlreadyPersistedSnapshot = expected;
+    if (field === "theme") prefs.theme = review.after.theme;
+    else prefs.candidate = review.after.candidate;
     await nextTick();
-    if (assistantThemePersistedSnapshot === expected)
-      assistantThemePersistedSnapshot = null;
+    if (assistantAlreadyPersistedSnapshot === expected)
+      assistantAlreadyPersistedSnapshot = null;
     if (!workspace.accepts(ticket) || !assistantOpen.value) return;
     let currentSaved = false;
     try {
@@ -6647,9 +6658,14 @@ async function confirmAssistantPreference() {
       JSON.stringify(prefs) === expected &&
       currentSaved
     )
-      assistantThemeChange.value = {
-        from: review.before.theme,
-        to: review.after.theme,
+      assistantReversibleChange.value = {
+        ...(field === "theme"
+          ? { field, from: review.before.theme, to: review.after.theme }
+          : {
+              field,
+              from: review.before.candidate,
+              to: review.after.candidate,
+            }),
         persisted: expected,
         revision: preferenceRevision.value,
         reversible: !reversing,
@@ -11379,11 +11395,23 @@ onUnmounted(() => {
           <h3 id="assistant-preference-heading">{{ operationText.review }}</h3>
           <p>{{ operationText.local }}</p>
           <p
-            v-if="assistantThemeReversals.has(assistantPreference)"
+            v-if="
+              assistantPreference.intent.kind === 'preferences.set-theme' &&
+              assistantPreferenceReversals.has(assistantPreference)
+            "
             id="assistant-theme-review"
           >
             {{ themeNames[assistantPreference.before.theme] }} →
             {{ themeNames[assistantPreference.after.theme] }}
+          </p>
+          <p
+            v-else-if="
+              assistantPreference.intent.kind === 'preferences.set-candidate'
+            "
+            id="assistant-mascot-review"
+          >
+            {{ t(assistantPreference.before.candidate) }} →
+            {{ t(assistantPreference.after.candidate) }}
           </p>
           <pre v-else class="evidence"
             >{{ JSON.stringify(assistantPreference.before, null, 2) }} → {{
@@ -11409,23 +11437,42 @@ onUnmounted(() => {
           </button>
         </section>
         <section
-          v-if="assistantThemeCurrent && !assistantPreference"
-          id="assistant-theme-change"
-          :data-from="assistantThemeCurrent.from"
-          :data-to="assistantThemeCurrent.to"
+          v-if="assistantReversibleCurrent && !assistantPreference"
+          :id="
+            assistantReversibleCurrent.field === 'theme'
+              ? 'assistant-theme-change'
+              : 'assistant-mascot-change'
+          "
+          :data-from="assistantReversibleCurrent.from"
+          :data-to="assistantReversibleCurrent.to"
         >
           <p>
-            {{ operationText.themeChange }}:
-            {{ themeNames[assistantThemeCurrent.from] }} →
-            {{ themeNames[assistantThemeCurrent.to] }}
+            <template v-if="assistantReversibleCurrent.field === 'theme'">
+              {{ operationText.themeChange }}:
+              {{ themeNames[assistantReversibleCurrent.from] }} →
+              {{ themeNames[assistantReversibleCurrent.to] }}
+            </template>
+            <template v-else>
+              {{ operationText.mascotChange }}:
+              {{ t(assistantReversibleCurrent.from) }} →
+              {{ t(assistantReversibleCurrent.to) }}
+            </template>
           </p>
           <button
-            v-if="assistantThemeCurrent.reversible"
-            id="assistant-theme-reverse"
+            v-if="assistantReversibleCurrent.reversible"
+            :id="
+              assistantReversibleCurrent.field === 'theme'
+                ? 'assistant-theme-reverse'
+                : 'assistant-mascot-reverse'
+            "
             type="button"
-            @click="reviewAssistantThemeReversal"
+            @click="reviewAssistantPreferenceReversal"
           >
-            {{ operationText.themeReverse }}
+            {{
+              assistantReversibleCurrent.field === "theme"
+                ? operationText.themeReverse
+                : operationText.mascotReverse
+            }}
           </button>
         </section>
         <p v-if="assistantPreferenceNotice" role="status">

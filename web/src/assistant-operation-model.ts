@@ -667,29 +667,32 @@ export function preferencePreviewCurrent(
   }
 }
 
-export interface AssistantThemeChange {
-  from: Preferences["theme"];
-  to: Preferences["theme"];
-  persisted: string;
-  revision: number;
-  reversible: boolean;
-}
+export type AssistantReversiblePreferenceChange = (
+  | { field: "theme"; from: Preferences["theme"]; to: Preferences["theme"] }
+  | {
+      field: "candidate";
+      from: Preferences["candidate"];
+      to: Preferences["candidate"];
+    }
+) & { persisted: string; revision: number; reversible: boolean };
 
-export function assistantThemeInverse(
-  change: AssistantThemeChange,
+export function assistantPreferenceInverse(
+  change: AssistantReversiblePreferenceChange,
   current: Preferences,
   revision: number,
 ): PreferencePreview | null {
   if (
     !change.reversible ||
     change.revision !== revision ||
-    current.theme !== change.to ||
+    current[change.field] !== change.to ||
     JSON.stringify(current) !== change.persisted
   )
     return null;
   try {
     return previewAssistantPreference(
-      { kind: "preferences.set-theme", theme: change.from },
+      change.field === "theme"
+        ? { kind: "preferences.set-theme", theme: change.from }
+        : { kind: "preferences.set-candidate", candidate: change.from },
       current,
       revision,
     );
