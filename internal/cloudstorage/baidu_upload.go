@@ -28,8 +28,18 @@ const BaiduUploadLimit = maxBinary
 var ErrBaiduUploadUncertain = errors.New("baidu upload outcome requires reconciliation")
 var ErrBaiduUploadReserved = errors.New("baidu filename has a prior durable attempt")
 
+type baiduPriorAttempt uint8
+
+const (
+	baiduPriorUnavailable baiduPriorAttempt = iota // Failed custody, unreadable or malformed.
+	baiduPriorAbsent                               // No record in the original journal.
+	baiduPriorExact                                // Existing canonical record matches selected local bytes.
+	baiduPriorDifferent                            // Existing canonical record binds other local bytes.
+)
+
 type baiduUploadFence interface {
 	bound() bool
+	lookupPriorBaidu(app, folder, name, digest string, size int) baiduPriorAttempt
 	priorExactBaidu(app, folder, name, digest string, size int) bool
 	reserveBaidu(app, folder, name, digest string, size int) error
 }
@@ -52,9 +62,13 @@ type BaiduUploadReceipt struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 
+func validBaiduUploadName(name string) bool {
+	return safeName(name) && name != "." && name != ".." && len(name) <= 200 && strings.TrimSpace(name) == name && !strings.ContainsAny(name, "/\\")
+}
+
 func validBaiduUpload(name, digest string, size int) bool {
 	b, e := hex.DecodeString(digest)
-	return safeName(name) && name != "." && name != ".." && len(name) <= 200 && strings.TrimSpace(name) == name && !strings.ContainsAny(name, "/\\") && len(b) == sha256.Size && e == nil && strings.ToLower(digest) == digest && size > 0 && size <= BaiduUploadLimit
+	return validBaiduUploadName(name) && len(b) == sha256.Size && e == nil && strings.ToLower(digest) == digest && size > 0 && size <= BaiduUploadLimit
 }
 
 // ValidBaiduUploadJournalIdentity recognizes the explicitly provisioned marker.

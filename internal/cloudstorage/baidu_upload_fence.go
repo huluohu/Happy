@@ -5,9 +5,11 @@ package cloudstorage
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -147,42 +149,84 @@ func baiduAttemptEntry(app, folder, name string) string {
 }
 
 func (f *pinnedBaiduFence) priorExactBaidu(app, folder, name, digest string, size int) bool {
-	return f.bound() && f.baiduFileFence.priorExactBaidu(app, folder, name, digest, size) && f.bound()
+	return f.lookupPriorBaidu(app, folder, name, digest, size) == baiduPriorExact
+}
+
+func (f *pinnedBaiduFence) lookupPriorBaidu(app, folder, name, digest string, size int) baiduPriorAttempt {
+	if !f.bound() {
+		return baiduPriorUnavailable
+	}
+	got := f.baiduFileFence.lookupPriorBaidu(app, folder, name, digest, size)
+	if !f.bound() {
+		return baiduPriorUnavailable
+	}
+	return got
 }
 
 // A valid reservation is local evidence only, never proof that a provider
 // request was sent, accepted, or created a remote object.
 func (f *baiduFileFence) priorExactBaidu(app, folder, name, digest string, size int) bool {
-	if !f.bound() || !validBaiduUpload(name, digest, size) {
-		return false
+	return f.lookupPriorBaidu(app, folder, name, digest, size) == baiduPriorExact
+}
+
+func (f *baiduFileFence) lookupPriorBaidu(app, folder, name, digest string, size int) baiduPriorAttempt {
+	if !f.bound() || !validBaiduUploadName(name) {
+		return baiduPriorUnavailable
 	}
+	const recordLimit = 3 + 20 + 1 + 64 + 1 // "v1 ", canonical size, space, SHA-256, newline.
 	entry := baiduAttemptEntry(app, folder, name)
-	want := fmt.Sprintf("v1 %d %s\n", size, digest)
 	valid := func(st os.FileInfo) bool {
 		if st == nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 ||
-			st.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || st.Size() != int64(len(want)) {
+			st.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || st.Size() <= 0 || st.Size() > recordLimit {
 			return false
 		}
 		sys, ok := st.Sys().(*syscall.Stat_t)
 		return ok && sys.Uid == uint32(os.Geteuid()) && sys.Nlink == 1
 	}
+	same := func(left, right os.FileInfo) bool {
+		return valid(right) && os.SameFile(left, right) && left.Size() == right.Size() && left.ModTime().Equal(right.ModTime())
+	}
 	before, err := f.root.Lstat(entry)
+	if errors.Is(err, os.ErrNotExist) {
+		if !f.bound() {
+			return baiduPriorUnavailable
+		}
+		_, currentErr := f.root.Lstat(entry)
+		if errors.Is(currentErr, os.ErrNotExist) && f.bound() {
+			return baiduPriorAbsent
+		}
+		return baiduPriorUnavailable
+	}
 	if err != nil || !valid(before) {
-		return false
+		return baiduPriorUnavailable
 	}
 	h, err := f.root.OpenFile(entry, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return false
+		return baiduPriorUnavailable
 	}
 	defer h.Close()
 	opened, err := h.Stat()
-	if err != nil || !valid(opened) || !os.SameFile(before, opened) {
-		return false
+	if err != nil || !same(before, opened) {
+		return baiduPriorUnavailable
 	}
-	raw, err := io.ReadAll(io.LimitReader(h, int64(len(want)+1)))
+	raw, err := io.ReadAll(io.LimitReader(h, recordLimit+1))
 	visible, statErr := f.root.Lstat(entry)
-	return err == nil && statErr == nil && valid(visible) && os.SameFile(before, visible) &&
-		subtle.ConstantTimeCompare(raw, []byte(want)) == 1 && f.bound()
+	if err != nil || statErr != nil || len(raw) > recordLimit || !same(opened, visible) || !f.bound() {
+		return baiduPriorUnavailable
+	}
+	parts := strings.Fields(string(raw))
+	if len(parts) != 3 || parts[0] != "v1" {
+		return baiduPriorUnavailable
+	}
+	storedSize, err := strconv.Atoi(parts[1])
+	if err != nil || !validBaiduUpload(name, parts[2], storedSize) ||
+		string(raw) != fmt.Sprintf("v1 %d %s\n", storedSize, parts[2]) {
+		return baiduPriorUnavailable
+	}
+	if storedSize != size || subtle.ConstantTimeCompare([]byte(parts[2]), []byte(digest)) != 1 {
+		return baiduPriorDifferent
+	}
+	return baiduPriorExact
 }
 
 func (f *baiduFileFence) reserveBaidu(app, folder, name, digest string, size int) error {

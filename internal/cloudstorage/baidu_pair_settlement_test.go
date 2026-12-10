@@ -26,11 +26,14 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 	for _, tc := range []struct {
 		name, remote, comparison         string
 		seedLost, wantStopped, wantDrift bool
+		journalEdge                      string
 	}{
-		{"wrong same-name bytes", changed, "conflict", true, true, false},
-		{"exact remote bytes", original, "equal", true, false, false},
-		{"ordinary namesake without reservation", changed, "conflict", false, false, false},
-		{"exact namesake disappears from the fresh roster", original, "equal", true, false, true},
+		{"wrong same-name bytes", changed, "conflict", true, true, false, ""},
+		{"exact remote bytes", original, "equal", true, false, false, ""},
+		{"ordinary namesake without reservation", changed, "conflict", false, false, false, ""},
+		{"exact namesake disappears from the fresh roster", original, "equal", true, false, true, ""},
+		{"cold journal contains malformed attempt", original, "", true, false, false, "malformed"},
+		{"cold journal has prior same name but local bytes changed", original, "", true, false, false, "different-local"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, err := filepath.EvalSymlinks(t.TempDir())
@@ -55,7 +58,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				return f
 			}
 
-			writes, saved, incomingBodies := 0, 0, 0
+			writes, saved, incomingBodies, namesakeBodies := 0, 0, 0, 0
 			visible := ""
 			var dropAfterBody, droppedFromRoster bool
 			local := map[string]string{lostName: original}
@@ -112,6 +115,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 					if visible == "" || req.URL.Host != "d.pcs.baidu.com" {
 						t.Fatal("invalid same-name body request")
 					}
+					namesakeBodies++
 					if dropAfterBody {
 						droppedFromRoster = true
 					}
@@ -158,7 +162,9 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				return source
 			}
 			work := func() BaiduPairWork {
-				roster := []BaiduPairLocal{{Name: lostName, SHA256: digest, Bytes: len(original)}}
+				localBody := local[lostName]
+				localDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(localBody)))
+				roster := []BaiduPairLocal{{Name: lostName, SHA256: localDigest, Bytes: len(localBody)}}
 				if _, exists := local[incomingName]; exists {
 					roster = append(roster, BaiduPairLocal{Name: incomingName, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(incoming))), Bytes: len(incoming)})
 				}
@@ -166,7 +172,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 					Active: func() bool { return true }, Check: func(context.Context) error { return nil },
 					ValidateImport: func(name string) bool { return name == incomingName },
 					Read: func(_ context.Context, check BaiduPairLocal) ([]byte, error) {
-						if check.Name != lostName || check.SHA256 != digest || check.Bytes != len(original) {
+						if check.Name != lostName || check.SHA256 != localDigest || check.Bytes != len(localBody) {
 							t.Fatal("read did not bind original file bytes")
 						}
 						return []byte(local[lostName]), nil
@@ -195,15 +201,51 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				}
 			}
 
+			attempt := filepath.Join(journal, baiduAttemptEntry(app, folder, lostName))
+			var retained []byte
+			if tc.journalEdge != "" {
+				if tc.journalEdge == "malformed" {
+					// Real old file, same length/mode and original root; only
+					// the version prefix becomes invalid before cold reopen.
+					malformed := fmt.Sprintf("x1 %d %s\n", len(original), digest)
+					if err := os.WriteFile(attempt, []byte(malformed), 0600); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					local[lostName] = changed
+				}
+				var err error
+				retained, err = os.ReadFile(attempt)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			fence := reopenFence()
-			if got := fence.priorExactBaidu(app, folder, lostName, digest, len(original)); got != tc.seedLost {
-				t.Fatalf("cold exact reservation=%v wanted=%v", got, tc.seedLost)
+			if !fence.bound() {
+				t.Fatal("fixture did not reopen the same trusted journal")
+			}
+			if want := tc.seedLost && tc.journalEdge != "malformed"; fence.priorExactBaidu(app, folder, lostName, digest, len(original)) != want {
+				t.Fatalf("cold exact original reservation did not match fixture state, wanted=%v", want)
 			}
 			grant := strings.Repeat("b", 43)
 			c, _ := connect(fence, grant)
 			source := bind(c)
 			wantWrites := writes
 			visible = tc.remote
+			if tc.journalEdge != "" {
+				snapshotLocal := local[lostName]
+				out, err := source.RunPair(ctx, work()) // New explicit action after cold reopen.
+				onDisk, readErr := os.ReadFile(attempt)
+				if readErr != nil || !slices.Equal(onDisk, retained) || local[lostName] != snapshotLocal {
+					t.Fatal("checking an unresolved journal edge modified existing local data or journal")
+				}
+				if err == nil || out.CheckUpload != (BaiduFileDigest{}) || writes != wantWrites ||
+					saved != 0 || incomingBodies != 0 || namesakeBodies != 0 || local[incomingName] != "" {
+					t.Fatalf("BAIDU_COLD_PAIR_JOURNAL_EDGE: edge=%s completed=%t proof=%t providerWrites=%d pendingImportExact=%t namesakeBodyReads=%d",
+						tc.journalEdge, err == nil, out.CheckUpload != (BaiduFileDigest{}), writes, local[incomingName] == incoming, namesakeBodies)
+				}
+				return
+			}
 			account, err := source.PresetAccount(ctx)
 			if err != nil {
 				t.Fatal(err)

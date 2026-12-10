@@ -178,3 +178,56 @@ func TestBaiduUploadPartitionAndValidateNeededSet(t *testing.T) {
 		t.Fatal("explicit no-missing-block receipt should be supported")
 	}
 }
+
+func TestBaiduPriorAttemptRequiresOriginalCustodyAndCanonicalRecord(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const app, folder, name = "approved-app", "/approved", "owned.txt"
+	identity := strings.Repeat("a", 64)
+	journal := filepath.Join(base, "journal")
+	makeRoot := func() {
+		t.Helper()
+		if err := os.Mkdir(journal, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(journal, baiduFenceMarker), []byte(identity+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeRoot()
+	pin, err := BaiduUploadJournalFingerprint(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence, err := openBaiduUploadFence(journal, identity, pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fence.(*pinnedBaiduFence).root.Close() })
+	digest, changed := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	assert := func(digest string, size int, want baiduPriorAttempt) {
+		t.Helper()
+		if got := fence.lookupPriorBaidu(app, folder, name, digest, size); got != want {
+			t.Fatalf("reservation state = %v, wanted %v", got, want)
+		}
+	}
+	assert(digest, 4, baiduPriorAbsent)
+	if err = fence.reserveBaidu(app, folder, name, digest, 4); err != nil {
+		t.Fatal(err)
+	}
+	assert(digest, 4, baiduPriorExact)
+	assert(changed, 4, baiduPriorDifferent)
+	assert(digest, 5, baiduPriorDifferent)
+	file := filepath.Join(journal, baiduAttemptEntry(app, folder, name))
+	if err := os.WriteFile(file, []byte("v1 04 "+digest+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	assert(digest, 4, baiduPriorUnavailable)
+	if err := os.Rename(journal, journal+".original"); err != nil {
+		t.Fatal(err)
+	}
+	makeRoot() // Same marker, different root; an ENOENT here does not mean absent.
+	assert(digest, 4, baiduPriorUnavailable)
+}

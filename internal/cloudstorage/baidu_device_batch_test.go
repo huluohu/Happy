@@ -26,6 +26,12 @@ func (*deviceBaiduBatchFence) bound() bool { return true }
 func (f *deviceBaiduBatchFence) priorExactBaidu(_, _, name, _ string, _ int) bool {
 	return slices.Contains(f.names, name)
 }
+func (f *deviceBaiduBatchFence) lookupPriorBaidu(_, _, name, _ string, _ int) baiduPriorAttempt {
+	if slices.Contains(f.names, name) {
+		return baiduPriorExact
+	}
+	return baiduPriorAbsent
+}
 func (f *deviceBaiduBatchFence) reserveBaidu(_, _, name, _ string, _ int) error {
 	if slices.Contains(f.names, name) {
 		return ErrBaiduUploadReserved

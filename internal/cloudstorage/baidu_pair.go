@@ -192,34 +192,43 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 		}
 		fence := c.baiduUpload.fence
 		app := c.baiduUpload.app
-		checked := false
+		var verifiedPrior []baiduPairLocal
 		for _, f := range items {
 			key := baiduCompareKey(f.name)
 			matching := hits[key]
-			if len(matching) == 0 || f.protected || !validBaiduUpload(f.name, f.sum, f.size) ||
-				!fence.priorExactBaidu(app, remote, f.name, f.sum, f.size) {
+			if len(matching) == 0 || !validBaiduUploadName(f.name) {
+				continue
+			}
+			prior := fence.lookupPriorBaidu(app, remote, f.name, f.sum, f.size)
+			if prior == baiduPriorAbsent {
 				continue
 			}
 			if err := check(call); err != nil {
 				return out, err
 			}
 			proof := BaiduFileDigest{Name: f.name, SHA256: f.sum, Size: f.size}
-			unsettled := func() (BaiduPairView, error) {
+			unsettled := func(verifiable bool) (BaiduPairView, error) {
 				out.Stopped = true
-				out.CheckUpload = proof
-				out.Steps = append(out.Steps, baiduPairStep{f.name, "upload", "unknown"})
+				if verifiable {
+					out.CheckUpload = proof
+					out.Steps = append(out.Steps, baiduPairStep{f.name, "upload", "unknown"})
+				} else {
+					out.Steps = append(out.Steps, baiduPairStep{f.name, "upload", "not-started"})
+				}
 				for _, pending := range p.upload {
 					out.Steps = append(out.Steps, baiduPairStep{pending.name, "upload", "not-started"})
 				}
 				for _, pending := range p.imports {
 					out.Steps = append(out.Steps, baiduPairStep{pending.Name, "import", "not-started"})
 				}
-				return out, ErrBaiduScheduledWrite
+				if verifiable {
+					return out, ErrBaiduScheduledWrite
+				}
+				return out, ErrBaiduUploadReserved
 			}
-			if localNames[key] != 1 {
-				return unsettled()
+			if prior != baiduPriorExact || f.protected || localNames[key] != 1 || !validBaiduUpload(f.name, f.sum, f.size) {
+				return unsettled(false)
 			}
-			checked = true
 			data, readErr := in.Read(call, BaiduPairLocal{Name: f.name, SHA256: f.sum, Bytes: f.size})
 			sum := sha256.Sum256(data)
 			exactLocal := readErr == nil && len(data) == f.size && hex.EncodeToString(sum[:]) == f.sum
@@ -243,14 +252,15 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 			if err := check(call); err != nil {
 				return out, err
 			}
-			if !fence.priorExactBaidu(app, remote, f.name, f.sum, f.size) {
-				return out, ErrScope
+			if fence.lookupPriorBaidu(app, remote, f.name, f.sum, f.size) != baiduPriorExact {
+				return unsettled(false)
 			}
 			if verdict != "equal" {
-				return unsettled()
+				return unsettled(true)
 			}
+			verifiedPrior = append(verifiedPrior, f)
 		}
-		if checked {
+		if len(verifiedPrior) != 0 {
 			if err := s.verifyWriteAccount(call); err != nil {
 				return out, err
 			}
@@ -269,6 +279,11 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 			}
 			if err := check(call); err != nil {
 				return out, err
+			}
+			for _, f := range verifiedPrior {
+				if fence.lookupPriorBaidu(app, remote, f.name, f.sum, f.size) != baiduPriorExact {
+					return out, ErrBaiduUploadReserved
+				}
 			}
 		}
 	}
