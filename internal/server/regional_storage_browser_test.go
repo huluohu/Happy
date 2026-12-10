@@ -358,7 +358,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			stateMu.Unlock()
 			params := url.Values{"state": {q.Get("state")}, "code": {"owned-baidu-dir"}}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprintf(w, `<!doctype html><title>Owned directory approval</title><a id="approve" href="%s">Approve directory</a>`, html.EscapeString(loopback+"?"+params.Encode()))
+			refused := url.Values{"state": {q.Get("state")}, "error": {"access_denied"}}
+			fmt.Fprintf(w, `<!doctype html><title>Owned directory approval</title><a id="approve" href="%s">Approve directory</a><a id="deny" href="%s">Deny directory</a>`,
+				html.EscapeString(loopback+"?"+params.Encode()), html.EscapeString(loopback+"?"+refused.Encode()))
 			return
 		}
 		if r.URL.Path == "/owned/baidu" {
@@ -1609,6 +1611,13 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		}
 		var proof func(int32)
 		if baiduDirectory && p.name == "baidu" {
+			var outcome, retiredAuth, retiredReview string
+			statusReview := func() any {
+				return js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();const r=await fetch("/api/cloud-storage/baidu/status",{headers:{"X-Happy-Session":sessionStamp}});return (await r.json()).baiduDirectoryReview||""})()`)
+			}
+			postReview := func(action, review string) any {
+				return js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();return (await fetch("/api/cloud-storage/baidu/directory/"+` + strconv.Quote(action) + `,{method:"POST",headers:{"X-Happy-Session":sessionStamp,"Content-Type":"application/json"},body:JSON.stringify({review:` + strconv.Quote(review) + `})})).status})()`)
+			}
 			proof = func(expectExchanges int32) {
 				t.Helper()
 				click("准备目录授权")
@@ -1623,6 +1632,16 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				})
 				if auth.Scheme != "https" || auth.Host != "pan.baidu.com" || auth.Path != "/union/oauth/authorize" {
 					t.Fatal("wrong auth URL")
+				}
+				if auth.String() == retiredAuth {
+					t.Fatal("a fresh authorization reused the retired review")
+				}
+				review, _ := statusReview().(string)
+				if len(review) != 43 || review == auth.Query().Get("state") || review == retiredReview {
+					t.Fatal("missing exact local review or sensitive callback state exposed")
+				}
+				if retiredReview != "" && (postReview("cancel", retiredReview) != float64(409) || statusReview() != review) {
+					t.Fatal("a stale cancellation affected the fresh local review")
 				}
 				if os.Getenv("HAPPY_TEST_BAIDU_SETUP_UI") == "1" {
 					const selector = `#provider-baidu [data-baidu-setup-refresh]`
@@ -1688,9 +1707,13 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 						}
 					}
 					wait("owned directory consent in a second browser tab", func() bool { return evaluate(`!!document.querySelector("#approve")`) })
-					evaluate(`document.querySelector("#approve")?.click(); true`)
+					selector, received := "#approve", "Authorization was received"
+					if outcome == "deny" {
+						selector, received = "#deny", "Authorization was not granted"
+					}
+					evaluate(`document.querySelector(` + strconv.Quote(selector) + `)?.click(); true`)
 					wait("native HTTP loopback received", func() bool {
-						return evaluate(`document.body?.innerText.includes("Authorization was received")`)
+						return evaluate(`document.body?.innerText.includes(` + strconv.Quote(received) + `)`)
 					})
 					call("Target.closeTarget", map[string]any{"targetId": target.TargetID})
 					call("Target.activateTarget", map[string]any{"targetId": tabs[0].ID})
@@ -1724,14 +1747,57 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if !separateTab {
 					call("Page.navigate", map[string]any{"url": app.URL + "/cloud-storage"})
 				}
+				assertEnded := func(notice string) {
+					t.Helper()
+					wait("end notice, no old action and a fresh authorization entry", func() bool {
+						return js(`(()=>{const x=document.querySelector("#provider-baidu");return x?.querySelector("[data-baidu-directory-ended]")?.textContent.includes(`+strconv.Quote(notice)+`)&&!x.querySelector("[data-baidu-directory-finish], a[target=_blank]")&&[...x.querySelectorAll("button")].some(b=>b.textContent==="准备目录授权")})()`) == true
+					})
+					if !separateTab || js(`performance.timeOrigin`) != originalTabDocument || calls.Load() != beforeProvider || directoryExchanges.Load() != expectExchanges-1 {
+						t.Fatal("ended callback touched the provider or reloaded the original document")
+					}
+					if statusReview() != "" {
+						t.Fatal("ended review remains exposed")
+					}
+					retiredAuth, retiredReview = auth.String(), review
+				}
+				if outcome == "deny" {
+					assertEnded("此次授权已结束")
+					return
+				}
 				wait("received callback is visible, enables Finish, and removes the old authorization link", func() bool {
 					return js(`(()=>{const x=document.querySelector("#provider-baidu");return x?.querySelector("[data-baidu-directory-finish]")?.disabled===false&&x?.querySelector("[data-baidu-directory-status]")?.textContent.includes("已收到百度授权回调")&&!x?.querySelector("a[target=_blank]")&&!x?.innerText.includes("浏览目录")})()`) == true
 				})
 				if (separateTab && js(`performance.timeOrigin`) != originalTabDocument) || calls.Load() != beforeProvider || directoryExchanges.Load() != expectExchanges-1 {
 					t.Fatal("callback review reloaded the original tab, called the provider or automatically exchanged the credential")
 				}
+				if retiredReview != "" && (postReview("finish", retiredReview) != float64(409) || directoryExchanges.Load() != expectExchanges-1 || calls.Load() != beforeProvider || statusReview() != review) {
+					t.Fatal("a stale confirmation affected the newly ready local review")
+				}
+				if outcome == "cancel" {
+					click("取消此次授权")
+					assertEnded("已取消此次授权")
+					call("Page.reload", map[string]any{"ignoreCache": true})
+					wait("cancelled code still unavailable after reload", func() bool {
+						return js(`(()=>{const x=document.querySelector("#provider-baidu");return !!x&&!x.querySelector("[data-baidu-directory-finish], a[target=_blank]")&&[...x.querySelectorAll("button")].some(b=>b.textContent==="准备目录授权")})()`) == true
+					})
+					if calls.Load() != beforeProvider {
+						t.Fatal("reload after cancellation touched the provider")
+					}
+					return
+				}
 				click("授权后完成连接")
 				wait("native directory code exchanged in management", func() bool { return directoryExchanges.Load() == expectExchanges })
+			}
+			if os.Getenv("HAPPY_TEST_BAIDU_AUTH_END") == "1" {
+				if os.Getenv("HAPPY_TEST_BAIDU_AUTH_TAB") != "1" {
+					t.Fatal("authorization end lives in the original tab")
+				}
+				outcome = "deny"
+				proof(1)
+				outcome = "cancel"
+				proof(1)
+				outcome = ""
+				t.Log("Baidu received explicit denial and cancelled a received reply in the unchanged Happy tab, no upstream exchange or lease revival after reload; both expose fresh authorization")
 			}
 			directoryNarrow.Store(true)
 			proof(1)
@@ -1740,6 +1806,16 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			})
 			directoryNarrow.Store(false)
 			proof(2)
+			if retiredReview != "" {
+				browseReady := func() bool {
+					return js(`[...document.querySelectorAll("#provider-baidu button")].some(x=>x.textContent==="浏览目录")`) == true
+				}
+				wait("connected UI after explicit finish", browseReady)
+				before := calls.Load()
+				if postReview("cancel", retiredReview) != float64(409) || statusReview() != "" || calls.Load() != before || !browseReady() {
+					t.Fatal("stale cancellation touched a connected drive")
+				}
+			}
 			t.Log("Baidu directory: actual Chromium recovered the same pending link after refresh, then used fixed loopback; callback port closed before management approval; same-session finish required; lookalike provider grant refused")
 			if os.Getenv("HAPPY_TEST_BAIDU_AUTH_TAB") == "1" {
 				t.Log("Baidu callback in a second Chromium tab: original document disabled Finish while waiting, reported readiness without a reload or provider request, and connected only after explicit Finish")

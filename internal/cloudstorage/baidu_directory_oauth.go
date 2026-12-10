@@ -2,6 +2,8 @@ package cloudstorage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -28,6 +30,7 @@ type baiduDirectoryConfig struct {
 type baiduDirectorySession struct {
 	cfg                 baiduDirectoryConfig
 	authorizeURL, state string
+	reviewID            string
 	consent             *regionalConsent
 	ctx                 context.Context
 	cancel              context.CancelFunc
@@ -97,7 +100,11 @@ func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, ow
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	q := url.Values{"authorization_type": {"directory"}, "response_type": {"code"}, "scope": {"basic,netdisk"}, "client_id": {c.clientID}, "redirect_uri": {c.callback}, "state": {state}}
-	s := &baiduDirectorySession{cfg: c, authorizeURL: baiduDirectoryAuthorize + "?" + q.Encode(), state: state, ctx: ctx, cancel: cancel, consent: consent, codes: make(chan string, 1), http: providerHTTP(tr)}
+	// A noncredential identifier for the exact local review. Never return
+	// the consumed OAuth state or a code as a management action binding.
+	digest := sha256.Sum256([]byte("happy/baidu-directory-review/v1:" + state))
+	s := &baiduDirectorySession{cfg: c, authorizeURL: baiduDirectoryAuthorize + "?" + q.Encode(), state: state,
+		reviewID: base64.RawURLEncoding.EncodeToString(digest[:]), ctx: ctx, cancel: cancel, consent: consent, codes: make(chan string, 1), http: providerHTTP(tr)}
 	s.server = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")

@@ -65,6 +65,13 @@ translations["lzh-Hant"].push("百度之回報已至，請確認而聯；尚未�
 translations.en.push("Baidu returned authorization. Confirm to finish connecting. Netdisk is not connected yet.");
 translations.fr.push("Baidu a renvoyé l’autorisation. Confirmez pour terminer la connexion. Le disque n’est pas encore connecté.");
 translations.eo.push("Baidu redonis la rajtigon. Konfirmu por fini la konekton. La nubdisko ankoraŭ ne estas konektita.");
+keys.push("baiduDirectoryCancel","baiduDirectoryCancelled","baiduDirectoryEnded");
+translations["zh-Hans"].push("取消此次授权","已取消此次授权，未连接百度网盘。","此次授权已结束，未连接百度网盘。请重新准备目录授权。");
+translations["zh-Hant"].push("取消此次授權","已取消此次授權，未連線至百度網盤。","此次授權已結束，未連線至百度網盤。請重新準備資料夾授權。");
+translations["lzh-Hant"].push("罷此次許","此許已罷，尚未通網盤。","此許已終，未通網盤。請再備目錄之許。");
+translations.en.push("Cancel this authorization","Authorization cancelled. Netdisk was not connected.","This authorization has ended without connecting. Prepare a new directory authorization.");
+translations.fr.push("Annuler cette autorisation","Autorisation annulée. Le disque n’a pas été connecté.","Cette autorisation a pris fin sans connexion. Préparez une nouvelle autorisation du dossier.");
+translations.eo.push("Nuligi ĉi tiun rajtigon","Rajtigo nuligita. La nubdisko ne konektiĝis.","Ĉi tiu rajtigo finiĝis sen konekto. Preparu novan dosierujan rajtigon.");
 keys.push("googleBatchReceipt","googleBatchScope","batch-source-conflict");
 translations["zh-Hans"].push("Google Drive 导入回执","仅能导入最近一次 Google 选择器明确授权的文件。请取消其他勾选。","本批多个源文件同名，均未保存");
 translations["zh-Hant"].push("Google Drive 匯入回執","只能匯入最近一次 Google 選擇器明確授權的檔案。請取消其他勾選。","本批多個來源檔案同名，全部未儲存");

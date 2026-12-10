@@ -612,7 +612,7 @@
         button(controls,t("cancelFill"),()=>{importLoad++;importPanel.replaceChildren()});
       });
     };
-    let setupRequest = 0;
+    let setupRequest = 0, baiduConsentNotice = "";
     const paintBaiduSetup = async () => {
       if (!setup) return;
       const ticket = ++setupRequest;
@@ -663,7 +663,10 @@
         fill.replaceChildren();
         context.textContent = s.available ? (s.folder ? t("folder") + s.folder : t("wait")) : t("off");
         if(provider==="alipan-reference"||openAli||open115||ref115||quark){pane.hidden=!s.available;}
-        if(provider==="baidu"){scheduleView(s);uploadScheduleView(s);pairScheduleView(s)}
+        if(provider==="baidu"){
+          if(s.connected)baiduConsentNotice="";
+          scheduleView(s);uploadScheduleView(s);pairScheduleView(s);
+        }
         if(quark){scheduleView(s);uploadScheduleView(s);pairScheduleView(s);}
         if(open115)scheduleView(s);
         if(ref115||ali)pairScheduleView(s);
@@ -690,11 +693,19 @@
         if (provider==="baidu" && s.directory && !s.connected) {
           add(context,"span"," "+t("baiduDirectoryHint"));
           if (!s.awaiting) {
+            if(baiduConsentNotice){
+              const notice=add(actions,"p",t(baiduConsentNotice));
+              notice.setAttribute("role","status");
+              notice.dataset.baiduDirectoryEnded="";
+            }
             button(actions,t("baiduDirectoryBegin"),async()=>{
               await req(provider,"begin",{});
+              baiduConsentNotice="";
               await paint();
             });
           } else {
+            const review=s.baiduDirectoryReview;
+            if(typeof review!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(review))throw Error();
             let link;
             if (s.baiduPendingUrl) {
               const u=new URL(s.baiduPendingUrl);
@@ -717,8 +728,12 @@
               cancel.disabled=true;
               try {
                 const current=await(await req(provider,"status")).json();
-                if(!current.ready){report(t("baiduDirectoryWaiting"));return}
-                await req(provider,"directory/finish",{});
+                if(!current.ready||current.baiduDirectoryReview!==review){
+                  if(!current.awaiting&&!current.connected)baiduConsentNotice="baiduDirectoryEnded";
+                  else if(!current.connected)report(t("baiduDirectoryWaiting"));
+                  return;
+                }
+                await req(provider,"directory/finish",{review});
               } catch {report(t("fail"));}
               finally {await paint();}
             });
@@ -729,12 +744,14 @@
               if(ready)link?.remove();
             };
             showConsent(s.ready===true);
-            const cancel=button(actions,t("disconnect"),async()=>{
+            const cancel=button(actions,t("baiduDirectoryCancel"),async()=>{
               if(finishing)return;
               finishing=true;
               finish.disabled=true;
-              try{await req(provider,"disconnect",{});}
-              finally{await paint();}
+              try{
+                await req(provider,"directory/cancel",{review});
+                baiduConsentNotice="baiduDirectoryCancelled";
+              } finally{await paint();}
             });
             const pending=()=>paintID===paintRequest&&finish.isConnected&&!finishing;
             const checkConsent=async()=>{
@@ -745,7 +762,11 @@
                   // credentials without the owner's explicit Finish click.
                   const current=await(await req(provider,"status")).json();
                   if(!pending())return;
-                  if(!current.awaiting||current.connected){await paint();return;}
+                  if(!current.awaiting||current.connected||current.baiduDirectoryReview!==review){
+                    if(!current.awaiting&&!current.connected)baiduConsentNotice="baiduDirectoryEnded";
+                    await paint();
+                    return;
+                  }
                   showConsent(current.ready===true);
                 } catch (error) {
                   if(pending())showConsent(false,false);

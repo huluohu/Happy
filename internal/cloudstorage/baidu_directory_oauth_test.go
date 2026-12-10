@@ -185,3 +185,38 @@ func TestBaiduDirectoryRejectsMissingWrongOrBroadGrants(t *testing.T) {
 		}
 	}
 }
+
+func TestBaiduDirectoryReviewRejectsAnotherOwnerAndBusyExchange(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	current := strings.Repeat("A", 43)
+	stale := strings.Repeat("B", 43)
+	c := &BrowserConnection{
+		provider: "baidu",
+		clock:    time.Now,
+		openDirectory: func(context.Context, string) (*baiduDirectorySession, error) {
+			t.Fatal("review operations do not start authorization")
+			return nil, ErrScope
+		},
+		lease: &browserLease{
+			owner: "owner-session", expires: time.Now().Add(time.Minute), ctx: ctx, cancel: cancel,
+			directoryPending: &baiduDirectorySession{reviewID: current, ctx: ctx, cancel: cancel, server: &http.Server{}},
+		},
+	}
+	if c.Status("other-session").BaiduReviewID != "" {
+		t.Fatal("another owner can inspect this review")
+	}
+	for _, in := range []struct{ owner, review string }{{"other-session", current}, {"owner-session", stale}} {
+		if e := c.CancelDirectoryReview(in.owner, in.review); e != ErrScope || ctx.Err() != nil {
+			t.Fatal("another owner or stale review touched this exact authorization")
+		}
+	}
+	c.lease.directoryBusy = true
+	if e := c.CancelDirectoryReview("owner-session", current); e != ErrScope || ctx.Err() != nil {
+		t.Fatal("cancellation interfered with an exchange already in progress")
+	}
+	c.lease.directoryBusy = false
+	if e := c.CancelDirectoryReview("owner-session", current); e != nil || ctx.Err() == nil || c.Status("owner-session").BaiduReviewID != "" {
+		t.Fatal("the current owner did not retire the exact pending review")
+	}
+}

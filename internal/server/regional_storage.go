@@ -58,7 +58,8 @@ type regionalAlipanQRProvider interface {
 }
 
 type regionalBaiduDirectoryProvider interface {
-	FinishDirectory(context.Context, string) error
+	FinishDirectoryReview(context.Context, string, string) error
+	CancelDirectoryReview(string, string) error
 }
 
 func (s *Server) ConfigureRegionalBaiduDirectory(id, secret, folder, callback string, transport ...http.RoundTripper) error {
@@ -458,17 +459,25 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		} else if state == "LoginSuccess" {
 			c.Disconnect(p.Session)
 		}
-	case "directory/finish":
+	case "directory/finish", "directory/cancel":
 		profile, ok := c.(regionalBaiduDirectoryProvider)
 		if provider != "baidu" || !ok || !c.Status(p.Session).Directory {
 			problem(w, 404, "cloud_storage_unavailable")
 			return
 		}
-		var input struct{}
+		w.Header().Set("Cache-Control", "no-store")
+		var input struct {
+			Review string `json:"review"`
+		}
 		if !decodeFrontendTLS(w, r, &input) {
 			return
 		}
-		e := profile.FinishDirectory(r.Context(), p.Session)
+		var e error
+		if action == "directory/cancel" {
+			e = profile.CancelDirectoryReview(p.Session, input.Review)
+		} else {
+			e = profile.FinishDirectoryReview(r.Context(), p.Session, input.Review)
+		}
 		if s.regionalAfterProvider(w, r, p, e) {
 			write(w, 200, c.Status(p.Session))
 		}

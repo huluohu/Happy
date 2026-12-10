@@ -2,6 +2,7 @@ package cloudstorage
 
 import (
 	"context"
+	"crypto/subtle"
 	"net/http"
 	"time"
 )
@@ -50,14 +51,35 @@ func newBaiduDirectoryBrowser(id, secret, callback, folder, relayDir string, aud
 	}, nil
 }
 
-func (c *BrowserConnection) FinishDirectory(ctx context.Context, owner string) error {
-	if c.openDirectory == nil || ctx.Err() != nil {
+// CancelDirectoryReview discards only the named pending owner review.
+// A connected drive or an exchange already explicitly started is unaffected.
+func (c *BrowserConnection) CancelDirectoryReview(owner, review string) error {
+	if c.openDirectory == nil || len(review) != 43 {
+		return ErrInvalid
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.prune(c.clock())
+	l := c.lease
+	if !l.owned(owner) || l.directoryPending == nil || l.directoryBusy ||
+		subtle.ConstantTimeCompare([]byte(l.directoryPending.reviewID), []byte(review)) != 1 {
+		return ErrScope
+	}
+	c.clear()
+	return nil
+}
+
+// FinishDirectoryReview accepts an exact binding for management UIs. Empty
+// is retained for legacy callers that already rely on owner/lease checks.
+func (c *BrowserConnection) FinishDirectoryReview(ctx context.Context, owner, review string) error {
+	if c.openDirectory == nil || ctx.Err() != nil || (review != "" && len(review) != 43) {
 		return ErrInvalid
 	}
 	c.mu.Lock()
 	c.prune(c.clock())
 	l := c.lease
-	if !l.owned(owner) || l.directoryPending == nil || l.directoryBusy || len(l.directoryPending.codes) != 1 {
+	if !l.owned(owner) || l.directoryPending == nil || l.directoryBusy || len(l.directoryPending.codes) != 1 ||
+		(review != "" && subtle.ConstantTimeCompare([]byte(l.directoryPending.reviewID), []byte(review)) != 1) {
 		c.mu.Unlock()
 		return ErrScope
 	}

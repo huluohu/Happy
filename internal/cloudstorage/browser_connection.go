@@ -41,6 +41,7 @@ type BrowserStatus struct {
 	Awaiting            bool     `json:"awaiting,omitempty"`
 	Ready               bool     `json:"ready,omitempty"`
 	BaiduPendingURL     string   `json:"baiduPendingUrl,omitempty"`
+	BaiduReviewID       string   `json:"baiduDirectoryReview,omitempty"`
 	GoogleUpload        bool     `json:"googleUpload,omitempty"`
 	GoogleImport        bool     `json:"googleImport,omitempty"`
 	GoogleImportIDs     []string `json:"googleImportIds,omitempty"`
@@ -222,6 +223,9 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 		}
 		s.Awaiting = l.directoryPending != nil || ((c.alipanQR != nil || c.official115Device != nil) && l.reader == nil)
 		s.Ready = l.directoryPending != nil && !l.directoryBusy && len(l.directoryPending.codes) == 1
+		if l.directoryPending != nil {
+			s.BaiduReviewID = l.directoryPending.reviewID
+		}
 		// Only the same tracked management session may reopen an unused
 		// consent link. Do not return callback data or a consumed URL.
 		if pending := l.directoryPending; pending != nil && !l.directoryBusy && pending.ctx.Err() == nil && !pending.sealed.Load() {
