@@ -239,6 +239,28 @@ const pairReview = ref<{
 }>();
 const pairUncertain = ref(false);
 const pair = computed(() => status.value?.pairRenewal);
+const pairGrantElapsed = ref(false);
+watch(
+  () => pair.value?.grantExpires,
+  (expires, previous, cleanup) => {
+    if (expires !== previous) pairGrantElapsed.value = false;
+    if (!expires) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = () => {
+      const remaining = Date.parse(expires) - Date.now();
+      if (!(remaining > 0)) {
+        pairGrantElapsed.value = true;
+        if (pairReview.value?.action === "enable")
+          pairReview.value = undefined;
+        return;
+      }
+      timer = setTimeout(check, Math.min(remaining, 2147483647));
+    };
+    check();
+    cleanup(() => clearTimeout(timer));
+  },
+  { immediate: true, flush: "sync" },
+);
 let pairEpoch = 0;
 watch(
   () => {
@@ -328,7 +350,9 @@ function reviewPair(revoke = false) {
     pairUncertain.value ||
     current.phase === "unknown" ||
     (!current.enabled && !revoke &&
-      (current.grantExpired || !renewalGrantOpen(current.grantExpires))) ||
+      (current.grantExpired ||
+        pairGrantElapsed.value ||
+        !renewalGrantOpen(current.grantExpires))) ||
     (current.phase === "profile_changed" && !current.enabled && !revoke) ||
     (revoke && (!current.handoff || current.handoff.phase === "revoked"))
   )
@@ -358,7 +382,8 @@ async function applyPair() {
   const current = () => alive && props.active && review.epoch === pairEpoch;
   const dispatchable = () =>
     current() &&
-    (review.action !== "enable" || renewalGrantOpen(review.grantExpires));
+    (review.action !== "enable" ||
+      (!pairGrantElapsed.value && renewalGrantOpen(review.grantExpires)));
   const reconcileOriginal = () => {
     if (alive && props.active && operatorAuthority.value === review.authority)
       pairUncertain.value = true;
@@ -1014,7 +1039,7 @@ onUnmounted(() => {
       <p v-if="pair.grantExpires" id="frontend-pair-grant-expiry">
         {{ renewalGrantCopy[locale][3] }}:
         <time :datetime="pair.grantExpires">{{ new Date(pair.grantExpires).toLocaleString() }}</time>
-        <span v-if="pair.grantExpired"> · {{ renewalGrantCopy[locale][4] }}</span>
+        <span v-if="pair.grantExpired || pairGrantElapsed"> · {{ renewalGrantCopy[locale][4] }}</span>
       </p>
       <p
         v-if="pair.mappingDirectory"
@@ -1143,7 +1168,7 @@ onUnmounted(() => {
             !!approval.plan ||
             pairUncertain ||
             pair.phase === 'unknown' ||
-            (pair.grantExpired && !pair.enabled) ||
+            ((pair.grantExpired || pairGrantElapsed) && !pair.enabled) ||
             (pair.phase === 'profile_changed' && !pair.enabled)
           "
           @click="reviewPair()"

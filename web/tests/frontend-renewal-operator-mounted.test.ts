@@ -8,11 +8,13 @@ for (const scenario of [
   "pause after owner change",
   "revoke on hold",
   "enable after expiry",
+  "enable review visibly expires",
 ] as const) {
   test(`queued certificate renewal ${scenario} requires fresh approval`, async (t) => {
     const start = scenario.startsWith("enable");
     const revoke = scenario.startsWith("revoke");
     let now = Date.UTC(2026, 11, 9, 12);
+    let expiryTick: (() => void) | undefined;
     let reads = 0;
     let queueNext = false;
     let release: (() => void) | undefined;
@@ -70,6 +72,10 @@ for (const scenario of [
       },
       {
         globals: {
+          setTimeout(callback: () => void, delay: number) {
+            if (delay === 60000) expiryTick = callback;
+            return setTimeout(callback, delay);
+          },
           Date: class extends Date {
             static now() {
               return now;
@@ -112,6 +118,21 @@ for (const scenario of [
         .id("frontend-pair-renewal-review-leaf")
         .children.some((n) => n.text === pair.activeLeafSHA256),
     );
+    if (scenario === "enable review visibly expires") {
+      assert.ok(expiryTick, "expiry watcher did not register a wake");
+      now += 60000;
+      expiryTick();
+      await flush();
+      assert.equal(
+        h.nodes().some((n) => n.props.id === "frontend-pair-renewal-apply"),
+        false,
+      );
+      assert.equal(h.id("frontend-pair-renewal-action").props.disabled, true);
+      assert.equal(h.id("frontend-pair-handoff-revoke").props.disabled, false);
+      assert.deepEqual(calls, []);
+      assert.equal(reads, 1);
+      return;
+    }
     queueNext = true;
     const result = confirm();
     await flush();
