@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -16,23 +17,49 @@ SPEC.loader.exec_module(FIXTURE)
 
 class PackageNASTrial(unittest.TestCase):
     # Reuse the archive fixture factory, not the verifier's tests.
-    make = FIXTURE.ArchiveContract.make
+    fixture_archive = FIXTURE.ArchiveContract.make
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-C', str(self.builder), *args],
+                                       text=True).strip()
+
+    def make(self, **args):
+        args.setdefault('revision', self.revision)
+        return self.fixture_archive(**args)
+
     def setUp(self):
         FIXTURE.ArchiveContract.setUp(self)
         self.output = self.archive.parent / "Happy-QNAP-x86_64-Preview.zip"
+        self.builder = self.archive.parent / 'source'
+        self.builder.mkdir()
+        for relative in ('THIRD_PARTY_NOTICES.md', 'docker-compose.yml',
+                         'docker/receive-private-file.sh', 'docker/verify-nas-engine.py',
+                         'docker/verify-nas-runtime.py', 'docker/verify-restore-mount.py',
+                         'docs/password-policy.md', 'scripts/verify-nas-image.py',
+                         'scripts/package-nas-trial.py', 'scripts/render-nas-compose.py'):
+            target = self.builder / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(SCRIPTS.parent / relative, target)
+        self.git('init', '-q')
+        self.git('config', 'user.email', 'qnap-fixture@example.invalid')
+        self.git('config', 'user.name', 'QNAP fixture')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'snapshot QNAP package inputs')
+        self.revision = self.git('rev-parse', 'HEAD')
+        self.tag = 'happy-private:' + self.revision
 
     def package(self, **overrides):
         args = dict(archive=self.archive, sha256=hashlib.sha256(self.archive.read_bytes()).hexdigest(),
-                    image_id=self.id, revision=FIXTURE.REVISION, arch="amd64", output=self.output, port=16971)
+                    image_id=self.id, revision=self.revision, arch="amd64", output=self.output, port=16971)
         args.update(overrides)
         return subprocess.run(
-            [sys.executable, "-B", str(SCRIPTS / "package-nas-trial.py")]
+            [sys.executable, "-B", str(self.builder / "scripts/package-nas-trial.py")]
             + [part for key, val in args.items() for part in ("--" + key.replace("_", "-"), str(val))],
             text=True, capture_output=True, timeout=10,
         )
 
     def test_trial_contains_exact_archive_pinned_yml_and_operator_guidance(self):
-        self.make(tags=[FIXTURE.TAG])
+        self.make(tags=[self.tag])
         result = self.package()
         self.assertEqual(result.returncode, 0, result.stderr)
         result_doc = json.loads(result.stdout)
@@ -44,7 +71,7 @@ class PackageNASTrial(unittest.TestCase):
             yaml = bundle.read("happy-qnap.yml").decode()
             self.assertIn("127.0.0.1:16971:16971", yaml)
             self.assertIn("pull_policy: never", yaml)
-            self.assertIn(FIXTURE.TAG, yaml)
+            self.assertIn(self.tag, yaml)
             self.assertNotIn("build:", yaml)
             self.assertNotIn("/var/lib/happy-storage", yaml)
             manifest = json.loads(bundle.read("manifest.json"))
@@ -70,13 +97,13 @@ class PackageNASTrial(unittest.TestCase):
         self.assertEqual(alternate.read_bytes(), original)
 
     def test_separate_storage_trial_packages_exact_reviewed_renderer_output_and_https_guide(self):
-        self.make(tags=[FIXTURE.TAG])
+        self.make(tags=[self.tag])
         media = "/share/Happy Trial Media"
         result = self.package(storage_dir=media)
         self.assertEqual(result.returncode, 0, result.stderr)
         expected_yml = subprocess.check_output([
             sys.executable, "-B", str(SCRIPTS / "render-nas-compose.py"),
-            "--revision", FIXTURE.REVISION, "--arch", "amd64", "--port", "16971", "--storage-dir", media],
+            "--revision", self.revision, "--arch", "amd64", "--port", "16971", "--storage-dir", media],
             timeout=10)
         with zipfile.ZipFile(self.output) as bundle:
             self.assertEqual(bundle.read("happy-image.tar"), self.archive.read_bytes())
@@ -97,7 +124,7 @@ class PackageNASTrial(unittest.TestCase):
             self.assertNotIn("privateKeyPEM", " ".join(bundle.namelist()))
 
     def test_separate_storage_trial_fails_closed_for_unreviewed_path(self):
-        self.make(tags=[FIXTURE.TAG])
+        self.make(tags=[self.tag])
         for media in ("", "/tmp/Happy", "/share/../wrong", "/share/Happy${UNSAFE}"):
             with self.subTest(media=media):
                 result = self.package(storage_dir=media)
@@ -106,7 +133,7 @@ class PackageNASTrial(unittest.TestCase):
                 self.assertFalse(self.output.exists())
 
     def test_refuses_untrusted_input_without_creating_trial(self):
-        self.make(tags=[FIXTURE.TAG])
+        self.make(tags=[self.tag])
         for overrides, reason in ((dict(sha256="f"*64), "SHA-256"),
                                   (dict(arch="arm64"), "platform"),
                                   (dict(port=80), "reviewed Compose")):
@@ -116,13 +143,68 @@ class PackageNASTrial(unittest.TestCase):
                 self.assertIn(reason, result.stderr)
                 self.assertFalse(self.output.exists())
 
+    def test_arm64_bundle_is_same_source_and_cannot_be_mislabeled(self):
+        self.make(modern=True, tags=[self.tag], arch="arm64")
+        denied = self.package(arch="amd64")
+        self.assertNotEqual(denied.returncode, 0, denied.stderr)
+        self.assertFalse(self.output.exists())
+        result = self.package(arch="arm64")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with zipfile.ZipFile(self.output) as bundle:
+            self.assertEqual(self.archive.read_bytes(), bundle.read("happy-image.tar"))
+            yml = bundle.read("happy-qnap.yml").decode()
+            self.assertIn("platform: linux/arm64", yml)
+            self.assertIn(self.tag, yml)
+            manifest = json.loads(bundle.read("manifest.json"))
+            self.assertEqual(manifest["platform"], "linux/arm64")
+            self.assertEqual(manifest["image_revision"], self.revision)
+            self.assertEqual(manifest["package_source_revision"], self.revision)
+            self.assertEqual(manifest["image_id"], self.id)
+            guide = bundle.read("开始.md").decode()
+            self.assertIn("--arch arm64", guide)
+            self.assertNotIn("linux/amd64", guide)
+            bundled = self.archive.parent / "offline-verifier.py"
+            bundled.write_bytes(bundle.read("scripts/verify-nas-image.py"))
+            imported = self.archive.parent / "offline-image.tar"
+            imported.write_bytes(bundle.read("happy-image.tar"))
+            verification = subprocess.run([
+                sys.executable, "-B", str(bundled), "--archive", str(imported),
+                "--sha256", manifest["image_archive_sha256"], "--image-id", self.id,
+                "--revision", self.revision, "--arch", "arm64",
+            ], text=True, capture_output=True, timeout=10)
+            self.assertEqual(verification.returncode, 0, verification.stderr)
+            self.assertEqual(json.loads(verification.stdout)["platform"], "linux/arm64")
+
+    def test_checkout_revision_or_payload_mismatch_refuses_without_output(self):
+        self.make(tags=[self.tag])
+        changed = self.builder / 'docs/password-policy.md'
+        with changed.open('ab') as stream:
+            stream.write(b'\nfixture changed instructions\n')
+        dirty = self.package()
+        self.assertEqual(dirty.returncode, 1, dirty.stderr)
+        self.assertIn("source", dirty.stderr)
+        self.assertFalse(self.output.exists())
+        self.git("update-index", "--assume-unchanged", "docs/password-policy.md")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        hidden_drift = self.package()
+        self.assertEqual(hidden_drift.returncode, 1, hidden_drift.stderr)
+        self.assertIn("committed bytes", hidden_drift.stderr)
+        self.assertFalse(self.output.exists())
+        self.git("update-index", "--no-assume-unchanged", "docs/password-policy.md")
+        self.git('add', 'docs/password-policy.md')
+        self.git('commit', '-qm', 'new source package inputs')
+        wrong_revision = self.package()
+        self.assertEqual(wrong_revision.returncode, 1, wrong_revision.stderr)
+        self.assertIn("source", wrong_revision.stderr)
+        self.assertFalse(self.output.exists())
+
     def test_requires_exact_tag_and_never_overwrites_existing_file(self):
         self.make()
         failed = self.package()
         self.assertEqual(failed.returncode, 1)
         self.assertIn("exact local Happy tag", failed.stderr)
         self.assertFalse(self.output.exists())
-        self.make(tags=[FIXTURE.TAG])
+        self.make(tags=[self.tag])
         self.output.write_bytes(b"keep")
         result = self.package()
         self.assertEqual(result.returncode, 1)

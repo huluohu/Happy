@@ -84,7 +84,7 @@ python3 docker/verify-nas-runtime.py --container "$CONTAINER_ID" \
 
 ## 从标准 Docker save 归档组装离线试装 ZIP
 
-有通过来源核对的、带精确 Happy 版本标签的单架构标准 Docker 归档后，可用：
+有通过来源核对的、带精确 Happy 版本标签的单架构标准 Docker 归档后，从该完整提交的干净 Git 检出组装 ZIP。镜像提交号必须与检出一致；旧版本请单独检出该提交，不要混用当前版本的配置和指南。
 
 ```sh
 python3 -B scripts/package-nas-trial.py --archive happy-image.tar \

@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -27,6 +28,47 @@ PAYLOAD = (
     "docs/password-policy.md",
     "scripts/verify-nas-image.py",
 )
+
+
+PACKAGE_INPUTS = (*PAYLOAD, "docker-compose.yml", "scripts/render-nas-compose.py",
+                  "scripts/package-nas-trial.py")
+
+
+def committed_inputs(revision):
+    IMAGE.require(re.fullmatch(r"[a-f0-9]{40}", revision),
+                  "source revision must be a full Git commit SHA")
+
+    def git(*args):
+        try:
+            return subprocess.run(
+                ["git", "--no-optional-locks", "--no-replace-objects", *args],
+                cwd=ROOT, check=True, capture_output=True, timeout=15,
+            ).stdout
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError("source must be an exact committed QNAP checkout") from error
+
+    top = git("rev-parse", "--show-toplevel").decode().strip()
+    IMAGE.require(Path(top) == ROOT and git("rev-parse", "--verify", "HEAD").decode().strip() == revision,
+                  "source checkout must be at the exact image revision")
+    IMAGE.require(not git("status", "--porcelain=v1", "--untracked-files=all"),
+                  "source checkout must be clean")
+    entries = {}
+    for row in git("ls-tree", "-rz", "--full-tree", revision, "--", *PACKAGE_INPUTS).split(b"\0"):
+        if row:
+            meta, name = row.split(b"\t", 1)
+            mode, kind, obj = meta.split()
+            IMAGE.require(kind == b"blob" and mode in (b"100644", b"100755"),
+                          "source package input is not a committed regular file")
+            entries[name.decode()] = obj.decode()
+    IMAGE.require(set(entries) == set(PACKAGE_INPUTS), "source package inputs are not all committed")
+    snapshot = {}
+    for name, obj in entries.items():
+        path = ROOT / name
+        raw = git("cat-file", "blob", obj)
+        IMAGE.require(path.is_file() and not any(p.is_symlink() for p in (path, *path.parents))
+                      and path.read_bytes() == raw, "source package input differs from committed bytes")
+        snapshot[name] = raw
+    return snapshot
 
 
 def json_bytes(value):
@@ -206,24 +248,33 @@ def package(args):
     IMAGE.require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.geteuid() and
                   not parent.st_mode & 0o022 and not output.exists(),
                   "output must be a new file in a private operator-owned directory")
+    committed = committed_inputs(args.revision)
     report = IMAGE.verify(args)
     IMAGE.require(report["repo_tags"] == ["happy-private:" + args.revision],
                   "the archive must retain the exact local Happy tag")
-    renderer = [sys.executable, "-B", str(ROOT / "scripts/render-nas-compose.py"),
-                "--revision", args.revision, "--arch", args.arch, "--port", str(args.port)]
-    if args.storage_dir is not None:
-        renderer += ["--storage-dir", args.storage_dir]
-    compose = subprocess.run(renderer, check=True, capture_output=True, timeout=15).stdout
+    # Render from the same immutable source snapshot as the bundled tools.
+    # Do not read the live Compose/template a second time after the check.
+    with tempfile.TemporaryDirectory(prefix="happy-qnap-render-") as render_root:
+        directory = Path(render_root)
+        (directory / "scripts").mkdir()
+        for name in ("docker-compose.yml", "scripts/render-nas-compose.py"):
+            (directory / name).write_bytes(committed[name])
+        renderer = [sys.executable, "-B", str(directory / "scripts/render-nas-compose.py"),
+                    "--revision", args.revision, "--arch", args.arch, "--port", str(args.port)]
+        if args.storage_dir is not None:
+            renderer += ["--storage-dir", args.storage_dir]
+        compose = subprocess.run(renderer, check=True, capture_output=True, timeout=15).stdout
     manifest = {
         "kind": "happy-qnap-offline-trial",
         "qualification": "archive-and-config-preflight-only",
         "qnap_hardware_verified": False,
         "network_scope": "isolated-trial-only",
         "image_id": args.image_id, "image_revision": args.revision,
+        "package_source_revision": args.revision,
         "image_archive_sha256": args.sha256, "image_tag": report["repo_tags"][0],
         "platform": report["platform"], "port": args.port,
     }
-    contents = {name: (ROOT / name).read_bytes() for name in PAYLOAD}
+    contents = {name: committed[name] for name in PAYLOAD}
     guide = default_guide(args)
     if args.storage_dir is not None:
         manifest["storage"] = {"profile": "separate-files", "directory": args.storage_dir}
