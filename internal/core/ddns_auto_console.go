@@ -39,6 +39,7 @@ type ddnsCheckConsoleTimer struct {
 	timer      *time.Timer
 	authority  *principalAuthority
 	review     *ddnsCheckConsoleReview
+	lease      *autoDNSRearmLease
 	policySlot int
 	policyID   string
 }
@@ -71,6 +72,7 @@ func (g *Gateway) PrepareDDNSCheck(p Principal, service string) (DDNSCheckReview
 	if !ok || g.cloudflareDNS == nil || g.cloudflareDNSUnresolvedLocked(target.ZoneID, target.RecordID) {
 		return DDNSCheckReview{}, fail("auto_check_unavailable")
 	}
+	g.releaseStaleQueuedDDNSCheckLocked()
 	if g.autoDNSConsoleTimer != nil {
 		return DDNSCheckReview{}, fail("auto_check_busy")
 	}
@@ -107,6 +109,25 @@ func (g *Gateway) PrepareDDNSCheck(p Principal, service string) (DDNSCheckReview
 	out := DDNSCheckReview{ID: NewID(), Service: service, Name: target.RecordName, Type: target.RecordType, DueUTC: due.Format(autoDDNSUTCLayout)}
 	g.autoDNSConsoleReview = &ddnsCheckConsoleReview{out, p.authority, target, g.state.Version, g.state.AppliedVersion, now, due, reuse}
 	return out, nil
+}
+
+// Release only queued work whose reviewed binding is no longer current.
+// The exact lease is removed under the same lock as reservation, so an
+// already-dispatched check retains its timer and outcome accounting.
+func (g *Gateway) releaseStaleQueuedDDNSCheckLocked() {
+	work := g.autoDNSConsoleTimer
+	if work == nil || work.lease == nil || g.autoDNSRearmLeases[work.policySlot] != work.lease {
+		return
+	}
+	target, ok := g.ddnsConsoleTargetLocked(work.checkName)
+	if ok && target == work.review.target && g.state.Version == work.review.version &&
+		g.state.AppliedVersion == work.review.applied && g.activeIssuedAuthorityLocked(work.authority) {
+		return
+	}
+	g.autoDNSRearmLeases[work.policySlot] = nil
+	g.autoDNSConsoleTimer = nil
+	g.autoDNSConsoleFailed = work
+	work.timer.Stop() // The lease, not Stop's return value, fences the callback.
 }
 
 // EnableDDNSCheck admits a one-shot observation. No caller can vary the
@@ -215,7 +236,7 @@ func (g *Gateway) armDDNSConsoleCheckLocked(p Principal, review *ddnsCheckConsol
 	l := autoDNSRearmPending{authority: p.authority, id: q.ID, instance: q.InstanceID, revision: q.Revision, preview: pv}
 	expected := &autoDNSRearmLease{review: l, lastObserved: after}
 	g.autoDNSRearmLeases[entry] = expected
-	work := &ddnsCheckConsoleTimer{checkName: service, due: review.due, authority: p.authority, review: review, policySlot: entry, policyID: q.ID}
+	work := &ddnsCheckConsoleTimer{checkName: service, due: review.due, authority: p.authority, review: review, lease: expected, policySlot: entry, policyID: q.ID}
 	g.autoDNSConsoleTimer = work
 	if cancelled := g.autoDNSConsoleCancelled; cancelled != nil && cancelled.authority.actor == p.Actor && cancelled.checkName == service {
 		g.autoDNSConsoleCancelled = nil

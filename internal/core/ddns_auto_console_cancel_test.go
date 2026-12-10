@@ -190,3 +190,60 @@ func TestDDNSConsoleStaleTimerCannotTakeReplacementLease(t *testing.T) {
 		t.Fatal("replacement own callback cannot run", r, w)
 	}
 }
+
+// A changed reviewed provider configuration invalidates a queued observation.
+// The next owner review must not wait for a stale timer callback to run.
+func TestDDNSConsoleConfigChangeReleasesOnlyQueuedDispatch(t *testing.T) {
+	g, p, probe := autoManualFixture(t)
+	now, _ := autoddnsmodel.ParseUTC(autoFixtureClock)
+	g.now = func() time.Time { return now }
+	var wake func()
+	g.autoDNSConsoleTestTimer = func(_ time.Duration, run func()) *time.Timer {
+		wake = run
+		return time.AfterFunc(time.Hour, func() {})
+	}
+	g.autoDNSConsoleTestSource = &autoDNSDiscoveryFixture{address: "8.8.8.8"}
+	old, e := g.PrepareDDNSCheck(p, "cloud-home")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = g.EnableDDNSCheck(p, old.ID, old.ID); e != nil {
+		t.Fatal(e)
+	}
+	staleWake := wake
+	c := cloudflareConfigSpec()
+	c.CloudflareDNS.Content = "192.0.2.9"
+	plan, e := g.Preview(p, c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = g.Execute(p, plan.ID, "review-stale-queued"); e != nil {
+		t.Fatal(e)
+	}
+	next, e := g.PrepareDDNSCheck(p, "cloud-home")
+	if e != nil || next.ID == old.ID {
+		t.Fatal("stale queued check holds new owner review", next, e)
+	}
+	if _, e = g.EnableDDNSCheck(p, old.ID, old.ID); e == nil {
+		t.Fatal("old owner review restarted")
+	}
+	if _, e = g.EnableDDNSCheck(p, next.ID, next.ID); e != nil {
+		t.Fatal("fresh exact review cannot arm", e)
+	}
+	nextDue, e := autoddnsmodel.ParseUTC(next.DueUTC)
+	if e != nil {
+		t.Fatal(e)
+	}
+	now = nextDue
+	staleWake() // Already awakened old goroutine must not win or clear the replacement.
+	if r, w := probe.counts(); r != 0 || w != 0 {
+		t.Fatal("stale observer contacted provider", r, w)
+	}
+	if visible, e := g.DDNSReadOnlyStatus(p, "cloud-home"); e != nil || visible.ScheduleID != next.ID {
+		t.Fatal("stale callback changed replacement", visible, e)
+	}
+	wake()
+	if r, w := probe.counts(); r != 1 || w != 0 {
+		t.Fatal("fresh observer did not perform exactly one owned GET", r, w)
+	}
+}
