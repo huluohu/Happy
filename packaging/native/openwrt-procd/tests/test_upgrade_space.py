@@ -26,7 +26,7 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.tool("id", 'printf "%s\\n" 0')
         self.tool("readlink", """
 case "$2" in
-  /|/usr/sbin|/usr/share/doc/happy|/etc/config|/etc/init.d|/lib/apk|/lib/apk/db|/lib/apk/packages)
+  /|/usr/sbin|/usr/share/doc/happy|/etc/config|/etc/init.d|/etc/apk|/lib/apk|/lib/apk/db|/lib/apk/packages)
     printf "%s\\n" "$2" ;;
   *) /usr/bin/readlink "$@" ;;
 esac
@@ -176,6 +176,30 @@ esac
                     if destination else ""
                 )
                 self.mountinfo.write_text(base + added)
+                result = self.invoke(QA_SPACE="100000")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("space-only", result.stdout)
+
+    def test_apk_world_database_has_no_secondary_or_read_only_mount(self):
+        base = self.mountinfo.read_text()
+        for destination, mode in (("/etc/apk", "ro"), ("/etc/apk/world", "ro"), ("/etc/apk/world", "rw")):
+            with self.subTest(destination=destination, mode=mode):
+                self.log.unlink(missing_ok=True)
+                self.mountinfo.write_text(
+                    base + f"16 15 0:1 {destination} {destination} {mode} - overlay overlay rw\n"
+                )
+                result = self.invoke(QA_SPACE="100000")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(result.stdout, "")
+                for forbidden in ("capacity", "add", "stop"):
+                    self.assertNotIn(forbidden, self.log.read_text().splitlines())
+
+    def test_apk_world_guard_does_not_reject_unrelated_apk_paths(self):
+        base = self.mountinfo.read_text()
+        for destination in (None, "/etc/apk/world.backup", "/etc/apk/keys"):
+            with self.subTest(destination=destination):
+                extra = (f"16 15 0:1 {destination} {destination} ro - overlay overlay rw\n" if destination else "")
+                self.mountinfo.write_text(base + extra)
                 result = self.invoke(QA_SPACE="100000")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("space-only", result.stdout)

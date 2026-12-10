@@ -138,7 +138,7 @@ check_package_mount() {
 		esac
 	fi
 }
-for dir in / /usr/sbin /usr/share/doc/happy /etc/config /etc/init.d /lib/apk /lib/apk/db /lib/apk/packages; do
+for dir in / /usr/sbin /usr/share/doc/happy /etc/config /etc/init.d /etc/apk /lib/apk /lib/apk/db /lib/apk/packages; do
 	[ "$(stat -Lc '%F:%d' "$dir")" = "$device" ] ||
 		refuse 'package paths are not on one supported firmware filesystem'
 	# A direct file mount may prevent replacement even when writable.
@@ -146,6 +146,7 @@ for dir in / /usr/sbin /usr/share/doc/happy /etc/config /etc/init.d /lib/apk /li
 	case "$dir" in
 		/usr/share/doc/happy|/lib/apk/db) check_package_mount "$dir" 1 ;;
 		/usr/sbin|/etc/config|/etc/init.d) check_package_mount "$dir" 0 happy ;;
+		/etc/apk) check_package_mount "$dir" 0 world ;;
 		/lib/apk/packages) check_package_mount "$dir" 0 'happy.conffiles happy.conffiles_static happy.list' ;;
 		*) check_package_mount "$dir" ;;
 	esac
