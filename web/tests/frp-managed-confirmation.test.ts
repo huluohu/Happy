@@ -26,7 +26,12 @@ const owner = "a".repeat(64);
 const session = "b".repeat(64);
 const rev1 = "1".repeat(32);
 const rev2 = "2".repeat(32);
-type Role = "relay" | "connector" | "visitor" | "connector-secondary";
+type Role =
+  | "relay"
+  | "relay-secondary"
+  | "connector"
+  | "visitor"
+  | "connector-secondary";
 type Node = {
   props: Record<string, unknown>;
   children: Node[];
@@ -597,6 +602,167 @@ test("unexpected FRP 400 body stays ambiguous even when it contains a known code
 
 const readText = (n?: Node): string =>
   n ? (n.text ?? "") + n.children.map(readText).join(" ") : "";
+
+test("a dedicated relay restart reviews the saved endpoint and affects only B", async () => {
+  const reads: string[] = [];
+  const writes: { role: string; body: unknown }[] = [];
+  const fetcher: typeof fetch = async (path, init) => {
+    const route = String(path);
+    const role = route.slice("/api/frp-peer/".length);
+    assert.ok(role === "relay" || role === "relay-secondary");
+    const secondary = role === "relay-secondary";
+    const relayIP = "10.42.0.6",
+      relayPort = secondary ? 17452 : 17451;
+    if (init?.method === "POST") {
+      writes.push({ role, body: JSON.parse(String(init.body)) });
+      return Response.json({
+        state: "running",
+        revision: rev2,
+        relayIP,
+        relayPort,
+        bindAddresses: [relayIP],
+      });
+    }
+    reads.push(role);
+    return Response.json({
+      state: secondary ? "stopped" : "running",
+      revision: rev1,
+      relayIP,
+      relayPort,
+      bindAddresses: [relayIP],
+    });
+  };
+  const actor = "8".repeat(64);
+  const a = mount("relay", fetcher, actor),
+    b = mount("relay-secondary", fetcher, actor);
+  try {
+    await flush();
+    assert.deepEqual(new Set(reads), new Set(["relay", "relay-secondary"]));
+    assert.equal(a.get("state")?.props["data-state"], "running");
+    assert.equal(b.get("state")?.props["data-state"], "stopped");
+    assert.deepEqual(writes, []);
+    await b.click("start");
+    const impact = readText(b.get("action-scope"));
+    assert.match(impact, /Private FRP relay B/);
+    assert.match(impact, /10\.42\.0\.6:17452/);
+    assert.doesNotMatch(impact, /17451/);
+    assert.deepEqual(writes, []);
+    await b.click("confirm");
+    assert.deepEqual(writes, [
+      {
+        role: "relay-secondary",
+        body: { action: "start", confirm: true, revision: rev1 },
+      },
+    ]);
+    assert.equal(a.get("state")?.props["data-state"], "running");
+    assert.equal(b.get("state")?.props["data-state"], "running");
+  } finally {
+    b.app.unmount();
+    a.app.unmount();
+  }
+});
+
+test("a dedicated relay restart blocks same-revision bind drift until reviewed again", async () => {
+  let relayPort = 17452;
+  const actions: unknown[] = [];
+  const b = mount(
+    "relay-secondary",
+    async (path, init) => {
+      assert.equal(path, "/api/frp-peer/relay-secondary");
+      const relayIP = "10.42.0.6";
+      if (init?.method === "POST") {
+        actions.push(JSON.parse(String(init.body)));
+        return Response.json({
+          state: "running",
+          revision: rev2,
+          relayIP,
+          relayPort,
+          bindAddresses: [relayIP],
+        });
+      }
+      return Response.json({
+        state: "stopped",
+        revision: rev1,
+        relayIP,
+        relayPort,
+        bindAddresses: [relayIP],
+      });
+    },
+    "9".repeat(64),
+  );
+  try {
+    await flush();
+    await b.click("start");
+    relayPort = 17453;
+    await b.click("confirm");
+    assert.deepEqual(actions, []);
+    assert.ok(!b.get("confirm"));
+    assert.equal(b.get("state")?.props["data-state"], "stopped");
+    await b.click("start");
+    const impact = readText(b.get("action-scope"));
+    assert.match(impact, /10\.42\.0\.6:17453/);
+    assert.doesNotMatch(impact, /17452/);
+    await b.click("confirm");
+    assert.deepEqual(actions, [
+      { action: "start", confirm: true, revision: rev1 },
+    ]);
+    assert.equal(b.get("state")?.props["data-state"], "running");
+  } finally {
+    b.app.unmount();
+  }
+});
+
+test("a dedicated relay stop reviews the exact A endpoint before stopping only A", async () => {
+  const writes: { route: string; body: unknown }[] = [];
+  const fetcher: typeof fetch = async (path, init) => {
+    const route = String(path);
+    assert.ok(
+      route === "/api/frp-peer/relay" ||
+        route === "/api/frp-peer/relay-secondary",
+    );
+    const ip = "10.42.0.6",
+      port = route.endsWith("-secondary") ? 17452 : 17451;
+    if (init?.method === "POST") {
+      writes.push({ route, body: JSON.parse(String(init.body)) });
+      return Response.json({
+        state: "stopped",
+        revision: rev2,
+        relayIP: ip,
+        relayPort: port,
+      });
+    }
+    return Response.json({
+      state: "running",
+      revision: rev1,
+      relayIP: ip,
+      relayPort: port,
+    });
+  };
+  const actor = "f".repeat(64);
+  const a = mount("relay", fetcher, actor),
+    b = mount("relay-secondary", fetcher, actor);
+  try {
+    await flush();
+    await a.click("stop");
+    const impact = readText(a.get("action-scope"));
+    assert.match(impact, /Private FRP relay A/);
+    assert.match(impact, /10\.42\.0\.6:17451/);
+    assert.doesNotMatch(impact, /17452/);
+    assert.deepEqual(writes, []);
+    await a.click("confirm");
+    assert.deepEqual(writes, [
+      {
+        route: "/api/frp-peer/relay",
+        body: { action: "stop", confirm: true, revision: rev1 },
+      },
+    ]);
+    assert.equal(a.get("state")?.props["data-state"], "stopped");
+    assert.equal(b.get("state")?.props["data-state"], "running");
+  } finally {
+    b.app.unmount();
+    a.app.unmount();
+  }
+});
 
 test("a shared relay stop reviews both named services without revoking access", async () => {
   const calls: string[] = [];

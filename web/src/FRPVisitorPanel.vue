@@ -773,7 +773,9 @@ const sameDecision = (before: View, after: View) =>
   before.state === after.state &&
   before.revision === after.revision &&
   (!isRelay.value ||
-    (before.serviceName === after.serviceName &&
+    (before.relayIP === after.relayIP &&
+      before.relayPort === after.relayPort &&
+      before.serviceName === after.serviceName &&
       before.secondServiceName === after.secondServiceName));
 function invalidateDecision() {
   pending.value = undefined;
@@ -1466,6 +1468,19 @@ async function change(action: FRPOperatorAction) {
           {{ sharedStopCopy[locale] }}
           <code>{{ view.serviceName }}</code> ·
           <code>{{ view.secondServiceName }}</code>
+        </p>
+        <p
+          v-else-if="
+            isRelay &&
+            !sharedRelay &&
+            (pending === 'start' || pending === 'stop') &&
+            view.relayIP &&
+            view.relayPort
+          "
+          :id="prefix + '-action-scope'"
+        >
+          {{ t[pending === "start" ? 11 : 12] }}? {{ t[0] }} ·
+          <code>{{ view.relayIP }}:{{ view.relayPort }}</code>
         </p>
         <p v-else>
           {{ t[pending === "start" ? 11 : pending === "stop" ? 12 : 13] }}?
