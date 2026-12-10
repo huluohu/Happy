@@ -38,3 +38,15 @@ rclone --ca-cert /path/to/trusted-ca.pem copy happy-share: ./happy-share-copy
 测试使用独立的原生 Happy 进程和本机验证用 CA，仅限回环；这不是外部网盘接入、NAS、
 Windows 或 Finder 验收，也不代表 Happy 能将任意 WebDAV 远端当作安全的同步写入目标。
 复跑前述原生用例附加 `HAPPY_WEBDAV_SHARE_STOCK_RCLONE=/absolute/path/to/rclone`。
+
+## 断点下载：不要拼接两个版本
+
+用客户端查看文件的强 `ETag`（例如成功响应的 `ETag`，或 `PROPFIND` 返回的 `getetag`）。
+保留部分文件时也保存这条完整的值，包括双引号。续取时同时发送 `Range: bytes=N-`
+和 `If-Match: <原 ETag>`，其中 `N` 是已经保存的字节数。把响应先存为单独的临时文件：
+只有返回 **206**，且 `Content-Range` 的起点与 `N` 一样，才能将它接到原文件。
+收到 **412** 表示文件已变，旧片段不能用来续传；重新取得 ETag，并从头下载到新临时文件。
+不要把返回 **200** 的整份文件当作剩余片段，也不要把错误页写入目标文件。
+
+这条流程使用 Linux 系统 curl 和独立测试 CA 验证：同版本的两段数据拼接后与原文件逐字节一致；
+发布者覆盖内容后，旧 ETag 的续取被拒绝，新的 ETag 可下载完整替换文件。

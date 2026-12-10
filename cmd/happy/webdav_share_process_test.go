@@ -409,6 +409,38 @@ func TestNativeWebDAVPublisherAndIndependentReadOnlyClient(t *testing.T) {
 	if got := string(wire(writer, "/dav/shared.txt", "GET", "200")); got != payload {
 		t.Fatal("denied writes altered the writer data")
 	}
+	// A stock client can finish a partial download without mixing versions
+	// even when the writer replaces the object between range requests.
+	const resumePath = "/dav/resume.txt"
+	const oldBody = "initial payload must not mix"
+	const freshBody = "updated payload replaces it"
+	oldTag := fmt.Sprintf(`"sha256-%x"`, sha256.Sum256([]byte(oldBody)))
+	freshTag := fmt.Sprintf(`"sha256-%x"`, sha256.Sum256([]byte(freshBody)))
+	wire(writer, resumePath, "PUT", "201", "--header", "If-None-Match: *", "--data-binary", oldBody)
+	responseHeaders := filepath.Join(dir, "curl-range-headers")
+	pinnedRange := func(request, contentRange string) []byte {
+		t.Helper()
+		got := wire(reader, resumePath, "GET", "206", "--header", "If-Match: "+oldTag,
+			"--range", request, "--dump-header", responseHeaders)
+		headers, err := os.ReadFile(responseHeaders)
+		want := "content-range: " + contentRange + "\r\n"
+		if err != nil || !strings.Contains(strings.ToLower(string(headers)), want) {
+			t.Fatal("pinned range did not describe the expected byte interval", err)
+		}
+		return got
+	}
+	partial := pinnedRange("0-6", fmt.Sprintf("bytes 0-6/%d", len(oldBody)))
+	remainder := pinnedRange("7-", fmt.Sprintf("bytes 7-%d/%d", len(oldBody)-1, len(oldBody)))
+	if string(partial)+string(remainder) != oldBody {
+		t.Fatal("pinned ranges did not reconstruct the exact original file")
+	}
+	wire(writer, resumePath, "PUT", "204", "--header", "If-Match: "+oldTag, "--data-binary", freshBody)
+	wire(reader, resumePath, "GET", "412", "--header", "If-Match: "+oldTag, "--range", "7-")
+	if got := string(wire(reader, resumePath, "GET", "200", "--header", "If-Match: "+freshTag)); got != freshBody {
+		t.Fatal("a fresh pinned download did not return the exact replacement")
+	}
+	t.Log("stock curl reconstructed exact pinned ranges, rejected stale ETag after replacement, and read the fresh pinned version")
+
 	apply([]map[string]string{writer, other})
 	wire(reader, "/dav/shared.txt", "GET", "401")
 	if rclone != nil {
