@@ -89,9 +89,52 @@ done
 # space for separate package destination mounts or other installations.
 device="$(stat -Lc '%F:%d' /usr/sbin)" || refuse 'cannot identify the package filesystem'
 case "$device" in directory:[0-9]*) ;; *) refuse 'cannot identify the package filesystem' ;; esac
-for dir in / /usr/sbin /usr/share/doc/happy /etc/config /etc/init.d /lib/apk /lib/apk/packages; do
+# st_dev and statfs do not identify per-mount read-only bind flags.
+# Inspect the effective mount for each canonical destination without writing
+# a probe file. An unidentifiable/stacked mount is outside this preflight.
+check_package_mount() {
+	target="$(readlink -f "$1")" || refuse 'cannot resolve package destination mount'
+	case "$target" in
+		/*) ;;
+		*) refuse 'cannot resolve package destination mount' ;;
+	esac
+	case "$target" in
+		*[!a-zA-Z0-9_./-]*) refuse 'unsupported package destination mount path' ;;
+	esac
+	if awk -v path="$target" '
+		BEGIN { depth = -1 }
+		$5 == "/" || $5 == path || index(path, $5 "/") == 1 {
+			if (seen[$5]++) ambiguous = 1
+			if (length($5) <= depth) next
+			depth = length($5)
+			valid = 0
+			for (i = 7; i <= NF; i++) {
+				if ($i != "-") continue
+				if (i + 3 != NF) break
+				valid = 1
+				opts = "," $6 ","
+				super = "," $(i + 3) ","
+				break
+			}
+		}
+		END {
+			if (ambiguous || !valid) exit 2
+			if (opts ~ /,ro,/ || super ~ /,ro,/) exit 3
+			if (opts !~ /,rw,/ || super !~ /,rw,/) exit 2
+		}
+	' /proc/self/mountinfo; then
+		return 0
+	else
+		case "$?" in
+			3) refuse 'package destination is on a read-only mount' ;;
+			*) refuse 'cannot determine a writable package destination mount' ;;
+		esac
+	fi
+}
+for dir in / /usr/sbin /usr/share/doc/happy /etc/config /etc/init.d /lib/apk /lib/apk/db /lib/apk/packages; do
 	[ "$(stat -Lc '%F:%d' "$dir")" = "$device" ] ||
 		refuse 'package paths are not on one supported firmware filesystem'
+	check_package_mount "$dir"
 done
 available="$(stat -fLc '%a %S' /usr/sbin)" || refuse 'cannot read available package filesystem space'
 # The new unpacked package must fit beside the old program. The reserve

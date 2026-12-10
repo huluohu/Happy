@@ -19,9 +19,18 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.apk.write_bytes(b"owned candidate fixture")
         self.digest = hashlib.sha256(self.apk.read_bytes()).hexdigest()
         self.log = self.root / "commands"
+        self.mountinfo = self.root / "mountinfo"
+        self.mountinfo.write_text("15 0 0:1 / / rw,relatime - overlay overlay rw\n")
         self.env = {**os.environ, "QA_LOG": str(self.log), "QA_SPACE": "40000",
                     "QA_ARCH": "x86_64", "QA_PACKAGE": "happy"}
         self.tool("id", 'printf "%s\\n" 0')
+        self.tool("readlink", """
+case "$2" in
+  /|/usr/sbin|/usr/share/doc/happy|/etc/config|/etc/init.d|/lib/apk|/lib/apk/db|/lib/apk/packages)
+    printf "%s\\n" "$2" ;;
+  *) /usr/bin/readlink "$@" ;;
+esac
+""")
         self.tool("stat", """
 case "$1" in
   -c)
@@ -34,7 +43,7 @@ case "$1" in
       '%F:%d') if [ "$3" = '/etc/config' ] && [ "${QA_SPLIT:-}" ]; then echo directory:2; else echo directory:1; fi ;;
       *) /usr/bin/stat -Lc "%F:0:%a:%h:%s:%d:%i" "$3" ;;
     esac ;;
-  -fLc) echo "$QA_SPACE 1024" ;;
+  -fLc) echo capacity >> "$QA_LOG"; echo "$QA_SPACE 1024" ;;
   *) exit 88 ;;
 esac
 """)
@@ -74,6 +83,8 @@ esac
         source = SCRIPT.read_text()
         source = source.replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin",
                                 f"PATH={self.repo}:/usr/sbin:/usr/bin:/sbin:/bin")
+        # Feed kernel-shaped mount data without requiring a mount or root.
+        source = source.replace("/proc/self/mountinfo", str(self.mountinfo))
         script.write_text(source)
         return subprocess.run(["/bin/sh", str(script), str(env.pop("candidate", self.apk)), env.pop("digest", self.digest)],
                               env={**self.env, **env}, capture_output=True, text=True)
@@ -86,6 +97,47 @@ esac
         self.assertNotEqual(low.returncode, 0)
         self.assertIn("insufficient", low.stderr)
         self.assertNotIn("add", self.log.read_text().splitlines())
+
+    def test_same_device_read_only_bind_is_refused_before_capacity(self):
+        self.mountinfo.write_text(self.mountinfo.read_text() +
+                                  "16 15 0:1 /etc/config /etc/config ro,relatime - overlay overlay rw\n")
+        result = self.invoke(QA_SPACE="100000")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("read-only", result.stderr)
+        self.assertEqual(result.stdout, "")
+        for forbidden in ("capacity", "add", "stop"):
+            self.assertNotIn(forbidden, self.log.read_text().splitlines())
+
+    def test_same_device_read_only_package_database_is_refused(self):
+        self.mountinfo.write_text(self.mountinfo.read_text() +
+                                  "16 15 0:1 /lib/apk/db /lib/apk/db ro - overlay overlay rw\n")
+        result = self.invoke(QA_SPACE="100000")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("read-only", result.stderr)
+        self.assertNotIn("capacity", self.log.read_text().splitlines())
+
+    def test_read_only_superblock_is_refused(self):
+        self.mountinfo.write_text(self.mountinfo.read_text() +
+                                  "16 15 0:1 / /etc rw - overlay overlay ro\n")
+        result = self.invoke(QA_SPACE="100000")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("read-only", result.stderr)
+        self.assertNotIn("capacity", self.log.read_text().splitlines())
+
+    def test_stacked_relevant_mounts_are_refused_without_guessing(self):
+        self.mountinfo.write_text(self.mountinfo.read_text() +
+                                  "16 15 0:1 / /etc rw - overlay overlay rw\n"
+                                  "17 16 0:1 / /etc rw - overlay overlay rw\n")
+        result = self.invoke(QA_SPACE="100000")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot determine", result.stderr)
+        self.assertNotIn("capacity", self.log.read_text().splitlines())
+
+    def test_unrelated_read_only_prefix_does_not_block_writable_upgrade(self):
+        self.mountinfo.write_text(self.mountinfo.read_text() +
+                                  "16 15 0:1 / /etc/conf ro - overlay overlay ro\n")
+        result = self.invoke(QA_SPACE="100000")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_apk_trust_has_to_pass_before_metadata_is_read(self):
         result = self.invoke(QA_UNTRUSTED="1")
