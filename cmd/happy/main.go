@@ -81,7 +81,8 @@ func bootstrapCredentialMode(mode, directory string) (string, string, error) {
 		e = os.WriteFile(credential, tokenBytes, 0600)
 	}
 	if e != nil {
-		return "", "", e
+		// The filesystem error may include the private credential path.
+		return "", "", fmt.Errorf("local_bootstrap_credential_unavailable")
 	}
 	info, e := os.Lstat(credential)
 	if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
@@ -389,6 +390,12 @@ func run() error {
 	if slices.Contains(os.Args[1:], smbConfigPreviewCommand) {
 		return fmt.Errorf("smb_preview_usage")
 	}
+	if len(os.Args) > 1 && os.Args[1] == managementTLSCheckCommand {
+		return runManagementTLSCheck(os.Args[2:])
+	}
+	if slices.Contains(os.Args[1:], managementTLSCheckCommand) {
+		return errManagementTLSCustody
+	}
 	if len(os.Args) > 1 && os.Args[1] == folderEnrollCommand {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -471,6 +478,7 @@ func run() error {
 	tlsRotation.bind(flag.CommandLine)
 	managementTLSReload := flag.Bool("management-tls-reload", false, "opt in to reloading the same owner-private TLS file on the native HTTPS listener")
 	managementCA := flag.String("management-ca", "", "healthcheck only: public PEM CA file; omitted uses system roots")
+	managementTrustCA := flag.Bool("management-trust-ca", false, "verify the actual static loopback TLS profile against management-ca.pem in its private state before listening")
 	probe := flag.Bool("healthcheck", false, "probe local management readiness without opening state or creating credentials")
 	data := flag.String("data", "data", "private local state directory")
 	deviceAuthorization := flag.Bool("device-authorization", false, "explicit own-account cross-device authorization; requires native HTTPS, Passkeys and enrolled identity")
@@ -603,7 +611,7 @@ func run() error {
 			dockerContainerRequested = true
 		case "terminal-profiles":
 			terminalRequested = true
-		case "management-origin", "management-tls-input", "management-tls-reload", "management-ca", tlsRotationCandidateFlag, tlsRotationPublicFlag, tlsRotationCurrentFlag, tlsRotationNextFlag:
+		case "management-origin", "management-tls-input", "management-tls-reload", "management-ca", "management-trust-ca", tlsRotationCandidateFlag, tlsRotationPublicFlag, tlsRotationCurrentFlag, tlsRotationNextFlag:
 			tlsRequested = true
 		case "passkey-origin", "passkey-rp-id":
 			passkeyRequested = true
@@ -666,6 +674,16 @@ func run() error {
 
 	if *managementCA != "" {
 		return fmt.Errorf("management_ca_probe_only")
+	}
+	var managementTrustCAPath string
+	if *managementTrustCA {
+		expectedOrigin, expectedBundle, ca, e := managementTLSCustodyPaths(*data, *listen)
+		if e != nil || *managementOrigin != expectedOrigin || *managementTLSInput != expectedBundle ||
+			dockerContainerRequested || passkeyRequested || identityRequested || flag.NArg() != 0 ||
+			*managementTLSReload || tlsRotation.enabled() || acmeNativeRecoveryRequested || dns01RenewalRequested || *frontendACME != "" {
+			return errManagementTLSCustody
+		}
+		managementTrustCAPath = ca
 	}
 	if *frontendACME != "" && (identityRequested || *containerBind != "" || *managementNetwork != "") {
 		return fmt.Errorf("frontend_acme_native_required")
@@ -917,6 +935,9 @@ func run() error {
 		}
 		defer managementTLS.Close()
 	}
+	if managementTrustCAPath != "" && (managementTLS == nil || managementTLS.VerifyPrivateTrustCA(managementTrustCAPath) != nil) {
+		return errManagementTLSCustody
+	}
 	var admission func(net.Addr, net.Addr) bool
 	if *managementNetwork != "" {
 		if *containerBind == "" {
@@ -988,7 +1009,7 @@ func run() error {
 	if dns01RenewalRequested && !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
 		return fmt.Errorf("dns01_renewal_requires_enrolled_https")
 	}
-	var token, credential string
+	var token string
 	g, e := openGatewayWithPolicyCheck(filepath.Join(path, "state.json"), *policyPath, func(mode string) error {
 		if dns01RenewalRequested && mode != "local-account" {
 			return fmt.Errorf("dns01_renewal_requires_enrolled_https")
@@ -1009,7 +1030,7 @@ func run() error {
 		if err = deviceAuthorizationAccountAdmission(*deviceAuthorization, mode); err != nil {
 			return err
 		}
-		token, credential, err = bootstrapCredentialMode(mode, path)
+		token, _, err = bootstrapCredentialMode(mode, path)
 		return err
 	}, managementPolicy{localAI: aiRunner, dockerManager: dockerManager, oidcCredentials: oidcCredentials, address: *listen, network: *managementNetwork, privateBlocked: *containerBind != "" && admission == nil})
 	if e != nil {
@@ -1347,8 +1368,8 @@ func run() error {
 		defer cancel()
 		httpServer.Shutdown(shutdown)
 	}()
-	if credential != "" {
-		log.Printf("Happy / 大喜: %s — local bootstrap credential: %s", effectiveOrigin, credential)
+	if token != "" {
+		log.Printf("Happy / 大喜: %s — local bootstrap sign-in ready", effectiveOrigin)
 	} else {
 		log.Printf("Happy / 大喜: %s — local account sign-in", effectiveOrigin)
 	}

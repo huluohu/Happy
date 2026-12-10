@@ -9,7 +9,7 @@ UUID = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956"
 SCRIPT = Path(__file__).resolve().parents[1] / "files" / "happy.init"
 
 
-def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID):
+def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service"):
     shell = r"""
 . "$1"
 happy_config_custody() { return "$TEST_CONFIG_CUSTODY"; }
@@ -20,6 +20,7 @@ config_get() {
         port) port="$TEST_PORT";;
         storage) storage="$TEST_STORAGE";;
         mount_uuid) mount_uuid="$TEST_UUID";;
+        management_transport) management_transport="$TEST_TRANSPORT";;
         *) return 21;;
     esac
 }
@@ -31,12 +32,20 @@ happy_mounted_custody() { [ "$1" = "$TEST_UUID" ] || return 24; return "$TEST_MO
 procd_open_instance() { printf '%s\n' 'open'; }
 procd_close_instance() { printf '%s\n' 'close'; }
 procd_set_param() { printf 'parameter'; for v in "$@"; do printf '|%s' "$v"; done; printf '\n'; }
-start_service
+happy_https_custody() { [ "$1" = "/etc/happy/state" ] || [ "$1" = "/mnt/happy-data/state" ] || return 25; return "$TEST_TLS"; }
+happy_https_preflight() {
+    [ "$1" = "/etc/happy/state" ] || [ "$1" = "/mnt/happy-data/state" ] || return 29
+    [ "$2" = "127.0.0.1:$TEST_PORT" ] || return 30
+    return "$TEST_TLS"
+}
+happy_probe() { printf 'probe'; for v in "$@"; do printf '|%s' "$v"; done; printf '\n'; }
+"$TEST_ACTION"
 """
     return subprocess.run(
         ["sh", "-c", shell, "scope-test", str(SCRIPT)],
         env={**os.environ, "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
-             "TEST_STORAGE": storage, "TEST_MOUNTED": mounted, "TEST_UUID": uuid},
+             "TEST_STORAGE": storage, "TEST_MOUNTED": mounted, "TEST_UUID": uuid,
+             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_ACTION": action},
         capture_output=True, text=True, check=False,
     )
 
@@ -63,6 +72,53 @@ class ProcdContract(unittest.TestCase):
             "parameter|stdout|0", "parameter|stderr|0",
             "close",
         ])
+
+    def test_https_is_opt_in_loopback_and_carries_only_fixed_private_paths(self):
+        result = invoke("1", "17007", transport="https")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("|--management-origin|https://127.0.0.1:17007|--management-tls-input|"
+                      "/etc/happy/state/management-tls.json|--management-trust-ca", result.stdout)
+        self.assertNotIn("parameter|respawn", result.stdout)
+        mounted = invoke("1", "17007", transport="https", storage="mounted")
+        self.assertEqual(mounted.returncode, 0, mounted.stderr)
+        self.assertIn("|--management-tls-input|/mnt/happy-data/state/management-tls.json", mounted.stdout)
+        self.assertNotIn("parameter|respawn", mounted.stdout)
+
+    def test_unavailable_https_never_registers_plaintext(self):
+        for mode, material in [("https", "1"), ("", "0"), ("tls://", "0")]:
+            with self.subTest(mode=mode, material=material):
+                result = invoke("1", "17007", transport=mode, tls=material)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+    def test_health_transport_matches_service_and_refuses_missing_tls(self):
+        result = invoke("1", "17007", transport="https", action="health")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "probe|--healthcheck|--listen|127.0.0.1:17007|--management-origin|"
+                         "https://127.0.0.1:17007|--management-ca|/etc/happy/state/management-ca.pem\n")
+        plain = invoke("1", "17007", action="health")
+        self.assertEqual(plain.stdout, "probe|--healthcheck|--listen|127.0.0.1:17007\n")
+        bad = invoke("1", "17007", transport="https", tls="1", action="health")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertEqual(bad.stdout, "")
+
+    def test_preflight_drops_to_exact_service_identity_and_has_a_timeout(self):
+        script = r"""
+. "$1"
+timeout() {
+    printf '%s\n' "$@"
+    return 5
+}
+HAPPY_PREFLIGHT_TEST_UNUSED=unchanged
+happy_https_preflight /mnt/happy-data/state 127.0.0.1:17007
+"""
+        got = subprocess.run(["sh", "-c", script, "scope-test", str(SCRIPT)],
+                             capture_output=True, text=True, check=False)
+        self.assertEqual(got.returncode, 5, got.stderr)
+        args = got.stdout.splitlines()
+        self.assertEqual(args[:7], ["-k", "1", "8", "start-stop-daemon", "-S", "-c", "happy:happy"])
+        self.assertEqual(args[9:], ["-x", "/usr/sbin/happy", "--", "management-tls-check",
+                                    "--data=/mnt/happy-data/state", "--listen=127.0.0.1:17007"])
 
     def test_mounted_state_does_not_fall_back_to_overlay(self):
         healthy = invoke("1", "17007", storage="mounted")

@@ -3,6 +3,8 @@
 START=95
 STOP=10
 USE_PROCD=1
+EXTRA_COMMANDS=health
+EXTRA_HELP='        health  Check the configured loopback management endpoint'
 
 happy_config_custody() {
 	[ -f /etc/config/happy ] && [ ! -L /etc/config/happy ] || return 1
@@ -111,8 +113,33 @@ happy_service_custody() {
 	[ "$(cat "$mark" 2>/dev/null)" = "happy-identity-required-v1" ] || return 1
 }
 
-start_service() {
-	local enabled port storage data mount_uuid
+# Both inputs belong to this exact service identity and state directory.
+# A malformed key/chain/CA never causes a fallback to HTTP.
+happy_https_custody() {
+	local uid gid
+	uid="$(id -u happy 2>/dev/null)" && gid="$(id -g happy 2>/dev/null)" || return 1
+	happy_private_regular "$1/management-tls.json" "$uid" "$gid" &&
+		happy_private_regular "$1/management-ca.pem" "$uid" "$gid"
+}
+
+# Run the native, no-listener check under the service UID. The nonexistent
+# PID file scopes BusyBox start-stop-daemon to this invocation even if the
+# same executable is already serving another isolated instance.
+happy_https_preflight() (
+	local scratch
+	command -v timeout >/dev/null 2>&1 && command -v start-stop-daemon >/dev/null 2>&1 || exit 1
+	umask 077
+	scratch="$(mktemp -d /tmp/.happy-https.XXXXXX)" || exit 1
+	trap 'rmdir "$scratch"' EXIT
+	trap 'exit 1' HUP INT TERM
+	timeout -k 1 8 start-stop-daemon -S -c happy:happy -p "$scratch/not-running.pid" -x /usr/sbin/happy -- \
+		management-tls-check "--data=$1" "--listen=$2"
+)
+
+happy_probe() { /usr/sbin/happy "$@"; }
+
+# Outputs go only into caller-local variables; no command strings are evaluated.
+happy_service_context() {
 	happy_config_custody || { echo 'Happy: invalid UCI configuration ownership' >&2; return 1; }
 	config_load happy || return 1
 	config_get enabled main enabled 0
@@ -140,14 +167,43 @@ start_service() {
 		*) echo 'Happy: storage must be overlay or mounted' >&2; return 1 ;;
 	esac
 	happy_service_custody "$data" || { echo 'Happy: safe enrolled data and service account required' >&2; return 1; }
+	config_get management_transport main management_transport http
+	case "$management_transport" in
+		http) ;;
+		https) happy_https_custody "$data" || { echo 'Happy: private HTTPS inputs are missing or unsafe' >&2; return 1; } ;;
+		*) echo 'Happy: management_transport must be http or https' >&2; return 1 ;;
+	esac
+}
+
+health() {
+	local enabled port storage data mount_uuid management_transport
+	happy_service_context && [ "$enabled" = 1 ] || return 1
+	if [ "$management_transport" = https ]; then
+		happy_probe --healthcheck --listen "127.0.0.1:$port" --management-origin "https://127.0.0.1:$port" 			--management-ca "$data/management-ca.pem"
+	else
+		happy_probe --healthcheck --listen "127.0.0.1:$port"
+	fi
+}
+
+start_service() {
+	local enabled port storage data mount_uuid management_transport
+	happy_service_context || return 1
+	[ "$enabled" = 1 ] || return 0
+	if [ "$management_transport" = https ]; then
+		happy_https_preflight "$data" "127.0.0.1:$port" >/dev/null 2>&1 || { echo 'Happy: HTTPS certificate, key or CA failed verification' >&2; return 1; }
+	fi
+	set -- /usr/sbin/happy --data "$data" --listen "127.0.0.1:$port" --password-policy "$data/password-policy.json"
+	if [ "$management_transport" = https ]; then
+		set -- "$@" --management-origin "https://127.0.0.1:$port" --management-tls-input "$data/management-tls.json" --management-trust-ca
+	fi
 
 	procd_open_instance
-	procd_set_param command /usr/sbin/happy --data "$data" --listen "127.0.0.1:$port" --password-policy "$data/password-policy.json"
+	procd_set_param command "$@"
 	procd_set_param user happy
 	procd_set_param group happy
-	# procd respawn does not rerun this mount check. In mounted mode a
-	# stop or crash therefore needs an explicit preflight and new start.
-	if [ "$storage" = overlay ]; then
+	# procd respawn bypasses the mount and certificate custody preflight.
+	# A stop/crash in mounted or HTTPS mode needs a fresh checked start.
+	if [ "$storage" = overlay ] && [ "$management_transport" = http ]; then
 		procd_set_param respawn 3600 5 3
 	fi
 	procd_set_param stdout 0

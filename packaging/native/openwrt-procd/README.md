@@ -118,6 +118,20 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
   `/etc/happy/state`。不要让旧二进制打开不兼容的状态。
 
 
+## 管理端使用 HTTPS（可选）
+
+默认仍只在回环地址提供 HTTP。独立文件夹库需要管理端直接使用 HTTPS，不能用反代替代 Happy 本身的 TLS。
+为当前状态目录准备由 Happy 账号独占的 `management-tls.json`（仅含 `certificatePEM` 证书链和
+`privateKeyPEM`）及 `management-ca.pem`（用于核对该链的 CA）。两者须为 Happy 账号及同名组所有、
+模式 `0600` 的普通单链接文件。证书须适用于 `127.0.0.1` 的 IP SAN；不读取其他目录的证书。
+HTTPS 预检另需同固件、同架构的可信 `coreutils-timeout`，用来限制预检等待时间。
+
+停服务后，用 UCI 将 `happy.main.management_transport` 设为 `https` 并保存，再启动并运行
+`/etc/init.d/happy health`。在受信客户端通过原有本地转发访问
+`https://127.0.0.1:16666`（端口使用当前 UCI 值），仅信任经核对的 CA。材料缺失、证书不匹配或
+CA 校验不通过时不会改用 HTTP；修复后重新启动。HTTPS 模式下进程异常退出后需要手动启动，
+让服务重新核对材料，不自动跳过预检。请停服务再更换证书文件，不手工向 daemon 加旗标。
+
 ## 为现有实例准备只换程序的升级包
 
 已运行本适配方案且 procd 脚本未变更时，不要用首装归档覆盖路由器：首装包含默认关闭的
