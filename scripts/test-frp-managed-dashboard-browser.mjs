@@ -206,6 +206,44 @@ async function verifyRecoverableTarget(page, row, waitRow, mutations) {
     await page.evaluate(() => document.activeElement.id),
     "frp-managed-title",
   );
+
+  // Only delay one owned role's native GET. The B visitor must continue
+  // receiving its normal native status while A's confirmation expires.
+  const pattern = "**/api/frp-peer/visitor";
+  const release = Promise.withResolvers();
+  const stalled = Promise.withResolvers();
+  let intercepted = false;
+  const delay = async (route) => {
+    if (route.request().method() === "GET" && !intercepted) {
+      intercepted = true;
+      stalled.resolve();
+      await release.promise;
+    }
+    await route.continue().catch(() => {});
+  };
+  await page.route(pattern, delay);
+  try {
+    await page.locator("#frp-managed-stop").click();
+    assert.equal(await page.locator("#frp-managed-confirm").count(), 1);
+    await Promise.race([
+      stalled.promise,
+      page.waitForTimeout(3500).then(() => assert.fail("exact visitor poll did not stall")),
+    ]);
+    await waitRow("visitor", "unknown");
+    await page.locator("#frp-managed-status-unavailable").waitFor();
+    assert.equal(await page.locator("#frp-managed-state").count(), 0);
+    assert.equal(await page.locator("#frp-managed-readiness").count(), 0);
+    assert.equal(await page.locator("#frp-managed-confirm").count(), 0);
+    assert.equal(mutations.length, 0);
+    await waitRow("visitor-secondary", "running", "listener-bound");
+    await page.locator("#frp-managed-retry-state").click();
+    await waitRow("visitor", "running", "probe-match");
+    assert.equal(await page.locator("#frp-managed-confirm").count(), 0);
+    assert.equal(mutations.length, 0);
+  } finally {
+    release.resolve();
+    await page.unroute(pattern, delay);
+  }
   assert.equal(
     (await fetch(options.fixture + "/unavailable", { method: "POST" })).status,
     204,
@@ -253,6 +291,6 @@ async function verifyRecoverableTarget(page, row, waitRow, mutations) {
     { path: "/api/frp-peer/visitor", action: "start", confirm: true },
   ]);
   console.log(
-    "PASS actual owner Chromium: six native role statuses and four managed roles running; isolated probe failure; reviewed visitor A stop and fresh restart preserve passive visitor B",
+    "PASS actual owner Chromium: expired visitor A details and review while B remains current; explicit refresh then isolated probe failure, reviewed stop and restart",
   );
 }

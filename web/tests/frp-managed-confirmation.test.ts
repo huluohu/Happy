@@ -50,6 +50,7 @@ function mount(
   actor = owner,
   clock: Pick<Performance, "now"> = performance,
   onStatus?: (status: { state: string; detail?: string }) => void,
+  timers = { setTimeout, clearTimeout },
 ) {
   const exports: Record<string, unknown> = {};
   runInNewContext(code, {
@@ -67,8 +68,7 @@ function mount(
     AbortSignal,
     fetch: fetcher,
     performance: clock,
-    setTimeout,
-    clearTimeout,
+    ...timers,
   });
   const renderer = createRenderer<Node, Node>({
     createElement: node,
@@ -165,6 +165,135 @@ test("dashboard observations distinguish local listening and never keep readines
     await new Promise((resolve) => setTimeout(resolve, 1500));
     assert.equal(observations.at(-1)?.state, "unknown");
     assert.equal(observations.at(-1)?.detail, undefined);
+  } finally {
+    m.app.unmount();
+  }
+});
+
+function captureTimers() {
+  const scheduled = new Map<number, { cb: () => void; ms: number }>();
+  let sequence = 0;
+  return {
+    timers: {
+      setTimeout(cb: () => void, ms: number) {
+        scheduled.set(++sequence, { cb, ms });
+        return sequence;
+      },
+      clearTimeout(handle: number) {
+        scheduled.delete(handle);
+      },
+    } as unknown as { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout },
+    expire(ms: number) {
+      const matches = Array.from(scheduled).filter(([, active]) => active.ms === ms);
+      assert.ok(matches.length > 0, "missing expected timer: " + ms);
+      for (const [id, active] of matches) {
+        scheduled.delete(id);
+        active.cb();
+      }
+    },
+  };
+}
+
+test("stalled role status retires stale details and a reviewed stop before it can dispatch", async () => {
+  const timed = captureTimers();
+  const visits: string[] = [];
+  const observations: { state: string; detail?: string }[] = [];
+  const m = mount(
+    "visitor",
+    async (url, init) => {
+      assert.equal(url, "/api/frp-peer/visitor");
+      visits.push(init!.method!);
+      assert.equal(init!.method, "GET");
+      if (visits.length === 2)
+        return new Promise<Response>(() => {});
+      return Response.json({
+        state: "running", revision: rev1, readiness: "probe-match",
+        readinessValidForMS: 3000, relayIP: "127.0.0.1", relayPort: 17441,
+      });
+    },
+    "6".repeat(64), { now: () => 0 },
+    (state) => observations.push(state), timed.timers,
+  );
+  try {
+    await flush();
+    assert.equal(m.get("state")?.props["data-state"], "running");
+    assert.equal(m.get("readiness")?.props["data-readiness"], "probe-match");
+    await m.click("stop");
+    assert.ok(m.get("confirm"));
+    timed.expire(1400); // A role poll genuinely stalls.
+    await flush();
+    timed.expire(3000);
+    await flush();
+    assert.equal(observations.at(-1)?.state, "unknown");
+    assert.ok(m.get("status-unavailable"));
+    assert.ok(!m.get("state"));
+    assert.ok(!m.get("readiness"));
+    assert.ok(!m.get("stop"));
+    assert.ok(!m.get("confirm"));
+    await m.click("retry-state");
+    assert.equal(m.get("state")?.props["data-state"], "running");
+    assert.ok(!m.get("confirm"), "an expired confirmation must be newly reviewed");
+    assert.deepEqual(visits, ["GET", "GET", "GET"]);
+  } finally {
+    m.app.unmount();
+  }
+});
+
+test("a slow preflight cannot revive a stop decision even if the same revision returns", async () => {
+  const timed = captureTimers();
+  const calls: string[] = [];
+  let release!: (value: Response) => void;
+  const m = mount("relay", async (_path, init) => {
+    calls.push(init!.method!);
+    assert.equal(init!.method, "GET");
+    if (calls.length === 2)
+      return new Promise<Response>((done) => { release = done; });
+    return Response.json({ state: "running", revision: rev1 });
+  }, "8".repeat(64), { now: () => 0 }, undefined, timed.timers);
+  try {
+    await flush();
+    await m.click("stop");
+    const pending = m.click("confirm");
+    await flush();
+    timed.expire(3000);
+    await flush();
+    assert.ok(!m.get("confirm"));
+    release(Response.json({ state: "running", revision: rev1 }));
+    await pending;
+    assert.equal(m.get("state")?.props["data-state"], "running");
+    assert.ok(!m.get("confirm"));
+    assert.deepEqual(calls, ["GET", "GET"]);
+  } finally {
+    m.app.unmount();
+  }
+});
+
+test("unknown stop remains unresolved when its manually reviewed view expires", async () => {
+  const timed = captureTimers();
+  const calls: string[] = [];
+  const m = mount("relay", async (_path, init) => {
+    calls.push(init!.method!);
+    if (init!.method === "POST") throw Error("synthetic lost reply");
+    return Response.json(calls.length > 2
+      ? { state: "stopped", revision: rev2 }
+      : { state: "running", revision: rev1 });
+  }, "7".repeat(64), { now: () => 0 }, undefined, timed.timers);
+  try {
+    await flush();
+    await m.click("stop");
+    await m.click("confirm");
+    await m.click("retry-state");
+    assert.equal(m.get("review-outcome")?.props.disabled, false);
+    timed.expire(3000);
+    await flush();
+    assert.equal(m.get("outcome")?.props["data-action"], "stop");
+    assert.equal(m.get("review-outcome")?.props.disabled, true);
+    assert.ok(!m.get("state"));
+    await m.click("retry-state");
+    assert.equal(m.get("review-outcome")?.props.disabled, false);
+    await m.click("review-outcome");
+    assert.ok(!m.get("outcome"));
+    assert.deepEqual(calls, ["GET", "GET", "POST", "GET", "GET", "GET"]);
   } finally {
     m.app.unmount();
   }

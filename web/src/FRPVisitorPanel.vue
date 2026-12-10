@@ -666,6 +666,9 @@ const sharedRelay = computed(
 const unavailable = ref(false);
 const statusFailed = ref(false);
 const observationFresh = ref(false);
+const observationExpired = computed(
+  () => !!view.value && !observationFresh.value,
+);
 const awaitingFirstObservation = ref(true);
 let observationTimer: ReturnType<typeof setTimeout> | undefined;
 const readinessText = computed(() =>
@@ -676,6 +679,20 @@ const readinessText = computed(() =>
 function clearObservation() {
   clearTimeout(observationTimer);
   observationFresh.value = false;
+}
+function expireObservation() {
+  clearObservation();
+  reviewedView.value = undefined;
+  invalidateDecision();
+}
+function publishObservation(elapsed: number) {
+  clearObservation();
+  if (elapsed < 3000) {
+    observationFresh.value = true;
+    observationTimer = setTimeout(expireObservation, 3000 - elapsed);
+  } else {
+    expireObservation();
+  }
 }
 watch(
   () => {
@@ -863,11 +880,7 @@ async function request(
     pending.value = undefined;
   const elapsed = Math.max(0, performance.now() - started);
   setReadiness(result, elapsed);
-  clearObservation();
-  if (elapsed < 3000) {
-    observationFresh.value = true;
-    observationTimer = setTimeout(clearObservation, 3000 - elapsed);
-  }
+  publishObservation(elapsed);
   return result;
 }
 function scheduleStatusRefresh(operation: AbortController) {
@@ -903,7 +916,8 @@ async function retryStatus() {
   busy.value = true;
   try {
     const observed = await request(operation);
-    if (life === operation && outcome.value) reviewedView.value = observed;
+    if (life === operation && outcome.value && observationFresh.value)
+      reviewedView.value = observed;
   } catch {
     if (life === operation) {
       unavailable.value = false;
@@ -941,6 +955,7 @@ function acknowledgeOutcome() {
   if (
     !outcome.value ||
     busy.value ||
+    !observationFresh.value ||
     !view.value ||
     !reviewedView.value ||
     !sameDecision(view.value, reviewedView.value)
@@ -978,6 +993,7 @@ async function change(action: FRPOperatorAction) {
   if (
     !operation ||
     !current ||
+    !observationFresh.value ||
     !scope ||
     outcome.value ||
     busy.value ||
@@ -991,12 +1007,13 @@ async function change(action: FRPOperatorAction) {
   failed.value = false;
   busy.value = true;
   let sent = false;
+  const reviewStarted = performance.now();
   try {
     // This read belongs to this exact role and session, not the external
     // peer-status monitor. Keep the server's revision check on the write.
     const fresh = await request(operation);
     if (life !== operation || operation.signal.aborted) return;
-    if (!fresh || !sameDecision(current, fresh)) {
+    if (!fresh || !observationFresh.value || !sameDecision(current, fresh)) {
       invalidateDecision();
       failed.value = true;
       return;
@@ -1004,6 +1021,7 @@ async function change(action: FRPOperatorAction) {
     if (action === "start" && savedRelayBindUnavailable.value) return;
     if (action === "save" && (approval !== approvalEpoch || !approved.value))
       return;
+    if (action !== "save" && pending.value !== action) return;
     const command = {
       action,
       revision: current.revision,
@@ -1055,6 +1073,9 @@ async function change(action: FRPOperatorAction) {
       if (sent && err instanceof FRPValidationRejection) {
         scope.delete(slot);
         validationRejected.value = err.code;
+        // Exact validation refusals are pre-mutation. Reuse only what
+        // remains of the same role's immediately preceding read window.
+        publishObservation(Math.max(0, performance.now() - reviewStarted));
         return;
       }
       failed.value = true;
@@ -1084,7 +1105,11 @@ async function change(action: FRPOperatorAction) {
     <h2 :id="prefix + '-title'" tabindex="-1">{{ t[0] }}</h2>
     <p>{{ t[1] }}</p>
     <p v-if="unavailable" role="status">{{ t[24] }}</p>
-    <p v-if="statusFailed" :id="prefix + '-status-unavailable'" role="status">
+    <p
+      v-if="statusFailed || (observationExpired && !busy)"
+      :id="prefix + '-status-unavailable'"
+      role="status"
+    >
       {{ frpPeerCopy[locale][3] }}
     </p>
     <p
@@ -1112,6 +1137,7 @@ async function change(action: FRPOperatorAction) {
       v-if="
         outcome ||
         unavailable ||
+        observationExpired ||
         savedRelayBindUnavailable ||
         missingRelayBindAddresses ||
         ((statusFailed || failed) && !view)
@@ -1127,12 +1153,12 @@ async function change(action: FRPOperatorAction) {
       v-if="outcome"
       :id="prefix + '-review-outcome'"
       type="button"
-      :disabled="busy || !reviewedView"
+      :disabled="busy || !observationFresh || !reviewedView"
       @click="acknowledgeOutcome"
     >
       {{ outcomeCopy[locale][2] }}
     </button>
-    <template v-if="view">
+    <template v-if="view && observationFresh">
       <p :id="prefix + '-state'" role="status" :data-state="view.state">
         {{ t[16 + states.indexOf(view.state)] }}
       </p>
