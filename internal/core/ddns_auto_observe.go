@@ -171,7 +171,32 @@ func (g *Gateway) autoDNSReservedLiveLocked(p Principal, t *autoDDNSReservedRun)
 	return false
 }
 
+// Caller holds the same lock that wrote the known durable reservation, and
+// has not published its token. This can only settle a never-dispatched read.
+func (g *Gateway) settleLateAutoDNSReadLeaseLocked(t *autoDDNSReservedRun, sample time.Time) error {
+	if t == nil || g.state.WriteBlocked || g.state.Version != t.run.ConfigVersion || g.state.AppliedVersion != t.applied {
+		return fail("auto_read_unavailable")
+	}
+	due, e := autoddnsmodel.ParseUTC(t.run.DueAt)
+	if e != nil || sample.Before(due.Add(autoDDNSFirstWindow)) || !sample.Before(t.until) {
+		return fail("auto_read_unavailable")
+	}
+	view, e := decodeAutoDomain(g.state.AutoDNS)
+	if e != nil {
+		return e
+	}
+	active, exists := view.active[t.run.ID]
+	if !exists || active.Phase != "reserved" || !reflect.DeepEqual(active, t.run) {
+		return fail("auto_read_unavailable")
+	}
+	return g.commitAutoDNSReadEvidenceAtLocked(t, "terminal", "cancelled", "interrupted", nil, nil, &sample)
+}
+
 func (g *Gateway) commitAutoDNSReadEvidenceLocked(t *autoDDNSReservedRun, phase, status, code string, observation *autoddnsmodel.ObservationEvidence, before *string) error {
+	return g.commitAutoDNSReadEvidenceAtLocked(t, phase, status, code, observation, before, nil)
+}
+
+func (g *Gateway) commitAutoDNSReadEvidenceAtLocked(t *autoDDNSReservedRun, phase, status, code string, observation *autoddnsmodel.ObservationEvidence, before *string, sample *time.Time) error {
 	view, e := decodeAutoDomain(g.state.AutoDNS)
 	if e != nil {
 		return e
@@ -180,7 +205,12 @@ func (g *Gateway) commitAutoDNSReadEvidenceLocked(t *autoDDNSReservedRun, phase,
 	if !ok || view.header.Version == autoddnsmodel.MaxCounter {
 		return fail("auto_read_unavailable")
 	}
-	now := g.now().UTC()
+	var now time.Time
+	if sample == nil {
+		now = g.now().UTC()
+	} else {
+		now = *sample
+	}
 	previous, _ := autoddnsmodel.ParseUTC(view.header.LastObservedClock)
 	if now.Before(previous) {
 		return autoddnsmodel.ErrClockRollback

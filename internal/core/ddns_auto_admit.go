@@ -112,13 +112,23 @@ func (g *Gateway) reserveAutoDDNSDueExact(p Principal, id string, expected *auto
 			return nil, e
 		}
 
+		owner := g.autoDNSPasswordOwnerLocked(p)
 		after := g.now().UTC()
-		if g.autoDNSPasswordOwnerLocked(p) != nil || after.Before(now) || !after.Before(due.Add(autoDDNSFirstWindow)) || !after.Before(r.preview.until) || after.Before(due) {
-			// No token escaped. Cold recovery knows this attempt was reserved
-			// before any I/O. It must not be retried as a fresh admission.
+		ownerLive := owner == nil && after.Before(p.authority.expires)
+		late := !after.Before(due.Add(autoDDNSFirstWindow))
+		token := &autoDDNSReservedRun{run, p.authority, g.state.AppliedVersion, r.preview.until}
+		if !ownerLive || after.Before(now) || late || !after.Before(r.preview.until) || after.Before(due) {
+			// A known ACK arrived too late, before a read token could escape.
+			// Retire only that exact reserved record while the same owner and
+			// scope are still live. Preserve the clock, reservation history
+			// and any independent fencing; ambiguity/rollback stays fenced.
+			if ownerLive && late && !after.Before(now) && after.Before(r.preview.until) {
+				if e = g.settleLateAutoDNSReadLeaseLocked(token, after); e != nil {
+					return nil, e
+				}
+			}
 			return bad()
 		}
-		token := &autoDDNSReservedRun{run, p.authority, g.state.AppliedVersion, r.preview.until}
 		g.autoDNSReservedCandidates[activeSlot-256] = token
 		return token, nil
 	}
