@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { APIError, api, setExpectedSession } from "../src/api.ts";
 import type { FrontendPairRenewal } from "../src/frontend-tls-model.ts";
 import { messages } from "../src/locales.ts";
 import { click, flush, harness } from "./auth-static-harness.ts";
 
-test("HTTP receipt loss reconciles remote revocation without repeating it or pausing local renewal", async (t) => {
+type ReceiptFault = "lost body" | "different leaf" | "different grant";
+async function checkReceipt(t: TestContext, fault: ReceiptFault) {
   const session = "a".repeat(64);
   const binding = "b".repeat(64);
   const mappingDirectory = "/fixture/app-data/certificate-exports/consumer";
@@ -17,6 +18,7 @@ test("HTTP receipt loss reconciles remote revocation without repeating it or pau
     binding,
     revision: 2,
     enabled: true,
+    grantExpires: "2099-01-01T00:00:00Z",
     phase: "scheduled",
     activeLeafSHA256: "c".repeat(64),
     mappingDirectory,
@@ -67,6 +69,14 @@ test("HTTP receipt loss reconciles remote revocation without repeating it or pau
           revision: 3,
           handoff: { ...durable.handoff!, phase: "revoked" },
         };
+        if (fault === "different leaf") {
+          reply({ ...durable, activeLeafSHA256: "d".repeat(64) });
+          return;
+        }
+        if (fault === "different grant") {
+          reply({ ...durable, grantExpires: "2099-01-02T00:00:00Z" });
+          return;
+        }
         // Respond with valid headers, then lose the receipt body after commit.
         // Do not model the before-headers retry behavior of HTTP clients here.
         response.writeHead(200, {
@@ -146,7 +156,7 @@ test("HTTP receipt loss reconciles remote revocation without repeating it or pau
   const refresh = () => click(h.id("frontend-tls-refresh"));
   await click(h.id("frontend-pair-handoff-revoke"));
   await confirm();
-  assert.equal(receiptInterrupted, true);
+  assert.equal(receiptInterrupted, fault === "lost body");
   assert.equal(status(), messages.en.frontendRenewalUnknown);
   assert.equal(h.id("frontend-pair-renewal-action").props.disabled, true);
   assert.deepEqual(writes, [
@@ -180,4 +190,13 @@ test("HTTP receipt loss reconciles remote revocation without repeating it or pau
   assert.equal(durable.mappingDirectory, mappingDirectory);
   assert.equal(fixtureError, undefined);
   assert.equal(reads, 3);
-});
+}
+
+for (const fault of [
+  "lost body",
+  "different leaf",
+  "different grant",
+] as const) {
+  test(`HTTP ${fault} reconciles remote revocation without repeating it or pausing local renewal`, (t) =>
+    checkReceipt(t, fault));
+}

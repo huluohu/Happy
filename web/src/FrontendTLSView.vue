@@ -398,6 +398,8 @@ async function applyPair() {
     if (
       value.binding !== review.binding ||
       value.revision !== review.revision + 1 ||
+      value.activeLeafSHA256 !== review.activeLeafSHA256 ||
+      value.grantExpires !== review.grantExpires ||
       value.mappingDirectory !== review.mappingDirectory ||
       value.enabled !==
         (review.action === "revoke-handoff"
