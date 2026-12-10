@@ -1180,6 +1180,8 @@ const plan = ref<Plan | null>(null),
   orbButton = ref<HTMLButtonElement>(),
   panel = ref<HTMLElement>(),
   nameInput = ref<HTMLInputElement>();
+const consoleHeading = ref<HTMLHeadingElement>();
+const orbPreferenceToggle = ref<HTMLInputElement>();
 type AssistantServiceContext = {
   intent: AssistantServiceMutation;
   before: Spec;
@@ -7167,6 +7169,20 @@ async function ask() {
   const question = query.value;
   await localAIConversation.value?.prepare(question);
 }
+function hideOrb() {
+  prefs.orb = false;
+  assistantOpen.value = false;
+  nextTick(() => {
+    if (!prefs.orb)
+      (orbPreferenceToggle.value ?? consoleHeading.value)?.focus();
+  });
+}
+function restoreOrb() {
+  prefs.orb = true;
+  nextTick(() => {
+    if (prefs.orb) orbPreferenceToggle.value?.focus();
+  });
+}
 function closePanel() {
   assistantOpen.value = false;
   nextTick(() => orbButton.value?.focus());
@@ -7417,7 +7433,7 @@ onUnmounted(() => {
         <header class="console-heading">
           <div>
             <p class="console-eyebrow">Happy · {{ t("layoutConsole") }}</p>
-            <h1>{{ pageTitle }}</h1>
+            <h1 ref="consoleHeading" tabindex="-1">{{ pageTitle }}</h1>
           </div>
           <button v-if="authenticated" :disabled="busy" @click="refresh">
             <NavigationIcon name="clock" />{{ t("refresh") }}
@@ -10238,12 +10254,14 @@ onUnmounted(() => {
               </div>
             </div>
             <label class="check"
-              ><input v-model="prefs.orb" type="checkbox" />{{
-                t("orb")
-              }}</label
+              ><input
+                ref="orbPreferenceToggle"
+                v-model="prefs.orb"
+                type="checkbox"
+              />{{ t("orb") }}</label
             >
             <p class="muted">{{ t("hideHelp") }}</p>
-            <button v-if="!prefs.orb" @click="prefs.orb = true">
+            <button v-if="!prefs.orb" @click="restoreOrb">
               <img :src="assets.orbs.restore" alt="" width="24" height="24" />{{
                 t("restore")
               }}
@@ -11484,12 +11502,7 @@ onUnmounted(() => {
         </p>
 
         <p>{{ t("hideHelp") }}</p>
-        <button
-          @click="
-            prefs.orb = false;
-            assistantOpen = false;
-          "
-        >
+        <button @click="hideOrb">
           <img :src="assets.orbs.closed" alt="" width="24" height="24" />{{
             t("hide")
           }}
