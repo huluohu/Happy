@@ -642,3 +642,58 @@ for (const drift of [
     );
   });
 }
+
+test("explicit RuiShou status distinguishes configured service from reported local listener", async (t) => {
+  const x = setup(t, undefined, { canWrite: false });
+  await flush();
+  x.root().prefs.locale = "en";
+  x.root().assistantOpen.value = true;
+  x.current.services[0].enabled = true;
+  const show = async () => {
+    await x.root().refresh();
+    await flush();
+    const before = x.calls.length;
+    x.root().query.value = "Show service status native-udp";
+    await x.root().ask();
+    await flush();
+    assert.equal(
+      x.calls.length,
+      before,
+      "status must not call a model, probe or writer",
+    );
+    return x.h
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  };
+  x.current.appliedVersion = 0;
+  x.current.runtime = {
+    "native-udp": "failed",
+    "private-sibling": "listening",
+  };
+  const failure = await show();
+  assert.match(
+    failure,
+    /Configured: enabled.*Reported local listener: not confirmed for this configuration/,
+  );
+  assert.doesNotMatch(
+    failure,
+    /private-sibling|Reported local listener: (listening|failed)/,
+  );
+  x.current.appliedVersion = x.current.version;
+  x.current.runtime = { "native-udp": "listening" };
+  assert.match(await show(), /Reported local listener: listening/);
+  x.current.appliedVersion = x.current.version - 1;
+  assert.match(
+    await show(),
+    /Reported local listener: not confirmed for this configuration/,
+  );
+  x.current.appliedVersion = x.current.version;
+  x.current.writeBlocked = true;
+  assert.match(await show(), /Reported local listener: unavailable/);
+  x.current.writeBlocked = false;
+  x.current.runtime = { "native-udp": "provider-token-or-unrecognized-status" };
+  const unknown = await show();
+  assert.match(unknown, /Reported local listener: unavailable/);
+  assert.doesNotMatch(unknown, /provider-token-or-unrecognized-status/);
+});

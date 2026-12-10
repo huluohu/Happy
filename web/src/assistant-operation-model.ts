@@ -165,17 +165,66 @@ function validServiceStatusIntent(v: unknown): v is ServiceStatusIntent {
     serviceName(v.name)
   );
 }
+export type AssistantServiceStatus = {
+  name: string;
+  enabled: boolean;
+  listener?: "listening" | "stopped" | "unconfirmed" | "unavailable";
+};
 export function resolveAssistantServiceStatus(
   intent: unknown,
   authorizedServices: readonly Spec[],
-): { name: string; enabled: boolean } | null {
+  observation?: {
+    version: number;
+    appliedVersion: number;
+    writeBlocked: boolean;
+    runtime: unknown;
+  },
+): AssistantServiceStatus | null {
   if (!validServiceStatusIntent(intent) || !Array.isArray(authorizedServices))
     return null;
   const matches = authorizedServices.filter((s) => s?.name === intent.name);
   const entry = matches[0];
-  return matches.length === 1 && entry && typeof entry.enabled === "boolean"
-    ? { name: entry.name, enabled: entry.enabled }
-    : null;
+  if (matches.length !== 1 || !entry || typeof entry.enabled !== "boolean")
+    return null;
+  const answer: AssistantServiceStatus = {
+    name: entry.name,
+    enabled: entry.enabled,
+  };
+  if (
+    !observation ||
+    (entry.kind !== undefined &&
+      entry.kind !== "tcp" &&
+      entry.kind !== "udp" &&
+      entry.kind !== "http")
+  )
+    return answer;
+  const { version, appliedVersion, writeBlocked, runtime } = observation;
+  const observed =
+    writeBlocked === false &&
+    Number.isSafeInteger(version) &&
+    version > 0 &&
+    Number.isSafeInteger(appliedVersion) &&
+    appliedVersion >= 0 &&
+    appliedVersion <= version &&
+    runtime &&
+    typeof runtime === "object" &&
+    !Array.isArray(runtime) &&
+    Object.hasOwn(runtime, entry.name)
+      ? (runtime as Record<string, unknown>)[entry.name]
+      : null;
+  // AppliedVersion is global and the runtime row carries a name, not an
+  // applied spec digest. In particular a raw "failed" on Version/0 cannot
+  // establish failure of this exact configuration.
+  answer.listener =
+    version !== appliedVersion &&
+    (observed === "listening" ||
+      observed === "stopped" ||
+      observed === "failed")
+      ? "unconfirmed"
+      : observed === "listening" || observed === "stopped"
+        ? observed
+        : "unavailable";
+  return answer;
 }
 export function assistantCommandText(
   locale: Locale,

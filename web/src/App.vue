@@ -1272,13 +1272,15 @@ const currentHTTPDiagnostics = computed(() =>
   stateReadStatus.value === "current" ? state.value.httpDiagnostics : undefined,
 );
 const assistantStatusAnswer = shallowRef<
-  { name: string; enabled: boolean } | "unavailable" | null
+  ReturnType<typeof resolveAssistantServiceStatus> | "unavailable"
 >(null);
 const assistantStatusStateCurrent = computed(
   () =>
     authenticated.value &&
     sessionStamp.value !== "" &&
     state.value.sessionStamp === sessionStamp.value &&
+    /^[a-f0-9]{64}$/.test(workspace.owner) &&
+    state.value.ownerStamp === workspace.owner &&
     stateReadStatus.value === "current",
 );
 const assistantReadableServices = computed(() =>
@@ -7061,8 +7063,11 @@ async function ask() {
   );
   if (command.kind === "intent" && command.intent.kind === "service.status") {
     assistantStatusAnswer.value = assistantStatusStateCurrent.value
-      ? (resolveAssistantServiceStatus(command.intent, state.value.services) ??
-        "unavailable")
+      ? (resolveAssistantServiceStatus(
+          command.intent,
+          state.value.services,
+          state.value,
+        ) ?? "unavailable")
       : "unavailable";
     return;
   }
@@ -11285,6 +11290,23 @@ onUnmounted(() => {
                 ? operationText.serviceStatusEnabled
                 : operationText.serviceStatusDisabled
             }}
+            <span
+              v-if="assistantStatusAnswer.listener"
+              id="assistant-service-listener-observation"
+            >
+              {{ operationText.serviceListener }}:
+              {{
+                operationText[
+                  assistantStatusAnswer.listener === "listening"
+                    ? "serviceListenerListening"
+                    : assistantStatusAnswer.listener === "stopped"
+                      ? "serviceListenerStopped"
+                      : assistantStatusAnswer.listener === "unconfirmed"
+                        ? "serviceListenerUnconfirmed"
+                        : "serviceListenerUnavailable"
+                ]
+              }}
+            </span>
             <span class="caption">{{ operationText.serviceStatusScope }}</span>
           </template>
         </p>

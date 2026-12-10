@@ -245,3 +245,59 @@ test("assistant can review one TCP idle value only for an owner and an existing 
     );
   }
 });
+
+test("service listener evidence requires an already authorized exact name and matching applied snapshot", () => {
+  const intent = { kind: "service.status", name: "owned-tcp" };
+  const service = {
+    name: "owned-tcp",
+    enabled: false,
+    listen: "127.0.0.1:18080",
+    target: "127.0.0.1:19090",
+  };
+  const evidence = {
+    version: 8,
+    appliedVersion: 8,
+    writeBlocked: false,
+    runtime: { "owned-tcp": "stopped" },
+  };
+  assert.deepEqual(resolveAssistantServiceStatus(intent, [service], evidence), {
+    name: "owned-tcp",
+    enabled: false,
+    listener: "stopped",
+  });
+  assert.equal(resolveAssistantServiceStatus(intent, [], evidence), null);
+  assert.equal(
+    resolveAssistantServiceStatus(intent, [service], {
+      ...evidence,
+      appliedVersion: 0,
+      runtime: { "owned-tcp": "failed" },
+    })?.listener,
+    "unconfirmed",
+  );
+  assert.equal(
+    resolveAssistantServiceStatus(intent, [service], {
+      ...evidence,
+      writeBlocked: true,
+    })?.listener,
+    "unavailable",
+  );
+  assert.equal(
+    resolveAssistantServiceStatus(intent, [service, service], evidence),
+    null,
+  );
+  assert.equal(
+    resolveAssistantServiceStatus(intent, [service], {
+      ...evidence,
+      runtime: Object.create({ "owned-tcp": "listening" }),
+    })?.listener,
+    "unavailable",
+  );
+  assert.equal(
+    resolveAssistantServiceStatus(
+      intent,
+      [{ ...service, kind: "wol" }],
+      evidence,
+    )?.listener,
+    undefined,
+  );
+});
