@@ -2392,9 +2392,13 @@ function moveOwnedFile(
   current: import("./file-browser-model.ts").FileItem,
   scope: string,
   signal: AbortSignal,
+  mounted?: {
+    from: import("./owned-folders-model.ts").FolderView;
+    to: import("./owned-folders-model.ts").FolderView;
+  },
 ) {
   return mutateOwnedFolder(scope, signal, (stamp) =>
-    ownedFoldersMoveFile(input, current, stamp, signal),
+    ownedFoldersMoveFile(input, current, stamp, signal, mounted),
   );
 }
 function renameOwnedFolder(

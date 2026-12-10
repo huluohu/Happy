@@ -376,3 +376,96 @@ test("larger file rename needs a fresh DLNA selection despite unchanged bytes", 
     "matches",
   );
 });
+
+test("larger mount move binds both reviewed directories and never accepts a changed file", async (t) => {
+  const { ownedFoldersMoveFile, setExpectedSession } = await import(
+    "../src/api.ts"
+  );
+  const stamp = "1".repeat(64);
+  setExpectedSession(stamp);
+  const previous = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = previous;
+    setExpectedSession("");
+  });
+  const origin = ownedFolderView(
+    { ...view, mountedMedia: "mounted-media-v1" },
+    folder,
+  );
+  const target = "d-" + "b".repeat(32);
+  const to = ownedFolderView(
+    {
+      ...view,
+      current: { id: target, parent: "root", name: "destination", revision: 3 },
+      items: [],
+      mountedMedia: "mounted-media-v1",
+    },
+    target,
+  );
+  const payload = {
+    from: folder,
+    to: target,
+    fromRevision: view.current.revision,
+    toRevision: to.current.revision,
+    version: view.version,
+    generation: view.generation,
+    fileId: file.id,
+    fileRevision: file.revision,
+  };
+  const signal = new AbortController().signal;
+  let sends = 0,
+    corrupt = false;
+  globalThis.fetch = async (path, init) => {
+    sends++;
+    assert.equal(path, "/api/files/folders/move-file");
+    assert.deepEqual(JSON.parse(init?.body as string), payload);
+    const result = {
+      ...file,
+      revision: file.revision + 1,
+      sha256: corrupt ? "2".repeat(64) : file.sha256,
+    };
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  for (const rejected of [
+    () => ownedFoldersMoveFile(payload, file, stamp, signal),
+    () =>
+      ownedFoldersMoveFile(payload, file, stamp, signal, {
+        from: origin,
+        to: { ...to, mountedMedia: undefined },
+      }),
+    () =>
+      ownedFoldersMoveFile(payload, file, stamp, signal, {
+        from: origin,
+        to: { ...to, generation: to.generation + 1 },
+      }),
+    () =>
+      ownedFoldersMoveFile({ ...payload, to: "root" }, file, stamp, signal, {
+        from: origin,
+        to,
+      }),
+    () =>
+      ownedFoldersMoveFile(
+        payload,
+        { ...file, sha256: "1".repeat(64) },
+        stamp,
+        signal,
+        { from: origin, to },
+      ),
+  ])
+    await assert.rejects(rejected);
+  assert.equal(sends, 0);
+  assert.deepEqual(
+    await ownedFoldersMoveFile(payload, file, stamp, signal, {
+      from: origin,
+      to,
+    }),
+    { ...file, revision: file.revision + 1 },
+  );
+  corrupt = true;
+  await assert.rejects(() =>
+    ownedFoldersMoveFile(payload, file, stamp, signal, { from: origin, to }),
+  );
+  assert.equal(sends, 2);
+});

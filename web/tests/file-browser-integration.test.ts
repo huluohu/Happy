@@ -1737,6 +1737,112 @@ test("mounted Files independently moves one file after review, with verified des
   );
 });
 
+test("mounted Files rejects stale large move and verifies same-profile destination readback", async (t) => {
+  const from = "d-" + "1".repeat(32);
+  const to = "d-" + "2".repeat(32);
+  const file = {
+    id: "f-" + "a".repeat(32),
+    name: "录音.wav",
+    bytes: 16_777_220,
+    sha256: "b".repeat(64),
+    revision: 1,
+    trashed: false,
+  };
+  const moved = { ...file, revision: 2 };
+  let writes = 0;
+  const h = setup(
+    t,
+    (path, body, init) => {
+      const state = {
+        version: 4 + writes,
+        generation: 5 + writes,
+        children: [],
+      };
+      const parent = {
+        id: from,
+        name: "Source",
+        parent: "root",
+        revision: 2 + writes,
+      };
+      const target = {
+        id: to,
+        name: "Destination",
+        parent: "root",
+        revision: 1 + writes,
+      };
+      if (path === "/api/files/folders?parent=root")
+        return {
+          ...state,
+          current: { id: "root", name: "root", parent: "", revision: 3 },
+          children: [parent, target],
+        };
+      if (path === "/api/files/folders?parent=" + from)
+        return {
+          ...state,
+          current: parent,
+          mountedMedia: "mounted-media-v1",
+          ...(!writes ? { items: [file] } : {}),
+        };
+      if (path === "/api/files/folders?parent=" + to)
+        return {
+          ...state,
+          current: target,
+          mountedMedia: "mounted-media-v1",
+          ...(writes ? { items: [moved] } : {}),
+        };
+      if (path === "/api/files/folders/move-file") {
+        assert.equal(init.method, "POST");
+        assert.deepEqual(body, {
+          from,
+          to,
+          fileId: file.id,
+          fileRevision: 1,
+          fromRevision: 2,
+          toRevision: 1,
+          version: 4,
+          generation: 5,
+        });
+        writes++;
+        return moved;
+      }
+    },
+    ["./OwnedFoldersPane.vue"],
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  await click(h.id("owned-folders-toggle"));
+  await click(h.button("Source"));
+  await click(h.id("owned-folder-move-file-" + file.id));
+  await click(h.button("上一级"));
+  assert.equal(h.id("owned-folder-review").props.disabled, true);
+  await click(h.button("Destination"));
+  await click(h.id("owned-folder-review"));
+  assert.equal(writes, 0);
+  const realNow = Date.now;
+  const start = realNow();
+  try {
+    Date.now = () => start + 76_000;
+    await click(h.id("owned-folder-confirm"));
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(writes, 0);
+  await click(h.button("上一级"));
+  await click(h.button("Source"));
+  await click(h.id("owned-folder-move-file-" + file.id));
+  await click(h.button("上一级"));
+  await click(h.button("Destination"));
+  await click(h.id("owned-folder-review"));
+  await click(h.id("owned-folder-confirm"));
+  assert.equal(writes, 1);
+  assert.ok(h.id("owned-folder-download-" + file.id));
+  await click(h.button("上一级"));
+  await click(h.button("Source"));
+  assert.ok(
+    !h.nodes().some((n) => n.props.id === "owned-folder-download-" + file.id),
+  );
+});
+
 test("mounted Files renames only after explicit submit and confirms the renamed file readback", async (t) => {
   const parent = "d-" + "1".repeat(32);
   const item = {
@@ -2164,6 +2270,6 @@ test("mounted Files reviews one larger same-folder rename without sending stale 
   );
   assert.equal(
     h.nodes().some((n) => n.props.id === "owned-folder-move-file-" + item.id),
-    false,
+    true,
   );
 });

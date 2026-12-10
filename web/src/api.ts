@@ -746,10 +746,29 @@ export async function ownedFoldersMoveFile(
   current: FileItem,
   session: string,
   signal: AbortSignal,
+  mounted?: { from: FolderView; to: FolderView },
 ) {
   if (!/^[a-f0-9]{64}$/.test(session)) throw new APIError("files_invalid");
   const payload = ownedFolderMoveFilePayload(input);
-  const original = ownedFolderItem(current);
+  const larger = current.bytes > MAX_FOLDER_UPLOAD_BYTES;
+  const original = larger
+    ? ownedMountedMediaSelection(mounted?.from, payload.from, current)
+    : ownedFolderItem(current);
+  if (
+    larger &&
+    (!mounted ||
+      mounted.to.current.id === "root" ||
+      mounted.to.mountedMedia !== "mounted-media-v1" ||
+      mounted.to.current.id !== payload.to ||
+      mounted.from.current.revision !== payload.fromRevision ||
+      mounted.to.current.revision !== payload.toRevision ||
+      mounted.from.version !== payload.version ||
+      mounted.to.version !== payload.version ||
+      mounted.from.generation !== payload.generation ||
+      mounted.to.generation !== payload.generation ||
+      mounted.to.items.some((entry) => entry.name === original.name))
+  )
+    throw new APIError("files_invalid");
   if (
     payload.fileId !== original.id ||
     payload.fileRevision !== original.revision
@@ -766,7 +785,7 @@ export async function ownedFoldersMoveFile(
       moveBody: JSON.stringify(payload),
     },
   );
-  const moved = ownedFolderItem(raw);
+  const moved = larger ? ownedMountedMediaItem(raw) : ownedFolderItem(raw);
   if (
     moved.id !== original.id ||
     moved.revision !== original.revision + 1 ||

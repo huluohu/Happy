@@ -51,6 +51,7 @@ const props = defineProps<{
     current: FileItem,
     scope: string,
     signal: AbortSignal,
+    mounted?: { from: FolderView; to: FolderView },
   ) => Promise<FileItem>;
   renameFolder: (
     input: FolderRename,
@@ -256,6 +257,15 @@ type MoveChoice =
   | { kind: "file"; row: FileItem };
 const picked = ref<(MoveChoice & { from: FolderView }) | null>(null);
 const reviewing = ref(false);
+const mountedMoveExpired = ref(false);
+const mountedMoveReview = shallowRef<{
+  destination: FolderView;
+  wall: number;
+  monotonic: number;
+} | null>(null);
+function largerMove(choice: MoveChoice | null) {
+  return choice?.kind === "file" && choice.row.bytes > MAX_FOLDER_UPLOAD_BYTES;
+}
 const moveSubject = ref<HTMLElement>();
 const destinationSummary = ref<HTMLElement>();
 const reviewButton = ref<HTMLButtonElement>();
@@ -266,13 +276,23 @@ const canReview = computed(
     view.value.current.id !== picked.value.from.current.id &&
     view.value.current.id !== picked.value.row.id &&
     view.value.version === picked.value.from.version &&
-    view.value.generation === picked.value.from.generation,
+    view.value.generation === picked.value.from.generation &&
+    (!largerMove(picked.value) ||
+      (view.value.current.id !== "root" &&
+        view.value.mountedMedia === "mounted-media-v1" &&
+        picked.value.from.current.id !== "root" &&
+        picked.value.from.mountedMedia === "mounted-media-v1" &&
+        !view.value.items.some(
+          (entry) => entry.name === picked.value?.row.name,
+        ))),
 );
 const title = (folder: Folder) =>
   folder.id === "root" ? copy.value.root : folder.name;
 function clearMove() {
   picked.value = null;
   reviewing.value = false;
+  mountedMoveReview.value = null;
+  mountedMoveExpired.value = false;
 }
 async function pickMove(choice: MoveChoice) {
   if (
@@ -284,6 +304,15 @@ async function pickMove(choice: MoveChoice) {
     renameItem.value
   )
     return;
+  if (
+    largerMove(choice) &&
+    (view.value.current.id === "root" ||
+      view.value.mountedMedia !== "mounted-media-v1" ||
+      choice.kind !== "file" ||
+      !view.value.items.includes(choice.row))
+  )
+    return;
+  mountedMoveExpired.value = false;
   clearPayloadUI();
   picked.value = { ...choice, from: view.value };
   await nextTick();
@@ -293,11 +322,19 @@ async function pickMove(choice: MoveChoice) {
 async function reviewMove() {
   if (!canReview.value || working.value || needsRead.value || !props.canCreate)
     return;
+  if (largerMove(picked.value) && view.value) {
+    mountedMoveReview.value = {
+      destination: view.value,
+      wall: Date.now() + mountedRenameLifetime,
+      monotonic: performance.now() + mountedRenameLifetime,
+    };
+  }
   reviewing.value = true;
   await nextTick();
   if (reviewing.value) destinationSummary.value?.focus({ preventScroll: true });
 }
 async function cancelReview() {
+  mountedMoveReview.value = null;
   reviewing.value = false;
   await nextTick();
   reviewButton.value?.focus({ preventScroll: true });
@@ -362,6 +399,7 @@ async function load(
   const scope = props.scope;
   if (!scope || !opened.value || working.value) return;
   reviewing.value = false;
+  mountedMoveReview.value = null;
   trashItem.value = null;
   clearRename();
   clearPayloadUI();
@@ -518,6 +556,20 @@ async function confirmMove() {
     !props.canCreate
   )
     return;
+  const large = largerMove(choice);
+  const approval = mountedMoveReview.value;
+  if (
+    large &&
+    (!approval ||
+      approval.destination !== destination ||
+      Date.now() >= approval.wall ||
+      performance.now() >= approval.monotonic)
+  ) {
+    clearMove();
+    mountedMoveExpired.value = true;
+    return;
+  }
+  mountedMoveReview.value = null;
   const run = new AbortController();
   flight = run;
   working.value = "write";
@@ -543,6 +595,7 @@ async function confirmMove() {
         choice.row,
         scope,
         run.signal,
+        large ? { from: choice.from, to: destination } : undefined,
       );
     } else {
       await props.move(
@@ -901,6 +954,7 @@ async function prepareDownload(item: FileItem) {
     </button>
     <div v-if="opened" id="owned-folders-content" class="owned-folder-content">
       <p v-if="status" role="status" aria-live="polite">{{ copy[status] }}</p>
+      <p v-if="mountedMoveExpired" role="status">{{ mediaCopy.expired }}</p>
       <button type="button" :disabled="!!working" @click="load(target)">
         {{ copy.refresh }}
       </button>
@@ -918,6 +972,9 @@ async function prepareDownload(item: FileItem) {
           <bdi>{{ title(picked.from.current) }}</bdi>
         </p>
         <p v-if="!reviewing">{{ copy.choose }}</p>
+        <p v-if="reviewing && picked.kind === 'file' && largerMove(picked)">
+          SHA-256: <code>{{ picked.row.sha256 }}</code>
+        </p>
         <template v-if="reviewing && view">
           <p ref="destinationSummary" tabindex="-1">
             <strong>{{ copy.to }}:</strong> <bdi>{{ title(view.current) }}</bdi>
@@ -1037,7 +1094,12 @@ async function prepareDownload(item: FileItem) {
               {{ copy.download }}
             </button>
             <button
-              v-if="!picked && file.bytes <= MAX_FOLDER_UPLOAD_BYTES"
+              v-if="
+                !picked &&
+                (file.bytes <= MAX_FOLDER_UPLOAD_BYTES ||
+                  (view.mountedMedia === 'mounted-media-v1' &&
+                    view.current.id !== 'root'))
+              "
               :id="'owned-folder-move-file-' + file.id"
               type="button"
               :aria-label="copy.moveFile + ': ' + file.name"
