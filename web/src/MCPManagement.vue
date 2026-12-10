@@ -524,7 +524,8 @@ async function execute() {
       !valid(s) ||
       props.blocked ||
       props.state.writeBlocked ||
-      (grant && target.revokeGrant !== grant)
+      target.review !== plan ||
+      target.revokeGrant !== grant
     )
       throw Error("authentication_superseded");
     target.dispatch(key, process);
@@ -532,10 +533,10 @@ async function execute() {
     publish();
   };
   try {
-    if (grant) {
-      // The confirmation authorizes one inventory generation and exact
-      // record. Prove it is still the currently listed active grant before
-      // the first possible mutation; never use this read as a receipt.
+    {
+      // Confirmation belongs to one process and configuration. A revoke
+      // also belongs to one immutable active grant. Recheck before dispatch;
+      // inventory is never proof that a mutation succeeded.
       let fresh: ReturnType<typeof decodeMCPList>;
       try {
         fresh = decodeMCPList(await invoke("list", undefined, s));
@@ -546,15 +547,21 @@ async function execute() {
         }
         throw e;
       }
-      if (!valid(s) || target.revokeGrant !== grant) return;
+      if (!valid(s) || target.review !== plan || target.revokeGrant !== grant)
+        return;
       applyList(fresh);
-      const reviewed = fresh.items.find((item) => item.id === grant.id);
+      const reviewed = grant
+        ? fresh.items.find((item) => item.id === grant.id)
+        : null;
       if (
         !fresh.available ||
         fresh.processId !== process ||
         fresh.configVersion !== s.c.configVersion ||
-        reviewed?.status !== "active" ||
-        JSON.stringify(reviewed) !== JSON.stringify(grant)
+        (plan &&
+          mcpNanoseconds(fresh.observedAt) >= mcpNanoseconds(plan.expires)) ||
+        (grant &&
+          (reviewed?.status !== "active" ||
+            JSON.stringify(reviewed) !== JSON.stringify(grant)))
       ) {
         target.invalidate();
         throw Error("mcp_inventory_changed");

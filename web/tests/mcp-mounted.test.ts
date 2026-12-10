@@ -81,7 +81,12 @@ function setup(opts: any = {}) {
     if (!current() || JSON.stringify(current()) !== JSON.stringify(ctx))
       throw Error("authentication_superseded");
     dispatch?.();
-    if (action === "list" && opts.listFailure) throw Error("unavailable");
+    if (
+      action === "list" &&
+      (opts.listFailure ||
+        (opts.failAfterExecute && calls.some((c) => c.action === "execute")))
+    )
+      throw Error("unavailable");
     if (action === "list")
       return {
         processId,
@@ -90,7 +95,7 @@ function setup(opts: any = {}) {
         ...(opts.available === false
           ? { reason: "mcp_native_local_required" }
           : {}),
-        configVersion: 4,
+        configVersion: opts.inventoryVersion ?? 4,
         items,
       };
     if (action === "preview") {
@@ -224,7 +229,7 @@ test("lost response never replays: original receipt confirms but cannot reissue 
   assert.ok(text(x).includes(mcpMessages.en.noCredential));
   assert.deepEqual(
     x.calls.map((c) => c.action),
-    ["list", "preview", "execute", "receipt", "list"],
+    ["list", "preview", "list", "execute", "receipt", "list"],
   );
   assert.ok(!text(x).includes(x.credential.token));
   x.mounted.app.unmount();
@@ -656,7 +661,7 @@ test("confirmed native mint and revoke refresh grant metadata without recovering
   await review(x);
   const actions = () => x.calls.map((c) => c.action);
   await execute(x);
-  assert.deepEqual(actions(), ["list", "preview", "execute", "list"]);
+  assert.deepEqual(actions(), ["list", "preview", "list", "execute", "list"]);
   assert.ok(text(x).includes(x.credential.token));
   const revoke = () => x.host.id("mcp-revoke-" + grant);
   assert.equal(revoke().props.disabled, false);
@@ -670,6 +675,7 @@ test("confirmed native mint and revoke refresh grant metadata without recovering
   assert.deepEqual(actions(), [
     "list",
     "preview",
+    "list",
     "execute",
     "list",
     "list",
@@ -682,11 +688,10 @@ test("confirmed native mint and revoke refresh grant metadata without recovering
 });
 
 test("failed metadata refresh does not turn a confirmed grant into an unknown operation", async (t) => {
-  const options = { listFailure: false };
+  const options = { failAfterExecute: true };
   const x = setup(options);
   t.after(() => x.mounted.app.unmount());
   await review(x);
-  options.listFailure = true;
   await execute(x);
   assert.ok(text(x).includes(mcpMessages.en.inventoryFailed));
   assert.ok(!text(x).includes(mcpMessages.en.failed));
@@ -695,14 +700,14 @@ test("failed metadata refresh does not turn a confirmed grant into an unknown op
   assert.equal(x.recoveries.at(-1), null);
   await click(x.host.id("mcp-clear"));
   assert.ok(!text(x).includes(x.credential.token));
-  options.listFailure = false;
+  options.failAfterExecute = false;
   await click(x.host.id("mcp-refresh"));
   assert.ok(!text(x).includes(mcpMessages.en.inventoryFailed));
   assert.ok(!text(x).includes(x.credential.token));
   assert.equal(x.host.id("mcp-revoke-" + grant).props.disabled, false);
   assert.deepEqual(
     x.calls.map((c) => c.action),
-    ["list", "preview", "execute", "list", "list"],
+    ["list", "preview", "list", "execute", "list", "list"],
   );
 });
 
@@ -975,9 +980,55 @@ test("read-only inventory clears a delivered connector credential only when exac
       );
       assert.deepEqual(
         x.calls.map((c) => c.action),
-        ["list", "preview", "execute", "list", "list"],
+        ["list", "preview", "list", "execute", "list", "list"],
       );
       assert.equal(x.recoveries.at(-1), null);
     });
   }
+});
+
+test("confirmed native mint rejects an old process, config, or unreadable inventory before dispatch", async (t) => {
+  for (const drift of ["process", "config", "unreadable"] as const) {
+    await t.test(drift, async (t) => {
+      const opts = { inventoryVersion: 4, listFailure: false };
+      const x = setup(opts);
+      t.after(() => x.mounted.app.unmount());
+      await review(x);
+      if (drift === "process") x.setPID("9".repeat(48));
+      if (drift === "config") opts.inventoryVersion = 5;
+      if (drift === "unreadable") opts.listFailure = true;
+      const before = x.calls.length;
+      await execute(x);
+      assert.deepEqual(
+        x.calls.slice(before).map((c) => c.action),
+        ["list"],
+      );
+      assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-review"));
+      assert.ok(!text(x).includes(x.credential.token));
+      assert.equal(
+        x.recoveries.some((r) => r?.pending),
+        false,
+      );
+    });
+  }
+});
+
+test("a briefly locked queued native mint cannot dispatch the retired review", async (t) => {
+  const x = setup({ queue: true });
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  const attempt = execute(x);
+  await flush();
+  x.mounted.props.blocked = true;
+  await flush();
+  x.mounted.props.blocked = false;
+  await flush();
+  x.resolve();
+  await attempt;
+  await flush();
+  assert.equal(
+    x.recoveries.some((r) => r?.pending),
+    false,
+  );
+  assert.ok(!text(x).includes(x.credential.token));
 });
