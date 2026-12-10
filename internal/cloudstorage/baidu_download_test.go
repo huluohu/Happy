@@ -46,8 +46,10 @@ func TestBaiduDownloadAllowsOnlyScopedMetadataAndCredentialedFirstHop(t *testing
 	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		metaN := metadataCalls.Add(1)
 		q := r.URL.Query()
+		linkRequested := metaN == 1 && q.Get("dlink") == "1"
+		proofRequested := metaN == 2 && !q.Has("dlink")
 		if r.URL.Path != "/rest/2.0/xpan/multimedia" || q.Get("method") != "filemetas" || q.Get("fsids") != "[42]" ||
-			q.Get("access_token") != token || q.Get("dlink") != "1" {
+			q.Get("access_token") != token || (!linkRequested && !proofRequested) {
 			t.Error("incorrect metadata request")
 		}
 		path := "/approved/item.txt"
@@ -60,6 +62,21 @@ func TestBaiduDownloadAllowsOnlyScopedMetadataAndCredentialedFirstHop(t *testing
 		}
 		if mode.Load() == 6 {
 			dlink += "&access_token=foreign"
+		}
+		if metaN == 2 {
+			switch mode.Load() {
+			case 7:
+				fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":42,"path":%q,"isdir":0,"filename":"item.txt","size":%d}]}`, path, len(blob))
+				return
+			case 8:
+				fmt.Fprint(w, `{"errno":-6}`)
+				return
+			}
+			fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":42,"path":%q,"isdir":0,"filename":"item.txt","size":%d,"md5":"%x"}]}`, path, len(blob), md5.Sum([]byte(blob)))
+			return
+		}
+		if mode.Load() == 9 {
+			dlink = ""
 		}
 		fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":42,"path":%q,"isdir":0,"filename":"item.txt","size":%d,"md5":"%x","dlink":%q}]}`, path, len(blob), md5.Sum([]byte(blob)), dlink)
 	}))
@@ -83,7 +100,7 @@ func TestBaiduDownloadAllowsOnlyScopedMetadataAndCredentialedFirstHop(t *testing
 		got.Entry.ID != "42" || metadataCalls.Load() != 2 || contentCalls.Load() != 1 {
 		t.Fatalf("scoped byte download not verified: %v", err)
 	}
-	for _, check := range []struct{ mode, calls int32 }{{1, 0}, {2, 1}, {3, 1}, {4, 0}, {5, 1}, {6, 0}} {
+	for _, check := range []struct{ mode, calls int32 }{{1, 0}, {2, 1}, {3, 1}, {4, 0}, {5, 1}, {6, 0}, {7, 1}, {8, 1}, {9, 0}} {
 		mode.Store(check.mode)
 		metadataCalls.Store(0)
 		contentCalls.Store(0)

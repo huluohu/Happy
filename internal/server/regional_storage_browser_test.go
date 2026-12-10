@@ -296,6 +296,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	var baiduSelectedDownloadBodies atomic.Int32
 	var baiduSelectionDisappears atomic.Bool
 	var baiduSelectionDisappearingBodies atomic.Int32
+	var baiduMetadataOnly atomic.Bool
+	var baiduMetadataOnlyHits, baiduMetadataOnlyBodies atomic.Int32
 	var baiduBatchMoveAfterBody atomic.Bool
 	var baiduBatchMovedBodies atomic.Int32
 	const changedDownloadName, changedDownloadData = "provider-renamed.txt", "changed bytes after the reviewed directory listing"
@@ -892,6 +894,11 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					io.WriteString(w, `{"errno":-6}`)
 					return
 				}
+				if baiduMetadataOnly.Load() && !q.Has("dlink") {
+					baiduMetadataOnlyHits.Add(1)
+					fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":42,"path":"/approved/baidu.txt","filename":"baidu.txt","isdir":0,"size":%d,"md5":"%x"}]}`, len(bBytes), md5.Sum([]byte(bBytes)))
+					return
+				}
 				if baiduSelectedDownloadChanged.Load() {
 					fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":42,"path":%q,"filename":%q,"isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/owned"}]}`, "/approved/"+changedDownloadName, changedDownloadName, len(changedDownloadData), md5.Sum([]byte(changedDownloadData)))
 					return
@@ -1227,6 +1234,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				if baiduBatchMoveAfterBody.Load() {
 					baiduBatchMovedBodies.Add(1)
+				}
+				if baiduMetadataOnly.Load() {
+					baiduMetadataOnlyBodies.Add(1)
 				}
 				io.WriteString(w, bBytes)
 			}
@@ -1811,11 +1821,22 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			click("浏览目录")
 			t.Log("Baidu real download: stale row refused before body, refreshed row saved under exact name with exact bytes")
 		}
+		metadataOnly := p.name == "baidu" && os.Getenv("HAPPY_TEST_BAIDU_METADATA_ONLY") == "1"
+		if metadataOnly {
+			baiduMetadataOnly.Store(true)
+		}
 		click("下载")
 		wait(p.file+" written by Chromium", func() bool {
 			data, err := os.ReadFile(filepath.Join(download, p.file))
 			return err == nil && string(data) == p.data
 		})
+		if metadataOnly {
+			baiduMetadataOnly.Store(false)
+			if baiduMetadataOnlyHits.Load() != 1 || baiduMetadataOnlyBodies.Load() != 1 {
+				t.Fatal("expected one body and one authenticated Baidu metadata-only proof")
+			}
+			t.Log("Baidu exact browser download: one authorized body, one post-download identity/digest proof without a new download link")
+		}
 		if baiduSchedule && p.name == "baidu" {
 			initial := js(ownedStageFilesJS("百度定时导入验收", [][]string{{"baidu.txt", "synthetic existing namesake"}}))
 			if id, ok := initial.(string); ok && strings.HasPrefix(id, "d-") {

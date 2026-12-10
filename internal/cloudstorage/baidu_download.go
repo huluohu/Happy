@@ -18,14 +18,19 @@ type baiduFileSnapshot struct {
 	size                  int64
 }
 
-func (c *BaiduApprovedCatalog) fileMetadata(ctx context.Context, id string) (baiduFileSnapshot, error) {
+func (c *BaiduApprovedCatalog) fileMetadata(ctx context.Context, id string, needLink bool) (baiduFileSnapshot, error) {
 	rawID, err := strconv.ParseInt(id, 10, 64)
 	if ctx == nil || ctx.Err() != nil || err != nil || rawID < 1 || strconv.FormatInt(rawID, 10) != id {
 		return baiduFileSnapshot{}, ErrInvalid
 	}
 	q := url.Values{
-		"method": {"filemetas"}, "dlink": {"1"}, "fsids": {"[" + id + "]"},
+		"method": {"filemetas"}, "fsids": {"[" + id + "]"},
 		"access_token": {c.token},
+	}
+	// Baidu's filemetas contract makes dlink optional. Request it only
+	// for the initial download, not the authenticated metadata proof.
+	if needLink {
+		q.Set("dlink", "1")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/rest/2.0/xpan/multimedia?"+q.Encode(), nil)
 	if err != nil {
@@ -65,7 +70,7 @@ func (c *BaiduApprovedCatalog) fileMetadata(ctx context.Context, id string) (bai
 		return baiduFileSnapshot{}, ErrScope
 	}
 	m, err := hex.DecodeString(v.MD5)
-	if err != nil || len(m) != md5.Size || v.Size == nil || *v.Size < 0 || len(v.Link) == 0 || len(v.Link) > 8192 {
+	if err != nil || len(m) != md5.Size || v.Size == nil || *v.Size < 0 || needLink && (len(v.Link) == 0 || len(v.Link) > 8192) {
 		return baiduFileSnapshot{}, ErrProvider
 	}
 	return baiduFileSnapshot{path: v.Path, name: v.Name, md5: strings.ToLower(v.MD5), link: v.Link, size: *v.Size}, nil
@@ -98,7 +103,7 @@ func baiduDownloadURL(link, admittedOrigin, token string) (*url.URL, error) {
 }
 
 func (c *BaiduApprovedCatalog) Download(ctx context.Context, id string) (Download, error) {
-	before, err := c.fileMetadata(ctx, id)
+	before, err := c.fileMetadata(ctx, id, true)
 	if err != nil {
 		return Download{}, err
 	}
@@ -136,7 +141,7 @@ func (c *BaiduApprovedCatalog) Download(ctx context.Context, id string) (Downloa
 	if hex.EncodeToString(md[:]) != before.md5 {
 		return Download{}, ErrIncomplete
 	}
-	after, err := c.fileMetadata(ctx, id)
+	after, err := c.fileMetadata(ctx, id, false)
 	if err != nil {
 		clear(data)
 		return Download{}, err
