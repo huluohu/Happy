@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"happy.local/happy/internal/acmeissuer"
 )
 
 const nativeRenewalOutcomeDenied = "acme_native_renewal_outcome_unavailable"
@@ -17,6 +19,7 @@ type NativeACMERenewalOutcome struct {
 	State                 string                           `json:"state"`
 	OrderKnown            bool                             `json:"orderKnown"`
 	AutomaticRetryAllowed bool                             `json:"automaticRetryAllowed"`
+	LeafSHA256            string                           `json:"leafSHA256,omitempty"`
 	Windows               []NativeACMERenewalWindowOutcome `json:"windows,omitempty"`
 }
 
@@ -24,6 +27,7 @@ type NativeACMERenewalWindowOutcome struct {
 	Window     int    `json:"window"`
 	State      string `json:"state"`
 	OrderKnown bool   `json:"orderKnown"`
+	LeafSHA256 string `json:"leafSHA256,omitempty"`
 }
 
 // InspectNativeACMERenewalOutcome reads the two sealed stores and pinned
@@ -61,13 +65,13 @@ func InspectNativeACMERenewalOutcome(ctx context.Context, path string) (NativeAC
 		if e != nil {
 			return denied()
 		}
-		one, e := rollingWindowOutcome(ctx, st.first, 1)
+		one, e := rollingWindowOutcome(ctx, st.first, 1, st.firstProof, p.Approval.PreviousFingerprint)
 		if e != nil {
 			return denied()
 		}
 		two := NativeACMERenewalWindowOutcome{Window: 2, State: "waiting-for-predecessor"}
 		if st.second != nil {
-			two, e = rollingWindowOutcome(ctx, st.second, 2)
+			two, e = rollingWindowOutcome(ctx, st.second, 2, st.secondProof, st.secondApproval.PreviousFingerprint)
 			if e != nil {
 				return denied()
 			}
@@ -79,7 +83,10 @@ func InspectNativeACMERenewalOutcome(ctx context.Context, path string) (NativeAC
 		if a.authority.Check(ctx, p.Intent) != nil {
 			return denied()
 		}
-		return NativeACMERenewalOutcome{State: last.State, OrderKnown: last.OrderKnown, Windows: []NativeACMERenewalWindowOutcome{one, two}}, nil
+		return NativeACMERenewalOutcome{
+			State: last.State, OrderKnown: last.OrderKnown, LeafSHA256: last.LeafSHA256,
+			Windows: []NativeACMERenewalWindowOutcome{one, two},
+		}, nil
 	}
 	p, ok := decodeNativeResumedACMERecovery(raw, time.Now())
 	if !ok {
@@ -123,10 +130,15 @@ func InspectNativeACMERenewalOutcome(ctx context.Context, path string) (NativeAC
 		case "failed":
 			out.State = "stopped-before-order"
 		case "issued":
-			if _, err := restoreNativeResumedACMEProof(ctx, prior, next, p.Intent.Names[0], p.Approval, auth); err != nil {
+			proof, err := restoreNativeResumedACMEProof(ctx, prior, next, p.Intent.Names[0], p.Approval, auth)
+			if err != nil {
 				return denied()
 			}
-			out.State = "issued"
+			result, ok := proof.ReplacementFor(p.Approval.PreviousFingerprint)
+			if !ok {
+				return denied()
+			}
+			out.State, out.LeafSHA256 = "issued", result.Fingerprint
 		case "intent", "order-observed", "finalize-intent", "unknown":
 			out.State = "order-outcome-unknown"
 		default:
@@ -139,7 +151,7 @@ func InspectNativeACMERenewalOutcome(ctx context.Context, path string) (NativeAC
 	return out, nil
 }
 
-func rollingWindowOutcome(ctx context.Context, j *acmeRestartRenewalJournal, window int) (NativeACMERenewalWindowOutcome, error) {
+func rollingWindowOutcome(ctx context.Context, j *acmeRestartRenewalJournal, window int, proof acmeissuer.VerifiedRenewal, previous string) (NativeACMERenewalWindowOutcome, error) {
 	out := NativeACMERenewalWindowOutcome{Window: window, State: "not-started"}
 	rows, e := j.Load(ctx)
 	if e != nil {
@@ -157,7 +169,13 @@ func rollingWindowOutcome(ctx context.Context, j *acmeRestartRenewalJournal, win
 	case "failed":
 		out.State = "stopped-before-order"
 	case "issued":
-		out.State = "issued"
+		// A retired predecessor still has historical evidence; a digest here
+		// describes the sealed window, not eligibility for installation.
+		result, ok := proof.LinkFor(previous)
+		if !ok {
+			return out, fail(nativeRenewalOutcomeDenied)
+		}
+		out.State, out.LeafSHA256 = "issued", result.Fingerprint
 	case "intent", "order-observed", "finalize-intent", "unknown":
 		out.State = "order-outcome-unknown"
 	default:

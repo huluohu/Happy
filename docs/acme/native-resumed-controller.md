@@ -68,7 +68,7 @@ happy acme-renewal-outcome --policy /absolute/private/intent.json
 加密记录。不连接 CA、不使用签名权限、不更新在线证书，也不会允许自动重试。若记录正被
 续签进程占用，或清单与记录不匹配，命令会报无法读取，不会报告“还没下单”。
 
-- `issued`：有可信且完整的签发记录。仍需检查在线证书，不能把记录当成已经切换。
+- `issued`：有可信且完整的签发记录；`leafSHA256` 是签发叶证书的指纹。用独立信任的 CA 和新的 TLS 握手[核对在线证书](../management-tls-reload.md#核对在线叶证书)，不能把签发记录当成已经切换。其他状态不返回指纹。
 - `order-outcome-unknown`：已经登记尝试但不能确认最终结果。若 `orderKnown` 为
   `false`，本地连经过核验的订单地址也没有。不要重下单；先通过原 CA 的管理记录核对。
   有已绑定订单时，才能考虑下面单独授权的状态查询。
@@ -153,7 +153,7 @@ Docker Compose、NAS 或软路由上的发布。
 不会被重新装到线上。原有 v2 单次授权和只读恢复方式不变。退出进程后用
 `happy acme-renewal-outcome --policy /absolute/private/renewal.json` 可分别读取
 两个窗口的结果；这是只读核对，不会联系 CA。未通过上一轮的第二轮显示
-`waiting-for-predecessor`。日志或签发记录都不代替在线证书核对。
+`waiting-for-predecessor`。已签发的窗口各自返回叶指纹；顶层指纹仅对应当前汇总状态。第二轮结果不明时可看第一轮的指纹，切勿把它当成第二轮的新证书。历史指纹和日志都不代替在线核对。
 
 此入口只批准两个窗口，不是无限续签。外部 CA、反向代理证书、容器、NAS 和软路由不在
 本次验收范围。

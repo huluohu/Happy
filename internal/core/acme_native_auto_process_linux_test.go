@@ -484,12 +484,7 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 			t.Fatal("unknown second outcome changed the served B leaf")
 		}
 		stop()
-		raw, e := exec.CommandContext(ctx, binary, "acme-renewal-outcome", "--policy", policyPath).Output()
-		var outcome NativeACMERenewalOutcome
-		if e != nil || json.Unmarshal(raw, &outcome) != nil || len(outcome.Windows) != 2 ||
-			outcome.Windows[0].State != "issued" || outcome.Windows[1].State != "order-outcome-unknown" || outcome.AutomaticRetryAllowed {
-			t.Fatal("operator read-only status did not distinguish the issued first and unknown second orders", e)
-		}
+		verifyNativeRollingOutcome(t, ctx, binary, policyPath, renewed, "", "order-outcome-unknown")
 		stop = start()
 		defer stop()
 		wait("second ambiguous restart did not retain B", 4*time.Second, func() bool { return observe() == renewed })
@@ -522,6 +517,10 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 	// live TLS. The sealed historical proof may link C, not re-serve B.
 	stop()
 	time.Sleep(max(0, time.Until(chain[0].NotAfter)) + 250*time.Millisecond)
+	verifyNativeRollingOutcome(t, ctx, binary, policyPath, renewed, third, "issued")
+	if a, o, c := counts(); a != 1 || o != 3 || c != 3 {
+		t.Fatal("sealed leaf readback issued network effects", a, o, c)
+	}
 	stop = start()
 	defer stop()
 	wait("expired archived predecessor prevented correct C recovery", 5*time.Second, func() bool { return observe() == third })
@@ -529,6 +528,28 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 	a, o, c = counts()
 	if a != 1 || o != 3 || c != 3 {
 		t.Fatal("archive inspection replayed a CA order", a, o, c)
+	}
+}
+
+func verifyNativeRollingOutcome(t *testing.T, ctx context.Context, binary, policy, first, second, state string) {
+	t.Helper()
+	raw, err := exec.CommandContext(ctx, binary, "acme-renewal-outcome", "--policy", policy).Output()
+	type evidence struct {
+		Window     int    `json:"window"`
+		State      string `json:"state"`
+		OrderKnown bool   `json:"orderKnown"`
+		LeafSHA256 string `json:"leafSHA256,omitempty"`
+	}
+	var got struct {
+		evidence
+		AutomaticRetryAllowed bool       `json:"automaticRetryAllowed"`
+		Windows               []evidence `json:"windows"`
+	}
+	if err != nil || json.Unmarshal(raw, &got) != nil || len(got.Windows) != 2 ||
+		got.State != state || got.OrderKnown != (second != "") || got.LeafSHA256 != second || got.AutomaticRetryAllowed ||
+		got.Windows[0] != (evidence{1, "issued", true, first}) ||
+		got.Windows[1] != (evidence{2, state, second != "", second}) {
+		t.Fatalf("sealed leaf readback did not identify the exact issued windows: %q (%v)", raw, err)
 	}
 }
 

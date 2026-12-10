@@ -285,12 +285,12 @@ func runNativeResumedScheduleOwnedHTTP01AndTLS(t *testing.T, dropOrder bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		runNativeRenewalOutcomeCLI(t, ctx, binary, policy, "order-outcome-unknown", false)
+		runNativeRenewalOutcomeCLI(t, ctx, binary, policy, "order-outcome-unknown", false, "")
 		wrong := expected
 		wrong.Address = "127.0.0.1:1"
 		writeNativeScheduleWitnessPolicy(t, private, wrong, approval, v.binding, oldStore,
 			NativeACMERenewalStoreRef{Vault: path, Master: master, Installation: "owned-scheduled-witness"})
-		runNativeRenewalOutcomeCLI(t, ctx, binary, policy, "", false)
+		runNativeRenewalOutcomeCLI(t, ctx, binary, policy, "", false, "")
 		afterBytes, err := os.ReadFile(receipt)
 		if err != nil || !bytes.Equal(beforeBytes, afterBytes) || counts() != after {
 			t.Fatal("outcome inspection modified journal or contacted CA", err, counts())
@@ -338,7 +338,7 @@ func runNativeResumedScheduleOwnedHTTP01AndTLS(t *testing.T, dropOrder bool) {
 			NativeACMERenewalStoreRef{Vault: path, Master: master, Installation: "owned-scheduled-witness"})
 		reopened.Close()
 		v.Close()
-		runNativeRenewalOutcomeCLI(t, ctx, binary, policy, "issued", true)
+		runNativeRenewalOutcomeCLI(t, ctx, binary, policy, "issued", true, renewed)
 		busy, err := OpenACMEVault(path, master, v.binding)
 		if err != nil {
 			t.Fatal("hold real renewal vault lock:", err)
@@ -378,7 +378,7 @@ func writeNativeScheduleWitnessPolicy(t *testing.T, dir string, expected acmeiss
 	}
 	return policy
 }
-func runNativeRenewalOutcomeCLI(t *testing.T, parent context.Context, binary, policy, want string, known bool) {
+func runNativeRenewalOutcomeCLI(t *testing.T, parent context.Context, binary, policy, want string, known bool, fingerprint string) {
 	t.Helper()
 	ctx, stop := context.WithTimeout(parent, 6*time.Second)
 	defer stop()
@@ -396,7 +396,8 @@ func runNativeRenewalOutcomeCLI(t *testing.T, parent context.Context, binary, po
 		State                 string `json:"state"`
 		OrderKnown            bool   `json:"orderKnown"`
 		AutomaticRetryAllowed bool   `json:"automaticRetryAllowed"`
-	}{want, known, false}
+		LeafSHA256            string `json:"leafSHA256,omitempty"`
+	}{want, known, false, fingerprint}
 	raw, _ := json.Marshal(expected)
 	if err != nil || !bytes.Equal(bytes.TrimSpace(out), raw) {
 		t.Fatalf("native offline outcome: need %s, got %q (%v)", raw, out, err)
