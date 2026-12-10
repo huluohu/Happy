@@ -258,8 +258,18 @@ func (g *Gateway) ExecuteMCPGrant(p Principal, id, key, audience string) (MCPGra
 		return MCPGrantOutcome{}, fail("outcome_unknown")
 	}
 	g.state = next
-	store.grants[m.GrantID] = &mcpRecord{retainUntil: m.Expires.Add(15 * time.Minute), view: MCPGrantView{PlanID: id, ID: m.GrantID, Names: append([]string{}, m.Names...), Expires: m.Expires, ConfigVersion: m.ConfigVersion, Status: "active"}, principal: p, identityVersion: review.identityVersion, specs: specs, audience: audience, token: token}
-	store.receipts[rk] = mcpReceipt{receipt: receipt, until: g.now().Add(15 * time.Minute)}
+	issuedAt := g.now()
+	record := &mcpRecord{retainUntil: m.Expires.Add(15 * time.Minute), view: MCPGrantView{PlanID: id, ID: m.GrantID, Names: append([]string{}, m.Names...), Expires: m.Expires, ConfigVersion: m.ConfigVersion, Status: "active"}, principal: p, identityVersion: review.identityVersion, specs: specs, audience: audience}
+	store.grants[m.GrantID] = record
+	store.receipts[rk] = mcpReceipt{receipt: receipt, until: issuedAt.Add(15 * time.Minute)}
+	// The audit is durable even if storage outlasted the reviewed grant.
+	// Observe that boundary while holding the lock, before returning a
+	// bearer or registering its digest. Later clock rollback cannot revive it.
+	if !issuedAt.Before(m.Expires) {
+		record.view.Status = "expired"
+		return MCPGrantOutcome{Receipt: receipt}, nil
+	}
+	record.token = token
 	return MCPGrantOutcome{Receipt: receipt, Secret: &MCPGrantSecret{value: append([]byte{}, secret...)}}, nil
 }
 func (g *Gateway) CancelMCPGrant(p Principal, id string) error {

@@ -217,3 +217,76 @@ func TestMCPGrantRevokeDoesNotRewriteExpiredReview(t *testing.T) {
 		t.Fatal("same-key recovery did not return exact original receipt", again, err)
 	}
 }
+
+type mcpSaveObserveWriter struct {
+	base  stateWriter
+	after func()
+}
+
+func (w mcpSaveObserveWriter) Save(s diskState) error {
+	if err := w.base.Save(s); err != nil {
+		return err
+	}
+	w.after()
+	return nil
+}
+
+func TestMCPGrantRechecksExpiryAfterDurableAudit(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		offset     time.Duration
+		wantStatus string
+	}{
+		{"before-boundary", -time.Nanosecond, "active"},
+		{"at-boundary", 0, "expired"},
+		{"after-boundary", time.Nanosecond, "expired"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, p := mcpIssuedFixture(t)
+			const audience = "http://127.0.0.1:16666/api/mcp/read"
+			now := g.now().UTC()
+			initial := now
+			g.now = func() time.Time { return now }
+			plan, err := g.PreviewMCPGrant(p, MCPGrantRequest{
+				Version: g.state.Version, Names: []string{"alpha"}, TTLSeconds: 60,
+			}, audience)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.writer = mcpSaveObserveWriter{base: g.writer, after: func() {
+				now = plan.GrantExpires.Add(tc.offset)
+			}}
+			out, err := g.ExecuteMCPGrant(p, plan.ID, "mcp-delayed-audit", audience)
+			if err != nil || out.Receipt.Status != "succeeded" || out.Receipt.PlanID != plan.ID || !out.Receipt.Expires.Equal(plan.GrantExpires) {
+				t.Fatal("durable receipt was lost or reinterpreted", err)
+			}
+			last := g.state.Jobs[len(g.state.Jobs)-1]
+			if last.ID != out.Receipt.ID || last.MCPGrant == nil || last.MCPGrant.GrantID != out.Receipt.GrantID {
+				t.Fatal("confirmation did not match the committed audit")
+			}
+			// No inventory read at the high clock. The issuing operation is
+			// the only chance to observe expiry before time moves back.
+			now = initial
+			token := out.Secret.Take()
+			list, err := g.ListMCPGrants(p)
+			if err != nil || len(list.Items) != 1 || list.Items[0].Status != tc.wantStatus {
+				t.Errorf("post-save grant status did not survive clock rollback, want %s", tc.wantStatus)
+			}
+			if tc.wantStatus == "active" {
+				got, e := g.ReadMCPGrant(context.Background(), token, audience)
+				if e != nil || len(got.Services) != 1 || got.Services[0].Name != "alpha" {
+					t.Fatal("still-live owner-reviewed read failed", e)
+				}
+			} else if token != "" {
+				t.Error("returned bearer after its approved expiry")
+				if _, e := g.ReadMCPGrant(context.Background(), token, audience); e == nil {
+					t.Error("returned expired bearer became usable after clock rollback")
+				}
+			}
+			again, err := g.ExecuteMCPGrant(p, plan.ID, "mcp-delayed-audit", audience)
+			if err != nil || again.Secret.Take() != "" || again.Receipt != out.Receipt {
+				t.Fatal("exact receipt recovery changed the outcome or replayed a credential", err)
+			}
+		})
+	}
+}
