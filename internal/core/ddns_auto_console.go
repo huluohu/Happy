@@ -32,6 +32,7 @@ type ddnsCheckConsoleReview struct {
 	version, applied uint64
 	made, due        time.Time
 	reuse            string
+	credential       string
 }
 type ddnsCheckConsoleTimer struct {
 	checkName  string
@@ -76,7 +77,8 @@ func (g *Gateway) PrepareDDNSCheck(p Principal, service string) (DDNSCheckReview
 	if g.autoDNSConsoleTimer != nil {
 		return DDNSCheckReview{}, fail("auto_check_busy")
 	}
-	if _, _, e := g.cloudflareDNS.credentials.resolveCloudflareDNSCredential(context.Background(), target.CredentialRef, target.ZoneID); e != nil {
+	_, credential, e := g.cloudflareDNS.credentials.resolveCloudflareDNSCredential(context.Background(), target.CredentialRef, target.ZoneID)
+	if e != nil {
 		return DDNSCheckReview{}, fail("auto_check_unavailable")
 	}
 	now := g.now().UTC()
@@ -107,7 +109,7 @@ func (g *Gateway) PrepareDDNSCheck(p Principal, service string) (DDNSCheckReview
 		return DDNSCheckReview{}, fail("auto_check_unavailable")
 	}
 	out := DDNSCheckReview{ID: NewID(), Service: service, Name: target.RecordName, Type: target.RecordType, DueUTC: due.Format(autoDDNSUTCLayout)}
-	g.autoDNSConsoleReview = &ddnsCheckConsoleReview{out, p.authority, target, g.state.Version, g.state.AppliedVersion, now, due, reuse}
+	g.autoDNSConsoleReview = &ddnsCheckConsoleReview{public: out, authority: p.authority, target: target, version: g.state.Version, applied: g.state.AppliedVersion, made: now, due: due, reuse: reuse, credential: credential}
 	return out, nil
 }
 
@@ -130,6 +132,15 @@ func (g *Gateway) releaseStaleQueuedDDNSCheckLocked() {
 	work.timer.Stop() // The lease, not Stop's return value, fences the callback.
 }
 
+// This is a local custody lookup only; it never contacts a provider.
+func (g *Gateway) ddnsConsoleCredentialCurrentLocked(review *ddnsCheckConsoleReview) bool {
+	if g.cloudflareDNS == nil || review.credential == "" {
+		return false
+	}
+	_, incarnation, e := g.cloudflareDNS.credentials.resolveCloudflareDNSCredential(context.Background(), review.target.CredentialRef, review.target.ZoneID)
+	return e == nil && incarnation == review.credential
+}
+
 // EnableDDNSCheck admits a one-shot observation. No caller can vary the
 // provider credentials, target or due time from the immediately shown plan.
 func (g *Gateway) EnableDDNSCheck(p Principal, id, confirm string) (DDNSCheckStatus, error) {
@@ -150,7 +161,7 @@ func (g *Gateway) EnableDDNSCheck(p Principal, id, confirm string) (DDNSCheckSta
 	}
 	service := review.public.Service
 	target, ok := g.ddnsConsoleTargetLocked(service)
-	if !ok || target != review.target || g.cloudflareDNSUnresolvedLocked(target.ZoneID, target.RecordID) {
+	if !ok || target != review.target || g.cloudflareDNSUnresolvedLocked(target.ZoneID, target.RecordID) || !g.ddnsConsoleCredentialCurrentLocked(review) {
 		return no()
 	}
 	stamp := now.Format(autoDDNSUTCLayout)
@@ -230,7 +241,7 @@ func (g *Gateway) armDDNSConsoleCheckLocked(p Principal, review *ddnsCheckConsol
 	service := review.public.Service
 	after := g.now().UTC()
 	pv, e := g.previewAutoDDNSRearmLocked(p, q.ID, q.InstanceID, q.Revision, after, true)
-	if e != nil || after.Before(now) || !pv.firstFuture.Equal(review.due) {
+	if e != nil || after.Before(now) || !pv.firstFuture.Equal(review.due) || !g.ddnsConsoleCredentialCurrentLocked(review) {
 		return DDNSCheckStatus{}, fail("auto_check_unavailable")
 	}
 	l := autoDNSRearmPending{authority: p.authority, id: q.ID, instance: q.InstanceID, revision: q.Revision, preview: pv}
