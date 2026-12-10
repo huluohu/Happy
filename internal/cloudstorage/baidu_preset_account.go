@@ -4,11 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 )
+
+// ErrBaiduPairAccountChanged marks a verified live account mismatch, not unavailable identity.
+var ErrBaiduPairAccountChanged = errors.New("baidu_pair_account_changed")
 
 // WithWriteAccount is called before publishing a write schedule. The copy
 // keeps the account immutable and scoped to this particular job and lease.
@@ -71,8 +75,11 @@ func (s *BaiduScheduledSource) PresetAccount(ctx context.Context) (string, error
 	call, cancel := browserOperation(ctx, s.lease.ctx)
 	defer cancel()
 	key, err := c.baiduAccountBinding(call, s.c.baiduUpload.app)
-	if err != nil || !s.Active() || !s.c.baiduUploadReady() || (s.writeAccount != "" && key != s.writeAccount) {
+	if err != nil || !s.Active() || !s.c.baiduUploadReady() {
 		return "", ErrScope
+	}
+	if s.writeAccount != "" && key != s.writeAccount {
+		return "", errors.Join(ErrScope, ErrBaiduPairAccountChanged)
 	}
 	return key, nil
 }

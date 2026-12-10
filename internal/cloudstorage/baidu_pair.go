@@ -97,8 +97,10 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 	if err = check(call); err != nil {
 		return out, err
 	}
-	if scheduled && s.verifyWriteAccount(call) != nil {
-		return out, ErrScope
+	if scheduled {
+		if err := s.verifyWriteAccount(call); err != nil {
+			return out, err
+		}
 	}
 	reader, err := s.reader(call)
 	if err != nil {
@@ -127,8 +129,13 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 	}
 	// A saved pair is bound to the same account for the entire round, not
 	// merely before listing. Reject a changed account before either transfer.
-	if scheduled && (!baiduScheduledAllowed(call) || s.verifyWriteAccount(call) != nil) {
-		return out, ErrScope
+	if scheduled {
+		if !baiduScheduledAllowed(call) {
+			return out, ErrScope
+		}
+		if err := s.verifyWriteAccount(call); err != nil {
+			return out, err
+		}
 	}
 	if err = check(call); err != nil {
 		return out, err

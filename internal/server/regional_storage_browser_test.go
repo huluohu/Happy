@@ -2562,7 +2562,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				check("complete", 1, 0, 0)
 				before := baiduFillWrites.Load()
 				presetWrong.Store(true)
-				check("pair-stopped", 2, 0, 0)
+				check("pair-account-changed", 2, 0, 0)
 				presetWrong.Store(false)
 				if baiduFillWrites.Load() != before {
 					t.Fatal("relayed job made a write after account drift")
@@ -5709,6 +5709,29 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				wait("explicit restart of edited exact pair does not repeat completed bytes", func() bool {
 					return js(`(()=>{const r=document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`);return r?.dataset.state==="complete"&&+r.dataset.rounds>=1&&+r.dataset.imported===0&&+r.dataset.uploaded===0})()`) == true
 				})
+				if !baiduSyncRelay && os.Getenv("HAPPY_TEST_BAIDU_NATIVE_ACCOUNT_DRIFT") == "1" {
+					beforeDriftLocal, _ := json.Marshal(snapshotPairFolder("edited local folder before native account drift", editedID))
+					beforeDriftCalls, beforeDriftWrites := calls.Load(), baiduFillWrites.Load()
+					presetWrong.Store(true)
+					t.Cleanup(func() { presetWrong.Store(false) })
+					wait("native saved pair stops on verified wrong account", func() bool {
+						return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`),r=p?.querySelector("[data-schedule-receipt]");return !!r&&r.dataset.state==="pair-account-changed"&&p.querySelector("[data-schedule-stop]")?.hidden===true&&r.textContent.includes("网盘账号与保存配对时不同")&&r.textContent.includes("连接原账号")&&r.textContent.includes("手动启动")&&!p.querySelector("[data-baidu-scheduled-check]")})()`) == true
+					})
+					afterDriftLocal, _ := json.Marshal(snapshotPairFolder("edited local folder after native account drift", editedID))
+					if calls.Load() != beforeDriftCalls+1 || baiduFillWrites.Load() != beforeDriftWrites || string(afterDriftLocal) != string(beforeDriftLocal) {
+						t.Fatal("wrong account did more than one identity lookup, or changed files")
+					}
+					presetWrong.Store(false)
+					click("使用已保存配对")
+					click("启动定时双向补齐")
+					wait("explicit correct-account recovery is a first-round no-op", func() bool {
+						return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`),r=p?.querySelector("[data-schedule-receipt]");return r?.dataset.state==="complete"&&+r.dataset.rounds>=1&&+r.dataset.uploaded===0&&+r.dataset.imported===0&&p.querySelector("[data-schedule-stop]")?.hidden===false&&!r.textContent.includes("网盘账号与保存配对时不同")})()`) == true
+					})
+					if baiduFillWrites.Load() != beforeDriftWrites {
+						t.Fatal("explicit correct-account recovery replayed a write")
+					}
+					t.Log("native Baidu stopped on wrong account without transfer; explicit correct-account start was a no-op")
+				}
 				stopEdited()
 				newFolder := snapshotPairFolder("edited local folder read after second stop", editedID)
 				endedLocal, _ := json.Marshal(newFolder)

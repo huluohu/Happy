@@ -555,6 +555,10 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) 
 			set("stopped", false, nil, partial)
 			return
 		}
+		if j.provider == baiduPairSchedule && errors.Is(e, cloudstorage.ErrBaiduPairAccountChanged) {
+			set("pair-account-changed", false, nil, &result)
+			return
+		}
 		if e != nil && storagePaired(j.provider) {
 			// Combined partial results are shown as such; nothing is replayed
 			// or repeated after a failed/uncertain step without a new start.
