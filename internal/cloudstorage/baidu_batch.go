@@ -67,16 +67,23 @@ func (c *BrowserConnection) withReviewedRegionalBatch(ctx context.Context, sessi
 	if ctx.Err() != nil {
 		return ErrScope
 	}
-	cat, e := r.List(ctx)
-	if e != nil || cat.Coverage != AuthorizedSubset {
-		return ErrIncomplete
-	}
-	indexed := make(map[string]Entry, len(cat.Entries))
-	for _, f := range cat.Entries {
-		if _, exists := indexed[f.ID]; exists {
-			return ErrIncomplete
+	roster := func() (map[string]Entry, error) {
+		cat, e := r.List(ctx)
+		if e != nil || cat.Coverage != AuthorizedSubset {
+			return nil, ErrIncomplete
 		}
-		indexed[f.ID] = f
+		indexed := make(map[string]Entry, len(cat.Entries))
+		for _, f := range cat.Entries {
+			if _, exists := indexed[f.ID]; exists {
+				return nil, ErrIncomplete
+			}
+			indexed[f.ID] = f
+		}
+		return indexed, nil
+	}
+	indexed, e := roster()
+	if e != nil {
+		return e
 	}
 	files := make([]Download, len(selected))
 	defer func() {
@@ -84,6 +91,7 @@ func (c *BrowserConnection) withReviewedRegionalBatch(ctx context.Context, sessi
 			clear(f.Data)
 		}
 	}()
+	haveBody := false
 	for i, entry := range selected {
 		if ctx.Err() != nil {
 			return ErrScope
@@ -108,6 +116,22 @@ func (c *BrowserConnection) withReviewedRegionalBatch(ctx context.Context, sessi
 			continue
 		}
 		files[i] = data
+		haveBody = true
+	}
+	// A Baidu byte response is bound to an object ID, not to that object's
+	// current membership in the authorized folder. Recheck after reading
+	// all bodies and before calling the local writer.
+	if c.provider == "baidu" && haveBody {
+		current, e := roster()
+		if e != nil {
+			return e
+		}
+		for i, f := range files {
+			if f.Entry.ID != "" && current[f.Entry.ID] != f.Entry {
+				clear(f.Data)
+				files[i] = Download{}
+			}
+		}
 	}
 	if ctx.Err() != nil {
 		return ErrScope

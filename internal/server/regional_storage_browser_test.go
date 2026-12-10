@@ -296,6 +296,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	var baiduSelectedDownloadBodies atomic.Int32
 	var baiduSelectionDisappears atomic.Bool
 	var baiduSelectionDisappearingBodies atomic.Int32
+	var baiduBatchMoveAfterBody atomic.Bool
+	var baiduBatchMovedBodies atomic.Int32
 	const changedDownloadName, changedDownloadData = "provider-renamed.txt", "changed bytes after the reviewed directory listing"
 	var baiduManualBodies atomic.Int32
 	var baiduBrowseRevoked atomic.Bool
@@ -734,6 +736,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				if baiduSelectionDisappears.Load() && baiduSelectionDisappearingBodies.Load() > 0 {
 					io.WriteString(w, `{"errno":0,"list":[]}`)
+					return
+				}
+				if baiduBatchMoveAfterBody.Load() && baiduBatchMovedBodies.Load() > 0 {
+					fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":43,"path":"/approved/附录.txt","server_filename":"附录.txt","isdir":0,"size":%d}]}`, len(bExtra))
 					return
 				}
 				if baiduBrowseRevoked.Load() {
@@ -1218,6 +1224,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				if baiduSelectionDisappears.Load() {
 					baiduSelectionDisappearingBodies.Add(1)
+				}
+				if baiduBatchMoveAfterBody.Load() {
+					baiduBatchMovedBodies.Add(1)
 				}
 				io.WriteString(w, bBytes)
 			}
@@ -2810,6 +2819,19 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			payload = listBatch(faultTarget)
 			if len(payload) != 1 || payload["附录.txt"] != bExtra {
 				t.Fatalf("provider failure published wrong data: %+v", payload)
+			}
+			movedTarget := prepareFolder("文件已移出授权目录")
+			baiduBatchMoveAfterBody.Store(true)
+			openBatch("文件已移出授权目录")
+			verifyRows("available", "available")
+			click("确认批量导入")
+			// A body can still be accessible by ID after the selected row
+			// moved. Only a fresh folder listing can prove membership.
+			verifyRows("source-unavailable", "stored")
+			baiduBatchMoveAfterBody.Store(false)
+			payload = listBatch(movedTarget)
+			if baiduBatchMovedBodies.Load() != 1 || len(payload) != 1 || payload["附录.txt"] != bExtra {
+				t.Fatalf("post-download directory drift published wrong data: %+v", payload)
 			}
 			staleTarget := prepareFolder("过期预览")
 			openBatch("过期预览")
