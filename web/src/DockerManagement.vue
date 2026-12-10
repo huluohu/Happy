@@ -111,14 +111,19 @@ function readScope(c: DockerContext, e: DockerEvidence) {
 const pending = computed(() =>
   evidence.value.filter((e) => e.ownerStamp === props.context.ownerStamp),
 );
-const writable = computed(
-  () =>
+// A pinned observation can help the owner diagnose an unresolved change.
+// It never replaces the original receipt and cannot unlock a mutation.
+function observationAllowed() {
+  return (
     live(snapshot()) &&
     !props.externallyBlocked &&
-    !busy.value &&
     !invalidRecovery.value &&
-    !pending.value.length &&
-    !status.value?.blocked,
+    status.value?.available === true
+  );
+}
+const observable = computed(() => !busy.value && observationAllowed());
+const writable = computed(
+  () => observable.value && !pending.value.length && !status.value?.blocked,
 );
 function merge(v: unknown) {
   if (v === null || v === undefined) return;
@@ -218,6 +223,10 @@ function check(a: ReturnType<typeof start>, write = false) {
   )
     throw Error("docker_context_changed");
 }
+function checkObservation(a: ReturnType<typeof start>) {
+  check(a);
+  if (!observationAllowed()) throw Error("docker_context_changed");
+}
 function finish(a: ReturnType<typeof start>) {
   if (a.n === epoch) {
     busy.value = false;
@@ -244,9 +253,9 @@ async function refresh() {
 }
 async function inspect() {
   if (
-    !writable.value ||
-    !status.value?.available ||
-    !status.value.descriptor?.targets.some((t) => t.Name === selected.value)
+    !observable.value ||
+    !!review.value ||
+    !status.value?.descriptor?.targets.some((t) => t.Name === selected.value)
   )
     return;
   const target = selected.value,
@@ -254,10 +263,10 @@ async function inspect() {
   try {
     const v = decodeDockerSnapshot(
       await props.request("inspect", { target }, a.c, a.signal, () =>
-        check(a, true),
+        checkObservation(a),
       ),
     );
-    if (!current(a)) return;
+    if (!current(a) || !observationAllowed()) return;
     const configured = status.value?.descriptor?.targets.find(
       (t) => t.Name === target,
     );
@@ -286,7 +295,7 @@ async function inspect() {
 }
 async function sampleResources() {
   const before = observed.value;
-  if (!writable.value || !before?.running || !!review.value) return;
+  if (!observable.value || !before?.running || !!review.value) return;
   const a = start();
   resources.value = null;
   resourceError.value = false;
@@ -297,10 +306,10 @@ async function sampleResources() {
         { target: before.target },
         a.c,
         a.signal,
-        () => check(a, true),
+        () => checkObservation(a),
       ),
     );
-    if (!current(a)) return;
+    if (!current(a) || !observationAllowed()) return;
     if (
       observed.value !== before ||
       selected.value !== v.target ||
@@ -512,7 +521,7 @@ onUnmounted(() => {
         id="docker-target"
         ref="targetInput"
         v-model="selected"
-        :disabled="!writable || !!review"
+        :disabled="!observable || !!review"
         :aria-describedby="
           error || invalidRecovery ? 'docker-error' : undefined
         "
@@ -555,7 +564,7 @@ onUnmounted(() => {
         <button
           type="button"
           id="docker-resource-sample"
-          :disabled="!writable || !!review"
+          :disabled="!observable || !!review"
           @click="sampleResources"
         >
           {{ t("resourceRead") }}
@@ -603,7 +612,7 @@ onUnmounted(() => {
       <div class="actions">
         <button
           id="docker-inspect"
-          :disabled="!writable || !!review"
+          :disabled="!observable || !!review"
           @click="inspect"
         >
           {{ t("inspect") }}</button

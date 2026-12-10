@@ -739,3 +739,74 @@ test("Docker resource reads are explicit and hidden when the inspected state no 
     x.view.app.unmount();
   }
 });
+
+test("Docker permits pinned observations while exact mutation receipt remains unresolved", async (t) => {
+  const running = { ...golden.snapshot, running: true, status: "running" };
+  const x = setup({
+    receiptFail: true,
+    inspectReply: running,
+    previewReply: golden.stopReview,
+    statusReply: { ...golden.configured, version: golden.stopReview.version },
+    statsReply: () => ({
+      target: running.target,
+      containerId: running.containerId,
+      stateSHA256: running.stateSHA256,
+      sampledAt: "2026-11-27T17:52:00Z",
+      pids: 2,
+    }),
+  });
+  t.after(() => x.view.app.unmount());
+  await prepare(x);
+  await execute(x);
+  const check = x.host
+    .nodes()
+    .find(
+      (n: any) => n.type === "button" && n.text === "Check original receipt",
+    );
+  assert.ok(check);
+  assert.ok(x.host.id("docker-review"));
+  // Close the unexecutable old review without claiming another outcome.
+  const refresh = x.host
+    .nodes()
+    .find((n: any) => n.type === "button" && n.text === "Refresh status");
+  assert.ok(refresh);
+  await refresh.props.onClick();
+  await flush();
+  const baseline = x.calls.length;
+  const inspect = x.host.id("docker-inspect");
+  assert.equal(inspect.props.disabled, false);
+  await inspect.props.onClick();
+  await flush();
+  assert.ok(x.host.id("docker-observation"));
+  const sample = x.host.id("docker-resource-sample");
+  assert.equal(sample.props.disabled, false);
+  await sample.props.onClick();
+  await flush();
+  assert.deepEqual(
+    x.calls.slice(baseline).map((c: any) => c.action),
+    ["inspect", "stats"],
+  );
+  assert.ok(x.host.id("docker-preview").props.disabled);
+  await x.host.id("docker-preview").props.onClick();
+  assert.equal(
+    x.calls.slice(baseline).some((c: any) => c.action === "preview"),
+    false,
+  );
+  assert.equal(x.calls.filter((c: any) => c.action === "execute").length, 1);
+  assert.equal(x.settled.length, 0);
+  assert.match(
+    x.host
+      .nodes()
+      .map((n: any) => n.text ?? "")
+      .join(" "),
+    /Outcome unknown/,
+  );
+  x.view.props.externallyBlocked = true;
+  await flush();
+  assert.equal(x.host.id("docker-inspect").props.disabled, true);
+  assert.equal(x.host.id("docker-resource-sample").props.disabled, true);
+  const locked = x.calls.length;
+  await x.host.id("docker-inspect").props.onClick();
+  await x.host.id("docker-resource-sample").props.onClick();
+  assert.equal(x.calls.length, locked);
+});
