@@ -9,6 +9,10 @@ const source = fs.readFileSync(
   new URL("../internal/server/regional_assets/workspace.js", import.meta.url),
   "utf8",
 );
+const localeSource = fs.readFileSync(
+  new URL("../internal/server/regional_assets/locales.js", import.meta.url),
+  "utf8",
+);
 const otherProviderStatus = new Set([
   "google", "dropbox", "alipan-reference", "alipan-open", "115-open",
   "115-reference", "quark-reference",
@@ -55,9 +59,11 @@ const updated={id:b,remote:"/approved",local:child};
 const grantA="A".repeat(43), grantB="B".repeat(43);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
+  const journalReceipt=typeof kind==="object"?kind:null;
   const body=new Element("body"), root=new Element("main"), feedback=new Element("p");
   body.append(root);body.append(feedback);
   const traces=[], intervals=[], unexpected=[];
+  let pairReceipt=journalReceipt?.initial;
   let record=original, lost, readbackBlocked=false, readOnly=false, grant=grantA, folderReads=0;
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const fetch=async(url,init)=>{
@@ -86,7 +92,7 @@ async function scenario(kind){
     case "setup/status":return result({mode:"managed-sync",settingsEditable:false});
     case "status":return result({available:true,connected:!readOnly,directory:true,folder:"/approved",baiduScheduleUpload:!readOnly,baiduDirectoryGrant:grant});
     case "schedule/status":case "upload-schedule/status":return result({active:false,state:"idle"});
-    case "pair-schedule/status":return result({active:false,state:readOnly?"auth-failed":"idle"});
+    case "pair-schedule/status":return result(pairReceipt??{active:false,state:readOnly?"auth-failed":"idle"});
     case "pair-preset":{
       if(kind==="changed-grant-during-read"&&record.id===b)grant=grantB;
       return readbackBlocked?result({},503):result({preset:record});
@@ -104,15 +110,53 @@ async function scenario(kind){
     default:return reject("unexpected request route");
     }
   };
-  const pending=vm.runInNewContext(source,{
+  const env={
     fetch,queueMicrotask,structuredClone,setTimeout,
-    document:{getElementById:key=>key==="workspace"?root:feedback,createElement:t=>new Element(t),hidden:false},
-    window:{setInterval:fn=>intervals.push(fn),clearTimeout,setTimeout}
-  },{contextCodeGeneration:{strings:false,wasm:false}});
-  await pending;
+    document:{getElementById:key=>key==="workspace"?root:feedback,createElement:t=>new Element(t),hidden:false,
+      documentElement:{lang:""}, querySelector:()=>null, querySelectorAll:()=>[]},
+    window:{setInterval:fn=>intervals.push(fn),clearTimeout,setTimeout},
+    localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
+  };
+  const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
+  if(journalReceipt)vm.runInNewContext(localeSource,env,vmOptions);
+  await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(journalReceipt){
+    const check=()=>panel.querySelector("[data-baidu-scheduled-check]");
+    const stop=()=>panel.querySelector("[data-schedule-stop]");
+    const receipt=()=>panel.querySelector("[data-schedule-receipt]");
+    const authorityReads=()=>traces.filter(([url,method])=>method==="GET"&&url==="/api/cloud-storage/baidu/status").length;
+    assert.equal(receipt().dataset.state,journalReceipt.initial.state);
+    const stale=check();
+    assert.equal(!!stale,journalReceipt.initial.state==="check-remote","only a genuinely confirmable exact receipt offers a check");
+    if(journalReceipt.after){
+      const authorityBefore=authorityReads();
+      pairReceipt=journalReceipt.after;
+      for(const refresh of intervals)await refresh();
+      await tick();
+      assert.equal(receipt().dataset.state,pairReceipt.state);
+      if(stale)await stale.listeners.click();
+      assert.equal(authorityReads(),authorityBefore,"local record problem must not refresh provider authority");
+    }
+    assert.equal(check(),null,"no exact verification action for failed local evidence or ordinary completion");
+    assert.equal(panel.querySelector("[data-baidu-scheduled-verifier]"),null);
+    assert.equal(stop().hidden,true,"not running or waiting to retry");
+    assert.equal(button("start"),null,"does not pick or start a pair from a status update");
+    assert.match(button("paused").textContent,/root/,"existing local saved pair remains visible and paused");
+    assert.deepEqual(traces.filter(([,m])=>m==="POST"),[],"status never starts sync, retries or reauthorizes");
+    assert.deepEqual(unexpected,[]);
+    if(pairReceipt.state==="pair-local-record-unverified"){
+      const text=receipt().textContent;
+      assert.ok(/本地/.test(text)&&/原始文件/.test(text)&&/(不要|请勿|勿).{0,4}(重传|重新上传)/.test(text)&&!/重新授权后|请重新授权|重试/.test(text),
+        "BAIDU_LOCAL_RECORD_GUIDANCE_MISSING: "+text);
+    }else{
+      assert.match(receipt().textContent,/本轮完成|完成/);
+      assert.doesNotMatch(receipt().textContent,/记录无法|原始文件/);
+    }
+    return;
+  }
   const assertNoOtherPosts=()=>assert.deepEqual(traces.filter(([,m])=>m==="POST"),[["/api/cloud-storage/baidu/pair-preset/save","POST"]]);
   await button("edit").click();
   const picker=panel.querySelector("[data-schedule-target]");
@@ -188,3 +232,17 @@ for(const [kind,label] of Object.entries({
   "changed-grant-during-read":"rechecks the grant after the local pair read",
   readonly:"still displays the local pair in read-only restore without offering actions",
 }))test(`Baidu paused edit: ${label}`,()=>scenario(kind));
+
+const completedPair={state:"complete",active:false,source:"root",destination:"/approved",rounds:1,
+  copied:0,kept:1,uploaded:0,imported:1,totalUploaded:0,totalImported:1};
+const stoppedLocal={...completedPair,state:"pair-local-record-unverified",imported:0,totalImported:0,pairRows:[
+  {name:"original.txt",direction:"upload",state:"not-started"},{name:"pending.txt",direction:"import",state:"not-started"}
+]};
+const exactCold={...stoppedLocal,state:"check-remote",checkUploadName:"original.txt",pairRows:[
+  {name:"original.txt",direction:"upload",state:"unknown"},{name:"pending.txt",direction:"import",state:"not-started"}
+]};
+test("Baidu local journal receipt: unavailable original gives local-only paused guidance",()=>scenario({initial:stoppedLocal}));
+test("Baidu local journal receipt: a different original suppresses stale exact action without auto-start",()=>scenario({
+  initial:exactCold,after:{...stoppedLocal,checkUploadName:"original.txt"}
+}));
+test("Baidu local journal receipt: ordinary unrelated namesake still completes without a recovery action",()=>scenario({initial:completedPair}));

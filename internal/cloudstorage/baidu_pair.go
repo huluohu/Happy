@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+// ErrBaiduPairLocalRecordUnverified stops scheduled Baidu pairs before
+// further transfer when the original local reservation cannot be reconciled.
+var ErrBaiduPairLocalRecordUnverified = errors.New("baidu pair local upload record unverified")
+
 type BaiduPairLocal struct {
 	Name      string
 	SHA256    string
@@ -193,6 +197,25 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 		fence := c.baiduUpload.fence
 		app := c.baiduUpload.app
 		var verifiedPrior []baiduPairLocal
+		unsettled := func(f baiduPairLocal, verifiable bool) (BaiduPairView, error) {
+			out.Stopped = true
+			if verifiable {
+				out.CheckUpload = BaiduFileDigest{Name: f.name, SHA256: f.sum, Size: f.size}
+				out.Steps = append(out.Steps, baiduPairStep{f.name, "upload", "unknown"})
+			} else {
+				out.Steps = append(out.Steps, baiduPairStep{f.name, "upload", "not-started"})
+			}
+			for _, pending := range p.upload {
+				out.Steps = append(out.Steps, baiduPairStep{pending.name, "upload", "not-started"})
+			}
+			for _, pending := range p.imports {
+				out.Steps = append(out.Steps, baiduPairStep{pending.Name, "import", "not-started"})
+			}
+			if verifiable {
+				return out, ErrBaiduScheduledWrite
+			}
+			return out, ErrBaiduPairLocalRecordUnverified
+		}
 		for _, f := range items {
 			key := baiduCompareKey(f.name)
 			matching := hits[key]
@@ -207,27 +230,8 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 				return out, err
 			}
 			proof := BaiduFileDigest{Name: f.name, SHA256: f.sum, Size: f.size}
-			unsettled := func(verifiable bool) (BaiduPairView, error) {
-				out.Stopped = true
-				if verifiable {
-					out.CheckUpload = proof
-					out.Steps = append(out.Steps, baiduPairStep{f.name, "upload", "unknown"})
-				} else {
-					out.Steps = append(out.Steps, baiduPairStep{f.name, "upload", "not-started"})
-				}
-				for _, pending := range p.upload {
-					out.Steps = append(out.Steps, baiduPairStep{pending.name, "upload", "not-started"})
-				}
-				for _, pending := range p.imports {
-					out.Steps = append(out.Steps, baiduPairStep{pending.Name, "import", "not-started"})
-				}
-				if verifiable {
-					return out, ErrBaiduScheduledWrite
-				}
-				return out, ErrBaiduUploadReserved
-			}
 			if prior != baiduPriorExact || f.protected || localNames[key] != 1 || !validBaiduUpload(f.name, f.sum, f.size) {
-				return unsettled(false)
+				return unsettled(f, false)
 			}
 			data, readErr := in.Read(call, BaiduPairLocal{Name: f.name, SHA256: f.sum, Bytes: f.size})
 			sum := sha256.Sum256(data)
@@ -253,10 +257,10 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 				return out, err
 			}
 			if fence.lookupPriorBaidu(app, remote, f.name, f.sum, f.size) != baiduPriorExact {
-				return unsettled(false)
+				return unsettled(f, false)
 			}
 			if verdict != "equal" {
-				return unsettled(true)
+				return unsettled(f, true)
 			}
 			verifiedPrior = append(verifiedPrior, f)
 		}
@@ -282,7 +286,7 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 			}
 			for _, f := range verifiedPrior {
 				if fence.lookupPriorBaidu(app, remote, f.name, f.sum, f.size) != baiduPriorExact {
-					return out, ErrBaiduUploadReserved
+					return unsettled(f, false)
 				}
 			}
 		}

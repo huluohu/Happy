@@ -239,7 +239,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				if readErr != nil || !slices.Equal(onDisk, retained) || local[lostName] != snapshotLocal {
 					t.Fatal("checking an unresolved journal edge modified existing local data or journal")
 				}
-				if err == nil || out.CheckUpload != (BaiduFileDigest{}) || writes != wantWrites ||
+				if !errors.Is(err, ErrBaiduPairLocalRecordUnverified) || out.CheckUpload != (BaiduFileDigest{}) || writes != wantWrites ||
 					saved != 0 || incomingBodies != 0 || namesakeBodies != 0 || local[incomingName] != "" {
 					t.Fatalf("BAIDU_COLD_PAIR_JOURNAL_EDGE: edge=%s completed=%t proof=%t providerWrites=%d pendingImportExact=%t namesakeBodyReads=%d",
 						tc.journalEdge, err == nil, out.CheckUpload != (BaiduFileDigest{}), writes, local[incomingName] == incoming, namesakeBodies)

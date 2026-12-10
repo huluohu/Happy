@@ -198,6 +198,13 @@ translations["lzh-Hant"].push(...["定時雙向補闕", "惟補兩目此層之�
 translations["en"].push(...["Scheduled two-way fill", "Adds missing direct files to this pair only, without overwriting or deleting. A file deleted on one side can return if it remains on the other. Checks now, then at least 5 minutes apart, for up to 30 minutes. Stops on disconnect, an uncertain result, or restart.", "Start scheduled two-way fill", "Stop scheduled two-way fill", "Stopped. Check both folders; verified writes are not rolled back."]);
 translations["fr"].push(...["Complément planifié dans les deux sens", "Ajoute les fichiers manquants de ces deux dossiers, sans écraser ni supprimer. Un fichier supprimé d’un côté peut revenir. Contrôle immédiat puis à 5 minutes d’intervalle minimum, pendant 30 minutes au plus. Arrêt après déconnexion, résultat incertain ou redémarrage.", "Démarrer le complément dans les deux sens", "Arrêter le complément planifié", "Arrêté. Vérifiez les deux dossiers ; les écritures vérifiées ne sont pas annulées."]);
 translations["eo"].push(...["Planita dudirekta kompletigo", "Aldonas mankantajn rektajn dosierojn nur al ĉi tiu paro, sen anstataŭigo aŭ forigo. Forigita dosiero povas reveni se ĝi restas aliflanke. Kontrolas nun, poste je intervaloj de almenaŭ 5 minutoj, ĝis 30 minutoj. Haltas ĉe malkonekto, necerta rezulto aŭ restartigo.", "Komenci planitan dudirektan kompletigon", "Haltigi planitan dudirektan kompletigon", "Haltigita. Kontrolu ambaŭ dosierujojn; kontrolitaj skriboj ne estas malfaritaj."]);
+keys.push("baiduSchedule-pair-local-record-unverified");
+translations["zh-Hans"].push("已暂停：无法核对上次上传的本地记录。请检查原存储和本地原始文件。不要重传或删除记录。");
+translations["zh-Hant"].push("已暫停：無法核對上次上傳的本機記錄。請檢查原儲存位置和本機原始檔案。請勿重傳或刪除記錄。");
+translations["lzh-Hant"].push("已止：前傳之本機舊錄未可勘。宜察原所藏與原檔，毋重傳，毋刪其錄。");
+translations.en.push("Paused: the local record of the previous upload could not be verified. Check the original storage and local file. Do not resend the file or delete the record.");
+translations.fr.push("En pause : la trace locale du précédent envoi n’a pas pu être vérifiée. Contrôlez le stockage d’origine et le fichier local d’origine. Ne renvoyez pas le fichier et n’effacez pas la trace.");
+translations.eo.push("Paŭzigita: la loka registro de la antaŭa alŝuto ne povis esti kontrolita. Kontrolu la originalan konservejon kaj la originalan lokan dosieron. Ne resendu la dosieron nek forigu la registron.");
 keys.push("baiduSchedule-pair-account-changed");
 translations["zh-Hans"].push("上次同步已停止：当时的网盘账号与保存配对时不同。需要继续时，请确认已连接原账号，再手动启动。");
 translations["zh-Hant"].push("上次同步已停止：當時的網盤帳號與儲存配對時不同。若要繼續，請確認已連線原帳號，再手動啟動。");
