@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -304,6 +305,7 @@ func (m *managedFRPVisitor) snapshot() server.FRPVisitorView {
 	v := server.FRPVisitorView{State: m.state, Revision: m.revision}
 	if m.role == "relay" {
 		v.BindAddresses = managedFRPRelayAddresses()
+		v.BindAddressUnavailable = m.profile != nil && !slices.Contains(v.BindAddresses, m.profile.RelayIP)
 		if len(v.BindAddresses) > 16 {
 			v.BindAddresses = v.BindAddresses[:16]
 		}

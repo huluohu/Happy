@@ -47,6 +47,9 @@ type FRPVisitorView struct {
 	ProbeSHA256         string   `json:"probeSHA256,omitempty"`
 	Readiness           string   `json:"readiness,omitempty"`
 	ReadinessValidForMS int64    `json:"readinessValidForMS,omitempty"`
+
+	// Only a saved relay has an exact local bind address to confirm.
+	BindAddressUnavailable bool `json:"bindAddressUnavailable,omitempty"`
 }
 
 type FRPVisitorManager interface {

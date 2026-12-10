@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http/httptest"
 	"slices"
@@ -74,5 +75,40 @@ func TestManagedFRPRelayPinsApprovedServiceKey(t *testing.T) {
 		if !strings.Contains(w.Body.String(), test.want) {
 			t.Fatalf("unexpected admission: %s", w.Body.String())
 		}
+	}
+}
+
+func TestManagedFRPRestoredRelayReportsSavedBindUnavailability(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	open := func() *managedFRPVisitor {
+		t.Helper()
+		m, err := openManagedFRPRelay(ctx, dir, "/root-owned/frps", strings.Repeat("a", 64), 16666)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(m.Close)
+		return m
+	}
+	old := open()
+	p := server.FRPVisitorProfile{RelayIP: "127.227.223.219", RelayPort: 17441, Token: strings.Repeat("b", 64), VisitorSecret: strings.Repeat("c", 64)}
+	if managedFRPRelayAddressLocal(p.RelayIP) {
+		t.Fatal("test fixture address is unexpectedly assigned locally")
+	}
+	if err := old.persist(p); err != nil {
+		t.Fatal(err)
+	}
+	restored := open()
+	v := restored.View()
+	got, err := json.Marshal(v)
+	if err != nil || v.State != "stopped" || v.RelayIP != p.RelayIP || !strings.Contains(string(got), `"bindAddressUnavailable":true`) {
+		t.Fatalf("saved address state was not reported: %s (%v)", got, err)
+	}
+	if _, err := restored.Change(server.FRPVisitorCommand{Action: "start", Revision: v.Revision, Confirm: true}); err == nil || err.Error() != "frp_visitor_invalid" {
+		t.Fatalf("start never bypasses the current local address check: %v", err)
+	}
+	after := restored.View()
+	if after.State != v.State || after.Revision != v.Revision || after.RelayIP != v.RelayIP {
+		t.Fatal("failed start changed the saved role")
 	}
 }

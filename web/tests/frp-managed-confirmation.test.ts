@@ -652,3 +652,44 @@ test("managed visitor does not display proof already expired in transit", async 
     ui.app.unmount();
   }
 });
+
+test("saved relay bind failure invalidates pending start until the operator repairs or refreshes", async () => {
+  const methods: string[] = [];
+  let missing = false;
+  const ui = mount("relay", async (_path, init) => {
+    methods.push(init!.method!);
+    assert.equal(init!.method, "GET");
+    return Response.json({
+      state: "stopped",
+      revision: rev1,
+      relayIP: "192.168.8.8",
+      relayPort: 17441,
+      bindAddresses: missing ? ["192.168.8.9"] : ["192.168.8.8"],
+      bindAddressUnavailable: missing,
+    });
+  });
+  try {
+    await flush();
+    await ui.click("start");
+    missing = true;
+    await ui.click("confirm");
+    assert.deepEqual(methods, ["GET", "GET"]);
+    assert.match(
+      readText(ui.get("saved-bind-warning")),
+      /matching certificate/i,
+    );
+    assert.equal(ui.get("start")?.props.disabled, true);
+    assert.ok(!ui.get("confirm"));
+    assert.ok(ui.get("edit"));
+    assert.ok(ui.get("revoke"));
+
+    missing = false;
+    await ui.click("retry-state");
+    assert.deepEqual(methods, ["GET", "GET", "GET"]);
+    assert.ok(!ui.get("saved-bind-warning"));
+    assert.notEqual(ui.get("start")?.props.disabled, true);
+    assert.ok(!ui.get("confirm"));
+  } finally {
+    ui.app.unmount();
+  }
+});

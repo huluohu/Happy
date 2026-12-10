@@ -301,30 +301,36 @@ const relayCopy: Record<Locale, readonly string[]> = {
     "Startigi relajson",
   ],
 };
-const relayBindCopy: Record<Locale, readonly [string, string]> = {
+const relayBindCopy: Record<Locale, readonly [string, string, string]> = {
   "zh-Hans": [
     "此中继报告的可用本机监听地址：",
     "此中继未报告可用的本机监听地址。请核对部署是否提供本机地址列表，再刷新状态。",
+    "无法确认已保存的监听 IP 仍属于此中继。恢复原地址后刷新，或编辑中继，选择本机地址并提供与新地址匹配的证书。",
   ],
   "zh-Hant": [
     "此中繼回報的可用本機監聽地址：",
     "此中繼未回報可用的本機監聽地址。請核對部署是否提供本機地址清單，再重新整理狀態。",
+    "無法確認已儲存的監聽 IP 仍屬於此中繼。恢復原地址後重新整理，或編輯中繼，選擇本機地址並提供與新地址相符的憑證。",
   ],
   "lzh-Hant": [
     "中繼所報可聽之本址：",
     "中繼未報可聽之本址。請察所設能否列本址，而復讀其況。",
+    "未能證所藏之聽址仍屬此中繼。復舊址而更讀，或更中繼之設，擇本址並具相符之憑。",
   ],
   en: [
     "Eligible local bind addresses reported by this relay:",
     "This relay reported no eligible local bind addresses. Check that the deployment provides its local address list, then refresh the role status.",
+    "The saved bind IP could not be confirmed on this relay. Restore it and refresh, or edit the relay to use a local address and its matching certificate.",
   ],
   fr: [
     "Adresses locales d’écoute admissibles signalées par ce relais :",
     "Ce relais n’a signalé aucune adresse locale d’écoute admissible. Vérifiez que le déploiement fournit sa liste d’adresses locales, puis actualisez l’état du rôle.",
+    "Impossible de confirmer l’adresse d’écoute enregistrée sur ce relais. Rétablissez-la et actualisez, ou modifiez le relais avec une adresse locale et son certificat correspondant.",
   ],
   eo: [
     "Elekteblaj lokaj aŭskultaj adresoj raportitaj de ĉi tiu relajso:",
     "Ĉi tiu relajso raportis neniun elekteblan lokan aŭskultan adreson. Kontrolu, ke la deplojo liveras sian lokan adresliston, kaj poste aktualigu la rolstaton.",
+    "Ne eblis konfirmi la konservitan aŭskultan IP sur ĉi tiu relajso. Restarigu ĝin kaj aktualigu, aŭ redaktu la relajson kun loka adreso kaj ĝia kongrua atestilo.",
   ],
 };
 const revokeCopy: Record<Locale, readonly [string, string, string]> = {
@@ -578,6 +584,7 @@ type View = {
   visitorPort?: number;
   targetPort?: number;
   bindAddresses?: string[];
+  bindAddressUnavailable?: boolean;
   serviceName?: string;
   secondServiceName?: string;
   probeSHA256?: string;
@@ -662,6 +669,9 @@ const active = computed(() =>
   ["starting", "running", "stopping"].includes(view.value?.state ?? ""),
 );
 const relayBindAddresses = computed(() => view.value?.bindAddresses ?? []);
+const savedRelayBindUnavailable = computed(
+  () => isRelay.value && view.value?.bindAddressUnavailable === true,
+);
 const missingRelayBindAddresses = computed(
   () =>
     isRelay.value &&
@@ -763,6 +773,8 @@ async function request(operation: AbortController, command?: object) {
   unavailable.value = false;
   statusFailed.value = false;
   view.value = result;
+  if (savedRelayBindUnavailable.value && pending.value === "start")
+    pending.value = undefined;
   setReadiness(result, Math.max(0, performance.now() - started));
   return result;
 }
@@ -873,6 +885,7 @@ async function change(action: FRPOperatorAction) {
     !scope ||
     outcome.value ||
     busy.value ||
+    (action === "start" && savedRelayBindUnavailable.value) ||
     (action === "save" && !approved.value) ||
     (action !== "save" && pending.value !== action)
   )
@@ -892,6 +905,7 @@ async function change(action: FRPOperatorAction) {
       failed.value = true;
       return;
     }
+    if (action === "start" && savedRelayBindUnavailable.value) return;
     if (action === "save" && (approval !== approvalEpoch || !approved.value))
       return;
     const command = {
@@ -1005,6 +1019,7 @@ async function change(action: FRPOperatorAction) {
       v-if="
         outcome ||
         unavailable ||
+        savedRelayBindUnavailable ||
         missingRelayBindAddresses ||
         ((statusFailed || failed) && !view)
       "
@@ -1044,6 +1059,13 @@ async function change(action: FRPOperatorAction) {
             isConnector ? view.targetPort : view.visitorPort
           }}</code
         >
+      </p>
+      <p
+        v-if="savedRelayBindUnavailable"
+        :id="prefix + '-saved-bind-warning'"
+        role="status"
+      >
+        {{ relayBindCopy[locale][2] }}
       </p>
       <p v-if="view.serviceName">
         <code>{{ view.serviceName }}</code
@@ -1309,7 +1331,12 @@ async function change(action: FRPOperatorAction) {
             v-if="!isRelay || view.state !== 'revoked'"
             :id="prefix + '-start'"
             type="button"
-            :disabled="busy"
+            :disabled="busy || savedRelayBindUnavailable"
+            :aria-describedby="
+              savedRelayBindUnavailable
+                ? prefix + '-saved-bind-warning'
+                : undefined
+            "
             @click="pending = 'start'"
           >
             {{ t[11] }}
