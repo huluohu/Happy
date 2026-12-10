@@ -119,11 +119,32 @@ const sourceItems = computed(() =>
       : []
     : items.value,
 );
-const sourceCurrent = computed(() =>
-  folderSelected.value
-    ? pickedFolder.value?.current.id === folderSelected.value
-    : catalogCurrent.value,
-);
+const sourceCurrent = computed(() => {
+  const id = folderSelected.value;
+  if (!id) return catalogCurrent.value;
+  const observed = pickedFolder.value;
+  // Folder mode approves the entire directly eligible roster, not a subset.
+  // The draft remains frozen until the operator explicitly selects it again.
+  return (
+    !!observed &&
+    observed.current.id === id &&
+    !observed.overLimit &&
+    observed.items.length === draft.selected.length &&
+    draft.selected.every(
+      (s) =>
+        s.folderId === id &&
+        observed.items.some(
+          (i) =>
+            i.id === s.id &&
+            !i.trashed &&
+            i.revision === s.revision &&
+            i.sha256 === s.sha256 &&
+            i.name === s.title &&
+            dlnaGuessMIME(i.name) === s.mime,
+        ),
+    )
+  );
+});
 const category = ref<"all" | DLNAMediaCategory>("all");
 const mediaSearch = ref("");
 const mediaNeedle = computed(() =>
@@ -437,7 +458,17 @@ async function refresh() {
   if (!sameOwner() || !baseAllowed.value || !props.active || reading.value)
     return;
   const origin = { ...props.currentContext() },
-    epoch = ++readGeneration;
+    epoch = ++readGeneration,
+    folder = folderSelected.value,
+    reopenFolder = !!folder && folderView.value?.current.id === folder;
+  if (folder) {
+    // An older picker read cannot republish the just-invalidated observation.
+    ++folderRead;
+    folderLoading.value = false;
+    folderError.value = false;
+    pickedFolder.value = null;
+    if (reopenFolder) folderView.value = null;
+  }
   readController?.abort();
   const controller = new AbortController();
   readController = controller;
@@ -452,6 +483,9 @@ async function refresh() {
           Promise.allSettled([
             api<unknown>("dlna/status", undefined, controller.signal),
             api<unknown>("files", undefined, controller.signal),
+            folder
+              ? api<unknown>("dlna/folder", { id: folder }, controller.signal)
+              : Promise.resolve(null),
           ]),
         () => current(origin),
       );
@@ -473,7 +507,18 @@ async function refresh() {
           fileError = e;
         }
       } else fileError = values[1].reason;
-      return { decoded, files, fileError };
+      let freshFolder: DLNAFolderView | null = null;
+      let folderReadError: unknown = null;
+      if (folder) {
+        if (values[2].status === "fulfilled") {
+          try {
+            freshFolder = decodeDLNAFolder(values[2].value, folder);
+          } catch (e) {
+            folderReadError = e;
+          }
+        } else folderReadError = values[2].reason;
+      }
+      return { decoded, files, fileError, freshFolder, folderReadError };
     },
     (value) => {
       if (!current(origin) || epoch !== readGeneration) return;
@@ -481,11 +526,19 @@ async function refresh() {
       items.value = value.files?.items.filter((i) => !i.trashed) ?? [];
       catalogCurrent.value = !!value.files;
       filesFailed.value = !value.files;
+      if (folder && folderSelected.value === folder) {
+        pickedFolder.value = value.freshFolder;
+        if (reopenFolder) folderView.value = value.freshFolder;
+        folderError.value = !value.freshFolder;
+        if (!sourceCurrent.value && plan.value?.operation === "dlna.start")
+          invalidate();
+      }
       readCurrent.value = true;
       reading.value = false;
       if (
-        value.fileError instanceof APIError &&
-        value.fileError.code === "unauthorized"
+        [value.fileError, value.folderReadError].some(
+          (e) => e instanceof APIError && e.code === "unauthorized",
+        )
       )
         emit("unauthorized");
       void restoreFocus();
@@ -1562,6 +1615,7 @@ onUnmounted(() => {
           held ||
           !!plan ||
           !catalogCurrent ||
+          !sourceCurrent ||
           (draft.mode === 'lan' && !canConfigureLAN)
         "
       >

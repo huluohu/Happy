@@ -49,6 +49,8 @@ function setup(options: any = {}) {
     async (path, body) => {
       calls.push({ path, body: structuredClone(body) });
       if (path === "dlna/status") return structuredClone(module);
+      if (path === "dlna/folder" && options.folder)
+        return options.folder(body.id);
       if (path === "files" && options.filesUnavailable?.())
         throw Error("owned catalog unavailable");
       if (path === "files")
@@ -80,9 +82,10 @@ function setup(options: any = {}) {
           expires: new Date(Date.now() + 60000).toISOString(),
           selections: body.selections,
           resources: body.selections.map((selection: any) => {
-            const file = (options.items ?? [source]).find(
-              (item: any) => item.id === selection.fileId,
-            );
+            const file = (
+              options.previewItems ??
+              options.items ?? [source]
+            ).find((item: any) => item.id === selection.fileId);
             assert.ok(
               file,
               "review only contains selected files from the owned picker",
@@ -199,6 +202,120 @@ async function fill(x: ReturnType<typeof setup>) {
   await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
   await flush();
 }
+test("mounted DLNA refresh binds review to the refreshed whole selected folder", async () => {
+  const id = "d-" + "4".repeat(32);
+  const folder = { id, parent: "root", name: "Music", revision: 5 };
+  const a = { ...source, bytes: 16 * 1024 * 1024 + 4 };
+  const b = { ...a, id: "f-" + "b".repeat(32), name: "second.wav" };
+  const c = { ...a, id: "f-" + "c".repeat(32), name: "late.wav" };
+  let direct = [a, b];
+  let available = true;
+  const x = setup({
+    items: [source, { ...b, bytes: 1024 }, { ...c, bytes: 1024 }],
+    previewItems: [a, b, c],
+    folder: (target: string) => {
+      if (target === "root")
+        return {
+          version: 7,
+          generation: 7,
+          current: { id: "root", parent: "", name: "root", revision: 2 },
+          children: [folder],
+          items: [],
+          excluded: 0,
+          overLimit: false,
+        };
+      assert.equal(target, id);
+      if (!available) throw Error("owned mounted folder unavailable");
+      return {
+        version: 7,
+        generation: 7,
+        current: folder,
+        children: [],
+        items: direct,
+        excluded: 0,
+        overLimit: false,
+        mountedMedia: "mounted-media-v1",
+      };
+    },
+  });
+  try {
+    await flush();
+    await set(x.host.id("dlna-name"), "media");
+    await click(x.host.id("dlna-folder-root"));
+    await flush();
+    await click(x.host.id("dlna-folder-open-" + id));
+    await flush();
+    await click(x.host.id("dlna-folder-select"));
+    await flush();
+    const submit = async () => {
+      await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+      await flush();
+    };
+    const refresh = async () => {
+      await click(x.host.id("dlna-refresh"));
+      await flush();
+    };
+    const previewCount = () =>
+      x.calls.filter((call) => call.path === "dlna/preview").length;
+    direct = [a];
+    await refresh();
+    await submit();
+    assert.equal(
+      previewCount(),
+      0,
+      "moving media out invalidates the selected list",
+    );
+    assert.equal(x.host.id("dlna-prepare").props.disabled, true);
+    assert.ok(
+      x.host.id("dlna-title-" + b.id),
+      "refresh does not remove the frozen selection",
+    );
+    await click(x.host.id("dlna-folder-select"));
+    await flush();
+    direct = [a, c];
+    await refresh();
+    await submit();
+    assert.equal(
+      previewCount(),
+      0,
+      "an added file invalidates the complete-folder scope",
+    );
+    available = false;
+    await refresh();
+    await submit();
+    assert.equal(previewCount(), 0, "unavailable exact folder prevents review");
+    assert.ok(
+      !x.host.nodes().some((n) => n.props?.id === "dlna-folder-select"),
+      "unavailable stale browser view cannot be chosen",
+    );
+    available = true;
+    await click(x.host.id("dlna-folder-root"));
+    await flush();
+    await click(x.host.id("dlna-folder-open-" + id));
+    await flush();
+    await click(x.host.id("dlna-folder-select"));
+    await flush();
+    await submit();
+    assert.equal(
+      previewCount(),
+      1,
+      "explicit renewed selection permits a real preview",
+    );
+    assert.ok(x.host.id("dlna-review"));
+    const preview = x.calls.find((call) => call.path === "dlna/preview");
+    assert.deepEqual(
+      preview.body.selections.map((row: any) => row.fileId),
+      [a.id, c.id],
+    );
+    assert.equal(
+      x.calls.filter((call) => call.path === "dlna/execute").length,
+      0,
+    );
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
 test("mounted DLNA selects owned media, reviews exact sharing and separately approves stop", async () => {
   const x = setup();
   try {
