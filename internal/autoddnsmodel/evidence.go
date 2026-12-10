@@ -239,7 +239,7 @@ func ValidateEvidence(e Evidence) error {
 				if !fullPatch(r) {
 					return ErrInvalid
 				}
-			} else if !codeIn(r.Code, "cancelled", "interrupted", "clock_rollback") || !prePatch(r) {
+			} else if !codeIn(r.Code, "cancelled", "interrupted", "clock_rollback", "auto_write_requires_review") || !prePatch(r) || (r.Code == "auto_write_requires_review" && (r.Observation == nil || r.Before == nil || *r.Before == r.Observation.Address)) {
 				return ErrInvalid
 			}
 		case "unknown":

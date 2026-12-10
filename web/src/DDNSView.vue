@@ -18,6 +18,7 @@ import {
   pendingFixtureJobs,
 } from "./ddns-model";
 import ConfigurationReview from "./ConfigurationReview.vue";
+import DDNSReadCheck from "./DDNSReadCheck.vue";
 import { cloudflareDNSReadOnly } from "./cloudflare-dns-locales";
 const props = defineProps<{
   state: State;
@@ -352,6 +353,16 @@ onUnmounted(() => {
               {{ s.cloudflareDNS?.content }}</code
             >
           </p>
+          <DDNSReadCheck
+            v-if="s.cloudflareDNS"
+            :name="s.name"
+            :record-name="s.cloudflareDNS.recordName"
+            :record-type="s.cloudflareDNS.recordType"
+            :enabled="s.enabled"
+            :state="state"
+            :blocked="blocked"
+            :locale="locale"
+          />
         </div>
       </div>
     </section>

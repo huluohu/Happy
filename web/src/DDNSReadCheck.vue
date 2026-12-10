@@ -1,0 +1,294 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { api, type State } from "./api";
+import type { Locale } from "./preferences";
+
+const props = defineProps<{
+  name: string;
+  recordName: string;
+  recordType: string;
+  enabled: boolean;
+  state: State;
+  blocked: boolean;
+  locale: Locale;
+}>();
+type Review = {
+  id: string;
+  service: string;
+  recordName: string;
+  recordType: string;
+  dueUTC: string;
+};
+type CheckStatus = {
+  service: string;
+  state: string;
+  dueUTC: string;
+  address: string;
+  recordContent: string;
+};
+const labels: Record<Locale, string[]> = {
+  "zh-Hans": [
+    "安排一次只读检查",
+    "确认只读检查",
+    "查看检查状态",
+    "只读取地址和这条 DNS 记录，不会修改 DNS。重启不会继续检查。",
+    "没有待执行的检查",
+    "只读检查已安排",
+    "当前地址与记录一致",
+    "发现差异，请另行审阅后手动更新",
+    "检查没有完成",
+    "没有取得检查结果；请查看状态，不要重复确认。",
+    "取消",
+    "探测到的地址",
+    "当前 DNS 记录",
+    "本次仅向 ipify 查询公网地址，并向 Cloudflare 查询这条 DNS 记录，各查一次。可在确认前取消；确认后没有取消入口。",
+  ],
+  "zh-Hant": [
+    "安排一次唯讀檢查",
+    "確認唯讀檢查",
+    "查看檢查狀態",
+    "只讀取位址和這筆 DNS 記錄，不會修改 DNS。重新啟動後不會繼續檢查。",
+    "沒有待執行的檢查",
+    "已安排唯讀檢查",
+    "目前位址與記錄一致",
+    "發現差異，請另行審閱後手動更新",
+    "檢查未完成",
+    "未取得檢查結果；請查看狀態，不要重複確認。",
+    "取消",
+    "偵測到的位址",
+    "目前 DNS 記錄",
+    "本次僅向 ipify 查詢公網位址，並向 Cloudflare 查詢這筆 DNS 記錄，各查一次。可在確認前取消；確認後沒有取消入口。",
+  ],
+  "lzh-Hant": [
+    "約行一次唯讀檢驗",
+    "允行唯讀檢驗",
+    "察驗其狀",
+    "唯讀位址與此 DNS 籙，不改 DNS。重啟則不續行。",
+    "無待驗者",
+    "已約檢驗",
+    "位址與籙相合",
+    "二者有異，另審而後手改",
+    "檢驗未成",
+    "未得其果，宜察狀，勿重允。",
+    "罷",
+    "所察位址",
+    "今之 DNS 籙",
+    "此番惟向 ipify 察公網位址，向 Cloudflare 察此 DNS 籙，各一次。未允可罷，既允無罷處。",
+  ],
+  en: [
+    "Schedule one read-only check",
+    "Confirm read-only check",
+    "Check status",
+    "Happy reads the address and this DNS record only. It does not change DNS or resume the check after a restart.",
+    "No check scheduled",
+    "Read-only check scheduled",
+    "Address and record match",
+    "Address differs. Review separately before a manual update.",
+    "Check did not finish",
+    "No result received. Check status rather than confirming again.",
+    "Cancel",
+    "Detected address",
+    "Current DNS record",
+    "This checks your public IP address with ipify and reads this DNS record from Cloudflare, once each. You can cancel before confirming, but not afterward.",
+  ],
+  fr: [
+    "Planifier une vérification en lecture seule",
+    "Confirmer la vérification",
+    "Voir l’état",
+    "Happy lit uniquement l’adresse et cet enregistrement DNS. Il ne modifie pas le DNS et ne reprend pas après un redémarrage.",
+    "Aucune vérification planifiée",
+    "Vérification planifiée",
+    "L’adresse et l’enregistrement concordent",
+    "L’adresse diffère. Examinez la modification avant une mise à jour manuelle.",
+    "Vérification inachevée",
+    "Aucun résultat reçu. Consultez l’état sans confirmer à nouveau.",
+    "Annuler",
+    "Adresse détectée",
+    "Enregistrement DNS actuel",
+    "Cette vérification demande une seule fois votre adresse IP publique à ipify et lit cet enregistrement DNS auprès de Cloudflare. Vous pouvez l’annuler avant de confirmer, mais pas après.",
+  ],
+  eo: [
+    "Plani unu nurlegan kontrolon",
+    "Konfirmi nurlegan kontrolon",
+    "Vidi staton",
+    "Happy nur legas la adreson kaj ĉi tiun DNS-rekordon. Ĝi ne ŝanĝas DNS nek rekomencas la kontrolon post restartigo.",
+    "Neniu planita kontrolo",
+    "Nurlega kontrolo planita",
+    "La adreso kaj rekordo kongruas",
+    "La adreso malsamas. Aparte reviziu antaŭ mana ĝisdatigo.",
+    "La kontrolo ne finiĝis",
+    "Neniu rezulto ricevita. Kontrolu la staton sen rekonfirmi.",
+    "Nuligi",
+    "Detektita adreso",
+    "Nuna DNS-rekordo",
+    "La kontrolo unufoje petas vian publikan IP-adreson de ipify kaj unufoje legas ĉi tiun DNS-rekordon de Cloudflare. Vi povas nuligi antaŭ konfirmo, sed ne poste.",
+  ],
+};
+const text = computed(() => labels[props.locale]);
+const review = ref<Review | null>(null),
+  result = ref<CheckStatus | null>(null),
+  busy = ref(false),
+  unknown = ref(false);
+const states: Record<string, number> = {
+  idle: 4,
+  scheduled_read_only: 5,
+  matches: 6,
+  manual_review_required: 7,
+  interrupted: 8,
+  read_failed: 8,
+};
+const disabled = computed(
+  () =>
+    props.blocked || busy.value || props.state.writeBlocked || !props.enabled,
+);
+let request: AbortController | null = null;
+function reset() {
+  request?.abort();
+  request = null;
+  review.value = null;
+  result.value = null;
+  unknown.value = false;
+  busy.value = false;
+}
+watch(
+  [
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
+    () => props.state.version,
+    () => props.state.identityVersion,
+    () => props.recordName,
+    () => props.recordType,
+    () => props.enabled,
+  ],
+  reset,
+);
+onBeforeUnmount(reset);
+function iso(s: string) {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z$/.test(s);
+}
+function exactReview(v: Review): boolean {
+  return (
+    v?.service === props.name &&
+    v.recordName === props.recordName &&
+    v.recordType === props.recordType &&
+    /^[a-f0-9]{48}$/.test(v.id) &&
+    iso(v.dueUTC)
+  );
+}
+function exactStatus(v: CheckStatus): boolean {
+  const ip = (x: string) =>
+    typeof x === "string" && /^[0-9a-f:.]{2,45}$/i.test(x);
+  return (
+    v?.service === props.name &&
+    Object.hasOwn(states, v.state) &&
+    (v.state === "idle" ? v.dueUTC === "" : iso(v.dueUTC)) &&
+    (v.state === "matches" || v.state === "manual_review_required"
+      ? ip(v.address) && ip(v.recordContent)
+      : v.address === "" && v.recordContent === "")
+  );
+}
+async function call(action: "prepare" | "enable" | "status") {
+  if (
+    disabled.value ||
+    !props.state.canManageAccounts ||
+    (action === "prepare" && unknown.value)
+  )
+    return;
+  const held = review.value;
+  if (action === "enable" && (!held || !exactReview(held))) return;
+  if (action === "enable") review.value = null;
+  const controller = new AbortController();
+  request = controller;
+  busy.value = true;
+  try {
+    if (action === "prepare") {
+      const next = await api<Review>(
+        "ddns/read-check/prepare",
+        { name: props.name },
+        controller.signal,
+      );
+      if (request !== controller) return;
+      if (!exactReview(next)) throw new Error("invalid review");
+      review.value = next;
+    } else {
+      const data =
+        action === "enable" && held
+          ? { id: held.id, confirm: held.id }
+          : { name: props.name };
+      const next = await api<CheckStatus>(
+        "ddns/read-check/" + action,
+        data,
+        controller.signal,
+      );
+      if (request !== controller) return;
+      if (
+        !exactStatus(next) ||
+        (action === "enable" &&
+          (next.state !== "scheduled_read_only" ||
+            next.dueUTC !== held?.dueUTC))
+      )
+        throw new Error("invalid status");
+      result.value = next;
+      unknown.value = false;
+    }
+  } catch {
+    if (request !== controller) return;
+    unknown.value = true;
+  } finally {
+    if (request === controller) {
+      request = null;
+      busy.value = false;
+    }
+  }
+}
+</script>
+
+<template>
+  <div v-if="state.canManageAccounts && enabled" class="ddns-read-check">
+    <p>{{ text[3] }}</p>
+    <div class="row-actions">
+      <button
+        type="button"
+        :disabled="disabled || unknown || !!review"
+        @click="call('prepare')"
+      >
+        {{ text[0] }}
+      </button>
+      <button type="button" :disabled="disabled" @click="call('status')">
+        {{ text[2] }}
+      </button>
+    </div>
+    <div v-if="review" class="ddns-read-review">
+      <p class="ddns-read-disclosure">{{ text[13] }}</p>
+      <p>
+        <code>{{ review.recordName }} · {{ review.recordType }}</code> ·
+        <time :datetime="review.dueUTC">{{ review.dueUTC }}</time>
+      </p>
+      <button type="button" :disabled="disabled" @click="call('enable')">
+        {{ text[1] }}
+      </button>
+      <button type="button" @click="review = null">{{ text[10] }}</button>
+    </div>
+    <p v-if="result" role="status">
+      {{ text[states[result.state]] }}
+      <time v-if="result.dueUTC" :datetime="result.dueUTC">{{
+        result.dueUTC
+      }}</time>
+    </p>
+    <dl v-if="result?.address">
+      <div>
+        <dt>{{ text[11] }}</dt>
+        <dd>
+          <code>{{ result.address }}</code>
+        </dd>
+      </div>
+      <div>
+        <dt>{{ text[12] }}</dt>
+        <dd>
+          <code>{{ result.recordContent }}</code>
+        </dd>
+      </div>
+    </dl>
+    <p v-if="unknown" role="alert">{{ text[9] }}</p>
+  </div>
+</template>

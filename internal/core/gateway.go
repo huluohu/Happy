@@ -28,17 +28,25 @@ import (
 )
 
 type Gateway struct {
-	enrolledFolderControl sync.Mutex
-	cloudflareDNS         *cloudflareDNSController
-	mcp                   *mcpGrantStore
-	localAI               *localAIController
-	cloudAI               *cloudAIController
-	acme                  *acmeManagementController
-	terminal              *terminalController
-	frontendDeviceRuntime atomic.Pointer[frontendDeviceGate]
-	frontendDeviceUnknown bool
-	deviceIdentity        *deviceIdentityRuntime
-	deviceIdentityWorkers sync.WaitGroup
+	autoDNSConsoleReview      *ddnsCheckConsoleReview                 // guarded by mu
+	autoDNSConsoleTestSource  autoDNSDiscoveryReader                  // test-only injection, not configurable
+	autoDNSConsoleTestTimer   func(time.Duration, func()) *time.Timer // test-only, not configurable
+	autoDNSConsoleFailed      *ddnsCheckConsoleTimer                  // guarded by mu
+	autoDNSConsoleTimer       *ddnsCheckConsoleTimer                  // guarded by mu
+	autoDNSReservedCandidates [2]*autoDDNSReservedRun                 // guarded by mu
+	autoDNSRearmReviews       [8]*autoDNSRearmPending                 // guarded by mu
+	autoDNSRearmLeases        [8]*autoDNSRearmLease                   // guarded by mu
+	enrolledFolderControl     sync.Mutex
+	cloudflareDNS             *cloudflareDNSController
+	mcp                       *mcpGrantStore
+	localAI                   *localAIController
+	cloudAI                   *cloudAIController
+	acme                      *acmeManagementController
+	terminal                  *terminalController
+	frontendDeviceRuntime     atomic.Pointer[frontendDeviceGate]
+	frontendDeviceUnknown     bool
+	deviceIdentity            *deviceIdentityRuntime
+	deviceIdentityWorkers     sync.WaitGroup
 
 	passkeys           *passkey.Manager
 	passkeyConfig      passkey.Config
@@ -500,6 +508,13 @@ func (g *Gateway) Close() {
 		return
 	}
 	g.closed = true
+	clear(g.autoDNSReservedCandidates[:])
+	g.autoDNSConsoleReview = nil
+	g.autoDNSConsoleFailed = nil
+	if g.autoDNSConsoleTimer != nil {
+		g.autoDNSConsoleTimer.timer.Stop()
+		g.autoDNSConsoleTimer = nil
+	}
 	g.pruneCloudflareDNSLocked()
 	g.closeManagedTLSReceiverLocked()
 	g.closeComposePairLocked()
