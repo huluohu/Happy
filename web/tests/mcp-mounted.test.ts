@@ -1093,3 +1093,30 @@ test("copy cannot hand off a locally expired credential when browser timers are 
   assert.equal(x.copied.length, 0);
   assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
 });
+
+test("new configuration requires choosing the connector scope again even when service names match", async (t) => {
+  const opts = { inventoryVersion: 4 };
+  const x = setup(opts);
+  t.after(() => x.mounted.app.unmount());
+  const choice = () =>
+    x.host
+      .nodes()
+      .find((n) => n.type === "input" && n.props.type === "checkbox")!;
+  await flush();
+  await choice().props.onChange({ target: { checked: true } });
+  await flush();
+  assert.equal(choice().props.checked, true);
+
+  // The same service label now names a different configuration.
+  opts.inventoryVersion = 5;
+  x.mounted.props.context = { ...x.mounted.props.context, configVersion: 5 };
+  await flush();
+  const form = x.host.nodes().find((n) => n.type === "form")!;
+  await form.props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(
+    x.calls.some((c) => c.action === "preview"),
+    false,
+  );
+  assert.equal(choice().props.checked, false);
+});

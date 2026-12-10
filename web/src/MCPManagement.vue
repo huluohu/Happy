@@ -786,17 +786,24 @@ async function discard() {
   notice.value = "cleared";
   await restore(l, "mcp-heading", s);
 }
+const draftContext = computed(() =>
+  JSON.stringify([
+    props.context.owner,
+    props.context.session,
+    props.context.identityVersion,
+    props.context.configVersion,
+    owner.value,
+  ]),
+);
 watch(
-  () =>
-    JSON.stringify([
-      props.active,
-      props.context.owner,
-      props.context.session,
-      props.context.identityVersion,
-      props.context.configVersion,
-      owner.value,
-    ]),
-  () => {
+  [() => props.active, draftContext],
+  ([, context], [, before]) => {
+    if (context !== before) {
+      // Matching labels need not identify the same service in a new scope.
+      selected.value = [];
+      ttl.value = "300";
+      tried.value = false;
+    }
     generation++;
     clearSecret();
     confirmed.value = null;
