@@ -49,6 +49,7 @@ function mount(
   fetcher: typeof fetch,
   actor = owner,
   clock: Pick<Performance, "now"> = performance,
+  onStatus?: (status: { state: string; detail?: string }) => void,
 ) {
   const exports: Record<string, unknown> = {};
   runInNewContext(code, {
@@ -108,6 +109,7 @@ function mount(
         session,
         owner: actor,
         locale: "en",
+        onStatus,
       }),
   });
   app.mount(root);
@@ -133,6 +135,40 @@ const flush = async () => {
   await new Promise<void>((resolve) => setImmediate(resolve));
   await nextTick();
 };
+
+test("dashboard observations distinguish local listening and never keep readiness after a failed status read", async () => {
+  const observations: { state: string; detail?: string }[] = [];
+  let call = 0;
+  const m = mount(
+    "visitor",
+    async () => {
+      if (++call === 1)
+        return Response.json({
+          state: "running",
+          revision: rev1,
+          readiness: "listener-bound",
+          readinessValidForMS: 3000,
+        });
+      return new Response("", { status: 503 });
+    },
+    owner,
+    performance,
+    (status) => observations.push(status),
+  );
+  try {
+    await flush();
+    assert.equal(observations.at(-1)?.state, "running");
+    assert.match(
+      observations.at(-1)?.detail ?? "",
+      /local listener verified.*remote service not checked/i,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    assert.equal(observations.at(-1)?.state, "unknown");
+    assert.equal(observations.at(-1)?.detail, undefined);
+  } finally {
+    m.app.unmount();
+  }
+});
 
 test("exact connector B confirmation is discarded if fresh role revision changes, then retry is newly reviewed", async () => {
   const calls: { method: string; body?: string }[] = [];

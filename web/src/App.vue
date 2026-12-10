@@ -335,8 +335,7 @@ import type {
 } from "./owned-folders-model.ts";
 import FileBrowserView from "./FileBrowserView.vue";
 import SMBNativePanel from "./SMBNativePanel.vue";
-import FRPPeerPanel from "./FRPPeerPanel.vue";
-import FRPVisitorPanel from "./FRPVisitorPanel.vue";
+import FRPDashboard from "./FRPDashboard.vue";
 import { createFileTransport } from "./file-browser-api";
 import type {
   FileRecovery,
@@ -432,15 +431,6 @@ import { useOrbAvoidance } from "./use-orb-avoidance";
 import { orbPresentation } from "./orb-layout";
 import themeData from "./themes.json";
 import themeNameData from "./theme-names.json";
-
-const managedFRPRoles = [
-  "relay",
-  "connector",
-  "visitor",
-  "relay-secondary",
-  "connector-secondary",
-  "visitor-secondary",
-] as const;
 
 const props = defineProps<{ initialPreferences?: { raw: string | null } }>();
 const saved = props.initialPreferences
@@ -7354,34 +7344,18 @@ onUnmounted(() => {
             }}
           </h2>
           <p>{{ t("navBoundary") }}</p>
-          <FRPPeerPanel
+          <FRPDashboard
             v-if="
               placeholder === 'frp' &&
               authenticated &&
               authMode === 'local-account' &&
               state.canManageAccounts === true
             "
+            :key="(state.ownerStamp ?? '') + ':' + sessionStamp"
             :locale="prefs.locale"
             :owner="state.ownerStamp ?? ''"
             :session="sessionStamp"
           />
-          <template
-            v-if="
-              placeholder === 'frp' &&
-              authenticated &&
-              authMode === 'local-account' &&
-              state.canManageAccounts === true
-            "
-          >
-            <FRPVisitorPanel
-              v-for="role in managedFRPRoles"
-              :key="role"
-              :role="role"
-              :locale="prefs.locale"
-              :owner="state.ownerStamp ?? ''"
-              :session="sessionStamp"
-            />
-          </template>
           <SMBNativePanel
             v-if="
               placeholder === 'smb' &&

@@ -11,6 +11,7 @@ import {
   type FRPOperatorAction,
   type FRPValidationCode,
 } from "./frp-operator-outcome";
+import type { FRPDashboardStatus } from "./frp-dashboard";
 import type { Locale } from "./preferences";
 
 const props = defineProps<{
@@ -19,6 +20,7 @@ const props = defineProps<{
   locale: Locale;
   role?: FRPManagedRole;
 }>();
+const emit = defineEmits<{ status: [FRPDashboardStatus] }>();
 const copy: Record<Locale, readonly string[]> = {
   "zh-Hans": [
     "私有 FRP 访客",
@@ -663,6 +665,52 @@ const sharedRelay = computed(
 );
 const unavailable = ref(false);
 const statusFailed = ref(false);
+const observationFresh = ref(false);
+const awaitingFirstObservation = ref(true);
+let observationTimer: ReturnType<typeof setTimeout> | undefined;
+const readinessText = computed(() =>
+  readiness.value === "listener-bound"
+    ? readinessCopy[props.locale][3]
+    : frpPeerCopy[props.locale][readinessDisplay.value],
+);
+function clearObservation() {
+  clearTimeout(observationTimer);
+  observationFresh.value = false;
+}
+watch(
+  () => {
+    const reading = view.value;
+    const current = reading && observationFresh.value;
+    return {
+      title: t.value[0],
+      target: prefix.value + "-title",
+      state: current
+        ? reading.state
+        : unavailable.value
+          ? "unavailable"
+          : awaitingFirstObservation.value
+            ? "pending"
+            : "unknown",
+      label: current
+        ? t.value[16 + states.indexOf(reading.state)]
+        : unavailable.value
+          ? t.value[24]
+          : awaitingFirstObservation.value
+            ? messages[props.locale].pending
+            : frpPeerCopy[props.locale][3],
+      detail:
+        current && isVisitor.value && reading.state === "running"
+          ? readinessText.value
+          : undefined,
+      readiness:
+        current && isVisitor.value && reading.state === "running"
+          ? readiness.value
+          : undefined,
+    };
+  },
+  (status) => emit("status", status),
+  { immediate: true },
+);
 const failed = ref(false);
 const busy = ref(false);
 const pending = ref<Action>();
@@ -732,6 +780,8 @@ function reset() {
   validationRejected.value = undefined;
   reviewedView.value = undefined;
   clearTimeout(timer);
+  clearObservation();
+  awaitingFirstObservation.value = true;
   view.value = undefined;
   setReadiness();
   probeSHA256.value = "";
@@ -775,7 +825,9 @@ async function request(
   if (operation.signal.aborted || life !== operation || ongoing !== sequence)
     return;
   if (!command && res.status === 404) {
+    awaitingFirstObservation.value = false;
     unavailable.value = true;
+    clearObservation();
     setReadiness();
     statusFailed.value = false;
     view.value = undefined;
@@ -805,10 +857,17 @@ async function request(
     reviewedView.value = undefined;
   unavailable.value = false;
   statusFailed.value = false;
+  awaitingFirstObservation.value = false;
   view.value = result;
   if (savedRelayBindUnavailable.value && pending.value === "start")
     pending.value = undefined;
-  setReadiness(result, Math.max(0, performance.now() - started));
+  const elapsed = Math.max(0, performance.now() - started);
+  setReadiness(result, elapsed);
+  clearObservation();
+  if (elapsed < 3000) {
+    observationFresh.value = true;
+    observationTimer = setTimeout(clearObservation, 3000 - elapsed);
+  }
   return result;
 }
 function scheduleStatusRefresh(operation: AbortController) {
@@ -826,11 +885,13 @@ async function refresh(operation: AbortController) {
   } catch {
     if (!operation.signal.aborted && !busy.value && sequence === expected) {
       view.value = undefined;
+      clearObservation();
       setReadiness();
       reviewedView.value = undefined;
       invalidateDecision();
       unavailable.value = false;
       statusFailed.value = true;
+      awaitingFirstObservation.value = false;
     }
   } finally {
     scheduleStatusRefresh(operation);
@@ -847,7 +908,9 @@ async function retryStatus() {
     if (life === operation) {
       unavailable.value = false;
       statusFailed.value = true;
+      awaitingFirstObservation.value = false;
       view.value = undefined;
+      clearObservation();
       setReadiness();
       reviewedView.value = undefined;
       invalidateDecision();
@@ -977,6 +1040,7 @@ async function change(action: FRPOperatorAction) {
         : {}),
     };
     invalidateDecision();
+    clearObservation();
     if (action === "stop") setReadiness();
     sent = true;
     // Remember only the attempted action if a route change aborts the reply.
@@ -1017,7 +1081,7 @@ async function change(action: FRPOperatorAction) {
     class="surface"
     :aria-labelledby="prefix + '-title'"
   >
-    <h2 :id="prefix + '-title'">{{ t[0] }}</h2>
+    <h2 :id="prefix + '-title'" tabindex="-1">{{ t[0] }}</h2>
     <p>{{ t[1] }}</p>
     <p v-if="unavailable" role="status">{{ t[24] }}</p>
     <p v-if="statusFailed" :id="prefix + '-status-unavailable'" role="status">
@@ -1079,11 +1143,7 @@ async function change(action: FRPOperatorAction) {
         :data-readiness="readiness"
       >
         {{ readinessCopy[locale][0] }}:
-        {{
-          readiness === "listener-bound"
-            ? readinessCopy[locale][3]
-            : frpPeerCopy[locale][readinessDisplay]
-        }}
+        {{ readinessText }}
       </p>
       <p v-if="view.relayIP">
         <code>{{ view.relayIP }}:{{ view.relayPort }}</code>
