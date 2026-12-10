@@ -288,6 +288,108 @@ class UpgradeBackupRefusal(unittest.TestCase):
         self.assertEqual("storage_upgrade_refused_source_resumed" in output.getvalue(), should_resume)
 
 
+
+class MountedMediaColdPair(unittest.TestCase):
+    def test_mounted_pair_requires_trusted_canonical_roster_and_every_blob(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshots, fresh = root / "snapshots", root / "fresh"
+            snapshots.mkdir(mode=0o700)
+            fresh.mkdir(mode=0o700)
+            binding = dict(store="fs-"+"1"*32, owner="2"*64, epoch="3"*64,
+                           largeMediaProfile="mounted-media-v1")
+            catalog = json.dumps({"format":"happy-owned-folders-v9","namespace":{"binding":binding}},
+                                 separators=(",",":")).encode()
+            b = "b-"+"4"*32
+            raw = b"exact owned media bytes"
+            roster = {b: (len(raw),hashlib.sha256(raw).hexdigest())}
+
+            def inspect(bound,index):
+                self.assertEqual(bound,binding)
+                self.assertEqual(index,catalog)
+                return roster
+
+            def make(case, value, extras=(), canonical_registration=True):
+                pair = snapshots / case
+                pair.mkdir(mode=0o700)
+                reg = json.dumps({**binding,"mediaRoot":pair_tool.MEDIA}, separators=(",",":")).encode()
+                if not canonical_registration:
+                    reg += b" "
+                app = archive(pair/"app.tgz", [(".",None),("./state.json",b"{}"),
+                    ("./file-folders-enrolled-v1.json",reg)])
+                media = archive(pair/"media.tgz", [(".",None),("./private-files-v1",None),
+                    ("./private-files-v1/index.json",catalog),("./private-files-v1/"+b,value),*extras])
+                record=(json.dumps(dict(version=1,generation=case*32,app=app,media=media))+"\n").encode()
+                manifest=pair/"manifest.json"
+                manifest.write_bytes(record)
+                manifest.chmod(0o600)
+                return str(pair),hashlib.sha256(record).hexdigest()
+
+            good, sha = make("a",raw)
+            with self.assertRaises(ValueError):
+                pair_tool.stage(good,sha,str(fresh))
+            self.assertEqual(list(fresh.iterdir()),[])
+            saved = pair_tool.stage(good,sha,str(fresh),mounted_catalog=inspect)
+            self.assertEqual((saved/"media"/"private-files-v1"/b).read_bytes(),raw)
+            for case,value,extras in [
+                ("b",b"x"+raw[1:],()),
+                ("c",raw,(("./private-files-v1/b-"+"5"*32,b"orphan"),)),
+            ]:
+                bad,bad_sha=make(case,value,extras)
+                with self.assertRaises(ValueError):
+                    pair_tool.stage(bad,bad_sha,str(fresh),mounted_catalog=inspect)
+                self.assertEqual(list(fresh.iterdir()),[saved])
+            bad, bad_sha = make("d",raw,canonical_registration=False)
+            with self.assertRaises(ValueError):
+                pair_tool.stage(bad,bad_sha,str(fresh),mounted_catalog=inspect)
+            self.assertEqual(list(fresh.iterdir()),[saved])
+
+
+    def test_exact_native_catalog_and_real_oversized_pair_stage(self):
+        native = os.getenv("HAPPY_COLD_MOUNTED_VERIFIER")
+        if not native:
+            self.skipTest("requires opt-in compiled native mounted catalog verifier")
+        native_sha = hashlib.sha256(Path(native).read_bytes()).hexdigest()
+        inspect = pair_tool.trusted_catalog_inspector(native, native_sha)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshots, fresh = root / "snapshots", root / "fresh"
+            snapshots.mkdir(mode=0o700)
+            fresh.mkdir(mode=0o700)
+            binding = dict(store="fs-"+"1"*32, owner="2"*64, epoch="3"*64,
+                           largeMediaProfile="mounted-media-v1")
+            file_id, child, blob = "f-"+"4"*32, "d-"+"5"*32, "b-"+"6"*32
+            payload = b"\0" * ((16 << 20) + 4)
+            payload_digest = hashlib.sha256(payload).hexdigest()
+            index = dict(schema=1,storeId=binding["store"],generation=4,catalogVersion=0,
+                records=[dict(ownerId=binding["owner"],ownerEpoch=binding["epoch"],blobId=blob,
+                    item=dict(id=file_id,name="approved.wav",bytes=len(payload),sha256=payload_digest,revision=1,trashed=False))],
+                stages=[],intents=[],receipts=[])
+            namespace = dict(binding=binding,version=3,
+                nodes={child: dict(Parent="root",Name="media",Rev=2), "root":dict(Parent="",Name="root",Rev=2)},
+                files={file_id:child})
+            raw_index = json.dumps(dict(format="happy-owned-folders-v9",index=index,namespace=namespace),
+                                    separators=(",",":")).encode()
+            self.assertEqual(inspect(binding,raw_index), {blob:(len(payload),payload_digest)})
+            with self.assertRaises(subprocess.CalledProcessError):
+                inspect(binding,raw_index+b" ")
+            with self.assertRaises(ValueError):
+                pair_tool.trusted_catalog_inspector(native,"0"*64)(binding,raw_index)
+            app = archive(snapshots/"app.tgz",[(".",None),("./state.json",b"{}"),
+                ("./file-folders-enrolled-v1.json",json.dumps({**binding,"mediaRoot":pair_tool.MEDIA},separators=(",",":")).encode())])
+            media = archive(snapshots/"media.tgz",[(".",None),("./private-files-v1",None),
+                ("./private-files-v1/index.json",raw_index),("./private-files-v1/"+blob,payload)])
+            raw_manifest=(json.dumps(dict(version=1,generation="f"*32,app=app,media=media))+"\n").encode()
+            manifest=snapshots/"manifest.json"
+            manifest.write_bytes(raw_manifest)
+            manifest.chmod(0o600)
+            saved = pair_tool.stage(str(snapshots),hashlib.sha256(raw_manifest).hexdigest(),str(fresh),mounted_catalog=inspect)
+            restored = saved/"media"/"private-files-v1"/blob
+            self.assertEqual(restored.stat().st_size,len(payload))
+            with restored.open("rb") as stream:
+                self.assertEqual(hashlib.file_digest(stream,"sha256").hexdigest(),payload_digest)
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     unittest.main()

@@ -448,5 +448,16 @@ func (s *Store) discardWithAccess(id string, p *principal, a Access) error {
 	}
 	d := cloneDisk(*old)
 	d.Stages = append(d.Stages[:i], d.Stages[i+1:]...)
+	if retire := s.format.retireStage; retire != nil {
+		s.mu.Lock()
+		x := s.extension
+		s.mu.Unlock()
+		x, err := retire(id, x)
+		if err != nil {
+			s.fence()
+			return failure("files_storage_uncertain")
+		}
+		return s.commitPrivateMedia(d, x)
+	}
 	return s.commit(d)
 }

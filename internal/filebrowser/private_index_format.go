@@ -16,6 +16,7 @@ type privateIndexFormat struct {
 	initial          func(string) ([]byte, error)
 	encodeExtension  func(diskImage, privateIndexExtension) ([]byte, error)
 	reserveExtension func(diskImage, privateIndexExtension) ([]byte, error)
+	retireStage      func(string, privateIndexExtension) (privateIndexExtension, error)
 }
 
 func legacyPrivateIndexFormat() privateIndexFormat {

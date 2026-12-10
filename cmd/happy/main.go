@@ -397,6 +397,12 @@ func run() error {
 	if slices.Contains(os.Args[1:], folderEnrollCommand) {
 		return fmt.Errorf("folders_enrollment_usage")
 	}
+	if len(os.Args) > 1 && os.Args[1] == mountedCatalogCheckCommand {
+		return runMountedCatalogCheck(os.Args[2:], os.Stdin, os.Stdout)
+	}
+	if slices.Contains(os.Args[1:], mountedCatalogCheckCommand) {
+		return fmt.Errorf("mounted_media_catalog_refused")
+	}
 	if len(os.Args) > 1 && os.Args[1] == ipdbVerifyCommand {
 		return runIPDBVerify(os.Args[2:], os.Stdout)
 	}

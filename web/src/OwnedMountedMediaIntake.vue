@@ -1,0 +1,258 @@
+<script setup lang="ts">
+import { computed, onUnmounted, ref, shallowRef, watch } from "vue";
+import type { MountedMediaReview } from "./api.ts";
+import type { FileItem } from "./file-browser-model.ts";
+import {
+  isMountedMedia,
+  type FolderCreate,
+  type FolderView,
+} from "./owned-folders-model.ts";
+import type { Locale } from "./preferences.ts";
+import { mountedMediaCopy } from "./owned-mounted-media-locales.ts";
+
+const props = defineProps<{
+  view: FolderView;
+  scope: string;
+  locale: Locale;
+  disabled: boolean;
+  preview: (
+    input: FolderCreate,
+    file: File,
+    scope: string,
+    signal: AbortSignal,
+  ) => Promise<MountedMediaReview>;
+  write: (
+    review: MountedMediaReview,
+    file: File,
+    scope: string,
+    signal: AbortSignal,
+  ) => Promise<FileItem>;
+  cancel: (id: string, scope: string, signal: AbortSignal) => Promise<void>;
+}>();
+const emit = defineEmits<{ uploaded: [item: FileItem]; uncertain: [] }>();
+const copy = computed(() => mountedMediaCopy[props.locale]);
+const file = shallowRef<File | null>(null);
+const review = shallowRef<MountedMediaReview | null>(null);
+const phase = ref<"" | "hashing" | "writing" | "canceling">("");
+const message = ref<"" | "invalid" | "unavailable" | "unknown" | "expired">("");
+let active: AbortController | null = null;
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+function clearTimer() {
+  if (timer) clearTimeout(timer);
+  timer = undefined;
+}
+function reset() {
+  active?.abort();
+  active = null;
+  clearTimer();
+  phase.value = "";
+  file.value = null;
+  review.value = null;
+}
+watch(
+  () => [
+    props.scope,
+    props.view.current.id,
+    props.view.version,
+    props.view.generation,
+  ],
+  () => {
+    reset();
+    message.value = "";
+  },
+  { flush: "sync" },
+);
+onUnmounted(reset);
+
+function choose(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const selected = input.files?.[0];
+  input.value = "";
+  if (props.disabled || phase.value || review.value) return;
+  file.value = null;
+  message.value = "";
+  if (!selected) return;
+  if (!isMountedMedia(selected.name, selected.size)) {
+    message.value = "invalid";
+    return;
+  }
+  file.value = selected;
+}
+
+async function preview() {
+  const f = file.value;
+  if (!f || phase.value || props.disabled || review.value) return;
+  const { current, version, generation } = props.view;
+  const scope = props.scope;
+  const work = new AbortController();
+  active = work;
+  phase.value = "hashing";
+  message.value = "";
+  try {
+    const planned = await props.preview(
+      {
+        parent: current.id,
+        parentRevision: current.revision,
+        name: f.name,
+        version,
+        generation,
+      },
+      f,
+      scope,
+      work.signal,
+    );
+    if (active !== work || work.signal.aborted) return;
+    // Expiry is server-enforced; the display uses the earlier of local clock
+    // observation and the full server lifetime and never dispatches stale UI.
+    const remaining = Math.max(
+      0,
+      Math.min(75_000, Date.parse(planned.expires) - Date.now()),
+    );
+    if (remaining === 0) {
+      message.value = "expired";
+      return;
+    }
+    review.value = planned;
+    timer = setTimeout(() => {
+      review.value = null;
+      file.value = null;
+      message.value = "expired";
+    }, remaining);
+  } catch {
+    if (active === work) message.value = "unavailable";
+  } finally {
+    if (active === work) {
+      active = null;
+      phase.value = "";
+    }
+  }
+}
+
+async function write() {
+  const f = file.value,
+    plan = review.value;
+  if (!f || !plan || props.disabled || phase.value) return;
+  const scope = props.scope;
+  const work = new AbortController();
+  active = work;
+  clearTimer();
+  review.value = null;
+  phase.value = "writing";
+  message.value = "";
+  try {
+    const item = await props.write(plan, f, scope, work.signal);
+    if (active !== work || work.signal.aborted) return;
+    reset();
+    emit("uploaded", item);
+  } catch {
+    if (active === work) {
+      reset();
+      message.value = "unknown";
+      emit("uncertain");
+    }
+  }
+}
+
+async function discard() {
+  const plan = review.value;
+  if (!plan || phase.value) return;
+  const scope = props.scope;
+  const work = new AbortController();
+  active = work;
+  clearTimer();
+  phase.value = "canceling";
+  try {
+    await props.cancel(plan.id, scope, work.signal);
+  } catch {
+    // A review alone cannot write and the server expires it.
+  } finally {
+    if (active === work) reset();
+  }
+}
+
+function stop() {
+  if (phase.value !== "writing") return;
+  reset();
+  message.value = "unknown";
+  emit("uncertain");
+}
+</script>
+
+<template>
+  <section class="owned-media-intake" aria-labelledby="owned-media-title">
+    <h4 id="owned-media-title">{{ copy.title }}</h4>
+    <label for="owned-media-file">{{ copy.pick }}</label>
+    <input
+      id="owned-media-file"
+      type="file"
+      accept=".wav,.mp4"
+      :disabled="disabled || !!phase || !!review"
+      @change="choose"
+    />
+    <bdi v-if="file">{{ file.name }}</bdi>
+    <button
+      v-if="!review"
+      id="owned-media-preview"
+      type="button"
+      :disabled="!file || disabled || !!phase"
+      @click="preview"
+    >
+      {{ copy.review }}
+    </button>
+    <div v-if="review" id="owned-media-review">
+      <p>
+        {{ copy.folder }}: <bdi>{{ review.destination.name }}</bdi>
+      </p>
+      <p>
+        {{ copy.file }}: <bdi>{{ review.proposal.upload.name }}</bdi> ·
+        {{ review.proposal.bytes }} B
+      </p>
+      <p>
+        SHA-256:
+        <bdi class="owned-media-digest">{{ review.proposal.sha256 }}</bdi>
+      </p>
+      <button
+        id="owned-media-confirm"
+        type="button"
+        :disabled="disabled || !!phase"
+        @click="write"
+      >
+        {{ copy.confirm }}
+      </button>
+      <button
+        id="owned-media-cancel"
+        type="button"
+        :disabled="!!phase"
+        @click="discard"
+      >
+        {{ copy.cancel }}
+      </button>
+    </div>
+    <button
+      v-if="phase === 'writing'"
+      id="owned-media-stop"
+      type="button"
+      @click="stop"
+    >
+      {{ copy.cancel }}
+    </button>
+    <p role="status" aria-live="polite">
+      {{ message ? copy[message] : phase ? copy[phase] : "" }}
+    </p>
+  </section>
+</template>
+
+<style scoped>
+.owned-media-intake {
+  border-block-start: 1px solid var(--line, currentColor);
+  margin-block-start: 1rem;
+  padding-block-start: 0.75rem;
+}
+.owned-media-intake :is(input, button, bdi) {
+  margin-inline-end: 0.5rem;
+}
+.owned-media-digest {
+  overflow-wrap: anywhere;
+}
+</style>

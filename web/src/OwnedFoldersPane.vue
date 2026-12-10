@@ -3,6 +3,8 @@ import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from "vue";
 import type { Locale } from "./preferences.ts";
 import { validFileName, type FileItem } from "./file-browser-model.ts";
 import { BlobArtifact } from "./download-artifact.ts";
+import type { MountedMediaReview } from "./api.ts";
+import OwnedMountedMediaIntake from "./OwnedMountedMediaIntake.vue";
 import { MAX_FOLDER_UPLOAD_BYTES } from "./owned-folders-model.ts";
 import type {
   Folder,
@@ -70,6 +72,21 @@ const props = defineProps<{
     scope: string,
     signal: AbortSignal,
   ) => Promise<FileItem>;
+  mediaIntake?: {
+    preview: (
+      input: FolderCreate,
+      file: File,
+      scope: string,
+      signal: AbortSignal,
+    ) => Promise<MountedMediaReview>;
+    write: (
+      review: MountedMediaReview,
+      file: File,
+      scope: string,
+      signal: AbortSignal,
+    ) => Promise<FileItem>;
+    cancel: (id: string, scope: string, signal: AbortSignal) => Promise<void>;
+  };
   download: (
     parent: string,
     item: FileItem,
@@ -554,6 +571,16 @@ async function confirmUpload() {
   if (stored && scope === props.scope && opened.value)
     await load(latest.current.id, false, "uploaded", stored);
 }
+function mountedAdded(item: FileItem) {
+  const live = view.value;
+  if (live && opened.value && live.mountedMedia === "mounted-media-v1")
+    void load(live.current.id, false, "uploaded", item);
+}
+function mountedUncertain() {
+  if (!opened.value) return;
+  needsRead.value = true;
+  status.value = "uploadUnknown";
+}
 async function confirmRename() {
   const choice = renameChoice.value,
     latest = view.value,
@@ -894,7 +921,11 @@ async function prepareDownload(item: FileItem) {
         <ul v-if="view.items.length" class="owned-folder-list">
           <li v-for="file in view.items" :key="file.id">
             <bdi>{{ file.name }}</bdi>
+            <span v-if="file.bytes > MAX_FOLDER_UPLOAD_BYTES">
+              · DLNA · {{ file.bytes }} B</span
+            >
             <button
+              v-if="file.bytes <= MAX_FOLDER_UPLOAD_BYTES"
               :id="'owned-folder-download-' + file.id"
               type="button"
               :aria-label="copy.download + ': ' + file.name"
@@ -910,7 +941,7 @@ async function prepareDownload(item: FileItem) {
               {{ copy.download }}
             </button>
             <button
-              v-if="!picked"
+              v-if="!picked && file.bytes <= MAX_FOLDER_UPLOAD_BYTES"
               :id="'owned-folder-move-file-' + file.id"
               type="button"
               :aria-label="copy.moveFile + ': ' + file.name"
@@ -926,7 +957,12 @@ async function prepareDownload(item: FileItem) {
               {{ copy.moveFile }}
             </button>
             <button
-              v-if="!picked && !renameItem && !trashItem"
+              v-if="
+                !picked &&
+                !renameItem &&
+                !trashItem &&
+                file.bytes <= MAX_FOLDER_UPLOAD_BYTES
+              "
               :id="'owned-folder-rename-file-' + file.id"
               type="button"
               :aria-label="copy.renameFile + ': ' + file.name"
@@ -936,7 +972,13 @@ async function prepareDownload(item: FileItem) {
               {{ copy.renameFile }}
             </button>
             <button
-              v-if="setFileTrashed && !picked && !renameItem && !trashItem"
+              v-if="
+                setFileTrashed &&
+                !picked &&
+                !renameItem &&
+                !trashItem &&
+                file.bytes <= MAX_FOLDER_UPLOAD_BYTES
+              "
               :id="'owned-folder-trash-file-' + file.id"
               type="button"
               :aria-label="copy.trashFile + ': ' + file.name"
@@ -1082,6 +1124,26 @@ async function prepareDownload(item: FileItem) {
             {{ copy.upload }}
           </button>
         </div>
+        <OwnedMountedMediaIntake
+          v-if="mediaIntake && view.mountedMedia === 'mounted-media-v1'"
+          :view="view"
+          :scope="scope"
+          :locale="locale"
+          :disabled="
+            !canCreate ||
+            !!working ||
+            needsRead ||
+            !!picked ||
+            !!renameItem ||
+            !!trashItem ||
+            !!uploadFile
+          "
+          :preview="mediaIntake.preview"
+          :write="mediaIntake.write"
+          :cancel="mediaIntake.cancel"
+          @uploaded="mountedAdded"
+          @uncertain="mountedUncertain"
+        />
         <form
           id="owned-folder-form"
           class="owned-folder-create"

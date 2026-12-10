@@ -21,6 +21,9 @@ import {
   ownedFolderTrashPayload,
   type FolderTrashFile,
   MAX_FOLDER_UPLOAD_BYTES,
+  isMountedMedia,
+  ownedMountedMediaDestination,
+  ownedMountedMediaItem,
 } from "./owned-folders-model.ts";
 import type { MCPAudit } from "./mcp-model.ts";
 // Dedicated closed Cloudflared transport; App owns the per-request auth queue.
@@ -869,6 +872,192 @@ type FolderResumeReceipt = {
   size: number;
   item?: unknown;
 };
+
+export type MountedMediaReview = {
+  id: string;
+  expires: string;
+  proposal: { upload: FolderCreate; bytes: number; sha256: string };
+  destination: import("./owned-folders-model.ts").Folder;
+};
+
+async function mountedMediaRequest(
+  action: "preview" | "write" | "cancel",
+  session: string,
+  signal: AbortSignal,
+  body?: string | File,
+  token?: string,
+): Promise<unknown> {
+  if (
+    !/^[a-f0-9]{64}$/.test(session) ||
+    (token !== undefined && !/^[a-f0-9]{32}$/.test(token))
+  )
+    throw new APIError("files_invalid");
+  const path = "files/folders/media-intake/" + action;
+  const headers = managementHeaders(path);
+  if (headers["X-Happy-Session"] !== session)
+    throw new APIError("connection_unknown");
+  if (token) headers["X-Happy-Media-Review"] = token;
+  if (action === "preview") headers["Content-Type"] = "application/json";
+  if (action === "write") headers["Content-Type"] = "application/octet-stream";
+  const response = await fetch("/api/" + path, {
+    method: "POST",
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    headers,
+    body,
+    signal: AbortSignal.any([
+      signal,
+      AbortSignal.timeout(action === "write" ? 123_000 : 12_000),
+    ]),
+  });
+  const size = response.headers.get("Content-Length");
+  const at = /^\d{1,4}$/.test(size ?? "") ? Number(size) : 0;
+  if (
+    !response.body ||
+    at <= 0 ||
+    at > 4096 ||
+    !/^application\/json(?:;|$)/.test(
+      response.headers.get("Content-Type") ?? "",
+    )
+  ) {
+    void response.body?.cancel().catch(() => {});
+    throw new APIError("connection_unknown");
+  }
+  const stream = response.body.getReader();
+  const bytes = new Uint8Array(at);
+  let used = 0;
+  try {
+    while (true) {
+      const chunk = await stream.read();
+      if (chunk.done) break;
+      if (used + chunk.value.byteLength > at)
+        throw new APIError("files_invalid");
+      bytes.set(chunk.value, used);
+      used += chunk.value.byteLength;
+    }
+  } finally {
+    void stream.cancel().catch(() => {});
+  }
+  if (used !== at) throw new APIError("connection_unknown");
+  const raw = parseFileJSON(
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    4096,
+  );
+  if (!response.ok) {
+    const code = mediaExact(raw, ["code"]).code;
+    if (
+      typeof code !== "string" ||
+      !validFileErrorStatus(code, response.status)
+    )
+      throw new APIError("connection_unknown");
+    throw new APIError(code);
+  }
+  if (response.status !== (action === "write" ? 201 : 200))
+    throw new APIError("connection_unknown");
+  return raw;
+}
+
+function mediaExact(value: unknown, keys: string[]): Record<string, unknown> {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).length !== keys.length ||
+    keys.some((key) => !Object.hasOwn(value, key))
+  )
+    throw new APIError("files_invalid");
+  return value as Record<string, unknown>;
+}
+
+export async function previewMountedMedia(
+  input: FolderCreate,
+  file: File,
+  session: string,
+  signal: AbortSignal,
+): Promise<MountedMediaReview> {
+  const upload = ownedFolderPayload(input);
+  if (
+    upload.parent === "root" ||
+    upload.name !== file.name ||
+    !isMountedMedia(file.name, file.size)
+  )
+    throw new APIError("files_invalid");
+  // One bounded browser hash before showing review. The write streams the
+  // original disk-backed File; the hash array is never used as the body.
+  const sha256 = await fileSHA256(new Uint8Array(await file.arrayBuffer()));
+  if (signal.aborted) throw new APIError("connection_unknown");
+  const proposal = { upload, bytes: file.size, sha256 };
+  const raw = mediaExact(
+    await mountedMediaRequest(
+      "preview",
+      session,
+      signal,
+      JSON.stringify(proposal),
+    ),
+    ["id", "expires", "proposal", "destination"],
+  );
+  const server = mediaExact(raw.proposal, ["upload", "bytes", "sha256"]);
+  const returned = ownedFolderPayload(server.upload as FolderCreate);
+  if (
+    typeof raw.id !== "string" ||
+    !/^[a-f0-9]{32}$/.test(raw.id) ||
+    typeof raw.expires !== "string" ||
+    !Number.isFinite(Date.parse(raw.expires)) ||
+    server.bytes !== proposal.bytes ||
+    server.sha256 !== sha256 ||
+    Object.keys(upload).some(
+      (k) =>
+        upload[k as keyof FolderCreate] !== returned[k as keyof FolderCreate],
+    )
+  )
+    throw new APIError("files_invalid");
+  return {
+    id: raw.id,
+    expires: raw.expires,
+    proposal,
+    destination: ownedMountedMediaDestination(raw.destination, upload),
+  };
+}
+
+export async function writeMountedMedia(
+  review: MountedMediaReview,
+  file: File,
+  session: string,
+  signal: AbortSignal,
+): Promise<FileItem> {
+  if (
+    review.proposal.bytes !== file.size ||
+    review.proposal.upload.name !== file.name ||
+    !isMountedMedia(file.name, file.size)
+  )
+    throw new APIError("files_invalid");
+  const item = ownedMountedMediaItem(
+    await mountedMediaRequest("write", session, signal, file, review.id),
+  );
+  if (
+    item.name !== file.name ||
+    item.bytes !== file.size ||
+    item.sha256 !== review.proposal.sha256 ||
+    item.revision !== 1
+  )
+    throw new APIError("connection_unknown");
+  return item;
+}
+
+export async function cancelMountedMedia(
+  id: string,
+  session: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (
+    mediaExact(
+      await mountedMediaRequest("cancel", session, signal, undefined, id),
+      ["cancelled"],
+    ).cancelled !== true
+  )
+    throw new APIError("connection_unknown");
+}
 
 export async function ownedFoldersUpload(
   input: FolderCreate,

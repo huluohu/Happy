@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"sort"
 	"strings"
@@ -38,6 +37,7 @@ type privateFileStorage struct {
 	first, closed    bool
 	fenced, closeErr error
 	fault            func(string) error
+	mountedMediaPin  func(*os.File) error
 }
 
 var _ filebrowser.Storage = (*privateFileStorage)(nil)
@@ -49,6 +49,10 @@ func CreatePrivateFileStorage(path string) (filebrowser.Storage, error) {
 }
 
 func createPrivateFileStorage(path string, expectedParent os.FileInfo) (filebrowser.Storage, error) {
+	return createPrivateFileStoragePinned(path, expectedParent, nil)
+}
+
+func createPrivateFileStoragePinned(path string, expectedParent os.FileInfo, pin func(*os.File) error) (filebrowser.Storage, error) {
 	p, e := privateFilePath(path)
 	if e != nil {
 		return nil, e
@@ -78,11 +82,16 @@ func createPrivateFileStorage(path string, expectedParent os.FileInfo) (filebrow
 	if e != nil || !os.SameFile(before, info) || !localDescriptorACL(fd) {
 		return nil, privateFileError()
 	}
+	if pin != nil {
+		if e = pin(fd); e != nil {
+			return nil, e
+		}
+	}
 	if e = parent.Mkdir(privateFileRootName, 0700); e != nil {
 		return nil, e
 	}
 	// A failure leaves the directory as evidence; it is never adopted or removed.
-	s, e := openPrivateFileStorage(p)
+	s, e := openPrivateFileStoragePinned(p, pin)
 	if e != nil {
 		return nil, e
 	}
@@ -145,6 +154,10 @@ func privateFilePath(path string) (string, error) {
 	return p, nil
 }
 func openPrivateFileStorage(path string) (*privateFileStorage, error) {
+	return openPrivateFileStoragePinned(path, nil)
+}
+
+func openPrivateFileStoragePinned(path string, pin func(*os.File) error) (*privateFileStorage, error) {
 	original, e := privateFilePath(path)
 	if e != nil {
 		return nil, e
@@ -169,7 +182,7 @@ func openPrivateFileStorage(path string) (*privateFileStorage, error) {
 		root.Close()
 		return nil, e
 	}
-	s := &privateFileStorage{root: root, dir: dir, path: p, original: original, info: before, entries: make(map[string]os.FileInfo)}
+	s := &privateFileStorage{root: root, dir: dir, path: p, original: original, info: before, entries: make(map[string]os.FileInfo), mountedMediaPin: pin}
 	bad := func(err error) (*privateFileStorage, error) { s.Close(); return nil, err }
 	if e = s.checkRoot(); e != nil {
 		return bad(e)
@@ -190,23 +203,6 @@ func privateFileDirectory(info os.FileInfo) bool {
 	}
 	uid, ok := localOwner(info)
 	return ok && uid == uint64(os.Geteuid()) && info.Mode() == os.ModeDir|0700
-}
-func privateFileDevice(info os.FileInfo) (uint64, bool) {
-	v := reflect.ValueOf(info.Sys())
-	if v.Kind() == reflect.Pointer {
-		v = v.Elem()
-	}
-	if v.Kind() != reflect.Struct {
-		return 0, false
-	}
-	d := v.FieldByName("Dev")
-	if d.IsValid() && d.CanUint() {
-		return d.Uint(), true
-	}
-	if d.IsValid() && d.CanInt() && d.Int() >= 0 {
-		return uint64(d.Int()), true
-	}
-	return 0, false
 }
 func privateFileSame(a, b os.FileInfo) bool {
 	return a != nil && b != nil && os.SameFile(a, b) && a.Mode() == b.Mode() && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
@@ -251,7 +247,19 @@ func (s *privateFileStorage) checkRoot() error {
 	if e != nil || ne != nil || oe != nil || he != nil || !privateFileDirectory(actual) || !privateFileDirectory(named) || !privateFileDirectory(original) || !os.SameFile(s.info, actual) || !os.SameFile(actual, named) || !os.SameFile(actual, original) || !os.SameFile(actual, held) || !localDescriptorACL(s.dir) || localCheckAncestry(s.original, true) != nil || localCheckAncestry(s.path, false) != nil {
 		return s.poison(privateFileError())
 	}
+	if s.mountedMediaPin != nil {
+		if e := s.mountedMediaPin(s.dir); e != nil {
+			return s.poison(e)
+		}
+	}
 	return nil
+}
+
+func (s *privateFileStorage) blobLimit() int64 {
+	if s.mountedMediaPin != nil {
+		return filebrowser.MaxMountedFolderMediaBytes
+	}
+	return filebrowser.MaxFileBytes
 }
 
 // Keep the complete mode/type predicate independent of path traversal. Tests
@@ -306,7 +314,7 @@ func (s *privateFileStorage) openFile(name string, limit int64) (*os.File, os.Fi
 // The read-only sealing descriptor stays live across writer close, rename and
 // directory sync. A pathname-only stat cannot recheck ACLs after close.
 func (s *privateFileStorage) named(name string, expected os.FileInfo, sealed *os.File) error {
-	_, e := s.verifyFile(name, sealed, expected, filebrowser.MaxFileBytes)
+	_, e := s.verifyFile(name, sealed, expected, s.blobLimit())
 	return e
 }
 func (s *privateFileStorage) readImage(continuity bool) (filebrowser.Image, os.FileInfo, error) {
@@ -404,7 +412,7 @@ func (s *privateFileStorage) scan() (filebrowser.Inventory, error) {
 		}
 		for _, entry := range entries {
 			name := entry.Name()
-			limit := filebrowser.MaxFileBytes
+			limit := s.blobLimit()
 			if name == privateFileIndex || privateFileTemp(name) {
 				limit = filebrowser.MaxIndexBytes
 			}
@@ -646,7 +654,7 @@ func (s *privateFileStorage) CreateBlob(id filebrowser.BlobID) (filebrowser.Blob
 	if e != nil {
 		return nil, e
 	}
-	info, e := s.verifyFile(name, f, nil, filebrowser.MaxFileBytes)
+	info, e := s.verifyFile(name, f, nil, s.blobLimit())
 	if e != nil {
 		f.Close()
 		return nil, e
@@ -666,7 +674,7 @@ func (s *privateFileStorage) OpenBlob(id filebrowser.BlobID) (filebrowser.BlobRe
 	if _, _, e := s.readImage(true); e != nil {
 		return nil, e
 	}
-	f, info, e := s.openFile(string(id), filebrowser.MaxFileBytes)
+	f, info, e := s.openFile(string(id), s.blobLimit())
 	if e != nil {
 		return nil, e
 	}
@@ -684,12 +692,12 @@ func (s *privateFileStorage) RemoveBlob(id filebrowser.BlobID) error {
 	if e := s.writable(); e != nil {
 		return e
 	}
-	f, info, e := s.openFile(string(id), filebrowser.MaxFileBytes)
+	f, info, e := s.openFile(string(id), s.blobLimit())
 	if e != nil {
 		return e
 	}
 	defer f.Close()
-	if _, e = s.verifyFile(string(id), f, info, filebrowser.MaxFileBytes); e != nil {
+	if _, e = s.verifyFile(string(id), f, info, s.blobLimit()); e != nil {
 		return e
 	}
 	if e = s.root.Remove(string(id)); e != nil {
@@ -734,7 +742,7 @@ func (r *privateBlobReader) verify() error {
 	if r.closed {
 		return os.ErrClosed
 	}
-	_, e := r.storage.verifyFile(r.name, r.file, r.info, filebrowser.MaxFileBytes)
+	_, e := r.storage.verifyFile(r.name, r.file, r.info, r.storage.blobLimit())
 	return e
 }
 func (r *privateBlobReader) Read(p []byte) (int, error) {
@@ -797,7 +805,7 @@ func (w *privateBlobWriter) verify() error {
 	if w.closed {
 		return os.ErrClosed
 	}
-	_, e := w.storage.verifyFile(w.name, w.file, w.info, filebrowser.MaxFileBytes)
+	_, e := w.storage.verifyFile(w.name, w.file, w.info, w.storage.blobLimit())
 	return e
 }
 func (w *privateBlobWriter) Write(p []byte) (int, error) {
@@ -808,7 +816,7 @@ func (w *privateBlobWriter) Write(p []byte) (int, error) {
 	if e := w.verify(); e != nil {
 		return 0, e
 	}
-	if int64(len(p)) > filebrowser.MaxFileBytes-w.info.Size() {
+	if int64(len(p)) > w.storage.blobLimit()-w.info.Size() {
 		return 0, privateFileError()
 	}
 	if e := w.storage.checkpoint("write_blob"); e != nil {
@@ -824,7 +832,7 @@ func (w *privateBlobWriter) Write(p []byte) (int, error) {
 	if n != len(p) {
 		return n, w.storage.poison(io.ErrShortWrite)
 	}
-	next, ce := w.storage.verifyFile(w.name, w.file, nil, filebrowser.MaxFileBytes)
+	next, ce := w.storage.verifyFile(w.name, w.file, nil, w.storage.blobLimit())
 	if ce != nil {
 		return n, ce
 	}
@@ -883,7 +891,7 @@ func (w *privateBlobWriter) Close() error {
 		sealed, e = siteOpen(w.storage.root, w.name)
 	}
 	if e == nil {
-		_, e = w.storage.verifyFile(w.name, sealed, w.info, filebrowser.MaxFileBytes)
+		_, e = w.storage.verifyFile(w.name, sealed, w.info, w.storage.blobLimit())
 	}
 	w.closed = true
 	if ce := w.file.Close(); e == nil {

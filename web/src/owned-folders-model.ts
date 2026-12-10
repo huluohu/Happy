@@ -13,6 +13,7 @@ export type FolderView = {
   children: Folder[];
   items: FileItem[];
   trash?: FileItem[];
+  mountedMedia?: "mounted-media-v1";
 };
 export type FolderCreate = {
   parent: string;
@@ -127,14 +128,23 @@ export function ownedFolderView(raw: unknown, target: string): FolderView {
     raw !== null && typeof raw === "object" && Object.hasOwn(raw, "items");
   const hasTrash =
     raw !== null && typeof raw === "object" && Object.hasOwn(raw, "trash");
+  const hasMountedMedia =
+    raw !== null &&
+    typeof raw === "object" &&
+    Object.hasOwn(raw, "mountedMedia");
   const fields = ["version", "generation", "current", "children"];
+  if (hasMountedMedia) fields.push("mountedMedia");
   if (hasItems) fields.push("items");
   if (hasTrash) fields.push("trash");
-  const { version, generation, current, children, items, trash } = exact(
-    raw,
-    fields,
-  );
+  const { version, generation, current, children, items, trash, mountedMedia } =
+    exact(raw, fields);
   const owner = record(current);
+  if (
+    hasMountedMedia &&
+    (mountedMedia !== "mounted-media-v1" || target === "root")
+  )
+    throw Error("files_invalid");
+  const isMounted = hasMountedMedia;
   if (
     owner.id !== target ||
     !integer(version) ||
@@ -157,14 +167,16 @@ export function ownedFolderView(raw: unknown, target: string): FolderView {
   });
   if (hasItems && (!Array.isArray(items) || items.length > 64))
     throw Error("files_invalid");
-  const files = Array.isArray(items) ? items.map(ownedFolderItem) : [];
+  const files = Array.isArray(items)
+    ? items.map((file) => parseFolderItem(file, false, isMounted))
+    : [];
   if (
     hasTrash &&
     (!Array.isArray(trash) || trash.length === 0 || trash.length > 64)
   )
     throw Error("files_invalid");
   const trashedFiles = Array.isArray(trash)
-    ? trash.map((file) => parseFolderItem(file, true))
+    ? trash.map((file) => parseFolderItem(file, true, isMounted))
     : [];
   const allFiles = [...files, ...trashedFiles];
   if (
@@ -181,6 +193,7 @@ export function ownedFolderView(raw: unknown, target: string): FolderView {
     children: rows,
     items: files,
     ...(hasTrash ? { trash: trashedFiles } : {}),
+    ...(isMounted ? { mountedMedia: "mounted-media-v1" as const } : {}),
   };
 }
 
@@ -285,13 +298,45 @@ export function ownedFolderMoved(
 }
 
 export const MAX_FOLDER_UPLOAD_BYTES = 16 * 1024 * 1024;
+export const MAX_MOUNTED_MEDIA_BYTES = 32 * 1024 * 1024;
+export function isMountedMedia(name: string, bytes: number): boolean {
+  return (
+    validFileName(name) &&
+    /^.+\.(wav|mp4)$/i.test(name) &&
+    Number.isSafeInteger(bytes) &&
+    bytes > MAX_FOLDER_UPLOAD_BYTES &&
+    bytes <= MAX_MOUNTED_MEDIA_BYTES
+  );
+}
+export function ownedMountedMediaItem(raw: unknown): FileItem {
+  const result = parseFolderItem(raw, false, true);
+  if (!isMountedMedia(result.name, result.bytes)) throw Error("files_invalid");
+  return result;
+}
+export function ownedMountedMediaDestination(
+  raw: unknown,
+  request: FolderCreate,
+): Folder {
+  const result = record(raw);
+  if (
+    result.id === "root" ||
+    result.id !== request.parent ||
+    result.revision !== request.parentRevision
+  )
+    throw Error("files_invalid");
+  return result;
+}
 export function ownedFolderItem(raw: unknown): FileItem {
   return parseFolderItem(raw, false);
 }
 export function ownedFolderTrashItem(raw: unknown): FileItem {
   return parseFolderItem(raw, true);
 }
-function parseFolderItem(raw: unknown, expectedTrash: boolean): FileItem {
+function parseFolderItem(
+  raw: unknown,
+  expectedTrash: boolean,
+  mounted = false,
+): FileItem {
   const { id, name, bytes, sha256, revision, trashed } = exact(raw, [
     "id",
     "name",
@@ -308,7 +353,8 @@ function parseFolderItem(raw: unknown, expectedTrash: boolean): FileItem {
     !Number.isSafeInteger(bytes) ||
     Object.is(bytes, -0) ||
     bytes < 0 ||
-    bytes > MAX_FOLDER_UPLOAD_BYTES ||
+    (bytes > MAX_FOLDER_UPLOAD_BYTES &&
+      (!mounted || typeof name !== "string" || !isMountedMedia(name, bytes))) ||
     typeof sha256 !== "string" ||
     !/^[0-9a-f]{64}$/.test(sha256) ||
     !integer(revision) ||

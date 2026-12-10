@@ -34,6 +34,11 @@ func nativeDLNAPlayerFixtureMode(t *testing.T, binary string, folder bool) (*fil
 
 func nativeDLNAPlayerFixtureAt(t *testing.T, binary string, folder bool, data, userFilesMount string) (*fileServerFixture, func()) {
 	t.Helper()
+	return nativeDLNAPlayerFixtureWithProfile(t, binary, folder, data, userFilesMount, false)
+}
+
+func nativeDLNAPlayerFixtureWithProfile(t *testing.T, binary string, folder bool, data, userFilesMount string, mountedMedia bool, afterStop ...func(int)) (*fileServerFixture, func()) {
+	t.Helper()
 	if err := os.Mkdir(data, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +70,10 @@ func nativeDLNAPlayerFixtureAt(t *testing.T, binary string, folder bool, data, u
 		confirm := func(core.LocalFolderEnrollmentPlan) bool { return true }
 		if userFilesMount == "" {
 			err = owner.EnrollOwnedFolders(t.Context(), input, confirm)
+		} else if mountedMedia {
+			err = owner.EnrollOwnedFoldersWithMountedMedia(t.Context(), input, userFilesMount, func(plan core.LocalFolderEnrollmentPlan) bool {
+				return plan.MediaRoot == userFilesMount && plan.MediaProfile == "mounted-media-v1"
+			})
 		} else {
 			err = owner.EnrollOwnedFoldersOnMount(t.Context(), input, userFilesMount, confirm)
 		}
@@ -138,9 +147,12 @@ func nativeDLNAPlayerFixtureAt(t *testing.T, binary string, folder bool, data, u
 	if folder {
 		limit = 60 * time.Second
 	}
+	if mountedMedia {
+		limit = 100 * time.Second
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	t.Cleanup(cancel)
-	log, err := os.Create(filepath.Join(data, "native-process.log"))
+	log, err := os.OpenFile(filepath.Join(data, "native-process.log"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,8 +185,15 @@ func nativeDLNAPlayerFixtureAt(t *testing.T, binary string, folder bool, data, u
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	f := &fileServerFixture{nativeOrigin: origin, nativeClient: client, nativePID: func() int { return cmd.Process.Pid }}
 	restart := func() {
+		pid := 0
+		if cmd != nil {
+			pid = cmd.Process.Pid
+		}
 		stop()
 		transport.CloseIdleConnections()
+		if pid != 0 && len(afterStop) > 0 {
+			afterStop[0](pid)
+		}
 		cmd = exec.CommandContext(ctx, binary, "--data="+data, "--listen="+address,
 			"--management-origin="+origin, "--management-tls-input="+tlsPath)
 		cmd.Stdout, cmd.Stderr = log, log

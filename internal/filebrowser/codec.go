@@ -33,7 +33,7 @@ func DecodeExact(raw []byte, out any) error {
 	case *Item, *Stage, *Snapshot, *Plan, *Receipt, *InitPlan, *Limits, *CancelResult:
 	case *ErrorResponse:
 		limit = MaxErrorBytes
-	case *Mutation, *ReserveRequest, *StageRequest, *PlanRequest, *ExecuteRequest, *DownloadRequest, *InitializeRequest, *InitPlanRequest, *InitExecuteRequest, *FolderCreateRequest, *FolderMoveRequest, *FolderRenameRequest, *FolderUploadRequest, *FolderResumeMeta, *FolderDownloadRequest, *FolderFileMoveRequest, *FolderFileRenameRequest, *FolderFileTrashRequest:
+	case *Mutation, *ReserveRequest, *StageRequest, *PlanRequest, *ExecuteRequest, *DownloadRequest, *InitializeRequest, *InitPlanRequest, *InitExecuteRequest, *FolderCreateRequest, *FolderMoveRequest, *FolderRenameRequest, *FolderUploadRequest, *MountedMediaProposal, *FolderResumeMeta, *FolderDownloadRequest, *FolderFileMoveRequest, *FolderFileRenameRequest, *FolderFileTrashRequest:
 		limit = MaxRequestBytes
 	default:
 		return invalid()
@@ -231,11 +231,13 @@ func lowerHex(s string, n int) bool {
 	return true
 }
 func validSize(n int64) bool { return n >= 0 && n <= MaxFileBytes }
-func validItem(i Item) bool {
-	return validID(i.ID, "f-") && ValidateName(i.Name) == nil && validSize(i.Bytes) && lowerHex(i.SHA256, 64) && i.Revision > 0 && i.Revision <= MaxSafeInteger
+func validItem(i Item) bool  { return validSizedItem(i, MaxFileBytes) }
+func validSizedItem(i Item, ceiling int64) bool {
+	return validID(i.ID, "f-") && ValidateName(i.Name) == nil && i.Bytes >= 0 && i.Bytes <= ceiling && lowerHex(i.SHA256, 64) && i.Revision > 0 && i.Revision <= MaxSafeInteger
 }
-func validStage(s Stage) bool {
-	if !validID(s.ID, "s-") || ValidateName(s.Name) != nil || !validSize(s.Bytes) || s.SHA256 != nil && !lowerHex(*s.SHA256, 64) {
+func validStage(s Stage) bool { return validSizedStage(s, MaxFileBytes) }
+func validSizedStage(s Stage, ceiling int64) bool {
+	if !validID(s.ID, "s-") || ValidateName(s.Name) != nil || s.Bytes < 0 || s.Bytes > ceiling || s.SHA256 != nil && !lowerHex(*s.SHA256, 64) {
 		return false
 	}
 	switch s.Status {
@@ -380,6 +382,8 @@ func validRecord(record any) bool {
 		return validFolderRename(v)
 	case FolderResumeMeta:
 		return v.Upload == nil || validRecord(*v.Upload)
+	case MountedMediaProposal:
+		return validRecord(v.Upload) && ValidateMountedMediaProposal(v.Upload, v.Bytes, v.SHA256) == nil
 	case FolderUploadRequest:
 		return (v.Parent == dirRoot || validID(v.Parent, "d-")) && ValidateName(v.Name) == nil &&
 			v.ParentRevision > 0 && v.ParentRevision <= v.Version && v.Version > 0 &&

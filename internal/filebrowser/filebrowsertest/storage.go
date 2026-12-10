@@ -17,10 +17,11 @@ type retainedBlob struct {
 	serial uint64
 }
 type retainedStorage struct {
-	mu     sync.Mutex
-	image  filebrowser.Image
-	blobs  map[filebrowser.BlobID]*retainedBlob
-	serial uint64
+	mu        sync.Mutex
+	image     filebrowser.Image
+	blobs     map[filebrowser.BlobID]*retainedBlob
+	serial    uint64
+	fileLimit int64
 }
 
 // Storage is a handle over synchronized retained synthetic bytes. Reopen shares
@@ -55,13 +56,25 @@ func presentImage(raw []byte) filebrowser.Image {
 // faithful tests supply well-formed presence/hash identities. Deliberately
 // inconsistent inputs remain available for negative tests, not native claims.
 func NewStorage(initial filebrowser.Image, blobs map[filebrowser.BlobID][]byte) *Storage {
-	d := &retainedStorage{image: copyImage(initial), blobs: map[filebrowser.BlobID]*retainedBlob{}}
+	d := &retainedStorage{image: copyImage(initial), blobs: map[filebrowser.BlobID]*retainedBlob{}, fileLimit: filebrowser.MaxFileBytes}
 	for id, raw := range blobs {
 		d.serial++
 		d.blobs[id] = &retainedBlob{raw: cloneBytes(raw), serial: d.serial}
 	}
 	return &Storage{disk: d, first: !initial.Identity.Present}
 }
+func NewMountedMediaStorage(initial filebrowser.Image) *Storage {
+	s := NewStorage(initial, nil)
+	s.disk.fileLimit = filebrowser.MaxMountedFolderMediaBytes
+	return s
+}
+func (s *Storage) CheckMountedMediaRoom(size int64) error {
+	if s.disk.fileLimit != filebrowser.MaxMountedFolderMediaBytes || size <= filebrowser.MaxFileBytes || size > s.disk.fileLimit {
+		return &filebrowser.Error{Code: "files_storage_unavailable"}
+	}
+	return s.check()
+}
+
 func (s *Storage) FailOnce(point Point, err error) { s.points.failOnce(point, err) }
 func (s *Storage) Pause(point Point) *Barrier      { return s.points.pause(point) }
 func (s *Storage) Calls() []Point                  { return s.points.snapshot() }
@@ -364,7 +377,7 @@ func (w *blobWriter) Write(p []byte) (int, error) {
 	if !exists || b.serial != w.serial {
 		return 0, errors.New("fake blob continuity conflict")
 	}
-	if int64(len(p)) > filebrowser.MaxFileBytes-int64(len(b.raw)) {
+	if int64(len(p)) > w.storage.disk.fileLimit-int64(len(b.raw)) {
 		return 0, errors.New("fake blob too large")
 	}
 	b.raw = append(b.raw, p...)

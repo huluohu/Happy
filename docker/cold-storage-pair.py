@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Back up a stopped Happy instance's two mounts, or stage a matching pair."""
 import argparse
+import fcntl
 import hashlib
 import hmac
 import importlib.util
@@ -29,6 +30,11 @@ IDS = re.compile(r"[a-f0-9]{64}")
 VOLUME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}")
 IMAGES = re.compile(r"sha256:[a-f0-9]{64}")
 UID = "10001:10001"
+MOUNTED_MEDIA = "mounted-media-v1"
+MOUNTED_BLOB = re.compile(r"b-[a-f0-9]{32}")
+MOUNTED_BLOB_LIMIT = 32 << 20
+MOUNTED_FILES = 64
+MOUNTED_TOTAL = (128 << 20) - (4 << 20)
 
 
 def need(ok):
@@ -108,11 +114,35 @@ def limits(role):
     return {}
 
 
-def validate_archive(path, sha, role, *, frame=None):
+def app_registration(raw, allow_mounted):
+    reg = read_json(raw)
+    standard = {"store", "owner", "epoch", "mediaRoot"}
+    need(isinstance(reg, dict) and reg.get("mediaRoot") == MEDIA)
+    keys = set(reg)
+    if keys == standard | {"largeMediaProfile"}:
+        need(allow_mounted and reg["largeMediaProfile"] == MOUNTED_MEDIA)
+        need(all(isinstance(reg[k], str) for k in ("store", "owner", "epoch"))
+             and re.fullmatch(r"fs-[a-f0-9]{32}", reg["store"]) is not None
+             and all(IDS.fullmatch(reg[k]) for k in ("owner", "epoch")))
+        binding = {k: reg[k] for k in ("store", "owner", "epoch", "largeMediaProfile")}
+        # Native enrollment accepts only the exact marshaled app marker.
+        # Index canonicality is independently checked by the native catalog.
+        canonical = json.dumps({**binding, "mediaRoot": MEDIA}, separators=(",", ":")).encode("ascii")
+        need(bytes(raw) == canonical)
+        return binding
+    need(keys == standard
+         and all(isinstance(reg[k], str) and 0 < len(reg[k]) <= 128 for k in ("store", "owner", "epoch")))
+    return {k: reg[k] for k in ("store", "owner", "epoch")}
+
+
+def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mounted=None, inventory=None):
     registration = bytearray()
     media_index = bytearray()
+    content = {}
+    content_bytes = 0
 
     def collect(reader, item, parts):
+        nonlocal content_bytes
         if role == "media":
             need(parts[0] == "private-files-v1")
             if len(parts) == 1:
@@ -124,6 +154,20 @@ def validate_archive(path, sha, role, *, frame=None):
             need(0 < item.size <= 2 << 20)
             media_index.extend(reader.read(item.size))
             return
+        if mounted is not None and role == "media" and len(parts) == 2 and MOUNTED_BLOB.fullmatch(parts[1]):
+            content_bytes += item.size
+            need(len(content) < MOUNTED_FILES and parts[1] not in content
+                 and 0 <= item.size <= MOUNTED_BLOB_LIMIT and content_bytes <= MOUNTED_TOTAL)
+            remaining = item.size
+            digest = hashlib.sha256()
+            while remaining:
+                size = min(remaining, verify.CHUNK_BYTES)
+                block = reader.read(size)
+                need(len(block) == size)
+                digest.update(block)
+                remaining -= size
+            content[parts[1]] = (item.size, digest.hexdigest())
+            return
         if role == "app" and parts == [APP_REGISTRATION] and item.type == b"0" and 0 < item.size <= 4096:
             registration.extend(reader.read(item.size))
             return
@@ -134,21 +178,25 @@ def validate_archive(path, sha, role, *, frame=None):
     need(hmac.compare_digest(actual, sha) and layout)
     if role == "app":
         need(" state_entry=present " in layout and " pending_journal_entry=absent" in layout)
-        binding = read_json(registration)
-        need(isinstance(binding, dict) and set(binding) == {"store", "owner", "epoch", "mediaRoot"}
-             and binding["mediaRoot"] == MEDIA
-             and all(isinstance(binding[k], str) and 0 < len(binding[k]) <= 128 for k in ("store", "owner", "epoch")))
+        binding = app_registration(registration, mounted_catalog is not None)
         if frame is not None:
-            frame.update({k: binding[k] for k in ("store", "owner", "epoch")})
+            frame.update(binding)
     if role == "media" and frame is not None:
         binding = read_json(media_index)["namespace"]["binding"]
-        need(isinstance(binding, dict) and set(binding) == {"store", "owner", "epoch"}
-             and all(isinstance(v, str) and 0 < len(v) <= 128 for v in binding.values()))
+        if mounted is not None:
+            need(binding == mounted and mounted_catalog is not None)
+            expected = mounted_catalog(mounted, bytes(media_index))
+            need(isinstance(expected, dict) and expected == content)
+            if inventory is not None:
+                inventory.update(expected)
+        else:
+            need(isinstance(binding, dict) and set(binding) == {"store", "owner", "epoch"}
+                 and all(isinstance(v, str) and 0 < len(v) <= 128 for v in binding.values()))
         frame.update(binding)
     return layout
 
 
-def backup(container, parent, *, execute=None, capture=None):
+def backup(container, parent, *, execute=None, capture=None, mounted_catalog=None):
     need(IDS.fullmatch(container))
     if execute is None:
         need(not os.getenv("DOCKER_HOST") and not os.getenv("DOCKER_CONTEXT"))
@@ -181,7 +229,7 @@ def backup(container, parent, *, execute=None, capture=None):
         host_path = media["Source"]
         media_fs = os.stat(host_path, follow_symlinks=False)
         need(host_path == os.path.realpath(host_path) and stat.S_ISDIR(media_fs.st_mode)
-             and media_fs.st_uid == 10001 and stat.S_IMODE(media_fs.st_mode) == 0o700)
+             and media_fs.st_uid == int(UID.split(":", 1)[0]) and stat.S_IMODE(media_fs.st_mode) == 0o700)
         other = execute(["container", "ls", "-aq", "--no-trunc"]).decode().splitlines()
         need(len(other) <= 256 and len(set(other)) == len(other) and container in other
              and all(IDS.fullmatch(x) for x in other))
@@ -205,6 +253,7 @@ def backup(container, parent, *, execute=None, capture=None):
         need(os.path.commonpath((parent, resolved)) not in (str(parent), resolved))
     pair = make_private(parent, "happy-pair.")
     try:
+        frames = {"app": {}, "media": {}}
         def snapshot(role, location):
             need(freeze() == baseline)
             archive = pair / (role + ".tgz")
@@ -218,11 +267,14 @@ def backup(container, parent, *, execute=None, capture=None):
                 os.fsync(out.fileno())
             need(freeze() == baseline)
             digest = digest_file(archive)
-            validate_archive(archive, digest, role)
+            app_binding = frames["app"]
+            mounted = app_binding if app_binding.get("largeMediaProfile") == MOUNTED_MEDIA else None
+            validate_archive(archive, digest, role, frame=frames[role], mounted_catalog=mounted_catalog,
+                             mounted=mounted if role == "media" else None)
             return digest
         outputs = {"version": 1, "generation": uuid.uuid4().hex,
                    "app": snapshot("app", STATE), "media": snapshot("media", MEDIA)}
-        need(freeze() == baseline)
+        need(freeze() == baseline and frames["app"] == frames["media"])
         raw = (json.dumps(outputs, sort_keys=True, separators=(",", ":")) + "\n").encode()
         with (pair / "manifest.json").open("xb") as out:
             out.write(raw)
@@ -236,7 +288,7 @@ def backup(container, parent, *, execute=None, capture=None):
         raise
 
 
-def validate_pair(pair, manifest_sha):
+def validate_pair(pair, manifest_sha, *, mounted_catalog=None, inventory=None):
     need(IDS.fullmatch(manifest_sha))
     pair = private_parent(pair)
     raw = small_file(pair / "manifest.json", 4096)
@@ -247,32 +299,44 @@ def validate_pair(pair, manifest_sha):
          and re.fullmatch(r"[a-f0-9]{32}", manifest["generation"])
          and all(IDS.fullmatch(manifest[k]) for k in ("app", "media")))
     frames = {"app": {}, "media": {}}
-    for role, frame in frames.items():
-        validate_archive(pair / (role + ".tgz"), manifest[role], role, frame=frame)
+    binding = frames["app"]
+    validate_archive(pair / "app.tgz", manifest["app"], "app", frame=binding, mounted_catalog=mounted_catalog)
+    mounted = binding if binding.get("largeMediaProfile") == MOUNTED_MEDIA else None
+    validate_archive(pair / "media.tgz", manifest["media"], "media", frame=frames["media"],
+                     mounted_catalog=mounted_catalog, mounted=mounted, inventory=inventory)
     need(frames["app"] == frames["media"] and small_file(pair / "manifest.json", 4096) == raw)
     return raw, manifest
 
 
-def stage(pair, manifest_sha, destination):
+def stage(pair, manifest_sha, destination, *, mounted_catalog=None):
     pair = private_parent(pair)
     parent = private_parent(destination)
     need(os.path.commonpath((pair, parent)) not in (str(pair), str(parent)))
     for possible in (parent, *parent.parents):
         for mark in ("state.json", APP_REGISTRATION, "private-files-v1"):
             need(not os.path.lexists(possible / mark))
-    raw, manifest = validate_pair(str(pair), manifest_sha)
+    expected = {}
+    raw, manifest = validate_pair(str(pair), manifest_sha, mounted_catalog=mounted_catalog, inventory=expected)
     fresh = make_private(parent, "happy-pair-restore.")
     try:
         for role in ("app", "media"):
-            out = restore.stage_tool.stage(str(pair / (role + ".tgz")), manifest[role], str(fresh),
-                                           role=role, **limits(role))
+            staged = restore.stage_tool.stage(str(pair / (role + ".tgz")), manifest[role], str(fresh),
+                                              with_inventory=role == "media" and mounted_catalog is not None,
+                                              role=role, **limits(role))
+            if isinstance(staged, tuple):
+                out, media_inventory = staged
+            else:
+                out, media_inventory = staged, {}
             out.rename(fresh / role)
         # Confirm the registered mount and restored folder frame agree before
         # making the pair available. No derivation of grants from media.
-        reg = read_json(small_file(fresh / "app" / APP_REGISTRATION, 4096))
+        reg = app_registration(small_file(fresh / "app" / APP_REGISTRATION, 4096), mounted_catalog is not None)
         index = read_json(small_file(fresh / "media" / "private-files-v1" / "index.json", 2 << 20))
-        need(isinstance(index, dict) and
-             index.get("namespace", {}).get("binding") == {k: reg[k] for k in ("store", "owner", "epoch")})
+        need(isinstance(index, dict) and index.get("namespace", {}).get("binding") == reg)
+        if reg.get("largeMediaProfile") == MOUNTED_MEDIA:
+            observed = {Path(entry).name: (metadata[1], metadata[2])
+                        for entry, metadata in media_inventory.items() if MOUNTED_BLOB.fullmatch(Path(entry).name)}
+            need(observed == expected)
         need(small_file(pair / "manifest.json", 4096) == raw)
         for directory, _, _ in os.walk(fresh, topdown=False):
             sync_dir(directory)
@@ -281,6 +345,78 @@ def stage(pair, manifest_sha, destination):
     except BaseException:
         shutil.rmtree(fresh)
         raise
+
+
+def trusted_catalog_inspector(executable, expected_sha):
+    if executable is None and expected_sha is None:
+        return None
+    need(sys.platform == "linux" and isinstance(executable, str)
+         and isinstance(expected_sha, str) and IDS.fullmatch(expected_sha))
+    path = Path(executable)
+    need(path.is_absolute() and path == path.resolve(strict=True) and str(path) == executable)
+    # Copy the operator-selected native helper into a sealed descriptor. An
+    # archive never names the executable, provides command-line args, or
+    # changes its reviewed bytes between digest verification and exec.
+    def inspect(binding, index):
+        binary = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            before = os.fstat(binary)
+            need(stat.S_ISREG(before.st_mode) and before.st_uid in (0, os.geteuid())
+                 and not before.st_mode & (stat.S_ISUID | stat.S_ISGID | 0o022)
+                 and before.st_mode & 0o100 and 0 < before.st_size <= (128 << 20))
+            immutable = os.memfd_create("happy-mounted-catalog", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
+            execution_fd = None
+            try:
+                digest = hashlib.sha256()
+                remaining = before.st_size
+                while remaining:
+                    block = os.read(binary, min(remaining, verify.CHUNK_BYTES))
+                    need(bool(block))
+                    digest.update(block)
+                    view = memoryview(block)
+                    while view:
+                        wrote = os.write(immutable, view)
+                        need(wrote > 0)
+                        view = view[wrote:]
+                    remaining -= len(block)
+                need(not os.read(binary, 1) and verify.fingerprint(before) == verify.fingerprint(os.fstat(binary))
+                     and hmac.compare_digest(digest.hexdigest(), expected_sha))
+                os.fchmod(immutable, 0o500)
+                # Linux UAPI linux/fcntl.h; some Python builds omit names
+                # despite providing Linux fcntl and memfd system calls.
+                fcntl.fcntl(immutable, getattr(fcntl, "F_ADD_SEALS", 1033), 0x000F)
+                execution_fd = os.open(f"/proc/self/fd/{immutable}", os.O_RDONLY)
+                need(fcntl.fcntl(execution_fd, getattr(fcntl, "F_GET_SEALS", 1034)) & 0x000F == 0x000F)
+                os.close(immutable)
+                immutable = None
+                canonical = json.dumps(binding, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+                need(0 < len(canonical) <= 4096 and 0 < len(index) <= (2 << 20))
+                payload = len(canonical).to_bytes(4, "big") + canonical + index
+                result = subprocess.run([f"/proc/self/fd/{execution_fd}", "folders-cold-catalog-check"], input=payload, cwd="/",
+                                        env={"LC_ALL": "C"}, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, pass_fds=(execution_fd,), check=True, timeout=10)
+            finally:
+                if execution_fd is not None:
+                    os.close(execution_fd)
+                if immutable is not None:
+                    os.close(immutable)
+        finally:
+            os.close(binary)
+        need(0 < len(result.stdout) <= (16 << 10))
+        report = read_json(result.stdout)
+        need(isinstance(report, dict) and set(report) == {"version", "blobs"}
+             and type(report["version"]) is int and report["version"] == 1
+             and isinstance(report["blobs"], list) and len(report["blobs"]) <= MOUNTED_FILES)
+        roster = {}
+        for record in report["blobs"]:
+            need(isinstance(record, dict) and set(record) == {"id", "bytes", "sha256"}
+                 and isinstance(record["id"], str) and MOUNTED_BLOB.fullmatch(record["id"])
+                 and type(record["bytes"]) is int and 0 <= record["bytes"] <= MOUNTED_BLOB_LIMIT
+                 and isinstance(record["sha256"], str) and IDS.fullmatch(record["sha256"])
+                 and record["id"] not in roster)
+            roster[record["id"]] = (record["bytes"], record["sha256"])
+        return roster
+    return inspect
 
 
 def main():
@@ -294,13 +430,17 @@ def main():
     s.add_argument("--pair", required=True)
     s.add_argument("--manifest-sha256", required=True)
     s.add_argument("--private-parent", required=True)
+    for action in (b, s):
+        action.add_argument("--mounted-catalog-verifier", metavar="/absolute/happy")
+        action.add_argument("--mounted-catalog-verifier-sha256", metavar="SHA256")
     args = p.parse_args()
     try:
+        mounted_catalog = trusted_catalog_inspector(args.mounted_catalog_verifier, args.mounted_catalog_verifier_sha256)
         if args.action == "backup":
-            path, digest = backup(args.container, args.private_parent)
+            path, digest = backup(args.container, args.private_parent, mounted_catalog=mounted_catalog)
             print(json.dumps({"status": "backup_pair_ready", "path": str(path), "manifestSHA256": digest}))
         else:
-            path = stage(args.pair, args.manifest_sha256, args.private_parent)
+            path = stage(args.pair, args.manifest_sha256, args.private_parent, mounted_catalog=mounted_catalog)
             print(json.dumps({"status": "restore_pair_staged", "path": str(path)}))
         return 0
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError):

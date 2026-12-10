@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"io"
 	"maps"
+	"path"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -20,6 +22,13 @@ type FolderUploadRequest struct {
 	ParentRevision uint64 `json:"parentRevision"`
 	Version        uint64 `json:"version"`
 	Generation     uint64 `json:"generation"`
+}
+
+// MountedMediaProposal is the bounded, reviewed larger-media wire envelope.
+type MountedMediaProposal struct {
+	Upload FolderUploadRequest `json:"upload"`
+	Bytes  int64               `json:"bytes"`
+	SHA256 string              `json:"sha256"`
 }
 
 // FolderResumeMeta is a closed wire envelope. All fields are present; Upload
@@ -60,7 +69,7 @@ func folderFileCounts(b FolderBinding, d diskImage, n folderNamespace) (map[dirN
 	var payload int64
 	for _, stage := range d.Stages {
 		if stage.Owner != b.Owner || stage.Epoch != b.Epoch ||
-			stage.Stage.Bytes > MaxFolderUploadBytes || (stage.Stage.Status != "uploading" && stage.Stage.Status != "discarding") {
+			(n.MountedStage == nil && stage.Stage.Bytes > MaxFolderUploadBytes) || (stage.Stage.Status != "uploading" && stage.Stage.Status != "discarding") {
 			return nil, invalid()
 		}
 		blobs[stage.Blob] = true
@@ -71,7 +80,7 @@ func folderFileCounts(b FolderBinding, d diskImage, n folderNamespace) (map[dirN
 		parent, placed := n.Files[item.ID]
 		_, exists := n.Nodes[parent]
 		key := folderName{parent, NameKey(item.Name)}
-		if !placed || !exists || !validItem(item) || item.Bytes > MaxFolderUploadBytes ||
+		if !placed || !exists || !validSizedItem(item, folderItemCeiling(b, parent, item.Name)) ||
 			record.Owner != b.Owner || record.Epoch != b.Epoch || !validID(string(record.Blob), "b-") ||
 			files[item.ID] || blobs[record.Blob] || names[key] || item.Bytes > MaxPayloadBytes-payload {
 			return nil, invalid()
@@ -81,6 +90,19 @@ func folderFileCounts(b FolderBinding, d diskImage, n folderNamespace) (map[dirN
 		payload += item.Bytes
 	}
 	return counts, nil
+}
+
+// Only the separately opened profile can decode a larger committed media
+// item, and only in a non-root folder. The ordinary stage and transfer limit
+// is independent and remains unchanged.
+func folderItemCeiling(b FolderBinding, parent dirNodeID, name string) int64 {
+	if b.LargeMediaProfile == MountedFolderMediaProfile && parent != dirRoot {
+		ext := strings.ToLower(path.Ext(name))
+		if len(ext) < len(name) && (ext == ".wav" || ext == ".mp4") {
+			return MaxMountedFolderMediaBytes
+		}
+	}
+	return MaxFolderUploadBytes
 }
 
 func folderNameHeld(d *diskImage, n folderNamespace, parent dirNodeID, name string) bool {
@@ -115,15 +137,134 @@ func (f *FolderMedia) Upload(a Access, req FolderUploadRequest, body []byte) (It
 // UploadStream accepts one declared-length body. Its bounded staging write is
 // never visible as a file until the completed payload has been checked again.
 func (f *FolderMedia) UploadStream(a Access, req FolderUploadRequest, body io.ReadCloser, size int64) (Item, error) {
+	return f.uploadStream(a, req, body, size, nil, false)
+}
+
+// UploadReviewedStream requires exact approved content in addition to the
+// ordinary folder selection and access checks. It does not enlarge the cap.
+func (f *FolderMedia) UploadReviewedStream(a Access, req FolderUploadRequest, body io.ReadCloser, size int64, digest string) (Item, error) {
+	return f.uploadStream(a, req, body, size, &digest, false)
+}
+
+// UploadMountedMediaStream is a private-store operation. Its caller must
+// obtain the mounted profile through server-side enrollment and pin the live
+// independent volume; the supplied content description cannot grant either.
+func (f *FolderMedia) UploadMountedMediaStream(a Access, req FolderUploadRequest, body io.ReadCloser, size int64, digest string) (Item, error) {
+	return f.uploadStream(a, req, body, size, &digest, true)
+}
+
+// ValidateMountedMediaProposal checks closed metadata shared by the one-shot
+// review and the durable writer. It does not admit requests or read storage.
+func ValidateMountedMediaProposal(req FolderUploadRequest, size int64, digest string) error {
+	if !strings.HasPrefix(req.Parent, "d-") || !lowerHex(req.Parent[2:], 32) ||
+		ValidateName(req.Name) != nil || !lowerHex(digest, 64) ||
+		req.ParentRevision == 0 || req.ParentRevision > MaxSafeInteger ||
+		req.Version == 0 || req.Version > MaxSafeInteger ||
+		req.Generation == 0 || req.Generation > MaxSafeInteger {
+		return failure("files_invalid")
+	}
+	ceiling := folderItemCeiling(FolderBinding{LargeMediaProfile: MountedFolderMediaProfile}, dirNodeID(req.Parent), req.Name)
+	if size <= MaxFolderUploadBytes || size > ceiling {
+		return failure("files_size")
+	}
+	return nil
+}
+
+// PreviewMountedMedia reports the currently matching exact destination. It
+// never changes storage or acts as grant to bypass the writer's later CAS.
+func (f *FolderMedia) PreviewMountedMedia(a Access, req FolderUploadRequest, size int64, digest string) (FolderRecord, error) {
+	var empty FolderRecord
+	if f.binding.LargeMediaProfile != MountedFolderMediaProfile {
+		return empty, failure("files_forbidden")
+	}
+	if err := f.admit(a); err != nil {
+		return empty, err
+	}
+	if err := ValidateMountedMediaProposal(req, size, digest); err != nil {
+		return empty, err
+	}
+	s := f.store
+	if err := s.begin(); err != nil {
+		return empty, err
+	}
+	defer s.end()
+	if err := s.acquire(a.Context(), false); err != nil {
+		return empty, err
+	}
+	defer s.release()
+	d, n, err := f.snapshot()
+	if err != nil {
+		return empty, err
+	}
+	folder, err := checkFolderUploadTarget(d, n, req, size)
+	if err != nil {
+		return empty, err
+	}
+	if err := f.checkMountedMediaRoom(a, size); err != nil {
+		return empty, err
+	}
+	return folderRecord(dirNodeID(req.Parent), folder), nil
+}
+
+func (f *FolderMedia) checkMountedMediaRoom(a Access, size int64) error {
+	capacity, ok := f.store.storage.(MountedMediaCapacity)
+	if !ok {
+		return failure("files_storage_unavailable")
+	}
+	if err := capacity.CheckMountedMediaRoom(size); err != nil {
+		return err
+	}
+	return a.Check()
+}
+
+// checkFolderUploadTarget uses the exact same namespace and quota gate in
+// preview and final write. Only the final transfer leases the payload.
+func checkFolderUploadTarget(d *diskImage, n folderNamespace, req FolderUploadRequest, size int64) (dirNode, error) {
+	parent := dirNodeID(req.Parent)
+	folder, exists := n.Nodes[parent]
+	if !exists || req.ParentRevision != folder.Rev || req.Version != n.Version || req.Generation != d.Generation ||
+		len(d.Stages) != 0 || folderNameHeld(d, n, parent, req.Name) {
+		return dirNode{}, failure("files_conflict")
+	}
+	if len(d.Records) >= MaxFilesPerOwner || d.Generation > MaxSafeInteger-4 {
+		return dirNode{}, failure("files_capacity")
+	}
+	var used int64
+	for _, r := range d.Records {
+		used += r.Item.Bytes
+	}
+	if size > MaxPayloadBytes-used {
+		return dirNode{}, failure("files_capacity")
+	}
+	return folder, nil
+}
+
+// MountedMediaCapacity is required only for the separately enrolled larger
+// intake operation. Ordinary uploads keep their existing quota and path.
+type MountedMediaCapacity interface {
+	CheckMountedMediaRoom(size int64) error
+}
+
+func (f *FolderMedia) uploadStream(a Access, req FolderUploadRequest, body io.ReadCloser, size int64, reviewedDigest *string, mounted bool) (Item, error) {
 	s := f.store
 	p, err := s.principal(a)
 	if err != nil || !sameOwner(f.binding.Owner, f.binding.Epoch, p) {
 		return Item{}, failure("files_forbidden")
 	}
-	if ValidateName(req.Name) != nil {
+	if ValidateName(req.Name) != nil || reviewedDigest != nil && !lowerHex(*reviewedDigest, 64) {
 		return Item{}, failure("files_invalid")
 	}
-	if body == nil || size < 0 || size > MaxFolderUploadBytes {
+	ceiling := MaxFolderUploadBytes
+	if mounted {
+		if f.binding.LargeMediaProfile != MountedFolderMediaProfile {
+			return Item{}, failure("files_forbidden")
+		}
+		if err := ValidateMountedMediaProposal(req, size, *reviewedDigest); err != nil {
+			return Item{}, err
+		}
+		ceiling = MaxMountedFolderMediaBytes
+	}
+	if body == nil || size < 0 || size > ceiling {
 		return Item{}, failure("files_size")
 	}
 	if err = s.begin(); err != nil {
@@ -146,20 +287,14 @@ func (f *FolderMedia) UploadStream(a Access, req FolderUploadRequest, body io.Re
 		return Item{}, err
 	}
 	parent := dirNodeID(req.Parent)
-	folder, exists := n.Nodes[parent]
-	if !exists || req.ParentRevision != folder.Rev || req.Version != n.Version || req.Generation != d.Generation ||
-		len(d.Stages) != 0 || folderNameHeld(d, n, parent, req.Name) {
-		return Item{}, failure("files_conflict")
+	folder, err := checkFolderUploadTarget(d, n, req, size)
+	if err != nil {
+		return Item{}, err
 	}
-	if len(d.Records) >= MaxFilesPerOwner || d.Generation > MaxSafeInteger-4 {
-		return Item{}, failure("files_capacity")
-	}
-	var used int64
-	for _, r := range d.Records {
-		used += r.Item.Bytes
-	}
-	if size > MaxPayloadBytes-used {
-		return Item{}, failure("files_capacity")
+	if mounted {
+		if err := f.checkMountedMediaRoom(a, size); err != nil {
+			return Item{}, err
+		}
 	}
 	id, err := newID("f-")
 	if err != nil {
@@ -189,6 +324,9 @@ func (f *FolderMedia) UploadStream(a Access, req FolderUploadRequest, body io.Re
 	next.Generation++
 	next.Stages = append(next.Stages, diskStage{p.owner, p.epoch, blob, p.session,
 		Stage{ID: sid, Name: req.Name, Bytes: size, Status: "uploading", ExpiresAt: expiry}})
+	if mounted {
+		n.MountedStage = &folderMountedStage{ID: sid, Parent: parent, ApprovedSHA256: *reviewedDigest}
+	}
 	if err = f.commit(a, ctx, d, next, n); err != nil {
 		return Item{}, err
 	}
@@ -207,6 +345,9 @@ func (f *FolderMedia) UploadStream(a Access, req FolderUploadRequest, body io.Re
 	if writeErr != nil {
 		_ = w.Close()
 		return fail()
+	}
+	if bodyErr == nil && reviewedDigest != nil && digest != *reviewedDigest {
+		bodyErr = failure("files_conflict")
 	}
 	if bodyErr == nil {
 		if err = w.Verify(); err == nil {
@@ -246,6 +387,7 @@ func (f *FolderMedia) UploadStream(a Access, req FolderUploadRequest, body io.Re
 	next = cloneDisk(*d)
 	next.Generation++
 	next.Stages = next.Stages[:0]
+	n.MountedStage = nil
 	next.Records = append(next.Records, diskRecord{p.owner, p.epoch, blob, item})
 	n.Files = maps.Clone(n.Files)
 	if n.Files == nil {

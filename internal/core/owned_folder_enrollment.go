@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 
 	fb "happy.local/happy/internal/filebrowser"
@@ -12,27 +13,31 @@ import (
 const ownedFolderRegistrationName = "file-folders-enrolled-v1.json"
 const ownedFolderRootName = "private-folders-v1"
 
-// The old format omits MediaRoot. That encoding and its previous paths
-// remain valid even when a separate mount is newly attached.
-type ownedFolderRegistration struct {
-	fb.FolderBinding
-	MediaRoot string `json:"mediaRoot,omitempty"`
-}
-
-func decodeOwnedFolderRegistration(raw []byte) (ownedFolderRegistration, bool) {
-	var b ownedFolderRegistration
-	if json.Unmarshal(raw, &b) != nil || b.Store == "" || b.Owner == "" || b.Epoch == "" {
-		return b, false
+func (b ownedFolderRegistration) nativeMediaPin(stateDir string) (func(*os.File) error, error) {
+	if !b.validLargeMediaProfile() {
+		return nil, fail("folders_media_mount_unavailable")
 	}
-	canonical, err := json.Marshal(b)
-	return b, err == nil && bytes.Equal(raw, canonical)
+	if b.LargeMediaProfile == ownedFolderLargeMediaV1 {
+		return ownedFolderNativeMediaPin(stateDir, b.MediaRoot)
+	}
+	return nil, nil
 }
 
 func (b ownedFolderRegistration) mediaPath(stateDir string) (string, error) {
+	if !b.validLargeMediaProfile() {
+		return "", fail("folders_media_mount_unavailable")
+	}
 	parent := filepath.Join(stateDir, ownedFolderRootName)
 	if b.MediaRoot != "" {
-		if _, err := checkMountedFolderRoot(stateDir, b.MediaRoot); err != nil {
+		media, err := checkMountedFolderRoot(stateDir, b.MediaRoot)
+		if err != nil {
 			return "", err
+		}
+		if b.LargeMediaProfile == ownedFolderLargeMediaV1 {
+			app, err := os.Stat(stateDir)
+			if err != nil || !ownedFolderSeparateDevices(app, media) {
+				return "", fail("folders_media_mount_unavailable")
+			}
 		}
 		parent = b.MediaRoot
 	}
@@ -107,7 +112,11 @@ func (g *Gateway) openEnrolledFolderMedia(parent context.Context, p Principal) (
 	if err != nil {
 		return bad()
 	}
-	native, err := openPrivateFileStorage(mediaPath)
+	pin, err := b.nativeMediaPin(directory)
+	if err != nil {
+		return bad()
+	}
+	native, err := openPrivateFileStoragePinned(mediaPath, pin)
 	if err != nil {
 		return bad()
 	}
@@ -163,7 +172,7 @@ func (a *enrolledFolderAccess) sameRegistration() bool {
 		return false
 	}
 	_, err = a.binding.mediaPath(filepath.Dir(a.registration))
-	return err == nil
+	return err == nil && (a.storage == nil || a.binding.LargeMediaProfile != ownedFolderLargeMediaV1 || a.storage.checkRoot() == nil)
 }
 
 func (a *enrolledFolderAccess) Check() error {
@@ -200,4 +209,37 @@ func (a *enrolledFolderAccess) AdmitMutation(callback func() error) error {
 	}
 	// No storage I/O occurs inside the callback while identity is locked.
 	return callback()
+}
+
+// MountedFolderMediaReviewScope is internal custody evidence for a reviewed
+// transfer across two native callbacks. It must never be serialized to clients
+// or accepted from them.
+type MountedFolderMediaReviewScope struct {
+	Store, Session, Epoch    string
+	IdentityVersion          uint64
+	MountID, Inode           uint64
+	DeviceMajor, DeviceMinor uint32
+}
+
+// MountedFolderMediaScope must be called while the caller owns the live
+// WithEnrolledFolderMedia callback. The resulting evidence is observational;
+// only the exact native transaction can authorize a subsequent write.
+func (g *Gateway) MountedFolderMediaScope(access fb.Access) (MountedFolderMediaReviewScope, error) {
+	var empty MountedFolderMediaReviewScope
+	a, ok := access.(*enrolledFolderAccess)
+	if !ok || a == nil || a.gateway != g || a.binding.LargeMediaProfile != ownedFolderLargeMediaV1 || a.storage == nil {
+		return empty, fileError("files_forbidden")
+	}
+	if err := a.Check(); err != nil {
+		return empty, err
+	}
+	scope, err := a.storage.mountedMediaReviewScope()
+	if err != nil {
+		return empty, err
+	}
+	if err = a.Check(); err != nil {
+		return empty, err
+	}
+	scope.Store, scope.Session, scope.Epoch, scope.IdentityVersion = a.binding.Store, a.session, a.binding.Epoch, a.version
+	return scope, nil
 }

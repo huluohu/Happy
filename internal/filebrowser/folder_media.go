@@ -12,13 +12,18 @@ import (
 // FolderBinding comes from an independently enrolled store, not from requests
 // or data read from the media. The disk shape does not itself grant authority.
 type FolderBinding struct {
-	Store string `json:"store"`
-	Owner string `json:"owner"`
-	Epoch string `json:"epoch"`
+	Store             string `json:"store"`
+	Owner             string `json:"owner"`
+	Epoch             string `json:"epoch"`
+	LargeMediaProfile string `json:"largeMediaProfile,omitempty"`
 }
 
 // FolderMedia exposes the narrowly supported operations. It deliberately does
 // not expose Store's legacy upload and mutation paths.
+const MountedFolderMediaProfile = "mounted-media-v1"
+const MaxMountedFolderMediaBytes int64 = 32 << 20
+const ownedFolderMountedMediaFormat = "happy-owned-folders-v9"
+
 type FolderMedia struct {
 	store   *Store
 	binding FolderBinding
@@ -43,6 +48,13 @@ type folderNamespace struct {
 	FileTrashOps  uint64                `json:"fileTrashOps,omitempty"`
 	FileRenames   uint64                `json:"fileRenames,omitempty"`
 	FolderRenames uint64                `json:"folderRenames,omitempty"`
+	MountedStage  *folderMountedStage   `json:"mountedStage,omitempty"`
+}
+
+type folderMountedStage struct {
+	ID             string    `json:"id"`
+	Parent         dirNodeID `json:"parent"`
+	ApprovedSHA256 string    `json:"approvedSHA256"`
 }
 
 type folderFrame struct {
@@ -59,12 +71,13 @@ type FolderRecord struct {
 }
 
 type FolderListing struct {
-	Version    uint64         `json:"version"`
-	Generation uint64         `json:"generation"`
-	Current    FolderRecord   `json:"current"`
-	Children   []FolderRecord `json:"children"`
-	Items      []Item         `json:"items,omitempty"`
-	Trash      []Item         `json:"trash,omitempty"`
+	Version      uint64         `json:"version"`
+	Generation   uint64         `json:"generation"`
+	Current      FolderRecord   `json:"current"`
+	Children     []FolderRecord `json:"children"`
+	Items        []Item         `json:"items,omitempty"`
+	Trash        []Item         `json:"trash,omitempty"`
+	MountedMedia string         `json:"mountedMedia,omitempty"`
 }
 
 type FolderCreateRequest struct {
@@ -87,7 +100,8 @@ type FolderMoveRequest struct {
 }
 
 func (b FolderBinding) valid() bool {
-	return validID(b.Store, "fs-") && validIdentityReference(b.Owner) && validIdentityReference(b.Epoch)
+	return validID(b.Store, "fs-") && validIdentityReference(b.Owner) && validIdentityReference(b.Epoch) &&
+		(b.LargeMediaProfile == "" || b.LargeMediaProfile == MountedFolderMediaProfile)
 }
 
 func (n folderNamespace) graph() dirGraph {
@@ -100,11 +114,25 @@ func (n folderNamespace) graph() dirGraph {
 func validateFolderFrame(b FolderBinding, d diskImage, n folderNamespace) error {
 	core := d
 	core.Records = []diskRecord{}
+	stageLimit := MaxFolderUploadBytes
+	if n.MountedStage != nil {
+		proof := n.MountedStage
+		if b.LargeMediaProfile != MountedFolderMediaProfile || len(d.Stages) != 1 ||
+			proof.ID != d.Stages[0].Stage.ID || proof.Parent == dirRoot ||
+			d.Stages[0].Stage.Bytes <= MaxFolderUploadBytes || !lowerHex(proof.ApprovedSHA256, 64) {
+			return invalid()
+		}
+		if _, exists := n.Nodes[proof.Parent]; !exists ||
+			folderNameHeld(&d, n, proof.Parent, d.Stages[0].Stage.Name) {
+			return invalid()
+		}
+		stageLimit = folderItemCeiling(b, proof.Parent, d.Stages[0].Stage.Name)
+	}
 	if !b.valid() || n.Binding != b || n.Version == 0 || n.Version > d.Generation ||
 		n.Version < uint64(len(n.Nodes)+len(n.Files)) ||
 		d.Schema != 1 || d.CatalogVersion != 0 || len(d.Intents)+len(d.Receipts) != 0 ||
 		d.Records == nil || len(d.Records) != len(n.Files) || len(d.Records)+len(d.Stages) > MaxFilesPerOwner ||
-		len(d.Stages) > 1 || validateDisk(core, b.Store) != nil || dirValidate(n.graph()) != nil {
+		len(d.Stages) > 1 || validateDiskWithStageLimit(core, b.Store, stageLimit) != nil || dirValidate(n.graph()) != nil {
 		return invalid()
 	}
 	folders, err := folderFileCounts(b, d, n)
@@ -210,6 +238,9 @@ func encodeFolderFrame(b FolderBinding, d diskImage, n folderNamespace) ([]byte,
 	if n.FolderRenames != 0 {
 		format = ownedFolderDirectoryRenameFormat
 	}
+	if b.LargeMediaProfile == MountedFolderMediaProfile {
+		format = ownedFolderMountedMediaFormat
+	}
 	frame, err := json.Marshal(folderFrame{format, d, raw})
 	if err != nil || len(frame) > MaxIndexBytes-dirReserve {
 		return nil, invalid()
@@ -226,7 +257,7 @@ func folderFormat(b FolderBinding) privateIndexFormat {
 		}
 		return encodeFolderFrame(b, d, n)
 	}
-	return privateIndexFormat{
+	out := privateIndexFormat{
 		initial: func(id string) ([]byte, error) {
 			if id != b.Store {
 				return nil, invalid()
@@ -237,7 +268,7 @@ func folderFormat(b FolderBinding) privateIndexFormat {
 			var frame folderFrame
 			var n folderNamespace
 			if id != b.Store || len(raw) == 0 || len(raw) > MaxIndexBytes-dirReserve ||
-				json.Unmarshal(raw, &frame) != nil || (frame.Format != ownedFolderFormat && frame.Format != ownedFolderMoveFormat && frame.Format != ownedFolderFileFormat && frame.Format != ownedFolderFileMoveFormat && frame.Format != ownedFolderRenameFormat && frame.Format != ownedFolderTrashFormat && frame.Format != ownedFolderLargeFormat && frame.Format != ownedFolderDirectoryRenameFormat) ||
+				json.Unmarshal(raw, &frame) != nil || (frame.Format != ownedFolderFormat && frame.Format != ownedFolderMoveFormat && frame.Format != ownedFolderFileFormat && frame.Format != ownedFolderFileMoveFormat && frame.Format != ownedFolderRenameFormat && frame.Format != ownedFolderTrashFormat && frame.Format != ownedFolderLargeFormat && frame.Format != ownedFolderDirectoryRenameFormat && frame.Format != ownedFolderMountedMediaFormat) ||
 				json.Unmarshal(frame.Namespace, &n) != nil {
 				return ValidatedImage{}, invalid()
 			}
@@ -250,6 +281,24 @@ func folderFormat(b FolderBinding) privateIndexFormat {
 		encode: withoutScope, reserve: withoutScope,
 		encodeExtension: encode, reserveExtension: encode,
 	}
+	if b.LargeMediaProfile == MountedFolderMediaProfile {
+		out.retireStage = func(id string, x privateIndexExtension) (privateIndexExtension, error) {
+			var n folderNamespace
+			if json.Unmarshal(x.payload, &n) != nil || n.Binding != b || x.unresolved {
+				return x, invalid()
+			}
+			if n.MountedStage == nil {
+				return x, nil
+			}
+			if n.MountedStage.ID != id {
+				return x, invalid()
+			}
+			n.MountedStage = nil
+			encoded, err := json.Marshal(n)
+			return privateIndexExtension{payload: encoded}, err
+		}
+	}
+	return out
 }
 
 // OpenFolderMedia verifies a separately enrolled exact media type and scope. It
@@ -314,6 +363,9 @@ func (f *FolderMedia) List(a Access, parent string) (FolderListing, error) {
 		return FolderListing{}, failure("files_not_found")
 	}
 	out := FolderListing{Version: n.Version, Generation: d.Generation, Current: folderRecord(dirNodeID(parent), p), Children: []FolderRecord{}}
+	if parent != dirRoot && f.binding.LargeMediaProfile == MountedFolderMediaProfile {
+		out.MountedMedia = MountedFolderMediaProfile
+	}
 	for id, node := range n.Nodes {
 		if string(node.Parent) == parent {
 			out.Children = append(out.Children, folderRecord(id, node))

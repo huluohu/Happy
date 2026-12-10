@@ -15,10 +15,10 @@ import (
 )
 
 // File routes have a single outer non-waiting control budget, including the
-// initializer. The two binary routes do not consume those eight control slots.
+// initializer. Long-running payload routes do not consume those eight control slots.
 func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request) {
 	fileResponseHeaders(w)
-	payload := r.URL.Path == "/api/files/stages/body" || r.URL.Path == "/api/files/download"
+	payload := r.URL.Path == "/api/files/stages/body" || r.URL.Path == "/api/files/download" || r.URL.Path == mountedMediaWritePath
 	if !payload {
 		select {
 		case s.fileControls <- struct{}{}:

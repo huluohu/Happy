@@ -77,6 +77,7 @@ type Server struct {
 	files                   http.Handler
 	fileControls            chan struct{}
 	folderResume            folderResumeState
+	folderMountedMedia      mountedMediaReviewStage
 	icons                   http.Handler
 	loginIntents            map[string]loginIntent
 	sessionIntents          map[string]string

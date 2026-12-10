@@ -113,6 +113,10 @@ import {
   ownedFoldersSetTrashed,
   ownedFoldersUpload,
   ownedFoldersDownload,
+  previewMountedMedia,
+  writeMountedMedia,
+  cancelMountedMedia,
+  type MountedMediaReview,
   wafManagementRequest,
   ftpManagementRequest,
   terminalManagementRequest,
@@ -2433,6 +2437,28 @@ function uploadOwnedFolder(
     ownedFoldersUpload(input, file, stamp, signal),
   );
 }
+const ownedMediaIntake = {
+  preview(input: FolderCreate, file: File, scope: string, signal: AbortSignal) {
+    return ownedFolderOperation(scope, signal, (stamp) =>
+      previewMountedMedia(input, file, stamp, signal),
+    );
+  },
+  write(
+    review: MountedMediaReview,
+    file: File,
+    scope: string,
+    signal: AbortSignal,
+  ) {
+    return mutateOwnedFolder(scope, signal, (stamp) =>
+      writeMountedMedia(review, file, stamp, signal),
+    );
+  },
+  cancel(id: string, scope: string, signal: AbortSignal) {
+    return ownedFolderOperation(scope, signal, (stamp) =>
+      cancelMountedMedia(id, stamp, signal),
+    );
+  },
+};
 function downloadOwnedFolder(
   parent: string,
   item: import("./file-browser-model.ts").FileItem,
@@ -10238,6 +10264,7 @@ onUnmounted(() => {
             :rename-file="renameOwnedFile"
             :set-file-trashed="setOwnedFileTrashed"
             :upload="uploadOwnedFolder"
+            :media-intake="ownedMediaIntake"
             :download="downloadOwnedFolder"
           />
           <IconLibraryView

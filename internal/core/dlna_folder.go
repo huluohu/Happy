@@ -16,13 +16,14 @@ const folderDLNAMaxBytes = 8 * filebrowser.MaxFileBytes
 var errDLNAFolderChanged = errors.New("dlna_folder_changed")
 
 type DLNAFolderView struct {
-	Version    uint64                     `json:"version"`
-	Generation uint64                     `json:"generation"`
-	Current    filebrowser.FolderRecord   `json:"current"`
-	Children   []filebrowser.FolderRecord `json:"children"`
-	Items      []filebrowser.Item         `json:"items"`
-	Excluded   int                        `json:"excluded"`
-	OverLimit  bool                       `json:"overLimit"`
+	Version      uint64                     `json:"version"`
+	Generation   uint64                     `json:"generation"`
+	Current      filebrowser.FolderRecord   `json:"current"`
+	Children     []filebrowser.FolderRecord `json:"children"`
+	Items        []filebrowser.Item         `json:"items"`
+	Excluded     int                        `json:"excluded"`
+	OverLimit    bool                       `json:"overLimit"`
+	MountedMedia string                     `json:"mountedMedia,omitempty"`
 }
 
 func fileDLNASelectionLimit(folder string) int {
@@ -50,7 +51,7 @@ func dlnaFolderMIME(name string) string {
 }
 
 func dlnaFolderView(list filebrowser.FolderListing) DLNAFolderView {
-	out := DLNAFolderView{Version: list.Version, Generation: list.Generation, Current: list.Current, Children: list.Children, Items: []filebrowser.Item{}}
+	out := DLNAFolderView{Version: list.Version, Generation: list.Generation, Current: list.Current, Children: list.Children, Items: []filebrowser.Item{}, MountedMedia: list.MountedMedia}
 	var size int64
 	for _, item := range list.Items {
 		if item.Trashed || dlnaFolderMIME(item.Name) == "" {

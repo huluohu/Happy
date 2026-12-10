@@ -68,6 +68,11 @@ func (s *Server) serveEnrolledFolders(w http.ResponseWriter, r *http.Request) {
 		refuse(403, "files_forbidden")
 		return
 	}
+	switch r.URL.Path {
+	case mountedMediaPreviewPath, mountedMediaWritePath, mountedMediaCancelPath:
+		s.serveMountedMediaIntake(w, r, p)
+		return
+	}
 	if r.URL.Path == folderResumePath {
 		s.serveFolderResume(w, r, p)
 		return

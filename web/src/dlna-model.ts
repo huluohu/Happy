@@ -1091,6 +1091,8 @@ export type DLNAFolderView = FolderView & {
   overLimit: boolean;
 };
 export function decodeDLNAFolder(v: unknown, id: string): DLNAFolderView {
+  const mounted =
+    v !== null && typeof v === "object" && Object.hasOwn(v, "mountedMedia");
   if (
     (id !== "root" && !folderID(id)) ||
     !exact(v, [
@@ -1101,6 +1103,7 @@ export function decodeDLNAFolder(v: unknown, id: string): DLNAFolderView {
       "items",
       "excluded",
       "overLimit",
+      ...(mounted ? ["mountedMedia"] : []),
     ]) ||
     typeof v.excluded !== "number" ||
     !integer(v.excluded, 0, 64) ||
@@ -1110,7 +1113,14 @@ export function decodeDLNAFolder(v: unknown, id: string): DLNAFolderView {
   const { version, generation, current, children, items, excluded, overLimit } =
     v;
   const view = ownedFolderView(
-    { version, generation, current, children, items },
+    {
+      version,
+      generation,
+      current,
+      children,
+      items,
+      ...(mounted ? { mountedMedia: v.mountedMedia } : {}),
+    },
     id,
   );
   if (

@@ -89,6 +89,10 @@ func scope(owner, epoch string) string { return owner + "\x00" + epoch }
 func validIdentityReference(s string) bool { return lowerHex(s, 64) }
 
 func validateDisk(d diskImage, storeID string) error {
+	return validateDiskWithStageLimit(d, storeID, MaxFileBytes)
+}
+
+func validateDiskWithStageLimit(d diskImage, storeID string, stageLimit int64) error {
 	if d.Schema != 1 && d.Schema != 2 || d.StoreID != storeID || !validID(storeID, "fs-") || d.Generation < 1 || d.Generation > MaxSafeInteger || d.CatalogVersion > MaxSafeInteger || d.Generation <= d.CatalogVersion || d.Records == nil || d.Stages == nil || d.Intents == nil || d.Receipts == nil || len(d.Records)+len(d.Stages) > MaxFilesTotal || len(d.Stages) > MaxStages || len(d.Intents) > 1 || len(d.Receipts)+len(d.Intents) > MaxReceiptsTotal {
 		return invalid()
 	}
@@ -124,7 +128,7 @@ func validateDisk(d diskImage, storeID string) error {
 		}
 	}
 	for _, st := range d.Stages {
-		if !validStage(st.Stage) || st.Stage.ExpiresAt.IsZero() || !lowerHex(st.SessionHash, 64) || sessions[st.SessionHash] || !add(st.Owner, st.Epoch, st.Stage.ID, st.Stage.Name, st.Blob, st.Stage.Bytes) {
+		if !validSizedStage(st.Stage, stageLimit) || st.Stage.ExpiresAt.IsZero() || !lowerHex(st.SessionHash, 64) || sessions[st.SessionHash] || !add(st.Owner, st.Epoch, st.Stage.ID, st.Stage.Name, st.Blob, st.Stage.Bytes) {
 			return invalid()
 		}
 		sessions[st.SessionHash] = true

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"happy.local/happy/internal/core"
+	fb "happy.local/happy/internal/filebrowser"
 )
 
 const folderEnrollCommand = "folders-enroll"
@@ -18,12 +19,14 @@ const folderEnrollCommand = "folders-enroll"
 func runFolderEnroll(ctx context.Context, argv []string, output io.Writer) error {
 	f := flag.NewFlagSet(folderEnrollCommand, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	var data, input, mediaRoot localAIPathFlag
+	var data, input, mediaRoot, mediaProfile localAIPathFlag
 	f.Var(&data, "data", "existing absolute private state directory")
 	f.Var(&input, "owner-input", "private owner credential JSON path")
 	f.Var(&mediaRoot, "media-root", "optional existing owner-private mounted directory for the new folder library")
+	f.Var(&mediaProfile, "media-profile", "explicit opt-in: mounted-media-v1 for a new independent durable folder mount")
 	if f.Parse(argv) != nil || f.NArg() != 0 || data.count != 1 || input.count != 1 ||
-		!filepath.IsAbs(data.value) || !filepath.IsAbs(input.value) || mediaRoot.count > 1 ||
+		!filepath.IsAbs(data.value) || !filepath.IsAbs(input.value) || mediaRoot.count > 1 || mediaProfile.count > 1 ||
+		(mediaProfile.count == 1 && (mediaProfile.value != fb.MountedFolderMediaProfile || mediaRoot.count != 1)) ||
 		(mediaRoot.count == 1 && !filepath.IsAbs(mediaRoot.value)) || ctx.Err() != nil {
 		return errors.New("folders_enrollment_usage")
 	}
@@ -55,7 +58,9 @@ func runFolderEnroll(ctx context.Context, argv []string, output io.Writer) error
 		}
 		return readLocalTerminalID(ctx, terminal, plan.ID, plan.Expires)
 	}
-	if mediaRoot.count == 1 {
+	if mediaProfile.count == 1 {
+		err = c.EnrollOwnedFoldersWithMountedMedia(ctx, input.value, mediaRoot.value, confirm)
+	} else if mediaRoot.count == 1 {
 		err = c.EnrollOwnedFoldersOnMount(ctx, input.value, mediaRoot.value, confirm)
 	} else {
 		err = c.EnrollOwnedFolders(ctx, input.value, confirm)
