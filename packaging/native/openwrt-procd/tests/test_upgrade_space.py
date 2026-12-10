@@ -139,6 +139,47 @@ esac
         result = self.invoke(QA_SPACE="100000")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_payload_paths_cannot_hide_secondary_mounts(self):
+        base = self.mountinfo.read_text()
+        destinations = [
+            ("/usr/share/doc/happy/licenses/runtime", "ro"),
+            ("/usr/share/doc/happy/licenses/runtime", "rw"),
+            ("/usr/sbin/happy", "rw"),
+            ("/etc/init.d/happy", "ro"),
+            ("/etc/config/happy", "ro"),
+            ("/lib/apk/packages/happy.list", "ro"),
+            ("/lib/apk/packages/happy.conffiles", "ro"),
+            ("/lib/apk/packages/happy.conffiles_static", "ro"),
+            ("/lib/apk/db/installed", "ro"),
+        ]
+        for destination, mode in destinations:
+            with self.subTest(destination=destination, mode=mode):
+                self.log.unlink(missing_ok=True)
+                self.mountinfo.write_text(
+                    base + f"16 15 0:1 {destination} {destination} {mode} - overlay overlay rw\n"
+                )
+                result = self.invoke(QA_SPACE="100000")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(result.stdout, "")
+                for forbidden in ("capacity", "add", "stop"):
+                    self.assertNotIn(forbidden, self.log.read_text().splitlines())
+
+    def test_mount_outside_package_payload_paths_does_not_block_upgrade(self):
+        base = self.mountinfo.read_text()
+        for destination in (
+            None, "/usr/share/doc/happy-extra/licenses/runtime", "/etc/config/happy_backup",
+            "/usr/sbin/happy-old", "/lib/apk/packages/unrelated.list",
+        ):
+            with self.subTest(destination=destination):
+                added = (
+                    f"16 15 0:1 {destination} {destination} ro - overlay overlay rw\n"
+                    if destination else ""
+                )
+                self.mountinfo.write_text(base + added)
+                result = self.invoke(QA_SPACE="100000")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("space-only", result.stdout)
+
     def test_apk_trust_has_to_pass_before_metadata_is_read(self):
         result = self.invoke(QA_UNTRUSTED="1")
         self.assertNotEqual(result.returncode, 0)

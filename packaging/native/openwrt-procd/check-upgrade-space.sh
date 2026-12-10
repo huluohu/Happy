@@ -101,8 +101,13 @@ check_package_mount() {
 	case "$target" in
 		*[!a-zA-Z0-9_./-]*) refuse 'unsupported package destination mount path' ;;
 	esac
-	if awk -v path="$target" '
-		BEGIN { depth = -1 }
+	if awk -v path="$target" -v subtree="${2:-0}" -v leaves="${3:-}" '
+		BEGIN {
+			depth = -1
+			n = split(leaves, leaf, " ")
+			for (j = 1; j <= n; j++) owned[path "/" leaf[j]] = 1
+		}
+		($5 in owned) || (subtree == 1 && index($5, path "/") == 1) { payload_mount = 1 }
 		$5 == "/" || $5 == path || index(path, $5 "/") == 1 {
 			if (seen[$5]++) ambiguous = 1
 			if (length($5) <= depth) next
@@ -118,6 +123,7 @@ check_package_mount() {
 			}
 		}
 		END {
+			if (payload_mount) exit 4
 			if (ambiguous || !valid) exit 2
 			if (opts ~ /,ro,/ || super ~ /,ro,/) exit 3
 			if (opts !~ /,rw,/ || super !~ /,rw,/) exit 2
@@ -127,6 +133,7 @@ check_package_mount() {
 	else
 		case "$?" in
 			3) refuse 'package destination is on a read-only mount' ;;
+			4) refuse 'package payload crosses an explicit mount' ;;
 			*) refuse 'cannot determine a writable package destination mount' ;;
 		esac
 	fi
@@ -134,7 +141,14 @@ check_package_mount() {
 for dir in / /usr/sbin /usr/share/doc/happy /etc/config /etc/init.d /lib/apk /lib/apk/db /lib/apk/packages; do
 	[ "$(stat -Lc '%F:%d' "$dir")" = "$device" ] ||
 		refuse 'package paths are not on one supported firmware filesystem'
-	check_package_mount "$dir"
+	# A direct file mount may prevent replacement even when writable.
+	# Docs and the package database also have managed nested content.
+	case "$dir" in
+		/usr/share/doc/happy|/lib/apk/db) check_package_mount "$dir" 1 ;;
+		/usr/sbin|/etc/config|/etc/init.d) check_package_mount "$dir" 0 happy ;;
+		/lib/apk/packages) check_package_mount "$dir" 0 'happy.conffiles happy.conffiles_static happy.list' ;;
+		*) check_package_mount "$dir" ;;
+	esac
 done
 available="$(stat -fLc '%a %S' /usr/sbin)" || refuse 'cannot read available package filesystem space'
 # The new unpacked package must fit beside the old program. The reserve
