@@ -2828,6 +2828,38 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if baiduFillWrites.Load() != wantAfterUnknown {
 					t.Fatal("scheduled upload retried or moved past the uncertain file")
 				}
+				checkOpener := zone + " [data-baidu-scheduled-check]"
+				verifyStoppedName := func(rejectWrong bool) {
+					t.Helper()
+					wait("exact Baidu timed outbound file can be compared read-only", func() bool {
+						return js(`document.querySelector(`+strconv.Quote(checkOpener)+`)?.textContent.endsWith(`+strconv.Quote(fillUnknownName)+`)`) == true
+					})
+					before := calls.Load()
+					js(`document.querySelector(` + strconv.Quote(checkOpener) + `).click()`)
+					pick := func(name string) {
+						t.Helper()
+						js(`(()=>{const zone=document.querySelector(` + strconv.Quote(zone) + `), panel=zone.querySelector("[data-baidu-scheduled-verifier]"),d=new DataTransfer();
+							d.items.add(new File([` + strconv.Quote(fillNewPayload) + `],` + strconv.Quote(name) + `));
+							const input=panel.querySelector("input[type=file]");input.files=d.files;input.dispatchEvent(new Event("change",{bubbles:true}));
+							panel.querySelector("[data-baidu-verify-file-run]").click()})()`)
+					}
+					if rejectWrong {
+						pick("different.txt")
+						wait("nearest outbound file cannot trigger provider I/O", func() bool {
+							return js(`!!document.querySelector(`+strconv.Quote(zone+" [data-baidu-manual-recovery-mismatch]")+`)`) == true
+						})
+					}
+					if calls.Load() != before {
+						t.Fatal("opening or the wrong file contacted the Baidu provider")
+					}
+					pick(fillUnknownName)
+					wait("current remote roster did not show the exact expected name", func() bool {
+						return js(`document.querySelector(`+strconv.Quote(zone+" [data-baidu-verify-file-result]")+`)?.dataset.baiduVerifyFileResult==="not-visible"`) == true
+					})
+					if calls.Load() != before+2 || baiduFillWrites.Load() != wantAfterUnknown {
+						t.Fatal("comparison was not a single current read-only check")
+					}
+				}
 				if timedUploadGrantLoss {
 					connected := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const r=await fetch("/api/cloud-storage/baidu/status",{headers:{"X-Happy-Session":session.stamp}});return (await r.json()).connected})()`)
 					if connected != false {
@@ -2839,13 +2871,51 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					if js(`document.querySelector("#provider-baidu [data-schedule-direction=outbound] [data-schedule-choose]")?.hidden`) != true {
 						t.Fatal("an expired write grant enabled scheduled upload")
 					}
-					t.Log("Baidu outbound readback revoked the exact grant after create; the uncertain result remained visible and upload controls require fresh consent")
+					if js(`!!document.querySelector(`+strconv.Quote(checkOpener)+`)`) != false {
+						t.Fatal("expired outbound grant still exposed recovery against a stale scope")
+					}
+					beforeReplacementConsent := directoryExchanges.Load()
+					click("准备目录授权")
+					var freshLink string
+					wait("new outbound Baidu grant starts only with explicit fresh consent", func() bool {
+						freshLink, _ = js(`document.querySelector("#provider-baidu a[target=_blank]")?.href`).(string)
+						return strings.HasPrefix(freshLink, "https://pan.baidu.com/")
+					})
+					freshURL, parseErr := url.Parse(freshLink)
+					if parseErr != nil || freshURL.Host != "pan.baidu.com" {
+						t.Fatal("expected owned Baidu consent URL")
+					}
+					call("Page.navigate", map[string]any{"url": strings.Replace(peer.URL, "127.0.0.1", "localhost", 1) + "/owned/baidu-dir?" + freshURL.RawQuery})
+					wait("owned replacement consent", func() bool { return js(`!!document.querySelector("#approve")`) == true })
+					js(`document.querySelector("#approve").click()`)
+					wait("fresh owned local consent receipt", func() bool { return js(`document.body?.innerText.includes("Authorization was received")`) == true })
+					call("Page.navigate", map[string]any{"url": app.URL + "/cloud-storage"})
+					click("授权后完成连接")
+					wait("same approved directory does not inherit an old grant's recovery", func() bool {
+						return js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json(),headers={"X-Happy-Session":session.stamp};const base="/api/cloud-storage/baidu/";
+							const current=await(await fetch(base+"status",{headers})).json(),old=await(await fetch(base+"upload-schedule/status",{headers})).json();
+							return current.connected&&current.folder==="/approved"&&old.state==="check-remote"&&!old.checkUploadName&&!document.querySelector(`+strconv.Quote(checkOpener)+`);
+						})()`) == true
+					})
+					if directoryExchanges.Load() != beforeReplacementConsent+1 {
+						t.Fatal("the explicit replacement consent did not perform exactly one exchange")
+					}
+					t.Log("Baidu outbound readback revoked the exact grant after create; fresh same-path consent did not inherit the old schedule recovery action")
+					// This branch deliberately reconnected for the negative check.
+					// Return to the disconnected state expected by the common fixture.
+					click("断开连接")
+					wait("same-path replacement grant disconnected", func() bool {
+						return js(`document.querySelector("#feedback")?.textContent.startsWith("已断开")`) == true
+					})
 				} else {
+					verifyStoppedName(true)
 					start("百度不确定样本")
 					state("check-prior", 1)
 					if js(`document.querySelector("#provider-baidu [data-schedule-direction=outbound] [data-schedule-receipt]")?.textContent.includes("它不是网盘回执")`) != true {
 						t.Fatal("prior local record was not distinguished from a provider receipt")
 					}
+					verifyStoppedName(false)
+					t.Log("Baidu outbound uncertainty and prior local fence both offer explicit read-only exact-name verification; neither result replays a transfer")
 				}
 				stateMu.Lock()
 				saved, lost := fillStored, fillLost
@@ -5778,8 +5848,12 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if earlyWrite != "" {
 					t.Logf("Baidu precreate %s: committed bytes at precreate, no part/create, and no repeat after new grant", earlyWrite)
 				}
-				if directoryExchanges.Load() != 4 || scheduleContent.Load() != 1 {
-					t.Fatal("Baidu lifecycle renewed or reused an unexpected grant")
+				wantExchanges := int32(4)
+				if timedUploadGrantLoss {
+					wantExchanges++ // the explicitly approved same-path replacement
+				}
+				if directoryExchanges.Load() != wantExchanges || scheduleContent.Load() != 1 {
+					t.Fatal("Baidu lifecycle exchanged an unexpected grant", directoryExchanges.Load(), wantExchanges)
 				}
 				t.Log("Baidu accountless end-to-end: one owned profile and actual browser verified import, approved write, disconnection, restart, and fresh authorization without replay")
 			}

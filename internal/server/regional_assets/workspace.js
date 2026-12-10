@@ -92,7 +92,8 @@
     let openBaiduScheduleCheck = null;
     const setupSchedule = (mode) => {
       const pair=mode==="pair", outbound=mode==="outbound";
-      const baiduPair=provider==="baidu"&&pair, showJobTotals=ali||(quark&&pair)||baiduPair;
+      const baiduPair=provider==="baidu"&&pair, baiduOutbound=provider==="baidu"&&outbound;
+      const showJobTotals=ali||(quark&&pair)||baiduPair;
       const route=pair?"pair-schedule":outbound?"upload-schedule":"schedule";
       const schedulePanel = add(pane,"div");
       schedulePanel.className="regional-import baidu-schedule";
@@ -103,6 +104,10 @@
       const requireSavedResume=(ref115||ali)&&pair;
       let preset=null,presetLoaded=false,scheduleActive=false,presetGeneration=0;
       let baiduScheduleKnown=false,baiduEditing=false;
+      const clearBaiduScheduleCheck=()=>{
+        scheduledCheckName=null;
+        schedulePanel.querySelector("[data-baidu-scheduled-recovery]")?.replaceChildren();
+      };
       const clearBaiduEdit=()=>{
         if(!baiduEditing)return;
         baiduEditing=false;schedulePick++;
@@ -204,11 +209,13 @@
               }
             }
           }
-          if(baiduPair){
+          if(baiduPair||baiduOutbound){
             const entry=schedulePanel.querySelector("[data-baidu-scheduled-recovery]");
             const names=Array.isArray(result.pairRows)?result.pairRows.filter(row=>row.direction==="upload"&&row.state==="unknown"&&typeof row.name==="string"&&row.name):[];
+            const unresolved=(baiduPair&&result.state==="check-remote"&&names.length===1)?names[0].name:
+              (baiduOutbound&&["check-remote","check-prior"].includes(result.state)&&typeof result.checkUploadName==="string")?result.checkUploadName:"";
             const opener=openBaiduScheduleCheck;
-            const name=!result.active&&result.state==="check-remote"&&scheduleConnected&&result.destination===scheduleFolder&&opener&&names.length===1?names[0].name:null;
+            const name=!result.active&&scheduleConnected&&result.destination===scheduleFolder&&opener&&unresolved?unresolved:null;
             if(entry&&name!==scheduledCheckName){
               scheduledCheckName=name;
               entry.replaceChildren();
@@ -275,7 +282,7 @@
         if(quark&&pair)add(schedulePanel,"ul").dataset.quarkTimedPairRows="";
         if(ali&&pair)add(schedulePanel,"ul").dataset.alipanTimedPairRows="";
         if(pair&&(provider==="baidu"||ref115))add(schedulePanel,"ul").dataset.regionalTimedPairRows="";
-        if(baiduPair)add(schedulePanel,"div").dataset.baiduScheduledRecovery="";
+        if(baiduPair||baiduOutbound)add(schedulePanel,"div").dataset.baiduScheduledRecovery="";
         const choose=button(schedulePanel,t("baiduScheduleChoose"),()=>{
           clearBaiduEdit();
           return chooseScheduleFolder("root",pick);
@@ -353,6 +360,7 @@
         button(pick,t(pair?"baiduPairScheduleStart":outbound?"baiduUploadScheduleStart":"baiduScheduleStart"),async()=>{
           if(generation!==schedulePick||!scheduleConnected||(denial&&!current()))return;
           if(denial)denial.textContent="";
+          if(baiduOutbound)clearBaiduScheduleCheck();
           scheduleMutation=true;
           try{
             const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};

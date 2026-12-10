@@ -2,6 +2,7 @@ package cloudstorage
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"time"
 )
@@ -21,11 +22,12 @@ func baiduScheduledAllowed(ctx context.Context) bool {
 // Only the explicit directory-grant mode can arm an unattended import.
 // The mode used for broad, remote browser consent is deliberately ineligible.
 type BaiduScheduledSource struct {
-	c            *BrowserConnection
-	lease        *browserLease
-	folder       string
-	expires      time.Time
-	writeAccount string // pinned only for a relayed, explicitly started write schedule
+	c                *BrowserConnection
+	lease            *browserLease
+	folder           string
+	expires          time.Time
+	writeAccount     string // pinned only for a relayed, explicitly started write schedule
+	grantFingerprint [32]byte
 }
 
 func (c *BrowserConnection) BindBaiduScheduledSource(session, folder string) (*BaiduScheduledSource, error) {
@@ -36,12 +38,23 @@ func (c *BrowserConnection) BindBaiduScheduledSource(session, folder string) (*B
 	if c.provider != "baidu" || c.openDirectory == nil || folder == "" || folder != c.folder || !l.owned(session) || l.reader == nil {
 		return nil, ErrScope
 	}
-	return &BaiduScheduledSource{c: c, lease: l, folder: folder, expires: l.expires}, nil
+	var fingerprint [32]byte
+	if len(l.baiduDirectoryGrant) == 43 {
+		fingerprint = sha256.Sum256([]byte(l.baiduDirectoryGrant))
+	}
+	return &BaiduScheduledSource{c: c, lease: l, folder: folder, expires: l.expires, grantFingerprint: fingerprint}, nil
 }
 
 func (s *BaiduScheduledSource) Context() context.Context { return s.lease.ctx }
 func (s *BaiduScheduledSource) Deadline() time.Time      { return s.expires }
 func (s *BaiduScheduledSource) Name() string             { return s.folder }
+
+// DirectoryGrantFingerprint ties a local status result to this exact lease
+// without retaining credentials or a live provider source after the job.
+func (s *BaiduScheduledSource) DirectoryGrantFingerprint() [32]byte {
+	return s.grantFingerprint
+}
+
 func (s *BaiduScheduledSource) Active() bool {
 	if s.writeAccount != "" && !s.c.baiduBatchWritable() {
 		return false

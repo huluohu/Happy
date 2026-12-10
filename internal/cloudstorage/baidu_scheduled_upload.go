@@ -17,6 +17,9 @@ var ErrBaiduScheduledPrior = errors.New("baidu scheduled upload matches a prior 
 
 type BaiduScheduledUploadRound struct {
 	Added, Kept int
+	// CheckName is an exact local name for current-state comparison only.
+	// It is never a remote receipt or approval to try the write again.
+	CheckName string
 }
 
 func (c *BrowserConnection) BindBaiduScheduledUpload(session, folder string) (*BaiduScheduledSource, error) {
@@ -106,12 +109,16 @@ func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduC
 			if check(call) != nil {
 				return out, ErrScope
 			}
+			out.CheckName = f.Name
 			return out, ErrBaiduScheduledPrior
 		}
 		if err := c.baiduUpload.fence.reserveBaidu(c.baiduUpload.app, s.folder, f.Name, f.sum, len(f.Data)); err != nil {
 			return out, ErrBaiduScheduledWrite
 		}
 		receipt, err := cat.sendBaiduUpload(call, f.Name, f.Data, f.sum, true, check)
+		if errors.Is(err, ErrBaiduUploadUncertain) {
+			out.CheckName = f.Name
+		}
 		if errors.Is(err, ErrBaiduGrant) {
 			if errors.Is(err, ErrBaiduUploadUncertain) {
 				return out, errors.Join(ErrBaiduScheduledWrite, err)

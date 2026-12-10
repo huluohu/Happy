@@ -38,5 +38,6 @@ func (s *Server) runBaiduScheduledUploadRound(ctx context.Context, j *storageSch
 		return s.gateway.VerifyOneDriveFillSource(call, j.owner, proof)
 	})
 	out.Copied, out.Kept = result.Added, result.Kept
+	out.CheckUploadName = result.CheckName
 	return out, err
 }

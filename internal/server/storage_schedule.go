@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"slices"
@@ -58,6 +59,8 @@ type storageScheduleStatus struct {
 	Skipped       int                                   `json:"skipped"`
 	Next          *time.Time                            `json:"next,omitempty"`
 	WindowEnds    *time.Time                            `json:"windowEnds,omitempty"`
+
+	CheckUploadName string `json:"checkUploadName,omitempty"`
 }
 
 type scheduledAlipanBinder interface {
@@ -98,6 +101,9 @@ type storageScheduleJob struct {
 	cancel      context.CancelFunc
 	done        chan struct{}
 	status      storageScheduleStatus // all access under storageScheduleMu
+
+	// Kept after source is cleared; it does not authorize provider access.
+	baiduGrantFingerprint [32]byte
 }
 
 func (s *Server) storageScheduleAuthority(p core.Principal) bool {
@@ -138,10 +144,24 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		s.storageScheduleMu.Lock()
 		state := storageScheduleStatus{State: "idle"}
+		var original [32]byte
 		if j := s.storageSchedule; j != nil && j.owner.Session == p.Session && j.provider == provider {
 			state = j.status
+			original = j.baiduGrantFingerprint
 		}
 		s.storageScheduleMu.Unlock()
+		// The worker discards its source at drain. Compare only the original
+		// lease fingerprint and never expose a stale action for a new grant,
+		// even if the textual directory path is identical.
+		if state.CheckUploadName != "" {
+			connection := s.regionalStorage["baidu"]
+			if provider != baiduUploadSchedule || connection == nil || original == ([32]byte{}) {
+				state.CheckUploadName = ""
+			} else if current := connection.Status(p.Session); !current.Connected || current.Folder != state.Target ||
+				len(current.BaiduGrantID) != 43 || sha256.Sum256([]byte(current.BaiduGrantID)) != original {
+				state.CheckUploadName = ""
+			}
+		}
 		write(w, 200, state)
 	case "stop":
 		if r.Method != "POST" {
@@ -202,6 +222,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			}
 		}
 		var source scheduledSourceBinding
+		var grantFingerprint [32]byte
 		var e error
 		if provider == cloudstorage.QuarkOwnedProvider || provider == quarkUploadSchedule || provider == quarkPairSchedule {
 			q, ok := s.regionalStorage[cloudstorage.QuarkOwnedProvider].(*cloudstorage.QuarkOwnedBrowser)
@@ -240,6 +261,9 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			bound, e = b.BindBaiduScheduledUpload(p.Session, in.SourceFolder)
 			if e == nil {
 				source, e = bound.WithWriteAccount(r.Context())
+				if provider == baiduUploadSchedule {
+					grantFingerprint = bound.DirectoryGrantFingerprint()
+				}
 			}
 		} else if provider == cloudstorage.Official115Provider {
 			c, ok := s.regionalStorage[provider].(*cloudstorage.BrowserConnection)
@@ -332,6 +356,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		j := &storageScheduleJob{provider: provider, owner: p, source: source, target: in.Destination, localName: dest, localParent: parent, cancel: cancel, done: make(chan struct{}),
 			status: storageScheduleStatus{Active: true, State: "waiting", Source: from, Target: into}}
+		j.baiduGrantFingerprint = grantFingerprint
 		if provider == alipanPairSchedule || provider == baiduPairSchedule {
 			// Operator-facing upper bound for this explicit, non-renewing
 			// job. It is not a credential or an automatic restart time.
@@ -405,6 +430,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) 
 			}
 			j.status.Rows = result.Rows
 			j.status.PairRows = result.PairRows
+			j.status.CheckUploadName = result.CheckUploadName
 			j.status.Copied, j.status.Kept, j.status.Skipped = result.Copied, result.Kept, result.Skipped
 			j.status.Uploaded, j.status.Imported = result.Uploaded, result.Imported
 			j.status.TotalUploaded += result.Uploaded
