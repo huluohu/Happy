@@ -380,6 +380,13 @@ translations["lzh-Hant"].push("唯核今許目中之同名檔。請擇本機同�
 translations.en.push("Compare a local file with the same name in the currently authorized folder only. This does not confirm or retry the earlier upload.","The filename differs from this receipt. No check was sent to Netdisk.");
 translations.fr.push("Comparez un fichier local avec le fichier de même nom dans le dossier actuellement autorisé. Cela ne confirme ni ne relance l’envoi précédent.","Le nom diffère de celui du reçu. Aucune vérification n’a été envoyée.");
 translations.eo.push("Komparu lokan dosieron kun la samnoma dosiero en la nun rajtigita dosierujo. Tio nek konfirmas nek reprovas la antaŭan alŝuton.","La dosiernomo malsamas al tiu de la kvitanco. Neniu kontrolo estis sendita.");
+keys.push("baiduScheduledUploadRecoveryExpired","baiduScheduledUploadGoToAuth");
+translations["zh-Hans"].push("无法核对这次定时上传使用的授权。请查看百度授权，必要时断开并用原账号重新授权。旧核对入口不会恢复，文件不会重传；如需核对当前文件，请重新选择同名文件。","查看百度授权");
+translations["zh-Hant"].push("無法核對這次定時上傳使用的授權。請查看百度授權，必要時中斷連線並以原帳號重新授權。舊核對入口不會恢復，檔案不會重傳；若要核對目前的檔案，請重新選取同名檔案。","查看百度授權");
+translations["lzh-Hant"].push("未能驗此定時上傳之許。請察百度所授，必要則斷連，以原帳復許。舊核之門不復，檔不重傳；欲核今檔，請復擇同名之檔。","察百度所授");
+translations.en.push("The authorization used for this scheduled upload could not be verified. Check your Baidu access and, if needed, disconnect and authorize the original account. The old check will not reopen and no files will be resent. To check what is there now, select the file with the same name again.","Check Baidu authorization");
+translations.fr.push("Impossible de vérifier l’autorisation utilisée pour cet envoi planifié. Consultez l’autorisation Baidu et, si nécessaire, déconnectez-vous puis autorisez le compte d’origine. L’ancienne vérification ne sera pas rouverte et aucun fichier ne sera renvoyé. Pour vérifier le fichier actuel, sélectionnez de nouveau le fichier de même nom.","Vérifier l’autorisation Baidu");
+translations.eo.push("Ne eblis konfirmi la rajtigon uzitan por ĉi tiu planita alŝuto. Kontrolu la Baidu-rajtigon kaj, se necese, malkonektu kaj rerajtigu la originan konton. La malnova kontrolo ne remalfermiĝos kaj neniu dosiero estos resendita. Por kontroli la nunan enhavon, reelektu la samnoman dosieron.","Kontroli la Baidu-rajtigon");
 keys.push("baiduVerifyFilesLimit");
 translations["zh-Hans"].push("最多选 8 个文件，每个不超过 16 MiB，合计不超过 64 MiB。");
 translations["zh-Hant"].push("最多選 8 個檔案，每個不超過 16 MiB，合計不超過 64 MiB。");

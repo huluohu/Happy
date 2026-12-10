@@ -69,6 +69,13 @@
     }
     const actions = add(pane, "div");
     actions.className = "actions";
+    const outboundRecoveryNotice=provider==="baidu"?add(pane,"div"):null;
+    const clearOutboundRecoveryNotice=()=>{
+      if(outboundRecoveryNotice){
+        delete outboundRecoveryNotice.dataset.baiduOutboundRecoveryNotice;
+        outboundRecoveryNotice.replaceChildren();
+      }
+    };
     const alipanLocation = ali ? add(pane, "div") : null;
     const rows = add(pane, "ul");
     const exportPanel = add(pane, "div");
@@ -90,6 +97,7 @@
     importPanel.className = "regional-import";
     let importLoad = 0;
     let openBaiduScheduleCheck = null;
+    let refusedBaiduOutboundGrant = null;
     const setupSchedule = (mode) => {
       const pair=mode==="pair", outbound=mode==="outbound";
       const baiduPair=provider==="baidu"&&pair, baiduOutbound=provider==="baidu"&&outbound;
@@ -99,6 +107,7 @@
       schedulePanel.className="regional-import baidu-schedule";
       schedulePanel.dataset.scheduleDirection=mode;
       let scheduleEnabled=false, scheduleConnected=false, scheduleFolder="", scheduleSelection="", schedulePick=0;
+      let scheduleGrant=null;
       let scheduleStatusBusy=false, scheduleMutation=false, scheduledCheckName=null;
       const supportsPreset=(provider==="baidu"||ref115||ali)&&pair;
       const requireSavedResume=(ref115||ali)&&pair;
@@ -215,7 +224,8 @@
             const unresolved=(baiduPair&&result.state==="check-remote"&&names.length===1)?names[0].name:
               (baiduOutbound&&["check-remote","check-prior"].includes(result.state)&&typeof result.checkUploadName==="string")?result.checkUploadName:"";
             const opener=openBaiduScheduleCheck;
-            const name=!result.active&&scheduleConnected&&result.destination===scheduleFolder&&opener&&unresolved?unresolved:null;
+            const eligibleGrant=!baiduOutbound||scheduleGrant!==refusedBaiduOutboundGrant;
+            const name=!result.active&&scheduleConnected&&result.destination===scheduleFolder&&opener&&unresolved&&eligibleGrant?unresolved:null;
             if(entry&&name!==scheduledCheckName){
               scheduledCheckName=name;
               entry.replaceChildren();
@@ -225,7 +235,7 @@
                   check.remove();
                   const review=add(entry,"section");
                   review.dataset.baiduScheduledVerifier="";
-                  opener(review,()=>current()&&review.isConnected,name);
+                  opener(review,()=>current()&&review.isConnected,name,mode);
                 });
                 const current=()=>generation===pageGeneration&&scheduledCheckName===name&&!scheduleMutation&&openBaiduScheduleCheck===opener&&entry.isConnected;
                 check.dataset.baiduScheduledCheck="";
@@ -260,6 +270,7 @@
         baiduScheduleKnown=false;baiduEditing=false;
         scheduleConnected=!!state.connected;
         scheduleFolder=state.folder;
+        scheduleGrant=typeof state.baiduDirectoryGrant==="string"?state.baiduDirectoryGrant:null;
         scheduleSelection="";
         scheduledCheckName=null;
         scheduleEnabled=(open115&&!pair&&!outbound&&state.available)||(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||(pair&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
@@ -360,7 +371,10 @@
         button(pick,t(pair?"baiduPairScheduleStart":outbound?"baiduUploadScheduleStart":"baiduScheduleStart"),async()=>{
           if(generation!==schedulePick||!scheduleConnected||(denial&&!current()))return;
           if(denial)denial.textContent="";
-          if(baiduOutbound)clearBaiduScheduleCheck();
+          if(baiduOutbound){
+            clearBaiduScheduleCheck();
+            clearOutboundRecoveryNotice();
+          }
           scheduleMutation=true;
           try{
             const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
@@ -796,7 +810,7 @@
               await req(provider,"begin",{});
               baiduConsentNotice="";
               await paint();
-            });
+            }).dataset.baiduDirectoryBegin="";
           } else {
             const review=s.baiduDirectoryReview;
             if(typeof review!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(review))throw Error();
@@ -1064,11 +1078,35 @@
         };
         if (provider === "baidu" && s.directory) {
           if(typeof s.baiduDirectoryGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)){
-            openBaiduScheduleCheck=(review,current,name)=>{
+            openBaiduScheduleCheck=(review,current,name,mode)=>{
               add(review,"p",t("baiduScheduledCheckScope"));
               mountBaiduVerifier(review,current,()=>{
+                const wasFocused=review.contains(document.activeElement);
                 review.replaceChildren();
-                add(review,"p",t("baiduVerifyAccountUnverified"));
+                if(mode!=="outbound"){
+                  add(review,"p",t("baiduVerifyAccountUnverified"));
+                  return;
+                }
+                // Do not reopen the refused chooser on a local repaint,
+                // even before the host reports that the lease was replaced.
+                refusedBaiduOutboundGrant=s.baiduDirectoryGrant;
+                clearOutboundRecoveryNotice();
+                outboundRecoveryNotice.dataset.baiduOutboundRecoveryNotice="";
+                const notice=add(outboundRecoveryNotice,"p",t("baiduScheduledUploadRecoveryExpired"));
+                notice.setAttribute("role","status");
+                const go=button(outboundRecoveryNotice,t("baiduScheduledUploadGoToAuth"),async()=>{
+                  // Refresh local authority controls only. The owner must
+                  // explicitly disconnect, start consent or finish a review.
+                  const before=pageGeneration;
+                  await paint();
+                  if(!go.isConnected)return;
+                  if(pageGeneration===before){report(t("fail"));return;}
+                  const target=actions.querySelector("[data-baidu-directory-begin], [data-baidu-directory-finish]:enabled, a[target=_blank], [data-baidu-directory-disconnect]");
+                  if(!target)return;
+                  clearOutboundRecoveryNotice();
+                  target.focus();
+                });
+                if(wasFocused)go.focus({preventScroll:true});
               },{name,grant:s.baiduDirectoryGrant,scheduled:true});
             };
           }
@@ -1549,12 +1587,13 @@
           }
         };
         button(actions,t("browse"),()=>browse()).dataset.action=provider+"-browse";
-        button(actions, t("disconnect"), async () => {
+        const disconnect=button(actions, t("disconnect"), async () => {
           pageGeneration++;
           await req(provider, "disconnect", {});
           await paint();
           report(t("disconnected").replace("{name}",label));
         });
+        if(provider==="baidu"&&s.directory)disconnect.dataset.baiduDirectoryDisconnect="";
       } catch {
         if (paintID===paintRequest) context.textContent = t("owner");
       }
