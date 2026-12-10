@@ -1,5 +1,6 @@
 import type { Job } from "./api.ts";
 import type { FileItem } from "./file-browser-model.ts";
+import { ownedFolderView, type FolderView } from "./owned-folders-model.ts";
 export const DLNA_MIMES = [
   "audio/mpeg",
   "audio/mp4",
@@ -12,7 +13,12 @@ export const DLNA_MIMES = [
   "image/jpeg",
   "image/png",
 ] as const;
+export const DLNA_FOLDER_MAX = 16;
+export const DLNA_FOLDER_MAX_BYTES = 128 * 1024 * 1024;
+const folderID = (v: unknown): v is string =>
+  typeof v === "string" && /^d-[0-9a-f]{32}$/.test(v);
 export interface DLNASelection {
+  folderId?: string;
   fileId: string;
   revision: number;
   sha256: string;
@@ -158,6 +164,7 @@ export interface DLNAForm {
   maxBytes: string;
   soapBytes: string;
   selected: {
+    folderId?: string;
     id: string;
     revision: number;
     sha256: string;
@@ -198,6 +205,7 @@ export function dlnaForm(source?: DLNAService): DLNAForm {
     soapBytes: String(c?.Limits.MaxSOAPBytes ?? 65536),
     selected:
       source?.selections.map((s) => ({
+        ...(s.folderId ? { folderId: s.folderId } : {}),
         id: s.fileId,
         revision: s.revision,
         sha256: s.sha256,
@@ -494,11 +502,17 @@ function selections(v: unknown): v is DLNASelection[] {
   return (
     Array.isArray(v) &&
     v.length > 0 &&
-    v.length <= 8 &&
+    v.length <= (v[0]?.folderId ? DLNA_FOLDER_MAX : 8) &&
     new Set(v.map((x) => x?.fileId)).size === v.length &&
     v.every(
       (s) =>
-        exact(s, ["fileId", "revision", "sha256", "title", "mime"]) &&
+        exact(
+          s,
+          ["fileId", "revision", "sha256", "title", "mime"],
+          ["folderId"],
+        ) &&
+        s.folderId === v[0]?.folderId &&
+        (s.folderId === undefined || folderID(s.folderId)) &&
         typeof s.fileId === "string" &&
         /^f-[a-f0-9]{32}$/.test(s.fileId) &&
         integer(s.revision, 1) &&
@@ -610,7 +624,12 @@ export function dlnaField(
   if (!endpoint(d.listen)) return "listen";
   if (
     d.selected.length < 1 ||
-    d.selected.length > 8 ||
+    d.selected.length > (d.selected[0]?.folderId ? DLNA_FOLDER_MAX : 8) ||
+    d.selected.some(
+      (s) =>
+        s.folderId !== d.selected[0]?.folderId ||
+        (s.folderId !== undefined && !folderID(s.folderId)),
+    ) ||
     new Set(d.selected.map((s) => s.id)).size !== d.selected.length ||
     d.selected.some(
       (s) =>
@@ -672,6 +691,7 @@ export function dlnaPayload(
           i.sha256 === s.sha256,
       )!;
       return {
+        ...(s.folderId ? { folderId: s.folderId } : {}),
         fileId: item.id,
         revision: item.revision,
         sha256: item.sha256,
@@ -844,7 +864,10 @@ export function decodeDLNAJob(value: unknown, publicActor = false): Job | null {
     !(
       ((status === "running" || status === "succeeded") &&
         code === undefined) ||
-      (status === "failed" && code === "dlna_listener_unavailable") ||
+      (status === "failed" &&
+        (code === "dlna_listener_unavailable" ||
+          (value.operation === "dlna.start" &&
+            code === "dlna_folder_changed"))) ||
       (status === "unknown" &&
         (code === "interrupted" || code === "persistence_uncertain"))
     )
@@ -992,7 +1015,7 @@ export function dlnaRestore(value: unknown): DLNAReceipt | null {
     (r.state !== "pending" && r.state !== "unknown") ||
     !Array.isArray(r.resources) ||
     r.resources.length < 1 ||
-    r.resources.length > 8 ||
+    r.resources.length > DLNA_FOLDER_MAX ||
     new Set(r.resources.map((x) => x?.ID)).size !== r.resources.length ||
     !r.resources.every(
       (x) =>
@@ -1061,4 +1084,42 @@ export function restoreDLNARecovery(value: unknown): DLNAReceipt[] | null {
     all.push(receipt);
   }
   return all;
+}
+
+export type DLNAFolderView = FolderView & {
+  excluded: number;
+  overLimit: boolean;
+};
+export function decodeDLNAFolder(v: unknown, id: string): DLNAFolderView {
+  if (
+    (id !== "root" && !folderID(id)) ||
+    !exact(v, [
+      "version",
+      "generation",
+      "current",
+      "children",
+      "items",
+      "excluded",
+      "overLimit",
+    ]) ||
+    typeof v.excluded !== "number" ||
+    !integer(v.excluded, 0, 64) ||
+    typeof v.overLimit !== "boolean"
+  )
+    throw Error("dlna_invalid");
+  const { version, generation, current, children, items, excluded, overLimit } =
+    v;
+  const view = ownedFolderView(
+    { version, generation, current, children, items },
+    id,
+  );
+  if (
+    view.items.some((item) => dlnaMediaCategory(item.name) === "other") ||
+    overLimit !==
+      (view.items.length > DLNA_FOLDER_MAX ||
+        view.items.reduce((n, item) => n + item.bytes, 0) >
+          DLNA_FOLDER_MAX_BYTES)
+  )
+    throw Error("dlna_invalid");
+  return { ...view, excluded, overLimit };
 }

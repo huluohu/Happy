@@ -358,15 +358,71 @@ func (g *Gateway) ExecuteDLNA(p Principal, id, digest, key string) (Job, error) 
 	}
 	review := plan.review
 	g.mu.Unlock()
-	var access filebrowser.Access
-	var e error
-	if review.Operation == dlnaStartOperation {
-		access, e = g.checkDLNASelections(p, plan.record.Selections)
-		if e != nil {
-			return Job{}, e
-		}
+	if review.Operation != dlnaStartOperation {
+		return g.acceptDLNA(p, id, digest, key, index, plan, nil, nil, false)
 	}
+	if plan.record.Selections[0].FolderID == "" {
+		access, err := g.checkDLNASelections(p, plan.record.Selections)
+		if err != nil {
+			return Job{}, err
+		}
+		return g.acceptDLNA(p, id, digest, key, index, plan, access, nil, false)
+	}
+
+	// Only the generic owner/session access outlives this request. Keep the
+	// folder control lease across roster proof and durable acceptance; other
+	// enrolled folder requests must not interleave between those two steps.
+	access, err := g.AcquireFileAccess(p)
+	if err != nil {
+		return Job{}, err
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			access.Close()
+		}
+	}()
+	ctx, cancel := context.WithTimeout(access.Context(), filebrowser.ControlTimeout)
+	defer cancel()
+	var job Job
+	var decisionErr error
+	err = g.WithEnrolledFolderMedia(ctx, p, func(media *filebrowser.FolderMedia, a filebrowser.Access) error {
+		folder, ok := a.(*enrolledFolderAccess)
+		if !ok {
+			return fileError("files_forbidden")
+		}
+		_, err := dlnaExactFolder(media, a, plan.record.Selections)
+		changed := errors.Is(err, errDLNAFolderChanged)
+		if err != nil && !changed {
+			return err
+		}
+		if err = folder.Check(); err != nil {
+			return err
+		}
+		handedOff = true
+		job, decisionErr = g.acceptDLNA(p, id, digest, key, index, plan, access, folder, changed)
+		return decisionErr
+	})
+	// Folder-medium cleanup does not change an already durable outcome. A
+	// write with an uncertain result keeps its existing error and receipt.
+	if job.ID != "" {
+		return job, decisionErr
+	}
+	return job, err
+}
+
+// acceptDLNA owns access once called; only an accepted start transfers it to
+// the worker. When folder is non-nil the caller holds enrolledFolderControl.
+func (g *Gateway) acceptDLNA(p Principal, id, digest, key, index string, plan *dlnaPlan, access filebrowser.Access, folder *enrolledFolderAccess, folderChanged bool) (Job, error) {
+	review := plan.review
+	var e error
 	keep := false
+	var discard *dlnaservice.DiskSnapshot
+	defer func() {
+		if discard != nil {
+			discard.Close()
+		}
+	}()
 	defer func() {
 		if !keep && access != nil {
 			access.Close()
@@ -376,6 +432,9 @@ func (g *Gateway) ExecuteDLNA(p Principal, id, digest, key string) (Job, error) 
 	defer g.mu.Unlock()
 	if e = g.dlnaOwnerLocked(p, true); e != nil {
 		return Job{}, e
+	}
+	if folder != nil && !folder.authorizedLocked() {
+		return Job{}, fileError("files_forbidden")
 	}
 	if jid, exists := g.state.Keys[index]; exists {
 		for _, old := range g.state.Jobs {
@@ -402,6 +461,35 @@ func (g *Gateway) ExecuteDLNA(p Principal, id, digest, key string) (Job, error) 
 	}
 	if len(g.state.Jobs) >= 10000 || len(g.state.Keys) >= 10000 || len(g.state.Audit) >= 20000 || g.dlnaVersionLocked() >= configurationMaxVersion {
 		return Job{}, fail("capacity")
+	}
+	if folderChanged {
+		// Only an exact, published approval may settle this as definite
+		// failure. No service record, version, listener, or resource is changed.
+		job := Job{Operation: review.Operation, Service: review.Name, PlanID: id, ID: NewID(),
+			Actor: p.Actor, Key: key, Digest: digest, Status: "failed", Code: errDLNAFolderChanged.Error(),
+			Version: g.state.Version, At: g.now().UTC()}
+		next := clone(g.state)
+		if next.DLNA == nil {
+			next.DLNA = &dlnaDisk{Services: []DLNARecord{}}
+		}
+		next.Jobs = append(next.Jobs, job)
+		next.Keys[index] = job.ID
+		next.Audit = append(next.Audit, Audit{JobID: job.ID, Actor: p.Actor, Action: job.Operation,
+			Digest: digest, Status: "failed", At: job.At, Service: job.Service})
+		raiseStateFeatureSchema(&next)
+		if e = stateCapacity(next); e != nil {
+			return Job{}, e
+		}
+		if e = g.writer.Save(next); e != nil {
+			g.fence(next)
+			job.Status = "unknown"
+			job.Code = "persistence_uncertain"
+			return cloneJob(job), fail("outcome_unknown")
+		}
+		g.state = next
+		delete(g.dlna.plans, id)
+		discard = plan.provider
+		return cloneJob(job), nil
 	}
 	if review.Operation == dlnaStartOperation {
 		if _, ok = g.dlna.active[review.Name]; ok {

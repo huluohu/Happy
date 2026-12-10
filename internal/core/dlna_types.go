@@ -14,6 +14,7 @@ const dlnaStartOperation = "dlna.start"
 const dlnaStopOperation = "dlna.stop"
 
 type DLNASelection struct {
+	FolderID string `json:"folderId,omitempty"`
 	FileID   string `json:"fileId"`
 	Revision uint64 `json:"revision"`
 	SHA256   string `json:"sha256"`
@@ -107,11 +108,14 @@ func stateHasDLNA(s diskState) bool {
 	return false
 }
 func validDLNASelections(v []DLNASelection) bool {
-	if len(v) < 1 || len(v) > fileDLNAMaxSelections {
+	if len(v) < 1 || len(v) > fileDLNASelectionLimit(v[0].FolderID) {
 		return false
 	}
 	seen := map[string]bool{}
 	for _, s := range v {
+		if s.FolderID != v[0].FolderID || s.FolderID != "" && !validDLNAFolderID(s.FolderID) {
+			return false
+		}
 		if len(s.FileID) != 34 || s.FileID[:2] != "f-" || !validWOLHex(s.FileID[2:], 32) || s.Revision < 1 || s.Revision > configurationMaxVersion || !validWOLHex(s.SHA256, 64) || s.Title == "" || len(s.Title) > 512 || seen[s.FileID] {
 			return false
 		}
@@ -123,12 +127,36 @@ func validateDLNAState(s diskState) error {
 	if !stateHasDLNA(s) {
 		return nil
 	}
-	if s.Schema < dlnaFeatureSchema || s.Identity == nil || s.PrivateFiles == nil || s.PrivateFiles.Phase != "ready" || s.DLNA == nil || s.DLNA.Version > configurationMaxVersion || s.DLNA.Services == nil || len(s.DLNA.Services) > 16 {
+	if s.Schema < dlnaFeatureSchema || s.Identity == nil || s.DLNA == nil || s.DLNA.Version > configurationMaxVersion || s.DLNA.Services == nil || len(s.DLNA.Services) > 16 {
 		return fail("dlna_state_invalid")
+	}
+	legacyReady := s.PrivateFiles != nil && s.PrivateFiles.Phase == "ready"
+	// A folder-only instance can record a stale start before any service or
+	// configuration revision exists. Only that exact terminal receipt shape
+	// can account for an otherwise empty folder-only DLNA section.
+	if !legacyReady && len(s.DLNA.Services) == 0 {
+		stale := false
+		for _, j := range s.Jobs {
+			if j.Operation != dlnaStartOperation && j.Operation != dlnaStopOperation {
+				continue
+			}
+			if j.Operation != dlnaStartOperation || j.Status != "failed" || j.Code != errDLNAFolderChanged.Error() || !validDLNAJob(j) {
+				return fail("dlna_state_invalid")
+			}
+			stale = true
+		}
+		if s.DLNA.Version != 0 || !stale {
+			return fail("dlna_state_invalid")
+		}
 	}
 	seen := map[string]bool{}
 	for _, r := range s.DLNA.Services {
 		if !namePattern.MatchString(r.Name) || seen[r.Name] || r.Revision < 1 || r.Revision > s.DLNA.Version || !validDLNASelections(r.Selections) || len(r.Resources) != len(r.Selections) || r.Digest != dlnaRecordDigest(r) {
+			return fail("dlna_state_invalid")
+		}
+		// The independent enrolled folder source is opened and verified only
+		// during an authorized operation, not while reading closed metadata.
+		if r.Selections[0].FolderID == "" && !legacyReady {
 			return fail("dlna_state_invalid")
 		}
 		seen[r.Name] = true
@@ -163,7 +191,7 @@ func validateDLNAState(s diskState) error {
 func (v *DLNASelection) UnmarshalJSON(raw []byte) error {
 	type plain DLNASelection
 	fields := []string{"fileId", "revision", "sha256", "title", "mime"}
-	if _, e := wolExactObject(raw, fields, fields); e != nil {
+	if _, e := wolExactObject(raw, append(append([]string{}, fields...), "folderId"), fields); e != nil {
 		return e
 	}
 	return json.Unmarshal(raw, (*plain)(v))

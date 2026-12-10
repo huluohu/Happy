@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -14,12 +15,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/textproto"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -38,8 +41,13 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 	if err != nil {
 		t.Fatal("requested independent playback witness needs FFmpeg")
 	}
+	folderMode := os.Getenv("HAPPY_DLNA_STOCK_FOLDER") == "1"
+	samples := 16000
+	if folderMode {
+		samples = 4 << 20
+	} // longer than the bounded receive/send windows
 	var pcm bytes.Buffer
-	for i := 0; i < 16000; i++ {
+	for i := 0; i < samples; i++ {
 		binary.Write(&pcm, binary.LittleEndian, int16((i*907)%65521-32760))
 	}
 	var wav bytes.Buffer
@@ -87,20 +95,34 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 	}
 
 	var f *fileServerFixture
+	var restart func()
 	if binary := os.Getenv("HAPPY_DLNA_WITNESS_BINARY"); binary != "" {
-		f = nativeDLNAPlayerFixture(t, binary)
+		f, restart = nativeDLNAPlayerFixtureMode(t, binary, folderMode)
 	} else {
+		if folderMode {
+			t.Fatal("folder witness requires native HTTPS")
+		}
 		f = fileManagementServer(t, nil)
 	}
-	f.initialize(t)
-	audioFile := f.publish(t, "selected PCM.wav", wav.Bytes(), "k-"+strings.Repeat("a", 32))
-	videoFile := f.publish(t, "selected lossless.mp4", mp4, "k-"+strings.Repeat("b", 32))
-	photoFile := f.publish(t, "selected still.png", pngBytes.Bytes(), "k-"+strings.Repeat("c", 32))
-	unselected := f.publish(t, "unselected PCM.wav", wav.Bytes(), "k-"+strings.Repeat("d", 32))
-	selections := []core.DLNASelection{
-		{FileID: audioFile.ID, Revision: audioFile.Revision, SHA256: audioFile.SHA256, Title: "Owned sample WAV", MIME: "audio/wav"},
-		{FileID: videoFile.ID, Revision: videoFile.Revision, SHA256: videoFile.SHA256, Title: "Owned sample MP4", MIME: "video/mp4"},
-		{FileID: photoFile.ID, Revision: photoFile.Revision, SHA256: photoFile.SHA256, Title: "Owned sample PNG", MIME: "image/png"},
+	if !folderMode {
+		f.initialize(t)
+	}
+	var selections []core.DLNASelection
+	var excluded []string
+	var addLate func() core.DLNASelection
+	if folderMode {
+		selections, excluded, addLate = stockDLNAFolderInputs(t, f, wav.Bytes(), mp4, pngBytes.Bytes())
+	} else {
+		audio := f.publish(t, "selected PCM.wav", wav.Bytes(), "k-"+strings.Repeat("a", 32))
+		video := f.publish(t, "selected lossless.mp4", mp4, "k-"+strings.Repeat("b", 32))
+		image := f.publish(t, "selected still.png", pngBytes.Bytes(), "k-"+strings.Repeat("c", 32))
+		unselected := f.publish(t, "unselected PCM.wav", wav.Bytes(), "k-"+strings.Repeat("d", 32))
+		excluded = []string{unselected.ID}
+		selections = []core.DLNASelection{
+			{FileID: audio.ID, Revision: audio.Revision, SHA256: audio.SHA256, Title: "Owned sample WAV", MIME: "audio/wav"},
+			{FileID: video.ID, Revision: video.Revision, SHA256: video.SHA256, Title: "Owned sample MP4", MIME: "video/mp4"},
+			{FileID: image.ID, Revision: image.Revision, SHA256: image.SHA256, Title: "Owned sample PNG", MIME: "image/png"},
+		}
 	}
 
 	socket, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -136,6 +158,25 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 		}
 	}
 	p := approved("/api/dlna/preview", draft)
+	if addLate != nil {
+		late := addLate()
+		var stale, stored core.Job
+		if r := f.json(t, "/api/dlna/execute", map[string]any{"planId": p.ID, "digest": p.Digest, "key": "stale-folder-roster", "confirm": true}); r.status != 200 || json.Unmarshal(r.body, &stale) != nil || stale.Status != "failed" || stale.Code != "dlna_folder_changed" ||
+			stale.PlanID != p.ID || stale.Digest != p.Digest {
+			t.Fatal("stale folder review failed without the exact terminal receipt", r.status, string(r.body))
+		}
+		if restart != nil {
+			restart()
+		}
+		if r := f.json(t, "/api/dlna/receipt", map[string]string{"planId": p.ID, "digest": p.Digest}); r.status != 200 || json.Unmarshal(r.body, &stored) != nil || stored.ID != stale.ID || stored.Digest != stale.Digest ||
+			stored.Status != "failed" || stored.Code != "dlna_folder_changed" {
+			t.Fatal("owner could not recover the original stale-roster refusal", r.status, string(r.body))
+		}
+		selections = append(selections, late)
+		draft.Selections = selections
+		p = approved("/api/dlna/preview", draft)
+		t.Log("folder roster drift required a fresh approval")
+	}
 	if !p.Config.GroupByMediaType {
 		t.Fatal("preview omitted approved media catalog layout")
 	}
@@ -268,6 +309,14 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 	if control != "/upnp/control/content" {
 		t.Fatal("ContentDirectory is not advertised", control)
 	}
+	withheld := func(raw string) bool {
+		for _, id := range excluded {
+			if strings.Contains(raw, id) {
+				return true
+			}
+		}
+		return false
+	}
 	type object struct {
 		ID     string `xml:"id,attr"`
 		Parent string `xml:"parentID,attr"`
@@ -312,7 +361,7 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 			Items  []object `xml:"item"`
 		}
 		if err := xml.Unmarshal([]byte(response.Result), &catalog); err != nil || response.Count != len(catalog.Groups)+len(catalog.Items) ||
-			strings.Contains(response.Result, unselected.ID) {
+			withheld(response.Result) {
 			t.Fatalf("invalid or overbroad media catalog for %s: %+v, %v", id, catalog, err)
 		}
 		return catalog.Groups, catalog.Items
@@ -339,7 +388,7 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 		if err := xml.Unmarshal([]byte(response.Result), &catalog); err != nil ||
 			response.Total != wantTotal || response.Returned != wantReturned ||
 			response.Returned != len(catalog.Groups)+len(catalog.Items) ||
-			strings.Contains(response.Result, unselected.ID) {
+			withheld(response.Result) {
 			t.Fatalf("wrong Search page %s/%d: total=%d returned=%d catalog=%+v err=%v", id, start, response.Total, response.Returned, catalog, err)
 		}
 		return catalog.Groups, catalog.Items
@@ -425,7 +474,7 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer res.Body.Close()
-		b, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+		b, err := io.ReadAll(io.LimitReader(res.Body, int64(wav.Len())+1))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -456,9 +505,73 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 		t.Fatalf("stock FFmpeg did not decode the approved seek window: %d bytes, %v", len(decoded), err)
 	}
 
+	var held *http.Response
+	var heldConn *net.TCPConn
+	if folderMode {
+		tcp, err := net.DialTCP("tcp4", nil, net.TCPAddrFromAddrPort(netip.MustParseAddrPort(address)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		heldConn = tcp
+		defer tcp.Close()
+		// A stable receive window bounds queued data but can still drain the
+		// prefix already in the TCP send queue after the sender closes.
+		// Shrinking to 1 KiB and resizing after FIN makes that drain depend
+		// on Linux's receive-window recovery rather than service lifetime.
+		if err = tcp.SetReadBuffer(64 << 10); err != nil {
+			t.Fatal(err)
+		}
+		if err = tcp.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		stream, err := url.Parse(streams[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = fmt.Fprintf(tcp, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", stream.Path, stream.Host); err != nil {
+			t.Fatal(err)
+		}
+		held, err = http.ReadResponse(bufio.NewReader(tcp), &http.Request{Method: "GET"})
+		if err != nil || held.StatusCode != http.StatusOK || held.ContentLength != int64(wav.Len()) {
+			t.Fatal("could not hold a live approved stream", err)
+		}
+		defer held.Body.Close()
+		var prefix [4]byte
+		if _, err := io.ReadFull(held.Body, prefix[:]); err != nil || string(prefix[:]) != "RIFF" {
+			t.Fatal("the held stream did not start sending the expected WAV", err)
+		}
+	}
 	stop := approved("/api/dlna/stop-preview", map[string]any{"name": draft.Name, "version": started.Version})
 	execute(stop, "retire-stock-playback")
-	dlnaHTTPStatus(t, f, draft.Name, "stopped")
+	stopped := dlnaHTTPStatus(t, f, draft.Name, "stopped")
+	if held != nil {
+		// Wait for the exact owner's terminal stop receipt, not only
+		// the display transition, before draining bytes sent before close.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			reply := f.json(t, "/api/dlna/receipt", map[string]string{"planId": stop.ID, "digest": stop.Digest})
+			var receipt core.Job
+			if reply.status != 200 || json.Unmarshal(reply.body, &receipt) != nil ||
+				receipt.PlanID != stop.ID || receipt.Digest != stop.Digest || receipt.Operation != "dlna.stop" {
+				t.Fatalf("could not identify the exact stop receipt: %d %s", reply.status, reply.body)
+			}
+			if receipt.Status == "succeeded" {
+				break
+			}
+			if receipt.Status != "running" || time.Now().After(deadline) {
+				t.Fatalf("stop did not settle successfully and promptly: %+v", receipt)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := heldConn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		n, err := io.Copy(io.Discard, held.Body)
+		if (!errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, syscall.ECONNRESET)) || n+4 >= held.ContentLength {
+			t.Fatalf("approved stop did not cut an already-open read promptly: %d/%d, %v", n+4, held.ContentLength, err)
+		}
+		t.Log("approved stop cut an already-open folder stream before sending its remaining bytes")
+	}
 	if location, err := discover(350 * time.Millisecond); location != "" || (stockControl != "" && err != nil) || (stockControl == "" && err == nil) {
 		t.Fatalf("a fresh control point did not confirm SSDP withdrawal: %s, %v", location, err)
 	}
@@ -472,6 +585,24 @@ func TestDLNAStockPlayerDecodesOnlyApprovedReachableMedia(t *testing.T) {
 	}
 	if decoded, err := playWindow(); err == nil || len(decoded) != 0 {
 		t.Fatalf("independent decoder reopened a retired range: %d bytes, %v", len(decoded), err)
+	}
+
+	if folderMode && restart != nil {
+		draft.Version = stopped.Version
+		last := approved("/api/dlna/preview", draft)
+		execute(last, "restart-locked-folder")
+		dlnaHTTPStatus(t, f, draft.Name, "listening")
+		restart()
+		dlnaHTTPStatus(t, f, draft.Name, "restart_locked")
+		var persisted core.Job
+		if r := f.json(t, "/api/dlna/receipt", map[string]string{"planId": last.ID, "digest": last.Digest}); r.status != 200 || json.Unmarshal(r.body, &persisted) != nil || persisted.Status != "succeeded" || persisted.PlanID != last.ID || persisted.Digest != last.Digest {
+			t.Fatalf("reopened native process did not retain the exact folder start receipt: %d %s", r.status, r.body)
+		}
+		if conn, err := net.DialTimeout("tcp", address, 250*time.Millisecond); err == nil {
+			conn.Close()
+			t.Fatal("reopened native process re-exposed the share")
+		}
+		t.Log("folder-only native process reopened both first stale receipt and approved share without auto-publishing")
 	}
 
 }

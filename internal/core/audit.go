@@ -416,7 +416,7 @@ func (g *Gateway) PublicState(p Principal) (State, error) {
 			s.Jobs[i].Status = "redacted"
 		}
 		switch s.Jobs[i].Code {
-		case "docker_cancelled", "docker_preflight_denied", "docker_outcome_unknown", "terminal_process_unavailable", "ftp_listener_unavailable", "initialization_unconfirmed", "dlna_listener_unavailable", "rclone_outcome_unknown", "ddns_receipt_unknown", "ddns_fixture_unavailable", "ddns_fixture_rejected", "ipdb_storage", "ipdb_unavailable", "ipdb_limit", "", "interrupted", "persistence_uncertain", "listen_failed", "site_unavailable", "site_changed", "site_limit", "unsafe_site_entry", "site_platform_unavailable":
+		case "docker_cancelled", "docker_preflight_denied", "docker_outcome_unknown", "terminal_process_unavailable", "ftp_listener_unavailable", "initialization_unconfirmed", "dlna_listener_unavailable", "dlna_folder_changed", "rclone_outcome_unknown", "ddns_receipt_unknown", "ddns_fixture_unavailable", "ddns_fixture_rejected", "ipdb_storage", "ipdb_unavailable", "ipdb_limit", "", "interrupted", "persistence_uncertain", "listen_failed", "site_unavailable", "site_changed", "site_limit", "unsafe_site_entry", "site_platform_unavailable":
 		default:
 			if !(s.Jobs[i].Operation == cloudflareDNSUpdateOperation && (s.Jobs[i].Code == "ddns_provider_response_verified" || s.Jobs[i].Code == "ddns_provider_unknown")) && !validWOLCode(s.Jobs[i].Code) && !validSTUNCode(s.Jobs[i].Code) && !validFrontendTLSCode(s.Jobs[i].Code) {
 				s.Jobs[i].Code = "redacted"

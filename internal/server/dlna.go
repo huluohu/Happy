@@ -45,7 +45,7 @@ func dlnaError(w http.ResponseWriter, e error) {
 		status = 404
 	case "capacity", "dlna_busy", "files_busy":
 		status = 429
-	case "approval_binding", "approval_expired", "config_conflict", "idempotency_conflict", "dlna_requires_stop", "files_conflict":
+	case "approval_binding", "approval_expired", "config_conflict", "idempotency_conflict", "dlna_requires_stop", "files_conflict", "dlna_folder_changed":
 		status = 409
 	case "recovery_required", "outcome_unknown", "files_storage_uncertain", "files_storage_unavailable":
 		status = 503
@@ -125,7 +125,7 @@ func (s *Server) serveDLNA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := r.URL.Path
-	if path != "/api/dlna/status" && path != "/api/dlna/preview" && path != "/api/dlna/stop-preview" && path != "/api/dlna/execute" && path != "/api/dlna/cancel" && path != "/api/dlna/receipt" {
+	if path != "/api/dlna/status" && path != "/api/dlna/folder" && path != "/api/dlna/preview" && path != "/api/dlna/stop-preview" && path != "/api/dlna/execute" && path != "/api/dlna/cancel" && path != "/api/dlna/receipt" {
 		dlnaProblem(w, 404, "not_found")
 		return
 	}
@@ -176,10 +176,27 @@ func (s *Server) serveDLNA(w http.ResponseWriter, r *http.Request) {
 	defer clear(raw)
 	var value any
 	switch path {
+	case "/api/dlna/folder":
+		if !s.requireTLS || r.TLS == nil {
+			dlnaProblem(w, 403, "tls_required")
+			return
+		}
+		var input struct {
+			ID string `json:"id"`
+		}
+		if dlnaCommand(raw, []string{"id"}, []string{"id"}, &input) != nil {
+			dlnaProblem(w, 400, "invalid_input")
+			return
+		}
+		value, e = s.gateway.DLNAFolder(ctx, p, input.ID)
 	case "/api/dlna/preview":
 		var draft core.DLNADraft
 		if json.Unmarshal(raw, &draft) != nil {
 			dlnaProblem(w, 400, "invalid_input")
+			return
+		}
+		if len(draft.Selections) > 0 && draft.Selections[0].FolderID != "" && (!s.requireTLS || r.TLS == nil) {
+			dlnaProblem(w, 403, "tls_required")
 			return
 		}
 		value, e = s.gateway.PreviewDLNA(ctx, p, draft)

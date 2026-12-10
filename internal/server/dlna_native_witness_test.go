@@ -24,6 +24,11 @@ import (
 
 func nativeDLNAPlayerFixture(t *testing.T, binary string) *fileServerFixture {
 	t.Helper()
+	f, _ := nativeDLNAPlayerFixtureMode(t, binary, false)
+	return f
+}
+func nativeDLNAPlayerFixtureMode(t *testing.T, binary string, folder bool) (*fileServerFixture, func()) {
+	t.Helper()
 	data := filepath.Join(t.TempDir(), "private")
 	if err := os.Mkdir(data, 0700); err != nil {
 		t.Fatal(err)
@@ -43,6 +48,24 @@ func nativeDLNAPlayerFixture(t *testing.T, binary string) *fileServerFixture {
 	local.Close()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if folder {
+		input := filepath.Join(data, "folder-owner.json")
+		if err := os.WriteFile(input, []byte(`{"username":"fixture-owner","password":"synthetic enrolled server fixture"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		owner, err := core.OpenLocalIdentity(filepath.Join(data, "state.json"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = owner.EnrollOwnedFolders(t.Context(), input, func(core.LocalFolderEnrollmentPlan) bool { return true })
+		owner.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Remove(input); err != nil {
+			t.Fatal(err)
+		}
 	}
 	makeKey := func() *ecdsa.PrivateKey {
 		t.Helper()
@@ -102,22 +125,28 @@ func nativeDLNAPlayerFixture(t *testing.T, binary string) *fileServerFixture {
 		t.Fatal("could not reserve private management port", err)
 	}
 	origin := "https://localhost:" + portString
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	limit := 30 * time.Second
+	if folder {
+		limit = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	t.Cleanup(cancel)
 	log, err := os.Create(filepath.Join(data, "native-process.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { log.Close() })
-	cmd := exec.CommandContext(ctx, binary, "--data="+data, "--listen="+address,
-		"--management-origin="+origin, "--management-tls-input="+tlsPath)
-	cmd.Stdout, cmd.Stderr = log, log
-	if err = cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
+	var cmd *exec.Cmd
+	stop := func() {
+		if cmd == nil {
+			return
+		}
 		_ = cmd.Process.Signal(os.Interrupt)
 		_ = cmd.Wait()
+		cmd = nil
+	}
+	t.Cleanup(func() {
+		stop()
 		if t.Failed() {
 			if raw, err := os.ReadFile(log.Name()); err == nil {
 				t.Logf("native Happy: %s", raw)
@@ -133,21 +162,33 @@ func nativeDLNAPlayerFixture(t *testing.T, binary string) *fileServerFixture {
 	t.Cleanup(transport.CloseIdleConnections)
 	client := &http.Client{Transport: transport, Timeout: 2 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	deadline := time.Now().Add(6 * time.Second)
-	for {
-		response, err := client.Get(origin + "/api/auth/mode")
-		if err == nil {
-			response.Body.Close()
-			if response.StatusCode == 200 {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("native management HTTPS was not ready", err)
-		}
-		time.Sleep(30 * time.Millisecond)
-	}
 	f := &fileServerFixture{nativeOrigin: origin, nativeClient: client}
-	f.login(t, "fixture-owner")
-	return f
+	restart := func() {
+		stop()
+		transport.CloseIdleConnections()
+		cmd = exec.CommandContext(ctx, binary, "--data="+data, "--listen="+address,
+			"--management-origin="+origin, "--management-tls-input="+tlsPath)
+		cmd.Stdout, cmd.Stderr = log, log
+		if err := cmd.Start(); err != nil {
+			cmd = nil
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(6 * time.Second)
+		for {
+			response, err := client.Get(origin + "/api/auth/mode")
+			if err == nil {
+				response.Body.Close()
+				if response.StatusCode == 200 {
+					break
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("native management HTTPS was not ready", err)
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		f.login(t, "fixture-owner")
+	}
+	restart()
+	return f, restart
 }

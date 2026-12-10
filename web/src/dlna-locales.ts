@@ -2,8 +2,21 @@ import type { Locale } from "./preferences.ts";
 const en = {
   title: "Media sharing · DLNA / UPnP",
   help: "Share only explicitly selected owned file versions, read-only. Management sign-in is not authentication for a TV or other media client. Media HTTP is unencrypted.",
+  folderTitle: "Choose an owned folder",
+  folderHelp:
+    "Only supported media directly in this folder are included. Subfolders and unsupported formats stay out. New files are never added automatically; reselect and review if the list changes.",
+  folderBrowse: "Browse owned folders",
+  folderClear: "Clear folder selection",
+  folderUnavailable: "Could not read the owned folder.",
+  folderReselect: "Open and select this folder again to review the share.",
+  folderUp: "Parent folder",
+  folderEligible: "Eligible media",
+  folderExcluded: "Unsupported direct files",
+  folderOverLimit:
+    "Over 16 files or 128 MiB. Choose a smaller folder; nothing is silently dropped.",
+  folderChoose: "Select this folder",
   sourceHelp:
-    "The current owned-file adapter permits at most 8 selected files, each within the file browser's 16 MiB limit. The streaming protocol engine is not limited to RAM-sized files; this adapter's limits remain in force.",
+    "Choose up to 8 individual files or one enrolled folder. The File Browser limit is 16 MiB per file in either mode.",
   lanRisk:
     "LAN sharing exposes the approved device name, UUID and description URL to the selected SSDP group and serves approved media to the listed source CIDRs. IP ranges are not person authentication. Multicast membership can generate OS IGMP reports; TTL 2 may cross a router. No public targets, broadcast, arbitrary callbacks, DNS or redirects are allowed.",
   lifecycle:
@@ -137,8 +150,20 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
   "zh-Hans": {
     title: "媒体共享 · DLNA / UPnP",
     help: "仅只读分享你明确选择且拥有的文件版本。管理登录不代表电视或媒体客户端已鉴权。媒体 HTTP 不加密。",
+    folderTitle: "选择自有文件夹",
+    folderHelp:
+      "仅纳入所选文件夹的直属媒体文件，不包括子文件夹或不支持的格式。新文件不会自动添加；清单已变更时请重新选择和审阅。",
+    folderBrowse: "浏览自有文件夹",
+    folderClear: "清除文件夹选择",
+    folderUnavailable: "无法读取自有文件夹。",
+    folderReselect: "重新打开并选择此文件夹，才能审阅共享。",
+    folderUp: "上一级",
+    folderEligible: "可纳入的媒体",
+    folderExcluded: "不支持的直属文件",
+    folderOverLimit: "超过 16 项或 128 MiB。请选较小的文件夹，不会自动截取。",
+    folderChoose: "选择此文件夹",
     sourceHelp:
-      "当前自有文件适配器最多选 8 个文件，每个仍受文件浏览器 16 MiB 上限约束。流式协议引擎不要求整文件载入内存，但不能绕过此适配器限制。",
+      "可逐个选最多 8 个文件，或选一个已登记的自有文件夹。两种方式均受文件浏览器单文件 16 MiB 上限约束。",
     lanRisk:
       "局域网分享会向选定 SSDP 组公开已批准的设备名称、UUID 和描述 URL，并仅向列明来源 CIDR 提供媒体。IP 范围不是人员身份认证。加入组播可能产生系统 IGMP 报告；TTL 2 可跨越一台路由器。禁止公网目标、广播、任意回调、DNS 和重定向。",
     lifecycle:
@@ -260,8 +285,20 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
   "zh-Hant": {
     title: "媒體分享 · DLNA / UPnP",
     help: "僅唯讀分享你明確選擇且擁有的檔案版本。管理登入不代表電視或媒體用戶端已驗證。媒體 HTTP 未加密。",
+    folderTitle: "選擇自有資料夾",
+    folderHelp:
+      "僅納入所選資料夾的直屬媒體檔案，不含子資料夾及不支援的格式。新檔不會自動加入，清單有變須重選並審閱。",
+    folderBrowse: "瀏覽自有資料夾",
+    folderClear: "清除資料夾選擇",
+    folderUnavailable: "無法讀取自有資料夾。",
+    folderReselect: "請重新開啟並選擇此資料夾。",
+    folderUp: "上一層",
+    folderEligible: "可納入的媒體",
+    folderExcluded: "不支援的直屬檔案",
+    folderOverLimit: "超過 16 項或 128 MiB。請選較小的資料夾，不會自動截取。",
+    folderChoose: "選擇此資料夾",
     sourceHelp:
-      "目前自有檔案介面最多選 8 個檔案，每個仍受檔案瀏覽器 16 MiB 上限約束。串流協定引擎無須將整個檔案載入記憶體，但不能繞過此介面限制。",
+      "可逐一選擇最多 8 個檔案，或選擇一個已登記的自有資料夾。兩種方式均受檔案瀏覽器單檔 16 MiB 上限約束。",
     lanRisk:
       "區域網路分享會向選定 SSDP 群組公開已核准的裝置名稱、UUID 與描述 URL，並僅向列明來源 CIDR 提供媒體。IP 範圍不是人員身分驗證。加入多播可能產生系統 IGMP 報告；TTL 2 可跨越一台路由器。禁止公網目標、廣播、任意回呼、DNS 與重新導向。",
     lifecycle:
@@ -382,8 +419,19 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
   "lzh-Hant": {
     title: "媒體共享 · DLNA / UPnP",
     help: "惟唯讀共享親選自有檔案之定版。管理登入非電視端驗身；媒體 HTTP 不加密。",
-    sourceHelp:
-      "今自有檔案介面至多八件，每件仍限 16 MiB。串流毋須全檔入記憶體，然不得逾來源介面之限。",
+    folderTitle: "擇自有藏目",
+    folderHelp:
+      "止取此目直屬聲影圖檔，不及下目與未支之式。新檔不自入；名錄既變，重擇而審。",
+    folderBrowse: "覽自有藏目",
+    folderClear: "去所擇之目",
+    folderUnavailable: "自有藏目不可讀。",
+    folderReselect: "重啟而擇此目，乃可審共用。",
+    folderUp: "上一目",
+    folderEligible: "可入之檔",
+    folderExcluded: "未支之直屬檔",
+    folderOverLimit: "逾十六件或 128 MiB。當擇小目，不自裁。",
+    folderChoose: "擇此目",
+    sourceHelp: "可逐擇八檔，或擇一已登之自有藏目。兩法每檔皆限 16 MiB。",
     lanRisk:
       "區網共享將已許之裝置名、UUID、描述 URL 告於所選 SSDP 群組，惟向所列 CIDR 供媒體。IP 非人證。入多播或生系統 IGMP 報告；TTL 2 可越一路由器。公網、廣播、任意回呼、DNS、重新導向皆禁。",
     lifecycle:
@@ -495,8 +543,22 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
   fr: {
     title: "Partage multimédia · DLNA / UPnP",
     help: "Seules les versions de fichiers vous appartenant et explicitement sélectionnées sont partagées en lecture seule. La connexion d’administration n’authentifie pas les téléviseurs. Le HTTP multimédia n’est pas chiffré.",
+    folderTitle: "Choisir un dossier personnel",
+    folderHelp:
+      "Seuls les médias compatibles directement dans ce dossier sont inclus. Les sous-dossiers et les formats incompatibles restent exclus. Si la liste change, sélectionnez et vérifiez à nouveau.",
+    folderBrowse: "Parcourir les dossiers personnels",
+    folderClear: "Effacer la sélection",
+    folderUnavailable: "Impossible de lire le dossier personnel.",
+    folderReselect:
+      "Rouvrez et sélectionnez ce dossier pour examiner le partage.",
+    folderUp: "Dossier parent",
+    folderEligible: "Médias admissibles",
+    folderExcluded: "Fichiers directs non compatibles",
+    folderOverLimit:
+      "Plus de 16 fichiers ou 128 Mio. Choisissez un dossier plus petit ; aucun fichier n’est écarté silencieusement.",
+    folderChoose: "Sélectionner ce dossier",
     sourceHelp:
-      "L’adaptateur actuel accepte 8 fichiers au maximum, chacun limité à 16 MiB par le gestionnaire de fichiers. Le moteur lit en flux, sans charger un fichier entier en mémoire, mais ne contourne pas ces limites.",
+      "Sélectionnez jusqu’à 8 fichiers individuellement ou un dossier enregistré. Le gestionnaire limite chaque fichier à 16 Mio dans les deux cas.",
     lanRisk:
       "Le partage LAN annonce le nom, l’UUID et l’URL de description approuvés au groupe SSDP sélectionné et sert les médias aux CIDR sources autorisés. Une adresse IP n’identifie pas une personne. L’adhésion multicast peut produire des rapports IGMP système ; TTL 2 peut franchir un routeur. Aucune cible publique, diffusion générale, adresse de rappel arbitraire, résolution DNS ou redirection.",
     lifecycle:
@@ -630,8 +692,22 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
   eo: {
     title: "Media kundivido · DLNA / UPnP",
     help: "Nur eksplicite elektitaj versioj de propraj dosieroj estas kundividataj nurlege. Administra ensaluto ne aŭtentikigas televidilojn. Media HTTP ne estas ĉifrita.",
+    folderTitle: "Elekti posedatan dosierujon",
+    folderHelp:
+      "Nur subtenataj aŭdvidaj dosieroj rekte en ĉi tiu dosierujo estas inkluditaj. Subdosierujoj kaj nesubtenataj formatoj restas eksteraj. Se la listo ŝanĝiĝas, ree elektu kaj kontrolu ĝin.",
+    folderBrowse: "Trarigardi posedatajn dosierujojn",
+    folderClear: "Forigi la elekton",
+    folderUnavailable: "Ne eblis legi la posedatan dosierujon.",
+    folderReselect:
+      "Remalfermu kaj elektu ĉi tiun dosierujon por kontroli la kunhavigon.",
+    folderUp: "Gepatra dosierujo",
+    folderEligible: "Elekteblaj aŭdvidaĵoj",
+    folderExcluded: "Nesubtenataj rektaj dosieroj",
+    folderOverLimit:
+      "Pli ol 16 dosieroj aŭ 128 MiB. Elektu pli malgrandan dosierujon; nenio estas kaŝe ellasita.",
+    folderChoose: "Elekti ĉi tiun dosierujon",
     sourceHelp:
-      "La nuna adaptilo permesas maksimume 8 dosierojn, ĉiu laŭ la 16-MiB-limo de la dosierumilo. La flua motoro ne ŝargas tutan dosieron en memoron, sed ne preteriras la limojn de la adaptilo.",
+      "Elektu ĝis ok apartajn dosierojn aŭ unu registritan dosierujon. Ambaŭ reĝimoj havas limon de 16 MiB por ĉiu dosiero.",
     lanRisk:
       "LAN-kundivido anoncas la aprobitajn aparatan nomon, UUID kaj priskriban URL al la elektita SSDP-grupo kaj liveras mediaĵojn nur al la listigitaj fontaj CIDR-oj. IP-gamo ne identigas personon. Multielsenda membreco povas kaŭzi sistemajn IGMP-raportojn; TTL 2 povas transiri unu enkursigilon. Publikaj celoj, dissendaj adresoj, arbitraj revokoj, DNS kaj alidirektoj estas malpermesitaj.",
     lifecycle:

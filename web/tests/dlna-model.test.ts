@@ -8,6 +8,7 @@ import {
   dlnaPayload,
   dlnaField,
   decodeDLNAReview,
+  decodeDLNAFolder,
   dlnaReceiptJob,
   type DLNAReview,
 } from "../src/dlna-model.ts";
@@ -177,6 +178,16 @@ test("strict DLNA public Job decoder admits only complete typed pseudonym receip
       true,
     ),
   );
+  const roster = { ...base, status: "failed", code: "dlna_folder_changed" };
+  assert.equal(decodeDLNAJob(roster, true), null);
+  assert.ok(decodeDLNAJob({ ...roster, operation: "dlna.start" }, true));
+  assert.equal(
+    decodeDLNAJob(
+      { ...roster, operation: "dlna.start", status: "succeeded" },
+      true,
+    ),
+    null,
+  );
 });
 test("selected source revisions never silently rebase and multiple recovery evidence is complete", async () => {
   const { restoreDLNARecovery, dlnaEvidenceKey } = await import(
@@ -287,4 +298,54 @@ test("DLNA grouping is an exact reviewed option and does not silently alter lega
     ),
     null,
   );
+});
+
+test("DLNA folder choice keeps all eligible children, the exact parent and a hard limit", () => {
+  const folder = "d-" + "c".repeat(32);
+  const fixtures = Array.from({ length: 17 }, (_, i) => ({
+    ...item,
+    id: "f-" + (i + 1).toString(16).padStart(32, "0"),
+    name: `media ${i}.wav`,
+  }));
+  const catalog = {
+    version: 21,
+    generation: 21,
+    current: { id: folder, parent: "root", name: "Media", revision: 18 },
+    children: [],
+    items: fixtures,
+    excluded: 1,
+    overLimit: true,
+  };
+  assert.equal(decodeDLNAFolder(catalog, folder).items.length, 17);
+  assert.throws(() =>
+    decodeDLNAFolder({ ...catalog, overLimit: false }, folder),
+  );
+  assert.throws(() =>
+    decodeDLNAFolder(
+      {
+        ...catalog,
+        items: [{ ...item, name: "unexpected.txt" }],
+        overLimit: false,
+      },
+      folder,
+    ),
+  );
+  assert.throws(() => decodeDLNAFolder(catalog, "d-" + "d".repeat(32)));
+  const form = dlnaForm();
+  form.name = "media";
+  form.deviceId = "12345678-1234-1234-1234-123456789abc";
+  form.maxItems = "16";
+  form.selected = fixtures.slice(0, 16).map((i) => ({
+    id: i.id,
+    revision: i.revision,
+    sha256: i.sha256,
+    title: i.name,
+    mime: "audio/wav",
+    folderId: folder,
+  }));
+  const request = dlnaPayload(form, fixtures, 0, false);
+  assert.equal(request.selections.length, 16);
+  assert.ok(request.selections.every((i) => i.folderId === folder));
+  form.selected[0].folderId = undefined;
+  assert.equal(dlnaField(form, fixtures, false), "resources");
 });

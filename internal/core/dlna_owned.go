@@ -18,6 +18,9 @@ func (g *Gateway) prepareDLNAOwned(ctx context.Context, p Principal, selected []
 	if !validDLNASelections(selected) {
 		return nil, fail("dlna_resources_invalid")
 	}
+	if selected[0].FolderID != "" {
+		return g.prepareDLNAFolder(ctx, p, selected, shareID)
+	}
 	access, e := g.AcquireFileAccess(p)
 	if e != nil {
 		return nil, e
@@ -27,10 +30,19 @@ func (g *Gateway) prepareDLNAOwned(ctx context.Context, p Principal, selected []
 	if e != nil {
 		return nil, e
 	}
+	return g.importDLNAOwned(ctx, selected, shareID, func(sel DLNASelection) (filebrowser.Item, error) {
+		return store.DownloadItem(access, filebrowser.DownloadRequest{FileID: sel.FileID, Revision: sel.Revision, SHA256: sel.SHA256})
+	}, func(req filebrowser.DownloadRequest) (*filebrowser.Download, error) {
+		return store.PrepareDownload(ctx, access, req)
+	})
+}
+
+func (g *Gateway) importDLNAOwned(ctx context.Context, selected []DLNASelection, shareID string,
+	metadata func(DLNASelection) (filebrowser.Item, error), open func(filebrowser.DownloadRequest) (*filebrowser.Download, error)) (*dlnaservice.DiskSnapshot, error) {
 	imports := []dlnaservice.ImportResource{}
 	var total int64
 	for _, selection := range selected {
-		item, e := store.DownloadItem(access, filebrowser.DownloadRequest{FileID: selection.FileID, Revision: selection.Revision, SHA256: selection.SHA256})
+		item, e := metadata(selection)
 		if e != nil {
 			for _, v := range imports {
 				v.Reader.Close()
@@ -38,22 +50,24 @@ func (g *Gateway) prepareDLNAOwned(ctx context.Context, p Principal, selected []
 			return nil, e
 		}
 		total += item.Bytes
-		reader := &dlnaOwnedReader{ctx: ctx, store: store, access: access, request: filebrowser.DownloadRequest{FileID: selection.FileID, Revision: selection.Revision, SHA256: selection.SHA256}}
+		reader := &dlnaOwnedReader{open: open, request: filebrowser.DownloadRequest{FileID: selection.FileID, Revision: selection.Revision, SHA256: selection.SHA256}}
 		imports = append(imports, dlnaservice.ImportResource{ID: selection.FileID, Title: selection.Title, MIME: selection.MIME, Reader: reader})
 	}
 	if total == 0 {
 		total = 1
 	}
-	return dlnaservice.Import(ctx, dlnaservice.DiskOptions{Directory: filepath.Dir(g.path), MaxBytes: total, MaxItems: fileDLNAMaxSelections}, shareID, imports)
+	if selected[0].FolderID != "" && total > folderDLNAMaxBytes {
+		return nil, fail("dlna_resources_invalid")
+	}
+	return dlnaservice.Import(ctx, dlnaservice.DiskOptions{Directory: filepath.Dir(g.path), MaxBytes: total,
+		MaxItems: fileDLNASelectionLimit(selected[0].FolderID)}, shareID, imports)
 }
 
 // Opening each download lazily preserves the filebrowser's two-transfer bound.
 // Pipe closure unblocks WriteTo before Download.Close waits for its completion.
 type dlnaOwnedReader struct {
 	mu       sync.Mutex
-	ctx      context.Context
-	store    *filebrowser.Store
-	access   filebrowser.Access
+	open     func(filebrowser.DownloadRequest) (*filebrowser.Download, error)
 	request  filebrowser.DownloadRequest
 	reader   *io.PipeReader
 	download *filebrowser.Download
@@ -67,7 +81,7 @@ func (r *dlnaOwnedReader) Read(b []byte) (int, error) {
 		return 0, io.ErrClosedPipe
 	}
 	if r.reader == nil {
-		download, e := r.store.PrepareDownload(r.ctx, r.access, r.request)
+		download, e := r.open(r.request)
 		if e != nil {
 			r.mu.Unlock()
 			return 0, e

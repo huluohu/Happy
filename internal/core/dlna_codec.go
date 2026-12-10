@@ -42,7 +42,7 @@ func validDLNAJob(j Job) bool {
 	case "running", "succeeded":
 		return j.Code == ""
 	case "failed":
-		return j.Code == "dlna_listener_unavailable"
+		return j.Code == "dlna_listener_unavailable" || j.Operation == dlnaStartOperation && j.Code == errDLNAFolderChanged.Error()
 	case "unknown":
 		return j.Code == "interrupted" || j.Code == "persistence_uncertain"
 	}

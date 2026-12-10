@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -113,7 +114,11 @@ func TestIdleTimeoutReclaimsBlockedReader(t *testing.T) {
 	}
 }
 func TestConcurrentBudgetAndStopReclaimReader(t *testing.T) {
-	s, p := startBlocked(t, nil)
+	s, p := startBlocked(t, func(c *Config) {
+		// These timers cannot account for termination within the stop deadline.
+		c.Limits.RequestTimeout = 10 * time.Second
+		c.Limits.IdleTimeout = 5 * time.Second
+	})
 	done := asyncGET(context.Background(), s.Address()+"/media/one")
 	r := <-p.opened
 	waitClosed(t, r.reading)
@@ -121,16 +126,37 @@ func TestConcurrentBudgetAndStopReclaimReader(t *testing.T) {
 	if code != 503 {
 		t.Fatalf("budget status %d", code)
 	}
-	ctx, c := context.WithTimeout(context.Background(), time.Second)
-	defer c()
+	select {
+	case <-r.closed:
+		t.Fatal("reader closed before stop")
+	default:
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
 	if e := s.Close(ctx); e != nil {
 		t.Fatal(e)
 	}
-	waitClosed(t, r.closed)
 	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("stop request hung")
+	case <-r.closed:
+	default:
+		t.Fatal("Close returned before joining the reader")
+	}
+	select {
+	case <-s.Done():
+	default:
+		t.Fatal("Close returned before joining the service")
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the blocked response completed successfully after stop")
+		}
+	case <-ctx.Done():
+		t.Fatal("stop did not terminate client request", ctx.Err())
+	}
+	if conn, err := net.DialTimeout("tcp", s.listener.Addr().String(), time.Second); err == nil {
+		conn.Close()
+		t.Fatal("Close returned with a live HTTP listener")
 	}
 }
 func TestClientACLAndHostAreNotManagementAuth(t *testing.T) {

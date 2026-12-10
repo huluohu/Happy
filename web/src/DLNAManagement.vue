@@ -30,6 +30,9 @@ import {
   dlnaPayload,
   decodeDLNAState,
   decodeDLNAReview,
+  decodeDLNAFolder,
+  DLNA_FOLDER_MAX,
+  type DLNAFolderView,
   dlnaReceiptJob,
   dlnaContextSame,
   dlnaGuessMIME,
@@ -76,6 +79,12 @@ const emit = defineEmits<{
 }>();
 const t = (key: DLNAMessageKey) => dlnaMessages[props.locale][key];
 const maxSelected = 8;
+const folderView = ref<DLNAFolderView | null>(null);
+const pickedFolder = ref<DLNAFolderView | null>(null);
+const folderLoading = ref(false);
+const folderError = ref(false);
+let folderRead = 0;
+
 const draft = reactive(dlnaForm());
 if (typeof crypto.randomUUID === "function")
   draft.deviceId = crypto.randomUUID();
@@ -102,6 +111,19 @@ const data = ref<DLNAState | null>(null),
   plan = ref<DLNAReview | null>(null),
   receipt = ref<DLNAReceipt | null>(evidence.value[0] ?? null),
   result = ref<Job | null>(null);
+const folderSelected = computed(() => draft.selected[0]?.folderId);
+const sourceItems = computed(() =>
+  folderSelected.value
+    ? pickedFolder.value?.current.id === folderSelected.value
+      ? pickedFolder.value.items
+      : []
+    : items.value,
+);
+const sourceCurrent = computed(() =>
+  folderSelected.value
+    ? pickedFolder.value?.current.id === folderSelected.value
+    : catalogCurrent.value,
+);
 const category = ref<"all" | DLNAMediaCategory>("all");
 const mediaSearch = ref("");
 const mediaNeedle = computed(() =>
@@ -164,12 +186,23 @@ const baseAllowed = computed(
     props.currentContext().identity === (props.state.identityVersion ?? 0),
 );
 const showCatalog = computed(
-  () => props.active && baseAllowed.value && catalogCurrent.value,
+  () =>
+    props.active &&
+    baseAllowed.value &&
+    catalogCurrent.value &&
+    !folderSelected.value,
 );
 function sourceFreshness(selection: DLNASelection) {
   const freshness = dlnaSavedSourceFreshness(
     selection,
-    showCatalog.value && readCurrent.value ? items.value : null,
+    selection.folderId
+      ? pickedFolder.value?.current.id === selection.folderId &&
+        readCurrent.value
+        ? pickedFolder.value.items
+        : null
+      : catalogCurrent.value && readCurrent.value
+        ? items.value
+        : null,
   );
   return t(
     {
@@ -199,12 +232,14 @@ const editingHeld = computed(
   () => held.value || !!plan.value || policyReadOnly.value,
 );
 const field = computed(() =>
-  tried.value ? dlnaField(draft, items.value, props.canConfigureLAN) : null,
+  tried.value
+    ? dlnaField(draft, sourceItems.value, props.canConfigureLAN)
+    : null,
 );
 const staleSelection = computed(() =>
   draft.selected.some(
     (s) =>
-      !items.value.some(
+      !sourceItems.value.some(
         (i) =>
           i.id === s.id &&
           !i.trashed &&
@@ -287,6 +322,7 @@ watch(
     reading.value = false;
     readCurrent.value = false;
     catalogCurrent.value = false;
+    resetFolders();
     clearTimeout(poll);
     if (props.active && baseAllowed.value) void refresh();
     // Our own confirmed write can advance the root configuration. It retires
@@ -303,6 +339,7 @@ watch(
     readController?.abort();
     data.value = null;
     items.value = [];
+    resetFolders();
     category.value = "all";
     mediaSearch.value = "";
     catalogCurrent.value = false;
@@ -493,7 +530,10 @@ function acceptFor(bound: DLNAReceipt, value: unknown) {
   active.jobAt = matched.at;
   const selected =
     receipt.value && dlnaEvidenceSame(dlnaEvidenceKey(receipt.value), key);
-  if (selected) result.value = dlnaCopy(matched);
+  if (selected) {
+    result.value = dlnaCopy(matched);
+    if (matched.code === "dlna_folder_changed") resetFolders();
+  }
   if (matched.status === "succeeded" || matched.status === "failed") {
     evidence.value = evidence.value.filter(
       (r) => !dlnaEvidenceSame(dlnaEvidenceKey(r), key),
@@ -585,8 +625,8 @@ async function prepare(stop?: DLNAService) {
     launcher = "dlna-stop-" + saved.name;
   } else {
     if (
-      !catalogCurrent.value ||
-      dlnaField(draft, items.value, props.canConfigureLAN)
+      !sourceCurrent.value ||
+      dlnaField(draft, sourceItems.value, props.canConfigureLAN)
     ) {
       await nextTick();
       if (current(origin))
@@ -597,7 +637,7 @@ async function prepare(stop?: DLNAService) {
     }
     request = dlnaPayload(
       draft,
-      items.value,
+      sourceItems.value,
       data.value.version,
       props.canConfigureLAN,
     );
@@ -641,7 +681,7 @@ async function prepare(stop?: DLNAService) {
       request,
       origin,
       data.value!.version,
-      items.value,
+      sourceItems.value,
       saved,
     );
     if (!decoded) throw Error("dlna_invalid");
@@ -775,6 +815,57 @@ async function cancel() {
     }
   }
 }
+function resetFolders() {
+  ++folderRead;
+  folderView.value = null;
+  pickedFolder.value = null;
+  folderLoading.value = false;
+  folderError.value = false;
+}
+async function browseFolder(id: string) {
+  if (editingHeld.value || folderLoading.value) return;
+  const origin = { ...props.currentContext() };
+  if (!current(origin)) return;
+  const sequence = ++folderRead;
+  folderLoading.value = true;
+  folderError.value = false;
+  folderView.value = null;
+  try {
+    const value = await authenticationTransaction(
+      () => api<unknown>("dlna/folder", { id }),
+      () => current(origin) && sequence === folderRead,
+    );
+    if (current(origin) && sequence === folderRead)
+      folderView.value = decodeDLNAFolder(value, id);
+  } catch {
+    if (current(origin) && sequence === folderRead) folderError.value = true;
+  } finally {
+    if (sequence === folderRead) folderLoading.value = false;
+  }
+}
+function chooseFolder() {
+  const view = folderView.value;
+  if (
+    editingHeld.value ||
+    !view ||
+    view.current.id === "root" ||
+    view.overLimit ||
+    !view.items.length
+  )
+    return;
+  pickedFolder.value = dlnaCopy(view);
+  draft.selected = view.items.map((item) => ({
+    ...draftSource(item),
+    folderId: view.current.id,
+  }));
+  if (view.items.length > Number(draft.maxItems))
+    draft.maxItems = String(view.items.length);
+}
+function clearFolderSelection() {
+  if (editingHeld.value || !folderSelected.value) return;
+  pickedFolder.value = null;
+  draft.selected = [];
+}
 type DraftSource = (typeof draft.selected)[number];
 function draftSource(item: FileItem): DraftSource {
   return {
@@ -786,7 +877,8 @@ function draftSource(item: FileItem): DraftSource {
   };
 }
 function choose(item: FileItem) {
-  if (editingHeld.value || !catalogCurrent.value) return;
+  if (editingHeld.value || !catalogCurrent.value || folderSelected.value)
+    return;
   const index = draft.selected.findIndex((s) => s.id === item.id);
   if (index >= 0) {
     draft.selected.splice(index, 1);
@@ -796,7 +888,13 @@ function choose(item: FileItem) {
   draft.selected.push(draftSource(item));
 }
 function selectVisible() {
-  if (editingHeld.value || !catalogCurrent.value || !batchFits.value) return;
+  if (
+    editingHeld.value ||
+    !catalogCurrent.value ||
+    folderSelected.value ||
+    !batchFits.value
+  )
+    return;
   const additions = visibleAdditions.value;
   if (!additions.length) return;
   // A single draft change adds only the exact current results. No partial
@@ -885,6 +983,7 @@ function replace(source: DLNAService | "new") {
 function applyReplacement(source: DLNAService | "new") {
   if (held.value || plan.value) return;
   loaded.value = source === "new" ? null : dlnaCopy(source);
+  resetFolders();
   Object.assign(draft, dlnaForm(source === "new" ? undefined : source));
   if (source === "new" && typeof crypto.randomUUID === "function")
     draft.deviceId = crypto.randomUUID();
@@ -936,6 +1035,7 @@ onUnmounted(() => {
     publish();
   }
   alive = false;
+  resetFolders();
   readGate.invalidate();
   gate.invalidate();
   readController?.abort();
@@ -986,7 +1086,15 @@ onUnmounted(() => {
         {{ t(receipt.state === "pending" ? "pending" : "unknown") }}
       </p>
       <p v-else-if="result" role="status">
-        {{ t(result.status === "succeeded" ? "success" : "failed") }}
+        {{
+          t(
+            result.code === "dlna_folder_changed"
+              ? "folderReselect"
+              : result.status === "succeeded"
+                ? "success"
+                : "failed",
+          )
+        }}
       </p>
       <div v-if="evidence.length > 1" class="actions">
         <button
@@ -1080,6 +1188,72 @@ onUnmounted(() => {
         <p id="dlna-group-media-note" class="caption">
           {{ t("groupMediaHelp") }}
         </p>
+        <div class="surface" aria-labelledby="dlna-folder-title">
+          <h3 id="dlna-folder-title">{{ t("folderTitle") }}</h3>
+          <p>{{ t("folderHelp") }}</p>
+          <button
+            type="button"
+            id="dlna-folder-root"
+            :disabled="folderLoading"
+            @click="browseFolder('root')"
+          >
+            {{ t("folderBrowse") }}
+          </button>
+          <button
+            v-if="folderSelected"
+            type="button"
+            id="dlna-folder-clear"
+            @click="clearFolderSelection"
+          >
+            {{ t("folderClear") }}
+          </button>
+          <p v-if="folderLoading" role="status">{{ t("reading") }}</p>
+          <p v-if="folderError" role="alert">{{ t("folderUnavailable") }}</p>
+          <p v-if="folderSelected && !sourceCurrent" role="status">
+            {{ t("folderReselect") }}
+          </p>
+          <template v-if="folderView">
+            <p>
+              <bdi>{{ folderView.current.name }}</bdi>
+            </p>
+            <button
+              v-if="folderView.current.parent"
+              type="button"
+              id="dlna-folder-up"
+              @click="browseFolder(folderView.current.parent)"
+            >
+              ↰ {{ t("folderUp") }}
+            </button>
+            <ul v-if="folderView.children.length">
+              <li v-for="child in folderView.children" :key="child.id">
+                <button
+                  type="button"
+                  :id="'dlna-folder-open-' + child.id"
+                  @click="browseFolder(child.id)"
+                >
+                  <bdi>{{ child.name }}</bdi>
+                </button>
+              </li>
+            </ul>
+            <template v-if="folderView.current.id !== 'root'">
+              <p>
+                {{ t("folderEligible") }}: {{ folderView.items.length }} ·
+                {{ t("folderExcluded") }}: {{ folderView.excluded }}
+              </p>
+              <p v-if="folderView.overLimit" role="alert">
+                {{ t("folderOverLimit") }}
+              </p>
+              <button
+                id="dlna-folder-select"
+                type="button"
+                :disabled="folderView.overLimit || !folderView.items.length"
+                @click="chooseFolder"
+              >
+                {{ t("folderChoose") }}
+              </button>
+            </template>
+          </template>
+        </div>
         <p v-if="filesFailed">{{ t("filesError") }}</p>
         <p v-else-if="showCatalog && !items.length">{{ t("filesEmpty") }}</p>
         <div v-if="showCatalog && items.length" class="fields">
@@ -1174,7 +1348,9 @@ onUnmounted(() => {
           </table>
         </div>
         <h3>
-          {{ t("selected") }} · {{ draft.selected.length }}/{{ maxSelected }}
+          {{ t("selected") }} · {{ draft.selected.length }}/{{
+            folderSelected ? DLNA_FOLDER_MAX : maxSelected
+          }}
         </h3>
         <p v-if="staleSelection" class="danger">{{ t("staleSelection") }}</p>
         <div
@@ -1187,10 +1363,15 @@ onUnmounted(() => {
             }}<input
               :id="'dlna-title-' + selected.id"
               v-model="selected.title"
+              :readonly="!!selected.folderId"
               maxlength="512" /></label
           ><label :for="'dlna-mime-' + selected.id"
             >{{ t("mime")
-            }}<select :id="'dlna-mime-' + selected.id" v-model="selected.mime">
+            }}<select
+              :id="'dlna-mime-' + selected.id"
+              v-model="selected.mime"
+              :disabled="!!selected.folderId"
+            >
               <option value="">—</option>
               <option v-for="mime in DLNA_MIMES" :key="mime" :value="mime">
                 {{ mime }}
@@ -1223,6 +1404,7 @@ onUnmounted(() => {
             </button>
           </div>
           <button
+            v-if="!selected.folderId"
             :id="'dlna-remove-' + selected.id"
             type="button"
             @click="removeSelection(selected.id)"

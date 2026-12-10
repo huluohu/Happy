@@ -13,10 +13,11 @@ App mounting and integrated product browser acceptance remain separate work.
 Only explicitly selected owned File Browser records are accepted. A selection is
 `fileId/revision/sha256/title/mime`, never a native path. The core adapter resolves
 these through the existing owner ACL and exact-version download, streams/hash-pins
-an anonymous immutable file snapshot and closes all source/active readers on revoke.
-The protocol provider API supports large streams; this adapter intentionally retains
-File Browser's current limit of eight selected records, each at most 16 MiB. No
-folder scan, private-blob access, new arbitrary path input or RAM media copy exists.
+an anonymous immutable file snapshot. Confirmed stop closes active readers.
+Individual selection is limited to eight records. Folder selection is limited to
+16 eligible direct children and 128 MiB per snapshot. Both sources retain the File
+Browser limit of 16 MiB per file. No native path input, recursive disk scan,
+private-blob access, or RAM media copy exists.
 
 Management login authorizes preparing and explicitly confirming a read-only public
 share. It does not authenticate UPnP clients. Anyone in the exact approved client
@@ -37,9 +38,14 @@ active shares, four pending/preparing reviews and sixteen saved share records.
 
 Schema24 stores only opaque selections, resource metadata, complete approved config
 and digests. It never stores media bytes or source filesystem paths. On Gateway
-Close, logout, source authority revocation or cancellation, runtime stops and joins
-readers/workers. Every process reopen leaves saved enabled records `restart_locked`
+Close, logout or invalidation of the running owner/session authority, runtime stops and joins
+readers/workers. An accepted folder snapshot does not continuously read or watch its source
+registration. Folder re-registration or withdrawal is not a stop mechanism; stop the share first. Every process reopen leaves saved enabled records `restart_locked`
 with no HTTP/UDP listener. A new exact review and explicit execute are needed.
+Back up the complete stopped data directory with its matching Happy build. Older
+builds do not read the new folder selection or its stale-review receipt even
+when the enclosing schema number is unchanged. To revert, use a verified backup
+from before the first folder share or stale-review receipt and its matching build.
 Loaded enabled UI policy is read-only until separately reviewed stop; disabled
 saved policy may be edited and reviewed again. Stop itself is a separate approval.
 
@@ -145,6 +151,16 @@ not a deletion claim. An unavailable or stale catalog produces no comparison
 claim. Opening the details reads no content, sends no request and leaves
 publication and activation unchanged. Unknowns expose only
 check-original, never replay. Late queued callbacks cannot cross auth/route state.
+
+## 从已登记的文件夹分享
+
+进入「媒体共享 → 选择自有文件夹」，浏览并选择一个具体的文件夹，再审阅资源清单和共享设置。
+只纳入该目录的直属、格式受支持且未移入回收站的媒体。子目录、不支持的格式及相邻目录不纳入；
+如需分享一个子目录，请进入它并单独选择。不接受系统路径。
+
+最多 16 项、合计 128 MiB，单文件仍受文件浏览器的 16 MiB 上限限制。超限时请选择较小的目录；
+Happy 不会自动截取。批准前核对文件版本和完整清单；如清单在审阅后变更，重新选择并审阅。
+共享的是这一次确认的文件版本，后续新增的文件不会自动发布。切换目录、修改共享内容或撤换文件夹登记前，请先停止原共享，再重新审阅。运行中的共享不会监听文件夹登记变化。
 
 ## 在电视或媒体播放器上按类型浏览
 
