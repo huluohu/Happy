@@ -81,6 +81,17 @@ async function read() {
     <p v-if="current && !current.enabled" role="status">{{ copy[4] }}</p>
     <template v-if="current?.enabled">
       <p role="status">{{ current.listening ? copy[2] : copy[3] }}</p>
+      <p
+        v-if="current.revocationAffectedAccounts !== undefined"
+        data-testid="native-smb-revocation-impact"
+      >
+        {{
+          recovery.impact.replace(
+            "{count}",
+            String(current.revocationAffectedAccounts),
+          )
+        }}
+      </p>
       <p>{{ recovery.consequence }}</p>
       <div v-if="!current.listening" data-testid="native-smb-recovery">
         <h3>{{ recovery.title }}</h3>

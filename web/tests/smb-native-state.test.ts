@@ -25,7 +25,19 @@ test("native SMB status accepts only explicit disabled or exact signed local rea
     ...signed,
     listening: false,
   });
+  const revoked = {
+    ...signed,
+    listening: false,
+    revocationAffectedAccounts: 3,
+  };
+  assert.deepEqual(decodeNativeSMBStatus(revoked), revoked);
   for (const rejected of [
+    { ...signed, revocationAffectedAccounts: 3 },
+    { ...disabled, revocationAffectedAccounts: 1 },
+    { ...revoked, revocationAffectedAccounts: 0 },
+    { ...revoked, revocationAffectedAccounts: 18 },
+    { ...revoked, revocationAffectedAccounts: "3" },
+    { ...revoked, revocationAffectedAccounts: 2.5 },
     { ...signed, address: "0.0.0.0:14445" },
     { ...signed, address: "127.0.0.1:04445" },
     { ...signed, readOnly: false },

@@ -207,6 +207,7 @@ type localSMBRuntime struct {
 	writableWorkspace  string
 	ready              atomic.Bool
 	credentialsRevoked atomic.Bool
+	accountCount       int // immutable once the managed runtime is exposed
 	resources          sync.Once
 	release            func()
 	stopContext        func() bool
@@ -224,7 +225,17 @@ func (r *localSMBRuntime) shutdown() {
 	r.resources.Do(r.release)
 }
 func (r *localSMBRuntime) Status() core.NativeSMBStatus {
-	return core.NativeSMBStatus{Enabled: true, Listening: r.ready.Load(), Address: r.address, Share: "happy", AdditionalShares: append([]string(nil), r.additionalNames...), WritableWorkspace: r.writableWorkspace, ReadOnly: true, SigningRequired: true, EncryptionRequired: r.encryptionRequired}
+	status := core.NativeSMBStatus{Enabled: true, Listening: r.ready.Load(), Address: r.address, Share: "happy", AdditionalShares: append([]string(nil), r.additionalNames...), WritableWorkspace: r.writableWorkspace, ReadOnly: true, SigningRequired: true, EncryptionRequired: r.encryptionRequired}
+	if !status.Listening && r.credentialsRevoked.Load() {
+		select {
+		case <-r.done:
+			// Account impact is the admitted profile size, never a session
+			// count or an identifier for the changed credential.
+			status.RevocationAffectedAccounts = r.accountCount
+		default:
+		}
+	}
+	return status
 }
 
 type preparedNativeSMB struct {
@@ -358,6 +369,7 @@ func startManagedNativeSMB(ctx context.Context, p core.NativeSMBProfile) (*local
 		ready.workspace.close()
 		return nil, err
 	}
+	runtime.accountCount = ready.accountCount
 	go ready.watch.run(ctx, runtime)
 	return runtime, nil
 }

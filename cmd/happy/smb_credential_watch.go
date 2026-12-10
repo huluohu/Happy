@@ -67,6 +67,9 @@ func (w *smbCredentialWatch) run(ctx context.Context, r *localSMBRuntime) {
 			return
 		case <-ticker.C:
 			if !w.current(ctx) {
+				if ctx.Err() != nil {
+					return // process shutdown is not credential revocation
+				}
 				// Removing the account from the SMB library only denies future
 				// logins. Close the dedicated listener and all its established
 				// connections, independently of the HTTPS management process.

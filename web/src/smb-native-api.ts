@@ -11,6 +11,7 @@ export type NativeSMBStatus = {
   share?: "happy";
   additionalShares?: string[];
   writableWorkspace?: string;
+  revocationAffectedAccounts?: number;
 };
 const route = "smb-local/status";
 const stamp = /^[a-f0-9]{64}$/;
@@ -45,6 +46,9 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
     row.enabled === true && Object.hasOwn(row, "encryptionRequired");
   const hasWorkspace =
     row.enabled === true && Object.hasOwn(row, "writableWorkspace");
+  const hasRevocation =
+    row.enabled === true && Object.hasOwn(row, "revocationAffectedAccounts");
+  if (hasRevocation) keys.push("revocationAffectedAccounts");
   if (hasWorkspace) keys.push("writableWorkspace");
   if (hasExtras) keys.push("additionalShares");
   if (hasEncryption) keys.push("encryptionRequired");
@@ -84,6 +88,18 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
       : address[1] !== "127.0.0.1")
   )
     throw unusable();
+  const affected = row.revocationAffectedAccounts;
+  // One primary plus two readers, three additional shares with up to
+  // three accounts each, and at most five workspace accounts.
+  if (
+    hasRevocation &&
+    (row.listening ||
+      typeof affected !== "number" ||
+      !Number.isInteger(affected) ||
+      affected < 1 ||
+      affected > 17)
+  )
+    throw unusable();
   let additionalShares: string[] | undefined;
   if (hasExtras) {
     const names = row.additionalShares;
@@ -118,6 +134,9 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
     signingRequired: true,
     address: row.address,
     share: "happy",
+    ...(hasRevocation && typeof affected === "number"
+      ? { revocationAffectedAccounts: affected }
+      : {}),
     ...(additionalShares ? { additionalShares } : {}),
     ...(hasEncryption ? { encryptionRequired: true as const } : {}),
     ...(hasWorkspace && typeof workspace === "string"

@@ -335,6 +335,13 @@ func testNativeManagedSMBShares(t *testing.T, fixture smbNativeFixture) {
 			if json.Unmarshal(statusBody, &status) != nil || status.Enabled != active || status.Listening != active {
 				t.Fatal("SMB status did not match installed choice", status)
 			}
+			var statusFields map[string]any
+			if err := json.Unmarshal(statusBody, &statusFields); err != nil {
+				t.Fatal(err)
+			}
+			if _, marked := statusFields["revocationAffectedAccounts"]; marked {
+				t.Fatal("normal startup incorrectly reports a credential revocation")
+			}
 			if active {
 				if fixture.readers && (bytes.Contains(statusBody, []byte(reviewerCredential)) || bytes.Contains(statusBody, []byte("team-reviewer"))) {
 					t.Fatal("owner status disclosed a credential identity or path")
@@ -496,6 +503,41 @@ func testNativeManagedSMBShares(t *testing.T, fixture smbNativeFixture) {
 					}
 					time.Sleep(650 * time.Millisecond)
 					assertNoSMB()
+					if fixture.stockDualRevoke {
+						for deadline := time.Now().Add(time.Second); ; time.Sleep(30 * time.Millisecond) {
+							body := call("GET", route, nil, 200)
+							var after map[string]any
+							if e := json.Unmarshal(body, &after); e != nil ||
+								bytes.Contains(body, []byte("main-collaborator")) ||
+								bytes.Contains(body, []byte(defaultReaderFile)) ||
+								bytes.Contains(body, []byte(defaultReaderPassword)) {
+								t.Fatal("revoked listener status was invalid or exposed private credential details")
+							}
+							if after["listening"] == false && after["revocationAffectedAccounts"] == float64(3) {
+								break
+							}
+							if time.Now().After(deadline) {
+								t.Fatal("owner cannot distinguish credential revocation from a generic stop or see its configured-account impact")
+							}
+						}
+						anonymous := *client
+						anonymous.Jar = nil
+						request, e := http.NewRequestWithContext(ctx, "GET", origin+route, nil)
+						if e != nil {
+							t.Fatal(e)
+						}
+						request.Header.Set("Origin", origin)
+						response, e := anonymous.Do(request)
+						if e != nil {
+							t.Fatal(e)
+						}
+						body, e := io.ReadAll(io.LimitReader(response.Body, 16384))
+						response.Body.Close()
+						if e != nil || response.StatusCode != 403 || bytes.Contains(body, []byte("revocationAffectedAccounts")) {
+							t.Fatal("unauthenticated request exposed revocation status")
+						}
+						t.Log("only the enrolled owner could see three configured accounts affected; HTTPS remained available")
+					}
 					t.Log("revoked SMB listener and connected client while enrolled HTTPS management stayed live")
 				}
 			} else {

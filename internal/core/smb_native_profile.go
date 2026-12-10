@@ -126,15 +126,16 @@ func ValidNativeSMBAdditionalName(name string) bool {
 }
 
 type NativeSMBStatus struct {
-	Enabled            bool     `json:"enabled"`
-	Listening          bool     `json:"listening"`
-	Address            string   `json:"address,omitempty"`
-	Share              string   `json:"share,omitempty"`
-	AdditionalShares   []string `json:"additionalShares,omitempty"`
-	WritableWorkspace  string   `json:"writableWorkspace,omitempty"`
-	ReadOnly           bool     `json:"readOnly"`
-	SigningRequired    bool     `json:"signingRequired"`
-	EncryptionRequired bool     `json:"encryptionRequired,omitempty"`
+	Enabled                    bool     `json:"enabled"`
+	Listening                  bool     `json:"listening"`
+	Address                    string   `json:"address,omitempty"`
+	Share                      string   `json:"share,omitempty"`
+	AdditionalShares           []string `json:"additionalShares,omitempty"`
+	WritableWorkspace          string   `json:"writableWorkspace,omitempty"`
+	ReadOnly                   bool     `json:"readOnly"`
+	SigningRequired            bool     `json:"signingRequired"`
+	EncryptionRequired         bool     `json:"encryptionRequired,omitempty"`
+	RevocationAffectedAccounts int      `json:"revocationAffectedAccounts,omitempty"`
 }
 
 func LoadNativeSMBProfile(path, data, managementPort string) (NativeSMBProfile, error) {

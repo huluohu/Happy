@@ -94,6 +94,7 @@ export const smbNativeCopy: Record<Locale, Copy> = {
 };
 
 type RecoveryCopy = {
+  impact: string;
   title: string;
   consequence: string;
   revise: string;
@@ -105,6 +106,8 @@ type RecoveryCopy = {
 export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
   "zh-Hans": {
     title: "安全恢复 SMB",
+    impact:
+      "凭据变更或无法读取，SMB 已停止。此监听器上配置的 {count} 个账号均暂时无法连接。",
     consequence:
       "撤销正在使用的账号会断开此监听器上的所有共享，不会只断开该账号。放回原凭据也不会自动恢复。",
     revise:
@@ -117,6 +120,8 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
   },
   "zh-Hant": {
     title: "安全恢復 SMB",
+    impact:
+      "憑證變更或無法讀取，SMB 已停止。此接聽器上設定的 {count} 個帳號均暫時無法連線。",
     consequence:
       "撤銷使用中的帳號會中斷此接聽器上的所有共用，不會只中斷該帳號。放回原憑證也不會自動恢復。",
     revise:
@@ -129,6 +134,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
   },
   "lzh-Hant": {
     title: "安復 SMB",
+    impact: "憑據有異或不可讀，SMB 遂止。此聽候所置之 {count} 號，皆暫不得連。",
     consequence:
       "撤在用之帳號，則此聽候所司共用皆斷，非獨斷一人。還其舊憑，亦不自復。",
     revise: "若因撤號而止，當於主機私置之啟動設定去其憑據之引，勿還已撤之憑。",
@@ -139,6 +145,8 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
   },
   en: {
     title: "Recover SMB safely",
+    impact:
+      "SMB stopped because a credential changed or became unreadable. The {count} configured accounts on this listener cannot connect.",
     consequence:
       "Revoking an active account disconnects every share on this listener, not just that account. Putting its old credential back does not reopen the listener.",
     revise:
@@ -152,6 +160,8 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
   },
   fr: {
     title: "Rétablir SMB en toute sécurité",
+    impact:
+      "SMB s’est arrêté après la modification d’un identifiant ou l’impossibilité de le lire. Les {count} comptes configurés sur ce service ne peuvent pas se connecter.",
     consequence:
       "Révoquer un compte actif déconnecte tous les partages de ce service SMB, pas seulement ce compte. Remettre son ancien identifiant en place ne relance pas l’écoute.",
     revise:
@@ -165,6 +175,8 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
   },
   eo: {
     title: "Sekure restarigi SMB",
+    impact:
+      "SMB ĉesis, ĉar akreditaĵo ŝanĝiĝis aŭ ne plu legeblis. La {count} agorditaj kontoj de ĉi tiu aŭskultilo ne povas konektiĝi.",
     consequence:
       "Revoko de aktiva konto malkonektas ĉiujn kunhavigojn de ĉi tiu aŭskultilo, ne nur tiun konton. Remeto de la malnova akreditaĵo ne remalfermas la aŭskultilon.",
     revise:

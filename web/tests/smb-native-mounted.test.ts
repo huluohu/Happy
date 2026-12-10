@@ -243,8 +243,14 @@ test("SMB shows explicit recovery only for a confirmed stopped listener", async 
         "./smb-native-api": {
           readNativeSMBStatus: async () => {
             calls++;
-            if (calls === 3) throw Error("unavailable");
-            return { ...configured, listening: calls !== 1 };
+            if (calls === 4) throw Error("unavailable");
+            if (calls === 2)
+              return {
+                ...configured,
+                listening: false,
+                revocationAffectedAccounts: 3,
+              };
+            return { ...configured, listening: calls === 3 };
           },
         },
       },
@@ -280,13 +286,18 @@ test("SMB shows explicit recovery only for a confirmed stopped listener", async 
       /Restart Happy on the host only after the check passes/,
     );
     assert.match(content(), /Recheck listener status/);
+    assert.equal(controls("native-smb-revocation-impact").length, 0);
+    await click();
+    assert.equal(controls("native-smb-revocation-impact").length, 1);
+    assert.match(content(), /3 configured accounts/);
     await click();
     assert.equal(controls("native-smb-recovery").length, 0);
+    assert.equal(controls("native-smb-revocation-impact").length, 0);
     assert.match(content(), /Listening/);
     await click();
     assert.equal(controls("native-smb-recovery").length, 0);
     assert.match(content(), /Could not read local share status/);
-    assert.equal(calls, 3);
+    assert.equal(calls, 4);
   } finally {
     mounted.app.unmount();
   }
