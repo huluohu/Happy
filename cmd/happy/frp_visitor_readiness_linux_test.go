@@ -86,7 +86,7 @@ func TestManagedVisitorProvesOwnedTargetForOnlyTheCurrentRun(t *testing.T) {
 	}))
 	defer target.Close()
 	ports := []net.Listener{}
-	for range 2 {
+	for range 4 {
 		l, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -140,8 +140,18 @@ func TestManagedVisitorProvesOwnedTargetForOnlyTheCurrentRun(t *testing.T) {
 	visitorProfile := withRole(4, x509.ExtKeyUsageClientAuth)
 	visitorProfile.VisitorPort = ports[1].Addr().(*net.TCPAddr).Port
 	visitorProfile.ProbeSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(response)))
+	passiveProfile := visitorProfile
+	passiveProfile.ProbeSHA256 = ""
+	passiveProfile.VisitorPort = ports[2].Addr().(*net.TCPAddr).Port
+	passiveProfile.RelayPort = ports[3].Addr().(*net.TCPAddr).Port
 	for _, port := range ports {
 		port.Close()
+	}
+	if os.Getenv("HAPPY_FRP_MANAGED_BROWSER") != "" {
+		t.Run("owner_browser_dashboard", func(t *testing.T) {
+			testManagedFRPDashboardOwnerBrowser(t, frps, frpc, digest, relayProfile, connectorProfile, visitorProfile, passiveProfile, &available, &requests)
+		})
+		return
 	}
 	root := t.TempDir()
 	open := func(bin, role, file string) *managedFRPVisitor {
