@@ -352,6 +352,13 @@ translations["lzh-Hant"].push("易舊配之本目","存本目之易（不啟）"
 translations["en"].push("Change the saved pair’s local folder","Save local folder change without starting");
 translations["fr"].push("Changer le dossier local de la paire enregistrée","Enregistrer le changement de dossier sans démarrer");
 translations["eo"].push("Ŝanĝi la lokan dosierujon de la konservita paro","Konservi la ŝanĝon sen startigi");
+keys.push("baiduPresetEditChecking","baiduPresetEditUnconfirmed");
+translations["zh-Hans"].push("正在核对当前保存的配对；没有启动同步。","未收到可核对的保存回执。这里显示当前保存的配对状态；没有启动同步。");
+translations["zh-Hant"].push("正在核對目前儲存的配對；沒有啟動同步。","未收到可核對的儲存回執。這裡顯示目前儲存的配對狀態；沒有啟動同步。");
+translations["lzh-Hant"].push("方核所存之配，其事未啟。","未得可驗之存據。此示今存之配目，其事未啟。");
+translations.en.push("Checking the currently saved pair. This action has not started sync.","No verifiable save receipt was received. The current saved pair is shown here. This action has not started sync.");
+translations.fr.push("Vérification de la paire enregistrée. Cette action n’a lancé aucune synchronisation.","Aucun reçu vérifiable n’a été reçu. L’état actuel de la paire est affiché ici. Cette action n’a lancé aucune synchronisation.");
+translations.eo.push("Kontrolante la nun konservitan paron. Ĉi tiu ago ne startigis sinkronigon.","Neniu kontrolebla kvitanco estis ricevita. La nuna stato de la konservita paro estas montrata ĉi tie. Ĉi tiu ago ne startigis sinkronigon.");
 keys.push("baiduPresetReadOnly");
 translations["zh-Hans"].push("当前为只读恢复。只显示上次保存的配对，不会启动同步或修改配对。");
 translations["zh-Hant"].push("目前為唯讀復原。只顯示上次儲存的配對，不會啟動同步或修改配對。");
