@@ -2067,3 +2067,103 @@ test("mounted Files verifies the chosen larger folder item before offering an ex
     false,
   );
 });
+
+test("mounted Files reviews one larger same-folder rename without sending stale or retyped intent", async (t) => {
+  const doc = "d-" + "d".repeat(32);
+  const name = "field recording.wav";
+  const item = {
+    id: "f-" + "e".repeat(32),
+    name,
+    bytes: 16_777_220,
+    revision: 1,
+    sha256: "a".repeat(64),
+    trashed: false,
+  };
+  let writes = 0;
+  const renamed = { ...item, name: "field archive.wav", revision: 2 };
+  const folder = () => ({
+    id: doc,
+    parent: "root",
+    name: "Field Media",
+    revision: 2 + writes,
+  });
+  const h = setup(
+    t,
+    (path, body) => {
+      if (path === "/api/files/folders?parent=root")
+        return {
+          version: 3 + writes,
+          generation: 4 + writes,
+          current: { id: "root", parent: "", name: "root", revision: 2 },
+          children: [folder()],
+        };
+      if (path === "/api/files/folders?parent=" + doc)
+        return {
+          version: 3 + writes,
+          generation: 4 + writes,
+          current: folder(),
+          children: [],
+          items: [writes ? renamed : item],
+          mountedMedia: "mounted-media-v1",
+        };
+      if (path === "/api/files/folders/rename-file") {
+        assert.deepEqual(body, {
+          parent: doc,
+          parentRevision: 2,
+          fileId: item.id,
+          fileRevision: 1,
+          version: 3,
+          generation: 4,
+          name: renamed.name,
+        });
+        writes++;
+        return renamed;
+      }
+    },
+    ["./OwnedFoldersPane.vue"],
+  );
+  await flush();
+  await click(h.id("nav-files"));
+  await click(h.id("owned-folders-toggle"));
+  await click(h.button("Field Media"));
+  const choice = () => click(h.id("owned-folder-rename-file-" + item.id));
+  const submit = async () => {
+    await h
+      .id("owned-folder-rename-form")
+      .props.onSubmit({ preventDefault() {} });
+    await flush();
+  };
+  await choice();
+  assert.ok(h.id("owned-large-rename-review"));
+  await set(h.id("owned-folder-rename-name"), "not a video.mp4");
+  await submit();
+  assert.equal(writes, 0);
+  await set(h.id("owned-folder-rename-name"), renamed.name);
+  const now = Date.now;
+  try {
+    const base = now();
+    Date.now = () => base + 76_000;
+    await submit();
+  } finally {
+    Date.now = now;
+  }
+  assert.equal(writes, 0);
+  await click(h.button("刷新目录"));
+  await choice();
+  await set(h.id("owned-folder-rename-name"), renamed.name);
+  assert.equal(writes, 0);
+  await submit();
+  assert.equal(writes, 1);
+  assert.match(
+    String(h.id("owned-folder-rename-file-" + item.id).props["aria-label"]),
+    /field archive\.wav/,
+  );
+  assert.equal(
+    h.nodes().some((n) => n.props.id === "owned-folder-trash-file-" + item.id),
+    false,
+  );
+  assert.equal(
+    h.nodes().some((n) => n.props.id === "owned-folder-move-file-" + item.id),
+    false,
+  );
+});

@@ -5,7 +5,11 @@ import { validFileName, type FileItem } from "./file-browser-model.ts";
 import { BlobArtifact } from "./download-artifact.ts";
 import type { MountedMediaReview } from "./api.ts";
 import OwnedMountedMediaIntake from "./OwnedMountedMediaIntake.vue";
-import { MAX_FOLDER_UPLOAD_BYTES } from "./owned-folders-model.ts";
+import {
+  isSameMountedMediaKind,
+  MAX_FOLDER_UPLOAD_BYTES,
+} from "./owned-folders-model.ts";
+import { mountedMediaCopy } from "./owned-mounted-media-locales.ts";
 import type {
   Folder,
   FolderCreate,
@@ -58,6 +62,7 @@ const props = defineProps<{
     current: FileItem,
     scope: string,
     signal: AbortSignal,
+    mountedView?: FolderView,
   ) => Promise<FileItem>;
   setFileTrashed?: (
     input: FolderTrashFile,
@@ -115,12 +120,26 @@ const trashItem = shallowRef<FileItem | null>(null);
 const trashConfirm = ref<HTMLButtonElement>();
 type RenameChoice =
   | { kind: "folder"; row: Folder }
-  | { kind: "file"; row: FileItem };
+  | {
+      kind: "file";
+      row: FileItem;
+      mounted?: {
+        catalog: FolderView;
+        wallDeadline: number;
+        monotonicDeadline: number;
+      };
+    };
 const renameChoice = shallowRef<RenameChoice | null>(null);
 const renameItem = computed(() => renameChoice.value?.row);
 const renameFolderChosen = computed(
   () => renameChoice.value?.kind === "folder",
 );
+const mountedRename = computed(() =>
+  renameChoice.value?.kind === "file" ? renameChoice.value.mounted : undefined,
+);
+const mediaCopy = computed(() => mountedMediaCopy[props.locale]);
+const mountedRenameLifetime = 75_000;
+
 const renameName = ref("");
 const renameInput = ref<HTMLInputElement>();
 function clearRename() {
@@ -144,6 +163,24 @@ async function selectRenameEntry(choice: RenameChoice) {
     !props.canCreate
   )
     return;
+  const latest = view.value;
+  if (choice.kind === "file" && choice.row.bytes > MAX_FOLDER_UPLOAD_BYTES) {
+    if (
+      !latest ||
+      latest.current.id === "root" ||
+      latest.mountedMedia !== "mounted-media-v1"
+    )
+      return;
+    choice = {
+      kind: "file",
+      row: choice.row,
+      mounted: {
+        catalog: latest,
+        wallDeadline: Date.now() + mountedRenameLifetime,
+        monotonicDeadline: performance.now() + mountedRenameLifetime,
+      },
+    };
+  }
   clearPayloadUI();
   status.value = "";
   renameChoice.value = choice;
@@ -622,7 +659,25 @@ async function confirmRename() {
     return;
   const item = choice.row,
     isFolder = choice.kind === "folder";
-  if (!validFileName(renameName.value) || renameName.value === item.name) {
+  const approved = choice.kind === "file" ? choice.mounted : undefined;
+  if (
+    approved &&
+    (approved.catalog !== latest ||
+      Date.now() >= approved.wallDeadline ||
+      performance.now() >= approved.monotonicDeadline)
+  ) {
+    clearRename();
+    needsRead.value = true;
+    status.value = "conflict";
+    return;
+  }
+  if (
+    !validFileName(renameName.value) ||
+    renameName.value === item.name ||
+    (choice.kind === "file" &&
+      !!approved &&
+      !isSameMountedMediaKind(choice.row, renameName.value))
+  ) {
     status.value = isFolder ? "folderRenameInvalid" : "renameInvalid";
     return;
   }
@@ -659,6 +714,7 @@ async function confirmRename() {
             choice.row,
             scope,
             run.signal,
+            approved?.catalog,
           );
     if (!current(run, scope)) renamed = undefined;
   } catch (error) {
@@ -1001,7 +1057,8 @@ async function prepareDownload(item: FileItem) {
                 !picked &&
                 !renameItem &&
                 !trashItem &&
-                file.bytes <= MAX_FOLDER_UPLOAD_BYTES
+                (file.bytes <= MAX_FOLDER_UPLOAD_BYTES ||
+                  view.mountedMedia === 'mounted-media-v1')
               "
               :id="'owned-folder-rename-file-' + file.id"
               type="button"
@@ -1092,6 +1149,22 @@ async function prepareDownload(item: FileItem) {
             >
             <bdi>{{ renameItem.name }}</bdi>
           </p>
+          <div
+            v-if="mountedRename && renameChoice?.kind === 'file'"
+            id="owned-large-rename-review"
+          >
+            <p>
+              {{ mediaCopy.folder }}:
+              <bdi>{{ mountedRename.catalog.current.name }}</bdi>
+            </p>
+            <p>
+              SHA-256:
+              <bdi class="technical-wrap">{{ renameChoice.row.sha256 }}</bdi>
+            </p>
+            <p id="owned-large-rename-extension">
+              {{ mediaCopy.preserveExtension }}
+            </p>
+          </div>
           <label for="owned-folder-rename-name">{{
             renameFolderChosen ? copy.renameFolderName : copy.renameName
           }}</label>
@@ -1107,6 +1180,9 @@ async function prepareDownload(item: FileItem) {
                 : undefined
             "
             :disabled="!!working || needsRead"
+            :aria-describedby="
+              mountedRename ? 'owned-large-rename-extension' : undefined
+            "
             autocomplete="off"
           />
           <button

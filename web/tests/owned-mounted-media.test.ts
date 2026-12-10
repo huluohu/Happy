@@ -248,3 +248,131 @@ test("only the exact mounted folder item can produce a verified larger download"
   );
   assert.equal(requests, 2);
 });
+
+test("mounted larger rename binds the reviewed parent and item revision, and preserves format and bytes", async (t) => {
+  const { ownedFoldersRenameFile, setExpectedSession } = await import(
+    "../src/api.ts"
+  );
+  const stamp = "1".repeat(64);
+  setExpectedSession(stamp);
+  const nativeFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = nativeFetch;
+    setExpectedSession("");
+  });
+  const scope = ownedFolderView(
+    { ...view, mountedMedia: "mounted-media-v1" },
+    folder,
+  );
+  const request = {
+    parent: folder,
+    parentRevision: view.current.revision,
+    fileId: file.id,
+    fileRevision: file.revision,
+    version: view.version,
+    generation: view.generation,
+    name: "renamed.wav",
+  };
+  const signal = new AbortController().signal;
+  let dispatches = 0,
+    corrupt = false;
+  globalThis.fetch = async (path, init) => {
+    dispatches++;
+    assert.equal(path, "/api/files/folders/rename-file");
+    assert.deepEqual(JSON.parse(init?.body as string), request);
+    assert.equal(new Headers(init?.headers).get("X-Happy-Session"), stamp);
+    const reply = {
+      ...file,
+      name: request.name,
+      revision: file.revision + 1,
+      sha256: corrupt ? "1".repeat(64) : file.sha256,
+    };
+    return new Response(JSON.stringify(reply), {
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  for (const invalid of [
+    () => ownedFoldersRenameFile(request, file, stamp, signal),
+    () =>
+      ownedFoldersRenameFile(
+        { ...request, parent: "root" },
+        file,
+        stamp,
+        signal,
+        scope,
+      ),
+    () =>
+      ownedFoldersRenameFile(
+        { ...request, name: "relabeled.mp4" },
+        file,
+        stamp,
+        signal,
+        scope,
+      ),
+    () =>
+      ownedFoldersRenameFile(
+        { ...request, name: "unsupported.txt" },
+        file,
+        stamp,
+        signal,
+        scope,
+      ),
+    () =>
+      ownedFoldersRenameFile(
+        { ...request, generation: scope.generation + 1 },
+        file,
+        stamp,
+        signal,
+        scope,
+      ),
+    () =>
+      ownedFoldersRenameFile(
+        request,
+        { ...file, sha256: "2".repeat(64) },
+        stamp,
+        signal,
+        scope,
+      ),
+  ])
+    await assert.rejects(async () => invalid());
+  assert.equal(dispatches, 0);
+  assert.deepEqual(
+    await ownedFoldersRenameFile(request, file, stamp, signal, scope),
+    { ...file, name: request.name, revision: 2 },
+  );
+  corrupt = true;
+  await assert.rejects(async () =>
+    ownedFoldersRenameFile(request, file, stamp, signal, scope),
+  );
+  assert.equal(
+    dispatches,
+    2,
+    "an uncertain or incorrect receipt is not retried",
+  );
+});
+
+test("larger file rename needs a fresh DLNA selection despite unchanged bytes", async () => {
+  const { dlnaSavedSourceFreshness } = await import("../src/dlna-model.ts");
+  const old = {
+    folderId: folder,
+    fileId: file.id,
+    revision: file.revision,
+    sha256: file.sha256,
+    mime: "audio/wav",
+    title: file.name,
+  };
+  const renamed = {
+    ...file,
+    name: "new title.wav",
+    revision: file.revision + 1,
+  };
+  assert.equal(dlnaSavedSourceFreshness(old, [file]), "matches");
+  assert.equal(dlnaSavedSourceFreshness(old, [renamed]), "changed");
+  assert.equal(
+    dlnaSavedSourceFreshness(
+      { ...old, revision: renamed.revision, title: renamed.name },
+      [renamed],
+    ),
+    "matches",
+  );
+});

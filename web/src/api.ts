@@ -26,6 +26,8 @@ import {
   type FolderTrashFile,
   MAX_FOLDER_UPLOAD_BYTES,
   isMountedMedia,
+  isSameMountedMediaKind,
+  ownedMountedMediaSelection,
   ownedMountedMediaDestination,
   ownedMountedMediaItem,
 } from "./owned-folders-model.ts";
@@ -800,10 +802,23 @@ export async function ownedFoldersRenameFile(
   current: FileItem,
   session: string,
   signal: AbortSignal,
+  mountedView?: FolderView,
 ) {
   if (!/^[a-f0-9]{64}$/.test(session)) throw new APIError("files_invalid");
   const payload = ownedFolderRenameFilePayload(input);
-  const original = ownedFolderItem(current);
+  const larger = current.bytes > MAX_FOLDER_UPLOAD_BYTES;
+  const original = larger
+    ? ownedMountedMediaSelection(mountedView, payload.parent, current)
+    : ownedFolderItem(current);
+  if (
+    larger &&
+    (!mountedView ||
+      mountedView.current.revision !== payload.parentRevision ||
+      mountedView.version !== payload.version ||
+      mountedView.generation !== payload.generation ||
+      !isSameMountedMediaKind(original, payload.name))
+  )
+    throw new APIError("files_invalid");
   if (
     payload.fileId !== original.id ||
     payload.fileRevision !== original.revision ||
@@ -821,7 +836,7 @@ export async function ownedFoldersRenameFile(
       moveBody: JSON.stringify(payload),
     },
   );
-  const renamed = ownedFolderItem(raw);
+  const renamed = larger ? ownedMountedMediaItem(raw) : ownedFolderItem(raw);
   if (
     renamed.id !== original.id ||
     renamed.revision !== original.revision + 1 ||
@@ -1212,22 +1227,7 @@ export function ownedFoldersDownload(
     return current;
   };
   if (file.bytes > MAX_FOLDER_UPLOAD_BYTES) {
-    const item = ownedMountedMediaItem(file);
-    if (
-      parent === "root" ||
-      mountedView?.mountedMedia !== "mounted-media-v1" ||
-      mountedView.current.id !== parent ||
-      !mountedView.items.some(
-        (row) =>
-          row.id === item.id &&
-          row.revision === item.revision &&
-          row.sha256 === item.sha256 &&
-          row.bytes === item.bytes &&
-          row.name === item.name &&
-          row.trashed === false,
-      )
-    )
-      throw new APIError("files_invalid");
+    const item = ownedMountedMediaSelection(mountedView, parent, file);
     return createMountedMediaDownload(
       fileManagementRequest,
       headers,

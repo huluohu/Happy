@@ -17,6 +17,7 @@ const en = {
   unknown:
     "The upload result is not confirmed. Refresh the folder before trying again.",
   expired: "Review expired. Choose the file again.",
+  preserveExtension: "Keep the original .wav or .mp4 extension.",
 };
 export const mountedMediaCopy: Record<Locale, typeof en> = {
   en,
@@ -35,6 +36,7 @@ export const mountedMediaCopy: Record<Locale, typeof en> = {
     unavailable: "无法核对上传。请刷新目录或检查挂载存储。",
     unknown: "上传结果未确认。请先刷新目录，不要直接重试。",
     expired: "确认已过期，请重新选择文件。",
+    preserveExtension: "保留原来的 .wav 或 .mp4 扩展名。",
   },
   "zh-Hant": {
     title: "新增 DLNA 大檔案",
@@ -51,6 +53,7 @@ export const mountedMediaCopy: Record<Locale, typeof en> = {
     unavailable: "無法核對上傳。請重新整理目錄或檢查掛載儲存。",
     unknown: "未確認上傳結果。請先重新整理目錄，不要直接重試。",
     expired: "確認已過期，請再選擇檔案。",
+    preserveExtension: "請保留原來的 .wav 或 .mp4 副檔名。",
   },
   "lzh-Hant": {
     title: "納大媒檔",
@@ -67,6 +70,7 @@ export const mountedMediaCopy: Record<Locale, typeof en> = {
     unavailable: "未能勘驗，請更閱其目或察所掛之儲。",
     unknown: "納否未明，先更閱其目，勿遽重行。",
     expired: "勘驗逾期，請復擇。",
+    preserveExtension: "留原 .wav 或 .mp4 之尾綴。",
   },
   fr: {
     title: "Ajouter un média DLNA volumineux",
@@ -85,6 +89,7 @@ export const mountedMediaCopy: Record<Locale, typeof en> = {
       "Vérification impossible. Actualisez le dossier ou vérifiez le volume monté.",
     unknown: "Envoi non confirmé. Actualisez le dossier avant de réessayer.",
     expired: "Vérification expirée. Choisissez à nouveau le fichier.",
+    preserveExtension: "Conservez l’extension d’origine .wav ou .mp4.",
   },
   eo: {
     title: "Aldoni pli grandan DLNA-aŭdvidaĵon",
@@ -102,5 +107,6 @@ export const mountedMediaCopy: Record<Locale, typeof en> = {
       "La kontrolo ne eblas. Reŝargu la dosierujon aŭ kontrolu la muntitan datumportilon.",
     unknown: "Alŝuto ne konfirmita. Reŝargu la dosierujon antaŭ ol reprovi.",
     expired: "La kontrolo eksvalidiĝis. Reelektu la dosieron.",
+    preserveExtension: "Konservu la originalan sufikson .wav aŭ .mp4.",
   },
 };

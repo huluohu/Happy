@@ -313,6 +313,41 @@ export function ownedMountedMediaItem(raw: unknown): FileItem {
   if (!isMountedMedia(result.name, result.bytes)) throw Error("files_invalid");
   return result;
 }
+export function ownedMountedMediaSelection(
+  view: FolderView | undefined,
+  parent: string,
+  current: FileItem,
+): FileItem {
+  const item = ownedMountedMediaItem(current);
+  if (
+    parent === "root" ||
+    view?.mountedMedia !== "mounted-media-v1" ||
+    view.current.id !== parent ||
+    !view.items.some(
+      (row) =>
+        row.id === item.id &&
+        row.revision === item.revision &&
+        row.sha256 === item.sha256 &&
+        row.bytes === item.bytes &&
+        row.name === item.name &&
+        row.trashed === false,
+    )
+  )
+    throw Error("files_invalid");
+  return item;
+}
+export function isSameMountedMediaKind(
+  original: FileItem,
+  proposedName: string,
+): boolean {
+  const extension = (name: string) =>
+    name.slice(name.lastIndexOf(".")).toLowerCase();
+  return (
+    isMountedMedia(original.name, original.bytes) &&
+    isMountedMedia(proposedName, original.bytes) &&
+    extension(original.name) === extension(proposedName)
+  );
+}
 export function ownedMountedMediaDestination(
   raw: unknown,
   request: FolderCreate,

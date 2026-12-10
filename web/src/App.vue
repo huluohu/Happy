@@ -2411,9 +2411,10 @@ function renameOwnedFile(
   current: import("./file-browser-model.ts").FileItem,
   scope: string,
   signal: AbortSignal,
+  mountedView?: import("./owned-folders-model.ts").FolderView,
 ) {
   return mutateOwnedFolder(scope, signal, (stamp) =>
-    ownedFoldersRenameFile(input, current, stamp, signal),
+    ownedFoldersRenameFile(input, current, stamp, signal, mountedView),
   );
 }
 function setOwnedFileTrashed(
