@@ -6008,24 +6008,20 @@ async function execute() {
     assistantServiceNotice.value = "serviceRejected";
     return;
   }
-  const proxyReview = !cloudflareOwned && assistantService.value;
-  if (
-    proxyReview &&
-    (proxyReview.before.kind === "http" ||
-      proxyReview.intent.kind === "service.set-tcp-idle")
-  ) {
-    // Re-read on owner confirmation. For TCP this proves stopped runtime
-    // instead of trusting the review-time snapshot. Native CAS still covers
-    // config changes after the read; closing the review grants nothing.
+  const assistantReview = !cloudflareOwned && assistantService.value;
+  if (assistantReview) {
+    // The confirmation covers the reviewed rule, not whatever the last
+    // dashboard read showed. Re-read for every assistant service change;
+    // native CAS still covers config changes after this read.
     const viewed = plan.value;
     const readTicket = workspace.ticket();
     busy.value = true;
-    let sameTLS = proxyReview.before.frontendProtocol !== "https";
+    let sameTLS = assistantReview.before.frontendProtocol !== "https";
     try {
       await refresh();
-      if (!sameTLS && assistantServiceCurrent(proxyReview)) {
-        const approved = await readAssistantHTTPSProof(proxyReview);
-        sameTLS = !!approved && approved === proxyReview.tlsProof;
+      if (!sameTLS && assistantServiceCurrent(assistantReview)) {
+        const approved = await readAssistantHTTPSProof(assistantReview);
+        sameTLS = !!approved && approved === assistantReview.tlsProof;
       }
     } finally {
       if (workspace.accepts(readTicket)) busy.value = false;
@@ -6033,12 +6029,20 @@ async function execute() {
     if (!workspace.accepts(readTicket)) return;
     if (
       !sameTLS ||
+      mutationHeld.value ||
       plan.value !== viewed ||
-      !assistantServiceCurrent(proxyReview) ||
+      !assistantServiceCurrent(assistantReview) ||
       Date.parse(viewed.expires) <= Date.now()
     ) {
-      if (assistantService.value === proxyReview && plan.value === viewed) {
+      if (
+        assistantService.value === assistantReview &&
+        (!plan.value || plan.value === viewed)
+      ) {
         assistantServiceNotice.value = "serviceRejected";
+        // The version watcher can already have discarded the local review.
+        // In that case retire only the original server plan, if still allowed.
+        if (!plan.value && !mutationHeld.value)
+          void retireReturnedAssistantPreview(viewed, assistantReview);
         retireAssistantServiceReview();
       }
       return;

@@ -18,6 +18,7 @@ function setup(
     lose?: boolean;
     tcp?: boolean;
     running?: boolean;
+    stateFailure?: () => boolean;
   } = {},
 ) {
   const current: any = {
@@ -58,7 +59,10 @@ function setup(
     async (path, body) => {
       calls.push({ path, body: structuredClone(body) });
       if (path === "auth/mode") return { kind: "local-account" };
-      if (path === "state") return structuredClone(current);
+      if (path === "state") {
+        if (options.stateFailure?.()) throw new APIError("request_failed");
+        return structuredClone(current);
+      }
       if (path === "preview") {
         requests++;
         reviewed = {
@@ -586,3 +590,55 @@ test("TCP idle confirmation rechecks the server before dispatch even without an 
     !x.h.nodes().some((n) => n.props.id === "assistant-service-review"),
   );
 });
+
+for (const drift of [
+  "version",
+  "target",
+  "permission",
+  "unreadable",
+] as const) {
+  test(`UDP enable confirmation rejects ${drift} before dispatch and retires the original review`, async (t) => {
+    let unreadable = false;
+    const x = setup(t, undefined, { stateFailure: () => unreadable });
+    await flush();
+    x.root().prefs.locale = "en";
+    x.root().assistantOpen.value = true;
+    await flush();
+    x.root().query.value = "Enable service native-udp";
+    await x.root().ask();
+    await flush();
+    assert.equal(x.root().plan.value.id, captured.id);
+
+    if (drift === "version") x.current.version++;
+    if (drift === "target") x.current.services[0].target = "127.0.0.1:19292";
+    if (drift === "permission") x.current.canWrite = false;
+    if (drift === "unreadable") unreadable = true;
+    const checkpoint = x.calls.length;
+    const review = x.h.id("assistant-service-review");
+    const confirm = x.h
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          n.props.class === "primary" &&
+          review.contains(n),
+      );
+    assert.ok(confirm);
+    await click(confirm);
+    await flush();
+
+    const requests = x.calls.slice(checkpoint);
+    assert.equal(requests[0]?.path, "state");
+    assert.equal(
+      requests.some((c) => c.path === "execute"),
+      false,
+    );
+    assert.equal(x.current.services[0].enabled, false);
+    assert.equal(x.root().plan.value, null);
+    assert.equal(x.root().uncertainPlan.value, "");
+    assert.deepEqual(
+      requests.filter((c) => c.path === "cancel").map((c) => c.body),
+      drift === "permission" ? [] : [{ planId: captured.id }],
+    );
+  });
+}
