@@ -261,6 +261,13 @@ translations["lzh-Hant"].push("此許至遲止於 {time}，期滿不自續","此
 translations.en.push("This sync window ends by {time} and does not renew automatically","Sync has finished for this window and will not restart automatically");
 translations.fr.push("Cette session se termine au plus tard à {time}, sans renouvellement automatique","La synchronisation de cette session est terminée et ne redémarrera pas automatiquement");
 translations.eo.push("Ĉi tiu periodo finiĝos plej malfrue je {time}, sen aŭtomata renovigo","La sinkronigo de ĉi tiu periodo finiĝis kaj ne aŭtomate rekomenciĝos");
+keys.push("baiduPairWindowEnds");
+translations["zh-Hans"].push("本次任务最晚运行至 {time}，到期不会自动续跑");
+translations["zh-Hant"].push("本次工作最晚執行至 {time}，到期不會自動續跑");
+translations["lzh-Hant"].push("此役至遲止於 {time}，期滿不自續");
+translations.en.push("This job runs until {time} at the latest and will not restart automatically");
+translations.fr.push("Cette tâche s’arrête au plus tard à {time}, sans redémarrage automatique");
+translations.eo.push("La tasko finiĝos plej malfrue je {time} kaj ne aŭtomate rekomenciĝos");
 keys.push("quarkOwned","quarkOwnedScope","quarkOwnedConsent","quarkOwnedReadRefused");
 translations["zh-Hans"].push("夸克网盘（隔离参考）","只读取自建测试目录，不连接夸克官方服务。","授权隔离夸克目录","未能核对当前目录或文件。请重新浏览；旧结果不可用。");
 translations["zh-Hant"].push("夸克網盤（隔離參考）","僅讀取自建測試資料夾，不連線至夸克官方服務。","授權隔離夸克資料夾","無法核對目前的資料夾或檔案。請重新瀏覽；舊結果無法使用。");

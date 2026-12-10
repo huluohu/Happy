@@ -2219,11 +2219,23 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			pairNewRemote.Store(true)
 			check("complete", 2, 1, 1)
 			check("complete", 3, 0, 0)
+			checkJobProgress := func(running bool) {
+				t.Helper()
+				item := strconv.Quote(zone + " [data-schedule-receipt]")
+				wire := js(`(()=>{const r=document.querySelector(` + item + `);const ends=Date.parse(r.dataset.windowEnds),now=Date.now();return [r.dataset.totalUploaded,r.dataset.totalImported,ends>now&&ends<=now+30*60*1000,r.textContent.includes("本次任务累计上传 1，导入 3"),r.textContent.includes("到期不会自动续跑")]})()`)
+				got, _ := json.Marshal(wire)
+				want := fmt.Sprintf(`["1","3",true,true,%t]`, running)
+				if string(got) != want {
+					t.Fatalf("Baidu operator lost the cumulative transfers or task window: got %s want %s", got, want)
+				}
+			}
+			checkJobProgress(true)
 			if baiduFillWrites.Load() != 3 {
 				t.Fatal("next pair round replayed a finished upload")
 			}
 			click("停止定时双向补齐")
 			check("stopped", 3, 0, 0)
+			checkJobProgress(false)
 			got, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairTarget)))
 			want, _ := json.Marshal(map[string]string{"baidu.txt": "kept local namesake", "z-inbound.txt": pairSecond, fillNewName: fillNewPayload, "附录.txt": bExtra, "later-remote.txt": pairLater})
 			if string(got) != string(want) {
@@ -2243,6 +2255,10 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			}
 			start(failFolder)
 			check("pair-stopped", 1, 0, 0)
+			uncertain := js(`(()=>{const r=document.querySelector("#provider-baidu [data-schedule-direction=pair] [data-schedule-receipt]");return r.dataset.totalUploaded==="0"&&r.dataset.totalImported==="0"&&r.textContent.includes("本次任务累计上传 0，导入 0")&&!r.textContent.includes("到期不会自动续跑")})()`)
+			if uncertain != true {
+				t.Fatal("a new job inherited previous totals or counted an uncertain upload")
+			}
 			wait("Baidu UI distinguishes the uncertain upload from an unattempted import", func() bool {
 				return js(`(()=>{const list=document.querySelector("#provider-baidu [data-regional-timed-pair-rows]");return !!list && list.querySelector('[data-direction="upload"][data-outcome="unknown"]')?.textContent.includes(`+strconv.Quote(fillUnknownName)+`) && list.querySelector('[data-direction="import"][data-outcome="not-started"]')?.textContent.includes("附录.txt")})()`) == true
 			})

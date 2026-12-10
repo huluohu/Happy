@@ -332,7 +332,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		j := &storageScheduleJob{provider: provider, owner: p, source: source, target: in.Destination, localName: dest, localParent: parent, cancel: cancel, done: make(chan struct{}),
 			status: storageScheduleStatus{Active: true, State: "waiting", Source: from, Target: into}}
-		if provider == alipanPairSchedule {
+		if provider == alipanPairSchedule || provider == baiduPairSchedule {
 			// Operator-facing upper bound for this explicit, non-renewing
 			// job. It is not a credential or an automatic restart time.
 			j.status.WindowEnds = &ends

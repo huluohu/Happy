@@ -91,6 +91,7 @@
     let importLoad = 0;
     const setupSchedule = (mode) => {
       const pair=mode==="pair", outbound=mode==="outbound";
+      const baiduPair=provider==="baidu"&&pair, showJobTotals=ali||(quark&&pair)||baiduPair;
       const route=pair?"pair-schedule":outbound?"upload-schedule":"schedule";
       const schedulePanel = add(pane,"div");
       schedulePanel.className="regional-import baidu-schedule";
@@ -150,9 +151,9 @@
             info.dataset.kept=result.kept;
             info.dataset.uploaded=result.uploaded;
             info.dataset.imported=result.imported;
-            if (ali && result.windowEnds) info.dataset.windowEnds=result.windowEnds;
+            if ((ali||baiduPair) && result.windowEnds) info.dataset.windowEnds=result.windowEnds;
             else delete info.dataset.windowEnds;
-            if (ali || (quark&&pair)) {
+            if (showJobTotals) {
               info.dataset.totalUploaded=result.totalUploaded;
               info.dataset.totalImported=result.totalImported;
             }
@@ -160,10 +161,11 @@
             info.textContent=result.state==="idle"?"":label+" · "+result.source+(pair?" ↔ ":" → ")+result.destination+
               (pair?" · "+t(ref115?"reference115Upload":ali?"alipanUpload":"baiduPair-upload")+": "+result.uploaded+" · "+t("baiduPair-import")+": "+result.imported:
               " · "+t("baiduScheduleAdded")+result.copied)+" · "+t("baiduScheduleKept")+result.kept+
-              ((ali||(quark&&pair))?" · "+t("alipanPairTotals").replace("{up}",result.totalUploaded).replace("{down}",result.totalImported):"")+
+              (showJobTotals?" · "+t("alipanPairTotals").replace("{up}",result.totalUploaded).replace("{down}",result.totalImported):"")+
               (result.next?" · "+new Date(result.next).toLocaleTimeString():"")+
               (ali&&result.windowEnds?" · "+(result.state==="complete"&&!result.active?t("alipanPairWindowFinished"):
-                t("alipanPairWindowEnds").replace("{time}",new Date(result.windowEnds).toLocaleTimeString())):"");
+                t("alipanPairWindowEnds").replace("{time}",new Date(result.windowEnds).toLocaleTimeString())):"")+
+              (baiduPair&&result.active&&result.windowEnds?" · "+t("baiduPairWindowEnds").replace("{time}",new Date(result.windowEnds).toLocaleTimeString()):"");
           }
           const rows=schedulePanel.querySelector("[data-quark-outbound-rows]");
           if(rows){
