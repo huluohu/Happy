@@ -10,6 +10,7 @@ import {
   type FileStage,
   type FileTransport,
 } from "./file-browser-model.ts";
+import { ownedMountedMediaItem } from "./owned-folders-model.ts";
 function requireDownloadEnvelope(h: Headers, bytes: number) {
   if (
     h.get("Content-Type") !== "application/octet-stream" ||
@@ -44,6 +45,26 @@ export function createFileTransport(
   request: FileTransport["json"],
   headers: () => Record<string, string>,
   folderDownload?: string,
+): FileTransport {
+  return scopedFileTransport(request, headers, folderDownload, false);
+}
+
+// Only the mounted folder's verified read path may use the larger record.
+// This does not grant ordinary upload, mutation, or flat-vault access.
+export function createMountedMediaDownload(
+  request: FileTransport["json"],
+  headers: () => Record<string, string>,
+  parent: string,
+): FileTransport["download"] {
+  if (!/^d-[0-9a-f]{32}$/.test(parent)) throw Error("files_invalid");
+  return scopedFileTransport(request, headers, parent, true).download;
+}
+
+function scopedFileTransport(
+  request: FileTransport["json"],
+  headers: () => Record<string, string>,
+  folderDownload: string | undefined,
+  mountedMedia: boolean,
 ): FileTransport {
   let payloadActive = false;
   async function payload<T>(
@@ -253,12 +274,15 @@ export function createFileTransport(
       });
     },
     download(
-      item: FileItem,
+      candidate: FileItem,
       signal: AbortSignal,
       progress?: (event: FileDownloadProgress) => void,
     ): Promise<Blob> {
       return payload(signal, async (s, wait, own, deadlineExpired) => {
-        await validateFileRecord("item", item);
+        const item = mountedMedia
+          ? ownedMountedMediaItem(candidate)
+          : candidate;
+        if (!mountedMedia) await validateFileRecord("item", item);
         if (item.trashed) throw Error("files_forbidden");
         const response = await wait(
           fetch(

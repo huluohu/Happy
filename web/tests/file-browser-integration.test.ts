@@ -1954,3 +1954,116 @@ test("mounted Files renames a populated folder only after confirmation and verif
   await click(h.button(renamed.name));
   assert.ok(h.button(child.name));
 });
+
+test("mounted Files verifies the chosen larger folder item before offering an expiring save", async (t) => {
+  const { fileSHA256 } = await import("../src/file-browser-model.ts");
+  const id = "d-" + "9".repeat(32);
+  const directory = { id, parent: "root", name: "Reviewed DLNA", revision: 2 };
+  const media = new Uint8Array(16_777_220);
+  media.set([5, 6, 7, 8], media.length - 4);
+  const row = {
+    id: "f-" + "c".repeat(32),
+    name: "approved.wav",
+    bytes: media.length,
+    sha256: await fileSHA256(media),
+    revision: 1,
+    trashed: false,
+  };
+  let corrupt = false;
+  let reads = 0;
+  const h = setup(
+    t,
+    (path, body) => {
+      if (path === "/api/files/folders?parent=root")
+        return {
+          version: 3,
+          generation: 4,
+          current: { id: "root", parent: "", name: "root", revision: 2 },
+          children: [directory],
+        };
+      if (path === "/api/files/folders?parent=" + id)
+        return {
+          version: 3,
+          generation: 4,
+          current: directory,
+          children: [],
+          items: [row],
+          mountedMedia: "mounted-media-v1",
+        };
+      if (path === "/api/files/folders/download") {
+        assert.deepEqual(body, {
+          parent: id,
+          fileId: row.id,
+          revision: row.revision,
+          sha256: row.sha256,
+        });
+        reads++;
+        return new Response(corrupt ? new Uint8Array(media.length) : media, {
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(media.length),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Content-Disposition": "attachment; filename=ignored.bin",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+          },
+        });
+      }
+    },
+    ["./OwnedFoldersPane.vue"],
+  );
+  const revoke = URL.revokeObjectURL;
+  const revoked: string[] = [];
+  URL.revokeObjectURL = (url: string) => {
+    revoked.push(url);
+    revoke.call(URL, url);
+  };
+  t.after(() => {
+    URL.revokeObjectURL = revoke;
+  });
+  await flush();
+  await click(h.id("nav-files"));
+  await click(h.id("owned-folders-toggle"));
+  await click(h.button("Reviewed DLNA"));
+  assert.equal(reads, 0);
+  assert.equal(
+    h
+      .nodes()
+      .some((node) => node.props.id === "owned-folder-trash-file-" + row.id),
+    false,
+  );
+  await click(h.id("owned-folder-download-" + row.id));
+  const save = h.id("owned-folder-save");
+  const url = String(save.props.href);
+  assert.match(url, /^blob:/);
+  assert.equal(save.props.download, row.name);
+  assert.equal(reads, 1);
+  const realNow = Date.now;
+  let blocked = false;
+  try {
+    const base = realNow();
+    Date.now = () => base + 61_000;
+    save.props.onClick({
+      preventDefault() {
+        blocked = true;
+      },
+    });
+  } finally {
+    Date.now = realNow;
+  }
+  await flush();
+  assert.equal(blocked, true);
+  assert.deepEqual(revoked, [url]);
+  assert.equal(
+    h.nodes().some((node) => node.props.id === "owned-folder-save"),
+    false,
+  );
+  corrupt = true;
+  await click(h.id("owned-folder-download-" + row.id));
+  assert.equal(reads, 2);
+  assert.equal(
+    h.nodes().some((node) => node.props.id === "owned-folder-save"),
+    false,
+  );
+});

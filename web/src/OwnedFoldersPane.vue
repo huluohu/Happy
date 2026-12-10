@@ -92,6 +92,7 @@ const props = defineProps<{
     item: FileItem,
     scope: string,
     signal: AbortSignal,
+    mountedView?: FolderView,
   ) => Promise<Blob>;
 }>();
 const copy = computed(() => ({
@@ -161,9 +162,32 @@ async function cancelRename() {
 const uploadFile = shallowRef<File | null>(null);
 const artifact = new BlobArtifact();
 const save = ref<{ url: string; name: string } | null>(null);
-function clearPayloadUI() {
+const mountedSaveLifetime = 60_000;
+let mountedSaveTimer: ReturnType<typeof setTimeout> | undefined;
+let mountedSaveDeadline: { wall: number; monotonic: number } | undefined;
+function clearSave() {
+  if (mountedSaveTimer !== undefined) clearTimeout(mountedSaveTimer);
+  mountedSaveTimer = undefined;
+  mountedSaveDeadline = undefined;
   artifact.clear();
   save.value = null;
+}
+function expireMountedSave() {
+  clearSave();
+  if (status.value === "ready") status.value = "";
+}
+function savePrepared(event: MouseEvent) {
+  if (
+    mountedSaveDeadline &&
+    (Date.now() >= mountedSaveDeadline.wall ||
+      performance.now() >= mountedSaveDeadline.monotonic)
+  ) {
+    event.preventDefault();
+    expireMountedSave();
+  }
+}
+function clearPayloadUI() {
+  clearSave();
   uploadFile.value = null;
 }
 function selectFile(event: Event) {
@@ -760,8 +784,13 @@ async function prepareDownload(item: FileItem) {
     !latest.items.includes(item)
   )
     return;
-  artifact.clear();
-  save.value = null;
+  const larger = item.bytes > MAX_FOLDER_UPLOAD_BYTES;
+  if (
+    larger &&
+    (latest.mountedMedia !== "mounted-media-v1" || latest.current.id === "root")
+  )
+    return;
+  clearSave();
   const run = new AbortController();
   flight = run;
   working.value = "read";
@@ -772,10 +801,18 @@ async function prepareDownload(item: FileItem) {
       item,
       scope,
       run.signal,
+      larger ? latest : undefined,
     );
     if (!current(run, scope)) return;
     artifact.replace(verified);
     save.value = { url: artifact.url, name: item.name };
+    if (larger) {
+      mountedSaveDeadline = {
+        wall: Date.now() + mountedSaveLifetime,
+        monotonic: performance.now() + mountedSaveLifetime,
+      };
+      mountedSaveTimer = setTimeout(expireMountedSave, mountedSaveLifetime);
+    }
     status.value = "ready";
   } catch {
     if (current(run, scope)) status.value = "downloadFailed";
@@ -925,7 +962,10 @@ async function prepareDownload(item: FileItem) {
               · DLNA · {{ file.bytes }} B</span
             >
             <button
-              v-if="file.bytes <= MAX_FOLDER_UPLOAD_BYTES"
+              v-if="
+                file.bytes <= MAX_FOLDER_UPLOAD_BYTES ||
+                view.mountedMedia === 'mounted-media-v1'
+              "
               :id="'owned-folder-download-' + file.id"
               type="button"
               :aria-label="copy.download + ': ' + file.name"
@@ -1095,6 +1135,7 @@ async function prepareDownload(item: FileItem) {
           id="owned-folder-save"
           :href="save.url"
           :download="save.name"
+          @click="savePrepared"
           >{{ copy.saveFile }}: <bdi>{{ save.name }}</bdi></a
         >
         <div class="owned-folder-create">

@@ -2464,9 +2464,10 @@ function downloadOwnedFolder(
   item: import("./file-browser-model.ts").FileItem,
   scope: string,
   signal: AbortSignal,
+  mountedView?: import("./owned-folders-model.ts").FolderView,
 ) {
   return ownedFolderOperation(scope, signal, (stamp) =>
-    ownedFoldersDownload(parent, item, stamp, signal),
+    ownedFoldersDownload(parent, item, stamp, signal, mountedView),
   );
 }
 async function mutateOwnedFolder<T>(

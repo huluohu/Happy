@@ -1,11 +1,15 @@
 import { fileSHA256, type FileItem } from "./file-browser-model.ts";
-import { createFileTransport } from "./file-browser-api.ts";
+import {
+  createFileTransport,
+  createMountedMediaDownload,
+} from "./file-browser-api.ts";
 import {
   folderID,
   ownedFolderView,
   ownedFolderCreated,
   ownedFolderPayload,
   type FolderCreate,
+  type FolderView,
   type FolderMove,
   ownedFolderMovePayload,
   ownedFolderMoved,
@@ -1197,20 +1201,44 @@ export function ownedFoldersDownload(
   file: FileItem,
   session: string,
   signal: AbortSignal,
+  mountedView?: FolderView,
 ) {
   if (!folderID(parent) || !/^[a-f0-9]{64}$/.test(session))
     throw new APIError("files_invalid");
+  const headers = () => {
+    const current = managementHeaders("files/folders/download");
+    if (current["X-Happy-Session"] !== session)
+      throw new APIError("connection_unknown");
+    return current;
+  };
+  if (file.bytes > MAX_FOLDER_UPLOAD_BYTES) {
+    const item = ownedMountedMediaItem(file);
+    if (
+      parent === "root" ||
+      mountedView?.mountedMedia !== "mounted-media-v1" ||
+      mountedView.current.id !== parent ||
+      !mountedView.items.some(
+        (row) =>
+          row.id === item.id &&
+          row.revision === item.revision &&
+          row.sha256 === item.sha256 &&
+          row.bytes === item.bytes &&
+          row.name === item.name &&
+          row.trashed === false,
+      )
+    )
+      throw new APIError("files_invalid");
+    return createMountedMediaDownload(
+      fileManagementRequest,
+      headers,
+      parent,
+    )(item, signal);
+  }
   const item = ownedFolderItem(file);
-  return createFileTransport(
-    fileManagementRequest,
-    () => {
-      const headers = managementHeaders("files/folders/download");
-      if (headers["X-Happy-Session"] !== session)
-        throw new APIError("connection_unknown");
-      return headers;
-    },
-    parent,
-  ).download(item, signal);
+  return createFileTransport(fileManagementRequest, headers, parent).download(
+    item,
+    signal,
+  );
 }
 /** Dedicated candidate read. Not admitted by generic api() or the legacy file request surface. */
 export async function folderReadManagementRequest(

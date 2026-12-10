@@ -158,3 +158,93 @@ test("mounted intake submits bounded review, the same raw File once, and separat
   });
   assert.deepEqual(seen, ["preview", "cancel", "preview", "write"]);
 });
+
+test("only the exact mounted folder item can produce a verified larger download", async (t) => {
+  const { ownedFoldersDownload, setExpectedSession } = await import(
+    "../src/api.ts"
+  );
+  const { fileSHA256 } = await import("../src/file-browser-model.ts");
+  const stamp = "1".repeat(64);
+  setExpectedSession(stamp);
+  const nativeFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = nativeFetch;
+    setExpectedSession("");
+  });
+  const raw = new Uint8Array(file.bytes);
+  raw.set([8, 9, 21, 2], raw.length - 4);
+  const mountedItem = { ...file, sha256: await fileSHA256(raw) };
+  const viewScope = ownedFolderView(
+    { ...view, items: [mountedItem], mountedMedia: "mounted-media-v1" },
+    folder,
+  );
+  const signal = new AbortController().signal;
+  let requests = 0,
+    altered = false;
+  globalThis.fetch = async (path, init) => {
+    requests++;
+    assert.equal(path, "/api/files/folders/download");
+    assert.equal(init?.credentials, "same-origin");
+    assert.equal(init?.redirect, "error");
+    assert.equal(new Headers(init?.headers).get("X-Happy-Session"), stamp);
+    assert.deepEqual(JSON.parse(init?.body as string), {
+      parent: folder,
+      fileId: mountedItem.id,
+      revision: mountedItem.revision,
+      sha256: mountedItem.sha256,
+    });
+    const bytes = altered ? new Uint8Array(raw.length) : raw;
+    return new Response(bytes, {
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(bytes.length),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Disposition": "attachment; filename=not-from-the-user.bin",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+      },
+    });
+  };
+  for (const invalid of [
+    () => ownedFoldersDownload(folder, mountedItem, stamp, signal),
+    () => ownedFoldersDownload("root", mountedItem, stamp, signal, viewScope),
+    () =>
+      ownedFoldersDownload(
+        folder,
+        { ...mountedItem, revision: 2 },
+        stamp,
+        signal,
+        viewScope,
+      ),
+    () =>
+      ownedFoldersDownload(
+        folder,
+        { ...mountedItem, sha256: "d".repeat(64) },
+        stamp,
+        signal,
+        viewScope,
+      ),
+  ]) {
+    await assert.rejects(async () => invalid());
+  }
+  assert.equal(requests, 0);
+  const delivered = await ownedFoldersDownload(
+    folder,
+    mountedItem,
+    stamp,
+    signal,
+    viewScope,
+  );
+  assert.equal(delivered.type, "application/octet-stream");
+  assert.equal(delivered.size, mountedItem.bytes);
+  assert.equal(
+    await fileSHA256(new Uint8Array(await delivered.arrayBuffer())),
+    mountedItem.sha256,
+  );
+  altered = true;
+  await assert.rejects(async () =>
+    ownedFoldersDownload(folder, mountedItem, stamp, signal, viewScope),
+  );
+  assert.equal(requests, 2);
+});
