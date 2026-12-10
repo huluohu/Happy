@@ -66,6 +66,7 @@ try {
         );
       },
       [role, state, readiness],
+      { timeout: 12000 },
     );
   for (const [role, state, ready = null] of [
     ["relay", "unconfigured"],
@@ -100,8 +101,36 @@ try {
   assert.deepEqual(mutations, [
     { path: "/api/frp-peer/visitor", action: "stop", confirm: true },
   ]);
+  // Restoring the target must not implicitly restart a stopped visitor.
+  assert.equal(
+    (await fetch(options.fixture + "/available", { method: "POST" })).status,
+    204,
+  );
+  const restoredRead = await page.waitForResponse(
+    response => new URL(response.url()).pathname === "/api/frp-peer/visitor" &&
+      response.request().method() === "GET" && response.ok(),
+  );
+  assert.equal((await restoredRead.json()).state, "stopped");
+  await waitRow("visitor", "stopped");
+  await page.locator("#frp-managed-start").click();
+  assert.equal(mutations.length, 1);
+  await page.locator("#frp-managed-confirm").click();
+  try {
+    await waitRow("visitor", "running", "probe-match");
+  } catch (err) {
+    const entries = await page.locator("[data-frp-role] dd").evaluateAll(
+      nodes => nodes.map(n => [n.dataset.state, n.dataset.readiness, n.textContent]),
+    );
+    console.error(JSON.stringify({entries, mutations}));
+    throw err;
+  }
+  await waitRow("visitor-secondary", "running", "listener-bound");
+  assert.deepEqual(mutations, [
+    { path: "/api/frp-peer/visitor", action: "stop", confirm: true },
+    { path: "/api/frp-peer/visitor", action: "start", confirm: true },
+  ]);
   console.log(
-    "PASS actual owner Chromium: six native role statuses and four managed roles running; isolated probe failure; reviewed visitor A stop preserves passive visitor B",
+    "PASS actual owner Chromium: six native role statuses and four managed roles running; isolated probe failure; reviewed visitor A stop and fresh restart preserve passive visitor B",
   );
 } finally {
   await browser.close();

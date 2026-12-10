@@ -171,7 +171,7 @@ func testManagedFRPDashboardOwnerBrowser(t *testing.T, frps, frpc string, digest
 	}
 
 	// Browser can move the synthetic upstream to unavailable, but only the
-	// normal reviewed Happy button can stop visitor A.
+	// normal reviewed Happy controls can stop and restart visitor A.
 	control := httptest.NewServer(newFRPOwnedFixtureControl(available))
 	defer control.Close()
 	input, err := json.Marshal(map[string]string{"origin": origin, "fixture": control.URL, "pin": base64.StdEncoding.EncodeToString(pin[:]), "browser": chromium, "driver": driver, "password": password})
@@ -189,18 +189,26 @@ func testManagedFRPDashboardOwnerBrowser(t *testing.T, frps, frpc string, digest
 		t.Fatalf("native dashboard browser fixture: %v\n%s", err, output)
 	}
 	t.Log(string(output))
-	if requests.Load() == 0 || clients.slot(0).View().State != "stopped" || clients.slot(1).View().State != "running" || clients.slot(2).View().State != "running" || clients.slot(3).View().State != "running" || a.View().State != "unconfigured" || b.View().State != "unconfigured" {
+	if requests.Load() == 0 || clients.slot(0).View().State != "running" || clients.slot(1).View().State != "running" || clients.slot(2).View().State != "running" || clients.slot(3).View().State != "running" || a.View().State != "unconfigured" || b.View().State != "unconfigured" {
 		t.Fatal("dashboard observations did not match actual supervisor state")
 	}
 }
 
 func newFRPOwnedFixtureControl(available *atomic.Bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/unavailable" {
+		if r.Method != "POST" {
 			http.NotFound(w, r)
 			return
 		}
-		available.Store(false)
+		switch r.URL.Path {
+		case "/unavailable":
+			available.Store(false)
+		case "/available":
+			available.Store(true)
+		default:
+			http.NotFound(w, r)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 }
