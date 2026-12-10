@@ -38,7 +38,9 @@ const en = {
     "Delivery or audit outcome is unconfirmed. Do not resend. Check the original metadata receipt, then explicitly revoke the matching grant if needed. A missing receipt or signing in again does not prove nothing happened.",
   check: "Check original receipt",
   noCredential:
-    "The original receipt is confirmed, but no credential is available. It is never reissued. Revoke the grant and make a new review if you need access.",
+    "The original receipt is confirmed, but no credential is available or will be reissued. If you still need access, check whether this grant is active. Revoke it if active, then start a new review.",
+  noCredentialEnded:
+    "The receipt is confirmed and the server shows that this grant has ended. No credential is available or will be reissued. If you still need access, start a new review.",
   credentialRetired:
     "The server shows this grant has ended. Its one-time credential was cleared from this view.",
   confirmed: "Original operation receipt confirmed.",
@@ -103,7 +105,9 @@ export const mcpMessages: Record<Locale, Copy> = {
       "凭证交付或审计结果尚未确认。不要重发。请查询原始元数据回执，必要时明确撤销对应授权。缺少回执或重新登录不代表操作没有发生。",
     check: "查询原始回执",
     noCredential:
-      "原始回执已确认，但凭证不可再取回。若仍需访问，请撤销该授权后重新审阅。",
+      "原始回执已确认，但没有可用凭证，也不会补发。若仍需访问，请先查看该授权是否有效；若仍有效，先撤销，再提交新的授权审阅。",
+    noCredentialEnded:
+      "回执已确认，服务端记录显示这项授权已结束。没有可用凭证，也不会补发。若仍需访问，请提交新的授权审阅。",
     credentialRetired: "服务端记录显示该授权已结束，本页已清除此一次性凭证。",
     confirmed: "已确认原始操作回执。",
     failed: "MCP 请求未能完成，没有自动重试。",
@@ -162,7 +166,9 @@ export const mcpMessages: Record<Locale, Copy> = {
       "憑證交付或稽核結果尚未確認。勿重送。請查原始中繼資料回執，必要時明確撤銷對應授權。缺回執或重新登入不代表未執行。",
     check: "查詢原始回執",
     noCredential:
-      "原始回執已確認，但憑證不可再取回。若仍需存取，請撤銷後重新檢閱。",
+      "原始回執已確認，但沒有可用憑證，也不會補發。若仍需存取，請先查看授權是否有效；若仍有效，先撤銷，再提交新的授權審閱。",
+    noCredentialEnded:
+      "回執已確認，伺服器記錄顯示這項授權已結束。沒有可用憑證，也不會補發。若仍需存取，請提交新的授權審閱。",
     credentialRetired: "伺服器記錄顯示這項授權已結束，本頁已清除該一次性憑證。",
     confirmed: "原始操作回執已確認。",
     failed: "MCP 請求未完成，沒有自動重試。",
@@ -219,7 +225,10 @@ export const mcpMessages: Record<Locale, Copy> = {
     unknown:
       "交付或稽核未確，勿重送。當查原回執，必要則明撤對應之權。回執缺或重登，非未行之證。",
     check: "查原回執",
-    noCredential: "原回執已確，憑證不可復取。仍需存取者，先撤後重審。",
+    noCredential:
+      "原回執已確，無憑可用，亦不補發。仍需存取者，先查其權；若尚有效，先撤而後重審。",
+    noCredentialEnded:
+      "回執已確，機端記此權已終。無憑可用，亦不補發；仍需存取者，另行審請。",
     credentialRetired: "機端記此權已終，斯頁已除其憑。",
     confirmed: "原操作回執已確。",
     failed: "MCP 請求未成，未自動重試。",
@@ -281,7 +290,9 @@ export const mcpMessages: Record<Locale, Copy> = {
       "La remise ou l’audit n’est pas confirmé. Ne renvoyez pas. Consultez le reçu original, puis révoquez explicitement l’autorisation si nécessaire. L’absence de reçu ou une reconnexion ne prouve pas l’absence d’exécution.",
     check: "Vérifier le reçu original",
     noCredential:
-      "Reçu original confirmé, mais le secret ne peut plus être récupéré. Révoquez puis recommencez l’examen si nécessaire.",
+      "Reçu original confirmé, mais aucun identifiant n’est disponible ni ne sera réémis. Si l’accès reste nécessaire, vérifiez si l’autorisation est active. Si oui, révoquez-la avant un nouvel examen.",
+    noCredentialEnded:
+      "Reçu confirmé. Le serveur indique que cette autorisation a pris fin. Aucun identifiant n’est disponible ni ne sera réémis. Si l’accès reste nécessaire, recommencez l’examen.",
     credentialRetired:
       "Le serveur indique que cette autorisation a pris fin. Son identifiant à usage unique a été effacé de cette vue.",
     confirmed: "Reçu de l’opération originale confirmé.",
@@ -347,7 +358,9 @@ export const mcpMessages: Record<Locale, Copy> = {
       "Transdono aŭ aŭdito estas nekonfirmita. Ne resendu. Kontrolu la originalan kvitancon kaj eksplicite revoku la permeson laŭbezone. Mankanta kvitanco aŭ reensaluto ne pruvas neekzekuton.",
     check: "Kontroli originalan kvitancon",
     noCredential:
-      "Originala kvitanco konfirmita, sed akreditaĵo ne plu haveblas. Revoku kaj faru novan revizion se bezonate.",
+      "La origina kvitanco estas konfirmita, sed neniu akreditaĵo haveblas aŭ estos reeldonita. Se aliro ankoraŭ necesas, kontrolu ĉu la permeso aktivas. Se jes, revoku ĝin antaŭ nova revizio.",
+    noCredentialEnded:
+      "La kvitanco estas konfirmita. La servilo montras, ke ĉi tiu permeso finiĝis. Neniu akreditaĵo haveblas aŭ estos reeldonita. Se aliro ankoraŭ necesas, komencu novan revizion.",
     credentialRetired:
       "La servilo montras, ke ĉi tiu permeso finiĝis. Ĝia unufoja akreditaĵo estis forigita el ĉi tiu vido.",
     confirmed: "Originala operacia kvitanco konfirmita.",

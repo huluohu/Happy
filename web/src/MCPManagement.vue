@@ -149,6 +149,30 @@ const confirmedAudit = computed(() =>
     ? matchMCPAudit(confirmed.value, props.state.jobs)
     : null,
 );
+const noCredentialNotice = computed(() => {
+  const audit = confirmed.value,
+    inventory = list.value;
+  if (
+    !current() ||
+    !audit ||
+    audit.receipt.operation !== "mcp.grant.create" ||
+    audit.receipt.status !== "succeeded" ||
+    !inventory?.available ||
+    inventory.processId !== audit.processId ||
+    inventory.configVersion !== audit.configVersion
+  )
+    return "noCredential";
+  const row = inventory.items.find((item) => item.id === audit.receipt.grantId);
+  return row &&
+    row.status !== "active" &&
+    row.planId === audit.receipt.planId &&
+    row.configVersion === audit.configVersion &&
+    row.expires === audit.receipt.expires &&
+    row.names.length === audit.names.length &&
+    row.names.every((name, index) => name === audit.names[index])
+    ? "noCredentialEnded"
+    : "noCredential";
+});
 const names = computed(() => props.state.services.map((s) => s.name).sort());
 const invalid = computed(
   () =>
@@ -867,7 +891,9 @@ onUnmounted(() => {
         ><span v-if="reading" role="status">{{ copy.preparing }}</span>
       </div>
       <p v-if="error" class="danger" role="alert">{{ copy.failed }}</p>
-      <p v-if="notice" role="status">{{ copy[notice] }}</p>
+      <p v-if="notice" role="status">
+        {{ copy[notice === "noCredential" ? noCredentialNotice : notice] }}
+      </p>
       <details
         v-if="confirmedAudit"
         id="mcp-confirmed-audit"

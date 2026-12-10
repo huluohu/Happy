@@ -8,6 +8,7 @@ export interface MCPConfirmedAudit {
   receipt: MCPReceipt;
   names: string[];
   configVersion: number;
+  processId: string;
 }
 
 // Retain the reviewed scope and public receipt only; the recovery key and
@@ -22,6 +23,7 @@ export function confirmedMCPAudit(
     receipt: { ...receipt },
     names: [...reviewed.names],
     configVersion: reviewed.configVersion,
+    processId: original.processId,
   };
 }
 

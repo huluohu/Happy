@@ -117,11 +117,11 @@ function setup(opts: any = {}) {
           names: ["alpha"],
           expires: expiry,
           configVersion: 4,
-          status: "active",
+          status: opts.issuedStatus ?? "active",
         },
       ];
       if (opts.lose) throw Error("lost");
-      return { receipt, credential };
+      return { receipt, credential: opts.nullCredential ? null : credential };
     }
     if (action === "receipt") {
       if (opts.missing) throw Error("mcp_receipt_missing");
@@ -1119,4 +1119,42 @@ test("new configuration requires choosing the connector scope again even when se
     false,
   );
   assert.equal(choice().props.checked, false);
+});
+
+test("confirmed null credential distinguishes an exact ended grant without a revoke detour", async (t) => {
+  const x = setup({ nullCredential: true, issuedStatus: "expired" });
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  await execute(x);
+  const ended =
+    "The receipt is confirmed and the server shows that this grant has ended. No credential is available or will be reissued. If you still need access, start a new review.";
+  assert.ok(text(x).includes(ended));
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-secret"));
+  assert.ok(!text(x).includes(x.credential.token));
+  assert.equal(x.recoveries.at(-1), null);
+  const row = {
+    id: grant,
+    planId: x.plan.id,
+    names: ["alpha"],
+    expires: expiry,
+    configVersion: 4,
+    status: "expired",
+  };
+  for (const evidence of ["active", "wrong-scope", "changed-process"]) {
+    x.setItems([
+      evidence === "active"
+        ? { ...row, status: "active" }
+        : evidence === "wrong-scope"
+          ? { ...row, names: ["beta"] }
+          : row,
+    ]);
+    if (evidence === "changed-process") x.setPID("7".repeat(48));
+    await click(x.host.id("mcp-refresh"));
+    assert.ok(text(x).includes(mcpMessages.en.noCredential), evidence);
+    assert.ok(!text(x).includes(ended), evidence);
+  }
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list", "preview", "list", "execute", "list", "list", "list", "list"],
+  );
 });
