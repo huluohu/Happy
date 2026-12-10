@@ -67,10 +67,19 @@ func TestNativeSharedFrontendACMEProcessOwnedCA(t *testing.T) {
 		t.Run(mode, func(t *testing.T) { nativeAutoRenewalProcess(t, binary, mode) })
 	}
 }
+func TestNativeSharedFrontendACMEColdRestoreOwnedCA(t *testing.T) {
+	binary := os.Getenv("HAPPY_NATIVE_AUTO_ACME_BINARY")
+	if binary == "" {
+		t.Skip("exact native executable required")
+	}
+	nativeAutoRenewalProcess(t, binary, "shared-cold-restore")
+}
+
 func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 	rolling := mode == "rolling-completed" || mode == "rolling-unknown" || mode == "website-rolling"
 	site := mode == "website-completed" || mode == "website-unknown" || mode == "website-rolling"
-	shared := mode == "shared-completed" || mode == "shared-unknown"
+	coldRestore := mode == "shared-cold-restore"
+	shared := coldRestore || mode == "shared-completed" || mode == "shared-unknown"
 	var upstream *httptest.Server
 	if site {
 		upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +103,8 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 	}
 	if rolling {
 		budget = 130 * time.Second
+	} else if coldRestore {
+		budget = 70 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), budget)
 	defer cancel()
@@ -243,7 +254,7 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 	sharedListen := address()
 	var witness *sharedNativeACMEWitness
 	mapping := ""
-	if shared && os.Getenv("HAPPY_NATIVE_ACME_MAPPING_WITNESS") == "1" {
+	if shared && (coldRestore || os.Getenv("HAPPY_NATIVE_ACME_MAPPING_WITNESS") == "1") {
 		mapping = filepath.Join(root, "consumer")
 		if e = os.Mkdir(mapping, 0700); e != nil {
 			t.Fatal(e)
@@ -455,6 +466,15 @@ func nativeAutoRenewalProcess(t *testing.T, binary, mode string) {
 		if mappedFixtureGenerations(mapping) != 2 || mappedTLS() != renewed {
 			t.Fatal("restart changed the independent consumer or added another generation")
 		}
+	}
+	if coldRestore {
+		stop()
+		priorContacts := contacts()
+		checkNativeACMEColdRestore(t, ctx, binary, root, data, mapping, renewed, witness, f.issuerRoots)
+		if contacts() != priorContacts {
+			t.Fatal("cold restore implicitly contacted the CA")
+		}
+		return
 	}
 	if !rolling {
 		if shared {
