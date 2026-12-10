@@ -23,6 +23,7 @@ type CheckStatus = {
   service: string;
   state: string;
   dueUTC: string;
+  completedUTC: string;
   address: string;
   recordContent: string;
   scheduleId: string;
@@ -41,13 +42,13 @@ const labels: Record<Locale, string[]> = {
     "只读取地址和这条 DNS 记录，不会修改 DNS。重启不会继续检查。",
     "没有待执行的检查",
     "只读检查已安排",
-    "当前地址与记录一致",
+    "检查时地址与记录一致",
     "发现差异，请另行审阅后手动更新",
     "检查没有完成",
     "没有取得检查结果；请查看状态，不要重复确认。",
     "取消",
     "探测到的地址",
-    "当前 DNS 记录",
+    "检查时的 DNS 记录",
     "本次仅向 ipify 查询公网地址，并向 Cloudflare 查询这条 DNS 记录，各查一次。开始前可以取消。",
     "取消待执行检查",
     "已取消，未发送查询",
@@ -56,6 +57,7 @@ const labels: Record<Locale, string[]> = {
     "检查已过期，未开始。",
     "审阅已撤回，没有安排检查。",
     "该检查已安排。请查看状态，确认是否仍可取消。",
+    "检查完成时间（UTC）",
   ],
   "zh-Hant": [
     "安排一次唯讀檢查",
@@ -64,13 +66,13 @@ const labels: Record<Locale, string[]> = {
     "只讀取位址和這筆 DNS 記錄，不會修改 DNS。重新啟動後不會繼續檢查。",
     "沒有待執行的檢查",
     "已安排唯讀檢查",
-    "目前位址與記錄一致",
+    "檢查時位址與記錄一致",
     "發現差異，請另行審閱後手動更新",
     "檢查未完成",
     "未取得檢查結果；請查看狀態，不要重複確認。",
     "取消",
     "偵測到的位址",
-    "目前 DNS 記錄",
+    "檢查時的 DNS 記錄",
     "本次僅向 ipify 查詢公網位址，並向 Cloudflare 查詢這筆 DNS 記錄，各查一次。開始前可以取消。",
     "取消待執行的檢查",
     "已取消，未傳送查詢",
@@ -79,6 +81,7 @@ const labels: Record<Locale, string[]> = {
     "檢查已過期，未開始。",
     "審閱已撤回，沒有安排檢查。",
     "該檢查已安排。請查看狀態，確認是否仍可取消。",
+    "檢查完成時間（UTC）",
   ],
   "lzh-Hant": [
     "約行一次唯讀檢驗",
@@ -87,13 +90,13 @@ const labels: Record<Locale, string[]> = {
     "唯讀位址與此 DNS 籙，不改 DNS。重啟則不續行。",
     "無待驗者",
     "已約檢驗",
-    "位址與籙相合",
+    "檢驗之時，位址與籙相合",
     "二者有異，另審而後手改",
     "檢驗未成",
     "未得其果，宜察狀，勿重允。",
     "罷",
     "所察位址",
-    "今之 DNS 籙",
+    "檢驗時之 DNS 籙",
     "此番惟向 ipify 察公網位址，向 Cloudflare 察此 DNS 籙，各一次。未行可罷。",
     "罷待行之驗",
     "已罷，查詢未發",
@@ -102,6 +105,7 @@ const labels: Record<Locale, string[]> = {
     "已逾期，未行其驗。",
     "審閱已撤，未約其驗。",
     "已約其驗。察其狀，以知可罷否。",
+    "檢驗畢時（UTC）",
   ],
   en: [
     "Schedule one read-only check",
@@ -110,13 +114,13 @@ const labels: Record<Locale, string[]> = {
     "Happy reads the address and this DNS record only. It does not change DNS or resume the check after a restart.",
     "No check scheduled",
     "Read-only check scheduled",
-    "Address and record match",
+    "Address and record matched at the check",
     "Address differs. Review separately before a manual update.",
     "Check did not finish",
     "No result received. Check status rather than confirming again.",
     "Cancel",
     "Detected address",
-    "Current DNS record",
+    "DNS record at the check",
     "This checks your public IP address with ipify and reads this DNS record from Cloudflare, once each. You can cancel before the check starts.",
     "Cancel scheduled check",
     "Cancelled before any lookup",
@@ -125,6 +129,7 @@ const labels: Record<Locale, string[]> = {
     "The check expired before it started.",
     "Review discarded. This check was not scheduled.",
     "This check was already scheduled. Check its status before trying to cancel.",
+    "Check completed at (UTC)",
   ],
   fr: [
     "Planifier une vérification en lecture seule",
@@ -133,13 +138,13 @@ const labels: Record<Locale, string[]> = {
     "Happy lit uniquement l’adresse et cet enregistrement DNS. Il ne modifie pas le DNS et ne reprend pas après un redémarrage.",
     "Aucune vérification planifiée",
     "Vérification planifiée",
-    "L’adresse et l’enregistrement concordent",
+    "L’adresse et l’enregistrement concordaient lors de la vérification",
     "L’adresse diffère. Examinez la modification avant une mise à jour manuelle.",
     "Vérification inachevée",
     "Aucun résultat reçu. Consultez l’état sans confirmer à nouveau.",
     "Annuler",
     "Adresse détectée",
-    "Enregistrement DNS actuel",
+    "Enregistrement DNS lors de la vérification",
     "Cette vérification demande une seule fois votre adresse IP publique à ipify et lit cet enregistrement DNS auprès de Cloudflare. Vous pouvez l’annuler avant son démarrage.",
     "Annuler la vérification planifiée",
     "Annulée avant toute consultation",
@@ -148,6 +153,7 @@ const labels: Record<Locale, string[]> = {
     "La vérification a expiré avant de démarrer.",
     "Examen annulé. Aucune vérification n’a été planifiée.",
     "Cette vérification est déjà planifiée. Consultez son état avant d’essayer de l’annuler.",
+    "Fin de la vérification (UTC)",
   ],
   eo: [
     "Plani unu nurlegan kontrolon",
@@ -156,13 +162,13 @@ const labels: Record<Locale, string[]> = {
     "Happy nur legas la adreson kaj ĉi tiun DNS-rekordon. Ĝi ne ŝanĝas DNS nek rekomencas la kontrolon post restartigo.",
     "Neniu planita kontrolo",
     "Nurlega kontrolo planita",
-    "La adreso kaj rekordo kongruas",
+    "La adreso kaj rekordo kongruis dum la kontrolo",
     "La adreso malsamas. Aparte reviziu antaŭ mana ĝisdatigo.",
     "La kontrolo ne finiĝis",
     "Neniu rezulto ricevita. Kontrolu la staton sen rekonfirmi.",
     "Nuligi",
     "Detektita adreso",
-    "Nuna DNS-rekordo",
+    "DNS-rekordo dum la kontrolo",
     "La kontrolo unufoje petas vian publikan IP-adreson de ipify kaj unufoje legas ĉi tiun DNS-rekordon de Cloudflare. Vi povas nuligi antaŭ ol ĝi komenciĝas.",
     "Nuligi planitan kontrolon",
     "Nuligita antaŭ ĉiu konsulto",
@@ -171,6 +177,7 @@ const labels: Record<Locale, string[]> = {
     "La kontrolo eksvalidiĝis antaŭ ol komenciĝi.",
     "Revizio nuligita. Neniu kontrolo estis planita.",
     "Ĉi tiu kontrolo jam estas planita. Kontrolu ĝian staton antaŭ ol nuligi.",
+    "Fino de la kontrolo (UTC)",
   ],
 };
 const text = computed(() => labels[props.locale]);
@@ -244,8 +251,13 @@ function exactStatus(v: CheckStatus): boolean {
       (v.state === "scheduled_read_only" &&
         /^[a-f0-9]{48}$/.test(v.scheduleId))) &&
     (v.state === "matches" || v.state === "manual_review_required"
-      ? ip(v.address) && ip(v.recordContent)
-      : v.address === "" && v.recordContent === "")
+      ? ip(v.address) &&
+        ip(v.recordContent) &&
+        iso(v.completedUTC) &&
+        v.completedUTC >= v.dueUTC
+      : v.address === "" &&
+        v.recordContent === "" &&
+        (v.completedUTC ?? "") === "")
   );
 }
 async function call(
@@ -417,11 +429,19 @@ async function call(
     </div>
     <p v-if="result" role="status">
       {{ text[states[result.state]] }}
-      <time v-if="result.dueUTC" :datetime="result.dueUTC">{{
-        result.dueUTC
-      }}</time>
+      <time
+        v-if="result.dueUTC && !result.completedUTC"
+        :datetime="result.dueUTC"
+        >{{ result.dueUTC }}</time
+      >
     </p>
     <dl v-if="result?.address">
+      <div>
+        <dt>{{ text[21] }}</dt>
+        <dd>
+          <time :datetime="result.completedUTC">{{ result.completedUTC }}</time>
+        </dd>
+      </div>
       <div>
         <dt>{{ text[11] }}</dt>
         <dd>

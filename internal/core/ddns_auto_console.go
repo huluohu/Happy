@@ -20,6 +20,7 @@ type DDNSCheckStatus struct {
 	Service       string `json:"service"`
 	State         string `json:"state"`
 	DueUTC        string `json:"dueUTC"`
+	CompletedUTC  string `json:"completedUTC"`
 	Address       string `json:"address"`
 	RecordContent string `json:"recordContent"`
 	ScheduleID    string `json:"scheduleId"`
@@ -321,9 +322,11 @@ func (g *Gateway) DDNSReadOnlyStatus(p Principal, service string) (DDNSCheckStat
 	}
 	out := DDNSCheckStatus{Service: service, State: state, DueUTC: due}
 	if state == "matches" || state == "manual_review_required" {
-		if latest.Observation == nil || latest.Before == nil {
+		if latest.Observation == nil || latest.Before == nil || latest.FinishedAt == nil {
 			return DDNSCheckStatus{}, fail("auto_check_unavailable")
 		}
+		// Report the persisted comparison as historical, never a live provider value.
+		out.CompletedUTC = *latest.FinishedAt
 		out.Address = latest.Observation.Address
 		out.RecordContent = *latest.Before
 	}

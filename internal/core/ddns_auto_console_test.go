@@ -45,6 +45,7 @@ func TestDDNSConsoleOperatorEnableStatusOwnedNoWrite(t *testing.T) {
 	if _, e = g.EnableDDNSCheck(p, reviewed.ID, reviewed.ID); e == nil {
 		t.Fatal("review replay")
 	}
+	var last DDNSCheckStatus
 	until := time.Now().Add(6 * time.Second)
 	for {
 		status, e := g.DDNSReadOnlyStatus(p, "cloud-home")
@@ -52,6 +53,11 @@ func TestDDNSConsoleOperatorEnableStatusOwnedNoWrite(t *testing.T) {
 			t.Fatal(e)
 		}
 		if status.State == "manual_review_required" {
+			completed, e := autoddnsmodel.ParseUTC(status.CompletedUTC)
+			if e != nil || completed.Before(due) || status.RecordContent != "1.1.1.1" || status.Address != "8.8.8.8" {
+				t.Fatal("missing exact historical read evidence", status, e)
+			}
+			last = status
 			break
 		}
 		if time.Now().After(until) {
@@ -74,6 +80,22 @@ func TestDDNSConsoleOperatorEnableStatusOwnedNoWrite(t *testing.T) {
 	defer cold.Close()
 	if cold.autoDNSConsoleTimer != nil {
 		t.Fatal("reopened timer")
+	}
+	q, e := cold.AuthenticateIdentity("auto-owner", localSyntheticPassword, "auto-history-cold")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = cold.IssueManagementSession(q); e != nil {
+		t.Fatal(e)
+	}
+	if got, e := cold.DDNSReadOnlyStatus(q, "cloud-home"); e != nil || got != last {
+		t.Fatal("cold status lost historical check", got, last, e)
+	}
+	if got, e := cold.DDNSReadOnlyStatus(p, "cloud-home"); e == nil {
+		t.Fatal("old authority read the cold status", got)
+	}
+	if reads, writes := owned.counts(); reads != 1 || writes != 0 {
+		t.Fatal("cold status called provider", reads, writes)
 	}
 }
 
