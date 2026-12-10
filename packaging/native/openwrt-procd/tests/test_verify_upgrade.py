@@ -1,8 +1,11 @@
+from contextlib import contextmanager
 import gzip
 import hashlib
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from test_stage import executable, stage
 
@@ -54,6 +57,47 @@ class UpgradeVerification(unittest.TestCase):
         self.init.write_bytes(b"# modified local init")
         with self.assertRaisesRegex(ValueError, "init script"):
             self.verify()
+
+
+    def test_reader_bounds_allocation_by_regular_file_size(self):
+        original_open = os.fdopen
+        expected = self.installed.read_bytes()
+
+        @contextmanager
+        def wrap(fd, mode):
+            with original_open(fd, mode) as stream:
+                instrumented = mock.Mock(wraps=stream)
+                yield instrumented
+                instrumented.read.assert_called_once_with(len(expected) + 1)
+
+        with mock.patch.object(stage.os, "fdopen", side_effect=wrap):
+            self.assertEqual(stage.read_input(self.installed, stage.MAX_BINARY), expected)
+
+    def test_reader_rejects_same_size_rewrite_with_restored_mtime(self):
+        original_open = os.fdopen
+
+        @contextmanager
+        def wrap(fd, mode):
+            with original_open(fd, mode) as stream:
+                instrumented = mock.Mock(wraps=stream)
+
+                def read_and_rewrite(size):
+                    content = stream.read(size)
+                    before = os.fstat(fd)
+                    self.installed.write_bytes(b"x" * before.st_size)
+                    os.utime(self.installed, ns=(before.st_atime_ns, before.st_mtime_ns))
+                    after = os.fstat(fd)
+                    self.assertEqual((after.st_size, after.st_mtime_ns),
+                                     (before.st_size, before.st_mtime_ns))
+                    self.assertNotEqual(after.st_ctime_ns, before.st_ctime_ns)
+                    return content
+
+                instrumented.read.side_effect = read_and_rewrite
+                yield instrumented
+
+        with mock.patch.object(stage.os, "fdopen", side_effect=wrap):
+            with self.assertRaisesRegex(ValueError, "input changed during read"):
+                stage.read_input(self.installed, stage.MAX_BINARY)
 
     def test_rejects_symlink_even_if_bytes_match(self):
         original = self.init.with_suffix(".original")

@@ -2443,15 +2443,64 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				js(`document.querySelector("#provider-baidu [data-schedule-direction=pair] [data-schedule-choose]").click()`)
 				click(folder)
 				before := calls.Load()
-				click("保存这对目录（不启动）")
-				wait("preset appears without activating workers", func() bool {
-					return js(`document.querySelector("[data-baidu-preset-paused]")?.textContent.includes("百度定时双向样本 ↔ /approved")`) == true
-				})
-				if calls.Load() != before+1 {
-					t.Fatal("save must only request account identity", calls.Load()-before)
+				expectedCallsBeforeStart := before + 1
+				lostSave := os.Getenv("HAPPY_TEST_BAIDU_FIRST_SAVE_LOST") == "1"
+				browseWhileSaving := os.Getenv("HAPPY_TEST_BAIDU_FIRST_SAVE_BROWSE") == "1"
+				if lostSave {
+					wait("first unsaved Start is rendered before arming response loss", func() bool {
+						return js(`!!document.querySelector(`+strconv.Quote(zone+" [data-schedule-start]")+`)`) == true
+					})
+					if js(`(()=>{const q=document.querySelector(`+strconv.Quote(zone+" [data-schedule-start]")+`);if(!q)return false;const raw=window.fetch.bind(window), prefix="/api/cloud-storage/baidu/";
+					const f=window.firstSaveFault={old:q, starts:0, allow:false};
+					window.fetch=(input,init)=>{const path=new URL(typeof input==="string"?input:input.href||input.url,location.href).pathname;
+					if(path===prefix+"pair-preset/save"&&init?.method==="POST")return raw(input,init).then(r=>{f.saved=r.ok;return new Promise((resolve,reject)=>{f.lose=()=>reject(new Error("owned fixture dropped the successful save response"))})});
+					if(path===prefix+"pair-schedule/start"&&init?.method==="POST"){f.starts++;f.body=JSON.parse(init.body);if(!f.allow)return Promise.reject(new Error("fixture refused a premature Start before provider"));window.fetch=raw;}
+					if(path===prefix+"list")return raw(input,init).then(r=>{f.browsed=r.ok;return r});
+					return raw(input,init)};return true;})()`) != true {
+						t.Fatal("missing first unsaved Start")
+					}
 				}
+				click("保存这对目录（不启动）")
+				if lostSave {
+					wait("live Save committed while its browser response is held", func() bool {
+						return js(`window.firstSaveFault?.saved===true&&typeof window.firstSaveFault.lose==="function"`) == true
+					})
+					if js(`(()=>{const f=window.firstSaveFault;f.old.click();return !f.old.isConnected&&f.starts===0})()`) != true || calls.Load() != before+1 || baiduFillWrites.Load() != 0 {
+						t.Fatal("pending Save retained or dispatched pre-save Start")
+					}
+					if browseWhileSaving {
+						click("浏览目录")
+						wait("owned explicit browse completed while the Save response was held", func() bool {
+							return js(`window.firstSaveFault?.browsed===true&&document.querySelector('#provider-baidu [data-action="baidu-browse"]')?.disabled===false`) == true
+						})
+						expectedCallsBeforeStart = calls.Load()
+						if expectedCallsBeforeStart <= before+1 || baiduFillWrites.Load() != 0 {
+							t.Fatal("fixture did not perform only the expected additional browse")
+						}
+					}
+					js(`window.firstSaveFault.lose()`)
+				}
+				wait("saved pair replaces the pre-save start review without activating workers", func() bool {
+					return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`);return p?.querySelector("[data-baidu-preset-paused]")?.textContent.includes("百度定时双向样本 ↔ /approved")&&p.querySelector("[data-schedule-receipt]")?.dataset.state==="idle"&&!p.querySelector("[data-schedule-start]")})()`) == true
+				})
+				if calls.Load() != expectedCallsBeforeStart {
+					t.Fatal("save must only request account identity apart from the explicit optional browse", calls.Load()-before)
+				}
+				click("使用已保存配对")
+				if lostSave {
+					if js(`(async()=>{const f=window.firstSaveFault;const {session}=await(await fetch("/api/account/me")).json();const r=await fetch("/api/cloud-storage/baidu/pair-preset",{headers:{"X-Happy-Session":session.stamp}});f.id=(await r.json()).preset?.id;return r.ok&&!!f.id&&f.starts===0&&(f.allow=true)})()`) != true || calls.Load() != expectedCallsBeforeStart {
+						t.Fatal("lost Save was not recovered locally without provider work")
+					}
+				}
+				click("启动定时双向补齐")
+				if lostSave {
+					wait("explicit first Start includes exactly the persisted pair from the lost Save", func() bool {
+						return js(`(()=>{const f=window.firstSaveFault;return f.starts===1&&f.body?.presetId===f.id})()`) == true
+					})
+				}
+			} else {
+				start(folder)
 			}
-			start(folder)
 			check("complete", 1, 0, 2)
 
 			if baiduPreset {

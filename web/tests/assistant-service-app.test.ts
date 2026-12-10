@@ -424,7 +424,25 @@ test("RuiShou opens only the uniquely matched current change receipt on explicit
   x.current.jobs = [good];
   await x.root().refresh();
   await flush();
-  await click(x.h.id("assistant-service-audit"));
+  const current = x.h.id("assistant-service-audit");
+  current.focus();
+  const writes = x.calls.filter((c) =>
+    ["preview", "execute", "cancel"].includes(c.path),
+  );
+  await click(current);
+  assert.equal(
+    x.root().assistantOpen.value,
+    true,
+    "inspection did not close the assistant or retire approvals",
+  );
+  assert.equal(x.root().tab.value, "history");
+  assert.equal(x.root().jobHistoryCriteria.idPrefix, good.id);
+  assert.equal(x.h.id("job-history-row-" + good.id).props.tabindex, "-1");
+  assert.equal(x.h.focused, "job-history-row-" + good.id);
+  assert.deepEqual(
+    x.calls.filter((c) => ["preview", "execute", "cancel"].includes(c.path)),
+    writes,
+  );
   assert.equal(x.root().tab.value, "history");
   assert.equal(x.root().historyView.value, "audit");
   assert.equal(x.root().jobHistoryCriteria.idPrefix, good.id);

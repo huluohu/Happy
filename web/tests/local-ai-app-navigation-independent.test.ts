@@ -190,3 +190,57 @@ test("independent event inspect respects existing child discard veto without cha
   assert.equal(x.root().tab.value, "history");
   assert.equal(x.root().jobHistoryCriteria.idPrefix, "1234");
 });
+
+test("explicit event audit only focuses one exact current row and respects newer focus", async (t) => {
+  const x = setup(t);
+  await flush();
+  x.root().prefs.locale = "en";
+  x.root().assistantOpen.value = true;
+  const job = {
+    id: "e".repeat(48),
+    planId: "c".repeat(48),
+    service: "alpha",
+    digest: "9".repeat(64),
+    actor: "masked",
+    version: 4,
+    status: "unknown",
+    at: "2026-11-18T08:00:00Z",
+  };
+  const button = () =>
+    x.h
+      .nodes()
+      .find(
+        (n) =>
+          n.type === "button" &&
+          typeof n.props["aria-label"] === "string" &&
+          n.props["aria-label"].endsWith(job.id.slice(0, 12)),
+      )!;
+  x.root().state.value.jobs = [job, { ...job, id: job.id + "0" }];
+  await flush();
+  const originalTab = x.root().tab.value;
+  await click(button());
+  assert.equal(
+    x.root().tab.value,
+    originalTab,
+    "an ambiguous history prefix is not an exact audit handoff",
+  );
+
+  x.root().state.value.jobs = [job];
+  await flush();
+  const launch = button();
+  launch.focus();
+  launch.props.onClick({ target: launch, preventDefault() {} });
+  x.h.id("assistant-panel").focus();
+  await flush();
+  assert.equal(x.root().tab.value, "history");
+  assert.equal(x.root().jobHistoryCriteria.idPrefix, job.id);
+  assert.equal(x.h.focused, "assistant-panel", "a newer focus must win");
+  await click(button());
+  assert.equal(x.h.focused, "job-history-row-" + job.id);
+  assert.equal(
+    x.calls.some(({ action }) =>
+      ["preview", "execute", "cancel"].includes(action),
+    ),
+    false,
+  );
+});

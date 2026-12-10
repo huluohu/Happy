@@ -2771,21 +2771,55 @@ const cloudAITransport: CloudRequest = (action, body, signal) => {
   }, current);
 };
 function inspectAssistantEvent(id: string) {
-  if (
+  if (!/^[a-f0-9]{48}$/.test(id)) return;
+  const ticket = workspace.ticket(),
+    identity = state.value.identityVersion,
+    jobs = state.value.jobs,
+    focused = document.activeElement;
+  const sameSnapshot = () =>
     localAILiveActive() &&
     authenticated.value &&
+    workspace.accepts(ticket) &&
+    identity === state.value.identityVersion &&
     stateReadStatus.value === "current" &&
-    state.value.jobs.some((j) => j.id === id) &&
-    navigate("history")
-  ) {
-    historyView.value = "audit";
-    Object.assign(jobHistoryCriteria, {
-      service: "",
-      status: "",
-      idPrefix: id,
-    });
-    jobHistoryPage.value = 1;
-  }
+    jobs === state.value.jobs;
+  if (!sameSnapshot()) return;
+  const matches = jobs.filter(
+    (job) => typeof job?.id === "string" && job.id.startsWith(id),
+  );
+  if (
+    matches.length !== 1 ||
+    matches[0].id !== id ||
+    !navigate("history") ||
+    !sameSnapshot()
+  )
+    return;
+
+  historyView.value = "audit";
+  Object.assign(jobHistoryCriteria, {
+    service: "",
+    status: "",
+    idPrefix: id,
+  });
+  jobHistoryPage.value = 1;
+  void nextTick(() => {
+    if (
+      !sameSnapshot() ||
+      tab.value !== "history" ||
+      historyView.value !== "audit" ||
+      jobHistoryCriteria.idPrefix !== id ||
+      jobHistory.value.total !== 1 ||
+      jobHistory.value.rows[0]?.id !== id ||
+      (document.activeElement !== focused &&
+        !(
+          focused &&
+          !focused.isConnected &&
+          document.activeElement === document.body
+        ))
+    )
+      return;
+    document.getElementById("job-history-row-" + id)?.focus();
+  });
 }
 watch(query, () => localAIConversation.value?.invalidateDraft(), {
   flush: "sync",
@@ -9543,7 +9577,16 @@ onUnmounted(() => {
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="job in jobHistory.rows" :key="job.id">
+                    <tr
+                      v-for="job in jobHistory.rows"
+                      :id="
+                        /^[a-f0-9]{48}$/.test(job.id)
+                          ? 'job-history-row-' + job.id
+                          : undefined
+                      "
+                      :key="job.id"
+                      tabindex="-1"
+                    >
                       <td>
                         <code>{{ job.id.slice(0, 12) }}</code>
                         <template v-if="job.mcpGrant"

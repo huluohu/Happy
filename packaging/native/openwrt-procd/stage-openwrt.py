@@ -32,8 +32,11 @@ def read_input(path, limit):
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
             raise ValueError("input is not a bounded regular file")
-        content = stream.read(limit + 1)
-        if len(content) != info.st_size:
+        # Bound allocation to actual file size while detecting an extra byte.
+        content = stream.read(info.st_size + 1)
+        after = os.fstat(stream.fileno())
+        if (len(content) != info.st_size or after.st_size != info.st_size
+                or after.st_mtime_ns != info.st_mtime_ns or after.st_ctime_ns != info.st_ctime_ns):
             raise ValueError("input changed during read")
         return content
 

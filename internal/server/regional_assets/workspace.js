@@ -312,6 +312,7 @@
         queueMicrotask(()=>showScheduledImport().catch(()=>{}));
       }
       async function chooseScheduleFolder(id,pick,prior=null,edit=null) {
+        if(baiduPair&&scheduleMutation)return;
         if(!/^(root|d-[a-f0-9]{32})$/.test(id)||!scheduleConnected||scheduleSelection===null)throw Error();
         const generation=++schedulePick;
         const currentEdit=()=>generation===schedulePick&&pick.isConnected&&baiduEditing&&scheduleConnected&&
@@ -358,6 +359,33 @@
           if(supportsPreset&&!(baiduPair&&preset)&&(!ali||!!scheduleSelection))button(pick,t("baiduPresetSave"),async()=>{
             if(generation!==schedulePick||!scheduleConnected||baiduPair&&preset)return;
             const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
+            if(baiduPair){
+              if(scheduleMutation)return;
+              const page=pageGeneration, remote=scheduleFolder;
+              const currentPicker=()=>pick.isConnected&&pick===schedulePanel.querySelector("[data-schedule-target]");
+              let acknowledged=false;
+              scheduleMutation=true;
+              schedulePick++;
+              pick.replaceChildren();
+              try{
+                await req(provider,"pair-preset/save",{id:"",local});
+                acknowledged=true;
+              }catch{
+                // An unavailable response is not permission to repeat the save or start.
+              }finally{
+                scheduleMutation=false;
+                // Browsing may advance the page generation without replacing this picker.
+                if(currentPicker()){
+                  await paintPreset().catch(()=>{});
+                  await showScheduledImport().catch(()=>{});
+                }
+              }
+              if(page===pageGeneration&&currentPicker()){
+                const saved=acknowledged||(preset?.local.id===id&&preset.remote===remote);
+                report(t(saved?"baiduPresetSaved":"fail"));
+              }
+              return;
+            }
             await req(provider,"pair-preset/save",{id:preset?.id||"",local,...(ali?{remoteFolder:scheduleSelection}:{})});
             report(t("baiduPresetSaved"));
             if(requireSavedResume) {schedulePick++;pick.replaceChildren();}
@@ -372,7 +400,7 @@
           denial.setAttribute("role","status");
         }
         button(pick,t(pair?"baiduPairScheduleStart":outbound?"baiduUploadScheduleStart":"baiduScheduleStart"),async()=>{
-          if(generation!==schedulePick||!scheduleConnected||(denial&&!current()))return;
+          if(generation!==schedulePick||!scheduleConnected||(baiduPair&&scheduleMutation)||(denial&&!current()))return;
           if(denial)denial.textContent="";
           if(baiduOutbound){
             clearBaiduScheduleCheck();
