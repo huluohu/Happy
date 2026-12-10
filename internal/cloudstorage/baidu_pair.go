@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -174,6 +175,101 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 		}
 		if old.proof != digest || !c.clock().Before(old.expires) {
 			return BaiduPairView{}, ErrScope
+		}
+	}
+	if scheduled {
+		// The planner normally keeps a same-name remote row without reading
+		// it. An exact prior reservation is different: names alone cannot
+		// settle a possibly committed upload or release other pair work.
+		hits := make(map[string][]Entry)
+		for _, row := range roster.Entries {
+			key := baiduCompareKey(row.Name)
+			hits[key] = append(hits[key], row)
+		}
+		localNames := make(map[string]int)
+		for _, f := range items {
+			localNames[baiduCompareKey(f.name)]++
+		}
+		fence := c.baiduUpload.fence
+		app := c.baiduUpload.app
+		checked := false
+		for _, f := range items {
+			key := baiduCompareKey(f.name)
+			matching := hits[key]
+			if len(matching) == 0 || f.protected || !validBaiduUpload(f.name, f.sum, f.size) ||
+				!fence.priorExactBaidu(app, remote, f.name, f.sum, f.size) {
+				continue
+			}
+			if err := check(call); err != nil {
+				return out, err
+			}
+			proof := BaiduFileDigest{Name: f.name, SHA256: f.sum, Size: f.size}
+			unsettled := func() (BaiduPairView, error) {
+				out.Stopped = true
+				out.CheckUpload = proof
+				out.Steps = append(out.Steps, baiduPairStep{f.name, "upload", "unknown"})
+				for _, pending := range p.upload {
+					out.Steps = append(out.Steps, baiduPairStep{pending.name, "upload", "not-started"})
+				}
+				for _, pending := range p.imports {
+					out.Steps = append(out.Steps, baiduPairStep{pending.Name, "import", "not-started"})
+				}
+				return out, ErrBaiduScheduledWrite
+			}
+			if localNames[key] != 1 {
+				return unsettled()
+			}
+			checked = true
+			data, readErr := in.Read(call, BaiduPairLocal{Name: f.name, SHA256: f.sum, Bytes: f.size})
+			sum := sha256.Sum256(data)
+			exactLocal := readErr == nil && len(data) == f.size && hex.EncodeToString(sum[:]) == f.sum
+			clear(data)
+			if readErr != nil {
+				return out, readErr
+			}
+			if !exactLocal {
+				return out, ErrIncomplete
+			}
+			if err := s.verifyWriteAccount(call); err != nil {
+				return out, err
+			}
+			if err := check(call); err != nil {
+				return out, err
+			}
+			verdict, err := baiduVerifyOne(call, cat, matching, proof)
+			if err != nil {
+				return out, err
+			}
+			if err := check(call); err != nil {
+				return out, err
+			}
+			if !fence.priorExactBaidu(app, remote, f.name, f.sum, f.size) {
+				return out, ErrScope
+			}
+			if verdict != "equal" {
+				return unsettled()
+			}
+		}
+		if checked {
+			if err := s.verifyWriteAccount(call); err != nil {
+				return out, err
+			}
+			if err := check(call); err != nil {
+				return out, err
+			}
+			latest, err := stableBaiduRoster(call, cat)
+			if err != nil {
+				return out, err
+			}
+			if !slices.Equal(roster.Entries, latest.Entries) {
+				return out, ErrBaiduRosterChanged
+			}
+			if err := s.verifyWriteAccount(call); err != nil {
+				return out, err
+			}
+			if err := check(call); err != nil {
+				return out, err
+			}
 		}
 	}
 	upload := func(ctx context.Context, f baiduPairLocal) (string, error) {
