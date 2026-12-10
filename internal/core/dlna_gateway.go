@@ -166,7 +166,7 @@ func (g *Gateway) PreviewDLNA(ctx context.Context, p Principal, draft DLNADraft)
 		g.mu.Unlock()
 		return DLNAReview{}, e
 	}
-	if !namePattern.MatchString(draft.Name) || draft.Version != g.dlnaVersionLocked() || !validDLNASelections(draft.Selections) {
+	if !namePattern.MatchString(draft.Name) || draft.Version != g.dlnaVersionLocked() || !validDLNASelections(draft.Selections) || !validDLNAFolderScope(draft.FolderScope, draft.Selections) {
 		g.mu.Unlock()
 		return DLNAReview{}, fail("dlna_invalid")
 	}
@@ -185,6 +185,8 @@ func (g *Gateway) PreviewDLNA(ctx context.Context, p Principal, draft DLNADraft)
 	bound := Plan{Actor: p.Actor, Session: p.Session, authority: p.authority, IdentityEpoch: p.IdentityEpoch, AuthVersion: p.AuthVersion, IdentityVersion: g.state.Identity.Version()}
 	version := g.state.Version
 	id := NewID()
+	draft.FolderScope = copyDLNAFolderScope(draft.FolderScope)
+	draft.Selections = append([]DLNASelection(nil), draft.Selections...)
 	g.dlna.preparing++
 	g.dlna.workers.Add(1)
 	g.mu.Unlock()
@@ -197,7 +199,7 @@ func (g *Gateway) PreviewDLNA(ctx context.Context, p Principal, draft DLNADraft)
 	config.ApprovedShareID = "dlna-" + id
 	config.ApprovedDigest = ""
 	config.ApprovedNetworkDigest = ""
-	prepared, e := g.prepareDLNAOwned(prepare, p, draft.Selections, config.ApprovedShareID)
+	prepared, e := g.prepareDLNAOwned(prepare, p, draft.Selections, draft.FolderScope, config.ApprovedShareID)
 	if e != nil {
 		return DLNAReview{}, e
 	}
@@ -211,6 +213,12 @@ func (g *Gateway) PreviewDLNA(ctx context.Context, p Principal, draft DLNADraft)
 	snapshot, e := provider.Snapshot(prepare)
 	if e != nil {
 		return DLNAReview{}, e
+	}
+	if draft.FolderScope != nil {
+		snapshot.Resources, e = dlnaOrderExactMemberResources(draft.Selections, snapshot.Resources)
+		if e != nil {
+			return DLNAReview{}, e
+		}
 	}
 	config.ApprovedDigest, e = dlnaservice.Digest(snapshot)
 	if e != nil {
@@ -229,7 +237,7 @@ func (g *Gateway) PreviewDLNA(ctx context.Context, p Principal, draft DLNADraft)
 			return DLNAReview{}, e
 		}
 	}
-	record := DLNARecord{Name: draft.Name, Selections: append([]DLNASelection(nil), draft.Selections...), Resources: snapshot.Resources, Config: config}
+	record := DLNARecord{Name: draft.Name, Selections: append([]DLNASelection(nil), draft.Selections...), Resources: snapshot.Resources, Config: config, FolderScope: draft.FolderScope}
 	record.Digest = dlnaRecordDigest(record)
 	if prepare.Err() != nil {
 		return DLNAReview{}, prepare.Err()
@@ -245,7 +253,7 @@ func (g *Gateway) PreviewDLNA(ctx context.Context, p Principal, draft DLNADraft)
 	if e = g.dlnaManagementLocked(config); e != nil {
 		return DLNAReview{}, e
 	}
-	review := DLNAReview{ID: id, Name: draft.Name, Operation: dlnaStartOperation, Version: draft.Version, ConfigVersion: version, Expires: g.now().UTC().Add(2 * time.Minute), Selections: record.Selections, Resources: record.Resources, Config: config}
+	review := DLNAReview{ID: id, Name: draft.Name, Operation: dlnaStartOperation, Version: draft.Version, ConfigVersion: version, Expires: g.now().UTC().Add(2 * time.Minute), Selections: record.Selections, Resources: record.Resources, Config: config, FolderScope: record.FolderScope}
 	review.Digest = dlnaReviewDigest(review, record.Digest)
 	g.dlna.plans[id] = &dlnaPlan{review: review, record: record, identity: bound, provider: provider, mount: prepared.mount}
 	keep = true
@@ -265,7 +273,7 @@ func (g *Gateway) PreviewDLNAStop(p Principal, name string, version uint64) (DLN
 		return DLNAReview{}, fail("dlna_busy")
 	}
 	bound := Plan{Actor: p.Actor, Session: p.Session, authority: p.authority, IdentityEpoch: p.IdentityEpoch, AuthVersion: p.AuthVersion, IdentityVersion: g.state.Identity.Version()}
-	review := DLNAReview{ID: NewID(), Name: name, Operation: dlnaStopOperation, Version: version, ConfigVersion: g.state.Version, Expires: g.now().UTC().Add(2 * time.Minute), Selections: record.Selections, Resources: record.Resources, Config: record.Config}
+	review := DLNAReview{ID: NewID(), Name: name, Operation: dlnaStopOperation, Version: version, ConfigVersion: g.state.Version, Expires: g.now().UTC().Add(2 * time.Minute), Selections: record.Selections, Resources: record.Resources, Config: record.Config, FolderScope: record.FolderScope}
 	review.Digest = dlnaReviewDigest(review, record.Digest)
 	g.dlna.plans[review.ID] = &dlnaPlan{review: review, record: record, identity: bound}
 	return copyDLNAReview(review), nil
@@ -308,7 +316,7 @@ func (g *Gateway) DLNAStatus(p Principal) (DLNAStatus, error) {
 	out := DLNAStatus{Version: g.dlnaVersionLocked(), Services: []DLNAServiceState{}}
 	if g.state.DLNA != nil {
 		for _, record := range g.state.DLNA.Services {
-			state := DLNAServiceState{Selections: append([]DLNASelection(nil), record.Selections...), Config: copyDLNARecord(record).Config, Name: record.Name, Revision: record.Revision, Enabled: record.Enabled, Digest: record.Digest, Runtime: "stopped"}
+			state := DLNAServiceState{Selections: append([]DLNASelection(nil), record.Selections...), Config: copyDLNARecord(record).Config, Name: record.Name, Revision: record.Revision, Enabled: record.Enabled, Digest: record.Digest, Runtime: "stopped", FolderScope: copyDLNAFolderScope(record.FolderScope)}
 			if record.Enabled {
 				state.Runtime = "restart_locked"
 			}
@@ -394,10 +402,13 @@ func (g *Gateway) ExecuteDLNA(p Principal, id, digest, key string) (Job, error) 
 		if !ok {
 			return fileError("files_forbidden")
 		}
-		_, err := dlnaExactFolder(media, a, plan.record.Selections)
+		items, err := dlnaReadFolderSelection(media, a, plan.record.Selections, plan.record.FolderScope)
 		changed := errors.Is(err, errDLNAFolderChanged)
 		if err != nil && !changed {
 			return err
+		}
+		if plan.record.FolderScope != nil && !dlnaExactMemberResources(items, plan.record.Resources) {
+			changed = true
 		}
 		if !changed {
 			spool, err := openDLNAMountedSpool(folder)
@@ -409,7 +420,7 @@ func (g *Gateway) ExecuteDLNA(p Principal, id, digest, key string) (Job, error) 
 				defer spool.close()
 				current = spool.identity()
 			}
-			changed = current != plan.mount
+			changed = current != plan.mount || (plan.record.FolderScope != nil && (spool == nil || spool.sharesAppDevice()))
 		}
 		if err = folder.Check(); err != nil {
 			return err

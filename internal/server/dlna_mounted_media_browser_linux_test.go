@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,6 +30,15 @@ import (
 )
 
 func TestDLNAMountedLargerMediaRealBrowserAndSeek(t *testing.T) {
+	mountedLargerMediaRealBrowserAndSeek(t, false)
+}
+
+func TestDLNAExactMembersRealBrowserAndSeek(t *testing.T) {
+	mountedLargerMediaRealBrowserAndSeek(t, true)
+}
+
+func mountedLargerMediaRealBrowserAndSeek(t *testing.T, exactMembers bool) {
+	t.Helper()
 	if os.Getenv("HAPPY_MOUNTED_MEDIA_WITNESS") != "1" {
 		t.Skip("requires exact native Happy, Chromium and owned Linux user/mount namespace")
 	}
@@ -118,7 +129,7 @@ func TestDLNAMountedLargerMediaRealBrowserAndSeek(t *testing.T) {
 		})
 	}
 	f, restart := nativeDLNAPlayerFixtureWithProfile(t, happy, true, data, mediaMount, true, beforeRestart...)
-	mkdir, _ := dlnaStockFolderOperations(t, f)
+	mkdir, put := dlnaStockFolderOperations(t, f)
 	const title, name = "Owned mounted media", "larger-than-normal.wav"
 	folder := mkdir("root", title)
 	payload := append(dlnaCapacityWAV(), []byte{2, 3, 4, 5}...)
@@ -153,11 +164,11 @@ func TestDLNAMountedLargerMediaRealBrowserAndSeek(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runBrowser := func(readOnly bool) []byte {
+	runBrowser := func(readOnly bool, share any) []byte {
 		t.Helper()
 		settings, err := json.Marshal(map[string]any{"origin": f.origin(), "password": "synthetic enrolled server fixture",
 			"pin": base64.StdEncoding.EncodeToString(spki[:]), "folder": title, "name": name, "source": selected,
-			"sha256": hex.EncodeToString(digest[:]), "driver": driver, "browser": chromium, "readOnly": readOnly})
+			"sha256": hex.EncodeToString(digest[:]), "driver": driver, "browser": chromium, "readOnly": readOnly, "share": share})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +183,7 @@ func TestDLNAMountedLargerMediaRealBrowserAndSeek(t *testing.T) {
 		return out
 	}
 	var item fb.Item
-	if err := json.Unmarshal(runBrowser(false), &item); err != nil || item.Name != name || item.Bytes != int64(len(payload)) || item.SHA256 != hex.EncodeToString(digest[:]) {
+	if err := json.Unmarshal(runBrowser(false, nil), &item); err != nil || item.Name != name || item.Bytes != int64(len(payload)) || item.SHA256 != hex.EncodeToString(digest[:]) {
 		t.Fatalf("browser item mismatch: %+v %v", item, err)
 	}
 	if entries, e := os.ReadDir(filepath.Join(source, "private-files-v1")); e != nil || len(entries) != 2 {
@@ -185,12 +196,22 @@ func TestDLNAMountedLargerMediaRealBrowserAndSeek(t *testing.T) {
 	var retained struct {
 		Retained bool `json:"retained"`
 	}
-	if err := json.Unmarshal(runBrowser(true), &retained); err != nil || !retained.Retained {
+	if err := json.Unmarshal(runBrowser(true, nil), &retained); err != nil || !retained.Retained {
 		t.Fatalf("browser did not reopen exact item: %v", err)
+	}
+	var others []fb.Item
+	if exactMembers {
+		for i := range 16 {
+			// Genuine short PCM WAV, independent of the selected longer payload.
+			short := append([]byte(nil), payload[:1024]...)
+			binary.LittleEndian.PutUint32(short[4:], uint32(len(short)-8))
+			binary.LittleEndian.PutUint32(short[40:], uint32(len(short)-44))
+			others = append(others, put(folder, fmt.Sprintf("unselected-%02d.wav", i), short))
+		}
 	}
 	result := f.json(t, "/api/dlna/folder", map[string]string{"id": folder})
 	var view core.DLNAFolderView
-	if result.status != 200 || json.Unmarshal(result.body, &view) != nil || view.MountedMedia != "mounted-media-v1" || len(view.Items) != 1 || view.Items[0] != item {
+	if result.status != 200 || json.Unmarshal(result.body, &view) != nil || view.MountedMedia != "mounted-media-v1" || len(view.Items) != 1+len(others) || !slices.Contains(view.Items, item) || view.OverLimit != exactMembers {
 		t.Fatal("native DLNA catalog didn't retain exact larger item", result.status, string(result.body))
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -201,6 +222,43 @@ func TestDLNAMountedLargerMediaRealBrowserAndSeek(t *testing.T) {
 	_ = listener.Close()
 	draft := core.DLNADraft{Name: "reviewed-larger-media", Selections: []core.DLNASelection{{FolderID: folder, FileID: item.ID, Revision: item.Revision, SHA256: item.SHA256, Title: item.Name, MIME: "audio/wav"}},
 		Config: dlnaservice.Config{DeviceID: "23456789-1234-1234-1234-123456789abc", FriendlyName: "Owned larger media witness", HTTPListen: address}}
+	if exactMembers {
+		scope := core.DLNAFolderScope{Mode: core.DLNAExactMembersMode, FolderID: folder, FolderRevision: view.Current.Revision}
+		witness := func(operation string) {
+			t.Helper()
+			out := runBrowser(true, map[string]any{"operation": operation, "scope": scope,
+				"listen": address, "shareName": draft.Name, "item": item, "siblingId": others[0].ID})
+			var result struct {
+				Operation string `json:"operation"`
+			}
+			if err := json.Unmarshal(out, &result); err != nil || result.Operation != operation {
+				t.Fatal("native browser review/confirm witness missing", err)
+			}
+		}
+		witness("dlna.start")
+		dlnaHTTPStatus(t, f, draft.Name, "listening")
+		client := http.Client{Timeout: 2 * time.Second}
+		base := "http://" + address
+		checkDLNAFFmpegPlayback(t, dlnaCapacityCatalogURL(t, &client, base, item.ID, item.Bytes), payload)
+		for _, sibling := range others {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/media/"+sibling.ID, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Range", "bytes=0-43")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNotFound {
+				t.Fatalf("unselected sibling served by explicit share: HTTP %d", resp.StatusCode)
+			}
+		}
+		witness("dlna.stop")
+		dlnaHTTPStatus(t, f, draft.Name, "stopped")
+		return
+	}
 	run := func(path string, input any) core.DLNAReview {
 		t.Helper()
 		r := f.json(t, path, input)

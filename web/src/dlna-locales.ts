@@ -17,6 +17,9 @@ const en = {
   folderOverLimit:
     "Over 16 files or 128 MiB. Choose a smaller folder; nothing is silently dropped.",
   folderChoose: "Select this folder",
+  folderMembersHelp:
+    "Select individual files from this folder. Clear a selection before changing its folder or revision.",
+  folderMembersReview: "Only the selected files in this folder are included.",
   sourceHelp:
     "Choose up to 8 individual files or one enrolled folder. The File Browser limit is 16 MiB per file in either mode.",
   lanRisk:
@@ -174,6 +177,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderExcluded: "不支持的直属文件",
     folderOverLimit: "超过 16 项或 128 MiB。请选较小的文件夹，不会自动截取。",
     folderChoose: "选择此文件夹",
+    folderMembersHelp:
+      "可逐个选择此目录里的文件。要更换目录或版本，请先清除当前选择。",
+    folderMembersReview: "此次只共享此目录中勾选的文件。",
     sourceHelp:
       "可逐个选最多 8 个文件，或选一个已登记的自有文件夹。两种方式均受文件浏览器单文件 16 MiB 上限约束。",
     lanRisk:
@@ -319,6 +325,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderExcluded: "不支援的直屬檔案",
     folderOverLimit: "超過 16 項或 128 MiB。請選較小的資料夾，不會自動截取。",
     folderChoose: "選擇此資料夾",
+    folderMembersHelp:
+      "可逐個選擇此目錄裡的檔案。要更換目錄或版本，請先清除目前選擇。",
+    folderMembersReview: "此次只共享此目錄中勾選的檔案。",
     sourceHelp:
       "可逐一選擇最多 8 個檔案，或選擇一個已登記的自有資料夾。兩種方式均受檔案瀏覽器單檔 16 MiB 上限約束。",
     lanRisk:
@@ -462,6 +471,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderExcluded: "未支之直屬檔",
     folderOverLimit: "逾十六件或 128 MiB。當擇小目，不自裁。",
     folderChoose: "擇此目",
+    folderMembersHelp: "可逐一擇此目之件。欲易其目或版，先清所擇。",
+    folderMembersReview: "此回唯共所勾之件。",
     sourceHelp: "可逐擇八檔，或擇一已登之自有藏目。兩法每檔皆限 16 MiB。",
     lanRisk:
       "區網共享將已許之裝置名、UUID、描述 URL 告於所選 SSDP 群組，惟向所列 CIDR 供媒體。IP 非人證。入多播或生系統 IGMP 報告；TTL 2 可越一路由器。公網、廣播、任意回呼、DNS、重新導向皆禁。",
@@ -598,6 +609,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderOverLimit:
       "Plus de 16 fichiers ou 128 Mio. Choisissez un dossier plus petit ; aucun fichier n’est écarté silencieusement.",
     folderChoose: "Sélectionner ce dossier",
+    folderMembersHelp:
+      "Sélectionnez les fichiers un par un. Effacez la sélection avant de changer de dossier ou de révision.",
+    folderMembersReview:
+      "Seuls les fichiers sélectionnés dans ce dossier seront partagés.",
     sourceHelp:
       "Sélectionnez jusqu’à 8 fichiers individuellement ou un dossier enregistré. Le gestionnaire limite chaque fichier à 16 Mio dans les deux cas.",
     lanRisk:
@@ -757,6 +772,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderOverLimit:
       "Pli ol 16 dosieroj aŭ 128 MiB. Elektu pli malgrandan dosierujon; nenio estas kaŝe ellasita.",
     folderChoose: "Elekti ĉi tiun dosierujon",
+    folderMembersHelp:
+      "Elektu unuopajn dosierojn. Malplenigu la elekton antaŭ ol ŝanĝi dosierujon aŭ revizion.",
+    folderMembersReview:
+      "Nur la elektitaj dosieroj en ĉi tiu dosierujo estas kunhavigataj.",
     sourceHelp:
       "Elektu ĝis ok apartajn dosierojn aŭ unu registritan dosierujon. Ambaŭ reĝimoj havas limon de 16 MiB por ĉiu dosiero.",
     lanRisk:

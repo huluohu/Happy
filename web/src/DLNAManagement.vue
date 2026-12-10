@@ -32,6 +32,7 @@ import {
   decodeDLNAReview,
   decodeDLNAFolder,
   DLNA_FOLDER_MAX,
+  DLNA_FOLDER_MAX_BYTES,
   type DLNAFolderView,
   dlnaReceiptJob,
   dlnaContextSame,
@@ -124,13 +125,18 @@ const sourceCurrent = computed(() => {
   if (!id) return catalogCurrent.value;
   const observed = pickedFolder.value;
   // The selected folder is authoritative here even when the flat catalog is unavailable.
-  // Folder mode approves the entire directly eligible roster, not a subset.
-  // The draft remains frozen until the operator explicitly selects it again.
+  // Legacy folder mode continues to require the entire direct roster. An
+  // explicit mounted selection pins the same folder revision across reads.
+  const scope = draft.folderScope;
   return (
     !!observed &&
     observed.current.id === id &&
-    !observed.overLimit &&
-    observed.items.length === draft.selected.length &&
+    (scope
+      ? observed.mountedMedia === "mounted-media-v1" &&
+        scope.folderId === id &&
+        scope.folderRevision === observed.current.revision
+      : !observed.overLimit &&
+        observed.items.length === draft.selected.length) &&
     draft.selected.every(
       (s) =>
         s.folderId === id &&
@@ -740,6 +746,9 @@ async function prepare(stop?: DLNAService) {
     request = {
       name: saved.name,
       version: data.value.version,
+      ...(saved.folderScope
+        ? { folderScope: dlnaCopy(saved.folderScope) }
+        : {}),
       selections: dlnaCopy(saved.selections),
       config: dlnaCopy(saved.config),
     };
@@ -987,6 +996,7 @@ function chooseFolder() {
   )
     return;
   pickedFolder.value = dlnaCopy(view);
+  draft.folderScope = null;
   draft.selected = view.items.map((item) => ({
     ...draftSource(item),
     folderId: view.current.id,
@@ -994,9 +1004,56 @@ function chooseFolder() {
   if (view.items.length > Number(draft.maxItems))
     draft.maxItems = String(view.items.length);
 }
+function folderMemberUnavailable(view: DLNAFolderView, item: FileItem) {
+  if (
+    editingHeld.value ||
+    view !== folderView.value ||
+    view.mountedMedia !== "mounted-media-v1" ||
+    view.current.id === "root" ||
+    item.trashed ||
+    !view.items.includes(item)
+  )
+    return true;
+  if (!draft.selected.length) return item.bytes > DLNA_FOLDER_MAX_BYTES;
+  const scope = draft.folderScope;
+  if (
+    !scope ||
+    scope.folderId !== view.current.id ||
+    scope.folderRevision !== view.current.revision
+  )
+    return true;
+  const ids = new Set(draft.selected.map((s) => s.id));
+  if (ids.has(item.id)) return false;
+  return (
+    ids.size >= DLNA_FOLDER_MAX ||
+    view.items.reduce(
+      (n, row) => n + (ids.has(row.id) ? row.bytes : 0),
+      item.bytes,
+    ) > DLNA_FOLDER_MAX_BYTES
+  );
+}
+function chooseFolderMember(view: DLNAFolderView, item: FileItem) {
+  if (folderMemberUnavailable(view, item)) return;
+  if (draft.selected.some((s) => s.id === item.id)) {
+    removeSelection(item.id);
+    return;
+  }
+  if (!draft.folderScope) {
+    draft.folderScope = {
+      mode: "exact-members",
+      folderId: view.current.id,
+      folderRevision: view.current.revision,
+    };
+  }
+  pickedFolder.value = dlnaCopy(view);
+  draft.selected.push({ ...draftSource(item), folderId: view.current.id });
+  if (draft.selected.length > Number(draft.maxItems))
+    draft.maxItems = String(draft.selected.length);
+}
 function clearFolderSelection() {
   if (editingHeld.value || !folderSelected.value) return;
   pickedFolder.value = null;
+  draft.folderScope = null;
   draft.selected = [];
 }
 type DraftSource = (typeof draft.selected)[number];
@@ -1104,6 +1161,10 @@ function clearMediaSearch() {
 function removeSelection(id: string) {
   if (editingHeld.value) return;
   draft.selected = draft.selected.filter((s) => s.id !== id);
+  if (!draft.selected.length && draft.folderScope) {
+    draft.folderScope = null;
+    pickedFolder.value = null;
+  }
 }
 function replace(source: DLNAService | "new") {
   if (held.value || plan.value) return;
@@ -1395,6 +1456,32 @@ onUnmounted(() => {
               >
                 {{ t("folderChoose") }}
               </button>
+              <template
+                v-if="
+                  folderView.mountedMedia === 'mounted-media-v1' &&
+                  folderView.items.length
+                "
+              >
+                <p>{{ t("folderMembersHelp") }}</p>
+                <ul>
+                  <li v-for="item in folderView.items" :key="item.id">
+                    <label>
+                      <input
+                        type="checkbox"
+                        :id="'dlna-folder-member-' + item.id"
+                        :checked="
+                          !!draft.folderScope &&
+                          draft.folderScope.folderId ===
+                            folderView.current.id &&
+                          draft.selected.some((s) => s.id === item.id)
+                        "
+                        :disabled="folderMemberUnavailable(folderView, item)"
+                        @click="chooseFolderMember(folderView, item)"
+                      /><bdi>{{ item.name }}</bdi> · {{ item.bytes }} B
+                    </label>
+                  </li>
+                </ul>
+              </template>
             </template>
           </template>
         </div>
@@ -1717,6 +1804,7 @@ onUnmounted(() => {
       ><template #diff
         ><div>
           <h3>{{ t("reviewTargets") }}</h3>
+          <p v-if="plan.folderScope">{{ t("folderMembersReview") }}</p>
           <p>
             {{
               plan.config.GroupByMediaType ? t("groupMedia") : t("flatMedia")

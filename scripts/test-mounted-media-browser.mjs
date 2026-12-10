@@ -54,6 +54,17 @@ try {
   );
   await page.locator("form:has(#login-username) button.primary").click();
   assert.equal((await login).status(), 200);
+  const browserVersion = browser.version();
+  if (fixture.share) {
+    await proveExactDLNAMembers(page, fixture.share, origin);
+  } else {
+    await proveMountedIntake(page, calls, intakeFailures, browserVersion);
+  }
+} finally {
+  await browser.close();
+}
+
+async function proveMountedIntake(page, calls, intakeFailures, browserVersion) {
   await page.locator(".navigation-mobile-trigger").click();
   const storage = page.locator('[aria-controls="nav-group-storage"]');
   if ((await storage.getAttribute("aria-expanded")) === "false")
@@ -119,7 +130,7 @@ try {
     );
     assert.equal(received, fixture.sha256);
     assert.deepEqual(calls, []);
-    console.log(JSON.stringify({ retained: true, browser: browser.version() }));
+    console.log(JSON.stringify({ retained: true, browser: browserVersion }));
   } else {
     const choose = async () => {
       await page.locator("#owned-media-file").setInputFiles(fixture.source);
@@ -190,8 +201,86 @@ try {
     assert.equal(item.bytes, 16777220);
     assert.equal(item.sha256, fixture.sha256);
     assert.deepEqual(calls, ["preview", "cancel", "preview", "write"]);
-    console.log(JSON.stringify({ ...item, browser: browser.version() }));
+    console.log(JSON.stringify({ ...item, browser: browserVersion }));
   }
-} finally {
-  await browser.close();
+}
+
+async function proveExactDLNAMembers(page, fixture, origin) {
+  const { operation, scope, listen, shareName, item, siblingId } = fixture;
+  const start = operation === "dlna.start";
+  assert.ok(start || operation === "dlna.stop");
+  assert.equal(scope.mode, "exact-members");
+  assert.match(scope.folderId, /^d-[a-f0-9]{32}$/);
+  assert.match(item.id, /^f-[a-f0-9]{32}$/);
+  assert.match(siblingId, /^f-[a-f0-9]{32}$/);
+  assert.notEqual(item.id, siblingId);
+  assert.match(listen, /^127\.0\.0\.1:\d{4,5}$/);
+  const requests = [];
+  const route = (r, name) => {
+    const url = new URL(r.url());
+    return url.origin === origin.origin &&
+      url.pathname === "/api/dlna/" + name;
+  };
+  page.on("request", (r) => {
+    if (r.method() === "POST" &&
+        ["preview", "stop-preview", "execute"].some((name) => route(r, name))) {
+      requests.push(new URL(r.url()).pathname);
+    }
+  });
+  const action = async (selector, name) => {
+    const control = page.locator(selector);
+    await control.click({trial: true});
+    const [response] = await Promise.all([
+      page.waitForResponse((r) => route(r, name) && r.request().method() === "POST"),
+      control.click(),
+    ]);
+    assert.equal(response.status(), 200, "owned native " + name);
+    return response;
+  };
+
+  await page.locator(".navigation-mobile-trigger").click();
+  const devices = page.locator('[aria-controls="nav-group-devices"]');
+  if ((await devices.getAttribute("aria-expanded")) === "false") await devices.click();
+  await page.locator(".navigation-destination").filter({ hasText: "M21" }).click();
+  if (start) {
+    await page.locator("#dlna-new").click();
+    await page.locator("#dlna-name").fill(shareName);
+    await page.locator("#dlna-friendlyName").fill("Owned mounted exact browser");
+    await page.locator("#dlna-generate-id").click();
+    await page.locator("#dlna-listen").fill(listen);
+    await page.locator("#dlna-folder-root").click();
+    await page.locator("#dlna-folder-open-" + scope.folderId).click();
+    const whole = page.locator("#dlna-folder-select");
+    await whole.waitFor({state: "visible"});
+    assert.equal(await whole.isDisabled(), true, "legacy whole folder remains over limit");
+    const selected = page.locator("#dlna-folder-member-" + item.id);
+    const unselected = page.locator("#dlna-folder-member-" + siblingId);
+    assert.equal(await selected.isChecked(), false);
+    assert.equal(await unselected.isChecked(), false);
+    await selected.click();
+    assert.equal(await selected.isChecked(), true);
+    assert.equal(await unselected.isChecked(), false);
+  }
+  assert.deepEqual(requests, [], "no side effect before the operator reviews");
+  const previewRoute = start ? "preview" : "stop-preview";
+  const response = await action(start ? "#dlna-prepare" : "#dlna-stop-" + shareName, previewRoute);
+  const shown = JSON.parse(await page.locator("#dlna-review pre").innerText());
+  assert.equal(shown.operation, operation);
+  assert.equal(shown.name, shareName);
+  assert.equal(shown.config.HTTPListen, listen);
+  assert.deepEqual(shown.folderScope, scope);
+  assert.deepEqual(shown.selections.map((s) => [s.folderId, s.fileId, s.revision, s.sha256, s.title]),
+    [[scope.folderId, item.id, item.revision, item.sha256, item.name]]);
+  if (start) {
+    assert.deepEqual(response.request().postDataJSON().folderScope, scope);
+    assert.deepEqual(shown.resources.map((r) => [r.ID, r.Size]), [[item.id, item.bytes]]);
+  }
+  assert.deepEqual(requests, ["/api/dlna/" + previewRoute]);
+  const executed = await action("#dlna-review .actions button.primary", "execute");
+  const accepted = executed.request().postDataJSON();
+  assert.equal(accepted.planId, shown.id);
+  assert.equal(accepted.digest, shown.digest);
+  assert.equal(accepted.confirm, true);
+  assert.deepEqual(requests, ["/api/dlna/" + previewRoute, "/api/dlna/execute"]);
+  console.log(JSON.stringify({operation}));
 }

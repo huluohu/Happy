@@ -17,6 +17,11 @@ export const DLNA_FOLDER_MAX = 16;
 export const DLNA_FOLDER_MAX_BYTES = 128 * 1024 * 1024;
 const folderID = (v: unknown): v is string =>
   typeof v === "string" && /^d-[0-9a-f]{32}$/.test(v);
+export interface DLNAFolderScope {
+  mode: "exact-members";
+  folderId: string;
+  folderRevision: number;
+}
 export interface DLNASelection {
   folderId?: string;
   fileId: string;
@@ -70,6 +75,7 @@ export interface DLNAConfig {
 export interface DLNARequest {
   name: string;
   version: number;
+  folderScope?: DLNAFolderScope;
   selections: DLNASelection[];
   config: DLNAConfig;
 }
@@ -81,6 +87,7 @@ export interface DLNAReview {
   configVersion: number;
   digest: string;
   expires: string;
+  folderScope?: DLNAFolderScope;
   selections: DLNASelection[];
   resources: DLNAResource[];
   config: DLNAConfig;
@@ -92,6 +99,7 @@ export interface DLNAService {
   runtime: string;
   address?: string;
   digest: string;
+  folderScope?: DLNAFolderScope;
   selections: DLNASelection[];
   config: DLNAConfig;
 }
@@ -163,6 +171,7 @@ export interface DLNAForm {
   maxItems: string;
   maxBytes: string;
   soapBytes: string;
+  folderScope: DLNAFolderScope | null;
   selected: {
     folderId?: string;
     id: string;
@@ -203,6 +212,7 @@ export function dlnaForm(source?: DLNAService): DLNAForm {
     maxItems: String(c?.Limits.MaxItems ?? 8),
     maxBytes: String(c?.Limits.MaxSnapshotBytes ?? 134217728),
     soapBytes: String(c?.Limits.MaxSOAPBytes ?? 65536),
+    folderScope: source?.folderScope ? dlnaCopy(source.folderScope) : null,
     selected:
       source?.selections.map((s) => ({
         ...(s.folderId ? { folderId: s.folderId } : {}),
@@ -523,6 +533,19 @@ function selections(v: unknown): v is DLNASelection[] {
     )
   );
 }
+function validFolderScope(
+  value: unknown,
+  members: readonly { folderId?: string }[],
+): value is DLNAFolderScope {
+  return (
+    exact(value, ["mode", "folderId", "folderRevision"]) &&
+    value.mode === "exact-members" &&
+    folderID(value.folderId) &&
+    integer(value.folderRevision, 1) &&
+    members.length > 0 &&
+    members.every((member) => member.folderId === value.folderId)
+  );
+}
 function resources(
   v: unknown,
   selected: DLNASelection[],
@@ -630,6 +653,7 @@ export function dlnaField(
         s.folderId !== d.selected[0]?.folderId ||
         (s.folderId !== undefined && !folderID(s.folderId)),
     ) ||
+    (d.folderScope !== null && !validFolderScope(d.folderScope, d.selected)) ||
     new Set(d.selected.map((s) => s.id)).size !== d.selected.length ||
     d.selected.some(
       (s) =>
@@ -653,6 +677,10 @@ export function dlnaField(
     !number(d.totalSeconds, 1, 86400) ||
     !number(d.idleSeconds, 1, 60) ||
     d.selected.length > Number(d.maxItems) ||
+    (d.folderScope !== null &&
+      items
+        .filter((i) => d.selected.some((s) => s.id === i.id))
+        .reduce((n, i) => n + i.bytes, 0) > DLNA_FOLDER_MAX_BYTES) ||
     items
       .filter((i) => d.selected.some((s) => s.id === i.id))
       .reduce((n, i) => n + i.bytes, 0) > Number(d.maxBytes)
@@ -682,6 +710,7 @@ export function dlnaPayload(
   return {
     name: d.name,
     version,
+    ...(d.folderScope ? { folderScope: dlnaCopy(d.folderScope) } : {}),
     selections: d.selected.map((s) => {
       const item = items.find(
         (i) =>
@@ -741,7 +770,7 @@ export function decodeDLNAState(v: unknown): DLNAState | null {
           "selections",
           "config",
         ],
-        ["address"],
+        ["address", "folderScope"],
       ) ||
       typeof r.name !== "string" ||
       !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(r.name) ||
@@ -761,6 +790,8 @@ export function decodeDLNAState(v: unknown): DLNAState | null {
         "failed",
       ].includes(r.runtime) ||
       !selections(r.selections) ||
+      (Object.hasOwn(r, "folderScope") &&
+        !validFolderScope(r.folderScope, r.selections)) ||
       !validConfig(r.config)
     )
       return null;
@@ -782,18 +813,22 @@ export function decodeDLNAReview(
   stop?: DLNAService,
 ): DLNAReview | null {
   if (
-    !exact(v, [
-      "id",
-      "name",
-      "operation",
-      "version",
-      "configVersion",
-      "digest",
-      "expires",
-      "selections",
-      "resources",
-      "config",
-    ]) ||
+    !exact(
+      v,
+      [
+        "id",
+        "name",
+        "operation",
+        "version",
+        "configVersion",
+        "digest",
+        "expires",
+        "selections",
+        "resources",
+        "config",
+      ],
+      ["folderScope"],
+    ) ||
     !hex(v.id, 48) ||
     !hex(v.digest, 64) ||
     v.name !== request.name ||
@@ -804,6 +839,9 @@ export function decodeDLNAReview(
     Date.parse(String(v.expires)) <= Date.now() ||
     Date.parse(String(v.expires)) > Date.now() + 180000 ||
     !selections(v.selections) ||
+    (Object.hasOwn(v, "folderScope") &&
+      !validFolderScope(v.folderScope, v.selections)) ||
+    !same(v.folderScope, stop ? stop.folderScope : request.folderScope) ||
     !validConfig(v.config) ||
     !resources(v.resources, v.selections, stop ? undefined : items)
   )

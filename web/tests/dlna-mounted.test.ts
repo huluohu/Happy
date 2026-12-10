@@ -81,6 +81,9 @@ function setup(options: any = {}) {
           digest: "f".repeat(64),
           expires: new Date(Date.now() + 60000).toISOString(),
           selections: body.selections,
+          ...(body.folderScope && !options.dropScopeFromPreview?.()
+            ? { folderScope: body.folderScope }
+            : {}),
           resources: body.selections.map((selection: any) => {
             const file = (
               options.previewItems ??
@@ -133,6 +136,9 @@ function setup(options: any = {}) {
                 review.operation === "dlna.start" ? "listening" : "stopped",
               digest: "4".repeat(64),
               selections: review.selections,
+              ...(review.folderScope
+                ? { folderScope: review.folderScope }
+                : {}),
               config: review.config,
               ...(review.operation === "dlna.start"
                 ? { address: "http://" + review.config.HTTPListen }
@@ -345,6 +351,136 @@ test("mounted DLNA guides manual recovery only after a same-scope root read disc
       release();
       x.view.app.unmount();
     }
+  }
+});
+
+test("an over-budget mounted directory can review explicit exact members without weakening whole-folder admission", async () => {
+  const parentId = "d-" + "4".repeat(32);
+  const childId = "d-" + "5".repeat(32);
+  const parent = {
+    id: parentId,
+    parent: "root",
+    name: "Owned records",
+    revision: 7,
+  };
+  const child = {
+    id: childId,
+    parent: parentId,
+    name: "Reviewed album",
+    revision: 5,
+  };
+  const large = Array.from({ length: 5 }, (_, i) => ({
+    ...source,
+    id: "f-" + String(i + 1).repeat(32),
+    bytes: 28 * 1024 * 1024,
+    name: "track-" + i + ".wav",
+  }));
+  const nested = { ...source, bytes: 16 * 1024 * 1024 + 4 };
+  let dropScope = false;
+  const x = setup({
+    filesUnavailable: () => true,
+    dropScopeFromPreview: () => dropScope,
+    previewItems: [nested, ...large],
+    folder: (target: string) => {
+      const common = { version: 7, generation: 7, excluded: 0 };
+      if (target === "root")
+        return {
+          ...common,
+          current: { id: "root", parent: "", name: "root", revision: 2 },
+          children: [parent],
+          items: [],
+          overLimit: false,
+        };
+      assert.ok(target === parentId || target === childId);
+      return {
+        ...common,
+        mountedMedia: "mounted-media-v1",
+        current: target === parentId ? parent : child,
+        children: target === parentId ? [child] : [],
+        items: target === parentId ? large : [nested],
+        overLimit: target === parentId,
+      };
+    },
+  });
+  const submitted = () =>
+    x.calls.filter((c) => c.path === "dlna/preview").map((c) => c.body);
+  const submit = async () => {
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+  };
+  try {
+    await flush();
+    await set(x.host.id("dlna-name"), "media");
+    await click(x.host.id("dlna-folder-root"));
+    await flush();
+    await click(x.host.id("dlna-folder-open-" + parentId));
+    await flush();
+    assert.equal(x.host.id("dlna-folder-select").props.disabled, true);
+    await click(x.host.id("dlna-folder-select"));
+    await submit();
+    assert.deepEqual(
+      submitted(),
+      [],
+      "over-budget parent did not dispatch a truncated roster",
+    );
+
+    const member = x.host.id("dlna-folder-member-" + large[0].id);
+    await click(member);
+    assert.deepEqual(submitted(), [], "member selection does not approve");
+    dropScope = true;
+    await submit();
+    assert.equal(submitted().length, 1);
+    assert.equal(
+      x.host.nodes().some((n) => n.props?.id === "dlna-review"),
+      false,
+    );
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 0);
+    dropScope = false;
+    await submit();
+    assert.equal(submitted().length, 2);
+    const chosen = submitted()[1];
+    assert.deepEqual(chosen.folderScope, {
+      mode: "exact-members",
+      folderId: parentId,
+      folderRevision: parent.revision,
+    });
+    assert.deepEqual(chosen.selections, [
+      {
+        folderId: parentId,
+        fileId: large[0].id,
+        revision: large[0].revision,
+        sha256: large[0].sha256,
+        title: large[0].name,
+        mime: "audio/wav",
+      },
+    ]);
+    assert.ok(x.host.id("dlna-review"));
+    const cancel = x.host
+      .nodes()
+      .find((n) => n.type === "button" && n.text === messages.en.cancel);
+    assert.ok(cancel);
+    await click(cancel);
+    await click(x.host.id("dlna-folder-open-" + childId));
+    await flush();
+    assert.equal(x.host.id("dlna-folder-select").props.disabled, false);
+    await click(x.host.id("dlna-folder-select"));
+    await flush();
+    await submit();
+    assert.equal(submitted().length, 3);
+    assert.equal(submitted()[2].folderScope, undefined);
+    assert.deepEqual(
+      submitted()[2].selections.map(
+        (row: { fileId: string; folderId: string }) => [
+          row.fileId,
+          row.folderId,
+        ],
+      ),
+      [[nested.id, childId]],
+    );
+    assert.ok(x.host.id("dlna-review"));
+    assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 0);
+  } finally {
+    x.view.app.unmount();
   }
 });
 

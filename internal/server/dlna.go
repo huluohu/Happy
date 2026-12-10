@@ -197,7 +197,7 @@ func (s *Server) serveDLNA(w http.ResponseWriter, r *http.Request) {
 			dlnaProblem(w, 400, "invalid_input")
 			return
 		}
-		if len(draft.Selections) > 0 && draft.Selections[0].FolderID != "" && (!s.requireTLS || r.TLS == nil) {
+		if (draft.FolderScope != nil || (len(draft.Selections) > 0 && draft.Selections[0].FolderID != "")) && (!s.requireTLS || r.TLS == nil) {
 			dlnaProblem(w, 403, "tls_required")
 			return
 		}

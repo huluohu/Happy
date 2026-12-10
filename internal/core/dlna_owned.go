@@ -15,8 +15,8 @@ const fileDLNAMaxSelections = 8
 
 // No resolver supplied by a request or plugin is accepted: this adapter resolves
 // only explicitly selected IDs through the existing filebrowser owner/version ACL.
-func (g *Gateway) prepareDLNAOwned(ctx context.Context, p Principal, selected []DLNASelection, shareID string) (dlnaPreparedCopy, error) {
-	if !validDLNASelections(selected) {
+func (g *Gateway) prepareDLNAOwned(ctx context.Context, p Principal, selected []DLNASelection, scope *DLNAFolderScope, shareID string) (dlnaPreparedCopy, error) {
+	if !validDLNASelections(selected) || !validDLNAFolderScope(scope, selected) {
 		return dlnaPreparedCopy{}, fail("dlna_resources_invalid")
 	}
 	// A single in-flight copy per Gateway. Pending and active snapshots have
@@ -32,7 +32,7 @@ func (g *Gateway) prepareDLNAOwned(ctx context.Context, p Principal, selected []
 		return dlnaPreparedCopy{}, err
 	}
 	if selected[0].FolderID != "" {
-		return g.prepareDLNAFolder(ctx, p, selected, shareID)
+		return g.prepareDLNAFolder(ctx, p, selected, scope, shareID)
 	}
 	access, e := g.AcquireFileAccess(p)
 	if e != nil {

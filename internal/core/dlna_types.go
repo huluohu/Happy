@@ -12,6 +12,49 @@ import (
 const dlnaFeatureSchema = 24
 const dlnaStartOperation = "dlna.start"
 const dlnaStopOperation = "dlna.stop"
+const DLNAExactMembersMode = "exact-members"
+
+// DLNAFolderScope is optional. Its absence retains the unchanged legacy
+// flat or entire-folder agreement and its original digest bytes.
+type DLNAFolderScope struct {
+	Mode           string `json:"mode"`
+	FolderID       string `json:"folderId"`
+	FolderRevision uint64 `json:"folderRevision"`
+}
+
+func (scope DLNAFolderScope) valid() bool {
+	return scope.Mode == DLNAExactMembersMode && validDLNAFolderID(scope.FolderID) &&
+		scope.FolderRevision > 0 && scope.FolderRevision <= configurationMaxVersion
+}
+
+func (scope *DLNAFolderScope) UnmarshalJSON(raw []byte) error {
+	type plain DLNAFolderScope
+	var result plain
+	fields := []string{"mode", "folderId", "folderRevision"}
+	if _, err := wolExactObject(raw, fields, fields); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return err
+	}
+	if !DLNAFolderScope(result).valid() {
+		return fail("dlna_invalid")
+	}
+	*scope = DLNAFolderScope(result)
+	return nil
+}
+
+func copyDLNAFolderScope(scope *DLNAFolderScope) *DLNAFolderScope {
+	if scope == nil {
+		return nil
+	}
+	copy := *scope
+	return &copy
+}
+
+func validDLNAFolderScope(scope *DLNAFolderScope, selected []DLNASelection) bool {
+	return scope == nil || (scope.valid() && len(selected) > 0 && selected[0].FolderID == scope.FolderID)
+}
 
 type DLNASelection struct {
 	FolderID string `json:"folderId,omitempty"`
@@ -22,10 +65,11 @@ type DLNASelection struct {
 	MIME     string `json:"mime"`
 }
 type DLNADraft struct {
-	Name       string             `json:"name"`
-	Version    uint64             `json:"version"`
-	Selections []DLNASelection    `json:"selections"`
-	Config     dlnaservice.Config `json:"config"`
+	Name        string             `json:"name"`
+	Version     uint64             `json:"version"`
+	Selections  []DLNASelection    `json:"selections"`
+	Config      dlnaservice.Config `json:"config"`
+	FolderScope *DLNAFolderScope   `json:"folderScope,omitempty"`
 }
 type DLNAReview struct {
 	ID            string                 `json:"id"`
@@ -38,29 +82,32 @@ type DLNAReview struct {
 	Selections    []DLNASelection        `json:"selections"`
 	Resources     []dlnaservice.Resource `json:"resources"`
 	Config        dlnaservice.Config     `json:"config"`
+	FolderScope   *DLNAFolderScope       `json:"folderScope,omitempty"`
 }
 type DLNARecord struct {
-	Name       string                 `json:"name"`
-	Revision   uint64                 `json:"revision"`
-	Enabled    bool                   `json:"enabled"`
-	Selections []DLNASelection        `json:"selections"`
-	Resources  []dlnaservice.Resource `json:"resources"`
-	Config     dlnaservice.Config     `json:"config"`
-	Digest     string                 `json:"digest"`
+	Name        string                 `json:"name"`
+	Revision    uint64                 `json:"revision"`
+	Enabled     bool                   `json:"enabled"`
+	Selections  []DLNASelection        `json:"selections"`
+	Resources   []dlnaservice.Resource `json:"resources"`
+	Config      dlnaservice.Config     `json:"config"`
+	Digest      string                 `json:"digest"`
+	FolderScope *DLNAFolderScope       `json:"folderScope,omitempty"`
 }
 type dlnaDisk struct {
 	Version  uint64       `json:"version"`
 	Services []DLNARecord `json:"services"`
 }
 type DLNAServiceState struct {
-	Selections []DLNASelection    `json:"selections"`
-	Config     dlnaservice.Config `json:"config"`
-	Name       string             `json:"name"`
-	Revision   uint64             `json:"revision"`
-	Enabled    bool               `json:"enabled"`
-	Runtime    string             `json:"runtime"`
-	Address    string             `json:"address,omitempty"`
-	Digest     string             `json:"digest"`
+	Selections  []DLNASelection    `json:"selections"`
+	Config      dlnaservice.Config `json:"config"`
+	Name        string             `json:"name"`
+	Revision    uint64             `json:"revision"`
+	Enabled     bool               `json:"enabled"`
+	Runtime     string             `json:"runtime"`
+	Address     string             `json:"address,omitempty"`
+	Digest      string             `json:"digest"`
+	FolderScope *DLNAFolderScope   `json:"folderScope,omitempty"`
 }
 type DLNAStatus struct {
 	Version  uint64             `json:"version"`
@@ -151,7 +198,10 @@ func validateDLNAState(s diskState) error {
 	}
 	seen := map[string]bool{}
 	for _, r := range s.DLNA.Services {
-		if !namePattern.MatchString(r.Name) || seen[r.Name] || r.Revision < 1 || r.Revision > s.DLNA.Version || !validDLNASelections(r.Selections) || len(r.Resources) != len(r.Selections) || r.Digest != dlnaRecordDigest(r) {
+		if !namePattern.MatchString(r.Name) || seen[r.Name] || r.Revision < 1 || r.Revision > s.DLNA.Version || !validDLNASelections(r.Selections) || !validDLNAFolderScope(r.FolderScope, r.Selections) || len(r.Resources) != len(r.Selections) || r.Digest != dlnaRecordDigest(r) {
+			return fail("dlna_state_invalid")
+		}
+		if r.FolderScope != nil && !validDLNAExactMemberResources(r.Selections, r.Resources) {
 			return fail("dlna_state_invalid")
 		}
 		// The independent enrolled folder source is opened and verified only
@@ -199,7 +249,7 @@ func (v *DLNASelection) UnmarshalJSON(raw []byte) error {
 func (v *DLNARecord) UnmarshalJSON(raw []byte) error {
 	type plain DLNARecord
 	fields := []string{"name", "revision", "enabled", "selections", "resources", "config", "digest"}
-	if _, e := wolExactObject(raw, fields, fields); e != nil {
+	if _, e := wolExactObject(raw, append(append([]string{}, fields...), "folderScope"), fields); e != nil {
 		return e
 	}
 	return json.Unmarshal(raw, (*plain)(v))
@@ -215,7 +265,7 @@ func (v *dlnaDisk) UnmarshalJSON(raw []byte) error {
 func (v *DLNADraft) UnmarshalJSON(raw []byte) error {
 	type plain DLNADraft
 	fields := []string{"name", "version", "selections", "config"}
-	if _, e := wolExactObject(raw, fields, fields); e != nil {
+	if _, e := wolExactObject(raw, append(append([]string{}, fields...), "folderScope"), fields); e != nil {
 		return e
 	}
 	return json.Unmarshal(raw, (*plain)(v))
