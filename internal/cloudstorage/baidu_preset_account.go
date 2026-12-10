@@ -3,6 +3,7 @@ package cloudstorage
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -22,8 +23,24 @@ func (s *BaiduScheduledSource) WithWriteAccount(ctx context.Context) (*BaiduSche
 	if err != nil {
 		return nil, err
 	}
+	return s.WithVerifiedPairAccount(key)
+}
+
+// WithVerifiedPairAccount attaches a provider-derived account binding after
+// the owner-selected saved pair has been verified locally. It must not be
+// called with request-supplied account data. A running lease cannot be
+// rebound to a different account by this method.
+func (s *BaiduScheduledSource) WithVerifiedPairAccount(binding string) (*BaiduScheduledSource, error) {
+	if len(binding) != sha256.Size*2 {
+		return nil, ErrScope
+	}
+	raw, err := hex.DecodeString(binding)
+	if err != nil || hex.EncodeToString(raw) != binding || !s.Active() ||
+		!s.c.baiduBatchWritable() || (s.writeAccount != "" && s.writeAccount != binding) {
+		return nil, ErrScope
+	}
 	pinned := *s
-	pinned.writeAccount = key
+	pinned.writeAccount = binding
 	return &pinned, nil
 }
 
@@ -31,7 +48,9 @@ func (s *BaiduScheduledSource) verifyWriteAccount(ctx context.Context) error {
 	if !s.c.baiduBatchWritable() {
 		return ErrScope
 	}
-	if s.c.baiduUpload.currentData == nil {
+	// Unsaved native jobs retain their previous behavior. Saved native
+	// pairs and all relayed jobs must use the account already verified.
+	if s.c.baiduUpload.currentData == nil && s.writeAccount == "" {
 		return nil
 	}
 	if s.writeAccount == "" {

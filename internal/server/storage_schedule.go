@@ -342,6 +342,20 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				problem(w, 409, failure)
 				return
 			}
+			if provider == baiduPairSchedule {
+				bound, ok := source.(*cloudstorage.BaiduScheduledSource)
+				if !ok {
+					problem(w, 409, failure)
+					return
+				}
+				// Carry the same provider-derived binding the gateway just
+				// matched to the saved pair into every later round.
+				source, e = bound.WithVerifiedPairAccount(key)
+				if e != nil {
+					problem(w, 409, failure)
+					return
+				}
+			}
 		}
 		var dest, parent string
 		e = s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {

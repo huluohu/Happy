@@ -174,4 +174,56 @@ func TestBaiduComposeSyncRequiresOriginalPinsAndStableWriteAccount(t *testing.T)
 	if out, err := bound.RunPair(ctx, work); !errors.Is(err, ErrScope) || out.Kept != 0 || out.Imported != 0 || out.Uploaded != 0 || rosterCalls != 2 || checks != 2 {
 		t.Fatalf("paired round accepted an account changed during listing: %+v, err=%v, roster calls=%d, identity checks=%d", out, err, rosterCalls, checks)
 	}
+
+	t.Run("native saved pair retains verified account per round", func(t *testing.T) {
+		changeAccountOnSecondList, invalidateOnSecondList = false, false
+		id, rosterCalls, checks = 1234, 0, 0
+		native, err := NewBaiduDirectoryUploadBrowser("fixtureBaidu", "owned-secret", callback, folder, journal, identity, fingerprint, peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nativeReader, err := native.reader("fixture-token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		native.lease = &browserLease{owner: "owner", ctx: ctx, cancel: cancel, reader: nativeReader, expires: time.Now().Add(time.Minute)}
+		source, err := native.BindBaiduScheduledUpload("owner", folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bare, err := source.WithWriteAccount(ctx)
+		if err != nil || bare != source || checks != 0 {
+			t.Fatalf("unpinned native admission changed: %v, identity checks=%d", err, checks)
+		}
+		// This is the account value the server derives and then verifies
+		// against the owner-selected saved pair, not request-supplied data.
+		key, err := source.PresetAccount(ctx)
+		if err != nil || key == "" || checks != 1 {
+			t.Fatalf("derive exact current preset account: %v, identity checks=%d", err, checks)
+		}
+		pinned, err := source.WithVerifiedPairAccount(key)
+		if err != nil || pinned == source || checks != 1 {
+			t.Fatalf("pinning the verified account did not preserve native source admission: %v, identities=%d", err, checks)
+		}
+		for _, changed := range []string{"", strings.Repeat("g", 64), strings.Repeat("8", 64)} {
+			if _, err := pinned.WithVerifiedPairAccount(changed); !errors.Is(err, ErrScope) {
+				t.Fatal("accepted malformed or changed verified pair binding")
+			}
+		}
+		if checks != 1 {
+			t.Fatal("binding a locally verified account repeated identity requests")
+		}
+		id, rosterCalls, checks = 1235, 0, 0
+		if got, err := pinned.RunPair(ctx, work); !errors.Is(err, ErrScope) || got.Kept != 0 || got.Imported != 0 || got.Uploaded != 0 || rosterCalls != 0 || checks != 1 {
+			t.Fatalf("wrong-account native saved job reached work: %+v err=%v roster=%d identity=%d", got, err, rosterCalls, checks)
+		}
+		rosterCalls, checks = 0, 0
+		if got, err := bare.RunPair(ctx, work); err != nil || got.Kept != 1 || got.Uploaded != 0 || got.Imported != 0 || rosterCalls != 2 || checks != 0 {
+			t.Fatalf("bare native job unexpectedly required identity: %+v err=%v roster=%d identity=%d", got, err, rosterCalls, checks)
+		}
+		id, rosterCalls, checks = 1234, 0, 0
+		if got, err := pinned.RunPair(ctx, work); err != nil || got.Kept != 1 || got.Uploaded != 0 || got.Imported != 0 || rosterCalls != 2 || checks != 2 {
+			t.Fatalf("exact native saved account could not scan: %+v err=%v roster=%d identity=%d", got, err, rosterCalls, checks)
+		}
+	})
 }
