@@ -11,6 +11,22 @@ import (
 
 var errReadinessPending = errors.New("readiness_pending")
 
+var (
+	errReadinessManagerUnreadable = errors.New("manager_readiness_reobserve_failed")
+	errReadinessManagerChanged    = errors.New("manager_process_changed")
+)
+
+func verifyFinalReadinessManager(ctx context.Context, before, after UnitSnapshot, readErr error) error {
+	if readErr != nil {
+		return errors.Join(errReadinessManagerUnreadable, ctx.Err(), readErr)
+	}
+	if after.MainPID != before.MainPID || after.ControlGroup != before.ControlGroup ||
+		after.ActiveState != "active" || after.SubState != "running" || after.Job != "" {
+		return errReadinessManagerChanged
+	}
+	return nil
+}
+
 const managementAddress = "127.0.0.1:16666"
 
 func validTuple(v ProcessTuple, r Release, o Owner) bool {

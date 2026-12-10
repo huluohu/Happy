@@ -530,14 +530,11 @@ func (h *linuxHost) Manager(ctx context.Context, action ManagerAction) (UnitSnap
 	}
 	return observed, nil
 }
-func verifyProgram(fs *linuxFS, r Release, name string) (*os.File, ObjectIdentity, error) {
+func openTrustedProgram(fs *linuxFS, r Release, name string) (*os.File, ObjectIdentity, error) {
 	if e := validateRelease(r); e != nil {
 		return nil, ObjectIdentity{}, e
 	}
-	want := r.BinarySHA256
-	if name == "happy-native" {
-		want = r.HelperSHA256
-	} else if name != "happy" {
+	if name != "happy" && name != "happy-native" {
 		return nil, ObjectIdentity{}, errors.New("program_invalid")
 	}
 	f, s, e := fs.Open(path.Join(r.Directory, name))
@@ -547,6 +544,18 @@ func verifyProgram(fs *linuxFS, r Release, name string) (*os.File, ObjectIdentit
 	if s.Mode != 0755 || s.UID != 0 || s.GID != 0 || s.Links != 1 || s.Size > maxProgramBytes {
 		f.Close()
 		return nil, s, errors.New("program_custody_invalid")
+	}
+	return f, s, nil
+}
+
+func verifyProgram(fs *linuxFS, r Release, name string) (*os.File, ObjectIdentity, error) {
+	f, s, e := openTrustedProgram(fs, r, name)
+	if e != nil {
+		return nil, s, e
+	}
+	want := r.BinarySHA256
+	if name == "happy-native" {
+		want = r.HelperSHA256
 	}
 	hash, e := hashFile(f, s.Size)
 	if e != nil || hash != want {

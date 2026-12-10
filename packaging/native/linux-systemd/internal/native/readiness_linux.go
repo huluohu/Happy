@@ -82,26 +82,34 @@ func (h *linuxHost) processTuple(ctx context.Context, r Release, o Owner) (Proce
 	if e != nil || v.NetNamespaceInode != selfNS {
 		return v, errors.New("process_network_namespace_mismatch")
 	}
-	installed, id, e := verifyProgram(h.filesystem(), r, "happy")
+	fs := h.filesystem()
+	installed, id, e := openTrustedProgram(fs, r, "happy")
 	if e != nil {
 		return v, e
 	}
-	installed.Close()
+	defer installed.Close()
 	executable, e := os.Open(root + "/exe")
 	if e != nil {
 		return v, e
 	}
-	actual, e := linuxIdentity(int(executable.Fd()))
-	if e != nil || actual != id {
-		executable.Close()
-		return v, errors.New("process_executable_inode_mismatch")
+	defer executable.Close()
+	v.ExeSHA256, e = verifySharedExecutableDigest(installed, executable, id, r.BinarySHA256, hashFile, func() (ObjectIdentity, ObjectIdentity, error) {
+		named, e := fs.Stat(path.Join(r.Directory, "happy"))
+		if e != nil {
+			return named, ObjectIdentity{}, e
+		}
+		current, e := os.Open(root + "/exe")
+		if e != nil {
+			return named, ObjectIdentity{}, e
+		}
+		defer current.Close()
+		process, e := linuxIdentity(int(current.Fd()))
+		return named, process, e
+	})
+	if e != nil {
+		return v, e
 	}
-	v.ExeInode = actual.Inode
-	v.ExeSHA256, e = hashFile(executable, actual.Size)
-	executable.Close()
-	if e != nil || v.ExeSHA256 != r.BinarySHA256 {
-		return v, errors.New("process_executable_digest")
-	}
+	v.ExeInode = id.Inode
 	tcp, e := readSmall("/proc/net/tcp", 8<<20)
 	if e != nil {
 		return v, e
@@ -159,14 +167,41 @@ func (h *linuxHost) processTuple(ctx context.Context, r Release, o Owner) (Proce
 		return v, errors.New("network_namespace_changed")
 	}
 	u2, e := h.unit(ctx)
-	if e != nil || u2.MainPID != u.MainPID || u2.ControlGroup != u.ControlGroup || u2.ActiveState != "active" || u2.SubState != "running" || u2.Job != "" {
-		return v, errors.New("manager_process_changed")
+	if e = verifyFinalReadinessManager(ctx, u, u2, e); e != nil {
+		return v, e
 	}
 	if pending {
 		return v, errReadinessPending
 	}
 	return v, nil
 }
+
+// A named release file and /proc/MainPID/exe must pin the same complete
+// inode identity. Digest the process descriptor once, not two reads of that
+// same inode; never carry this proof across observations or pinned probes.
+func verifySharedExecutableDigest(named, process *os.File, expected ObjectIdentity, want string,
+	hash func(*os.File, int64) (string, error), reobserve func() (ObjectIdentity, ObjectIdentity, error)) (string, error) {
+	identity := func(f *os.File) bool {
+		current, e := linuxIdentity(int(f.Fd()))
+		return e == nil && current == expected
+	}
+	if !identity(named) || !identity(process) {
+		return "", errors.New("process_executable_inode_mismatch")
+	}
+	got, e := hash(process, expected.Size)
+	if e != nil || got != want {
+		return "", errors.New("process_executable_digest")
+	}
+	if !identity(named) || !identity(process) {
+		return "", errors.New("process_executable_inode_changed")
+	}
+	namedNow, processNow, e := reobserve()
+	if e != nil || namedNow != expected || processNow != expected {
+		return "", errors.New("process_executable_path_changed")
+	}
+	return got, nil
+}
+
 func (h *linuxHost) HealthAndOwnership(ctx context.Context, r Release, o Owner) (ProcessHealth, error) {
 	if e := validateRelease(r); e != nil {
 		return ProcessHealth{}, e
