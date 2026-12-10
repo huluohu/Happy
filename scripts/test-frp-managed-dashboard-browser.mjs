@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 let input = "";
@@ -132,8 +133,55 @@ try {
       await waitRow("visitor-secondary", "running", "listener-bound");
     }
     assert.equal(mutations.length, 6);
+    const primary = options.configure.visitor;
+    const readBodyHash = async (port) => {
+      assert(Number.isInteger(port) && port >= 1024 && port <= 65535);
+      const target = new URL("/.well-known/happy-frp-readiness", "http://127.0.0.1:" + port);
+      const response = await fetch(target, {
+        redirect: "error",
+        headers: { Connection: "close" },
+        signal: AbortSignal.timeout(2500),
+      });
+      assert.equal(response.status, 200);
+      return createHash("sha256").update(Buffer.from(await response.arrayBuffer())).digest("hex");
+    };
+    assert.equal(await readBodyHash(primary.visitorPort), primary.probeSHA256);
+    assert.equal(await readBodyHash(options.passivePort), primary.probeSHA256);
+    await row("relay").locator("a").click();
+    await page.locator("#frp-relay-revoke").click();
+    assert.equal(mutations.length, 6);
+    const revokeResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/frp-peer/relay" &&
+        response.request().method() === "POST",
+    );
+    await page.locator("#frp-relay-confirm").click();
+    assert.equal((await revokeResponse).status(), 200);
+    await waitRow("relay", "revoked");
+    await assert.rejects(readBodyHash(primary.visitorPort));
+    assert.equal(await readBodyHash(options.passivePort), primary.probeSHA256);
+    // frpc may retain its local listener while reconnecting or temporarily
+    // withdraw it. An old positive result must expire in either case.
+    const postRevoke = await page.waitForFunction(() => {
+      const entry = document.querySelector('[data-frp-role="visitor"] dd');
+      const state = entry?.dataset.state;
+      const readiness = entry?.dataset.readiness;
+      if (
+        (state === "running" &&
+          (readiness === "unverified" || readiness === "probe-failed")) ||
+        state === "failed" ||
+        state === "stopped"
+      ) return { state, readiness };
+      return false;
+    }, undefined, { timeout: 12000 });
+    console.log("Primary visitor after revoke:", await postRevoke.jsonValue());
+    await waitRow("visitor-secondary", "running", "listener-bound");
+    assert.deepEqual(mutations.slice(6), [
+      { path: "/api/frp-peer/relay", action: "revoke", confirm: true },
+    ]);
+
     console.log(
-      "PASS actual owner Chromium: reviewed exact save/start of managed primary relay, connector and visitor; primary target matches and secondary visitor stays bound",
+      "PASS actual owner Chromium: reviewed exact save/start and scoped relay revoke; primary route loses the owned target while secondary route keeps serving identical bytes",
     );
   }
   if (options.configure) await configurePrimary();

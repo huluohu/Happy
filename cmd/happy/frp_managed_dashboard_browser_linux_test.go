@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -123,6 +124,13 @@ func testManagedFRPDashboardOwnerBrowser(t *testing.T, frps, frpc string, digest
 
 	secondaryRelay := relay
 	secondaryRelay.RelayPort = passive.RelayPort
+	if managePrimary {
+		// This case proves isolation across independent relay scopes, not
+		// two services sharing one relay, admission key or control port.
+		secondaryRelay.Token = strings.Repeat("c", 64)
+		secondaryRelay.VisitorSecret = strings.Repeat("d", 64)
+		passive.Token, passive.VisitorSecret = secondaryRelay.Token, secondaryRelay.VisitorSecret
+	}
 	for i, profile := range []server.FRPVisitorProfile{relay, secondaryRelay} {
 		if i == 0 && managePrimary {
 			continue
@@ -154,6 +162,7 @@ func testManagedFRPDashboardOwnerBrowser(t *testing.T, frps, frpc string, digest
 	}
 	secondaryConnector := connector
 	secondaryConnector.RelayPort = passive.RelayPort
+	secondaryConnector.Token, secondaryConnector.VisitorSecret = secondaryRelay.Token, secondaryRelay.VisitorSecret
 
 	apply := func(role server.FRPVisitorManager, action string, profile server.FRPVisitorProfile) {
 		t.Helper()
@@ -184,7 +193,8 @@ func testManagedFRPDashboardOwnerBrowser(t *testing.T, frps, frpc string, digest
 	wantRelay := "unconfigured"
 	if managePrimary {
 		options["configure"] = map[string]server.FRPVisitorProfile{"relay": relay, "connector": connector, "visitor": visitor}
-		wantRelay = "running"
+		options["passivePort"] = passive.VisitorPort
+		wantRelay = "revoked"
 	}
 	input, err := json.Marshal(options)
 	if err != nil {
@@ -201,8 +211,26 @@ func testManagedFRPDashboardOwnerBrowser(t *testing.T, frps, frpc string, digest
 		t.Fatalf("native dashboard browser fixture: %v\n%s", err, output)
 	}
 	t.Log(string(output))
-	if requests.Load() == 0 || clients.slot(0).View().State != "running" || clients.slot(1).View().State != "running" || clients.slot(2).View().State != "running" || clients.slot(3).View().State != "running" || a.View().State != wantRelay || b.View().State != "unconfigured" {
+	if requests.Load() == 0 || clients.slot(1).View().State != "running" || clients.slot(3).View().State != "running" || a.View().State != wantRelay || b.View().State != "unconfigured" ||
+		!managePrimary && (clients.slot(0).View().State != "running" || clients.slot(2).View().State != "running") {
 		t.Fatal("dashboard observations did not match actual supervisor state")
+	}
+	if managePrimary {
+		a.worker.Close()
+		b.worker.Close()
+		reopenedA, reopenedB, reopenErr := openManagedFRPRelayPair(ctx, root, frps, digest(frps), port)
+		if reopenErr != nil {
+			t.Fatal(reopenErr)
+		}
+		defer reopenedA.worker.Close()
+		defer reopenedB.worker.Close()
+		reopened := reopenedA.View()
+		if reopened.State != "revoked" || reopenedB.View().State != "unconfigured" {
+			t.Fatal("relay retirement did not stay scoped after native reopen")
+		}
+		if _, saveErr := reopenedA.Change(server.FRPVisitorCommand{Action: "save", Confirm: true, Revision: reopened.Revision, Profile: relay}); saveErr == nil || saveErr.Error() != "frp_visitor_retired_key" {
+			t.Fatalf("original relay credentials not denied after native reopen: %v", saveErr)
+		}
 	}
 }
 
