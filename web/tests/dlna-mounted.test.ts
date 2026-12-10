@@ -259,6 +259,29 @@ test("DLNA low state space keeps the exact draft and does not approve or retry",
     x.view.app.unmount();
   }
 });
+test("DLNA distinguishes user-files disk refusal and preserves the exact selection", async () => {
+  for (const [denial, expected] of [
+    ["dlna_media_space_low", dlnaMessages.en.mediaLow],
+    ["dlna_media_space_unavailable", dlnaMessages.en.mediaUnavailable],
+  ]) {
+    let failure = denial;
+    const x = setup({ previewDenial: () => failure });
+    try {
+      await fill(x);
+      assert.ok(x.host.nodes().some((n) => n.text?.includes(expected)));
+      assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 0);
+      failure = "";
+      await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+      await flush();
+      const calls = x.calls.filter((c) => c.path === "dlna/preview");
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls[1].body, calls[0].body);
+      assert.ok(x.host.id("dlna-review"));
+    } finally {
+      x.view.app.unmount();
+    }
+  }
+});
 test("mounted DLNA keeps checking its exact pending receipt after the apply advances root version", async () => {
   const x = setup({ executeStatus: "running" });
   try {

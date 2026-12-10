@@ -70,6 +70,10 @@ const en = {
     "Happy’s application-data disk is low on space. Free space or choose less media, then review again. Your draft is retained.",
   storageUnavailable:
     "Happy could not verify writable application-data space. Check the application-data mount, then review again. Your draft is retained.",
+  mediaLow:
+    "The user-files disk has too little room for this media copy. Free space or choose less media, then review again.",
+  mediaUnavailable:
+    "The enrolled user-files disk is unavailable for a protected media copy. Check the original writable mount, then review again.",
   invalid:
     "Correct the indicated field or reselect an unchanged owned resource.",
   blocked:
@@ -216,6 +220,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "Happy 应用数据盘空间不足。请释放空间或减少所选媒体，再重新审阅；草稿已保留。",
     storageUnavailable:
       "无法确认 Happy 应用数据盘可写且能查询可用空间。请检查挂载后重新审阅；草稿已保留。",
+    mediaLow:
+      "用户文件盘空间不足，无法建立播放副本。请释放空间或减少所选媒体，再重新审阅。",
+    mediaUnavailable:
+      "无法在已登记的用户文件盘上建立受保护的播放副本。请检查原挂载是否可写，再重新审阅。",
     invalid: "请修正所示字段，或重新选择未变化的自有资源。",
     blocked: "需要当前所有者权限及最新读取。其它变更或未决回执会阻止新分享。",
     denied: "仅已注册且不受范围限制的所有者可管理媒体分享。",
@@ -354,6 +362,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "Happy 應用資料磁碟空間不足。請釋出空間或減少所選媒體，再重新檢閱；草稿已保留。",
     storageUnavailable:
       "無法確認 Happy 應用資料磁碟可寫入且能查詢可用空間。請檢查掛載後重新檢閱；草稿已保留。",
+    mediaLow:
+      "使用者檔案磁碟空間不足，無法建立播放副本。請釋出空間或減少所選媒體，再重新檢閱。",
+    mediaUnavailable:
+      "無法在已登記的使用者檔案磁碟建立受保護的播放副本。請檢查原掛載是否可寫入，再重新檢閱。",
     invalid: "請修正所示欄位，或重新選擇未變更的自有資源。",
     blocked: "需要目前擁有者權限及最新讀取。其他變更或未決回條會阻止新分享。",
     denied: "僅已註冊且不受範圍限制的擁有者可管理媒體分享。",
@@ -489,6 +501,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "Happy 所用資料之盤，餘處不足。請騰其處，或少擇媒件，再行審閱；草稿仍存。",
     storageUnavailable:
       "Happy 資料之盤，未能驗其可書與餘處。請核其掛載，再行審閱；草稿仍存。",
+    mediaLow:
+      "用者檔盤餘處不足，不能作播映副本。請騰其處，或少擇媒件，再行審閱。",
+    mediaUnavailable:
+      "不能於已登記之用者檔盤作受護副本。請核原掛載可書，再行審閱。",
     invalid: "請正所指欄，或重選未變之自有版。",
     blocked: "須今主權及新讀；他事或未決回執在，則不新享。",
     denied: "惟已註冊且無範圍之限的主人可理共享。",
@@ -629,6 +645,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "Le disque de données de Happy manque d’espace. Libérez de la place ou sélectionnez moins de médias, puis réexaminez le partage. Le brouillon est conservé.",
     storageUnavailable:
       "Happy n’a pas pu vérifier l’espace disponible en écriture sur le disque de données. Vérifiez le montage, puis réexaminez le partage. Le brouillon est conservé.",
+    mediaLow:
+      "Le disque des fichiers utilisateur ne peut pas accueillir cette copie. Libérez de la place ou sélectionnez moins de médias, puis réexaminez le partage.",
+    mediaUnavailable:
+      "Impossible de créer une copie protégée sur le disque de fichiers utilisateur inscrit. Vérifiez que le montage d’origine est accessible en écriture, puis réexaminez le partage.",
     invalid:
       "Corrigez le champ indiqué ou sélectionnez à nouveau une version inchangée.",
     blocked:
@@ -782,6 +802,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
       "La diskospaco por la datumoj de Happy ne sufiĉas. Liberigu spacon aŭ elektu malpli da dosieroj, poste rekontrolu la kunhavon. La malneto restas.",
     storageUnavailable:
       "Happy ne povis kontroli la disponeblan skribeblan spacon por siaj datumoj. Kontrolu la muntadon, poste rekontrolu la kunhavon. La malneto restas.",
+    mediaLow:
+      "Sur la disko de uzantaj dosieroj ne estas sufiĉa spaco por la kopio. Liberigu spacon aŭ elektu malpli da dosieroj kaj rekontrolu la kunhavon.",
+    mediaUnavailable:
+      "La registrita disko de uzantaj dosieroj ne disponeblas por protektita kopio. Kontrolu la originan skribeblan muntadon kaj rekontrolu la kunhavon.",
     invalid:
       "Korektu la indikitan kampon aŭ reelektu senŝanĝan propran version.",
     blocked:

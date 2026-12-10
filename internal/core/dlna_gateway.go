@@ -15,6 +15,7 @@ type dlnaPlan struct {
 	record   DLNARecord
 	identity Plan
 	provider *dlnaservice.DiskSnapshot
+	mount    dlnaSpoolIdentity
 }
 type dlnaRun struct {
 	principal Principal
@@ -196,10 +197,11 @@ func (g *Gateway) PreviewDLNA(ctx context.Context, p Principal, draft DLNADraft)
 	config.ApprovedShareID = "dlna-" + id
 	config.ApprovedDigest = ""
 	config.ApprovedNetworkDigest = ""
-	provider, e := g.prepareDLNAOwned(prepare, p, draft.Selections, config.ApprovedShareID)
+	prepared, e := g.prepareDLNAOwned(prepare, p, draft.Selections, config.ApprovedShareID)
 	if e != nil {
 		return DLNAReview{}, e
 	}
+	provider := prepared.snapshot
 	keep := false
 	defer func() {
 		if !keep {
@@ -245,7 +247,7 @@ func (g *Gateway) PreviewDLNA(ctx context.Context, p Principal, draft DLNADraft)
 	}
 	review := DLNAReview{ID: id, Name: draft.Name, Operation: dlnaStartOperation, Version: draft.Version, ConfigVersion: version, Expires: g.now().UTC().Add(2 * time.Minute), Selections: record.Selections, Resources: record.Resources, Config: config}
 	review.Digest = dlnaReviewDigest(review, record.Digest)
-	g.dlna.plans[id] = &dlnaPlan{review: review, record: record, identity: bound, provider: provider}
+	g.dlna.plans[id] = &dlnaPlan{review: review, record: record, identity: bound, provider: provider, mount: prepared.mount}
 	keep = true
 	return copyDLNAReview(review), nil
 }
@@ -396,6 +398,18 @@ func (g *Gateway) ExecuteDLNA(p Principal, id, digest, key string) (Job, error) 
 		changed := errors.Is(err, errDLNAFolderChanged)
 		if err != nil && !changed {
 			return err
+		}
+		if !changed {
+			spool, err := openDLNAMountedSpool(folder)
+			if err != nil {
+				return err
+			}
+			var current dlnaSpoolIdentity
+			if spool != nil {
+				defer spool.close()
+				current = spool.identity()
+			}
+			changed = current != plan.mount
 		}
 		if err = folder.Check(); err != nil {
 			return err

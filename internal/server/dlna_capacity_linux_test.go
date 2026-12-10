@@ -5,11 +5,13 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -66,14 +68,29 @@ func TestDLNALowSpaceNativeTwoMounts(t *testing.T) {
 	if err = os.Mkdir(mediaMount, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err = unix.Mount(source, mediaMount, "", unix.MS_BIND, ""); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := unix.Unmount(mediaMount, 0); err != nil {
-			t.Error(err)
+	mounted := false
+	bind := func(path string) {
+		t.Helper()
+		if mounted {
+			t.Fatal("unexpected retained test mount")
 		}
-	})
+		if err := unix.Mount(path, mediaMount, "", unix.MS_BIND, ""); err != nil {
+			t.Fatal(err)
+		}
+		mounted = true
+	}
+	detach := func() {
+		t.Helper()
+		if !mounted {
+			return
+		}
+		if err := unix.Unmount(mediaMount, unix.MNT_DETACH); err != nil {
+			t.Fatal(err)
+		}
+		mounted = false
+	}
+	bind(source)
+	t.Cleanup(detach)
 	var stateDevice, mediaDevice unix.Stat_t
 	if err := unix.Stat(dataMount, &stateDevice); err != nil {
 		t.Fatal(err)
@@ -177,9 +194,70 @@ func TestDLNALowSpaceNativeTwoMounts(t *testing.T) {
 	if apply.status != 200 {
 		t.Fatal("unrelated settings write", apply.status, string(apply.body))
 	}
-	if err := os.Remove(filler); err != nil {
+	if err := os.Truncate(filler, 6<<20); err != nil {
 		t.Fatal(err)
 	}
+	if available := free(dataMount); available <= 16<<20 || available >= 20<<20 {
+		t.Fatalf("state must have its reserve but not room for a second media copy: %d", available)
+	}
+	snapshotBytes := func() (app, mediaSpool int64) {
+		t.Helper()
+		// Observe the actual child's anonymous inode allocations directly,
+		// without relying on disk usage shared by other cloud test processes.
+		descriptors := fmt.Sprintf("/proc/%d/fd", f.nativePID())
+		files, err := os.ReadDir(descriptors)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range files {
+			fd := filepath.Join(descriptors, d.Name())
+			info, err := os.Stat(fd)
+			if err != nil || info.Size() != int64(len(media)) {
+				continue
+			}
+			raw := info.Sys().(*syscall.Stat_t)
+			if raw.Nlink != 0 {
+				continue
+			}
+			switch uint64(raw.Dev) {
+			case uint64(stateDevice.Dev):
+				app += raw.Blocks * 512
+			case uint64(mediaDevice.Dev):
+				mediaSpool += raw.Blocks * 512
+			}
+		}
+		return app, mediaSpool
+	}
+	denyBadMount := func() {
+		t.Helper()
+		oldApp := free(dataMount)
+		r := f.json(t, "/api/dlna/preview", draft)
+		if r.status != 503 || !strings.Contains(string(r.body), "files_storage_unavailable") && !strings.Contains(string(r.body), "dlna_media_space_unavailable") {
+			t.Fatal("mounted spool did not fail closed", r.status, string(r.body))
+		}
+		if a, m := snapshotBytes(); a != 0 || m != 0 || free(dataMount) != oldApp {
+			t.Fatal("bad mount allocated fallback media bytes", a, m)
+		}
+		assertClosed()
+	}
+	detach()
+	denyBadMount()
+	wrongMount, err := os.MkdirTemp(mediaParent, "happy-dlna-wrong-media-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(wrongMount)
+	bind(wrongMount)
+	denyBadMount()
+	detach()
+	bind(source)
+	mountFlags := uintptr(unix.MS_BIND | unix.MS_REMOUNT | unix.MS_RDONLY | unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC)
+	if err := unix.Mount("", mediaMount, "", mountFlags, ""); err != nil {
+		t.Fatal(err)
+	}
+	denyBadMount()
+	detach()
+	bind(source)
 	prepare := func() core.DLNAReview {
 		t.Helper()
 		var review core.DLNAReview
@@ -191,13 +269,28 @@ func TestDLNALowSpaceNativeTwoMounts(t *testing.T) {
 	}
 	available := free(dataMount)
 	review := prepare()
-	charge := available - free(dataMount)
-	if charge < int64(len(media)) || mediaAllocation() != mediaBytes {
-		t.Fatalf("copy charged wrong volume: state=%d media=%d", charge, mediaAllocation()-mediaBytes)
+	appCharge, charge := snapshotBytes()
+	if appCharge != 0 || charge < int64(len(media)) || free(dataMount) != available || mediaAllocation() != mediaBytes {
+		t.Fatalf("copy not anonymous or charged wrong volume: state=%d owned-spool=%d named-source-delta=%d", appCharge, charge, mediaAllocation()-mediaBytes)
 	}
 	assertClosed()
 	if r := f.json(t, "/api/dlna/cancel", map[string]string{"planId": review.ID}); r.status != 200 || free(dataMount) != available {
 		t.Fatal("cancel did not reclaim exact space", r.status, available-free(dataMount))
+	}
+	if a, m := snapshotBytes(); a != 0 || m != 0 {
+		t.Fatal("cancel left deleted inode data", a, m)
+	}
+	review = prepare()
+	detach()
+	bind(source) // same bytes, inode and device, but not the confirmed mount generation
+	stale := f.json(t, "/api/dlna/execute", map[string]any{"planId": review.ID, "digest": review.Digest, "key": "stale-mount-fixture", "confirm": true})
+	var staleJob core.Job
+	if stale.status != 200 || json.Unmarshal(stale.body, &staleJob) != nil || staleJob.Status != "failed" || staleJob.Code != "dlna_folder_changed" {
+		t.Fatal("stale mount review did not retire cleanly", stale.status, string(stale.body))
+	}
+	assertClosed()
+	if a, m := snapshotBytes(); a != 0 || m != 0 {
+		t.Fatal("stale review left deleted inode data", a, m)
 	}
 	review = prepare()
 	execute := func(review core.DLNAReview, key string) {
@@ -209,6 +302,7 @@ func TestDLNALowSpaceNativeTwoMounts(t *testing.T) {
 	}
 	execute(review, "start-pressure-fixture")
 	status := dlnaHTTPStatus(t, f, draft.Name, "listening")
+	detach() // approved immutable bytes remain live until a separately approved Stop
 	c := http.Client{Timeout: 2 * time.Second}
 	response, e := c.Get("http://" + listener + "/media/" + item.ID)
 	if e != nil {
@@ -226,6 +320,10 @@ func TestDLNALowSpaceNativeTwoMounts(t *testing.T) {
 	execute(stop, "stop-pressure-fixture")
 	stopped := dlnaHTTPStatus(t, f, draft.Name, "stopped")
 	assertClosed()
+	if a, m := snapshotBytes(); a != 0 || m != 0 {
+		t.Fatal("stop left deleted inode data", a, m)
+	}
+	bind(source)
 	if free(dataMount) < available-(128<<10) || mediaAllocation() != mediaBytes {
 		t.Fatal("stop did not reclaim media footprint while keeping durable metadata")
 	}
@@ -235,9 +333,16 @@ func TestDLNALowSpaceNativeTwoMounts(t *testing.T) {
 	restart()
 	dlnaHTTPStatus(t, f, draft.Name, "restart_locked")
 	assertClosed()
+	if a, m := snapshotBytes(); a != 0 || m != 0 {
+		t.Fatal("restart left deleted inode data", a, m)
+	}
 	state := f.call(t, "GET", "/api/state", nil, "")
 	if state.status != 200 || !bytes.Contains(state.body, []byte("unrelated-marker")) || free(dataMount) < available-(128<<10) {
 		t.Fatal("reopen lost management settings or retained obsolete snapshot", state.status)
 	}
-	t.Logf("private state free at refusal=%d and owned file disk free=%d; rejected without bytes/listener, exact copy charged=%d bytes, cancel/stop/restart reclaimed it", before, beforeMedia, charge)
+	original := f.json(t, "/api/files/folders/download", map[string]any{"parent": folder, "fileId": item.ID, "revision": item.Revision, "sha256": item.SHA256})
+	if original.status != 200 || !bytes.Equal(original.body, media) || mediaAllocation() != mediaBytes {
+		t.Fatal("the original media or named directory blocks changed", original.status)
+	}
+	t.Logf("private state free at refusal=%d and owned file disk free=%d; rejected without bytes/listener, exact anonymous copy charged=%d bytes only on user-files mount, cancel/stale/stop/restart reclaimed it; detached, wrong and read-only mounts refused without fallback", before, beforeMedia, charge)
 }

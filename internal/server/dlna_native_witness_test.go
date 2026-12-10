@@ -171,7 +171,7 @@ func nativeDLNAPlayerFixtureAt(t *testing.T, binary string, folder bool, data, u
 	t.Cleanup(transport.CloseIdleConnections)
 	client := &http.Client{Transport: transport, Timeout: 2 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	f := &fileServerFixture{nativeOrigin: origin, nativeClient: client}
+	f := &fileServerFixture{nativeOrigin: origin, nativeClient: client, nativePID: func() int { return cmd.Process.Pid }}
 	restart := func() {
 		stop()
 		transport.CloseIdleConnections()

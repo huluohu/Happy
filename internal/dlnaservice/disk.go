@@ -21,8 +21,11 @@ type ImportResource struct {
 }
 type DiskOptions struct {
 	Directory string
-	MaxBytes  int64
-	MaxItems  int
+	// OpenAnonymous provides a private writeable, already-unlinked file
+	// through a caller-pinned storage capability. It is exclusive with Directory.
+	OpenAnonymous func() (*os.File, error)
+	MaxBytes      int64
+	MaxItems      int
 }
 type diskEntry struct {
 	meta Resource
@@ -66,11 +69,30 @@ func Import(ctx context.Context, o DiskOptions, approval string, resources []Imp
 	if o.MaxBytes < 1 || o.MaxBytes > 1<<50 || o.MaxItems < 1 || o.MaxItems > 4096 || len(resources) > o.MaxItems || !textOK(approval, 128) {
 		return nil, errors.New("dlna_invalid_import")
 	}
-	dir, e := os.MkdirTemp(o.Directory, "happy-dlna-")
-	if e != nil {
-		return nil, e
+	create := o.OpenAnonymous
+	if create != nil && o.Directory != "" {
+		return nil, errors.New("dlna_invalid_import")
 	}
-	defer os.Remove(dir)
+	if create == nil {
+		dir, e := os.MkdirTemp(o.Directory, "happy-dlna-")
+		if e != nil {
+			return nil, e
+		}
+		defer os.Remove(dir)
+		create = func() (*os.File, error) {
+			f, e := os.CreateTemp(dir, "media-")
+			if e != nil {
+				return nil, e
+			}
+			name := f.Name()
+			if e = os.Remove(name); e != nil {
+				f.Close()
+				os.Remove(name)
+				return nil, fmt.Errorf("dlna_anonymous_storage_unavailable: %w", e)
+			}
+			return f, nil
+		}
+	}
 	p := &DiskSnapshot{approval: approval, entries: map[string]diskEntry{}}
 	defer func() {
 		if err != nil {
@@ -88,15 +110,12 @@ func Import(ctx context.Context, o DiskOptions, approval string, resources []Imp
 		if !idPattern.MatchString(r.ID) || r.ID == "0" || !textOK(r.Title, 512) || mediaMIMEs[r.MIME] == "" {
 			return nil, errors.New("dlna_invalid_resource")
 		}
-		f, e := os.CreateTemp(dir, "media-")
+		f, e := create()
 		if e != nil {
 			return nil, e
 		}
-		name := f.Name()
-		if e = os.Remove(name); e != nil {
-			f.Close()
-			os.Remove(name)
-			return nil, fmt.Errorf("dlna_anonymous_storage_unavailable: %w", e)
+		if f == nil {
+			return nil, errors.New("dlna_anonymous_storage_unavailable")
 		}
 		// Track the handle immediately so every later failure closes it.
 		p.entries[r.ID] = diskEntry{file: f}

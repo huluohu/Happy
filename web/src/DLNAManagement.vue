@@ -160,7 +160,13 @@ const busy = ref(false),
   reading = ref(false),
   readCurrent = ref(false),
   filesFailed = ref(false),
-  error = ref<boolean | "storageLow" | "storageUnavailable">(false),
+  error = ref<
+    | boolean
+    | "storageLow"
+    | "storageUnavailable"
+    | "mediaLow"
+    | "mediaUnavailable"
+  >(false),
   tried = ref(false),
   composing = ref(false),
   replacement = ref<DLNAService | "new" | null>(null);
@@ -708,7 +714,12 @@ async function prepare(stop?: DLNAService) {
           ? "storageLow"
           : e instanceof APIError && e.code === "dlna_state_space_unavailable"
             ? "storageUnavailable"
-            : true;
+            : e instanceof APIError && e.code === "dlna_media_space_low"
+              ? "mediaLow"
+              : e instanceof APIError &&
+                  e.code === "dlna_media_space_unavailable"
+                ? "mediaUnavailable"
+                : true;
       if (e instanceof APIError && e.code === "unauthorized")
         emit("unauthorized");
     }

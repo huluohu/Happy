@@ -107,7 +107,7 @@ func (g *Gateway) openEnrolledFolderMedia(parent context.Context, p Principal) (
 	if err != nil {
 		return bad()
 	}
-	native, err := OpenPrivateFileStorage(mediaPath)
+	native, err := openPrivateFileStorage(mediaPath)
 	if err != nil {
 		return bad()
 	}
@@ -120,6 +120,7 @@ func (g *Gateway) openEnrolledFolderMedia(parent context.Context, p Principal) (
 		_ = volume.Close()
 		return nil, nil, err
 	}
+	a.storage = native
 	ok = true
 	return volume, a, nil
 }
@@ -131,6 +132,7 @@ type enrolledFolderAccess struct {
 	session      string
 	registration string
 	binding      ownedFolderRegistration
+	storage      *privateFileStorage
 	ctx          context.Context
 	cancel       context.CancelFunc
 }

@@ -21,6 +21,7 @@ type fileServerFixture struct {
 	ts           *httptest.Server
 	nativeOrigin string
 	nativeClient *http.Client
+	nativePID    func() int
 	cookie       *http.Cookie
 	stamp        string
 }

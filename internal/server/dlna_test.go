@@ -122,6 +122,8 @@ func TestDLNAHTTPStorageDenialsAreTypedAndSanitized(t *testing.T) {
 	}{
 		{"dlna_state_space_low", "dlna_state_space_low", http.StatusInsufficientStorage},
 		{"dlna_state_space_unavailable", "dlna_state_space_unavailable", http.StatusServiceUnavailable},
+		{"dlna_media_space_low", "dlna_media_space_low", http.StatusInsufficientStorage},
+		{"dlna_media_space_unavailable", "dlna_media_space_unavailable", http.StatusServiceUnavailable},
 		{"private unclassified storage I/O error", "dlna_unavailable", http.StatusServiceUnavailable},
 	} {
 		rec := httptest.NewRecorder()

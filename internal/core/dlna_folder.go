@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"happy.local/happy/internal/dlnaservice"
 	"happy.local/happy/internal/filebrowser"
 )
 
@@ -114,8 +113,8 @@ func dlnaExactFolder(media *filebrowser.FolderMedia, a filebrowser.Access, selec
 	return view.Items, nil
 }
 
-func (g *Gateway) prepareDLNAFolder(ctx context.Context, p Principal, selected []DLNASelection, shareID string) (*dlnaservice.DiskSnapshot, error) {
-	var snapshot *dlnaservice.DiskSnapshot
+func (g *Gateway) prepareDLNAFolder(ctx context.Context, p Principal, selected []DLNASelection, shareID string) (dlnaPreparedCopy, error) {
+	var result dlnaPreparedCopy
 	err := g.WithEnrolledFolderMedia(ctx, p, func(media *filebrowser.FolderMedia, a filebrowser.Access) error {
 		items, err := dlnaExactFolder(media, a, selected)
 		if err != nil {
@@ -125,16 +124,28 @@ func (g *Gateway) prepareDLNAFolder(ctx context.Context, p Principal, selected [
 		for _, item := range items {
 			lookup[item.ID] = item
 		}
-		snapshot, err = g.importDLNAOwned(ctx, selected, shareID, func(sel DLNASelection) (filebrowser.Item, error) {
+		folder, ok := a.(*enrolledFolderAccess)
+		if !ok {
+			return fileError("files_forbidden")
+		}
+		spool, err := openDLNAMountedSpool(folder)
+		if err != nil {
+			return err
+		}
+		if spool != nil {
+			defer spool.close()
+			result.mount = spool.identity()
+		}
+		result.snapshot, err = g.importDLNAOwned(ctx, selected, shareID, spool, func(sel DLNASelection) (filebrowser.Item, error) {
 			return lookup[sel.FileID], nil
 		}, func(req filebrowser.DownloadRequest) (*filebrowser.Download, error) {
 			return media.PrepareReadFile(a, selected[0].FolderID, req)
 		})
 		return err
 	})
-	if err != nil && snapshot != nil {
-		snapshot.Close()
-		snapshot = nil
+	if err != nil && result.snapshot != nil {
+		result.snapshot.Close()
+		result = dlnaPreparedCopy{}
 	}
-	return snapshot, err
+	return result, err
 }

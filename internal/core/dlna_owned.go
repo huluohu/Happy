@@ -15,30 +15,43 @@ const fileDLNAMaxSelections = 8
 
 // No resolver supplied by a request or plugin is accepted: this adapter resolves
 // only explicitly selected IDs through the existing filebrowser owner/version ACL.
-func (g *Gateway) prepareDLNAOwned(ctx context.Context, p Principal, selected []DLNASelection, shareID string) (*dlnaservice.DiskSnapshot, error) {
+func (g *Gateway) prepareDLNAOwned(ctx context.Context, p Principal, selected []DLNASelection, shareID string) (dlnaPreparedCopy, error) {
 	if !validDLNASelections(selected) {
-		return nil, fail("dlna_resources_invalid")
+		return dlnaPreparedCopy{}, fail("dlna_resources_invalid")
+	}
+	// A single in-flight copy per Gateway. Pending and active snapshots have
+	// already charged the filesystem by the time the next preview samples it.
+	// Do not hold the management/state mutex while reading or copying media.
+	select {
+	case g.dlna.importSlot <- struct{}{}:
+	case <-ctx.Done():
+		return dlnaPreparedCopy{}, ctx.Err()
+	}
+	defer func() { <-g.dlna.importSlot }()
+	if err := ctx.Err(); err != nil {
+		return dlnaPreparedCopy{}, err
 	}
 	if selected[0].FolderID != "" {
 		return g.prepareDLNAFolder(ctx, p, selected, shareID)
 	}
 	access, e := g.AcquireFileAccess(p)
 	if e != nil {
-		return nil, e
+		return dlnaPreparedCopy{}, e
 	}
 	defer access.Close()
 	store, e := g.currentFileBrowser()
 	if e != nil {
-		return nil, e
+		return dlnaPreparedCopy{}, e
 	}
-	return g.importDLNAOwned(ctx, selected, shareID, func(sel DLNASelection) (filebrowser.Item, error) {
+	snapshot, e := g.importDLNAOwned(ctx, selected, shareID, nil, func(sel DLNASelection) (filebrowser.Item, error) {
 		return store.DownloadItem(access, filebrowser.DownloadRequest{FileID: sel.FileID, Revision: sel.Revision, SHA256: sel.SHA256})
 	}, func(req filebrowser.DownloadRequest) (*filebrowser.Download, error) {
 		return store.PrepareDownload(ctx, access, req)
 	})
+	return dlnaPreparedCopy{snapshot: snapshot}, e
 }
 
-func (g *Gateway) importDLNAOwned(ctx context.Context, selected []DLNASelection, shareID string,
+func (g *Gateway) importDLNAOwned(ctx context.Context, selected []DLNASelection, shareID string, spool dlnaMountedSpool,
 	metadata func(DLNASelection) (filebrowser.Item, error), open func(filebrowser.DownloadRequest) (*filebrowser.Download, error)) (*dlnaservice.DiskSnapshot, error) {
 	imports := []dlnaservice.ImportResource{}
 	var total int64
@@ -57,27 +70,34 @@ func (g *Gateway) importDLNAOwned(ctx context.Context, selected []DLNASelection,
 	if selected[0].FolderID != "" && total > folderDLNAMaxBytes {
 		return nil, fail("dlna_resources_invalid")
 	}
-	// A single in-flight copy per Gateway. Pending and active snapshots have
-	// already charged the filesystem by the time the next preview samples it.
-	// Do not hold the management/state mutex while reading or copying media.
-	select {
-	case g.dlna.importSlot <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	estimated := uint64(total) + dlnaSpoolAllowance
+	appEstimate := estimated
+	if spool != nil && !spool.sharesAppDevice() {
+		appEstimate = 0
 	}
-	defer func() { <-g.dlna.importSlot }()
-	if err := ctx.Err(); err != nil {
+	if err := g.checkDLNASpoolHeadroom(appEstimate); err != nil {
 		return nil, err
 	}
-	if err := g.checkDLNASpoolHeadroom(uint64(total) + dlnaSpoolAllowance); err != nil {
-		return nil, err
+	options := dlnaservice.DiskOptions{Directory: filepath.Dir(g.path), MaxBytes: total,
+		MaxItems: fileDLNASelectionLimit(selected[0].FolderID)}
+	if spool != nil {
+		if err := spool.requireRoom(estimated); err != nil {
+			return nil, err
+		}
+		options.Directory = ""
+		options.OpenAnonymous = spool.openAnonymous
 	}
-	provider, err := dlnaservice.Import(ctx, dlnaservice.DiskOptions{Directory: filepath.Dir(g.path), MaxBytes: total,
-		MaxItems: fileDLNASelectionLimit(selected[0].FolderID)}, shareID, imports)
+	provider, err := dlnaservice.Import(ctx, options, shareID, imports)
 	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		if spool != nil {
+			return nil, fail("dlna_media_space_low")
+		}
 		return nil, fail("dlna_state_space_low")
 	}
 	if errors.Is(err, syscall.EROFS) {
+		if spool != nil {
+			return nil, fail("dlna_media_space_unavailable")
+		}
 		return nil, fail("dlna_state_space_unavailable")
 	}
 	if err != nil {
@@ -86,6 +106,12 @@ func (g *Gateway) importDLNAOwned(ctx context.Context, selected []DLNASelection,
 	if err = g.checkDLNASpoolHeadroom(0); err != nil {
 		_ = provider.Close()
 		return nil, err
+	}
+	if spool != nil {
+		if err = spool.requireRoom(0); err != nil {
+			_ = provider.Close()
+			return nil, err
+		}
 	}
 	return provider, nil
 }
