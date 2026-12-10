@@ -36,12 +36,26 @@ def flatten_reviewed_loopback(template):
 
 
 
-def storage_path(value):
-    if not value.startswith('/share/') or len(value) > 512:
+def storage_path(value, target):
+    if len(value.encode('utf-8')) > 512:
         return False
-    components = value.removeprefix('/share/').split('/')
+    if target == 'synology':
+        # A dedicated child of a DSM share, never the volume or share itself.
+        match = re.fullmatch(r'/volume[1-9][0-9]{0,3}/(.+)', value)
+        if not match:
+            return False
+        components = match.group(1).split('/')
+        if len(components) < 2:
+            return False
+        component = r'[\w. -]+'
+    else:
+        if not value.startswith('/share/'):
+            return False
+        components = value.removeprefix('/share/').split('/')
+        component = r'[A-Za-z0-9._ -]+'
     return all(part == part.strip() and part not in ('.', '..') and
-               re.fullmatch(r'[A-Za-z0-9._ -]{1,255}', part) for part in components)
+               0 < len(part.encode('utf-8')) <= 255 and
+               re.fullmatch(component, part) for part in components)
 
 
 def fields(body):
@@ -79,14 +93,17 @@ def main():
     parser.add_argument('--revision', required=True)
     parser.add_argument('--arch', required=True, choices=('amd64', 'arm64'))
     parser.add_argument('--port', default='16666')
-    parser.add_argument('--storage-dir', help='existing dedicated NAS files directory under /share; enables private HTTPS storage')
+    parser.add_argument('--target', choices=('qnap', 'synology'), default='qnap',
+                        help='target location conventions; leaves the default Compose file unchanged')
+    parser.add_argument('--storage-dir', help='existing dedicated NAS files directory; enables private HTTPS storage')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}', args.revision):
         parser.error('revision must be a full lowercase 40-character Git SHA')
     if not re.fullmatch(r'[1-9][0-9]{3,4}', args.port) or not 1024 <= int(args.port) <= 65535:
         parser.error('port must be an integer from 1024 through 65535')
-    if args.storage_dir is not None and not storage_path(args.storage_dir):
-        parser.error('storage directory must be a dedicated absolute child of /share with canonical path components')
+    if args.storage_dir is not None and not storage_path(args.storage_dir, args.target):
+        prefix = '/volumeN/shared-folder' if args.target == 'synology' else '/share'
+        parser.error(f'storage directory must be a dedicated absolute child of {prefix} with canonical path components')
     try:
         with (ROOT / 'docker-compose.yml').open('rb') as source:
             raw = source.read(4097)

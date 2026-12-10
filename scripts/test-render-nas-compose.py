@@ -94,6 +94,29 @@ class RenderNASCompose(unittest.TestCase):
                 self.assertIn('storage directory must', result.stderr)
                 self.assertEqual(result.stdout, '')
 
+    def test_synology_separates_dedicated_shared_folder_from_app_state(self):
+        path = '/volume2/Docker Projects/Happy Files'
+        result = render('--revision', REVISION, '--arch', 'amd64',
+                        '--target', 'synology', '--storage-dir', path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for item in ('source: "' + path + '"', 'target: /var/lib/happy-storage',
+                     'create_host_path: false', '- happy_data:/var/lib/happy',
+                     'pull_policy: never', '127.0.0.1:16666:16666'):
+            self.assertIn(item, result.stdout)
+        self.assertNotIn('build:', result.stdout)
+
+    def test_synology_rejects_volume_root_share_root_and_ambiguous_paths(self):
+        for path in ('/share/Docker/Happy', '/volume2', '/volume2/Docker',
+                     '/volume02/Docker/Happy', '/volume2/Docker/../Happy',
+                     '/volume2/Docker/@tmp', '/volume2//Happy',
+                     '/volume2/Docker/Happy:', '/volume2/Docker/ Happy'):
+            with self.subTest(path=path):
+                result = render('--revision', REVISION, '--arch', 'amd64',
+                                '--target', 'synology', '--storage-dir', path)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('storage directory must', result.stderr)
+                self.assertEqual(result.stdout, '')
+
     def test_changed_default_template_never_emits_a_partial_file(self):
         with tempfile.TemporaryDirectory() as temp:
             copied = pathlib.Path(temp)
