@@ -9,10 +9,14 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const [fixture, chromium, mode] = process.argv.slice(2);
 const viewerMode = mode === "--viewer-switch";
-assert.ok(mode === undefined || viewerMode, "unrecognized test mode");
+const competingWriteMode = mode === "--competing-write";
+assert.ok(
+  mode === undefined || viewerMode || competingWriteMode,
+  "unrecognized test mode",
+);
 assert.ok(
   fixture && chromium,
-  "usage: node <script> <layout-browser-fixture> <chromium> [--viewer-switch]",
+  "usage: node <script> <layout-browser-fixture> <chromium> [--viewer-switch|--competing-write]",
 );
 const root = await mkdtemp(
   join(tmpdir(), "happy-m02-acceptance-assistant-idle-"),
@@ -80,7 +84,7 @@ async function stop(process, signal = "SIGTERM") {
     process.kill("SIGKILL");
   }
 }
-try {
+scenario: try {
   await openFixture();
   await mkdir(profile, { mode: 0o700 });
   browser = spawn(
@@ -395,6 +399,98 @@ try {
     baseline,
   );
   const confirm = "#assistant-service-review button.primary";
+  if (competingWriteMode) {
+    await wait(
+      () => js('!!document.querySelector("#assistant-service-review")'),
+      "pending RuiShou review did not render",
+    );
+    // A separate owner operation uses the real preview/confirm endpoints. It
+    // does not dispatch through RuiShou or force a product refresh.
+    const manualIdle = 42;
+    const competingRequestStart = calls.length;
+    const manual = await js(`(async()=>{
+      const s=await (await fetch("/api/state")).json();
+      const headers={"Content-Type":"application/json","X-Happy-Session":s.sessionStamp,"X-Happy-Owner":s.ownerStamp};
+      const post=async(path,body)=>{const r=await fetch(path,{method:"POST",headers,body:JSON.stringify(body)});if(!r.ok)throw Error(path+" "+r.status);return r.json()};
+      const p=await post("/api/preview",${JSON.stringify({ ...baseline, tcpIdleSeconds: manualIdle })});
+      const done=await post("/api/execute",{planId:p.id,key:crypto.randomUUID(),confirm:true});
+      const confirm=document.querySelector(${JSON.stringify(confirm)});
+      if(confirm&&!confirm.disabled){confirm.click();return {done,clicked:true}}
+      return {done,clicked:false};
+    })()`);
+    assert.equal(manual.done.status, "succeeded");
+    assert.notEqual(manual.done.planId, forwardReview.id);
+    assert.equal(manual.clicked, true, "stale review must be exercised");
+    await wait(
+      () => js('!document.querySelector("#assistant-service-review")'),
+      "the now-stale visible review did not retire",
+    );
+    const observed = calls.slice(competingRequestStart);
+    const manualDispatch = observed.findIndex((r) => r.path === "/api/execute");
+    assert.ok(manualDispatch >= 0);
+    assert.ok(
+      observed.slice(manualDispatch + 1).some((r) => r.path === "/api/state"),
+      "stale confirmation did not re-read current state",
+    );
+    const afterManual = await snapshot();
+    assert.deepEqual(
+      afterManual.services.find((s) => s.name === name),
+      { ...baseline, tcpIdleSeconds: manualIdle },
+    );
+    assert.equal(
+      calls.filter((r) => r.path === "/api/execute").length,
+      1,
+      "the stale RuiShou confirmation dispatched a write",
+    );
+    assert.ok(!afterManual.jobs.some((j) => j.planId === forwardReview.id));
+    assert.equal(await noAuthority(), true);
+    await ask(`Set TCP idle timeout ${name} ${targetIdle}`);
+    const renewed = await result("/api/preview", 2);
+    assert.notEqual(renewed.id, forwardReview.id);
+    assert.deepEqual(renewed.before, {
+      ...baseline,
+      tcpIdleSeconds: manualIdle,
+    });
+    assert.deepEqual(renewed.after, {
+      ...baseline,
+      tcpIdleSeconds: targetIdle,
+    });
+    assert.equal(calls.filter((r) => r.path === "/api/execute").length, 1);
+    await click(confirm);
+    const applied = await result("/api/execute", 1);
+    assert.equal(applied.status, "succeeded");
+    assert.equal(applied.planId, renewed.id);
+    assert.equal(applied.digest, renewed.digest);
+    const final = await snapshot();
+    assert.equal(final.runtime[name], "stopped");
+    assert.deepEqual(
+      final.services.find((s) => s.name === name),
+      renewed.after,
+    );
+    assert.deepEqual(
+      final.services.find((s) => s.name === other),
+      sibling,
+    );
+    assert.equal(calls.filter((r) => r.path === "/api/execute").length, 2);
+    assert.equal(
+      final.jobs.filter(
+        (j) =>
+          j.id === applied.id &&
+          j.planId === renewed.id &&
+          j.digest === renewed.digest &&
+          j.status === "succeeded",
+      ).length,
+      1,
+    );
+    assert.ok(!final.jobs.some((j) => j.planId === forwardReview.id));
+    assert.ok(
+      !calls.some((r) => r.path.startsWith("/api/assistant/local/execute")),
+    );
+    console.log(
+      "PASS native competing approved write retires stale RuiShou preview with zero dispatch; a fresh review applies only the stopped TCP idle preference",
+    );
+    break scenario;
+  }
   const forwardRequestStart = calls.length;
   await click(confirm);
   const forward = await result("/api/execute", 0);
