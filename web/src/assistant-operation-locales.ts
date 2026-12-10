@@ -41,6 +41,8 @@ const en = {
   confirm: "Apply these local settings",
   cancel: "Cancel review",
   applied: "Applied and saved on this device.",
+  storageCurrentUnverified:
+    "The current saved preference could not be confirmed. Reload to check.",
   unsaved: "Applied in this page, but could not save on this device.",
   storageUnverified:
     "Could not verify that the change was saved. This page has not changed.",
@@ -81,6 +83,7 @@ export const assistantOperationText: Record<Locale, typeof en> = {
     confirm: "应用这些本机设置",
     cancel: "取消审阅",
     applied: "已应用并保存到本机。",
+    storageCurrentUnverified: "无法确认本机当前保存的偏好，请重新载入后查看。",
     unsaved: "本页已应用，但无法保存到本机。",
     storageUnverified: "未能确认变更已保存，本页保持原样。",
     stale: "此审阅已失效，请重新输入指令。",
@@ -118,6 +121,7 @@ export const assistantOperationText: Record<Locale, typeof en> = {
     confirm: "套用這些本機設定",
     cancel: "取消審閱",
     applied: "已套用並儲存至本機。",
+    storageCurrentUnverified: "無法確認本機目前儲存的偏好，請重新載入後查看。",
     unsaved: "本頁已套用，但無法儲存至本機。",
     storageUnverified: "未能確認變更已儲存，本頁維持原樣。",
     stale: "此審閱已失效，請重新輸入指令。",
@@ -155,6 +159,7 @@ export const assistantOperationText: Record<Locale, typeof en> = {
     confirm: "施用此本機設定",
     cancel: "止審",
     applied: "已施用並存於本機。",
+    storageCurrentUnverified: "今存之偏好未能驗明，請重載以察。",
     unsaved: "此頁已施用，未能存於本機。",
     storageUnverified: "未能驗存此變，此頁仍舊。",
     stale: "此審已失，請重下指令。",
@@ -203,6 +208,8 @@ export const assistantOperationText: Record<Locale, typeof en> = {
     confirm: "Appliquer ces préférences locales",
     cancel: "Annuler la vérification",
     applied: "Appliqué et enregistré sur cet appareil.",
+    storageCurrentUnverified:
+      "Le réglage actuellement enregistré n’a pas pu être confirmé. Rechargez la page pour vérifier.",
     unsaved: "Appliqué sur cette page, mais non enregistré sur cet appareil.",
     storageUnverified:
       "Impossible de vérifier l’enregistrement. Cette page reste inchangée.",
@@ -253,6 +260,8 @@ export const assistantOperationText: Record<Locale, typeof en> = {
     confirm: "Apliki ĉi tiujn lokajn agordojn",
     cancel: "Nuligi revizion",
     applied: "Aplikita kaj konservita sur ĉi tiu aparato.",
+    storageCurrentUnverified:
+      "Ne eblis konfirmi la nun konservitan preferon. Reŝargu la paĝon por kontroli.",
     unsaved: "Aplikita en ĉi tiu paĝo, sed ne konservebla sur ĉi tiu aparato.",
     storageUnverified:
       "Ne eblis konfirmi la konservadon. Ĉi tiu paĝo restas senŝanĝa.",

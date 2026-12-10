@@ -226,3 +226,55 @@ test("mascot inverse preserves a foreign-tab edit and writes nothing", async (t)
     !x.h.nodes().some((node) => node.props.id === "assistant-mascot-reverse"),
   );
 });
+
+test("theme change does not claim the stored result after a competing write or unreadable storage", async (t) => {
+  for (const changed of [true, false]) {
+    await t.test(
+      changed ? "other tab wrote" : "storage became unreadable",
+      async (t) => {
+        const x = await setup(t);
+        x.r.query.value = "Set theme to molin";
+        await x.r.ask();
+        await flush();
+        const expected = JSON.stringify(x.r.assistantPreference.value.after);
+        const n = x.writes();
+        // The initial write and matching readback are synchronous; the
+        // confirmation yields to Vue before rereading current persistence.
+        const pending = x.r.confirmAssistantPreference();
+        assert.equal(x.values.get("happy.preferences"), expected);
+        assert.equal(x.r.prefs.theme, "molin", "initial readback passed");
+        assert.equal(x.writes(), n + 1);
+        const competing = JSON.stringify({
+          ...x.r.prefs,
+          theme: "yaolu",
+          name: "other tab",
+        });
+        if (changed) x.values.set("happy.preferences", competing);
+        else x.unreadable();
+
+        await pending;
+        await flush();
+        assert.equal(
+          x.r.assistantPreferenceNotice.value,
+          "storageCurrentUnverified",
+        );
+        assert.equal(
+          x.values.get("happy.preferences"),
+          changed ? competing : expected,
+        );
+        assert.equal(x.r.prefs.theme, "molin");
+        assert.equal(
+          x.writes(),
+          n + 1,
+          "must not retry or undo a competing write",
+        );
+        assert.ok(
+          !x.h.nodes().some((n) => n.props.id === "assistant-theme-change"),
+        );
+        assert.ok(
+          !x.h.nodes().some((n) => n.props.id === "assistant-theme-reverse"),
+        );
+      },
+    );
+  }
+});

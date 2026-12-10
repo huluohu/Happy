@@ -1241,6 +1241,7 @@ const assistantPreferenceNotice = ref<
   | "applied"
   | "unsaved"
   | "storageUnverified"
+  | "storageCurrentUnverified"
   | "stale"
   | "storageChanged"
   | "storageUnreadable"
@@ -6670,8 +6671,11 @@ async function confirmAssistantPreference() {
         revision: preferenceRevision.value,
         reversible: !reversing,
       };
+    if (!currentSaved) assistantReversibleChange.value = null;
     restoreAssistantPreferenceFocus(lease);
-    assistantPreferenceNotice.value = "applied";
+    assistantPreferenceNotice.value = currentSaved
+      ? "applied"
+      : "storageCurrentUnverified";
     return;
   }
   const guard = { raw };
