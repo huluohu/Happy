@@ -18,8 +18,9 @@ const smbCredentialWatchInterval = 500 * time.Millisecond
 // revoke the listener, not add a user or upgrade permissions. A fresh
 // process is required to apply a changed private SMB profile or credentials.
 type smbCredentialWatch struct {
-	key   [32]byte
-	files map[string][32]byte
+	key         [32]byte
+	files       map[string][32]byte
+	conflicting bool
 }
 
 func newSMBCredentialWatch() *smbCredentialWatch {
@@ -38,10 +39,22 @@ func (w *smbCredentialWatch) fingerprint(user, password string) (result [32]byte
 }
 
 func (w *smbCredentialWatch) remember(path, user, password string) {
-	w.files[path] = w.fingerprint(user, password)
+	next := w.fingerprint(user, password)
+	if admitted, ok := w.files[path]; ok {
+		// Reusing the same custody across shares must not replace the
+		// first admission. Conflicting observations invalidate the setup.
+		if subtle.ConstantTimeCompare(admitted[:], next[:]) != 1 {
+			w.conflicting = true
+		}
+		return
+	}
+	w.files[path] = next
 }
 
 func (w *smbCredentialWatch) current(ctx context.Context) bool {
+	if w.conflicting {
+		return false
+	}
 	for path, want := range w.files {
 		if ctx.Err() != nil {
 			return false

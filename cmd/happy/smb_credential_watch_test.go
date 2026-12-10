@@ -13,6 +13,29 @@ import (
 	"happy.local/happy/internal/core"
 )
 
+func TestManagedSMBCredentialCustodyDoesNotReplaceAdmittedBinding(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "secrets")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "account.json")
+	if err := os.WriteFile(path, []byte(`{"username":"reader-beta","password":"synthetic-fixture-beta-0123456789"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	identical := newSMBCredentialWatch()
+	identical.remember(path, "reader-beta", "synthetic-fixture-beta-0123456789")
+	identical.remember(path, "reader-beta", "synthetic-fixture-beta-0123456789")
+	if !identical.current(t.Context()) {
+		t.Fatal("the same custody and binding are allowed for multiple shares")
+	}
+	inconsistent := newSMBCredentialWatch()
+	inconsistent.remember(path, "reader-alpha", "synthetic-fixture-alpha-0123456789")
+	inconsistent.remember(path, "reader-beta", "synthetic-fixture-beta-0123456789")
+	if inconsistent.current(t.Context()) {
+		t.Fatal("two different bindings must never be admitted for one custody path")
+	}
+}
+
 func TestManagedSMBCredentialInvalidationClosesListenerAndConnections(t *testing.T) {
 	for _, fault := range []string{"remove-reviewer", "rotate-primary", "unsafe-reviewer-mode"} {
 		t.Run(fault, func(t *testing.T) {
