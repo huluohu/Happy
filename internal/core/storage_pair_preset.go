@@ -191,6 +191,9 @@ type BaiduRecoveryBinding struct {
 
 func (b BaiduRecoveryBinding) Pinned() bool { return b.id != "" }
 
+// MatchesPresetID checks the opaque saved-pair identity without exposing it.
+func (b BaiduRecoveryBinding) MatchesPresetID(id string) bool { return b.Pinned() && b.id == id }
+
 func (b BaiduRecoveryBinding) Matches(remote, hash string) bool {
 	return b.Pinned() && b.remote == remote && b.hash == hash
 }

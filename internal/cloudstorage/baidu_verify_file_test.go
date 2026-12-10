@@ -119,3 +119,38 @@ func TestBaiduRecoveryVerifyRetiresOnlyRejectedGrant(t *testing.T) {
 		})
 	}
 }
+
+// A saved receipt may be invalidated after its metadata was requested and
+// before the verifier can open the body. The transport below has no network.
+func TestBaiduVerifyReceiptRechecksLiveBeforeOpeningBody(t *testing.T) {
+	const list = `{"errno":0,"list":[{"fs_id":42,"path":"/approved/report.txt","server_filename":"report.txt","isdir":0,"size":3}]}`
+	const meta = `{"errno":0,"list":[{"fs_id":42,"path":"/approved/report.txt","filename":"report.txt","isdir":0,"size":3,"md5":"900150983cd24fb0d6963f7d28e17f72","dlink":"https://d.pcs.baidu.com/file/fixture"}]}`
+	live, calls := true, 0
+	tr := verifyGrantFixtureTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		switch r.URL.Query().Get("method") {
+		case "list":
+			return deviceBatchResponse(list)
+		case "filemetas":
+			live = false
+			return deviceBatchResponse(meta)
+		default:
+			t.Fatal("expired local receipt opened provider body")
+			return nil, ErrProvider
+		}
+	})
+	reader, err := newBaiduApprovedCatalog("https://baidu-owned.invalid", "/approved", "fixture-token", tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	c := &BrowserConnection{provider: "baidu", clock: time.Now,
+		openDirectory: func(context.Context, string) (*baiduDirectorySession, error) { panic("no consent request expected") }}
+	c.lease = &browserLease{owner: "owner", reader: reader, ctx: ctx, cancel: stop, expires: time.Now().Add(time.Minute)}
+	proof := BaiduFileDigest{Name: "report.txt", Size: 3, SHA256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}
+	got, err := c.VerifyBaiduFiles(ctx, "owner", "", []BaiduFileDigest{proof}, func() bool { return live }, nil)
+	if got != nil || !errors.Is(err, ErrScope) || calls != 2 || !c.Status("owner").Connected {
+		t.Fatalf("invalidated receipt returned proof, made extra requests, or revoked healthy grant: %v %v calls=%d", got, err, calls)
+	}
+}

@@ -53,7 +53,7 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 				return
 			}
 			job, proof := s.currentBaiduPairReceipt(p.Session, state.Folder, sha256.Sum256([]byte(grant)))
-			if job == nil {
+			if job == nil || !s.baiduPairReceiptStillCurrent(r.Context(), p, job) {
 				problem(w, http.StatusPreconditionFailed, "baidu_recovery_grant_unverified")
 				return
 			}
@@ -64,16 +64,11 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 			pairJob = job
 		}
 	}
-	jobCurrent := func() bool {
-		if pairJob == nil {
-			return true
-		}
-		s.storageScheduleMu.Lock()
-		defer s.storageScheduleMu.Unlock()
-		return s.storageSchedule == pairJob
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
+	jobCurrent := func() bool {
+		return pairJob == nil || s.baiduPairReceiptStillCurrent(ctx, p, pairJob)
+	}
 	binding, err := s.gateway.BaiduRecoveryBinding(ctx, p)
 	refuseBinding := func(code string) {
 		if status := s.runningBuildAuthority(r, p); status != 200 {
@@ -122,6 +117,30 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 	} else {
 		write(w, http.StatusOK, map[string]string{"result": results[0]})
 	}
+}
+
+// baiduPairReceiptStillCurrent protects terminal history's read-only action, not
+// the historical rows. Saved jobs must still belong to the authoritative
+// original preset, even when a replacement kept the same provider and grant.
+func (s *Server) baiduPairReceiptStillCurrent(ctx context.Context, p core.Principal, j *storageScheduleJob) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	s.storagePairPresetMu.Lock()
+	defer s.storagePairPresetMu.Unlock()
+	current := func() bool {
+		s.storageScheduleMu.Lock()
+		defer s.storageScheduleMu.Unlock()
+		return s.storageSchedule == j && j.owner.Session == p.Session && baiduTerminalPairCheckName(j.status) != ""
+	}
+	if !current() {
+		return false
+	}
+	if j.baiduPairPresetID == "" {
+		return ctx.Err() == nil // Legacy explicit pair scope did not use a saved preset.
+	}
+	binding, err := s.gateway.BaiduRecoveryBinding(ctx, p)
+	return err == nil && binding.MatchesPresetID(j.baiduPairPresetID) && ctx.Err() == nil && current()
 }
 
 func (s *Server) currentBaiduPairReceipt(session, folder string, grant [32]byte) (*storageScheduleJob, cloudstorage.BaiduFileDigest) {

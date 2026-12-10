@@ -106,6 +106,7 @@ type storageScheduleJob struct {
 
 	// Kept after source is cleared; it does not authorize provider access.
 	baiduGrantFingerprint [32]byte
+	baiduPairPresetID     string // immutable original preset; empty for an unsaved pair
 }
 
 func (s *Server) storageScheduleAuthority(p core.Principal) bool {
@@ -167,6 +168,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		s.storageScheduleMu.Lock()
 		state := storageScheduleStatus{State: "idle"}
 		var original [32]byte
+		var receiptJob *storageScheduleJob
 		if j := s.storageSchedule; j != nil && j.owner.Session == p.Session && j.provider == provider {
 			state = j.status
 			original = j.baiduGrantFingerprint
@@ -175,6 +177,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				select {
 				case <-j.done:
 					state.CheckUploadName = baiduTerminalPairCheckName(state)
+					receiptJob = j
 				default:
 					state.PresetLocked = true
 				}
@@ -192,6 +195,9 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				len(current.BaiduGrantID) != 43 || sha256.Sum256([]byte(current.BaiduGrantID)) != original {
 				state.CheckUploadName = ""
 			}
+		}
+		if state.CheckUploadName != "" && receiptJob != nil && !s.baiduPairReceiptStillCurrent(r.Context(), p, receiptJob) {
+			state.CheckUploadName = ""
 		}
 		write(w, 200, state)
 	case "stop":
@@ -400,6 +406,9 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		j := &storageScheduleJob{provider: provider, owner: p, source: source, target: in.Destination, localName: dest, localParent: parent, cancel: cancel, done: make(chan struct{}),
 			status: storageScheduleStatus{Active: true, State: "waiting", Source: from, Target: into}}
 		j.baiduGrantFingerprint = grantFingerprint
+		if provider == baiduPairSchedule {
+			j.baiduPairPresetID = in.Preset
+		}
 		if provider == alipanPairSchedule || provider == baiduPairSchedule {
 			// Operator-facing upper bound for this explicit, non-renewing
 			// job. It is not a credential or an automatic restart time.

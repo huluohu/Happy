@@ -57,7 +57,16 @@ func (c *BrowserConnection) VerifyBaiduFiles(ctx context.Context, owner, expecte
 		if !ok || !live() {
 			return ErrScope
 		}
+		// Recheck the live receipt before each catalog/metadata/body request,
+		// including requests inside a single verified download.
+		parent := ctx
+		ctx = context.WithValue(ctx, baiduScheduledGuardKey{}, func() bool {
+			return baiduScheduledAllowed(parent) && live()
+		})
 		checkAccount := func() error {
+			if !baiduScheduledAllowed(ctx) {
+				return ErrScope
+			}
 			if pinned == nil {
 				return nil
 			}
