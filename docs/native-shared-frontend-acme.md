@@ -51,6 +51,16 @@ happy tls-map resolve --directory="$HAPPY_CERT_MAP" --host="$HAPPY_CERT_HOST"
 
 从同一条 JSON 取得两条路径，交给该 TLS 服务原有的配置检查和重载流程。先核对新连接看到的叶指纹和独立信任的 CA，再确认已切换；对于以非特权端口监听 IPv4 回环的服务，也可以用 [`happy tls-confirm --trust-ca`](management-tls-reload.md#核对在线叶证书) 核对。解析结果只代表落盘配对可读，不证明消费者已重载或信任该 CA。完成重载和在线核对前不要删旧代，也不要直接编辑这些已发布文件。
 
+### Linux Nginx：先检查配置，再平滑重载
+
+适用于由 Happy 运行账号管理、已有 HTTPS 站点的本机 Nginx 实例。不要为了读取映射而放宽目录权限或把私钥复制到公共目录。
+
+1. 保留正在使用的配置和旧证书。在候选 Nginx 配置的目标 `server` 中，用同一次解析的 `fullchain` 和 `privateKey` 分别设置 `ssl_certificate` 和 `ssl_certificate_key`。其余站点、监听地址和路由不变。
+2. 以该实例原来的运行身份、前缀和启动设置执行 `nginx -t -c 候选配置绝对路径`。失败就丢弃候选，不替换现用配置、不重载。
+3. 检查通过后，在同一目录原子替换现用配置，再用该实例原来的方式平滑重载（例如相同前缀和现用配置下执行 `nginx -s reload`）。重载命令返回成功不代表已换证。用独立信任的 CA、新 TLS 连接和解析结果中的叶指纹核对在线站点，并确认业务 URL 仍正常。若核对失败，先恢复并检查上一份配置，确认在线叶指纹再决定是否重载；不要删除尚在使用的文件。
+
+详见 Nginx 官方的[配置检查参数](https://nginx.org/en/docs/switches.html)和[平滑重载说明](https://nginx.org/en/docs/control.html)。Happy 不替你执行 Nginx 命令。
+
 ## 三站同端口：两个测试站共享 DNS-01 证书
 
 在 Happy 反代和 HTTPS 入口中先保存三条启用的精确域名规则。三个站使用同一 IPv4 回环端口，各自指向不同的固定回环上游。在同一次 HTTPS 入口审批中，为根域名和已配置的一级子域名绑定同一张「根域名 + 通配符」证书，第三站绑定独立证书。不要在反代规则中配置通配域名。
