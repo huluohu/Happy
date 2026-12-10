@@ -1097,3 +1097,120 @@ test("WoL view filters devices and edits or clears a persistent group without se
   );
   assert.equal(calls[0]!.body.wol.group, "书房");
 });
+
+test("failed history receipt read cannot create a new unresolved send", async () => {
+  const past = job("succeeded", "wol_socket_accepted");
+  const { h, v, calls } = setup((path) =>
+    path === "wol/send-result"
+      ? Promise.reject(new Error("unavailable"))
+      : undefined,
+  );
+  v.props.state.jobs = [past];
+  await flush();
+  await h.id("wol-read-" + past.id).props.onClick();
+  await flush();
+  assert.ok(!h.nodes().some((n) => n.props.id === "wol-check-original"));
+  assert.ok(!h.nodes().some((n) => n.props.id === "wol-acknowledge"));
+  assert.equal(h.id("wol-send-synthetic").props.disabled, false);
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["wol/send-result"],
+  );
+});
+
+for (const status of ["succeeded", "running", "unknown"] as const) {
+  test(
+    "historical " +
+      status +
+      " without a fresh acknowledgement stage stays read-only",
+    async () => {
+      const old =
+        status === "succeeded"
+          ? job(status, "wol_socket_accepted")
+          : status === "unknown"
+            ? job(status, "interrupted")
+            : job(status);
+      const { h, v, calls } = setup((path) =>
+        path === "wol/send-result"
+          ? { job: old, deviceState: "unverified" }
+          : undefined,
+      );
+      v.props.state.jobs = [old];
+      await flush();
+      await h.id("wol-read-" + old.id).props.onClick();
+      await flush();
+      assert.ok(!h.nodes().some((n) => n.props.id === "wol-check-original"));
+      assert.ok(!h.nodes().some((n) => n.props.id === "wol-acknowledge"));
+      const observation = h
+        .nodes()
+        .find(
+          (n) =>
+            n.type === "section" &&
+            n.children.some((c) => c.text?.includes(old.id)),
+        );
+      assert.ok(observation);
+      assert.ok(
+        observation.children.some((n) => n.text === messages.en.wolUnverified),
+      );
+      assert.deepEqual(
+        calls.map((c) => c.path),
+        ["wol/send-result"],
+      );
+    },
+  );
+}
+
+test("historical unknown with a different receipt actor cannot restore acknowledgement", async () => {
+  const original = job("unknown", "interrupted");
+  const { h, v, calls } = setup((path) =>
+    path === "wol/send-result"
+      ? {
+          job: { ...original, actor: "different-public-actor" },
+          deviceState: "unverified",
+          unknownReview: {
+            id: "c".repeat(48),
+            expires: "2099-01-01T00:00:00Z",
+          },
+        }
+      : undefined,
+  );
+  v.props.state.jobs = [original];
+  await flush();
+  await h.id("wol-read-" + original.id).props.onClick();
+  await flush();
+  assert.ok(!h.nodes().some((n) => n.props.id === "wol-acknowledge"));
+  assert.ok(!h.nodes().some((n) => n.props.id === "wol-check-original"));
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["wol/send-result"],
+  );
+});
+
+test("late historical unknown from another owner session cannot restore acknowledgement", async () => {
+  const original = job("unknown", "interrupted");
+  let resolve!: (value: unknown) => void;
+  const pending = new Promise((r) => (resolve = r));
+  const { h, v, calls } = setup((path) =>
+    path === "wol/send-result" ? pending : undefined,
+  );
+  v.props.state.jobs = [original];
+  await flush();
+  const checking = h.id("wol-read-" + original.id).props.onClick();
+  await flush();
+  v.props.state.ownerStamp = "5".repeat(64);
+  v.props.state.sessionStamp = "6".repeat(64);
+  await flush();
+  resolve({
+    job: original,
+    deviceState: "unverified",
+    unknownReview: { id: "c".repeat(48), expires: "2099-01-01T00:00:00Z" },
+  });
+  await checking;
+  await flush();
+  assert.ok(!h.nodes().some((n) => n.props.id === "wol-acknowledge"));
+  assert.ok(!h.nodes().some((n) => n.props.id === "wol-check-original"));
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["wol/send-result"],
+  );
+});

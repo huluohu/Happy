@@ -262,6 +262,7 @@ watch(
   ],
   () => {
     cancelOrigin.value = null;
+    inspected.value = null;
     invalidate();
   },
   { flush: "sync" },
@@ -592,19 +593,38 @@ async function checkOriginal(j?: Job) {
   error.value = "";
   const g = generation;
   try {
-    if (
-      j &&
-      (configuration.value ||
-        (unresolved.value && j.planId !== approval.context?.planId))
-    ) {
+    if (j && (configuration.value || j.planId !== approval.context?.planId)) {
+      // A history row is not an unresolved send or acknowledgement. Do not
+      // replace live context until the exact independent typed read succeeds.
+      if (!historyJobs.value.includes(j) || (plan.value && !approval.submitted))
+        return;
       const c = wolHistoricalContext(j);
       if (!c) throw new APIError("wol_receipt_invalid");
+      inspected.value = null;
       const r = wolReceipt(
         c,
         await api<unknown>("wol/send-result", { jobId: c.jobId }),
       );
-      if (!r) throw new APIError("wol_receipt_invalid");
-      if (alive && g === generation) inspected.value = r.job;
+      if (!alive || g !== generation || !props.active) return;
+      if (!r || r.job.actor !== j.actor)
+        throw new APIError("wol_receipt_invalid");
+      if (
+        !configuration.value &&
+        !unresolved.value &&
+        writable.value &&
+        !props.blocked &&
+        r.job.status === "unknown" &&
+        r.unknownReview
+      ) {
+        approval.restore(c);
+        approval.accept(r.job);
+        cancelOrigin.value = null;
+        ack.value = null;
+        result.value = r.job;
+        review.value = r.unknownReview;
+        if (r.job.code === "persistence_uncertain") fenced.value = true;
+        publish();
+      } else inspected.value = r.job;
       return;
     }
     review.value = null;
@@ -617,12 +637,6 @@ async function checkOriginal(j?: Job) {
     if (j && j.planId === approval.context?.planId) {
       if (!wolDiscover(approval.context, props.state.jobs))
         throw new APIError("wol_receipt_invalid");
-    } else if (j) {
-      const c = wolHistoricalContext(j);
-      if (!c) throw new APIError("wol_receipt_invalid");
-      approval.restore(c);
-      result.value = null;
-      publish();
     }
     const c = approval.context;
     if (!c) return;
