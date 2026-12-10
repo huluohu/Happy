@@ -5554,16 +5554,25 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				wait("saved alternate local folder survives page reload without arming", func() bool {
 					return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`);return p?.querySelector("[data-baidu-preset-paused]")?.textContent.includes("百度定时双向失败样本 ↔ /approved")&&p?.querySelector("[data-schedule-receipt]")?.dataset.state==="idle"})()`) == true
 				})
-				editChoose("百度定时双向样本")
+				const editedFolder = "百度新同步目录"
+				oldLocal, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairTarget)))
+				editedID, _ := js(ownedStageFilesJS(editedFolder, [][]string{
+					{"baidu.txt", "new folder local namesake"}, {"z-inbound.txt", pairSecond},
+					{fillNewName, fillNewPayload}, {"附录.txt", bExtra}, {"later-remote.txt", pairLater},
+				})).(string)
+				if !folderIDWire.MatchString(editedID) || editedID == baiduPairTarget || editedID == baiduPairUncertainTarget {
+					t.Fatal("could not stage distinct new local folder")
+				}
+				editChoose(editedFolder)
 				click("保存本地目录更改（不启动）")
-				wait("original local folder explicitly restored, still paused", func() bool {
-					return js(`document.querySelector("[data-baidu-preset-paused]")?.textContent.includes("百度定时双向样本 ↔ /approved")`) == true
+				wait("new local folder deliberately saved but not running", func() bool {
+					return js(`document.querySelector("[data-baidu-preset-paused]")?.textContent.includes("百度新同步目录 ↔ /approved")`) == true
 				})
 				if grantSnapshot() != grantBefore || calls.Load() != editBefore+4 || baiduFillWrites.Load() != editWrites {
-					t.Fatal("restoring the paused preset changed the grant or started transfers")
+					t.Fatal("editing the paused preset changed the grant or started transfers")
 				}
-				t.Log("Baidu saved-pair edit: actual browser switched the paused local folder and restored it under fresh exact account confirmation, rejected a different account with the same remote path, and ran no transfers")
-				added := js(`(async()=>{const parent=` + strconv.Quote(baiduPairTarget) + `;const name=` + strconv.Quote(presetOutFile) + `;const data=` + strconv.Quote(presetOutBytes) + `;const {session}=await(await fetch("/api/account/me")).json();const headers={"X-Happy-Session":session.stamp};const f=await(await fetch("/api/files/folders?parent="+parent,{headers})).json();const token=btoa(JSON.stringify({parent,name,parentRevision:f.current.revision,version:f.version,generation:f.generation})).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");return (await fetch("/api/files/folders/upload",{method:"POST",headers:{...headers,"Content-Type":"application/octet-stream","X-Happy-Folder-Upload":token},body:data})).status})()`)
+				t.Log("Baidu saved-pair edit: actual browser saved a distinct new local folder; a wrong same-path account was refused and editing ran no transfers")
+				added := js(`(async()=>{const parent=` + strconv.Quote(editedID) + `;const name=` + strconv.Quote(presetOutFile) + `;const data=` + strconv.Quote(presetOutBytes) + `;const {session}=await(await fetch("/api/account/me")).json();const headers={"X-Happy-Session":session.stamp};const f=await(await fetch("/api/files/folders?parent="+parent,{headers})).json();const token=btoa(JSON.stringify({parent,name,parentRevision:f.current.revision,version:f.version,generation:f.generation})).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");return (await fetch("/api/files/folders/upload",{method:"POST",headers:{...headers,"Content-Type":"application/octet-stream","X-Happy-Folder-Upload":token},body:data})).status})()`)
 				if added != float64(201) {
 					t.Fatal("could not save new local file in restored pair", added)
 				}
@@ -5573,6 +5582,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if calls.Load() != before {
 					t.Fatal("showing the already saved pair reached provider")
 				}
+				wait("explicit start review names exactly the replacement folder and scope", func() bool {
+					return js(`(()=>{const pick=document.querySelector(`+strconv.Quote(zone+" [data-schedule-target]")+`);return pick?.firstElementChild?.textContent==="百度新同步目录 ↔ /approved"&&!!pick.querySelector("[data-schedule-start]:enabled")})()`) == true
+				})
 				presetWrong.Store(true)
 				click("启动定时双向补齐")
 				wait("wrong Baidu account refused", func() bool {
@@ -5592,16 +5604,38 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				wait("next cold pair round does not repeat mutations", func() bool {
 					return js(`(()=>{const r=document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`);return r?.dataset.state==="complete"&&+r.dataset.rounds>=2&&+r.dataset.imported===0&&+r.dataset.uploaded===0})()`) == true
 				})
-				click("停止定时双向补齐")
-				restored, _ := js(ownedBaiduScheduleSnapshotJS(baiduPairTarget)).(map[string]any)
+				stopEdited := func() {
+					t.Helper()
+					click("停止定时双向补齐")
+					wait("edited pair is stopped", func() bool {
+						return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`);return p?.querySelector("[data-schedule-receipt]")?.dataset.state==="stopped"&&p?.querySelector("[data-schedule-stop]")?.hidden===true})()`) == true
+					})
+				}
+				stopEdited()
+				firstLocal, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(editedID)))
+				click("使用已保存配对")
+				click("启动定时双向补齐")
+				wait("explicit restart of edited exact pair does not repeat completed bytes", func() bool {
+					return js(`(()=>{const r=document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`);return r?.dataset.state==="complete"&&+r.dataset.rounds>=1&&+r.dataset.imported===0&&+r.dataset.uploaded===0})()`) == true
+				})
+				stopEdited()
+				newFolder, _ := js(ownedBaiduScheduleSnapshotJS(editedID)).(map[string]any)
+				endedLocal, _ := json.Marshal(newFolder)
+				endedOld, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(baiduPairTarget)))
+				wantNew, _ := json.Marshal(map[string]string{
+					"baidu.txt": "new folder local namesake", "z-inbound.txt": pairSecond,
+					fillNewName: fillNewPayload, "附录.txt": bExtra, "later-remote.txt": pairLater,
+					presetFile: presetBytes, presetOutFile: presetOutBytes,
+				})
 				stateMu.Lock()
 				freshRemote, originalRemote, unknownRemote := presetOutStored, fillStored, fillLost
 				stateMu.Unlock()
-				if restored[presetFile] != presetBytes || restored[presetOutFile] != presetOutBytes ||
-					restored["baidu.txt"] != "kept local namesake" || freshRemote != presetOutBytes ||
-					originalRemote != fillNewPayload || unknownRemote != fillNewPayload || baiduFillWrites.Load() != 7 {
-					t.Fatal("saved pair lost bytes, changed a namesake or repeated provider mutation", restored, baiduFillWrites.Load())
+				if string(wantNew) != string(endedLocal) || string(firstLocal) != string(endedLocal) ||
+					string(oldLocal) != string(endedOld) || grantSnapshot() != grantBefore ||
+					freshRemote != presetOutBytes || originalRemote != fillNewPayload || unknownRemote != fillNewPayload || baiduFillWrites.Load() != 7 {
+					t.Fatal("edited pair changed old folder, grant, namesake or repeated provider mutation", newFolder, baiduFillWrites.Load())
 				}
+				t.Log("Baidu edited-pair live browser: explicit start synced one new file each way only in the replacement local folder, original folder and current grant unchanged; second round and explicit stop/restart repeated no transfers")
 				idleCalls := calls.Load()
 				click("移除已保存配对")
 				wait("saved pair removed", func() bool { return js(`!document.querySelector("[data-baidu-preset-paused]")`) == true })
