@@ -5,6 +5,7 @@ package core
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -63,10 +64,14 @@ func stageVerifiedRenewalWithPredecessor(origin, path, previous string, proof ac
 }
 
 func stageRecoveredManagementCertificate(origin, path, previous string, result acmeissuer.Result, stillApproved func([32]byte) bool) error {
+	return stageRecoveredManagementCertificateWithClock(origin, path, previous, result, stillApproved, time.Now)
+}
+
+func stageRecoveredManagementCertificateWithClock(origin, path, previous string, result acmeissuer.Result, stillApproved func([32]byte) bool, clock func() time.Time) error {
 	if stillApproved == nil {
 		return fail("tls_deploy_renewal_receipt")
 	}
-	staged, err := stageConfirmedManagementResult(origin, path, previous, result, false, stillApproved)
+	staged, err := stageConfirmedManagementResultWithClock(origin, path, previous, result, false, managementLivePublication, stillApproved, clock)
 	if err != nil {
 		if err.Error() == "tls_deploy_durability_unknown" {
 			return errACMEStageDurabilityUnknown
@@ -80,6 +85,10 @@ func stageRecoveredManagementCertificate(origin, path, previous string, result a
 }
 
 func stageConfirmedManagementResult(origin, path, previous string, result acmeissuer.Result, allowExpired bool, stillApproved func([32]byte) bool) (bool, error) {
+	return stageConfirmedManagementResultWithClock(origin, path, previous, result, allowExpired, ordinaryTLSPublication, stillApproved, time.Now)
+}
+
+func stageConfirmedManagementResultWithClock(origin, path, previous string, result acmeissuer.Result, allowExpired bool, mode tlsPublicationMode, stillApproved func([32]byte) bool, clock func() time.Time) (bool, error) {
 	if !validWOLHex(result.Fingerprint, 64) || result.Fingerprint == previous || len(result.Chain) == 0 {
 		return false, fail("tls_deploy_renewal_receipt")
 	}
@@ -89,11 +98,26 @@ func stageConfirmedManagementResult(origin, path, previous string, result acmeis
 			return false, fail("tls_deploy_renewal_receipt")
 		}
 	}
-	digest, err := stageManagementTLS(origin, path, "", previous, result.Fingerprint, true, public.Bytes(), allowExpired, stillApproved)
+	digest, err := stageManagementTLSWithClock(origin, path, "", previous, result.Fingerprint, true, public.Bytes(), allowExpired, mode, stillApproved, clock)
 	return digest != "", err
 }
 
+type tlsPublicationMode uint8
+
+const (
+	ordinaryTLSPublication tlsPublicationMode = iota
+	managementLivePublication
+)
+
 func stageManagementTLS(origin, path, candidate, expected, approved string, publicOnly bool, issuedChain []byte, allowExpired bool, stillApproved func([32]byte) bool) (string, error) {
+	return stageManagementTLSWithClock(origin, path, candidate, expected, approved, publicOnly, issuedChain, allowExpired, ordinaryTLSPublication, stillApproved, time.Now)
+}
+
+func stageManagementTLSWithClock(origin, path, candidate, expected, approved string, publicOnly bool, issuedChain []byte, allowExpired bool, mode tlsPublicationMode, stillApproved func([32]byte) bool, clock func() time.Time) (string, error) {
+	if mode != ordinaryTLSPublication && (mode != managementLivePublication || allowExpired ||
+		stillApproved == nil || approved == "" || !publicOnly || issuedChain == nil) {
+		return "", fail("tls_deploy_input")
+	}
 	paths := []string{path}
 	if issuedChain == nil {
 		paths = append(paths, candidate)
@@ -145,7 +169,7 @@ func stageManagementTLS(origin, path, candidate, expected, approved string, publ
 	if old != expected {
 		return "", fail("tls_deploy_stale")
 	}
-	now := time.Now()
+	now := clock()
 	anchor, expiry, e := managementTLSChain(current, u.Hostname(), now)
 	expired := allowExpired && issuedChain != nil && !now.Before(current[0].NotAfter)
 	if e != nil && expired {
@@ -244,6 +268,24 @@ func stageManagementTLS(origin, path, candidate, expected, approved string, publ
 	clear(latest)
 	if stillApproved != nil && !stillApproved(sha256.Sum256(active)) {
 		return "", fail("tls_deploy_renewal_approval_changed")
+	}
+	// Only management's live authorized renewal has this final time gate.
+	// Manual publication, site handoff and sealed cold recovery keep their
+	// existing contracts, including handoff's external durable replay floor.
+	if mode == managementLivePublication {
+		publishAt := clock()
+		window := observedCertificateRenewalWindow(current[0], publishAt)
+		if window == nil || window.Status != "due" || !publishAt.Before(expiry) ||
+			!publishAt.Before(nextExpiry) {
+			return "", fail("tls_deploy_renewal_window_changed")
+		}
+		for _, chain := range [][]*x509.Certificate{current, next} {
+			for _, cert := range chain {
+				if publishAt.Before(cert.NotBefore) {
+					return "", fail("tls_deploy_renewal_window_changed")
+				}
+			}
+		}
 	}
 	if root.Rename(temporary, name) != nil {
 		return "", fail("tls_deploy_write")

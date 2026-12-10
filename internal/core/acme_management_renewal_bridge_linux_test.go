@@ -210,6 +210,18 @@ func testManagementRenewalBridge(t *testing.T, rootless, expire, watch bool) {
 	if rootless && len(result.Chain) != 1 {
 		t.Fatalf("owned CA must omit the trust anchor from the renewal response, got %d certificates", len(result.Chain))
 	}
+	if rootless && !expire && !watch {
+		f.mu.Lock()
+		requestsAtPublication := f.n
+		f.mu.Unlock()
+		checkAuthorizedRenewalPublicationBoundary(t, origin, active, previous, result, firstLeaf, verify)
+		f.mu.Lock()
+		publicationRequests := f.n - requestsAtPublication
+		f.mu.Unlock()
+		if publicationRequests != 0 {
+			t.Fatal("publication admission contacted or retried the test CA")
+		}
+	}
 	result.Chain[0][0] ^= 1
 	records, err := journal.Load(t.Context())
 	if err != nil || len(records) != 4 || records[2].Phase != "intent" || records[3].Phase != "issued" ||
@@ -582,4 +594,101 @@ func makeNativeACMERecoveryProcess(t *testing.T, binary, originalTLS, recovery, 
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
+}
+
+// The existing owned issuer and journal produced result before this probe.
+// Each case has a distinct private copy of the actual old active material.
+func checkAuthorizedRenewalPublicationBoundary(t *testing.T, origin, active, previous string, result acmeissuer.Result, oldLeaf *x509.Certificate, verify func(string)) {
+	t.Helper()
+	raw, err := os.ReadFile(active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(raw)
+	var public bytes.Buffer
+	for _, der := range result.Chain {
+		if err := pem.Encode(&public, &pem.Block{Type: "CERTIFICATE", Bytes: der}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	window := observedCertificateRenewalWindow(oldLeaf, start)
+	if window == nil || window.Status != "due" || !start.Before(oldLeaf.NotAfter) {
+		t.Fatal("owned live predecessor no longer due")
+	}
+	for _, tc := range []struct {
+		name     string
+		boundary time.Time
+		approved bool
+		want     string
+	}{
+		{"expired_predecessor", oldLeaf.NotAfter, true, "tls_deploy_renewal_window_changed"},
+		{"clock_rolled_back_before_due", window.StartsAt.Add(-time.Nanosecond), true, "tls_deploy_renewal_window_changed"},
+		{"operator_approval_lost", start, false, "tls_deploy_renewal_approval_changed"},
+		{"still_due_and_approved", start, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(localPrivateDir(t), "bounded-tls.json")
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			now := start
+			pin := sha256.Sum256(raw)
+			checked := 0
+			err := stageRecoveredManagementCertificateWithClock(origin, path, previous, result, func(actual [32]byte) bool {
+				checked++
+				now = tc.boundary // after the replacement file was synced
+				return tc.approved && actual == pin
+			}, func() time.Time { return now })
+			observed, readErr := os.ReadFile(path)
+			defer clear(observed)
+			if readErr != nil || checked != 1 {
+				t.Fatal("did not reach exact guarded publication boundary")
+			}
+			if tc.want != "" {
+				if err == nil || err.Error() != tc.want || sha256.Sum256(observed) != pin {
+					t.Error("denied publication modified active bytes or reported success", err)
+				}
+				return
+			}
+			_, rawKey, next, err := managementTLSMaterial(observed, "owned.test")
+			defer clear(rawKey)
+			if err != nil || len(next) == 0 || certificateHash(next[0].Raw) != result.Fingerprint {
+				t.Fatal("the exact verified successor was not published")
+			}
+		})
+	}
+	t.Run("ordinary_fresh_handoff_preserves_its_publication_contract", func(t *testing.T) {
+		path := filepath.Join(localPrivateDir(t), "initial-handoff-tls.json")
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, keyPEM, chain, err := managementTLSMaterial(raw, "owned.test")
+		defer clear(keyPEM)
+		if err != nil || len(chain) < 2 {
+			t.Fatal("missing owned handoff trust anchor")
+		}
+		// The private staging path used by the fresh site handoff sends
+		// full material and a callback, but no due-only approved leaf.
+		newPEM := append(bytes.Clone(public.Bytes()), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: chain[len(chain)-1].Raw})...)
+		nextRaw, err := json.Marshal(map[string]string{"certificatePEM": string(newPEM), "privateKeyPEM": string(keyPEM)})
+		defer clear(nextRaw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := start
+		checked := 0
+		digest, err := stageManagementTLSWithClock(origin, path, "", previous, "", false, nextRaw, false, ordinaryTLSPublication, func(actual [32]byte) bool {
+			checked++ // site replay floor would have been written here
+			now = window.StartsAt.Add(-time.Nanosecond)
+			return actual == sha256.Sum256(raw)
+		}, func() time.Time { return now })
+		observed, readErr := os.ReadFile(path)
+		defer clear(observed)
+		if checked != 1 || err != nil || readErr != nil || digest != result.Fingerprint || !bytes.Equal(observed, nextRaw) {
+			t.Fatal("ordinary staging acquired the management-only due gate", err, readErr)
+		}
+	})
+
+	verify(previous)
 }
