@@ -88,7 +88,7 @@ func (s *Server) ddnsReadOnlyCheck(w http.ResponseWriter, r *http.Request, p cor
 	}
 	if err != nil {
 		switch err.Error() {
-		case "auto_check_unavailable", "auto_check_busy", "auto_check_capacity", "auto_clock_rollback", "auto_check_too_late":
+		case "auto_check_unavailable", "auto_check_busy", "auto_check_capacity", "auto_clock_rollback", "auto_check_too_late", "auto_check_expired":
 			problem(w, 409, err.Error())
 		default:
 			cloudflareDNSError(w, err)

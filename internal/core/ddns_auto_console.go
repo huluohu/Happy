@@ -275,6 +275,10 @@ func (g *Gateway) DDNSReadOnlyStatus(p Principal, service string) (DDNSCheckStat
 		if state == "scheduled_read_only" {
 			if lease == nil || lease.review.id != active.policyID {
 				state = "reading_read_only"
+			} else if !g.now().UTC().Before(active.due.Add(autoDDNSFirstWindow)) {
+				// The callback might not have obtained the lock yet. The
+				// admission window is nevertheless closed, so no cancel ID.
+				state = "expired_before_read"
 			} else if p.authority == active.authority {
 				scheduleID = active.review.public.ID
 			}

@@ -42,6 +42,9 @@ func (g *Gateway) CancelDDNSCheck(p Principal, service, scheduleID, dueUTC strin
 	if lease == nil || lease.review.id != next.policyID || lease.review.authority != p.authority || !lease.review.preview.firstFuture.Equal(due) {
 		return DDNSCheckStatus{}, fail("auto_check_too_late")
 	}
+	if !g.now().UTC().Before(next.due.Add(autoDDNSFirstWindow)) {
+		return DDNSCheckStatus{}, fail("auto_check_expired")
+	}
 	g.autoDNSRearmLeases[next.policySlot] = nil
 	g.autoDNSConsoleTimer = nil
 	g.autoDNSConsoleCancelled = next

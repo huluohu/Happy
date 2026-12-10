@@ -47,6 +47,7 @@ const labels: Record<Locale, string[]> = {
     "已取消，未发送查询",
     "正在只读检查",
     "检查已开始或结束，无法取消。请查看状态。",
+    "检查已过期，未开始。",
   ],
   "zh-Hant": [
     "安排一次唯讀檢查",
@@ -67,6 +68,7 @@ const labels: Record<Locale, string[]> = {
     "已取消，未傳送查詢",
     "正在唯讀檢查",
     "檢查已開始或結束，無法取消。請查看狀態。",
+    "檢查已過期，未開始。",
   ],
   "lzh-Hant": [
     "約行一次唯讀檢驗",
@@ -87,6 +89,7 @@ const labels: Record<Locale, string[]> = {
     "已罷，查詢未發",
     "正在唯讀察驗",
     "察驗已行或已畢，不可罷。請察其狀。",
+    "已逾期，未行其驗。",
   ],
   en: [
     "Schedule one read-only check",
@@ -107,6 +110,7 @@ const labels: Record<Locale, string[]> = {
     "Cancelled before any lookup",
     "Read-only check in progress",
     "The check already started or finished. Check its status.",
+    "The check expired before it started.",
   ],
   fr: [
     "Planifier une vérification en lecture seule",
@@ -127,6 +131,7 @@ const labels: Record<Locale, string[]> = {
     "Annulée avant toute consultation",
     "Vérification en cours",
     "La vérification a commencé ou est terminée. Consultez son état.",
+    "La vérification a expiré avant de démarrer.",
   ],
   eo: [
     "Plani unu nurlegan kontrolon",
@@ -147,6 +152,7 @@ const labels: Record<Locale, string[]> = {
     "Nuligita antaŭ ĉiu konsulto",
     "Nurlega kontrolo okazas",
     "La kontrolo jam komenciĝis aŭ finiĝis. Kontrolu ĝian staton.",
+    "La kontrolo eksvalidiĝis antaŭ ol komenciĝi.",
   ],
 };
 const text = computed(() => labels[props.locale]);
@@ -164,6 +170,7 @@ const states: Record<string, number> = {
   read_failed: 8,
   cancelled_before_read: 15,
   reading_read_only: 16,
+  expired_before_read: 18,
 };
 const disabled = computed(
   () =>
@@ -287,6 +294,18 @@ async function call(action: "prepare" | "enable" | "status" | "cancel") {
     if (request !== controller) return;
     if (action === "cancel") {
       result.value = null;
+      if (
+        error instanceof APIError &&
+        error.code === "auto_check_expired" &&
+        scheduled
+      ) {
+        result.value = {
+          ...scheduled,
+          state: "expired_before_read",
+          scheduleId: "",
+        };
+        return;
+      }
       if (error instanceof APIError && error.code === "auto_check_too_late") {
         late.value = true;
         return;
