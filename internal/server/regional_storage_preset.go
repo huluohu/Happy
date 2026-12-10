@@ -29,7 +29,7 @@ func (s *Server) regionalStoragePreset(w http.ResponseWriter, r *http.Request, p
 		s.storagePairPresetMu.Lock()
 		defer s.storagePairPresetMu.Unlock()
 	}
-	if kind == core.PairPresetBaidu && operation == "save" {
+	if kind == core.PairPresetBaidu && (operation == "save" || operation == "forget") {
 		s.storageScheduleMu.Lock()
 		running := false
 		if job := s.storageSchedule; job != nil && job.provider == baiduPairSchedule {

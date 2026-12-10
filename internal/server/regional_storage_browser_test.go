@@ -5674,6 +5674,13 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				wait("next cold pair round does not repeat mutations", func() bool {
 					return js(`(()=>{const r=document.querySelector(`+strconv.Quote(zone+" [data-schedule-receipt]")+`);return r?.dataset.state==="complete"&&+r.dataset.rounds>=2&&+r.dataset.imported===0&&+r.dataset.uploaded===0})()`) == true
 				})
+				wait("active pair keeps saved configuration but hides paused controls", func() bool {
+					return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`);return !!p?.querySelector("[data-schedule-stop]:not([hidden])")&&!p.querySelector("[data-baidu-preset-paused], [data-baidu-preset-use], [data-baidu-preset-edit], [data-baidu-preset-forget]")})()`) == true
+				})
+				lockedBefore, ok := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const h={"X-Happy-Session":session.stamp};const base="/api/cloud-storage/baidu/pair-preset";const {preset}=await(await fetch(base,{headers:h})).json();if(!preset?.id)return false;const wrong=await fetch(base+"/forget",{method:"POST",headers:{...h,"Content-Type":"application/json"},body:JSON.stringify({id:preset.id})});const after=await(await fetch(base,{headers:h})).json();return wrong.status===409&&JSON.stringify(after.preset)===JSON.stringify(preset)})()`).(bool)
+				if !ok || !lockedBefore {
+					t.Fatal("the active saved pair accepted forget or changed its original local configuration")
+				}
 				stopEdited := func() {
 					t.Helper()
 					click("停止定时双向补齐")
@@ -5682,6 +5689,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					})
 				}
 				stopEdited()
+				wait("stopped pair again allows explicit use and forget", func() bool {
+					return js(`(()=>{const p=document.querySelector(`+strconv.Quote(zone)+`);return !!p?.querySelector("[data-baidu-preset-paused]")&&!!p.querySelector("[data-baidu-preset-use]")&&!!p.querySelector("[data-baidu-preset-forget]")})()`) == true
+				})
 				firstLocal, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(editedID)))
 				click("使用已保存配对")
 				click("启动定时双向补齐")

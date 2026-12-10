@@ -140,11 +140,12 @@
         const choose=schedulePanel.querySelector("[data-schedule-choose]");
         if(choose&&requireSavedResume)choose.hidden=scheduleActive||!scheduleConnected||!!preset;
         box.replaceChildren();
-        if(!preset) return;
+        if(!preset || (baiduPair&&scheduleEnabled&&(!baiduScheduleKnown||scheduleActive))) return;
         const p=preset;
         add(box,"p",t("baiduPresetPaused")+" · "+p.local.name+" ↔ "+p.remote).dataset.baiduPresetPaused="";
         if(scheduleEnabled && scheduleConnected && (!requireSavedResume||!scheduleActive) && (!ali||!!scheduleSelection) && p.remote===scheduleFolder) {
           button(box,t("baiduPresetUse"),()=>{
+            if(baiduPair&&(!baiduScheduleKnown||scheduleActive||scheduleMutation||preset?.id!==p.id))return;
             clearBaiduEdit();
             return chooseScheduleFolder(p.local.id,schedulePanel.querySelector("[data-schedule-target]"),p);
           }).dataset.baiduPresetUse="";
@@ -163,6 +164,7 @@
           return;
         }
         button(box,t("baiduPresetForget"),async()=>{
+          if(baiduPair&&(!baiduScheduleKnown||scheduleActive||scheduleMutation||preset?.id!==p.id))return;
           await req(provider,"pair-preset/forget",{id:p.id}); schedulePick++;
           schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren(); await paintPreset();
         }).dataset.baiduPresetForget="";
@@ -244,7 +246,7 @@
             }
           }
           const before=scheduleActive;
-          scheduleActive=!!result.active;
+          scheduleActive=!!result.active||(baiduPair&&result.presetLocked===true);
           const firstBaiduStatus=baiduPair&&!baiduScheduleKnown;
           if(baiduPair){
             baiduScheduleKnown=true;
@@ -253,8 +255,8 @@
           if((requireSavedResume||baiduPair)&&preset&&(firstBaiduStatus||before!==scheduleActive))await paintPreset();
           const start=schedulePanel.querySelector("[data-schedule-choose]");
           const stop=schedulePanel.querySelector("[data-schedule-stop]");
-          if(start)start.hidden=result.active||!scheduleConnected||(requireSavedResume&&(!presetLoaded||!!preset));
-          if(stop)stop.hidden=!result.active;
+          if(start)start.hidden=scheduleActive||!scheduleConnected||(requireSavedResume&&(!presetLoaded||!!preset));
+          if(stop)stop.hidden=!scheduleActive;
           const mayHaveLostBaiduGrant=provider==="baidu"&&(outbound||pair)&&result.state==="check-remote";
           if((result.state==="auth-failed"||mayHaveLostBaiduGrant)&&scheduleConnected) {
             const authority=await(await req(provider,"status")).json();

@@ -61,6 +61,7 @@ type storageScheduleStatus struct {
 	WindowEnds    *time.Time                            `json:"windowEnds,omitempty"`
 
 	CheckUploadName string `json:"checkUploadName,omitempty"`
+	PresetLocked    bool   `json:"presetLocked,omitempty"`
 }
 
 type scheduledAlipanBinder interface {
@@ -148,6 +149,13 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		if j := s.storageSchedule; j != nil && j.owner.Session == p.Session && j.provider == provider {
 			state = j.status
 			original = j.baiduGrantFingerprint
+			if provider == baiduPairSchedule {
+				select {
+				case <-j.done:
+				default:
+					state.PresetLocked = true
+				}
+			}
 		}
 		s.storageScheduleMu.Unlock()
 		// The worker discards its source at drain. Compare only the original
@@ -400,7 +408,7 @@ func (s *Server) DrainStorageSchedules(ctx context.Context) error {
 func (s *Server) stopStorageSchedule(ctx context.Context, session, provider string) bool {
 	s.storageScheduleMu.Lock()
 	j := s.storageSchedule
-	if j == nil || !j.status.Active || j.owner.Session != session || j.provider != provider {
+	if j == nil || j.owner.Session != session || j.provider != provider || (!j.status.Active && provider != baiduPairSchedule) {
 		s.storageScheduleMu.Unlock()
 		return true
 	}
