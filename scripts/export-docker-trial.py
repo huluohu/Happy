@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-IMAGE = 'happy-docker-check:amd64'
+SUPPORTED_ARCHITECTURES = ('amd64', 'arm64')
 
 
 def require(condition, message):
@@ -16,14 +16,14 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def inspect_image(expected_id, revision, repository):
-    result = subprocess.run(['docker', 'image', 'inspect', IMAGE],
+def inspect_image(reference, arch, expected_id, revision, repository):
+    result = subprocess.run(['docker', 'image', 'inspect', reference],
                             check=True, capture_output=True, timeout=60)
     images = json.loads(result.stdout)
     require(isinstance(images, list) and len(images) == 1, 'expected exactly one image')
     image = images[0]
     require(image['Id'] == expected_id, 'tested image ID changed')
-    require(image['Os'] == 'linux' and image['Architecture'] == 'amd64', 'unexpected platform')
+    require(image['Os'] == 'linux' and image['Architecture'] == arch, 'unexpected platform')
     labels = image['Config']['Labels']
     require(labels['org.opencontainers.image.revision'] == revision, 'image revision mismatch')
     require(labels['org.opencontainers.image.source'] == 'https://github.com/' + repository,
@@ -36,6 +36,9 @@ def digest(path):
 
 
 def export(args):
+    require(args.arch in SUPPORTED_ARCHITECTURES, 'unsupported image architecture')
+    reference = 'happy-docker-check:' + args.arch
+    platform = 'linux/' + args.arch
     require(re.fullmatch(r'[a-f0-9]{40}', args.revision), 'revision must be a full commit SHA')
     require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*',
                          args.repository), 'invalid GitHub repository')
@@ -53,13 +56,13 @@ def export(args):
     # Only this newly created directory is ours to remove on failure.
     output.mkdir(mode=0o700)
     try:
-        inspect_image(expected_id, args.revision, args.repository)
+        inspect_image(reference, args.arch, expected_id, args.revision, args.repository)
         archive = output / 'happy-image.tar'
         subprocess.run(['docker', 'image', 'save', '--output', str(archive), expected_id],
                        check=True, capture_output=True, timeout=600)
         require(not archive.is_symlink() and archive.is_file() and archive.stat().st_size > 0,
                 'Docker did not produce a nonempty regular archive')
-        inspect_image(expected_id, args.revision, args.repository)
+        inspect_image(reference, args.arch, expected_id, args.revision, args.repository)
         archive_hash = digest(archive)
         # Rechecking the local tag cannot establish what the save wrote. Check
         # the saved config ID, platform, revision, and every layer before
@@ -68,7 +71,7 @@ def export(args):
         verified = subprocess.run(
             [sys.executable, '-B', str(verifier), '--archive', str(archive),
              '--sha256', archive_hash, '--image-id', expected_id,
-             '--revision', args.revision, '--arch', 'amd64'],
+             '--revision', args.revision, '--arch', args.arch],
             capture_output=True, timeout=900)
         require(verified.returncode == 0, 'saved image archive failed verification')
         run_url = (f'https://github.com/{args.repository}/actions/runs/{args.run_id}'
@@ -77,7 +80,7 @@ def export(args):
 
 Source: {args.repository} at {args.revision}
 CI run: {run_url}
-Expected image ID: {expected_id} (linux/amd64)
+Expected image ID: {expected_id} ({platform})
 
 This is an image-only export, not target-device acceptance or a full-module release.
 CI must pass its inherited gates before export. Inspect the linked run yourself.
@@ -105,7 +108,7 @@ services:
   happy:
     image: happy-private:trial
     pull_policy: never
-    platform: linux/amd64
+    platform: {platform}
 ```
 
 Check that the tag still resolves to {expected_id} before starting:
@@ -129,7 +132,7 @@ and explicit first-owner ceremony. Prepare your own 0600 owner-input.json and
 legitimately sourced password-policy.json locally; no test password list or
 bootstrap token is a formal enrolled account. Never send secrets to chat.
 
-Native x86/NAS, cgroups, your target volume and user GUI acceptance still need
+Native host ({platform}), NAS, cgroups, the target volume and GUI still need
 separate verification. Historical Docker evidence does not qualify this image.
 '''
         (output / 'LOAD.md').write_text(load)
@@ -140,9 +143,9 @@ separate verification. Historical Docker evidence does not qualify this image.
             'ci_run_id': args.run_id,
             'ci_run_attempt': args.run_attempt,
             'ci_run_url': run_url,
-            'tested_image_reference': IMAGE,
+            'tested_image_reference': reference,
             'image_id': expected_id,
-            'platform': 'linux/amd64',
+            'platform': platform,
             'archive_file': archive.name,
             'archive_sha256': archive_hash,
             'archive_bytes': archive.stat().st_size,
@@ -163,6 +166,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--image-id-file', type=Path, required=True)
     parser.add_argument('--revision', required=True)
+    parser.add_argument('--arch', choices=SUPPORTED_ARCHITECTURES, default='amd64',
+                        help='exact candidate architecture; defaults to amd64')
     parser.add_argument('--repository', required=True)
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--run-attempt', required=True)

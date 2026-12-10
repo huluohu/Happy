@@ -17,14 +17,14 @@ REVISION = 'a' * 40
 REPOSITORY = 'example/happy'
 
 
-def saved_image():
+def saved_image(arch="amd64"):
     layer = io.BytesIO()
     with tarfile.open(fileobj=layer, mode='w') as tar:
         item = tarfile.TarInfo('synthetic.txt')
         item.size = 5
         tar.addfile(item, io.BytesIO(b'happy'))
     layer = layer.getvalue()
-    config = json.dumps({'os': 'linux', 'architecture': 'amd64',
+    config = json.dumps({'os': 'linux', 'architecture': arch,
         'config': {'Labels': {'org.opencontainers.image.revision': REVISION,
                              'org.opencontainers.image.source': 'https://github.com/' + REPOSITORY}},
         'rootfs': {'type': 'layers',
@@ -50,6 +50,8 @@ with open(os.environ['COMMAND_LOG'], 'a') as log:
     log.write(json.dumps(args) + '\\n')
 mode = os.environ.get('FAKE_MODE', '')
 if args[:2] == ['image', 'inspect']:
+    platform = os.environ.get('IMAGE_ARCH', 'amd64')
+    if args[2:] != ['happy-docker-check:' + platform]: sys.exit(15)
     count = pathlib.Path(os.environ['INSPECT_COUNT'])
     n = int(count.read_text()) if count.exists() else 0
     count.write_text(str(n + 1))
@@ -58,7 +60,7 @@ if args[:2] == ['image', 'inspect']:
     image_id = ('sha256:' + 'c' * 64 if mode == 'wrong-id' or (mode == 'retag' and n > 0)
                 else os.environ['EXPECTED_IMAGE_ID'])
     print(json.dumps([{'Id': image_id, 'Os': 'linux',
-        'Architecture': 'arm64' if mode == 'wrong-platform' else 'amd64',
+        'Architecture': ('arm64' if platform == 'amd64' else 'amd64') if mode == 'wrong-platform' else platform,
         'Config': {'Labels': {'org.opencontainers.image.revision': 'd' * 40 if mode == 'wrong-revision' else 'a' * 40,
         'org.opencontainers.image.source': 'https://github.com/wrong/repo' if mode == 'wrong-source' else 'https://github.com/example/happy'}}}]))
 elif args[:3] == ['image', 'save', '--output']:
@@ -162,6 +164,52 @@ class ExportContract(unittest.TestCase):
             self.assertIn(required, load)
 
 
+    def test_arm64_is_an_exact_single_platform_operator_handoff(self):
+        platform_id, platform_archive = saved_image("arm64")
+        self.ids.write_text(platform_id + "\n")
+        Path(self.env['SAVE_PAYLOAD']).write_bytes(platform_archive)
+        self.env.update(IMAGE_ARCH="arm64", EXPECTED_IMAGE_ID=platform_id)
+        result = self.run_export(arch="arm64")
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        manifest = json.loads((self.output / 'manifest.json').read_text())
+        self.assertEqual(manifest['tested_image_reference'], 'happy-docker-check:arm64')
+        self.assertEqual(manifest['image_id'], platform_id)
+        self.assertEqual(manifest['platform'], 'linux/arm64')
+        self.assertEqual(manifest['source_revision'], REVISION)
+        self.assertEqual(manifest['archive_sha256'], hashlib.sha256(platform_archive).hexdigest())
+        self.assertEqual((self.output / 'happy-image.tar').read_bytes(), platform_archive)
+        load = (self.output / 'LOAD.md').read_text()
+        self.assertIn('platform: linux/arm64', load)
+        self.assertNotIn('linux/amd64', load)
+        self.assertIn(platform_id, load)
+        self.assertEqual(self.commands(), [
+            ['image', 'inspect', 'happy-docker-check:arm64'],
+            ['image', 'save', '--output', str(self.output / 'happy-image.tar'), platform_id],
+            ['image', 'inspect', 'happy-docker-check:arm64'],
+        ])
+
+    def test_arm64_rejects_mismatched_saved_config_even_with_matching_image_id(self):
+        # A live inspect claiming arm64 must not override the actual saved
+        # config, even if the tested ID matches those configuration bytes.
+        self.env.update(IMAGE_ARCH="arm64", EXPECTED_IMAGE_ID=IMAGE_ID)
+        result = self.run_export(arch="arm64")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'saved image archive failed verification', result.stderr)
+        self.assertEqual(self.commands(), [
+            ['image', 'inspect', 'happy-docker-check:arm64'],
+            ['image', 'save', '--output', str(self.output / 'happy-image.tar'), IMAGE_ID],
+            ['image', 'inspect', 'happy-docker-check:arm64'],
+        ])
+        self.assertFalse(self.output.exists(), result.stderr)
+
+    def test_arm64_rejects_wrong_architecture_on_local_tag_before_save(self):
+        self.env['IMAGE_ARCH'] = 'arm64'
+        result = self.run_export('wrong-platform', arch='arm64')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'unexpected platform', result.stderr)
+        self.assertEqual(self.commands(), [['image', 'inspect', 'happy-docker-check:arm64']])
+        self.assertFalse(self.output.exists(), result.stderr)
+
     def generated_stages(self):
         result = self.run_export()
         self.assertEqual(result.returncode, 0, result.stderr.decode())
@@ -252,7 +300,7 @@ class ExportContract(unittest.TestCase):
     def test_invalid_metadata_refused_before_docker(self):
         for field, invalid in (('revision', 'main'), ('revision', '-' + 'a' * 39),
                                ('repository', '../private'), ('repository', 'x/y/z'),
-                               ('run_id', '-1'), ('run_attempt', '0')):
+                               ('run_id', '-1'), ('run_attempt', '0'), ('arch', 'ppc64le')):
             with self.subTest(field=field, invalid=invalid):
                 self.assertNotEqual(self.run_export(**{field: invalid}).returncode, 0)
                 self.assertFalse(self.output.exists())
