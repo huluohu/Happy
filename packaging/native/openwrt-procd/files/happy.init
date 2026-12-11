@@ -207,6 +207,13 @@ happy_https_preflight() (
 		management-tls-check "--data=$1" "--listen=$2"
 )
 
+happy_identity_transition_clear() {
+	# The native gateway refuses any unfinished identity journal. Check
+	# existence only, including a dangling symlink; never open its contents.
+	[ ! -e "$1/state.json.identity-pending" ] &&
+		[ ! -L "$1/state.json.identity-pending" ]
+}
+
 happy_probe() { /usr/sbin/happy "$@"; }
 
 happy_managed_instance_running() {
@@ -254,6 +261,10 @@ happy_service_context() {
 		*) echo 'Happy: storage must be overlay or mounted' >&2; return 1 ;;
 	esac
 	happy_service_custody "$data" || { echo 'Happy: safe enrolled data and service account required' >&2; return 1; }
+	happy_identity_transition_clear "$data" || {
+		echo 'Happy: unfinished local identity recovery' >&2
+		return 1
+	}
 	if [ -n "$files_uuid" ]; then
 		[ "$(printf '%s' "$mount_uuid" | tr 'A-F' 'a-f')" != "$(printf '%s' "$files_uuid" | tr 'A-F' 'a-f')" ] &&
 			happy_user_disk_custody "$app_mount" "$files_uuid" || {

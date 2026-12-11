@@ -9,7 +9,7 @@ UUID = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956"
 SCRIPT = Path(__file__).resolve().parents[1] / "files" / "happy.init"
 
 
-def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0"):
+def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0"):
     shell = r"""
 . "$1"
 happy_config_custody() { return "$TEST_CONFIG_CUSTODY"; }
@@ -48,6 +48,7 @@ happy_https_preflight() {
     return "$TEST_TLS"
 }
 happy_managed_instance_running() { return "${TEST_MANAGED_INSTANCE_STATUS:-0}"; }
+happy_identity_transition_clear() { return "${TEST_IDENTITY_CLEAR:-0}"; }
 happy_probe() { printf 'probe'; for v in "$@"; do printf '|%s' "$v"; done; printf '\n'; }
 stock_rc_start_shape() {
     # rc.common dispatches start_service before closing its procd request,
@@ -62,7 +63,7 @@ stock_rc_start_shape() {
         ["sh", "-c", shell, "scope-test", str(SCRIPT)],
         env={**os.environ, "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
              "TEST_STORAGE": storage, "TEST_MOUNTED": mounted, "TEST_UUID": uuid,
-             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_ACTION": action, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk},
+             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_ACTION": action, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk},
         capture_output=True, text=True, check=False,
     )
 
@@ -180,6 +181,33 @@ class ProcdContract(unittest.TestCase):
         bad = invoke("1", "17007", transport="https", tls="1", action="health")
         self.assertNotEqual(bad.returncode, 0)
         self.assertEqual(bad.stdout, "")
+
+    def test_unfinished_identity_blocks_start_and_health(self):
+        for action in ("stock_rc_start_shape", "health"):
+            for transport in ("http", "https"):
+                with self.subTest(action=action, transport=transport):
+                    result = invoke("1", "17007", action=action, transport=transport, identity_clear="1")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("unfinished local identity recovery", result.stderr)
+
+    def test_identity_pending_is_never_followed_or_opened(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json.identity-pending"
+            def observe():
+                return subprocess.run(
+                    ["sh", "-c", '. "$1"; happy_identity_transition_clear "$2"',
+                     "identity-pending", str(SCRIPT), tmp], check=False, capture_output=True, text=True)
+            self.assertEqual(observe().returncode, 0)
+            path.write_bytes(b"sanitized private fixture")
+            result = observe()
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", ""))
+            self.assertEqual(path.read_bytes(), b"sanitized private fixture")
+            path.unlink()
+            path.symlink_to("fixture-target-that-never-existed")
+            result = observe()
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", ""))
+            self.assertEqual(os.readlink(path), "fixture-target-that-never-existed")
 
     def test_unmanaged_listener_never_passes_health(self):
         result = invoke("1", "17007", action="health", managed_instance_status="1")
