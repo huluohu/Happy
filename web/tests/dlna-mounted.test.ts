@@ -2063,3 +2063,58 @@ test("a lost DLNA cancel reply cannot leave a cancelled review actionable", asyn
   assert.equal(sent("dlna/execute").length, 0);
   assert.ok(x.host.id("dlna-review"));
 });
+
+test("withdrawing the flat DLNA media catalog retires a prepared start", async (t) => {
+  let unavailable = false;
+  const x = setup({ filesUnavailable: () => unavailable });
+  t.after(() => x.view.app.unmount());
+  await fill(x);
+  assert.ok(x.host.id("dlna-review"));
+  const reviewId = x.review().id;
+  const calls = (path: string) =>
+    x.calls.filter((entry) => entry.path === path);
+  unavailable = true;
+  await click(x.host.id("dlna-refresh"));
+  await flush();
+  assert.equal(
+    x.host.nodes().some((node) => node.props.id === "dlna-review"),
+    false,
+  );
+  assert.deepEqual(
+    calls("dlna/cancel").map((entry) => entry.body),
+    [{ planId: reviewId }],
+  );
+  assert.equal(calls("dlna/execute").length, 0);
+  assert.equal(calls("dlna/stop-preview").length, 0);
+  assert.equal(x.host.id("dlna-name").value, "media");
+  assert.ok(x.host.id("dlna-title-" + source.id));
+  unavailable = false;
+  await click(x.host.id("dlna-refresh"));
+  await flush();
+  assert.equal(
+    x.host.nodes().some((node) => node.props.id === "dlna-review"),
+    false,
+  );
+  assert.equal(
+    calls("dlna/preview").length,
+    1,
+    "manual refresh is never a fresh preview",
+  );
+  assert.equal(calls("dlna/execute").length, 0);
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(calls("dlna/preview").length, 2);
+  assert.ok(x.host.id("dlna-review"));
+  await click(x.host.id("dlna-refresh"));
+  await flush();
+  assert.ok(
+    x.host.id("dlna-review"),
+    "a successful read keeps a current fresh review",
+  );
+  assert.deepEqual(
+    calls("dlna/cancel").map((entry) => entry.body),
+    [{ planId: reviewId }],
+  );
+  assert.equal(calls("dlna/stop-preview").length, 0);
+  assert.equal(calls("dlna/execute").length, 0);
+});

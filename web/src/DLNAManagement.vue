@@ -604,9 +604,9 @@ async function refresh() {
       if (selectedFolder && folderSelected.value === selectedFolder) {
         pickedFolder.value = value.freshFolder;
         folderError.value = !value.freshFolder;
-        if (!sourceCurrent.value && plan.value?.operation === "dlna.start")
-          invalidate();
       }
+      if (!sourceCurrent.value && plan.value?.operation === "dlna.start")
+        invalidate();
       if (reopenFolder && folderBrowseTarget === folder) {
         folderView.value = value.freshFolder;
         folderError.value = !value.freshFolder;
