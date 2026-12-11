@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tarfile
@@ -139,6 +140,34 @@ def qdk_held_shell(tar, arch, wanted):
     binary(tar, "happy", arch, wanted)
 
 
+def docker_layer_chain(archive, layers, config_name, cfg):
+    rootfs = cfg.get("rootfs")
+    diffs = rootfs.get("diff_ids") if isinstance(rootfs, dict) else None
+    need(isinstance(diffs, list) and rootfs.get("type") == "layers" and len(diffs) == len(layers)
+         and all(isinstance(item, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", item) for item in diffs),
+         "Docker rootfs diff ID or layer count differs")
+    required = set(layers)
+    need(not required & {"manifest.json", "index.json", "oci-layout", config_name},
+         "Docker layer references image metadata")
+    members = {}
+    for count, member in enumerate(archive, start=1):
+        need(count <= 10000, "archive member count exceeds reviewed bound")
+        if member.name not in required:
+            continue
+        need(member.name not in members and member.isreg() and not member.issparse()
+             and member.size > 0, "invalid or duplicate Docker layer")
+        members[member.name] = member
+    need(members.keys() == required and members[layers[-1]].size <= 128 << 20,
+         "missing or oversized Docker layer")
+
+    # Reuse the owned Docker-save verifier's wire/hash/decompression bounds.
+    verify_layer = runpy.run_path(str(Path(__file__).with_name("verify-nas-image.py")))["verify_layer"]
+    total = 0
+    for name, diff in zip(layers, diffs):
+        total = verify_layer(archive, members[name], diff, total)
+    return members[layers[-1]]
+
+
 def artifact(row, rev, tree, wanted, apk_root):
     platform, arch = row["platform"], row["architecture"]
     fields = {"platform", "architecture", "path", "sha256"}
@@ -205,7 +234,8 @@ def artifact(row, rev, tree, wanted, apk_root):
                 cfg = metadata(outer, config)
                 need((cfg["architecture"],cfg["os"],cfg["config"]["Labels"]["org.opencontainers.image.revision"])
                      == (arch,"linux",rev), "Docker archive source or architecture differs")
-                with select(outer, layers[-1], 128 << 20) as f, tarfile.open(fileobj=f) as tar:
+                top = docker_layer_chain(outer, layers, config, cfg)
+                with outer.extractfile(top) as f, tarfile.open(fileobj=f) as tar:
                     binary(tar,"usr/local/bin/happy",arch,wanted)
             else:
                 name = "package.tgz" if platform == "dsm" else "app.tgz"
