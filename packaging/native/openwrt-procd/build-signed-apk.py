@@ -91,8 +91,11 @@ def stage_payload(binary, approved, root, target="linux-amd64"):
         path.chmod(mode)
     for directory in [root, *[path for path in root.rglob("*") if path.is_dir()]]:
         directory.chmod(0o755)
-    # This roster comes from the builder, not the APK metadata or a tool output.
-    return tuple((name, len(content)) for name, _, content in rows)
+    # These expectations come from exact staged bytes, not from the APK tool.
+    staged_sizes = tuple((name, len(content)) for name, _, content in rows)
+    staged_notices = {name: (mode, len(content), hashlib.sha256(content).hexdigest())
+                      for name, mode, content in rows if name.startswith(doc)}
+    return staged_sizes, staged_notices
 
 
 def read_signing_key(path):
@@ -308,8 +311,9 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
     with tempfile.TemporaryDirectory(prefix=".happy-openwrt-apk-", dir=parent) as work:
         scratch = Path(work)
         root = scratch / "root"
-        staged_sizes = stage_payload(binary, approved, root, target)
+        staged_sizes, staged_notices = stage_payload(binary, approved, root, target)
         expected_members = current_profile(root, approved)
+        expected_members.update(staged_notices)
         signed = scratch / "package.apk"
         key_file = scratch / "signing.pem"
         key_file.touch(mode=0o600, exist_ok=False)

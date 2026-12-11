@@ -72,6 +72,18 @@ def shape(target, version, fault=None, *, package_list, staged_docs):
                 meta["paths"].append(entry)
         if fault != "missing-doc" or not name.endswith("/manifest.json"):
             all_dirs[directory].setdefault("files", []).append(file(basename, content))
+    if fault in ("notice-equal-size-substitution", "notice-wrong-mode", "manifest-equal-size-substitution",
+                 "notice-wrong-owner"):
+        selected = "manifest.json" if fault.startswith("manifest") else "THIRD_PARTY_NOTICES.md"
+        notice, = (f for f in all_dirs["usr/share/doc/happy"]["files"] if f["name"] == selected)
+        if fault.endswith("substitution"):
+            original = staged_docs["usr/share/doc/happy/" + selected]
+            different = bytes([original[0] ^ 1]) + original[1:]
+            notice["hash"] = hashlib.sha256(different).hexdigest()
+        elif fault.endswith("mode"):
+            notice["acl"]["mode"] = 0o600
+        else:
+            notice["acl"]["user"] = "happy"
     meta["info"]["installed-size"] = sum(
         member["size"] for directory in meta["paths"] for member in directory.get("files", [])
     )
@@ -264,6 +276,13 @@ class ExactCurrentAPKReadback(unittest.TestCase):
         for target in ("linux-amd64", "linux-arm64"):
             for fault in ("missing-installed-size", "understated-installed-size", "overstated-installed-size",
                           "noninteger-installed-size", "wrong-doc-size-with-same-total"):
+                with self.subTest(target=target, fault=fault):
+                    self.invoke(fault, target)
+
+    def test_no_publication_if_signed_license_or_manifest_custody_differs(self):
+        for target in ("linux-amd64", "linux-arm64"):
+            for fault in ("notice-equal-size-substitution", "notice-wrong-mode", "notice-wrong-owner",
+                          "manifest-equal-size-substitution"):
                 with self.subTest(target=target, fault=fault):
                     self.invoke(fault, target)
 
