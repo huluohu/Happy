@@ -80,7 +80,8 @@ test("historical or unrelated status cannot resolve a lost exact DDNS enable ack
   );
   assert.equal(button("Cancel scheduled check").props.disabled, true);
   await click(button(status));
-  assert.equal(button(prepare).props.disabled, false);
+  assert.equal(button(prepare).props.disabled, true, "an exact queued check cannot be prepared again");
+  assert.equal(button("Cancel scheduled check").props.disabled, false, "exact status resolves the enable uncertainty");
   assert.deepEqual(
     calls.map((p) => p.split("/").at(-1)),
     ["prepare", "enable", "status", "status", "status"],
@@ -250,4 +251,39 @@ test("acknowledging an unrelated queued check does not authorize its cancellatio
     "fresh intentional read can expose the actual queued check",
   );
   assert.deepEqual(calls, ["prepare", "enable", "status", "status"]);
+});
+
+test("a known queued DDNS check keeps only status or cancellation available until it expires", async (t) => {
+  const calls: [string, unknown][] = [];
+  let read = scheduled;
+  const h = harness(async (path, body) => {
+    const action = path.split("/").at(-1)!;
+    calls.push([action, JSON.parse(JSON.stringify(body))]);
+    if (action === "status") return read;
+    if (action === "prepare") return review;
+    assert.fail("unexpected request: " + path);
+  });
+  const view = h.mount("DDNSReadCheck.vue", {
+    ...review, name: review.service, enabled: true, blocked: false, locale: "en",
+    state: { version: 1, identityVersion: 1, canManageAccounts: true },
+  });
+  t.after(() => view.app.unmount());
+  const button = (label: string) => {
+    const n = h.nodes().find((x) => x.type === "button" && x.text === label);
+    assert.ok(n, label);
+    return n;
+  };
+  await flush();
+  await click(button(status));
+  assert.equal(button(prepare).props.disabled, true, "the exact queued check cannot be scheduled again");
+  assert.equal(button("Cancel scheduled check").props.disabled, false);
+  await button(prepare).props.onClick();
+  await flush();
+  assert.deepEqual(calls, [["status", { name: review.service }]]);
+  read = { ...scheduled, state: "expired_before_read", scheduleId: "" };
+  await click(button(status));
+  assert.ok(h.nodes().some((x) => x.text?.includes("The check expired before it started")));
+  assert.equal(button(prepare).props.disabled, false);
+  await click(button(prepare));
+  assert.deepEqual(calls.map(([action]) => action), ["status", "status", "prepare"]);
 });

@@ -213,6 +213,9 @@ const disabled = computed(
   () =>
     props.blocked || busy.value || props.state.writeBlocked || !props.enabled,
 );
+const queued = computed(() =>
+  result.value?.state === "scheduled_read_only" && result.value.service === props.name && !!result.value.scheduleId,
+);
 let request: AbortController | null = null;
 function reset() {
   request?.abort();
@@ -289,7 +292,7 @@ async function call(
   if (
     disabled.value ||
     !props.state.canManageAccounts ||
-    (action === "prepare" && unknown.value)
+    (action === "prepare" && (unknown.value || queued.value))
   )
     return;
   const held = review.value,
@@ -432,7 +435,7 @@ async function call(
     <div class="row-actions">
       <button
         type="button"
-        :disabled="disabled || unknown || !!review"
+        :disabled="disabled || unknown || queued || !!review"
         @click="call('prepare')"
       >
         {{ text[0] }}
