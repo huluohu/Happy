@@ -19,13 +19,18 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.apk.write_bytes(b"owned candidate fixture")
         self.digest = hashlib.sha256(self.apk.read_bytes()).hexdigest()
         self.log = self.root / "commands"
+        self.world = self.root / "world"
+        self.world.write_text("busybox\nhappy><Q167dpK29gm1eWn1TR2/37lRJZRqc=\n")
+        self.installed_db = self.root / "installed"
+        self.installed_db.write_text("C:Q167dpK29gm1eWn1TR2/37lRJZRqc=\nP:happy\nV:1.0.0-r0\nA:x86_64\n\n")
         self.config = self.root / "installed-happy"
         self.config.write_text("owned installed UCI fixture")
         self.mountinfo = self.root / "mountinfo"
         self.mountinfo.write_text("15 0 0:1 / / rw,relatime - overlay overlay rw\n")
         self.env = {**os.environ, "QA_LOG": str(self.log), "QA_SPACE": "40000",
                     "QA_ARCH": "x86_64", "QA_PACKAGE": "happy",
-                    "QA_NEXT_VERSION": "1.0.1-r0", "QA_INSTALLED_ROW": "happy-1.0.0-r0 x86_64 {happy} (LicenseRef-Happy) [installed]"}
+                    "QA_NEXT_VERSION": "1.0.1-r0", "QA_INSTALLED_ROW": "happy-1.0.0-r0 x86_64 {happy} (LicenseRef-Happy) [installed]",
+                    "QA_STOCK_WORLD": str(self.world)}
         self.tool("id", 'printf "%s\\n" 0')
         self.tool("readlink", """
 if [ "$2" = "${QA_ALIAS_FROM:-}" ] && [ -n "${QA_ALIAS_TO:-}" ]; then
@@ -58,6 +63,7 @@ esac
         self.tool("apk", """
 while [ "${1#--}" != "$1" ]; do
   if [ "$1" = --print-arch ]; then echo x86_64; exit; fi
+  if [ "$1" = --version ]; then echo "apk-tools 3.0.5, compiled for x86_64."; exit; fi
   shift
 done
 echo "$1" >> "$QA_LOG"
@@ -82,6 +88,19 @@ EOF
   version)
     test "$2" = --test || exit 93
     printf '%s\\n' "${QA_COMPARE:-<}"; test -z "${QA_COMPARE_ERROR:-}" ;;
+  add)
+    test "$#" = 6 && test "$2" = --simulate && test "$3" = --scripts=no &&
+      test "$4" = --commit-hooks=no && test "$5" = --progress=no || exit 92
+    case "$6" in /*.apk) ;; *) exit 93 ;; esac
+    case "${QA_SOLVER:-ok}" in
+      failure) echo 'ERROR: unable to select packages'; exit 1 ;;
+      two) echo '(1/2) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)'; echo '(2/2) Installing extra (1-r0)' ;;
+      changed)
+        echo 'extra' >> "$QA_STOCK_WORLD"
+        echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
+      *) echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
+    esac
+    echo 'OK: 15.1 MiB in 130 packages' ;;
   *) exit 89 ;;
 esac
 """)
@@ -101,8 +120,11 @@ esac
         source = source.replace("/proc/self/mountinfo", str(self.mountinfo))
         source = source.replace("safe_installed_happy_config /etc/config/happy ||",
                                 f"safe_installed_happy_config '{self.config}' ||")
+        source = source.replace("/etc/apk/world", str(self.world))
+        source = source.replace("/lib/apk/db/installed", str(self.installed_db))
         script.write_text(source)
-        return subprocess.run(["/bin/sh", str(script), str(env.pop("candidate", self.apk)), env.pop("digest", self.digest)],
+        flags = ["--resolve-offline"] if env.pop("resolve_offline", False) else []
+        return subprocess.run(["/bin/sh", str(script), *flags, str(env.pop("candidate", self.apk)), env.pop("digest", self.digest)],
                               env={**self.env, **env}, capture_output=True, text=True)
 
     def test_unsafe_installed_uci_refused_before_capacity(self):
@@ -118,6 +140,38 @@ esac
         result = self.invoke(QA_SPACE="100000")
         self.assertEqual(result.returncode, 1)
         self.assertIn("installed Happy UCI", result.stderr)
+
+    def test_explicit_offline_resolver_plan_only(self):
+        baseline = self.invoke(QA_SPACE="100000")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertNotIn("add", self.log.read_text().splitlines())
+        result = self.invoke(resolve_offline=True, QA_SPACE="100000")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("offline plan verified", result.stdout)
+        self.assertEqual(self.log.read_text().splitlines().count("add"), 1)
+
+    def test_offline_resolver_refuses_additional_operations_and_partial_state(self):
+        for outcome in ("failure", "two", "changed"):
+            self.world.write_text("happy\n")
+            with self.subTest(outcome=outcome):
+                result = self.invoke(resolve_offline=True, QA_SOLVER=outcome, QA_SPACE="100000")
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("check passed", result.stdout)
+        for world in ("busybox\n", "happy\nhappy\n", "happy@unknown\n"):
+            self.world.write_text(world)
+            self.log.write_text("")
+            result = self.invoke(resolve_offline=True, QA_SPACE="100000")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("world entry", result.stderr)
+            self.assertNotIn("add", self.log.read_text().splitlines())
+
+    def test_offline_resolver_refuses_mismatched_installed_checksum(self):
+        before = self.installed_db.read_text()
+        self.installed_db.write_text(before.replace("Q167dpK29gm1eWn1TR2/37lRJZRqc=", "Q177dpK29gm1eWn1TR2/37lRJZRqc="))
+        result = self.invoke(resolve_offline=True, QA_SPACE="100000")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("checksum is inconsistent", result.stderr)
+        self.assertNotIn("add", self.log.read_text().splitlines())
 
     def test_enough_space_and_low_space_require_different_results(self):
         enough = self.invoke(QA_SPACE="100000")

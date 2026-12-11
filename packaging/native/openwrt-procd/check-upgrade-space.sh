@@ -7,7 +7,12 @@ export PATH LC_ALL
 
 refuse() { printf 'Happy APK space check refused: %s\n' "$1" >&2; exit 1; }
 
-[ "$#" -eq 2 ] || refuse 'usage: check-upgrade-space.sh /absolute/package.apk APPROVED_SHA256'
+resolve_offline=0
+if [ "${1:-}" = '--resolve-offline' ]; then
+	resolve_offline=1
+	shift
+fi
+[ "$#" -eq 2 ] || refuse 'usage: check-upgrade-space.sh [--resolve-offline] /absolute/package.apk APPROVED_SHA256'
 [ "$(id -u)" = 0 ] || refuse 'run as the authorized OpenWrt administrator'
 candidate=$1
 approved=$2
@@ -199,4 +204,76 @@ report="$(printf '%s\n' "$available" | awk -v installed="$installed" '
 		if (free < needed) exit 1
 	}'
 )" || refuse "${report:+insufficient available space: }${report:-invalid filesystem capacity reading}"
+if [ "$resolve_offline" -eq 1 ]; then
+	# The stock applet uses a local .apk pathname, not an anonymous FD.
+	# Recheck the safe pathname and held bytes around the no-commit plan.
+	recheck_candidate() {
+		[ "$(readlink -f "$candidate")" = "$candidate" ] &&
+			[ "$(stat -c "$file_shape" "$candidate")" = "$shape" ] &&
+			[ "$(stat -Lc "$file_shape" "$held")" = "$shape" ] && check_digest
+	}
+	snapshot_package_state() {
+		[ -f /etc/apk/world ] && [ ! -L /etc/apk/world ] &&
+			[ -f /lib/apk/db/installed ] && [ ! -L /lib/apk/db/installed ] &&
+			sha256sum /etc/apk/world /lib/apk/db/installed
+	}
+	version="$(apk_local --version)" || refuse 'cannot identify the stock offline solver'
+	case "$version" in
+		'apk-tools 3.0.5, compiled for '*) ;;
+		*) refuse 'offline resolver is supported only with the verified apk-tools 3.0.5 interface' ;;
+	esac
+	before="$(snapshot_package_state)" || refuse 'cannot verify the installed APK state for offline resolution'
+	world_binding="$(awk '
+		$0 == "happy" { entries++; good++; binding="repo"; next }
+		substr($0,1,7) == "happy><" {
+			entries++
+			p = substr($0,8)
+			if (length(p)==30 && p ~ /^Q1[A-Za-z0-9+\/]+=$/) { good++; binding=p }
+			next
+		}
+		/^happy([[:space:]@<>=!~]|$)/ { entries++ }
+		END {if (entries!=1 || good!=1) exit 1; print binding}
+	' /etc/apk/world)" || refuse 'installed Happy APK and world entry do not form one supported installation'
+	# apk-tools 3.0.5's stock installed DB uses paragraph records. A direct
+	# local APK pins its installed package checksum in world.
+	awk -v expected_version="$installed_version" -v expected_arch="$arch" -v binding="$world_binding" '
+		BEGIN { RS=""; FS="\n" }
+		{
+			p=hp=v=a=c=0
+			vv=aa=cc=""
+			for(i=1;i<=NF;i++) {
+				tag=substr($i,1,2); y=substr($i,3)
+				if (tag=="P:") { p++; if(y=="happy") hp++ }
+				if (tag=="V:") { v++; vv=y }
+				if (tag=="A:") { a++; aa=y }
+				if (tag=="C:") { c++; cc=y }
+			}
+			if (hp) {
+				n++
+				if (hp==1 && p==1 && v==1 && a==1 && c==1 &&
+				    vv==expected_version && aa==expected_arch && length(cc)==30 &&
+				    cc ~ /^Q1[A-Za-z0-9+\/]+=$/ && (binding=="repo" || cc==binding)) good++
+			}
+		}
+		END {exit !(n==1 && good==1)}
+	' /lib/apk/db/installed || refuse 'installed Happy APK version, architecture or checksum is inconsistent'
+	recheck_candidate || refuse 'approved APK pathname or bytes changed before offline resolution'
+	{
+		apk_local add --simulate --scripts=no --commit-hooks=no --progress=no "$candidate" 2>&1 ||
+			printf '\nHAPPY_OFFLINE_SOLVER_REFUSED\n'
+	} | awk -v prior="$installed_version" -v nextv="$candidate_version" '
+		/^\([0-9]+\/[0-9]+\) / {
+			actions++
+			if ($0 == "(1/1) Upgrading happy (" prior " -> " nextv ")") exact++
+			next
+		}
+		/^OK: / { summaries++; next }
+		/^[[:space:]]*$/ { next }
+		{ bad=1 }
+		END {exit !(actions==1 && exact==1 && summaries==1 && !bad)}
+	' || refuse 'offline solver did not produce only the approved Happy upgrade; keep Happy running'
+	after="$(snapshot_package_state)" || refuse 'cannot recheck installed APK state after offline resolution'
+	[ "$before" = "$after" ] && recheck_candidate || refuse 'installed state or approved APK changed during offline resolution'
+	printf 'Happy APK offline plan verified: %s -> %s; no package operation applied\n' "$installed_version" "$candidate_version"
+fi
 printf 'Happy APK space-only check passed: %s\n' "$report"
