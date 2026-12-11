@@ -236,11 +236,25 @@ watch(
     () => props.state.ownerStamp,
     () => props.state.version,
     () => props.state.identityVersion,
+    () => props.name,
     () => props.recordName,
     () => props.recordType,
     () => props.enabled,
   ],
   reset,
+  { flush: "sync" },
+);
+watch(
+  [() => props.blocked, () => props.state.writeBlocked, () => props.state.canManageAccounts],
+  () => {
+    const attempted = unconfirmedEnable.value;
+    reset();
+    if (attempted) {
+      unconfirmedEnable.value = attempted;
+      unknown.value = true;
+    }
+  },
+  { flush: "sync" },
 );
 onBeforeUnmount(reset);
 function iso(s: string) {
@@ -315,6 +329,7 @@ async function call(
   )
     return;
   if (action === "enable" || action === "discard-review") review.value = null;
+  if (action === "enable" && held) unconfirmedEnable.value = held;
   const controller = new AbortController();
   request = controller;
   busy.value = true;

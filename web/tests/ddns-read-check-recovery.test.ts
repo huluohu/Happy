@@ -287,3 +287,70 @@ test("a known queued DDNS check keeps only status or cancellation available unti
   await click(button(prepare));
   assert.deepEqual(calls.map(([action]) => action), ["status", "status", "prepare"]);
 });
+
+test("DDNS permission changes retire reviews without replaying a dispatched enable", async (t) => {
+  for (const gate of ["blocked", "writeBlocked", "canManageAccounts"] as const) {
+    for (const phase of ["review", "submitted"] as const) {
+      await t.test(gate + ":" + phase, async (t) => {
+        const calls: string[] = [];
+        let finish: (() => void) | undefined;
+        let signal: AbortSignal | undefined;
+        const h = harness(async (path, _body, requestSignal) => {
+          calls.push(path);
+          if (path.endsWith("/prepare")) return review;
+          if (path.endsWith("/enable")) {
+            signal = requestSignal as AbortSignal | undefined;
+            await new Promise<void>((resolve) => { finish = resolve; });
+            return scheduled;
+          }
+          if (path.endsWith("/status")) return scheduled;
+          assert.fail("unexpected operation " + path);
+        });
+        const m = h.mount("DDNSReadCheck.vue", {
+          ...review,
+          name: review.service,
+          enabled: true,
+          blocked: false,
+          locale: "en",
+          state: {
+            version: 1, identityVersion: 1, canManageAccounts: true, writeBlocked: false,
+          },
+        });
+        t.after(() => m.app.unmount());
+        const button = (label: string) =>
+          h.nodes().find((x) => x.type === "button" && x.text === label);
+        await flush();
+        await click(button(prepare)!);
+        assert.ok(button(confirm));
+        if (phase === "submitted") {
+          // Do not wait for the owned response yet.
+          button(confirm)!.props.onClick();
+          await flush();
+          assert.ok(finish, "exact enable was dispatched once");
+        }
+        const restrict = (value: boolean) => {
+          if (gate === "blocked") m.props.blocked = value;
+          else m.props.state = { ...m.props.state, [gate]: gate === "canManageAccounts" ? !value : value };
+        };
+        restrict(true);
+        await flush();
+        restrict(false);
+        await flush();
+        assert.equal(Boolean(button(confirm)), false, "old confirmation survived authority hold");
+        if (phase === "review") {
+          assert.deepEqual(calls, ["ddns/read-check/prepare"]);
+          assert.notEqual(button(prepare)?.props.disabled, true);
+          return;
+        }
+        assert.equal(signal?.aborted, true);
+        finish!();
+        await flush();
+        assert.equal(button(prepare)?.props.disabled, true, "unresolved exact enable must stay fenced");
+        assert.equal(Boolean(button("Cancel scheduled check")), false, "late enable receipt was rendered");
+        await click(button(status)!);
+        assert.equal(button("Cancel scheduled check")?.props.disabled, false);
+        assert.deepEqual(calls, ["ddns/read-check/prepare", "ddns/read-check/enable", "ddns/read-check/status"]);
+      });
+    }
+  }
+});
