@@ -69,7 +69,12 @@ class RestoreStatePreflightTests(unittest.TestCase):
 read_stock_release() { echo 25.12.6:armsr/armv8:aarch64_generic; }
 uname() { echo aarch64; }
 apk() { [ "$*" = "--network=no --print-arch" ] && echo aarch64; }
-verify_stock_package_arch() { [ "$1" = aarch64_generic ]; }
+verify_stock_package_arch() {
+    [ "$1" = aarch64_generic ] || return 1
+    if [ "${QA_PENDING_LATE:-}" = yes ] && [ -e "$QA_MOUNT_CALLS" ]; then
+        printf '%s' 'synthetic never read' > "$QA_PENDING_PATH"
+    fi
+}
 id() { case "$*" in -u) echo 0;; "-u happy"|"-g happy") echo 111;; "-gn happy") echo happy;; *) return 1;; esac; }
 account_custody() { return 0; }
 mount_record() {
@@ -105,7 +110,9 @@ stat() {
                                   env={**os.environ, "QA_APP": APP, "QA_FILES": FILES,
                                        "QA_MOUNT_BEFORE": str(initial_mounts),
                                        "QA_MOUNT_AFTER": str(later_mounts),
-                                       "QA_MOUNT_CALLS": str(root / "mount-calls")},
+                                       "QA_MOUNT_CALLS": str(root / "mount-calls"),
+                                       "QA_PENDING_PATH": str(state / "state.json.identity-pending"),
+                                       "QA_PENDING_LATE": "yes" if fault == "pending-late" else ""},
                                   input=source, text=True, capture_output=True)
 
     def test_complete_synthetic_recovery_and_first_install_remain_distinct(self):
@@ -123,6 +130,14 @@ stat() {
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("refused", result.stderr)
+
+    def test_first_install_refuses_an_unfinished_enrollment_even_without_a_marker(self):
+        for fault in ("pending", "pending-alias", "pending-late"):
+            with self.subTest(fault=fault):
+                result = self.invoke(fault, recover=False)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("unfinished", result.stderr)
 
     def test_mount_replacement_cannot_reuse_the_prior_inspection_receipt(self):
         for recover in (False, True):

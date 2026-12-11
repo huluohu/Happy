@@ -185,6 +185,17 @@ recovery_config() (
 	[ "$view" = "split $(lower_uuid "$1") $(lower_uuid "$2")" ]
 )
 
+first_enrollment_clear() {
+	# A local identity transition can leave the journal before the marker.
+	# Neither file may be opened or discarded by first-install preflight.
+	path=$1/state.json.identity-pending
+	[ ! -e "$path" ] && [ ! -L "$path" ] ||
+		refuse 'unfinished local identity enrollment; do not initialize again'
+	path=$1/state.json.identity-required
+	[ ! -e "$path" ] && [ ! -L "$path" ] ||
+		refuse 'already enrolled; do not run first initialization again'
+}
+
 # Match procd's enrolled-state boundary without reading application data,
 # password policy or any pending journal. Only the fixed marker is read.
 restored_enrollment_custody() (
@@ -275,8 +286,7 @@ if [ "$check_mode" = split-recovery ]; then
 	restored_enrollment_custody "$state" "$uid" "$gid" ||
 		refuse 'restored enrollment files are incomplete or unsafe, or identity recovery is unfinished'
 else
-	[ ! -e "$state/state.json.identity-required" ] && [ ! -L "$state/state.json.identity-required" ] ||
-		refuse 'already enrolled; do not run first initialization again'
+	first_enrollment_clear "$state"
 fi
 verify_stock_package_arch "$abi" || refuse 'stock APK package architecture changed during inspection'
 if [ "$check_mode" = split-recovery ]; then
@@ -288,5 +298,6 @@ fi
 if [ "$check_mode" = split-recovery ]; then
 	printf 'Happy split-recovery configuration and mounts passed for %s; UI files and service were not tested.\n' "$abi"
 else
+	first_enrollment_clear "$state"
 	printf 'Happy first-install preflight passed for %s; no files modified and no service started.\n' "$abi"
 fi
