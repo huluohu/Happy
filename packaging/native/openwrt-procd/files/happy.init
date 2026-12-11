@@ -4,7 +4,7 @@ START=95
 STOP=10
 USE_PROCD=1
 EXTRA_COMMANDS=health
-EXTRA_HELP='        health  Check the configured loopback management endpoint'
+EXTRA_HELP='        health  Check storage preflight and the configured loopback endpoint'
 
 happy_config_custody() {
 	[ -f /etc/config/happy ] && [ ! -L /etc/config/happy ] || return 1
@@ -18,9 +18,9 @@ happy_config_custody() {
 # Exactly one visible mount at this point avoids ambiguity from overmounts.
 happy_mounted_rw_ext4() {
 	[ -r "$1" ] || return 1
-	awk '
+	awk -v mountpoint="${2:-/mnt/happy-data}" -v child="${3:-/mnt/happy-data/state}" '
 		function rw(flags) { return flags ~ /(^|,)rw(,|$)/ && flags !~ /(^|,)ro(,|$)/ }
-		$5 == "/mnt/happy-data" {
+		$5 == mountpoint {
 			rows++
 			for (i = 7; i <= NF && $i != "-"; i++) {}
 			if (i+3 == NF && $1 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+:[0-9]+$/ && $4 == "/" && $(i+1) == "ext4" &&
@@ -29,7 +29,7 @@ happy_mounted_rw_ext4() {
 				identity = $1 " " $3 " " $(i+2)
 			}
 		}
-		$5 ~ /^\/mnt\/happy-data\/state(\/|$)/ { nested++ }
+		($5 == child && child != mountpoint) || index($5, child "/") == 1 { nested++ }
 		END {
 			if (rows != 1 || ok != 1 || nested) exit 1
 			print identity
@@ -81,9 +81,20 @@ happy_block_matches_mount_device() {
 }
 
 happy_mounted_custody() {
-	local mounted source info device
-	happy_root_directory /mnt && happy_root_directory /mnt/happy-data || return 1
-	mounted="$(happy_mounted_rw_ext4 /proc/self/mountinfo)" || return 1
+	local mounted source info device target="${2:-/mnt/happy-data}" child
+	happy_root_directory /mnt || return 1
+	case "$target" in
+		/mnt/happy-data)
+			happy_root_directory "$target" || return 1
+			child="$target/state"
+			;;
+		/mnt/happy-user-files)
+			[ -d "$target" ] && [ ! -L "$target" ] || return 1
+			child="$target"
+			;;
+		*) return 1 ;;
+	esac
+	mounted="$(happy_mounted_rw_ext4 /proc/self/mountinfo "$target" "$child")" || return 1
 	source="${mounted##* }"
 	device="${mounted% *}"
 	device="${device#* }"
@@ -92,12 +103,55 @@ happy_mounted_custody() {
 	info="$(/sbin/block info "$source" 2>/dev/null)" || return 1
 	happy_block_reports_uuid "$source" "$1" "$info" || return 1
 	happy_block_matches_mount_device "$source" "$device" || return 1
-	[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo)" = "$mounted" ]
+	[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo "$target" "$child")" = "$mounted" ] || return 1
+	printf '%s\n' "$mounted"
+}
+
+happy_user_disk_custody() {
+	local app="$1" files="$2" umount app_dev files_dev uid gid
+	umount="$(happy_mounted_custody "$files" /mnt/happy-user-files)" || return 1
+	app_dev="${app#* }"; app_dev="${app_dev% *}"
+	files_dev="${umount#* }"; files_dev="${files_dev% *}"
+	[ -n "$app_dev" ] && [ -n "$files_dev" ] && [ "$app_dev" != "$files_dev" ] &&
+		[ "${app##* }" != "${umount##* }" ] || return 1
+	uid="$(id -u happy 2>/dev/null)" && gid="$(id -g happy 2>/dev/null)" || return 1
+	[ "$(stat -c '%u:%g:%a' /mnt/happy-user-files 2>/dev/null)" = "$uid:$gid:700" ] || return 1
+	[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo /mnt/happy-data /mnt/happy-data/state)" = "$app" ] &&
+		[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo /mnt/happy-user-files /mnt/happy-user-files)" = "$umount" ]
 }
 
 happy_private_regular() {
 	[ -f "$1" ] && [ ! -L "$1" ] || return 1
 	[ "$(stat -c '%u:%g:%a:%h' "$1" 2>/dev/null)" = "$2:$3:600:1" ]
+}
+
+happy_account_ids_are_dedicated() {
+	local uid="$1" gid="$2" number
+	# Use the same numeric exclusivity as first enrollment. After a
+	# restore, id can still resolve happy even when another name owns
+	# the same UID or can act through the same primary group.
+	for number in "$uid" "$gid"; do
+		case "$number" in ''|0|0*|*[!0-9]*) return 1 ;; esac
+		[ "${#number}" -le 10 ] && [ "$number" -le 4294967294 ] || return 1
+	done
+	awk -F: -v uid="$uid" -v gid="$gid" '
+		$3 ~ /^[0-9]+$/ && $3+0 == uid+0 { uids++ }
+		$4 ~ /^[0-9]+$/ && $4+0 == gid+0 { gids++ }
+		$1 == "happy" {
+			names++
+			if (NF==7 && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ &&
+			    $3+0 == uid+0 && $4+0 == gid+0) good++
+		}
+		END {exit !(names==1 && good==1 && uids==1 && gids==1)}
+	' "$3" || return 1
+	awk -F: -v gid="$gid" '
+		$3 ~ /^[0-9]+$/ && $3+0 == gid+0 { gids++ }
+		$1 == "happy" {
+			names++
+			if (NF==4 && $3 ~ /^[0-9]+$/ && $3+0 == gid+0 && ($4=="" || $4=="happy")) good++
+		}
+		END {exit !(names==1 && good==1 && gids==1)}
+	' "$4"
 }
 
 happy_service_custody() {
@@ -115,6 +169,7 @@ happy_service_custody() {
 		0:*|*:0|:*|*:) return 1 ;;
 	esac
 	[ "$group" = happy ] || return 1
+	happy_account_ids_are_dedicated "$uid" "$gid" /etc/passwd /etc/group || return 1
 	happy_root_directory "${data%/state}" || return 1
 	[ -d "$data" ] && [ ! -L "$data" ] || return 1
 	[ "$(stat -c '%u:%g:%a' "$data" 2>/dev/null)" = "$uid:$gid:700" ] || return 1
@@ -171,18 +226,33 @@ happy_service_context() {
 	[ "${#port}" -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || {
 		echo 'Happy: invalid port' >&2; return 1
 	}
+	local app_mount files_uuid=''
 	config_get storage main storage overlay
+	config_get files_uuid main user_files_uuid ''
+	if [ -n "$files_uuid" ]; then
+		[ "$storage" = mounted ] && happy_valid_uuid "$files_uuid" || {
+			echo 'Happy: a bound user-files disk needs mounted storage and a valid UUID' >&2
+			return 1
+		}
+	fi
 	case "$storage" in
 		overlay) data=/etc/happy/state ;;
 		mounted)
 			config_get mount_uuid main mount_uuid ''
 			happy_valid_uuid "$mount_uuid" || { echo 'Happy: expected ext4 filesystem UUID required' >&2; return 1; }
-			happy_mounted_custody "$mount_uuid" || { echo 'Happy: expected writable state filesystem unavailable' >&2; return 1; }
+			app_mount="$(happy_mounted_custody "$mount_uuid")" || { echo 'Happy: expected writable state filesystem unavailable' >&2; return 1; }
 			data=/mnt/happy-data/state
 			;;
 		*) echo 'Happy: storage must be overlay or mounted' >&2; return 1 ;;
 	esac
 	happy_service_custody "$data" || { echo 'Happy: safe enrolled data and service account required' >&2; return 1; }
+	if [ -n "$files_uuid" ]; then
+		[ "$(printf '%s' "$mount_uuid" | tr 'A-F' 'a-f')" != "$(printf '%s' "$files_uuid" | tr 'A-F' 'a-f')" ] &&
+			happy_user_disk_custody "$app_mount" "$files_uuid" || {
+			echo 'Happy: expected separate writable user-files filesystem unavailable' >&2
+			return 1
+		}
+	fi
 	config_get management_transport main management_transport http
 	case "$management_transport" in
 		http) ;;

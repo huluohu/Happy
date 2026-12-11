@@ -40,7 +40,8 @@ sh "$TRUSTED_SPACE_CHECK" "$APPROVED_APK_PATH" "$APPROVED_APK_SHA256"
 
 检查仅使用设备已信任的签名和核对过的新版 APK，按新包的解包大小加预留空间与固件分区的实际可用空间比较；
 旧程序仍会占用空间，不能按压缩 APK 的大小估算。空间不足时先扩容，不要尝试升级。
-通过只代表检查时空间充足，不会停止服务、安装或修改配置，也不是升级保证。
+必须确认新包版本严格高于已装版本；同版、降级或无法确认版本时，保持旧服务运行。
+检查通过不会停止服务、安装或修改配置，也不是升级保证。
 随后停止服务并冷备份，核对可信新旧版本再执行 APK 升级。复用原账号登录并核对旧配置，不重新初始化。
 
 ## 固件维护前，单独保留 Happy 和两块盘
@@ -190,12 +191,13 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
 
    ```sh
    start-stop-daemon -S -c happy:happy -x /usr/sbin/happy -- \
-     folders-enroll --data=/mnt/happy-data/state --media-root=/mnt/happy-user-files \
+     folders-enroll --data=/mnt/happy-data/state --media-root=/mnt/happy-user-files --media-profile=mounted-media-v1 \
      --owner-input="$PRIVATE_FOLDER_OWNER_INPUT"
    ```
 
    两次确认使用不同的程序计划。资料核对完成后安全清理临时输入，保留应用状态和独立
-   文件盘。按下文为应用盘配置 `storage=mounted` 和其 UUID，并启用管理端 HTTPS；
+   文件盘。按下文为应用盘配置 `storage=mounted` 和其 UUID，并把首装检查中已核准的
+   文件盘 UUID 写入 `happy.main.user_files_uuid`。再启用管理端 HTTPS；
    `start` 返回零不代表已监听，另运行 `/etc/init.d/happy health`，再登录核对两块盘。
    迁移或升级已登记实例时不要重新初始化，也不要对替换盘重做登记。
 
@@ -273,7 +275,12 @@ python3 packaging/native/openwrt-procd/stage-openwrt.py --verify-upgrade \
    的 fstab 脚本在开机阶段负责批量挂载；普通 `fstab start/restart` 返回成功本身不证明盘
    已挂上。晚到的 USB 盘应在实际挂载并重新核对后再手动启动 Happy。
 4. 设置 `uci set happy.main.storage=mounted` 和
-   `uci set happy.main.mount_uuid="$APPROVED_UUID"`，再运行 `uci commit happy`。
+   `uci set happy.main.mount_uuid="$APPROVED_UUID"`。双盘首装另外设置
+   `uci set happy.main.user_files_uuid="$APPROVED_FILES_UUID"`，再运行 `uci commit happy`。
+   该字段只核对挂载，不代替 Happy 内的文件夹登记。
+   已配置文件盘 UUID 时，`start` 和 `health` 都要求它在 `/mnt/happy-user-files` 独立可写，
+   且与应用盘的 UUID 和块设备不同。任一核对失败均返回非零。不配置此字段的旧单盘
+   或内置存储保持原有行为；旧版本的 `status` 或 `health` 不能替代双盘核对。
    保持 `happy.main.enabled=0` 直到已有数据和挂载均核实；启用并确认旧服务已停止后才
    执行 `/etc/init.d/happy start`。旧 overlay 用户不用填 UUID。已使用实验版 mounted
    模式的用户需补填这个字段，宁可拒绝启动也不打开一块未经核对的盘。

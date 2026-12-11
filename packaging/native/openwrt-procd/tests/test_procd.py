@@ -9,7 +9,7 @@ UUID = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956"
 SCRIPT = Path(__file__).resolve().parents[1] / "files" / "happy.init"
 
 
-def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service"):
+def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0"):
     shell = r"""
 . "$1"
 happy_config_custody() { return "$TEST_CONFIG_CUSTODY"; }
@@ -19,6 +19,7 @@ config_get() {
         enabled) enabled="$TEST_ENABLED";;
         port) port="$TEST_PORT";;
         storage) storage="$TEST_STORAGE";;
+        files_uuid) files_uuid="$TEST_FILES_UUID";;
         mount_uuid) mount_uuid="$TEST_UUID";;
         management_transport) management_transport="$TEST_TRANSPORT";;
         *) return 21;;
@@ -28,7 +29,15 @@ happy_service_custody() {
     [ "$1" = "/etc/happy/state" ] || [ "$1" = "/mnt/happy-data/state" ] || return 23
     return "$TEST_CUSTODY"
 }
-happy_mounted_custody() { [ "$1" = "$TEST_UUID" ] || return 24; return "$TEST_MOUNTED"; }
+happy_mounted_custody() {
+    [ "$1" = "$TEST_UUID" ] || return 24
+    [ "$TEST_MOUNTED" = "0" ] || return "$TEST_MOUNTED"
+    printf '%s\n' '21 8:1 /dev/vda'
+}
+happy_user_disk_custody() {
+    [ "$1" = '21 8:1 /dev/vda' ] && [ "$2" = "$TEST_FILES_UUID" ] || return 31
+    return "$TEST_FILES_DISK"
+}
 procd_open_instance() { printf '%s\n' 'open'; }
 procd_close_instance() { printf '%s\n' 'close'; }
 procd_set_param() { printf 'parameter'; for v in "$@"; do printf '|%s' "$v"; done; printf '\n'; }
@@ -52,12 +61,37 @@ stock_rc_start_shape() {
         ["sh", "-c", shell, "scope-test", str(SCRIPT)],
         env={**os.environ, "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
              "TEST_STORAGE": storage, "TEST_MOUNTED": mounted, "TEST_UUID": uuid,
-             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_ACTION": action},
+             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_ACTION": action, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk},
         capture_output=True, text=True, check=False,
     )
 
 
 class ProcdContract(unittest.TestCase):
+    def test_restored_numeric_identity_must_remain_dedicated(self):
+        passwd = "root:x:0:0:root:/root:/bin/ash\nhappy:x:230:231::/nonexistent:/bin/false\n"
+        group = "root:x:0:\nhappy:x:231:\n"
+        launch = '. "$1"; happy_account_ids_are_dedicated 230 231 "$2" "$3"'
+        with tempfile.TemporaryDirectory() as tmp:
+            userdb, groupdb = Path(tmp) / "passwd", Path(tmp) / "group"
+            for extra_users, groups, expected in (
+                ("", group, 0),
+                ("", group.replace("231:", "231:happy"), 0),
+                ("operator:x:0230:252::/tmp:/bin/ash\n", group, 1),
+                ("operator:x:252:0231::/tmp:/bin/ash\n", group, 1),
+                ("", group + "other:x:0231:\n", 1),
+                ("", group.replace("231:", "231:operator"), 1),
+                ("happy:x:252:253::/tmp:/bin/ash\n", group, 1),
+            ):
+                with self.subTest(users=extra_users, groups=groups):
+                    userdb.write_text(passwd + extra_users)
+                    groupdb.write_text(groups)
+                    got = subprocess.run(
+                        ["sh", "-c", launch, "scope-test", str(SCRIPT), str(userdb), str(groupdb)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(got.returncode, expected, got.stderr)
+                    self.assertEqual(got.stdout, "")
+
     def test_disabled_means_no_service_effect(self):
         result = invoke("0", "16666", "1")
         self.assertEqual((result.returncode, result.stdout), (0, ""))
@@ -80,6 +114,24 @@ class ProcdContract(unittest.TestCase):
         enabled = invoke("1", "16666", action="stock_rc_start_shape")
         self.assertEqual(enabled.returncode, 0, enabled.stderr)
         self.assertEqual(enabled.stdout.splitlines().count("open"), 1)
+
+    def test_opt_in_user_files_disk_refusal_blocks_start_and_probe(self):
+        alternate = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        for action in ("stock_rc_start_shape", "health"):
+            for storage, files_uuid, files_disk in (
+                ("overlay", alternate, "0"), ("mounted", UUID.upper(), "0"),
+                ("mounted", "not-a-uuid", "0"), ("mounted", alternate, "1"),
+            ):
+                with self.subTest(action=action, storage=storage, files_uuid=files_uuid):
+                    result = invoke("1", "16666", storage=storage, files_uuid=files_uuid,
+                                    files_disk=files_disk, action=action)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("user-files", result.stderr)
+            for files_uuid in ("", alternate):
+                result = invoke("1", "16666", storage="mounted", files_uuid=files_uuid, action=action)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout)
 
     def test_config_custody_precedes_uci_parse(self):
         result = invoke("0", "16666", config_custody="1")
@@ -202,7 +254,7 @@ config_load() { return 0; }
 config_get() {
     case "$1" in
         enabled) enabled=1;; port) port=17007;; storage) storage=mounted;;
-        mount_uuid) mount_uuid="$APPROVED";; management_transport) management_transport=http;;
+        mount_uuid) mount_uuid="$APPROVED";; files_uuid) files_uuid='';; management_transport) management_transport=http;;
         *) return 1;;
     esac
 }
