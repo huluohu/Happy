@@ -158,6 +158,8 @@ function setup(options: any = {}) {
       return job();
     }
     if (path === "ftp/receipt") return options.receipt?.(body) ?? job();
+    if (path === "ftp/cancel" && options.loseCancel)
+      throw Error("lost cleanup acknowledgement");
     if (path === "ftp/cancel") return { cancelled: true };
     throw Error(path);
   };
@@ -1243,4 +1245,34 @@ test("an old FTPS Stop action cannot preview a replacement or already stopped sh
       assert.equal(x.calls.some((entry) => entry.path === "ftp/execute"), false);
     });
   }
+});
+
+
+test("a lost FTPS cleanup reply cannot leave a saved service review actionable", async (t) => {
+  const saved = await savedFixture();
+  const x = setup({ loseCancel: true });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  x.setModule(savedStatus(saved));
+  await click(x.host.id("ftp-refresh"));
+  await click(x.host.id("ftp-load-owned-ftps"));
+  await fill(x);
+  const review = x.host.id("ftp-review");
+  const cancel = x.host.nodes().find(
+    (n) =>
+      review.contains(n) &&
+      n.type === "button" &&
+      n.text?.trim() === messages.en.cancel,
+  );
+  assert.ok(cancel);
+  await click(cancel);
+  await flush();
+  assert.deepEqual(
+    x.calls.filter((c) => c.path === "ftp/cancel").map((c) => c.body),
+    [{ planId: x.review().id }],
+  );
+  assert.equal(x.calls.filter((c) => c.path === "ftp/execute").length, 0);
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "ftp-review"));
+  assert.equal(x.host.id("ftp-user-0").value, "alice");
+  assert.equal(x.host.id("ftp-password-0").value, "");
 });

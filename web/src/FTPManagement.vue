@@ -951,6 +951,9 @@ async function cancelReview() {
     origin = previewContext ? { ...previewContext } : null;
   if (!review || !origin || busy.value || !current(origin)) return;
   captureFocus(origin);
+  clearPlan();
+  clearStages();
+  if (focusLease) focusLease.ready = true;
   busy.value = true;
   const epoch = generation;
   try {
@@ -967,9 +970,6 @@ async function cancelReview() {
       (raw as { cancelled?: unknown }).cancelled !== true
     )
       throw Error("ftp_invalid");
-    clearPlan();
-    clearStages();
-    if (focusLease) focusLease.ready = true;
   } catch (e) {
     if (current(origin) && epoch === generation) report(e, origin);
   } finally {
