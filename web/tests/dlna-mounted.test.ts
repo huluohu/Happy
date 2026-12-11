@@ -2118,3 +2118,66 @@ test("withdrawing the flat DLNA media catalog retires a prepared start", async (
   assert.equal(calls("dlna/stop-preview").length, 0);
   assert.equal(calls("dlna/execute").length, 0);
 });
+
+test("DLNA refresh retires a start review on a changed flat file without adopting the revision", async (t) => {
+  const items = [{ ...source }];
+  const x = setup({ items });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await set(x.host.id("dlna-name"), "media");
+  await click(x.host.id("dlna-select-" + source.id));
+  await set(x.host.id("dlna-title-" + source.id), "My reviewed title");
+  const submit = async () => {
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+  };
+  const refresh = async () => {
+    await click(x.host.id("dlna-refresh"));
+    await flush();
+  };
+  const byId = (id: string) => x.host.nodes().find((n) => n.props.id === id);
+  const sent = (path: string) => x.calls.filter((entry) => entry.path === path);
+  await submit();
+  const oldId = x.review().id;
+  assert.ok(byId("dlna-review"));
+  assert.equal(x.review().selections[0].revision, source.revision);
+  await refresh();
+  assert.ok(byId("dlna-review"), "unchanged read keeps the original review");
+  assert.equal(sent("dlna/cancel").length, 0);
+  const updated = {
+    ...source,
+    revision: source.revision + 1,
+    sha256: "8".repeat(64),
+  };
+  items[0] = updated;
+  await refresh();
+  assert.equal(!!byId("dlna-review"), false);
+  assert.deepEqual(
+    sent("dlna/cancel").map((entry) => entry.body),
+    [{ planId: oldId }],
+  );
+  assert.equal(
+    sent("dlna/preview").length,
+    1,
+    "the old review cannot be replaced automatically",
+  );
+  assert.equal(sent("dlna/execute").length, 0);
+  assert.equal(sent("dlna/stop-preview").length, 0);
+  assert.equal(x.host.id("dlna-title-" + source.id).value, "My reviewed title");
+  await submit();
+  assert.equal(
+    sent("dlna/preview").length,
+    1,
+    "stale draft cannot dispatch review",
+  );
+  await click(x.host.id("dlna-replace-content-" + source.id));
+  assert.equal(sent("dlna/preview").length, 1, "adoption is not approval");
+  await submit();
+  assert.ok(byId("dlna-review"));
+  assert.equal(sent("dlna/preview").length, 2);
+  assert.equal(x.review().selections[0].revision, updated.revision);
+  assert.equal(x.review().selections[0].sha256, updated.sha256);
+  assert.equal(x.review().selections[0].title, "My reviewed title");
+  assert.equal(sent("dlna/cancel").length, 1);
+  assert.equal(sent("dlna/execute").length, 0);
+});
