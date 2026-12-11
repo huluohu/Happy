@@ -381,6 +381,12 @@ func run() error {
 	if slices.Contains(os.Args[1:], frpLocalCommand) {
 		return fmt.Errorf("frp_local_usage")
 	}
+	if len(os.Args) > 1 && os.Args[1] == frpNamedNativeCheckCommand {
+		return runFRPNamedNativeCheck(os.Args[2:])
+	}
+	if slices.Contains(os.Args[1:], frpNamedNativeCheckCommand) {
+		return errNamedRelayBinding
+	}
 	if len(os.Args) > 1 && os.Args[1] == frpNamedChooseCommand {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
