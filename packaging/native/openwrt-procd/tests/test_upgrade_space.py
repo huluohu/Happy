@@ -33,7 +33,8 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.late_capacity = self.root / "capacity-after-solver"
         self.after_capacity = self.root / "after-capacity"
         self.after_rehash = self.root / "after-rehash"
-        self.env = {**os.environ, "QA_LOG": str(self.log), "QA_SPACE": "40000",
+        self.env = {**os.environ, "QA_INSTALLED_CONFIG_PATH": str(self.config),
+                    "QA_LOG": str(self.log), "QA_SPACE": "40000",
                     "QA_AFTER_CAPACITY": str(self.after_capacity), "QA_AFTER_REHASH": str(self.after_rehash),
                     "QA_CANDIDATE_PATH": str(self.apk),
                     "QA_CANDIDATE_PARENT": str(self.root),
@@ -73,7 +74,9 @@ esac
 case "$1" in
   -c)
     case "$2" in
-      '%u:%g:%a') echo "${QA_INSTALLED_CONFIG_STAT:-0:0:644}" ;;
+      '%u:%g:%a:%h:%d:%i:%s:%Y:%Z')
+        rest=$(/usr/bin/stat -c '%h:%d:%i:%s:%Y:%Z' "$3") || exit 1
+        printf '%s:%s\n' "${QA_INSTALLED_CONFIG_STAT:-0:0:644}" "$rest" ;;
       '%u:%a:%F')
         if [ "$3" = "${QA_UNSAFE_PARENT:-}" ] || {
            [ "${QA_CHANGE_CANDIDATE_LATE:-}" = ancestry ] &&
@@ -84,12 +87,19 @@ case "$1" in
     esac ;;
   -Lc)
     case "$2" in
+      '%u:%g:%a:%h:%d:%i:%s:%Y:%Z')
+        rest=$(/usr/bin/stat -Lc '%h:%d:%i:%s:%Y:%Z' "$3") || exit 1
+        printf '%s:%s\n' "${QA_INSTALLED_CONFIG_STAT:-0:0:644}" "$rest" ;;
       '%F:%d') if [ "$3" = '/etc/config' ] && [ "${QA_SPLIT:-}" ]; then echo directory:2; else echo directory:1; fi ;;
       *) /usr/bin/stat -Lc "%F:0:%a:%h:%s:%d:%i" "$3" ;;
     esac ;;
   -fLc)
     echo capacity >> "$QA_LOG"
     : > "$QA_AFTER_CAPACITY"
+    if [ "${QA_CONFIG_AFTER_CAPACITY:-}" = replace ]; then
+      cp -- "$QA_INSTALLED_CONFIG_PATH" "$QA_INSTALLED_CONFIG_PATH-new"
+      mv -- "$QA_INSTALLED_CONFIG_PATH-new" "$QA_INSTALLED_CONFIG_PATH"
+    fi
     if [ -f "$QA_LATE_CAPACITY" ]; then cat "$QA_LATE_CAPACITY"; else echo "$QA_SPACE 1024"; fi ;;
   *) exit 88 ;;
 esac
@@ -138,6 +148,9 @@ EOF
       changed_mount)
         printf '%s\n' '16 15 0:1 /etc/config /etc/config ro - overlay overlay rw' >> "$QA_MOUNTINFO"
         echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
+      changed_config)
+        printf "%s" "new fixture same-size UCI!" > "$QA_INSTALLED_CONFIG_PATH"
+        echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
       changed_sidecar_mount)
         printf '%s\n' "16 15 0:1 /other $QA_LATE_SIDECAR ro - overlay overlay rw" >> "$QA_MOUNTINFO"
         echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
@@ -164,8 +177,8 @@ esac
                                 f"PATH={self.repo}:/usr/sbin:/usr/bin:/sbin:/bin")
         # Feed kernel-shaped mount data without requiring a mount or root.
         source = source.replace("/proc/self/mountinfo", str(self.mountinfo))
-        source = source.replace("safe_installed_happy_config /etc/config/happy ||",
-                                f"safe_installed_happy_config '{self.config}' ||")
+        source = source.replace("config_path=/etc/config/happy",
+                                f"config_path='{self.config}'")
         source = source.replace("/etc/apk/world", str(self.world))
         source = source.replace("/etc/apk/arch", str(self.arch_config))
         source = source.replace("/lib/apk/db/installed", str(self.installed_db))
@@ -190,6 +203,19 @@ esac
         result = self.invoke(QA_SPACE="100000")
         self.assertEqual(result.returncode, 1)
         self.assertIn("installed Happy UCI", result.stderr)
+
+    def test_installed_uci_replacement_after_capacity_withdraws_space_receipt(self):
+        result = self.invoke(QA_SPACE="100000", QA_CONFIG_AFTER_CAPACITY="replace")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("installed Happy UCI changed during inspection", result.stderr)
+
+    def test_installed_uci_edit_during_solver_withdraws_both_receipts(self):
+        result = self.invoke(resolve_offline=True, QA_SPACE="100000", QA_SOLVER="changed_config")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("installed Happy UCI changed during inspection", result.stderr)
+        self.assertIn("add", self.log.read_text().splitlines())
 
     def test_explicit_offline_resolver_plan_only(self):
         baseline = self.invoke(QA_SPACE="100000")

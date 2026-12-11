@@ -149,16 +149,33 @@ ordering="$(apk_local version --test "$installed_version" "$candidate_version")"
 	refuse 'cannot compare installed and candidate Happy APK versions'
 [ "$ordering" = '<' ] || refuse 'normal upgrade requires a strictly newer Happy APK'
 
-safe_installed_happy_config() {
-	# The conffile may survive APK upgrade. Match the native launcher's
-	# custody contract before the operator takes the current service down.
-	[ -f "$1" ] && [ ! -L "$1" ] || return 1
-	case "$(stat -c '%u:%g:%a' "$1" 2>/dev/null)" in
-		0:0:600|0:0:644) return 0 ;;
-		*) return 1 ;;
-	esac
+snapshot_installed_happy_config() (
+	# APK may preserve administrator UCI, but a changed setting cannot share
+	# the earlier space/solver receipt. Read only through the exact held file.
+	local config="$1" shape='%u:%g:%a:%h:%d:%i:%s:%Y:%Z' before size digest
+	[ -f "$config" ] && [ ! -L "$config" ] &&
+		[ "$(readlink -f "$config")" = "$config" ] || exit 1
+	before="$(stat -c "$shape" "$config")" || exit 1
+	case "$before" in 0:0:600:1:*|0:0:644:1:*) ;; *) exit 1 ;; esac
+	size="${before%:*:*}"
+	size="${size##*:}"
+	case "$size" in ''|*[!0-9]*) exit 1 ;; esac
+	[ "${#size}" -le 7 ] && [ "$size" -le 1048576 ] || exit 1
+	exec 4<"$config" || exit 1
+	[ "$(stat -Lc "$shape" /proc/self/fd/4)" = "$before" ] || exit 1
+	digest="$(sha256sum /proc/self/fd/4)" || exit 1
+	[ ! -L "$config" ] && [ "$(readlink -f "$config")" = "$config" ] &&
+		[ "$(stat -c "$shape" "$config")" = "$before" ] &&
+		[ "$(stat -Lc "$shape" /proc/self/fd/4)" = "$before" ] || exit 1
+	printf '%s %s\n' "$before" "${digest%% *}"
+)
+config_path=/etc/config/happy
+config_snapshot="$(snapshot_installed_happy_config "$config_path")" ||
+	refuse 'installed Happy UCI is not safe for a managed upgrade'
+recheck_installed_config() {
+	[ "$(snapshot_installed_happy_config "$config_path")" = "$config_snapshot" ] ||
+		refuse 'installed Happy UCI changed during inspection; keep Happy running'
 }
-safe_installed_happy_config /etc/config/happy || refuse 'installed Happy UCI is not safe for a managed upgrade'
 
 # This workflow is qualified for one firmware filesystem. Do not estimate
 # space for separate package destination mounts or other installations.
@@ -335,6 +352,7 @@ if [ "$resolve_offline" -eq 1 ]; then
 	# or consumed space. Do not return the old checks as a current pass.
 	check_package_destinations
 	report="$(read_package_capacity)" || exit 1
+	recheck_installed_config
 	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
 	if [ -n "$prior_checksum" ]; then
 		printf 'Happy APK offline plan verified and bound to the independently approved prior package: %s -> %s; no package operation applied\n' "$installed_version" "$candidate_version"
@@ -342,6 +360,7 @@ if [ "$resolve_offline" -eq 1 ]; then
 		printf 'Happy APK offline plan verified: %s -> %s; prior package not independently bound; no package operation applied\n' "$installed_version" "$candidate_version"
 	fi
 else
+	recheck_installed_config
 	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
 fi
 printf 'Happy APK space-only check passed: %s\n' "$report"
