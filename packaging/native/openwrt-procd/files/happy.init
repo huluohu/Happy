@@ -209,6 +209,14 @@ happy_https_preflight() (
 
 happy_probe() { /usr/sbin/happy "$@"; }
 
+happy_managed_instance_running() {
+	# Stock procd reports an active service with no instances as success
+	# unless the instance is specified. An endpoint alone is not enough.
+	local state
+	state="$(_procd_status happy instance1 2>/dev/null)" || return 1
+	[ "$state" = running ]
+}
+
 # Outputs go only into caller-local variables; no command strings are evaluated.
 happy_service_context() {
 	happy_config_custody || { echo 'Happy: invalid UCI configuration ownership' >&2; return 1; }
@@ -264,6 +272,10 @@ happy_service_context() {
 health() {
 	local enabled port storage data mount_uuid management_transport
 	happy_service_context && [ "$enabled" = 1 ] || return 1
+	happy_managed_instance_running || {
+		echo 'Happy: the managed procd instance is not running' >&2
+		return 1
+	}
 	if [ "$management_transport" = https ]; then
 		happy_probe --healthcheck --listen "127.0.0.1:$port" --management-origin "https://127.0.0.1:$port" 			--management-ca "$data/management-ca.pem"
 	else
