@@ -201,10 +201,21 @@ health() {
 	fi
 }
 
+# OpenWrt rc.common sends its procd update even when start_service refuses
+# custody. service_started is its supported hook for returning that refusal.
+# Success here is not a health check or proof that the daemon is listening.
+service_started() {
+	return "${happy_start_preflight_status:-1}"
+}
+
 start_service() {
 	local enabled port storage data mount_uuid management_transport
+	happy_start_preflight_status=1
 	happy_service_context || return 1
-	[ "$enabled" = 1 ] || return 0
+	if [ "$enabled" != 1 ]; then
+		happy_start_preflight_status=0
+		return 0
+	fi
 	if [ "$management_transport" = https ]; then
 		happy_https_preflight "$data" "127.0.0.1:$port" >/dev/null 2>&1 || { echo 'Happy: HTTPS certificate, key or CA failed verification' >&2; return 1; }
 	fi
@@ -224,5 +235,6 @@ start_service() {
 	fi
 	procd_set_param stdout 0
 	procd_set_param stderr 0
-	procd_close_instance
+	procd_close_instance || return 1
+	happy_start_preflight_status=0
 }

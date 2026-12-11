@@ -39,6 +39,13 @@ happy_https_preflight() {
     return "$TEST_TLS"
 }
 happy_probe() { printf 'probe'; for v in "$@"; do printf '|%s' "$v"; done; printf '\n'; }
+stock_rc_start_shape() {
+    # rc.common dispatches start_service before closing its procd request,
+    # then uses service_started for the visible exit status.
+    start_service "$@"
+    :
+    if command -v service_started >/dev/null; then service_started; fi
+}
 "$TEST_ACTION"
 """
     return subprocess.run(
@@ -54,6 +61,25 @@ class ProcdContract(unittest.TestCase):
     def test_disabled_means_no_service_effect(self):
         result = invoke("0", "16666", "1")
         self.assertEqual((result.returncode, result.stdout), (0, ""))
+
+    def test_public_start_reports_preflight_refusal_without_creating_instance(self):
+        for params, diagnostic in [
+            ({"config_custody": "1"}, "invalid UCI configuration ownership"),
+            ({"custody": "1"}, "safe enrolled data and service account required"),
+            ({"transport": "https", "tls": "1"}, "private HTTPS inputs are missing or unsafe"),
+        ]:
+            with self.subTest(params=params):
+                result = invoke("1", "16666", action="stock_rc_start_shape", **params)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(diagnostic, result.stderr)
+
+    def test_public_start_preserves_disabled_noop_and_enrolled_instance(self):
+        disabled = invoke("0", "16666", custody="1", action="stock_rc_start_shape")
+        self.assertEqual((disabled.returncode, disabled.stdout), (0, ""))
+        enabled = invoke("1", "16666", action="stock_rc_start_shape")
+        self.assertEqual(enabled.returncode, 0, enabled.stderr)
+        self.assertEqual(enabled.stdout.splitlines().count("open"), 1)
 
     def test_config_custody_precedes_uci_parse(self):
         result = invoke("0", "16666", config_custody="1")
