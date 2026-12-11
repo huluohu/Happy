@@ -381,10 +381,15 @@ func run() error {
 	if slices.Contains(os.Args[1:], frpLocalCommand) {
 		return fmt.Errorf("frp_local_usage")
 	}
+	if len(os.Args) > 1 && os.Args[1] == frpNamedChooseCommand {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runFRPNamedChoose(ctx, os.Args[2:], os.Stdout)
+	}
 	if len(os.Args) > 1 && os.Args[1] == frpNamedInitCommand {
 		return runFRPNamedInit(os.Args[2:], os.Stdout)
 	}
-	if slices.Contains(os.Args[1:], frpNamedInitCommand) {
+	if slices.Contains(os.Args[1:], frpNamedInitCommand) || slices.Contains(os.Args[1:], frpNamedChooseCommand) {
 		return errNamedRelayBinding
 	}
 	if len(os.Args) > 1 && os.Args[1] == smbProfileCheckCommand {

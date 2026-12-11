@@ -126,6 +126,14 @@ func openRetirementLock(root *os.Root, flag int) (*os.File, error) {
 	return f, nil
 }
 
+// NamedRetirementUninitialized is an offline admission check. Any object at
+// either path, including an unreadable file or dangling symlink, blocks a new manifest.
+func NamedRetirementUninitialized(root *os.Root) bool {
+	_, lockErr := root.Lstat(retirementLock)
+	_, recordErr := root.Lstat(retirementFile)
+	return os.IsNotExist(lockErr) && os.IsNotExist(recordErr)
+}
+
 // Initialize is for new, explicitly enrolled named mode only, never repair
 // or migration. Open never treats a missing retirement ledger as empty.
 func Initialize(root *os.Root, p PairBinding) error {

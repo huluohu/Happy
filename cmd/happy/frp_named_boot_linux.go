@@ -179,12 +179,27 @@ func runFRPNamedInit(args []string, out io.Writer) error {
 	if digest == "" {
 		return errNamedRelayBinding
 	}
+	lockRoot, e := os.OpenRoot(args[1])
+	if e != nil {
+		return errNamedRelayBinding
+	}
+	defer lockRoot.Close()
+	lock, e := namedOfflineDirectory(lockRoot)
+	if e != nil {
+		return errNamedRelayBinding
+	}
+	defer lock.Close()
 	ctx := context.Background()
 	w, e := openNamedBootWorkers(ctx, args[1], binary, digest, port)
 	if e != nil || w == nil {
 		return errNamedRelayBinding
 	}
 	defer w.close()
+	held, e := lock.Stat()
+	opened, openErr := w.root.Stat(".")
+	if e != nil || openErr != nil || !os.SameFile(held, opened) {
+		return errNamedRelayBinding
+	}
 	if _, e = checkNamedManagedPair(ctx, w.cfg.Binding, w.workers[0], w.workers[1]); e != nil {
 		return errNamedRelayBinding
 	}
