@@ -113,14 +113,28 @@ function clearExport() {
 const canExposeExport = () =>
   props.active && !props.blocked && !props.state.writeBlocked;
 watch(
-  () => [
-    props.active,
-    props.blocked,
-    props.state.writeBlocked,
-    props.state.sessionStamp,
-    props.state.ownerStamp,
+  [
+    () => props.active,
+    () => props.blocked,
+    () => props.state.writeBlocked,
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
   ],
   clearExport,
+  { flush: "sync" },
+);
+watch(
+  () =>
+    downloadToken.value &&
+    certificateDownloadCurrent(
+      downloadToken.value,
+      props.state,
+      Date.now(),
+      canExposeExport(),
+    ),
+  (valid) => {
+    if (valid === false) clearExport();
+  },
   { flush: "sync" },
 );
 let alive = true,

@@ -3,7 +3,13 @@ import test from "node:test";
 import { click, flush, harness } from "./auth-static-harness.ts";
 import { BlobArtifact } from "../src/download-artifact.ts";
 
-for (const change of ["hold", "session", "owner"] as const) {
+for (const change of [
+  "hold",
+  "session",
+  "owner",
+  "inventory",
+  "digest",
+] as const) {
   test(`an already prepared public PEM download is revoked on ${change}`, async (t) => {
     const revoked: string[] = [];
     let created = 0;
@@ -11,6 +17,8 @@ for (const change of ["hold", "session", "owner"] as const) {
     let settle: (() => void) | undefined;
     let deferred = false;
     const sha256 = "a".repeat(64);
+    let expectedVersion = 3,
+      expectedHash = sha256;
     const artifact = {
       content:
         "-----BEGIN CERTIFICATE-----\nLOCAL PUBLIC FIXTURE\n-----END CERTIFICATE-----\n",
@@ -36,7 +44,10 @@ for (const change of ["hold", "session", "owner"] as const) {
         },
         api: {
           async exportCertificate(name: string, version: number, hash: string) {
-            assert.deepEqual([name, version, hash], ["edge", 3, sha256]);
+            assert.deepEqual(
+              [name, version, hash],
+              ["edge", expectedVersion, expectedHash],
+            );
             reads++;
             if (deferred)
               await new Promise<void>((resolve) => {
@@ -82,6 +93,14 @@ for (const change of ["hold", "session", "owner"] as const) {
       );
     const retire = (second: boolean) => {
       if (change === "hold") view.props.blocked = true;
+      if (change === "inventory") {
+        expectedVersion++;
+        view.props.state = { ...view.props.state, version: expectedVersion };
+      }
+      if (change === "digest") {
+        expectedHash = (second ? "c" : "b").repeat(64);
+        view.props.state.services[0].certificateSHA256 = expectedHash;
+      }
       if (change === "session")
         view.props.state = {
           ...view.props.state,
@@ -100,6 +119,14 @@ for (const change of ["hold", "session", "owner"] as const) {
     await flush();
     await prepare();
     assert.equal(link()?.props.href, "blob:owned-1");
+    view.props.state = { ...view.props.state, jobs: [] };
+    await flush();
+    assert.equal(
+      link()?.props.href,
+      "blob:owned-1",
+      "equivalent inventory refresh must retain the valid exact artifact",
+    );
+    assert.deepEqual(revoked, []);
     retire(false);
     await flush();
     assert.equal(
