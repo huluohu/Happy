@@ -96,29 +96,35 @@ func authorizeAndStart(ctx context.Context, h ControllerHost, c Custody, tx *Tra
 	if e != nil {
 		return uncertainOutcome(e)
 	}
-	if e = verifyManagementReady(ctx, h, r, tx.Owner, s.Unit); e != nil {
+	ready, e := observeManagementReady(ctx, h, r, tx.Owner, s.Unit)
+	if e != nil {
 		return cleanupFailedHealth(ctx, h, c, tx, installID, boot, e)
 	}
-	return completeReady(ctx, h, c, tx, installID, r, s)
+	return completeReady(ctx, h, c, tx, installID, r, s, ready)
 }
 func verifyManagementReady(ctx context.Context, h ControllerHost, r Release, o Owner, u UnitSnapshot) error {
+	_, err := observeManagementReady(ctx, h, r, o, u)
+	return err
+}
+
+func observeManagementReady(ctx context.Context, h ControllerHost, r Release, o Owner, u UnitSnapshot) (ProcessTuple, error) {
 	if e := validateOwnedUnit(u); e != nil {
-		return e
+		return ProcessTuple{}, e
 	}
 	if u.MainPID == 0 || u.ActiveState != "active" || u.SubState != "running" || u.Job != "" {
-		return errors.New("management_not_ready")
+		return ProcessTuple{}, errors.New("management_not_ready")
 	}
 	health, e := h.HealthAndOwnership(ctx, r, o)
 	if e != nil {
-		return e
+		return ProcessTuple{}, e
 	}
 	v := ProcessTuple{PID: health.PID, StartTime: health.StartTime, ExeInode: health.ExeInode, ExeSHA256: health.ExeSHA256, UID: health.UID, GID: health.GID, ControlGroup: health.ControlGroup, DataPath: health.DataPath, NetNamespaceInode: health.NetNamespaceInode, ListenAddress: health.ListenAddress, ListenSocketInode: health.ListenSocketInode, OwnedByMainPID: health.OwnedByMainPID}
 	if !health.Ready || !validTuple(v, r, o) || v != health.Before || v != health.After || v.PID != u.MainPID {
-		return errors.New("management_identity_mismatch")
+		return ProcessTuple{}, errors.New("management_identity_mismatch")
 	}
-	return nil
+	return v, nil
 }
-func completeReady(ctx context.Context, h ControllerHost, c Custody, tx *Transaction, installID string, r Release, s HostSnapshot) error {
+func completeReady(ctx context.Context, h ControllerHost, c Custody, tx *Transaction, installID string, r Release, s HostSnapshot, ready ProcessTuple) error {
 	if !tx.CandidateMayHaveRun {
 		return errors.New("private_authorization_required")
 	}
@@ -145,6 +151,9 @@ func completeReady(ctx context.Context, h ControllerHost, c Custody, tx *Transac
 	if e = validateOwnedUnit(now.Unit); e != nil {
 		return e
 	}
+	if now.BootID != s.BootID || now.Unit.MainPID != ready.PID {
+		return uncertainOutcome(errors.New("management_identity_changed"))
+	}
 	if tx.DesiredBoot && now.Unit.UnitFileState != "enabled" {
 		if _, e = h.Manager(ctx, ManagerEnable); e != nil {
 			return e
@@ -160,8 +169,14 @@ func completeReady(ctx context.Context, h ControllerHost, c Custody, tx *Transac
 	if e = verifySelectedUnit(c, r, tx.Owner, selectedUnitHash(*tx)); e != nil {
 		return e
 	}
-	if e = verifyManagementReady(ctx, h, r, tx.Owner, now.Unit); e != nil {
+	confirmed, e := observeManagementReady(ctx, h, r, tx.Owner, now.Unit)
+	if e != nil {
 		return e
+	}
+	// Do not certify the first observation using a different process or
+	// listener. Leave the transaction unsettled; enabling may have succeeded.
+	if now.BootID != s.BootID || confirmed != ready {
+		return uncertainOutcome(errors.New("management_identity_changed"))
 	}
 	status := "running_management_ready"
 	if tx.Operation == "upgrade" && tx.SelectedRelease == tx.OldRelease {

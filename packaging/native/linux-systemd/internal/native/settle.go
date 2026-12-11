@@ -131,7 +131,8 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 		if !tx.CandidateMayHaveRun && !(tx.Operation == "upgrade" && tx.SelectedRelease == tx.OldRelease) {
 			return out, errors.New("never_authorized_selection")
 		}
-		if e = verifyManagementReady(ctx, h, ob.release, owner, ob.snapshot.Unit); e != nil {
+		ready, e := observeManagementReady(ctx, h, ob.release, owner, ob.snapshot.Unit)
+		if e != nil {
 			return out, e
 		}
 		if e = recordAttempt(&tx, req.Action, "record-observed-ready"); e != nil {
@@ -142,7 +143,7 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 			return out, e
 		}
 		out = transactionOutcome("settle", tx)
-		if e = completeReady(ctx, h, c, &tx, ob.ownership.InstallID, ob.release, ob.snapshot); e != nil {
+		if e = completeReady(ctx, h, c, &tx, ob.ownership.InstallID, ob.release, ob.snapshot, ready); e != nil {
 			return out, e
 		}
 		return completedOutcome("settle", tx, tx.DesiredBoot), nil
