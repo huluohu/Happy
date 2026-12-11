@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+import tempfile
 import unittest
 from ingress_profile import validate, validate_runtime
 
@@ -59,6 +61,35 @@ class IngressProfileTests(unittest.TestCase):
                 mutate(value)
                 with self.assertRaises(ValueError):
                     validate(value)
+
+    def test_supplied_profile_is_offline_and_cannot_claim_runtime_check(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake = Path(td) / "docker"
+            calls = Path(td) / "calls"
+            fake.write_text("""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+with Path(os.environ["FAKE_DOCKER_CALLS"]).open("a") as f:
+    f.write(repr(sys.argv[1:]))
+print("29.8.2" if sys.argv[1] == "version" else "2.40.0")
+""")
+            fake.chmod(0o700)
+            test = subprocess.run([sys.executable, str(Path(__file__).with_name("check-ingress-profile.py")), "--stdin"],
+                                  input=json.dumps(self.config), text=True, capture_output=True, timeout=10,
+                                  env={**os.environ, "PATH": td+os.pathsep+os.environ["PATH"],
+                                       "FAKE_DOCKER_CALLS": str(calls)})
+            self.assertEqual(test.returncode, 0, test.stderr)
+            self.assertFalse(calls.exists(), "stdin check contacted the current Docker context")
+            self.assertIn("runtime not checked", test.stdout)
+            bad = copy.deepcopy(self.config)
+            bad["services"]["ingress"]["ports"][0]["host_ip"] = "0.0.0.0"
+            rejected = subprocess.run([sys.executable, str(Path(__file__).with_name("check-ingress-profile.py")), "--stdin"],
+                                      input=json.dumps(bad), text=True, capture_output=True, timeout=10,
+                                      env={**os.environ, "PATH": td+os.pathsep+os.environ["PATH"],
+                                           "FAKE_DOCKER_CALLS": str(calls)})
+            self.assertEqual(rejected.returncode, 1)
+            self.assertEqual(rejected.stdout, "")
+            self.assertFalse(calls.exists())
 
     def test_old_localhost_mapping_or_gateway_unsupported_runtime_rejected(self):
         validate_runtime('29.8.2','2.40.0')

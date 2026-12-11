@@ -13,7 +13,7 @@ def output(arguments):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--stdin',action='store_true',help='validate already resolved Compose JSON')
+    parser.add_argument('--stdin',action='store_true',help='validate supplied Compose JSON offline, without Docker runtime checks')
     args = parser.parse_args()
     if args.stdin:
         raw = sys.stdin.buffer.read((1<<20)+1)
@@ -26,6 +26,9 @@ def main():
             '-f',str(root/'docker-compose.yml'),'-f',str(root/'docker-compose.network-demo.yml'),
             '-f',str(root/'docker-compose.ingress.yml'),'config','--format','json']))
     validate(config)
+    if args.stdin:
+        print('PASS: reviewed fixed loopback profile configuration only; Docker runtime not checked, no application approval granted')
+        return
     validate_runtime(output(['docker','version','--format','{{.Server.Version}}']).strip(),
                      output(['docker','compose','version','--short']).strip())
     print('PASS: reviewed fixed loopback profile and supported runtime; no resources created, no application approval granted')
