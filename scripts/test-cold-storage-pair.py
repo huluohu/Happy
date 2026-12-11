@@ -263,7 +263,17 @@ class UpgradeBackupRefusal(unittest.TestCase):
             with self.subTest(fault=type(fault).__name__, phase=phase):
                 self.check_refusal(fault, phase, should_resume)
 
-    def check_refusal(self, fault, phase, should_resume):
+    def test_upgrade_rejects_nonstandard_app_volume_before_stopping(self):
+        for volume_case in ("redirected", "options-missing", "different-name", "nonlocal",
+                            "wrong-scope", "moved", "redirected-at-second-probe"):
+            with self.subTest(volume_case=volume_case):
+                self.check_refusal(ValueError("unused backup fault"), "volume", False, volume_case=volume_case)
+
+    def test_upgrade_accepts_plain_local_volume_with_empty_options(self):
+        self.check_refusal(ValueError("archive streaming refused"), "capture_overrun", False,
+                           volume_case="empty-options")
+
+    def check_refusal(self, fault, phase, should_resume, *, volume_case=None):
         tool = upgrade_tool
         old, new = "sha256:" + "1" * 64, "sha256:" + "2" * 64
         cid = "3" * 64
@@ -276,8 +286,10 @@ class UpgradeBackupRefusal(unittest.TestCase):
         fail_metadata = False
         fresh_guard_unreadable = False
         captures = []
+        volume_reads = 0
 
         def execute(argv, env, timeout):
+            nonlocal volume_reads
             argv = argv[1:]
             if argv[:2] == ["container", "inspect"]:
                 if fresh_guard_unreadable:
@@ -291,7 +303,25 @@ class UpgradeBackupRefusal(unittest.TestCase):
                                     "Architecture": "amd64", "Config": {"User": tool.UID,
                                     "Entrypoint": ["/usr/local/bin/happy"]}}]).encode()
             if argv[:2] == ["volume", "inspect"]:
-                return json.dumps([{"Mountpoint": app["Source"]}]).encode()
+                self.assertEqual(argv[2:], [app["Name"]])
+                volume_reads += 1
+                record = {"Name": app["Name"], "Driver": "local", "Scope": "local",
+                          "Mountpoint": app["Source"], "Options": None}
+                if volume_case == "redirected" or (volume_case == "redirected-at-second-probe" and volume_reads > 1):
+                    record["Options"] = {"type": "none", "o": "bind", "device": media["Source"]}
+                elif volume_case == "options-missing":
+                    del record["Options"]
+                elif volume_case == "different-name":
+                    record["Name"] = "other"
+                elif volume_case == "nonlocal":
+                    record["Driver"] = "other"
+                elif volume_case == "wrong-scope":
+                    record["Scope"] = "global"
+                elif volume_case == "moved":
+                    record["Mountpoint"] = "/fixture/moved"
+                elif volume_case == "empty-options":
+                    record["Options"] = {}
+                return json.dumps([record]).encode()
             if argv[:2] == ["network", "inspect"]:
                 return json.dumps([{"Id": "network", "Driver": "bridge",
                                     "Labels": {"com.docker.compose.project": project,
@@ -362,9 +392,18 @@ class UpgradeBackupRefusal(unittest.TestCase):
               patch.object(tool.PAIR, "backup", side_effect=failed_backup) as backup,
               patch.object(tool.PAIR.restore, "copy_bounded_readback", side_effect=capture_local),
               redirect_stdout(output)):
-            expected_error = ValueError if phase in ("metadata", "changed") else type(fault)
-            with self.assertRaises(expected_error):
-                tool.upgrade(args, execute=execute)
+            if phase == "volume":
+                with self.assertRaisesRegex(ValueError, "application_volume_changed"):
+                    tool.upgrade(args, execute=execute)
+            else:
+                expected_error = ValueError if phase in ("metadata", "changed") else type(fault)
+                with self.assertRaises(expected_error):
+                    tool.upgrade(args, execute=execute)
+        if phase == "volume":
+            self.assertEqual(volume_reads, 2 if volume_case == "redirected-at-second-probe" else 1)
+            self.assertEqual(backup.call_count, 0)
+            self.assertEqual((captures, mutations, output.getvalue()), ([], [], ""))
+            return
         self.assertEqual(backup.call_count, 1)
         self.assertEqual(captures, [1] if phase in ("after_capture", "capture_overrun", "cleanup") else [])
         expected = [("stop", cid)] + ([("start", cid)] if should_resume else [])

@@ -327,7 +327,17 @@ def upgrade(args, *, execute=run):
     image, arch = image_info(args.image)
     need(image == args.image and image != old_image and arch == old_info[1], "unexpected_replacement_image")
     host_stamp = host_identity(media_path)
-    need(singular(call("volume", "inspect", app["Name"]))["Mountpoint"] == app["Source"], "application_volume_changed")
+    def verify_app_volume():
+        volume = singular(call("volume", "inspect", app["Name"]))
+        # Standard Compose creates a plain local data volume. Local driver
+        # options can redirect its backing store despite a matching mountpoint.
+        need(isinstance(volume, dict) and volume.get("Name") == app["Name"]
+             and volume.get("Driver") == volume.get("Scope") == "local"
+             and volume.get("Mountpoint") == app["Source"]
+             and "Options" in volume and volume["Options"] in (None, {}),
+             "application_volume_changed")
+
+    verify_app_volume()
 
     def verify_network():
         network = singular(call("network", "inspect", project + "_happy_storage_management"))
@@ -402,9 +412,8 @@ def upgrade(args, *, execute=run):
 
         def unchanged():
             need(model == rendered() and verify_network() == network and engine_identity(call) == engine
-                 and image_info(tag) == old_info
-                 and singular(call("volume", "inspect", app["Name"]))["Mountpoint"] == app["Source"],
-                 "upgrade_preflight_changed")
+                 and image_info(tag) == old_info, "upgrade_preflight_changed")
+            verify_app_volume()
 
         unchanged()
         need(check(source, old_image, "running")["State"]["StartedAt"] == started, "source_restarted")
