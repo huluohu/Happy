@@ -232,6 +232,12 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
    文件盘 UUID 写入 `happy.main.user_files_uuid` 并提交 UCI。启动、健康和恢复检查不会把未提交、
    临时移除或与持久设置不符的盘绑定当成旧单盘配置。再启用管理端 HTTPS；
    `start` 返回零不代表已监听，另运行 `/etc/init.d/happy health`，再登录核对两块盘。
+   **如需开机自启**，先完成这次手动验收，再由管理员运行 `/etc/init.d/happy enable`，
+   随后用 `/etc/init.d/happy enabled` 确认注册成功。UCI 的 `happy.main.enabled=1`、
+   立即 `start` 与开机注册是不同操作；安装包不替你注册开机启动。
+   在授权的维护窗口做一次冷启动验收，重新检查两块盘、`health`、登录和原文件；
+   盘未就绪时保留失败结果，待两块盘核实后再手动启动，不退回其他数据路径。
+   取消自启用 `/etc/init.d/happy disable`；它不停止当前实例，需要停服时另用 `stop`。
    迁移或升级已登记实例时不要重新初始化，也不要对替换盘重做登记。
 
 
