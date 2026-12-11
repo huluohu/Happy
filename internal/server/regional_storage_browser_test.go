@@ -6014,11 +6014,13 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 						return await(await fetch("/api/cloud-storage/baidu/pair-schedule/status",{headers:{"X-Happy-Session":session.stamp}})).json();
 					})()`)
 					st, _ := stoppedPair.(map[string]any)
-					return st["active"] == false && st["rounds"] == float64(1) && (st["state"] == "check-remote" || st["state"] == "pair-stopped")
+					return st["active"] == false && st["rounds"] == float64(1) &&
+						st["state"] == "pair-local-record-unverified" &&
+						st["uploaded"] == float64(0) && st["imported"] == float64(0)
 				})
 				changedAfter, _ := json.Marshal(snapshotPairFolder("changed-name local fixture is readable", changedID))
 				checked, _ := json.Marshal(stoppedPair)
-				if !strings.Contains(string(checked), `"state":"pair-stopped"`) ||
+				if !strings.Contains(string(checked), `"state":"pair-local-record-unverified"`) ||
 					strings.Contains(string(checked), `"checkUploadName"`) || strings.Contains(string(checked), `"checkUploadReceiptRevision"`) ||
 					!strings.Contains(string(checked), `"direction":"upload","name":`+strconv.Quote(fillUnknownName)+`,"state":"not-started"`) ||
 					string(changedBefore) != string(changedAfter) || baiduFillWrites.Load() != 7 || calls.Load() <= providersBefore {
