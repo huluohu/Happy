@@ -115,12 +115,13 @@ def payload(a, ns):
     cmd = ["--data="+str(a.data), "--listen="+a.listen, "--frontend-acme-profile="+str(a.profile)]
     if a.action == "outcome":
         cmd = ["acme-renewal-outcome", "--policy", str(a.policy)]
+    network_mode = "none" if a.action == "outcome" else "container:"+ns
     root = str(a.root)
     return {"services": {"happy": {
         "image": a.image, "pull_policy": "never", "entrypoint": ["/usr/local/bin/happy"], "command": cmd,
         "user": "10001:10001", "init": True, "read_only": True, "restart": "no", "pids_limit": 128,
         "mem_limit": "256m", "stop_grace_period": "8s", "healthcheck": {"disable": True},
-        "network_mode": "container:"+ns, "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"],
+        "network_mode": network_mode, "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"],
         "tmpfs": ["/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"],
         "labels": {"io.happy.acme.custody": custody_id(a.root)},
         "volumes": [{"type":"bind", "source":root, "target":root, "bind":{"create_host_path":False}}],
@@ -133,7 +134,7 @@ def main(argv=None):
     if not re.match(r"^[0-9]+\.",version) or int(version.split(".",1)[0]) < 28:
         raise ValueError("Linux Docker Engine 28 or newer required")
     verify_custody(a)
-    ns = holder(a.namespace) if a.action in ("check","up","outcome") else a.namespace
+    ns = holder(a.namespace) if a.action in ("check","up") else a.namespace
     verify_project(a)
     cmd = (*DOCKER, "compose", "--env-file", "/dev/null", "-p", a.project, "-f", "-")
     opts = {"check":("config","--quiet"), "up":("up","--no-build","-d"), "ps":("ps","--all"),

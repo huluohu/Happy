@@ -53,5 +53,30 @@ class ACMEOperator(unittest.TestCase):
         self.assertEqual(p["command"],["acme-renewal-outcome","--policy","/srv/acme/renew.json"])
 
 
+    def test_outcome_runs_without_joining_the_frontend_namespace(self):
+        argv = self.opts("outcome")+["--policy","/srv/acme/renew.json"]
+        def fake_run(command, doc=None, *, capture=False):
+            if command[-1] == "{{.Server.Version}}":
+                return "29.0.0"
+            self.assertEqual(command[-5:], ("run", "--rm", "--no-deps", "-T", "happy"))
+            self.assertFalse(capture)
+            payload = json.loads(doc)["services"]["happy"]
+            self.assertEqual(payload["network_mode"], "none")
+            self.assertEqual(payload["command"], ["acme-renewal-outcome", "--policy", "/srv/acme/renew.json"])
+            self.assertEqual(payload["entrypoint"], ["/usr/local/bin/happy"])
+            self.assertEqual(payload["user"], "10001:10001")
+            self.assertTrue(payload["read_only"])
+            self.assertNotIn("ports", payload)
+            return ""
+        with patch.object(acme, "verify_custody") as custody, \
+                patch.object(acme, "verify_project") as project, \
+                patch.object(acme, "holder", side_effect=AssertionError("outcome looked up the frontend namespace")), \
+                patch.object(acme, "run", side_effect=fake_run) as run:
+            acme.main(argv)
+            custody.assert_called_once()
+            project.assert_called_once()
+            self.assertEqual(run.call_count, 2)
+
+
 if __name__=="__main__":
     unittest.main()

@@ -27,7 +27,7 @@ python3 scripts/acme-frontend-compose.py ps "${opt[@]}"
 
 `HAPPY_IMAGE_ID` 是已核验的本地 `sha256:…`。检查和启动不会放宽审批，也不代表已续签。用同一网络空间内信任自有 CA 的客户端，分别对两个精确域名发起**新的** TLS 连接。确认完成后仅获批准站点换证，另一站仍呈现原证书并返回原上游内容。
 
-订单回执不明时，不重试。沿用原参数和批准文件检查保存的结果：
+订单回执不明时，不重试。沿用原参数和批准文件检查保存的结果。查询只读取本地记录，不加入前端网络空间，也不要求网络空间持有者仍在运行：
 
 ```bash
 python3 scripts/acme-frontend-compose.py outcome "${opt[@]}" --policy /srv/happy/acme/a-renewal.json
