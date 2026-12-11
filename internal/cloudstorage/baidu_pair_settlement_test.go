@@ -39,6 +39,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 		{"cold journal has prior same name but local bytes changed", original, "", true, false, false, "different-local", ""},
 		{"cold absent original must fence a newly earlier local upload", "", "", true, false, false, "", "fenced"},
 		{"earlier local upload without prior uncertainty can proceed", original, "", false, false, false, "", "normal"},
+		{"retiring the grant at precreate preserves the cold write fence", original, "", false, false, false, "", "revoked-precreate"},
 		{"cold local copy requires fresh matching account and moves each direction once", original, "", false, false, false, "", "copied"},
 		{"protected remote-absent old name is not a pending upload", "", "", true, false, false, "", "protected"},
 	} {
@@ -70,6 +71,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 			accountUK := 761
 			var copiedFiles string
 			var earlierStaged, earlierCreated bool
+			var revokeAfterPrecreate func()
 			visible := ""
 			var dropAfterBody, droppedFromRoster bool
 			local := map[string]string{lostName: original}
@@ -91,6 +93,11 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 								t.Fatal("earlier owned transfer did not preserve exact byte bounds or no-overwrite mode")
 							}
 							if q.Get("method") == "precreate" {
+								if revokeAfterPrecreate != nil {
+									revoke := revokeAfterPrecreate
+									revokeAfterPrecreate = nil
+									revoke()
+								}
 								return deviceBatchResponse(`{"errno":0,"return_type":1,"uploadid":"owned-a-upload","block_list":[0]}`)
 							}
 							if !earlierStaged || earlierCreated || req.PostForm.Get("uploadid") != "owned-a-upload" {
@@ -404,9 +411,42 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 			if tc.earlier != "" {
 				local[earlierName] = earlier
 				protected = tc.earlier == "protected"
+				if tc.earlier == "revoked-precreate" {
+					revokeAfterPrecreate = source.Revoke
+				}
 				out, err := source.RunPair(ctx, work())
 				earlierProof := fmt.Sprintf("%x", sha256.Sum256([]byte(earlier)))
 				durableEarlier := fence.priorExactBaidu(app, folder, earlierName, earlierProof, len(earlier))
+				if tc.earlier == "revoked-precreate" {
+					wantProof := BaiduFileDigest{Name: earlierName, SHA256: earlierProof, Size: len(earlier)}
+					wantSteps := []baiduPairStep{
+						{earlierName, "upload", "unknown"},
+						{incomingName, "import", "not-started"},
+					}
+					verifyStopped := func(view BaiduPairView) {
+						t.Helper()
+						if !view.Stopped || view.Uploaded != 0 || view.Imported != 0 ||
+							view.CheckUpload != wantProof || !slices.Equal(view.Steps, wantSteps) ||
+							earlierCalls != 1 || earlierStaged || earlierCreated || incomingBodies != 0 || saved != 0 || writes != wantWrites {
+							t.Fatalf("retired consent started another transfer or lost its unsettled record: %+v", view)
+						}
+					}
+					if !errors.Is(err, ErrBaiduUploadUncertain) || source.Active() || !durableEarlier {
+						t.Fatalf("in-flight mutation lost its conservative durable fence: %+v %v", out, err)
+					}
+					verifyStopped(out)
+					freshFence := reopenFence()
+					if !freshFence.priorExactBaidu(app, folder, earlierName, earlierProof, len(earlier)) {
+						t.Fatal("reopening original journal lost the exact attempt")
+					}
+					fresh, _ := connect(freshFence, strings.Repeat("c", 43))
+					after, runErr := bind(fresh).RunPair(ctx, work())
+					if !errors.Is(runErr, ErrBaiduScheduledWrite) {
+						t.Fatal("fresh matching grant did not honor the uncertain write fence", runErr)
+					}
+					verifyStopped(after)
+					return
+				}
 				if tc.earlier == "fenced" {
 					if !errors.Is(err, ErrBaiduScheduledWrite) || !out.Stopped || out.CheckUpload != proof ||
 						earlierCalls != 0 || earlierCreated || durableEarlier || out.Uploaded != 0 || out.Imported != 0 || saved != 0 || incomingBodies != 0 ||
