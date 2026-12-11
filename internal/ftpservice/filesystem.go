@@ -204,8 +204,23 @@ func (f *privateFile) Read(b []byte) (int, error) {
 	if e := f.check(); e != nil {
 		return 0, e
 	}
-	return f.file.Read(b)
+	n, e := f.file.Read(b)
+	return f.checkedRead(b, n, e)
 }
+
+// Check the current grant again before handing off bytes from a read that
+// may have already been in progress when business authority was withdrawn.
+// The caller holds f.mu, just as during the initial check.
+func (f *privateFile) checkedRead(b []byte, n int, e error) (int, error) {
+	if n > 0 {
+		if expired := f.check(); expired != nil {
+			clear(b[:min(n, len(b))])
+			return 0, expired
+		}
+	}
+	return n, e
+}
+
 func (f *privateFile) Write(b []byte) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -266,7 +281,8 @@ func (f *privateFile) ReadAt(b []byte, off int64) (int, error) {
 	if _, e = f.file.Seek(off, io.SeekStart); e != nil {
 		return 0, e
 	}
-	return io.ReadFull(f.file, b)
+	n, e := io.ReadFull(f.file, b)
+	return f.checkedRead(b, n, e)
 }
 func (f *privateFile) WriteAt(b []byte, off int64) (int, error) {
 	f.mu.Lock()
