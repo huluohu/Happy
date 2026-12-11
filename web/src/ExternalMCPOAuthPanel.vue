@@ -41,6 +41,14 @@ const link = ref("");
 const busy = ref(false);
 let pending: AbortController | null = null;
 let finishSubmitted = false;
+let holdGeneration = 0;
+watch(
+  () => props.blocked,
+  (blocked) => {
+    if (blocked) holdGeneration++;
+  },
+  { flush: "sync" },
+);
 function reset() {
   pending?.abort();
   pending = null;
@@ -108,9 +116,16 @@ function preview() {
 function start() {
   const r = review.value;
   if (!r || status.value !== "preview") return;
+  const generation = holdGeneration;
   void run(
-    (s) => startMCPBrowserOAuth(r, window.location.origin, props.identity, s),
+    (s) => {
+      // Once dispatched, this start is spent locally even if a management
+      // hold makes its reply unusable. A status read is not a new start.
+      status.value = "uncertain";
+      return startMCPBrowserOAuth(r, window.location.origin, props.identity, s);
+    },
     (value) => {
+      if (generation !== holdGeneration) return;
       link.value = value;
       status.value = "waiting";
     },
