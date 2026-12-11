@@ -294,6 +294,13 @@
       "files": {
         "github.com__skip2__go-qrcode@v0.0.0-20200617195104-da1b6568686e/LICENSE": "4cdab772de606bdf53e174b2f5d6a2c398156380ca1f763122198cece531d02c"
       }
+    },
+    "software.sslmate.com/src/go-pkcs12": {
+      "version": "v0.7.4",
+      "source": "checksum-verified Go module cache",
+      "files": {
+        "software.sslmate.com__src__go-pkcs12@v0.7.4/LICENSE": "05c9cf1167d0584c9192f73a550a2089547e8366114da257f51279ec6a3fc568"
+      }
     }
   }
 }
