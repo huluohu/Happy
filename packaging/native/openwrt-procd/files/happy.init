@@ -157,7 +157,8 @@ happy_user_disk_custody() {
 	uid="$(id -u happy 2>/dev/null)" && gid="$(id -g happy 2>/dev/null)" || return 1
 	[ "$(stat -c '%u:%g:%a' /mnt/happy-user-files 2>/dev/null)" = "$uid:$gid:700" ] || return 1
 	[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo /mnt/happy-data /mnt/happy-data/state)" = "$app" ] &&
-		[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo /mnt/happy-user-files /mnt/happy-user-files)" = "$umount" ]
+		[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo /mnt/happy-user-files /mnt/happy-user-files)" = "$umount" ] || return 1
+	printf '%s\n' "$umount"
 }
 
 happy_private_regular() {
@@ -283,7 +284,8 @@ happy_service_context() {
 	[ "${#port}" -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || {
 		echo 'Happy: invalid port' >&2; return 1
 	}
-	local app_mount storage_view expected_storage files_uuid=''
+	local storage_view expected_storage
+	files_uuid= app_mount= files_mount=
 	config_get storage main storage overlay
 	config_get files_uuid main user_files_uuid ''
 	case "$storage" in
@@ -324,7 +326,7 @@ happy_service_context() {
 	}
 	if [ -n "$files_uuid" ]; then
 		[ "$(printf '%s' "$mount_uuid" | tr 'A-F' 'a-f')" != "$(printf '%s' "$files_uuid" | tr 'A-F' 'a-f')" ] &&
-			happy_user_disk_custody "$app_mount" "$files_uuid" || {
+			files_mount="$(happy_user_disk_custody "$app_mount" "$files_uuid")" || {
 			echo 'Happy: expected separate writable user-files filesystem unavailable' >&2
 			return 1
 		}
@@ -338,7 +340,7 @@ happy_service_context() {
 }
 
 health() {
-	local enabled port storage data mount_uuid management_transport
+	local enabled port storage data mount_uuid management_transport files_uuid app_mount files_mount
 	happy_service_context && [ "$enabled" = 1 ] || return 1
 	happy_managed_instance_running || {
 		echo 'Happy: the managed procd instance is not running' >&2
@@ -363,7 +365,7 @@ service_started() {
 }
 
 start_service() {
-	local enabled port storage data mount_uuid management_transport
+	local enabled port storage data mount_uuid management_transport files_uuid app_mount files_mount
 	happy_start_preflight_status=1
 	happy_service_context || return 1
 	if [ "$enabled" != 1 ]; then
@@ -372,6 +374,17 @@ start_service() {
 	fi
 	if [ "$management_transport" = https ]; then
 		happy_https_preflight "$data" "127.0.0.1:$port" >/dev/null 2>&1 || { echo 'Happy: HTTPS certificate, key or CA failed verification' >&2; return 1; }
+		# TLS verification may outlast the mounted plan. Reload without changing it.
+		if [ "$storage" = mounted ] && ! (
+			set -- "$port" "$data" "$mount_uuid" "$files_uuid" "$app_mount" "$files_mount"
+			happy_service_context && [ "$enabled" = 1 ] &&
+				[ "$storage:$management_transport" = mounted:https ] &&
+				[ "$port:$data:$mount_uuid:$files_uuid" = "$1:$2:$3:$4" ] &&
+				[ "$app_mount" = "$5" ] && [ "$files_mount" = "$6" ]
+		); then
+			echo 'Happy: mounted HTTPS start plan changed during preflight' >&2
+			return 1
+		fi
 	fi
 	set -- /usr/sbin/happy --data "$data" --listen "127.0.0.1:$port" --password-policy "$data/password-policy.json"
 	if [ "$management_transport" = https ]; then

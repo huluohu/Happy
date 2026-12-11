@@ -9,7 +9,7 @@ UUID = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956"
 SCRIPT = Path(__file__).resolve().parents[1] / "files" / "happy.init"
 
 
-def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0", tls_preflight="0", split_projection=None, typed_activation="1"):
+def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0", tls_preflight="0", split_projection=None, typed_activation="1", plan_drift=""):
     shell = r"""
 . "$1"
 happy_config_custody() { return "$TEST_CONFIG_CUSTODY"; }
@@ -40,11 +40,12 @@ happy_service_custody() {
 happy_mounted_custody() {
     [ "$1" = "$TEST_UUID" ] || return 24
     [ "$TEST_MOUNTED" = "0" ] || return "$TEST_MOUNTED"
-    printf '%s\n' '21 8:1 /dev/vda'
+    printf '%s\n' "${TEST_APP_MOUNT_ID:-21} 8:1 /dev/vda"
 }
 happy_user_disk_custody() {
-    [ "$1" = '21 8:1 /dev/vda' ] && [ "$2" = "$TEST_FILES_UUID" ] || return 31
-    return "$TEST_FILES_DISK"
+    [ "$1" = "${TEST_APP_MOUNT_ID:-21} 8:1 /dev/vda" ] && [ "$2" = "$TEST_FILES_UUID" ] || return 31
+    [ "$TEST_FILES_DISK" = 0 ] || return "$TEST_FILES_DISK"
+    printf '%s\n' "${TEST_FILES_MOUNT_ID:-22} 8:2 /dev/vdb"
 }
 procd_open_instance() { printf '%s\n' 'open'; }
 procd_close_instance() { printf '%s\n' 'close'; }
@@ -53,6 +54,15 @@ happy_https_custody() { [ "$1" = "/etc/happy/state" ] || [ "$1" = "/mnt/happy-da
 happy_https_preflight() {
     [ "$1" = "/etc/happy/state" ] || [ "$1" = "/mnt/happy-data/state" ] || return 29
     [ "$2" = "127.0.0.1:$TEST_PORT" ] || return 30
+    case "$TEST_PLAN_DRIFT" in
+        port) TEST_PORT=16667;;
+        app-unavailable) TEST_MOUNTED=1;;
+        files-unavailable) TEST_FILES_DISK=1;;
+        disabled) TEST_ENABLED=0;;
+        transport) TEST_TRANSPORT=http;;
+        app-remounted) TEST_APP_MOUNT_ID=33;;
+        files-remounted) TEST_FILES_MOUNT_ID=34;;
+    esac
     return "$TEST_TLS_PREFLIGHT"
 }
 happy_managed_instance_running() { return "${TEST_MANAGED_INSTANCE_STATUS:-0}"; }
@@ -71,12 +81,26 @@ stock_rc_start_shape() {
         ["sh", "-c", shell, "scope-test", str(SCRIPT)],
         env={**os.environ, "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
              "TEST_STORAGE": storage, "TEST_MOUNTED": mounted, "TEST_UUID": uuid,
-             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_ACTION": action, "TEST_TLS_PREFLIGHT": tls_preflight, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk, "TEST_SPLIT_PROJECTION": split_projection or "AUTO", "TEST_TYPED_ACTIVATION": typed_activation},
+             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_PLAN_DRIFT": plan_drift, "TEST_ACTION": action, "TEST_TLS_PREFLIGHT": tls_preflight, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk, "TEST_SPLIT_PROJECTION": split_projection or "AUTO", "TEST_TYPED_ACTIVATION": typed_activation},
         capture_output=True, text=True, check=False,
     )
 
 
 class ProcdContract(unittest.TestCase):
+    def test_mounted_https_start_rechecks_plan_after_tls(self):
+        opts = dict(storage="mounted", transport="https", action="stock_rc_start_shape",
+                    files_uuid="31cc1034-7667-4a23-81e6-cd8fbbd36510")
+        stable = invoke("1", "16666", **opts)
+        self.assertEqual(stable.returncode, 0, stable.stderr)
+        self.assertIn("open\n", stable.stdout)
+        for drift in ("port", "app-unavailable", "files-unavailable", "disabled",
+                      "transport", "app-remounted", "files-remounted"):
+            with self.subTest(drift=drift):
+                got = invoke("1", "16666", plan_drift=drift, **opts)
+                self.assertEqual(got.returncode, 1, got.stdout)
+                self.assertEqual(got.stdout, "")
+                self.assertIn("mounted HTTPS start plan changed during preflight", got.stderr)
+
     def test_rejected_typed_split_projection_never_registers_or_probes(self):
         for action in ("start_service", "health"):
             with self.subTest(action=action):
