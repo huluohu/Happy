@@ -14,7 +14,7 @@ from test_signed_apk import apk
 from test_stage import executable
 
 
-def shape(target, version, fault=None, *, package_list):
+def shape(target, version, fault=None, *, package_list, staged_docs):
     acl = lambda mode: {"user": "root", "group": "root", "mode": mode}
     helper = apk.STAGE.split_reader()
     config = (apk.ROOT / "files/happy.config").read_bytes()
@@ -61,6 +61,24 @@ def shape(target, version, fault=None, *, package_list):
         if fault == "wrong-size-" + label:
             member["size"] += 1
         all_dirs[directory].setdefault("files", []).append(member)
+    for name, content in staged_docs.items():
+        directory, _, basename = name.rpartition("/")
+        parts = directory.split("/")
+        for n in range(1, len(parts) + 1):
+            d = "/".join(parts[:n])
+            if d not in all_dirs:
+                entry = {"name": d, "acl": acl(0o755)}
+                all_dirs[d] = entry
+                meta["paths"].append(entry)
+        if fault != "missing-doc" or not name.endswith("/manifest.json"):
+            all_dirs[directory].setdefault("files", []).append(file(basename, content))
+    if fault == "extra-runtime-file":
+        meta["paths"].append({"name": "etc/rc.d", "acl": acl(0o755),
+                              "files": [file("synthetic-unexpected", b"not executed", 0o755)]})
+    elif fault == "extra-directory":
+        meta["paths"].append({"name": "etc/unexpected", "acl": acl(0o755)})
+    elif fault == "extra-existing-directory-file":
+        all_dirs["usr/sbin"]["files"].append(file("unexpected", b"not executed", 0o755))
     if fault == "missing-helper":
         meta["paths"][4]["files"].clear()
     elif fault == "wrong-helper-mode":
@@ -130,6 +148,9 @@ class ExactCurrentAPKReadback(unittest.TestCase):
                     witness["scratch"].write_bytes(signed_bytes)
                     staged = Path(argv[argv.index("--files") + 1])
                     witness["package_list"] = (staged / "lib/apk/packages/happy.list").read_bytes()
+                    docs = staged / "usr/share/doc/happy"
+                    witness["staged_docs"] = {p.relative_to(staged).as_posix(): p.read_bytes()
+                                              for p in docs.rglob("*") if p.is_file()}
                 elif "verify" in argv:
                     seen.append("verify")
                     self.assertEqual(argv[0], str(tool / "bin/apk"))
@@ -168,7 +189,8 @@ class ExactCurrentAPKReadback(unittest.TestCase):
                     return bytes(apk.MAX_ADBDUMP + 1)
                 if fault == "timeout":
                     raise subprocess.TimeoutExpired(argv, 25)
-                return shape(target, version, fault, package_list=witness["package_list"])
+                return shape(target, version, fault, package_list=witness["package_list"],
+                             staged_docs=witness["staged_docs"])
 
             with mock.patch.object(apk.subprocess, "run", side_effect=stub), \
                  mock.patch.object(apk, "bounded_adbdump", side_effect=adbdump), \
@@ -204,6 +226,11 @@ class ExactCurrentAPKReadback(unittest.TestCase):
             for kind in ("missing", "wrong", "wrong-mode", "wrong-size"):
                 with self.subTest(member=name, fault=kind):
                     self.invoke(kind + "-" + name, "linux-amd64")
+
+    def test_no_publication_if_stock_payload_roster_differs_from_stage(self):
+        for fault in ("extra-runtime-file", "extra-directory", "extra-existing-directory-file", "missing-doc"):
+            with self.subTest(fault=fault):
+                self.invoke(fault, "linux-arm64")
 
     def test_fd_hash_reads_only_initial_size_plus_growth_sentinel(self):
         class CountingStream(io.BytesIO):

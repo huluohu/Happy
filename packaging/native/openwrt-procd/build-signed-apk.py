@@ -89,6 +89,8 @@ def stage_payload(binary, approved, root, target="linux-amd64"):
         path.chmod(mode)
     for directory in [root, *[path for path in root.rglob("*") if path.is_dir()]]:
         directory.chmod(0o755)
+    # This roster comes from the builder, not the APK metadata or a tool output.
+    return frozenset(name for name, _, _ in rows)
 
 
 def read_signing_key(path):
@@ -145,7 +147,7 @@ def bounded_adbdump(argv, env, fd, *, timeout=25, limit=MAX_ADBDUMP):
     return bytes(data)
 
 
-def verify_current_metadata(raw, version, target, expected_members):
+def verify_current_metadata(raw, version, target, expected_members, staged_paths):
     def unique(pairs):
         result = {}
         for key, value in pairs:
@@ -204,8 +206,16 @@ def verify_current_metadata(raw, version, target, expected_members):
             if path in files or path in dirs:
                 raise ValueError("duplicate or aliased stock APK member")
             files[path] = file
-    if "" not in dirs or any(name.rpartition("/")[0] not in dirs for name in dirs if name):
-        raise ValueError("missing parent in stock APK directory roster")
+    # stage_payload writes no empty directories. Any extra dir or file can
+    # change the install footprint even when the pinned runtime files match.
+    staged_dirs = {""}
+    for name in staged_paths:
+        parent = name.rpartition("/")[0]
+        while parent:
+            staged_dirs.add(parent)
+            parent = parent.rpartition("/")[0]
+    if files.keys() != staged_paths or dirs != staged_dirs:
+        raise ValueError("stock APK path roster does not match the staged payload")
     for name, (mode, size, digest) in expected_members.items():
         file = files.get(name)
         if not file or (file["acl"], file["size"], file["hash"]) != (
@@ -286,7 +296,7 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
     with tempfile.TemporaryDirectory(prefix=".happy-openwrt-apk-", dir=parent) as work:
         scratch = Path(work)
         root = scratch / "root"
-        stage_payload(binary, approved, root, target)
+        staged_paths = stage_payload(binary, approved, root, target)
         expected_members = current_profile(root, approved)
         signed = scratch / "package.apk"
         key_file = scratch / "signing.pem"
@@ -328,7 +338,7 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
             if inode_pin(os.fstat(fd)) != pin or inode_pin(apk.lstat()) != tool_pin:
                 raise ValueError("signed APK or verified APK tool changed during verification")
             metadata = bounded_adbdump([*apk_offline, "adbdump", "--format", "json", on_fd], env, fd)
-            verify_current_metadata(metadata, version, target, expected_members)
+            verify_current_metadata(metadata, version, target, expected_members, staged_paths)
             if (bounded_fd_sha256(package, size.st_size) != digest
                     or inode_pin(os.fstat(fd)) != pin or inode_pin(signed.lstat()) != pin
                     or inode_pin(apk.lstat()) != tool_pin):
