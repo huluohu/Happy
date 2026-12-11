@@ -222,3 +222,152 @@ for (const larger of [false, true]) {
     assert.equal(calls.length, 4);
   });
 }
+
+for (const refusal of [
+  "files_storage_read_only",
+  "files_storage_unavailable",
+  "files_storage_uncertain",
+] as const) {
+  test(
+    "owned folder download distinguishes explicit mount refusal from an uncertain response: " +
+      refusal,
+    async (t) => {
+      const session = "6".repeat(64);
+      const item = {
+        id: "f-" + "7".repeat(32),
+        name: "Previously listed report.txt",
+        bytes: 5,
+        revision: 1,
+        sha256: createHash("sha256").update("green").digest("hex"),
+        trashed: false,
+      };
+      const requests: string[] = [];
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (path: string, init: RequestInit) => {
+          assert.equal(
+            new Headers(init.headers).get("X-Happy-Session"),
+            session,
+          );
+          requests.push(init.method + " " + path);
+          const json = (value: unknown, status = 200) =>
+            new Response(JSON.stringify(value), {
+              status,
+              headers: {
+                "Content-Type": "application/json",
+                "Cache-Control": "no-store",
+              },
+            });
+          if (path === "/api/files/folders?parent=root") {
+            assert.equal(init.method, "GET");
+            return json({
+              version: 3,
+              generation: 3,
+              current: { id: "root", parent: "", name: "root", revision: 2 },
+              children: [],
+              items: [item],
+            });
+          }
+          assert.equal(path, "/api/files/folders/download");
+          assert.equal(init.method, "POST");
+          assert.deepEqual(JSON.parse(String(init.body)), {
+            parent: "root",
+            fileId: item.id,
+            revision: item.revision,
+            sha256: item.sha256,
+          });
+          return json({ code: refusal }, 503);
+        },
+      );
+      const host = harness(
+        async () => {
+          throw Error("unexpected generic API call");
+        },
+        undefined,
+        {
+          imports: {
+            "./file-browser-model.ts": fileModel,
+            "./owned-folders-model.ts": folderModel,
+            "./owned-folders-locales.ts": folderCopy,
+            "./owned-mounted-media-locales.ts": mediaCopy,
+            "./download-artifact.ts": artifact,
+          },
+        },
+      );
+      const write = () => {
+        throw Error("download must not change storage");
+      };
+      setExpectedSession(session);
+      const mounted = host.mount("OwnedFoldersPane.vue", {
+        locale: "en",
+        canCreate: true,
+        scope: "fixture",
+        create: write,
+        move: write,
+        moveFile: write,
+        renameFolder: write,
+        renameFile: write,
+        upload: write,
+        list: (id: string, _scope: string, signal: AbortSignal) =>
+          ownedFoldersList(id, session, signal),
+        download: (
+          parent: string,
+          file: typeof item,
+          _scope: string,
+          signal: AbortSignal,
+        ) => ownedFoldersDownload(parent, file, session, signal),
+      });
+      t.after(() => {
+        mounted.app.unmount();
+        setExpectedSession("");
+      });
+      const node = (id: string) =>
+        host.nodes().find((row) => row.props.id === id);
+      const status = () =>
+        host.nodes().find((row) => row.props.role === "status")?.text;
+      const downloadId = "owned-folder-download-" + item.id;
+      const first = node("owned-folders-toggle");
+      assert.ok(first);
+      await click(first);
+      const download = node(downloadId);
+      assert.ok(download);
+      assert.ok(node("owned-folder-form"));
+      await click(download);
+      await flush();
+      const copy = folderCopy.ownedFolderCopy.en;
+      assert.equal(
+        status(),
+        refusal === "files_storage_read_only"
+          ? copy.storageReadOnly
+          : refusal === "files_storage_unavailable"
+            ? copy.storageUnavailable
+            : folderCopy.ownedFileCopy.en.downloadFailed,
+      );
+      assert.equal(!!node(downloadId), refusal === "files_storage_uncertain");
+      assert.equal(
+        !!node("owned-folder-form"),
+        refusal === "files_storage_uncertain",
+      );
+      assert.equal(
+        !!node("owned-folder-local-setup"),
+        refusal === "files_storage_unavailable",
+      );
+      assert.equal(!!node("owned-folder-save"), false);
+      assert.deepEqual(requests, [
+        "GET /api/files/folders?parent=root",
+        "POST /api/files/folders/download",
+      ]);
+      if (refusal !== "files_storage_uncertain") {
+        const refresh = host
+          .nodes()
+          .find((row) => row.type === "button" && row.text === copy.refresh);
+        assert.ok(refresh);
+        await click(refresh);
+        assert.ok(node(downloadId));
+        assert.ok(node("owned-folder-form"));
+        assert.equal(requests.length, 3);
+      }
+    },
+  );
+}

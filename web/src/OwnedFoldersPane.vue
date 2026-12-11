@@ -962,8 +962,22 @@ async function prepareDownload(item: FileItem) {
       mountedSaveTimer = setTimeout(expireMountedSave, mountedSaveLifetime);
     }
     status.value = "ready";
-  } catch {
-    if (current(run, scope)) status.value = "downloadFailed";
+  } catch (error) {
+    if (current(run, scope)) {
+      const problem = code(error);
+      if (
+        !larger &&
+        (problem === "files_storage_read_only" ||
+          problem === "files_storage_unavailable")
+      ) {
+        view.value = null;
+        needsRead.value = true;
+        status.value =
+          problem === "files_storage_read_only"
+            ? "storageReadOnly"
+            : "storageUnavailable";
+      } else status.value = "downloadFailed";
+    }
   } finally {
     if (flight === run) {
       flight = null;
