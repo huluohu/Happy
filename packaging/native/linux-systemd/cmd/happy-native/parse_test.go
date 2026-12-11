@@ -31,6 +31,20 @@ func TestCLIParseFiniteCommands(t *testing.T) {
 		}
 	}
 }
+func TestUpgradePreflightRejectsExplicitOwnerOverride(t *testing.T) {
+	base := []string{"preflight", "--operation", "upgrade", "--bundle", "unused-owned-fixture", "--bundle-sha256", "pin"}
+	if _, err := parseCommand(base); err != nil {
+		t.Fatal("preflight of the installed owner refused", err)
+	}
+	for _, value := range []string{"another-service-owner", ""} {
+		args := append(append([]string(nil), base...), "--service-user", value)
+		var out bytes.Buffer
+		if got := run(args, &out); got != 2 || out.Len() != 0 {
+			t.Fatalf("owner override must be refused before host access: exit=%d report=%q", got, out.String())
+		}
+	}
+}
+
 func TestCLIOutcomeClassification(t *testing.T) {
 	for _, tc := range []struct {
 		name string

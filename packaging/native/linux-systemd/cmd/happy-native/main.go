@@ -76,6 +76,19 @@ func parseCommand(args []string) (command, error) {
 		if c.Operation != "install" && c.Operation != "upgrade" {
 			return c, bad
 		}
+		// Upgrade checks the already installed owner; it cannot select a
+		// different account just for preflight.
+		if c.Operation == "upgrade" {
+			hasServiceUser := false
+			f.Visit(func(option *flag.Flag) {
+				if option.Name == "service-user" {
+					hasServiceUser = true
+				}
+			})
+			if hasServiceUser {
+				return c, bad
+			}
+		}
 		if c.Bundle == "" || c.Pin == "" {
 			return c, bad
 		}
