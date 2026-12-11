@@ -16,7 +16,11 @@ IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 ARCH = re.compile(r"[a-z][a-z0-9_]{0,31}")
 VERSION = re.compile(r"[0-9]{1,10}(?:\.[0-9]{1,10}){0,2}-[0-9]{1,10}")
 DSM = re.compile(r"7\.[0-9]{1,2}-[0-9]{5,10}")
-PROPERTY = re.compile(r'([A-Za-z][A-Za-z0-9_]*)[ \t]*=[ \t]*"([^"$`\\]*)"[ \t]*')
+VALUE = r'[^"$`\\]*'
+PROPERTY = re.compile(rf'([A-Za-z][A-Za-z0-9_]*)[ 	]*=[ 	]*"({VALUE})"[ 	]*')
+DESCRIPTION_START = re.compile(rf'description[ 	]*=[ 	]*"({VALUE})')
+DESCRIPTION_END = re.compile(rf'({VALUE})"[ 	]*')
+DESCRIPTION_LINE = re.compile(VALUE)
 
 
 class Refusal(ValueError):
@@ -37,16 +41,38 @@ def identifiers(package, version, arch, minimum):
     )
 
 
-def decode_info(raw):
-    out = {}
+def info_lines(raw):
     for line in raw.decode("utf-8", errors="strict").split("\n"):
         need(all(c == "\t" or (32 <= ord(c) and ord(c) != 127 and c.isprintable()) for c in line), "info_invalid")
-        line = line.strip()
-        if not line or line.startswith("#"):
+        yield line
+
+
+def decode_info(raw):
+    out = {}
+    lines = info_lines(raw)
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
             continue
-        match = PROPERTY.fullmatch(line)
-        need(match is not None, "info_invalid")
-        name, value = match.groups()
+        match = PROPERTY.fullmatch(stripped)
+        if match is not None:
+            name, value = match.groups()
+        else:
+            # DSM INFO permits a quoted description spanning several lines.
+            # No other field, shell interpolation, or quoting syntax is added.
+            start = DESCRIPTION_START.fullmatch(line.lstrip())
+            need(start is not None, "info_invalid")
+            pieces = [start[1]]
+            for continuation in lines:
+                end = DESCRIPTION_END.fullmatch(continuation)
+                if end is not None:
+                    pieces.append(end[1])
+                    break
+                need(DESCRIPTION_LINE.fullmatch(continuation) is not None, "info_invalid")
+                pieces.append(continuation)
+            else:
+                raise Refusal("info_invalid")
+            name, value = "description", "\n".join(pieces)
         need(name not in out and value, "info_invalid")
         out[name] = value
     need(CORE == out.keys(), "info_invalid")

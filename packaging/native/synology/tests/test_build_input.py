@@ -80,6 +80,35 @@ class BuildInputTest(unittest.TestCase):
         self.info.write_bytes(localized)
         self.assertEqual(self.result(0)["sha256"]["INFO"], hashlib.sha256(localized).hexdigest())
 
+    def test_vendor_style_multiline_description_preserves_raw_info_digest(self):
+        body = INFO.replace(b'Local fixture, not a package',
+                            '大喜管理工具。\n\n  Files and HTTPS management.'.encode())
+        self.info.write_bytes(body)
+        got = self.result(0)
+        self.assertEqual(got["sha256"]["INFO"], hashlib.sha256(body).hexdigest())
+        self.assertEqual(self.info.read_bytes(), body)
+        self.assertFalse(got["installationVerified"])
+
+    def test_multiline_does_not_expand_the_reviewed_info_profile(self):
+        start = INFO.rsplit(b'description=', 1)[0]
+        for tail in (
+            b'description=" \n \t\n"\n',
+            b'description="unterminated\nnext line\n',
+            b'description="normal\n$(not-literal)\n"\n',
+            b'description="normal\n`not-literal`\n"\n',
+            b'description="normal\n\\not-literal\n"\n',
+            b'description="normal\n\x01not-printable\n"\n',
+            b'description="normal\nother=\"value\"\n"\n',
+            b'description="normal\nend"; echo nope\n',
+            b'description="normal\nend"\narch="geminilake"\n',
+            b'description="normal\nend"\nprecheckstartstop="yes"\n',
+        ):
+            with self.subTest(tail=tail):
+                self.info.write_bytes(start + tail)
+                self.assertEqual(self.result(1)["reason"], "info_invalid")
+        self.info.write_bytes(INFO.replace(b'Fixture Maintainer', b'Fixture\nMaintainer'))
+        self.assertEqual(self.result(1)["reason"], "info_invalid")
+
     def test_rejects_extra_info_fields_not_safe_for_narrow_profile(self):
         for field in (b'precheckstartstop="yes"', b'install_replace_packages="other"',
                       b'dsmuidir="ui"', b'unknown="value"'):
