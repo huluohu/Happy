@@ -140,7 +140,45 @@ def app_registration(raw, allow_mounted):
     return {k: reg[k] for k in ("store", "owner", "epoch")}
 
 
-def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mounted=None, inventory=None):
+def legacy_v8_media_inventory(index, binding):
+    # This opt-in checks the bounded v8 diskRecord content projection only.
+    # It does not infer authority, accept an unfinished transaction, or replace
+    # the native owner/catalog validation on startup.
+    need(set(binding) == {"store", "owner", "epoch"} and re.fullmatch(r"fs-[a-f0-9]{32}", binding["store"])
+         and all(IDS.fullmatch(binding[k]) for k in ("owner", "epoch")))
+    need(isinstance(index, dict) and set(index) == {"format", "index", "namespace"}
+         and index["format"] == "happy-owned-folders-v8")
+    disk, namespace = index["index"], index["namespace"]
+    need(isinstance(disk, dict) and set(disk) == {"schema", "storeId", "generation", "catalogVersion",
+              "records", "stages", "intents", "receipts"}
+         and type(disk["schema"]) is int and disk["schema"] == 1 and disk["storeId"] == binding["store"]
+         and type(disk["generation"]) is int and 0 < disk["generation"] <= (1 << 53)-1
+         and type(disk["catalogVersion"]) is int and disk["catalogVersion"] == 0
+         and all(disk[key] == [] for key in ("stages", "intents", "receipts"))
+         and isinstance(disk["records"], list) and len(disk["records"]) <= MOUNTED_FILES
+         and isinstance(namespace, dict) and namespace["binding"] == binding)
+    files = namespace.get("files", {})
+    need(isinstance(files, dict) and len(files) == len(disk["records"]))
+    roster, ids, total = {}, set(), 0
+    for row in disk["records"]:
+        need(isinstance(row, dict) and set(row) == {"ownerId", "ownerEpoch", "blobId", "item"}
+             and row["ownerId"] == binding["owner"] and row["ownerEpoch"] == binding["epoch"])
+        blob, item = row["blobId"], row["item"]
+        need(isinstance(blob, str) and MOUNTED_BLOB.fullmatch(blob) and blob not in roster
+             and isinstance(item, dict) and set(item) == {"id", "name", "bytes", "sha256", "revision", "trashed"}
+             and isinstance(item["id"], str) and re.fullmatch(r"f-[a-f0-9]{32}", item["id"])
+             and item["id"] in files and item["id"] not in ids
+             and type(item["bytes"]) is int and 0 <= item["bytes"] <= 16 << 20
+             and isinstance(item["sha256"], str) and IDS.fullmatch(item["sha256"]))
+        ids.add(item["id"])
+        total += item["bytes"]
+        need(total <= MOUNTED_TOTAL)
+        roster[blob] = (item["bytes"], item["sha256"])
+    return roster
+
+
+def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mounted=None, inventory=None,
+                     verify_legacy_v8=False):
     registration = bytearray()
     media_index = bytearray()
     content = {}
@@ -164,10 +202,12 @@ def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mount
             need(0 < item.size <= 2 << 20)
             media_index.extend(reader.read(item.size))
             return
-        if mounted is not None and role == "media" and len(parts) == 2 and MOUNTED_BLOB.fullmatch(parts[1]):
+        if ((mounted is not None or verify_legacy_v8) and role == "media" and len(parts) == 2
+                and MOUNTED_BLOB.fullmatch(parts[1])):
             content_bytes += item.size
+            blob_limit = 16 << 20 if verify_legacy_v8 else MOUNTED_BLOB_LIMIT
             need(len(content) < MOUNTED_FILES and parts[1] not in content
-                 and 0 <= item.size <= MOUNTED_BLOB_LIMIT and content_bytes <= MOUNTED_TOTAL)
+                 and 0 <= item.size <= blob_limit and content_bytes <= MOUNTED_TOTAL)
             remaining = item.size
             digest = hashlib.sha256()
             while remaining:
@@ -192,7 +232,8 @@ def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mount
         if frame is not None:
             frame.update(binding)
     if role == "media" and frame is not None:
-        binding = read_json(media_index)["namespace"]["binding"]
+        index = read_json(media_index)
+        binding = index["namespace"]["binding"]
         if mounted is not None:
             need(binding == mounted and mounted_catalog is not None)
             expected = mounted_catalog(mounted, bytes(media_index))
@@ -202,6 +243,10 @@ def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mount
         else:
             need(isinstance(binding, dict) and set(binding) == {"store", "owner", "epoch"}
                  and all(isinstance(v, str) and 0 < len(v) <= 128 for v in binding.values()))
+            if verify_legacy_v8:
+                expected = legacy_v8_media_inventory(index, binding)
+                need(expected == content and inventory is not None)
+                inventory.update(expected)
         frame.update(binding)
     return layout
 
@@ -307,7 +352,7 @@ def backup(container, parent, *, execute=None, capture=None, mounted_catalog=Non
         raise
 
 
-def validate_pair(pair, manifest_sha, *, mounted_catalog=None, inventory=None):
+def validate_pair(pair, manifest_sha, *, mounted_catalog=None, inventory=None, verify_legacy_v8=False):
     need(IDS.fullmatch(manifest_sha))
     pair = private_parent(pair)
     raw = small_file(pair / "manifest.json", 4096)
@@ -321,13 +366,15 @@ def validate_pair(pair, manifest_sha, *, mounted_catalog=None, inventory=None):
     binding = frames["app"]
     validate_archive(pair / "app.tgz", manifest["app"], "app", frame=binding, mounted_catalog=mounted_catalog)
     mounted = binding if binding.get("largeMediaProfile") == MOUNTED_MEDIA else None
+    need(not verify_legacy_v8 or mounted is None)
     validate_archive(pair / "media.tgz", manifest["media"], "media", frame=frames["media"],
-                     mounted_catalog=mounted_catalog, mounted=mounted, inventory=inventory)
+                     mounted_catalog=mounted_catalog, mounted=mounted, inventory=inventory,
+                     verify_legacy_v8=verify_legacy_v8)
     need(frames["app"] == frames["media"] and small_file(pair / "manifest.json", 4096) == raw)
     return raw, manifest
 
 
-def stage(pair, manifest_sha, destination, *, mounted_catalog=None):
+def stage(pair, manifest_sha, destination, *, mounted_catalog=None, verify_legacy_v8=False):
     pair = private_parent(pair)
     parent = private_parent(destination)
     need(os.path.commonpath((pair, parent)) not in (str(pair), str(parent)))
@@ -335,12 +382,13 @@ def stage(pair, manifest_sha, destination, *, mounted_catalog=None):
         for mark in ("state.json", APP_REGISTRATION, "private-files-v1"):
             need(not os.path.lexists(possible / mark))
     expected = {}
-    raw, manifest = validate_pair(str(pair), manifest_sha, mounted_catalog=mounted_catalog, inventory=expected)
+    raw, manifest = validate_pair(str(pair), manifest_sha, mounted_catalog=mounted_catalog, inventory=expected,
+                                  verify_legacy_v8=verify_legacy_v8)
     fresh = make_private(parent, "happy-pair-restore.")
     try:
         for role in ("app", "media"):
             staged = restore.stage_tool.stage(str(pair / (role + ".tgz")), manifest[role], str(fresh),
-                                              with_inventory=role == "media" and mounted_catalog is not None,
+                                              with_inventory=role == "media" and (mounted_catalog is not None or verify_legacy_v8),
                                               role=role, **limits(role))
             if isinstance(staged, tuple):
                 out, media_inventory = staged
@@ -352,7 +400,7 @@ def stage(pair, manifest_sha, destination, *, mounted_catalog=None):
         reg = app_registration(small_file(fresh / "app" / APP_REGISTRATION, 4096), mounted_catalog is not None)
         index = read_json(small_file(fresh / "media" / "private-files-v1" / "index.json", 2 << 20))
         need(isinstance(index, dict) and index.get("namespace", {}).get("binding") == reg)
-        if reg.get("largeMediaProfile") == MOUNTED_MEDIA:
+        if reg.get("largeMediaProfile") == MOUNTED_MEDIA or verify_legacy_v8:
             observed = {Path(entry).name: (metadata[1], metadata[2])
                         for entry, metadata in media_inventory.items() if MOUNTED_BLOB.fullmatch(Path(entry).name)}
             need(observed == expected)
@@ -546,6 +594,8 @@ def main():
     b.add_argument("--container", required=True)
     b.add_argument("--private-parent", required=True)
     s = actions.add_parser("stage", allow_abbrev=False)
+    s.add_argument("--verify-legacy-v8-media-content", action="store_true",
+                   help="require v8 catalog content hashes and a settled owner roster; staging only")
     s.add_argument("--pair", required=True)
     s.add_argument("--manifest-sha256", required=True)
     s.add_argument("--private-parent", required=True)
@@ -565,8 +615,11 @@ def main():
             path, digest = backup(args.container, args.private_parent, mounted_catalog=mounted_catalog)
             print(json.dumps({"status": "backup_pair_ready", "path": str(path), "manifestSHA256": digest}))
         elif args.action == "stage":
-            path = stage(args.pair, args.manifest_sha256, args.private_parent, mounted_catalog=mounted_catalog)
-            print(json.dumps({"status": "restore_pair_staged", "path": str(path)}))
+            path = stage(args.pair, args.manifest_sha256, args.private_parent, mounted_catalog=mounted_catalog,
+                         verify_legacy_v8=args.verify_legacy_v8_media_content)
+            disposition = ("restore_pair_staged_v8_media_content_verified" if args.verify_legacy_v8_media_content
+                           else "restore_pair_staged")
+            print(json.dumps({"status": disposition, "path": str(path)}))
         else:
             verify_staged(args.pair, args.manifest_sha256, args.app_dir, args.media_dir,
                           mounted_catalog=mounted_catalog)
