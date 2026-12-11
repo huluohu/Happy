@@ -171,3 +171,67 @@ test("cached old fixture review cannot execute after its current name becomes ty
   await flush();
   assert.equal(calls.filter((c) => c.path === "execute").length, 0);
 });
+
+test("a configuration revision cannot release a dispatched DDNS read-check review", async (t) => {
+  const paths: string[] = [];
+  const dueUTC = "2026-12-11T05:10:00.000000000Z";
+  const id = "c".repeat(48);
+  const review = {
+    id, dueUTC, service: cf.name,
+    recordName: cf.cloudflareDNS.recordName,
+    recordType: cf.cloudflareDNS.recordType,
+  };
+  const scheduled = {
+    service: cf.name, dueUTC, state: "scheduled_read_only", scheduleId: id,
+    address: "", recordContent: "", completedUTC: "",
+  };
+  let finish: (x: unknown) => void = () => {};
+  let enableSignal: AbortSignal | undefined;
+  let reads = 0;
+  const h = harness(async (path, _body, signal) => {
+    paths.push(path);
+    if (path === "ddns/read-check/prepare") return review;
+    if (path === "ddns/read-check/enable") {
+      enableSignal = signal;
+      return new Promise((resolve) => { finish = resolve; });
+    }
+    if (path === "ddns/read-check/status") {
+      if (++reads === 1)
+        return { ...scheduled, scheduleId: "d".repeat(48) };
+      return scheduled;
+    }
+    assert.fail("unexpected request: " + path);
+  }, undefined, { components: ["./DDNSReadCheck.vue"] });
+  const m = h.mount("DDNSView.vue", {
+    locale: "en",
+    blocked: false,
+    state: {
+      sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
+      version: 4, identityVersion: 2, services: [cf], jobs: [],
+      writeBlocked: false, canWrite: true, canManageAccounts: true,
+    },
+  });
+  t.after(() => m.app.unmount());
+  const button = (label: string) =>
+    h.nodes().find((row) => row.type === "button" && row.text === label);
+  await flush();
+  await click(button("Schedule one read-only check")!);
+  void button("Confirm read-only check")!.props.onClick();
+  await flush();
+  assert.ok(enableSignal, "exact enable was dispatched once");
+  m.props.state = { ...m.props.state, version: 5 };
+  await flush();
+  assert.equal(enableSignal?.aborted, true);
+  finish(scheduled);
+  await flush();
+  assert.equal(button("Schedule one read-only check")?.props.disabled, true);
+  assert.equal(button("Cancel scheduled check"), undefined, "late response is not presented as truth");
+  await click(button("Check status")!);
+  assert.equal(button("Cancel scheduled check")?.props.disabled, true, "unrelated queue entry is not actionable");
+  await click(button("Check status")!);
+  assert.equal(button("Cancel scheduled check")?.props.disabled, false, "fresh exact status restores cancellation");
+  assert.deepEqual(paths, [
+    "ddns/read-check/prepare", "ddns/read-check/enable",
+    "ddns/read-check/status", "ddns/read-check/status",
+  ]);
+});

@@ -235,7 +235,6 @@ watch(
   [
     () => props.state.sessionStamp,
     () => props.state.ownerStamp,
-    () => props.state.version,
     () => props.state.identityVersion,
     () => props.name,
     () => props.recordName,
@@ -246,8 +245,15 @@ watch(
   { flush: "sync" },
 );
 watch(
-  [() => props.blocked, () => props.state.writeBlocked, () => props.state.canManageAccounts],
+  [
+    () => props.state.version,
+    () => props.blocked,
+    () => props.state.writeBlocked,
+    () => props.state.canManageAccounts,
+  ],
   () => {
+    // A configuration or permission refresh invalidates the view, but
+    // cannot tell us whether an already dispatched enable committed.
     const attempted = unconfirmedEnable.value;
     reset();
     if (attempted) {
