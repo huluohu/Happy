@@ -12,12 +12,73 @@ import (
 	"testing"
 )
 
+type reloadMediaUpgradeFixture struct {
+	*transitionHost
+	reloaded bool
+	observed int
+}
+
+func (h *reloadMediaUpgradeFixture) InspectUpgradeUserMediaAsService(_ context.Context, _ Release, _ Owner) (string, error) {
+	h.observed++
+	if h.reloaded {
+		// A different backing mount becomes visible while the candidate unit
+		// is reloaded. The previously observed receipt is no longer current.
+		return strings.Repeat("b", 64), nil
+	}
+	return strings.Repeat("a", 64), nil
+}
+
+func TestUpgradeRefusesMediaReboundDuringManagerReload(t *testing.T) {
+	ctx := context.Background()
+	h, previous := transitionFixture(t)
+	mock := &reloadMediaUpgradeFixture{transitionHost: h}
+	if out, err := Start(ctx, mock, true); err != nil || !out.ManagementReady {
+		t.Fatalf("old release did not reach ready: %+v %v", out, err)
+	}
+	h.actions = nil
+	h.onAction = func(action ManagerAction) {
+		if action == ManagerReload {
+			mock.reloaded = true
+		}
+	}
+	out, err := Upgrade(ctx, mock, nextBundle(t, previous.Manifest))
+	if !errors.Is(err, ErrChangesApplied) || !errors.Is(err, errUpgradeUserMediaUnverified) ||
+		out.ManagementReady || out.BootEnabled || !mock.reloaded || mock.observed != 3 ||
+		slices.Contains(h.actions, ManagerStart) || slices.Contains(h.actions, ManagerEnable) {
+		t.Fatalf("candidate acquired start or boot authority for a stale user-media receipt: outcome=%+v err=%v reloaded=%v observations=%d actions=%v",
+			out, err, mock.reloaded, mock.observed, h.actions)
+	}
+	tx := pendingTx(t, h)
+	prior := releaseIdentity(bundleRelease(previous))
+	if tx.Phase != "selection_intent" || tx.SelectedRelease != prior || tx.CandidateMayHaveRun || tx.BackupReceipt == "" || tx.GateState != "blocked" {
+		t.Fatalf("lost cold backup or granted candidate: %+v", tx)
+	}
+	if gate := publicGate(t, h); gate.State != "blocked" {
+		t.Fatalf("published activation gate was not blocked: %+v", gate)
+	}
+	rec, err := Reconcile(ctx, mock, out.TransactionID)
+	if err != nil || !slices.Contains(rec.AllowedActions, RestoreOldSelection) || slices.Contains(rec.AllowedActions, StartSelected) {
+		t.Fatalf("refused transition did not expose old-only recovery: %+v %v", rec, err)
+	}
+	if refused, err := Settle(ctx, mock, SettleRequest{TransactionID: out.TransactionID, Action: StartSelected}); err == nil || refused.ManagementReady {
+		t.Fatalf("direct settlement authorized refused candidate: %+v %v", refused, err)
+	}
+	restored, err := Settle(ctx, mock, SettleRequest{TransactionID: out.TransactionID, Action: RestoreOldSelection})
+	if err != nil || restored.Status != "aborted_before_candidate" || restored.ManagementReady || restored.BootEnabled ||
+		publicGate(t, h).ReleaseID != prior.ID || publicGate(t, h).State != "selected" ||
+		validateStoppedObservation(h.snap) != nil || h.snap.Unit.UnitFileState != "disabled" || mock.observed != 3 ||
+		slices.Contains(h.actions, ManagerStart) || slices.Contains(h.actions, ManagerEnable) {
+		t.Fatalf("old selection not restored stopped without media checks: %+v %v actions=%v", restored, err, h.actions)
+	}
+}
+
 type enrolledMediaUpgradeFixture struct {
 	*transitionHost
 	t           *testing.T
 	observed    int
 	checkResult error
 	changeToken bool
+	noMedia     bool
 	target      ReleaseIdentity
 }
 
@@ -30,6 +91,9 @@ func (h *enrolledMediaUpgradeFixture) InspectUpgradeUserMediaAsService(_ context
 	if h.checkResult != nil {
 		return "", h.checkResult
 	}
+	if h.noMedia {
+		return "", nil
+	}
 	if h.observed == 2 && h.changeToken {
 		return strings.Repeat("b", 64), nil
 	}
@@ -41,17 +105,19 @@ func TestUpgradeOnlyMediaCheckPreservesColdControlBoundary(t *testing.T) {
 		name        string
 		err         error
 		changeToken bool
+		noMedia     bool
 	}{
-		{"verified", nil, false},
-		{"receipt changed after verified backup", errUpgradeUserMediaUnverified, true},
-		{"bad enrolled media", errUpgradeUserMediaUnverified, false},
-		{"missing command on old target", errUpgradeUserMediaUnavailable, false},
+		{"verified", nil, false, false},
+		{"no configured media", nil, false, true},
+		{"receipt changed after verified backup", errUpgradeUserMediaUnverified, true, false},
+		{"bad enrolled media", errUpgradeUserMediaUnverified, false, false},
+		{"missing command on old target", errUpgradeUserMediaUnavailable, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			h, previous := transitionFixture(t)
 			next := nextBundle(t, previous.Manifest)
-			mock := &enrolledMediaUpgradeFixture{transitionHost: h, t: t, changeToken: tc.changeToken, target: releaseIdentity(bundleRelease(next))}
+			mock := &enrolledMediaUpgradeFixture{transitionHost: h, t: t, changeToken: tc.changeToken, noMedia: tc.noMedia, target: releaseIdentity(bundleRelease(next))}
 			if !tc.changeToken {
 				mock.checkResult = tc.err
 			}
@@ -63,6 +129,9 @@ func TestUpgradeOnlyMediaCheckPreservesColdControlBoundary(t *testing.T) {
 			count := 1
 			if tc.err == nil || tc.changeToken {
 				count = 2
+			}
+			if tc.err == nil && !tc.noMedia {
+				count = 3
 			}
 			if mock.observed != count {
 				t.Fatalf("upgrade-specific observation count = %d", mock.observed)

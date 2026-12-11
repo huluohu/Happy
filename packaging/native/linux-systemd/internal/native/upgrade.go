@@ -153,7 +153,12 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 		mediaRefused(e)
 		return out, e
 	}
-	tx.SelectedRelease = tx.NewRelease
+	// With external media, retain the old journal selection until the
+	// reload-time check passes. A reloaded candidate fragment alone must
+	// not appear as a selectable recovery target.
+	if mediaReceipt == "" {
+		tx.SelectedRelease = tx.NewRelease
+	}
 	tx.Phase = "selection_intent"
 	if e = writeRecord(c, "transaction.json", tx); e != nil {
 		return out, e
@@ -179,6 +184,19 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 	}
 	if e = verifySelectedUnit(c, next, tx.Owner, tx.NewUnitSHA256); e != nil {
 		return out, e
+	}
+	// Reload can span a change to the enrolled external mount. Recheck the
+	// exact read-only media receipt before publishing the candidate selection.
+	if mediaReceipt != "" {
+		reloadedMediaReceipt, e := h.InspectUpgradeUserMediaAsService(ctx, next, tx.Owner)
+		if e == nil && reloadedMediaReceipt != mediaReceipt {
+			e = errUpgradeUserMediaUnverified
+		}
+		if e != nil {
+			mediaRefused(e)
+			return out, e
+		}
+		tx.SelectedRelease = tx.NewRelease
 	}
 	receipt.Release = tx.NewRelease
 	receipt.UnitSHA256 = tx.NewUnitSHA256
