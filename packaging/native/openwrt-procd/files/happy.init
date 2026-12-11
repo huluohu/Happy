@@ -68,14 +68,30 @@ happy_block_reports_uuid() {
 	'
 }
 
+happy_block_matches_mount_device() {
+	local reported major minor
+	reported="$(stat -c '%t:%T' "$1" 2>/dev/null)" || return 1
+	major="${reported%:*}"
+	minor="${reported#*:}"
+	[ "$reported" = "$major:$minor" ] || return 1
+	case "$major" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+	case "$minor" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+	[ "${#major}" -le 8 ] && [ "${#minor}" -le 8 ] || return 1
+	[ "$(printf '%d:%d' "0x$major" "0x$minor")" = "$2" ]
+}
+
 happy_mounted_custody() {
-	local mounted source info
+	local mounted source info device
 	happy_root_directory /mnt && happy_root_directory /mnt/happy-data || return 1
 	mounted="$(happy_mounted_rw_ext4 /proc/self/mountinfo)" || return 1
 	source="${mounted##* }"
+	device="${mounted% *}"
+	device="${device#* }"
 	[ -b "$source" ] && [ ! -L "$source" ] && [ -x /sbin/block ] || return 1
+	happy_block_matches_mount_device "$source" "$device" || return 1
 	info="$(/sbin/block info "$source" 2>/dev/null)" || return 1
 	happy_block_reports_uuid "$source" "$1" "$info" || return 1
+	happy_block_matches_mount_device "$source" "$device" || return 1
 	[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo)" = "$mounted" ]
 }
 

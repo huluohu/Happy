@@ -164,6 +164,68 @@ happy_https_preflight /mnt/happy-data/state 127.0.0.1:17007
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
                 self.assertEqual(result.stdout, "21 8:1 /dev/sda1\n" if accepted else "")
 
+    def test_mounted_start_checks_block_node_identity_before_registering(self):
+        mount_path = Path("/proc/self/mountinfo")
+        source_text = SCRIPT.read_text().replace(str(mount_path), '"$TEST_MOUNTINFO"')
+        source_text = source_text.replace(
+            '[ -b "$source" ] && [ ! -L "$source" ] && [ -x /sbin/block ]', 'fixture_device "$source"'
+        ).replace('/sbin/block info', 'fixture_block info')
+        shell = r"""
+happy_config_custody() { return 0; }
+config_load() { return 0; }
+config_get() {
+    case "$1" in
+        enabled) enabled=1;; port) port=17007;; storage) storage=mounted;;
+        mount_uuid) mount_uuid="$APPROVED";; management_transport) management_transport=http;;
+        *) return 1;;
+    esac
+}
+happy_root_directory() { return 0; }
+happy_service_custody() { [ "$1" = /mnt/happy-data/state ]; }
+fixture_device() { [ "$1" = "$SOURCE" ]; }
+fixture_block() {
+    [ "$#" -eq 2 ] && [ "$1" = info ] && [ "$2" = "$SOURCE" ] || return 1
+    printf '%s: UUID="%s" TYPE="ext4"\n' "$SOURCE" "$BLOCK_UUID"
+}
+stat() {
+    [ "$1" = -c ] && [ "$2" = '%t:%T' ] && [ "$3" = "$SOURCE" ] || return 1
+    printf '%s\n' "$DEVICE_RDEV"
+}
+procd_open_instance() { echo open; }
+procd_set_param() { printf 'param:%s\n' "$1"; }
+procd_close_instance() { echo close; }
+start_service
+"""
+        wrong_uuid = "10" + UUID[2:]
+        cases = (
+            ("/dev/sda1", "8:17", "8:11", UUID, "rw", True),
+            ("/dev/dm-0", "253:1", "fd:1", UUID, "rw", True),
+            ("/dev/sda1", "8:17", "8:12", UUID, "rw", False),
+            ("/dev/sda1", "8:17", "8:11garbage", UUID, "rw", False),
+            ("/dev/sda1", "8:17", "08::11", UUID, "rw", False),
+            ("/dev/sda1", "8:17", "8:11", wrong_uuid, "rw", False),
+            ("/dev/sda1", "8:17", "8:11", UUID, "ro", False),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder) / "mountinfo"
+            for src, mount, dev, uid, flag, registered in cases:
+                with self.subTest(source=src, rdev=dev, uuid=uid, flags=flag):
+                    fixture.write_text(f"21 8 {mount} / /mnt/happy-data {flag} - ext4 {src} rw\n")
+                    result = subprocess.run(
+                        ["sh", "-c", source_text + shell],
+                        env={**os.environ, "SOURCE": src, "DEVICE_RDEV": dev, "BLOCK_UUID": uid,
+                             "APPROVED": UUID, "TEST_MOUNTINFO": str(fixture)},
+                        capture_output=True, text=True,
+                    )
+                    if registered:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertTrue(result.stdout.startswith("open\n"))
+                        self.assertTrue(result.stdout.endswith("close\n"))
+                        self.assertNotIn("param:respawn", result.stdout)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertEqual(result.stdout, "")
+
     def test_uuid_checks_the_first_identity_field_from_exact_device(self):
         correct = f'/dev/sda1: UUID="{UUID}" LABEL="work drive" VERSION="1.0" TYPE="ext4"'
         for output, good in [(correct, True), (correct.replace(UUID, UUID.upper()), True),
