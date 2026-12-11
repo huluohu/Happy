@@ -1299,10 +1299,39 @@ const assistantReadableServices = computed(() =>
     : [],
 );
 const assistantStatusServiceName = ref("");
+let pickerStatusQuery = "";
+function fillAssistantStatusCommand() {
+  const name = assistantStatusServiceName.value;
+  if (!assistantReadableServices.value.some((row) => row.name === name)) return;
+  const text = assistantCommandText(prefs.locale, {
+    kind: "service.status",
+    name,
+  });
+  query.value = text;
+  pickerStatusQuery = text;
+}
 watch(
-  assistantReadableServices,
-  (rows) => {
-    if (!rows.some((row) => row.name === assistantStatusServiceName.value))
+  query,
+  (text) => {
+    if (text !== pickerStatusQuery) pickerStatusQuery = "";
+  },
+  { flush: "sync" },
+);
+watch(
+  [assistantReadableServices, sessionViewKey, () => state.value.identityVersion],
+  ([rows, session, identity], [, oldSession, oldIdentity]) => {
+    if (session !== oldSession || identity !== oldIdentity) {
+      assistantStatusServiceName.value = "";
+      if (pickerStatusQuery && query.value === pickerStatusQuery)
+        query.value = "";
+      pickerStatusQuery = "";
+    }
+    // An unavailable read hides the picker and its evidence without
+    // turning the operator's same-session target choice into the first row.
+    if (
+      assistantStatusStateCurrent.value &&
+      !rows.some((row) => row.name === assistantStatusServiceName.value)
+    )
       assistantStatusServiceName.value = rows[0]?.name ?? "";
   },
   { immediate: true, flush: "sync" },
@@ -11234,12 +11263,7 @@ onUnmounted(() => {
             <button
               id="assistant-service-status-command"
               type="button"
-              @click="
-                query = assistantCommandText(prefs.locale, {
-                  kind: 'service.status',
-                  name: assistantStatusServiceName,
-                })
-              "
+              @click="fillAssistantStatusCommand"
             >
               {{
                 assistantCommandText(prefs.locale, {

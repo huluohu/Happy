@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { harness, flush, click } from "./auth-static-harness.ts";
+import { harness, flush, click, set } from "./auth-static-harness.ts";
 import { APIError } from "../src/api.ts";
 const captured = JSON.parse(
   readFileSync(
@@ -755,4 +755,81 @@ test("TCP idle inverse does not steal focus moved while the preview is pending",
   assert.ok(x.h.id("assistant-service-review"));
   assert.equal(x.h.focused, "top-theme");
   assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
+});
+
+test("RuiShou keeps the owner's service-selection intent through an unavailable state read without reusing observations", async (t) => {
+  let fail = false;
+  const x = setup(t, undefined, { tcp: true, stateFailure: () => fail });
+  await flush();
+  x.root().prefs.locale = "en";
+  x.root().assistantOpen.value = true;
+  x.current.services.push({
+    ...x.current.services[0],
+    name: "owned-secondary",
+    listen: "127.0.0.1:18182",
+    target: "127.0.0.1:19192",
+  });
+  await x.root().refresh();
+  await flush();
+  const byId = (id: string) => x.h.nodes().find((node) => node.props.id === id);
+  await set(x.h.id("assistant-status-service"), "owned-secondary");
+  await click(x.h.id("assistant-service-status-command"));
+  await x.root().ask();
+  await flush();
+  assert.ok(byId("assistant-service-status-result"));
+
+  fail = true;
+  await x.root().refresh();
+  await flush();
+  assert.equal(byId("assistant-status-service"), undefined);
+  assert.equal(byId("assistant-service-status-result"), undefined);
+  assert.equal(x.root().query.value, "Show service status owned-secondary");
+
+  fail = false;
+  await x.root().refresh();
+  await flush();
+  assert.equal(byId("assistant-service-status-result"), undefined);
+  const before = x.calls.length;
+  await click(x.h.id("assistant-service-status-command"));
+  assert.equal(x.root().query.value, "Show service status owned-secondary");
+  await x.root().ask();
+  await flush();
+  assert.ok(byId("assistant-service-status-result"));
+  assert.equal(
+    x.calls.length,
+    before,
+    "picker and exact local status ask do not dispatch APIs",
+  );
+
+  x.current.identityVersion++;
+  await x.root().refresh();
+  await flush();
+  assert.equal(byId("assistant-service-status-result"), undefined);
+  assert.equal(
+    x.root().query.value,
+    "",
+    "the unedited previous-identity command is withdrawn",
+  );
+  await click(x.h.id("assistant-service-status-command"));
+  const generated = x.root().query.value;
+  assert.equal(generated, "Show service status owned-idle");
+
+  const draft = "Enable service owned-idle";
+  await set(x.h.id("query"), draft);
+  x.current.identityVersion++;
+  await x.root().refresh();
+  await flush();
+  assert.equal(x.root().query.value, draft, "explicit edits remain user-owned");
+  await click(x.h.id("assistant-service-status-command"));
+  await set(x.h.id("query"), "Show service status owned-secondary");
+  await set(x.h.id("query"), generated);
+  x.current.identityVersion++;
+  await x.root().refresh();
+  await flush();
+  assert.equal(
+    x.root().query.value,
+    generated,
+    "edited-and-retyped text does not regain picker provenance",
+  );
+  assert.equal(byId("assistant-service-status-result"), undefined);
 });
