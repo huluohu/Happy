@@ -39,6 +39,7 @@ const validTarget = computed(
 const restoreDone = ref(false);
 const unresolved = ref(new Map<string, string>());
 let pending: AbortController | null = null;
+let deferredReceipt: string | undefined;
 const links = new Map<string, ReturnType<typeof setTimeout>>();
 const allowed = computed(
   () => props.active && !props.blocked && !!props.session && !!props.owner,
@@ -63,6 +64,7 @@ watch(
   () => {
     clear();
     key.value = "";
+    deferredReceipt = undefined;
     unresolved.value = new Map();
   },
   { flush: "sync" },
@@ -70,14 +72,28 @@ watch(
 watch(
   () => props.blocked,
   (blocked) => {
-    if (blocked) clear();
+    if (blocked) {
+      clear();
+    } else if (allowed.value && deferredReceipt) {
+      key.value = deferredReceipt;
+      deferredReceipt = undefined;
+    }
   },
   { flush: "sync" },
 );
 watch(
   () => props.receipt,
   (receipt) => {
-    if (allowed.value && validDAVBackupId(receipt)) key.value = receipt;
+    deferredReceipt = undefined;
+    if (
+      !props.active ||
+      !props.session ||
+      !props.owner ||
+      !validDAVBackupId(receipt)
+    )
+      return;
+    if (allowed.value) key.value = receipt;
+    else deferredReceipt = receipt;
   },
   { immediate: true, flush: "sync" },
 );
