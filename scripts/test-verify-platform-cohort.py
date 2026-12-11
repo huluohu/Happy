@@ -1,0 +1,120 @@
+"""Small self-owned cohort fixtures: no NAS, Docker, runtime or apk process."""
+import hashlib
+import io
+import json
+import runpy
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+TOOL = Path(__file__).with_name("verify-platform-cohort.py")
+ROLES = (("linux", "amd64"), ("linux", "arm64"), ("docker", "amd64"), ("docker", "arm64"),
+         ("openwrt", "amd64"), ("openwrt", "arm64"), ("dsm", "amd64"), ("qnap", "amd64"),
+         ("qnap", "arm64"), ("fnos", "amd64"))
+SOURCE, TREE = "a"*40, "b"*40
+
+
+def h(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class Cohort(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.receipt = self.root/"receipt.json"
+        self.archive = self.root/"linux.tar.gz"
+        self.r = {"source":SOURCE, "tree":TREE, "binaries":{"amd64":"1"*64,"arm64":"2"*64},
+                  "artifacts":[{"platform":p,"architecture":a,"path":str(self.archive),"sha256":"0"*64}
+                               for p,a in ROLES]}
+
+    def check(self, raw=None, pin=None):
+        if raw is None:
+            raw = json.dumps(self.r).encode()
+        self.receipt.write_bytes(raw)
+        return subprocess.run([sys.executable, "-I", "-B", str(TOOL), "--receipt", str(self.receipt),
+                               "--receipt-sha256", pin if pin is not None else h(raw)],
+                              capture_output=True, text=True, timeout=10)
+
+    def refuse(self, reason, **kw):
+        got = self.check(**kw)
+        self.assertEqual((got.returncode, got.stdout), (1, ""))
+        self.assertIn(reason, got.stderr)
+
+    def test_rejects_wrong_detached_pin_and_duplicate_keys(self):
+        self.refuse("detached trusted receipt differs", pin="c"*64)
+        self.refuse("duplicate JSON key", raw=b'{"source":"a","source":"b"}')
+
+    def test_rejects_missing_and_duplicate_roles_without_reading_packages(self):
+        missing = self.r["artifacts"].pop()
+        self.refuse("incomplete, duplicate")
+        self.r["artifacts"].append(self.r["artifacts"][0])
+        self.refuse("incomplete, duplicate")
+        self.r["artifacts"][-1] = missing
+
+    def test_archive_outer_hash_cannot_hide_wrong_inner_program_or_source(self):
+        for claimed, payload, failure in (
+            (SOURCE, b"\x7fELF\x02\x01" + bytes(12) + bytes([62, 0]) + b"fixture", "different native Happy binary"),
+            ("d"*40, b"not used", "Linux native source or platform differs"),
+            (SOURCE, b"\x7fELF\x02\x01" + bytes(12) + bytes([183, 0]), "wrong payload ELF architecture"),
+        ):
+            with self.subTest(failure=failure):
+                with tarfile.open(self.archive, "w:gz") as bundle:
+                    for name, data in (
+                        ("manifest.json", json.dumps(dict(sourceCommit=claimed,sourceTree=TREE,arch="amd64")).encode()),
+                        ("happy", payload),
+                    ):
+                        entry = tarfile.TarInfo(name)
+                        entry.size = len(data)
+                        bundle.addfile(entry, io.BytesIO(data))
+                self.r["artifacts"][0]["sha256"] = h(self.archive.read_bytes())
+                self.refuse(failure)
+
+    def test_malformed_docker_manifest_and_empty_layers_refuse_without_traceback(self):
+        self.r["artifacts"].insert(0, self.r["artifacts"].pop(2))
+        for rows in ([None], [{"Config": "image.json", "Layers": []}],
+                     [{"Config": "image.json", "Layers": "layer.tar"}]):
+            with self.subTest(rows=rows):
+                with tarfile.open(self.archive, "w") as bundle:
+                    for name, data in (("manifest.json", json.dumps(rows).encode()),
+                                       ("image.json", json.dumps({
+                                           "architecture": "amd64", "os": "linux",
+                                           "config": {"Labels": {"org.opencontainers.image.revision": SOURCE}},
+                                       }).encode())):
+                        entry = tarfile.TarInfo(name)
+                        entry.size = len(data)
+                        bundle.addfile(entry, io.BytesIO(data))
+                self.r["artifacts"][0]["sha256"] = h(self.archive.read_bytes())
+                got = self.check()
+                self.assertEqual((got.returncode, got.stdout), (1, ""))
+                self.assertIn("invalid Docker manifest", got.stderr)
+                self.assertNotIn("Traceback", got.stderr)
+
+    def test_openwrt_signed_dump_requires_happy_package_identity_as_well_as_file(self):
+        check = runpy.run_path(str(TOOL)).get("verify_apk_dump")
+        self.assertIsNotNone(check, "missing explicit package identity check")
+        wanted = "9"*64
+        typical = ("info:\n  name: happy\n  version: 0.0.0-r1\n  arch: x86_64\npaths:\n"
+                   "  - name: usr/sbin\n    files: # 1 items\n"
+                   "      - name: happy\n        hash: "+wanted+"\n")
+        check(typical, "amd64", wanted)
+        for mismatch in (typical.replace("  name: happy\n", "  name: other\n", 1),
+                         typical.replace("  name: happy\n", "  name: happy\n  name: other\n", 1)):
+            with self.subTest(dump=mismatch), self.assertRaisesRegex(ValueError, "OpenWrt package name differs"):
+                check(mismatch, "amd64", wanted)
+
+    def test_untrusted_or_missing_apk_tool_root_fails_before_commands(self):
+        self.archive.write_bytes(b"synthetic, not an APK")
+        row = dict(self.r["artifacts"][4], sha256=h(self.archive.read_bytes()),
+                   key=str(self.root/"dummy"), key_sha256="0"*64)
+        self.r["artifacts"].remove(self.r["artifacts"][4])
+        self.r["artifacts"].insert(0, row)
+        self.refuse("unreviewed OpenWrt verifier")
+
+
+if __name__ == "__main__":
+    unittest.main()
