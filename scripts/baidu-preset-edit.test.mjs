@@ -70,8 +70,8 @@ async function scenario(kind){
   const body=new Element("body"), root=new Element("main"), feedback=new Element("p");
   body.append(root);body.append(feedback);
   const traces=[], intervals=[], unexpected=[];
-  let pairReceipt=verification?exactCold:journalReceipt?.initial, finishRead;
-  let permitStart=false, digestGate, digestReached, lostStart=kind?.lostStart, rejectedStart=kind?.rejectedStart;
+  let pairReceipt=verification?exactCold:journalReceipt?.initial, finishRead, holdPairRefresh=false, releasePairRefresh;
+  let refusedAdmission=false, verifiedReads=0, permitStart=false, digestGate, digestReached, lostStart=kind?.lostStart, rejectedStart=kind?.rejectedStart;
   const suspendStart=kind?.suspendStart;
   let signalSave;
   const saveStarted=new Promise(resolve=>{signalSave=resolve;});
@@ -115,10 +115,25 @@ async function scenario(kind){
     case "setup/status":return result({mode:"managed-sync",settingsEditable:false});
     case "status":return result({available:true,connected:!readOnly,directory:true,folder:"/approved",baiduScheduleUpload:!readOnly,baiduDirectoryGrant:grant});
     case "schedule/status":case "upload-schedule/status":return result({active:false,state:"idle"});
-    case "pair-schedule/status":return result(pairReceipt??{active:false,state:readOnly?"auth-failed":"idle"});
+    case "pair-schedule/status":{
+      const response=result(pairReceipt??{active:false,state:readOnly?"auth-failed":"idle"});
+      if(holdPairRefresh){
+        holdPairRefresh=false;
+        return new Promise(resolve=>{releasePairRefresh=()=>resolve(response);});
+      }
+      return response;
+    }
     case "verify-pair-receipt":{
       assert.ok(verification);
-      assert.deepEqual(JSON.parse(init.body),{grant:grantA,name:"original.txt",size:originalBody.length,sha256:createHash("sha256").update(originalBody).digest("hex"),receiptRevision:pairReceipt.checkUploadReceiptRevision});
+      const payload=JSON.parse(init.body);
+      assert.deepEqual(payload,{grant:grantA,name:"original.txt",size:originalBody.length,sha256:createHash("sha256").update(originalBody).digest("hex"),receiptRevision:pairReceipt.checkUploadReceiptRevision});
+      const serverRevision=kind?.changedAtAdmission&&!refusedAdmission?kind.changedAtAdmission:pairReceipt.checkUploadReceiptRevision;
+      if(payload.receiptRevision!==serverRevision){
+        refusedAdmission=true;
+        pairReceipt={...exactCold,checkUploadReceiptRevision:serverRevision};
+        return result({code:"baidu_recovery_grant_unverified"},412);
+      }
+      verifiedReads++;
       return result({result:verification});
     }
     case "pair-schedule/start":{
@@ -163,7 +178,11 @@ async function scenario(kind){
       }
       return webcrypto.subtle.digest(alg,input);
     }}},TextEncoder,
-    document:{getElementById:key=>key==="workspace"?root:feedback,createElement:t=>new Element(t),hidden:false,
+    document:{getElementById:key=>key==="workspace"?root:feedback,createElement:t=>{
+      const node=new Element(t);
+      node.focus=()=>{if(node.isConnected)env.document.activeElement=node;};
+      return node;
+    },activeElement:body,hidden:false,
       addEventListener:(event,fn)=>{if(event==="visibilitychange")visibilityListeners.add(fn);},
       removeEventListener:(event,fn)=>{if(event==="visibilitychange")visibilityListeners.delete(fn);},
       documentElement:{lang:""}, querySelector:()=>null, querySelectorAll:()=>[]},
@@ -181,11 +200,53 @@ async function scenario(kind){
     const postRoutes=()=>traces.filter(([,m])=>m==="POST").map(([url])=>url);
     assert.equal(q("schedule-receipt").dataset.state,"check-remote");
     assert.ok(q("baidu-scheduled-check"));
-    await q("baidu-scheduled-check").click();
+    const chooser=q("baidu-scheduled-check");
+    chooser.focus();
+    await chooser.click();
     const picker=q("baidu-verify-file-input");
+    if(kind.changedAtAdmission){
+      assert.equal(chooser.isConnected,false);
+      assert.ok(env.document.activeElement===picker,"opening the chooser moves keyboard focus to the new file input");
+    }
     picker.files=[{name:"original.txt",size:originalBody.length,arrayBuffer:async()=>originalBody.slice().buffer}];
     picker.listeners.change();
     await q("baidu-verify-file-run").click();
+    if(kind.changedAtAdmission){
+      assert.equal(verifiedReads,0);
+      assert.equal(q("baidu-verify-file-result"),null);
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"]);
+      const beforeRefresh=traces.filter(([url,method])=>method==="GET"&&url.endsWith("/pair-schedule/status")).length;
+      const refresh=q("baidu-scheduled-refresh-status");
+      assert.ok(refresh,"the refused verifier offers an explicit read of current task status");
+      setHidden(true);
+      await refresh.click();
+      assert.equal(traces.filter(([url,method])=>method==="GET"&&url.endsWith("/pair-schedule/status")).length,beforeRefresh);
+      setHidden(false);
+      holdPairRefresh=true;
+      const fetching=refresh.click();
+      assert.equal(typeof releasePairRefresh,"function");
+      await refresh.listeners.click(); // Synthetic duplicate event; native disabled still fences it.
+      setHidden(true);
+      releasePairRefresh();
+      await fetching;
+      setHidden(false);
+      await tick();
+      assert.equal(traces.filter(([url,method])=>method==="GET"&&url.endsWith("/pair-schedule/status")).length,beforeRefresh+1);
+      assert.equal(verifiedReads,0);
+      assert.equal(q("baidu-verify-file-result"),null);
+      assert.equal(button("start"),null);
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"]);
+      await q("baidu-scheduled-check").click();
+      const fresh=q("baidu-verify-file-input");
+      fresh.files=[{name:"original.txt",size:originalBody.length,arrayBuffer:async()=>originalBody.slice().buffer}];
+      fresh.listeners.change();
+      await q("baidu-verify-file-run").click();
+      assert.equal(verifiedReads,1);
+      assert.equal(q("baidu-verify-file-result")?.dataset.baiduVerifyFileResult,verification);
+      assert.deepEqual(postRoutes(),Array(2).fill("/api/cloud-storage/baidu/verify-pair-receipt"));
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     assert.equal(q("baidu-verify-file-result")?.dataset.baiduVerifyFileResult,verification);
     const label=q("baidu-pair-verification-guidance")?.textContent??"";
     for(const refresh of intervals)await refresh();
@@ -512,3 +573,5 @@ test("Baidu first saved pair uses the exact reviewed grant without starting",()=
 test("a new local source with the same unresolved filename retires the previous result",()=>scenario({verify:"not-visible",changeSource:true}));
 
 test("a replacement terminal receipt with identical local label and filename retires the old verifier",()=>scenario({verify:"not-visible",changeRevision:true}));
+
+test("a 412 for a superseded receipt makes no verdict or retry and requires explicit fresh verification",()=>scenario({verify:"not-visible",changedAtAdmission:"2".repeat(48)}));

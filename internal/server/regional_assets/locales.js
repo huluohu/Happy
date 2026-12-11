@@ -464,6 +464,13 @@ translations["lzh-Hant"].push("未驗其為原配百度之帳。請斷而以原�
 translations.en.push("This could not be verified as the Baidu account used for the saved pair. Disconnect and authorize the original account before checking again.");
 translations.fr.push("Le compte Baidu de la paire enregistrée n’a pas pu être confirmé. Déconnectez-vous et autorisez le compte d’origine avant de réessayer.");
 translations.eo.push("Ne eblis konfirmi la Baidu-konton de la konservita paro. Malkonektu kaj rajtigu la originan konton antaŭ reprovi.");
+keys.push("baiduScheduledTaskNotVerified","baiduScheduledRefreshStatus");
+translations["zh-Hans"].push("无法核实这次任务或授权，未得出核对结论。请先刷新任务状态。","刷新任务状态");
+translations["zh-Hant"].push("無法核實這次任務或授權，未得出核對結論。請先重新整理任務狀態。","重新整理任務狀態");
+translations["lzh-Hant"].push("未驗此任或其授權，無核斷。請先更查任況。","更查任況");
+translations.en.push("This task or its authorization could not be verified. No comparison result was produced. Refresh the task status first.","Refresh task status");
+translations.fr.push("La tâche ou son autorisation n’a pas pu être vérifiée. Aucun résultat de comparaison n’est disponible. Actualisez d’abord l’état de la tâche.","Actualiser l’état de la tâche");
+translations.eo.push("La tasko aŭ ĝia rajtigo ne povis esti kontrolita. Neniu komparrezulto disponeblas. Unue aktualigu la staton de la tasko.","Aktualigi la staton de la tasko");
 keys.push("official115DeviceStart","official115DeviceScan","official115DeviceConfirm","official115DeviceExpired","official115DeviceRestart");
 translations["zh-Hans"].push("用 115 App 扫码授权","打开 115 App 扫描此二维码","已扫码，请在 115 App 内确认","扫码授权未完成，请重新开始","二维码只在发起授权的页面显示。若已刷新，请取消后重新扫码。");
 translations["zh-Hant"].push("使用 115 App 掃碼授權","開啟 115 App 掃描此行動條碼","已掃描，請在 115 App 內確認","掃碼授權未完成，請重新開始","行動條碼只在發起授權的頁面顯示。若已重新整理，請取消後再試。");

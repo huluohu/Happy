@@ -333,7 +333,8 @@
                   check.remove();
                   const review=add(entry,"section");
                   review.dataset.baiduScheduledVerifier="";
-                  opener(review,()=>current()&&review.isConnected,name,mode,receiptRevision);
+                  opener(review,()=>current()&&review.isConnected,name,mode,receiptRevision,showScheduledImport);
+                  if(baiduPair&&current())review.querySelector("[data-baidu-verify-file-input]")?.focus({preventScroll:true});
                 });
                 const current=()=>generation===pageGeneration&&scheduledCheck===binding&&!scheduleMutation&&!baiduEditFenced()&&openBaiduScheduleCheck===opener&&entry.isConnected;
                 check.dataset.baiduScheduledCheck="";
@@ -1339,15 +1340,22 @@
         if (provider === "baidu" && s.directory) {
           if(typeof s.baiduDirectoryGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)){
             baiduManualFillScope=Object.freeze({folder:s.folder,grant:s.baiduDirectoryGrant});
-            openBaiduScheduleCheck=(review,current,name,mode,receiptRevision)=>{
+            openBaiduScheduleCheck=(review,current,name,mode,receiptRevision,refreshStatus)=>{
               add(review,"p",t("baiduScheduledCheckScope"));
               mountBaiduVerifier(review,current,()=>{
-                const wasFocused=review.contains(document.activeElement);
-                review.replaceChildren();
                 if(mode!=="outbound"){
-                  add(review,"p",t("baiduVerifyAccountUnverified"));
+                  review.replaceChildren();
+                  add(review,"p",t("baiduScheduledTaskNotVerified")).setAttribute("role","status");
+                  const refresh=button(review,t("baiduScheduledRefreshStatus"),async()=>{
+                    if(!current())return;
+                    try {await refreshStatus();}
+                    catch {if(current())report(t("fail"));}
+                  });
+                  refresh.dataset.baiduScheduledRefreshStatus="";
                   return;
                 }
+                const wasFocused=review.contains(document.activeElement);
+                review.replaceChildren();
                 // Do not reopen the refused chooser on a local repaint,
                 // even before the host reports that the lease was replaced.
                 refusedBaiduOutboundGrant=s.baiduDirectoryGrant;
