@@ -26,7 +26,7 @@ VOLUME_LABEL = "org.happy.fresh-install"
 IMAGE_FIELDS = '[{{json .Id}},{{json .Config.User}},{{json .Os}},{{json .Architecture}},{{json .Config.Entrypoint}}]'
 INSPECT_EPOCH = MOUNT.INSPECT[:-1] + ',"started_at":{{json .State.StartedAt}}}'
 STARTED_AT = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z"
-VOLUME_FIELDS = '[{{json .Name}},{{json .Driver}},{{json .Scope}},{{json .Labels}},{{json .Mountpoint}}]'
+VOLUME_FIELDS = '[{{json .Name}},{{json .Driver}},{{json .Scope}},{{json .Labels}},{{json .Mountpoint}},{{json .Options}}]'
 
 
 def require(valid):
@@ -162,9 +162,12 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
              "arch": arch, "volume": volume}
 
     def mountpoint(nonce):
-        name, driver, scope, tags, path = json.loads(call(
+        name, driver, scope, tags, path, options = json.loads(call(
             ["docker", "volume", "inspect", "--format", VOLUME_FIELDS, volume]))
-        require(name == volume and driver == scope == "local" and tags.get(VOLUME_LABEL) == nonce
+        # This installer creates a plain local volume with no driver options;
+        # a same-name local-driver redirection is not the receipted storage.
+        require(name == volume and driver == scope == "local" and options in (None, {})
+                and tags.get(VOLUME_LABEL) == nonce
                 and isinstance(path, str) and os.path.isabs(path))
         return path
 

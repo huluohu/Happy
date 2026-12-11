@@ -52,8 +52,11 @@ class InstallLocal(unittest.TestCase):
                 return VOLUME + "\n"
             if role == ("docker", "volume", "inspect"):
                 events.append("inspect-volume")
-                return json.dumps([VOLUME, "local", "local", {} if fault == "volume-race" else
-                    {MODULE.VOLUME_LABEL: info["nonce"]}, info["mount"]])
+                row = [VOLUME, "local", "local", {} if fault == "volume-race" else
+                       {MODULE.VOLUME_LABEL: info["nonce"]}, info["mount"]]
+                if ".Options" in argv[4]:
+                    row.append(info.get("options"))
+                return json.dumps(row)
             if role == ("docker", "container", "ls"):
                 self.assertIn("--all", argv)
                 events.append("list-containers")
@@ -126,6 +129,8 @@ class InstallLocal(unittest.TestCase):
 
         def credentials():
             events.append("owner-prompt")
+            if login == "local-volume-options-after-prompt":
+                info["options"] = {"type": "tmpfs", "device": "tmpfs"}
             if login == "restart-before":
                 info["epoch"] = "2026-11-30T05:01:00Z"
             if login == "replace-receipt":
@@ -171,6 +176,8 @@ class InstallLocal(unittest.TestCase):
                     def verify():
                         MODULE.install(root, PROJECT, PORT, IMAGE, check_owner_login=True, execute=driver,
                                        read_credentials=credentials, execute_owner_login=login_check)
+                    if login == "local-volume-options":
+                        info["options"] = {"type": "tmpfs", "device": "tmpfs"}
                     if login == "ok":
                         verify()
                     else:
@@ -304,6 +311,14 @@ class InstallLocal(unittest.TestCase):
         self.assertFalse({"create", "new-volume", "start-exact"} & set(events))
         self.assertIn("install_owner_login_verified_and_signed_out", output)
         self.assertNotIn("private-fixture-secret", output)
+
+    def test_owner_login_refuses_changed_local_volume_provenance(self):
+        for fault in ("local-volume-options", "local-volume-options-after-prompt"):
+            with self.subTest(fault=fault):
+                events, output = self.scenario(resume_fault="running", login=fault)
+                self.assertEqual(events.count("owner-prompt"), int(fault.endswith("after-prompt")))
+                self.assertNotIn("owner-login", events)
+                self.assertNotIn("install_owner_login_verified_and_signed_out", output)
 
     def test_fresh_owner_login_fences_remote_endpoint_unenrolled_restart_and_bad_response(self):
         for fault in ("remote", "unenrolled", "restart-before", "replace-receipt", "restart-after", "bad-reply"):
