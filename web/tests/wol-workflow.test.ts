@@ -1214,3 +1214,39 @@ test("late historical unknown from another owner session cannot restore acknowle
     ["wol/send-result"],
   );
 });
+
+test("submitted WoL receipt names the originally reviewed device group after a saved group change", async () => {
+  const base = plan();
+  const originalGroup = "Owner Lab";
+  const newGroup = "Renamed Group";
+  const enrolled = { ...config, group: originalGroup };
+  const reviewed = {
+    ...base,
+    before: { ...base.before, wol: enrolled },
+    after: { ...base.after, wol: enrolled },
+    wol: { ...base.wol, target: { ...base.wol.target, config: enrolled } },
+  };
+  const { h, v, calls } = setup((path) => {
+    if (path === "wol/send-preview") return reviewed;
+    if (path === "wol/send-execute")
+      return { ...job(), wol: { review: reviewed.wol, ordinal: 1 } };
+  });
+  v.props.state.services = [reviewed.after];
+  await flush();
+  await h.id("wol-send-synthetic").props.onClick();
+  await flush();
+  assert.ok(h.id("wol-review"));
+  const confirm = h.nodes().find((n) => n.type === "button" && n.text === messages.en.execute)!;
+  await confirm.props.onClick();
+  await flush();
+  v.props.state.services = [{ ...reviewed.after, wol: { ...config, group: newGroup } }];
+  v.props.state.version += 1;
+  await flush();
+  const receiptTarget = h.id("wol-original-device");
+  assert.ok(receiptTarget, "original send receipt identifies the approved device and group");
+  const evidence = [receiptTarget, ...receiptTarget.children].map((n) => n.text ?? "").join(" ");
+  assert.match(evidence, /synthetic/);
+  assert.match(evidence, /Owner Lab/);
+  assert.doesNotMatch(evidence, /Renamed Group/);
+  assert.deepEqual(calls.map((c) => c.path), ["wol/send-preview", "wol/send-execute"]);
+});

@@ -981,6 +981,16 @@ onUnmounted(() => {
       aria-live="polite"
     >
       <h2>{{ t("wolReceipt") }}</h2>
+      <p
+        v-if="approval.submitted && approval.context"
+        id="wol-original-device"
+        class="technical-wrap"
+      >
+        <bdi>{{ approval.context.service }}</bdi> · {{ t("wolGroup") }}:
+        <bdi>{{
+          approval.context.review.target.config.group || t("wolUngrouped")
+        }}</bdi>
+      </p>
       <p class="technical-wrap">
         {{ approval.context?.planId ?? configuration?.planId }}<br />{{
           approval.context?.jobId ?? configuration?.jobId
