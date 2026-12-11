@@ -412,6 +412,14 @@ def native_bundles(version):
     for name in native:
         output = ROOT / 'bin/packages' / name
         require(not output.exists() and not output.is_symlink(), 'Native artifact name already occupied')
+    # Both product builds must exist and be tied to this exact clean source
+    # before compiling any helper or leaving the first archive behind.
+    for arch in ('amd64', 'arm64'):
+        try:
+            verified_program(ROOT, version, arch, 'product', before)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            raise ValueError(f'Native linux/{arch} product is not ready; rebuild that product '
+                             f'from this exact commit before packaging: {error}') from error
     for arch, name in zip(['amd64', 'arm64'], native):
         helper = ROOT / 'bin/native-helper' / ('happy-native-' + version + '-linux-' + arch)
         helper.parent.mkdir(parents=True, exist_ok=True)

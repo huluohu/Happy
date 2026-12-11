@@ -563,6 +563,36 @@ class NativeRuntimeNotices(unittest.TestCase):
 
 
 
+class NativeProductCohortPreflight(unittest.TestCase):
+    def test_missing_or_stale_product_refuses_before_any_output_or_helper_build(self):
+        source = {"sourceCommit": "1" * 40, "sourceTree": "2" * 40, "sourceDateEpoch": 1}
+        cases = (
+            ("amd64", FileNotFoundError("missing product record"), ["amd64"]),
+            ("arm64", ValueError("Build evidence source/epoch differs"), ["amd64", "arm64"]),
+        )
+        for failed, error, expected in cases:
+            with self.subTest(arch=failed):
+                seen = []
+
+                def verify(root, version, arch, kind, identity):
+                    self.assertEqual((root, version, kind, identity), (build.ROOT, VERSION, "product", source))
+                    seen.append(arch)
+                    if arch == failed:
+                        raise error
+
+                with (patch.object(build, "source_identity", return_value=source),
+                      patch.object(pathlib.Path, "exists", return_value=False),
+                      patch.object(pathlib.Path, "is_symlink", return_value=False),
+                      patch.object(pathlib.Path, "mkdir") as mkdir,
+                      patch.object(build, "build_program") as compile_helper,
+                      patch.object(build, "verified_program", side_effect=verify)):
+                    with self.assertRaisesRegex(ValueError, "linux/" + failed + " product is not ready"):
+                        build.native_bundles(VERSION)
+                    mkdir.assert_not_called()
+                    compile_helper.assert_not_called()
+                    self.assertEqual(seen, expected)
+
+
 class NativeFixtureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
