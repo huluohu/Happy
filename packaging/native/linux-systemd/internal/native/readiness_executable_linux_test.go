@@ -81,7 +81,7 @@ func TestReadinessExecutableOneHashOfSharedPinnedInode(t *testing.T) {
 }
 
 func TestReadinessFinalManagerObservationIsDistinctFromContradiction(t *testing.T) {
-	before := UnitSnapshot{MainPID: 88, ControlGroup: "/system.slice/happy.service", ActiveState: "active", SubState: "running"}
+	before := UnitSnapshot{MainPID: 88, ControlGroup: "/system.slice/happy.service", ActiveState: "active", SubState: "running", LoadState: "loaded", FragmentPath: ProductionPaths().Unit, UnitFileState: "disabled"}
 	if e := verifyFinalReadinessManager(context.Background(), before, before, nil); e != nil {
 		t.Fatal(e)
 	}
@@ -95,5 +95,31 @@ func TestReadinessFinalManagerObservationIsDistinctFromContradiction(t *testing.
 	opaque := errors.New("manager RPC failed")
 	if e := verifyFinalReadinessManager(ctx, before, UnitSnapshot{}, opaque); !errors.Is(e, errReadinessManagerUnreadable) || !errors.Is(e, opaque) || !errors.Is(e, context.DeadlineExceeded) || errors.Is(e, errReadinessManagerChanged) {
 		t.Fatal(e)
+	}
+}
+
+func TestReadinessRejectsUnitOwnershipChangedWithSameRunningPID(t *testing.T) {
+	before := UnitSnapshot{MainPID: 88, ControlGroup: "/system.slice/happy.service",
+		ActiveState: "active", SubState: "running", LoadState: "loaded",
+		FragmentPath: ProductionPaths().Unit, UnitFileState: "disabled"}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*UnitSnapshot)
+	}{
+		{"masked", func(v *UnitSnapshot) { v.LoadState = "masked" }},
+		{"fragment replaced", func(v *UnitSnapshot) { v.FragmentPath = "/run/systemd/system/happy.service" }},
+		{"drop-in added", func(v *UnitSnapshot) { v.DropInPaths = []string{"/etc/systemd/system/happy.service.d/external.conf"} }},
+		{"trigger added", func(v *UnitSnapshot) { v.Triggers = []string{"other.service"} }},
+		{"triggered by added", func(v *UnitSnapshot) { v.TriggeredBy = []string{"happy.timer"} }},
+		{"foreign boot link state", func(v *UnitSnapshot) { v.UnitFileState = "static" }},
+		{"changed boot link state", func(v *UnitSnapshot) { v.UnitFileState = "enabled" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			after := before
+			tc.mutate(&after)
+			if e := verifyFinalReadinessManager(context.Background(), before, after, nil); !errors.Is(e, errReadinessManagerChanged) {
+				t.Fatalf("same PID must not authorize changed manager ownership: %v", e)
+			}
+		})
 	}
 }

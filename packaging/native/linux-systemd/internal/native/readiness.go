@@ -20,7 +20,10 @@ func verifyFinalReadinessManager(ctx context.Context, before, after UnitSnapshot
 	if readErr != nil {
 		return errors.Join(errReadinessManagerUnreadable, ctx.Err(), readErr)
 	}
-	if after.MainPID != before.MainPID || after.ControlGroup != before.ControlGroup ||
+	// A stable PID/cgroup is not proof that the manager still owns the
+	// same unit definition or boot link at the end of the observation.
+	if validateOwnedUnit(after) != nil || after.UnitFileState != before.UnitFileState ||
+		after.MainPID != before.MainPID || after.ControlGroup != before.ControlGroup ||
 		after.ActiveState != "active" || after.SubState != "running" || after.Job != "" {
 		return errReadinessManagerChanged
 	}
