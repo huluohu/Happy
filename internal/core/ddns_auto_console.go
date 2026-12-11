@@ -239,9 +239,17 @@ func (g *Gateway) EnableDDNSCheck(p Principal, id, confirm string) (DDNSCheckSta
 
 func (g *Gateway) armDDNSConsoleCheckLocked(p Principal, review *ddnsCheckConsoleReview, q autoDNSPolicy, entry int, now time.Time) (DDNSCheckStatus, error) {
 	service := review.public.Service
+	if !g.ddnsConsoleCredentialCurrentLocked(review) {
+		return DDNSCheckStatus{}, fail("auto_check_unavailable")
+	}
+	// Persistence and local custody can take time. Recheck the reviewed
+	// window before creating any authority to dispatch against the old plan.
 	after := g.now().UTC()
+	if after.Before(now) || !after.Before(review.made.Add(time.Minute)) {
+		return DDNSCheckStatus{}, fail("auto_check_unavailable")
+	}
 	pv, e := g.previewAutoDDNSRearmLocked(p, q.ID, q.InstanceID, q.Revision, after, true)
-	if e != nil || after.Before(now) || !pv.firstFuture.Equal(review.due) || !g.ddnsConsoleCredentialCurrentLocked(review) {
+	if e != nil || !pv.firstFuture.Equal(review.due) {
 		return DDNSCheckStatus{}, fail("auto_check_unavailable")
 	}
 	l := autoDNSRearmPending{authority: p.authority, id: q.ID, instance: q.InstanceID, revision: q.Revision, preview: pv}
