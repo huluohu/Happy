@@ -44,6 +44,8 @@ const en = {
   stageKey: "Stage key material",
   keySelected: "A local key file is selected; it has not been transmitted.",
   cancelPending: "Cancel local staging wait",
+  reselectSaved:
+    "This saved service changed identity or is missing. Load it again from the current list before making changes.",
   reading: "Reading current records…",
   stale:
     "Retained records are historical; current reads are required before mutation.",
@@ -133,6 +135,8 @@ const translations: Record<
     stageKey: "暂存私钥材料",
     keySelected: "已选择本地私钥，尚未发送。",
     cancelPending: "取消本地暂存等待",
+    reselectSaved:
+      "此已保存服务的身份已变更或服务已不存在。更改前，请从当前列表重新载入。",
     reading: "正在读取当前记录…",
     stale: "保留记录仅为历史信息；变更前须读取当前状态。",
     blocked: "需要当前无限范围所有者权限、最新读取，且无其它变更或未决回执。",
@@ -206,6 +210,8 @@ const translations: Record<
     stageKey: "暫存私鑰材料",
     keySelected: "已選取本地私鑰，尚未傳送。",
     cancelPending: "取消本地暫存等待",
+    reselectSaved:
+      "這項已儲存服務的身分已改變或服務已不存在。變更前，請從目前清單重新載入。",
     reading: "正在讀取目前記錄…",
     stale: "保留記錄僅為歷史資訊，變更前須讀取目前狀態。",
     blocked: "需要目前無範圍限制擁有者權限、最新讀取，且無其他變更或未決回執。",
@@ -277,6 +283,8 @@ const translations: Record<
     stageKey: "暫存私鑰",
     keySelected: "已選本地私鑰，未傳。",
     cancelPending: "止本地暫存等待",
+    reselectSaved:
+      "此所存服務之身分已變，或已亡。欲更改，先自今錄重載。",
     reading: "正讀現錄…",
     stale: "所留為舊錄，變更須先重讀。",
     blocked: "須現有無範圍限制主者權、現錄，且無他變更或未決回執。",
@@ -349,6 +357,8 @@ const translations: Record<
     stageKey: "Préparer la clé",
     keySelected: "Une clé locale est sélectionnée, sans transmission.",
     cancelPending: "Annuler l’attente locale",
+    reselectSaved:
+      "Ce service enregistré a changé d’identité ou est absent. Rechargez-le depuis la liste actuelle avant toute modification.",
     reading: "Lecture des enregistrements actuels…",
     stale:
       "Les enregistrements conservés sont historiques. Une lecture actuelle précède toute modification.",
@@ -434,6 +444,8 @@ const translations: Record<
     stageKey: "Registri ŝlosilan materialon",
     keySelected: "Loka ŝlosilo estas elektita, ankoraŭ ne sendita.",
     cancelPending: "Nuligi lokan atendon",
+    reselectSaved:
+      "La identeco de ĉi tiu konservita servo ŝanĝiĝis aŭ ĝi mankas. Reŝargu ĝin el la nuna listo antaŭ ol ŝanĝi ĝin.",
     reading: "Legante aktualajn registrojn…",
     stale:
       "Konservitaj registroj estas historiaj ; necesas aktuala lego antaŭ ŝanĝo.",

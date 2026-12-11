@@ -99,11 +99,13 @@ const evidence = ref<FTPReceipt[]>(
 );
 const data = ref<FTPStatus | null>(null),
   loaded = ref<FTPService | null>(null),
+  loadedRetired = ref(false),
   plan = ref<FTPReview | null>(null),
   result = ref<Job | null>(null),
   credentialStage = ref<FTPStage | null>(null),
   tlsStage = ref<FTPTLSStage | null>(null);
 let stagedUsers: string[] = [];
+let applyingSavedPolicy = false;
 const staging = ref(false);
 const busy = ref(false),
   checking = ref(false),
@@ -163,11 +165,13 @@ const live = computed(
 );
 const policyReadOnly = computed(() => !!loaded.value?.enabled);
 const editingHeld = computed(
-  () => held.value || !!plan.value || policyReadOnly.value,
+  () =>
+    held.value || loadedRetired.value || !!plan.value || policyReadOnly.value,
 );
 const secretHeld = computed(
   () =>
     held.value ||
+    loadedRetired.value ||
     !!plan.value ||
     live.value ||
     loaded.value?.phase === "initializing" ||
@@ -265,6 +269,7 @@ function invalidate(retireRemote = true) {
 watch(
   draft,
   () => {
+    if (applyingSavedPolicy) return;
     invalidate();
     clearStages();
     error.value = null;
@@ -277,6 +282,14 @@ function credentialEdited() {
   stagedUsers = [];
   credentialError.value = null;
   invalidate();
+}
+function sameSavedBinding(a: FTPRecord, b: FTPRecord) {
+  return (
+    a.name === b.name &&
+    a.resourceId === b.resourceId &&
+    a.ownerId === b.ownerId &&
+    a.identityEpoch === b.identityEpoch
+  );
 }
 function publicRecord(s: FTPRecord): FTPRecord {
   const {
@@ -358,28 +371,61 @@ async function read() {
     data.value = status;
     page.value = Math.min(page.value, pages.value);
     fresh.value = true;
+    if (plan.value && plan.value.version !== status.version) clearPlan();
+    const previous = loaded.value;
     const saved = status.services.find(
-      (s) => s.name === (loaded.value?.name ?? draft.name),
+      (s) => s.name === (previous?.name ?? draft.name),
     );
-    if (saved && (loaded.value || completedName === saved.name)) {
-      const previous = loaded.value;
-      const sameSaved =
-        previous !== null && previous.runtime === saved.runtime &&
-        JSON.stringify(publicRecord(previous)) ===
-          JSON.stringify(publicRecord(saved));
+    if (previous && (!saved || !sameSavedBinding(previous, saved))) {
+      // The former selection is still the user's draft, not authority over
+      // the new row. A later identical read must not adopt the replacement.
+      loadedRetired.value = true;
+      if (plan.value?.name === previous.name) clearPlan();
+      clearPasswords();
+      clearStages();
+      completedName = "";
+      if (notice.value === "staged") notice.value = null;
+      return;
+    }
+    if (loadedRetired.value || !saved) return;
+    if (previous || completedName === saved.name) {
+      const subjectsChanged =
+        !previous ||
+        JSON.stringify(previous.subjects) !== JSON.stringify(saved.subjects);
       loaded.value = saved;
+      if (previous && !dirty.value && !plan.value) {
+        // The saved form is not a user edit. Keep the accepted read running.
+        const policy = ftpForm(saved);
+        applyingSavedPolicy = true;
+        try {
+          baseline = JSON.stringify(policy);
+          Object.assign(draft, policy);
+        } finally {
+          applyingSavedPolicy = false;
+        }
+      }
       if (completedName === saved.name) {
         baseline = JSON.stringify(draft);
         rowDirty.value = false;
         completedName = "";
       }
-      if (!credentialStage.value && !sameSaved)
+      if (subjectsChanged) {
+        clearStages();
+        if (notice.value === "staged") notice.value = null;
+        if (plan.value?.name === saved.name) clearPlan();
+      }
+      if (
+        subjectsChanged ||
+        (!credentialStage.value && previous?.runtime !== saved.runtime)
+      ) {
+        clearPasswords();
         users.value = saved.subjects.map((u, i) => ({
           key: String(i),
           username: u.username,
           password: "",
           show: false,
         }));
+      }
     }
   } catch (e) {
     if (current(origin) && epoch === generation) report(e, origin);
@@ -640,6 +686,7 @@ async function restoreFocus() {
 async function preview(stop?: FTPService) {
   if (held.value || plan.value || composing.value || !data.value) return;
   if (!stop) {
+    if (loadedRetired.value) return;
     tried.value = true;
     if (ftpField(draft)) {
       error.value = "invalid";
@@ -926,11 +973,20 @@ function replace(target: FTPService | "new") {
 }
 function adopt(target: FTPService | "new") {
   if (held.value || plan.value) return;
+  const selected =
+    target === "new"
+      ? null
+      : data.value?.services.find((row) => sameSavedBinding(row, target));
+  if (selected === undefined) {
+    replacement.value = null;
+    return;
+  }
   invalidate();
   clearPasswords();
   clearStages();
   replacement.value = null;
-  loaded.value = target === "new" ? null : target;
+  loaded.value = selected;
+  loadedRetired.value = false;
   Object.assign(draft, ftpForm(loaded.value ?? undefined));
   users.value = loaded.value
     ? loaded.value.subjects.map((s, i) => ({
@@ -1036,6 +1092,9 @@ onUnmounted(() => {
     <p v-else-if="held" class="muted">{{ t("blocked") }}</p>
     <p v-if="!fresh && data" class="danger">{{ t("stale") }}</p>
     <p v-if="reading" role="status">{{ t("reading") }}</p>
+    <p v-if="loadedRetired" id="ftp-reselect-saved" class="danger" role="alert">
+      {{ t("reselectSaved") }}
+    </p>
     <p v-if="error" id="ftp-error" class="danger" role="alert">
       {{ t(error) }}
     </p>
@@ -1250,6 +1309,7 @@ onUnmounted(() => {
             held ||
             !!plan ||
             live ||
+            loadedRetired ||
             loaded?.phase === 'initializing' ||
             !credentialStage ||
             !tlsStage

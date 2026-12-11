@@ -1023,3 +1023,188 @@ test("FTPS read-only refresh keeps unsent password input only for the unchanged 
     x.view.app.unmount();
   }
 });
+
+test("FTPS Refresh updates an untouched loaded policy without replacing local edits", async (t) => {
+  const initial = setup();
+  const record = await (async () => {
+    try {
+      await fill(initial);
+      return structuredClone(initial.review().record);
+    } finally {
+      initial.view.app.unmount();
+    }
+  })();
+  const x = setup();
+  t.after(() => x.view.app.unmount());
+  const status = (revision: number, max: number) => ({
+    version: revision,
+    services: [
+      {
+        ...record,
+        revision,
+        enabled: false,
+        phase: "ready",
+        runtime: "stopped",
+        config: { ...record.config, MaxSessions: max },
+      },
+    ],
+    credentialMode: "transient-business-verifiers",
+    tlsMode: "short-term-sealed-memory",
+  });
+  x.setModule(status(1, 8));
+  await flush();
+  await click(x.host.id("ftp-refresh"));
+  await click(x.host.id("ftp-load-owned-ftps"));
+  const max = () => x.host.id("ftp-maxSessions");
+  assert.equal(max().value, "8");
+  const start = x.calls.length;
+
+  x.setModule(status(2, 12));
+  await click(x.host.id("ftp-refresh"));
+  assert.equal(max().value, "12");
+  assert.equal(x.events.filter((e) => "dirty" in e).at(-1)?.dirty, false);
+  await set(max(), "14");
+
+  x.setModule(status(3, 16));
+  await click(x.host.id("ftp-refresh"));
+  assert.equal(max().value, "14");
+  assert.equal(x.events.filter((e) => "dirty" in e).at(-1)?.dirty, true);
+  assert.deepEqual(
+    x.calls.slice(start).map((call) => call.path),
+    ["ftp/status", "ftp/status"],
+  );
+});
+
+async function savedFixture() {
+  const initial = setup();
+  try {
+    await fill(initial);
+    const record = structuredClone(initial.review().record);
+    return {
+      ...record,
+      revision: 1,
+      enabled: false,
+      phase: "ready",
+      runtime: "stopped",
+    };
+  } finally {
+    initial.view.app.unmount();
+  }
+}
+
+const savedStatus = (record: any) => ({
+  version: record.revision,
+  services: [record],
+  credentialMode: "transient-business-verifiers",
+  tlsMode: "short-term-sealed-memory",
+});
+
+test("two reads of a same-name FTPS replacement do not rebind the previous selection or its credentials", async (t) => {
+  const r1 = await savedFixture();
+  const resourceId = "ftp-" + "8".repeat(32);
+  const r2 = {
+    ...r1,
+    revision: 2,
+    resourceId,
+    config: { ...r1.config, ServiceID: resourceId, MaxSessions: 16 },
+    subjects: [{ username: "bob", subjectId: "ftpsub-" + "9".repeat(32) }],
+  };
+  const x = setup();
+  t.after(() => x.view.app.unmount());
+  await flush();
+  x.setModule(savedStatus(r1));
+  const refresh = () => click(x.host.id("ftp-refresh"));
+  const load = () => click(x.host.id("ftp-load-owned-ftps"));
+  const reg = () => x.host.id("ftp-maxSessions").value;
+  await refresh();
+  await load();
+  await set(x.host.id("ftp-password-0"), "synthetic retired FTPS input");
+  const begin = x.calls.length;
+
+  x.setModule(savedStatus(r2));
+  await refresh();
+  await refresh();
+  assert.equal(
+    reg(),
+    "8",
+    "the old form cannot become the new resource on a second read",
+  );
+  assert.equal(x.host.id("ftp-user-0").value, "alice");
+  assert.equal(x.host.id("ftp-password-0").value, "");
+  assert.equal(
+    x.host.id("ftp-reselect-saved").text,
+    ftpMessages.en.reselectSaved,
+  );
+  assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+  await click(x.host.id("ftp-credentials"));
+  assert.deepEqual(
+    x.calls.slice(begin).map((call) => call.path),
+    ["ftp/status", "ftp/status"],
+  );
+
+  await load();
+  assert.equal(reg(), "16");
+  assert.equal(x.host.id("ftp-user-0").value, "bob");
+  assert.equal(x.host.id("ftp-password-0").value, "");
+  assert.ok(
+    !x.host.nodes().some((node) => node.props.id === "ftp-reselect-saved"),
+  );
+});
+
+test("same FTPS resource refresh preserves typed and staged credentials and an exact current review", async (t) => {
+  const r1 = await savedFixture();
+  const x = setup();
+  t.after(() => x.view.app.unmount());
+  await flush();
+  const refresh = () => click(x.host.id("ftp-refresh"));
+  x.setModule(savedStatus(r1));
+  await refresh();
+  await click(x.host.id("ftp-load-owned-ftps"));
+  const text = "synthetic unsent FTPS input only";
+  await set(x.host.id("ftp-password-0"), text);
+  const start = x.calls.length;
+  const r2 = { ...r1, revision: 2, config: { ...r1.config, MaxSessions: 12 } };
+  x.setModule(savedStatus(r2));
+  await refresh();
+  assert.equal(x.host.id("ftp-password-0").value, text);
+  assert.deepEqual(
+    x.calls.slice(start).map((call) => call.path),
+    ["ftp/status"],
+  );
+
+  await fill(x); // synthetic local credential/key stage and an explicit review; no execution
+  const review = x.review();
+  assert.ok(x.host.id("ftp-review"));
+  const before = x.calls.length;
+  await refresh();
+  assert.ok(
+    x.host.id("ftp-review"),
+    "same resource, subjects and revision keep exact current review",
+  );
+  assert.equal(x.review().id, review.id);
+  assert.deepEqual(
+    x.calls.slice(before).map((call) => call.path),
+    ["ftp/status"],
+  );
+  const reviewed = x.calls.find((call) => call.path === "ftp/preview")!.body;
+  const after = x.calls.length;
+  x.setModule(savedStatus({ ...r2, revision: 3 }));
+  await refresh();
+  assert.ok(!x.host.nodes().some((node) => node.props.id === "ftp-review"));
+  assert.equal(x.host.id("ftp-prepare").props.disabled, false);
+  await x.host
+    .nodes()
+    .find((node) => node.type === "form")!
+    .props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.ok(x.host.id("ftp-review"));
+  const next = x.calls.at(-1)?.body;
+  assert.equal(next.version, 3);
+  assert.equal(next.authStageId, reviewed.authStageId);
+  assert.equal(next.materialId, reviewed.materialId);
+  assert.deepEqual(
+    x.calls.slice(after).map((call) => call.path),
+    ["ftp/status", "ftp/preview"],
+  );
+  assert.ok(!x.calls.some((call) => call.path === "ftp/execute"));
+});
