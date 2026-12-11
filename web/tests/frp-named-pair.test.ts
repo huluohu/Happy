@@ -244,6 +244,21 @@ test("named pane reviews exact A/B, performs one scoped revoke and rejects an ol
       confirm: true,
     });
     assert.equal(posts.length, 3);
+    assert.match(h.read("pane"), /A\s*·\s*files\.frp\.test\s*·\s*Retired/);
+    assert.match(
+      h.read("pane"),
+      /B\s*·\s*photos\.frp\.test\s*·\s*Worker running/,
+    );
+    assert.equal(h.get("start-b"), undefined);
+
+    // The scoped receipt is historical; it must not pin B's live row
+    // after a later read, or send a second mutation.
+    v.services[1].state = "stopped";
+    await h.click("refresh");
+    assert.match(h.read("pane"), /B\s*·\s*photos\.frp\.test\s*·\s*Stopped/);
+    assert.ok(h.get("start-b"));
+    assert.match(h.read("receipt"), /kept the same worker/);
+    assert.equal(posts.length, 3);
   } finally {
     h.unmount();
   }
