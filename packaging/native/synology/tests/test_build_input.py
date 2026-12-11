@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ENTRY = Path(__file__).resolve().parents[1] / "build-input-preflight.py"
 EXPECTED = [
@@ -152,6 +153,50 @@ class BuildInputTest(unittest.TestCase):
         self.privilege.write_bytes(PRIVILEGE)
         (self.stage / "conf/resource").write_text("{}")
         self.assertEqual(self.result(1)["reason"], "resource_not_supported")
+
+    def test_fifo_is_refused_before_any_data_open(self):
+        self.info.unlink()
+        os.mkfifo(self.info)
+        self.assertEqual(self.result(1)["reason"], "unsafe_input")
+
+        spec = importlib.util.spec_from_file_location("syno_stage", ENTRY)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        args = SimpleNamespace(stage=str(self.stage), package="HappyFixture", version="1.2.3-4",
+                               dsm_arch="geminilake", minimum_dsm="7.2-72806")
+        original = os.open
+
+        def observe(name, flags, *rest, **kwargs):
+            if name == "INFO":
+                self.assertEqual(flags & os.O_PATH, os.O_PATH)
+            return original(name, flags, *rest, **kwargs)
+
+        with patch.object(module.os, "open", side_effect=observe):
+            with self.assertRaisesRegex(module.Refusal, "^unsafe_input$"):
+                module.check_stage(args)
+
+    def test_metadata_name_swap_cannot_turn_pinned_read_into_fifo_open(self):
+        spec = importlib.util.spec_from_file_location("syno_stage", ENTRY)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        args = SimpleNamespace(stage=str(self.stage), package="HappyFixture", version="1.2.3-4",
+                               dsm_arch="geminilake", minimum_dsm="7.2-72806")
+        original = os.open
+        prior = self.stage / "prior-info"
+        swapped = []
+
+        def swap_after_inspection(name, flags, *rest, **kwargs):
+            if not swapped and isinstance(name, str) and name.startswith("/proc/self/fd/"):
+                self.info.rename(prior)
+                os.mkfifo(self.info)
+                swapped.append(True)
+            return original(name, flags, *rest, **kwargs)
+
+        with patch.object(module.os, "open", side_effect=swap_after_inspection):
+            with self.assertRaisesRegex(module.Refusal, "^unsafe_input$"):
+                module.check_stage(args)
+        self.assertEqual(swapped, [True])
+        self.assertEqual(prior.read_bytes(), INFO)
 
     def test_no_symlink_hardlink_or_unbounded_file(self):
         self.info.unlink()

@@ -108,17 +108,29 @@ def stamp(s):
 
 
 def read_bounded(fd, name):
-    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd), "rb") as stream:
-        state = os.fstat(stream.fileno())
+    # O_NONBLOCK alone doesn't keep an unexpected special file from being
+    # opened for data. Inspect a path-only descriptor first, then read the
+    # same inode through the kernel link without reopening its staging name.
+    handle = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+    try:
+        state = os.fstat(handle)
         need(stat.S_ISREG(state.st_mode) and state.st_nlink == 1 and not state.st_mode & 0o022
              and 0 < state.st_size <= MAX_INPUT, "unsafe_input")
-        raw = stream.read(MAX_INPUT + 1)
-        need(len(raw) == state.st_size and stamp(os.fstat(stream.fileno())) == stamp(state)
-             and stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) == stamp(state), "unsafe_input")
-    return raw, stamp(state)
+        original = stamp(state)
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
+        with os.fdopen(os.open(f"/proc/self/fd/{handle}", flags), "rb") as stream:
+            need(stamp(os.fstat(stream.fileno())) == original, "unsafe_input")
+            raw = stream.read(MAX_INPUT + 1)
+            need(len(raw) == state.st_size and stamp(os.fstat(stream.fileno())) == original
+                 and stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) == original, "unsafe_input")
+        return raw, original
+    finally:
+        os.close(handle)
+
 
 
 def check_stage(args):
+    need(sys.platform == "linux" and hasattr(os, "O_PATH"), "unsupported_build_host")
     requested = (args.package, args.version, args.dsm_arch, args.minimum_dsm)
     need(identifiers(*requested), "target_invalid")
     path = Path(args.stage)

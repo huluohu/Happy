@@ -1,6 +1,6 @@
 # DSM 7 SPK staging metadata preflight
 
-Before packing, pass the proposed staging directory and the package target
+On the Linux build host, with kernel procfs available at `/proc`, pass the proposed staging directory and the package target
 you intend to build. Use the exact DSM SDK architecture and minimum version
 for your selected device; the preflight does not pick either one.
 
