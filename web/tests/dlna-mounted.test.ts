@@ -484,6 +484,55 @@ test("an over-budget mounted directory can review explicit exact members without
   }
 });
 
+test("refresh preserves an exact DLNA selection while an unrelated folder browse is pending", async () => {
+  const a = { id: "d-" + "4".repeat(32), parent: "root", name: "A", revision: 5 };
+  const b = { id: "d-" + "6".repeat(32), parent: "root", name: "B", revision: 6 };
+  const other = { ...source, id: "f-" + "e".repeat(32), name: "other.wav" };
+  const response = (current: typeof a, items: (typeof source)[], children: (typeof a)[] = []) => ({
+    version: 7, generation: 7, current, children, items, excluded: 0,
+    overLimit: false, ...(current.id === "root" ? {} : { mountedMedia: "mounted-media-v1" }),
+  });
+  let release = () => {};
+  const x = setup({
+    items: [source, other],
+    previewItems: [source],
+    folder: (target: string) => {
+      if (target === "root") return response({ id: "root", parent: "", name: "root", revision: 3 }, [], [a, b]);
+      if (target === a.id) return response(a, [source]);
+      assert.equal(target, b.id);
+      return new Promise((resolve) => { release = () => resolve(response(b, [other])); });
+    },
+  });
+  try {
+    const member = (id: string) => "dlna-folder-member-" + id;
+    const paths = () => x.calls.filter((row) => row.path === "dlna/preview" || row.path === "dlna/execute");
+    await flush();
+    await set(x.host.id("dlna-name"), "media");
+    await click(x.host.id("dlna-folder-root"));
+    await click(x.host.id("dlna-folder-open-" + a.id));
+    await click(x.host.id(member(source.id)));
+    await click(x.host.id("dlna-folder-root"));
+    const late = click(x.host.id("dlna-folder-open-" + b.id));
+    await flush();
+    await click(x.host.id("dlna-refresh"));
+    release();
+    await late;
+    assert.ok(!x.host.nodes().some((row) => row.props.id === member(other.id)));
+    assert.deepEqual(paths(), [], "browse and refresh do not send a preview or start request");
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.equal(paths().length, 1);
+    assert.deepEqual(x.review().folderScope, {
+      mode: "exact-members", folderId: a.id, folderRevision: a.revision,
+    });
+    assert.deepEqual(x.review().selections.map((row: any) => [row.fileId, row.folderId]), [[source.id, a.id]]);
+    assert.equal(x.calls.filter((row) => row.path === "dlna/execute").length, 0);
+  } finally {
+    release();
+    x.view.app.unmount();
+  }
+});
+
 test("mounted DLNA refresh binds review to the refreshed whole selected folder", async () => {
   const id = "d-" + "4".repeat(32);
   const folder = { id, parent: "root", name: "Music", revision: 5 };
@@ -1766,5 +1815,52 @@ test("file publication makes the exact owned WAV available for separate DLNA app
   } finally {
     x.view.app.unmount();
     files.app.unmount();
+  }
+});
+
+test("refresh replaces an unfinished unselected DLNA folder browse before a member can be approved", async () => {
+  const id = "d-" + "4".repeat(32);
+  const folder = { id, parent: "root", name: "Music", revision: 5 };
+  const removed = { ...source, name: "removed.wav" };
+  const fresh = { ...source, id: "f-" + "e".repeat(32), name: "current.wav", revision: 2 };
+  const reply = (item: typeof source, revision: number) => ({
+    version: 7, generation: 7, current: { ...folder, revision }, children: [],
+    items: [item], excluded: 0, overLimit: false, mountedMedia: "mounted-media-v1",
+  });
+  let count = 0;
+  let releaseOld = () => {};
+  const x = setup({
+    items: [fresh],
+    previewItems: [fresh],
+    folder: (target: string) => {
+      if (target === "root") return {
+        version: 7, generation: 7, current: { id: "root", parent: "", name: "root", revision: 2 },
+        children: [folder], items: [], excluded: 0, overLimit: false,
+      };
+      assert.equal(target, id);
+      if (++count === 1) return new Promise((resolve) => { releaseOld = () => resolve(reply(removed, 5)); });
+      return reply(fresh, 6);
+    },
+  });
+  try {
+    await flush();
+    await set(x.host.id("dlna-name"), "media");
+    await click(x.host.id("dlna-folder-root"));
+    const oldBrowse = click(x.host.id("dlna-folder-open-" + id));
+    await flush();
+    assert.equal(count, 1);
+    await click(x.host.id("dlna-refresh"));
+    releaseOld();
+    await oldBrowse;
+    assert.equal(count, 2, "refresh must re-read the browsed folder even before its first selection");
+    assert.ok(!x.host.nodes().some((row) => row.props.id === "dlna-folder-member-" + removed.id));
+    await click(x.host.id("dlna-folder-select"));
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.deepEqual(x.review().selections.map((member: any) => [member.fileId, member.revision]), [[fresh.id, 2]]);
+    assert.equal(x.calls.filter((row) => row.path === "dlna/execute").length, 0);
+  } finally {
+    releaseOld();
+    x.view.app.unmount();
   }
 });

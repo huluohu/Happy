@@ -85,6 +85,7 @@ const pickedFolder = ref<DLNAFolderView | null>(null);
 const folderLoading = ref(false);
 const folderError = ref(false);
 let folderRead = 0;
+let folderBrowseTarget: string | null = null;
 
 const draft = reactive(dlnaForm());
 if (typeof crypto.randomUUID === "function")
@@ -526,15 +527,18 @@ async function refresh() {
     return;
   const origin = { ...props.currentContext() },
     epoch = ++readGeneration,
-    folder = folderSelected.value,
-    reopenFolder = !!folder && folderView.value?.current.id === folder;
-  if (folder) {
-    // An older picker read cannot republish the just-invalidated observation.
-    ++folderRead;
-    folderLoading.value = false;
-    folderError.value = false;
-    pickedFolder.value = null;
-    if (reopenFolder) folderView.value = null;
+    selectedFolder = folderSelected.value,
+    folder = selectedFolder ?? folderBrowseTarget,
+    reopenFolder = !!folder && folderBrowseTarget === folder;
+  // Refresh supersedes a direct browse even when no folder member has been
+  // selected. A response started before refresh cannot reopen stale media.
+  ++folderRead;
+  folderLoading.value = false;
+  folderError.value = false;
+  if (selectedFolder) pickedFolder.value = null;
+  if (reopenFolder) {
+    folderView.value = null;
+    folderLoading.value = true;
   }
   readController?.abort();
   const controller = new AbortController();
@@ -593,12 +597,16 @@ async function refresh() {
       items.value = value.files?.items.filter((i) => !i.trashed) ?? [];
       catalogCurrent.value = !!value.files;
       filesFailed.value = !value.files;
-      if (folder && folderSelected.value === folder) {
+      if (selectedFolder && folderSelected.value === selectedFolder) {
         pickedFolder.value = value.freshFolder;
-        if (reopenFolder) folderView.value = value.freshFolder;
         folderError.value = !value.freshFolder;
         if (!sourceCurrent.value && plan.value?.operation === "dlna.start")
           invalidate();
+      }
+      if (reopenFolder && folderBrowseTarget === folder) {
+        folderView.value = value.freshFolder;
+        folderError.value = !value.freshFolder;
+        folderLoading.value = false;
       }
       readCurrent.value = true;
       reading.value = false;
@@ -615,6 +623,7 @@ async function refresh() {
       data.value = null;
       items.value = [];
       reading.value = false;
+      folderLoading.value = false;
       readCurrent.value = false;
       filesFailed.value = true;
       error.value = true;
@@ -959,6 +968,7 @@ async function cancel() {
 }
 function resetFolders() {
   ++folderRead;
+  folderBrowseTarget = null;
   folderView.value = null;
   pickedFolder.value = null;
   folderLoading.value = false;
@@ -969,6 +979,7 @@ async function browseFolder(id: string) {
   const origin = { ...props.currentContext() };
   if (!current(origin)) return;
   const sequence = ++folderRead;
+  folderBrowseTarget = id;
   folderLoading.value = true;
   folderError.value = false;
   folderView.value = null;
