@@ -17,7 +17,8 @@ happy_split_uci() {
     [ "$TEST_SPLIT_PROJECTION" != REFUSE ] || return 1
     if [ "$TEST_SPLIT_PROJECTION" != AUTO ]; then printf '%s\n' "$TEST_SPLIT_PROJECTION"
     elif [ -n "$TEST_FILES_UUID" ]; then printf 'split %s %s\n' "$TEST_UUID" "$TEST_FILES_UUID" | tr 'A-F' 'a-f'
-    else printf 'legacy\n'; fi
+    elif [ "$TEST_STORAGE" = mounted ]; then printf 'legacy mounted %s\n' "$TEST_UUID" | tr 'A-F' 'a-f'
+    else printf 'legacy overlay\n'; fi
 }
 config_load() { [ "$1" = happy ] && [ "$TEST_CONFIG_CUSTODY" = 0 ]; }
 config_get() {
@@ -82,6 +83,23 @@ class ProcdContract(unittest.TestCase):
                 self.assertNotEqual(got.returncode, 0, got.stdout)
                 self.assertNotRegex(got.stdout, r"open|probe")
 
+
+    def test_legacy_projection_binds_the_already_loaded_shell_snapshot(self):
+        another_uuid = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        for action in ("start_service", "health"):
+            for storage, projection, allowed in (
+                ("overlay", "legacy overlay", True),
+                ("mounted", "legacy mounted " + UUID, True),
+                ("mounted", "legacy", False),
+                ("overlay", "legacy mounted " + UUID, False),
+                ("mounted", "legacy overlay", False),
+                ("mounted", "legacy mounted " + another_uuid, False),
+            ):
+                with self.subTest(action=action, storage=storage, projection=projection):
+                    r = invoke("1", "16666", storage=storage, action=action, split_projection=projection)
+                    self.assertEqual(r.returncode == 0, allowed, r.stderr)
+                    if not allowed:
+                        self.assertNotRegex(r.stdout, r"open|probe")
 
     def test_restored_numeric_identity_must_remain_dedicated(self):
         passwd = "root:x:0:0:root:/root:/bin/ash\nhappy:x:230:231::/nonexistent:/bin/false\n"
@@ -308,7 +326,7 @@ happy_https_preflight /mnt/happy-data/state 127.0.0.1:17007
         ).replace('/sbin/block info', 'fixture_block info')
         shell = r"""
 happy_config_custody() { return 0; }
-happy_split_uci() { printf 'legacy\n'; }
+happy_split_uci() { printf 'legacy mounted %s\n' "$APPROVED"; }
 config_load() { return 0; }
 config_get() {
     case "$1" in

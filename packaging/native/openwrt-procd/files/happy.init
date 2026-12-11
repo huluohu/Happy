@@ -34,7 +34,7 @@ happy_split_uci() (
 	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
 		[ "$(stat -Lc "$shape" /proc/self/fd/4)" = "$helper_id" ] || exit 1
 	digest="$(sha256sum /proc/self/fd/4)" || exit 1
-	[ "${digest%% *}" = 6c6bc312a3eab7b7fd943f525b037dc20bcac424865af07272904a0153802b5f ] || exit 1
+	[ "${digest%% *}" = 3799fc2423a88bed70bf4a5532f736197997f4347f8f847cf781246bd9f981b3 ] || exit 1
 	projection="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/ucode - <&4 2>/dev/null)" || exit 1
 	[ ! -L "$config" ] && [ ! -L "$helper" ] &&
 		[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
@@ -270,38 +270,39 @@ happy_service_context() {
 	[ "${#port}" -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || {
 		echo 'Happy: invalid port' >&2; return 1
 	}
-	local app_mount split_view expected_split files_uuid=''
+	local app_mount storage_view expected_storage files_uuid=''
 	config_get storage main storage overlay
 	config_get files_uuid main user_files_uuid ''
-	split_view="$(happy_split_uci)" || {
-		echo 'Happy: committed and effective storage configuration could not be verified' >&2
-		return 1
-	}
-	if [ -n "$files_uuid" ]; then
-		config_get mount_uuid main mount_uuid ''
-		expected_split="$(printf 'split %s %s' "$mount_uuid" "$files_uuid" | tr 'A-F' 'a-f')"
-	else
-		expected_split=legacy
-	fi
-	[ "$split_view" = "$expected_split" ] || {
-		echo 'Happy: configured user-files binding does not match the committed split' >&2
-		return 1
-	}
+	case "$storage" in
+		overlay) expected_storage='legacy overlay' ;;
+		mounted)
+			config_get mount_uuid main mount_uuid ''
+			happy_valid_uuid "$mount_uuid" || { echo 'Happy: expected ext4 filesystem UUID required' >&2; return 1; }
+			expected_storage="$(printf 'legacy mounted %s' "$mount_uuid" | tr 'A-F' 'a-f')"
+			;;
+		*) echo 'Happy: storage must be overlay or mounted' >&2; return 1 ;;
+	esac
 	if [ -n "$files_uuid" ]; then
 		[ "$storage" = mounted ] && happy_valid_uuid "$files_uuid" || {
 			echo 'Happy: a bound user-files disk needs mounted storage and a valid UUID' >&2
 			return 1
 		}
+		expected_storage="$(printf 'split %s %s' "$mount_uuid" "$files_uuid" | tr 'A-F' 'a-f')"
 	fi
+	storage_view="$(happy_split_uci)" || {
+		echo 'Happy: committed and effective storage configuration could not be verified' >&2
+		return 1
+	}
+	[ "$storage_view" = "$expected_storage" ] || {
+		echo 'Happy: loaded storage configuration does not match the verified binding' >&2
+		return 1
+	}
 	case "$storage" in
 		overlay) data=/etc/happy/state ;;
 		mounted)
-			config_get mount_uuid main mount_uuid ''
-			happy_valid_uuid "$mount_uuid" || { echo 'Happy: expected ext4 filesystem UUID required' >&2; return 1; }
 			app_mount="$(happy_mounted_custody "$mount_uuid")" || { echo 'Happy: expected writable state filesystem unavailable' >&2; return 1; }
 			data=/mnt/happy-data/state
 			;;
-		*) echo 'Happy: storage must be overlay or mounted' >&2; return 1 ;;
 	esac
 	happy_service_custody "$data" || { echo 'Happy: safe enrolled data and service account required' >&2; return 1; }
 	happy_identity_transition_clear "$data" || {

@@ -49,7 +49,7 @@ function check(saved, effective, expected, canLoad = true) {
     assert.equal(loadCount, 1);
     assert.deepEqual([rc, output], expected);
 }
-const legacy = [0, "legacy\n"];
+const legacy = [0, "legacy overlay\n"];
 const admitted = [0, "split " + A + " " + B + "\n"];
 const refused = [1, ""];
 check(main, main, legacy);
@@ -66,4 +66,26 @@ for (const files of [[], [B], [""], 23, false, null, B + "\n", "bad", A])
     check({ ...split, user_files_uuid: files }, split, refused);
 check(split, { ...split, mount_uuid: B }, refused);
 check(split, { ...split, storage: "overlay" }, refused);
-console.log("20 mocked typed UCI cases passed (not native ucode)");
+// Committed/effective storage alignment also matters to existing single-disk
+// or overlay installs: stale data must not be selected by a pending UCI edit.
+const overlay = { ...main, storage: "overlay" };
+const mounted = { ...main, storage: "mounted", mount_uuid: A };
+check(main, overlay, legacy);
+check({ ...main, storage: "" }, overlay, legacy);
+check({ ...overlay, mount_uuid: A }, { ...overlay, mount_uuid: B }, legacy);
+check(mounted, { ...mounted, mount_uuid: A.toUpperCase(), user_files_uuid: "" }, [0, "legacy mounted " + A + "\n"]);
+let failures = [];
+for (const [label, saved, effective] of [
+    ["mounted-to-overlay", mounted, overlay],
+    ["overlay-to-mounted", overlay, mounted],
+    ["mounted-uuid-replaced", mounted, { ...mounted, mount_uuid: B }],
+    ["mounted-uuid-missing", mounted, { ...mounted, mount_uuid: "" }],
+    ["mounted-uuid-list", mounted, { ...mounted, mount_uuid: [A] }],
+    ["legacy-mode-list", overlay, { ...overlay, storage: ["overlay"] }],
+    ["legacy-unknown-mode", overlay, { ...overlay, storage: "unknown" }],
+]) {
+    try { check(saved, effective, refused); }
+    catch (e) { failures.push(label + ": " + e.message); }
+}
+assert.equal(failures.length, 0, failures.join("\n"));
+console.log("31 mocked typed UCI cases passed (not native ucode)");

@@ -18,7 +18,7 @@ class SplitRecoveryChecks(unittest.TestCase):
 happy_split_uci() {
     [ "$SAVED_FILES" != REFUSE ] || return 1
     [ "$SAVED_FILES" = "$EFFECTIVE_FILES" ] || return 1
-    [ -n "$SAVED_FILES" ] || { echo legacy; return; }
+    [ -n "$SAVED_FILES" ] || { echo legacy overlay; return; }
     printf 'split %s %s\n' "$APP" "$SAVED_FILES" | tr 'A-F' 'a-f'
 }
 recovery_config "$APP" "$FILES"

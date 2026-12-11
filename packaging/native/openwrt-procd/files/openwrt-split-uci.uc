@@ -20,6 +20,19 @@ function uuid(value) {
 		value != "00000000-0000-0000-0000-000000000000";
 }
 
+// Match stock config_get's overlay default for missing or empty storage.
+function legacy_storage(section) {
+	if (!exists(section, "storage"))
+		return "overlay";
+	if (type(section.storage) != "string")
+		exit(1);
+	if (section.storage == "")
+		return "overlay";
+	if (section.storage != "overlay" && section.storage != "mounted")
+		exit(1);
+	return section.storage;
+}
+
 // Absolute load disables libuci deltas; non-directory search roots also
 // forbid a normal load if the absolute-load basename is not already cached.
 let disk = cursor("/dev/null", "/dev/null", "/dev/null");
@@ -32,7 +45,17 @@ if (!main_section(committed) || !main_section(effective))
 	exit(1);
 let a = optional_files(committed), b = optional_files(effective);
 if (a == "" && b == "") {
-	print("legacy\n");
+	let mode = legacy_storage(committed);
+	if (mode != legacy_storage(effective))
+		exit(1);
+	if (mode == "mounted" &&
+		(!uuid(committed.mount_uuid) || !uuid(effective.mount_uuid) ||
+		 lc(committed.mount_uuid) != lc(effective.mount_uuid)))
+		exit(1);
+	if (mode == "mounted")
+		print("legacy mounted ", lc(committed.mount_uuid), "\n");
+	else
+		print("legacy overlay\n");
 	exit(0);
 }
 if (committed.storage != "mounted" || effective.storage != "mounted" ||
