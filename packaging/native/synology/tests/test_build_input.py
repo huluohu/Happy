@@ -1,0 +1,128 @@
+import hashlib
+import importlib.util
+from types import SimpleNamespace
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ENTRY = Path(__file__).resolve().parents[1] / "build-input-preflight.py"
+EXPECTED = [
+    "--package", "HappyFixture", "--version", "1.2.3-4",
+    "--dsm-arch", "geminilake", "--minimum-dsm", "7.2-72806",
+]
+INFO = b'''package="HappyFixture"
+version="1.2.3-4"
+arch="geminilake"
+os_min_ver="7.2-72806"
+maintainer="Fixture Maintainer"
+description="Local fixture, not a package"
+'''
+PRIVILEGE = b'{"defaults":{"run-as":"package"}}\n'
+
+
+class BuildInputTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.stage = Path(temp.name) / 'stage'
+        self.stage.mkdir()
+        (self.stage / 'conf').mkdir()
+        self.info = self.stage / 'INFO'
+        self.privilege = self.stage / 'conf/privilege'
+        self.info.write_bytes(INFO)
+        self.privilege.write_bytes(PRIVILEGE)
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, "-IB", str(ENTRY), str(self.stage), *EXPECTED, *args],
+                              capture_output=True, text=True, timeout=4)
+
+    def result(self, expected, *args):
+        got = self.cli(*args)
+        self.assertEqual(got.returncode, expected, got.stderr)
+        self.assertEqual(got.stderr, "")
+        return json.loads(got.stdout)
+
+    def test_explicit_package_account_metadata_only(self):
+        before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (self.info, self.privilege)}
+        got = self.result(0)
+        self.assertEqual(got["status"], "metadata_match")
+        self.assertEqual(got["scope"], "staged_metadata_only")
+        self.assertFalse(got["packageBuilt"])
+        self.assertFalse(got["installationVerified"])
+        self.assertEqual(got["sha256"]["INFO"], hashlib.sha256(INFO).hexdigest())
+        self.assertEqual(got["sha256"]["conf/privilege"], hashlib.sha256(PRIVILEGE).hexdigest())
+        self.assertEqual(before, {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in before})
+
+    def test_wrong_target_or_ambiguous_info_refused(self):
+        for body, reason in [
+            (INFO.replace(b'geminilake', b'v1000'), "target_mismatch"),
+            (INFO.replace(b'geminilake', b'noarch'), "info_invalid"),
+            (INFO + b'arch="geminilake"\n', "info_invalid"),
+            (INFO + b'echo should-not-run\n', "info_invalid"),
+            (INFO.replace(b'Fixture Maintainer', b'$(touch invented-file)'), "info_invalid"),
+            (INFO.replace(b'7.2-72806', b'6.2-25426'), "info_invalid"),
+        ]:
+            with self.subTest(body=body):
+                self.info.write_bytes(body)
+                self.assertEqual(self.result(1)["reason"], reason)
+
+    def test_rejects_extra_info_fields_not_safe_for_narrow_profile(self):
+        for field in (b'precheckstartstop="yes"', b'install_replace_packages="other"',
+                      b'dsmuidir="ui"', b'unknown="value"'):
+            with self.subTest(field=field):
+                self.info.write_bytes(INFO + field + b"\n")
+                self.assertEqual(self.result(1)["reason"], "info_invalid")
+
+    def test_architecture_receipt_is_literal_only(self):
+        result = self.result(0)
+        self.assertEqual(result["architectureValidation"], "literal_match_only")
+        self.assertFalse(result["dsmCompatibilityVerified"])
+
+    def test_stage_identity_is_rechecked_after_metadata_reads(self):
+        spec = importlib.util.spec_from_file_location("syno_stage", ENTRY)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        original = module.read_bounded
+
+        def swap_after_read(fd, name):
+            result = original(fd, name)
+            if name == "privilege":
+                (self.stage / "conf").rename(self.stage / "prior-conf")
+                (self.stage / "conf").mkdir()
+                self.privilege.write_bytes(PRIVILEGE)
+            return result
+
+        module.read_bounded = swap_after_read
+        args = SimpleNamespace(stage=str(self.stage), package="HappyFixture", version="1.2.3-4",
+                               dsm_arch="geminilake", minimum_dsm="7.2-72806")
+        with self.assertRaisesRegex(module.Refusal, "^unsafe_input$"):
+            module.check_stage(args)
+
+    def test_no_root_overrides_duplicate_json_or_resources(self):
+        for body in [
+            b'{"defaults":{"run-as":"root"}}',
+            b'{"defaults":{"run-as":"package","run-as":"package"}}',
+            b'{"defaults":{"run-as":"package"},"ctrl-script":[{"action":"start","run-as":"root"}]}',
+        ]:
+            self.privilege.write_bytes(body)
+            self.assertEqual(self.result(1)["reason"], "privilege_invalid")
+        self.privilege.write_bytes(PRIVILEGE)
+        (self.stage / "conf/resource").write_text("{}")
+        self.assertEqual(self.result(1)["reason"], "resource_not_supported")
+
+    def test_no_symlink_hardlink_or_unbounded_file(self):
+        self.info.unlink()
+        outside = self.stage.parent / "outside"
+        outside.write_bytes(INFO)
+        self.info.symlink_to(outside)
+        self.assertEqual(self.result(1)["reason"], "unsafe_input")
+        self.info.unlink()
+        os.link(outside, self.info)
+        self.assertEqual(self.result(1)["reason"], "unsafe_input")
+        self.info.unlink()
+        self.info.write_bytes(b"x" * 65537)
+        self.assertEqual(self.result(1)["reason"], "unsafe_input")
