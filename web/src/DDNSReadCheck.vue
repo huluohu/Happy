@@ -213,9 +213,10 @@ const disabled = computed(
   () =>
     props.blocked || busy.value || props.state.writeBlocked || !props.enabled,
 );
-const queued = computed(() =>
-  result.value?.state === "scheduled_read_only" && result.value.service === props.name && !!result.value.scheduleId,
-);
+function indicatesActiveCheck(state?: string) {
+  return state === "scheduled_read_only" || state === "reading_read_only";
+}
+const activeCheck = computed(() => indicatesActiveCheck(result.value?.state));
 let request: AbortController | null = null;
 function reset() {
   request?.abort();
@@ -295,7 +296,8 @@ function acknowledgeStatus() {
   // The operator acknowledges the reading, not that the original check ran.
   // An unrelated queue observation isn't actionable after acknowledgement.
   // A fresh, explicit status read can make that check available separately.
-  if (result.value?.state === "scheduled_read_only") result.value = null;
+  if (result.value?.state === "scheduled_read_only")
+    result.value = { ...result.value, scheduleId: "" };
   unconfirmedEnable.value = null;
   observedAfterEnable.value = false;
   unknown.value = false;
@@ -306,7 +308,7 @@ async function call(
   if (
     disabled.value ||
     !props.state.canManageAccounts ||
-    (action === "prepare" && (unknown.value || queued.value))
+    (action === "prepare" && (unknown.value || activeCheck.value || review.value))
   )
     return;
   const held = review.value,
@@ -388,6 +390,10 @@ async function call(
       )
         throw new Error("invalid status");
       result.value = next;
+      // The single console review has already been consumed or superseded
+      // when this service has an active check, even if its cancel ID is private.
+      if (action === "status" && indicatesActiveCheck(next.state))
+        review.value = null;
       const attempted = unconfirmedEnable.value;
       if (
         action === "status" &&
@@ -450,7 +456,7 @@ async function call(
     <div class="row-actions">
       <button
         type="button"
-        :disabled="disabled || unknown || queued || !!review"
+        :disabled="disabled || unknown || activeCheck || !!review"
         @click="call('prepare')"
       >
         {{ text[0] }}

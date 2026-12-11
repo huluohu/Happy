@@ -243,6 +243,9 @@ test("acknowledging an unrelated queued check does not authorize its cancellatio
     false,
     "acknowledging the lost attempt does not authorize cancellation of another check",
   );
+  assert.equal(button(prepare)?.props.disabled, true, "the observed check is still active");
+  await button(prepare)?.props.onClick();
+  await flush();
   assert.deepEqual(calls, ["prepare", "enable", "status"]);
   await clickNamed(status);
   assert.equal(
@@ -352,5 +355,46 @@ test("DDNS permission changes retire reviews without replaying a dispatched enab
         assert.deepEqual(calls, ["ddns/read-check/prepare", "ddns/read-check/enable", "ddns/read-check/status"]);
       });
     }
+  }
+});
+
+test("active DDNS status retires an obsolete review without granting cancellation", async (t) => {
+  for (const state of ["scheduled_read_only", "reading_read_only"] as const) {
+    await t.test(state, async (t) => {
+      const calls: string[] = [];
+      let response = { ...scheduled, state, scheduleId: "" };
+      const h = harness(async (path) => {
+        const action = path.split("/").at(-1)!;
+        calls.push(action);
+        if (action === "prepare") return review;
+        if (action === "status") return response;
+        assert.fail("unexpected operation: " + action);
+      });
+      const m = h.mount("DDNSReadCheck.vue", {
+        ...review, name: review.service, enabled: true, blocked: false, locale: "en",
+        state: { version: 1, identityVersion: 1, canManageAccounts: true },
+      });
+      t.after(() => m.app.unmount());
+      const button = (label: string) =>
+        h.nodes().find((x) => x.type === "button" && x.text === label);
+      await flush();
+      await click(button(prepare)!);
+      const obsolete = button(confirm);
+      assert.ok(obsolete);
+      await click(button(status)!);
+      assert.equal(button(prepare)?.props.disabled, true, "active work need not carry a cancel ID");
+      assert.equal(Boolean(button(confirm)), false, "active work from another tab superseded the local review");
+      assert.equal(button("Cancel scheduled check"), undefined);
+      await obsolete.props.onClick();
+      await button(prepare)!.props.onClick();
+      await flush();
+      assert.deepEqual(calls, ["prepare", "status"]);
+      response = { ...scheduled, state: "idle", scheduleId: "", dueUTC: "" };
+      await click(button(status)!);
+      assert.equal(button(prepare)?.props.disabled, false);
+      assert.equal(Boolean(button(confirm)), false, "the obsolete review cannot reappear after completion");
+      await click(button(prepare)!);
+      assert.deepEqual(calls, ["prepare", "status", "status", "prepare"]);
+    });
   }
 });
