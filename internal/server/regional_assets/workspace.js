@@ -35,6 +35,9 @@
       if(provider==="baidu"&&action==="pair-schedule/start"&&r.status===503&&!r.redirected){
         try { failure.localFolderUnavailable=(await r.json())?.code==="files_storage_unavailable"; } catch { /* Keep an unrecognized reply uncertain. */ }
       }
+      if(provider==="baidu"&&action==="verify-pair-receipt"&&r.status===412&&!r.redirected){
+        try { failure.pairAccountUnverified=(await r.json())?.code==="baidu_recovery_account_unverified"; } catch { /* Keep the normal stale-receipt path. */ }
+      }
       throw failure;
     }
     return r;
@@ -1289,10 +1292,11 @@
           picker.dataset.baiduVerifyFileInput="";
           const output=add(mount,"div");
           output.setAttribute("role","status");
-          let selection=0;
+          let selection=0, accountRefused=false;
           const clearResult=()=>{delete output.dataset.baiduVerifyFileResult;output.replaceChildren()};
           picker.addEventListener("change",()=>{selection++;clearResult()});
           button(mount,t("baiduVerifyFileRun"),async()=>{
+            if(accountRefused)return;
             const selected=++selection;
             clearResult();
             const files=Array.from(picker.files||[]);
@@ -1318,6 +1322,14 @@
               response=await(await req(provider,isBatch?"verify-files":expected?.pairReceipt?"verify-pair-receipt":"verify-file",payload)).json();
             } catch(error) {
               if(!current()||selected!==selection)return;
+              if(expected?.pairReceipt&&error.pairAccountUnverified){
+                accountRefused=true;
+                mount.replaceChildren();
+                const notice=add(mount,"p",t("baiduVerifyAccountUnverified"));
+                notice.dataset.baiduVerifyAccountUnverified="";
+                notice.setAttribute("role","status");
+                return;
+              }
               if(expected?.pairReceipt&&error.status===422){
                 add(output,"p",t("baiduManualRecoveryMismatch")).dataset.baiduManualRecoveryMismatch="";
                 return;

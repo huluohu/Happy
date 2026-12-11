@@ -135,6 +135,8 @@ async function scenario(kind){
         pairReceipt={...exactCold,checkUploadReceiptRevision:serverRevision};
         return result({code:"baidu_recovery_grant_unverified"},412);
       }
+      if(kind.accountAtVerification)return Object.assign(result({code:"baidu_recovery_account_unverified"},412),
+        {redirected:kind.accountAtVerification==="redirected"});
       verifiedReads++;
       if(kind.stopDuringVerification||kind.refreshWhileVerifying)return new Promise(resolve=>{
         releaseVerification=()=>resolve(result({result:verification}));
@@ -266,6 +268,30 @@ async function scenario(kind){
       return;
     }
     await checking;
+    if(kind.accountAtVerification==="redirected"){
+      assert.equal(verifiedReads,0);
+      assert.equal(q("baidu-verify-account-unverified"),null);
+      assert.ok(q("baidu-scheduled-refresh-status"));
+      assert.equal(q("baidu-verify-file-result"),null);
+      assert.equal(button("start"),null);
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    if(kind.accountAtVerification){
+      assert.equal(verifiedReads,0);
+      assert.match(q("baidu-verify-account-unverified")?.textContent??"",/用原账号重新授权/);
+      assert.equal(q("baidu-verify-file-result"),null);
+      assert.equal(q("baidu-scheduled-refresh-status"),null,"account guidance is distinct from a superseded receipt");
+      assert.equal(q("baidu-verify-file-run"),null,"the spent comparison cannot be submitted again");
+      await run.listeners.click();
+      for(const refresh of intervals)await refresh();
+      assert.ok(q("baidu-verify-account-unverified"),"ordinary polling does not re-open the refused verifier");
+      assert.equal(button("start"),null);
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(kind.changedAtAdmission){
       assert.equal(verifiedReads,0);
       assert.equal(q("baidu-verify-file-result"),null);
@@ -651,6 +677,9 @@ test("a new local source with the same unresolved filename retires the previous 
 test("a replacement terminal receipt with identical local label and filename retires the old verifier",()=>scenario({verify:"not-visible",changeRevision:true}));
 
 test("a 412 for a superseded receipt makes no verdict or retry and requires explicit fresh verification",()=>scenario({verify:"not-visible",changedAtAdmission:"2".repeat(48)}));
+
+test("Baidu terminal comparison asks for the original account and retires its refused verifier",()=>scenario({verify:"equal",accountAtVerification:true}));
+test("Baidu terminal comparison keeps generic guidance when the account refusal was redirected",()=>scenario({verify:"equal",accountAtVerification:"redirected"}));
 
 test("Baidu first Save 503 shows the visible paused pair without claiming durable success",()=>scenario("first-save-durability-unknown"));
 test("Baidu first Save with an unrelated 200 receipt does not borrow visible paused state as success",()=>scenario("first-save-unrelated-receipt"));
