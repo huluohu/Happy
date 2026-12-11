@@ -2,6 +2,7 @@
 """Read only: attest the intended source/restore container and volume, not application data."""
 import argparse
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -54,6 +55,33 @@ def verify_mount(record, volume):
         raise ValueError
 
 
+def docker_path(value):
+    if (not isinstance(value, str) or not value.startswith("/") or value.startswith("//")
+            or value == "/" or posixpath.normpath(value) != value
+            or any(c in value for c in ("\0", "\r", "\n"))):
+        raise ValueError
+    return value
+
+
+def verify_split_mount_metadata(record, volume, storage_path):
+    mounts = record["mounts"]
+    if not isinstance(mounts, list) or not all(isinstance(m, dict) for m in mounts):
+        raise ValueError
+    matches = [m for m in mounts if m.get("Destination") == "/var/lib/happy-storage"]
+    if len(matches) != 1:
+        raise ValueError
+    files = matches[0]
+    if (files.get("Type") != "bind" or files.get("Source") != storage_path
+            or files.get("RW") is not True or files.get("Propagation") != "rprivate" or files.get("Name")):
+        raise ValueError
+    other = [m for m in mounts if m is not files]
+    verify_mount({**record, "mounts":other}, volume)
+    app = next(m for m in other if m.get("Destination") == "/var/lib/happy")
+    if app.get("Driver") != "local":
+        raise ValueError
+    return docker_path(app.get("Source")), docker_path(storage_path)
+
+
 def await_healthy(probe, *, limit=45):
     """Poll the exact caller-validated container without relying on Compose wait flags."""
     if not 0 < limit <= 45:
@@ -89,10 +117,25 @@ def verify(args):
     if (args.source_container == args.restore_container or args.source_volume == args.restore_volume
             or not 1 <= args.port <= 65535):
         raise ValueError
+    source_storage = getattr(args, "source_storage_dir", None)
+    restore_storage = getattr(args, "restore_storage_dir", None)
+    split = source_storage is not None or restore_storage is not None
+    if split:
+        source_storage, restore_storage = docker_path(source_storage), docker_path(restore_storage)
+        if posixpath.commonpath((source_storage, restore_storage)) in (source_storage, restore_storage):
+            raise ValueError
     original = inspect(args.source_container)
     restored = inspect(args.restore_container)
-    verify_mount(original, args.source_volume)
-    verify_mount(restored, args.restore_volume)
+    if split:
+        origins = (*verify_split_mount_metadata(original, args.source_volume, source_storage),
+                   *verify_split_mount_metadata(restored, args.restore_volume, restore_storage))
+        for index, left in enumerate(origins):
+            for right in origins[index+1:]:
+                if posixpath.commonpath((left, right)) in (left, right):
+                    raise ValueError
+    else:
+        verify_mount(original, args.source_volume)
+        verify_mount(restored, args.restore_volume)
     if (original["project"] == args.project or restored["project"] != args.project
             or restored["image"] != args.image):
         raise ValueError
@@ -105,6 +148,9 @@ def verify(args):
     elif (restored["status"] != "running" or restored["health"] != "healthy"
           or published_ports(restored) != desired):
         raise ValueError
+    if split and (original != inspect(args.source_container) or restored != inspect(args.restore_container)):
+        raise ValueError
+    return split
 
 
 def main():
@@ -113,13 +159,17 @@ def main():
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--phase", choices=("created", "healthy"), required=True)
+    parser.add_argument("--source-storage-dir", help="expected original Docker bind source; sets split mode with the restore path")
+    parser.add_argument("--restore-storage-dir",
+                        help="expected restore bind source; checks Docker metadata, not physical backing or file contents")
     args = parser.parse_args()
     try:
-        verify(args)
+        split = verify(args)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         print("restore_mount_refused", file=sys.stderr)
         return 1
-    print(f"restore_mount_verified phase={args.phase}")
+    result = "restore_split_mount_metadata_verified" if split else "restore_mount_verified"
+    print(f"{result} phase={args.phase}")
     return 0
 
 

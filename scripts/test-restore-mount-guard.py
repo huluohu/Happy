@@ -39,7 +39,7 @@ class HealthPoll(unittest.TestCase):
 
 
 class MountGuard(unittest.TestCase):
-    def invoke(self, flaw='', phase='created'):
+    def invoke(self, flaw='', phase='created', split=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cli = root / 'docker'
@@ -51,8 +51,15 @@ assert args[:3]==['container','inspect','--format'] and len(args)==5
 assert '.Config.Env' not in args[3]
 # Docker 28 may omit the Health key entirely for a created container.
 assert '{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}}' in args[3]
-data=json.loads((Path(os.environ['FIXTURE'])/'engine.json').read_text())
-print(json.dumps(data[args[4]]))
+root=Path(os.environ['FIXTURE'])
+data=json.loads((root/'engine.json').read_text())
+record=data[args[4]]
+if os.environ['FIXTURE_FLAW']=='media_changed_during_check' and args[4]==os.environ['RESTORE_ID']:
+    read=root/'read-marker'
+    if read.exists():
+        record['mounts'][1]['Source']='/owned/changed-while-checking'
+    read.touch()
+print(json.dumps(record))
 ''')
             cli.chmod(0o700)
             def mount(name):
@@ -63,6 +70,42 @@ print(json.dumps(data[args[4]]))
                            mounts=[mount(FRESH)], status='created' if phase=='created' else 'running',
                            health=None if phase=='created' else 'healthy',
                            bindings=PORTS, actual={**PORTS, '16666/tcp': None} if phase=='healthy' else {})
+            if split:
+                source['mounts'][0].update(Driver='local',Source='/owned/old-app')
+                restore['mounts'][0].update(Driver='local',Source='/owned/fresh-app')
+                for record, source_dir in ((source,'/owned/old-files'),(restore,'/owned/fresh-files')):
+                    record['mounts'].append(dict(Type='bind',Source=source_dir,Destination='/var/lib/happy-storage',
+                                                 RW=True,Propagation='rprivate'))
+            if flaw == 'null-mount-list':
+                restore['mounts'] = None
+            if flaw == 'nonobject-mount':
+                restore['mounts'].append(42)
+            if flaw == 'numeric-write-intent':
+                restore['mounts'][1]['RW'] = 1
+            if flaw == 'volume-as-media':
+                restore['mounts'][1]['Type'] = 'volume'
+            if flaw == 'missing-app-source':
+                restore['mounts'][0].pop('Source')
+            if flaw == 'nonnormalized-engine-source':
+                restore['mounts'][0]['Source'] = '/owned//fresh-app'
+            if flaw == 'media-name-present':
+                restore['mounts'][1]['Name'] = 'unexpected_named_volume'
+            if flaw == 'missing-media':
+                restore['mounts'].pop()
+            if flaw == 'readonly-media':
+                restore['mounts'][1]['RW']=False
+            if flaw == 'same-media':
+                restore['mounts'][1]['Source']='/owned/old-files'
+            if flaw == 'media-under-original':
+                source['mounts'][1]['Source']='/owned/fresh-files/old'
+            if flaw == 'bad-propagation':
+                restore['mounts'][1]['Propagation']='rshared'
+            if flaw == 'shared-app-path':
+                restore['mounts'][0]['Source']='/owned/old-app'
+            if flaw == 'nonlocal-app':
+                restore['mounts'][0]['Driver']='other'
+            if flaw == 'extra-mounted-files':
+                restore['mounts'].append(dict(Type='bind',Source='/elsewhere',Destination='/var/lib/happy-storage'))
             if flaw == 'original-volume':
                 restore['mounts'] = [mount(ORIGINAL)]
             if flaw == 'missing-health':
@@ -88,8 +131,13 @@ print(json.dumps(data[args[4]]))
                     '--restore-container', NEW, '--restore-volume', FRESH,
                     '--image', IMAGE, '--project', 'check', '--port', '26666',
                     '--phase', phase]
+            if split:
+                args += ['--source-storage-dir', '/owned/fresh-files/old' if flaw == 'media-under-original' else '/owned/old-files']
+                if flaw != 'half-opt-in':
+                    args += ['--restore-storage-dir', '/owned/fresh-files']
             return subprocess.run(['python3', str(GUARD), *args], text=True, capture_output=True,
-                                  timeout=10, env={**os.environ, 'PATH': f"{root}:{os.environ['PATH']}", 'FIXTURE': tmp})
+                                  timeout=10, env={**os.environ, 'PATH': f"{root}:{os.environ['PATH']}", 'FIXTURE': tmp,
+                                                   'RESTORE_ID': NEW, 'FIXTURE_FLAW': flaw})
 
     def test_accepts_distinct_mounts_before_and_after_start(self):
         for phase in ('created', 'healthy'):
@@ -105,6 +153,22 @@ print(json.dumps(data[args[4]]))
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stderr.strip(), 'restore_mount_refused')
                 self.assertEqual(result.stdout, '')
+
+    def test_split_mounts_require_explicit_fresh_writable_files_before_and_after_start(self):
+        for phase in ('created','healthy'):
+            with self.subTest(phase=phase):
+                result=self.invoke(phase=phase,split=True)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertEqual(result.stdout.strip(),f'restore_split_mount_metadata_verified phase={phase}')
+        for unsafe in ('missing-media','readonly-media','same-media','media-under-original','bad-propagation',
+                       'shared-app-path','extra-mounted-files','half-opt-in','original-volume','new-image',
+                       'nonlocal-app','media_changed_during_check','null-mount-list','nonobject-mount',
+                       'numeric-write-intent','volume-as-media','missing-app-source',
+                       'nonnormalized-engine-source','media-name-present','extra-bound-port'):
+            with self.subTest(unsafe=unsafe):
+                result=self.invoke(unsafe,phase='healthy',split=True)
+                self.assertEqual(result.returncode,1,result.stderr)
+                self.assertEqual(result.stdout,'')
 
     def test_running_container_requires_health_and_actual_bound_port(self):
         for flaw in ('unhealthy', 'missing-health', 'missing-publication', 'extra-bound-port'):
