@@ -246,6 +246,10 @@ func copyVerified(fs fsAccess, source, target string, size int64, want string, m
 	return nil
 }
 func (c *ownedCustody) Backup(id string, want TreeInventory) (BackupReceipt, error) {
+	return c.copyBackup(id, want, false)
+}
+
+func (c *ownedCustody) copyBackup(id string, want TreeInventory, appOnly bool) (_ BackupReceipt, err error) {
 	var zero BackupReceipt
 	if !validID(id) {
 		return zero, errors.New("invalid_backup_id")
@@ -306,9 +310,15 @@ func (c *ownedCustody) Backup(id string, want TreeInventory) (BackupReceipt, err
 	}
 	baseBytes := before.Bytes + extra + counter.n
 	result := BackupReceipt{ID: id, InventorySHA256: before.SHA256, Bytes: baseBytes, EntryCount: totalEntries, MetadataSHA256: digest(append(append(append(append([]byte{}, receiptRaw...), unit...), manifestRaw...), ownership...))}
+	encodeReceipt := func() ([]byte, error) {
+		if appOnly {
+			return json.Marshal(appBackupEnvelope{Scope: appBackupReceiptScope, Content: result})
+		}
+		return json.Marshal(result)
+	}
 	var resultRaw []byte
 	for i := 0; i < 4; i++ {
-		resultRaw, e = json.Marshal(result)
+		resultRaw, e = encodeReceipt()
 		if e != nil {
 			return zero, e
 		}
@@ -318,7 +328,7 @@ func (c *ownedCustody) Backup(id string, want TreeInventory) (BackupReceipt, err
 		}
 		result.Bytes = size
 	}
-	resultRaw, e = json.Marshal(result)
+	resultRaw, e = encodeReceipt()
 	if e != nil || result.Bytes != baseBytes+int64(len(resultRaw)) {
 		return zero, errors.New("backup_receipt_size")
 	}
@@ -333,6 +343,8 @@ func (c *ownedCustody) Backup(id string, want TreeInventory) (BackupReceipt, err
 	if e = c.fs.Mkdir(dir, 0700, Owner{}); e != nil {
 		return zero, e
 	}
+	// From here an incomplete backup directory can remain on disk.
+	defer func() { err = changesApplied(err) }()
 	if e = c.fs.SyncDir(path.Dir(dir)); e != nil {
 		return zero, e
 	}

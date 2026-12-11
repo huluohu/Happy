@@ -9,12 +9,24 @@ import (
 
 // Recheck the cold backup without restoring or changing any product object.
 func (c *ownedCustody) VerifyBackup(w BackupReceipt, inv TreeInventory) error {
+	return c.verifyBackup(w, inv, nil)
+}
+
+func (c *ownedCustody) verifyBackup(w BackupReceipt, inv TreeInventory, app *InstallationReceipt) error {
 	if e := c.cold(); e != nil {
 		return e
 	}
 	var got BackupReceipt
-	if e := readRecord(c, path.Join("backups", w.ID, "verified.json"), &got); e != nil {
-		return e
+	if app == nil {
+		if e := readRecord(c, path.Join("backups", w.ID, "verified.json"), &got); e != nil {
+			return e
+		}
+	} else {
+		envelope, _, e := c.readAppBackupEnvelope(w.ID)
+		if e != nil {
+			return e
+		}
+		got = envelope.Content
 	}
 	if got != w || w.InventorySHA256 != inv.SHA256 {
 		return errors.New("backup_receipt_mismatch")
@@ -78,17 +90,29 @@ func (c *ownedCustody) VerifyBackup(w BackupReceipt, inv TreeInventory) error {
 	}
 	var installed InstallationReceipt
 	var own OwnershipRecord
-	var tx Transaction
 	if e := decodeClosed(raw["receipt.json"], transactionLimit, &installed); e != nil {
 		return e
 	}
 	if e := decodeClosed(raw["ownership.json"], ownershipLimit, &own); e != nil {
 		return e
 	}
-	if e := readRecord(c, "transaction.json", &tx); e != nil {
-		return e
+	var release ReleaseIdentity
+	var unitSHA256 string
+	if app == nil {
+		var tx Transaction
+		if e := readRecord(c, "transaction.json", &tx); e != nil {
+			return e
+		}
+		release, unitSHA256 = tx.OldRelease, tx.OldUnitSHA256
+	} else {
+		// The standalone copy has no upgrade transaction. Bind to the
+		// established receipt observed by the caller while holding custody.
+		if installed != *app {
+			return errors.New("backup_provenance_mismatch")
+		}
+		release, unitSHA256 = app.Release, app.UnitSHA256
 	}
-	if installed.InstallID != c.ownership.InstallID || installed.Owner != c.owner || installed.Release != tx.OldRelease || own.InstallID != installed.InstallID || own.Owner != c.owner || digest(raw["happy.service"]) != tx.OldUnitSHA256 || digest(raw["manifest.json"]) != tx.OldRelease.ManifestSHA256 {
+	if installed.InstallID != c.ownership.InstallID || installed.Owner != c.owner || installed.Release != release || own.InstallID != installed.InstallID || own.Owner != c.owner || digest(raw["happy.service"]) != unitSHA256 || digest(raw["manifest.json"]) != release.ManifestSHA256 {
 		return errors.New("backup_provenance_mismatch")
 	}
 	m, e := parseManifest(raw["manifest.json"])

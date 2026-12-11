@@ -61,7 +61,7 @@ func parseCommand(args []string) (command, error) {
 		f.StringVar(&c.ReleaseID, "release-id", "", "")
 		f.Uint64Var(&c.ReleaseSequence, "release-sequence", 0, "")
 		f.StringVar(&c.Out, "out", "", "")
-	case "stop", "uninstall", "diagnose", "service-check":
+	case "stop", "uninstall", "diagnose", "service-check", "backup-app":
 	default:
 		return c, bad
 	}
@@ -179,6 +179,13 @@ func run(args []string, out io.Writer) int {
 	if e != nil {
 		fmt.Fprintln(out, `{"status":"refused","code":"native_root_controller_required"}`)
 		return 3
+	}
+	if c.Name == "backup-app" {
+		result, err := native.BackupApp(ctx, h)
+		if e := json.NewEncoder(out).Encode(result); e != nil {
+			return 5
+		}
+		return commandExitCode(native.Outcome{}, err)
 	}
 	var result native.Outcome
 	var verified *native.VerifiedBundle

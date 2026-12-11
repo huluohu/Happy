@@ -35,7 +35,15 @@ Mac evidence covers only pure parsing/state-machine tests, FakeHost and owned te
 
 Existing product initialization remains a separate controlling-TTY/private-input procedure described in the product local-identity and password-policy documentation. The adapter does not manufacture initialization authority or a production password policy.
 
-CLI exit codes are 0 success, 2 usage, 3 refusal/unsupported host, 4 known partial changes, and 5 uncertain effects or durability. Unavailable operations use refusal code 3; uncertainty is propagated by a typed error, never inferred from error text. Outcomes contain no product state, credentials, environment, backup hashes or raw manager stderr.
+CLI exit codes are 0 success, 2 usage, 3 refusal/unsupported host, 4 known partial changes, and 5 uncertain effects or durability. Unavailable operations use refusal code 3; uncertainty is propagated by a typed error, never inferred from error text. Outcomes contain no product state, credentials, environment or raw manager stderr. The dedicated `backup-app` result includes the verified receipt checksum on success.
+
+## Cold application backup
+
+As the authorized root operator, run `happy-native backup-app` only when the established service is already **stopped and disabled**, the existing application state lock is available, and Happy can establish that no external folder-media store is enrolled. A running or enabled service, enrolled external media, or an unverified enrollment state is refused. This command never stops, disables, starts or enables the service.
+
+On success, `status: verified` and `scope: application-only` describe a root-private copy of the managed application data and selected release metadata/artifacts. `receiptSHA256` hashes the exact `/var/lib/happy-native/backups/<backupID>/verified.json` bytes. The `application-only-v1` receipt describes the contents and is not an archive checksum or an independent/off-host copy. No external user-files disk is backed up; this is not a dual-disk backup.
+
+A refusal is not a backup. A partial or unknown result may leave private files behind; do not treat them as a verified backup or blindly retry an unknown operation. There is no implicit restore or restart. The separate upgrade action `restore-old-selection` re-selects eligible old code; it does not restore data from this or any other backup.
 
 ## Operator command reference
 
