@@ -58,6 +58,7 @@ const cpu = (v?: number) =>
       }).format(v / 10_000);
 
 const status = ref<DockerStatus | null>(null),
+  statusFresh = ref(false),
   observed = ref<DockerSnapshot | null>(null),
   resources = ref<DockerResourceSample | null>(null),
   resourceError = ref(false),
@@ -131,6 +132,7 @@ function observationAllowed() {
     live(snapshot()) &&
     !props.externallyBlocked &&
     !invalidRecovery.value &&
+    statusFresh.value &&
     status.value?.available === true
   );
 }
@@ -160,6 +162,7 @@ function invalidate() {
   controller = null;
   busy.value = false;
   status.value = null;
+  statusFresh.value = false;
   checkedDurable.value = "";
   observed.value = null;
   resources.value = null;
@@ -255,13 +258,24 @@ async function refresh() {
     const v = await props.request("status", {}, a.c, a.signal, () => check(a));
     if (!current(a)) return;
     status.value = decodeDockerStatus(v);
+    statusFresh.value = true;
     observed.value = null;
     resources.value = null;
     resourceError.value = false;
     review.value = null;
     selected.value = status.value.descriptor?.targets[0]?.Name ?? "";
   } catch {
-    if (current(a)) error.value = true;
+    if (current(a)) {
+      // Keep the last known durable receipt visible, but never reuse a
+      // stale observation or approval after the operator's status read failed.
+      statusFresh.value = false;
+      observed.value = null;
+      resources.value = null;
+      resourceError.value = false;
+      review.value = null;
+      reviewContext.value = null;
+      error.value = true;
+    }
   } finally {
     finish(a);
   }

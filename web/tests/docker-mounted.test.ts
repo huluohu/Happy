@@ -28,10 +28,12 @@ function setup(options: any = {}) {
     hook: any,
   ) => {
     calls.push({ action, body, c });
-    if (action === "status")
+    if (action === "status") {
+      if (options.statusFail) throw Error("status unavailable");
       return options.off
         ? golden.defaultOff
         : (options.statusReply ?? golden.configured);
+    }
     if (action === "inspect") return options.inspectReply ?? golden.snapshot;
     if (action === "stats") return options.statsReply?.(body, signal);
     if (action === "preview") {
@@ -880,4 +882,55 @@ test("a durable history check rejects another receipt or changed owner without p
   assert.equal(x.calls.length, previous);
   assert.equal(x.events.length, 0);
   assert.equal(x.settled.length, 0);
+});
+
+test("Docker failed explicit refresh withdraws stale observation and approval without probing or writing", async () => {
+  const options: any = {};
+  const x = setup(options);
+  try {
+    await prepare(x);
+    assert.ok(x.host.id("docker-observation"));
+    assert.ok(x.host.id("docker-review"));
+    const refresh = () =>
+      x.host.nodes().find((n: any) => n.type === "button" && n.text === "Refresh status");
+    const button = refresh();
+    assert.ok(button);
+    options.statusFail = true;
+    await button.props.onClick();
+    await flush();
+    assert.ok(x.host.id("docker-error"));
+    assert.equal(x.host.nodes().some((n: any) => n.props.id === "docker-observation"), false);
+    assert.equal(x.host.nodes().some((n: any) => n.props.id === "docker-review"), false);
+    assert.equal(x.host.id("docker-inspect").props.disabled, true);
+    await x.host.id("docker-inspect").props.onClick(); // even a stale host callback does not send
+    assert.deepEqual(x.calls.map((c) => c.action), ["status", "inspect", "preview", "status"]);
+    options.statusFail = false;
+    await refresh().props.onClick();
+    await flush();
+    assert.equal(x.host.id("docker-inspect").props.disabled, false);
+    assert.deepEqual(x.calls.map((c) => c.action), ["status", "inspect", "preview", "status", "status"]);
+  } finally {
+    x.view.app.unmount();
+  }
+});
+
+test("Docker failed status read preserves the exact durable unknown without authorizing new work", async () => {
+  const options: any = { statusReply: golden.blocked };
+  const x = setup(options);
+  try {
+    await flush();
+    const known = golden.blocked.receipts.find((r: any) => r.job.status === "unknown");
+    const id = "docker-durable-unknown-" + known.job.id;
+    assert.ok(x.host.id(id));
+    options.statusFail = true;
+    const button = x.host.nodes().find((n: any) => n.type === "button" && n.text === "Refresh status");
+    await button.props.onClick();
+    await flush();
+    assert.ok(x.host.id(id));
+    assert.equal(x.host.id("docker-preview").props.disabled, true);
+    assert.deepEqual(x.calls.map((c) => c.action), ["status", "status"]);
+    assert.equal(x.settled.length, 0);
+  } finally {
+    x.view.app.unmount();
+  }
 });
