@@ -7,8 +7,16 @@ import (
 	"os"
 )
 
-func acmeVaultLock(root *os.Root, create bool) (*os.File, error) {
-	mode := os.O_RDWR | unix.O_NONBLOCK | unix.O_NOFOLLOW
+func acmeVaultLock(root *os.Root, create, readOnly bool) (*os.File, error) {
+	mode := unix.O_NONBLOCK | unix.O_NOFOLLOW
+	if readOnly {
+		if create {
+			return nil, fail("acme_vault_read_only")
+		}
+		mode |= os.O_RDONLY
+	} else {
+		mode |= os.O_RDWR
+	}
 	if create {
 		mode |= os.O_CREATE
 	}

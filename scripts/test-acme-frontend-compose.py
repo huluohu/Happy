@@ -24,6 +24,7 @@ class ACMEOperator(unittest.TestCase):
         self.assertTrue(p["read_only"])
         self.assertNotIn("ports",p)
         self.assertEqual([x["source"] for x in p["volumes"]],["/srv/acme"])
+        self.assertFalse(p["volumes"][0].get("read_only", False))
 
     def test_checked_network_none(self):
         data={"Id":"b"*64,"State":{"Running":True},"HostConfig":{"NetworkMode":"none","Privileged":False},
@@ -66,6 +67,7 @@ class ACMEOperator(unittest.TestCase):
             self.assertEqual(payload["entrypoint"], ["/usr/local/bin/happy"])
             self.assertEqual(payload["user"], "10001:10001")
             self.assertTrue(payload["read_only"])
+            self.assertTrue(payload["volumes"][0].get("read_only", False))
             self.assertNotIn("ports", payload)
             return ""
         with patch.object(acme, "verify_custody") as custody, \

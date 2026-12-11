@@ -132,6 +132,16 @@ func openACMEVault(path, master string, b ACMEVaultBinding, create bool) (*ACMEV
 	return openACMEVaultExpected(path, master, b, create, nil)
 }
 func openACMEVaultExpected(path, master string, b ACMEVaultBinding, create bool, expected *acmeNativeCustody) (*ACMEVault, error) {
+	return openACMEVaultWithLock(path, master, b, create, expected, false)
+}
+
+// Outcome inspection needs the same exclusive custody lock, but never writes
+// to its file. Linux can take that lock using a read-only descriptor.
+func openACMEVaultForOutcome(path, master string, b ACMEVaultBinding) (*ACMEVault, error) {
+	return openACMEVaultWithLock(path, master, b, false, nil, true)
+}
+
+func openACMEVaultWithLock(path, master string, b ACMEVaultBinding, create bool, expected *acmeNativeCustody, readOnlyLock bool) (*ACMEVault, error) {
 	if runtime.GOOS != "linux" || !filepath.IsAbs(path) || filepath.Clean(path) != path || !filepath.IsAbs(master) || filepath.Clean(master) != master || b.Owner == "" || len(b.Owner) > 128 || b.Epoch == 0 {
 		return nil, fail("acme_vault_invalid")
 	}
@@ -186,7 +196,7 @@ func openACMEVaultExpected(path, master string, b ACMEVaultBinding, create bool,
 			return nil, fail("acme_native_changed")
 		}
 	}
-	lock, e := acmeVaultLock(root, create)
+	lock, e := acmeVaultLock(root, create, readOnlyLock)
 	if e != nil {
 		d.Close()
 		root.Close()

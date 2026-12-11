@@ -124,7 +124,7 @@ def payload(a, ns):
         "network_mode": network_mode, "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"],
         "tmpfs": ["/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"],
         "labels": {"io.happy.acme.custody": custody_id(a.root)},
-        "volumes": [{"type":"bind", "source":root, "target":root, "bind":{"create_host_path":False}}],
+        "volumes": [{"type":"bind", "source":root, "target":root, "read_only":a.action == "outcome", "bind":{"create_host_path":False}}],
     }}}
 
 

@@ -56,7 +56,7 @@ func InspectNativeACMERenewalOutcome(ctx context.Context, path string) (NativeAC
 		a := NativeAutoACMERenewal{policy: p, secondID: second, authority: nativeACMERecoveryApproval{
 			path: path, binding: sha256.Sum256(raw), intent: i, expires: p.ExpiresAt,
 		}}
-		prior, next, close, e := openNativeResumedRenewalStores(ctx, p)
+		prior, next, close, e := openNativeResumedRenewalOutcomeStores(ctx, p)
 		if e != nil {
 			return denied()
 		}
@@ -100,7 +100,7 @@ func InspectNativeACMERenewalOutcome(ctx context.Context, path string) (NativeAC
 	if auth.Check(ctx, p.Intent) != nil {
 		return denied()
 	}
-	prior, next, close, err := openNativeResumedRenewalStores(ctx, p)
+	prior, next, close, err := openNativeResumedRenewalOutcomeStores(ctx, p)
 	if err != nil {
 		return denied()
 	}

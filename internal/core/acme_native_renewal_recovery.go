@@ -318,7 +318,15 @@ func withNativeResumedRenewalProof(ctx context.Context, path string, manifestSHA
 // Opens only already-enrolled stores. The second store is read-only even if
 // the owning process held writer admission before shutting down.
 func openNativeResumedRenewalStores(ctx context.Context, p NativeResumedACMERenewalRecovery) (*ACMEIssueLedger, *ACMEVaultRecoveryStore, func(), error) {
-	old, err := OpenACMEVault(p.Predecessor.Vault, p.Predecessor.Master, p.Binding)
+	return openNativeResumedRenewalStoresWith(ctx, p, OpenACMEVault)
+}
+
+func openNativeResumedRenewalOutcomeStores(ctx context.Context, p NativeResumedACMERenewalRecovery) (*ACMEIssueLedger, *ACMEVaultRecoveryStore, func(), error) {
+	return openNativeResumedRenewalStoresWith(ctx, p, openACMEVaultForOutcome)
+}
+
+func openNativeResumedRenewalStoresWith(ctx context.Context, p NativeResumedACMERenewalRecovery, open func(string, string, ACMEVaultBinding) (*ACMEVault, error)) (*ACMEIssueLedger, *ACMEVaultRecoveryStore, func(), error) {
+	old, err := open(p.Predecessor.Vault, p.Predecessor.Master, p.Binding)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -332,7 +340,7 @@ func openNativeResumedRenewalStores(ctx context.Context, p NativeResumedACMERene
 		old.Close()
 		return nil, nil, nil, err
 	}
-	next, err := OpenACMEVault(p.Renewal.Vault, p.Renewal.Master, p.Binding)
+	next, err := open(p.Renewal.Vault, p.Renewal.Master, p.Binding)
 	if err != nil {
 		old.Close()
 		return nil, nil, nil, err
