@@ -637,3 +637,67 @@ test("STUN stop continuations stay within the session that requested them", asyn
     });
   }
 });
+
+test("an owner-queued saved STUN preview does not follow a replaced session or rule", async (t) => {
+  for (const change of ["session", "rule", "in-place edit", "hold", "unchanged"] as const) {
+    await t.test(change, async (t) => {
+      const wait = Promise.withResolvers<void>();
+      const paths: string[] = [];
+      const host = harness(
+        async (path) => {
+          paths.push(path);
+          throw Error("fixture response withheld");
+        },
+        async (action, current) => {
+          await wait.promise;
+          if (current && !current())
+            throw Error("authentication_superseded");
+          return action();
+        },
+        { components: ["./ConfigurationReview.vue"] },
+      );
+      const mounted = host.mount("StunView.vue", {
+        locale: "en",
+        active: true,
+        blocked: false,
+        recovery: null,
+        state: {
+          version: 2,
+          identityVersion: 1,
+          canWrite: true,
+          writeBlocked: false,
+          sessionStamp: "a".repeat(64),
+          ownerStamp: "b".repeat(64),
+          services: [structuredClone(config)],
+          jobs: [],
+        },
+      });
+      t.after(() => mounted.app.unmount());
+      const pending = click(host.id("stun-probe-" + config.name));
+      await flush();
+      assert.deepEqual(paths, []);
+      if (change === "session") {
+        mounted.props.state = {
+          ...mounted.props.state,
+          sessionStamp: "c".repeat(64),
+        };
+      } else if (change === "rule") {
+        mounted.props.state = {
+          ...mounted.props.state,
+          services: [{ ...config, enabled: false }],
+        };
+      } else if (change === "in-place edit") {
+        mounted.props.state.services[0].stun.timeoutMs = 2000;
+      } else if (change === "hold") {
+        mounted.props.blocked = true;
+      }
+      await flush();
+      wait.resolve();
+      await pending;
+      assert.deepEqual(
+        paths,
+        change === "unchanged" ? ["stun/probe-preview"] : [],
+      );
+    });
+  }
+});

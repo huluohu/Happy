@@ -197,50 +197,56 @@ async function prepare(s?: Spec) {
       return;
     }
   }
-  const spec = s ?? stunPayload(draft),
-    version = props.state.version,
+  const spec = s
+      ? { ...s, stun: s.stun ? { ...s.stun } : undefined }
+      : stunPayload(draft),
+    { version, sessionStamp, ownerStamp } = props.state,
     identity = props.state.identityVersion ?? 0;
   launcher = s ? "stun-probe-" + s.name : "stun-preview";
   const token = gate.begin(version, identity);
+  const sameRule = (candidate: Spec) =>
+    candidate.kind === "stun" &&
+    candidate.name === spec.name &&
+    candidate.stun?.server === spec.stun?.server &&
+    candidate.stun?.timeoutMs === spec.stun?.timeoutMs &&
+    candidate.stun?.attempts === spec.stun?.attempts &&
+    candidate.stun?.transport === spec.stun?.transport &&
+    candidate.enabled === spec.enabled;
+  const current = () =>
+    alive &&
+    props.active &&
+    owner.value &&
+    !props.blocked &&
+    !props.state.writeBlocked &&
+    !pending.value &&
+    sessionStamp === props.state.sessionStamp &&
+    ownerStamp === props.state.ownerStamp &&
+    gate.accepts(token, props.state.version, props.state.identityVersion ?? 0) &&
+    (!s || (spec.enabled && configs.value.some(sameRule)));
   busy.value = true;
   error.value = "";
   notice.value = null;
   try {
-    const p = await request<Plan>(
-      s ? "stun/probe-preview" : "preview",
-      s ? { name: s.name } : spec,
+    const p = await authenticationTransaction(
+      () =>
+        api<Plan>(
+          s ? "stun/probe-preview" : "preview",
+          s ? { name: spec.name } : spec,
+        ),
+      current,
     );
-    if (
-      !alive ||
-      !props.active ||
-      !gate.accepts(
-        token,
-        props.state.version,
-        props.state.identityVersion ?? 0,
-      )
-    )
-      return;
+    if (!current()) return;
     if (
       p.version !== version ||
-      p.after.kind !== "stun" ||
-      p.after.name !== spec.name ||
-      !!s !== (p.operation === "stun.binding") ||
-      p.after.stun?.server !== spec.stun?.server ||
-      p.after.stun?.timeoutMs !== spec.stun?.timeoutMs ||
-      p.after.stun?.attempts !== spec.stun?.attempts ||
-      p.after.stun?.transport !== spec.stun?.transport ||
-      p.after.enabled !== spec.enabled
+      !sameRule(p.after) ||
+      !!s !== (p.operation === "stun.binding")
     )
       throw new Error("approval_binding");
     approval.review(p, crypto.randomUUID());
     await nextTick();
-    document.getElementById("stun-review")?.focus();
+    if (current()) document.getElementById("stun-review")?.focus();
   } catch (e) {
-    if (
-      alive &&
-      gate.accepts(token, props.state.version, props.state.identityVersion ?? 0)
-    )
-      report(e);
+    if (current()) report(e);
   } finally {
     if (alive) busy.value = false;
   }
