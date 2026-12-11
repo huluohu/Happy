@@ -451,6 +451,8 @@ async function cancel() {
   const seq = ++generation,
     restore = focusOwned(),
     epoch = focusEpoch;
+  approval.value = null;
+  key = "";
   busy.value = true;
   try {
     const v =
@@ -469,8 +471,6 @@ async function cancel() {
       (v as Record<string, unknown>).cancelled !== true
     )
       throw Error("webdav_invalid");
-    approval.value = null;
-    key = "";
     credentials.value?.reset();
     notice.value = "cancelled";
     if (restore)

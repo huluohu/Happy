@@ -597,3 +597,37 @@ test("mounted WebDAV queued disabled configuration preview cannot dispatch after
     view.app.unmount();
   }
 });
+
+test("a lost WebDAV cleanup reply cannot leave a cancelled initialization review actionable", async (t) => {
+  const x = await setup();
+  t.after(() => x.view.app.unmount());
+  await set(x.host.id("webdav-init-service"), "private-dav");
+  await set(x.host.id("webdav-init-users"), "alice");
+  await submit(x.host, "webdav-init-preview");
+  const review = x.host.id("webdav-review");
+  x.respond(async (path) => {
+    assert.equal(path, "webdav/initialize/cancel");
+    throw Error("lost cleanup reply");
+  });
+  const cancel = x.host.nodes().find(
+    (n) =>
+      review.contains(n) &&
+      n.type === "button" &&
+      label(n).trim() === messages.en.cancel,
+  );
+  assert.ok(cancel);
+  await click(cancel);
+  await flush();
+  const sent = (path: string) => x.calls.filter((c) => c.path === path);
+  assert.equal(sent("webdav/initialize/cancel").length, 1);
+  assert.equal(sent("webdav/initialize/execute").length, 0);
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "webdav-review"));
+  assert.equal(x.host.id("webdav-init-service").value, "private-dav");
+  assert.equal(x.host.id("webdav-init-users").value, "alice");
+  x.respond(undefined);
+  await submit(x.host, "webdav-init-preview");
+  assert.equal(sent("webdav/initialize/preview").length, 2);
+  assert.equal(sent("webdav/initialize/cancel").length, 1);
+  assert.equal(sent("webdav/initialize/execute").length, 0);
+  assert.ok(x.host.id("webdav-review"));
+});
