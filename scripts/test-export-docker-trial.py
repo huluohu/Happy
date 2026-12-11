@@ -79,38 +79,57 @@ else: sys.exit(14)
 STAGE_FAKE = '''#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys
 args = sys.argv[1:]
-checksum = pathlib.Path(sys.argv[0]).name == 'sha256sum'
+
+program = pathlib.Path(sys.argv[0]).name
+checksum = program == 'sha256sum'
 with open(os.environ['COMMAND_LOG'], 'a') as log:
-    log.write(json.dumps((['checksum'] if checksum else []) + args) + '\\n')
+    log.write(json.dumps(([('checksum' if checksum else program)] if program != 'docker' else []) + args) + chr(10))
 mode = os.environ.get('STAGE_MODE', '')
+if program == 'git':
+    if mode == 'real-git':
+        sys.exit(subprocess.call([os.environ['REAL_GIT']] + args))
+    if args == ['rev-parse', '--verify', 'HEAD']:
+        print('d'*40 if mode == 'wrong-checkout' else os.environ['EXPECTED_REVISION'])
+        sys.exit(0)
+    if args[:3] == ['hash-object', '--no-filters', '--']:
+        print('actual-changed' if mode == 'changed-installer' and args[3] == 'docker/install-local.py' else 'same')
+        sys.exit(0)
+    if args[:2] == ['rev-parse', '--verify'] and args[2].startswith('HEAD:'):
+        print('same')
+        sys.exit(0)
+    sys.exit(20)
+if program == 'python3':
+    if (args[0] != 'docker/install-local.py' or os.environ.get('DOCKER_HOST') != 'unix:///var/run/docker.sock'
+            or os.environ.get('HAPPY_COMPOSE_MODE') != 'happy-loopback-template'
+            or os.environ.get('COMPOSE_DISABLE_ENV_FILE') != '1'
+            or any(os.environ.get(x) for x in ('COMPOSE_PROFILES','COMPOSE_ENV_FILES','COMPOSE_PATH_SEPARATOR'))):
+        sys.exit(27)
+    if '--apply' in args:
+        if mode == 'apply-refused': sys.exit(28)
+        pathlib.Path('created-image').write_text(args[args.index('--image') + 1])
+    else:
+        if mode in ('preview-refused','existing-data'): sys.exit(29)
+    sys.exit(0)
+if args[:2] == ['context', 'inspect']:
+    print('ssh://elsewhere' if mode == 'remote-context' else
+          ('unix:///run/user/' + str(os.getuid()) + '/docker.sock') if mode == 'other-local-context' else
+          'unix:///var/run/docker.sock')
+    sys.exit(0)
 if checksum:
     sys.exit(subprocess.call([os.environ['REAL_CHECKSUM']] + args))
 if args[:2] == ['image', 'load']:
+    if os.environ.get('DOCKER_HOST') != 'unix:///var/run/docker.sock': sys.exit(31)
     sys.exit(21 if mode == 'load-failure' else 0)
 if args[:2] == ['image', 'inspect']:
+    if os.environ.get('DOCKER_HOST') != 'unix:///var/run/docker.sock': sys.exit(31)
     if mode == 'inspect-failure': sys.exit(22)
     image = 'sha256:' + 'c' * 64 if mode == 'wrong-id' else os.environ['EXPECTED_IMAGE_ID']
     if '.Architecture' in args[3]:
-        image += ' linux/arm64' if mode == 'wrong-platform' else ' linux/amd64'
+        arch = os.environ.get('IMAGE_ARCH', 'amd64')
+        if mode == 'wrong-platform': arch = 'arm64' if arch == 'amd64' else 'amd64'
+        image += ' linux/' + arch
     print(image)
     sys.exit(0)
-if args[:2] == ['image', 'tag']:
-    sys.exit(23)
-if args[:2] == ['compose', 'config']:
-    if mode == 'config-failure':
-        sys.exit(24)
-    if mode == 'override-changed':
-        print('happy-private:trial')
-    else:
-        print(os.environ['EXPECTED_IMAGE_ID'])
-    sys.exit(0)
-if args[:2] == ['compose', 'up']:
-    raw = pathlib.Path('trial-image.yml').read_text()
-    reference = next(line.split(':', 1)[1].strip().strip('"')
-                     for line in raw.splitlines() if line.strip().startswith('image:'))
-    selected = 'sha256:' + 'c' * 64 if mode == 'retag-after-check' and reference == 'happy-private:trial' else reference
-    pathlib.Path('created-image').write_text(selected)
-    sys.exit(25 if mode == 'up-failure' else 0)
 sys.exit(26)
 '''
 
@@ -172,9 +191,9 @@ class ExportContract(unittest.TestCase):
         ])
         load = (self.output / 'LOAD.md').read_text()
         for required in ('sha256sum -c SHA256SUMS', 'docker image load', IMAGE_ID, REVISION,
-                         'docker image inspect', '--no-build', 'pull_policy: never',
-                         'owner-input.json', 'password-policy.json', '0600', 'not target-device acceptance',
-                         'export COMPOSE_FILE=docker-compose.yml:trial-image.yml'):
+                         'docker image inspect', 'docker/install-local.py', '--apply',
+                         'password-policy.json', '0600', 'not target-device acceptance',
+                         'docker-compose.local-'):
             self.assertIn(required, load)
 
 
@@ -193,7 +212,7 @@ class ExportContract(unittest.TestCase):
         self.assertEqual(manifest['archive_sha256'], hashlib.sha256(platform_archive).hexdigest())
         self.assertEqual((self.output / 'happy-image.tar').read_bytes(), platform_archive)
         load = (self.output / 'LOAD.md').read_text()
-        self.assertIn('platform: linux/arm64', load)
+        self.assertIn('linux/arm64', load)
         self.assertNotIn('linux/amd64', load)
         self.assertIn(platform_id, load)
         self.assertEqual(self.commands(), [
@@ -224,34 +243,50 @@ class ExportContract(unittest.TestCase):
         self.assertEqual(self.commands(), [['image', 'inspect', 'happy-docker-check:arm64']])
         self.assertFalse(self.output.exists(), result.stderr)
 
-    def generated_stages(self):
-        result = self.run_export()
+    def generated_stages(self, **overrides):
+        result = self.run_export(**overrides)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         load = (self.output / 'LOAD.md').read_text()
         stages = re.findall(r'```sh\n(.*?)```', load, re.DOTALL)
         self.assertEqual(len(stages), 2, 'test the two actual generated executable stages')
-        override, = re.findall(r'```yaml\n(.*?)```', load, re.DOTALL)
-        (self.output / 'trial-image.yml').write_text(override)
         self.log.unlink()
-        for name in ('docker', 'sha256sum'):
+        (self.output / 'docker').mkdir(exist_ok=True)
+        for source in ('docker-compose.yml', 'docker/install-local.py', 'docker/local-image-pin.py', 'docker/verify-restore-mount.py'):
+            (self.output / source).write_text('mock-source')
+        for name in ('docker', 'sha256sum', 'git', 'python3'):
             binary = self.root / name
-            binary.write_text(STAGE_FAKE)
+            binary.write_text(STAGE_FAKE.replace('#!/usr/bin/env python3', '#!' + sys.executable))
             binary.chmod(0o700)
         return stages
 
-    def run_stage(self, block, mode=''):
+    def run_stage(self, block, mode='', loaded_socket='unix:///var/run/docker.sock'):
         # The caller shell must keep COMPOSE_FILE after the actual second block.
-        script = block + '\nstage_status=$?\nprintf %s "${COMPOSE_FILE-}" > retained-compose-file\nexit "$stage_status"\n'
+        script = block + '\nstage_status=$?\nprintf %s "${COMPOSE_FILE-}" > retained-compose-file\nprintf %s "${DOCKER_HOST-}${DOCKER_CONTEXT-}" > retained-docker-env\nexit "$stage_status"\n'
         return subprocess.run(['sh', '-c', script], cwd=self.output,
-                              env=dict(self.env, STAGE_MODE=mode,
-                                       REAL_CHECKSUM=shutil.which('sha256sum'), COMPOSE_FILE=''),
+                              env=dict(self.env, STAGE_MODE=mode, trial_loaded_socket=loaded_socket,
+                                       REAL_CHECKSUM=shutil.which('sha256sum'), REAL_GIT=shutil.which('git'), COMPOSE_FILE='',
+                                       EXPECTED_REVISION=REVISION,
+                                       DOCKER_CONTEXT='remote' if mode == 'foreign-docker-context' else '',
+                                       DOCKER_HOST='ssh://foreign' if mode == 'foreign-docker-host' else '',
+                                       HAPPY_COMPOSE_MODE='happy-storage-template', COMPOSE_PROFILES='foreign',
+                                       COMPOSE_PATH_SEPARATOR=';', COMPOSE_ENV_FILES='foreign.env'),
                               capture_output=True, timeout=10)
+
+    def test_first_stage_never_loads_through_a_remote_context(self):
+        stage = self.generated_stages()[0]
+        result = self.run_stage(stage, 'remote-context')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(cmd[:2] == ['image', 'load'] for cmd in self.commands()))
 
     def test_generated_load_stage_fails_closed_and_orders_success(self):
         stage = self.generated_stages()[0]
         checksum = ['checksum', '-c', 'SHA256SUMS']
         load = ['image', 'load', '--input', 'happy-image.tar']
         inspect = ['image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}}', IMAGE_ID]
+        socket = ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}']
+        for mode in ('foreign-docker-host', 'foreign-docker-context'):
+            self.assertNotEqual(self.run_stage(stage, mode).returncode, 0)
+            self.assertFalse(self.log.exists())
         for mode, expected in (
                 ('corrupt-archive', [checksum]),
                 ('load-failure', [checksum, load]),
@@ -264,20 +299,33 @@ class ExportContract(unittest.TestCase):
                 (self.output / 'happy-image.tar').write_bytes(
                     PAYLOAD + b'corrupt' if mode == 'corrupt-archive' else PAYLOAD)
                 result = self.run_stage(stage, mode)
-                self.assertEqual(self.commands(), expected, result.stderr.decode())
+                self.assertEqual(self.commands(), [socket] + expected, result.stderr.decode())
                 self.assertEqual(result.returncode == 0, mode == '', result.stderr.decode())
                 if mode == 'corrupt-archive':
                     self.assertIn(b'FAILED', result.stdout, 'real sha256sum must detect corruption')
 
-    def test_generated_start_stage_checks_id_before_compose_and_keeps_export(self):
+    def test_generated_fresh_start_routes_through_exact_source_and_guarded_operator(self):
         stage = self.generated_stages()[1]
         inspect = ['image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}}', IMAGE_ID]
-        config = ['compose', 'config', '--images']
-        up = ['compose', 'up', '-d', '--no-build', '--pull', 'never', '--wait']
+        head = ['git', 'rev-parse', '--verify', 'HEAD']
+        files = ('docker-compose.yml', 'docker/install-local.py', 'docker/local-image-pin.py',
+                 'docker/verify-restore-mount.py')
+        clean = [cmd for path in files for cmd in (
+            ['git', 'hash-object', '--no-filters', '--', path], ['git', 'rev-parse', '--verify', 'HEAD:' + path])]
+        socket = ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}']
+        preview = ['python3', 'docker/install-local.py', '--project', 'happy-trial', '--port', '16666',
+                   '--image', IMAGE_ID]
+        apply = preview + ['--apply']
         for mode, expected in (
-                ('inspect-failure', [inspect]), ('wrong-id', [inspect]), ('wrong-platform', [inspect]),
-                ('config-failure', [inspect, config]), ('override-changed', [inspect, config]),
-                ('up-failure', [inspect, config, up]), ('', [inspect, config, up])):
+                ('foreign-docker-host', []), ('foreign-docker-context', []), ('wrong-checkout', [head]), ('changed-installer', [head, *clean[:4]]),
+                ('remote-context', [head, *clean, socket]), ('other-local-context', [head, *clean, socket]),
+                ('inspect-failure', [head, *clean, socket, inspect]),
+                ('wrong-id', [head, *clean, socket, inspect]),
+                ('wrong-platform', [head, *clean, socket, inspect]),
+                ('existing-data', [head, *clean, socket, inspect, preview]),
+                ('preview-refused', [head, *clean, socket, inspect, preview]),
+                ('apply-refused', [head, *clean, socket, inspect, preview, apply]),
+                ('', [head, *clean, socket, inspect, preview, apply])):
             with self.subTest(mode=mode):
                 self.log.unlink(missing_ok=True)
                 result = self.run_stage(stage, mode)
@@ -285,14 +333,66 @@ class ExportContract(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, mode == '', result.stderr.decode())
                 if mode == '':
                     self.assertEqual((self.output / 'retained-compose-file').read_text(),
-                                     'docker-compose.yml:trial-image.yml')
+                                     'docker-compose.yml:docker-compose.local-happy-trial.yml')
+                    self.assertEqual((self.output / 'created-image').read_text(), IMAGE_ID)
+                    self.assertEqual((self.output / 'retained-docker-env').read_text(), '')
 
-    def test_generated_start_pins_image_after_mutable_tag_changes(self):
+    def test_generated_start_checks_real_bytes_even_with_skip_worktree(self):
         stage = self.generated_stages()[1]
-        result = self.run_stage(stage, 'retag-after-check')
+        def git(*args):
+            return subprocess.check_output([shutil.which('git'), *args], cwd=self.output).strip().decode()
+
+        git('init', '-q')
+        git('add', 'docker-compose.yml', 'docker')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+            'commit', '-qm', 'owned fixture')
+        stage = stage.replace(REVISION, git('rev-parse', 'HEAD'))
+        self.assertEqual(self.run_stage(stage, 'real-git').returncode, 0)
+        self.log.unlink()
+        (self.output / 'created-image').unlink()
+        installer = 'docker/install-local.py'
+        git('update-index', '--skip-worktree', installer)
+        (self.output / installer).write_text('changed bytes')
+        git('diff', '--quiet', 'HEAD', '--', installer)
+        self.assertNotEqual(self.run_stage(stage, 'real-git').returncode, 0)
+        self.assertFalse((self.output / 'created-image').exists())
+        self.assertFalse(any(cmd[0] == 'context' for cmd in self.commands()))
+
+    def test_generated_start_refuses_a_symlinked_installer_parent(self):
+        stage = self.generated_stages()[1]
+        foreign = self.root / 'independent-checkout'
+        foreign.mkdir()
+        (self.output / 'docker').rename(foreign / 'docker')
+        (self.output / 'docker').symlink_to(foreign / 'docker', target_is_directory=True)
+        result = self.run_stage(stage)
+        self.assertNotEqual(result.returncode, 0, result.stderr.decode())
+        self.assertFalse(any(cmd[0] in ('context', 'python3') for cmd in self.commands()))
+        self.assertFalse((self.output / 'created-image').exists())
+
+    def test_both_generated_stages_repeat_selection_in_same_shell(self):
+        load, start = self.generated_stages()
+        result = self.run_stage(load + '\n[ "$?" -eq 0 ] || exit 1\n' + start, loaded_socket='')
         self.assertEqual(result.returncode, 0, result.stderr.decode())
-        self.assertEqual((self.output / 'created-image').read_text(), IMAGE_ID,
-                         'Compose selected another image after a mutable-tag rebind')
+        matches = [cmd for cmd in self.commands() if cmd[:2] == ['context', 'inspect']]
+        self.assertEqual(len(matches), 2)
+        self.assertEqual((self.output / 'retained-docker-env').read_text(), '')
+        self.log.unlink()
+        result = self.run_stage(start, loaded_socket='')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(cmd[:2] == ['image', 'inspect'] for cmd in self.commands()))
+
+    def test_generated_arm64_start_only_applies_the_verified_arm64_image(self):
+        image, archive = saved_image("arm64")
+        self.ids.write_text(image + "\n")
+        Path(self.env['SAVE_PAYLOAD']).write_bytes(archive)
+        self.env.update(IMAGE_ARCH="arm64", EXPECTED_IMAGE_ID=image)
+        stage = self.generated_stages(arch="arm64")[1]
+        result = self.run_stage(stage)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual((self.output / 'created-image').read_text(), image)
+        for argv in self.commands()[-2:]:
+            self.assertEqual(argv[0], 'python3')
+            self.assertEqual(argv[argv.index('--image') + 1], image)
 
     def test_failures_leave_no_successful_output(self):
         for mode in ('inspect-failure', 'invalid-json', 'wrong-id', 'wrong-platform',

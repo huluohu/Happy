@@ -91,52 +91,71 @@ One-day retention; repository/Actions access controls apply, not encryption.
 
 In the extracted artifact directory, first compare manifest.json source revision,
 repository and run URL against the intended trusted CI run. SHA256SUMS checks
-integrity, not publisher authenticity. Then, on your own Docker host:
+integrity, not publisher authenticity. Then, in a dedicated shell on your own Docker host, run both blocks in
+that same shell. The selected Docker context must point to the supported
+local Linux Unix socket, not a remote Engine. Leave DOCKER_HOST and
+DOCKER_CONTEXT unset.
 
 ```sh
-# On macOS, use shasum -a 256 -c SHA256SUMS as first command, keeping &&.
+unset trial_loaded_socket &&
+[ -z "${{DOCKER_HOST-}}${{DOCKER_CONTEXT-}}" ] &&
+trial_socket="$(docker context inspect --format '{{{{.Endpoints.docker.Host}}}}')" &&
+{{ [ "$trial_socket" = "unix:///var/run/docker.sock" ] || [ "$trial_socket" = "unix:///run/user/$(id -u)/docker.sock" ]; }} &&
 sha256sum -c SHA256SUMS &&
-docker image load --input happy-image.tar &&
-loaded_image="$(docker image inspect --format '{{{{.Id}}}} {{{{.Os}}}}/{{{{.Architecture}}}}' {expected_id})" &&
-[ "$loaded_image" = "{expected_id} {platform}" ]
+DOCKER_HOST="$trial_socket" docker image load --input happy-image.tar &&
+loaded_image="$(DOCKER_HOST="$trial_socket" docker image inspect --format '{{{{.Id}}}} {{{{.Os}}}}/{{{{.Architecture}}}}' {expected_id})" &&
+[ "$loaded_image" = "{expected_id} {platform}" ] &&
+trial_loaded_socket="$trial_socket"
 ```
 
-Use the complete source checkout for the SAME revision above, including its
-Docker Compose files and docs/docker.md. Create trial-image.yml there:
-
-```yaml
-services:
-  happy:
-    build: !reset null
-    image: "{expected_id}"
-    pull_policy: never
-    platform: {platform}
-```
-
-This override uses the verified immutable image ID directly, not a local
-mutable tag. It requires Compose support for `!reset`; stop if Compose rejects
-it, rather than removing the build reset. Check the resulting image before
-starting:
+In that same shell, change to the root of the complete local source checkout
+for the SAME revision. Choose a new, unused project name before running this block. The
+installer previews and then recreates that check before creating a fresh
+default deployment. It won't adopt a project or app volume that already exists.
 
 ```sh
-trial_image="$(docker image inspect --format '{{{{.Id}}}} {{{{.Os}}}}/{{{{.Architecture}}}}' {expected_id})" &&
+trial_project=happy-trial
+[ -z "${{DOCKER_HOST-}}${{DOCKER_CONTEXT-}}" ] &&
+[ "$(git rev-parse --verify HEAD)" = "{args.revision}" ] &&
+[ -d docker ] && [ ! -L docker ] &&
+(
+  for trial_source in docker-compose.yml docker/install-local.py docker/local-image-pin.py docker/verify-restore-mount.py; do
+    [ -f "$trial_source" ] && [ ! -L "$trial_source" ] &&
+    trial_actual="$(git hash-object --no-filters -- "$trial_source")" &&
+    trial_expected="$(git rev-parse --verify "HEAD:$trial_source")" &&
+    [ "$trial_actual" = "$trial_expected" ] || exit 1
+  done
+) &&
+trial_socket="$(docker context inspect --format '{{{{.Endpoints.docker.Host}}}}')" &&
+{{ [ "$trial_socket" = "unix:///var/run/docker.sock" ] || [ "$trial_socket" = "unix:///run/user/$(id -u)/docker.sock" ]; }} &&
+[ "$trial_socket" = "${{trial_loaded_socket-}}" ] &&
+trial_image="$(DOCKER_HOST="$trial_socket" docker image inspect --format '{{{{.Id}}}} {{{{.Os}}}}/{{{{.Architecture}}}}' {expected_id})" &&
 [ "$trial_image" = "{expected_id} {platform}" ] &&
-# Keep this override active for ALL later Compose commands in docs/docker.md.
-# Re-export it when opening another shell in the same source directory.
-export COMPOSE_FILE=docker-compose.yml:trial-image.yml &&
-resolved_image="$(docker compose config --images)" &&
-[ "$resolved_image" = "{expected_id}" ] &&
-docker compose up -d --no-build --pull never --wait
+unset COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR &&
+export HAPPY_COMPOSE_MODE=happy-loopback-template HAPPY_PORT=16666 COMPOSE_DISABLE_ENV_FILE=1 &&
+DOCKER_HOST="$trial_socket" python3 docker/install-local.py --project "$trial_project" --port 16666 --image "{expected_id}" &&
+DOCKER_HOST="$trial_socket" python3 docker/install-local.py --project "$trial_project" --port 16666 --image "{expected_id}" --apply &&
+export COMPOSE_PROJECT_NAME="$trial_project" COMPOSE_FILE="docker-compose.yml:docker-compose.local-${{trial_project}}.yml"
 ```
 
-Stop on any error or ID mismatch. This default preview publishes management
-only on host 127.0.0.1; no optional business-ingress profile is enabled here.
-Keep the same Compose directory/project/volume. Do not use down -v or delete
-identity/schema markers to reset existing data. A fresh volume is still
-unregistered: follow that revision's docs/docker.md for the LOCAL bootstrap
-and explicit first-owner ceremony. Prepare your own 0600 owner-input.json and
-legitimately sourced password-policy.json locally; no test password list or
-bootstrap token is a formal enrolled account. Never send secrets to chat.
+Stop on any error. If apply was interrupted, inspect the saved installation
+receipt before retrying; do not switch project names or reuse an existing
+volume to get around a refusal. The installer writes the immutable local
+image override; keep the exported Compose settings in this dedicated shell.
+Prefix each later Docker/Compose command with `DOCKER_HOST="$trial_loaded_socket"`
+to keep it on this Engine. Do not export either Docker variable. For
+`docker/install-local.py --check-owner-status` or `--check-owner-login`, leave
+both Docker variables unset and first check that the selected local context
+still resolves to the same socket. Use the same project, port and full image ID.
+Don't use a second project or run installer apply again for the first-owner step.
+
+The fresh default deployment publishes management only on host 127.0.0.1.
+It has the app data volume, not an optional user-files bind or ingress
+profile. Keep the same directory, project and volume. Follow this checkout's
+docs/docker.md for the LOCAL controlling-terminal first-owner ceremony
+with a legitimately sourced 0600 password-policy.json. A fresh started
+container is not yet enrolled. Never send secrets to chat, delete
+identity/schema markers, or run down -v to reset existing data.
 
 Native host ({platform}), NAS, cgroups, the target volume and GUI still need
 separate verification. Historical Docker evidence does not qualify this image.
