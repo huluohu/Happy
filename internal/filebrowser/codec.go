@@ -416,7 +416,7 @@ func validRecord(record any) bool {
 		return v.Cancelled
 	case ErrorResponse:
 		switch v.Code {
-		case "unauthorized", "origin_denied", "host_denied", "files_invalid", "files_forbidden", "files_not_found", "files_method", "files_conflict", "files_name_conflict", "files_expired", "files_size", "files_media", "files_range", "files_capacity", "files_busy", "files_storage_unavailable", "files_storage_uncertain":
+		case "unauthorized", "origin_denied", "host_denied", "files_invalid", "files_forbidden", "files_not_found", "files_method", "files_conflict", "files_name_conflict", "files_expired", "files_size", "files_media", "files_range", "files_capacity", "files_busy", "files_storage_unavailable", "files_storage_read_only", "files_storage_uncertain":
 			return true
 		}
 		return false

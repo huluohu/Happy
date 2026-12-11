@@ -460,8 +460,16 @@ async function load(
       await nextTick();
       if (current(run, scope)) heading.value?.focus({ preventScroll: true });
     }
-  } catch {
-    if (current(run, scope)) status.value = "unavailable";
+  } catch (error) {
+    if (current(run, scope)) {
+      const problem = code(error);
+      status.value =
+        problem === "files_storage_read_only"
+          ? "storageReadOnly"
+          : problem === "files_storage_unavailable"
+            ? "storageUnavailable"
+            : "unavailable";
+    }
   } finally {
     if (flight === run) {
       flight = null;

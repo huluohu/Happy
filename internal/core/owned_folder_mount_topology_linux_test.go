@@ -63,3 +63,24 @@ func TestOwnedFolderWritableMountAcceptsUnicodeUserAndPhysicalSiblings(t *testin
 		t.Fatal("unescaped Unicode whitespace was mistaken for a mountinfo field separator")
 	}
 }
+
+func TestOwnedFolderMountReadOnlyRequiresUnambiguousNonAliasedTopology(t *testing.T) {
+	const base = "25 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
+	const readonly = "31 25 8:1 /original /media/files ro - ext4 /dev/sda1 rw\n"
+	for _, c := range []struct {
+		name, rows string
+		want       ownedFolderMountMode
+	}{
+		{"read-only bind", readonly, ownedFolderMountReadOnly},
+		{"read-only superblock", strings.Replace(readonly, " ro - ext4 /dev/sda1 rw", " rw - ext4 /dev/sda1 ro", 1), ownedFolderMountReadOnly},
+		{"ambiguous options", strings.Replace(readonly, " ro -", " ro,rw -", 1), ownedFolderMountUnavailable},
+		{"read-only alias", strings.Replace(readonly, " /original ", " /srv ", 1), ownedFolderMountUnavailable},
+		{"nested mount after read-only", readonly + "32 31 8:2 / /media/files/child rw - ext4 /dev/sdb1 rw\n", ownedFolderMountUnavailable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := inspectOwnedFolderMount(strings.NewReader(base+c.rows), "/srv/app", "/media/files"); got != c.want {
+				t.Fatalf("mount mode %d, want %d", got, c.want)
+			}
+		})
+	}
+}

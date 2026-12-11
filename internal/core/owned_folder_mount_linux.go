@@ -53,12 +53,20 @@ func checkMountedFolderRoot(stateDir, mediaRoot string) (os.FileInfo, error) {
 		return bad()
 	}
 	defer f.Close()
-	if !ownedFolderWritableMount(f, stateDir, mediaRoot) {
+	mode := inspectOwnedFolderMount(f, stateDir, mediaRoot)
+	if mode == ownedFolderMountUnavailable {
 		return bad()
 	}
 	named, err := os.Lstat(mediaRoot)
 	if err != nil || !privateFileDirectory(named) || !os.SameFile(actual, named) {
 		return bad()
+	}
+	if mode == ownedFolderMountReadOnly {
+		var fs unix.Statfs_t
+		if unix.Fstatfs(int(dir.Fd()), &fs) != nil || fs.Flags&unix.ST_RDONLY == 0 {
+			return bad()
+		}
+		return named, errOwnedFolderReadOnly
 	}
 	return named, nil
 }
@@ -112,30 +120,48 @@ func ownedFolderMountDevice(value string) ([2]uint64, bool) {
 	return [2]uint64{major, minor}, ok && ea == nil && eb == nil
 }
 
-func ownedFolderMountRW(value string) bool {
-	writable := false
+type ownedFolderMountMode uint8
+
+const (
+	ownedFolderMountUnavailable ownedFolderMountMode = iota
+	ownedFolderMountWritable
+	ownedFolderMountReadOnly
+)
+
+func ownedFolderMountOptions(value string) ownedFolderMountMode {
+	var rw, ro bool
 	for _, opt := range strings.Split(value, ",") {
-		if opt == "ro" {
-			return false
-		}
-		writable = writable || opt == "rw"
+		rw = rw || opt == "rw"
+		ro = ro || opt == "ro"
 	}
-	return writable
+	switch {
+	case rw && !ro:
+		return ownedFolderMountWritable
+	case ro && !rw:
+		return ownedFolderMountReadOnly
+	default:
+		return ownedFolderMountUnavailable
+	}
 }
 
 // Compare both paths in one namespace snapshot. A bind target can look
 // independent in the namespace while mapping to the same underlying subtree.
 // This is an admission check, not a lease on either mount across later I/O.
 func ownedFolderWritableMount(r io.Reader, state, path string) bool {
+	return inspectOwnedFolderMount(r, state, path) == ownedFolderMountWritable
+}
+
+func inspectOwnedFolderMount(r io.Reader, state, path string) ownedFolderMountMode {
 	if !filepath.IsAbs(state) || filepath.Clean(state) != state ||
 		!filepath.IsAbs(path) || filepath.Clean(path) != path || localPathsOverlap(state, path) {
-		return false
+		return ownedFolderMountUnavailable
 	}
 	s := bufio.NewScanner(r)
 	// Some container mountinfo lines include long overlay metadata.
 	s.Buffer(make([]byte, 4096), 256<<10)
 	var appAt, appRoot, fileRoot string
 	var appDev, fileDev [2]uint64
+	var mode ownedFolderMountMode
 	seen := make(map[string]bool)
 	for s.Scan() {
 		// mountinfo uses literal ASCII spaces as delimiters and octal
@@ -143,16 +169,16 @@ func ownedFolderWritableMount(r io.Reader, state, path string) bool {
 		// path byte sequence, not a delimiter (notably U+00A0).
 		line := strings.Split(s.Text(), " ")
 		if len(line) < 10 {
-			return false
+			return ownedFolderMountUnavailable
 		}
 		for _, field := range line {
 			if field == "" {
-				return false
+				return ownedFolderMountUnavailable
 			}
 		}
 		at, ok := ownedFolderMountPath(line[4])
 		if !ok {
-			return false
+			return ownedFolderMountUnavailable
 		}
 		appAncestor := ownedFolderMountContains(at, state)
 		fileAncestor := ownedFolderMountContains(at, path)
@@ -160,13 +186,13 @@ func ownedFolderWritableMount(r io.Reader, state, path string) bool {
 			(at != path && ownedFolderMountContains(path, at)) {
 			// A mount beneath either tree can map it back into the other.
 			// The selected roots alone cannot certify a subtree with nested mounts.
-			return false
+			return ownedFolderMountUnavailable
 		}
 		if !appAncestor && !fileAncestor {
 			continue
 		}
 		if seen[at] {
-			return false // stacked mount: pathname alone cannot identify the visible row
+			return ownedFolderMountUnavailable // stacked mount: pathname alone cannot identify the visible row
 		}
 		seen[at] = true
 		root, rootOK := ownedFolderMountPath(line[3])
@@ -176,31 +202,39 @@ func ownedFolderWritableMount(r io.Reader, state, path string) bool {
 			gap++
 		}
 		if !rootOK || !devOK || gap+3 != len(line)-1 {
-			return false
+			return ownedFolderMountUnavailable
 		}
 		if appAncestor && len(at) > len(appAt) {
 			appAt, appRoot, appDev = at, root, device
 		}
 		if at == path {
-			if !ownedFolderMountRW(line[5]) || !ownedFolderMountRW(line[gap+3]) {
-				return false
+			mountMode, fsMode := ownedFolderMountOptions(line[5]), ownedFolderMountOptions(line[gap+3])
+			if mountMode == ownedFolderMountUnavailable || fsMode == ownedFolderMountUnavailable {
+				return ownedFolderMountUnavailable
+			}
+			mode = ownedFolderMountWritable
+			if mountMode == ownedFolderMountReadOnly || fsMode == ownedFolderMountReadOnly {
+				mode = ownedFolderMountReadOnly
 			}
 			switch line[gap+1] {
 			case "tmpfs", "ramfs", "devtmpfs", "proc", "sysfs":
-				return false
+				return ownedFolderMountUnavailable
 			}
 			fileRoot, fileDev = root, device
 		}
 	}
 	if s.Err() != nil || appAt == "" || fileRoot == "" {
-		return false
+		return ownedFolderMountUnavailable
 	}
 	relative, err := filepath.Rel(appAt, state)
 	if err != nil {
-		return false
+		return ownedFolderMountUnavailable
 	}
 	appPhysical := filepath.Join(appRoot, relative)
-	return appDev != fileDev || !localPathsOverlap(appPhysical, fileRoot)
+	if appDev == fileDev && localPathsOverlap(appPhysical, fileRoot) {
+		return ownedFolderMountUnavailable
+	}
+	return mode
 }
 
 // Pin both the explicitly enrolled root and its mount identity. SameFile

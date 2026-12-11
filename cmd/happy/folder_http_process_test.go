@@ -430,14 +430,30 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 	stop()
 	if len(fixture) > 0 {
 		f := fixture[0]
-		for _, mode := range []string{"absent", "replacement", "readonly"} {
+		for _, mode := range []string{"absent", "replacement", "readonly", "replacement-readonly"} {
 			f.change(t, mode)
 			isolated, stopIsolated := start(false)
 			login(isolated)
 			var problem struct{ Code string }
 			decode(call(isolated, "GET", list+"root", nil, 503), &problem)
-			if problem.Code != "files_storage_unavailable" {
-				t.Fatalf("storage %s: %+v", mode, problem)
+			want := "files_storage_unavailable"
+			// Read-only describes only the configured location, not
+			// the identity or contents of the mounted volume.
+			if mode == "readonly" || mode == "replacement-readonly" {
+				want = "files_storage_read_only"
+			}
+			if problem.Code != want {
+				t.Fatalf("storage %s: want %s, got %s", mode, want, problem.Code)
+			}
+			deniedCreate, err := json.Marshal(fb.FolderCreateRequest{
+				Parent: "root", ParentRevision: 1, Version: 1, Generation: 1, Name: "must-not-exist",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			decode(call(isolated, "POST", create, deniedCreate, 503), &problem)
+			if problem.Code != want {
+				t.Fatalf("storage %s write refusal: want %s, got %s", mode, want, problem.Code)
 			}
 			stopIsolated()
 			if mode != "readonly" {

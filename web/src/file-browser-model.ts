@@ -15,6 +15,7 @@ const fileErrorStatuses: Record<string, number> = {
   files_capacity: 429,
   files_busy: 429,
   files_storage_unavailable: 503,
+  files_storage_read_only: 503,
   files_storage_uncertain: 503,
 };
 /** Canonical closed file error status contract for JSON and binary transports. */
@@ -175,6 +176,7 @@ export const fileErrors = [
   "files_capacity",
   "files_busy",
   "files_storage_unavailable",
+  "files_storage_read_only",
   "files_storage_uncertain",
 ] as const;
 export function fileError(error: unknown): string {

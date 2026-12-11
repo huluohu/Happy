@@ -35,14 +35,14 @@ func TestMountedEnrolledFoldersHTTPRestartOwnedLinux(t *testing.T) {
 			return
 		}
 		src := original
-		if mode == "replacement" {
+		if mode == "replacement" || mode == "replacement-readonly" {
 			src = replacement
 		}
 		if e := unix.Mount(src, target, "", unix.MS_BIND, ""); e != nil {
 			t.Fatal(e)
 		}
 		bound = true
-		if mode == "readonly" {
+		if mode == "readonly" || mode == "replacement-readonly" {
 			// A bind remount must not relax inherited mount restrictions.
 			// In an unprivileged owned namespace the kernel locks them.
 			flags := uintptr(unix.MS_BIND | unix.MS_REMOUNT | unix.MS_RDONLY | unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC)

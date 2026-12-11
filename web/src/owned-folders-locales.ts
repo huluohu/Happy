@@ -19,6 +19,10 @@ const en = {
     "The folder changed or the name is taken. Refresh before trying again.",
   unknown:
     "Creation could not be confirmed. Refresh to see whether the folder exists.",
+  storageReadOnly:
+    "The configured folder location has a read-only mount. Its identity was not verified. Check that the original volume is mounted and writable, then refresh.",
+  storageUnavailable:
+    "Folder storage is unavailable. If this library uses a separate volume, reconnect the original writable volume, then refresh.",
   unavailable:
     "The folder library is unavailable. Verify it is enabled for this instance.",
 };
@@ -41,6 +45,10 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
     invalid: "请输入有效的文件夹名称。",
     conflict: "目录已变化或名称已占用。请刷新后再试。",
     unknown: "无法确认创建结果。请先刷新，查看文件夹是否存在。",
+    storageReadOnly:
+      "文件夹库的配置位置存在只读挂载，尚未核实该卷的身份。请确认挂载的是原卷且可写，再刷新。",
+    storageUnavailable:
+      "文件夹库的存储不可用。若使用独立卷，请重新挂载原可写卷后刷新。",
     unavailable: "文件夹库不可用。请确认此实例已启用文件夹库。",
   },
   "zh-Hant": {
@@ -60,6 +68,10 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
     invalid: "請輸入有效的資料夾名稱。",
     conflict: "目錄已變更或名稱已使用。請重新整理後再試。",
     unknown: "無法確認建立結果。請先重新整理，確認資料夾是否存在。",
+    storageReadOnly:
+      "資料夾庫的設定位置存在唯讀掛載，尚未核實該磁碟區的身分。請確認掛載的是原磁碟區且可寫入，再重新整理。",
+    storageUnavailable:
+      "資料夾庫的儲存空間無法使用。若使用獨立磁碟區，請重新掛載原可寫入的磁碟區，再重新整理。",
     unavailable: "資料夾庫無法使用。請確認此執行個體已啟用資料夾庫。",
   },
   "lzh-Hant": {
@@ -79,6 +91,9 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
     invalid: "請題合式之名。",
     conflict: "此目有變，或名已有主。請重覽而後再試。",
     unknown: "未能驗其成。請重覽，察新目在否。",
+    storageReadOnly:
+      "所設庫址之卷惟可讀，未驗其歸屬。查明原卷已掛且可寫，乃重覽。",
+    storageUnavailable: "目庫之藏不可用。若別置一卷，復其原可寫之卷，乃重覽。",
     unavailable: "此目庫不可用，請查其已啟否。",
   },
   fr: {
@@ -100,6 +115,10 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "Le dossier a changé ou le nom existe déjà. Actualisez avant de réessayer.",
     unknown:
       "La création n’a pas pu être confirmée. Actualisez pour vérifier si le dossier existe.",
+    storageReadOnly:
+      "Un volume est monté en lecture seule à l’emplacement configuré. Son identité n’a pas été vérifiée. Vérifiez que le volume d’origine est monté et accessible en écriture, puis actualisez.",
+    storageUnavailable:
+      "Le stockage de la bibliothèque est indisponible. Si vous utilisez un volume séparé, reconnectez le volume d’origine accessible en écriture, puis actualisez.",
     unavailable:
       "La bibliothèque est indisponible. Vérifiez qu’elle est activée sur cette instance.",
   },
@@ -122,6 +141,10 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "La dosierujo ŝanĝiĝis aŭ la nomo jam ekzistas. Refreŝigu antaŭ reprovo.",
     unknown:
       "Ne eblis konfirmi la kreadon. Refreŝigu por kontroli ĉu la dosierujo ekzistas.",
+    storageReadOnly:
+      "Volumo estas muntita nurlege ĉe la agordita dosieruja loko. Ĝia identeco ne estis kontrolita. Kontrolu, ke la originala volumo estas muntita kaj skribebla, poste refreŝigu.",
+    storageUnavailable:
+      "La dosieruja konservejo ne disponeblas. Se ĝi uzas apartan volumon, remuntu la originalan skribeblan volumon, poste refreŝigu.",
     unavailable:
       "La dosieruja kolekto ne disponeblas. Kontrolu ĉu ĝi estas ŝaltita.",
   },

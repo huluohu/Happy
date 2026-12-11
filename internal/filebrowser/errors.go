@@ -8,7 +8,7 @@ type Error struct{ Code string }
 
 func moduleCode(code string) string {
 	switch code {
-	case "files_invalid", "files_forbidden", "files_not_found", "files_method", "files_conflict", "files_name_conflict", "files_expired", "files_size", "files_media", "files_range", "files_capacity", "files_busy", "files_storage_unavailable", "files_storage_uncertain":
+	case "files_invalid", "files_forbidden", "files_not_found", "files_method", "files_conflict", "files_name_conflict", "files_expired", "files_size", "files_media", "files_range", "files_capacity", "files_busy", "files_storage_unavailable", "files_storage_read_only", "files_storage_uncertain":
 		return code
 	}
 	return "files_storage_unavailable"

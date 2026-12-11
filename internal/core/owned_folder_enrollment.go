@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -12,6 +13,8 @@ import (
 
 const ownedFolderRegistrationName = "file-folders-enrolled-v1.json"
 const ownedFolderRootName = "private-folders-v1"
+
+var errOwnedFolderReadOnly = errors.New("folders_media_mount_read_only")
 
 func (b ownedFolderRegistration) nativeMediaPin(stateDir string) (func(*os.File) error, error) {
 	if !b.validLargeMediaProfile() {
@@ -30,7 +33,7 @@ func (b ownedFolderRegistration) mediaPath(stateDir string) (string, error) {
 	parent := filepath.Join(stateDir, ownedFolderRootName)
 	if b.MediaRoot != "" {
 		media, err := checkMountedFolderRoot(stateDir, b.MediaRoot)
-		if err != nil {
+		if err != nil && !errors.Is(err, errOwnedFolderReadOnly) {
 			return "", err
 		}
 		if b.LargeMediaProfile == ownedFolderLargeMediaV1 {
@@ -38,6 +41,9 @@ func (b ownedFolderRegistration) mediaPath(stateDir string) (string, error) {
 			if err != nil || !ownedFolderSeparateDevices(app, media) {
 				return "", fail("folders_media_mount_unavailable")
 			}
+		}
+		if err != nil {
+			return "", err
 		}
 		parent = b.MediaRoot
 	}
@@ -109,6 +115,11 @@ func (g *Gateway) openEnrolledFolderMedia(parent context.Context, p Principal) (
 	a.registration = manifest
 	a.binding = b
 	mediaPath, err := b.mediaPath(directory)
+	// This is a condition of the configured location only. The mounted
+	// volume and its enrollment binding have not been authenticated.
+	if errors.Is(err, errOwnedFolderReadOnly) {
+		return nil, nil, fileError("files_storage_read_only")
+	}
 	if err != nil {
 		return bad()
 	}

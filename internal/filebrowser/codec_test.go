@@ -380,7 +380,7 @@ func TestFilePlanDigest(t *testing.T) {
 func TestClosedFileJSONEnvelopeAndArrayBounds(t *testing.T) {
 	p := fixturePlan(t)
 	t.Run("errors-closed", func(t *testing.T) {
-		for _, code := range []string{"unauthorized", "origin_denied", "host_denied", "files_invalid", "files_forbidden", "files_not_found", "files_method", "files_conflict", "files_name_conflict", "files_expired", "files_size", "files_media", "files_range", "files_capacity", "files_busy", "files_storage_unavailable", "files_storage_uncertain"} {
+		for _, code := range []string{"unauthorized", "origin_denied", "host_denied", "files_invalid", "files_forbidden", "files_not_found", "files_method", "files_conflict", "files_name_conflict", "files_expired", "files_size", "files_media", "files_range", "files_capacity", "files_busy", "files_storage_unavailable", "files_storage_read_only", "files_storage_uncertain"} {
 			if e := DecodeExact(marshal(t, ErrorResponse{Code: code}), &ErrorResponse{}); e != nil {
 				t.Fatal(code, e)
 			}

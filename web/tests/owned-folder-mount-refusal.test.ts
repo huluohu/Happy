@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ownedFoldersList, setExpectedSession } from "../src/api.ts";
+import * as fileModel from "../src/file-browser-model.ts";
+import * as folderModel from "../src/owned-folders-model.ts";
+import * as folderCopy from "../src/owned-folders-locales.ts";
+import * as mediaCopy from "../src/owned-mounted-media-locales.ts";
+import * as artifact from "../src/download-artifact.ts";
+import { click, harness } from "./auth-static-harness.ts";
+
+test("owner folder library distinguishes mount refusals and does not retry or show write controls", async (t) => {
+  const session = "1".repeat(64);
+  const host = harness(
+    async () => {
+      throw new Error("unexpected generic API call");
+    },
+    undefined,
+    {
+      imports: {
+        "./file-browser-model.ts": fileModel,
+        "./owned-folders-model.ts": folderModel,
+        "./owned-folders-locales.ts": folderCopy,
+        "./owned-mounted-media-locales.ts": mediaCopy,
+        "./download-artifact.ts": artifact,
+      },
+    },
+  );
+  let problem = "files_storage_read_only";
+  const network = t.mock.method(
+    globalThis,
+    "fetch",
+    async (path: string, init: RequestInit) => {
+      assert.equal(path, "/api/files/folders?parent=root");
+      assert.equal(init.method, "GET");
+      return new Response(JSON.stringify({ code: problem }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+  );
+  setExpectedSession(session);
+  const mustNotRun = () => {
+    throw new Error("unavailable library dispatched a file action");
+  };
+  const mount = host.mount("OwnedFoldersPane.vue", {
+    locale: "en",
+    canCreate: true,
+    scope: "fixture-scope",
+    create: mustNotRun,
+    move: mustNotRun,
+    moveFile: mustNotRun,
+    renameFolder: mustNotRun,
+    renameFile: mustNotRun,
+    upload: mustNotRun,
+    download: mustNotRun,
+    list: (id: string, _scope: string, signal: AbortSignal) =>
+      ownedFoldersList(id, session, signal),
+  });
+  t.after(() => {
+    mount.app.unmount();
+    setExpectedSession("");
+  });
+  const button = (name: string) => {
+    const candidate = host
+      .nodes()
+      .find((n) => n.type === "button" && n.text === name);
+    assert.ok(candidate, name);
+    return candidate;
+  };
+  const status = () =>
+    host.nodes().find((n) => n.props.role === "status")?.text;
+  await click(button(folderCopy.ownedFolderCopy.en.open));
+  assert.equal(status(), folderCopy.ownedFolderCopy.en.storageReadOnly);
+  assert.match(
+    status() ?? "",
+    /configured folder location.*identity was not verified/i,
+  );
+  assert.equal(network.mock.callCount(), 1);
+  problem = "files_storage_unavailable";
+  await click(button(folderCopy.ownedFolderCopy.en.refresh));
+  assert.equal(status(), folderCopy.ownedFolderCopy.en.storageUnavailable);
+  assert.equal(network.mock.callCount(), 2);
+  assert.equal(
+    host.nodes().some((n) => n.type === "form" || n.type === "input"),
+    false,
+  );
+});
