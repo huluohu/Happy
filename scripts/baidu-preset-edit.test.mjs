@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import {createHash,webcrypto} from "node:crypto";
 import test from "node:test";
 import vm from "node:vm";
 
@@ -29,6 +30,7 @@ class Element {
   }
   get isConnected() {return this.tag==="body"||!!this.parent?.isConnected;}
   append(node){ node.parent=this;this.children.push(node); }
+  remove(){if(this.parent){this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null;}}
   replaceChildren(){ for(const child of this.children)child.parent=null;this.children=[]; }
   setAttribute(){}
   addEventListener(k,fn){this.listeners[k]=fn;}
@@ -60,11 +62,14 @@ const grantA="A".repeat(43), grantB="B".repeat(43);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
   const reopening=typeof kind==="object"?kind.reopen:null;
-  const journalReceipt=typeof kind==="object"&&!reopening?kind:null;
+  const verification=typeof kind==="object"?kind.verify:null;
+  const journalReceipt=typeof kind==="object"&&!reopening&&!verification?kind:null;
   const body=new Element("body"), root=new Element("main"), feedback=new Element("p");
   body.append(root);body.append(feedback);
   const traces=[], intervals=[], unexpected=[];
-  let pairReceipt=journalReceipt?.initial, finishRead;
+  let pairReceipt=verification?exactCold:journalReceipt?.initial, finishRead;
+  let permitStart=false;
+  const originalBody = new TextEncoder().encode("owned original bytes for read-only Baidu test");
   let record=reopening?updated:original, lost, readbackBlocked=false, readOnly=false, grant=grantA, folderReads=0;
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const fetch=async(url,init)=>{
@@ -93,12 +98,23 @@ async function scenario(kind){
       return reject("unexpected provider action");
     }
     const route=url.slice(prefix.length);
-    if(method!==(route==="pair-preset/save"?"POST":"GET"))return reject("unexpected request method");
+    if(method!==((route==="pair-preset/save"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
     case "setup/status":return result({mode:"managed-sync",settingsEditable:false});
     case "status":return result({available:true,connected:!readOnly,directory:true,folder:"/approved",baiduScheduleUpload:!readOnly,baiduDirectoryGrant:grant});
     case "schedule/status":case "upload-schedule/status":return result({active:false,state:"idle"});
     case "pair-schedule/status":return result(pairReceipt??{active:false,state:readOnly?"auth-failed":"idle"});
+    case "verify-pair-receipt":{
+      assert.ok(verification);
+      assert.deepEqual(JSON.parse(init.body),{grant:grantA,name:"original.txt",size:originalBody.length,sha256:createHash("sha256").update(originalBody).digest("hex")});
+      return result({result:verification});
+    }
+    case "pair-schedule/start":{
+      assert.ok(verification==="equal"&&permitStart,"receipt alone must not start a round");
+      assert.deepEqual(JSON.parse(init.body),{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},presetId:a});
+      pairReceipt={...completedPair,state:"waiting",active:true};
+      return result(pairReceipt);
+    }
     case "pair-preset":{
       if(kind==="changed-grant-during-read"&&record.id===b)grant=grantB;
       return readbackBlocked?result({},503):result({preset:record});
@@ -117,18 +133,57 @@ async function scenario(kind){
     }
   };
   const env={
-    fetch,queueMicrotask,structuredClone,setTimeout,
+    fetch,queueMicrotask,structuredClone,setTimeout,crypto:webcrypto,
     document:{getElementById:key=>key==="workspace"?root:feedback,createElement:t=>new Element(t),hidden:false,
       documentElement:{lang:""}, querySelector:()=>null, querySelectorAll:()=>[]},
     window:{setInterval:fn=>intervals.push(fn),clearTimeout,setTimeout},
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(journalReceipt||reopening)vm.runInNewContext(localeSource,env,vmOptions);
+  if(journalReceipt||reopening||verification)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(verification){
+    const q=name=>panel.querySelector("[data-"+name+"]");
+    const postRoutes=()=>traces.filter(([,m])=>m==="POST").map(([url])=>url);
+    assert.equal(q("schedule-receipt").dataset.state,"check-remote");
+    assert.ok(q("baidu-scheduled-check"));
+    await q("baidu-scheduled-check").click();
+    const picker=q("baidu-verify-file-input");
+    picker.files=[{name:"original.txt",size:originalBody.length,arrayBuffer:async()=>originalBody.slice().buffer}];
+    picker.listeners.change();
+    await q("baidu-verify-file-run").click();
+    assert.equal(q("baidu-verify-file-result")?.dataset.baiduVerifyFileResult,verification);
+    const label=q("baidu-pair-verification-guidance")?.textContent??"";
+    for(const refresh of intervals)await refresh();
+    await tick();
+    assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"],"only one read-only verification; polling never starts or retries");
+    assert.equal(q("schedule-receipt").dataset.state,"check-remote");
+    assert.equal(q("schedule-stop").hidden,true);
+    assert.equal(button("start"),null);
+    assert.match(button("paused").textContent,/root/);
+    assert.equal(q("baidu-verify-file-result")?.dataset.baiduVerifyFileResult,verification);
+    assert.deepEqual(unexpected,[]);
+    if(verification==="not-visible"){
+      assert.ok(/仍未知/.test(label)&&/本次核对不会重传，也不会恢复同步/.test(label)&&!/上传失败|可重试/.test(label),
+        "BAIDU_COLD_VERIFY_ABSENT_GUIDANCE_MISSING");
+    }else{
+      assert.ok(/本次核对不会恢复同步/.test(label)&&/另外手动确认启动/.test(label)&&!/上次上传成功/.test(label),
+        "BAIDU_COLD_VERIFY_EQUAL_CONFIRMATION_MISSING");
+      await button("use").click(); // Separate operator review; not verifier callback.
+      assert.ok(button("start"));
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"]);
+      permitStart=true;
+      await button("start").click();
+      await tick();
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt","/api/cloud-storage/baidu/pair-schedule/start"]);
+      assert.equal(q("schedule-receipt").dataset.state,"waiting");
+    }
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(reopening){
     const shown=panel.querySelector("[data-schedule-target]");
     const currentSaved=()=>button("paused")?.textContent??"";
@@ -293,3 +348,6 @@ test("Baidu cold saved pair: missing original local folder remains paused with l
 test("Baidu cold saved pair: moved original local folder remains paused with local guidance",()=>scenario({reopen:"moved"}));
 test("Baidu cold saved pair: explicit review keeps unchanged original and does not start",()=>scenario({reopen:"available"}));
 test("Baidu cold saved pair: a delayed local read cannot offer start once a newer job is active",()=>scenario({reopen:"stale"}));
+
+test("Baidu cold exact receipt: unseen remote bytes stay explicitly unknown and paused after polling",()=>scenario({verify:"not-visible"}));
+test("Baidu cold exact receipt: equal remote bytes still require a separate manual confirm",()=>scenario({verify:"equal"}));

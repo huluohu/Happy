@@ -1241,6 +1241,10 @@
               const status=["equal","conflict","not-visible","unverified"].includes(result)?result:"unverified";
               if(!isBatch)output.dataset.baiduVerifyFileResult=status;
               add(output,"p",file.name+" · "+t(status==="equal"?"baiduVerifyFileMatch":"baiduCompare-"+status)).dataset.baiduVerifyRow=status;
+              if(expected?.pairReceipt&&(status==="not-visible"||status==="equal")){
+                add(output,"p",t(status==="equal"?"baiduPairVerificationManualStart":"baiduPairVerificationStillUnknown"))
+                  .dataset.baiduPairVerificationGuidance=status;
+              }
             }
           }).dataset.baiduVerifyFileRun="";
         };
