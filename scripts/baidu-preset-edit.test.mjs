@@ -65,6 +65,8 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
   const firstSave=kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
   const detachedFinish=kind==="cold-app-detached-finish";
+  const closedPair=kind==="manual-pair-closed-confirm";
+  let pairPreviews=0, finishPairCommit;
   const manualReselect=kind==="manual-upload-reselect";
   const manualUpload=kind==="manual-upload-uncertain"||manualReselect;
   let dropManualUpload;
@@ -120,17 +122,31 @@ async function scenario(kind){
     const route=url.slice(prefix.length);
     if(method!==((route==="pair-preset/save"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
       coldConsent&&["begin","directory/finish"].includes(route)||
-      manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route))?"POST":"GET"))return reject("unexpected request method");
+      manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
+      closedPair&&["pair/preview","pair/commit"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
     case "setup/status":return result({mode:"managed-sync",settingsEditable:false});
     case "status":{
-      const response=result({available:true,connected:!readOnly&&!!grant,directory:true,folder:"/approved",baiduScheduleUpload:!readOnly,baiduDirectoryGrant:grant,baiduUpload:manualUpload,
+      const response=result({available:true,connected:!readOnly&&!!grant,directory:true,folder:"/approved",baiduScheduleUpload:!readOnly,baiduDirectoryGrant:grant,baiduUpload:manualUpload||closedPair,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
       if(holdFinishStatus){
         holdFinishStatus=false;
         return new Promise(resolve=>{releaseFinishStatus=()=>resolve(response);});
       }
+      return response;
+    }
+    case "pair/preview":
+      assert.ok(closedPair);
+      assert.equal(JSON.parse(init.body).confirm,false);
+      return result({review:(++pairPreviews===1?"x":"y").repeat(43),steps:[{name:"local.txt",direction:"upload",state:"planned"}],kept:0});
+    case "pair/commit":{
+      assert.ok(closedPair);
+      const payload=JSON.parse(init.body);
+      assert.equal(payload.remote,"/approved");
+      assert.equal(payload.confirm,true);
+      const response=result({stopped:false,uploaded:1,imported:0,kept:0,steps:[{name:"local.txt",direction:"upload",state:"verified"}]});
+      if(payload.review==="y".repeat(43))return new Promise(resolve=>{finishPairCommit=()=>resolve(response);});
       return response;
     }
     case "upload/preview":
@@ -252,11 +268,42 @@ async function scenario(kind){
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(journalReceipt||reopening||verification||coldConsent||manualUpload)vm.runInNewContext(localeSource,env,vmOptions);
+  if(journalReceipt||reopening||verification||coldConsent||manualUpload||closedPair)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(closedPair){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const control=name=>pane.querySelector("[data-"+name+"]");
+    const posts=()=>traces.filter(([,method])=>method==="POST").map(([url])=>url);
+    await control("action=baidu-pair-open").click();
+    await control("pair-preview").click();
+    const stale=control("pair-confirm");
+    const cancel=stale.parent.children.find(n=>n.textContent===env.window.happyRegionalTranslate("cancelFill"));
+    assert.ok(cancel,"explicit cancel is visible on the exact preview");
+    await cancel.click();
+    assert.equal(stale.isConnected,false);
+    await stale.listeners.click();
+    assert.deepEqual(posts(),["/api/cloud-storage/baidu/pair/preview"],
+      "cancelled preview must never send a queued old two-way mutation");
+    await control("action=baidu-pair-open").click();
+    await control("pair-preview").click();
+    const current=control("pair-confirm");
+    const committed=current.click();
+    assert.equal(typeof finishPairCommit,"function");
+    const second=current.listeners.click();
+    assert.equal(posts().filter(path=>path.endsWith("/commit")).length,1);
+    await second;
+    finishPairCommit();
+    await committed;
+    assert.equal(pane.querySelector("[data-pair-state=complete]")?.dataset.pairState,"complete");
+    await current.listeners.click();
+    assert.deepEqual(posts(),["/api/cloud-storage/baidu/pair/preview","/api/cloud-storage/baidu/pair/preview",
+      "/api/cloud-storage/baidu/pair/commit"],"a new explicit current review is single-use");
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(manualUpload){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const action=s=>pane.querySelector("[data-action="+s+"]");
@@ -874,3 +921,5 @@ test("Baidu cold consent refuses a detached Finish while checking status",()=>sc
 test("Baidu single upload does not repeat an in-flight or detached uncertain confirmation",()=>scenario("manual-upload-uncertain"));
 
 test("Baidu reselecting a single upload retires the pending old preview",()=>scenario("manual-upload-reselect"));
+
+test("Baidu cancelling a reviewed manual pair retires its queued confirmation",()=>scenario("manual-pair-closed-confirm"));

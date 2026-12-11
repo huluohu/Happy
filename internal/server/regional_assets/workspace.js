@@ -691,19 +691,25 @@
         if (!current()) return;
         if (!/^[A-Za-z0-9_-]{43}$/.test(draft.review)) throw Error();
         draw(draft,false);
-        if(quark?draft.steps.some(step=>step.direction):draft.steps.length) button(content,t("baiduPairConfirm"),async()=>{
-          try {
-            const receipt=await(await req(provider,"pair/commit",{local,remote,review:draft.review,confirm:true})).json();
-            if (!current()) return;
-            draw(receipt,true);
-          } catch {
-            if (!current()) return;
-            content.replaceChildren();
-            add(content,"p",t("baiduPairCheck")).setAttribute("role","status");
-          }
-          button(content,t("baiduPairReopen"),()=>renderBaiduPair(id,remote,label));
-          button(content,t("cancelFill"),close);
-        }).dataset.pairConfirm="";
+        if(quark?draft.steps.some(step=>step.direction):draft.steps.length){
+          let sent=false;
+          const confirm=button(content,t("baiduPairConfirm"),async()=>{
+            if(provider==="baidu"&&(!current()||!confirm.isConnected||sent))return;
+            sent=true;
+            try {
+              const receipt=await(await req(provider,"pair/commit",{local,remote,review:draft.review,confirm:true})).json();
+              if (!current()) return;
+              draw(receipt,true);
+            } catch {
+              if (!current()) return;
+              content.replaceChildren();
+              add(content,"p",t("baiduPairCheck")).setAttribute("role","status");
+            }
+            button(content,t("baiduPairReopen"),()=>renderBaiduPair(id,remote,label));
+            button(content,t("cancelFill"),close);
+          });
+          confirm.dataset.pairConfirm="";
+        }
         button(content,t("cancelFill"),close);
       }).dataset.pairPreview="";
       button(content,t("cancelFill"),close);
