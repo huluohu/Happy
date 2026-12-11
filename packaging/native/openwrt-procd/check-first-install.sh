@@ -49,7 +49,8 @@ check_block() {
 		END{exit !(NR==1 && ok)}' || return 1
 	[ -b "$source" ] && [ ! -L "$source" ] || return 1
 	after=$(stat -c '%t:%T:%d:%i' "$source") || return 1
-	[ "$before" = "$after" ]
+	[ "$before" = "$after" ] || return 1
+	printf '%s\n' "$before"
 }
 
 account_custody() {
@@ -271,7 +272,7 @@ ur=$(mount_record /proc/self/mountinfo "$files") || refuse 'cannot prove dedicat
 app_device=${ar% *}; files_device=${ur% *}
 [ "${app_device%% *}" != "${files_device%% *}" ] && [ "${app_device#* }" != "${files_device#* }" ] ||
 	refuse 'two independent filesystem devices required'
-check_block "$app_device" "$1" && check_block "$files_device" "$2" ||
+app_block=$(check_block "$app_device" "$1") && files_block=$(check_block "$files_device" "$2") ||
 	refuse 'filesystem UUID or block-device identity does not match'
 for p in /mnt "$app" "$state" "$files"; do
 	[ -d "$p" ] && [ ! -L "$p" ] && [ "$(readlink -f "$p")" = "$p" ] || refuse 'mount/state path is unavailable or aliased'
@@ -294,6 +295,12 @@ if [ "$check_mode" = split-recovery ]; then
 		[ "$(sha256sum /etc/config/happy)" = "$restored_config" ] || refuse 'restored Happy UCI changed during inspection'
 	restored_enrollment_custody "$state" "$uid" "$gid" || refuse 'restored enrollment changed during inspection'
 fi
+# The same mount row can outlive replacement of its named /dev node.
+# Revalidate both UUIDs and compare the independently pinned node stamps
+# before matching the final mount table and issuing a read-only receipt.
+[ "$(check_block "$app_device" "$1")" = "$app_block" ] &&
+	[ "$(check_block "$files_device" "$2")" = "$files_block" ] ||
+	refuse 'filesystem UUID or block-device identity changed during inspection'
 [ "$(mount_record /proc/self/mountinfo "$app")" = "$ar" ] && [ "$(mount_record /proc/self/mountinfo "$files")" = "$ur" ] || refuse 'mount identities changed during inspection'
 if [ "$check_mode" = split-recovery ]; then
 	printf 'Happy split-recovery configuration and mounts passed for %s; UI files and service were not tested.\n' "$abi"

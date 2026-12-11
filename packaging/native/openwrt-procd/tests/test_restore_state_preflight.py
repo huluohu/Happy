@@ -10,7 +10,7 @@ MAIN = 'if [ "${1:-}" = --verify-split-recovery ]; then'
 
 
 class RestoreStatePreflightTests(unittest.TestCase):
-    def invoke(self, fault=None, recover=True, remount=None):
+    def invoke(self, fault=None, recover=True, remount=None, late_block=None):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             state = root / "mnt/happy-data/state"
@@ -84,7 +84,20 @@ mount_record() {
     if [ "$n" -lt 2 ]; then input=$QA_MOUNT_BEFORE; else input=$QA_MOUNT_AFTER; fi
     fixture_parse_mount_record "$input" "$2"
 }
-check_block() { case "$1:$2" in "9:1 /dev/testa:$QA_APP"|"9:2 /dev/testb:$QA_FILES") return 0;; *) return 1;; esac; }
+check_block() {
+    case "$1:$2" in
+      "9:1 /dev/testa:$QA_APP") role=app; stamp=101 ;;
+      "9:2 /dev/testb:$QA_FILES") role=files; stamp=102 ;;
+      *) return 1 ;;
+    esac
+    flag="$QA_BLOCK_CALLS-$role"
+    if [ -e "$flag" ]; then
+        [ "$QA_LATE_BLOCK" != "$role-missing" ] || return 1
+        if [ "$QA_LATE_BLOCK" = "$role-replaced" ]; then stamp=$((stamp + 1)); fi
+    fi
+    : >"$flag"
+    printf '9:1:8:%s\n' "$stamp"
+}
 happy_split_uci() { printf 'split %s %s\n' "$QA_APP" "$QA_FILES"; }
 uci() { [ "$*" = "-q get happy.main.enabled" ] && echo 0; }
 timeout() { return 91; }
@@ -112,7 +125,9 @@ stat() {
                                        "QA_MOUNT_AFTER": str(later_mounts),
                                        "QA_MOUNT_CALLS": str(root / "mount-calls"),
                                        "QA_PENDING_PATH": str(state / "state.json.identity-pending"),
-                                       "QA_PENDING_LATE": "yes" if fault == "pending-late" else ""},
+                                       "QA_PENDING_LATE": "yes" if fault == "pending-late" else "",
+                                       "QA_BLOCK_CALLS": str(root / "block-called"),
+                                       "QA_LATE_BLOCK": late_block or ""},
                                   input=source, text=True, capture_output=True)
 
     def test_complete_synthetic_recovery_and_first_install_remain_distinct(self):
@@ -138,6 +153,15 @@ stat() {
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("unfinished", result.stderr)
+
+    def test_unchanged_mount_table_cannot_hide_late_block_identity_changes(self):
+        for recover in (False, True):
+            for late in ("app-missing", "app-replaced", "files-missing", "files-replaced"):
+                with self.subTest(recover=recover, late=late):
+                    r = self.invoke(recover=recover, late_block=late)
+                    self.assertEqual(r.returncode, 1, r.stdout)
+                    self.assertEqual(r.stdout, "")
+                    self.assertIn("block-device identity changed", r.stderr)
 
     def test_mount_replacement_cannot_reuse_the_prior_inspection_receipt(self):
         for recover in (False, True):
