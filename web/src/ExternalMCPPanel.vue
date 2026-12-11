@@ -61,7 +61,11 @@ let reviewFence = 0;
 watch(
   () => props.blocked,
   (blocked) => {
-    if (blocked) reviewFence++;
+    if (!blocked) return;
+    reviewFence++;
+    // A displayed but unused approval belongs to the view before the hold.
+    // Retire the local plan, never the endpoint connection.
+    if (review.value && !busy.value) void cancelReview(true);
   },
   { flush: "sync" },
 );
@@ -417,12 +421,13 @@ async function execute() {
     finish(op);
   }
 }
-async function cancelReview() {
+async function cancelReview(retireImmediately = false) {
   const approved = review.value;
   if (!approved) return;
   const op = start();
   if (!op) return;
   const session = props.context.session;
+  if (retireImmediately) review.value = null;
   try {
     await cancelExternalMCP(approved.id, props.context, op.signal);
   } catch (error) {

@@ -1347,3 +1347,65 @@ test("an external review arriving across a management block is retired, not reus
     });
   }
 });
+
+test("a management hold retires the displayed, unused MCP disconnect review", async (t) => {
+  const endpoint = "https://owned.example.invalid/mcp";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const id = "f".repeat(48);
+  const seen: string[] = [];
+  let finishCancel: () => void = () => {};
+  const stopped = new Promise<void>((resolve) => {
+    finishCancel = resolve;
+  });
+  const host = harness(async () => assert.fail("no ambient network"), undefined, {
+    imports: {
+      "./mcp-external-api": {
+        readExternalMCP: async () => {
+          seen.push("status");
+          return { state: "connected", endpoint };
+        },
+        previewExternalMCP: async (action: string) => {
+          seen.push("preview:" + action);
+          return { id, action, target: endpoint, expires: "2030-01-01T00:00:00Z" };
+        },
+        cancelExternalMCP: async (plan: string, who: typeof context) => {
+          assert.deepEqual(who, context);
+          seen.push("cancel:" + plan);
+          await stopped;
+        },
+        executeExternalMCP: async () => {
+          seen.push("execute");
+          return { state: "disconnected" };
+        },
+      },
+    },
+  });
+  const mounted = host.mount("ExternalMCPPanel.vue", {
+    active: true, blocked: false, locale: "en", context, current: () => context,
+  });
+  t.after(() => mounted.app.unmount());
+  const button = (testid: string) =>
+    host.nodes().find((row) => row.props["data-testid"] === "external-mcp-" + testid);
+  await button("check")!.props.onClick();
+  await flush();
+  await button("disconnect")!.props.onClick();
+  await flush();
+  const approve = host.nodes().find((row) => row.type === "button" && row.props.class === "danger" && row.text === "Disconnect locally");
+  assert.ok(approve);
+  const staleConfirm = approve.props.onClick;
+  mounted.props.blocked = true;
+  await flush();
+  mounted.props.blocked = false;
+  await flush();
+  finishCancel();
+  await flush();
+  assert.equal(host.nodes().some((row) => row.props.id === "mcp-external-review"), false);
+  await staleConfirm();
+  assert.deepEqual(seen, ["status", "preview:disconnect", "cancel:" + id]);
+  assert.equal(button("disconnect")?.props.disabled, false, "a fresh review remains available");
+});
