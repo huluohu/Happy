@@ -54,18 +54,21 @@ const busy = ref(false),
   notice = ref<MessageKey | null>(null),
   selected = ref(""),
   tried = ref(false),
-  result = ref<Job | null>(null);
+  result = ref<Job | null>(null),
+  verifiedTerminals = ref(new Map<string, Job>());
+const verifiedTerminalLimit = 128;
 const configs = computed(() =>
   props.state.services.filter((s) => s.kind === "stun"),
 );
+const observedJobs = computed(() => props.state.jobs.map(withVerifiedTerminal));
 const jobs = computed(() =>
   stunHistoryJobs(
-    props.state.jobs,
+    observedJobs.value,
     approval.submitted ? (approval.plan?.id ?? "") : "",
   ),
 );
 const pending = computed(() =>
-  props.state.jobs.some(
+  observedJobs.value.some(
     (j) => j.operation === "stun.binding" && j.status === "running",
   ),
 );
@@ -344,10 +347,38 @@ async function cancel() {
     }
   }
 }
+function bindingKey(job: Job) {
+  return job.operation === "stun.binding" && job.service && job.planId && job.id
+    ? JSON.stringify([job.operation, job.service, job.planId, job.id])
+    : "";
+}
+function sameBinding(a: Job, b: Job) {
+  const key = bindingKey(a);
+  return !!key && key === bindingKey(b);
+}
+function rememberVerifiedTerminal(job: Job) {
+  const key = bindingKey(job);
+  if (!key) return;
+  const receipts = verifiedTerminals.value;
+  receipts.delete(key);
+  receipts.set(key, job);
+  if (receipts.size > verifiedTerminalLimit) {
+    const oldest = receipts.keys().next().value;
+    if (oldest) receipts.delete(oldest);
+  }
+}
+function withVerifiedTerminal(job: Job) {
+  // The explicit receipt can be fresher than the dashboard's cached state.
+  // Never override a terminal history row or attribute a receipt elsewhere.
+  if (job.status !== "running" && job.status !== "unknown") return job;
+  return verifiedTerminals.value.get(bindingKey(job)) ?? job;
+}
 async function check(job?: Job) {
   if (!props.active || reading.value) return;
   const id = job?.id ?? approval.jobId,
-    l = lease();
+    l = lease(),
+    session = props.state.sessionStamp,
+    ownerStamp = props.state.ownerStamp;
   const token = resultGate.begin(
     props.state.version,
     props.state.identityVersion ?? 0,
@@ -355,6 +386,8 @@ async function check(job?: Job) {
   const current = () =>
     alive &&
     props.active &&
+    session === props.state.sessionStamp &&
+    ownerStamp === props.state.ownerStamp &&
     resultGate.accepts(
       token,
       props.state.version,
@@ -369,7 +402,15 @@ async function check(job?: Job) {
       if (!current()) return;
       if (j.id !== id) throw new Error("outcome_unknown");
       const original = props.state.jobs.find((item) => item.id === id);
-      if (original) approval.verifyUnknown(original, j);
+      if (original) {
+        approval.verifyUnknown(original, j);
+        if (
+          (original.status === "running" || original.status === "unknown") &&
+          (j.status === "succeeded" || j.status === "failed") &&
+          sameBinding(original, j)
+        )
+          rememberVerifiedTerminal(j);
+      }
       accept(j);
     }
     emit("refresh");
@@ -384,7 +425,13 @@ async function check(job?: Job) {
   }
 }
 async function stop(job: Job) {
-  if (!props.active || !owner.value || busy.value || job.status !== "running")
+  if (
+    !props.active ||
+    !owner.value ||
+    busy.value ||
+    withVerifiedTerminal(job).status !== "running" ||
+    observedJobs.value.some((j) => sameBinding(job, j) && j.status !== "running")
+  )
     return;
   const identity = props.state.identityVersion;
   busy.value = true;
@@ -434,15 +481,30 @@ function schedulePoll() {
 }
 function reconcile() {
   if (!approval.submitted || !approval.plan) return;
-  const j = props.state.jobs.find((j) => j.planId === approval.plan!.id);
+  const j = observedJobs.value.find((j) => j.planId === approval.plan!.id);
   if (j) accept(j);
 }
 watch(draft, invalidate, { deep: true });
 watch(
   [
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
+    () => props.state.identityVersion,
+  ],
+  () => {
+    // Presentation/configuration updates and partial history reads cannot
+    // withdraw exact terminal evidence within the same authenticated scope.
+    verifiedTerminals.value.clear();
+  },
+  { flush: "sync" },
+);
+watch(
+  [
     () => props.active,
     () => props.state.version,
     () => props.state.identityVersion,
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
     () => props.state.writeBlocked,
     () => props.state.canWrite,
     () => props.blocked,

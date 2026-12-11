@@ -373,3 +373,146 @@ test("STUN history labels the exact service recorded on each observation", async
     assert.match(html, /<p class="technical-wrap"> history-legacy/);
   }
 });
+
+test("explicit STUN receipt immediately supersedes an older running history row", async (t) => {
+  for (const restored of [false, true]) {
+    await t.test(restored ? "same-owner restored job" : "ordinary history", async (t) => {
+      const original = { ...job, service: config.name, status: "running", stun: undefined };
+      const terminal = { ...job, service: config.name, status: "succeeded" };
+      const lookups: string[] = [];
+      let answer = { ...terminal, service: "another-owned-check" };
+      const h = harness(async (path, body) => {
+        lookups.push(path);
+        assert.equal(path, "stun/probe-result", "no diagnostic or cancellation request");
+        assert.deepEqual(JSON.parse(JSON.stringify(body)), { jobId: original.id });
+        return answer;
+      }, undefined, {
+        components: ["./ConfigurationReview.vue"],
+      });
+      let refreshes = 0;
+      const mounted = h.mount("StunView.vue", {
+        locale: "en",
+        state: { version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
+          services: [config], jobs: [original] },
+        active: true, blocked: false,
+        recovery: restored ? { plan: { id: original.planId, operation: "stun.binding",
+          version: 2, before: null, after: config, expires: "2020-01-01T00:00:00Z" },
+          key: "owned-original", jobId: original.id } : null,
+        onRefresh: () => { refreshes++; }, // deliberately do not replace stale state
+      });
+      t.after(() => mounted.app.unmount());
+      const find = (key: string, value?: string) =>
+        h.nodes().find((n) => n.props[key] !== undefined && (value === undefined || n.props[key] === value));
+      const receipt = () => restored ? h.id("stun-receipt") :
+        h.nodes().find((n) => n.type === "button" && n.text === messages.en.accessReceipt)!;
+      const includes = (text: string) => h.nodes().some((n) => n.text?.includes(text));
+      await flush();
+      assert.deepEqual(lookups, [], "startup did not launch a diagnostic");
+      const staleCancel = find("data-stun-cancel", original.id);
+      assert.ok(staleCancel);
+      assert.equal(find("data-stun-probe")?.props.disabled, true);
+      await click(receipt());
+      assert.equal(includes(terminal.stun.mapped), false, "an unrelated receipt cannot replace history");
+      assert.equal(Boolean(find("data-stun-cancel", original.id)), true);
+      answer = terminal;
+      await click(receipt());
+      assert.equal(includes(terminal.stun.mapped), true, "fresh result must not wait for a state refresh");
+      assert.equal(Boolean(find("data-stun-cancel", original.id)), false, "terminal work cannot be stopped");
+      assert.equal(find("data-stun-probe")?.props.disabled, false, "cached running row must not hold the operator");
+      await staleCancel.props.onClick();
+      assert.deepEqual(lookups, ["stun/probe-result", "stun/probe-result"]);
+      assert.ok(refreshes >= 1);
+    });
+  }
+});
+
+test("a verified cancelled STUN job cannot regain running controls on same-session UI changes", async (t) => {
+  const original = { ...job, service: config.name, status: "running", stun: undefined };
+  const terminal = { ...original, status: "failed", code: "stun_cancelled" };
+  const calls: string[] = [];
+  const h = harness(async (path) => {
+    calls.push(path);
+    assert.equal(path, "stun/probe-result", "an old cancel listener cannot send a new request");
+    return terminal;
+  }, undefined, { components: ["./ConfigurationReview.vue"] });
+  const m = h.mount("StunView.vue", {
+    locale: "en", active: true, blocked: false, recovery: null,
+    state: {
+      version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
+      sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
+      services: [config], jobs: [original],
+    },
+  });
+  t.after(() => m.app.unmount());
+  const by = (key: string) => h.nodes().find((n) => n.props[key] !== undefined);
+  const shows = (message: string) => h.nodes().some((n) => n.text?.includes(message));
+  const terminalVisible = (transition: string) => {
+    assert.equal(shows(messages.en.stunCancelled), true, transition);
+    assert.equal(shows(messages.en.stunRunning), false, transition);
+    assert.equal(Boolean(by("data-stun-cancel")), false, transition);
+  };
+  await flush();
+  const staleCancel = by("data-stun-cancel");
+  assert.ok(staleCancel);
+  const receipt = () => h.nodes().find((n) => n.type === "button" && n.text === messages.en.accessReceipt)!;
+  await click(receipt());
+  terminalVisible("original receipt");
+
+  m.props.active = false;
+  await flush();
+  m.props.active = true;
+  await flush();
+  terminalVisible("leave and return to the same tab");
+  m.props.blocked = true;
+  await flush();
+  m.props.blocked = false;
+  await flush();
+  terminalVisible("temporary permission hold");
+  m.props.state = { ...m.props.state, writeBlocked: true, canWrite: false };
+  await flush();
+  m.props.state = { ...m.props.state, writeBlocked: false, canWrite: true, version: 3 };
+  await flush();
+  terminalVisible("write capability and configuration version changed");
+  await staleCancel.props.onClick();
+  assert.deepEqual(calls, ["stun/probe-result"]);
+
+  m.props.state = { ...m.props.state, sessionStamp: "c".repeat(64) };
+  await flush();
+  assert.equal(shows(messages.en.stunCancelled), false, "the old local receipt must not follow a replacement session");
+  assert.deepEqual(calls, ["stun/probe-result"]);
+});
+
+test("a second exact STUN receipt cannot forget an earlier settled job", async (t) => {
+  const a = { ...job, service: config.name, status: "running", stun: undefined };
+  const b = { ...a, id: "job-second", planId: "plan-second", service: "owned-second" };
+  const all = [a, b];
+  const calls: string[] = [];
+  const h = harness(async (path, body) => {
+    assert.equal(path, "stun/probe-result");
+    calls.push(body.jobId);
+    const original = all.find((j) => j.id === body.jobId);
+    assert.ok(original);
+    return { ...original, status: "failed", code: "stun_cancelled" };
+  }, undefined, { components: ["./ConfigurationReview.vue"] });
+  const m = h.mount("StunView.vue", {
+    locale: "en", active: true, blocked: false, recovery: null,
+    state: {
+      version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
+      sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
+      services: [config, { ...config, name: b.service }], jobs: all,
+    },
+  });
+  t.after(() => m.app.unmount());
+  const buttons = () => h.nodes().filter((n) => n.type === "button" && n.text === messages.en.accessReceipt);
+  const stopIDs = () => h.nodes().filter((n) => n.props["data-stun-cancel"]).map((n) => n.props["data-stun-cancel"]);
+  await flush();
+  await click(buttons()[1]!); // history displays B before A
+  assert.deepEqual(stopIDs(), [b.id]);
+  m.props.state = { ...m.props.state, jobs: [b] }; // partial cache update, not an authoritative purge
+  await flush();
+  await click(buttons()[0]!);
+  m.props.state = { ...m.props.state, jobs: all };
+  await flush();
+  assert.deepEqual(stopIDs(), [], "A must not regress when B settles or A temporarily disappears");
+  assert.deepEqual(calls, [a.id, b.id]);
+});
