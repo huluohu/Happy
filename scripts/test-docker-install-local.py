@@ -119,6 +119,13 @@ class InstallLocal(unittest.TestCase):
                         mounts.append({"type":"bind", "source":"/outside", "target":"/outside"})
                     return json.dumps({"services":{"happy":{"image":IMAGE, "platform":"linux/amd64",
                         "pull_policy":"never", "user":"10001:10001", "read_only":True, "volumes":mounts,
+                        "command": ["-data", "/var/lib/happy", "-listen", f"127.0.0.1:{PORT}",
+                                    "-container-bind", f"0.0.0.0:{PORT}", "-password-policy",
+                                    "/var/lib/happy/password-policy.json"
+                                    if fault != "effective-command" else "/tmp/wrong-policy.json"],
+                        "healthcheck": {"test": ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen",
+                                                 f"127.0.0.1:{PORT}"]
+                                        if fault != "effective-healthcheck" else ["CMD", "true"]},
                         "ports":[{"host_ip":"127.0.0.1","published":str(PORT),"target":PORT,"protocol":"tcp"}]}},
                         "volumes":{"happy_data":{"name":VOLUME,"external":True}}})
                 if action == "create":
@@ -157,6 +164,18 @@ class InstallLocal(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work, contextlib.redirect_stdout(output):
             root = Path(work)
             shutil.copyfile(ROOT / "docker-compose.yml", root / "docker-compose.yml")
+            base = root / "docker-compose.yml"
+            if fault in ("effective-command", "effective-healthcheck"):
+                originals = {
+                    "effective-command": ("- /var/lib/happy/password-policy.json", "- /tmp/wrong-policy.json"),
+                    "effective-healthcheck": (
+                        '["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", "127.0.0.1:${HAPPY_PORT:-16666}"]',
+                        '["CMD", "true"]'),
+                }
+                original, changed = originals[fault]
+                source = base.read_text()
+                self.assertIn(original, source)
+                base.write_text(source.replace(original, changed, 1))
             permanent = root / f"docker-compose.local-{PROJECT}.yml"
             if resume_fault is not None:
                 with self.assertRaises(subprocess.TimeoutExpired):
@@ -242,6 +261,14 @@ class InstallLocal(unittest.TestCase):
                 events, output = self.scenario(fault=fault, apply=True)
                 self.assertNotIn("new-volume", events)
                 self.assertNotIn("create", events)
+                self.assertNotIn("install_container_ready", output)
+
+    def test_wrong_effective_command_or_healthcheck_never_mutates_engine(self):
+        for fault in ("effective-command", "effective-healthcheck"):
+            with self.subTest(fault=fault):
+                events, output = self.scenario(fault=fault, apply=True)
+                self.assertEqual(events, ["image", "config"])
+                self.assertNotIn("install_plan_verified", output)
                 self.assertNotIn("install_container_ready", output)
 
     def test_existing_override_is_not_overwritten_and_no_volume_is_created(self):

@@ -94,6 +94,16 @@ def validate_config(config, image, arch, port, volume):
             and svc.get("platform") == (f"linux/{arch}" if arch is not None else None)
             and svc.get("user") == "10001:10001"
             and svc.get("read_only") is True and not svc.get("privileged") and not svc.get("network_mode"))
+    loopback = f"127.0.0.1:{port}"
+    # A matching image and published port do not prove that Compose still
+    # launches Happy's normal command or that the healthy result is meaningful.
+    health = svc.get("healthcheck")
+    require(svc.get("entrypoint") is None
+            and svc.get("command") == ["-data", "/var/lib/happy", "-listen", loopback,
+                                       "-container-bind", f"0.0.0.0:{port}",
+                                       "-password-policy", "/var/lib/happy/password-policy.json"]
+            and isinstance(health, dict) and health.get("disable", False) is False
+            and health.get("test") == ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", loopback])
     require(set(config["volumes"]) == {"happy_data"})
     volumes = config["volumes"]["happy_data"]
     require(volumes.get("external") is True and volumes.get("name") == volume)
