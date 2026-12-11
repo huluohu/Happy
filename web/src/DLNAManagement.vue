@@ -987,13 +987,19 @@ async function browseFolder(id: string) {
   folderLoading.value = true;
   folderError.value = false;
   folderView.value = null;
+  // The selected folder's cached roster is not evidence during a fresh read
+  // of that same folder. Unrelated browsing leaves its last reading alone.
+  if (folderSelected.value === id) pickedFolder.value = null;
   try {
     const value = await authenticationTransaction(
       () => api<unknown>("dlna/folder", { id }),
       () => current(origin) && sequence === folderRead,
     );
-    if (current(origin) && sequence === folderRead)
-      folderView.value = decodeDLNAFolder(value, id);
+    if (current(origin) && sequence === folderRead) {
+      const view = decodeDLNAFolder(value, id);
+      folderView.value = view;
+      if (folderSelected.value === id) pickedFolder.value = view;
+    }
   } catch {
     if (current(origin) && sequence === folderRead) folderError.value = true;
   } finally {

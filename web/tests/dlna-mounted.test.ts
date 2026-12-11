@@ -1968,3 +1968,71 @@ test("DLNA status outage is visible beside a pending original receipt", async (t
   assert.ok(!shows(dlnaMessages.en.statusReadError));
   assert.equal(x.calls.filter((call) => call.path === "dlna/execute").length, 1);
 });
+
+test("reopening a selected DLNA folder invalidates stale media without replacing its draft", async (t) => {
+  const id = "d-" + "4".repeat(32);
+  const folder = { id, parent: "root", name: "Music", revision: 5 };
+  const newer = { ...source, revision: 2, sha256: "c".repeat(64) };
+  let directReads = 0;
+  let release: (value: unknown) => void = () => {};
+  const snapshot = (item: typeof source, revision: number) => ({
+    version: 7,
+    generation: revision + 2,
+    current: { ...folder, revision },
+    children: [],
+    items: [item],
+    excluded: 0,
+    overLimit: false,
+    mountedMedia: "mounted-media-v1",
+  });
+  const x = setup({
+    previewItems: [source, newer],
+    folder: (target: string) => {
+      if (target === "root")
+        return {
+          version: 7,
+          generation: 7,
+          current: { id: "root", parent: "", name: "root", revision: 2 },
+          children: [folder],
+          items: [],
+          excluded: 0,
+          overLimit: false,
+        };
+      assert.equal(target, id);
+      return ++directReads === 1
+        ? snapshot(source, 5)
+        : new Promise((resolve) => {
+            release = resolve;
+          });
+    },
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await set(x.host.id("dlna-name"), "media");
+  await click(x.host.id("dlna-folder-root"));
+  await flush();
+  await click(x.host.id("dlna-folder-open-" + id));
+  await flush();
+  await click(x.host.id("dlna-folder-select"));
+  assert.equal(x.host.id("dlna-prepare").props.disabled, false);
+
+  await click(x.host.id("dlna-folder-up"));
+  await flush();
+  const recheck = click(x.host.id("dlna-folder-open-" + id));
+  await flush();
+  const disabledWhileReading = x.host.id("dlna-prepare").props.disabled;
+  release(snapshot(newer, 6));
+  await recheck;
+  assert.equal(x.host.id("dlna-prepare").props.disabled, true);
+  assert.equal(disabledWhileReading, true);
+  assert.ok(x.host.id("dlna-title-" + source.id), "keep the operator's existing draft");
+  assert.equal(x.host.id("dlna-name").value, "media");
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(x.calls.filter((r) => r.path === "dlna/preview").length, 0);
+  await click(x.host.id("dlna-folder-select"));
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.deepEqual(x.review().selections.map((item: any) => item.revision), [2]);
+  assert.equal(x.calls.filter((r) => r.path === "dlna/execute").length, 0);
+});
