@@ -123,6 +123,7 @@ async function render(
   owner: boolean,
   recovery: model.StunRecovery | null = null,
   status = "succeeded",
+  jobs = [{ ...job, status }],
 ) {
   return renderToString(
     createSSRApp(view, {
@@ -133,7 +134,7 @@ async function render(
         canWrite: owner,
         writeBlocked: false,
         services: [config],
-        jobs: [{ ...job, status }],
+        jobs,
       },
       active: true,
       blocked: false,
@@ -355,4 +356,20 @@ test("STUN receipt cannot settle a different binding service with the same job a
     ["stun/probe-result", { jobId: original.id }],
     ["stun/probe-result", { jobId: original.id }],
   ]);
+});
+
+test("STUN history labels the exact service recorded on each observation", async () => {
+  const rows = [
+    { ...job, id: "history-a", service: "owned-loopback" },
+    { ...job, id: "history-b", service: "previous-owned-service" },
+    { ...job, id: "history-legacy" },
+  ];
+  for (const locale of preferences.locales) {
+    const html = (await render(locale, false, null, "succeeded", rows))
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(/ +/g, " ");
+    assert.match(html, /<code>owned-loopback<\/code> · history-a/);
+    assert.match(html, /<code>previous-owned-service<\/code> · history-b/);
+    assert.match(html, /<p class="technical-wrap"> history-legacy/);
+  }
 });

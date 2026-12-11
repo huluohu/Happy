@@ -652,6 +652,9 @@ onUnmounted(() => {
       <p v-if="!jobs.length">{{ t("empty") }}</p>
       <div v-for="job in jobs" :key="job.id" class="surface">
         <p class="technical-wrap">
+          <template v-if="job.service">
+            <code>{{ job.service }}</code> ·
+          </template>
           {{ job.id }} · {{ t(status(job)) }} · {{ date(job.at) }}
         </p>
         <p v-if="job.code" class="danger">{{ t(stunError(job.code)) }}</p>
