@@ -33,7 +33,11 @@
     if (!r.ok) {
       const failure=Object.assign(Error("refused"),{status:r.status});
       if(provider==="baidu"&&action==="pair-schedule/start"&&r.status===503&&!r.redirected){
-        try { failure.localFolderUnavailable=(await r.json())?.code==="files_storage_unavailable"; } catch { /* Keep an unrecognized reply uncertain. */ }
+        try {
+          const code=(await r.json())?.code;
+          failure.localFolderUnavailable=code==="files_storage_unavailable";
+          failure.localFolderReadOnly=code==="files_storage_read_only";
+        } catch { /* Keep an unrecognized reply uncertain. */ }
       }
       if(provider==="baidu"&&action==="verify-pair-receipt"&&r.status===412&&!r.redirected){
         try { failure.pairAccountUnverified=(await r.json())?.code==="baidu_recovery_account_unverified"; } catch { /* Keep the normal stale-receipt path. */ }
@@ -602,7 +606,7 @@
                   // Retire this exact confirmation before the read-only status refresh.
                   schedulePick++;
                   pick.replaceChildren();
-                  savedStartNotice=e?.localFolderUnavailable?"baiduPresetLocalUnverified":
+                  savedStartNotice=e?.localFolderReadOnly?"baiduPresetLocalReadOnly":e?.localFolderUnavailable?"baiduPresetLocalUnverified":
                     e?.status===409?"baiduPresetStartRefused":"baiduPresetStartOutcomeUnknown";
                   showSavedStartNotice();
                 }else denial.textContent=t("baiduPresetStartUnconfirmed");

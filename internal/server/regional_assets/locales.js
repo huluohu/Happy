@@ -352,6 +352,13 @@ translations["lzh-Hant"].push("未啟：本機原目未可勘。請察原所藏�
 translations.en.push("Not started: the original local folder could not be verified. Check that the original storage is readable and whether the folder was renamed or moved. The saved pair was not changed.");
 translations.fr.push("Non démarré : le dossier local d’origine n’a pas pu être vérifié. Vérifiez l’accès au stockage d’origine et si le dossier a été renommé ou déplacé. La paire enregistrée n’a pas changé.");
 translations.eo.push("Ne startigita: la origina loka dosierujo ne povis esti kontrolita. Kontrolu ĉu la origina konservejo legeblas kaj ĉu la dosierujo estis renomita aŭ movita. La konservita paro ne ŝanĝiĝis.");
+keys.push("baiduPresetLocalReadOnly");
+translations["zh-Hans"].push("未启动：配置的挂载位置处于只读状态。先确认挂载的是原存储且可写，再核对配对并手动启动。已保存的配对未改动。");
+translations["zh-Hant"].push("未啟動：設定的掛載位置處於唯讀狀態。先確認掛載的是原儲存裝置且可寫入，再核對配對並手動啟動。已儲存的配對未變更。");
+translations["lzh-Hant"].push("未啟：所設掛載惟可讀。先核原所藏已掛且可書，再校其配而親啟；所存配目未改。");
+translations.en.push("Not started: the configured mount location is read-only. Verify that the original storage is mounted and writable, then review the pair and start manually. The saved pair was not changed.");
+translations.fr.push("Non démarré : le point de montage configuré est en lecture seule. Vérifiez que le stockage d’origine est monté avec un accès en écriture, puis vérifiez la paire et démarrez manuellement. La paire enregistrée n’a pas changé.");
+translations.eo.push("Ne startigita: la agordita muntloko estas nurlegebla. Kontrolu, ke la origina konservejo estas muntita kaj skribebla, poste kontrolu la paron kaj startigu permane. La konservita paro ne ŝanĝiĝis.");
 keys.push("baiduPresetPaused","baiduPresetUse","baiduPresetForget","baiduPresetSave","baiduPresetSaved","baiduPresetDenied");
 translations["zh-Hans"].push(...["已保存目录配对 · 重启不运行", "使用已保存配对", "移除已保存配对", "保存这对目录（不启动）", "已保存配对，未启动同步。", "无法使用已保存配对。请核对网盘账号和原目录。"]);
 translations["zh-Hant"].push(...["已儲存資料夾配對 · 重啟不執行", "使用已儲存配對", "移除已儲存配對", "儲存這對資料夾（不啟動）", "配對已儲存，未啟動同步。", "無法使用已儲存配對。請核對帳號與原資料夾。"]);
