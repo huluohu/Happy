@@ -1,3 +1,4 @@
+import { APIError } from "./api.ts";
 import {
   cloudflareConfigDigest,
   cloudflareReviewDigest,
@@ -261,9 +262,15 @@ export class CloudflareController {
         },
       );
       if (this.valid(c, e)) this.accept(value, f);
-    } catch {
-      if (f.dispatched) f.uncertain = true;
-      else this.flow = null;
+    } catch (failure) {
+      // The exact typed refusal is emitted before the server admits a worker.
+      // Lost responses and post-admission expiry must retain the original tuple.
+      if (
+        f.dispatched &&
+        !(failure instanceof APIError && failure.code === "approval_stale")
+      )
+        f.uncertain = true;
+      else if (this.flow === f) this.flow = null;
       if (this.valid(c, e)) this.error = "request_failed";
     } finally {
       this.pending = false;

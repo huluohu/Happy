@@ -1,3 +1,5 @@
+import { setExpectedSession } from "../src/api.ts";
+import { cloudflareRequest } from "../src/cloudflare-operation-api.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "./captured-wire.ts";
@@ -106,4 +108,92 @@ test("retirement suppresses late review without publishing or allowing PATCH", a
   assert.equal(controller.review, null);
   await controller.execute();
   assert.equal(controller.flow, null);
+});
+
+test("typed stale execute needs a fresh explicit review; ambiguous execute stays fenced", async (t) => {
+  for (const response of [
+    "approval_stale",
+    "cloudflare_dns_request_expired",
+    "lost",
+    "wrong-status",
+  ]) {
+    await t.test(response, async (sub) => {
+      setExpectedSession(c.session);
+      let previews = 0,
+        executes = 0;
+      const fetchStub = sub.mock.method(
+        globalThis,
+        "fetch",
+        async (url, init) => {
+          assert.equal(init?.mode, "same-origin");
+          assert.equal(init?.redirect, "error");
+          let status = 200;
+          let value: unknown = f.review;
+          if (url === "/api/ddns/cloudflare/preview") {
+            previews++;
+          } else {
+            assert.equal(url, "/api/ddns/cloudflare/execute");
+            executes++;
+            if (response === "lost") throw Error("transport lost");
+            status =
+              response === "cloudflare_dns_request_expired"
+                ? 408
+                : response === "wrong-status"
+                  ? 503
+                  : 409;
+            value = {
+              code: response === "wrong-status" ? "approval_stale" : response,
+            };
+          }
+          return new Response(JSON.stringify(value), {
+            status,
+            headers: {
+              "Content-Type": "application/json",
+              "Cache-Control": "no-store",
+            },
+          });
+        },
+      );
+      try {
+        const controller = new CloudflareController(
+          () => c,
+          () => true,
+          cloudflareRequest,
+          () => {},
+          () => Date.parse(f.review.observedAt),
+        );
+        await controller.prepare(spec, true);
+        assert.equal(controller.review?.id, f.review.id);
+        await controller.execute();
+        assert.equal(executes, 1);
+        assert.equal(previews, 1, "must not automatically start a new review");
+        assert.equal(
+          controller.review,
+          null,
+          "must never reuse the consumed UI review",
+        );
+        if (response === "approval_stale") {
+          assert.equal(
+            controller.flow,
+            null,
+            "known pre-admission stale refusal",
+          );
+          await controller.execute();
+          assert.equal(executes, 1);
+          await controller.prepare(spec, true);
+          assert.equal(previews, 2, "only explicit fresh review may proceed");
+          assert.equal(controller.review?.id, f.review.id);
+          assert.equal(executes, 1);
+        } else {
+          assert.equal(controller.flow?.uncertain, true);
+          await controller.prepare(spec, true);
+          assert.equal(previews, 1);
+          assert.equal(executes, 1);
+        }
+      } finally {
+        fetchStub.mock.restore();
+        setExpectedSession("");
+      }
+    });
+  }
 });
