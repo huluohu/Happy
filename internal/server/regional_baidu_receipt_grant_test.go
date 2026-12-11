@@ -1,0 +1,140 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"happy.local/happy/internal/cloudstorage"
+	"happy.local/happy/internal/core"
+	"happy.local/happy/internal/identity"
+)
+
+type baiduReceiptGrantFixture struct {
+	regionalRouteFixture
+	scope    cloudstorage.BrowserStatus
+	compared int
+	atReturn func()
+}
+
+func (f *baiduReceiptGrantFixture) Status(string) cloudstorage.BrowserStatus { return f.scope }
+
+func (f *baiduReceiptGrantFixture) VerifyBaiduFiles(_ context.Context, _, grant string, files []cloudstorage.BaiduFileDigest, live func() bool, _ func(string, string) bool) ([]string, error) {
+	if !live() || grant != f.scope.BaiduGrantID || len(files) != 1 {
+		return nil, cloudstorage.ErrBaiduRecoveryGrant
+	}
+	f.compared++
+	if f.atReturn != nil {
+		f.atReturn()
+	}
+	return []string{"equal"}, nil
+}
+
+func privateBaiduReceiptServer(t *testing.T) *Server {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "state.json")
+	policy, err := identity.ParsePasswordPolicy([]byte(`{"version":1,"source":"fixture","license":"CC0","entries":["synthetic prohibited phrase"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	init, err := core.OpenLocalIdentity(path, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := init.Preview(core.LocalIdentityDraft{Operation: "initialize", Username: "fixture-owner", DisplayName: "Owned test reader"}, "synthetic enrolled server fixture")
+	if err == nil {
+		_, err = init.Execute(review.ID, true)
+	}
+	init.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := core.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(g.Close)
+	return New(g, "unused owned bootstrap", "127.0.0.1:16666", nil)
+}
+
+func TestBaiduPairReceiptRejectsGrantRetiredAfterVerification(t *testing.T) {
+	const folder = "/approved"
+	original, replacement := strings.Repeat("a", 43), strings.Repeat("b", 43)
+	rev := strings.Repeat("c", 48)
+	proof := cloudstorage.BaiduFileDigest{Name: "owned.txt", Size: 17, SHA256: strings.Repeat("2", 64)}
+	for _, mode := range []string{"unchanged", "disconnected", "replacement same directory", "changed directory"} {
+		t.Run(mode, func(t *testing.T) {
+			s := privateBaiduReceiptServer(t)
+			intent := request(s, "GET", "/api/auth/mode", "", nil).Result().Cookies()[0]
+			login := request(s, "POST", "/api/login", `{"username":"fixture-owner","password":"synthetic enrolled server fixture"}`, intent)
+			if login.Code != 200 {
+				t.Fatal("owner login refused", login.Code)
+			}
+			owner := login.Result().Cookies()[0]
+			principal := s.sessions[owner.Value].principal
+			stamp := s.sessionStamp(principal)
+			s.requireTLS = true
+			s.origin = "https://127.0.0.1:16666"
+			f := &baiduReceiptGrantFixture{scope: cloudstorage.BrowserStatus{
+				Available: true, Connected: true, Directory: true, Folder: folder, BaiduGrantID: original,
+			}}
+			s.regionalStorage = map[string]regionalStorageProvider{"baidu": f}
+			done := make(chan struct{})
+			close(done)
+			s.storageSchedule = &storageScheduleJob{provider: baiduPairSchedule, owner: principal, done: done,
+				baiduGrantFingerprint: sha256.Sum256([]byte(original)), baiduPairReceiptRevision: rev,
+				status: storageScheduleStatus{
+					State: "check-remote", Target: folder, baiduPairProof: proof,
+					PairRows: []storageSchedulePairRow{{Name: proof.Name, Direction: "upload", State: "unknown"}},
+				},
+			}
+			f.atReturn = func() {
+				switch mode {
+				case "disconnected":
+					f.scope.Connected = false
+					f.scope.BaiduGrantID = ""
+				case "replacement same directory":
+					f.scope.BaiduGrantID = replacement
+				case "changed directory":
+					f.scope.Folder = "/other"
+				}
+			}
+			wire, err := json.Marshal(map[string]any{"name": proof.Name, "sha256": proof.SHA256, "size": proof.Size, "grant": original, "receiptRevision": rev})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest("POST", s.origin+"/api/cloud-storage/baidu/verify-pair-receipt", strings.NewReader(string(wire)))
+			req.AddCookie(owner)
+			req.Header.Set("X-Happy-Session", stamp)
+			req.Header.Set("Origin", s.origin)
+			req.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			s.ServeHTTP(response, req)
+			if f.compared != 1 || f.downloads != 0 || f.disconnects != 0 {
+				t.Fatalf("expected one read-only verification, no mutation or retry: count=%d status=%d body=%s", f.compared, response.Code, response.Body.String())
+			}
+			if mode == "unchanged" {
+				if response.Code != 200 || !strings.Contains(response.Body.String(), `"result":"equal"`) {
+					t.Fatal("fresh exact receipt lost its result", response.Code, response.Body.String())
+				}
+			} else if response.Code != http.StatusPreconditionFailed ||
+				!strings.Contains(response.Body.String(), "baidu_recovery_grant_unverified") ||
+				strings.Contains(response.Body.String(), `"result"`) {
+				t.Fatal("retired owner consent leaked completed comparison", response.Code, response.Body.String())
+			}
+		})
+	}
+}

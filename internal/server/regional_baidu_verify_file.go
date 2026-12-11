@@ -137,6 +137,16 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 		refuseBinding("baidu_recovery_account_unverified")
 		return
 	}
+	// The read-only provider call released its lease lock before returning.
+	// Do not publish a comparison based on a grant that was disconnected
+	// or replaced while the handler checked the durable preset again.
+	if pairJob != nil {
+		live := c.Status(p.Session)
+		if !live.Directory || !live.Connected || live.Folder != state.Folder || live.BaiduGrantID != grant {
+			refuseBinding("baidu_recovery_grant_unverified")
+			return
+		}
+	}
 	if batch {
 		write(w, http.StatusOK, map[string][]string{"results": results})
 	} else {
