@@ -35,7 +35,7 @@
       if(provider==="baidu"&&action==="pair-schedule/start"&&r.status===503&&!r.redirected){
         try {
           const code=(await r.json())?.code;
-          failure.localFolderUnavailable=code==="files_storage_unavailable";
+          failure.localFolderUnavailable=code==="files_storage_unavailable"||code==="files_storage_uncertain";
           failure.localFolderReadOnly=code==="files_storage_read_only";
         } catch { /* Keep an unrecognized reply uncertain. */ }
       }

@@ -168,6 +168,7 @@ async function scenario(kind){
         rejectedStart=false;
         if(refusal==="storage")return result({code:"files_storage_unavailable"},503);
         if(refusal==="read-only-storage")return result({code:"files_storage_read_only"},503);
+        if(refusal==="uncertain-storage")return result({code:"files_storage_uncertain"},503);
         if(refusal==="redirected-storage")return Object.assign(result({code:"files_storage_unavailable"},503),{redirected:true});
         if(refusal==="untyped-503")return result({code:"unrecognized_problem"},503);
         return result({},409);
@@ -454,7 +455,7 @@ async function scenario(kind){
         const activity=postRoutes();
         assert.deepEqual(activity,["/api/cloud-storage/baidu/verify-pair-receipt","/api/cloud-storage/baidu/pair-schedule/start"]);
         assert.equal(button("start"),null,"unknown outcome retired this exact confirmation");
-        const noticePattern=kind?.rejectedStart==="storage"?/未启动：无法核对本地原始目录/:
+        const noticePattern=["storage","uncertain-storage"].includes(kind?.rejectedStart)?/未启动：无法核对本地原始目录/:
           kind?.rejectedStart==="read-only-storage"?/未启动：配置的挂载位置处于只读状态。先确认挂载的是原存储且可写/:
           kind?.lostStart||["untyped-503","redirected-storage"].includes(kind?.rejectedStart)?/可能已经启动/:/这次启动未获准/;
         assert.match(q("baidu-saved-start-notice")?.textContent??"",noticePattern);
@@ -746,6 +747,7 @@ test("Baidu saved review distinguishes refusal from a lost Start reply",()=>scen
 
 test("Baidu saved review reports a confirmed local storage refusal and never retries",()=>scenario({verify:"equal",rejectedStart:"storage"}));
 test("Baidu saved review reports a read-only mount refusal without restarting",()=>scenario({verify:"equal",rejectedStart:"read-only-storage"}));
+test("Baidu saved review confirms non-start when local media check is uncertain",()=>scenario({verify:"equal",rejectedStart:"uncertain-storage"}));
 test("Baidu saved review keeps an unrecognized 503 start outcome uncertain",()=>scenario({verify:"equal",rejectedStart:"untyped-503"}));
 test("Baidu saved review keeps a redirected 503 start outcome uncertain",()=>scenario({verify:"equal",rejectedStart:"redirected-storage"}));
 
