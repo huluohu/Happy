@@ -516,3 +516,124 @@ test("a second exact STUN receipt cannot forget an earlier settled job", async (
   assert.deepEqual(stopIDs(), [], "A must not regress when B settles or A temporarily disappears");
   assert.deepEqual(calls, [a.id, b.id]);
 });
+
+test("STUN stop continuations stay within the session that requested them", async (t) => {
+  for (const change of [
+    "before dispatch",
+    "during cancel",
+    "during receipt",
+    "before receipt dispatch",
+    "removed row",
+    "unchanged",
+  ] as const) {
+    await t.test(change, async (t) => {
+      const original = {
+        ...job,
+        service: config.name,
+        status: "running",
+        stun: undefined,
+      };
+      const terminal = {
+        ...original,
+        status: "failed",
+        code: "stun_cancelled",
+      };
+      const paths: string[] = [];
+      let transactions = 0;
+      let allow: () => void = () => {};
+      const parked = new Promise<void>((resolve) => {
+        allow = resolve;
+      });
+      const h = harness(
+        async (path, body) => {
+          paths.push(path);
+          assert.deepEqual(JSON.parse(JSON.stringify(body)), {
+            jobId: original.id,
+          });
+          if (path === "stun/probe-cancel") {
+            if (change === "during cancel") await parked;
+            return {};
+          }
+          assert.equal(path, "stun/probe-result");
+          if (change === "during receipt") await parked;
+          return terminal;
+        },
+        async (action, current) => {
+          const transaction = ++transactions;
+          if (
+            (change === "before dispatch" && transaction === 1) ||
+            (change === "before receipt dispatch" && transaction === 2)
+          )
+            await parked;
+          if (current && !current())
+            throw new Error("authentication_superseded");
+          return action();
+        },
+        { components: ["./ConfigurationReview.vue"] },
+      );
+      const m = h.mount("StunView.vue", {
+        locale: "en",
+        active: true,
+        blocked: false,
+        recovery: null,
+        state: {
+          version: 2,
+          identityVersion: 1,
+          canWrite: true,
+          writeBlocked: false,
+          sessionStamp: "a".repeat(64),
+          ownerStamp: "b".repeat(64),
+          services: [config],
+          jobs: [original],
+        },
+      });
+      t.after(() => m.app.unmount());
+      await flush();
+      const stop = h
+        .nodes()
+        .find((n) => n.props["data-stun-cancel"] === original.id)!;
+      assert.ok(stop);
+      if (change === "removed row") {
+        m.props.state = { ...m.props.state, jobs: [] };
+        await flush();
+      }
+      const done = click(stop);
+      if (
+        change === "before dispatch" ||
+        change === "during cancel" ||
+        change === "before receipt dispatch" ||
+        change === "during receipt"
+      ) {
+        await flush();
+        m.props.state = {
+          ...m.props.state,
+          sessionStamp: "c".repeat(64),
+          ownerStamp: "d".repeat(64),
+        };
+        await flush();
+      }
+      allow();
+      await done;
+      assert.deepEqual(
+        paths,
+        change === "unchanged" || change === "during receipt"
+          ? ["stun/probe-cancel", "stun/probe-result"]
+          : change === "during cancel" || change === "before receipt dispatch"
+            ? ["stun/probe-cancel"]
+            : [],
+      );
+      if (change !== "unchanged") {
+        assert.equal(
+          h
+            .nodes()
+            .some(
+              (n) =>
+                n.props.role === "status" &&
+                n.text?.includes(messages.en.stunCancelHelp),
+            ),
+          false,
+        );
+      }
+    });
+  }
+});

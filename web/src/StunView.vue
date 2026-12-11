@@ -398,7 +398,12 @@ async function check(job?: Job) {
   error.value = "";
   try {
     if (id) {
-      const j = await request<Job>("stun/probe-result", { jobId: id });
+      // The authentication lock may outlive the session or view that queued
+      // this receipt. Check the same scope at dispatch and at completion.
+      const j = await authenticationTransaction(
+        () => api<Job>("stun/probe-result", { jobId: id }),
+        current,
+      );
       if (!current()) return;
       if (j.id !== id) throw new Error("outcome_unknown");
       const original = props.state.jobs.find((item) => item.id === id);
@@ -425,25 +430,37 @@ async function check(job?: Job) {
   }
 }
 async function stop(job: Job) {
-  if (
-    !props.active ||
-    !owner.value ||
-    busy.value ||
-    withVerifiedTerminal(job).status !== "running" ||
-    observedJobs.value.some((j) => sameBinding(job, j) && j.status !== "running")
-  )
-    return;
-  const identity = props.state.identityVersion;
+  const runningHere = () => {
+    const matches = observedJobs.value.filter((j) => sameBinding(job, j));
+    return matches.length === 1 && matches[0]?.status === "running";
+  };
+  if (!props.active || !owner.value || busy.value || !runningHere()) return;
+
+  const { identityVersion, sessionStamp, ownerStamp } = props.state;
+  const current = () =>
+    alive &&
+    props.active &&
+    owner.value &&
+    identityVersion === props.state.identityVersion &&
+    sessionStamp === props.state.sessionStamp &&
+    ownerStamp === props.state.ownerStamp;
   busy.value = true;
   error.value = "";
   try {
-    await request("stun/probe-cancel", { jobId: job.id });
-    if (alive && identity === props.state.identityVersion) {
+    await authenticationTransaction(
+      () => api("stun/probe-cancel", { jobId: job.id }),
+      () => current() && runningHere(),
+    );
+    if (current() && runningHere()) {
       notice.value = "stunCancelHelp";
       await check(job);
     }
   } catch (e) {
-    if (alive && identity === props.state.identityVersion) report(e);
+    if (
+      current() &&
+      !(e instanceof Error && e.message === "authentication_superseded")
+    )
+      report(e);
   } finally {
     if (alive) busy.value = false;
   }
@@ -495,6 +512,7 @@ watch(
     // Presentation/configuration updates and partial history reads cannot
     // withdraw exact terminal evidence within the same authenticated scope.
     verifiedTerminals.value.clear();
+    if (notice.value === "stunCancelHelp") notice.value = null;
   },
   { flush: "sync" },
 );
