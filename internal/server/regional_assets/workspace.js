@@ -1539,16 +1539,27 @@
             const label=add(importPanel,"label",t("baiduUploadFile"));
             const picker=add(label,"input");
             picker.type="file";
+            let selection=0;
+            picker.addEventListener("change",()=>{selection++});
             button(importPanel,t("baiduUploadReview"),async()=>{
+              const selected=++selection;
+              const stillSelected=()=>current()&&picker.isConnected&&selected===selection;
+              if(!stillSelected())return;
               const file=picker.files?.[0];
               if(!file||file.size<1||file.size>16*1024*1024){report(t("baiduUploadLimit"));return}
               const data=await file.arrayBuffer();
-              const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),x=>x.toString(16).padStart(2,"0")).join("");
-              if(!current()){new Uint8Array(data).fill(0);return}
-              let prepared;
-              try{prepared=await(await req(provider,"upload/preview",{name:file.name,sha256:digest,size:file.size,grant:s.baiduDirectoryGrant})).json()}
-              catch(e){new Uint8Array(data).fill(0);throw e}
-              if(!current()){new Uint8Array(data).fill(0);return}
+              if(!stillSelected()){new Uint8Array(data).fill(0);return}
+              let prepared,digest;
+              try{
+                digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),x=>x.toString(16).padStart(2,"0")).join("");
+                if(!stillSelected()){new Uint8Array(data).fill(0);return}
+                prepared=await(await req(provider,"upload/preview",{name:file.name,sha256:digest,size:file.size,grant:s.baiduDirectoryGrant})).json();
+              }catch(e){
+                new Uint8Array(data).fill(0);
+                if(stillSelected())throw e;
+                return;
+              }
+              if(!stillSelected()){new Uint8Array(data).fill(0);return}
               importPanel.replaceChildren();
               add(importPanel,"p",file.name+" → "+s.folder);
               add(importPanel,"p","SHA-256 "+digest);

@@ -65,7 +65,8 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
   const firstSave=kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
   const detachedFinish=kind==="cold-app-detached-finish";
-  const manualUpload=kind==="manual-upload-uncertain";
+  const manualReselect=kind==="manual-upload-reselect";
+  const manualUpload=kind==="manual-upload-uncertain"||manualReselect;
   let dropManualUpload;
   const coldConsent=kind==="cold-app-consent"||detachedFinish, reviewID="c".repeat(43), consentPolls=[];
   let awaiting=false, callbackReady=false, holdFinishStatus=false, releaseFinishStatus;
@@ -134,7 +135,7 @@ async function scenario(kind){
     }
     case "upload/preview":
       assert.ok(manualUpload);
-      assert.deepEqual(JSON.parse(init.body),{name:"original.txt",size:originalBody.length,
+      if(!manualReselect)assert.deepEqual(JSON.parse(init.body),{name:"original.txt",size:originalBody.length,
         sha256:createHash("sha256").update(originalBody).digest("hex"),grant:grantA});
       return result({review:"r".repeat(43)});
     case "upload/commit":
@@ -267,6 +268,30 @@ async function scenario(kind){
     const container=pane.children.find(n=>n.children.some(x=>x.tag==="label"&&x.children.some(y=>y.tag==="input")));
     assert.ok(container);
     const input=container.children.find(x=>x.tag==="label").children[0];
+    if(manualReselect){
+      let releaseOriginal;
+      const originalBytes=originalBody.slice();
+      input.files=[{name:"original.txt",size:originalBytes.length,arrayBuffer:()=>new Promise(resolve=>{
+        releaseOriginal=()=>resolve(originalBytes.buffer);
+      })}];
+      const review=container.children.find(n=>n.tag==="button");
+      const retired=review.click();
+      assert.equal(typeof releaseOriginal,"function");
+      const newBody=new TextEncoder().encode("replacement content");
+      input.files=[{name:"replacement.txt",size:newBody.length,arrayBuffer:async()=>newBody.slice().buffer}];
+      input.listeners.change?.();
+      releaseOriginal();
+      await retired;
+      assert.deepEqual(postRoutes(),[],"superseded file must not send even its preview");
+      assert.equal(action("baidu-upload-confirm"),null);
+      assert.ok(originalBytes.every(x=>x===0),"retired bytes were cleared");
+      await review.click();
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/upload/preview"]);
+      assert.ok(action("baidu-upload-confirm"));
+      assert.ok(container.children.some(n=>n.textContent?.startsWith("replacement.txt")));
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     input.files=[{name:"original.txt",size:originalBody.length,arrayBuffer:async()=>originalBody.slice().buffer}];
     await container.children.find(n=>n.tag==="button").click();
     const confirm=action("baidu-upload-confirm");
@@ -847,3 +872,5 @@ test("Baidu cold exact receipt: an unchanged refresh keeps one in-flight origina
 test("Baidu cold consent refuses a detached Finish while checking status",()=>scenario("cold-app-detached-finish"));
 
 test("Baidu single upload does not repeat an in-flight or detached uncertain confirmation",()=>scenario("manual-upload-uncertain"));
+
+test("Baidu reselecting a single upload retires the pending old preview",()=>scenario("manual-upload-reselect"));
