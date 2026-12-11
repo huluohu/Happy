@@ -84,3 +84,31 @@ python3 docker/cold-storage-pair.py stage --pair /安全备份目录/本次备�
 暂存成功后才会返回包含 `app` 和 `media` 的新路径。按原部署的账号和权限分别导入独立的应用卷
 与新文件目录，从独立实例登录并抽查文件名和内容后，再决定是否切换。暂存不自动创建或启动
 容器，不修改现有部署，也不迁移已有单卷文件库。
+
+### 使用挂载媒体模式（V9）
+
+如果登记时使用 `mounted-media-v1`，前面的无验证器命令不适用。备份、暂存和暂存后回读
+都要加上以下两个参数。路径指向这台 Linux 宿主机上已核对来源、支持 V9 目录检查的
+原生 Happy 可执行文件（不是容器内路径）；SHA-256 要从单独信任的清单核对，不能从待恢复归档取得。
+
+参数名是 `--mounted-catalog-verifier` 和 `--mounted-catalog-verifier-sha256`。
+
+暂存成功后，在导入前回读两份目录：
+
+```sh
+python3 docker/cold-storage-pair.py verify-staged --pair /安全备份目录/本次备份 \
+--manifest-sha256 "$EXPECTED_PAIR_SHA256" \
+--app-dir "$STAGED_PAIR/app" --media-dir "$STAGED_PAIR/media" \
+--mounted-catalog-verifier "$TRUSTED_NATIVE_HAPPY" \
+--mounted-catalog-verifier-sha256 "$TRUSTED_NATIVE_HAPPY_SHA256"
+```
+
+V9 目录校验最多接受 64 个媒体项、单个 32 MiB、合计 124 MiB，仍须满足前述归档限额。
+这里核对的是成对备份中的已登记内容，不是网页上传、下载接口的单文件上限。
+不要对 V9 使用 `--verify-legacy-v8-media-content`，也不要修改登记文件来绕过验证。
+
+尽管暂存和回读可在 Linux 上离线执行，这套成对工具只接受登记文件中媒体路径为
+`/var/lib/happy-storage` 的备份。原生 Linux 实例如果登记了不同的实际媒体路径，
+这里不能用来迁移它；不要把该路径改成 Docker 路径强行导入。
+收到 `restore_pair_readback_verified` 也只说明两个暂存目录与备份一致，
+不代表已写入 Docker 命名卷或启动了服务。

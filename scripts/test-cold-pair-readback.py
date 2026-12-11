@@ -31,7 +31,7 @@ class ColdPairReadback(unittest.TestCase):
             binding = dict(store="fs-"+"1"*32, owner="2"*64, epoch="3"*64,
                            largeMediaProfile="mounted-media-v1")
             file_id, child, blob = "f-"+"4"*32, "d-"+"5"*32, "b-"+"6"*32
-            payload = b"owned media"
+            payload = b"o" * ((16 << 20) + 1)
             index = dict(schema=1, storeId=binding["store"], generation=4, catalogVersion=0,
                          records=[dict(ownerId=binding["owner"], ownerEpoch=binding["epoch"], blobId=blob,
                                        item=dict(id=file_id, name="sample.wav", bytes=len(payload),
@@ -56,6 +56,8 @@ class ColdPairReadback(unittest.TestCase):
             shared = ["--pair", str(snapshots), "--manifest-sha256", digest(raw)]
             native_sha = digest(Path(native).read_bytes())
             opt = ["--mounted-catalog-verifier", native, "--mounted-catalog-verifier-sha256"]
+            self.assertEqual(self.run_cli("stage", *shared, "--private-parent", str(out)).returncode, 1)
+            self.assertEqual(list(out.iterdir()), [])
             stage = self.run_cli("stage", *shared, "--private-parent", str(out), *opt, native_sha)
             self.assertEqual(stage.returncode, 0, stage.stderr)
             restored = Path(json.loads(stage.stdout)["path"])
@@ -66,8 +68,24 @@ class ColdPairReadback(unittest.TestCase):
             correct = self.run_cli(*check, *opt, native_sha)
             self.assertEqual(correct.returncode, 0, correct.stderr)
             target = restored / "media" / "private-files-v1" / blob
-            target.write_bytes(b"j" + payload[1:])
+            self.assertEqual(target.stat().st_size, (16 << 20) + 1)
+            with target.open("rb") as stream:
+                self.assertEqual(hashlib.file_digest(stream, "sha256").hexdigest(), digest(payload))
+            with target.open("r+b") as stream:
+                stream.write(b"j")
             self.assertEqual(self.run_cli(*check, *opt, native_sha).returncode, 1)
+            # This is a legitimate native path, but not the Docker path the
+            # shipped pair tools are authorized to import.
+            native_app = archive(snapshots / "app.tgz", [
+                (".", None), ("./state.json", b"{}"),
+                ("./file-folders-enrolled-v1.json", js({**binding, "mediaRoot": "/srv/happy/files"}))])
+            native_manifest = js(dict(version=1, generation="e"*32, app=native_app, media=media_archive))
+            manifest.write_bytes(native_manifest)
+            refused = self.run_cli("stage", "--pair", str(snapshots),
+                                   "--manifest-sha256", digest(native_manifest),
+                                   "--private-parent", str(out), *opt, native_sha)
+            self.assertEqual(refused.returncode, 1)
+            self.assertEqual(list(out.iterdir()), [restored])
 
     def test_native_smb_custody_is_not_portable_app_or_media_state(self):
         names = (
