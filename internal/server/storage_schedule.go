@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"slices"
@@ -30,10 +31,25 @@ func storagePaired(provider string) bool {
 }
 
 type storageScheduleInput struct {
-	SourceFolder string           `json:"sourceFolder"`
-	Destination  cloudBatchTarget `json:"destination"`
-	Confirm      bool             `json:"confirm"`
-	Preset       string           `json:"-"`
+	SourceFolder  string           `json:"sourceFolder"`
+	Destination   cloudBatchTarget `json:"destination"`
+	Confirm       bool             `json:"confirm"`
+	Preset        string           `json:"-"`
+	ReviewedGrant string           `json:"-"`
+}
+
+// The reviewed identifier is the digest of a browser-visible grant ID,
+// not an access credential or new authorization. A zero fingerprint is
+// never an acceptable binding for a saved pair.
+func matchesReviewedBaiduGrant(bound [32]byte, reviewed string) bool {
+	if bound == ([32]byte{}) {
+		return false
+	}
+	const domain = "happy:baidu:saved-pair-start:v1\x00"
+	wire := sha256.New()
+	wire.Write([]byte(domain))
+	wire.Write(bound[:])
+	return hex.EncodeToString(wire.Sum(nil)) == reviewed
 }
 
 type storageSchedulePairRow struct {
@@ -229,19 +245,24 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		var in storageScheduleInput
 		if provider == quarkUploadSchedule || provider == baiduUploadSchedule || storagePaired(provider) {
 			var out struct {
-				Remote  string           `json:"remoteFolder"`
-				Local   cloudBatchTarget `json:"localSource"`
-				Confirm bool             `json:"confirm"`
-				Preset  string           `json:"presetId,omitempty"`
+				Remote        string           `json:"remoteFolder"`
+				Local         cloudBatchTarget `json:"localSource"`
+				Confirm       bool             `json:"confirm"`
+				Preset        string           `json:"presetId,omitempty"`
+				ReviewedGrant string           `json:"reviewedGrant,omitempty"`
 			}
 			if !decodeFrontendTLS(w, r, &out) {
 				return
 			}
-			in = storageScheduleInput{SourceFolder: out.Remote, Destination: out.Local, Confirm: out.Confirm, Preset: out.Preset}
+			in = storageScheduleInput{SourceFolder: out.Remote, Destination: out.Local, Confirm: out.Confirm, Preset: out.Preset, ReviewedGrant: out.ReviewedGrant}
 		} else if !decodeFrontendTLS(w, r, &in) {
 			return
 		}
 		if (in.Preset != "" && ((provider != baiduPairSchedule && provider != reference115PairSchedule && provider != alipanPairSchedule) || len(in.Preset) > 64)) || !in.Confirm || !folderIDWire.MatchString(in.Destination.Parent) || in.Destination.Revision == 0 || in.Destination.Version == 0 || in.Destination.Generation == 0 {
+			problem(w, 400, "invalid_input")
+			return
+		}
+		if in.ReviewedGrant != "" && (provider != baiduPairSchedule || in.Preset == "") {
 			problem(w, 400, "invalid_input")
 			return
 		}
@@ -297,8 +318,12 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			var bound *cloudstorage.BaiduScheduledSource
 			bound, e = b.BindBaiduScheduledUpload(p.Session, in.SourceFolder)
 			if e == nil {
-				source, e = bound.WithWriteAccount(r.Context())
 				grantFingerprint = bound.DirectoryGrantFingerprint()
+				if provider == baiduPairSchedule && in.Preset != "" && !matchesReviewedBaiduGrant(grantFingerprint, in.ReviewedGrant) {
+					problem(w, 409, "baidu_preset_unavailable")
+					return
+				}
+				source, e = bound.WithWriteAccount(r.Context())
 			}
 		} else if provider == cloudstorage.Official115Provider {
 			c, ok := s.regionalStorage[provider].(*cloudstorage.BrowserConnection)

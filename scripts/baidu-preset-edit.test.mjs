@@ -59,6 +59,7 @@ const child={id:d,name:"new folder",parent:"root",revision:2};
 const original={id:a,remote:"/approved",local:rootFolder};
 const updated={id:b,remote:"/approved",local:child};
 const grantA="A".repeat(43), grantB="B".repeat(43);
+const reviewFingerprint=grant=>createHash("sha256").update("happy:baidu:saved-pair-start:v1\x00").update(createHash("sha256").update(grant).digest()).digest("hex");
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
   const reopening=typeof kind==="object"?kind.reopen:null;
@@ -68,7 +69,14 @@ async function scenario(kind){
   body.append(root);body.append(feedback);
   const traces=[], intervals=[], unexpected=[];
   let pairReceipt=verification?exactCold:journalReceipt?.initial, finishRead;
-  let permitStart=false;
+  let permitStart=false, digestGate, digestReached, lostStart=kind?.lostStart, rejectedStart=kind?.rejectedStart;
+  const suspendStart=kind?.suspendStart;
+  let pauseDigest=0;
+  const visibilityListeners=new Set();
+  const setHidden=hidden=>{
+    env.document.hidden=hidden;
+    for(const listener of visibilityListeners)listener({type:"visibilitychange"});
+  };
   const originalBody = new TextEncoder().encode("owned original bytes for read-only Baidu test");
   let record=reopening?updated:original, lost, readbackBlocked=false, readOnly=false, grant=grantA, folderReads=0;
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
@@ -111,7 +119,9 @@ async function scenario(kind){
     }
     case "pair-schedule/start":{
       assert.ok(verification==="equal"&&permitStart,"receipt alone must not start a round");
-      assert.deepEqual(JSON.parse(init.body),{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},presetId:a});
+      assert.deepEqual(JSON.parse(init.body),{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},presetId:a,reviewedGrant:reviewFingerprint(grant)});
+      if(rejectedStart){rejectedStart=false;return result({},409);}
+      if(lostStart){lostStart=false;throw Error("owned fixture dropped Start response");}
       pairReceipt={...completedPair,state:"waiting",active:true};
       return result(pairReceipt);
     }
@@ -133,8 +143,15 @@ async function scenario(kind){
     }
   };
   const env={
-    fetch,queueMicrotask,structuredClone,setTimeout,crypto:webcrypto,
+    fetch,queueMicrotask,structuredClone,setTimeout,crypto:{subtle:{digest:async (alg,input)=>{
+      if(pauseDigest>0&&--pauseDigest===0){
+        await new Promise(resolve=>{digestGate=resolve;digestReached();});
+      }
+      return webcrypto.subtle.digest(alg,input);
+    }}},TextEncoder,
     document:{getElementById:key=>key==="workspace"?root:feedback,createElement:t=>new Element(t),hidden:false,
+      addEventListener:(event,fn)=>{if(event==="visibilitychange")visibilityListeners.add(fn);},
+      removeEventListener:(event,fn)=>{if(event==="visibilitychange")visibilityListeners.delete(fn);},
       documentElement:{lang:""}, querySelector:()=>null, querySelectorAll:()=>[]},
     window:{setInterval:fn=>intervals.push(fn),clearTimeout,setTimeout},
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
@@ -175,10 +192,58 @@ async function scenario(kind){
       await button("use").click(); // Separate operator review; not verifier callback.
       assert.ok(button("start"));
       assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"]);
+      if(suspendStart){
+        const oldStart=button("start");
+        let pending;
+        if(suspendStart!=="before"){
+          pauseDigest=suspendStart==="second-hide-show"?2:1;
+          const reached=new Promise(resolve=>{digestReached=resolve;});
+          pending=oldStart.click();
+          assert.equal(await Promise.race([reached.then(()=>true),pending.then(()=>false)]),true,
+            "actual WebCrypto await begins before the review context changes");
+        }
+        const hideShow=suspendStart.endsWith("hide-show");
+        if(hideShow){
+          setHidden(true);
+          setHidden(false);
+        }else if(suspendStart==="hidden")setHidden(true);
+        else grant=grantB;
+        for(const refresh of intervals)await refresh();
+        await tick();
+        if(pending){digestGate();await pending;}
+        else await oldStart.click();
+        assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"],"retired review cannot submit or automatically start");
+        for(const refresh of intervals)await refresh();
+        await tick();
+        assert.equal(q("schedule-receipt").dataset.state,"check-remote");
+        if(suspendStart==="hidden")setHidden(false);
+        else if(!hideShow)assert.equal(button("start"),null);
+        assert.equal(visibilityListeners.size,0,"no dangling one-click visibility observer");
+        await button("use").click();
+        assert.ok(button("start"),"new snapshot needs a separate explicit review");
+        assert.ok(button("forget"),"other saved-pair controls remain available");
+      }
       permitStart=true;
+      if(lostStart||rejectedStart){
+        const lastRequest=traces.length;
+        const originalStart=button("start");
+        await originalStart.click();
+        const activity=postRoutes();
+        assert.deepEqual(activity,["/api/cloud-storage/baidu/verify-pair-receipt","/api/cloud-storage/baidu/pair-schedule/start"]);
+        assert.equal(button("start"),null,"unknown outcome retired this exact confirmation");
+        assert.match(q("baidu-saved-start-notice")?.textContent??"",kind?.lostStart?/可能已经启动/:/这次启动未获准/);
+        assert.equal(traces.slice(lastRequest).filter(([path,method])=>path.endsWith("/pair-schedule/status")&&method==="GET").length,1,
+          "Start refusal or missing acknowledgement triggers exactly one existing read-only status refresh");
+        await originalStart.listeners.click();
+        assert.deepEqual(postRoutes(),activity,"even the detached old confirmation cannot retry");
+        assert.ok(button("forget"));
+        await button("use").click();
+        assert.ok(button("start"),"only a new explicit current review offers Start again");
+        assert.deepEqual(postRoutes(),activity);
+      }
       await button("start").click();
       await tick();
-      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt","/api/cloud-storage/baidu/pair-schedule/start"]);
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt","/api/cloud-storage/baidu/pair-schedule/start",...(kind?.lostStart||kind?.rejectedStart?["/api/cloud-storage/baidu/pair-schedule/start"]:[])]);
       assert.equal(q("schedule-receipt").dataset.state,"waiting");
     }
     assert.deepEqual(unexpected,[]);
@@ -351,3 +416,14 @@ test("Baidu cold saved pair: a delayed local read cannot offer start once a newe
 
 test("Baidu cold exact receipt: unseen remote bytes stay explicitly unknown and paused after polling",()=>scenario({verify:"not-visible"}));
 test("Baidu cold exact receipt: equal remote bytes still require a separate manual confirm",()=>scenario({verify:"equal"}));
+
+test("Baidu saved review does not submit when a replacement was observed before confirmation",()=>scenario({verify:"equal",suspendStart:"before"}));
+test("Baidu saved review does not submit when replacement arrives during digest",()=>scenario({verify:"equal",suspendStart:"during"}));
+
+test("Baidu saved review does not submit when the page is hidden during digest",()=>scenario({verify:"equal",suspendStart:"hidden"}));
+
+for(const [which,num] of [["first",1],["second",2]])test(`Baidu saved review rejects hide then show entirely inside WebCrypto await ${num}`,()=>scenario({verify:"equal",suspendStart:which+"-hide-show"}));
+
+test("Baidu saved review retires the exact confirmation after a lost Start reply",()=>scenario({verify:"equal",lostStart:true}));
+
+test("Baidu saved review distinguishes refusal from a lost Start reply",()=>scenario({verify:"equal",rejectedStart:true}));
