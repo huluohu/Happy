@@ -464,7 +464,7 @@ test("exact connector B confirmation is discarded if fresh role revision changes
     calls.push({ method, body: init!.body?.toString() });
     return Response.json({
       state: method === "POST" ? "starting" : "failed",
-      revision: current,
+      revision: method === "POST" ? "9".repeat(32) : current,
     });
   });
   try {
@@ -1507,5 +1507,46 @@ test("managed named FRP client reviews the exact SNI even when the numeric endpo
     assert.equal(posts, 1);
   } finally {
     ui.app.unmount();
+  }
+});
+
+test("managed relay start does not accept unrelated successful HTTP observations as its outcome", async (t) => {
+  for (const [index, [label, reply, uncertain]] of ([
+    ["unchanged stopped", { state: "stopped", revision: rev1 }, true],
+    ["stopped with new revision", { state: "stopped", revision: rev2 }, true],
+    ["starting without a new revision", { state: "starting", revision: rev1 }, true],
+    ["starting with a new revision", { state: "starting", revision: rev2 }, false],
+  ] as const).entries()) {
+    await t.test(label, async () => {
+      let writes = 0;
+      const fetcher: typeof fetch = async (_, init) => {
+        const post = init?.method === "POST";
+        if (post) writes++;
+        return Response.json({
+          state: "stopped",
+          revision: rev1,
+          relayIP: "10.42.0.6",
+          relayPort: 17452,
+          bindAddresses: ["10.42.0.6"],
+          ...(post ? reply : {}),
+        });
+      };
+      const relay = mount("relay-secondary", fetcher, ("fb" + index.toString(16)).padEnd(64, "f"));
+      try {
+        await flush();
+        await relay.click("start");
+        await relay.click("confirm");
+        assert.equal(writes, 1);
+        if (uncertain) {
+          assert.equal(relay.get("outcome")?.props["data-action"], "start");
+          assert.equal(relay.get("review-outcome")?.props.disabled, true);
+        } else {
+          assert.ok(!relay.get("outcome"));
+          assert.equal(relay.get("state")?.props["data-state"], "starting");
+        }
+      } finally {
+        relay.app.unmount();
+      }
+    });
   }
 });

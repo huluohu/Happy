@@ -937,6 +937,14 @@ async function request(
     !/^[a-f0-9]{32}$/.test(result.revision)
   )
     throw Error("frp_visitor_unavailable");
+  // An admitted start advances the role revision and enters its own
+  // starting lifecycle. A generic stopped snapshot cannot acknowledge it.
+  if (
+    command?.action === "start" &&
+    ((result.state !== "starting" && result.state !== "running") ||
+      result.revision === command.revision)
+  )
+    throw Error("frp_start_receipt_unconfirmed");
   // Current state is not proof of an earlier Stop. Do not publish an
   // inexact mutation reply; the existing unknown-outcome flow reads state.
   if (
