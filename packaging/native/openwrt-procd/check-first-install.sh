@@ -221,6 +221,16 @@ restored_enrollment_custody() (
 		[ ! -e "$pending" ] && [ ! -L "$pending" ]
 )
 
+restored_files() (
+	local dir="$2/private-files-v1" reg="$1/file-folders-enrolled-v1.json" f
+	[ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u:%g:%a' "$dir")" = "$3:$4:700" ] || exit 1
+	for f in "$reg" "$dir/index.json"; do
+		[ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ] &&
+			[ "$(stat -c '%u:%g:%a:%h' "$f")" = "$3:$4:600:1" ] || exit 1
+	done
+	stat -c '%u:%g:%a:%h:%d:%i:%s:%Y:%Z' "$dir" "$reg" "$dir/index.json"
+)
+
 if [ "${1:-}" = --verify-split-recovery ]; then
 	check_mode=split-recovery
 	shift
@@ -289,6 +299,8 @@ done
 if [ "$check_mode" = split-recovery ]; then
 	restored_enrollment_custody "$state" "$uid" "$gid" ||
 		refuse 'restored enrollment files are incomplete or unsafe, or identity recovery is unfinished'
+	folder_stamp="$(restored_files "$state" "$files" "$uid" "$gid")" ||
+		refuse 'restored file library is missing or unsafe'
 else
 	first_enrollment_clear "$state"
 fi
@@ -306,6 +318,8 @@ fi
 	refuse 'filesystem UUID or block-device identity changed during inspection'
 [ "$(mount_record /proc/self/mountinfo "$app")" = "$ar" ] && [ "$(mount_record /proc/self/mountinfo "$files")" = "$ur" ] || refuse 'mount identities changed during inspection'
 if [ "$check_mode" = split-recovery ]; then
+	[ "$(restored_files "$state" "$files" "$uid" "$gid")" = "$folder_stamp" ] ||
+		refuse 'restored file library changed during inspection'
 	printf 'Happy split-recovery configuration and mounts passed for %s; UI files and service were not tested.\n' "$abi"
 else
 	first_enrollment_clear "$state"

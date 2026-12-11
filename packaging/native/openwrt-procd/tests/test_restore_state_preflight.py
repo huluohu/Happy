@@ -34,6 +34,22 @@ class RestoreStatePreflightTests(unittest.TestCase):
                 if recover:
                     f.write_bytes(payload)
                     f.chmod(0o600)
+            registration = state / "file-folders-enrolled-v1.json"
+            media = root / "mnt/happy-user-files/private-files-v1"
+            index = media / "index.json"
+            if recover:
+                media.mkdir(mode=0o700)
+                registration.write_bytes(b"opaque fixture registration")
+                index.write_bytes(b"opaque fixture index")
+                registration.chmod(0o600)
+                index.chmod(0o600)
+            if fault == "folder-registration-missing":
+                registration.unlink()
+            if fault == "folder-index-missing":
+                index.unlink()
+            if fault == "folder-index-alias":
+                index.unlink()
+                index.symlink_to(registration)
             if fault == "marker-content":
                 marker.write_bytes(b"not-an-enrollment-marker!!\n")
             if fault == "state-missing":
@@ -73,6 +89,10 @@ verify_stock_package_arch() {
     [ "$1" = aarch64_generic ] || return 1
     if [ "${QA_PENDING_LATE:-}" = yes ] && [ -e "$QA_MOUNT_CALLS" ]; then
         printf '%s' 'synthetic never read' > "$QA_PENDING_PATH"
+    fi
+    if [ "${QA_INDEX_REPLACE_LATE:-}" = yes ] && [ -e "$QA_MOUNT_CALLS" ]; then
+        cp -p "$QA_INDEX_PATH" "$QA_INDEX_PATH-new"
+        mv "$QA_INDEX_PATH-new" "$QA_INDEX_PATH"
     fi
 }
 id() { case "$*" in -u) echo 0;; "-u happy"|"-g happy") echo 111;; "-gn happy") echo happy;; *) return 1;; esac; }
@@ -116,7 +136,7 @@ stat() {
    printf '%s:111:111:%s\n' "${shape%%:*}" "${shape#*:}" ;;
  '%u:%g:%a'|'%u:%g:%a:%h')
    shape=$(command stat "$1" "${fmt#%u:%g:}" "$f") || return 1
-   case "$f" in */happy-data/state|*/happy-data/state/*|*/happy-user-files) printf '111:111:%s\n' "$shape";;
+   case "$f" in */happy-data/state|*/happy-data/state/*|*/happy-user-files|*/happy-user-files/*) printf '111:111:%s\n' "$shape";;
    *) printf '0:0:%s\n' "$shape";; esac ;;
  *) command stat "$@" ;;
  esac
@@ -131,6 +151,8 @@ stat() {
                                        "QA_MOUNT_AFTER": str(later_mounts),
                                        "QA_MOUNT_CALLS": str(root / "mount-calls"),
                                        "QA_PENDING_PATH": str(state / "state.json.identity-pending"),
+                                       "QA_INDEX_PATH": str(index),
+                                       "QA_INDEX_REPLACE_LATE": "yes" if fault == "folder-index-late" else "",
                                        "QA_PENDING_LATE": "yes" if fault == "pending-late" else "",
                                        "QA_BLOCK_CALLS": str(root / "block-called"),
                                        "QA_LATE_BLOCK": late_block or "",
@@ -152,6 +174,14 @@ stat() {
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("refused", result.stderr)
+
+    def test_split_recovery_refuses_missing_or_rebound_file_library(self):
+        for fault in ("folder-registration-missing", "folder-index-missing", "folder-index-alias", "folder-index-late"):
+            with self.subTest(fault=fault):
+                result = self.invoke(fault)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("restored file library", result.stderr)
 
     def test_first_install_refuses_an_unfinished_enrollment_even_without_a_marker(self):
         for fault in ("pending", "pending-alias", "pending-late"):
