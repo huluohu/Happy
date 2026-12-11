@@ -203,9 +203,24 @@ def build_bundle(inventory_path, source, output):
     subprocess.run(command, cwd=ROOT, check=True)
 
 
+def publish_native_bundle(built, output):
+    """Publish one verified archive without replacing an occupied name."""
+    require(built.is_file() and not built.is_symlink(), 'Invalid staged native artifact')
+    require(not output.exists() and not output.is_symlink(), 'Native artifact name already occupied')
+    try:
+        # Built is on the output filesystem. link atomically fails on both a
+        # concurrent destination and a dangling symlink.
+        os.link(built, output, follow_symlinks=False)
+    except FileExistsError as error:
+        raise ValueError('Native artifact name already occupied') from error
+
+
 def native_bundles(version):
     before = source_identity()
     _, native = archive_names(version)
+    for name in native:
+        output = ROOT / 'bin/packages' / name
+        require(not output.exists() and not output.is_symlink(), 'Native artifact name already occupied')
     for arch, name in zip(['amd64', 'arm64'], native):
         helper = ROOT / 'bin/native-helper' / ('happy-native-' + version + '-linux-' + arch)
         helper.parent.mkdir(parents=True, exist_ok=True)
@@ -214,11 +229,10 @@ def native_bundles(version):
         path = evidence_dir(ROOT, version) / (arch + '-inventory.json')
         path.write_bytes(json_bytes(data))
         output = ROOT / 'bin/packages' / name
-        require(not output.is_symlink() and (not output.exists() or output.is_file()), 'Unsafe existing native artifact')
         with tempfile.TemporaryDirectory(prefix='.native-build-', dir=output.parent) as temporary:
             built = pathlib.Path(temporary) / name
             build_bundle(path, before, built)
-            os.replace(built, output)
+            publish_native_bundle(built, output)
 
     require(source_identity() == before, 'Source changed during native packaging')
 

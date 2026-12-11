@@ -113,6 +113,33 @@ class PackageContractTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'changed during read'):
                     build.closed_json(path)
 
+    def test_native_archive_publication_no_replace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            staged, result = root / 'staged.tar.gz', root / 'output.tar.gz'
+            staged.write_bytes(b'qualified fixture')
+            result.write_bytes(b'previous verified artifact')
+            with self.assertRaisesRegex(ValueError, 'occupied'):
+                build.publish_native_bundle(staged, result)
+            self.assertEqual(result.read_bytes(), b'previous verified artifact')
+            result.unlink()
+            result.symlink_to(root / 'missing')
+            with self.assertRaisesRegex(ValueError, 'occupied'):
+                build.publish_native_bundle(staged, result)
+            self.assertTrue(result.is_symlink())
+            result.unlink()
+            real_link = os.link
+            def another_writer(src, dst, **options):
+                dst.write_bytes(b'first concurrent candidate')
+                return real_link(src, dst, **options)
+            with patch.object(build.os, 'link', side_effect=another_writer):
+                with self.assertRaisesRegex(ValueError, 'occupied'):
+                    build.publish_native_bundle(staged, result)
+            self.assertEqual(result.read_bytes(), b'first concurrent candidate')
+            result.unlink()
+            build.publish_native_bundle(staged, result)
+            self.assertEqual(result.read_bytes(), b'qualified fixture')
+
     def test_packaged_guides_match_current_operator_contract(self):
         self.assertEqual(build.OPERATOR_GUIDES, OPERATOR_GUIDES)
 
