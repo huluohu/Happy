@@ -166,6 +166,11 @@ candidate_metadata="$(
 		BEGIN {
 			split("coreutils-stat coreutils-timeout procd uci ucode ucode-mod-uci", required, " ")
 			for (i in required) expected[required[i]] = 1
+			mode["etc/config/happy"] = "0644"; limit["etc/config/happy"] = 4096
+			mode["etc/init.d/happy"] = "0755"; limit["etc/init.d/happy"] = 16384
+			mode["usr/sbin/happy"] = "0755"; limit["usr/sbin/happy"] = 67108864
+			mode["usr/libexec/happy/openwrt-split-uci.uc"] = "0644"
+			limit["usr/libexec/happy/openwrt-split-uci.uc"] = 8192
 		}
 		/^#%SCHEMA: 676[Bb]6370$/ { schema++ }
 		/^info:$/ { section = 1; info++; next }
@@ -194,7 +199,40 @@ candidate_metadata="$(
 		section && /^  version:/ { versions++; version = $2; version_fields = NF }
 		section && /^  arch:/ { arches++; actual = $2; arch_fields = NF }
 		section && /^  installed-size:/ { sizes++; size = $2; size_fields = NF }
+		# Stock ADB3 YAML nests named protected files under their directory.
+		# Check only the incoming install entries, not the currently installed bytes.
+		paths && /^  - / {
+			dir = ""; owned = ""
+			if ($0 ~ /^  - name: [A-Za-z0-9_./-]+$/) dir = $3
+			next
+		}
+		paths && /^    [^ ]/ { owned = "" }
+		paths && /^      - / {
+			owned = ""
+			if ($0 ~ /^      - name: [A-Za-z0-9_.-]+$/ &&
+			    (dir "/" $3) in mode) {
+				owned = dir "/" $3
+				member[owned]++
+			}
+			next
+		}
+		paths && owned != "" && /^(#|[[:space:]]*$)/ { next }
+		paths && owned != "" {
+			if ($0 == "        acl:") acl[owned]++
+			else if ($0 == "          mode: " mode[owned]) permissions[owned]++
+			else if ($0 == "          user: root") owner[owned]++
+			else if ($0 == "          group: root") group[owned]++
+			else if ($0 ~ /^        size: [1-9][0-9]*$/ && $2 <= limit[owned]) bytes[owned]++
+			else if ($0 ~ /^        mtime: [^[:space:]].*$/) time[owned]++
+			else if ($0 ~ /^        hash: [0-9a-f]+$/ && length($2) == 64) digest[owned]++
+			else invalid = 1
+		}
 		END {
+			for (f in mode) {
+				if (member[f] != 1 || acl[f] != 1 || permissions[f] != 1 ||
+				    owner[f] != 1 || group[f] != 1 || bytes[f] != 1 ||
+				    time[f] > 1 || digest[f] != 1) invalid = 1
+			}
 			if (schema != 1 || info != 1 || paths != 1 || invalid ||
 			    dep_sections != 1 || deps != 6 ||
 			    names != 1 || versions != 1 || arches != 1 || sizes != 1 || name_fields != 2 ||

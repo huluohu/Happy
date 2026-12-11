@@ -41,6 +41,7 @@ class UpgradeSpaceTests(unittest.TestCase):
                     "QA_CANDIDATE_PARENT": str(self.root),
                     "QA_MOUNTINFO": str(self.mountinfo), "QA_LATE_CAPACITY": str(self.late_capacity),
                     "QA_ARCH": "x86_64", "QA_PACKAGE": "happy",
+                    "QA_APK_PATHS": self.package_paths(),
                     "QA_APK_DEPS": "  depends: # 6 items\n" + "\n".join(
                         "    - " + name for name in (
                             "coreutils-stat", "coreutils-timeout", "procd", "uci", "ucode", "ucode-mod-uci")),
@@ -132,7 +133,7 @@ info:
   installed-size: 41171334
 ${QA_APK_DEPS}
   ${QA_DUPLICATE:-}
-paths: # 1 items
+${QA_APK_PATHS}
 ${QA_APK_EXTRA_ROOT:-}
 EOF
     test -z "${QA_TRUNCATED:-}" ;;
@@ -633,6 +634,56 @@ esac
                 result = self.invoke(QA_SPACE="100000")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("space-only", result.stdout)
+
+    @staticmethod
+    def package_paths():
+        rows = (
+            ("etc/config", "happy", "0644", 145),
+            ("etc/init.d", "happy", "0755", 16195),
+            ("usr/sbin", "happy", "0755", 41783456),
+            ("usr/libexec/happy", "openwrt-split-uci.uc", "0644", 3840),
+        )
+        paths = ["paths: # 4 items"]
+        for directory, name, mode, size in rows:
+            paths.extend((
+                f"  - name: {directory}",
+                "    files: # 1 items",
+                f"      - name: {name}",
+                "        acl:",
+                f"          mode: {mode}",
+                "          user: root",
+                "          group: root",
+                f"        size: {size}",
+                "        mtime: 0",
+                "        hash: " + "a" * 64,
+            ))
+        return "\n".join(paths)
+
+    def test_signed_incoming_runtime_members_match_regular_root_owned_profile(self):
+        body = self.package_paths()
+        good = self.invoke(QA_SPACE="100000")
+        self.assertEqual(good.returncode, 0, good.stderr)
+        no_mtime = self.invoke(QA_SPACE="100000", QA_APK_PATHS=body.replace("        mtime: 0\n", ""))
+        self.assertEqual(no_mtime.returncode, 0, no_mtime.stderr)
+        for edited in (
+                body.replace("        mtime: 0", "        mtime: 0\n        mtime: 0", 1),
+                body.replace("          user: root", "          user: happy", 1),
+                body.replace("          group: root", "          group: happy", 1),
+                body.replace("          mode: 0755", "          mode: 0644", 1),
+                body.replace("        size: 145", "        target: 2f6574632f6f74686572", 1),
+                body.replace("        size: 145", "        size: 0", 1),
+                body.replace("        size: 145", "        size: 4097", 1),
+                body.replace("      - name: openwrt-split-uci.uc", "      - name: old-reader.uc", 1),
+                body.replace("          user: root", "          user: root\n          user: root", 1),
+                body + "\n" + body.split("paths: # 4 items\n", 1)[1],
+        ):
+            with self.subTest(edited=edited):
+                self.log.write_text("")
+                got = self.invoke(resolve_offline=True, QA_SPACE="100000", QA_APK_PATHS=edited)
+                self.assertEqual(got.returncode, 1, got.stdout)
+                self.assertEqual(got.stdout, "")
+                self.assertIn("unsupported signed Happy APK metadata", got.stderr)
+                self.assertNotIn("add", self.log.read_text().splitlines())
 
     def test_only_current_candidate_dependencies_are_accepted_before_stop(self):
         baseline = self.env["QA_APK_DEPS"]
