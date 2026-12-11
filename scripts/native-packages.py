@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 import struct
 import shutil
 import subprocess
@@ -42,8 +43,22 @@ def closed_json(path):
             require(key not in result, 'Duplicate JSON key')
             result[key] = value
         return result
-    require(path.stat().st_size <= 16 << 20, 'Build metadata too large')
-    return json.loads(path.read_bytes(), object_pairs_hook=pairs)
+    flags = ('O_NOFOLLOW', 'O_NONBLOCK', 'O_CLOEXEC')
+    require(os.name == 'posix' and all(hasattr(os, name) for name in flags),
+            'Native build metadata requires a supported POSIX build host')
+    limit = 16 << 20
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as source:
+        before = os.fstat(source.fileno())
+        require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= limit,
+                'Expected bounded regular build metadata')
+        raw = source.read(limit + 1)
+        after = os.fstat(source.fileno())
+        require(len(raw) == before.st_size and
+                (before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
+                (after.st_size, after.st_mtime_ns, after.st_ctime_ns),
+                'Build metadata changed during read')
+    return json.loads(raw, object_pairs_hook=pairs)
 
 
 def archive_names(version):

@@ -62,6 +62,57 @@ class PackageContractTests(unittest.TestCase):
             result=subprocess.run([sys.executable,str(REPO/'scripts/verify-packages.py'),VERSION],cwd=root,capture_output=True,text=True)
             self.assertNotEqual(result.returncode,0,'Four legacy packages incorrectly accepted without two required native bundles')
 
+    def test_build_metadata_refuses_final_link_and_special_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            regular = root / 'evidence.json'
+            regular.write_text('{"held":true}')
+            self.assertEqual(build.closed_json(regular), {"held": True})
+            alias = root / 'linked.json'
+            alias.symlink_to(regular)
+            with self.assertRaises((OSError, ValueError)):
+                build.closed_json(alias)
+            pipe = root / 'fifo.json'
+            os.mkfifo(pipe)
+            with self.assertRaisesRegex(ValueError, 'regular'):
+                build.closed_json(pipe)
+
+    def test_build_metadata_refuses_unsupported_host_before_open(self):
+        path = pathlib.Path('/not-a-package')
+        with patch.object(build.os, 'name', 'nt'), patch.object(build.os, 'open') as opener:
+            with self.assertRaisesRegex(ValueError, 'POSIX'):
+                build.closed_json(path)
+            opener.assert_not_called()
+
+    def test_build_metadata_bounded_and_reobserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / 'metadata.json'
+            with path.open('wb') as f:
+                f.truncate((16 << 20) + 1)
+            with self.assertRaisesRegex(ValueError, 'bounded'):
+                build.closed_json(path)
+            path.write_text('{"status":"ok"}')
+            real_fdopen = os.fdopen
+
+            class ChangedAfterRead:
+                def __init__(self, *args, **kwargs):
+                    self.file = real_fdopen(*args, **kwargs)
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    self.file.close()
+                def fileno(self):
+                    return self.file.fileno()
+                def read(self, count):
+                    result = self.file.read(count)
+                    now = path.stat()
+                    os.utime(path, ns=(now.st_atime_ns, now.st_mtime_ns - 1_000_000_000))
+                    return result
+
+            with patch.object(build.os, 'fdopen', ChangedAfterRead):
+                with self.assertRaisesRegex(ValueError, 'changed during read'):
+                    build.closed_json(path)
+
     def test_packaged_guides_match_current_operator_contract(self):
         self.assertEqual(build.OPERATOR_GUIDES, OPERATOR_GUIDES)
 
