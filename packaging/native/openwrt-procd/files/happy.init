@@ -97,20 +97,28 @@ happy_block_reports_uuid() {
 	'
 }
 
-happy_block_matches_mount_device() {
-	local reported major minor
-	reported="$(stat -c '%t:%T' "$1" 2>/dev/null)" || return 1
+happy_block_mount_stamp() {
+	local stamp reported major minor node_dev node_inode
+	stamp="$(stat -c '%t:%T:%d:%i' "$1" 2>/dev/null)" || return 1
+	reported="${stamp%:*:*}"
+	node_dev="${stamp#*:*:}"
+	node_dev="${node_dev%:*}"
+	node_inode="${stamp##*:}"
+	case "$node_dev" in ''|*[!0-9]*) return 1 ;; esac
+	case "$node_inode" in ''|0|*[!0-9]*) return 1 ;; esac
+	[ "$stamp" = "$reported:$node_dev:$node_inode" ] || return 1
 	major="${reported%:*}"
 	minor="${reported#*:}"
 	[ "$reported" = "$major:$minor" ] || return 1
 	case "$major" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
 	case "$minor" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
 	[ "${#major}" -le 8 ] && [ "${#minor}" -le 8 ] || return 1
-	[ "$(printf '%d:%d' "0x$major" "0x$minor")" = "$2" ]
+	[ "$(printf '%d:%d' "0x$major" "0x$minor")" = "$2" ] || return 1
+	printf '%s\n' "$stamp"
 }
 
 happy_mounted_custody() {
-	local mounted source info device target="${2:-/mnt/happy-data}" child
+	local mounted source info device target="${2:-/mnt/happy-data}" child node
 	happy_root_directory /mnt || return 1
 	case "$target" in
 		/mnt/happy-data)
@@ -128,10 +136,13 @@ happy_mounted_custody() {
 	device="${mounted% *}"
 	device="${device#* }"
 	[ -b "$source" ] && [ ! -L "$source" ] && [ -x /sbin/block ] || return 1
-	happy_block_matches_mount_device "$source" "$device" || return 1
+	node="$(happy_block_mount_stamp "$source" "$device")" || return 1
 	info="$(/sbin/block info "$source" 2>/dev/null)" || return 1
 	happy_block_reports_uuid "$source" "$1" "$info" || return 1
-	happy_block_matches_mount_device "$source" "$device" || return 1
+	# UUID and rdev alone do not prove that the named node stayed in
+	# place while the vendor probe ran. Recheck the original node as well.
+	[ -b "$source" ] && [ ! -L "$source" ] &&
+		[ "$(happy_block_mount_stamp "$source" "$device")" = "$node" ] || return 1
 	[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo "$target" "$child")" = "$mounted" ] || return 1
 	printf '%s\n' "$mounted"
 }

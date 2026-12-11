@@ -323,6 +323,7 @@ happy_https_preflight /mnt/happy-data/state 127.0.0.1:17007
         source_text = SCRIPT.read_text().replace(str(mount_path), '"$TEST_MOUNTINFO"')
         source_text = source_text.replace(
             '[ -b "$source" ] && [ ! -L "$source" ] && [ -x /sbin/block ]', 'fixture_device "$source"'
+        ).replace('[ -b "$source" ] && [ ! -L "$source" ]', 'fixture_device "$source"'
         ).replace('/sbin/block info', 'fixture_block info')
         shell = r"""
 happy_config_custody() { return 0; }
@@ -340,11 +341,16 @@ happy_service_custody() { [ "$1" = /mnt/happy-data/state ]; }
 fixture_device() { [ "$1" = "$SOURCE" ]; }
 fixture_block() {
     [ "$#" -eq 2 ] && [ "$1" = info ] && [ "$2" = "$SOURCE" ] || return 1
+    if [ "$NODE_CHANGE" = replace ]; then : >"$TEST_MOUNTINFO.replaced"; fi
     printf '%s: UUID="%s" TYPE="ext4"\n' "$SOURCE" "$BLOCK_UUID"
 }
 stat() {
-    [ "$1" = -c ] && [ "$2" = '%t:%T' ] && [ "$3" = "$SOURCE" ] || return 1
-    printf '%s\n' "$DEVICE_RDEV"
+    [ "$1" = -c ] && [ "$3" = "$SOURCE" ] || return 1
+    if [ "$2" = '%t:%T' ]; then printf '%s\n' "$DEVICE_RDEV"; return; fi
+    [ "$2" = '%t:%T:%d:%i' ] || return 1
+    inode=257
+    if [ -e "$TEST_MOUNTINFO.replaced" ]; then inode=258; fi
+    printf '%s:9:%s\n' "$DEVICE_RDEV" "$inode"
 }
 procd_open_instance() { echo open; }
 procd_set_param() { printf 'param:%s\n' "$1"; }
@@ -361,15 +367,19 @@ start_service
             ("/dev/sda1", "8:17", "8:11", wrong_uuid, "rw", False),
             ("/dev/sda1", "8:17", "8:11", UUID, "ro", False),
         )
+        cases = tuple((*case, "") for case in cases) + (
+            ("/dev/sda1", "8:17", "8:11", UUID, "rw", False, "replace"),
+        )
         with tempfile.TemporaryDirectory() as folder:
             fixture = Path(folder) / "mountinfo"
-            for src, mount, dev, uid, flag, registered in cases:
-                with self.subTest(source=src, rdev=dev, uuid=uid, flags=flag):
+            for src, mount, dev, uid, flag, registered, node_change in cases:
+                with self.subTest(source=src, rdev=dev, uuid=uid, flags=flag, node_change=node_change):
+                    Path(f"{fixture}.replaced").unlink(missing_ok=True)
                     fixture.write_text(f"21 8 {mount} / /mnt/happy-data {flag} - ext4 {src} rw\n")
                     result = subprocess.run(
                         ["sh", "-c", source_text + shell],
                         env={**os.environ, "SOURCE": src, "DEVICE_RDEV": dev, "BLOCK_UUID": uid,
-                             "APPROVED": UUID, "TEST_MOUNTINFO": str(fixture)},
+                             "APPROVED": UUID, "TEST_MOUNTINFO": str(fixture), "NODE_CHANGE": node_change},
                         capture_output=True, text=True,
                     )
                     if registered:
