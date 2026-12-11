@@ -98,7 +98,22 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	start := func(path string) (*deviceHTTPSClient, *core.Gateway, *httptest.Server, string) {
+	// Provision journal custody outside both application snapshots; no user
+	// storage is enrolled in this fixture so the pair cannot start writing.
+	journal := filepath.Join(t.TempDir(), "native-upload-journal")
+	if err := os.Mkdir(journal, 0700); err != nil {
+		t.Fatal(err)
+	}
+	journalIdentity := strings.Repeat("a", 64)
+	marker := filepath.Join(journal, "baidu-journal.identity")
+	if err := os.WriteFile(marker, []byte(journalIdentity+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, err := cloudstorage.BaiduUploadJournalFingerprint(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(path string) (*deviceHTTPSClient, *core.Gateway, *httptest.Server, string, net.Listener) {
 		t.Helper()
 		gateway, err := core.Open(path)
 		if err != nil {
@@ -113,13 +128,13 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 			t.Fatal(err)
 		}
 		callback := "http://" + port.Addr().String() + "/baidu/callback"
-		port.Close()
+		t.Cleanup(func() { _ = port.Close() })
 		callbacks.Store(callback)
 		g, err := NewWithOrigin(gateway, "owned-unused-bootstrap", origin, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = g.ConfigureRegionalBaiduDirectory("ownedBaidu", "owned-test-secret", folder, callback, transport); err != nil {
+		if err = g.ConfigureRegionalBaiduUpload("ownedBaidu", "owned-test-secret", folder, callback, journal, journalIdentity, fingerprint, transport); err != nil {
 			t.Fatal(err)
 		}
 		h.Config.Handler = g
@@ -127,7 +142,7 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 		client := h.Client()
 		client.Jar, _ = cookiejar.New(nil)
 		client.Timeout = 3 * time.Second
-		return &deviceHTTPSClient{client: client, origin: origin}, gateway, h, callback
+		return &deviceHTTPSClient{client: client, origin: origin}, gateway, h, callback, port
 	}
 	login := func(c *deviceHTTPSClient) {
 		t.Helper()
@@ -179,8 +194,16 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 			t.Fatal("TLS exact approved byte read failed", w.status)
 		}
 	}
-	original, gateway, server, callback := start(originalState)
+	original, gateway, server, callback, held := start(originalState)
 	login(original)
+	// The fixed port is occupied by an owned reservation. Begin must refuse
+	// without exchanging a token or claiming the configured endpoint.
+	if w := original.call(t, base+"begin", struct{}{}); w.status != 409 || exchanges.Load() != 0 || denied.Load() != 0 {
+		t.Fatal("occupied native callback did not fail closed", w.status)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
 	authorizeAndRead(original, callback)
 	oldAuth := original.cookie(t)
 	oldStamp := original.stamp
@@ -203,7 +226,10 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 	if e1 != nil || e2 != nil || e3 != nil || os.SameFile(originalInfo, coldInfo) || sha256.Sum256(coldBytes) != sha256.Sum256(originalBytes) {
 		t.Fatal("cold gateway state is not an exact independent file")
 	}
-	cold, _, _, callback := start(coldPath)
+	cold, _, _, callback, held := start(coldPath)
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
 	cold.stamp = oldStamp
 	if w := cold.callWithHeaders(t, base+"status", nil, map[string]string{"Cookie": core.ManagementCookieName + "=" + oldAuth}); w.status != 401 {
 		t.Fatal("old owner session reached cold gateway", w.status)
@@ -222,6 +248,29 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 		t.Fatal("cold gateway contacted provider before fresh consent")
 	}
 	authorizeAndRead(cold, callback)
+	// The actual writable native profile and exact live directory consent are
+	// present. No user-files mount/registration was supplied. Explicit Start
+	// must fail before launching any schedule or doing even a provider read.
+	countsBeforeStart := [4]int32{exchanges.Load(), lists.Load(), bodies.Load(), denied.Load()}
+	payloadStart := map[string]any{"remoteFolder": folder, "localSource": cloudBatchTarget{
+		Parent: "root", Revision: 1, Version: 1, Generation: 1}, "confirm": true}
+	if response := cold.call(t, base+"pair-schedule/start", payloadStart); response.status != 503 ||
+		!strings.Contains(string(response.body), "files_storage_unavailable") {
+		t.Fatal("schedule did not report the separate storage prerequisite", response.status, string(response.body))
+	}
+	var schedule storageScheduleStatus
+	if response := cold.call(t, base+"pair-schedule/status", nil); response.status != 200 ||
+		json.Unmarshal(response.body, &schedule) != nil || schedule.State != "idle" || schedule.Active ||
+		countsBeforeStart != ([4]int32{exchanges.Load(), lists.Load(), bodies.Load(), denied.Load()}) {
+		t.Fatal("invalid admission started a job or touched the owned provider", response.status)
+	}
+	journalFiles, err := os.ReadDir(journal)
+	if err != nil || len(journalFiles) != 1 || journalFiles[0].Name() != filepath.Base(marker) {
+		t.Fatal("missing media started a provider reservation", err)
+	}
+	if w := cold.call(t, base+"disconnect", struct{}{}); w.status != 200 {
+		t.Fatal("could not disconnect owned cold provider", w.status)
+	}
 	if exchanges.Load() != 2 || bodies.Load() != 2 || denied.Load() != 0 {
 		t.Fatal("provider exchanges/body reads were repeated or escaped the owned fixture")
 	}
