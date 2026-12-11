@@ -986,3 +986,40 @@ test("selecting a replacement FTPS key never reports it as staged before explici
     x.view.app.unmount();
   }
 });
+
+test("FTPS read-only refresh keeps unsent password input only for the unchanged saved service", async () => {
+  const initialized = setup();
+  let record: any;
+  try {
+    await fill(initialized);
+    record = structuredClone(initialized.review().record);
+  } finally {
+    initialized.view.app.unmount();
+  }
+  const x = setup();
+  const status = (runtime: string) => ({
+    version: 1,
+    services: [{ ...record, revision: 1, phase: "ready", enabled: true, runtime }],
+    credentialMode: "transient-business-verifiers",
+    tlsMode: "short-term-sealed-memory",
+  });
+  try {
+    await flush();
+    x.setModule(status("restart_locked"));
+    await click(x.host.id("ftp-refresh"));
+    await click(x.host.id("ftp-load-owned-ftps"));
+    const field = () => x.host.id("ftp-password-0");
+    const input = "synthetic unsent FTPS fixture password 27!";
+    await set(field(), input);
+    const before = x.calls.length;
+    await click(x.host.id("ftp-refresh"));
+    assert.equal(field().value, input, "refresh of the same record must not erase a local draft");
+    assert.equal(x.host.id("ftp-user-0").props.readonly, true);
+    x.setModule(status("failed"));
+    await click(x.host.id("ftp-refresh"));
+    assert.equal(field().value, "", "different runtime must not inherit old unsent credentials");
+    assert.deepEqual(x.calls.slice(before).map((call) => call.path), ["ftp/status", "ftp/status"]);
+  } finally {
+    x.view.app.unmount();
+  }
+});

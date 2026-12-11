@@ -362,13 +362,18 @@ async function read() {
       (s) => s.name === (loaded.value?.name ?? draft.name),
     );
     if (saved && (loaded.value || completedName === saved.name)) {
+      const previous = loaded.value;
+      const sameSaved =
+        previous !== null && previous.runtime === saved.runtime &&
+        JSON.stringify(publicRecord(previous)) ===
+          JSON.stringify(publicRecord(saved));
       loaded.value = saved;
       if (completedName === saved.name) {
         baseline = JSON.stringify(draft);
         rowDirty.value = false;
         completedName = "";
       }
-      if (!credentialStage.value)
+      if (!credentialStage.value && !sameSaved)
         users.value = saved.subjects.map((u, i) => ({
           key: String(i),
           username: u.username,
