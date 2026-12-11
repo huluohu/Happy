@@ -21,8 +21,9 @@ IDS = [ch * 64 for ch in "cdef"]
 
 
 class FakeWitness:
-    def __init__(self, fault):
+    def __init__(self, fault, exact_default=False):
         self.fault = fault
+        self.exact_default = exact_default
         self.launches = 0
         self.inspected = []
         self.cleaned = False
@@ -48,15 +49,23 @@ class FakeWitness:
                 "Mounts": [{"Destination": "/var/lib/happy", "Type": "volume", "RW": True,
                             "Name": self.project + "_happy_data", "Source": "/fake/owned", "Driver": "local"}],
                 "HostConfig": {"ReadonlyRootfs": True, "Privileged": False, "CapDrop": ["ALL"],
-                               "SecurityOpt": ["no-new-privileges"]},
+                               "SecurityOpt": ["no-new-privileges"],
+                               "Tmpfs": {"/tmp": "rw,nosuid,nodev,noexec,size=16m,mode=1777"}},
                 "NetworkSettings": {"Ports": {kwargs["env"]["HAPPY_PORT"] + "/tcp":
-                                               [{"HostIp": "127.0.0.1"}]}},
+                                               [{"HostIp": "127.0.0.1", "HostPort": kwargs["env"]["HAPPY_PORT"]}]}},
                 "State": {"Health": {"Status": "healthy"}, "ExitCode": 0, "Running": True},
             }])
         if argv[:2] != ["docker", "compose"]:
             raise AssertionError(argv)
         self.project = argv[3]
-        command = argv[8]
+        command = argv[6 if self.exact_default else 8]
+        if command == "config" and "--format" in argv and self.exact_default:
+            port = kwargs["env"]["HAPPY_PORT"]
+            return self.result({"services": {"happy": {
+                "build": {"context": "/fixture", "dockerfile": "Dockerfile"},
+                "volumes": [{"type": "volume", "source": "happy_data", "target": "/var/lib/happy"}],
+                "ports": [{"target": int(port), "published": port, "host_ip": "127.0.0.1", "protocol": "tcp"}],
+            }}, "volumes": {"happy_data": {"name": self.project + "_happy_data"}}})
         if command == "up":
             self.launches += 1
             self.logged_in = False
@@ -112,11 +121,11 @@ class FakeWitness:
 
 
 class WitnessBoundary(unittest.TestCase):
-    def exercise(self, fault, error=None, *, with_receipt=True):
-        fake = FakeWitness(fault)
+    def exercise(self, fault, error=None, *, with_receipt=True, exact_default=False):
+        fake = FakeWitness(fault, exact_default)
         with tempfile.TemporaryDirectory() as temp:
             receipt = fake.receipt = Path(temp) / "receipt"
-            opt = ["--image", "happy-docker-check:amd64"]
+            opt = ["--exact-default-compose"] if exact_default else ["--image", "happy-docker-check:amd64"]
             if with_receipt:
                 opt += ["--tested-image-id-file", str(receipt)]
             chunks = iter([b'{"plan":{"operation":"identity.local_initialize","id":"fake"}}\nType the exact plan ID\n',
@@ -161,6 +170,18 @@ class WitnessBoundary(unittest.TestCase):
                     else:
                         self.assertFalse(receipt.exists())
             return fake
+
+    def test_default_compose_pins_its_initial_image(self):
+        fake = self.exercise(None, with_receipt=False, exact_default=True)
+        self.assertTrue(fake.cleaned)
+        for cmd in fake.calls:
+            if cmd[:2] == ["docker", "compose"]:
+                self.assertEqual(cmd[4:6], ["-f", str(ENTRY.parent.parent / "docker-compose.yml")])
+                self.assertNotEqual(cmd[6], "-f")
+        for stage in (2, 3, 4):
+            with self.subTest(stage=stage):
+                self.exercise(f"image{stage}", (ValueError, "exact tested image"),
+                              with_receipt=False, exact_default=True)
 
     def test_success_publishes_only_after_inspects_and_cleanup(self):
         fake = self.exercise(None)

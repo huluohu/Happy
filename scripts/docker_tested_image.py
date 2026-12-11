@@ -26,14 +26,29 @@ def bind(details, container, image, *, previous=None):
         raise ValueError("owned container did not use the exact tested image or was not recreated")
 
 
-def inspect_container(execute, container, image, *, previous=None):
+def _read_container(execute, container):
     if not re.fullmatch(CONTAINER_ID, container):
         raise ValueError("expected one exact tested image container ID before inspect")
     rows = json.loads(execute(["docker", "inspect", container]))
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
         raise ValueError("expected one exact tested image container inspect result")
-    bind(rows[0], container, image, previous=previous)
     return rows[0]
+
+
+def inspect_container(execute, container, image, *, previous=None):
+    item = _read_container(execute, container)
+    bind(item, container, image, previous=previous)
+    return item
+
+
+def capture_built_container(execute, container):
+    """Bind a default Compose build from its actual service, not a mutable tag."""
+    item = _read_container(execute, container)
+    image = item.get("Image")
+    if not isinstance(image, str) or not re.fullmatch(IMAGE_ID, image):
+        raise ValueError("default Compose built service lacks an immutable image ID")
+    bind(item, container, image)
+    return image, item
 
 
 def write_receipt(path, image):

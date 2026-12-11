@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.request
 
-from docker_tested_image import capture, inspect_container, write_receipt
+from docker_tested_image import capture, capture_built_container, inspect_container, write_receipt
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--tested-image-id-file', type=Path, help='exclusive private ID receipt for this owned candidate test')
@@ -253,7 +253,10 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
         dc('up', '-d', '--build' if args.exact_default_compose else '--no-build', '--wait', '--wait-timeout', '45',
            timeout=900 if args.exact_default_compose else 120)
         container = dc('ps', '-q', '--no-trunc', 'happy').decode().strip()
-        if tested_image_id is not None:
+        if args.exact_default_compose:
+            first_container_id = container
+            tested_image_id, details = capture_built_container(execute, container)
+        elif tested_image_id is not None:
             first_container_id = container
             details = inspect_container(execute, container, tested_image_id)
         else:
@@ -302,8 +305,6 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
         assert json.loads(request('/api/auth/mode')[1])['kind'] == 'local-account'
         client = login({'username': 'docker-owner', 'password': secret})
         assert request('/api/state', opener=client)[0] == 200
-        if args.exact_default_compose:
-            print('PASS: exact default Compose built and started fresh; one private data volume, loopback-only, first enrolled administrator signed in')
         denied = fresh_cookie_client()
         request('/api/auth/mode', opener=denied)
         assert request('/api/login', {'token': bootstrap}, denied)[0] == 401, 'old bootstrap gained enrolled authority'
@@ -339,8 +340,12 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
             **upgrade_options,
         )
         if args.exact_default_compose or upgrade is not None:
-            end_ref = dc('ps', '-q', 'happy').decode().strip()
-            replacement = json.loads(execute(['docker', 'inspect', end_ref]))[0]
+            if args.exact_default_compose:
+                end_ref = dc('ps', '-q', '--no-trunc', 'happy').decode().strip()
+                replacement = inspect_container(execute, end_ref, tested_image_id, previous=enrolled_container)
+            else:
+                end_ref = dc('ps', '-q', 'happy').decode().strip()
+                replacement = json.loads(execute(['docker', 'inspect', end_ref]))[0]
             check_default_runtime(replacement, project, port)
             if upgrade is not None:
                 assert replacement['Config']['User'] == '10001:10001'
@@ -350,6 +355,8 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
         check_fixture_log_segment(
             compose + ['logs', '--no-color', '--tail', '200', 'happy'], environment, sentinels, 65536,
         )
+        if args.exact_default_compose:
+            print('PASS: exact default Compose built and started fresh; one private data volume, loopback-only, first enrolled administrator signed in and the built image identity survived recreate')
         print('PASS: Linux container controlling-TTY first initialization, owner sign-in, bootstrap rejection and graceful stop/start')
         print('PASS: fixture password and bootstrap token absent from retained pre-recreate logs and bounded replacement log tail')
         print('PASS: enrolled owner force-recreate changed the healthy container, kept the named volume and disabled marker, rejected the old cookie and bootstrap, and allowed fresh owner login')
