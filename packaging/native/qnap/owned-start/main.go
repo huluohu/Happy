@@ -80,7 +80,12 @@ func admitInspection(raw []byte) error {
 		return errors.New("exact owner state is not restart-admissible")
 	}
 	switch s.Schema {
-	case 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19:
+	// Keep this closed set aligned with the current product's
+	// enrolledStateSchema. The held helper must not guess future schemas
+	// or admit retired gaps in persisted formats.
+	case 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+		16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
+		31, 32, 33, 34, 35, 36:
 	default:
 		return errors.New("unknown enrolled state schema")
 	}
