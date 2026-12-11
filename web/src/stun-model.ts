@@ -196,6 +196,8 @@ export class StunApproval {
   }
 }
 const failures: Record<string, MessageKey> = {
+  interrupted: "stunInterrupted",
+  persistence_uncertain: "stunPersistenceUncertain",
   stun_invalid: "stunInvalid",
   stun_disabled: "stunDisabled",
   stun_busy: "stunBusy",

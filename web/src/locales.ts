@@ -1925,6 +1925,22 @@ const rows = {
     "Laboratoire STUN indisponible. Conservez les données et vérifiez l’état.",
     "STUN-laboratorio ne disponeblas. Konservu datumojn kaj kontrolu staton.",
   ],
+  stunInterrupted: [
+    "进程中断，原观察结果未知。Happy 不会重跑这次观察。",
+    "程序中斷，原觀察結果未知。Happy 不會重跑這次觀察。",
+    "程序中絕，原察之果未明。大喜不復行此察。",
+    "The process was interrupted; the original outcome is unknown. Happy will not replay this observation.",
+    "Le processus a été interrompu ; le résultat initial est inconnu. Happy ne relancera pas cette observation.",
+    "La procezo interrompiĝis; la origina rezulto estas nekonata. Happy ne ripetos ĉi tiun observon.",
+  ],
+  stunPersistenceUncertain: [
+    "无法确认结果是否已持久保存。请检查状态，不要重跑原观察。",
+    "無法確認結果是否已持久儲存。請檢查狀態，不要重跑原觀察。",
+    "果存未可證。宜查其態，毋復行原察。",
+    "The durable outcome could not be confirmed. Check status; do not repeat the original observation.",
+    "Impossible de confirmer l’enregistrement durable du résultat. Vérifiez l’état ; ne répétez pas l’observation initiale.",
+    "La daŭra konservado de la rezulto ne konfirmiĝis. Kontrolu la staton; ne ripetu la originan observon.",
+  ],
   stunFailed: [
     "请求未完成。检查状态后再决定是否新建预览。",
     "請求未完成。檢查狀態後再決定是否新增預覽。",

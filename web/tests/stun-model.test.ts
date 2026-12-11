@@ -5,8 +5,10 @@ import {
   stunDraft,
   stunPayload,
   stunField,
+  stunError,
   StunApproval,
 } from "../src/stun-model.ts";
+import { localeKeys, messages } from "../src/locales.ts";
 import type { Plan, Job } from "../src/api.ts";
 test("passive STUN payload is exact, detached and disabled by default", () => {
   const d = stunDraft();
@@ -243,4 +245,25 @@ test("TCP STUN is explicit and capped at one send without changing legacy UDP pa
   assert.equal(stunField(tcp), null);
   assert.equal(stunPayload(tcp).stun?.transport, "tcp");
   assert.equal(stunField({ ...tcp, attempts: 2 }), "attempts");
+});
+
+test("unknown STUN history explains interruption and persistence uncertainty without implying retry", () => {
+  assert.equal(stunError("interrupted"), "stunInterrupted");
+  assert.equal(stunError("persistence_uncertain"), "stunPersistenceUncertain");
+  for (const locale of localeKeys) {
+    const interrupted = messages[locale][stunError("interrupted")];
+    const uncertain = messages[locale][stunError("persistence_uncertain")];
+    assert.ok(interrupted && uncertain);
+    assert.notEqual(interrupted, uncertain);
+    assert.notEqual(uncertain, messages[locale].stunFailed);
+  }
+  assert.match(
+    messages.en[stunError("interrupted")],
+    /outcome is unknown.*will not replay/i,
+  );
+  assert.match(
+    messages.en[stunError("persistence_uncertain")],
+    /durable outcome.*check status/i,
+  );
+  assert.equal(stunError("unexpected-response"), "stunFailed");
 });
