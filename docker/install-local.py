@@ -141,7 +141,7 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
     binding = {f"{port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}
 
     docker = ["docker"]
-    if check_owner_login:
+    if check_owner_status or check_owner_login:
         require(not env.get("DOCKER_HOST") and not env.get("DOCKER_CONTEXT"))
         socket = json.loads(execute(["docker", "context", "inspect", "--format",
                                      "{{json .Endpoints.docker.Host}}"], env=env, timeout=5))
@@ -319,7 +319,7 @@ def main():
     mode.add_argument("--resume-start", action="store_true",
                       help="verify or resume only a previously receipted container start")
     mode.add_argument("--check-owner-status", action="store_true",
-                      help="report only the account enrollment mode in the receipted running container")
+                      help="report account enrollment mode in the receipted running container on the reviewed local Docker socket")
     mode.add_argument("--check-owner-login", action="store_true",
                       help="verify and sign out one real administrator session in the receipted running container")
     args = parser.parse_args()

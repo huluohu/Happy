@@ -32,7 +32,9 @@ class InstallLocal(unittest.TestCase):
             self.assertEqual(env["HAPPY_PORT"], str(PORT))
             role = tuple(argv[:3])
             if role == ("docker", "context", "inspect"):
-                return json.dumps("ssh://other" if login == "remote" else "unix:///var/run/docker.sock")
+                events.append("local-context")
+                return json.dumps("ssh://other" if login == "remote" or owner_status == "remote-context"
+                                  else "unix:///var/run/docker.sock")
             if argv[:3] == ["docker", "--host", "unix:///var/run/docker.sock"]:
                 argv = ["docker", *argv[3:]]
                 role = tuple(argv[:3])
@@ -64,6 +66,8 @@ class InstallLocal(unittest.TestCase):
                     "/usr/local/bin/happy", "owner-enrollment-status", "--listen", f"127.0.0.1:{PORT}"])
                 self.assertEqual(timeout, 5)
                 events.append("owner-probe")
+                if owner_status == "remote-context":
+                    return "owner_enrollment_required\n"
                 if owner_status == "restart-during-probe":
                     info["epoch"] = "2026-11-30T05:01:00Z"
                     return "owner_enrollment_required\n"
@@ -176,7 +180,7 @@ class InstallLocal(unittest.TestCase):
                 if owner_status is not None:
                     if resume_fault != "created":
                         info["status"] = "running"
-                    if owner_status in ("unrecognized", "displaced", "restart-during-probe") or resume_fault in ("created", "wrong-nonce"):
+                    if owner_status in ("unrecognized", "displaced", "restart-during-probe", "remote-context") or resume_fault in ("created", "wrong-nonce"):
                         with self.assertRaises(ValueError):
                             MODULE.install(root, PROJECT, PORT, IMAGE, check_owner_status=True, execute=driver)
                     else:
@@ -265,6 +269,7 @@ class InstallLocal(unittest.TestCase):
             with self.subTest(status=status):
                 events, output = self.scenario(resume_fault="running", owner_status=status)
                 self.assertEqual(events.count("owner-probe"), 1)
+                self.assertLess(events.index("local-context"), events.index("image"))
                 self.assertLess(events.index("inspect-running"), events.index("owner-probe"))
                 self.assertNotIn("start-exact", events)
                 self.assertNotIn("create", events)
@@ -281,6 +286,11 @@ class InstallLocal(unittest.TestCase):
                 self.assertNotIn("start-exact", events)
                 if fault != "running":
                     self.assertNotIn("owner-probe", events)
+
+    def test_check_owner_status_refuses_remote_context_before_inspect_or_probe(self):
+        events, output = self.scenario(resume_fault="running", owner_status="remote-context")
+        self.assertEqual(events, ["local-context"])
+        self.assertNotIn("owner_enrollment_required", output)
 
     def test_check_owner_status_refuses_a_reply_from_the_previous_started_epoch(self):
         events, output = self.scenario(resume_fault="running", owner_status="restart-during-probe")
