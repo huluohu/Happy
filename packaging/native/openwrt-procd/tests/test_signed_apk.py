@@ -41,6 +41,12 @@ class SignedAPKPayload(unittest.TestCase):
             self.assertEqual(os.stat(root / "usr/sbin/happy").st_mode & 0o777, 0o755)
             self.assertEqual(os.stat(root / "etc/init.d/happy").st_mode & 0o777, 0o755)
             self.assertIn("option enabled '0'", (root / "etc/config/happy").read_text())
+            reader = root / "usr/libexec/happy/openwrt-split-uci.uc"
+            self.assertTrue(reader.is_file())
+            self.assertEqual(reader.stat().st_mode & 0o777, 0o644)
+            self.assertIn("/usr/libexec/happy/openwrt-split-uci.uc\n",
+                          (root / "lib/apk/packages/happy.list").read_text())
+
             self.assertEqual((root / "lib/apk/packages/happy.conffiles").read_text(), "/etc/config/happy\n")
             checksum = hashlib.sha256((root / "etc/config/happy").read_bytes()).hexdigest()
             self.assertEqual((root / "lib/apk/packages/happy.conffiles_static").read_text(),

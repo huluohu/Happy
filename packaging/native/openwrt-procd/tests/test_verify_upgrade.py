@@ -23,6 +23,8 @@ class UpgradeVerification(unittest.TestCase):
         self.installed = self.root / "installed"
         self.candidate = self.root / "candidate"
         self.init = self.root / "happy.init"
+        self.reader = self.root / "reader.uc"
+        self.reader.write_bytes(stage.UCI_HELPER_SOURCE.read_bytes())
         self.installed.write_bytes(executable(62))
         self.candidate.write_bytes(executable(62) + b"new")
         self.init.write_bytes((stage.ROOT / "files" / "happy.init").read_bytes())
@@ -32,7 +34,7 @@ class UpgradeVerification(unittest.TestCase):
 
     def verify(self, *, approved=None, target="linux-amd64"):
         return stage.verify_upgrade(self.archive, self.approved if approved is None else approved,
-                                    target, self.installed, self.init)
+                                    target, self.installed, self.init, self.reader)
 
     def test_matches_installed_binary_and_procd_without_mutating_inputs(self):
         expected = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.root.iterdir()}
@@ -40,6 +42,7 @@ class UpgradeVerification(unittest.TestCase):
         self.assertEqual(receipt["replacementBinarySha256"], digest(self.candidate.read_bytes()))
         self.assertEqual(receipt["installedBinarySha256"], digest(self.installed.read_bytes()))
         self.assertEqual(receipt["archiveSha256"], self.approved)
+        self.assertEqual(receipt["installedSplitReaderSha256"], digest(self.reader.read_bytes()))
         self.assertEqual(receipt["target"], "linux-amd64")
         self.assertEqual(receipt["deviceQualification"], "not-run")
         self.assertEqual(expected, {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.root.iterdir()})
@@ -58,6 +61,18 @@ class UpgradeVerification(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "init script"):
             self.verify()
 
+
+    def test_upgrade_refuses_missing_changed_and_alias_split_reader(self):
+        self.reader.unlink()
+        with self.assertRaises(OSError):
+            self.verify()
+        self.reader.write_bytes(b"wrong helper")
+        with self.assertRaisesRegex(ValueError, "split reader"):
+            self.verify()
+        self.reader.unlink()
+        self.reader.symlink_to(stage.UCI_HELPER_SOURCE)
+        with self.assertRaises(OSError):
+            self.verify()
 
     def test_reader_bounds_allocation_by_regular_file_size(self):
         original_open = os.fdopen

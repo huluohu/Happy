@@ -18,8 +18,12 @@ ROOT = Path(__file__).resolve().parent
 MAX_BINARY = 64 * 1024 * 1024
 MAX_ARCHIVE = MAX_BINARY + 256 * 1024
 MAX_INIT = 16384
+MAX_UCI_HELPER = 8192
+UCI_HELPER = "usr/libexec/happy/openwrt-split-uci.uc"
+UCI_HELPER_SOURCE = ROOT / "files" / "openwrt-split-uci.uc"
+RUNTIME_DEPENDS = ("procd", "uci", "coreutils-stat", "ucode", "ucode-mod-uci")
 MAX_MANIFEST = 4096
-UPGRADE_FORMAT = "happy-openwrt-procd-binary-upgrade-v1"
+UPGRADE_FORMAT = "happy-openwrt-procd-binary-upgrade-v2"
 ELF = struct.Struct("<16sHHIQQQIHHHHHH")
 PROGRAM = struct.Struct("<IIQQQQQQ")
 MACHINES = {"linux-amd64": 62, "linux-arm64": 183}
@@ -39,6 +43,16 @@ def read_input(path, limit):
                 or after.st_mtime_ns != info.st_mtime_ns or after.st_ctime_ns != info.st_ctime_ns):
             raise ValueError("input changed during read")
         return content
+
+
+def split_reader():
+    helper = read_input(UCI_HELPER_SOURCE, MAX_UCI_HELPER)
+    digest = hashlib.sha256(helper).hexdigest().encode()
+    pin = b'[ "${digest%% *}" = ' + digest + b' ]'
+    for caller in (ROOT / "files" / "happy.init", ROOT / "check-first-install.sh"):
+        if read_input(caller, MAX_INIT).count(pin) != 1:
+            raise ValueError("split UCI reader does not match the trusted caller pin")
+    return helper
 
 
 def disabled_factory_uci(config):
@@ -107,12 +121,12 @@ def manifest_bytes(kind, target, rows):
     return (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
 
 
-def upgrade_kind(prior, init_digest):
+def upgrade_kind(prior, init_digest, helper_digest):
     return {"format": UPGRADE_FORMAT, "expectedInstalledBinarySha256": prior,
-            "requiredInitSha256": init_digest}
+            "requiredInitSha256": init_digest, "requiredSplitReaderSha256": helper_digest}
 
 
-def verify_upgrade(archive, approved_archive, target, installed_binary, installed_init):
+def verify_upgrade(archive, approved_archive, target, installed_binary, installed_init, installed_split_reader):
     """Check copied, explicitly supplied artifacts. Never extract or write them."""
     if not SHA256.fullmatch(approved_archive):
         raise ValueError("invalid approved archive SHA-256")
@@ -155,10 +169,12 @@ def verify_upgrade(archive, approved_archive, target, installed_binary, installe
         raise ValueError("invalid OpenWrt upgrade manifest")
     old = metadata.get("expectedInstalledBinarySha256")
     init = metadata.get("requiredInitSha256")
+    helper = metadata.get("requiredSplitReaderSha256")
     new = hashlib.sha256(payload).hexdigest()
     if (not isinstance(old, str) or not SHA256.fullmatch(old) or old == new
             or not isinstance(init, str) or not SHA256.fullmatch(init)
-            or raw != manifest_bytes(upgrade_kind(old, init), target, [("payload/happy", 0o755, payload)])):
+            or not isinstance(helper, str) or not SHA256.fullmatch(helper)
+            or raw != manifest_bytes(upgrade_kind(old, init, helper), target, [("payload/happy", 0o755, payload)])):
         raise ValueError("upgrade manifest does not match package or expected target")
     check_elf(payload, target)
     installed = read_input(installed_binary, MAX_BINARY)
@@ -167,8 +183,10 @@ def verify_upgrade(archive, approved_archive, target, installed_binary, installe
     check_elf(installed, target)
     if hashlib.sha256(read_input(installed_init, MAX_INIT)).hexdigest() != init:
         raise ValueError("installed init script does not match the required version")
+    if hashlib.sha256(read_input(installed_split_reader, MAX_UCI_HELPER)).hexdigest() != helper:
+        raise ValueError("installed split reader does not match the required version")
     return {"archiveSha256": approved_archive, "target": target, "installedBinarySha256": old,
-            "installedInitSha256": init, "replacementBinarySha256": new, "deviceQualification": "not-run"}
+            "installedInitSha256": init, "installedSplitReaderSha256": helper, "replacementBinarySha256": new, "deviceQualification": "not-run"}
 
 
 def build(binary, approved, target, output, *, upgrade_from=None):
@@ -181,18 +199,20 @@ def build(binary, approved, target, output, *, upgrade_from=None):
         raise ValueError("binary SHA-256 does not match")
     check_elf(payload, target)
     init = read_input(ROOT / "files" / "happy.init", MAX_INIT)
+    helper = split_reader()
     if upgrade_from is None:
         rows = [
             ("etc/config/happy", 0o644, disabled_factory_uci(read_input(ROOT / "files" / "happy.config", 4096))),
             ("etc/init.d/happy", 0o755, init),
             ("usr/sbin/happy", 0o755, payload),
+            (UCI_HELPER, 0o644, helper),
         ]
         kind = {"format": "happy-openwrt-procd-staging-v1"}
     else:
         # Upgrade archives are staging inputs, not overlays. Even extracting
         # the archive cannot overwrite an installed binary, UCI or procd.
         rows = [("payload/happy", 0o755, payload)]
-        kind = upgrade_kind(upgrade_from, hashlib.sha256(init).hexdigest())
+        kind = upgrade_kind(upgrade_from, hashlib.sha256(init).hexdigest(), hashlib.sha256(helper).hexdigest())
     rows.append(("manifest.json", 0o644, manifest_bytes(kind, target, rows)))
     parent = output.parent
     with tempfile.NamedTemporaryFile(dir=parent, prefix=".happy-openwrt-", mode="w+b") as tmp:
@@ -214,9 +234,10 @@ def verify_main(argv):
     parser.add_argument("--target", required=True, choices=sorted(MACHINES))
     parser.add_argument("--installed-binary", required=True, type=Path)
     parser.add_argument("--installed-init", required=True, type=Path)
+    parser.add_argument("--installed-split-reader", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
-        result = verify_upgrade(args.archive, args.archive_sha256, args.target, args.installed_binary, args.installed_init)
+        result = verify_upgrade(args.archive, args.archive_sha256, args.target, args.installed_binary, args.installed_init, args.installed_split_reader)
     except (OSError, ValueError) as error:
         parser.exit(1, f"OpenWrt upgrade verification rejected: {error}\n")
     print(json.dumps(result, sort_keys=True))

@@ -48,6 +48,7 @@ def make_ipk(binary, approved, version):
         ("etc/config/happy", 0o644, config),
         ("etc/init.d/happy", 0o755, STAGE.read_input(ROOT / "files/happy.init", STAGE.MAX_INIT)),
         ("usr/sbin/happy", 0o755, executable),
+        (STAGE.UCI_HELPER, 0o644, STAGE.split_reader()),
     ]
     doc = "usr/share/doc/happy/"
     rows.extend([
@@ -66,7 +67,7 @@ def make_ipk(binary, approved, version):
     control = (
         "Package: happy\n"
         f"Version: {version}\n"
-        "Depends: procd, uci, coreutils-stat\n"
+        f"Depends: {', '.join(STAGE.RUNTIME_DEPENDS)}\n"
         f"Architecture: {ARCH}\n"
         "License: LicenseRef-Happy\n"
         "Section: net\n"
@@ -105,7 +106,7 @@ def index_selection(index):
     f = {k: v for k, _, v in records}
     version = f["Version"]
     if (f["Package"] != "happy" or not APK.VERSION.fullmatch(version)
-            or f["Depends"] != "procd, uci, coreutils-stat" or f["Architecture"] != ARCH
+            or f["Depends"] != ", ".join(STAGE.RUNTIME_DEPENDS) or f["Architecture"] != ARCH
             or f["License"] != "LicenseRef-Happy" or f["Section"] != "net"
             or f["Description"] != "Happy native private network management"
             or f["Filename"] != f"happy_{version}_{ARCH}.ipk"
@@ -115,6 +116,66 @@ def index_selection(index):
         if not re.fullmatch(r"[1-9][0-9]{0,7}", f[key]) or int(f[key]) > 80 << 20:
             raise ValueError("package size out of range")
     return f["Filename"], int(f["Size"]), f["SHA256sum"]
+
+
+def verify_control_archive(compressed, index):
+    # index_selection has already required the closed canonical signed index.
+    # Match the exact uncompressed USTAR layout emitted by make_ipk. Limit
+    # gzip expansion before inspecting bytes; do not parse arbitrary headers
+    # or accept alternate names, metadata, padding or duplicate members.
+    control = index.split(b"\nFilename: ", 1)[0] + b"\n"
+    expected = gzip.decompress(tar_bytes([("control", 0o644, control),
+                                         ("conffiles", 0o644, b"/etc/config/happy\n")]))
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as reader:
+            actual = reader.read(len(expected) + 1)
+    except (OSError, EOFError, zlib.error) as error:
+        raise ValueError("invalid IPK control archive") from error
+    if actual != expected:
+        raise ValueError("IPK control archive differs from the signed index or canonical layout")
+
+
+def verify_split_reader_member(package, index):
+    """Check exact package-owned helper and installed metadata; never extract."""
+    helper = STAGE.split_reader()
+    data_name = "./data.tar.gz"
+    reader_name = "./" + STAGE.UCI_HELPER
+    try:
+        with tarfile.open(fileobj=io.BytesIO(package), mode="r|gz") as outer:
+            seen = set()
+            found = 0
+            for member in outer:
+                if (not member.isfile() or member.name not in
+                        {"./debian-binary", "./control.tar.gz", data_name} or member.name in seen
+                        or not 0 < member.size <= 80 << 20):
+                    raise ValueError("invalid IPK envelope")
+                seen.add(member.name)
+                if member.name != data_name:
+                    if member.size > 8192:
+                        raise ValueError("invalid IPK metadata size")
+                    if member.name == "./control.tar.gz":
+                        verify_control_archive(outer.extractfile(member).read(member.size), index)
+                    continue
+                with tarfile.open(fileobj=outer.extractfile(member), mode="r|gz") as data:
+                    paths = set()
+                    for entry in data:
+                        if (not entry.isfile() or not entry.name.startswith("./") or
+                                any(p in {"", ".", ".."} for p in entry.name[2:].split("/")) or
+                                entry.name in paths):
+                            raise ValueError("unsafe, aliased or duplicate IPK payload entry")
+                        paths.add(entry.name)
+                        if entry.offset_data + entry.size > STAGE.MAX_BINARY + (16 << 20):
+                            raise ValueError("IPK payload exceeds verification bound")
+                        if entry.name != reader_name:
+                            continue
+                        found += 1
+                        if ((entry.uid, entry.gid, entry.mode, entry.size) != (0, 0, 0o644, len(helper)) or
+                                data.extractfile(entry).read(len(helper) + 1) != helper):
+                            raise ValueError("invalid package-owned UCI helper")
+            if len(seen) != 3 or found != 1:
+                raise ValueError("missing or duplicate package-owned UCI helper")
+    except (tarfile.TarError, EOFError) as error:
+        raise ValueError("invalid IPK archive") from error
 
 
 def verify(feed, host, pub, public_digest):
@@ -142,6 +203,7 @@ def verify(feed, host, pub, public_digest):
     package = STAGE.read_input(feed / filename, 80 << 20)
     if len(package) != size or hashlib.sha256(package).hexdigest() != digest:
         raise ValueError("package disagrees with the signed index")
+    verify_split_reader_member(package, index)
     return {"package": filename, "packageSha256": digest, "operatorPublicKeySha256": public_digest}
 
 

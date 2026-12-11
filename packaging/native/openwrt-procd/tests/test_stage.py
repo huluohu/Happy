@@ -5,6 +5,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 module = Path(__file__).resolve().parents[1] / "stage-openwrt.py"
 spec = importlib.util.spec_from_file_location("stage", module)
@@ -22,6 +23,20 @@ def executable(machine, kind=1):
 
 
 class Artifacts(unittest.TestCase):
+    def test_shared_reader_is_identically_bound_by_both_root_callers(self):
+        first = stage.ROOT / "files" / "happy.init"
+        second = stage.ROOT / "check-first-install.sh"
+        def wrapper(path):
+            return path.read_text().split("happy_split_uci() (", 1)[1].split("\n)\n", 1)[0]
+        self.assertEqual(wrapper(first), wrapper(second))
+        self.assertEqual(stage.split_reader(), stage.UCI_HELPER_SOURCE.read_bytes())
+        with tempfile.TemporaryDirectory() as work:
+            reader = Path(work) / "changed.uc"
+            reader.write_bytes(b"changed")
+            with mock.patch.object(stage, "UCI_HELPER_SOURCE", reader):
+                with self.assertRaisesRegex(ValueError, "trusted caller pin"):
+                    stage.split_reader()
+
     def test_stages_nondestructive_and_deterministic_payload(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -35,7 +50,7 @@ class Artifacts(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 stage.build(binary, digest, "linux-arm64", one)
             with tarfile.open(one) as bundle:
-                self.assertEqual(bundle.getnames(), ["etc/config/happy", "etc/init.d/happy", "usr/sbin/happy", "manifest.json"])
+                self.assertEqual(bundle.getnames(), ["etc/config/happy", "etc/init.d/happy", "usr/sbin/happy", stage.UCI_HELPER, "manifest.json"])
                 manifest = json.load(bundle.extractfile("manifest.json"))
                 self.assertEqual(manifest["deviceQualification"], "not-run")
                 for row in manifest["files"]:
@@ -57,12 +72,14 @@ class Artifacts(unittest.TestCase):
             with tarfile.open(one, "r:gz") as bundle:
                 self.assertEqual(bundle.getnames(), ["payload/happy", "manifest.json"])
                 manifest = json.load(bundle.extractfile("manifest.json"))
-                self.assertEqual(manifest["format"], "happy-openwrt-procd-binary-upgrade-v1")
+                self.assertEqual(manifest["format"], "happy-openwrt-procd-binary-upgrade-v2")
                 self.assertEqual(manifest["deviceQualification"], "not-run")
                 self.assertEqual(manifest["target"], "linux-arm64")
                 self.assertEqual(manifest["expectedInstalledBinarySha256"], old)
                 self.assertEqual(manifest["requiredInitSha256"], hashlib.sha256(
                     (stage.ROOT / "files" / "happy.init").read_bytes()).hexdigest())
+                self.assertEqual(manifest["requiredSplitReaderSha256"],
+                                 hashlib.sha256(stage.UCI_HELPER_SOURCE.read_bytes()).hexdigest())
                 self.assertEqual(manifest["files"], [
                     {"path": "payload/happy", "bytes": len(binary.read_bytes()), "mode": "0755", "sha256": digest}])
                 self.assertEqual(bundle.extractfile("payload/happy").read(), binary.read_bytes())

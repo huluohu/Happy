@@ -9,10 +9,16 @@ UUID = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956"
 SCRIPT = Path(__file__).resolve().parents[1] / "files" / "happy.init"
 
 
-def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0", tls_preflight="0"):
+def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0", tls_preflight="0", split_projection=None):
     shell = r"""
 . "$1"
 happy_config_custody() { return "$TEST_CONFIG_CUSTODY"; }
+happy_split_uci() {
+    [ "$TEST_SPLIT_PROJECTION" != REFUSE ] || return 1
+    if [ "$TEST_SPLIT_PROJECTION" != AUTO ]; then printf '%s\n' "$TEST_SPLIT_PROJECTION"
+    elif [ -n "$TEST_FILES_UUID" ]; then printf 'split %s %s\n' "$TEST_UUID" "$TEST_FILES_UUID" | tr 'A-F' 'a-f'
+    else printf 'legacy\n'; fi
+}
 config_load() { [ "$1" = happy ] && [ "$TEST_CONFIG_CUSTODY" = 0 ]; }
 config_get() {
     case "$1" in
@@ -63,12 +69,20 @@ stock_rc_start_shape() {
         ["sh", "-c", shell, "scope-test", str(SCRIPT)],
         env={**os.environ, "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
              "TEST_STORAGE": storage, "TEST_MOUNTED": mounted, "TEST_UUID": uuid,
-             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_ACTION": action, "TEST_TLS_PREFLIGHT": tls_preflight, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk},
+             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_ACTION": action, "TEST_TLS_PREFLIGHT": tls_preflight, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk, "TEST_SPLIT_PROJECTION": split_projection or "AUTO"},
         capture_output=True, text=True, check=False,
     )
 
 
 class ProcdContract(unittest.TestCase):
+    def test_rejected_typed_split_projection_never_registers_or_probes(self):
+        for action in ("start_service", "health"):
+            with self.subTest(action=action):
+                got = invoke("1", "16666", storage="mounted", action=action, split_projection="REFUSE")
+                self.assertNotEqual(got.returncode, 0, got.stdout)
+                self.assertNotRegex(got.stdout, r"open|probe")
+
+
     def test_restored_numeric_identity_must_remain_dedicated(self):
         passwd = "root:x:0:0:root:/root:/bin/ash\nhappy:x:230:231::/nonexistent:/bin/false\n"
         group = "root:x:0:\nhappy:x:231:\n"
@@ -294,6 +308,7 @@ happy_https_preflight /mnt/happy-data/state 127.0.0.1:17007
         ).replace('/sbin/block info', 'fixture_block info')
         shell = r"""
 happy_config_custody() { return 0; }
+happy_split_uci() { printf 'legacy\n'; }
 config_load() { return 0; }
 config_get() {
     case "$1" in

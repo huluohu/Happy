@@ -25,7 +25,7 @@ ARM64 参考平台（OpenWrt `armsr/armv8`）使用 `--target linux-arm64`、ARM
 包被标记为 `aarch64_generic`，这不含其他固件目标、不同 APK 架构或板型兼容性的承诺。省略 `--target` 仍构建 x86-64。
 
 输出目录须归构建者、权限 0700；工具拒绝覆盖，先使用单独提供的公钥验证签名后才交付
-归档和摘要。不改动系统包、状态或用户。软件包声明 `procd`、`uci`、`coreutils-stat`
+归档和摘要。不改动系统包、状态或用户。软件包声明 `procd`、`uci`、`coreutils-stat`、`ucode`、`ucode-mod-uci`
 依赖，用 OpenWrt 的配置保护清单保留 `/etc/config/happy`。使用已授权设备时，先从可信
 来源确认并单独导入运营方的公钥和 SHA-256，再使用 `apk verify`、`apk add /absolute/file.apk`。
 不要使用 `--allow-untrusted`。离线端需提前准备同固件、同架构的可信依赖；外置盘模式另外需要 `block-mount`。
@@ -86,7 +86,7 @@ Base64 并加前缀 `Q1`。不要从设备当前记录反填这个值；同名�
 sh "$TRUSTED_FIRST_INSTALL_CHECK" --verify-split-recovery "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID"
 ```
 
-该检查只读，不启用或启动服务。它拒绝只恢复应用盘字段的配置，即使旧版单盘模式
+该检查只读，不启用或启动服务。先安装同版本的可信 Happy 软件包，其中包含程序、procd 和只读 UCI 核验器。它拒绝只恢复应用盘字段的配置，即使旧版单盘模式
 能通过自检；原本就在用单盘模式的安装无需运行此检查。通过后仍需用原账号从
 Happy 的文件界面读回一份事先记录校验值的文件，不能仅凭启动成功确认恢复。
 
@@ -125,7 +125,7 @@ Happy 源显示 `Signature check passed.`；部分 opkg 即使某个源签名验
 `opkg install happy`，不要跳过签名或强制忽略依赖。离线时暂停原 WAN 源（先备份，
 操作后再恢复，不删除原有官方信任钥匙）；一个自定义 `opkg -f` 文件并不保证系统目录中
 已有的源不会被一并读取。使用同固件、同架构、可由官方钥匙验证的本地依赖源；
-除系统的 procd、uci 外需要 coreutils-stat 及其依赖。不以 Happy 的签名重新签官方依赖。
+需要 procd、uci、coreutils-stat、ucode、ucode-mod-uci 及其依赖。不以 Happy 的签名重新签官方依赖。
 
 首装默认关闭；必须由专用非 root 账号完成本机登记并通过下述目录校验后再启动。
 更新已安装版本前停止服务和冷备份，再确认 opkg 选中准确的新版和正确来源。
@@ -144,7 +144,7 @@ python3 packaging/native/openwrt-procd/stage-openwrt.py \
   --target linux-arm64 --output /private/happy-openwrt-arm64.tar.gz
 ```
 
-暂存器核对摘要、ELF 架构、静态可执行格式，并输出只含二进制、procd 脚本、默认关闭的
+暂存器核对摘要、ELF 架构、静态可执行格式，并输出只含二进制、procd 脚本、只读 UCI 核验器、默认关闭的
 UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go version -m` 中的产品路径、
 `GOOS`、`GOARCH`、`CGO_ENABLED`、`vcs.revision` 与 `vcs.modified`；ELF 校验本身
 不证明来源。归档不包含账号、状态、密钥、OpenWrt 固件或发布签名。
@@ -222,7 +222,8 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
 
    两次确认使用不同的程序计划。资料核对完成后安全清理临时输入，保留应用状态和独立
    文件盘。按下文为应用盘配置 `storage=mounted` 和其 UUID，并把首装检查中已核准的
-   文件盘 UUID 写入 `happy.main.user_files_uuid`。再启用管理端 HTTPS；
+   文件盘 UUID 写入 `happy.main.user_files_uuid` 并提交 UCI。启动、健康和恢复检查不会把未提交、
+   临时移除或与持久设置不符的盘绑定当成旧单盘配置。再启用管理端 HTTPS；
    `start` 返回零不代表已监听，另运行 `/etc/init.d/happy health`，再登录核对两块盘。
    迁移或升级已登记实例时不要重新初始化，也不要对替换盘重做登记。
 
@@ -244,7 +245,7 @@ CA 校验不通过时不会改用 HTTP；修复后重新启动。HTTPS 模式下
 
 ## 为现有实例准备只换程序的升级包
 
-已运行本适配方案且 procd 脚本未变更时，不要用首装归档覆盖路由器：首装包含默认关闭的
+已运行本适配方案且 procd 脚本和只读 UCI 核验器均未变更时，不要用首装归档覆盖路由器：首装包含默认关闭的
 UCI 文件。改用同架构的只换程序归档。用此前可信清单里的已安装二进制摘要作为
 `APPROVED_INSTALLED_SHA256`；不把现场未知程序的摘要当成可信版本。
 
@@ -255,8 +256,8 @@ python3 packaging/native/openwrt-procd/stage-openwrt.py --binary /private/happy-
 ```
 
 归档只含 `payload/happy` 和 `manifest.json`，没有覆盖 `/usr/sbin`、UCI、procd 或状态
-目录的条目。清单绑定原二进制、新二进制及所需的原 procd 脚本摘要，不是发布签名。
-在管理工作站上可先进行不解包的整包核对。把目标正在使用的程序和 init 脚本复制到
+目录的条目。清单绑定原二进制、新二进制及所需的 procd 脚本和 UCI 核验器摘要，不是发布签名。
+在管理工作站上可先进行不解包的整包核对。把目标正在使用的程序、init 脚本和 UCI 核验器复制到
 私有目录（不复制业务数据或密钥）。使用批准记录里的**归档**摘要，不用现场重新算出的
 摘要替代。架构应来自已核对的目标信息。
 
@@ -264,15 +265,16 @@ python3 packaging/native/openwrt-procd/stage-openwrt.py --binary /private/happy-
 python3 packaging/native/openwrt-procd/stage-openwrt.py --verify-upgrade \
   --archive /private/happy-openwrt-arm64-upgrade.tar.gz \
   --archive-sha256 "$APPROVED_ARCHIVE_SHA256" --target linux-arm64 \
-  --installed-binary /private/observed-router-happy --installed-init /private/observed-router-init
+  --installed-binary /private/observed-router-happy --installed-init /private/observed-router-init \
+  --installed-split-reader /private/observed-router-split-uci.uc
 ```
 
 成功时会输出新旧程序、init 脚本和整个归档的核对摘要。该命令不写文件、不运行程序、不连接
 路由器；它只说明传入的副本相互匹配，不证明目标自取样后未变、没有未保存的配置或可安全回滚。
 
-只在私有暂存目录解包。更新前，仍需在目标只读核对 `sha256sum /usr/sbin/happy /etc/init.d/happy`，
-分别对照清单的 `expectedInstalledBinarySha256` 和 `requiredInitSha256`，另核对暂存
-`payload/happy` 的摘要及设备架构。任一不符时不要替换；新 init 脚本或 UCI 迁移应单独评审。
+只在私有暂存目录解包。更新前，仍需在目标只读核对 `sha256sum /usr/sbin/happy /etc/init.d/happy /usr/libexec/happy/openwrt-split-uci.uc`，
+分别对照清单的 `expectedInstalledBinarySha256`、`requiredInitSha256` 和 `requiredSplitReaderSha256`，另核对暂存
+`payload/happy` 的摘要及设备架构。任一不符时不要替换；缺少核验器、新 init 脚本或 UCI 迁移应另行评审完整签名软件包。
 确认有停机窗口和完整冷备份后，才由目标管理员换程序；保留 UCI、init 和原状态，不重新登记。
 恢复服务后用原管理员登录并读回已知业务配置。这个归档不安装、不自动回滚，也未在路由器上验收。
 

@@ -1,0 +1,69 @@
+/* Runs only project logic in a JS-compatible subset, with fake load/get_all.
+ * It is not a stock ucode, native filesystem, ABI or package execution test. */
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const source = fs.readFileSync(path.join(__dirname, "../files/openwrt-split-uci.uc"), "utf8");
+const header = 'import { cursor } from "uci";\n';
+assert(source.startsWith(header));
+const invoke = new Function("cursor", "type", "exists", "length", "match", "lc", "exit", "print", source.slice(header.length));
+const A = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956";
+const B = "31cc1034-7667-4a23-81e6-cd8fbbd36510";
+const main = { ".type": "happy", ".name": "main", ".anonymous": false };
+const split = { ...main, storage: "mounted", mount_uuid: A, user_files_uuid: B };
+const terminated = Symbol("exit");
+function check(saved, effective, expected, canLoad = true) {
+    let output = "";
+    let loadCount = 0;
+    let rc = 0;
+    const cursor = (...roots) => {
+        if (!roots.length)
+            return { get_all: (...args) => {
+                assert.deepEqual(args, ["happy", "main"]);
+                return effective;
+            } };
+        assert.deepEqual(roots, ["/dev/null", "/dev/null", "/dev/null"]);
+        return {
+            load: (name) => {
+                assert.equal(name, "/proc/self/fd/3");
+                ++loadCount;
+                return canLoad;
+            },
+            get_all: (...args) => {
+                assert.equal(loadCount, 1);
+                assert.deepEqual(args, ["3", "main"]);
+                return saved;
+            },
+        };
+    };
+    try {
+        invoke(cursor, (x) => x == null ? "null" : Array.isArray(x) ? "array" : typeof x,
+            (o, k) => Object.hasOwn(o, k), (s) => s.length, (s, p) => s.match(p),
+            (s) => s.toLowerCase(),
+            (status) => { rc = status; throw terminated; }, (...ss) => { output += ss.join(""); });
+    } catch (error) {
+        if (error !== terminated)
+            throw error;
+    }
+    assert.equal(loadCount, 1);
+    assert.deepEqual([rc, output], expected);
+}
+const legacy = [0, "legacy\n"];
+const admitted = [0, "split " + A + " " + B + "\n"];
+const refused = [1, ""];
+check(main, main, legacy);
+check({ ...main, user_files_uuid: "" }, main, legacy);
+check(split, split, admitted);
+check({ ...split, user_files_uuid: B.toUpperCase() }, split, admitted);
+check(split, main, refused);
+check(main, split, refused);
+check(split, split, refused, false);
+check(null, split, refused);
+check(main, { ...main, ".type": "other" }, refused);
+check(main, { ...main, ".anonymous": true }, refused);
+for (const files of [[], [B], [""], 23, false, null, B + "\n", "bad", A])
+    check({ ...split, user_files_uuid: files }, split, refused);
+check(split, { ...split, mount_uuid: B }, refused);
+check(split, { ...split, storage: "overlay" }, refused);
+console.log("20 mocked typed UCI cases passed (not native ucode)");

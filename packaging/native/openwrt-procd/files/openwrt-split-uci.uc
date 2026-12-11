@@ -1,0 +1,44 @@
+import { cursor } from "uci";
+
+function main_section(section) {
+	return type(section) == "object" && section[".name"] == "main" &&
+		section[".type"] == "happy" && section[".anonymous"] == false;
+}
+
+function optional_files(section) {
+	let value = section.user_files_uuid;
+	if (!exists(section, "user_files_uuid"))
+		return "";
+	if (type(value) != "string")
+		exit(1);
+	return value;
+}
+
+function uuid(value) {
+	return type(value) == "string" && length(value) == 36 &&
+		match(value, /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/) &&
+		value != "00000000-0000-0000-0000-000000000000";
+}
+
+// Absolute load disables libuci deltas; non-directory search roots also
+// forbid a normal load if the absolute-load basename is not already cached.
+let disk = cursor("/dev/null", "/dev/null", "/dev/null");
+if (!disk || !disk.load("/proc/self/fd/3"))
+	exit(1);
+let committed = disk.get_all("3", "main");
+let current = cursor();
+let effective = current ? current.get_all("happy", "main") : null;
+if (!main_section(committed) || !main_section(effective))
+	exit(1);
+let a = optional_files(committed), b = optional_files(effective);
+if (a == "" && b == "") {
+	print("legacy\n");
+	exit(0);
+}
+if (committed.storage != "mounted" || effective.storage != "mounted" ||
+	!uuid(a) || !uuid(b) || lc(a) != lc(b) ||
+	!uuid(committed.mount_uuid) || !uuid(effective.mount_uuid) ||
+	lc(committed.mount_uuid) != lc(effective.mount_uuid) ||
+	lc(committed.mount_uuid) == lc(a))
+	exit(1);
+print("split ", lc(committed.mount_uuid), " ", lc(a), "\n");

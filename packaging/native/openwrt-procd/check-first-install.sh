@@ -132,24 +132,39 @@ read_stock_release() (
 
 lower_uuid() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
 
-recovery_config() (
-	exec 3< /etc/config/happy || return 1
-	local needed_app="$1" needed_files="$2" persisted_app persisted_files effective_app effective_files
-	# Check persisted configuration and the effective UCI view. A transient
-	# override cannot supply a split setting missing from the restored file.
-	[ "$(uci -q -c /proc/self/fd -C /dev/null -P /dev/null -t /dev/null get 3.main.storage)" = mounted ] &&
-		[ "$(uci -q get happy.main.storage)" = mounted ] || return 1
-	persisted_app=$(uci -q -c /proc/self/fd -C /dev/null -P /dev/null -t /dev/null get 3.main.mount_uuid) &&
-		persisted_files=$(uci -q -c /proc/self/fd -C /dev/null -P /dev/null -t /dev/null get 3.main.user_files_uuid) &&
-		effective_app=$(uci -q get happy.main.mount_uuid) &&
-		effective_files=$(uci -q get happy.main.user_files_uuid) || return 1
-	for uuid in "$persisted_app" "$persisted_files" "$effective_app" "$effective_files"; do
-		valid_uuid "$uuid" || return 1
+# Shared typed reader; read the trusted helper and config through pinned FDs.
+happy_split_uci() (
+	local helper=/usr/libexec/happy/openwrt-split-uci.uc config=/etc/config/happy
+	local shape='%u:%g:%a:%h:%d:%i:%s:%Y:%Z' dir helper_id config_id digest projection
+	for dir in / /usr /usr/libexec /usr/libexec/happy /etc /etc/config; do
+		[ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+		case "$(stat -c '%u:%g:%a' "$dir")" in
+			0:0:700|0:0:711|0:0:750|0:0:755) ;;
+			*) exit 1 ;;
+		esac
 	done
-	[ "$(lower_uuid "$persisted_app")" = "$(lower_uuid "$needed_app")" ] &&
-		[ "$(lower_uuid "$effective_app")" = "$(lower_uuid "$needed_app")" ] &&
-		[ "$(lower_uuid "$persisted_files")" = "$(lower_uuid "$needed_files")" ] &&
-		[ "$(lower_uuid "$effective_files")" = "$(lower_uuid "$needed_files")" ]
+	[ -f "$helper" ] && [ ! -L "$helper" ] &&
+		[ -f "$config" ] && [ ! -L "$config" ] || exit 1
+	helper_id="$(stat -c "$shape" "$helper")" && config_id="$(stat -c "$shape" "$config")" || exit 1
+	case "$helper_id" in 0:0:644:1:*) ;; *) exit 1 ;; esac
+	case "$config_id" in 0:0:600:1:*|0:0:644:1:*) ;; *) exit 1 ;; esac
+	exec 3< "$config" 4< "$helper" || exit 1
+	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
+		[ "$(stat -Lc "$shape" /proc/self/fd/4)" = "$helper_id" ] || exit 1
+	digest="$(sha256sum /proc/self/fd/4)" || exit 1
+	[ "${digest%% *}" = 6c6bc312a3eab7b7fd943f525b037dc20bcac424865af07272904a0153802b5f ] || exit 1
+	projection="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/ucode - <&4 2>/dev/null)" || exit 1
+	[ ! -L "$config" ] && [ ! -L "$helper" ] &&
+		[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
+		[ "$(stat -c "$shape" "$config")" = "$config_id" ] &&
+		[ "$(stat -c "$shape" "$helper")" = "$helper_id" ] || exit 1
+	printf '%s\n' "$projection"
+)
+
+recovery_config() (
+	local view
+	view="$(happy_split_uci)" || return 1
+	[ "$view" = "split $(lower_uuid "$1") $(lower_uuid "$2")" ]
 )
 
 if [ "${1:-}" = --verify-split-recovery ]; then

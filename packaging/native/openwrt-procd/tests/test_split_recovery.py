@@ -13,25 +13,19 @@ class SplitRecoveryChecks(unittest.TestCase):
     def test_restored_pair_checks_both_persisted_and_effective_uci(self):
         source = SCRIPT.read_text().split('if [ "${1:-}" = --verify-split-recovery ]; then', 1)[0]
         self.assertIn("recovery_config() (", source)
-        source = source.replace("exec 3< /etc/config/happy", "exec 3< /dev/null")
         source += r'''
-uci() {
-    case "$*" in
-        '-q -c /proc/self/fd -C /dev/null -P /dev/null -t /dev/null get 3.main.storage') echo mounted ;;
-        '-q -c /proc/self/fd -C /dev/null -P /dev/null -t /dev/null get 3.main.mount_uuid') echo "$APP" ;;
-        '-q -c /proc/self/fd -C /dev/null -P /dev/null -t /dev/null get 3.main.user_files_uuid')
-            [ -n "$SAVED_FILES" ] && echo "$SAVED_FILES" ;;
-        '-q get happy.main.storage') echo mounted ;;
-        '-q get happy.main.mount_uuid') echo "$APP" ;;
-        '-q get happy.main.user_files_uuid') [ -n "$EFFECTIVE_FILES" ] && echo "$EFFECTIVE_FILES" ;;
-        *) return 99 ;;
-    esac
+happy_split_uci() {
+    [ "$SAVED_FILES" != REFUSE ] || return 1
+    [ "$SAVED_FILES" = "$EFFECTIVE_FILES" ] || return 1
+    [ -n "$SAVED_FILES" ] || { echo legacy; return; }
+    printf 'split %s %s\n' "$APP" "$SAVED_FILES" | tr 'A-F' 'a-f'
 }
 recovery_config "$APP" "$FILES"
 '''
         for saved, effective, expected in (
             (FILES, FILES, 0),
-            (FILES.upper(), FILES, 0),
+            (FILES.upper(), FILES.upper(), 0),
+            ("REFUSE", FILES, 1),
             ("", "", 1),
             ("", FILES, 1),
             (APP, FILES, 1),

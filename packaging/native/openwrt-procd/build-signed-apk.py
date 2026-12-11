@@ -36,6 +36,7 @@ def stage_payload(binary, approved, root, target="linux-amd64"):
         ("etc/config/happy", 0o644, config),
         ("etc/init.d/happy", 0o755, init),
         ("usr/sbin/happy", 0o755, payload),
+        (STAGE.UCI_HELPER, 0o644, STAGE.split_reader()),
     ]
     doc = "usr/share/doc/happy/"
     manifest = STAGE.manifest_bytes({"format": "happy-openwrt-25.12-apk-payload-v1"}, target, rows)
@@ -138,7 +139,7 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
         form = [str(fakeroot), "-l", str(fakeroot_library), "-f", str(faked), "--", str(apk), "mkpkg",
                 "--sign-key", str(key_file), "--info", "name:happy", "--info", "version:" + version,
                 "--info", "arch:" + APK_ARCH[target], "--info", "description:Happy native private network management",
-                "--info", "license:LicenseRef-Happy", "--info", "origin:happy", "--info", "depends:procd uci coreutils-stat",
+                "--info", "license:LicenseRef-Happy", "--info", "origin:happy", "--info", "depends:" + " ".join(STAGE.RUNTIME_DEPENDS),
                 "--files", str(root), "--output", str(signed)]
         subprocess.run(form, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=True, timeout=120)

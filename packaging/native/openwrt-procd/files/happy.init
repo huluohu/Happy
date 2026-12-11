@@ -14,6 +14,35 @@ happy_config_custody() {
 	esac
 }
 
+# Shared typed reader; read the trusted helper and config through pinned FDs.
+happy_split_uci() (
+	local helper=/usr/libexec/happy/openwrt-split-uci.uc config=/etc/config/happy
+	local shape='%u:%g:%a:%h:%d:%i:%s:%Y:%Z' dir helper_id config_id digest projection
+	for dir in / /usr /usr/libexec /usr/libexec/happy /etc /etc/config; do
+		[ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+		case "$(stat -c '%u:%g:%a' "$dir")" in
+			0:0:700|0:0:711|0:0:750|0:0:755) ;;
+			*) exit 1 ;;
+		esac
+	done
+	[ -f "$helper" ] && [ ! -L "$helper" ] &&
+		[ -f "$config" ] && [ ! -L "$config" ] || exit 1
+	helper_id="$(stat -c "$shape" "$helper")" && config_id="$(stat -c "$shape" "$config")" || exit 1
+	case "$helper_id" in 0:0:644:1:*) ;; *) exit 1 ;; esac
+	case "$config_id" in 0:0:600:1:*|0:0:644:1:*) ;; *) exit 1 ;; esac
+	exec 3< "$config" 4< "$helper" || exit 1
+	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
+		[ "$(stat -Lc "$shape" /proc/self/fd/4)" = "$helper_id" ] || exit 1
+	digest="$(sha256sum /proc/self/fd/4)" || exit 1
+	[ "${digest%% *}" = 6c6bc312a3eab7b7fd943f525b037dc20bcac424865af07272904a0153802b5f ] || exit 1
+	projection="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/ucode - <&4 2>/dev/null)" || exit 1
+	[ ! -L "$config" ] && [ ! -L "$helper" ] &&
+		[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
+		[ "$(stat -c "$shape" "$config")" = "$config_id" ] &&
+		[ "$(stat -c "$shape" "$helper")" = "$helper_id" ] || exit 1
+	printf '%s\n' "$projection"
+)
+
 # mountinfo fields before "-" may include optional propagation entries.
 # Exactly one visible mount at this point avoids ambiguity from overmounts.
 happy_mounted_rw_ext4() {
@@ -241,9 +270,23 @@ happy_service_context() {
 	[ "${#port}" -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || {
 		echo 'Happy: invalid port' >&2; return 1
 	}
-	local app_mount files_uuid=''
+	local app_mount split_view expected_split files_uuid=''
 	config_get storage main storage overlay
 	config_get files_uuid main user_files_uuid ''
+	split_view="$(happy_split_uci)" || {
+		echo 'Happy: committed and effective storage configuration could not be verified' >&2
+		return 1
+	}
+	if [ -n "$files_uuid" ]; then
+		config_get mount_uuid main mount_uuid ''
+		expected_split="$(printf 'split %s %s' "$mount_uuid" "$files_uuid" | tr 'A-F' 'a-f')"
+	else
+		expected_split=legacy
+	fi
+	[ "$split_view" = "$expected_split" ] || {
+		echo 'Happy: configured user-files binding does not match the committed split' >&2
+		return 1
+	}
 	if [ -n "$files_uuid" ]; then
 		[ "$storage" = mounted ] && happy_valid_uuid "$files_uuid" || {
 			echo 'Happy: a bound user-files disk needs mounted storage and a valid UUID' >&2
