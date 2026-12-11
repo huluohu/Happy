@@ -23,7 +23,7 @@ python3 scripts/export-nas-image.py --revision "$REVISION" --arch amd64 \
   --image-id "$IMAGE_ID" --output "$HOME/happy-qnap-amd64-export"
 ```
 
-工具默认指定单架构，导出前后核对本地标签和不可变 ID，随后运行归档预检；失败不保留候选目录。它不构建镜像、不改本地标签、不推送，也不将卷或实例数据打入镜像。旧版导出机仅在确认本地标签只含目标架构时才加 `--legacy-single-platform`。同版本的 ARM64 另导出并使用另一个目录；`export.json` 记录文件、架构、提交、镜像 ID 和归档 SHA-256，它不是签名或设备验收记录。
+工具默认指定单架构，导出前后核对本地标签和不可变 ID，随后运行归档预检；失败不保留候选目录。只接受当前主机的 Unix socket，不接受 TCP 或 SSH context；如需显式选择，使用其中一个：本机的 `DOCKER_HOST=unix:///…` 或 `DOCKER_CONTEXT`。一次导出始终访问同一 socket。`export.json` 只记录传输类型 `local-unix`，不记录 socket 路径；本机 Unix socket 不代表已核验它是否转发到其他后端。它不构建镜像、不改本地标签、不推送，也不将卷或实例数据打入镜像。旧版导出机仅在确认本地标签只含目标架构时才加 `--legacy-single-platform`。同版本的 ARM64 另导出并使用另一个目录；`export.json` 记录文件、架构、提交、镜像 ID 和归档 SHA-256，它不是签名或设备验收记录。
 
 如需手动导出，若导出主机支持 [Docker API 1.48+ 的 `--platform`](https://docs.docker.com/reference/cli/docker/image/save/#platform)，明确指定目标架构；例如单独导出 x86-64：
 
