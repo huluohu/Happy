@@ -1209,3 +1209,40 @@ test("mounted inventory dates the active observation and refresh shows revoked s
     }
   }
 });
+
+test("cancelling an unrelated revoke review preserves the current uncollected connector", async (t) => {
+  const x = setup();
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  await execute(x);
+  assert.ok(x.host.id("mcp-secret"));
+  const alpha = {
+    id: grant,
+    planId: id,
+    names: ["alpha"],
+    expires: expiry,
+    configVersion: 4,
+    status: "active",
+  };
+  const beta = {
+    ...alpha,
+    id: "7".repeat(48),
+    planId: "6".repeat(48),
+    names: ["beta"],
+  };
+  x.setItems([alpha, beta]);
+  await click(x.host.id("mcp-refresh"));
+  assert.ok(x.host.id("mcp-secret"));
+  const before = x.calls.length;
+  await click(x.host.id("mcp-revoke-" + beta.id));
+  const cancel = x.host
+    .nodes()
+    .find((n) => n.type === "button" && n.text?.includes("Cancel"));
+  assert.ok(cancel);
+  await click(cancel);
+  assert.equal(x.calls.length, before, "opening and cancelling a review cannot revoke");
+  assert.ok(text(x).includes(x.credential.token), "the other approved connector is still collectable");
+  await click(x.host.id("mcp-copy"));
+  assert.equal(x.copied.length, 1);
+  assert.equal(x.calls.length, before, "copy is local and never issues a replacement");
+});

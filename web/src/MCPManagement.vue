@@ -485,7 +485,8 @@ function canRevoke(item: MCPGrant) {
 }
 function prepareRevoke(item: MCPGrant) {
   if (!canRevoke(item)) return;
-  clearSecret();
+  // Reviewing a different grant cannot consume this one-time credential.
+  if (secret.value?.grantId === item.id) clearSecret();
   (approval.unknown ? reduction : approval).revoke(item);
   error.value = false;
   notice.value = "";
