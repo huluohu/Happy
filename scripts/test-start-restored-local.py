@@ -74,6 +74,9 @@ class RestoreStart(unittest.TestCase):
             self.assertNotIn("COMPOSE_PROFILES", env)
             if argv[:3] == ["docker", "context", "inspect"]:
                 return json.dumps("ssh://foreign-host" if owner_fault == "remote" else local_socket)
+            pinned = argv[:3] == ["docker", "--host", local_socket]
+            if pinned:
+                argv = ["docker", *argv[3:]]
             if argv[:3] == ["docker", "image", "inspect"]:
                 return json.dumps([IMAGE, "10001:10001", "linux", "amd64", ["/usr/local/bin/happy"]])
             if argv[:3] == ["docker", "volume", "inspect"]:
@@ -83,6 +86,7 @@ class RestoreStart(unittest.TestCase):
                                    SOURCE_MOUNT if fault == "same-mount" else SOURCE_MOUNT + "/nested" if fault == "source-mount-parent" else RESTORE_MOUNT,
                                    {"o":"bind"} if fault == "bind-volume" else None, "2026-11-29T14:01:00Z" if changed and resume_fault == "new-volume" else "2026-11-29T14:00:00Z"])
             if argv[:3] == ["docker", "container", "exec"]:
+                self.assertTrue(pinned)
                 self.assertEqual(argv, ["docker", "container", "exec", TARGET, "/usr/local/bin/happy",
                                         "owner-enrollment-status", "--listen", f"127.0.0.1:{PORT}"])
                 self.assertEqual(timeout, 5)
@@ -146,6 +150,11 @@ class RestoreStart(unittest.TestCase):
                                               capture_output=True, timeout=timeout).stdout
                     return json.dumps({"services":{"happy":{
                         "image":IMAGE, "pull_policy":"never", "user":"10001:10001", "read_only":True,
+                        "command": ["-data", "/var/lib/happy", "-listen", f"127.0.0.1:{PORT}",
+                                    "-container-bind", f"0.0.0.0:{PORT}", "-password-policy",
+                                    "/var/lib/happy/password-policy.json"],
+                        "healthcheck": {"test": ["CMD", "/usr/local/bin/happy", "-healthcheck",
+                                                 "-listen", f"127.0.0.1:{PORT}"]},
                         "ports":[{"host_ip":"127.0.0.1","published":str(PORT),"target":PORT,"protocol":"tcp"}],
                         "volumes":[{"type":"volume","source":"happy_data","target":"/var/lib/happy"}],
                         "init": not (changed and resume_fault == "config-changed"),
@@ -381,6 +390,11 @@ class RestoreStart(unittest.TestCase):
                 self.assertEqual("owner-status" in events, fault in ("restarted", "invalid"))
                 self.assertNotIn("create", events)
                 self.assertNotIn("start", events)
+
+    def test_owner_status_refuses_remote_before_container_or_engine_work(self):
+        events, output = self.scenario(owner_result="owner_enrolled_login_not_checked\n", owner_fault="remote")
+        self.assertEqual(events, [])
+        self.assertEqual(output, "")
 
     def test_owner_status_cannot_be_combined_with_mutating_or_resume_modes(self):
         for args in ({"apply": True}, {"resume_start": True}):

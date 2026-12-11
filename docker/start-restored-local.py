@@ -73,7 +73,18 @@ def start_restored(root, args, *, apply=False, resume_start=False, check_owner_s
                "-f", str(base), "-f", str(restore)]
     expected_binding = {f"{args.port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(args.port)}]}
 
+    # Owner probes must identify the same local daemon as their readbacks.
+    # Resolve the context once before reading a receipt or querying an image.
+    owner_socket = None
+    if check_owner_status or check_owner_login:
+        require(not env.get("DOCKER_HOST") and not env.get("DOCKER_CONTEXT"))
+        owner_socket = json.loads(execute(["docker", "context", "inspect",
+                                           "--format", "{{json .Endpoints.docker.Host}}"], env=env, timeout=5))
+        require(owner_socket in ("unix:///var/run/docker.sock", f"unix:///run/user/{os.getuid()}/docker.sock"))
+
     def call(command, timeout=15):
+        if owner_socket is not None:
+            command = [command[0], "--host", owner_socket, *command[1:]]
         return execute(command, env=env, timeout=timeout)
 
     def inspect(container, volume, timeout=15):
@@ -202,29 +213,21 @@ def start_restored(root, args, *, apply=False, resume_start=False, check_owner_s
         require(raw == published(target))
         checkpoint(target)
         if check_owner_login:
-            def local_engine():
-                require(not env.get("DOCKER_HOST") and not env.get("DOCKER_CONTEXT"))
-                socket = json.loads(call(["docker", "context", "inspect",
-                                          "--format", "{{json .Endpoints.docker.Host}}"]))
-                require(socket in ("unix:///var/run/docker.sock", f"unix:///run/user/{os.getuid()}/docker.sock"))
-                return socket
-
-            socket = local_engine()
             started_at = checked_running_epoch(target)
             rule_path = Path(rule_path) if rule_path else None
             rule_record, rule = INSTALL.expected_tcp_rule(rule_path) if rule_path else (None, None)
             payload = INSTALL.owner_login_payload(read_credentials(), rule)
             checkpoint(target)
-            require(checked_running_epoch(target) == started_at and local_engine() == socket
+            require(checked_running_epoch(target) == started_at
                     and (not rule_path or INSTALL.PIN.snapshot(rule_path) == rule_record))
-            result = execute_owner_login(["docker", "--host", socket, "container", "exec", "-i", target, "/usr/local/bin/happy",
+            result = execute_owner_login(["docker", "--host", owner_socket, "container", "exec", "-i", target, "/usr/local/bin/happy",
                                           "owner-login-check", "--listen", f"127.0.0.1:{args.port}"],
                                          env=env, timeout=20, payload=payload)
             del payload
             checkpoint(target)
             expected = (b"owner_login_and_tcp_rule_verified_and_signed_out\n" if rule_path
                         else b"owner_login_verified_and_signed_out\n")
-            require(checked_running_epoch(target) == started_at and local_engine() == socket
+            require(checked_running_epoch(target) == started_at
                     and (not rule_path or INSTALL.PIN.snapshot(rule_path) == rule_record) and result == expected)
             print(("restored_owner_login_and_one_tcp_rule_verified_and_signed_out; other_configuration_not_checked"
                   if rule_path else
