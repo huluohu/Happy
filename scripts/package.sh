@@ -2,6 +2,20 @@
 set -eu
 version=${1:-candidate-local}
 case "$version" in *[!A-Za-z0-9._-]*|'') printf '%s\n' 'Invalid package version'; exit 1;; esac
+# Refuse before writing any archive: native packaging cannot replace an
+# existing candidate, and a failed rerun must not replace portable siblings.
+refuse_occupied() {
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    printf '%s\n' "Package artifact name already occupied: $1" >&2
+    exit 1
+  fi
+}
+for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+  refuse_occupied "bin/packages/happy-$version-${target%/*}-${target#*/}.tar.gz"
+done
+for arch in amd64 arm64; do
+  refuse_occupied "bin/packages/happy-native-$version-linux-$arch.tar.gz"
+done
 mkdir -p bin/packages
 web_build_sbom=$(mktemp "${TMPDIR:-/tmp}/happy-web-sbom.XXXXXXXX")
 trap 'rm -f "$web_build_sbom"' 0

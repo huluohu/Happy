@@ -30,4 +30,5 @@ sh scripts/go.sh test -race -count=1 -timeout=20m ./cmd/... ./internal/... ./web
 # Portable source/owned-tree checks and compile-only Linux artifacts. The native
 # qualification tag is never executed, and no service/account/install runs.
 python3 -B scripts/test-native-packages.py
+python3 -B scripts/test-package-output-preflight.py
 sh packaging/native/linux-systemd/check.sh
