@@ -32,6 +32,47 @@ class Cohort(unittest.TestCase):
                   "artifacts":[{"platform":p,"architecture":a,"path":str(self.archive),"sha256":"0"*64}
                                for p,a in ROLES]}
 
+    def test_qnap_explicit_held_shell_layout(self):
+        verify = runpy.run_path(str(TOOL))["artifact"]
+        marker = (b'#!/bin/sh\nprintf "%s\\n" "Held Happy QDK fixture: disabled; '
+                  b'native lifecycle not qualified" >&2\nexit 1\n')
+        binary = b"\x7fELF\x02\x01" + b"\0" * 12 + (62).to_bytes(2, "little") + b"owned"
+        qpkg = self.root / "held.qpkg"
+        prefix = b"fixture wrapper is never evaluated"
+        footer = b" " * 40 + b"1234567890" + b" " * 10 + b"OwnedFixture".ljust(20) + b"0.0.2".ljust(8) + b"  QNAPQPKG  "
+        variants = (
+            ("valid", [("happy", binary), ("happy-held.sh", marker)], {}),
+            ("legacy-selection", [("happy", binary), ("happy-held.sh", marker)], {"qdkFormat": None}),
+            ("unknown-selection", [("happy", binary), ("happy-held.sh", marker)], {"qdkFormat": "auto"}),
+            ("bad-marker", [("happy", binary), ("happy-held.sh", marker[:-1])], {}),
+            ("extra-member", [("happy", binary), ("happy-held.sh", marker), ("extra", b"!")], {}),
+            ("duplicate", [("happy", binary), ("happy-held.sh", marker), ("happy", binary)], {}),
+            ("wrong-approved-binary", [("happy", binary + b"!"), ("happy-held.sh", marker)], {}),
+            ("suffix", [("happy", binary), ("happy-held.sh", marker)], {"suffix": b"!"}),
+            ("wrong-footer", [("happy", binary), ("happy-held.sh", marker)], {"footer": b"!" * 100}),
+        )
+        for name, entries, edits in variants:
+            with self.subTest(name=name):
+                out = io.BytesIO()
+                with tarfile.open(fileobj=out, mode="w:gz", format=tarfile.USTAR_FORMAT) as archive:
+                    for member, data in entries:
+                        header = tarfile.TarInfo(member)
+                        header.size = len(data)
+                        archive.addfile(header, io.BytesIO(data))
+                payload = out.getvalue()
+                qpkg.write_bytes(prefix + payload + edits.get("footer", footer) + edits.get("suffix", b""))
+                receipt = {"platform": "qnap", "architecture": "amd64", "path": str(qpkg),
+                           "sha256": h(qpkg.read_bytes()), "dataOffset": len(prefix),
+                           "dataBytes": len(payload), "payloadSHA256": h(payload),
+                           "qdkFormat": edits.get("qdkFormat", "held-shell-v1")}
+                if receipt["qdkFormat"] is None:
+                    del receipt["qdkFormat"]
+                if name == "valid":
+                    self.assertEqual(verify(receipt, SOURCE, TREE, h(binary), None)["happySHA256"], h(binary))
+                else:
+                    with self.assertRaises(ValueError):
+                        verify(receipt, SOURCE, TREE, h(binary), None)
+
     def check(self, raw=None, pin=None):
         if raw is None:
             raw = json.dumps(self.r).encode()

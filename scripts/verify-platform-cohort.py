@@ -115,6 +115,30 @@ def verify_apk_dump(dump, architecture, wanted):
          "OpenWrt Happy binary identity differs")
 
 
+def qdk_held_shell(tar, arch, wanted):
+    members = []
+    end = 0
+    for member in tar:
+        need(len(members) < 2 and member.type == tarfile.REGTYPE and not member.issparse()
+             and not member.pax_headers and member.offset == end and member.offset_data == end + 512
+             and 0 < member.size <= 64 << 20, "invalid held QDK member layout")
+        members.append(member.name)
+        end = member.offset_data + ((member.size + 511) // 512) * 512
+    need(set(members) == {"happy", "happy-held.sh"} and not tar.pax_headers,
+         "held QDK payload must contain exactly happy and happy-held.sh")
+    tar.fileobj.seek(end)
+    padding = tar.fileobj.read(10241)
+    need(1024 <= len(padding) <= 10240 and len(padding) % 512 == 0 and not any(padding),
+         "invalid held QDK tar termination")
+    with select(tar, "happy-held.sh", 102) as marker:
+        need(sha256(marker.read()).hexdigest() ==
+             "3246d9065d2fd4328e37333e5f3b1801413fc9182d884f1f5a7355e61a1827af",
+             "unrecognized held QDK marker")
+    # This format embeds no revision; use the separately authenticated
+    # cohort receipt's source/tree -> exact native ELF digest mapping.
+    binary(tar, "happy", arch, wanted)
+
+
 def artifact(row, rev, tree, wanted, apk_root):
     platform, arch = row["platform"], row["architecture"]
     fields = {"platform", "architecture", "path", "sha256"}
@@ -122,6 +146,9 @@ def artifact(row, rev, tree, wanted, apk_root):
         fields |= {"key", "key_sha256"}
     elif platform == "qnap":
         fields |= {"dataOffset", "dataBytes", "payloadSHA256"}
+        if "qdkFormat" in row:
+            fields.add("qdkFormat")
+            need(row["qdkFormat"] == "held-shell-v1", "unknown held QDK format")
     need(set(row) == fields, "invalid platform receipt fields")
     path = Path(row["path"])
     pinned = row["sha256"]
@@ -133,15 +160,28 @@ def artifact(row, rev, tree, wanted, apk_root):
         offset, size = row["dataOffset"], row["dataBytes"]
         need(type(offset) is int and type(size) is int and 0 < offset < 64 << 10
              and 0 < size <= 64 << 20 and offset + size <= path.stat().st_size, "invalid reviewed QDK payload span")
+        held_shell = "qdkFormat" in row
+        # This stock QDK wrapper ends with a 100-byte textual footer;
+        # its identity is checked by the independently pinned whole SHA.
+        need(not held_shell or offset + size + 100 == path.stat().st_size,
+             "unexpected held QDK footer span")
         with path.open("rb") as f:
             f.seek(offset)
             content = f.read(size)
+            if held_shell:
+                footer = f.read(101)
+                need(re.fullmatch(rb" {40}[0-9]{10} {10}[A-Za-z][A-Za-z0-9_. -]{19}"
+                                  rb"[0-9][A-Za-z0-9_. -]{7}  QNAPQPKG  ", footer),
+                     "invalid held QDK footer framing")
         need(sha256(content).hexdigest() == row["payloadSHA256"], "QDK data payload differs")
         with tarfile.open(fileobj=io.BytesIO(content), mode="r:gz") as tar:
-            marker = metadata(tar, "HELD.json")
-            need((marker["sourceRevision"], marker["binarySha256"], marker["qdkArch"]) ==
-                 (rev, wanted, {"amd64":"x86_64","arm64":"arm_64"}[arch]), "QDK payload provenance differs")
-            binary(tar, "happy", arch, wanted)
+            if held_shell:
+                qdk_held_shell(tar, arch, wanted)
+            else:
+                marker = metadata(tar, "HELD.json")
+                need((marker["sourceRevision"], marker["binarySha256"], marker["qdkArch"]) ==
+                     (rev, wanted, {"amd64":"x86_64","arm64":"arm_64"}[arch]), "QDK payload provenance differs")
+                binary(tar, "happy", arch, wanted)
     else:
         with tarfile.open(path) as outer:
             if platform == "linux":
@@ -185,7 +225,8 @@ def main():
         epilog="Receipt JSON: source/tree full Git SHAs, binaries mapping amd64/arm64 to SHA-256, "
         "artifacts array with platform/architecture/absolute path/sha256. OpenWrt adds key/key_sha256 "
         "(one reviewed key in its directory); held QPKG adds dataOffset/dataBytes/payloadSHA256. "
-        "Verify the source-to-binary mapping and receipt SHA independently. "
+        "The two-member held marker layout requires explicit qdkFormat=held-shell-v1; "
+        "legacy HELD.json receipts omit it. Verify the source-to-binary mapping and receipt SHA independently. "
         "Results do not qualify runtime, package signatures outside the OpenWrt check, or release.")
     p.add_argument("--receipt", required=True, type=Path, help="independently reviewed candidate cohort JSON")
     p.add_argument("--receipt-sha256", required=True, help="separately trusted SHA-256 of the whole receipt")
@@ -209,7 +250,7 @@ def main():
         proof=[artifact(r,c["source"],c["tree"],c["binaries"][r["architecture"]],a.apk_root) for r in rows]
         print(json.dumps({"status":"same-native-bytes-only","source":c["source"],"tree":c["tree"],"artifacts":proof,
                           "release":False,"runtimeVerified":False},sort_keys=True))
-    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError, subprocess.SubprocessError) as e:
         p.exit(1,"REFUSED: " + str(e) + "\n")
 
 
