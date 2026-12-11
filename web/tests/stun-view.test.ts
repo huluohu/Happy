@@ -4,6 +4,7 @@ import { grpcMessages } from "../src/grpc-locales.ts";
 import * as tcpResourceModel from "../src/tcp-resource-model.ts";
 import * as textModel from "../src/http-text-model.ts";
 import * as httpModel from "../src/service-http-model.ts";
+import { harness, click, flush } from "./auth-static-harness.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -315,4 +316,43 @@ test("actual result callback cannot reverify after config changes, leave-return,
     );
     app.unmount();
   }
+});
+
+test("STUN receipt cannot settle a different binding service with the same job and plan IDs", async (t) => {
+  const original = { ...job, service: config.name, status: "unknown", code: "interrupted" };
+  const calls: unknown[][] = [];
+  let returnedService = "different-owned-service";
+  const receipt = { ...job, status: "succeeded" };
+  const requestReceipt = async (...args: unknown[]) => {
+    calls.push(args);
+    return { ...receipt, service: returnedService };
+  };
+  const recoveries: unknown[] = [];
+  const host = harness(async (...args) => requestReceipt(...args), undefined, {
+    components: ["./ConfigurationReview.vue"],
+  });
+  const mounted = host.mount("StunView.vue", {
+    locale: "en",
+    state: { version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
+      services: [config], jobs: [original] },
+    active: true, blocked: false,
+    recovery: { plan: { id: "plan-local", operation: "stun.binding", version: 2,
+      before: null, after: config, expires: "2030-01-01T00:00:00Z" },
+      key: "original", jobId: "job-local" },
+    onRecovery: (value: unknown) => recoveries.push(value),
+  });
+  t.after(() => mounted.app.unmount());
+  const button = () => host.nodes().find((row) => row.props.id === "stun-receipt");
+  await flush();
+  await click(host.id("stun-receipt"));
+  assert.ok(button(), "mismatched service must leave the original receipt available");
+  assert.ok(!recoveries.includes(null), "mismatched receipt must not clear unresolved approval");
+  returnedService = config.name;
+  await click(host.id("stun-receipt"));
+  assert.equal(button(), undefined);
+  assert.ok(recoveries.includes(null));
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["stun/probe-result", { jobId: original.id }],
+    ["stun/probe-result", { jobId: original.id }],
+  ]);
 });

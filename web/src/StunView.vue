@@ -248,6 +248,7 @@ function accept(j: Job) {
     !j.id ||
     j.planId !== approval.plan.id ||
     j.operation !== approval.plan.operation ||
+    (j.operation === "stun.binding" && j.service !== approval.plan.after.name) ||
     (approval.jobId && approval.jobId !== j.id)
   )
     return;
