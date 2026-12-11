@@ -160,7 +160,7 @@ async function scenario(kind){
       }
       assert.deepEqual(JSON.parse(init.body),{id:a,local:{parent:d,parentRevision:2,version:3,generation:1},reviewedGrant:savedReviewFingerprint(grantA)});
       if(kind==="denied")return result({},409);
-      record=kind==="raced"?{...updated,id:c}:updated;
+      if(kind!=="lost-before-commit")record=kind==="raced"?{...updated,id:c}:updated;
       if(kind==="ack")return result({preset:updated});
       if(kind==="durability-unknown"){
         readbackBlocked=true;
@@ -449,7 +449,7 @@ async function scenario(kind){
   const sending=first.click();
   await Promise.race([saveStarted,sending]);
   if(lost){
-    assert.equal(record.local.id,d);
+    assert.equal(record.local.id,kind==="lost-before-commit"?"root":d);
     const stale=button("editSave");
     if(stale)await stale.listeners.click();
     else await first.listeners.click();
@@ -471,6 +471,17 @@ async function scenario(kind){
     assert.notEqual(button("editSave"),first);
     assert.equal(button("editDenied").textContent,"baiduPresetDenied");
     assert.equal(folderReads,3,"folder review refreshed before any allowed manual retry");
+    break;
+  case "lost-before-commit":
+    assert.equal(feedback.textContent,"baiduPresetEditUnconfirmed");
+    assert.match(button("paused").textContent,/root/);
+    assert.equal(button("editSave"),null,"unchanged readback is not a definitive refusal or permission to replay");
+    assert.equal(folderReads,2,"unchanged readback did not automatically open another folder review");
+    await first.listeners.click();
+    for(const refresh of intervals)await refresh();
+    assertNoOtherPosts();
+    assert.equal(button("start"),null);
+    assert.equal(button("editSave"),null);
     break;
   case "lost":case "raced":
     assert.equal(feedback.textContent,"baiduPresetEditUnconfirmed");
@@ -528,6 +539,7 @@ async function scenario(kind){
 }
 for(const [kind,label] of Object.entries({
   lost:"reads the current paused pair after a lost save reply without attributing it",
+  "lost-before-commit":"does not revive the original Save when a lost reply left the old paused pair intact",
   "durability-unknown":"reads back a post-rename 503 without resubmitting or starting",
   ack:"reports a save only after receipt and current pair match",
   "hidden-during-edit-review":"does not save after a hide-show during confirmation",
