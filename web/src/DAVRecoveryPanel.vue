@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, onUnmounted, ref, useId, watch } from "vue";
 import type { Locale } from "./preferences";
 import { fileMessages } from "./file-browser-locales";
 import { davRecoveryCopy } from "./files-dav-write-locales";
@@ -29,6 +29,7 @@ const failure = ref("");
 const handedOff = ref(false);
 const restoreAck = ref(false);
 const copyName = ref("");
+const copyNameError = useId();
 const validTarget = computed(
   () =>
     !copyName.value ||
@@ -277,9 +278,10 @@ async function confirmRestore() {
           :spellcheck="false"
           :disabled="busy || unresolved.has(key) || restoreDone"
           :aria-invalid="!validTarget"
+          :aria-describedby="validTarget ? undefined : copyNameError"
         />
       </label>
-      <p v-if="!validTarget" role="alert">{{ labels.copyInvalid }}</p>
+      <p v-if="!validTarget" :id="copyNameError" role="alert">{{ labels.copyInvalid }}</p>
       <label class="dav-restore-approval">
         <input
           v-model="restoreAck"
