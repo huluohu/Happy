@@ -233,7 +233,10 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
    临时移除或与持久设置不符的盘绑定当成旧单盘配置。再启用管理端 HTTPS；
    `start` 返回零不代表已监听，另运行 `/etc/init.d/happy health`，再登录核对两块盘。
    **如需开机自启**，先完成这次手动验收，再由管理员运行 `/etc/init.d/happy enable`，
-   随后用 `/etc/init.d/happy enabled` 确认注册成功。UCI 的 `happy.main.enabled=1`、
+   随后在设备上用随本版本审阅的只读脚本
+   `sh ./check-boot-registration.sh "$APPROVED_HAPPY_INIT_SHA256"` 核对 S95、K10 两个链接和目标脚本。
+   摘要取自同一份已验证的安装包内的 `/etc/init.d/happy`，不要现场对设备上的脚本计算摘要代替。
+   若检查失败，核对两个链接与安装包；检查器不会改动设备。UCI 的 `happy.main.enabled=1`、
    立即 `start` 与开机注册是不同操作；安装包不替你注册开机启动。
    在授权的维护窗口做一次冷启动验收，重新检查两块盘、`health`、登录和原文件；
    盘未就绪时保留失败结果，待两块盘核实后再手动启动，不退回其他数据路径。
