@@ -9,7 +9,7 @@ UUID = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956"
 SCRIPT = Path(__file__).resolve().parents[1] / "files" / "happy.init"
 
 
-def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0"):
+def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0", tls_preflight="0"):
     shell = r"""
 . "$1"
 happy_config_custody() { return "$TEST_CONFIG_CUSTODY"; }
@@ -45,7 +45,7 @@ happy_https_custody() { [ "$1" = "/etc/happy/state" ] || [ "$1" = "/mnt/happy-da
 happy_https_preflight() {
     [ "$1" = "/etc/happy/state" ] || [ "$1" = "/mnt/happy-data/state" ] || return 29
     [ "$2" = "127.0.0.1:$TEST_PORT" ] || return 30
-    return "$TEST_TLS"
+    return "$TEST_TLS_PREFLIGHT"
 }
 happy_managed_instance_running() { return "${TEST_MANAGED_INSTANCE_STATUS:-0}"; }
 happy_identity_transition_clear() { return "${TEST_IDENTITY_CLEAR:-0}"; }
@@ -63,7 +63,7 @@ stock_rc_start_shape() {
         ["sh", "-c", shell, "scope-test", str(SCRIPT)],
         env={**os.environ, "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
              "TEST_STORAGE": storage, "TEST_MOUNTED": mounted, "TEST_UUID": uuid,
-             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_ACTION": action, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk},
+             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_ACTION": action, "TEST_TLS_PREFLIGHT": tls_preflight, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk},
         capture_output=True, text=True, check=False,
     )
 
@@ -214,6 +214,15 @@ class ProcdContract(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "")
         self.assertIn("managed procd instance", result.stderr)
+
+    def test_health_does_not_probe_when_tls_material_on_disk_fails_preflight(self):
+        result = invoke("1", "17007", transport="https", action="health", tls_preflight="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("certificate, key or CA failed verification", result.stderr)
+        plaintext = invoke("1", "17007", action="health", tls_preflight="1")
+        self.assertEqual(plaintext.returncode, 0, plaintext.stderr)
+        self.assertTrue(plaintext.stdout.startswith("probe|"))
 
     def test_preflight_drops_to_exact_service_identity_and_has_a_timeout(self):
         script = r"""

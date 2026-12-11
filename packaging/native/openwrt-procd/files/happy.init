@@ -288,6 +288,10 @@ health() {
 		return 1
 	}
 	if [ "$management_transport" = https ]; then
+		happy_https_preflight "$data" "127.0.0.1:$port" >/dev/null 2>&1 || {
+			echo 'Happy: HTTPS certificate, key or CA failed verification' >&2
+			return 1
+		}
 		happy_probe --healthcheck --listen "127.0.0.1:$port" --management-origin "https://127.0.0.1:$port" 			--management-ca "$data/management-ca.pem"
 	else
 		happy_probe --healthcheck --listen "127.0.0.1:$port"
