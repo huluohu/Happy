@@ -118,6 +118,67 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
   `/etc/happy/state`。不要让旧二进制打开不兼容的状态。
 
 
+### 首装：应用数据和用户文件使用两块独立挂载
+
+以下步骤面向已经核对签名、且已获设备管理员授权的 **OpenWrt 25.12.6** 安装。仅选择与设备
+实际 `apk --print-arch` 一致的包：`x86/64` 对应 `x86_64`，`armsr/armv8` 对应
+`aarch64_generic`。不要使用实验密钥或实验 APK。离线时，让 APK 从与固件和架构匹配的 OpenWrt
+签名索引解析官方依赖；不要把没有独立签名的官方依赖文件当作本地 APK 强装。
+
+1. 从原厂签名源安装 `shadow-groupadd`、`shadow-useradd`（源会解析 `shadow-common`）、
+   `block-mount`、`coreutils-stat` 和 `coreutils-timeout`。先核对 `groupadd`、
+   `useradd`、`/sbin/block`、`stat`、`timeout`、`start-stop-daemon` 可用。不要临时用
+   BusyBox 的同名命令代替未提供的工具。原厂 APK 安装不替管理员创建服务账号。
+2. 仅在管理员明确批准且系统里确无同名用户和组时，在本机控制终端分别执行：
+
+   ```sh
+   groupadd --system happy
+   useradd --system --gid happy --no-user-group --no-create-home \
+     --home-dir /mnt/happy-data/state --shell /bin/false happy
+   ```
+
+   保持账号密码锁定，不给它 SSH 或交互登录权限。如果名称已存在，不改密码、不重新建账号：
+   由管理员核对它确为这台 Happy 的专用非 root 用户和同名组；UID 和主 GID 都不复用，组里不得加入其他用户名。
+3. 通过 OpenWrt 的挂载管理将两块不同的可写 ext4 文件系统持久挂载到 `/mnt/happy-data`
+   和 `/mnt/happy-user-files`，独立记录批准的两个 UUID。按下方挂载核对方法分别检查
+   两个真实块设备；没有核对就不要创建目录、改属主或登记。核实后仅给应用盘上的
+   `state` 目录及已挂好的用户文件盘根设置 `happy:happy`、模式 `0700`；应用盘根
+   和 `/mnt` 保持 root 所有，模式 `0755` 或 `0711`。不要对现有目录树递归改权限，
+   也不要把普通目录、临时盘、同一盘的另一个目录当作独立文件盘。
+4. 安装已批准的 Happy APK 后，保持 `happy.main.enabled=0`。在管理员终端运行只读
+   [首装检查](check-first-install.sh)，两个 UUID 来自已批准记录，不能从陌生盘临时抄来：
+
+   ```sh
+   sh ./check-first-install.sh "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID"
+   ```
+
+   通过后，在有控制终端、Happy 服务已停止的前提下准备
+   [首次登记所需私有输入及密码策略](../../../docs/local-identity.md)。不要把密码放进
+   命令、环境变量或历史；以下例子传入的是私有输入文件路径：
+
+   ```sh
+   start-stop-daemon -S -c happy:happy -x /usr/sbin/happy -- \
+     --data=/mnt/happy-data/state --identity-action=initialize \
+     --identity-input="$PRIVATE_IDENTITY_INPUT" --password-policy=/mnt/happy-data/state/password-policy.json
+   ```
+
+   只在同一终端核对并确认程序给出的计划 ID。再按
+   [独立文件夹登记](../../../docs/files/owned-folders.md#单独的文件存储盘linux-原生新文件夹库)
+   用已有所有者身份准备另一份私有临时输入，在同一控制终端以相同方式降权执行：
+
+   ```sh
+   start-stop-daemon -S -c happy:happy -x /usr/sbin/happy -- \
+     folders-enroll --data=/mnt/happy-data/state --media-root=/mnt/happy-user-files \
+     --owner-input="$PRIVATE_FOLDER_OWNER_INPUT"
+   ```
+
+   两次确认使用不同的程序计划。资料核对完成后安全清理临时输入，保留应用状态和独立
+   文件盘。按下文为应用盘配置 `storage=mounted` 和其 UUID，并启用管理端 HTTPS；
+   `start` 返回零不代表已监听，另运行 `/etc/init.d/happy health`，再登录核对两块盘。
+   迁移或升级已登记实例时不要重新初始化，也不要对替换盘重做登记。
+
+
+
 ## 管理端使用 HTTPS（可选）
 
 默认仍只在回环地址提供 HTTP。独立文件夹库需要管理端直接使用 HTTPS，不能用反代替代 Happy 本身的 TLS。
