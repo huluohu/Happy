@@ -62,6 +62,8 @@ const en = {
   load: "Load saved configuration",
   check: "Check original receipt",
   reading: "Reading current records…",
+  statusReadError:
+    "Could not refresh the current media-sharing status. Try Refresh again.",
   pending:
     "Original operation is pending. Read its receipt; do not submit again.",
   unknown:
@@ -221,6 +223,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     load: "载入已存配置",
     check: "核对原回执",
     reading: "正在读取当前记录…",
+    statusReadError: "无法读取当前媒体共享状态，请再次刷新。",
     pending: "原操作处理中。请读取其回执，勿重复提交。",
     unknown: "结果未知。只能核对原回执，不得再次执行。",
     success: "原操作回执成功，不代表电视已能播放。",
@@ -368,6 +371,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     load: "載入已存設定",
     check: "核對原回條",
     reading: "正在讀取目前記錄…",
+    statusReadError: "無法讀取目前的媒體共享狀態，請再次重新整理。",
     pending: "原操作處理中。請讀取其回條，勿重複提交。",
     unknown: "結果不明。只能核對原回條，不得再次執行。",
     success: "原操作回條成功，不代表電視已能播放。",
@@ -510,6 +514,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     load: "載已存設定",
     check: "核原回執",
     reading: "正讀今錄…",
+    statusReadError: "今之媒資共用狀未得，請復讀之。",
     pending: "原事未決，惟核回執，勿重投。",
     unknown: "結果未明，惟核原回執，勿再行。",
     success: "原回執成，非謂電視已能播放。",
@@ -656,6 +661,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     load: "Charger la configuration enregistrée",
     check: "Vérifier le reçu original",
     reading: "Lecture des enregistrements courants…",
+    statusReadError:
+      "Impossible d’actualiser l’état du partage multimédia. Réessayez.",
     pending:
       "Opération originale en attente. Lisez son reçu, ne la soumettez pas de nouveau.",
     unknown:
@@ -820,6 +827,8 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     load: "Ŝargi konservitan agordon",
     check: "Kontroli la originan kvitancon",
     reading: "Legante nunajn registrojn…",
+    statusReadError:
+      "Ne eblis refreŝigi la staton de la aŭdvida kunhavigo. Provu refreŝigi denove.",
     pending: "La origina ago ankoraŭ atendas. Legu ĝian kvitancon; ne resendu.",
     unknown:
       "La rezulto estas nekonata. Kontrolu nur la originan kvitancon, sen reekzekuto.",

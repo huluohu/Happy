@@ -48,7 +48,11 @@ function setup(options: any = {}) {
   const host = harness(
     async (path, body) => {
       calls.push({ path, body: structuredClone(body) });
-      if (path === "dlna/status") return structuredClone(module);
+      if (path === "dlna/status") {
+        if (options.statusUnavailable?.())
+          throw Error("owned status unavailable");
+        return structuredClone(module);
+      }
       if (path === "dlna/folder" && options.folder)
         return options.folder(body.id);
       if (path === "files" && options.filesUnavailable?.())
@@ -1863,4 +1867,104 @@ test("refresh replaces an unfinished unselected DLNA folder browse before a memb
     releaseOld();
     x.view.app.unmount();
   }
+});
+
+test("DLNA refresh clears a recovered status error without changing the owned draft", async (t) => {
+  let unavailable = false;
+  const x = setup({ statusUnavailable: () => unavailable });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await set(x.host.id("dlna-name"), "media");
+  await click(x.host.id("dlna-select-" + source.id));
+  const shows = (message: string) =>
+    x.host
+      .nodes()
+      .some((node) => node.props.role === "alert" && node.text === message);
+
+  unavailable = true;
+  await click(x.host.id("dlna-refresh"));
+  assert.ok(shows(dlnaMessages.en.statusReadError));
+  assert.ok(!shows(dlnaMessages.en.error));
+  unavailable = false;
+  await click(x.host.id("dlna-refresh"));
+
+  assert.ok(!shows(dlnaMessages.en.statusReadError));
+  assert.ok(!shows(dlnaMessages.en.error));
+  assert.equal(x.host.id("dlna-name").value, "media");
+  assert.equal(x.host.id("dlna-select-" + source.id).props.checked, true);
+  assert.deepEqual(
+    x.calls.filter((call) =>
+      ["dlna/preview", "dlna/execute"].includes(call.path),
+    ),
+    [],
+  );
+});
+
+test("DLNA transient status errors do not erase the last review's user-files disk guidance", async (t) => {
+  let unavailable = false;
+  const x = setup({
+    statusUnavailable: () => unavailable,
+    previewDenial: () => "dlna_media_space_low",
+  });
+  t.after(() => x.view.app.unmount());
+  await fill(x);
+  const shows = (message: string) =>
+    x.host.nodes().some((node) => node.text === message);
+  assert.ok(shows(dlnaMessages.en.mediaLow));
+
+  unavailable = true;
+  await click(x.host.id("dlna-refresh"));
+  assert.ok(shows(dlnaMessages.en.mediaLow));
+  assert.ok(shows(dlnaMessages.en.statusReadError));
+  assert.ok(!shows(dlnaMessages.en.error));
+  unavailable = false;
+  await click(x.host.id("dlna-refresh"));
+
+  assert.ok(shows(dlnaMessages.en.mediaLow));
+  assert.ok(!shows(dlnaMessages.en.statusReadError));
+  assert.ok(!shows(dlnaMessages.en.error));
+  assert.equal(x.host.id("dlna-select-" + source.id).props.checked, true);
+  assert.equal(
+    x.calls.filter((call) => call.path === "dlna/preview").length,
+    1,
+  );
+  assert.equal(
+    x.calls.filter((call) => call.path === "dlna/execute").length,
+    0,
+  );
+});
+
+test("DLNA status outage is visible beside a pending original receipt", async (t) => {
+  let unavailable = false;
+  const x = setup({
+    statusUnavailable: () => unavailable,
+    executeStatus: "running",
+  });
+  t.after(() => x.view.app.unmount());
+  await fill(x);
+  const apply = x.host.nodes().find(
+    (node) => node.type === "button" && node.text?.trim() === messages.en.execute,
+  );
+  assert.ok(apply);
+  await click(apply);
+  await flush();
+  const shows = (message: string) =>
+    x.host.nodes().some((node) => node.text === message);
+  assert.ok(shows(dlnaMessages.en.pending));
+
+  unavailable = true;
+  await click(x.host.id("dlna-refresh"));
+  assert.ok(shows(dlnaMessages.en.pending));
+  assert.ok(shows(dlnaMessages.en.statusReadError));
+  assert.ok(
+    !x.host.nodes().some(
+      (node) => node.props.role === "alert" && node.text === dlnaMessages.en.receiptUnverified,
+    ),
+  );
+
+  unavailable = false;
+  await click(x.host.id("dlna-refresh"));
+  assert.ok(shows(dlnaMessages.en.pending));
+  assert.ok(!shows(dlnaMessages.en.statusReadError));
+  assert.equal(x.calls.filter((call) => call.path === "dlna/execute").length, 1);
 });

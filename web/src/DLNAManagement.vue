@@ -189,6 +189,8 @@ const busy = ref(false),
   reading = ref(false),
   readCurrent = ref(false),
   filesFailed = ref(false),
+  // A read recovery cannot verify the capacity checks performed by review.
+  statusReadFailed = ref(false),
   error = ref<
     | boolean
     | "storageLow"
@@ -439,6 +441,7 @@ watch(
     mediaSearch.value = "";
     catalogCurrent.value = false;
     readCurrent.value = false;
+    statusReadFailed.value = false;
     evidence.value = [];
     receipt.value = null;
     result.value = null;
@@ -594,6 +597,7 @@ async function refresh() {
     (value) => {
       if (!current(origin) || epoch !== readGeneration) return;
       data.value = value.decoded;
+      statusReadFailed.value = false;
       items.value = value.files?.items.filter((i) => !i.trashed) ?? [];
       catalogCurrent.value = !!value.files;
       filesFailed.value = !value.files;
@@ -626,7 +630,7 @@ async function refresh() {
       folderLoading.value = false;
       readCurrent.value = false;
       filesFailed.value = true;
-      error.value = true;
+      statusReadFailed.value = true;
       if (e instanceof APIError && e.code === "unauthorized")
         emit("unauthorized");
     },
@@ -1279,6 +1283,9 @@ onUnmounted(() => {
         </button>
       </div>
       <p v-if="reading" role="status">{{ t("reading") }}</p>
+      <p v-if="statusReadFailed" class="danger" role="alert" data-orb-avoid>
+        {{ t("statusReadError") }}
+      </p>
       <p
         v-if="error || recoveryInvalid"
         class="danger"
