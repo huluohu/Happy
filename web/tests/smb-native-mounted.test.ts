@@ -512,64 +512,68 @@ test("SMB keeps static recovery when rechecks fail or are hidden and ignores ret
   }
 });
 
-test("explicit SMB authorization refusal clears the prior owner observation and recovery guide", async () => {
-  let calls = 0;
-  const configured = {
-    enabled: true,
-    listening: false,
-    address: "127.0.0.1:14445",
-    share: "happy",
-    readOnly: true,
-    signingRequired: true,
-    revocationAffectedAccounts: 3,
-  };
-  const host = harness(
-    async () => {
-      throw Error("unexpected ambient request");
-    },
-    undefined,
-    {
-      imports: {
-        "./smb-native-api": {
-          readNativeSMBStatus: async () => {
-            ++calls;
-            if (calls === 2) throw Error("smb_native_unavailable");
-            if (calls === 3) throw Error("smb_native_forbidden");
-            return configured;
+test("definitive SMB status refusal clears the prior observation and recovery guide", async (t) => {
+  for (const refusal of ["smb_native_forbidden", "smb_native_not_enabled"]) {
+    await t.test(refusal, async () => {
+      let calls = 0;
+      const configured = {
+        enabled: true,
+        listening: false,
+        address: "127.0.0.1:14445",
+        share: "happy",
+        readOnly: true,
+        signingRequired: true,
+        revocationAffectedAccounts: 3,
+      };
+      const host = harness(
+        async () => {
+          throw Error("unexpected ambient request");
+        },
+        undefined,
+        {
+          imports: {
+            "./smb-native-api": {
+              readNativeSMBStatus: async () => {
+                ++calls;
+                if (calls === 2) throw Error("smb_native_unavailable");
+                if (calls === 3) throw Error(refusal);
+                return configured;
+              },
+            },
           },
         },
-      },
-    },
-  );
-  const mounted = host.mount("SMBNativePanel.vue", {
-    active: true,
-    owner: "a".repeat(64),
-    session: "b".repeat(64),
-    locale: "en",
-  });
-  const get = (id: string) =>
-    host.nodes().find((n) => n.props["data-testid"] === id);
-  const click = async () => {
-    await get("native-smb-read")!.props.onClick();
-    await flush();
-  };
-  try {
-    await click();
-    assert.ok(get("native-smb-revocation-impact"));
-    assert.ok(get("native-smb-last-observation"));
-    assert.ok(get("native-smb-recovery"));
-    await click();
-    assert.ok(get("native-smb-recovery"), "transient failures keep safe guidance");
-    await click();
-    assert.ok(!get("native-smb-recovery"), "forbidden clears prior recovery guidance");
-    assert.ok(!get("native-smb-last-observation"), "forbidden clears prior timestamp");
-    assert.ok(!get("native-smb-revocation-impact"));
-    assert.ok(host.nodes().some((n) => n.props.role === "alert"));
-    assert.equal(calls, 3);
-    await click();
-    assert.ok(get("native-smb-recovery"), "fresh authorized verification can show guidance again");
-    assert.equal(calls, 4);
-  } finally {
-    mounted.app.unmount();
+      );
+      const mounted = host.mount("SMBNativePanel.vue", {
+        active: true,
+        owner: "a".repeat(64),
+        session: "b".repeat(64),
+        locale: "en",
+      });
+      const get = (id: string) =>
+        host.nodes().find((n) => n.props["data-testid"] === id);
+      const click = async () => {
+        await get("native-smb-read")!.props.onClick();
+        await flush();
+      };
+      try {
+        await click();
+        assert.ok(get("native-smb-revocation-impact"));
+        assert.ok(get("native-smb-last-observation"));
+        assert.ok(get("native-smb-recovery"));
+        await click();
+        assert.ok(get("native-smb-recovery"), "transient failures keep safe guidance");
+        await click();
+        assert.ok(!get("native-smb-recovery"), "definitive refusal clears prior recovery guidance");
+        assert.ok(!get("native-smb-last-observation"), "definitive refusal clears prior timestamp");
+        assert.ok(!get("native-smb-revocation-impact"));
+        assert.ok(host.nodes().some((n) => n.props.role === "alert"));
+        assert.equal(calls, 3);
+        await click();
+        assert.ok(get("native-smb-recovery"), "fresh authorized verification can show guidance again");
+        assert.equal(calls, 4);
+      } finally {
+        mounted.app.unmount();
+      }
+    });
   }
 });

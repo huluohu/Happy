@@ -128,9 +128,12 @@ async function read() {
         typeof error === "object" && error && "message" in error
           ? String(error.message)
           : "smb_native_unavailable";
-      // A denied owner/session is not a transient status outage. Retire the
-      // previously authorized observation even before the parent rerenders.
-      if (unavailable.value === "smb_native_forbidden") {
+      // A definitive refusal or absence supersedes the previous authorized
+      // listener observation. A transient read failure does not.
+      if (
+        unavailable.value === "smb_native_forbidden" ||
+        unavailable.value === "smb_native_not_enabled"
+      ) {
         showRecoveryGuide.value = false;
         lastObservedAt.value = undefined;
       }
