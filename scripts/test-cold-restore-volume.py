@@ -6,6 +6,7 @@ from pathlib import Path
 import os
 import hashlib
 import io
+import json
 import tempfile
 import subprocess
 from unittest import mock, TestCase, main
@@ -19,6 +20,13 @@ spec.loader.exec_module(tool)
 ID="sha256:"+"1"*64
 BASE=["docker","run","--rm","--pull","never","--network","none","--read-only","--user","10001:10001"]
 
+def volume_observation(name, suffix, *, options=None, mountpoint=None, created="2026-12-11T00:00:00Z"):
+    return CompletedProcess([], 0, json.dumps([
+        name, "local", "local", suffix, mountpoint or f"/var/lib/docker/volumes/{name}/_data",
+        options, created,
+    ]))
+
+
 class RestoreVolume(TestCase):
     def test_restores_only_new_volume_and_checks_exact_readback(self):
         fake=mock.Mock()
@@ -26,8 +34,8 @@ class RestoreVolume(TestCase):
             CompletedProcess([],0,ID+"|10001:10001\n"),
             CompletedProcess([],1,""),
             CompletedProcess([],0,"happy-restore-"+"a"*32+"\n"),
-            CompletedProcess([],0,"happy-restore-"+"a"*32+"|"+"a"*32+"\n"),
-            CompletedProcess([],0,"happy-restore-"+"a"*32+"|"+"a"*32+"\n"),
+            volume_observation("happy-restore-"+"a"*32, "a"*32),
+            volume_observation("happy-restore-"+"a"*32, "a"*32),
         ]
         staged=Path("/private/staged")
         with mock.patch.object(tool.secrets,"token_hex",return_value="a"*32),mock.patch.object(tool,"stage_archive",return_value=(staged, {"state.json":("file",1,"x")})),mock.patch.object(tool,"send_archive") as send,mock.patch.object(tool,"verify_volume") as verify:
@@ -50,13 +58,47 @@ class RestoreVolume(TestCase):
             CompletedProcess([],0,ID+"|10001:10001\n"),
             CompletedProcess([],1,""),
             CompletedProcess([],0,name+"\n"),
-            CompletedProcess([],0,name+"|"+suffix+"\n"),
+            volume_observation(name, suffix),
         ])
         with mock.patch.object(tool.secrets,"token_hex",return_value=suffix),mock.patch.object(tool,"stage_archive",return_value=(Path("/private/staged"),{})),mock.patch.object(tool,"send_archive"),mock.patch.object(tool,"verify_volume",side_effect=ValueError):
             with self.assertRaises(tool.OutcomeUnknown) as e:
                 tool.restore("bad.tar.gz","0"*64,Path("/private"),ID,run=fake)
         self.assertEqual(e.exception.volume,name)
         self.assertTrue(all("rm" not in call.args[0] for call in fake.call_args_list))
+    def test_restore_refuses_nonplain_backend_before_copy_and_changed_cold_identity_after_readback(self):
+        suffix = "a"*32
+        name = "happy-restore-"+suffix
+        staged = Path("/private/staged")
+        for scenario in ("backend-options", "changed-creation", "changed-mountpoint"):
+            with self.subTest(scenario=scenario):
+                first = volume_observation(name, suffix, options={"type": "remote"}) if scenario == "backend-options" else volume_observation(name, suffix)
+                after = volume_observation(name, suffix, created="2026-12-11T01:00:00Z") if scenario == "changed-creation" else volume_observation(name, suffix, mountpoint="/var/lib/docker/other-owned-data")
+                replies = iter([
+                    CompletedProcess([], 0, ID+"|10001:10001\n"), CompletedProcess([], 1, ""),
+                    CompletedProcess([], 0, name+"\n"), first, after,
+                ])
+                def docker(argv, **_):
+                    response = next(replies)
+                    if argv[:4] == ["docker", "volume", "inspect", "--format"] and argv[4].startswith("{{.Name}}|"):
+                        return CompletedProcess([], 0, name+"|"+suffix+"\n")
+                    return response
+                fake = mock.Mock(side_effect=docker)
+                with (mock.patch.object(tool.secrets, "token_hex", return_value=suffix),
+                      mock.patch.object(tool, "stage_archive", return_value=(staged, {})),
+                      mock.patch.object(tool, "send_archive") as send,
+                      mock.patch.object(tool, "verify_volume") as verify):
+                    with self.assertRaises(tool.OutcomeUnknown) as failure:
+                        tool.restore("owned.tar.gz", "0"*64, Path("/private"), ID, run=fake)
+                self.assertEqual(failure.exception.volume, name)
+                self.assertEqual(failure.exception.stage, staged)
+                self.assertTrue(all("rm" not in call.args[0] for call in fake.call_args_list))
+                if scenario == "backend-options":
+                    send.assert_not_called()
+                    verify.assert_not_called()
+                else:
+                    send.assert_called_once()
+                    verify.assert_called_once()
+
     def test_native_gnu_archive_pipeline_rejects_drift_in_either_direction(self):
         with tempfile.TemporaryDirectory(prefix="happy-volume-payload-test-") as temporary:
             root = Path(temporary)

@@ -2,7 +2,9 @@
 """Restore a checked Happy snapshot into a distinct, verified Docker volume."""
 import hashlib
 import importlib.util
+import json
 import os
+import posixpath
 from pathlib import Path
 import re
 import secrets
@@ -175,17 +177,32 @@ def restore(archive, checksum, parent, image, run=subprocess.run):
 
     stage, expected = stage_archive(archive, checksum.lower(), parent)
     inspect_volume = ["docker", "volume", "inspect", "--format",
-                      '{{.Name}}|{{index .Labels "org.happy.restore-run"}}', name]
+                      '[{{json .Name}},{{json .Driver}},{{json .Scope}},'
+                      '{{json (index .Labels "org.happy.restore-run")}},'
+                      '{{json .Mountpoint}},{{json .Options}},{{json .CreatedAt}}]', name]
 
-    def still_same():
+    def plain_local_identity():
         result = query(inspect_volume)
-        return result.returncode == 0 and result.stdout.strip() == name + "|" + suffix
+        if result.returncode or len(result.stdout) > 8192:
+            raise ValueError
+        fields = json.loads(result.stdout)
+        if not isinstance(fields, list) or len(fields) != 7:
+            raise ValueError
+        actual, driver, scope, label, mountpoint, options, created = fields
+        if (actual != name or driver != "local" or scope != "local" or label != suffix
+                or options not in (None, {}) or not isinstance(mountpoint, str)
+                or not mountpoint.startswith("/") or mountpoint.startswith("//") or mountpoint == "/"
+                or posixpath.normpath(mountpoint) != mountpoint or not mountpoint.isprintable()
+                or not isinstance(created, str) or not created.strip() or not created.isprintable()):
+            raise ValueError
+        return mountpoint, created
 
     try:
         create = query(["docker", "volume", "create", "--driver", "local",
                         "--label", "org.happy.restore-run=" + suffix, name])
-        if create.returncode or create.stdout.strip() != name or not still_same():
+        if create.returncode or create.stdout.strip() != name:
             raise ValueError
+        volume_identity = plain_local_identity()
         base = ["docker", "run", "--rm", "--pull", "never", "--network", "none",
                 "--read-only", "--user", UID, "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges:true", "--pids-limit", "128", "--memory", "512m"]
@@ -204,7 +221,7 @@ def restore(archive, checksum, parent, image, run=subprocess.run):
                            "--format=ustar", "-C", MOUNT, "-czf", "-", "."],
             expected,
         )
-        if not still_same():
+        if plain_local_identity() != volume_identity:
             raise ValueError
     except (OSError, ValueError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as error:
         # A partial result is kept separate. Do not auto-delete or re-run
