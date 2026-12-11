@@ -941,21 +941,21 @@ async function cancel() {
   const origin = previewContext,
     old = dlnaCopy(plan.value);
   captureFocus(origin);
+  clearPlan();
+  if (focusLease) focusLease.ready = true;
   busy.value = true;
   try {
     const value = await authenticationTransaction(
       () => api<unknown>("dlna/cancel", { planId: old.id }),
-      () => current(origin) && plan.value?.id === old.id,
+      () => current(origin),
     );
-    if (!current(origin) || plan.value?.id !== old.id) return;
+    if (!current(origin)) return;
     if (
       !value ||
       typeof value !== "object" ||
       (value as { cancelled?: unknown }).cancelled !== true
     )
       throw Error("unverified");
-    clearPlan();
-    if (focusLease) focusLease.ready = true;
   } catch (e) {
     if (current(origin)) {
       error.value = true;

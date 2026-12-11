@@ -156,6 +156,8 @@ function setup(options: any = {}) {
         return typeof options.receipt === "function"
           ? options.receipt(body)
           : (options.receipt ?? job("succeeded"));
+      if (path === "dlna/cancel" && options.loseCancel)
+        throw Error("missing cancellation acknowledgement");
       if (path === "dlna/cancel") return { cancelled: true };
       throw Error(path);
     },
@@ -2035,4 +2037,29 @@ test("reopening a selected DLNA folder invalidates stale media without replacing
   await flush();
   assert.deepEqual(x.review().selections.map((item: any) => item.revision), [2]);
   assert.equal(x.calls.filter((r) => r.path === "dlna/execute").length, 0);
+});
+
+
+test("a lost DLNA cancel reply cannot leave a cancelled review actionable", async (t) => {
+  const x = setup({ loseCancel: true });
+  t.after(() => x.view.app.unmount());
+  await fill(x);
+  const old = x.host.id("dlna-review");
+  const cancel = x.host.nodes().find(
+    (n) => old.contains(n) && n.type === "button" && n.text === messages.en.cancel,
+  );
+  assert.ok(cancel);
+  await click(cancel);
+  await flush();
+  const sent = (path: string) => x.calls.filter((c) => c.path === path);
+  assert.equal(sent("dlna/cancel").length, 1);
+  assert.equal(sent("dlna/execute").length, 0);
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "dlna-review"));
+  assert.equal(x.host.id("dlna-name").value, "media");
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(sent("dlna/preview").length, 2);
+  assert.equal(sent("dlna/cancel").length, 1);
+  assert.equal(sent("dlna/execute").length, 0);
+  assert.ok(x.host.id("dlna-review"));
 });
