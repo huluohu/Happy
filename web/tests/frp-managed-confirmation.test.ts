@@ -1481,3 +1481,31 @@ test("a dedicated A stop with an inexact receipt stays unresolved without changi
     }
   }
 });
+
+test("managed named FRP client reviews the exact SNI even when the numeric endpoint does not change", async () => {
+  let name = "a.frp.test";
+  let posts = 0;
+  const ui = mount("connector", async (_url, init) => {
+    if (init?.method === "POST") {
+      ++posts;
+      return Response.json({ state: "starting", revision: rev2, relayIP: "127.0.0.1", relayPort: 17450, namedTLSHost: name });
+    }
+    return Response.json({ state: "stopped", revision: rev1, relayIP: "127.0.0.1", relayPort: 17450, namedTLSHost: name });
+  }, "c".repeat(64));
+  try {
+    await flush();
+    assert.match(readText(ui.get("saved-tls-host")), /a\.frp\.test/);
+    await ui.click("start");
+    assert.match(readText(ui.get("action-scope")), /127\.0\.0\.1:17450.*a\.frp\.test/s);
+    name = "b.frp.test";
+    await ui.click("confirm");
+    assert.equal(posts, 0);
+    assert.ok(!ui.get("confirm"));
+    await ui.click("start");
+    assert.match(readText(ui.get("action-scope")), /b\.frp\.test/);
+    await ui.click("confirm");
+    assert.equal(posts, 1);
+  } finally {
+    ui.app.unmount();
+  }
+});

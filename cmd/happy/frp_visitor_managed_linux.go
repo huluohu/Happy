@@ -44,9 +44,11 @@ type managedFRPVisitor struct {
 	profile                         *server.FRPVisitorProfile
 	closeDone                       chan struct{}
 	active                          *visitorRun
+	reservedNamedPorts              [3]int
 }
 
 type visitorRun struct {
+	id        [32]byte
 	cancel    context.CancelFunc
 	done      chan struct{}
 	readiness string
@@ -92,7 +94,7 @@ func managedFRPPackageDigest(binary string) string {
 	return digest
 }
 
-func configureManagedFRPVisitor(ctx context.Context, h *server.Server, data string, managementPort int) func() {
+func configureManagedFRPVisitor(ctx context.Context, h *server.Server, data string, managementPort int, named frpNamedStartupOptions) func() {
 	var managed []*managedFRPVisitor
 	if digest := managedFRPPackageDigest(managedFRPVisitorBinary); digest != "" {
 		if clients, e := openManagedFRPClients(ctx, data, managedFRPVisitorBinary, digest, managementPort); e == nil {
@@ -103,14 +105,30 @@ func configureManagedFRPVisitor(ctx context.Context, h *server.Server, data stri
 			managed = append(managed, clients.workers[:]...)
 		}
 	}
+	stopNamed := func() {}
 	if digest := managedFRPPackageDigest(managedFRPRelayBinary); digest != "" {
 		if a, b, e := openManagedFRPRelayPair(ctx, data, managedFRPRelayBinary, digest, managementPort); e == nil {
 			h.ConfigureFRPRelay(a)
 			h.ConfigureFRPRelaySecondary(b)
 			managed = append(managed, a.worker, b.worker)
 		}
+		if named.enabled {
+			var reserved = append([]int(nil), named.reserved...)
+			for _, m := range managed {
+				if m.profile != nil {
+					reserved = append(reserved, m.localFRPPort(*m.profile))
+				}
+			}
+			stopNamed = startOptInNamedFRP(ctx, data, managedFRPRelayBinary, digest, managementPort, net.Listen, func(entry namedEntry) {
+				for _, m := range managed {
+					m.reservedNamedPorts = [3]int{int(entry.addr.Port()), entry.pair.profiles[0].RelayPort, entry.pair.profiles[1].RelayPort}
+				}
+				h.ConfigureNamedFRP(&namedFRPManagement{entry: entry})
+			}, reserved...)
+		}
 	}
 	return func() {
+		stopNamed()
 		for _, m := range managed {
 			m.Close()
 		}
@@ -246,6 +264,17 @@ func validManagedFRPService(role string, p server.FRPVisitorProfile) bool {
 	return ok
 }
 
+func (m *managedFRPVisitor) localFRPPort(p server.FRPVisitorProfile) int {
+	switch m.role {
+	case "relay":
+		return p.RelayPort
+	case "visitor":
+		return p.VisitorPort
+	default:
+		return 0
+	}
+}
+
 func (m *managedFRPVisitor) validate(p server.FRPVisitorProfile, checkTime bool) error {
 	if p.ProbeSHA256 != "" && (m.role != "visitor" || !frpLocalDigest.MatchString(p.ProbeSHA256)) {
 		return errors.New("frp_visitor_invalid")
@@ -257,10 +286,13 @@ func (m *managedFRPVisitor) validate(p server.FRPVisitorProfile, checkTime bool)
 		return errors.New("frp_visitor_invalid")
 	}
 	peer, e := parseFRPPeer(m.args(p, "/not-used"))
-	if e != nil || peer.ip.String() != p.RelayIP {
+	if e != nil || peer.ip.String() != p.RelayIP || bindNamedFRPClientName(&peer, p.NamedTLSHost) != nil {
 		return errors.New("frp_visitor_invalid")
 	}
 	if checkTime {
+		if local := m.localFRPPort(p); local != 0 && slices.Contains(m.reservedNamedPorts[:], local) {
+			return errors.New("frp_visitor_port_in_use")
+		}
 		if m.role == "relay" && !managedFRPRelayAddressLocal(p.RelayIP) {
 			return errors.New("frp_visitor_invalid")
 		}
@@ -348,6 +380,7 @@ func (m *managedFRPVisitor) snapshot() server.FRPVisitorView {
 		v.TargetPort = m.profile.TargetPort
 		v.ServiceName = m.profile.ServiceName
 		v.SecondServiceName = m.profile.SecondServiceName
+		v.NamedTLSHost = m.profile.NamedTLSHost
 		if m.role == "visitor" {
 			v.ProbeSHA256 = m.profile.ProbeSHA256
 			v.Readiness = "unverified"
@@ -370,39 +403,51 @@ func (m *managedFRPVisitor) View() server.FRPVisitorView {
 }
 
 func (m *managedFRPVisitor) Change(cmd server.FRPVisitorCommand) (server.FRPVisitorView, error) {
+	return m.changeOwnedRun(context.Background(), cmd, [32]byte{})
+}
+
+func (m *managedFRPVisitor) changeOwnedRun(ctx context.Context, cmd server.FRPVisitorCommand, exactRun [32]byte) (server.FRPVisitorView, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	snapshot := m.snapshot
+	if exactRun != ([32]byte{}) {
+		// Private lifecycle caller neither uses nor needs bind discovery.
+		snapshot = func() server.FRPVisitorView { return server.FRPVisitorView{State: m.state, Revision: m.revision} }
+		if cmd.Action != "stop" || m.active == nil || m.active.id != exactRun || ctx.Err() != nil {
+			return snapshot(), errors.New("frp_visitor_conflict")
+		}
+	}
 	if m.closeDone != nil || m.ctx.Err() != nil {
-		return m.snapshot(), errors.New("frp_visitor_unavailable")
+		return snapshot(), errors.New("frp_visitor_unavailable")
 	}
 	if !cmd.Confirm || cmd.Revision != m.revision {
-		return m.snapshot(), errors.New("frp_visitor_conflict")
+		return snapshot(), errors.New("frp_visitor_conflict")
 	}
 	if cmd.Action != "stop" && m.active != nil {
-		return m.snapshot(), errors.New("frp_visitor_active")
+		return snapshot(), errors.New("frp_visitor_active")
 	}
 	switch cmd.Action {
 	case "save":
 		if e := m.validate(cmd.Profile, true); e != nil {
-			return m.snapshot(), e
+			return snapshot(), e
 		}
 		if e := m.persist(cmd.Profile); e != nil {
-			return m.snapshot(), errors.New("frp_visitor_storage_failed")
+			return snapshot(), errors.New("frp_visitor_storage_failed")
 		}
 		m.profile = &cmd.Profile
 		m.state = "stopped"
 	case "clear":
 		if e := m.root.Remove(m.file); e != nil && !os.IsNotExist(e) {
-			return m.snapshot(), errors.New("frp_visitor_storage_failed")
+			return snapshot(), errors.New("frp_visitor_storage_failed")
 		}
 		m.profile = nil
 		m.state = "unconfigured"
 	case "start":
 		if m.profile == nil {
-			return m.snapshot(), errors.New("frp_visitor_unconfigured")
+			return snapshot(), errors.New("frp_visitor_unconfigured")
 		}
 		if e := m.validate(*m.profile, true); e != nil {
-			return m.snapshot(), e
+			return snapshot(), e
 		}
 		if m.role == "visitor" || m.role == "relay" {
 			bind := net.JoinHostPort("127.0.0.1", strconv.Itoa(m.profile.VisitorPort))
@@ -411,17 +456,17 @@ func (m *managedFRPVisitor) Change(cmd server.FRPVisitorCommand) (server.FRPVisi
 			}
 			probe, e := net.Listen("tcp4", bind)
 			if e != nil {
-				return m.snapshot(), errors.New("frp_visitor_port_in_use")
+				return snapshot(), errors.New("frp_visitor_port_in_use")
 			}
 			probe.Close()
 		}
 		if !trustedFRPVisitorBinary(m.binary, m.digest) {
-			return m.snapshot(), errors.New("frp_visitor_unavailable")
+			return snapshot(), errors.New("frp_visitor_unavailable")
 		}
 		m.start(*m.profile)
 	case "stop":
 		if m.active == nil || m.state == "stopping" {
-			return m.snapshot(), errors.New("frp_visitor_conflict")
+			return snapshot(), errors.New("frp_visitor_conflict")
 		}
 		run := m.active
 		m.state = "stopping"
@@ -429,20 +474,25 @@ func (m *managedFRPVisitor) Change(cmd server.FRPVisitorCommand) (server.FRPVisi
 		m.revision = stopRevision
 		run.cancel()
 		m.mu.Unlock()
-		<-run.done
+		select {
+		case <-run.done:
+		case <-ctx.Done():
+			m.mu.Lock()
+			return server.FRPVisitorView{}, errors.New("frp_visitor_stop_unconfirmed")
+		}
 		m.mu.Lock()
 		if !run.stopped || m.active != nil || m.state != "stopped" ||
 			m.revision != stopRevision || m.closeDone != nil || m.ctx.Err() != nil {
 			return server.FRPVisitorView{}, errors.New("frp_visitor_stop_unconfirmed")
 		}
-		out := m.snapshot()
+		out := snapshot()
 		out.StoppedFromRevision = cmd.Revision
 		return out, nil
 	default:
-		return m.snapshot(), errors.New("frp_visitor_invalid")
+		return snapshot(), errors.New("frp_visitor_invalid")
 	}
 	m.revision = visitorRevision()
-	return m.snapshot(), nil
+	return snapshot(), nil
 }
 
 func trustedFRPVisitorBinary(binary, digest string) bool {
@@ -467,6 +517,7 @@ func trustedFRPVisitorBinary(binary, digest string) bool {
 func (m *managedFRPVisitor) start(p server.FRPVisitorProfile) {
 	ctx, cancel := context.WithCancel(m.ctx)
 	run := &visitorRun{cancel: cancel, done: make(chan struct{})}
+	rand.Read(run.id[:])
 	m.active = run
 	m.state = "starting"
 	go func() {
@@ -538,12 +589,12 @@ func (m *managedFRPVisitor) run(ctx context.Context, p server.FRPVisitorProfile,
 		if !ok {
 			return errFRPPeerMaterial
 		}
-		return runFRPPeerLifecycle(ctx, m.args(p, dir), w, m.binary, "", "", grants, nil, true)
+		return runFRPPeerLifecycle(ctx, m.args(p, dir), w, m.binary, "", "", grants, nil, true, "")
 	}
 	if m.role == "relay" {
-		return runFRPPeerLifecycle(ctx, m.args(p, dir), w, m.binary, p.VisitorSecret, "", frpNamedGrants{}, nil, true)
+		return runFRPPeerLifecycle(ctx, m.args(p, dir), w, m.binary, p.VisitorSecret, "", frpNamedGrants{}, nil, true, "")
 	}
-	return runFRPPeerLifecycle(ctx, m.args(p, dir), w, m.binary, "", p.ServiceName, frpNamedGrants{}, observe, true)
+	return runFRPPeerLifecycle(ctx, m.args(p, dir), w, m.binary, "", p.ServiceName, frpNamedGrants{}, observe, true, p.NamedTLSHost)
 }
 
 func (m *managedFRPVisitor) Close() {

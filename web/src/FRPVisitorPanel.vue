@@ -627,6 +627,7 @@ type View = {
   serviceName?: string;
   secondServiceName?: string;
   probeSHA256?: string;
+  namedTLSHost?: string;
   readiness?: "unverified" | "listener-bound" | "probe-match" | "probe-failed";
   readinessValidForMS?: number;
 };
@@ -648,6 +649,15 @@ const readinessDisplay = computed(() =>
       : 7,
 );
 const probeSHA256 = ref("");
+const namedTLSHost = ref("");
+const namedTLSCopy: Record<Locale,[string,string]> = {
+  "zh-Hans": ["共享入口 TLS 名称（可选）","仅用于本机 127.0.0.1。填写为该服务单独配置的证书 DNS 名称；留空保留旧模式。"],
+  "zh-Hant": ["共用入口 TLS 名稱（選填）","僅限本機 127.0.0.1。請填該服務專用的憑證 DNS 名稱；留白維持舊模式。"],
+  "lzh-Hant": ["共門 TLS 之名（可闕）","惟本機 127.0.0.1 可用。書其役專證之 DNS 名；闕則仍舊。"],
+  en: ["Shared ingress TLS name (optional)","Only for local 127.0.0.1. Enter this service’s certificate DNS name. Leave blank to keep legacy mode."],
+  fr: ["Nom TLS de l’entrée partagée (facultatif)","Uniquement pour 127.0.0.1. Saisissez le nom DNS du certificat du service. Laissez vide pour conserver l’ancien mode."],
+  eo: ["TLS-nomo de komuna enirejo (nedeviga)","Nur por loka 127.0.0.1. Enigu la DNS-nomon de la serva atestilo. Lasu malplena por la malnova reĝimo."],
+};
 let readinessTimer: ReturnType<typeof setTimeout> | undefined;
 function setReadiness(result?: View, elapsed = 0) {
   clearTimeout(readinessTimer);
@@ -787,6 +797,8 @@ const pending = ref<Action>();
 const sameDecision = (before: View, after: View) =>
   before.state === after.state &&
   before.revision === after.revision &&
+  before.namedTLSHost === after.namedTLSHost &&
+  (!before.namedTLSHost || (before.relayIP === after.relayIP && before.relayPort === after.relayPort)) &&
   (!isRelay.value ||
     (before.relayIP === after.relayIP &&
       before.relayPort === after.relayPort &&
@@ -857,6 +869,7 @@ function reset() {
   view.value = undefined;
   setReadiness();
   probeSHA256.value = "";
+  namedTLSHost.value = "";
   pending.value = undefined;
   failed.value = false;
   statusFailed.value = false;
@@ -1049,6 +1062,7 @@ function edit() {
   relayIP.value = view.value?.relayIP ?? "";
   serviceName.value = view.value?.serviceName ?? "";
   probeSHA256.value = view.value?.probeSHA256 ?? "";
+  namedTLSHost.value = view.value?.namedTLSHost ?? "";
   secondServiceName.value = view.value?.secondServiceName ?? "";
   shared.value = Boolean(view.value?.secondServiceName);
   relayPort.value = view.value?.relayPort ?? defaultRelayPort.value;
@@ -1117,6 +1131,7 @@ async function change(action: FRPOperatorAction) {
               ...(isVisitor.value && probeSHA256.value
                 ? { probeSHA256: probeSHA256.value }
                 : {}),
+              ...(!isRelay.value && namedTLSHost.value ? { namedTLSHost: namedTLSHost.value } : {}),
               ca: ca.value,
               certificate: certificate.value,
               privateKey: privateKey.value,
@@ -1270,6 +1285,9 @@ async function change(action: FRPOperatorAction) {
           · {{ view.secondServiceName }}</code
         >
       </p>
+      <p v-if="!isRelay && view.namedTLSHost" :id="prefix + '-saved-tls-host'">
+        {{ namedTLSCopy[locale][0] }}: <code>{{ view.namedTLSHost }}</code>
+      </p>
       <p v-if="view.secondServiceName">{{ namedCopy[locale][4] }}</p>
       <form
         v-if="!outcome && showForm && !active"
@@ -1322,6 +1340,20 @@ async function change(action: FRPOperatorAction) {
             required
             @input="invalidate"
         /></label>
+        <label v-if="!isRelay">
+          {{ namedTLSCopy[locale][0] }}
+          <input
+            :id="prefix + '-named-tls-host'"
+            v-model="namedTLSHost"
+            maxlength="253"
+            autocapitalize="none"
+            spellcheck="false"
+            autocomplete="off"
+            :aria-describedby="prefix + '-named-tls-help'"
+            @input="invalidate"
+          />
+        </label>
+        <small v-if="!isRelay" :id="prefix + '-named-tls-help'">{{ namedTLSCopy[locale][1] }}</small>
         <label v-if="isVisitor">
           {{ readinessCopy[locale][1] }}
           <input
@@ -1505,6 +1537,11 @@ async function change(action: FRPOperatorAction) {
         >
           {{ t[pending === "start" ? 11 : 12] }}? {{ t[0] }} ·
           <code>{{ view.relayIP }}:{{ view.relayPort }}</code>
+        </p>
+        <p v-else-if="!isRelay && view.namedTLSHost && (pending === 'start' || pending === 'stop')"
+           :id="prefix + '-action-scope'">
+          {{ t[pending === "start" ? 11 : 12] }}? <code>{{ view.relayIP }}:{{ view.relayPort }}</code> ·
+          <code>{{ view.namedTLSHost }}</code>
         </p>
         <p v-else>
           {{ t[pending === "start" ? 11 : pending === "stop" ? 12 : 13] }}?

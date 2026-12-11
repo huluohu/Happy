@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"happy.local/happy/internal/core"
+	"happy.local/happy/internal/frpingress"
 )
 
 const frpPeerCommand = "frp-peer"
@@ -32,6 +33,7 @@ type frpPeer struct {
 	control, relay, target, visitor, stun   int
 	standardLink                            bool
 	statusDir, probeSHA, service            string
+	namedTLSHost                            string
 }
 
 func parseFRPPeer(args []string) (frpPeer, error) {
@@ -114,6 +116,20 @@ func parseFRPPeer(args []string) (frpPeer, error) {
 	return p, nil
 }
 
+// Named TLS routing is an explicit mode of the owned STCP client. The
+// dial address stays literal loopback; this DNS name never performs a lookup.
+func bindNamedFRPClientName(peer *frpPeer, name string) error {
+	if name == "" {
+		return nil
+	}
+	if peer.mode != "stcp" || (peer.role != "visitor" && peer.role != "connector") ||
+		peer.ip.String() != "127.0.0.1" || !frpingress.ValidRouteHost(name) {
+		return errFRPPeerUsage
+	}
+	peer.namedTLSHost = name
+	return nil
+}
+
 func (p frpPeer) privateVisitor() bool { return p.mode == "stcp" || p.mode == "xtcp-local" }
 
 const frpPeerCommon = `auth.method = "token"
@@ -154,12 +170,18 @@ remotePort = %d
 }
 
 func frpPeerClientHeader(p frpPeer) string {
+	serverName := p.ip.String()
+	extra := ""
+	if p.namedTLSHost != "" {
+		serverName = p.namedTLSHost
+		extra = "transport.tls.disableCustomTLSFirstByte = true\n"
+	}
 	return fmt.Sprintf(`serverAddr = "%s"
 serverPort = %d
 loginFailExit = false
 transport.tls.enable = true
 transport.tls.serverName = "%s"
-`, p.ip, p.control, p.ip) + frpPeerShared(p)
+`, p.ip, p.control, serverName) + extra + frpPeerShared(p)
 }
 
 func validateFRPPeerMaterial(p frpPeer, material map[string][]byte, now time.Time) error {
@@ -215,15 +237,18 @@ func runFRPPeerConfigured(ctx context.Context, args []string, out io.Writer, ins
 }
 
 func runFRPPeerObserved(ctx context.Context, args []string, out io.Writer, installed, pinnedSecret, service string, grants frpNamedGrants, observe func(context.Context, int)) error {
-	return runFRPPeerLifecycle(ctx, args, out, installed, pinnedSecret, service, grants, observe, false)
+	return runFRPPeerLifecycle(ctx, args, out, installed, pinnedSecret, service, grants, observe, false, "")
 }
 
-func runFRPPeerLifecycle(ctx context.Context, args []string, out io.Writer, installed, pinnedSecret, service string, grants frpNamedGrants, observe func(context.Context, int), managed bool) error {
+func runFRPPeerLifecycle(ctx context.Context, args []string, out io.Writer, installed, pinnedSecret, service string, grants frpNamedGrants, observe func(context.Context, int), managed bool, namedTLSHost string) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("frp_peer_platform_unavailable")
 	}
 	peer, err := parseFRPPeer(args)
 	if err != nil {
+		return err
+	}
+	if err := bindNamedFRPClientName(&peer, namedTLSHost); err != nil {
 		return err
 	}
 	if pinnedSecret != "" && (installed == "" || peer.role != "relay" || peer.mode != "stcp" || !frpLocalDigest.MatchString(pinnedSecret)) {

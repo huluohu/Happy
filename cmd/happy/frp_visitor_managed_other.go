@@ -7,6 +7,6 @@ import (
 	"happy.local/happy/internal/server"
 )
 
-func configureManagedFRPVisitor(_ context.Context, _ *server.Server, _ string, _ int) func() {
+func configureManagedFRPVisitor(_ context.Context, _ *server.Server, _ string, _ int, _ frpNamedStartupOptions) func() {
 	return func() {}
 }

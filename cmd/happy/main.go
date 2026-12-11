@@ -28,6 +28,11 @@ import (
 	"time"
 )
 
+type frpNamedStartupOptions struct {
+	enabled  bool
+	reserved []int
+}
+
 func validManagementAddress(s string) bool {
 	h, p, e := net.SplitHostPort(s)
 	n, err := strconv.Atoi(p)
@@ -375,6 +380,12 @@ func run() error {
 	}
 	if slices.Contains(os.Args[1:], frpLocalCommand) {
 		return fmt.Errorf("frp_local_usage")
+	}
+	if len(os.Args) > 1 && os.Args[1] == frpNamedInitCommand {
+		return runFRPNamedInit(os.Args[2:], os.Stdout)
+	}
+	if slices.Contains(os.Args[1:], frpNamedInitCommand) {
+		return errNamedRelayBinding
 	}
 	if len(os.Args) > 1 && os.Args[1] == smbProfileCheckCommand {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -1294,7 +1305,20 @@ func run() error {
 		(admission != nil || mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork)) {
 		_, textPort, _ := net.SplitHostPort(l.Addr().String())
 		port, _ := strconv.Atoi(textPort)
-		closeVisitor := configureManagedFRPVisitor(ctx, h, *data, port)
+		named := frpNamedStartupOptions{enabled: admission == nil && mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork)}
+		if smbNativeRequested {
+			named.reserved = append(named.reserved, smbProfile.Port)
+		}
+		if frpNativeRequested {
+			named.reserved = append(named.reserved, frpNativeProfile.ControlPort, frpNativeProfile.RelayPort, frpNativeProfile.TargetPort)
+		}
+		if acmeAutoRequested {
+			_, raw, _ := net.SplitHostPort(*managementACMEAuto)
+			if p, e := strconv.Atoi(raw); e == nil {
+				named.reserved = append(named.reserved, p)
+			}
+		}
+		closeVisitor := configureManagedFRPVisitor(ctx, h, *data, port, named)
 		defer closeVisitor()
 	}
 	if *frpPeerStatusDir != "" {

@@ -85,10 +85,7 @@ func (s *managedFRPClientSlot) Change(c server.FRPVisitorCommand) (server.FRPVis
 				if w.role == "visitor" && p.VisitorPort == q.VisitorPort {
 					return now, errors.New("frp_visitor_port_in_use")
 				}
-				// Only distinct explicitly named services may share an
-				// endpoint. A blank name is the legacy dedicated mode.
-				if p.RelayIP == q.RelayIP && p.RelayPort == q.RelayPort &&
-					(p.ServiceName == "" || q.ServiceName == "" || p.ServiceName == q.ServiceName) {
+				if p.RelayIP == q.RelayIP && p.RelayPort == q.RelayPort && !differentManagedFRPServices(*p, *q) {
 					return now, errors.New("frp_visitor_conflict")
 				}
 			case w.role == "visitor" && p.VisitorPort == q.TargetPort,
@@ -98,4 +95,13 @@ func (s *managedFRPClientSlot) Change(c server.FRPVisitorCommand) (server.FRPVis
 		}
 	}
 	return w.Change(c)
+}
+
+func differentManagedFRPServices(a, b server.FRPVisitorProfile) bool {
+	if a.NamedTLSHost != "" || b.NamedTLSHost != "" {
+		// Independent routed workers may legitimately use the same STCP service
+		// name, but a legacy/no-SNI peer is not an independent route.
+		return a.NamedTLSHost != "" && b.NamedTLSHost != "" && a.NamedTLSHost != b.NamedTLSHost
+	}
+	return a.ServiceName != "" && b.ServiceName != "" && a.ServiceName != b.ServiceName
 }

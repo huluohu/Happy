@@ -25,6 +25,7 @@ type FRPVisitorProfile struct {
 	SecondServiceName   string `json:"secondServiceName,omitempty"`
 	SecondServiceSecret string `json:"secondServiceSecret,omitempty"`
 	ProbeSHA256         string `json:"probeSHA256,omitempty"`
+	NamedTLSHost        string `json:"namedTLSHost,omitempty"`
 }
 
 type FRPVisitorCommand struct {
@@ -39,6 +40,7 @@ type FRPVisitorView struct {
 	Revision string `json:"revision"`
 	// Mutation receipt only: GET never proves which request stopped a run.
 	StoppedFromRevision string   `json:"stoppedFromRevision,omitempty"`
+	NamedTLSHost        string   `json:"namedTLSHost,omitempty"`
 	RelayIP             string   `json:"relayIP,omitempty"`
 	RelayPort           int      `json:"relayPort,omitempty"`
 	VisitorPort         int      `json:"visitorPort,omitempty"`
