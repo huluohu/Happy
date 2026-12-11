@@ -124,6 +124,9 @@ esac
         source = source.replace("/lib/apk/db/installed", str(self.installed_db))
         script.write_text(source)
         flags = ["--resolve-offline"] if env.pop("resolve_offline", False) else []
+        prior = env.pop("prior_checksum", None)
+        if prior is not None:
+            flags = ["--resolve-offline-bound", prior]
         return subprocess.run(["/bin/sh", str(script), *flags, str(env.pop("candidate", self.apk)), env.pop("digest", self.digest)],
                               env={**self.env, **env}, capture_output=True, text=True)
 
@@ -172,6 +175,36 @@ esac
         self.assertEqual(result.returncode, 1)
         self.assertIn("checksum is inconsistent", result.stderr)
         self.assertNotIn("add", self.log.read_text().splitlines())
+
+    def test_bound_offline_resolution_binds_installed_identity_even_with_plain_world(self):
+        approved = "Q167dpK29gm1eWn1TR2/37lRJZRqc="
+        other = "Q1vJoA64DnO5KdGLlueRQ7YF9X42g="
+        db = self.installed_db.read_text()
+        for direct in (False, True):
+            with self.subTest(direct=direct):
+                self.world.write_text("happy><" + approved + "\n" if direct else "happy\n")
+                self.installed_db.write_text(db)
+                result = self.invoke(prior_checksum=approved, QA_SPACE="100000")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("bound to the independently approved prior package", result.stdout)
+                self.assertIn("add", self.log.read_text().splitlines())
+
+                self.log.write_text("")
+                self.world.write_text("happy><" + other + "\n" if direct else "happy\n")
+                self.installed_db.write_text(db.replace(approved, other))
+                result = self.invoke(prior_checksum=approved, QA_SPACE="100000")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("checksum is inconsistent", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn("add", self.log.read_text().splitlines())
+
+    def test_bound_offline_resolution_refuses_malformed_prior_before_apk(self):
+        for prior in ("", "Q1invalid=", "Q167dpK29gm1eWn1TR2/37lRJZRqd=", "Q167dpK29gm1eWn1TR2/37lRJZRqc=\n"):
+            with self.subTest(prior=prior):
+                result = self.invoke(prior_checksum=prior, QA_SPACE="100000")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("invalid independently approved prior APK checksum", result.stderr)
+                self.assertFalse(self.log.exists())
 
     def test_enough_space_and_low_space_require_different_results(self):
         enough = self.invoke(QA_SPACE="100000")

@@ -47,10 +47,14 @@ sh "$TRUSTED_SPACE_CHECK" "$APPROVED_APK_PATH" "$APPROVED_APK_SHA256"
 可以加上以下选项，在停服前核对离线升级计划：
 
 ```sh
-sh "$TRUSTED_SPACE_CHECK" --resolve-offline "$APPROVED_APK_PATH" "$APPROVED_APK_SHA256"
+sh "$TRUSTED_SPACE_CHECK" --resolve-offline-bound "$APPROVED_PRIOR_APK_Q1" "$APPROVED_APK_PATH" "$APPROVED_APK_SHA256"
 ```
 
-该选项不联网、不执行安装脚本，只接受与当前安装记录一致、只升级 Happy 一个包的计划。
+旧包的 `APPROVED_PRIOR_APK_Q1` 必须来自已独立核对签名和完整 SHA-256 的原始旧 APK：
+取原厂 `apk adbdump` 的 `info.hashes`（40 位十六进制），将其表示的 20 字节编码成
+Base64 并加前缀 `Q1`。不要从设备当前记录反填这个值；同名同版本也可能是不同的包。
+该选项不联网、不执行安装脚本，要求已装包身份与批准的旧包一致，只接受升级 Happy 一个包的计划。
+旧版 `--resolve-offline` 不核对独立提供的旧包身份，不应当作该检查的替代。
 如果检查拒绝，保持旧服务运行，先核对已装包和本地索引，不要使用强制参数。
 模拟通过仍不代表安装成功。
 随后停止服务并冷备份，核对可信新旧版本再执行 APK 升级。复用原账号登录并核对旧配置，不重新初始化。

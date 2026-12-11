@@ -8,11 +8,22 @@ export PATH LC_ALL
 refuse() { printf 'Happy APK space check refused: %s\n' "$1" >&2; exit 1; }
 
 resolve_offline=0
-if [ "${1:-}" = '--resolve-offline' ]; then
+prior_checksum=
+if [ "${1:-}" = '--resolve-offline-bound' ]; then
+	[ "$#" -eq 4 ] || refuse 'bound offline check requires prior Q1, APK path and approved SHA-256'
+	prior_checksum=$2
+	# Stock apk-tools 3.0.5 stores Q1 followed by canonical base64 of 20 bytes.
+	printf '%s\n' "$prior_checksum" | awk '
+		NR!=1 || length($0)!=30 || $0 !~ /^Q1[A-Za-z0-9+\/]+[AEIMQUYcgkosw048]=$/ { bad=1 }
+		END { exit !(NR==1 && !bad) }
+	' || refuse 'invalid independently approved prior APK checksum'
+	resolve_offline=1
+	shift 2
+elif [ "${1:-}" = '--resolve-offline' ]; then
 	resolve_offline=1
 	shift
 fi
-[ "$#" -eq 2 ] || refuse 'usage: check-upgrade-space.sh [--resolve-offline] /absolute/package.apk APPROVED_SHA256'
+[ "$#" -eq 2 ] || refuse 'usage: check-upgrade-space.sh [--resolve-offline | --resolve-offline-bound PRIOR_Q1] /absolute/package.apk APPROVED_SHA256'
 [ "$(id -u)" = 0 ] || refuse 'run as the authorized OpenWrt administrator'
 candidate=$1
 approved=$2
@@ -236,7 +247,7 @@ if [ "$resolve_offline" -eq 1 ]; then
 	' /etc/apk/world)" || refuse 'installed Happy APK and world entry do not form one supported installation'
 	# apk-tools 3.0.5's stock installed DB uses paragraph records. A direct
 	# local APK pins its installed package checksum in world.
-	awk -v expected_version="$installed_version" -v expected_arch="$arch" -v binding="$world_binding" '
+	awk -v expected_version="$installed_version" -v expected_arch="$arch" -v binding="$world_binding" -v prior="$prior_checksum" '
 		BEGIN { RS=""; FS="\n" }
 		{
 			p=hp=v=a=c=0
@@ -252,11 +263,12 @@ if [ "$resolve_offline" -eq 1 ]; then
 				n++
 				if (hp==1 && p==1 && v==1 && a==1 && c==1 &&
 				    vv==expected_version && aa==expected_arch && length(cc)==30 &&
-				    cc ~ /^Q1[A-Za-z0-9+\/]+=$/ && (binding=="repo" || cc==binding)) good++
+				    cc ~ /^Q1[A-Za-z0-9+\/]+=$/ && (binding=="repo" || cc==binding) &&
+				    (prior=="" || cc==prior)) good++
 			}
 		}
 		END {exit !(n==1 && good==1)}
-	' /lib/apk/db/installed || refuse 'installed Happy APK version, architecture or checksum is inconsistent'
+	' /lib/apk/db/installed || refuse 'installed Happy APK version, architecture or checksum is inconsistent with the approved input'
 	recheck_candidate || refuse 'approved APK pathname or bytes changed before offline resolution'
 	{
 		apk_local add --simulate --scripts=no --commit-hooks=no --progress=no "$candidate" 2>&1 ||
@@ -274,6 +286,10 @@ if [ "$resolve_offline" -eq 1 ]; then
 	' || refuse 'offline solver did not produce only the approved Happy upgrade; keep Happy running'
 	after="$(snapshot_package_state)" || refuse 'cannot recheck installed APK state after offline resolution'
 	[ "$before" = "$after" ] && recheck_candidate || refuse 'installed state or approved APK changed during offline resolution'
-	printf 'Happy APK offline plan verified: %s -> %s; no package operation applied\n' "$installed_version" "$candidate_version"
+	if [ -n "$prior_checksum" ]; then
+		printf 'Happy APK offline plan verified and bound to the independently approved prior package: %s -> %s; no package operation applied\n' "$installed_version" "$candidate_version"
+	else
+		printf 'Happy APK offline plan verified: %s -> %s; prior package not independently bound; no package operation applied\n' "$installed_version" "$candidate_version"
+	fi
 fi
 printf 'Happy APK space-only check passed: %s\n' "$report"
