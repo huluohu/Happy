@@ -68,10 +68,63 @@ func decode(raw []byte, dst any) error {
 	}
 	return nil
 }
+
+// inspectionObject checks exact field presence and spelling before typed
+// decoding. A missing, null or last-wins duplicate field cannot supply
+// affirmative evidence of a stopped, unchanged inspection.
+func inspectionObject(d *json.Decoder, required []string) (map[string]json.RawMessage, bool) {
+	start, err := d.Token()
+	if err != nil || start != json.Delim('{') {
+		return nil, false
+	}
+	fields := make(map[string]json.RawMessage, len(required))
+	for d.More() {
+		name, err := d.Token()
+		key, ok := name.(string)
+		if err != nil || !ok || len(fields) >= len(required) {
+			return nil, false
+		}
+		known := false
+		for _, want := range required {
+			if key == want {
+				known = true
+				break
+			}
+		}
+		if _, exists := fields[key]; !known || exists {
+			return nil, false
+		}
+		var value json.RawMessage
+		if d.Decode(&value) != nil || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return nil, false
+		}
+		fields[key] = value
+	}
+	end, err := d.Token()
+	return fields, err == nil && end == json.Delim('}') && len(fields) == len(required) && d.Decode(new(any)) == io.EOF
+}
+
 func admitInspection(raw []byte) error {
+	bad := errors.New("product inspection invalid")
+	if len(raw) == 0 || len(raw) > 16384 {
+		return bad
+	}
+	outer, ok := inspectionObject(json.NewDecoder(bytes.NewReader(raw)), []string{
+		"mode", "source", "candidate", "enrolledFence", "pendingJournal",
+		"disposition", "blockers", "grantIssued", "applyAvailable",
+	})
+	if !ok {
+		return bad
+	}
+	for _, role := range []string{"source", "candidate"} {
+		if _, ok := inspectionObject(json.NewDecoder(bytes.NewReader(outer[role])),
+			[]string{"format", "schema", "services", "enabledServices", "unresolvedJobs"}); !ok {
+			return bad
+		}
+	}
 	var v inspection
 	if err := decode(raw, &v); err != nil {
-		return errors.New("product inspection invalid")
+		return bad
 	}
 	s := v.Source
 	if v.Mode != "read-only" || v.Source != v.Candidate || s.Format != "enrolled" || !v.Fence || v.Pending ||
