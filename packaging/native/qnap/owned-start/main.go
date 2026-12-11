@@ -1,0 +1,370 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"golang.org/x/sys/unix"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+)
+
+var shaRE = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var bootRE = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+
+type review struct {
+	Format string  `json:"format"`
+	UID    int     `json:"uid"`
+	GID    int     `json:"gid"`
+	Boot   string  `json:"boot"`
+	Roots  [3]root `json:"roots"` // package, application data, independent user-files
+}
+type plan struct {
+	Format     string `json:"format"`
+	Identity   review `json:"identity"`
+	ProductSHA string `json:"productSHA256"`
+	PolicySHA  string `json:"policySHA256"`
+	StateSHA   string `json:"stateSHA256"`
+	MarkerSHA  string `json:"markerSHA256"`
+}
+type inspectionRow struct {
+	Format     string `json:"format"`
+	Schema     int    `json:"schema"`
+	Services   int    `json:"services"`
+	Enabled    int    `json:"enabledServices"`
+	Unresolved int    `json:"unresolvedJobs"`
+}
+type inspection struct {
+	Mode        string        `json:"mode"`
+	Source      inspectionRow `json:"source"`
+	Candidate   inspectionRow `json:"candidate"`
+	Fence       bool          `json:"enrolledFence"`
+	Pending     bool          `json:"pendingJournal"`
+	Disposition string        `json:"disposition"`
+	Blockers    []string      `json:"blockers"`
+	Grant       bool          `json:"grantIssued"`
+	Apply       bool          `json:"applyAvailable"`
+}
+
+func decode(raw []byte, dst any) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(dst); err != nil {
+		return err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("extra JSON")
+	}
+	return nil
+}
+func admitInspection(raw []byte) error {
+	var v inspection
+	if err := decode(raw, &v); err != nil {
+		return errors.New("product inspection invalid")
+	}
+	s := v.Source
+	if v.Mode != "read-only" || v.Source != v.Candidate || s.Format != "enrolled" || !v.Fence || v.Pending ||
+		v.Disposition != "enrolled_backup_untrusted" || v.Grant || v.Apply ||
+		s.Enabled < 0 || s.Services < s.Enabled || s.Unresolved < 0 || s.Unresolved > 10000 {
+		return errors.New("exact owner state is not restart-admissible")
+	}
+	switch s.Schema {
+	case 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19:
+	default:
+		return errors.New("unknown enrolled state schema")
+	}
+	want := map[string]bool{"independent_authorization_required": true,
+		"qualified_apply_unavailable": true, "candidate_identity_not_authority": true}
+	if s.Unresolved > 0 {
+		want["unresolved_jobs"] = true
+	}
+	for _, b := range v.Blockers {
+		if !want[b] {
+			return errors.New("unexpected owner-state blocker")
+		}
+		delete(want, b)
+	}
+	if len(want) != 0 {
+		return errors.New("missing owner-state blocker")
+	}
+	return nil
+}
+func secureOwner(uid int, mode uint32, owner uint32, want uint32) bool {
+	return uid > 0 && uint32(uid) == owner && mode&07777 == want
+}
+func openChild(parent *os.File, name string, mode uint32, owner int) (*os.File, error) {
+	if name == "" || strings.Contains(name, "/") {
+		return nil, errors.New("invalid child name")
+	}
+	fd, e := syscall.Openat(int(parent.Fd()), name, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if e != nil {
+		return nil, e
+	}
+	var st syscall.Stat_t
+	f := os.NewFile(uintptr(fd), name)
+	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG ||
+		st.Nlink != 1 || st.Mode&07777 != mode || (owner >= 0 && st.Uid != uint32(owner)) ||
+		(owner < 0 && st.Uid != 0 && st.Uid != uint32(os.Geteuid())) {
+		f.Close()
+		return nil, errors.New("unexpected package or state file custody")
+	}
+	parentMount, pe := mntFD(parent)
+	childMount, ce := mntFD(f)
+	if pe != nil || ce != nil || parentMount != childMount {
+		f.Close()
+		return nil, errors.New("cross-mounted package or state file")
+	}
+	return f, nil
+}
+func hashFD(f *os.File, cap int64) (string, error) {
+	if _, err := f.Seek(0, 0); err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, cap+1))
+	if err != nil || n <= 0 || n > cap {
+		return "", errors.New("file exceeds verification bound")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+func pinExecutable(source *os.File, want string) (*os.File, error) {
+	fd, err := unix.MemfdCreate("qnap-pinned-offline-happy", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
+	if err != nil {
+		return nil, errors.New("immutable executable check not supported")
+	}
+	image := os.NewFile(uintptr(fd), "immutable-offline-product")
+	defer func() {
+		if image != nil {
+			image.Close()
+		}
+	}()
+	const cap = 96 << 20
+	n, err := io.Copy(image, io.LimitReader(source, cap+1))
+	if err != nil || n <= 0 || n > cap {
+		return nil, errors.New("bounded product image copy not possible")
+	}
+	if err := image.Chmod(0500); err != nil {
+		return nil, err
+	}
+	if _, err := unix.FcntlInt(image.Fd(), unix.F_ADD_SEALS, unix.F_SEAL_WRITE|unix.F_SEAL_SHRINK|unix.F_SEAL_GROW|unix.F_SEAL_SEAL); err != nil {
+		return nil, errors.New("released product bytes cannot be sealed")
+	}
+	found, err := hashFD(image, cap)
+	if err != nil || found != want {
+		return nil, errors.New("product artifact is not the reviewed executable")
+	}
+	result := image
+	image = nil
+	return result, nil
+}
+func identity(paths [3]string) (review, error) {
+	who := review{Format: rootsFormat, UID: os.Geteuid(), GID: os.Getegid()}
+	if who.UID <= 0 || who.GID <= 0 {
+		return review{}, errors.New("must run under exact nonroot package owner")
+	}
+	if err := liveCustody(who.UID, who.GID); err != nil {
+		return review{}, err
+	}
+	groups, err := os.Getgroups()
+	if err != nil {
+		return review{}, errors.New("package group custody not observable")
+	}
+	for _, gid := range groups {
+		if gid != who.GID {
+			return review{}, errors.New("unexpected supplementary package group")
+		}
+	}
+	original, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	who.Boot = strings.TrimSpace(string(original))
+	if err != nil || !bootRE.MatchString(who.Boot) {
+		return review{}, errors.New("boot identity unavailable")
+	}
+	rows, err := mounts()
+	if err != nil {
+		return review{}, err
+	}
+	for i, p := range paths {
+		f, e := openDir(p)
+		if e != nil {
+			return review{}, errors.New("role directory missing or symbolic")
+		}
+		who.Roots[i], e = observe(f, p, rows)
+		var st syscall.Stat_t
+		statErr := syscall.Fstat(int(f.Fd()), &st)
+		f.Close()
+		if e != nil || statErr != nil {
+			return review{}, errors.New("cannot resolve role mount identity")
+		}
+		if i == 0 {
+			if (st.Uid != 0 && int(st.Uid) != who.UID) || st.Mode&0022 != 0 {
+				return review{}, errors.New("unsafe package target owner or mode")
+			}
+		} else if !secureOwner(who.UID, st.Mode, st.Uid, 0700) {
+			return review{}, errors.New("durable role must be private and owned by package UID")
+		}
+	}
+	return who, separate(who.Roots)
+}
+
+type boundBuffer struct{ bytes.Buffer }
+
+func (b *boundBuffer) Write(p []byte) (int, error) {
+	if len(p) > 16384-b.Len() {
+		return 0, errors.New("product inspection too large")
+	}
+	return b.Buffer.Write(p)
+}
+func checkStart(p plan) error {
+	// Child inherits credentials from the verified calling thread.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if p.Format != reviewFormat || p.Identity.Format != rootsFormat ||
+		p.Identity.UID <= 0 || p.Identity.UID != os.Geteuid() || p.Identity.GID <= 0 || p.Identity.GID != os.Getegid() ||
+		!shaRE.MatchString(p.ProductSHA) || !shaRE.MatchString(p.PolicySHA) ||
+		!shaRE.MatchString(p.StateSHA) || !shaRE.MatchString(p.MarkerSHA) ||
+		separate(p.Identity.Roots) != nil {
+		return errors.New("invalid reviewed launch identity")
+	}
+	paths := [3]string{p.Identity.Roots[0].Path, p.Identity.Roots[1].Path, p.Identity.Roots[2].Path}
+	now, err := identity(paths)
+	if err != nil || now != p.Identity {
+		return errors.New("reviewed mount identity changed or unavailable")
+	}
+	data, err := openDir(paths[1])
+	if err != nil {
+		return err
+	}
+	defer data.Close()
+	currentMounts, err := mounts()
+	if err != nil {
+		return err
+	}
+	got, err := observe(data, paths[1], currentMounts)
+	if err != nil || got != now.Roots[1] {
+		return errors.New("reopened state directory differs")
+	}
+	pkg, err := openDir(paths[0])
+	if err != nil {
+		return err
+	}
+	defer pkg.Close()
+	got, err = observe(pkg, paths[0], currentMounts)
+	if err != nil || got != now.Roots[0] {
+		return errors.New("reopened package target differs")
+	}
+	binFd, err := syscall.Openat(int(pkg.Fd()), "bin", dirFlags, 0)
+	if err != nil {
+		return err
+	}
+	bin := os.NewFile(uintptr(binFd), "bin")
+	defer bin.Close()
+	var st syscall.Stat_t
+	if syscall.Fstat(binFd, &st) != nil || st.Mode&0022 != 0 || (st.Uid != 0 && st.Uid != uint32(now.UID)) {
+		return errors.New("unowned package binary directory")
+	}
+	binMount, err := mntFD(bin)
+	if err != nil || binMount != got.ID {
+		return errors.New("package binary directory crosses mount")
+	}
+	product, err := openChild(bin, "happy", 0755, -1)
+	if err != nil {
+		return err
+	}
+	defer product.Close()
+	sealed, err := pinExecutable(product, p.ProductSHA)
+	if err != nil {
+		return err
+	}
+	defer sealed.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, "/proc/self/fd/3", "-data", paths[1], "-recovery-inspect",
+		filepath.Join(paths[1], "state.json"), "-listen", "deliberately-not-a-listener")
+	command.ExtraFiles = []*os.File{sealed}
+	command.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "HOME=/nonexistent"}
+	command.Dir = "/"
+	var out, stderr boundBuffer
+	command.Stdout = &out
+	command.Stderr = &stderr
+	err = withOwnerFiles(paths[1], data, now.UID,
+		ownerPins{State: p.StateSHA, Marker: p.MarkerSHA, Policy: p.PolicySHA}, func() error {
+			if err := liveCustody(now.UID, now.GID); err != nil {
+				return err
+			}
+			if command.Run() != nil || stderr.Len() != 0 {
+				return errors.New("exact offline product inspection did not complete")
+			}
+			return admitInspection(out.Bytes())
+		})
+	if err != nil {
+		return err
+	}
+	again, err := identity(paths)
+	if err != nil || again != now {
+		return errors.New("mount identity changed during offline inspection")
+	}
+	return nil
+}
+func run(args []string) error {
+	switch {
+	case len(args) == 4 && args[0] == "--observe":
+		out, err := identity([3]string{args[1], args[2], args[3]})
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(out)
+	case len(args) == 3 && args[0] == "--check-start":
+		cfgPath, pin := args[1], args[2]
+		if !canonical(cfgPath) || !shaRE.MatchString(pin) {
+			return errors.New("review SHA or path is invalid")
+		}
+		dir, err := openDir(filepath.Dir(cfgPath))
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		cfg, err := openChild(dir, filepath.Base(cfgPath), 0600, -1)
+		if err != nil {
+			return err
+		}
+		defer cfg.Close()
+		b, err := io.ReadAll(io.LimitReader(cfg, 16385))
+		sum := sha256.Sum256(b)
+		if err != nil || len(b) > 16384 || hex.EncodeToString(sum[:]) != pin {
+			return errors.New("review bytes do not match")
+		}
+		var plan plan
+		if err := decode(b, &plan); err != nil {
+			return errors.New("invalid review")
+		}
+		canonicalBytes, _ := json.Marshal(plan)
+		if !bytes.Equal(b, append(canonicalBytes, '\n')) {
+			return errors.New("noncanonical review")
+		}
+		if err := checkStart(plan); err != nil {
+			return err
+		}
+		fmt.Println("reviewed_owner_start_precondition_verified_no_service_started")
+		return nil
+	default:
+		return errors.New("usage: --observe PACKAGE APP USERFILES | --check-start REVIEW SHA256")
+	}
+}
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(3)
+	}
+}
