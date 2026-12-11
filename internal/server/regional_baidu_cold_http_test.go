@@ -154,7 +154,7 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 		}
 		c.refresh(t)
 	}
-	authorizeAndRead := func(c *deviceHTTPSClient, callback string) {
+	authorizeAndRead := func(c *deviceHTTPSClient, callback, retiredReview string) string {
 		t.Helper()
 		w := c.call(t, base+"begin", struct{}{})
 		var begin cloudstorage.BrowserStart
@@ -180,6 +180,23 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 		if status.status != 200 || json.Unmarshal(status.body, &review) != nil || review.BaiduReviewID == "" {
 			t.Fatal("native callback did not queue consent review", status.status)
 		}
+		if retiredReview != "" {
+			if review.BaiduReviewID == retiredReview {
+				t.Fatal("cold authorization reused the retired review")
+			}
+			before := [4]int32{exchanges.Load(), lists.Load(), bodies.Load(), denied.Load()}
+			w = c.call(t, base+"directory/finish", map[string]string{"review": retiredReview})
+			if w.status != 409 || !strings.Contains(string(w.body), "cloud_storage_operation_refused") ||
+				before != ([4]int32{exchanges.Load(), lists.Load(), bodies.Load(), denied.Load()}) {
+				t.Fatal("retired review reached provider after a distinct fresh callback", w.status)
+			}
+			w = c.call(t, base+"status", nil)
+			var retained cloudstorage.BrowserStatus
+			if w.status != 200 || json.Unmarshal(w.body, &retained) != nil ||
+				retained.Connected || retained.BaiduReviewID != review.BaiduReviewID {
+				t.Fatal("retired confirmation changed the pending fresh review", w.status)
+			}
+		}
 		w = c.call(t, base+"directory/finish", map[string]string{"review": review.BaiduReviewID})
 		if w.status != 200 {
 			t.Fatal("fresh owner consent was not accepted", w.status)
@@ -193,6 +210,7 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 		if w.status != 200 || w.tls == 0 || sha256.Sum256(w.body) != sha256.Sum256([]byte(payload)) {
 			t.Fatal("TLS exact approved byte read failed", w.status)
 		}
+		return review.BaiduReviewID
 	}
 	original, gateway, server, callback, held := start(originalState)
 	login(original)
@@ -204,7 +222,7 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 	if err := held.Close(); err != nil {
 		t.Fatal(err)
 	}
-	authorizeAndRead(original, callback)
+	retiredReview := authorizeAndRead(original, callback, "")
 	oldAuth := original.cookie(t)
 	oldStamp := original.stamp
 	if oldAuth == "" {
@@ -247,7 +265,7 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 	if before != ([3]int32{exchanges.Load(), lists.Load(), bodies.Load()}) {
 		t.Fatal("cold gateway contacted provider before fresh consent")
 	}
-	authorizeAndRead(cold, callback)
+	authorizeAndRead(cold, callback, retiredReview)
 	// The actual writable native profile and exact live directory consent are
 	// present. No user-files mount/registration was supplied. Explicit Start
 	// must fail before launching any schedule or doing even a provider read.
