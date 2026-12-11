@@ -294,13 +294,13 @@ function own(s: Scope) {
     !s.controller.signal.aborted
   );
 }
-function valid(s: Scope) {
+function sameAuthority(s: Scope) {
   return (
-    own(s) &&
-    visibility === s.visibility &&
-    visible() &&
-    managementHeaders(route)["X-Happy-Session"] === props.session
+    own(s) && managementHeaders(route)["X-Happy-Session"] === props.session
   );
+}
+function valid(s: Scope) {
+  return sameAuthority(s) && visibility === s.visibility && visible();
 }
 async function request(s: Scope, body?: Record<string, unknown>) {
   const headers = managementHeaders(route);
@@ -494,7 +494,10 @@ async function mutate(action: "start" | "retire", slot: NamedSlot) {
           },
     );
     const v = response.ok ? await response.json() : undefined;
-    if (!valid(s) || !v || v.slot !== slot) return;
+    // Visibility expires previews and snapshots, not the exact reply to an
+    // already dispatched retirement under the same authenticated operator.
+    const receiptCurrent = action === "retire" ? sameAuthority(s) : valid(s);
+    if (!receiptCurrent || !v || v.slot !== slot) return;
     if (
       action === "retire" &&
       v.status === "unconfirmed" &&
@@ -523,6 +526,8 @@ async function mutate(action: "start" | "retire", slot: NamedSlot) {
     if (outstanding?.actor === s.actor) outstanding.value = undefined;
     unknown.value = undefined;
     receipt.value = { host: target.host, kind };
+    // If visibility moved, only the queued foreground read may refresh it.
+    if (!valid(s)) return;
     try {
       await observe(s);
     } catch {
