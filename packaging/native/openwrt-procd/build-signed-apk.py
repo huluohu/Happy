@@ -46,7 +46,7 @@ def stage_payload(binary, approved, root, target="linux-amd64"):
         ("etc/config/happy", 0o644, config),
         ("etc/init.d/happy", 0o755, init),
         ("usr/sbin/happy", 0o755, payload),
-        (STAGE.UCI_HELPER, 0o644, STAGE.split_reader()),
+        (STAGE.UCI_HELPER, 0o644, STAGE.split_reader(init)),
     ]
     doc = "usr/share/doc/happy/"
     manifest = STAGE.manifest_bytes({"format": "happy-openwrt-25.12-apk-payload-v1"}, target, rows)

@@ -44,11 +44,12 @@ def make_ipk(binary, approved, version):
         raise ValueError("binary SHA-256 does not match")
     STAGE.check_elf(executable, TARGET)
     config = STAGE.disabled_factory_uci(STAGE.read_input(ROOT / "files/happy.config", 4096))
+    init = STAGE.read_input(ROOT / "files/happy.init", STAGE.MAX_INIT)
     rows = [
         ("etc/config/happy", 0o644, config),
-        ("etc/init.d/happy", 0o755, STAGE.read_input(ROOT / "files/happy.init", STAGE.MAX_INIT)),
+        ("etc/init.d/happy", 0o755, init),
         ("usr/sbin/happy", 0o755, executable),
-        (STAGE.UCI_HELPER, 0o644, STAGE.split_reader()),
+        (STAGE.UCI_HELPER, 0o644, STAGE.split_reader(init)),
     ]
     doc = "usr/share/doc/happy/"
     rows.extend([
@@ -140,6 +141,8 @@ def verify_split_reader_member(package, index):
     helper = STAGE.split_reader()
     data_name = "./data.tar.gz"
     reader_name = "./" + STAGE.UCI_HELPER
+    init_name = "./etc/init.d/happy"
+    installed_init = None
     try:
         with tarfile.open(fileobj=io.BytesIO(package), mode="r|gz") as outer:
             seen = set()
@@ -166,6 +169,13 @@ def verify_split_reader_member(package, index):
                         paths.add(entry.name)
                         if entry.offset_data + entry.size > STAGE.MAX_BINARY + (16 << 20):
                             raise ValueError("IPK payload exceeds verification bound")
+                        if entry.name == init_name:
+                            if ((entry.uid, entry.gid, entry.mode) != (0, 0, 0o755)
+                                    or not 0 < entry.size <= STAGE.MAX_INIT):
+                                raise ValueError("invalid package-owned init script")
+                            installed_init = data.extractfile(entry).read(entry.size + 1)
+                            if len(installed_init) != entry.size:
+                                raise ValueError("truncated package-owned init script")
                         if entry.name != reader_name:
                             continue
                         found += 1
@@ -174,6 +184,9 @@ def verify_split_reader_member(package, index):
                             raise ValueError("invalid package-owned UCI helper")
             if len(seen) != 3 or found != 1:
                 raise ValueError("missing or duplicate package-owned UCI helper")
+            if not installed_init:
+                raise ValueError("missing package-owned init script")
+            STAGE.require_split_reader_pin(installed_init, hashlib.sha256(helper).hexdigest())
     except (tarfile.TarError, EOFError) as error:
         raise ValueError("invalid IPK archive") from error
 

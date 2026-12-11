@@ -45,13 +45,21 @@ def read_input(path, limit):
         return content
 
 
-def split_reader():
+def require_split_reader_pin(caller, digest):
+    pin = b'[ "${digest%% *}" = ' + digest.encode() + b' ]'
+    if caller.count(pin) != 1:
+        raise ValueError("split UCI reader does not match the trusted caller pin")
+
+
+def split_reader(init=None):
     helper = read_input(UCI_HELPER_SOURCE, MAX_UCI_HELPER)
-    digest = hashlib.sha256(helper).hexdigest().encode()
-    pin = b'[ "${digest%% *}" = ' + digest + b' ]'
-    for caller in (ROOT / "files" / "happy.init", ROOT / "check-first-install.sh"):
-        if read_input(caller, MAX_INIT).count(pin) != 1:
-            raise ValueError("split UCI reader does not match the trusted caller pin")
+    digest = hashlib.sha256(helper).hexdigest()
+    if init is None:
+        init = read_input(ROOT / "files" / "happy.init", MAX_INIT)
+    # Validate the init bytes already selected for this archive rather than
+    # sampling the pathname again after the copy has been captured.
+    require_split_reader_pin(init, digest)
+    require_split_reader_pin(read_input(ROOT / "check-first-install.sh", MAX_INIT), digest)
     return helper
 
 
@@ -188,10 +196,12 @@ def verify_upgrade(archive, approved_archive, target, installed_binary, installe
     if hashlib.sha256(installed).hexdigest() != old:
         raise ValueError("installed binary does not match the expected predecessor")
     check_elf(installed, target)
-    if hashlib.sha256(read_input(installed_init, MAX_INIT)).hexdigest() != init:
+    installed_init_bytes = read_input(installed_init, MAX_INIT)
+    if hashlib.sha256(installed_init_bytes).hexdigest() != init:
         raise ValueError("installed init script does not match the required version")
     if hashlib.sha256(read_input(installed_split_reader, MAX_UCI_HELPER)).hexdigest() != helper:
         raise ValueError("installed split reader does not match the required version")
+    require_split_reader_pin(installed_init_bytes, helper)
     return {"archiveSha256": approved_archive, "target": target, "installedBinarySha256": old,
             "installedInitSha256": init, "installedSplitReaderSha256": helper, "replacementBinarySha256": new, "deviceQualification": "not-run"}
 
@@ -206,7 +216,7 @@ def build(binary, approved, target, output, *, upgrade_from=None):
         raise ValueError("binary SHA-256 does not match")
     check_elf(payload, target)
     init = read_input(ROOT / "files" / "happy.init", MAX_INIT)
-    helper = split_reader()
+    helper = split_reader(init)
     if upgrade_from is None:
         rows = [
             ("etc/config/happy", 0o644, disabled_factory_uci(read_input(ROOT / "files" / "happy.config", 4096))),
