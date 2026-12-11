@@ -276,10 +276,17 @@ func (c *RetirementController) Snapshot() (string, uint64, [2]bool) {
 	defer c.mu.Unlock()
 	return c.current.Binding, c.current.Version, c.current.Withdrawn
 }
-func (c *RetirementController) Retire(ctx context.Context, q RetirementReview) (ret RetirementReceipt, err error) {
+func (c *RetirementController) Retire(ctx context.Context, q RetirementReview) (RetirementReceipt, error) {
+	return c.RetireWhileListening(ctx, q, ctx)
+}
+
+// Check the listener itself as well as the linked request: a callback that
+// relays cancellation to the request might not have run yet. Once publication
+// begins, finish fencing only the reviewed slot even if the listener closes.
+func (c *RetirementController) RetireWhileListening(ctx context.Context, q RetirementReview, listener context.Context) (ret RetirementReceipt, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.lock == nil || c.uncertain {
+	if c.lock == nil || c.uncertain || listener == nil || listener.Err() != nil {
 		return ret, ErrRetirementUnavailable
 	}
 	if q.Slot > Secondary || q.Version != c.current.Version || q.Binding != c.current.Binding || c.current.Withdrawn[q.Slot] || q.Run == ([32]byte{}) || q.SiblingRun == ([32]byte{}) {
@@ -294,7 +301,7 @@ func (c *RetirementController) Retire(ctx context.Context, q RetirementReview) (
 	if readErr != nil || latest != c.current {
 		return ret, ErrRetirementUnavailable
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || listener.Err() != nil {
 		return ret, ErrRetirementStale
 	}
 	next := c.current

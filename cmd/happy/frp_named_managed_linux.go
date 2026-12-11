@@ -155,20 +155,28 @@ func (m *namedManagedFRPRelayPair) Serve(ctx context.Context, accepted net.Conn)
 	m.retire.Serve(ctx, accepted)
 }
 func (m *namedManagedFRPRelayPair) Retire(ctx context.Context, review frpingress.RetirementReview) (frpingress.RetirementReceipt, error) {
+	return m.retireWhileListening(ctx, review, ctx)
+}
+
+func (m *namedManagedFRPRelayPair) retireWhileListening(ctx context.Context, review frpingress.RetirementReview, listener context.Context) (frpingress.RetirementReceipt, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return frpingress.RetirementReceipt{}, errNamedRelayBinding
 	}
-	return m.retire.Retire(ctx, review)
+	return m.retire.RetireWhileListening(ctx, review, listener)
 }
 
 // start is explicit for a retained opted-in worker; no implicit boot start.
 // The owner integration is responsible for authorizing this operation.
 func (m *namedManagedFRPRelayPair) start(ctx context.Context, slot frpingress.Slot, version uint64, revision string) (server.FRPVisitorView, error) {
+	return m.startWhileListening(ctx, slot, version, revision, ctx)
+}
+
+func (m *namedManagedFRPRelayPair) startWhileListening(ctx context.Context, slot frpingress.Slot, version uint64, revision string, listener context.Context) (server.FRPVisitorView, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || ctx.Err() != nil || slot > frpingress.Secondary {
+	if m.closed || ctx.Err() != nil || listener == nil || listener.Err() != nil || slot > frpingress.Secondary {
 		return server.FRPVisitorView{}, errNamedRelayBinding
 	}
 	if !m.retire.AllowsStart(slot, version) {
@@ -178,7 +186,7 @@ func (m *namedManagedFRPRelayPair) start(ctx context.Context, slot frpingress.Sl
 	w.mu.Lock()
 	pinned := w.profile == m.profiles[slot]
 	w.mu.Unlock()
-	if !pinned {
+	if !pinned || ctx.Err() != nil || listener.Err() != nil {
 		return server.FRPVisitorView{}, errNamedRelayBinding
 	}
 	return w.Change(server.FRPVisitorCommand{Action: "start", Confirm: true, Revision: revision})

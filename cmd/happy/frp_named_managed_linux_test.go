@@ -97,7 +97,7 @@ func TestNamedManagedFRPPairJoinsExactWorkerAndRereadsRetirement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := &namedFRPManagement{entry: namedEntry{pair: m, addr: netip.MustParseAddrPort("127.0.0.1:17450")}}
+	api := &namedFRPManagement{entry: namedEntry{pair: m, addr: netip.MustParseAddrPort("127.0.0.1:17450"), listener: t.Context()}}
 	owner := [2]string{"owner", "session"}
 	live := func() bool { return true }
 	startView := api.ViewNamed()
@@ -128,6 +128,45 @@ func TestNamedManagedFRPPairJoinsExactWorkerAndRereadsRetirement(t *testing.T) {
 	control := server.NamedFRPControlRequest{Action: "retire", Slot: "a", Preview: review.Preview, Confirm: true}
 	if got := api.ControlNamed(t.Context(), [2]string{"owner", "other"}, control, live); got.Status != "refused" || aCtx.Err() != nil {
 		t.Fatal("cross-session preview accepted")
+	}
+	// Close a second management fixture's listener in the last authority
+	// callback, after its scoped preview was minted but before publication.
+	// B's original worker must not be canceled, and the durable record must
+	// remain byte-for-byte identical.
+	listener, listenerCancel := context.WithCancel(t.Context())
+	defer listenerCancel()
+	closing := &namedFRPManagement{entry: namedEntry{pair: m, addr: api.entry.addr, listener: listener}}
+	closingPreview := closing.ControlNamed(t.Context(), owner, previewRequest, live)
+	if closingPreview.Status != "preview" || closingPreview.Preview == "" {
+		t.Fatalf("closing fixture could not preview: %+v", closingPreview)
+	}
+	const ledger = "frp-named-pair-retirement-v1.json"
+	beforeClose, err := root.ReadFile(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedRequest := control
+	closedRequest.Preview = closingPreview.Preview
+	authorityCalls := 0
+	if refused := closing.ControlNamed(t.Context(), owner, closedRequest, func() bool {
+		authorityCalls++
+		if authorityCalls == 3 {
+			listenerCancel()
+		}
+		return true
+	}); refused.Status != "refused" || authorityCalls != 3 {
+		t.Fatalf("listener loss during confirmation was not refused: %+v (%d)", refused, authorityCalls)
+	}
+	afterClose, err := root.ReadFile(ledger)
+	_, v0, retired0 := m.retire.Snapshot()
+	unchanged, observeErr := m.ObserveNamed(t.Context())
+	if err != nil || string(afterClose) != string(beforeClose) || v0 != 1 ||
+		retired0 != ([2]bool{}) || observeErr != nil || unchanged.Runs != before.Runs ||
+		aCtx.Err() != nil || bCtx.Err() != nil {
+		t.Fatalf("failed listener confirmation changed durable or worker state: %d %+v %+v %v", v0, retired0, unchanged, err)
+	}
+	if got := closing.ControlNamed(t.Context(), owner, closedRequest, live); got.Status != "refused" {
+		t.Fatal("closed listener preview was replayable")
 	}
 	wrong := control
 	wrong.Slot = "b"
@@ -216,6 +255,8 @@ func TestNamedFRPBootOnlyBindsOwnedExactListenerAfterLedger(t *testing.T) {
 		}
 	}
 	binds, attached := 0, 0
+	var bound *namedFixtureListener
+	var ownerControl *namedFRPManagement
 	inside, outside := net.Pipe()
 	defer outside.Close()
 	defer inside.Close()
@@ -225,11 +266,13 @@ func TestNamedFRPBootOnlyBindsOwnedExactListenerAfterLedger(t *testing.T) {
 			t.Fatalf("unexpected listen %q %q", network, addr)
 		}
 		binds++
-		return &namedFixtureListener{done: make(chan struct{}), incoming: inside, accepted: accepted}, nil
+		bound = &namedFixtureListener{done: make(chan struct{}), incoming: inside, accepted: accepted}
+		return bound, nil
 	}
 	attach := func(entry namedEntry) {
 		attached++
-		view := (&namedFRPManagement{entry: entry}).ViewNamed()
+		ownerControl = &namedFRPManagement{entry: entry}
+		view := ownerControl.ViewNamed()
 		if view.Port != 17450 || view.Version != 1 || view.Services[0].State != "stopped" || view.Services[1].State != "stopped" {
 			t.Fatalf("unreviewed startup %+v", view)
 		}
@@ -261,6 +304,36 @@ func TestNamedFRPBootOnlyBindsOwnedExactListenerAfterLedger(t *testing.T) {
 	case <-accepted:
 	case <-time.After(2 * time.Second):
 		t.Fatal("mock ingress did not accept")
+	}
+	// Model a failed shared listener independently of process shutdown.
+	if e := bound.Close(); e != nil {
+		t.Fatal(e)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		view := ownerControl.ViewNamed()
+		if view.Services[0].State == "unavailable" && view.Services[1].State == "unavailable" {
+			if view.Version != 1 || view.Services[0].Revision != "" || view.Services[1].Revision != "" {
+				t.Fatalf("listener loss modified durable retirement or retained active authority: %+v", view)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("closed shared listener still offered live worker controls: %+v", view)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, request := range []server.NamedFRPControlRequest{
+		{Action: "start", Slot: "a", Confirm: true, Version: 1, Revision: "stopped"},
+		{Action: "preview-retirement", Slot: "b", Version: 1},
+	} {
+		result := ownerControl.ControlNamed(t.Context(), [2]string{"owner", "session"}, request, func() bool {
+			t.Fatal("closed listener consulted owner mutation authority")
+			return true
+		})
+		if result.Status != "refused" {
+			t.Fatalf("closed listener accepted a new owner action: %+v", result)
+		}
 	}
 	stopped := make(chan struct{})
 	go func() { stop(); close(stopped) }()

@@ -13,12 +13,16 @@ import (
 )
 
 type namedTestWorkers struct {
-	current NamedObservation
-	stops   []Slot
-	onStop  func(Slot)
+	current   NamedObservation
+	stops     []Slot
+	onStop    func(Slot)
+	onObserve func()
 }
 
 func (w *namedTestWorkers) ObserveNamed(context.Context) (NamedObservation, error) {
+	if w.onObserve != nil {
+		w.onObserve()
+	}
 	return w.current, nil
 }
 func (w *namedTestWorkers) StopExactNamed(ctx context.Context, slot Slot, run [32]byte) error {
@@ -150,5 +154,36 @@ func TestNamedRetirementWriteUncertaintyStaysScoped(t *testing.T) {
 				t.Fatalf("misclassified durability/authority: %+v %v, stops %v", got, e, w.stops)
 			}
 		})
+	}
+}
+
+func TestNamedRetirementListenerLossBeforeDurableCommit(t *testing.T) {
+	root, p, w := retirementFixture(t)
+	ctx := t.Context()
+	if e := Initialize(root, p); e != nil {
+		t.Fatal(e)
+	}
+	c, e := Open(ctx, root, p, w)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	original, e := root.ReadFile(retirementFile)
+	if e != nil {
+		t.Fatal(e)
+	}
+	listener, stop := context.WithCancel(ctx)
+	defer stop()
+	binding, version, _ := c.Snapshot()
+	exact := RetirementReview{Slot: Primary, Binding: binding, Version: version, Run: w.current.Runs[Primary], SiblingRun: w.current.Runs[Secondary]}
+	w.onObserve = stop
+	if got, e := c.RetireWhileListening(ctx, exact, listener); got.Durable || !errors.Is(e, ErrRetirementStale) {
+		t.Fatalf("listener lost at final check was not fenced: %+v %v", got, e)
+	}
+	after, e := root.ReadFile(retirementFile)
+	_, v, retired := c.Snapshot()
+	if e != nil || !bytes.Equal(after, original) || v != version || retired != ([2]bool{}) ||
+		len(w.stops) != 0 || w.current.Runs[Primary] != exact.Run || w.current.Runs[Secondary] != exact.SiblingRun {
+		t.Fatal("listener loss changed retirement or either exact worker")
 	}
 }

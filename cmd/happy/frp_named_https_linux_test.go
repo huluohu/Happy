@@ -165,7 +165,7 @@ func TestNamedFRPActualHTTPSOwnerExactRetirement(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer pair.close()
-	s.ConfigureNamedFRP(&namedFRPManagement{entry: namedEntry{pair: pair, addr: netip.MustParseAddrPort("127.0.0.1:17450")}})
+	s.ConfigureNamedFRP(&namedFRPManagement{entry: namedEntry{pair: pair, addr: netip.MustParseAddrPort("127.0.0.1:17450"), listener: t.Context()}})
 	call := func(actor namedHTTPActor, body string, edit func(*http.Request)) *httptest.ResponseRecorder {
 		return namedHTTPRequest(s, actor, "POST", namedHTTPPath, body, edit)
 	}

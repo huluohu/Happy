@@ -24,6 +24,10 @@ type namedFRPManagement struct {
 	preview *namedHTTPPreview
 }
 
+func (m *namedFRPManagement) listening() bool {
+	return m.entry.listener != nil && m.entry.listener.Err() == nil
+}
+
 func (m *namedFRPManagement) ViewNamed() server.NamedFRPPairView {
 	p := m.entry.pair
 	_, version, retired := p.retire.Snapshot()
@@ -31,7 +35,7 @@ func (m *namedFRPManagement) ViewNamed() server.NamedFRPPairView {
 	for i, w := range p.workers {
 		w.mu.Lock()
 		state, rev := w.state, w.revision
-		if w.ctx.Err() != nil || w.closeDone != nil || w.profile != p.profiles[i] {
+		if !m.listening() || w.ctx.Err() != nil || w.closeDone != nil || w.profile != p.profiles[i] {
 			state = "unavailable"
 			rev = ""
 		}
@@ -46,9 +50,13 @@ func (m *namedFRPManagement) ViewNamed() server.NamedFRPPairView {
 }
 func (m *namedFRPManagement) ControlNamed(ctx context.Context, owner [2]string, q server.NamedFRPControlRequest, live func() bool) server.NamedFRPControlResult {
 	refuse := server.NamedFRPControlResult{Status: "refused"}
-	if ctx.Err() != nil || owner[0] == "" || owner[1] == "" || !live() {
+	if ctx.Err() != nil || !m.listening() || owner[0] == "" || owner[1] == "" || !live() {
 		return refuse
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	unlink := context.AfterFunc(m.entry.listener, cancel)
+	defer unlink()
 	var slot frpingress.Slot
 	switch q.Slot {
 	case "a":
@@ -60,7 +68,7 @@ func (m *namedFRPManagement) ControlNamed(ctx context.Context, owner [2]string, 
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if ctx.Err() != nil || !live() {
+	if ctx.Err() != nil || !m.listening() || !live() {
 		return refuse
 	}
 	p := m.entry.pair
@@ -70,7 +78,7 @@ func (m *namedFRPManagement) ControlNamed(ctx context.Context, owner [2]string, 
 			return refuse
 		}
 		m.preview = nil
-		if _, e := p.start(ctx, slot, q.Version, q.Revision); e != nil {
+		if _, e := p.startWhileListening(ctx, slot, q.Version, q.Revision, m.entry.listener); e != nil {
 			return refuse
 		}
 		return server.NamedFRPControlResult{Status: "start_requested", Slot: q.Slot}
@@ -99,10 +107,10 @@ func (m *namedFRPManagement) ControlNamed(ctx context.Context, owner [2]string, 
 			return refuse
 		}
 		m.preview = nil
-		if !live() {
+		if !live() || ctx.Err() != nil || !m.listening() {
 			return refuse
 		}
-		r, e := p.Retire(ctx, preview.review)
+		r, e := p.retireWhileListening(ctx, preview.review, m.entry.listener)
 		status := "retired"
 		if e != nil {
 			if !r.Durable && !r.Drained && !r.WorkerStopped {
