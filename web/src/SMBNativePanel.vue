@@ -123,11 +123,18 @@ async function read() {
       }, remaining);
     }
   } catch (error) {
-    if (active())
+    if (active()) {
       unavailable.value =
         typeof error === "object" && error && "message" in error
           ? String(error.message)
           : "smb_native_unavailable";
+      // A denied owner/session is not a transient status outage. Retire the
+      // previously authorized observation even before the parent rerenders.
+      if (unavailable.value === "smb_native_forbidden") {
+        showRecoveryGuide.value = false;
+        lastObservedAt.value = undefined;
+      }
+    }
   } finally {
     if (inFlight === op) {
       inFlight = null;
