@@ -27,7 +27,7 @@ class ArchiveContract(unittest.TestCase):
 
     def make(self, *, modern=False, tags=None, arch="amd64", revision=REVISION,
              layers=None, no_manifest=False, extra_image=False, duplicate=False,
-             missing_layer=False, symlink_layer=False, duplicate_json=False, corrupt_layer=False, truncated_gzip=False, wrong_blob_path=False):
+             missing_layer=False, symlink_layer=False, duplicate_json=False, corrupt_layer=False, truncated_gzip=False, wrong_blob_path=False, oci_fault=None):
         layer_tar = io.BytesIO()
         with tarfile.open(fileobj=layer_tar, mode="w") as inner:
             entry = tarfile.TarInfo("happy.txt")
@@ -62,7 +62,43 @@ class ArchiveContract(unittest.TestCase):
                 tar.addfile(member, None if link else io.BytesIO(data))
             if no_manifest or modern:
                 add("oci-layout", b'{"imageLayoutVersion":"1.0.0"}')
-                add("index.json", b'{}')
+                def descriptor(kind, data):
+                    return {"mediaType": "application/vnd.oci.image." + kind,
+                            "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "size": len(data)}
+
+                def blob(row, data):
+                    add("blobs/sha256/" + row["digest"][7:], data)
+
+                oci_config = config + b" " if oci_fault == "config" else config
+                oci_wire = wire + b" " if oci_fault == "layers" else wire
+                config_row = descriptor("config.v1+json", oci_config)
+                layer_row = descriptor("layer.v1.tar+gzip", oci_wire)
+                if oci_fault == "config":
+                    blob(config_row, oci_config)
+                if oci_fault == "layers":
+                    blob(layer_row, oci_wire)
+                manifest = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                            "config": config_row, "layers": [layer_row]}
+                manifest_data = json.dumps(manifest).encode()
+                selected = descriptor("manifest.v1+json", manifest_data)
+                blob(selected, manifest_data.replace(b'"schemaVersion": 2', b'"schemaVersion": 3')
+                     if oci_fault == "manifest_digest" else manifest_data)
+                self.oci_manifest_id = selected["digest"]
+                selected["platform"] = {"os": "linux", "architecture": "s390x" if oci_fault == "arch" else arch}
+                if tags == [TAG] or oci_fault == "tag":
+                    selected["annotations"] = {
+                        "io.containerd.image.name": "docker.io/library/" + (TAG if tags else "elsewhere:latest"),
+                        "org.opencontainers.image.ref.name": REVISION if tags else "elsewhere:latest",
+                    }
+                if oci_fault in ("bare_reference", "separate_annotations"):
+                    selected["annotations"].pop("io.containerd.image.name")
+                index = {"schemaVersion": 2.0 if oci_fault == "float_version" else 2,
+                         "mediaType": "application/vnd.oci.image.index.v1+json",
+                         "manifests": [selected, selected] if oci_fault == "multiple" else [selected]}
+                if oci_fault == "separate_annotations":
+                    index["annotations"] = {"io.containerd.image.name": "docker.io/library/" + TAG}
+                if oci_fault != "partial":
+                    add("index.json", json.dumps(index).encode())
             if not no_manifest:
                 add("manifest.json", doc)
             add(config_path, config)
@@ -101,6 +137,33 @@ class ArchiveContract(unittest.TestCase):
         result = self.check(arch="arm64")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["repo_tags"], [TAG])
+
+    def test_accepts_modern_untagged_archive_but_not_an_oci_manifest_as_expected_id(self):
+        self.make(modern=True, tags=[])
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["repo_tags"], [])
+        self.assert_rejected("image ID", image_id=self.oci_manifest_id)
+
+    def test_refuses_bare_oci_reference_without_the_exact_tag_on_the_same_descriptor(self):
+        for fault in ("bare_reference", "separate_annotations"):
+            with self.subTest(fault=fault):
+                self.make(modern=True, tags=[TAG], oci_fault=fault)
+                self.assert_rejected("OCI tag")
+
+    def test_refuses_non_integer_oci_version_and_manifest_bytes_outside_descriptor(self):
+        self.make(modern=True, oci_fault="manifest_digest")
+        self.assert_rejected("OCI manifest does not match its descriptor digest")
+        self.make(modern=True, oci_fault="float_version")
+        self.assert_rejected("invalid OCI index")
+
+    def test_refuses_oci_metadata_that_disagrees_with_the_docker_image(self):
+        for fault, message in (("config", "OCI config"), ("layers", "OCI layers"),
+                               ("arch", "OCI platform"), ("tag", "OCI tag"),
+                               ("multiple", "exactly one OCI image"), ("partial", "incomplete OCI layout")):
+            with self.subTest(fault=fault):
+                self.make(modern=True, oci_fault=fault)
+                self.assert_rejected(message)
 
     def test_refuses_mismatched_layer_even_with_approved_outer_archive(self):
         for modern in (False, True):

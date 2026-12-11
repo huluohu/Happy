@@ -44,6 +44,81 @@ def json_object(data):
     return json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
 
 
+OCI = "application/vnd.oci.image."
+DOCKER = "application/vnd.docker.distribution.manifest."
+INDEX_TYPES = {OCI + "index.v1+json", DOCKER + "list.v2+json"}
+MANIFEST_TYPES = {OCI + "manifest.v1+json", DOCKER + "v2+json"}
+CONFIG_TYPES = {OCI + "config.v1+json", "application/vnd.docker.container.image.v1+json"}
+LAYER_TYPES = {OCI + "layer.v1.tar", OCI + "layer.v1.tar+gzip",
+               "application/vnd.docker.image.rootfs.diff.tar.gzip"}
+
+
+def verify_oci_view(members, regular, metadata, config_id, config_name, layers, arch, tags, revision):
+    markers = {"oci-layout", "index.json"} & members.keys()
+    if not markers:
+        return  # Classic Docker save has no alternate image graph.
+    require(len(markers) == 2, "incomplete OCI layout")
+    layout = json_object(metadata("oci-layout", "OCI layout"))
+    require(isinstance(layout, dict) and layout.get("imageLayoutVersion") == "1.0.0",
+            "unsupported OCI layout")
+    tag = tags[0] if tags else None
+    names = (tag, "docker.io/library/" + tag) if tag else ()
+
+    def annotations(row):
+        values = row.get("annotations", {})
+        require(isinstance(values, dict), "invalid OCI annotations")
+        image_name = values.get("io.containerd.image.name")
+        if "io.containerd.image.name" in values:
+            require(image_name in names, "OCI tag disagrees with Docker RepoTags")
+        if "org.opencontainers.image.ref.name" in values:
+            ref_name = values["org.opencontainers.image.ref.name"]
+            # containerd uses ref.name as the image name if image.name is absent.
+            # A bare revision is just a tag component, not the same image name.
+            require(ref_name in names or (tag and image_name == names[1] and ref_name == revision),
+                    "OCI tag disagrees with Docker RepoTags")
+
+    def descriptor(row, types, role):
+        require(isinstance(row, dict) and isinstance(row.get("mediaType"), str)
+                and row["mediaType"] in types and isinstance(row.get("digest"), str)
+                and re.fullmatch(IMAGE_ID, row["digest"]) and type(row.get("size")) is int
+                and "urls" not in row and "data" not in row, f"invalid {role} descriptor")
+        annotations(row)
+        name = "blobs/sha256/" + row["digest"][7:]
+        require(regular(name, role).size == row["size"], f"{role} descriptor size disagrees")
+        return name
+
+    index = json_object(metadata("index.json", "OCI index"))
+    require(isinstance(index, dict) and type(index.get("schemaVersion")) is int and index["schemaVersion"] == 2
+            and index.get("mediaType", OCI + "index.v1+json") in INDEX_TYPES,
+            "invalid OCI index")
+    annotations(index)
+    choices = index.get("manifests")
+    require(isinstance(choices, list) and len(choices) == 1, "archive must contain exactly one OCI image")
+    selected = choices[0]
+    child_name = descriptor(selected, MANIFEST_TYPES, "OCI manifest")
+    if "platform" in selected:
+        platform = selected["platform"]
+        require(isinstance(platform, dict) and platform.get("os") == "linux"
+                and platform.get("architecture") == arch, "OCI platform disagrees with Docker config")
+    child_data = metadata(child_name, "OCI image manifest")
+    require("sha256:" + hashlib.sha256(child_data).hexdigest() == selected["digest"],
+            "OCI manifest does not match its descriptor digest")
+    child = json_object(child_data)
+    require(isinstance(child, dict) and type(child.get("schemaVersion")) is int and child["schemaVersion"] == 2
+            and child.get("mediaType", selected["mediaType"]) == selected["mediaType"],
+            "invalid OCI image manifest")
+    annotations(child)
+    config = child.get("config")
+    require(descriptor(config, CONFIG_TYPES, "OCI config") == config_name
+            and config["digest"] == config_id, "OCI config disagrees with Docker config")
+    oci_layers = child.get("layers")
+    require(isinstance(oci_layers, list) and len(oci_layers) == len(layers)
+            and all(descriptor(row, LAYER_TYPES, "OCI layer") == layer
+                    for row, layer in zip(oci_layers, layers)),
+            "OCI layers disagree with Docker layer order")
+    # verify_layer already verifies each shared blob's path digest and diff ID.
+
+
 def verify_layer(archive, member, expected, total):
     remaining = min(MAX_LAYER_BYTES, MAX_IMAGE_UNPACKED_BYTES - total)
     require(remaining > 0 and member.size <= MAX_LAYER_BYTES, "layer exceeds verification limit")
@@ -140,6 +215,8 @@ def verify(args):
                 name = member_path(layer)
                 require(name not in reserved, "layer references image metadata")
                 uncompressed = verify_layer(archive, regular(name, "layer"), diff, uncompressed)
+            verify_oci_view(members, regular, metadata, args.image_id, config_name, layers,
+                            args.arch, tags, args.revision)
         after = os.fstat(stream.fileno())
         require((before.st_size, before.st_mtime_ns, before.st_ctime_ns)
                 == (after.st_size, after.st_mtime_ns, after.st_ctime_ns),
