@@ -71,6 +71,8 @@ async function scenario(kind){
   body.append(root);body.append(feedback);
   const traces=[], intervals=[], unexpected=[];
   let pairReceipt=verification?exactCold:journalReceipt?.initial, finishRead, holdPairRefresh=false, releasePairRefresh;
+  let heldVerification, releaseVerification;
+  const verificationReached=new Promise(resolve=>{heldVerification=resolve;});
   let refusedAdmission=false, verifiedReads=0, permitStart=false, digestGate, digestReached, lostStart=kind?.lostStart, rejectedStart=kind?.rejectedStart;
   const suspendStart=kind?.suspendStart;
   let signalSave;
@@ -134,6 +136,10 @@ async function scenario(kind){
         return result({code:"baidu_recovery_grant_unverified"},412);
       }
       verifiedReads++;
+      if(kind.stopDuringVerification)return new Promise(resolve=>{
+        releaseVerification=()=>resolve(result({result:verification}));
+        heldVerification();
+      });
       return result({result:verification});
     }
     case "pair-schedule/start":{
@@ -212,7 +218,29 @@ async function scenario(kind){
     }
     picker.files=[{name:"original.txt",size:originalBody.length,arrayBuffer:async()=>originalBody.slice().buffer}];
     picker.listeners.change();
-    await q("baidu-verify-file-run").click();
+    const run=q("baidu-verify-file-run");
+    const checking=run.click();
+    if(kind.stopDuringVerification){
+      assert.equal(await Promise.race([verificationReached.then(()=>true),checking.then(()=>false)]),true);
+      const oldVerifier=q("baidu-scheduled-verifier");
+      pairReceipt={...stoppedLocal,checkUploadName:"original.txt"};
+      for(const refresh of intervals)await refresh();
+      assert.equal(q("schedule-receipt").dataset.state,"pair-local-record-unverified");
+      assert.equal(oldVerifier.isConnected,false);
+      releaseVerification();
+      await checking;
+      assert.equal(oldVerifier.querySelector("[data-baidu-verify-file-result]"),null);
+      await run.listeners.click();
+      for(const refresh of intervals)await refresh();
+      assert.equal(verifiedReads,1);
+      assert.equal(q("baidu-verify-file-result"),null);
+      assert.equal(q("baidu-scheduled-check"),null);
+      assert.equal(button("start"),null);
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    await checking;
     if(kind.changedAtAdmission){
       assert.equal(verifiedReads,0);
       assert.equal(q("baidu-verify-file-result"),null);
@@ -572,6 +600,7 @@ test("Baidu cold saved pair: a delayed local read cannot offer start once a newe
 
 test("Baidu cold exact receipt: unseen remote bytes stay explicitly unknown and paused after polling",()=>scenario({verify:"not-visible"}));
 test("Baidu cold exact receipt: equal remote bytes still require a separate manual confirm",()=>scenario({verify:"equal"}));
+test("Baidu cold exact receipt: delayed equality cannot outlive a stopped local record",()=>scenario({verify:"equal",stopDuringVerification:true}));
 
 test("Baidu saved review does not submit when a replacement was observed before confirmation",()=>scenario({verify:"equal",suspendStart:"before"}));
 test("Baidu saved review does not submit when replacement arrives during digest",()=>scenario({verify:"equal",suspendStart:"during"}));
