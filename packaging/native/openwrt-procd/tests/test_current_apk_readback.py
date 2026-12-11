@@ -87,6 +87,21 @@ def shape(target, version, fault=None, *, package_list, staged_docs):
     meta["info"]["installed-size"] = sum(
         member["size"] for directory in meta["paths"] for member in directory.get("files", [])
     )
+    unexpected_info = {
+        "unexpected-provides": ("provides", ["private-fixture=1"]),
+        "unexpected-replaces": ("replaces", ["private-fixture"]),
+        "unexpected-install-if": ("install-if", ["private-fixture"]),
+        "unknown-info": ("test-unknown", True),
+        "wrong-description": ("description", "fixture text differs"),
+        "invalid-package-hash": ("hashes", "not-a-stock-package-digest"),
+    }
+    if fault in unexpected_info:
+        field, value = unexpected_info[fault]
+        meta["info"][field] = value
+    if fault == "missing-description":
+        del meta["info"]["description"]
+    elif fault == "missing-package-hash":
+        del meta["info"]["hashes"]
     if fault == "missing-installed-size":
         del meta["info"]["installed-size"]
     elif fault == "understated-installed-size":
@@ -271,6 +286,14 @@ class ExactCurrentAPKReadback(unittest.TestCase):
         for fault in ("extra-runtime-file", "extra-directory", "extra-existing-directory-file", "missing-doc"):
             with self.subTest(fault=fault):
                 self.invoke(fault, "linux-arm64")
+
+    def test_signed_info_is_exact_and_has_no_implicit_package_actions(self):
+        for target in ("linux-amd64", "linux-arm64"):
+            for fault in ("unexpected-provides", "unexpected-replaces", "unexpected-install-if",
+                          "unknown-info", "wrong-description", "missing-description",
+                          "invalid-package-hash", "missing-package-hash"):
+                with self.subTest(target=target, fault=fault):
+                    self.invoke(fault, target)
 
     def test_installed_size_matches_staged_regular_file_bytes(self):
         for target in ("linux-amd64", "linux-arm64"):

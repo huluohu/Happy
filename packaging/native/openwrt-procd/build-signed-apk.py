@@ -18,6 +18,11 @@ ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[2]
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})-r(?:0|[1-9][0-9]{0,5})")
 TOOL_PATH = re.compile(r"/[A-Za-z0-9._/-]+")
+DESCRIPTION = "Happy native private network management"
+APK_INFO_FIELDS = {
+    "name", "version", "hashes", "description", "arch", "license", "origin",
+    "installed-size", "depends",
+}
 APK_ARCH = {"linux-amd64": "x86_64", "linux-arm64": "aarch64_generic"}
 SPEC = importlib.util.spec_from_file_location("happy_openwrt_stage", ROOT / "stage-openwrt.py")
 STAGE = importlib.util.module_from_spec(SPEC)
@@ -176,9 +181,14 @@ def verify_current_metadata(raw, version, target, expected_members, staged_sizes
     if not isinstance(parsed, dict) or set(parsed) != {"info", "paths"}:
         raise ValueError("unexpected stock APK envelope")
     info = parsed["info"]
-    if not isinstance(info, dict) or (info.get("name"), info.get("version"), info.get("arch"),
-                                      info.get("origin"), info.get("license")) != (
-            "happy", version, APK_ARCH[target], "happy", "LicenseRef-Happy"):
+    # Unexpected package-info keys can change how apk selects or installs a
+    # package without changing the file roster. Require the exact mkpkg profile.
+    if (not isinstance(info, dict) or set(info) != APK_INFO_FIELDS
+            or (info["name"], info["version"], info["arch"], info["origin"],
+                info["license"], info["description"]) != (
+                    "happy", version, APK_ARCH[target], "happy", "LicenseRef-Happy", DESCRIPTION)
+            or not isinstance(info["hashes"], str)
+            or not re.fullmatch(r"[0-9a-f]{40}", info["hashes"])):
         raise ValueError("stock APK package identity does not match current profile")
     # Stock mkpkg sums the regular member lengths. The upgrade space check
     # relies on this signed field, so do not publish a divergent estimate.
@@ -325,7 +335,7 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
                "HOME": str(scratch), "LANG": "C", "TZ": "UTC", "SOURCE_DATE_EPOCH": "0"}
         form = [str(fakeroot), "-l", str(fakeroot_library), "-f", str(faked), "--", str(apk), "mkpkg",
                 "--sign-key", str(key_file), "--info", "name:happy", "--info", "version:" + version,
-                "--info", "arch:" + APK_ARCH[target], "--info", "description:Happy native private network management",
+                "--info", "arch:" + APK_ARCH[target], "--info", "description:" + DESCRIPTION,
                 "--info", "license:LicenseRef-Happy", "--info", "origin:happy", "--info", "depends:" + " ".join(APK_RUNTIME_DEPENDS),
                 "--files", str(root), "--output", str(signed)]
         subprocess.run(form, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
