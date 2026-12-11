@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from "vue";
 import { api, APIError, authenticationTransaction } from "./api";
 import type { Locale } from "./preferences";
+import { messages } from "./locales";
 import { renewalGrantCopy } from "./frontend-renewal-grant-copy";
 
 const props = defineProps<{
@@ -180,6 +181,7 @@ function forget() {
 }
 async function run(action?: "preview" | "install" | "cancel") {
   if (!props.active || busy.value || (action && props.blocked)) return;
+  const checkingUnknown = !action && setup.value?.phase === "unknown";
   const stamp = ++epoch;
   busy.value = true;
   problem.value = false;
@@ -222,7 +224,7 @@ async function run(action?: "preview" | "install" | "cancel") {
     if (!current()) return;
     setup.value = value;
     review.value = value.review;
-    if (value.phase === "configured" && action === "install") {
+    if (value.phase === "configured" && (action === "install" || checkingUnknown)) {
       account.value = "";
       emit("configured");
     }
@@ -230,6 +232,7 @@ async function run(action?: "preview" | "install" | "cancel") {
     if (!current()) return;
     if (e instanceof APIError && e.code === "unauthorized")
       emit("unauthorized");
+    if (action === "install") setup.value = { phase: "unknown" };
     problem.value = true;
   } finally {
     if (current()) busy.value = false;
@@ -252,7 +255,12 @@ onUnmounted(forget);
     aria-labelledby="compose-pair-heading"
   >
     <h3 id="compose-pair-heading">{{ t[0] }}</h3>
-    <p v-if="setup.phase === 'unknown'" role="status">{{ t[12] }}</p>
+    <template v-if="setup.phase === 'unknown'">
+      <p role="status">{{ t[12] }}</p>
+      <button id="compose-renewal-status-refresh" type="button" :disabled="busy || !active" @click="run()">
+        {{ messages[locale].refresh }}
+      </button>
+    </template>
     <template v-else>
       <p>{{ receiverMode ? receivedCopy[2] : t[1] }}</p>
       <form v-if="!review" @submit.prevent="run('preview')">
@@ -336,7 +344,7 @@ onUnmounted(forget);
           {{ t[10] }}
         </button>
       </div>
-      <p v-if="problem" role="alert">{{ t[11] }}</p>
     </template>
+    <p v-if="problem" role="alert">{{ t[11] }}</p>
   </section>
 </template>
