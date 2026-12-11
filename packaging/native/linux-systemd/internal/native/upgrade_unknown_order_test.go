@@ -16,14 +16,21 @@ import (
 // remain confined to the existing temporary fake filesystem and manager.
 type nativeUpgradeUnknownOrderHost struct {
 	*transitionHost
-	t     *testing.T
-	input []byte
-	old   ReleaseIdentity
-	calls int
+	t            *testing.T
+	input        []byte
+	old          ReleaseIdentity
+	calls, early int
 }
 
 func (h *nativeUpgradeUnknownOrderHost) InspectAsService(_ context.Context, r Release, o Owner) (Inspection, error) {
 	h.t.Helper()
+	if len(h.actions) == 0 {
+		h.early++
+		if releaseIdentity(r) != h.old || o != goodOwner() {
+			h.t.Fatal("wrong pre-stop inspector")
+		}
+		return ParseInspection(h.input)
+	}
 	h.calls++
 	h.events = append(h.events, "inspect:"+r.ID)
 	if h.calls != 1 || releaseIdentity(r) != h.old || o != goodOwner() {
@@ -94,7 +101,7 @@ func TestNativeUpgradeRunningUnknownReceiptDistinguishesPreflightFromColdRefusal
 	if err != nil || out.Status != "preflight_passed" || out.Code != "cold_inspection_still_required" || out.TransactionID != "" {
 		t.Fatalf("relation preflight misreported readiness: %+v %v", out, err)
 	}
-	if adap.calls != 0 || len(h.actions) != 0 || len(h.events) != 0 || !reflect.DeepEqual(beforeManager, h.snap.Unit) {
+	if adap.calls != 0 || adap.early != 1 || len(h.actions) != 0 || len(h.events) != 0 || !reflect.DeepEqual(beforeManager, h.snap.Unit) {
 		t.Fatalf("relation preflight inspected, locked or disrupted service: %d %v %v", adap.calls, h.actions, h.events)
 	}
 	for _, event := range h.fs.events {

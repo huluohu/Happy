@@ -29,6 +29,10 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 		out.BootEnabled = s.Unit.UnitFileState == "enabled"
 		return out, nil
 	}
+	if e = requireUpgradeSchemaObservation(ctx, h, old, receipt.Owner); e != nil {
+		out.Code = upgradeSchemaObservationCode(e)
+		return out, e
+	}
 	unit, e := RenderUnit(next, receipt.Owner)
 	if e != nil {
 		return out, e
@@ -39,6 +43,12 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 	}
 	tx.NewRelease = releaseIdentity(next)
 	tx.NewUnitSHA256 = digest(unit)
+	// Preparing and validating inputs does not authorize work after the
+	// request was cancelled. This is the last check before the first write.
+	if e = ctx.Err(); e != nil {
+		out.Code = errUpgradeSchemaObservationUnknown.Error()
+		return out, e
+	}
 	if e = writeRecord(c, "transaction.json", tx); e != nil {
 		return out, e
 	}
@@ -105,6 +115,9 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 			return out, e
 		}
 		if e = AdmitInspection(inspected, UpgradeAdmission); e != nil {
+			if errors.Is(e, errNativeStateSchemaUnqualified) {
+				out.Code = errNativeStateSchemaUnqualified.Error()
+			}
 			if errors.Is(e, errUpgradeUnresolvedJobs) {
 				out.Code = "upgrade_unresolved_jobs"
 				// Report this upgrade's stop only from a fresh, exact owned
@@ -267,7 +280,46 @@ func preflightUpgrade(ctx context.Context, h ControllerHost, req InstallRequest)
 	if e = CheckUpgradeRelation(old.Manifest, req.Bundle); e != nil {
 		return out, e
 	}
+	if releaseIdentity(bundleRelease(req.Bundle)) != releaseIdentity(old) {
+		if e = requireUpgradeSchemaObservation(ctx, h, old, o); e != nil {
+			out.Code = upgradeSchemaObservationCode(e)
+			return out, e
+		}
+	}
 	out.Status = "preflight_passed"
 	out.Code = "cold_inspection_still_required"
 	return out, nil
+}
+
+var errUpgradeSchemaObservationUnknown = errors.New("upgrade_schema_observation_unknown")
+
+func upgradeSchemaObservationCode(err error) string {
+	if errors.Is(err, errNativeStateSchemaUnqualified) {
+		return errNativeStateSchemaUnqualified.Error()
+	}
+	return errUpgradeSchemaObservationUnknown.Error()
+}
+
+// Only executes the verified installed old binary and only uses its shape to
+// refuse an unsupported schema or unknown status. No candidate execution,
+// journal, service stop or proof of cold upgrade admission occurs here.
+func requireUpgradeSchemaObservation(ctx context.Context, h ControllerHost, old Release, o Owner) error {
+	if err := ctx.Err(); err != nil {
+		return errors.Join(errUpgradeSchemaObservationUnknown, err)
+	}
+	seen, err := h.InspectAsService(ctx, old, o)
+	if cancelled := ctx.Err(); cancelled != nil {
+		return errors.Join(errUpgradeSchemaObservationUnknown, cancelled)
+	}
+	if err != nil {
+		return errUpgradeSchemaObservationUnknown
+	}
+	err = AdmitInspection(seen, RestartAdmission)
+	if errors.Is(err, errNativeStateSchemaUnqualified) {
+		return err
+	}
+	if err != nil {
+		return errUpgradeSchemaObservationUnknown
+	}
+	return nil
 }

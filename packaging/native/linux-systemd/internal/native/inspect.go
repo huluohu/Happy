@@ -6,6 +6,7 @@ import (
 )
 
 var errUpgradeUnresolvedJobs = errors.New("upgrade_unresolved_jobs")
+var errNativeStateSchemaUnqualified = errors.New("native_state_schema_unqualified")
 
 // ParseInspection understands only the existing product's safe JSON projection.
 // Invalid/missing product states may omit schema; those are never admissible and
@@ -30,6 +31,9 @@ func AdmitInspection(r Inspection, mode Admission) error {
 		if n >= 3 && s.Schema == n {
 			valid = true
 		}
+	}
+	if s.Schema > current19Schemas[len(current19Schemas)-1] {
+		return errNativeStateSchemaUnqualified
 	}
 	if !valid || s.Services < 0 || s.EnabledServices < 0 || s.EnabledServices > s.Services || s.UnresolvedJobs < 0 || s.UnresolvedJobs > 10000 {
 		return errors.New("inspection_state_invalid")

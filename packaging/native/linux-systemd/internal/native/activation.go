@@ -39,6 +39,9 @@ func Start(ctx context.Context, h ControllerHost, enable bool) (out Outcome, err
 		return out, e
 	}
 	if e = AdmitInspection(inspected, RestartAdmission); e != nil {
+		if errors.Is(e, errNativeStateSchemaUnqualified) {
+			out.Code = errNativeStateSchemaUnqualified.Error()
+		}
 		return out, e
 	}
 	tx, e := newTransaction("start", receipt, s)
