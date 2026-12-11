@@ -261,12 +261,19 @@ def check_stage(args):
     return result
 
 
+class StoreOnce(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"{option_string} must not be repeated")
+        setattr(namespace, self.dest, value)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("stage", help="absolute canonical path to the proposed SPK staging directory")
     for key in ("package", "version", "dsm-arch", "minimum-dsm"):
-        parser.add_argument("--" + key, required=True)
-    parser.add_argument("--payload-sha256", help="independent SHA-256 for staged package/bin/happy (x86_64, geminilake, armv8, rtd1619b)")
+        parser.add_argument("--" + key, required=True, action=StoreOnce)
+    parser.add_argument("--payload-sha256", action=StoreOnce, help="independent SHA-256 for staged package/bin/happy (x86_64, geminilake, armv8, rtd1619b)")
     args = parser.parse_args(argv)
     result = {"format": FORMAT, "scope": "staged_metadata_only", "packageBuilt": False,
               "installationVerified": False, "architectureValidation": "literal_match_only",

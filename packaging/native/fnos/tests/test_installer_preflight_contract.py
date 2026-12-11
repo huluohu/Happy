@@ -260,5 +260,21 @@ class InstallerInputPreflight(unittest.TestCase):
                         self.assertEqual(result.stdout,b"")
 
 
+class InstallerArgumentContract(unittest.TestCase):
+    def test_refuses_duplicate_review_or_payload_before_any_custody_claim(self):
+        args = ["--review", "/happy-intentionally-absent-review-proof", "--review-sha256", "a" * 64]
+        tails = (("--review", "/happy-intentionally-absent-second-review"),
+                 ("--review-sha256=" + "b" * 64,),
+                 ("--payload-size", "64", "--payload-size", "65"),
+                 ("--payload-sha256", "b" * 64, "--payload-sha256", "c" * 64),
+                 ("--payload-arch", "x86_64", "--payload-arch", "aarch64"))
+        for tail in tails:
+            with self.subTest(tail=tail):
+                got = subprocess.run([sys.executable, "-IB", str(PREFLIGHT), *args, *tail],
+                                     capture_output=True, text=True, timeout=3)
+                self.assertEqual(got.returncode, 2, got.stderr)
+                self.assertEqual(got.stdout, "")
+
+
 if __name__ == "__main__":
     unittest.main()

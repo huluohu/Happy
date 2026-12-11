@@ -263,3 +263,21 @@ class BuildInputTest(unittest.TestCase):
         self.info.unlink()
         self.info.write_bytes(b"x" * 65537)
         self.assertEqual(self.result(1)["reason"], "unsafe_input")
+
+
+class TargetArgumentContract(unittest.TestCase):
+    def test_refuses_duplicate_or_abbreviated_target_before_stage_access(self):
+        args = ["/happy-intentionally-absent-stage-proof", *EXPECTED]
+        for tail in (("--package", "OtherFixture"), ("--version=2.2.3-4",),
+                     ("--dsm-arch", "rtd1619b"), ("--minimum-dsm", "7.0-40000"),
+                     ("--dsm-ar", "geminilake")):
+            with self.subTest(tail=tail):
+                got = subprocess.run([sys.executable, "-IB", str(ENTRY), *args, *tail],
+                                     capture_output=True, text=True, timeout=3)
+                self.assertEqual(got.returncode, 2, got.stderr)
+                self.assertEqual(got.stdout, "")
+        got = subprocess.run([sys.executable, "-IB", str(ENTRY), *args,
+                              "--payload-sha256", "a" * 64, "--payload-sha256", "b" * 64],
+                             capture_output=True, text=True, timeout=3)
+        self.assertEqual(got.returncode, 2, got.stderr)
+        self.assertEqual(got.stdout, "")

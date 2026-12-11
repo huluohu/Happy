@@ -261,13 +261,20 @@ def run(review_path, digest, env, payload=None):
     return result
 
 
+class StoreOnce(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"{option_string} must not be repeated")
+        setattr(namespace, self.dest, value)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    p.add_argument("--review", required=True)
-    p.add_argument("--review-sha256", required=True)
-    p.add_argument("--payload-sha256", help="independently reviewed installed bin/happy SHA-256")
-    p.add_argument("--payload-size", type=int, help="independently reviewed installed bin/happy bytes")
-    p.add_argument("--payload-arch", choices=sorted(ELF_MACHINE), help="independently reviewed ELF architecture")
+    p.add_argument("--review", action=StoreOnce, required=True)
+    p.add_argument("--review-sha256", action=StoreOnce, required=True)
+    p.add_argument("--payload-sha256", action=StoreOnce, help="independently reviewed installed bin/happy SHA-256")
+    p.add_argument("--payload-size", action=StoreOnce, type=int, help="independently reviewed installed bin/happy bytes")
+    p.add_argument("--payload-arch", action=StoreOnce, choices=sorted(ELF_MACHINE), help="independently reviewed ELF architecture")
     args = p.parse_args()
     try:
         print(json.dumps(run(args.review, args.review_sha256, os.environ, payload_input(args)), sort_keys=True))
