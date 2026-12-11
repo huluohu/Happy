@@ -302,7 +302,7 @@ const occupancy = computed(() =>
       >
         <h3>{{ t("preflightTitle") }}</h3>
         <p id="storage-preflight-help" class="caption">
-          {{ t("preflightHelp") }}
+          {{ t("preflightHelp") }} {{ t("preflightScope") }}
         </p>
         <label for="storage-preflight-file">{{ t("preflightFile") }}</label>
         <input
@@ -313,7 +313,8 @@ const occupancy = computed(() =>
         />
         <p role="status" class="technical-wrap">
           <span v-if="preflight" id="storage-preflight-result">
-            {{ t("preflightSize") }}: {{ preflight.bytes }} B ·
+            {{ t("target") }} · {{ t("preflightSize") }}:
+            {{ preflight.bytes }} B ·
             {{ t(preflight.status) }}
           </span>
         </p>

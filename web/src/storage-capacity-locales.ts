@@ -10,6 +10,7 @@ const en = {
   preflightFile: "Choose one file",
   preflightHelp:
     "The browser uses only the file size, with no upload. This compares against the current filesystem observation, not a quota, permission check, or write guarantee.",
+  preflightScope: "The user-files storage location was not checked.",
   preflightSize: "Selected size",
   preflightFits: "Within the observed available space.",
   preflightTooLarge: "Exceeds the observed available space.",
@@ -60,6 +61,7 @@ export const storageCapacityMessages: Record<
     preflightFile: "选择一个文件",
     preflightHelp:
       "浏览器只使用文件大小，不上传。结果仅依据当前文件系统观测，不是配额或权限检查，也不保证可写入。",
+    preflightScope: "未检查用户文件所在的存储位置。",
     preflightSize: "所选文件大小",
     preflightFits: "未超过观测到的可用空间。",
     preflightTooLarge: "超过观测到的可用空间。",
@@ -103,6 +105,7 @@ export const storageCapacityMessages: Record<
     preflightFile: "選擇一個檔案",
     preflightHelp:
       "瀏覽器只使用檔案大小，不上傳。結果僅依當前檔案系統觀測，不是配額或權限檢查，也不保證可寫入。",
+    preflightScope: "未檢查使用者檔案的儲存位置。",
     preflightSize: "所選檔案大小",
     preflightFits: "未超過觀測到的可用空間。",
     preflightTooLarge: "超過觀測到的可用空間。",
@@ -146,6 +149,7 @@ export const storageCapacityMessages: Record<
     preflightFile: "擇一檔",
     preflightHelp:
       "瀏覽器惟取其大小，不上傳。據此時所觀，非核定配額或權限，亦不保可寫。",
+    preflightScope: "未察使用者檔案所貯之處。",
     preflightSize: "所擇檔之大小",
     preflightFits: "未逾所觀可用之地。",
     preflightTooLarge: "逾所觀可用之地。",
@@ -190,6 +194,8 @@ export const storageCapacityMessages: Record<
     preflightFile: "Choisir un fichier",
     preflightHelp:
       "Le navigateur utilise uniquement la taille du fichier, sans transfert. L’estimation repose sur l’observation actuelle et ne vérifie ni quota ni autorisation. Elle ne garantit pas l’écriture.",
+    preflightScope:
+      "L’emplacement de stockage des fichiers utilisateur n’a pas été vérifié.",
     preflightSize: "Taille sélectionnée",
     preflightFits: "Ne dépasse pas l’espace disponible observé.",
     preflightTooLarge: "Dépasse l’espace disponible observé.",
@@ -238,6 +244,7 @@ export const storageCapacityMessages: Record<
     preflightFile: "Elektu unu dosieron",
     preflightHelp:
       "La retumilo uzas nur la dosiergrandon, sen alŝuto. La takso baziĝas sur la nuna observado, ne kontrolas kvoton aŭ permeson kaj ne garantias skribon.",
+    preflightScope: "La konservoloko de uzantdosieroj ne estis kontrolita.",
     preflightSize: "Elektita grando",
     preflightFits: "Ene de la observita disponebla spaco.",
     preflightTooLarge: "Superas la observitan disponeblan spacon.",
