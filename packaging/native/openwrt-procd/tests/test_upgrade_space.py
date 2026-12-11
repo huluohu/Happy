@@ -31,13 +31,34 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.mountinfo = self.root / "mountinfo"
         self.mountinfo.write_text("15 0 0:1 / / rw,relatime - overlay overlay rw\n")
         self.late_capacity = self.root / "capacity-after-solver"
+        self.after_capacity = self.root / "after-capacity"
+        self.after_rehash = self.root / "after-rehash"
         self.env = {**os.environ, "QA_LOG": str(self.log), "QA_SPACE": "40000",
+                    "QA_AFTER_CAPACITY": str(self.after_capacity), "QA_AFTER_REHASH": str(self.after_rehash),
+                    "QA_CANDIDATE_PATH": str(self.apk),
+                    "QA_CANDIDATE_PARENT": str(self.root),
                     "QA_MOUNTINFO": str(self.mountinfo), "QA_LATE_CAPACITY": str(self.late_capacity),
                     "QA_ARCH": "x86_64", "QA_PACKAGE": "happy",
                     "QA_NEXT_VERSION": "1.0.1-r0", "QA_INSTALLED_ROW": "happy-1.0.0-r0 x86_64 {happy} (LicenseRef-Happy) [installed]",
                     "QA_STOCK_WORLD": str(self.world), "QA_STOCK_ARCH": str(self.arch_config)}
         self.tool("id", 'printf "%s\\n" 0')
+        self.tool("sha256sum", """
+if [ "${QA_CHANGE_CANDIDATE_LATE:-}" = after-rehash ] &&
+   [ "$1" = /proc/self/fd/3 ] && [ -e "$QA_AFTER_CAPACITY" ]; then
+  : > "$QA_AFTER_REHASH"
+fi
+exec /usr/bin/sha256sum "$@"
+""")
         self.tool("readlink", """
+if [ "$2" = "$QA_CANDIDATE_PATH" ] && [ -e "$QA_AFTER_REHASH" ]; then
+  printf '%s\n' "$2-other"
+  exit 0
+fi
+if [ "${QA_CHANGE_CANDIDATE_LATE:-}" = alias ] && [ "$2" = "$QA_CANDIDATE_PATH" ] &&
+   [ -e "$QA_AFTER_CAPACITY" ]; then
+  printf '%s\n' "$2-other"
+  exit 0
+fi
 if [ "$2" = "${QA_ALIAS_FROM:-}" ] && [ -n "${QA_ALIAS_TO:-}" ]; then
   printf "%s\n" "$QA_ALIAS_TO"
   exit 0
@@ -53,7 +74,12 @@ case "$1" in
   -c)
     case "$2" in
       '%u:%g:%a') echo "${QA_INSTALLED_CONFIG_STAT:-0:0:644}" ;;
-      '%u:%a:%F') if [ "$3" = "${QA_UNSAFE_PARENT:-}" ]; then echo 0:777:directory; else echo 0:755:directory; fi ;;
+      '%u:%a:%F')
+        if [ "$3" = "${QA_UNSAFE_PARENT:-}" ] || {
+           [ "${QA_CHANGE_CANDIDATE_LATE:-}" = ancestry ] &&
+           [ "$3" = "$QA_CANDIDATE_PARENT" ] && [ -e "$QA_AFTER_CAPACITY" ]; }; then
+           echo 0:777:directory
+        else echo 0:755:directory; fi ;;
       *) /usr/bin/stat -c "%F:0:%a:%h:%s:%d:%i" "$3" ;;
     esac ;;
   -Lc)
@@ -63,6 +89,7 @@ case "$1" in
     esac ;;
   -fLc)
     echo capacity >> "$QA_LOG"
+    : > "$QA_AFTER_CAPACITY"
     if [ -f "$QA_LATE_CAPACITY" ]; then cat "$QA_LATE_CAPACITY"; else echo "$QA_SPACE 1024"; fi ;;
   *) exit 88 ;;
 esac
@@ -304,6 +331,19 @@ esac
                 self.assertEqual(r.returncode, 1, r.stdout)
                 self.assertEqual(r.stdout, "")
                 self.assertIn(message, r.stderr)
+
+    def test_space_only_does_not_accept_a_raced_package_path_or_ancestry(self):
+        for fault in ("alias", "ancestry", "after-rehash"):
+            with self.subTest(fault=fault):
+                self.log.unlink(missing_ok=True)
+                self.after_capacity.unlink(missing_ok=True)
+                self.after_rehash.unlink(missing_ok=True)
+                r = self.invoke(QA_CHANGE_CANDIDATE_LATE=fault, QA_SPACE="100000")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertEqual(r.stdout, "")
+                self.assertIn("refused", r.stderr)
+                self.assertIn("capacity", self.log.read_text().splitlines())
+                self.assertNotIn("add", self.log.read_text().splitlines())
 
     def test_enough_space_and_low_space_require_different_results(self):
         enough = self.invoke(QA_SPACE="100000")

@@ -43,14 +43,18 @@ check_directory() {
 		*) refuse 'invalid trusted directory ancestry mode' ;; esac
 	[ "$((0$mode & 022))" -eq 0 ] || refuse 'APK requires trusted directory ancestry'
 }
-parent=/
-check_directory "$parent"
-remaining=${candidate#/}
-while [ "${remaining#*/}" != "$remaining" ]; do
-	parent=${parent%/}/${remaining%%/*}
+check_candidate_ancestry() {
+	local parent remaining
+	parent=/
 	check_directory "$parent"
-	remaining=${remaining#*/}
-done
+	remaining=${candidate#/}
+	while [ "${remaining#*/}" != "$remaining" ]; do
+		parent=${parent%/}/${remaining%%/*}
+		check_directory "$parent"
+		remaining=${remaining#*/}
+	done
+}
+check_candidate_ancestry
 file_shape='%F:%u:%a:%h:%s:%d:%i'
 shape="$(stat -c "$file_shape" "$candidate")" || refuse 'cannot inspect APK before opening'
 case "$shape" in
@@ -69,6 +73,14 @@ check_digest() {
 	digest="$(sha256sum "$held")" && [ "${digest%% *}" = "$approved" ]
 }
 check_digest || refuse 'APK does not match the independently approved SHA-256'
+
+recheck_candidate() {
+	[ "$(stat -Lc "$file_shape" "$held")" = "$shape" ] && check_digest &&
+		[ "$(stat -Lc "$file_shape" "$held")" = "$shape" ] &&
+		check_candidate_ancestry &&
+		[ "$(readlink -f "$candidate")" = "$candidate" ] &&
+		[ "$(stat -c "$file_shape" "$candidate")" = "$shape" ]
+}
 
 # Never feed unverified metadata into the space calculation.
 apk_local() { apk --no-network --no-cache --no-logfile "$@"; }
@@ -253,11 +265,6 @@ report="$(read_package_capacity)" || exit 1
 if [ "$resolve_offline" -eq 1 ]; then
 	# The stock applet uses a local .apk pathname, not an anonymous FD.
 	# Recheck the safe pathname and held bytes around the no-commit plan.
-	recheck_candidate() {
-		[ "$(readlink -f "$candidate")" = "$candidate" ] &&
-			[ "$(stat -c "$file_shape" "$candidate")" = "$shape" ] &&
-			[ "$(stat -Lc "$file_shape" "$held")" = "$shape" ] && check_digest
-	}
 	snapshot_package_state() {
 		[ -f /etc/apk/world ] && [ ! -L /etc/apk/world ] &&
 			[ -f /lib/apk/db/installed ] && [ ! -L /lib/apk/db/installed ] &&
@@ -325,10 +332,13 @@ if [ "$resolve_offline" -eq 1 ]; then
 	# or consumed space. Do not return the old checks as a current pass.
 	check_package_destinations
 	report="$(read_package_capacity)" || exit 1
+	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
 	if [ -n "$prior_checksum" ]; then
 		printf 'Happy APK offline plan verified and bound to the independently approved prior package: %s -> %s; no package operation applied\n' "$installed_version" "$candidate_version"
 	else
 		printf 'Happy APK offline plan verified: %s -> %s; prior package not independently bound; no package operation applied\n' "$installed_version" "$candidate_version"
 	fi
+else
+	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
 fi
 printf 'Happy APK space-only check passed: %s\n' "$report"
