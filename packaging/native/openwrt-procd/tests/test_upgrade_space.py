@@ -26,6 +26,10 @@ class UpgradeSpaceTests(unittest.TestCase):
                     "QA_NEXT_VERSION": "1.0.1-r0", "QA_INSTALLED_ROW": "happy-1.0.0-r0 x86_64 {happy} (LicenseRef-Happy) [installed]"}
         self.tool("id", 'printf "%s\\n" 0')
         self.tool("readlink", """
+if [ "$2" = "${QA_ALIAS_FROM:-}" ] && [ -n "${QA_ALIAS_TO:-}" ]; then
+  printf "%s\n" "$QA_ALIAS_TO"
+  exit 0
+fi
 case "$2" in
   /|/usr/sbin|/usr/share/doc/happy|/etc/config|/etc/init.d|/etc/apk|/lib/apk|/lib/apk/db|/lib/apk/packages)
     printf "%s\\n" "$2" ;;
@@ -132,6 +136,18 @@ esac
                 self.log.unlink(missing_ok=True)
                 r = self.invoke(QA_SPACE="100000", **env)
                 self.assertNotEqual(r.returncode, 0)
+                self.assertNotIn("capacity", self.log.read_text().splitlines())
+
+    def test_same_filesystem_destination_alias_is_refused_before_capacity(self):
+        for destination, redirected in (("/etc/config", "/etc/config-restore"),
+                                        ("/lib/apk/db", "/lib/apk/db-restore"),
+                                        ("/usr/sbin", "/usr/sbin-restore")):
+            with self.subTest(destination=destination):
+                self.log.write_text("")
+                result = self.invoke(QA_ALIAS_FROM=destination, QA_ALIAS_TO=redirected, QA_SPACE="100000")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("unsupported symlink alias", result.stderr)
                 self.assertNotIn("capacity", self.log.read_text().splitlines())
 
     def test_same_device_read_only_bind_is_refused_before_capacity(self):

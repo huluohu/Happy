@@ -117,6 +117,7 @@ case "$device" in directory:[0-9]*) ;; *) refuse 'cannot identify the package fi
 # a probe file. An unidentifiable/stacked mount is outside this preflight.
 check_package_mount() {
 	target="$(readlink -f "$1")" || refuse 'cannot resolve package destination mount'
+	[ "$target" = "$1" ] || refuse 'package destination uses an unsupported symlink alias'
 	case "$target" in
 		/*) ;;
 		*) refuse 'cannot resolve package destination mount' ;;
