@@ -34,6 +34,15 @@ func checkMountedFolderRoot(stateDir, mediaRoot string) (os.FileInfo, error) {
 	if err != nil || e != nil || !privateFileDirectory(before) || os.SameFile(stateInfo, before) {
 		return bad()
 	}
+	app, err := os.Open(stateDir)
+	if err != nil {
+		return bad()
+	}
+	defer app.Close()
+	appActual, err := app.Stat()
+	if err != nil || !appActual.IsDir() || !os.SameFile(stateInfo, appActual) {
+		return bad()
+	}
 	root, err := openLocalPrivateInputRoot(mediaRoot)
 	if err != nil {
 		return bad()
@@ -53,22 +62,43 @@ func checkMountedFolderRoot(stateDir, mediaRoot string) (os.FileInfo, error) {
 		return bad()
 	}
 	defer f.Close()
-	mode := inspectOwnedFolderMount(f, stateDir, mediaRoot)
-	if mode == ownedFolderMountUnavailable {
+	var identity ownedFolderMountIdentity
+	mode := observeOwnedFolderMount(f, stateDir, mediaRoot, &identity)
+	if mode == ownedFolderMountUnavailable || identity.app == identity.media ||
+		!ownedFolderMountDescriptorMatches(app, identity.app, ownedFolderMountUnavailable) ||
+		!ownedFolderMountDescriptorMatches(dir, identity.media, mode) {
 		return bad()
 	}
 	named, err := os.Lstat(mediaRoot)
-	if err != nil || !privateFileDirectory(named) || !os.SameFile(actual, named) {
+	appNamed, appErr := os.Lstat(stateDir)
+	if err != nil || appErr != nil || !privateFileDirectory(named) || !os.SameFile(actual, named) ||
+		!os.SameFile(appActual, appNamed) {
 		return bad()
 	}
 	if mode == ownedFolderMountReadOnly {
-		var fs unix.Statfs_t
-		if unix.Fstatfs(int(dir.Fd()), &fs) != nil || fs.Flags&unix.ST_RDONLY == 0 {
-			return bad()
-		}
 		return named, errOwnedFolderReadOnly
 	}
 	return named, nil
+}
+
+type ownedFolderMountIdentity struct {
+	app, media uint64
+}
+
+// The descriptor must be the mount we evaluated, not an earlier or later
+// binding of the same inode. For the target, mount read-only observations
+// must agree in both directions before reporting either writable or read-only.
+func ownedFolderMountDescriptorMatches(dir *os.File, expected uint64, mode ownedFolderMountMode) bool {
+	actual, err := dlnaMountID(dir)
+	if err != nil || expected == 0 || actual != expected {
+		return false
+	}
+	if mode == ownedFolderMountUnavailable { // no access mode constraint on app side
+		return true
+	}
+	var fs unix.Statfs_t
+	return unix.Fstatfs(int(dir.Fd()), &fs) == nil &&
+		(fs.Flags&unix.ST_RDONLY != 0) == (mode == ownedFolderMountReadOnly)
 }
 
 func localPathsOverlap(a, b string) bool {
@@ -152,6 +182,10 @@ func ownedFolderWritableMount(r io.Reader, state, path string) bool {
 }
 
 func inspectOwnedFolderMount(r io.Reader, state, path string) ownedFolderMountMode {
+	return observeOwnedFolderMount(r, state, path, &ownedFolderMountIdentity{})
+}
+
+func observeOwnedFolderMount(r io.Reader, state, path string, identity *ownedFolderMountIdentity) ownedFolderMountMode {
 	if !filepath.IsAbs(state) || filepath.Clean(state) != state ||
 		!filepath.IsAbs(path) || filepath.Clean(path) != path || localPathsOverlap(state, path) {
 		return ownedFolderMountUnavailable
@@ -197,15 +231,17 @@ func inspectOwnedFolderMount(r io.Reader, state, path string) ownedFolderMountMo
 		seen[at] = true
 		root, rootOK := ownedFolderMountPath(line[3])
 		device, devOK := ownedFolderMountDevice(line[2])
+		mountID, idErr := strconv.ParseUint(line[0], 10, 64)
 		gap := 6
 		for gap < len(line) && line[gap] != "-" {
 			gap++
 		}
-		if !rootOK || !devOK || gap+3 != len(line)-1 {
+		if !rootOK || !devOK || idErr != nil || mountID == 0 || gap+3 != len(line)-1 {
 			return ownedFolderMountUnavailable
 		}
 		if appAncestor && len(at) > len(appAt) {
 			appAt, appRoot, appDev = at, root, device
+			identity.app = mountID
 		}
 		if at == path {
 			mountMode, fsMode := ownedFolderMountOptions(line[5]), ownedFolderMountOptions(line[gap+3])
@@ -221,6 +257,7 @@ func inspectOwnedFolderMount(r io.Reader, state, path string) ownedFolderMountMo
 				return ownedFolderMountUnavailable
 			}
 			fileRoot, fileDev = root, device
+			identity.media = mountID
 		}
 	}
 	if s.Err() != nil || appAt == "" || fileRoot == "" {

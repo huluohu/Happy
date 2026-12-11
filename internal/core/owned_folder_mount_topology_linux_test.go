@@ -43,6 +43,8 @@ func TestOwnedFolderWritableMountRejectsPhysicalApplicationAliases(t *testing.T)
 		{"Unicode app mount selects actual device", base + row("8:2", "/real-app", "/srv/app\u00a0state") + media("8:2", "/real-app/internal"), "/srv/app\u00a0state", false},
 		{"Unicode app mount admits truly disjoint same device", base + row("8:2", "/real-app", "/srv/app\u00a0state") + media("8:2", "/other"), "/srv/app\u00a0state", true},
 		{"Unicode actual root alias", base + row("8:2", "/actual\u00a0app", app) + media("8:2", "/actual\u00a0app/child"), app, false},
+		{"invalid exact media mount ID", base + strings.Replace(media("8:2", "/files"), "31 ", "0 ", 1), app, false},
+		{"invalid effective app mount ID", strings.Replace(base, "25 ", "not-an-id ", 1) + media("8:2", "/files"), app, false},
 		{"invalid referenced device", base + media("disk", "/files"), app, false},
 		{"invalid mount escape", base + media("8:1", `/bad\041root`), app, false},
 	}
