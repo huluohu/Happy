@@ -302,3 +302,212 @@ test("SMB shows explicit recovery only for a confirmed stopped listener", async 
     mounted.app.unmount();
   }
 });
+
+test("manual SMB expiry and suspended read", async () => {
+  let wall = 10000,
+    mono = 0,
+    calls = 0,
+    seq = 0;
+  const timers = new Map<number, () => void>();
+  let settle: (v: unknown) => void = () => {};
+  const configured = {
+    enabled: true,
+    readOnly: true,
+    signingRequired: true,
+    share: "happy",
+    address: "127.0.0.1:14445",
+  };
+  const host = harness(
+    async () => {
+      throw Error("unexpected request");
+    },
+    undefined,
+    {
+      globals: {
+        Date: { now: () => wall },
+        performance: { now: () => mono },
+        setTimeout(fn: () => void) {
+          timers.set(++seq, fn);
+          return seq;
+        },
+        clearTimeout(id: number) {
+          timers.delete(id);
+        },
+      },
+      imports: {
+        "./smb-native-api": {
+          readNativeSMBStatus: async () => {
+            if (++calls === 2)
+              return new Promise((ok) => {
+                settle = ok;
+              });
+            return {
+              ...configured,
+              listening: calls === 1,
+              ...(calls > 1 ? { revocationAffectedAccounts: 2 } : {}),
+            };
+          },
+        },
+      },
+    },
+  );
+  const m = host.mount("SMBNativePanel.vue", {
+    active: true,
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    locale: "en",
+  });
+  const control = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === id);
+  const content = () =>
+    host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  const click = () => control("native-smb-read")!.props.onClick();
+  const sweep = async () => {
+    wall += 3000;
+    mono += 3000;
+    for (const [id, cb] of [...timers]) {
+      timers.delete(id);
+      cb();
+    }
+    await flush();
+  };
+  try {
+    assert.equal(calls, 0);
+    await click();
+    await flush();
+    assert.match(content(), /Listening.*14445/);
+    await sweep();
+    assert.ok(control("native-smb-expired"));
+    assert.doesNotMatch(content(), /Listening|14445/);
+    assert.equal(calls, 1);
+    const delayed = click();
+    wall += 3001;
+    settle({ ...configured, listening: true });
+    await delayed;
+    await flush();
+    assert.ok(control("native-smb-expired"));
+    assert.doesNotMatch(content(), /Listening|14445/);
+    assert.equal(calls, 2);
+    await click();
+    await flush();
+    assert.doesNotMatch(content(), /expired/);
+    assert.match(content(), /Listener stopped/);
+    assert.match(content(), /2 configured accounts/);
+    await sweep();
+    assert.equal(calls, 3);
+    assert.equal(control("native-smb-revocation-impact"), undefined);
+    assert.ok(control("native-smb-recovery"));
+    assert.ok(control("native-smb-expired"));
+  } finally {
+    m.app.unmount();
+  }
+});
+
+test("SMB keeps static recovery when rechecks fail or are hidden and ignores retired timers", async () => {
+  let calls = 0,
+    i = 0;
+  let release: (r: unknown) => void = () => {},
+    oldSignal: AbortSignal | undefined;
+  const timerCallbacks: (() => void)[] = [];
+  const cfg = {
+    enabled: true,
+    readOnly: true,
+    signingRequired: true,
+    share: "happy",
+    address: "127.0.0.1:14445",
+  };
+  const host = harness(
+    async () => {
+      throw Error("unexpected request");
+    },
+    undefined,
+    {
+      globals: {
+        Date: { now: () => 10000 },
+        performance: { now: () => 0 },
+        setTimeout(fn: () => void) {
+          timerCallbacks.push(fn);
+          return ++i;
+        },
+        clearTimeout() {},
+      },
+      imports: {
+        "./smb-native-api": {
+          readNativeSMBStatus: async (_: unknown, signal: AbortSignal) => {
+            switch (++calls) {
+              case 2:
+                throw Error("owned refusal");
+              case 3:
+                oldSignal = signal;
+                return new Promise((ok) => {
+                  release = ok;
+                });
+              case 5:
+                return {
+                  enabled: false,
+                  listening: false,
+                  readOnly: false,
+                  signingRequired: false,
+                };
+              default:
+                return {
+                  ...cfg,
+                  listening: false,
+                  revocationAffectedAccounts: 3,
+                };
+            }
+          },
+        },
+      },
+    },
+  );
+  const m = host.mount("SMBNativePanel.vue", {
+    active: true,
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    locale: "en",
+  });
+  const get = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === id);
+  const click = () => get("native-smb-read")!.props.onClick();
+  try {
+    await click();
+    await flush();
+    assert.ok(get("native-smb-recovery"));
+    await click();
+    await flush();
+    assert.ok(
+      get("native-smb-recovery"),
+      "same-owner read failure must not erase instructions",
+    );
+    assert.equal(get("native-smb-revocation-impact"), undefined);
+    const late = click();
+    await flush();
+    assert.ok(get("native-smb-recovery"));
+    host.setVisibility("hidden");
+    await flush();
+    assert.equal(oldSignal?.aborted, true);
+    host.setVisibility("visible");
+    await click();
+    await flush();
+    assert.ok(get("native-smb-revocation-impact"));
+    timerCallbacks[0]?.();
+    release({ ...cfg, listening: true });
+    await late;
+    await flush();
+    assert.ok(
+      get("native-smb-revocation-impact"),
+      "retired timer/reply cannot overwrite new snapshot",
+    );
+    assert.ok(get("native-smb-last-observation"));
+    await click();
+    await flush();
+    assert.equal(get("native-smb-recovery"), undefined);
+    assert.equal(calls, 5);
+  } finally {
+    m.app.unmount();
+  }
+});

@@ -102,6 +102,8 @@ type RecoveryCopy = {
   checkAfter: string;
   restart: string;
   recheck: string;
+  expired: string;
+  lastObservation: string;
 };
 export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
   "zh-Hans": {
@@ -117,6 +119,8 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     restart:
       "检查通过后，才在宿主机重启 Happy，再回到此页核对 SMB 是否恢复监听。",
     recheck: "重新检查监听状态",
+    expired: "先前的监听状态已过期，请重新检查。",
+    lastObservation: "上次手动检查：{time}。仅为当时状态，并非实时监控。",
   },
   "zh-Hant": {
     title: "安全恢復 SMB",
@@ -131,6 +135,8 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     restart:
       "檢查通過後，才在主機重啟 Happy，再回到此頁確認 SMB 是否恢復接聽。",
     recheck: "重新檢查接聽狀態",
+    expired: "先前的接聽狀態已過期，請重新檢查。",
+    lastObservation: "上次手動檢查：{time}。此為當時狀態，並非即時監控。",
   },
   "lzh-Hant": {
     title: "安復 SMB",
@@ -142,6 +148,8 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     checkAfter: " 以驗新置，此舉不啟其役。",
     restart: "驗既可，乃於主機重啟 Happy，復來察 SMB 聽候。",
     recheck: "復察聽候",
+    expired: "前所察之狀已逾期，請復察。",
+    lastObservation: "上回手察於 {time}，所示乃當時之狀，非即時偵候。",
   },
   en: {
     title: "Recover SMB safely",
@@ -157,6 +165,9 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     restart:
       "Restart Happy on the host only after the check passes, then return here to verify that SMB is listening again.",
     recheck: "Recheck listener status",
+    expired: "The last listener status has expired. Check again.",
+    lastObservation:
+      "Last manual check: {time}. This was an observation, not live monitoring.",
   },
   fr: {
     title: "Rétablir SMB en toute sécurité",
@@ -172,6 +183,9 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     restart:
       "Ne redémarrez Happy sur l’hôte qu’après un contrôle réussi, puis revenez ici confirmer que SMB écoute de nouveau.",
     recheck: "Vérifier à nouveau l’écoute",
+    expired: "Le dernier état de l’écoute a expiré. Vérifiez à nouveau.",
+    lastObservation:
+      "Dernière vérification manuelle : {time}. Il s’agit d’une observation, pas d’un suivi en direct.",
   },
   eo: {
     title: "Sekure restarigi SMB",
@@ -187,5 +201,8 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     restart:
       "Restartigu Happy ĉe la gastiganto nur post sukcesa kontrolo, kaj poste revenu ĉi tien por konfirmi ke SMB denove aŭskultas.",
     recheck: "Rekontroli la aŭskultadon",
+    expired: "La lasta stato de la aŭskultado eksvalidiĝis. Kontrolu denove.",
+    lastObservation:
+      "Lasta mana kontrolo: {time}. Tio estis observo, ne viva monitorado.",
   },
 };
