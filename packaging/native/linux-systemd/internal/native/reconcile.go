@@ -183,6 +183,7 @@ func Reconcile(ctx context.Context, h ControllerHost, id string) (out Outcome, e
 	out.Status = "transaction_pending"
 	out.Code = "explicit_settlement_required"
 	out.BootEnabled = ob.snapshot.Unit.UnitFileState == "enabled"
+	var pendingReady ProcessTuple
 	if ob.tx.TerminalStatus != "" {
 		if e = verifyTerminal(ctx, h, v, ob); e != nil {
 			return out, e
@@ -216,9 +217,8 @@ func Reconcile(ctx context.Context, h ControllerHost, id string) (out Outcome, e
 			if !ob.tx.CandidateMayHaveRun && ob.tx.Operation == "upgrade" && ob.tx.StoppedInventorySHA256 != "" {
 				out.AllowedActions = append(out.AllowedActions, RestoreOldSelection)
 			}
-			if (ob.tx.CandidateMayHaveRun || ob.tx.SelectedRelease == ob.tx.OldRelease) && verifyManagementReady(ctx, h, ob.release, ob.tx.Owner, ob.snapshot.Unit) == nil {
-				out.AllowedActions = append(out.AllowedActions, CompleteReady)
-				out.ManagementReady = true
+			if ob.tx.CandidateMayHaveRun || ob.tx.SelectedRelease == ob.tx.OldRelease {
+				pendingReady, _ = observeManagementReady(ctx, h, ob.release, ob.tx.Owner, ob.snapshot.Unit)
 			}
 		}
 	}
@@ -243,6 +243,14 @@ func Reconcile(ctx context.Context, h ControllerHost, id string) (out Outcome, e
 	if !reflect.DeepEqual(before, final) || !reflect.DeepEqual(first, after) {
 		out.AllowedActions = []SettlementAction{}
 		return out, uncertainOutcome(errors.New("observation_changed"))
+	}
+	if pendingReady.PID != 0 {
+		confirmed, e := observeManagementReady(ctx, h, latest, ob.tx.Owner, final.Unit)
+		if e != nil || confirmed != pendingReady {
+			return out, uncertainOutcome(errors.New("pending_management_identity_changed"))
+		}
+		out.AllowedActions = append(out.AllowedActions, CompleteReady)
+		out.ManagementReady = true
 	}
 	return out, nil
 }
