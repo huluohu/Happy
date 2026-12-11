@@ -76,12 +76,12 @@ func Diagnose(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 	out = outcome("diagnose", "stopped_same_release", "not_assessed")
 	out.TransactionID = a.TransactionID
 	out.BootEnabled = before.Unit.UnitFileState == "enabled"
+	var ready ProcessTuple
 	if validateStoppedObservation(before) != nil {
-		if e = verifyManagementReady(ctx, h, release, owner, before.Unit); e != nil {
+		ready, e = observeManagementReady(ctx, h, release, owner, before.Unit)
+		if e != nil {
 			return out, e
 		}
-		out.ManagementReady = true
-		out.Status = "running_management_ready"
 	}
 	latest, e := v.VerifyRelease(receipt.Release)
 	if e != nil || releaseIdentity(latest) != releaseIdentity(release) {
@@ -97,6 +97,14 @@ func Diagnose(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 	}
 	if !reflect.DeepEqual(before, final) || !reflect.DeepEqual(first, after) {
 		return out, uncertainOutcome(errors.New("diagnostic_observation_changed"))
+	}
+	if ready.PID != 0 {
+		confirmed, e := observeManagementReady(ctx, h, latest, owner, final.Unit)
+		if e != nil || confirmed != ready {
+			return out, uncertainOutcome(errors.New("diagnostic_management_identity_changed"))
+		}
+		out.ManagementReady = true
+		out.Status = "running_management_ready"
 	}
 	return out, nil
 }
