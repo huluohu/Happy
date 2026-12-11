@@ -175,6 +175,33 @@ class BuildInputTest(unittest.TestCase):
                 binary.symlink_to(stage / "other")
                 self.assertEqual(check(1, pin)["reason"], "unsafe_input")
 
+    def test_pinned_payload_does_not_mask_stable_metadata_refusal(self):
+        pin = ("--payload-sha256", "a" * 64)
+        self.assertFalse((self.stage / "package").exists())
+        self.info.write_bytes(INFO.replace(b"geminilake", b"rtd1619b"))
+        self.assertEqual(self.result(1, *pin)["reason"], "target_mismatch")
+        self.info.write_bytes(INFO)
+        self.privilege.write_bytes(b'{"defaults":{"run-as":"root"}}')
+        self.assertEqual(self.result(1, *pin)["reason"], "privilege_invalid")
+        self.privilege.write_bytes(PRIVILEGE)
+        self.assertEqual(self.result(1, *pin)["reason"], "unsafe_input")
+        self.assertFalse((self.stage / "package").exists())
+
+    def test_pinned_payload_does_not_bypass_final_metadata_recheck(self):
+        spec = importlib.util.spec_from_file_location("syno_stage", ENTRY)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        def read_and_change_metadata(*_args):
+            self.info.write_bytes(INFO.replace(b"geminilake", b"rtd1619b"))
+            return {"testOnly": True}, []
+
+        module.checked_payload = read_and_change_metadata
+        args = SimpleNamespace(stage=str(self.stage), package="HappyFixture", version="1.2.3-4",
+                               dsm_arch="geminilake", minimum_dsm="7.2-72806", payload_sha256="a" * 64)
+        with self.assertRaisesRegex(module.Refusal, "^unsafe_input$"):
+            module.check_stage(args)
+
     def test_stage_identity_is_rechecked_after_metadata_reads(self):
         spec = importlib.util.spec_from_file_location("syno_stage", ENTRY)
         module = importlib.util.module_from_spec(spec)

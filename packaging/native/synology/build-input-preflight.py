@@ -224,31 +224,36 @@ def check_stage(args):
                 raise Refusal("resource_not_supported")
             info, info_stamp = read_bounded(stage, "INFO")
             privilege, privilege_stamp = read_bounded(conf, "privilege")
+            def recheck_metadata():
+                need(stamp(os.fstat(stage)) == initial_stage
+                     and stamp(os.fstat(conf)) == initial_conf
+                     and path.resolve(strict=True) == path
+                     and stamp(os.stat(path, follow_symlinks=False)) == initial_stage
+                     and stamp(os.stat("conf", dir_fd=stage, follow_symlinks=False)) == initial_conf
+                     and stamp(os.stat("INFO", dir_fd=stage, follow_symlinks=False)) == info_stamp
+                     and stamp(os.stat("privilege", dir_fd=conf, follow_symlinks=False)) == privilege_stamp,
+                     "unsafe_input")
+
+            # Refuse an unrelated target or privilege profile before opening its payload.
+            recheck_metadata()
+            try:
+                decoded = decode_info(info)
+            except UnicodeError as exc:
+                raise Refusal("info_invalid") from exc
+            need(tuple(decoded[name] for name in ("package", "version", "arch", "os_min_ver")) == requested,
+                 "target_mismatch")
+            check_privilege(privilege)
+
             payload = None
             edges = []
             if getattr(args, "payload_sha256", None) is not None:
                 payload, edges = checked_payload(payload_stack, stage, args.dsm_arch, args.payload_sha256)
-            # Compare path and descriptor identities again after all reads.
-            need(stamp(os.fstat(stage)) == initial_stage
-                 and stamp(os.fstat(conf)) == initial_conf
-                 and path.resolve(strict=True) == path
-                 and stamp(os.stat(path, follow_symlinks=False)) == initial_stage
-                 and stamp(os.stat("conf", dir_fd=stage, follow_symlinks=False)) == initial_conf
-                 and stamp(os.stat("INFO", dir_fd=stage, follow_symlinks=False)) == info_stamp
-                 and stamp(os.stat("privilege", dir_fd=conf, follow_symlinks=False)) == privilege_stamp,
-                 "unsafe_input")
+                recheck_metadata()
             for parent, name, held, before in edges:
                 need(stamp(os.fstat(held)) == before
                      and stamp(os.stat(name, dir_fd=parent, follow_symlinks=False)) == before, "unsafe_input")
         finally:
             os.close(conf)
-    try:
-        decoded = decode_info(info)
-    except UnicodeError as exc:
-        raise Refusal("info_invalid") from exc
-    need(tuple(decoded[name] for name in ("package", "version", "arch", "os_min_ver")) == requested,
-         "target_mismatch")
-    check_privilege(privilege)
     result = {
         "target": dict(zip(("package", "version", "dsmArch", "minimumDSM"), requested)),
         "runAs": "package",
