@@ -176,6 +176,30 @@ class RestoreVolume(TestCase):
                     tool.copy_bounded_readback([sys.executable, "-c", snippet], os.environ,
                                                output, cap, subprocess.Popen, timeout=timeout)
                 self.assertLessEqual(len(output.getvalue()), cap)
+    def test_first_restore_readback_caps_staging_before_archive_validation(self):
+        # A real owned child emits more raw readback bytes than the approved
+        # empty inventory allows. Check persisted size, not just final refusal.
+        with tempfile.TemporaryDirectory(prefix="happy-readback-cap-") as directory:
+            stage = Path(directory) / "staged"
+            stage.mkdir()
+            open_snapshot = tempfile.TemporaryFile
+            observed_fds = []
+
+            def observe_snapshot(*args, **kwargs):
+                stream = open_snapshot(*args, **kwargs)
+                held = os.dup(stream.fileno())
+                observed_fds.append(held)
+                self.addCleanup(os.close, held)
+                return stream
+
+            with (mock.patch.object(tool.tempfile, "TemporaryFile", side_effect=observe_snapshot),
+                  mock.patch.object(tool.verifier, "CHUNK_BYTES", 16)):
+                with self.assertRaises((ValueError, tool.zlib.error)):
+                    tool.verify_volume(stage, [sys.executable, "-c",
+                                               "import sys; sys.stdout.buffer.write(b'x' * 128)"], {})
+            self.assertEqual(len(observed_fds), 1)
+            self.assertLessEqual(os.fstat(observed_fds[0]).st_size, 16)
+
     def test_bad_image_or_existing_volume_does_not_restore(self):
         run=mock.Mock(return_value=CompletedProcess([],0,ID+"|0:0\n"))
         with mock.patch.object(tool,"stage_archive") as stage:

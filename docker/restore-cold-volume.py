@@ -108,6 +108,14 @@ def copy_bounded_readback(command, env, destination, limit, start, timeout=180):
                 process.kill()
 
 
+def readback_limit(expected):
+    # Both initial and pre-start readbacks must bound temporary bytes before
+    # parsing. Allow normal tar headers, padding and gzip overhead.
+    tar_bytes = sum(size + 1024 for _, size, _ in expected.values())
+    return min(tar_bytes + tar_bytes // 100 + verifier.CHUNK_BYTES,
+               verifier.MAX_LAYOUT_BYTES + (16 << 20))
+
+
 def recheck_restored_volume(archive, checksum, image, volume, *, env, start=subprocess.Popen):
     """Verify a cold volume without invoking Happy, networking, or copy-up."""
     if not IMAGE.fullmatch(image) or not re.fullmatch(r"happy-restore-[a-f0-9]{32}", volume):
@@ -118,13 +126,8 @@ def recheck_restored_volume(archive, checksum, image, volume, *, env, start=subp
                "--pids-limit", "128", "--memory", "512m", "--mount",
                f"type=volume,source={volume},target={MOUNT},readonly,volume-nocopy",
                "--entrypoint", "/bin/tar", image, "--format=ustar", "-C", MOUNT, "-czf", "-", "."]
-    # Allow ordinary tar headers, padding and gzip overhead, but bound disk
-    # use even if the daemon returns a different volume or truncated stream.
-    tar_bytes = sum(size + 1024 for _, size, _ in expected.values())
-    limit = min(tar_bytes + tar_bytes // 100 + verifier.CHUNK_BYTES,
-                verifier.MAX_LAYOUT_BYTES + (16 << 20))
     with tempfile.TemporaryFile() as snapshot:
-        copy_bounded_readback(command, env, snapshot, limit, start)
+        copy_bounded_readback(command, env, snapshot, readback_limit(expected), start)
         try:
             if archive_inventory(snapshot) != expected:
                 raise ValueError
@@ -155,8 +158,8 @@ def send_archive(stage, command, expected):
 
 def verify_volume(stage, command, expected):
     with tempfile.TemporaryFile(dir=stage.parent) as snapshot:
-        result = subprocess.run(command, stdout=snapshot, stderr=subprocess.DEVNULL, timeout=180)
-        if result.returncode or archive_inventory(snapshot) != expected:
+        copy_bounded_readback(command, os.environ, snapshot, readback_limit(expected), subprocess.Popen)
+        if archive_inventory(snapshot) != expected:
             raise ValueError
 
 
