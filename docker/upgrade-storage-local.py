@@ -25,6 +25,10 @@ MODE = "happy-storage-template"
 STATE, MEDIA, UID = PAIR.STATE, PAIR.MEDIA, PAIR.UID
 
 
+class BackupMetadataRefusal(ValueError):
+    """A read-only Engine metadata command completed unsuccessfully before capture."""
+
+
 def need(ok, name):
     if not ok:
         raise ValueError(name)
@@ -369,14 +373,16 @@ def upgrade(args, *, execute=run):
             except subprocess.CalledProcessError as exc:
                 if archive_capture_started:
                     raise
-                raise ValueError("storage_backup_metadata_unavailable") from exc
+                raise BackupMetadataRefusal("storage_backup_metadata_unavailable") from exc
 
         try:
             pair, digest = PAIR.backup(source, str(parent), execute=backup_metadata, capture=capture)
             PAIR.validate_pair(str(pair), digest)
-        except (ValueError, OSError):
+        except BackupMetadataRefusal:
             if args.resume_on_backup_refusal:
-                # Nothing in this try branch can re-tag or recreate the selected service.
+                # The read-only probe completed before any archive helper
+                # was started. Stream or cleanup failures are not evidence
+                # that the stopped source can safely be resumed.
                 unchanged()
                 now = check(source, old_image, "exited")["State"]
                 need(now["StartedAt"] == started and now["FinishedAt"] == stopped["FinishedAt"],
@@ -439,7 +445,7 @@ def main():
         result = inspect_recovery(args.inspect_recovery) if args.inspect_recovery else upgrade(args)
         print(json.dumps(result), flush=True)
     except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError, subprocess.SubprocessError) as exc:
-        reason = exc.args[0] if type(exc) is ValueError and exc.args else ""
+        reason = exc.args[0] if type(exc) in (ValueError, BackupMetadataRefusal) and exc.args else ""
         safe = reason if isinstance(reason, str) and re.fullmatch(r"[A-Za-z0-9_]+", reason) else "check_failed"
         print("storage_upgrade_refused_or_unverified: " + safe, file=sys.stderr)
         return 1

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from types import SimpleNamespace
@@ -236,6 +237,17 @@ class UpgradeManagementPorts(unittest.TestCase):
 
 
 class UpgradeBackupRefusal(unittest.TestCase):
+    def test_completed_metadata_refusal_keeps_the_operator_diagnostic(self):
+        tool = upgrade_tool
+        output = io.StringIO()
+        args = [UPGRADE.origin, "--source-container", "fixture", "--image", "fixture",
+                "--private-parent", "/fixture/backup"]
+        with (patch.object(sys, "argv", args), patch.object(tool.os, "umask"),
+              patch.object(tool, "upgrade", side_effect=tool.BackupMetadataRefusal("storage_backup_metadata_unavailable")),
+              patch.object(sys, "stderr", output)):
+            self.assertEqual(tool.main(), 1)
+        self.assertEqual(output.getvalue(), "storage_upgrade_refused_or_unverified: storage_backup_metadata_unavailable\n")
+
     def test_failed_backup_read_only_probe_can_resume_only_original_epoch(self):
         for fault, phase, should_resume in (
             (subprocess.CalledProcessError(1, ["docker", "container", "inspect"]), "metadata", True),
@@ -244,6 +256,9 @@ class UpgradeBackupRefusal(unittest.TestCase):
             (subprocess.CalledProcessError(1, ["docker", "run"]), "archive", False),
             (subprocess.CalledProcessError(1, ["docker", "container", "inspect"]), "unreadable", False),
             (subprocess.CalledProcessError(1, ["docker", "container", "ls"]), "after_capture", False),
+            (ValueError("archive streaming refused"), "capture_overrun", False),
+            (OSError("archive cleanup unavailable"), "cleanup", False),
+            (ValueError("malformed backup metadata"), "invalid_metadata", False),
         ):
             with self.subTest(fault=type(fault).__name__, phase=phase):
                 self.check_refusal(fault, phase, should_resume)
@@ -315,13 +330,23 @@ class UpgradeBackupRefusal(unittest.TestCase):
             nonlocal fail_metadata, fresh_guard_unreadable
             if phase == "changed":
                 state.update(FinishedAt="different-stop")
-            if phase == "after_capture":
+            if phase in ("after_capture", "capture_overrun", "cleanup"):
                 kwargs["capture"]([], io.BytesIO(), 10)
             if phase in ("metadata", "changed", "unreadable", "after_capture"):
                 fresh_guard_unreadable = phase == "unreadable"
                 fail_metadata = True
                 return kwargs["execute"](["container", "ls", "-aq", "--no-trunc"])
             raise fault
+
+        verified_copy = tool.PAIR.restore.copy_bounded_readback
+
+        def capture_local(*unused, **ignored):
+            captures.append(1)
+            if phase == "capture_overrun":
+                # Real bounded stream helper, fed by a small owned local child;
+                # there is no Engine, Docker socket or live volume in this test.
+                verified_copy([sys.executable, "-c", "import sys; sys.stdout.write('X'*11)"],
+                              {}, io.BytesIO(), 10, subprocess.Popen, timeout=3)
 
         args = SimpleNamespace(source_container=cid, image=new, private_parent="/fixture/backup",
                                apply=True, resume_on_backup_refusal=True)
@@ -335,13 +360,13 @@ class UpgradeBackupRefusal(unittest.TestCase):
               patch.object(tool, "engine_identity", return_value="engine"),
               patch.object(tool, "storage_lock", return_value=nullcontext()),
               patch.object(tool.PAIR, "backup", side_effect=failed_backup) as backup,
-              patch.object(tool.PAIR.restore, "copy_bounded_readback", side_effect=lambda *a, **k: captures.append(1)),
+              patch.object(tool.PAIR.restore, "copy_bounded_readback", side_effect=capture_local),
               redirect_stdout(output)):
             expected_error = ValueError if phase in ("metadata", "changed") else type(fault)
             with self.assertRaises(expected_error):
                 tool.upgrade(args, execute=execute)
         self.assertEqual(backup.call_count, 1)
-        self.assertEqual(captures, [1] if phase == "after_capture" else [])
+        self.assertEqual(captures, [1] if phase in ("after_capture", "capture_overrun", "cleanup") else [])
         expected = [("stop", cid)] + ([("start", cid)] if should_resume else [])
         self.assertEqual(mutations, expected)
         self.assertEqual("storage_upgrade_refused_source_resumed" in output.getvalue(), should_resume)
