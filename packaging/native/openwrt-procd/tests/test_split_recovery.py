@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 
@@ -38,3 +39,60 @@ recovery_config "$APP" "$FILES"
                          "SAVED_FILES": saved, "EFFECTIVE_FILES": effective},
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_proven_stock_architecture_gate_in_install_and_recovery_modes(self):
+        source = SCRIPT.read_text()
+        definitions, entry = source.split('if [ "${1:-}" = --verify-split-recovery ]; then', 1)
+        entry = 'if [ "${1:-}" = --verify-split-recovery ]; then' + entry.split("app=/mnt/happy-data", 1)[0]
+        definitions = definitions.replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", "PATH=/usr/bin:/bin")
+        definitions = definitions.replace("for dir in / /etc /etc/apk;", "for dir in / /etc \"$QA_ARCH_PARENT\";")
+        definitions = definitions.replace("file=/etc/apk/arch", 'file="$QA_ARCH_FILE"')
+        stubs = r'''
+read_stock_release() { printf '%s\n' "$QA_RELEASE"; }
+id() { printf '0\n'; }
+uname() { printf '%s\n' "$QA_MACHINE"; }
+apk() {
+    [ "$*" = "--network=no --print-arch" ] || exit 88
+    printf '%s\n' "$QA_COMPILED"
+    return "$QA_CLI_RC"
+}
+stat() {
+    case "$2" in
+      '%u:%g:%a') printf '0:0:755\n' ;;
+      '%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s') command stat "$1" '%F:0:0:%a:%h:%d:%i:%Y:%Z:%s' "$3" ;;
+      *) command stat "$@" ;;
+    esac
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "arch"
+            other = root / "other"
+            other.write_bytes(b"aarch64_generic\n")
+            for mode in ((), ("--verify-split-recovery",)):
+                for rel, machine, compiled, data, rc, wanted in (
+                    ("x86/64:x86_64", "x86_64", "x86_64", b"x86_64\n", 0, 0),
+                    ("armsr/armv8:aarch64_generic", "aarch64", "aarch64", b"aarch64_generic\n", 0, 0),
+                    ("armsr/armv8:aarch64_generic", "aarch64", "aarch64_generic", b"aarch64_generic\n", 0, 1),
+                    ("x86/64:x86_64", "x86_64", "x86_64", b"aarch64_generic\n", 0, 1),
+                    ("armsr/armv8:aarch64_generic", "aarch64", "aarch64", b"aarch64_generic\nnoarch\n", 0, 1),
+                    ("armsr/armv8:aarch64_generic", "aarch64", "aarch64", b"aarch64_generic", 0, 1),
+                    ("armsr/armv8:aarch64_generic", "aarch64", "aarch64", "alias", 0, 1),
+                    ("armsr/armv8:aarch64_generic", "aarch64", "aarch64", None, 0, 1),
+                    ("armsr/armv8:aarch64_generic", "aarch64", "aarch64", b"aarch64_generic\n", 1, 1),
+                ):
+                    with self.subTest(mode=mode, compiled=compiled, data=data):
+                        cfg.unlink(missing_ok=True)
+                        if isinstance(data, bytes):
+                            cfg.write_bytes(data)
+                        elif data == "alias":
+                            cfg.symlink_to(other)
+                        p = subprocess.run(["/bin/sh", "-s", "--", *mode, APP, FILES],
+                                           input=definitions + stubs + entry,
+                                           capture_output=True, text=True,
+                                           env={**os.environ, "QA_RELEASE": "25.12.6:" + rel,
+                                                "QA_MACHINE": machine, "QA_COMPILED": compiled,
+                                                "QA_ARCH_PARENT": str(root), "QA_ARCH_FILE": str(cfg),
+                                                "QA_CLI_RC": str(rc)})
+                        self.assertEqual(p.returncode, wanted, p.stderr)
+                        self.assertEqual(p.stdout, "")

@@ -170,8 +170,8 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
 ### 首装：应用数据和用户文件使用两块独立挂载
 
 以下步骤面向已经核对签名、且已获设备管理员授权的 **OpenWrt 25.12.6** 安装。仅选择与设备
-实际 `apk --print-arch` 一致的包：`x86/64` 对应 `x86_64`，`armsr/armv8` 对应
-`aarch64_generic`。不要使用实验密钥或实验 APK。离线时，让 APK 从与固件和架构匹配的 OpenWrt
+固件目标及 `/etc/apk/arch` 软件包架构一致的包：`x86/64` 对应 `x86_64`，`armsr/armv8` 对应
+`aarch64_generic`。后者的 `apk --print-arch` 显示编译架构 `aarch64`，不能据此选择软件包。不要使用实验密钥或实验 APK。离线时，让 APK 从与固件和架构匹配的 OpenWrt
 签名索引解析官方依赖；不要把没有独立签名的官方依赖文件当作本地 APK 强装。
 
 1. 从原厂签名源安装 `shadow-groupadd`、`shadow-useradd`（源会解析 `shadow-common`）、

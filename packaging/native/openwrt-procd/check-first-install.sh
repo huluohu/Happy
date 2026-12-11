@@ -130,6 +130,24 @@ read_stock_release() (
 	printf '%s\n' "$fields"
 )
 
+verify_stock_package_arch() (
+	file=/etc/apk/arch
+	for dir in / /etc /etc/apk; do
+		[ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+		case "$(stat -c '%u:%g:%a' "$dir")" in 0:0:755|0:0:750|0:0:711|0:0:700) ;; *) exit 1 ;; esac
+	done
+	[ -f "$file" ] && [ ! -L "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || exit 1
+	shape='%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s'
+	before=$(stat -c "$shape" "$file") || exit 1
+	case "$before" in 'regular file:0:0:644:1:'*|'regular file:0:0:444:1:'*|'regular file:0:0:600:1:'*|'regular file:0:0:400:1:'*) ;; *) exit 1 ;; esac
+	[ "${before##*:}" = "$(( ${#1} + 1 ))" ] || exit 1
+	exec 3< "$file"
+	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] || exit 1
+	printf '%s\n' "$1" | cmp -s - /proc/self/fd/3 || exit 1
+	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] &&
+		[ ! -L "$file" ] && [ "$(stat -c "$shape" "$file")" = "$before" ]
+)
+
 lower_uuid() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
 
 # Shared typed reader; read the trusted helper and config through pinned FDs.
@@ -175,11 +193,14 @@ fi
 [ "$(id -u)" = 0 ] || refuse 'run as the authorized administrator'
 command -v stat >/dev/null || refuse 'install the original coreutils-stat package'
 release=$(read_stock_release) || refuse 'cannot establish protected literal stock release metadata'
-abi=$(apk --network=no --print-arch) || refuse 'cannot read stock APK architecture'
-case "$release:$(uname -m):$abi" in
-	25.12.6:x86/64:x86_64:x86_64:x86_64|25.12.6:armsr/armv8:aarch64_generic:aarch64:aarch64_generic) ;;
+# This CLI option reports the compiled default, not the APK database architecture.
+compiled_arch=$(apk --network=no --print-arch) || refuse 'cannot read compiled stock APK architecture'
+case "$release:$(uname -m):$compiled_arch" in
+	25.12.6:x86/64:x86_64:x86_64:x86_64) abi=x86_64 ;;
+	25.12.6:armsr/armv8:aarch64_generic:aarch64:aarch64) abi=aarch64_generic ;;
 	*) refuse 'unsupported firmware target or APK architecture' ;;
 esac
+verify_stock_package_arch "$abi" || refuse 'cannot establish protected stock APK package architecture'
 app=/mnt/happy-data; state=$app/state; files=/mnt/happy-user-files
 valid_uuid "$1" && valid_uuid "$2" || refuse 'two valid independently approved ext4 UUIDs are required'
 [ "$(printf '%s' "$1" | tr 'A-F' 'a-f')" != "$(printf '%s' "$2" | tr 'A-F' 'a-f')" ] || refuse 'data and user-files UUIDs must differ'
@@ -232,6 +253,7 @@ else
 		refuse 'already enrolled; do not run first initialization again'
 fi
 [ "$(mount_record /proc/self/mountinfo "$app")" = "$ar" ] && [ "$(mount_record /proc/self/mountinfo "$files")" = "$ur" ] || refuse 'mount identities changed during inspection'
+verify_stock_package_arch "$abi" || refuse 'stock APK package architecture changed during inspection'
 if [ "$check_mode" = split-recovery ]; then
 	recovery_config "$1" "$2" && [ ! -L /etc/config/happy ] &&
 		[ "$(sha256sum /etc/config/happy)" = "$restored_config" ] || refuse 'restored Happy UCI changed during inspection'
