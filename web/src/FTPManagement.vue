@@ -390,6 +390,7 @@ function keyChanged(event: Event) {
   input.value = "";
   keySelected.value = !!selectedFile;
   tlsStage.value = null;
+  if (notice.value === "staged") notice.value = null;
   invalidate();
   error.value = null;
 }

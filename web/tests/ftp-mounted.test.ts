@@ -953,3 +953,36 @@ test("FTPS displays only bounded fresh occupancy and leaves old or stopped snaps
     x.view.app.unmount();
   }
 });
+
+test("selecting a replacement FTPS key never reports it as staged before explicit staging", async () => {
+  const x = setup();
+  const bytes = new TextEncoder().encode("synthetic fixture private key bytes");
+  const selectKey = async () => {
+    const input = x.host.id("ftp-key");
+    await input.props.onChange({
+      target: { files: [{ size: bytes.length, arrayBuffer: async () => bytes.slice().buffer }],
+        value: "fixture.pem" },
+    });
+    await flush();
+  };
+  const has = (value: string) => x.host.nodes().some((n) => n.text?.trim() === value);
+  const calls = () => x.calls.filter((c) => c.path === "ftp/stage-tls").length;
+  try {
+    await flush();
+    await set(x.host.id("ftp-name"), "owned-ftps");
+    await set(x.host.id("ftp-certificate"), "fixture-cert");
+    await selectKey();
+    assert.ok(has(ftpMessages.en.keySelected));
+    assert.equal(calls(), 0);
+    await click(x.host.id("ftp-tls-stage"));
+    assert.ok(has(ftpMessages.en.staged));
+    assert.equal(calls(), 1);
+    await selectKey();
+    assert.ok(has(ftpMessages.en.keySelected));
+    assert.ok(!has(ftpMessages.en.staged), "superseded TLS staging must not describe a newly picked file");
+    assert.equal(calls(), 1, "selecting a local file is not transmission");
+    assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+  } finally {
+    x.view.app.unmount();
+  }
+});
