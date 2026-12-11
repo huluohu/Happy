@@ -3,8 +3,12 @@ package server
 import (
 	"net/http"
 
+	"happy.local/happy/internal/cloudstorage"
+
 	"happy.local/happy/internal/core"
 )
+
+const baiduPresetSaveReviewDomain = "happy:baidu:pair-preset-save:v1\x00"
 
 func (s *Server) regionalStoragePreset(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider, operation string, kind core.PairPresetKind) {
 	if r.Header.Get("Content-Encoding") != "" || len(r.TransferEncoding) != 0 || len(r.Trailer) != 0 {
@@ -58,14 +62,19 @@ func (s *Server) regionalStoragePreset(w http.ResponseWriter, r *http.Request, p
 			return
 		}
 		var in struct {
-			ID     string            `json:"id"`
-			Remote string            `json:"remoteFolder,omitempty"`
-			Local  *cloudBatchTarget `json:"local"`
+			ID            string            `json:"id"`
+			Remote        string            `json:"remoteFolder,omitempty"`
+			Local         *cloudBatchTarget `json:"local"`
+			ReviewedGrant string            `json:"reviewedGrant,omitempty"`
 		}
 		if !decodeFrontendTLS(w, r, &in) {
 			return
 		}
 		if len(in.ID) > 64 || (operation == "save") != (in.Local != nil) || ((kind == core.PairPresetAlipan && operation == "save") != (in.Remote != "")) {
+			problem(w, 400, "invalid_input")
+			return
+		}
+		if in.ReviewedGrant != "" && (kind != core.PairPresetBaidu || operation != "save") {
 			problem(w, 400, "invalid_input")
 			return
 		}
@@ -96,7 +105,13 @@ func (s *Server) regionalStoragePreset(w http.ResponseWriter, r *http.Request, p
 					problem(w, 409, failure)
 					return
 				}
-				source, e = b.BindBaiduScheduledUpload(p.Session, st.Folder)
+				var bound *cloudstorage.BaiduScheduledSource
+				bound, e = b.BindBaiduScheduledUpload(p.Session, st.Folder)
+				if e == nil && !matchesBaiduGrantReview(baiduPresetSaveReviewDomain, bound.DirectoryGrantFingerprint(), in.ReviewedGrant) {
+					problem(w, 409, failure)
+					return
+				}
+				source = bound
 			} else {
 				b, ok := c.(scheduled115Binder)
 				if !ok {

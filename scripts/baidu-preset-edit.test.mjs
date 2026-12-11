@@ -60,8 +60,10 @@ const original={id:a,remote:"/approved",local:rootFolder};
 const updated={id:b,remote:"/approved",local:child};
 const grantA="A".repeat(43), grantB="B".repeat(43);
 const reviewFingerprint=grant=>createHash("sha256").update("happy:baidu:saved-pair-start:v1\x00").update(createHash("sha256").update(grant).digest()).digest("hex");
+const savedReviewFingerprint=grant=>createHash("sha256").update("happy:baidu:pair-preset-save:v1\x00").update(createHash("sha256").update(grant).digest()).digest("hex");
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
+  const firstSave=kind==="first-save";
   const reopening=typeof kind==="object"?kind.reopen:null;
   const verification=typeof kind==="object"?kind.verify:null;
   const journalReceipt=typeof kind==="object"&&!reopening&&!verification?kind:null;
@@ -71,6 +73,8 @@ async function scenario(kind){
   let pairReceipt=verification?exactCold:journalReceipt?.initial, finishRead;
   let permitStart=false, digestGate, digestReached, lostStart=kind?.lostStart, rejectedStart=kind?.rejectedStart;
   const suspendStart=kind?.suspendStart;
+  let signalSave;
+  const saveStarted=new Promise(resolve=>{signalSave=resolve;});
   let pauseDigest=0;
   const visibilityListeners=new Set();
   const setHidden=hidden=>{
@@ -78,7 +82,7 @@ async function scenario(kind){
     for(const listener of visibilityListeners)listener({type:"visibilitychange"});
   };
   const originalBody = new TextEncoder().encode("owned original bytes for read-only Baidu test");
-  let record=reopening?updated:original, lost, readbackBlocked=false, readOnly=false, grant=grantA, folderReads=0;
+  let record=firstSave?null:reopening?updated:original, lost, readbackBlocked=false, readOnly=false, grant=grantA, folderReads=0;
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const fetch=async(url,init)=>{
     const method=init?.method??"GET";
@@ -130,8 +134,14 @@ async function scenario(kind){
       return readbackBlocked?result({},503):result({preset:record});
     }
     case "pair-preset/save":{
+      signalSave();
       assert.equal(init.method,"POST");
-      assert.deepEqual(JSON.parse(init.body),{id:a,local:{parent:d,parentRevision:2,version:3,generation:1}});
+      if(firstSave){
+        assert.deepEqual(JSON.parse(init.body),{id:"",local:{parent:"root",parentRevision:1,version:3,generation:1},reviewedGrant:savedReviewFingerprint(grantA)});
+        record=original;
+        return result({preset:record});
+      }
+      assert.deepEqual(JSON.parse(init.body),{id:a,local:{parent:d,parentRevision:2,version:3,generation:1},reviewedGrant:savedReviewFingerprint(grantA)});
       if(kind==="denied")return result({},409);
       record=kind==="raced"?{...updated,id:c}:updated;
       if(kind==="ack")return result({preset:updated});
@@ -319,12 +329,40 @@ async function scenario(kind){
     }
     return;
   }
+  if(firstSave){
+    assert.equal(button("paused"),null);
+    await button("choose").click();
+    await panel.querySelector("[data-baidu-preset-save]").click();
+    await tick();
+    assert.equal(feedback.textContent,"baiduPresetSaved");
+    assert.match(button("paused").textContent,/root/);
+    assert.deepEqual(traces.filter(([,m])=>m==="POST"),[["/api/cloud-storage/baidu/pair-preset/save","POST"]]);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   const assertNoOtherPosts=()=>assert.deepEqual(traces.filter(([,m])=>m==="POST"),[["/api/cloud-storage/baidu/pair-preset/save","POST"]]);
   await button("edit").click();
   const picker=panel.querySelector("[data-schedule-target]");
   await picker.children.find(x=>x.textContent===child.name).click();
   const first=button("editSave");
+  if(kind==="hidden-during-edit-review"){
+    pauseDigest=2;
+    const awaited=new Promise(resolve=>{digestReached=resolve;});
+    const sending=first.click();
+    await Promise.race([awaited,sending]);
+    assert.equal(typeof digestGate,"function","save must still be computing review before the request");
+    setHidden(true);
+    setHidden(false);
+    digestGate();
+    await sending;
+    assert.deepEqual(traces.filter(([,m])=>m==="POST"),[],"an interrupted edit review must not change the persisted pair");
+    assert.equal(record.id,a);
+    assert.notEqual(feedback.textContent,"baiduPresetSaved");
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   const sending=first.click();
+  await Promise.race([saveStarted,sending]);
   if(lost){
     assert.equal(record.local.id,d);
     const stale=button("editSave");
@@ -387,6 +425,7 @@ async function scenario(kind){
 for(const [kind,label] of Object.entries({
   lost:"reads the current paused pair after a lost save reply without attributing it",
   ack:"reports a save only after receipt and current pair match",
+  "hidden-during-edit-review":"does not save after a hide-show during confirmation",
   raced:"does not attribute a concurrently changed preset with the same folder",
   denied:"refreshes the reviewed folder before allowing a new manual attempt",
   readback:"holds actions on failed readback until a valid local observation",
@@ -427,3 +466,5 @@ for(const [which,num] of [["first",1],["second",2]])test(`Baidu saved review rej
 test("Baidu saved review retires the exact confirmation after a lost Start reply",()=>scenario({verify:"equal",lostStart:true}));
 
 test("Baidu saved review distinguishes refusal from a lost Start reply",()=>scenario({verify:"equal",rejectedStart:true}));
+
+test("Baidu first saved pair uses the exact reviewed grant without starting",()=>scenario("first-save"));

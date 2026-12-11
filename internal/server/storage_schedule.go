@@ -42,10 +42,13 @@ type storageScheduleInput struct {
 // not an access credential or new authorization. A zero fingerprint is
 // never an acceptable binding for a saved pair.
 func matchesReviewedBaiduGrant(bound [32]byte, reviewed string) bool {
+	return matchesBaiduGrantReview("happy:baidu:saved-pair-start:v1\x00", bound, reviewed)
+}
+
+func matchesBaiduGrantReview(domain string, bound [32]byte, reviewed string) bool {
 	if bound == ([32]byte{}) {
 		return false
 	}
-	const domain = "happy:baidu:saved-pair-start:v1\x00"
 	wire := sha256.New()
 	wire.Write([]byte(domain))
 	wire.Write(bound[:])

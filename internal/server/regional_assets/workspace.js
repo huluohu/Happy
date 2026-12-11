@@ -33,6 +33,29 @@
     if (!r.ok) throw Object.assign(Error("refused"),{status:r.status});
     return r;
   };
+  async function withReviewedBaiduPresetSave(grant, stillCurrent, submit) {
+    if(typeof grant!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(grant))return;
+    let visibilityChanged=false;
+    const observeVisibility=()=>{visibilityChanged=true;};
+    const current=()=>!visibilityChanged&&!document.hidden&&stillCurrent();
+    if(!current())return;
+    document.addEventListener("visibilitychange",observeVisibility);
+    const utf8=new TextEncoder(),bytes=utf8.encode(grant);
+    const domain=utf8.encode("happy:baidu:pair-preset-save:v1\x00");
+    const input=new Uint8Array(domain.length+32);
+    try{
+      const lease=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+      try{
+        if(!current())return;
+        input.set(domain);input.set(lease,domain.length);
+        const reviewedGrant=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",input)),x=>x.toString(16).padStart(2,"0")).join("");
+        if(current())return await submit(reviewedGrant);
+      }finally{lease.fill(0);}
+    }finally{
+      bytes.fill(0);input.fill(0);
+      document.removeEventListener("visibilitychange",observeVisibility);
+    }
+  }
   const saveVerified = async (response, name, mime, stillCurrent) => {
     const bytes = await response.arrayBuffer();
     const sum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
@@ -435,9 +458,9 @@
           for(const child of f.children)button(pick,child.name,()=>chooseScheduleFolder(child.id,pick,null,edit));
           if(edit){
             const denial=add(pick,"p",denied?t("baiduPresetDenied"):"");denial.dataset.baiduPresetEditDenied="";denial.setAttribute("role","status");
-            button(pick,t("baiduPresetApplyEdit"),async()=>{
-              if(!currentEdit()||scheduleMutation||baiduEditFenced()||
-                 typeof editGrant!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(editGrant))return;
+            button(pick,t("baiduPresetApplyEdit"),()=>withReviewedBaiduPresetSave(editGrant,()=>{
+              return currentEdit()&&!scheduleMutation&&!baiduEditFenced();
+            },async(reviewedGrant)=>{
               const pending={page:editPage,grant:editGrant,pick,previous:edit,requested:f.current,ack:null,denied:false};
               baiduEditReceipt=pending;
               scheduleMutation=true;
@@ -448,7 +471,7 @@
               report(t("baiduPresetEditChecking"));
               try{
                 const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
-                const ack=(await(await req(provider,"pair-preset/save",{id:edit.id,local})).json())?.preset;
+                const ack=(await(await req(provider,"pair-preset/save",{id:edit.id,local,reviewedGrant})).json())?.preset;
                 if(validBaiduPreset(ack)&&ack.id!==edit.id&&ack.remote===edit.remote&&sameBaiduFolder(ack.local,pending.requested))pending.ack=ack;
               }catch(e){
                 pending.denied=e.status===409;
@@ -456,15 +479,18 @@
                 scheduleMutation=false;
                 await showScheduledImport().catch(()=>{});
               }
-            }).dataset.baiduPresetApplyEdit="";
+            })).dataset.baiduPresetApplyEdit="";
             button(pick,t("cancelFill"),()=>clearBaiduEdit());
             return;
           }
           if(supportsPreset&&!(baiduPair&&preset)&&(!ali||!!scheduleSelection))button(pick,t("baiduPresetSave"),async()=>{
             if(generation!==schedulePick||!scheduleConnected||baiduPair&&preset)return;
             const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
-            if(baiduPair){
-              if(scheduleMutation||baiduEditFenced())return;
+            if(baiduPair)return withReviewedBaiduPresetSave(editGrant,()=>{
+              return generation===schedulePick&&editPage===pageGeneration&&editGrant===scheduleGrant&&
+                scheduleConnected&&!scheduleActive&&!preset&&!scheduleMutation&&!baiduEditFenced()&&pick.isConnected&&
+                pick===schedulePanel.querySelector("[data-schedule-target]");
+            },async(reviewedGrant)=>{
               const page=pageGeneration, remote=scheduleFolder;
               const currentPicker=()=>pick.isConnected&&pick===schedulePanel.querySelector("[data-schedule-target]");
               let acknowledged=false;
@@ -472,7 +498,7 @@
               schedulePick++;
               pick.replaceChildren();
               try{
-                await req(provider,"pair-preset/save",{id:"",local});
+                await req(provider,"pair-preset/save",{id:"",local,reviewedGrant});
                 acknowledged=true;
               }catch{
                 // An unavailable response is not permission to repeat the save or start.
@@ -484,12 +510,11 @@
                   await showScheduledImport().catch(()=>{});
                 }
               }
-              if(page===pageGeneration&&currentPicker()){
+              if(page===pageGeneration&&editGrant===scheduleGrant&&currentPicker()){
                 const saved=acknowledged||(preset?.local.id===id&&preset.remote===remote);
                 report(t(saved?"baiduPresetSaved":"fail"));
               }
-              return;
-            }
+            });
             await req(provider,"pair-preset/save",{id:preset?.id||"",local,...(ali?{remoteFolder:scheduleSelection}:{})});
             report(t("baiduPresetSaved"));
             if(requireSavedResume) {schedulePick++;pick.replaceChildren();}
