@@ -22,7 +22,9 @@ RESTORE_SPEC.loader.exec_module(RESTORE)
 MOUNT = INSTALL.MOUNT
 require = INSTALL.require
 RESTORE_VOLUME_FIELDS = INSTALL.VOLUME_FIELDS[:-1] + ',{{json .Options}},{{json .CreatedAt}}]'
-RESTORE_INSPECT = MOUNT.INSPECT[:-1] + ',"started_at":{{json .State.StartedAt}}}'
+RESTORE_INSPECT = (MOUNT.INSPECT[:-1] + ',"started_at":{{json .State.StartedAt}}'
+                   ',"entrypoint":{{json .Config.Entrypoint}},"command":{{json .Config.Cmd}}'
+                   ',"healthcheck_test":{{with .Config.Healthcheck}}{{json .Test}}{{else}}null{{end}}}')
 STARTED_AT = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z"
 ATTACHMENTS = '[{{json .Id}},{{json .Mounts}}]'
 
@@ -145,9 +147,11 @@ def start_restored(root, args, *, apply=False, resume_start=False, check_owner_s
     def read_config():
         config = json.loads(call(compose + ["config", "--format", "json"]))
         INSTALL.validate_config(config, args.image, None, args.port, args.restore_volume)
-        return hashlib.sha256(INSTALL.encode_receipt(config)).hexdigest()
+        svc = config["services"]["happy"]
+        runtime = (witness_image[4], svc["command"], svc["healthcheck"]["test"])
+        return hashlib.sha256(INSTALL.encode_receipt(config)).hexdigest(), runtime
 
-    config_hash = read_config()
+    config_hash, expected_runtime = read_config()
     original, source_mount = inspect(args.source_container, args.source_volume)
     restore_identity = read_volume()
     restore_mount, restore_created = restore_identity
@@ -171,7 +175,7 @@ def start_restored(root, args, *, apply=False, resume_start=False, check_owner_s
         preserved, current_mount = inspect(args.source_container, args.source_volume)
         ids = [target] if target is not None else []
         require(preserved["project"] == original["project"] and current_mount == source_mount
-                and INSTALL.PIN.snapshot(receipt) == frozen and config_hash == read_config()
+                and INSTALL.PIN.snapshot(receipt) == frozen and (config_hash, expected_runtime) == read_config()
                 and restore_identity == read_volume() and selected() == ids and consumers() == ids)
 
     def bound_target(target, allowed, timeout=15):
@@ -179,6 +183,9 @@ def start_restored(root, args, *, apply=False, resume_start=False, check_owner_s
         status = item["status"]
         require(item["project"] == args.project and item["image"] == args.image and status in allowed
                 and item["bindings"] == expected_binding and actual_mount == restore_mount)
+        # A healthy state is not meaningful if the existing target was
+        # started with a different entry point, arguments or health command.
+        require((item.get("entrypoint"), item.get("command"), item.get("healthcheck_test")) == expected_runtime)
         if status == "running":
             require(item["health"] in ("starting", "healthy") and MOUNT.published_ports(item) == expected_binding)
         return item

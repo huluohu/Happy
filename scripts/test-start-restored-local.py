@@ -113,6 +113,19 @@ class RestoreStart(unittest.TestCase):
                 if not target:
                     self.assertEqual(argv[-1], SOURCE)
                 events.append("inspect-" + state if target else "source")
+                runtime_fault = resume_fault if changed else owner_fault if pinned else ""
+                cmd = ["-data", "/var/lib/happy", "-listen", f"127.0.0.1:{PORT}",
+                       "-container-bind", f"0.0.0.0:{PORT}", "-password-policy",
+                       "/var/lib/happy/password-policy.json"]
+                health = ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", f"127.0.0.1:{PORT}"]
+                entrypoint = ["/usr/local/bin/happy"]
+                if not target or runtime_fault == "runtime-entrypoint":
+                    entrypoint = ["/bin/legacy"]
+                if not target or runtime_fault == "runtime-command":
+                    cmd = ["-offline"]
+                if not target or runtime_fault == "runtime-healthcheck":
+                    health = ["CMD", "/bin/true"]
+
                 return json.dumps({
                     "id": TARGET if target else SOURCE,
                     "image": IMAGE, "project": PROJECT if target or fault == "source-project" else "existing",
@@ -120,6 +133,7 @@ class RestoreStart(unittest.TestCase):
                     "started_at": ("2026-11-29T14:02:00.123456789Z" if changed and owner_fault in ("restarted", "changed-while-prompted")
                                    else "2026-11-29T14:01:00.123456789Z"),
                     "bindings": binding,
+                    "entrypoint": entrypoint, "command": cmd, "healthcheck_test": health,
                     "actual": {**binding, **({"17777/tcp": []} if fault == "extra-port" else {})},
                     "health": ("unhealthy" if fault == "unhealthy" else
                                "starting" if fault == "starting" and events.count("inspect-running") == 1 else "healthy"),
@@ -256,7 +270,7 @@ class RestoreStart(unittest.TestCase):
                 self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
                 self.assertNotIn("restore_container_ready", output.getvalue())
                 changed = True
-                if resume_fault == "already-running":
+                if resume_fault in ("already-running", "runtime-entrypoint", "runtime-command", "runtime-healthcheck"):
                     state = "running"
                 elif resume_fault == "exited":
                     state = "exited"
@@ -267,7 +281,8 @@ class RestoreStart(unittest.TestCase):
                 before = len(events)
                 output.truncate(0)
                 output.seek(0)
-                if resume_fault in ("new-volume", "second-consumer", "exited", "tampered", "missing", "config-changed"):
+                if resume_fault in ("new-volume", "second-consumer", "exited", "tampered", "missing", "config-changed",
+                                    "runtime-entrypoint", "runtime-command", "runtime-healthcheck"):
                     with self.assertRaises(ValueError):
                         self.mod.start_restored(work, options, apply=True, resume_start=True, execute=runner)
                 else:
@@ -370,6 +385,24 @@ class RestoreStart(unittest.TestCase):
                 self.assertNotIn("create", events)
                 self.assertNotIn("start", events)
                 self.assertNotIn("restore_container_ready", output)
+
+    def test_restore_rejects_runtime_custody_drift_before_readiness_or_owner_probe(self):
+        for mismatch in ("runtime-entrypoint", "runtime-command", "runtime-healthcheck"):
+            with self.subTest(phase="resume", mismatch=mismatch):
+                events, output = self.scenario(resume_fault=mismatch)
+                self.assertNotIn("start", events)
+                self.assertNotIn("restore_container_ready", output)
+            with self.subTest(phase="status", mismatch=mismatch):
+                events, output = self.scenario(owner_result="owner_enrolled_login_not_checked\n",
+                                               owner_fault=mismatch)
+                self.assertNotIn("owner-status", events)
+                self.assertNotIn("owner_enrolled_login_not_checked", output)
+            with self.subTest(phase="login", mismatch=mismatch):
+                events, output = self.scenario(login_result=b"owner_login_verified_and_signed_out\n",
+                                               owner_fault=mismatch)
+                self.assertNotIn("prompt", events)
+                self.assertNotIn("login", events)
+                self.assertNotIn("restored_owner_login_verified", output)
 
     def test_restored_owner_status_reports_enrolled_bootstrap_and_recovery_distinctly(self):
         for status in ("owner_enrolled_login_not_checked", "owner_enrollment_required", "owner_recovery_required"):
