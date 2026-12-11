@@ -101,7 +101,7 @@ func TestNativeUpgradeRunningUnknownReceiptDistinguishesPreflightFromColdRefusal
 	if err != nil || out.Status != "preflight_passed" || out.Code != "cold_inspection_still_required" || out.TransactionID != "" {
 		t.Fatalf("relation preflight misreported readiness: %+v %v", out, err)
 	}
-	if adap.calls != 0 || adap.early != 1 || len(h.actions) != 0 || len(h.events) != 0 || !reflect.DeepEqual(beforeManager, h.snap.Unit) {
+	if adap.calls != 0 || adap.early != 1 || len(h.actions) != 0 || !reflect.DeepEqual(h.events, []string{"health:" + old.ID, "health:" + old.ID}) || !reflect.DeepEqual(beforeManager, h.snap.Unit) {
 		t.Fatalf("relation preflight inspected, locked or disrupted service: %d %v %v", adap.calls, h.actions, h.events)
 	}
 	for _, event := range h.fs.events {
@@ -117,6 +117,9 @@ func TestNativeUpgradeRunningUnknownReceiptDistinguishesPreflightFromColdRefusal
 		!bytes.Equal(oldGate, bytesAt(paths.Activation, 16<<10)) || !bytes.Equal(oldReceipt, bytesAt(receiptPath, 64<<10)) {
 		t.Fatal("relation preflight modified active installation")
 	}
+
+	// The cold transition must still have exactly its own action order.
+	h.events = nil
 
 	h.onAction = func(a ManagerAction) {
 		tx := pendingTx(t, h)

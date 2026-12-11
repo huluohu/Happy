@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path"
+	"reflect"
 )
 
 func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outcome, err error) {
@@ -259,7 +260,7 @@ func preflightUpgrade(ctx context.Context, h ControllerHost, req InstallRequest)
 	if e := req.Bundle.ValidateIdentity(); e != nil {
 		return out, e
 	}
-	_, o, e := observeOwned(ctx, h)
+	before, o, e := observeOwned(ctx, h)
 	if e != nil {
 		return out, e
 	}
@@ -273,7 +274,7 @@ func preflightUpgrade(ctx context.Context, h ControllerHost, req InstallRequest)
 	if e = noPending(v); e != nil {
 		return out, e
 	}
-	_, _, old, e := established(v, o)
+	receipt, gate, old, e := established(v, o)
 	if e != nil {
 		return out, e
 	}
@@ -281,9 +282,32 @@ func preflightUpgrade(ctx context.Context, h ControllerHost, req InstallRequest)
 		return out, e
 	}
 	if releaseIdentity(bundleRelease(req.Bundle)) != releaseIdentity(old) {
+		var running ProcessTuple
+		if validateStoppedObservation(before) != nil {
+			running, e = observeManagementReady(ctx, h, old, o, before.Unit)
+			if e != nil {
+				out.Code = errUpgradeSchemaObservationUnknown.Error()
+				return out, errUpgradeSchemaObservationUnknown
+			}
+		}
 		if e = requireUpgradeSchemaObservation(ctx, h, old, o); e != nil {
 			out.Code = upgradeSchemaObservationCode(e)
 			return out, e
+		}
+		final, finalOwner, observeErr := observeOwned(ctx, h)
+		lastReceipt, lastGate, lastRelease, recordErr := established(v, o)
+		if observeErr != nil || recordErr != nil || !reflect.DeepEqual(before, final) ||
+			finalOwner != o || lastReceipt != receipt || lastGate != gate ||
+			releaseIdentity(lastRelease) != releaseIdentity(old) || noPending(v) != nil || ctx.Err() != nil {
+			out.Code = errUpgradeSchemaObservationUnknown.Error()
+			return out, errUpgradeSchemaObservationUnknown
+		}
+		if running.PID != 0 {
+			last, err := observeManagementReady(ctx, h, old, o, final.Unit)
+			if err != nil || last != running {
+				out.Code = errUpgradeSchemaObservationUnknown.Error()
+				return out, errUpgradeSchemaObservationUnknown
+			}
 		}
 	}
 	out.Status = "preflight_passed"
