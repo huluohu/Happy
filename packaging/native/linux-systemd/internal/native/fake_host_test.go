@@ -130,6 +130,10 @@ func (f *fakeFS) Create(n string, mode uint32) (*os.File, error) {
 	if e != nil {
 		return nil, e
 	}
+	// Match linuxFS.Create: umask must not hide the final mode.
+	if e = fd.Chmod(os.FileMode(mode)); e != nil {
+		return nil, changesApplied(errors.Join(e, fd.Close()))
+	}
 	if e = f.fault("create-metadata", n); e != nil {
 		return nil, changesApplied(errors.Join(e, fd.Close()))
 	}
@@ -145,6 +149,10 @@ func (f *fakeFS) Mkdir(n string, mode uint32, o Owner) error {
 	}
 	if e = os.Mkdir(p, os.FileMode(mode)); e != nil {
 		return e
+	}
+	// Match linuxFS.Mkdir: the requested final mode is independent of umask.
+	if e = os.Chmod(p, os.FileMode(mode)); e != nil {
+		return changesApplied(e)
 	}
 	return changesApplied(f.fault("mkdir-metadata", n))
 }
