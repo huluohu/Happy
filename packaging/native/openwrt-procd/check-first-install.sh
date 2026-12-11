@@ -67,12 +67,14 @@ account_custody() {
 		END {exit !(names==1 && good==1 && uids==1 && gids==1)}
 	' "$3" || return 1
 	awk -F: -v gid="$groupid" '
+		# The stock manager initgroups() applies supplemental memberships.
+		$1 != "happy" && NF==4 && ("," $4 ",") ~ /,happy,/ { extras++ }
 		$3 ~ /^[0-9]+$/ && $3+0 == gid+0 { gids++ }
 		$1 == "happy" {
 			names++
 			if (NF==4 && $3 ~ /^[0-9]+$/ && $3+0 == gid+0 && ($4=="" || $4=="happy")) good++
 		}
-		END {exit !(names==1 && good==1 && gids==1)}
+		END {exit !(names==1 && good==1 && gids==1 && !extras)}
 	' "$4" || return 1
 	awk -F: '
 		$1=="happy" {names++; if($2 ~ /^[!*]/) locked++}

@@ -127,6 +127,31 @@ class ProcdContract(unittest.TestCase):
                     self.assertEqual(got.returncode, expected, got.stderr)
                     self.assertEqual(got.stdout, "")
 
+    def test_sysupgrade_group_restore_cannot_add_supplementary_happy_group(self):
+        users = "root:x:0:0:root:/root:/bin/ash\nhappy:x:230:231::/nonexistent:/bin/false\n"
+        groups = "root:x:0:\nhappy:x:231:happy\n"
+        shadow = "happy:!:1:0:99999:7:::\n"
+        first = SCRIPT.parent.parent / "check-first-install.sh"
+        first_helper = ("account_custody() {" +
+                        first.read_text().split("account_custody() {", 1)[1].split("\n}\n", 1)[0] +
+                        "\n}\n")
+        for addon, wanted in (
+                ("extra:x:240:someone,unhappy,happy-other\n", 0),
+                ("extra:x:240:happy\n", 1),
+                ("extra:x:240:someone,happy,unhappy\n", 1)):
+            for phase in ("preflight", "runtime"):
+                with self.subTest(phase=phase, addon=addon), tempfile.TemporaryDirectory() as tmp:
+                    dbs = [Path(tmp) / name for name in ("passwd", "group", "shadow")]
+                    for path, data in zip(dbs, (users, groups + addon, shadow)):
+                        path.write_text(data)
+                    shell = (first_helper + 'account_custody 230 231 "$1" "$2" "$3"'
+                             if phase == "preflight" else
+                             '. "$4"; happy_account_ids_are_dedicated 230 231 "$1" "$2"')
+                    got = subprocess.run(["sh", "-c", shell, "scope-test", *map(str, dbs), str(SCRIPT)],
+                                         capture_output=True, text=True, check=False)
+                    self.assertEqual(got.returncode, wanted, got.stderr)
+                    self.assertEqual(got.stdout, "")
+
     def test_disabled_means_no_service_effect(self):
         result = invoke("0", "16666", "1")
         self.assertEqual((result.returncode, result.stdout), (0, ""))
