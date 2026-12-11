@@ -124,7 +124,7 @@ class BuildInputTest(unittest.TestCase):
         self.assertFalse(result["dsmCompatibilityVerified"])
 
     def test_optional_payload_pin_binds_dsm_arch_and_exact_bytes(self):
-        for target, machine in (("x86_64", 62), ("armv8", 183)):
+        for target, machine in (("x86_64", 62), ("geminilake", 62), ("armv8", 183), ("rtd1619b", 183)):
             with self.subTest(target=target), tempfile.TemporaryDirectory(dir=self.stage.parent) as scope:
                 stage = Path(scope)
                 (stage / "conf").mkdir()

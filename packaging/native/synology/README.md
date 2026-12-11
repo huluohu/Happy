@@ -23,8 +23,11 @@ SPK linter.
 Before creating `package.tgz`, put the unpacked Happy binary at
 `package/bin/happy` in the stage and add `--payload-sha256 "$APPROVED_ELF_SHA256"`
 to check its bytes against an independently approved hash and its ELF machine
-against the selected DSM family. This optional check is limited to `x86_64`
-and `armv8`; other target strings still work for metadata-only checks.
+against the selected DSM family. This optional check accepts the exact family/platform strings
+`x86_64` or `geminilake` for ELF x86-64 and `armv8` or `rtd1619b` for
+ELF AArch64, per Synology's [architecture mapping](https://help.synology.com/developer-guide/appendix/platarchs.html).
+Keep the exact selected platform in INFO; the check does not rewrite it to
+a family. Other target strings still work for metadata-only checks.
 
 The preflight does not pack, sign, install, start, or verify the resulting
 SPK or DSM device compatibility. It does not establish a package user's

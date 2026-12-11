@@ -13,7 +13,9 @@ import sys
 
 MAX_INPUT = 65_536
 MAX_PAYLOAD = 128 << 20
-PAYLOAD_MACHINE = {"x86_64": 62, "armv8": 183}
+# Exact DSM SDK family labels plus the two selected device platform labels.
+# Membership comes from Synology's Platform and Arch Value Mapping Table.
+PAYLOAD_MACHINE = {"x86_64": 62, "geminilake": 62, "armv8": 183, "rtd1619b": 183}
 FORMAT = "happy-dsm-stage-metadata-v1"
 CORE = {"package", "version", "arch", "os_min_ver", "maintainer", "description"}
 IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
@@ -264,7 +266,7 @@ def main(argv=None):
     parser.add_argument("stage", help="absolute canonical path to the proposed SPK staging directory")
     for key in ("package", "version", "dsm-arch", "minimum-dsm"):
         parser.add_argument("--" + key, required=True)
-    parser.add_argument("--payload-sha256", help="independent SHA-256 of staged package/bin/happy for x86_64 or armv8")
+    parser.add_argument("--payload-sha256", help="independent SHA-256 for staged package/bin/happy (x86_64, geminilake, armv8, rtd1619b)")
     args = parser.parse_args(argv)
     result = {"format": FORMAT, "scope": "staged_metadata_only", "packageBuilt": False,
               "installationVerified": False, "architectureValidation": "literal_match_only",
