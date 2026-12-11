@@ -124,11 +124,15 @@ def check_loadable_entry(stream, header, size):
     table = os.pread(stream.fileno(), wanted, table_offset)
     need(len(table) == wanted, "truncated ELF program header table")
     executable = False
-    for segment, flags, offset, vaddr, _, file_size, memory_size, _ in ELF_PROGRAM_HEADER.iter_unpack(table):
+    for segment, flags, offset, vaddr, _, file_size, memory_size, align in ELF_PROGRAM_HEADER.iter_unpack(table):
         if segment != 1:  # PT_LOAD
             continue
         need(file_size <= memory_size and offset <= size - file_size
              and vaddr <= (1 << 64) - memory_size, "invalid ELF load segment")
+        need(align in (0, 1) or (align & (align - 1) == 0 and vaddr % align == offset % align),
+             "invalid ELF load alignment")
+        # 4 KiB is the supported architectures' minimum, not a target page-size claim.
+        need(not file_size or vaddr % 4096 == offset % 4096, "invalid ELF load page offset")
         if flags & 1 and vaddr <= entry < vaddr + file_size:  # PF_X
             executable = True
     need(executable, "ELF entry is not backed by an executable load segment")

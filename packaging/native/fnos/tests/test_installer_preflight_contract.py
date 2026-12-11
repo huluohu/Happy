@@ -18,9 +18,10 @@ PREFLIGHT = Path(__file__).resolve().parents[1] / "installer-input-preflight.py"
 def elf_fixture(case, arch):
     kind, machine = ((3, 183) if arch == "aarch64" else (2, 62))
     content = b"intentional inert ELF-format fixture"
-    entry, offset, phsize, count = 0x400000, 64, 56, 1
+    entry, offset, phsize, count = 0x400078, 64, 56, 1
     segment_type, flags, file_offset = 1, 5, offset + phsize
     vaddr, filesz, memsz = entry, len(content), len(content)
+    align = 4096
     if case == "no-program-headers":
         count = 0
     elif case == "oversized-program-table":
@@ -40,13 +41,25 @@ def elf_fixture(case, arch):
         memsz += 1
     elif case == "entry-is-not-executable":
         flags &= ~1
+    elif case in ("load-align-zero", "load-align-one"):
+        align = int(case == "load-align-one")
+    elif case == "load-nonpower-alignment":
+        align = 3
+    elif case == "load-declared-alignment-mismatch":
+        align = 8192
+        entry += 4096
+        vaddr += 4096
+    elif case == "load-minimum-page-mismatch":
+        align = 1
+        entry += 1
+        vaddr += 1
     elif case == "no-load-segment":
         segment_type = 4
     header = bytearray(64)
     header[:7] = b"\x7fELF\x02\x01\x01"
     struct.pack_into("<HHIQQ", header, 16, kind, machine, 1, entry, offset)
     struct.pack_into("<HHH", header, 52, 64, phsize, count)
-    program = struct.pack("<IIQQQQQQ", segment_type, flags, file_offset, vaddr, 0, filesz, memsz, 1)
+    program = struct.pack("<IIQQQQQQ", segment_type, flags, file_offset, vaddr, 0, filesz, memsz, align)
     return bytes(header) + program + content
 
 
@@ -185,11 +198,12 @@ class InstallerInputPreflight(unittest.TestCase):
 
 
     def test_payload_custody_from_held_target_directory(self):
-        for case in ("exact", "wrong-bytes", "wrong-arch", "missing", "fifo",
+        for case in ("exact", "load-align-zero", "load-align-one", "wrong-bytes", "wrong-arch", "missing", "fifo",
                      "symlink", "hardlink", "group-writable", "partial-pin", "wrong-size",
                      "no-program-headers", "oversized-program-table", "wrong-program-header-size",
                      "program-table-out-of-file", "load-out-of-file", "load-file-exceeds-memory",
-                     "load-virtual-overflow", "entry-is-bss", "entry-is-not-executable", "no-load-segment"):
+                     "load-virtual-overflow", "entry-is-bss", "entry-is-not-executable", "no-load-segment",
+                     "load-nonpower-alignment", "load-declared-alignment-mismatch", "load-minimum-page-mismatch"):
             for arch in ("x86_64", "aarch64"):
                 with self.subTest(case=case, arch=arch), tempfile.TemporaryDirectory() as directory:
                     fixture = Path(directory).resolve()
@@ -232,7 +246,7 @@ class InstallerInputPreflight(unittest.TestCase):
                                              "--review-sha256",hashlib.sha256(raw).hexdigest(),*args],
                                              cwd=fixture,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=3)
                     self.assertEqual(snapshot(fixture),before)
-                    if case == "exact":
+                    if case in ("exact", "load-align-zero", "load-align-one"):
                         self.assertEqual(result.returncode,0,result.stderr)
                         receipt = json.loads(result.stdout)
                         self.assertEqual(receipt["status"],"path-input-custody-only")
