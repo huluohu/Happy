@@ -2,9 +2,11 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from test_stage import executable
 
@@ -48,6 +50,33 @@ class SignedAPKPayload(unittest.TestCase):
             for p in root.rglob("*"):
                 self.assertFalse(p.is_symlink())
                 self.assertNotIn(p.suffix, (".pem", ".key", ".apk"))
+
+    def test_retained_license_inventory_bytes_are_required_before_staging(self):
+        for fault in ("missing-tree", "missing-member", "changed-member"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
+                scratch = Path(work)
+                source = scratch / "source"
+                for rel in ("THIRD_PARTY_NOTICES.md", "docs/terminal/xterm-LICENSE.txt"):
+                    target = source / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(apk.REPO / rel, target)
+                if fault != "missing-tree":
+                    tree = source / "docs/reference/licenses"
+                    shutil.copytree(apk.REPO / "docs/reference/licenses", tree)
+                    runtime = tree / "runtime"
+                    modules = json.loads((runtime / "inventory.json").read_text())["modules"]
+                    member = runtime / next(iter(next(iter(modules.values()))["files"]))
+                    if fault == "missing-member":
+                        member.unlink()
+                    else:
+                        member.write_bytes(member.read_bytes() + b"\nnot the retained notice\n")
+                binary = scratch / "input"
+                binary.write_bytes(executable(62))
+                root = scratch / "package"
+                with mock.patch.object(apk, "REPO", source):
+                    with self.assertRaisesRegex(ValueError, "license"):
+                        apk.stage_payload(binary, hashlib.sha256(binary.read_bytes()).hexdigest(), root)
+                self.assertFalse(root.exists())
 
     def test_rejects_wrong_hash_or_architecture_before_creating_output(self):
         with tempfile.TemporaryDirectory() as work:

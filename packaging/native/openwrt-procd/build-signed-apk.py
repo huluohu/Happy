@@ -2,6 +2,7 @@
 """Build and verify one offline Happy APK for OpenWrt 25.12 x86-64 or ARM64 generic."""
 import argparse
 import hashlib
+import json
 import importlib.util
 import os
 from pathlib import Path
@@ -44,12 +45,31 @@ def stage_payload(binary, approved, root, target="linux-amd64"):
         (doc + "xterm-LICENSE.txt", 0o644, STAGE.read_input(REPO / "docs/terminal/xterm-LICENSE.txt", 1 << 20)),
     ])
     license_root = REPO / "docs/reference/licenses"
+    licenses = {}
+    if license_root.is_symlink() or not license_root.is_dir():
+        raise ValueError("retained license tree is missing or unsafe")
     for license_file in sorted(license_root.rglob("*")):
         if license_file.is_symlink():
             raise ValueError("license source symlinks are not supported")
         if license_file.is_file():
-            rel = license_file.relative_to(license_root)
-            rows.append((doc + "licenses/" + rel.as_posix(), 0o644, STAGE.read_input(license_file, 1 << 20)))
+            rel = license_file.relative_to(license_root).as_posix()
+            licenses[rel] = STAGE.read_input(license_file, 1 << 20)
+    # Validate the exact bytes about to be staged, not a separate disk read.
+    # This retained-source check is independent of binary/SBOM qualification.
+    try:
+        modules = json.loads(licenses["runtime/inventory.json"])["modules"]
+        if not isinstance(modules, dict) or not modules:
+            raise ValueError("empty runtime inventory")
+        for module in modules.values():
+            files = module["files"]
+            if not isinstance(files, dict) or not files:
+                raise ValueError("empty module notice inventory")
+            for name, expected in files.items():
+                if hashlib.sha256(licenses["runtime/" + name]).hexdigest() != expected:
+                    raise ValueError("notice digest mismatch")
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("retained runtime license inventory does not match staged notices") from error
+    rows.extend((doc + "licenses/" + rel, 0o644, content) for rel, content in licenses.items())
     key = "lib/apk/packages/happy."
     rows.extend([
         (key + "conffiles", 0o644, b"/etc/config/happy\n"),
