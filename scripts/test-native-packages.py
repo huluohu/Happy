@@ -193,6 +193,7 @@ build = verify.build
 
 
 RETAINED = 'docs/reference/licenses/runtime'
+UNIT_TEMPLATE = build.ADAPTER + '/internal/native/assets/happy.service.in'
 NOTICE_VERSION = 'native-runtime-notice-fixture'
 ARCH = 'amd64'
 NOTICE_SOURCE = {'sourceCommit': 'a' * 40, 'sourceTree': 'b' * 40, 'sourceDateEpoch': 1234}
@@ -228,17 +229,29 @@ def owned_package(helper_dependencies=None):
                               'goVersion': 'go1.27.4', 'os': 'linux', 'arch': ARCH, 'isa': 'v1',
                               'cgoEnabled': False, 'verificationSHA256': '1' * 64}
         raw_index = (REPO / RETAINED / 'inventory.json').read_bytes()
+        tracked_template = (REPO / UNIT_TEMPLATE).read_bytes()
         original = json.loads(raw_index)
         dependencies = {module: record['version'] for module, record in original['modules'].items()}
 
         def output(args, **kwargs):
             if args[0] == 'git':
-                if 'cat-file' in args:
-                    return f'{len(raw_index)}\n'.encode()
-                self_check = NOTICE_SOURCE['sourceCommit'] + ':' + RETAINED + '/inventory.json'
-                if args[-2:] != ['show', self_check]:
-                    raise AssertionError('unexpected tracked index read')
-                return raw_index
+                if args[:3] != ['git', '--no-optional-locks', '--no-replace-objects'] or kwargs['env']['GIT_NO_LAZY_FETCH'] != '1':
+                    raise AssertionError('unexpected tracked-read policy')
+                command = args[3:]
+                commit = NOTICE_SOURCE['sourceCommit']
+                if command == ['rev-parse', commit + '^{tree}'] and kwargs['cwd'] == build.ROOT:
+                    return (NOTICE_SOURCE['sourceTree'] + '\n').encode()
+                refs = {
+                    commit + ':' + RETAINED + '/inventory.json': (root, raw_index),
+                    commit + ':' + UNIT_TEMPLATE: (build.ROOT, tracked_template),
+                }
+                cwd, expected = refs.get(command[-1], (None, None))
+                if expected is not None and kwargs['cwd'] == cwd:
+                    if command[:-1] == ['cat-file', '-s']:
+                        return f'{len(expected)}\n'.encode()
+                    if command[:-1] == ['show']:
+                        return expected
+                raise AssertionError(f'unexpected tracked fixture read: {command!r}')
             if args[:4] != ['sh', 'scripts/go.sh', 'version', '-m']:
                 raise AssertionError('unexpected metadata command')
             fd, = kwargs['pass_fds']
@@ -282,6 +295,68 @@ class NativeOfflineHelp(unittest.TestCase):
                         target = posixpath.normpath(posixpath.join(posixpath.dirname(name), link.split('#', 1)[0]))
                         self.assertFalse(target.startswith(('/', '../')), (name, link))
                         self.assertIn(target, entries, (name, link))
+
+
+class NativeUnitTemplate(unittest.TestCase):
+    def test_verify_refuses_resealed_template_matching_archive_and_staging(self):
+        with owned_package() as (root, _, package):
+            clean = build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+            staged_source = root / 'source-shadow'
+            for rel in (*build.NATIVE_OFFLINE_HELP, UNIT_TEMPLATE):
+                target = staged_source / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO / rel, target)
+            staged_template = staged_source / UNIT_TEMPLATE
+            original = staged_template.read_bytes()
+            altered = original.replace(b'Restart=no', b'Restart=on-failure', 1)
+            self.assertNotEqual(altered, original)
+            staged_template.write_bytes(altered)
+
+            # The edited staged template, inventory sidecar, manifest row and
+            # archive member all agree. None proves this is the source blob.
+            signed = copy.deepcopy(clean)
+            matching_rows = {}
+            for row in signed['payloadFiles']:
+                rel = row['path']
+                if rel in build.NATIVE_OFFLINE_HELP or rel == 'happy.service.in':
+                    staged = staged_source / (UNIT_TEMPLATE if rel == 'happy.service.in' else rel)
+                    body = staged.read_bytes()
+                    row.update(sourcePath=str(staged), sha256=hashlib.sha256(body).hexdigest(), size=len(body))
+                matching_rows[rel] = row
+            evidence = build.evidence_dir(root, NOTICE_VERSION)
+            evidence.mkdir(parents=True)
+            (evidence / (ARCH + '-inventory.json')).write_bytes(build.json_bytes(signed))
+            product = {'path': 'happy', 'mode': 0o755,
+                       'size': (package / 'product-synthetic').stat().st_size,
+                       'sha256': signed['product']['sha256']}
+            helper = {'path': 'happy-native', 'mode': 0o755,
+                      'size': (package / 'helper-synthetic').stat().st_size,
+                      'sha256': signed['helper']['sha256']}
+            manifest = {**NOTICE_SOURCE, 'releaseId': 'candidate-' + NOTICE_SOURCE['sourceCommit'],
+                        'releaseSequence': 1, 'upgradeFrom': [],
+                        'files': [product, helper, *[{k: row[k] for k in ('path', 'mode', 'size', 'sha256')}
+                                                     for row in matching_rows.values()]]}
+            members = {name: (row['mode'], pathlib.Path(row['sourcePath']).read_bytes())
+                       for name, row in matching_rows.items()}
+            members.update({'manifest.json': (0o644, build.json_bytes(manifest)),
+                            'happy': (0o755, (package / 'product-synthetic').read_bytes()),
+                            'happy-native': (0o755, (package / 'helper-synthetic').read_bytes())})
+            archive = package.parent / ('happy-native-' + NOTICE_VERSION + '-linux-' + ARCH + '.tar.gz')
+            with tarfile.open(archive, 'w:gz', format=tarfile.USTAR_FORMAT) as output:
+                for name, (mode, body) in sorted(members.items()):
+                    member = tarfile.TarInfo(name)
+                    member.mode, member.size = mode, len(body)
+                    output.addfile(member, io.BytesIO(body))
+            with tarfile.open(archive) as sealed:
+                self.assertEqual(sealed.extractfile('happy.service.in').read(), altered)
+            checksum = verify.native_archive_digest(archive)
+            with patch.object(build, 'ROOT', staged_source), \
+                 patch.object(build, 'build_bundle', side_effect=AssertionError('strict rebuild reached')) as rebuild, \
+                 patch.object(verify.tarfile, 'open', side_effect=AssertionError('archive parser reached')) as parse:
+                with self.assertRaisesRegex(ValueError, 'Native unit template differs from exact source commit'):
+                    verify.verify_native(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE, {'happy': product['sha256']}, checksum)
+                rebuild.assert_not_called()
+                parse.assert_not_called()
 
 
 class NativeRuntimeNotices(unittest.TestCase):

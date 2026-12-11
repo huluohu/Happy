@@ -344,6 +344,27 @@ def native_runtime_notices(root, source, product, helper):
     return list(selected.values())
 
 
+def require_tracked_native_unit_template(root, source, record):
+    # This is a same-source build gate, not a runtime ABI or historical
+    # bundle parser rule. The embedded renderer and archive's operator-visible
+    # ABI1 template must be brought from the same reviewed source.
+    commit, tree = source['sourceCommit'], source['sourceTree']
+    require(bool(re.fullmatch(r'[0-9a-f]{40}', commit)) and
+            bool(re.fullmatch(r'[0-9a-f]{40}', tree)), 'Invalid native unit source identity')
+    git = ['git', '--no-optional-locks', '--no-replace-objects']
+    env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
+    require(subprocess.check_output(git + ['rev-parse', commit + '^{tree}'], cwd=root, env=env) ==
+            (tree + '\n').encode(), 'Native unit source tree differs')
+    ref = commit + ':' + ADAPTER + '/internal/native/assets/happy.service.in'
+    size = int(subprocess.check_output(git + ['cat-file', '-s', ref], cwd=root, env=env))
+    require(0 < size <= 16 << 10, 'Tracked native unit template size unsupported')
+    raw = subprocess.check_output(git + ['show', ref], cwd=root, env=env)
+    require(len(raw) == size and record.get('path') == 'happy.service.in' and
+            record.get('mode') == 0o644 and record.get('size') == size and
+            record.get('sha256') == hashlib.sha256(raw).hexdigest(),
+            'Native unit template differs from exact source commit')
+
+
 def inventory(root, version, arch, source):
     product = verified_program(root, version, arch, 'product', source)
     helper = verified_program(root, version, arch, 'helper', source)
@@ -356,6 +377,8 @@ def inventory(root, version, arch, source):
     require(all(name != RUNTIME_NOTICE_PREFIX.rstrip('/') and not name.startswith(RUNTIME_NOTICE_PREFIX)
                 for name, _ in files), 'Native runtime notice namespace collides with legacy payload')
     payload = [{'path': name, 'sourcePath': str(path.resolve()), 'sha256': digest(path), 'size': path.stat().st_size, 'mode': 0o644} for name, path in files]
+    template, = (item for item in payload if item['path'] == 'happy.service.in')
+    require_tracked_native_unit_template(ROOT, source, template)
     payload.extend(native_runtime_notices(root, source, product, helper))
     require(len({item['path'] for item in payload}) == len(payload), 'Duplicate native payload path')
     payload.sort(key=lambda item: item['path'])
