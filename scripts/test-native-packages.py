@@ -140,6 +140,23 @@ class PackageContractTests(unittest.TestCase):
             build.publish_native_bundle(staged, result)
             self.assertEqual(result.read_bytes(), b'qualified fixture')
 
+    def test_native_build_provenance_requires_exact_stamps_and_role(self):
+        source = {'sourceCommit': 'a' * 40}
+        clean = {'vcs': 'git', 'vcs.modified': 'false', 'vcs.revision': 'a' * 40}
+        product = 'happy.local/happy/cmd/happy'
+        helper = 'happy.local/happy/packaging/native/linux-systemd/cmd/happy-native'
+        build.verify_go_provenance(clean, [product], source, 'product')
+        build.verify_go_provenance(clean, [helper], source, 'helper')
+        for missing in clean:
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, 'provenance'):
+                build.verify_go_provenance({k:v for k,v in clean.items() if k!=missing}, [product], source, 'product')
+        with self.assertRaisesRegex(ValueError, 'provenance'):
+            build.verify_go_provenance({**clean, 'vcs.revision':'b'*40}, [helper], source, 'helper')
+        with self.assertRaisesRegex(ValueError, 'role'):
+            build.verify_go_provenance(clean, [product], source, 'helper')
+        with self.assertRaisesRegex(ValueError, 'role'):
+            build.verify_go_provenance(clean, [helper, helper], source, 'helper')
+
     def test_packaged_guides_match_current_operator_contract(self):
         self.assertEqual(build.OPERATOR_GUIDES, OPERATOR_GUIDES)
 
@@ -181,6 +198,24 @@ class NativeFixtureTests(unittest.TestCase):
         cls.source = {'sourceCommit': subprocess.check_output(['git','rev-parse','HEAD'],cwd=REPO,text=True).strip(),
                       'sourceTree': subprocess.check_output(['git','rev-parse','HEAD^{tree}'],cwd=REPO,text=True).strip(),
                       'sourceDateEpoch': 1234567890}
+        # Their synthetic binaries intentionally use -buildvcs=false. Keep
+        # that exception in this test process, for its owned toy paths only.
+        # The production package/readback API never accepts this fixture role.
+        def fixture_metadata(program, system, arch, source, kind):
+            if system != 'linux' or arch not in ('amd64', 'arm64') or kind not in ('product', 'helper'):
+                raise ValueError('unexpected native fixture target')
+            suffix = (f'bin/packages/happy-{VERSION}-linux-{arch}/happy' if kind == 'product'
+                      else f'bin/native-helper/happy-native-{VERSION}-linux-{arch}')
+            if program != cls.root / suffix or source != cls.source:
+                raise ValueError('unexpected native fixture path or source')
+            compiler, settings, paths = build.read_go_metadata(program, system, arch)
+            if paths != ['command-line-arguments'] or any(k.startswith('vcs') for k in settings):
+                raise ValueError('expected unstamped toy fixture, not a production role')
+            return compiler, settings
+
+        override = patch.object(build, 'build_metadata', side_effect=fixture_metadata)
+        override.start()
+        cls.addClassCleanup(override.stop)
         for arch in ['amd64','arm64']:
             legacy_name = 'happy-' + VERSION + '-linux-' + arch
             directory = cls.packages / legacy_name
@@ -199,7 +234,7 @@ class NativeFixtureTests(unittest.TestCase):
                     binary.unlink()  # Our own placeholder, not a product artifact.
                 command = ['sh','scripts/go.sh','build','-trimpath','-buildvcs=false','-o',str(binary),'./packaging/native/linux-systemd/internal/native/testdata/main.go']
                 subprocess.run(command,cwd=REPO,env={**os.environ,**build.target_environment('linux',arch)},check=True)
-                compiler,settings=build.build_metadata(binary,'linux',arch,cls.source)
+                compiler,settings=build.build_metadata(binary,'linux',arch,cls.source,kind)
                 record={'format':'happy-native-build-verification-v1','kind':kind,'scope':'compile-and-metadata-only',**cls.source,
                         'command':command,'environment':build.target_environment('linux',arch),'exit':0,'path':str(binary.resolve()),
                         'sha256':build.digest(binary),'size':binary.stat().st_size,'goVersion':compiler,'buildSettings':settings}

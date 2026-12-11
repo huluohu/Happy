@@ -83,7 +83,7 @@ def target_environment(system, arch):
     return {'GOOS': system, 'GOARCH': arch, 'CGO_ENABLED': '0', 'GOAMD64': 'v1', 'GOARM64': 'v8.0'}
 
 
-def build_metadata(program, system, arch, source):
+def read_go_metadata(program, system, arch):
     output = subprocess.check_output(['sh', 'scripts/go.sh', 'version', '-m', str(program)], cwd=ROOT, text=True)
     lines = output.splitlines()
     require(bool(lines) and ': ' in lines[0], 'Missing Go build information')
@@ -97,13 +97,32 @@ def build_metadata(program, system, arch, source):
             settings[key] = value
     expected = {'GOOS': system, 'GOARCH': arch, 'CGO_ENABLED': '0', 'GOAMD64' if arch == 'amd64' else 'GOARM64': 'v1' if arch == 'amd64' else 'v8.0'}
     require(all(settings.get(k) == v for k, v in expected.items()), 'Actual binary target/ISA/CGO differs')
-    require(settings.get('vcs.modified', 'false') == 'false', 'Modified-source binary')
-    require(settings.get('vcs.revision', source['sourceCommit']) == source['sourceCommit'], 'Actual binary source differs')
     if system == 'linux':
         with program.open('rb') as f:
             header = f.read(64)
         require(len(header) == 64 and header[:6] == b'\x7fELF\x02\x01', 'Expected Linux ELF64 little-endian')
         require(struct.unpack_from('<H', header, 18)[0] == (62 if arch == 'amd64' else 183), 'Actual ELF machine differs')
+    paths = [line.split('\t', 2)[2] for line in lines[1:] if line.startswith('\tpath\t')]
+    return compiler, settings, paths
+
+
+# Roles are fixed Go main package identities. A renamed same-source product
+# cannot serve as the controller, and missing stamps are not trusted evidence.
+PROGRAM_PATHS = {
+    'product': 'happy.local/happy/cmd/happy',
+    'helper': 'happy.local/happy/packaging/native/linux-systemd/cmd/happy-native',
+}
+
+
+def verify_go_provenance(settings, paths, source, kind):
+    require(kind in PROGRAM_PATHS and paths == [PROGRAM_PATHS[kind]], 'Actual binary role differs')
+    require(settings.get('vcs') == 'git' and settings.get('vcs.modified') == 'false' and
+            settings.get('vcs.revision') == source['sourceCommit'], 'Missing or mismatched clean Git provenance')
+
+
+def build_metadata(program, system, arch, source, kind):
+    compiler, settings, paths = read_go_metadata(program, system, arch)
+    verify_go_provenance(settings, paths, source, kind)
     return compiler, settings
 
 
@@ -120,10 +139,10 @@ def build_program(program, system, arch, kind, version):
     before = source_identity()
     require((system, arch) in TARGETS and kind in ['product', 'helper'], 'Unsupported build target')
     package = './cmd/happy' if kind == 'product' else './' + ADAPTER + '/cmd/happy-native'
-    command = ['sh', 'scripts/go.sh', 'build', '-trimpath', '-ldflags', '-s -w', '-o', str(program), package]
+    command = ['sh', 'scripts/go.sh', 'build', '-trimpath', '-buildvcs=true', '-ldflags', '-s -w', '-o', str(program), package]
     environment = target_environment(system, arch)
     subprocess.run(command, cwd=ROOT, env={**os.environ, **environment}, check=True)
-    compiler, settings = build_metadata(program, system, arch, before)
+    compiler, settings = build_metadata(program, system, arch, before, kind)
     require(source_identity() == before, 'Source changed during build')
     if system == 'linux':
         record = {'format': 'happy-native-build-verification-v1', 'kind': kind,
@@ -148,7 +167,7 @@ def verified_program(root, version, arch, kind, source):
     expected = root / ('bin/packages/happy-' + version + '-linux-' + arch + '/happy' if kind == 'product' else 'bin/native-helper/happy-native-' + version + '-linux-' + arch)
     require(program == expected.resolve(), 'Build evidence points at another artifact')
     require(record['sha256'] == digest(program) and type(record['size']) is int and record['size'] == program.stat().st_size, 'Build evidence binary hash/size differs')
-    compiler, settings = build_metadata(program, 'linux', arch, source)
+    compiler, settings = build_metadata(program, 'linux', arch, source, kind)
     require(record['goVersion'] == compiler and record['buildSettings'] == settings, 'Build evidence metadata differs')
     require(record['environment'] == target_environment('linux', arch), 'Build evidence environment differs')
     require(isinstance(record['command'], list) and all(isinstance(v, str) for v in record['command']) and record['command'], 'Build command record required')
