@@ -99,6 +99,31 @@ class Artifacts(unittest.TestCase):
                         stage.build(binary, digest, "linux-amd64", output, upgrade_from=prior)
                     self.assertFalse(output.exists())
 
+    def test_native_staging_refuses_unmappable_load_segments(self):
+        for target, machine in (("linux-amd64", 62), ("linux-arm64", 183)):
+            for fault in ("page-congruence", "declared-alignment", "invalid-alignment", "memory-overflow"):
+                with self.subTest(target=target, fault=fault), tempfile.TemporaryDirectory() as work:
+                    root = Path(work)
+                    binary, output = root / "binary", root / "out"
+                    body = bytearray(executable(machine) + bytes(64))
+                    program = list(stage.PROGRAM.unpack_from(body, stage.ELF.size))
+                    if fault == "page-congruence":
+                        program[2], program[7] = 1, 1
+                    elif fault == "declared-alignment":
+                        program[7] = 1 << 23
+                    elif fault == "invalid-alignment":
+                        program[7] = 3
+                    else:
+                        program[3], program[6] = (1 << 64) - 4096, 8192
+                        header = list(stage.ELF.unpack_from(body))
+                        header[4] = program[3] + stage.ELF.size + stage.PROGRAM.size
+                        stage.ELF.pack_into(body, 0, *header)
+                    stage.PROGRAM.pack_into(body, stage.ELF.size, *program)
+                    binary.write_bytes(body)
+                    with self.assertRaisesRegex(ValueError, "invalid ELF segment"):
+                        stage.build(binary, hashlib.sha256(body).hexdigest(), target, output)
+                    self.assertFalse(output.exists())
+
     def test_tampering_wrong_arch_and_dynamic_input_fail_closed(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

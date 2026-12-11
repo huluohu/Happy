@@ -92,12 +92,19 @@ def check_elf(content, target):
         raise ValueError("ELF is not the requested static executable")
     executable_entry = False
     for i in range(phcount):
-        kind, flags, offset, address, _, filesz, memsz, _ = PROGRAM.unpack_from(content, start + i * phsize)
+        kind, flags, offset, address, _, filesz, memsz, alignment = PROGRAM.unpack_from(content, start + i * phsize)
         if kind in (2, 3):
             raise ValueError("dynamic executable is not supported")
         if kind != 1:
             continue
-        if filesz > memsz or offset + filesz > len(content):
+        # Load offsets and virtual addresses must agree at the minimum
+        # x86-64/arm64 Linux page granularity and at the declared ELF alignment.
+        # A valid hash cannot fix an unmappable or overflowing segment.
+        if (filesz > memsz or offset + filesz > len(content)
+                or address + memsz > (1 << 64) - 1
+                or (address - offset) % 4096
+                or (alignment > 1 and (alignment & (alignment - 1)
+                                       or (address - offset) % alignment))):
             raise ValueError("invalid ELF segment")
         executable_entry |= bool(flags & 1 and address <= entry < address + filesz)
     if not executable_entry:
