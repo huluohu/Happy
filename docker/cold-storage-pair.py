@@ -233,15 +233,24 @@ def backup(container, parent, *, execute=None, capture=None, mounted_catalog=Non
         other = execute(["container", "ls", "-aq", "--no-trunc"]).decode().splitlines()
         need(len(other) <= 256 and len(set(other)) == len(other) and container in other
              and all(IDS.fullmatch(x) for x in other))
+        app_path = os.path.realpath(app["Source"])
+        need(os.path.commonpath((app_path, host_path)) not in (app_path, host_path))
         others = [x for x in other if x != container]
         if others:
-            for x in read_json(execute(["container", "inspect", *others])):
-                for m in x["Mounts"]:
-                    source = m.get("Source")
-                    need(not (m.get("Type") == "volume" and m.get("Name") == app["Name"]))
+            peers = read_json(execute(["container", "inspect", *others]))
+            need(isinstance(peers, list) and len(peers) == len(others)
+                 and all(isinstance(peer, dict) and isinstance(peer.get("Id"), str) for peer in peers)
+                 and {peer["Id"] for peer in peers} == set(others))
+            for peer in peers:
+                mounts = peer.get("Mounts")
+                need(isinstance(mounts, list) and all(isinstance(m, dict) for m in mounts))
+                for mount in mounts:
+                    source = mount.get("Source")
+                    need(not (mount.get("Type") == "volume" and mount.get("Name") == app["Name"]))
                     if source and os.path.isabs(source):
                         source = os.path.realpath(source)
-                        need(os.path.commonpath((host_path, source)) not in (host_path, source))
+                        for owned_path in (app_path, host_path):
+                            need(os.path.commonpath((owned_path, source)) not in (owned_path, source))
         stamp = (record["Image"], cfg["Labels"], state["StartedAt"], state["FinishedAt"], app, media,
                  media_fs.st_dev, media_fs.st_ino)
         return stamp

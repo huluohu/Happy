@@ -131,6 +131,65 @@ class PairedColdRestore(unittest.TestCase):
                 pair_tool.MEDIA_LIMIT=old
 
 
+class PairedBackupInventory(unittest.TestCase):
+    def test_requires_complete_separate_mount_inventory_before_copy(self):
+        source_id, other_id = "3" * 64, "4" * 64
+
+        class ReachedCopy(Exception):
+            pass
+
+        for case in ("app_alias", "media_alias", "missing_peer", "wrong_peer", "unrelated"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
+                root = Path(root)
+                app, media, dest = (root / key for key in ("app", "media", "destination"))
+                for path in (app, media, dest):
+                    path.mkdir(mode=0o700)
+                record = {
+                    "Id": source_id, "Image": "sha256:" + "5" * 64,
+                    "State": {"Status": "exited", "Running": False, "Pid": 0, "ExitCode": 0,
+                              "StartedAt": "start", "FinishedAt": "finished"},
+                    "Config": {"User": pair_tool.UID, "Labels": {
+                        "com.docker.compose.service": "happy", "com.docker.compose.project": "fixture"}},
+                    "HostConfig": {"Privileged": False},
+                    "Mounts": [
+                        {"Destination": pair_tool.STATE, "Type": "volume", "Driver": "local",
+                         "Name": "fixture_happy_data", "Source": str(app), "RW": True},
+                        {"Destination": pair_tool.MEDIA, "Type": "bind", "Propagation": "rprivate",
+                         "Source": str(media), "RW": True},
+                    ],
+                }
+                peer_source = {"app_alias": app / "data", "media_alias": media,
+                               "unrelated": root / "unrelated"}.get(case, root / "unused")
+                peer = {"Id": other_id if case != "wrong_peer" else "6" * 64,
+                        "Mounts": [{"Type": "bind", "Source": str(peer_source)}]}
+
+                def execute(args):
+                    if args == ["container", "ls", "-aq", "--no-trunc"]:
+                        return (source_id + "\n" + other_id + "\n").encode()
+                    if args == ["container", "inspect", source_id]:
+                        return json.dumps([record]).encode()
+                    self.assertEqual(args, ["container", "inspect", other_id])
+                    return json.dumps([] if case == "missing_peer" else [peer]).encode()
+
+                def capture(*args):
+                    raise ReachedCopy
+
+                real_stat = os.stat
+
+                def stat_with_fixture_uid(path, *args, **kwargs):
+                    st = real_stat(path, *args, **kwargs)
+                    if path != str(media) or kwargs.get("follow_symlinks") is not False:
+                        return st
+                    return SimpleNamespace(st_mode=st.st_mode, st_uid=int(pair_tool.UID.split(":")[0]),
+                                           st_dev=st.st_dev, st_ino=st.st_ino)
+
+                expected = ReachedCopy if case == "unrelated" else ValueError
+                with patch.object(pair_tool.os, "stat", side_effect=stat_with_fixture_uid):
+                    with self.assertRaises(expected):
+                        pair_tool.backup(source_id, str(dest), execute=execute, capture=capture)
+                self.assertEqual(list(dest.iterdir()), [])
+
+
 class UpgradeManagementPorts(unittest.TestCase):
     def test_declared_unpublished_image_port_is_not_a_binding(self):
         t = upgrade_tool
