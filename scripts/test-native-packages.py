@@ -433,7 +433,13 @@ class NativeRuntimeNotices(unittest.TestCase):
 
     def test_verifier_checks_notice_and_help_bytes_after_strict_rebuild_and_equality(self):
         help_member = 'docs/platform-installation-matrix.md'
+        unit_member = 'happy.service.in'
         scenarios = (
+            (unit_member, 'member', 'Native unit template member missing'),
+            (unit_member, 'member-and-manifest', 'Native unit template member missing'),
+            (unit_member, 'changed-member', 'Native unit template bytes or metadata differ'),
+            (unit_member, 'duplicate-manifest-row', 'Native unit template manifest row duplicated'),
+            (unit_member, 'stale-sidecar', 'Native inventory source/binary/payload/evidence differs'),
             (PREFIX + PKCS12, 'member', 'Native runtime notice member set differs'),
             (PREFIX + PKCS12, 'member-and-manifest', 'Native runtime notice member set differs'),
             (PREFIX + PKCS12, 'changed-member', 'Native runtime notice bytes or metadata differ'),
@@ -457,6 +463,8 @@ class NativeRuntimeNotices(unittest.TestCase):
                            'sha256': inv['product']['sha256']}
                 manifest_files = [{k: entry[k] for k in ('path', 'mode', 'size', 'sha256')}
                                   for entry in inv['payloadFiles'] if not (variant == 'member-and-manifest' and entry['path'] == omitted)]
+                if variant == 'duplicate-manifest-row':
+                    manifest_files += [next(row.copy() for row in manifest_files if row['path'] == omitted)]
                 manifest = {**NOTICE_SOURCE, 'releaseId': 'candidate-' + NOTICE_SOURCE['sourceCommit'],
                             'releaseSequence': 1, 'upgradeFrom': [], 'files': [product, *manifest_files]}
                 archive = package.parent / ('happy-native-' + NOTICE_VERSION + '-linux-' + ARCH + '.tar.gz')

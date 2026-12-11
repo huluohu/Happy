@@ -103,6 +103,21 @@ def verify_legacy(path):
         return hashes
 
 
+def verify_native_unit_readback(archive, members, records, expected_inventory):
+    # The inventory already pins the template to the exact Git source. Also
+    # inspect the real member and manifest row in the strictly rebuilt copy.
+    name = 'happy.service.in'
+    rows = [row for row in expected_inventory['payloadFiles'] if row['path'] == name]
+    found = [member for member in members if member.name == name]
+    require(len(rows) == len(found) == 1 and name in records, 'Native unit template member missing')
+    row, member = rows[0], found[0]
+    expected = {key: row[key] for key in ('path', 'sha256', 'size', 'mode')}
+    require(member.isfile() and not member.issparse() and 0 < expected['size'] <= 16 << 10 and
+            records[name] == expected and member.mode == expected['mode'] and member.size == expected['size'] and
+            hashlib.sha256(archive.extractfile(member).read(member.size + 1)).hexdigest() == expected['sha256'],
+            'Native unit template bytes or metadata differ')
+
+
 def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum=None):
     packages = root / 'bin/packages'
     path = packages / ('happy-native-' + version + '-linux-' + arch + '.tar.gz')
@@ -142,6 +157,9 @@ def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum
             require(manifest['releaseId'] == 'candidate-' + source['sourceCommit'] and manifest['releaseSequence'] == 1, 'Native local candidate identity differs')
             require(manifest['upgradeFrom'] == [], 'Unproven release upgrade relation')
             records = {entry['path']: entry for entry in manifest['files']}
+            require(sum(entry['path'] == 'happy.service.in' for entry in manifest['files']) <= 1,
+                    'Native unit template manifest row duplicated')
+            verify_native_unit_readback(archive, members, records, expected_inventory)
             notices = {name: {k: entry[k] for k in ('path', 'sha256', 'size', 'mode')} for name, entry in runtime.items()}
             found = {m.name: m for m in members if m.name.startswith(build.RUNTIME_NOTICE_PREFIX)}
             indexed = {name: record for name, record in records.items() if name.startswith(build.RUNTIME_NOTICE_PREFIX)}
