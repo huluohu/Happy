@@ -22,6 +22,19 @@ def h(data):
     return hashlib.sha256(data).hexdigest()
 
 
+class DockerfileLayout(unittest.TestCase):
+    def test_happy_is_the_final_docker_filesystem_instruction(self):
+        dockerfile = (TOOL.parent.parent / "Dockerfile").read_text(encoding="utf-8")
+        instructions = [line.strip() for line in dockerfile.splitlines()
+                        if line.split(None, 1)
+                        and line.split(None, 1)[0] in {"FROM", "COPY", "ADD", "RUN"}]
+        final_stage = instructions[max(i for i, line in enumerate(instructions)
+                                       if line.startswith("FROM ")):]
+        payload = "COPY --from=core /out/happy /usr/local/bin/happy"
+        self.assertEqual(final_stage.count(payload), 1)
+        self.assertEqual(final_stage[-1], payload)
+
+
 class Cohort(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

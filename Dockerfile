@@ -30,7 +30,6 @@ RUN mkdir -p /out/runtime/happy /out/runtime/happy-storage \
 FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 COPY --from=core /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=core /usr/share/doc/ca-certificates/copyright /usr/share/doc/happy/licenses/ca-certificates-copyright.txt
-COPY --from=core /out/happy /usr/local/bin/happy
 COPY --from=core /out/frp/ /
 COPY --from=core /usr/local/go/LICENSE /usr/share/doc/happy/licenses/Go-BSD.txt
 COPY --from=core --chown=10001:10001 /out/runtime/ /var/lib/
@@ -40,6 +39,8 @@ COPY docs/reference/licenses/ /usr/share/doc/happy/licenses/go/
 COPY docs/terminal/xterm-LICENSE.txt /usr/share/doc/happy/licenses/xterm-MIT.txt
 COPY web/public/licenses/ip2region-MIT.md /usr/share/doc/happy/licenses/ip2region-MIT.md
 COPY --from=frontend /build/web/node_modules/vue/LICENSE /usr/share/doc/happy/licenses/Vue-MIT.txt
+# The platform cohort verifier checks Happy in the final filesystem layer.
+COPY --from=core /out/happy /usr/local/bin/happy
 USER 10001:10001
 WORKDIR /var/lib/happy
 EXPOSE 16666/tcp
