@@ -267,6 +267,7 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
                 call(["docker", "container", "start", container], timeout=60)
         MOUNT.await_healthy(lambda timeout: check(container, nonce, ("running",), path, timeout)[1])
         checkpoint(fixed, container, frozen, override)
+        require(check(container, nonce, ("running",), path) == ("running", "healthy"))
         print(f"install_container_ready container={container} account_enrollment_and_login_not_checked", flush=True)
         return
 
@@ -309,6 +310,7 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
         call(["docker", "container", "start", container], timeout=60)
         MOUNT.await_healthy(lambda timeout: check(container, nonce, ("running",), path, timeout)[1])
         checkpoint(fixed, container, frozen, saved_override)
+        require(check(container, nonce, ("running",), path) == ("running", "healthy"))
         print(f"install_container_ready container={container} account_enrollment_and_login_not_checked", flush=True)
 
 

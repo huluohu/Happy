@@ -60,6 +60,9 @@ class InstallLocal(unittest.TestCase):
             if role == ("docker", "container", "ls"):
                 self.assertIn("--all", argv)
                 events.append("list-containers")
+                if (fault == "lost-health-at-checkpoint" or resume_fault == "lost-health-at-checkpoint"
+                        ) and "inspect-running" in events and "start-exact" in events:
+                    info["lost-health"] = True
                 return CONTAINER + ("\n" + "c" * 64 if (fault == "unexpected-consumer" or
                     resume_fault == "other-consumer" and "start-exact" in events) else "")
             if role == ("docker", "container", "inspect") and argv[4] == '[{{json .Id}},{{json .Mounts}}]':
@@ -92,7 +95,7 @@ class InstallLocal(unittest.TestCase):
                 return json.dumps({"id": CONTAINER, "image": IMAGE, "project": PROJECT, "service": "happy",
                     "user": "10001:10001", "status": info["status"], "bindings": binding,
                     "started_at": info["epoch"],
-                    "actual": binding, "health": "healthy" if fault != "unhealthy" else "unhealthy",
+                    "actual": binding, "health": "unhealthy" if fault == "unhealthy" or info.get("lost-health") else "healthy",
                     "mounts": [{"Type":"volume", "Name":VOLUME, "Destination":"/var/lib/happy", "RW":True,
                         "Driver":"local", "Source":"/wrong" if fault == "wrong-mount" else info["mount"]}]})
             if argv[:2] == ["docker", "compose"]:
@@ -193,7 +196,8 @@ class InstallLocal(unittest.TestCase):
                     else:
                         MODULE.install(root, PROJECT, PORT, IMAGE, check_owner_status=True, execute=driver)
                     return events[before:], output.getvalue()
-                if resume_fault in ("wrong-nonce", "changed-override", "other-consumer", "damaged-receipt", "exited"):
+                if resume_fault in ("wrong-nonce", "changed-override", "other-consumer", "damaged-receipt",
+                                    "exited", "lost-health-at-checkpoint"):
                     with self.assertRaises(ValueError):
                         MODULE.install(root, PROJECT, PORT, IMAGE, apply=True, resume_start=True, execute=driver)
                 else:
@@ -328,6 +332,14 @@ class InstallLocal(unittest.TestCase):
                 self.assertEqual(events.count("owner-prompt"), int(fault not in ("remote", "unenrolled")))
                 self.assertNotIn("install_owner_login_verified_and_signed_out", output)
                 self.assertFalse({"create", "new-volume", "start-exact"} & set(events))
+
+    def test_ready_is_refused_when_health_is_lost_during_final_checkpoint(self):
+        for kwargs in ({"fault": "lost-health-at-checkpoint", "apply": True},
+                       {"resume_fault": "lost-health-at-checkpoint"}):
+            with self.subTest(kwargs=kwargs):
+                events, output = self.scenario(**kwargs)
+                self.assertIn("inspect-running", events)
+                self.assertNotIn("install_container_ready", output)
 
     def test_unhealthy_start_does_not_report_ready(self):
         events, output = self.scenario(fault="unhealthy", apply=True)
