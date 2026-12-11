@@ -175,6 +175,11 @@ export async function downloadDAVRecovery(
   return new Blob([bytes], { type: "application/octet-stream" });
 }
 
+// The native restore validator applies Unicode full folding. Keep this
+// common full-fold case aligned; native admission remains authoritative.
+const recoveryCopyNameFold = (name: string) =>
+  name.toLowerCase().replaceAll("ß", "ss");
+
 export function validDAVRecoveryCopyName(name: string, original: string) {
   return (
     davFolderSegment(name) &&
@@ -182,7 +187,7 @@ export function validDAVRecoveryCopyName(name: string, original: string) {
     !name.endsWith(".") &&
     !/[\uFFFD\p{Cf}\p{Cs}]/u.test(name) &&
     name === name.normalize("NFC") &&
-    name.toLowerCase() !== original.normalize("NFC").toLowerCase()
+    recoveryCopyNameFold(name) !== recoveryCopyNameFold(original.normalize("NFC"))
   );
 }
 

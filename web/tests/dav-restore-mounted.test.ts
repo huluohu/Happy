@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { flush, harness } from "./auth-static-harness.ts";
+import { validDAVRecoveryCopyName } from "../src/files-dav-recovery-api.ts";
 
 test("restore requires distinct confirmation and blocks a repeated attempt after an uncertain write", async () => {
   const id = "a".repeat(64);
@@ -152,4 +153,50 @@ test("a new copy name clears approval and an uncertain copy identifies the revie
   } finally {
     mounted.app.unmount();
   }
+});
+
+test("WebDAV copy never offers restore for the native same-name sharp-S fold", async (t) => {
+  const id = "a".repeat(64);
+  const calls: string[] = [];
+  const host = harness(async () => { throw Error("unexpected management request"); }, undefined, {
+    imports: {
+      "./files-dav-recovery-api": {
+        validDAVBackupId: (value: unknown) => value === id,
+        validDAVRecoveryCopyName,
+        previewDAVRecovery: async () => ({
+          backupId: id, sourceId: "dav-" + "f".repeat(32), folder: ["Owned"],
+          name: "Straße.txt", sha256: "e".repeat(64), bytes: 3, canRestore: true,
+        }),
+        restoreDAVRecovery: async (_a: unknown, _s: unknown, _r: unknown, name: string) => {
+          calls.push(name);
+        },
+      },
+    },
+  });
+  const mounted = host.mount("DAVRecoveryPanel.vue", {
+    active: true, session: "b".repeat(64), owner: "c".repeat(64), locale: "en", receipt: id,
+  });
+  t.after(() => mounted.app.unmount());
+  const byId = (id: string) => {
+    const node = host.nodes().find((row) => row.props["data-testid"] === id);
+    assert.ok(node, id);
+    return node;
+  };
+  await flush();
+  await byId("dav-recovery-preview").props.onClick();
+  await flush();
+  const name = byId("dav-restore-copy-name");
+  name.props["onUpdate:modelValue"]("STRASSE.txt");
+  await flush();
+  assert.equal(name.props["aria-invalid"], true);
+  assert.equal(byId("dav-restore-ack").props.disabled, true);
+  await byId("dav-restore-confirm").props.onClick();
+  assert.deepEqual(calls, []);
+  name.props["onUpdate:modelValue"]("Straße 2.txt");
+  await flush();
+  assert.equal(name.props["aria-invalid"], false);
+  byId("dav-restore-ack").props["onUpdate:modelValue"](true);
+  await flush();
+  await byId("dav-restore-confirm").props.onClick();
+  assert.deepEqual(calls, ["Straße 2.txt"]);
 });
