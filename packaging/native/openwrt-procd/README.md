@@ -51,9 +51,15 @@ sh "$TRUSTED_SPACE_CHECK" "$APPROVED_APK_PATH" "$APPROVED_APK_SHA256"
 sh "$TRUSTED_SPACE_CHECK" --resolve-offline-bound "$APPROVED_PRIOR_APK_Q1" "$APPROVED_APK_PATH" "$APPROVED_APK_SHA256"
 ```
 
-旧包的 `APPROVED_PRIOR_APK_Q1` 必须来自已独立核对签名和完整 SHA-256 的原始旧 APK：
-取原厂 `apk adbdump` 的 `info.hashes`（40 位十六进制），将其表示的 20 字节编码成
-Base64 并加前缀 `Q1`。不要从设备当前记录反填这个值；同名同版本也可能是不同的包。
+先确定旧包原来的安装来源，再从独立留存、已核验的原始材料取得 `APPROVED_PRIOR_APK_Q1`：
+- **通过本地 APK 文件安装**：核对原始旧 APK 的签名和完整文件 SHA-256；取原厂 `apk adbdump` 输出的
+  `info.hashes`（40 位十六进制），将其表示的 20 字节编码成 Base64，再加前缀 `Q1`。
+- **通过签名软件源安装**：核对原始软件源索引签名及其与旧 APK 的绑定；取实际选中旧包的索引记录
+  （原厂 `apk adbdump` 输出的 `packages` 中匹配包名、版本、架构的记录）。将该记录 `hashes` 字段（64 位十六进制）表示的 32 字节摘要取前 20 字节编码成 Base64，再加前缀 `Q1`。
+  不使用旧 APK 自身的 `info.hashes`，也不使用整个索引或 APK 文件的 SHA-256。
+
+不要从设备当前记录反填这个值，也不要轮试不同摘要；同名同版本也可能是不同的包。
+无法独立确认原安装来源或缺少原始凭据时，保留旧服务运行，不用未绑定的检查代替。
 该选项不联网、不执行安装脚本，要求已装包身份与批准的旧包一致，只接受升级 Happy 一个包的计划。若旧环境缺少 `coreutils-timeout`，应先从匹配固件与架构的官方签名源准备该依赖，再重新核对计划。
 旧版 `--resolve-offline` 不核对独立提供的旧包身份，不应当作该检查的替代。
 如果检查拒绝，保持旧服务运行，先核对已装包和本地索引，不要使用强制参数。

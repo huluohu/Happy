@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import os
 from pathlib import Path
@@ -203,6 +204,38 @@ esac
                 self.assertIn("checksum is inconsistent", result.stderr)
                 self.assertEqual(result.stdout, "")
                 self.assertNotIn("add", self.log.read_text().splitlines())
+
+    def test_prior_identity_uses_the_original_installation_route(self):
+        # Stock apk-tools emits different identities for the same bytes,
+        # depending on whether a local file or a signed index selected them.
+        # Values from the authenticated OpenWrt 25.12.6 x86 coreutils-stat
+        # witness illustrate both encodings without installing any package.
+        embedded = bytes.fromhex("882513a9ccfaedaceb5183179ff596142ea7448d")
+        repo_digest = bytes.fromhex("5da62fd93bde08de30aeefea31a228455188d0ef28c12589be5d806f6aa7a33d")
+        body_digest = bytes.fromhex("8efa0a3c4e54ef0b91dd6176f494567b0732b550672185aaff2f1e9cf3122ba2")
+
+        def q1(identity):
+            return "Q1" + base64.b64encode(identity[:20]).decode("ascii")
+
+        direct, repo, raw = map(q1, (embedded, repo_digest, body_digest))
+        self.assertEqual(repo, "Q1XaYv2TveCN4wru/qMaIoRVGI0O8=")
+        self.assertEqual(len({direct, repo, raw}), 3)
+        for where, installed in (("direct", direct), ("repo", repo)):
+            self.world.write_text("happy><" + installed + "\n" if where == "direct" else "happy\n")
+            self.installed_db.write_text(f"C:{installed}\nP:happy\nV:1.0.0-r0\nA:x86_64\n\n")
+            for approved in (direct, repo, raw):
+                with self.subTest(where=where, permitted=approved == installed):
+                    self.log.write_text("")
+                    result = self.invoke(prior_checksum=approved, QA_SPACE="100000")
+                    if approved == installed:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn("bound to the independently approved prior package", result.stdout)
+                        self.assertEqual(self.log.read_text().splitlines().count("add"), 1)
+                    else:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn("checksum is inconsistent", result.stderr)
+                        self.assertNotIn("add", self.log.read_text().splitlines())
 
     def test_bound_offline_resolution_refuses_malformed_prior_before_apk(self):
         for prior in ("", "Q1invalid=", "Q167dpK29gm1eWn1TR2/37lRJZRqd=", "Q167dpK29gm1eWn1TR2/37lRJZRqc=\n"):
