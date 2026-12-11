@@ -571,26 +571,44 @@ func verifyProgram(fs *linuxFS, r Release, name string) (*os.File, ObjectIdentit
 }
 
 func (h *linuxHost) InspectAsService(ctx context.Context, r Release, owner Owner) (Inspection, error) {
+	raw, err := h.inspectProductAsService(ctx, r, owner, inspectionArguments(), 16<<10)
+	if err != nil {
+		return Inspection{}, err
+	}
+	return ParseInspection(raw)
+}
+
+func (h *linuxHost) InspectUpgradeUserMediaAsService(ctx context.Context, r Release, owner Owner) (string, error) {
+	registration, err := upgradeFolderCheckNeeded(h.filesystem(), owner)
+	if err != nil || registration == "" {
+		return "", err
+	}
+	// An older target that does not recognize this command cannot grant a
+	// managed upgrade of an externally enrolled folder store.
+	raw, err := h.inspectProductAsService(ctx, r, owner, []string{upgradeUserMediaCommand, "--data", ProductionPaths().Data, "--registration-sha256", registration}, 256)
+	if err != nil {
+		return "", errUpgradeUserMediaUnavailable
+	}
+	return parseUpgradeUserMediaObservation(raw)
+}
+
+func (h *linuxHost) inspectProductAsService(ctx context.Context, r Release, owner Owner, args []string, limit int) ([]byte, error) {
 	credentials, e := inspectionCredentials(owner)
 	if e != nil {
-		return Inspection{}, e
+		return nil, e
 	}
 	if owner != h.owner {
-		return Inspection{}, errors.New("inspector_owner_mismatch")
+		return nil, errors.New("inspector_owner_mismatch")
 	}
 	if _, e = localAccount(h.filesystem(), owner); e != nil {
-		return Inspection{}, e
+		return nil, e
 	}
 	f, _, e := verifyProgram(h.filesystem(), r, "happy")
 	if e != nil {
-		return Inspection{}, e
+		return nil, e
 	}
 	defer f.Close()
-	raw, e := runDescriptor(ctx, f, path.Join(r.Directory, "happy"), inspectionArguments(), &syscall.Credential{Uid: credentials.UID, Gid: credentials.GID, Groups: credentials.Groups}, 16<<10, 15*time.Second)
-	if e != nil {
-		return Inspection{}, e
-	}
-	return ParseInspection(raw)
+	return runDescriptor(ctx, f, path.Join(r.Directory, "happy"), args, &syscall.Credential{Uid: credentials.UID, Gid: credentials.GID, Groups: credentials.Groups}, limit, 15*time.Second)
 }
 func productProcessAbsent() (bool, error) {
 	entries, e := os.ReadDir("/proc")

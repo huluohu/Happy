@@ -125,6 +125,17 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 			return out, e
 		}
 	}
+	mediaRefused := func(err error) {
+		out.Code = errUpgradeUserMediaUnavailable.Error()
+		if errors.Is(err, errUpgradeUserMediaUnverified) {
+			out.Code = errUpgradeUserMediaUnverified.Error()
+		}
+	}
+	mediaReceipt, e := h.InspectUpgradeUserMediaAsService(ctx, next, tx.Owner)
+	if e != nil {
+		mediaRefused(e)
+		return out, e
+	}
 	backup, e := c.Backup(tx.ID, inv)
 	if e != nil {
 		return out, e
@@ -132,6 +143,14 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 	tx.BackupReceipt = path.Join("backups", backup.ID, "verified.json")
 	tx.Phase = "backup_verified"
 	if e = writeRecord(c, "transaction.json", tx); e != nil {
+		return out, e
+	}
+	finalMediaReceipt, e := h.InspectUpgradeUserMediaAsService(ctx, next, tx.Owner)
+	if e == nil && finalMediaReceipt != mediaReceipt {
+		e = errUpgradeUserMediaUnverified
+	}
+	if e != nil {
+		mediaRefused(e)
 		return out, e
 	}
 	tx.SelectedRelease = tx.NewRelease

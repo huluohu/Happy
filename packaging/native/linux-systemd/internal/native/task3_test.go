@@ -713,3 +713,7 @@ func TestStopDoesNotAdvertiseUnpublishedIntent(t *testing.T) {
 		})
 	}
 }
+
+func (*taskHost) InspectUpgradeUserMediaAsService(context.Context, Release, Owner) (string, error) {
+	return "", nil
+}

@@ -19,3 +19,7 @@ func (s *privateFileStorage) CheckMountedMediaRoom(int64) error {
 func (s *privateFileStorage) mountedMediaReviewScope() (MountedFolderMediaReviewScope, error) {
 	return MountedFolderMediaReviewScope{}, fileError("files_storage_unavailable")
 }
+
+func (s *privateFileStorage) upgradeMediaReviewScope(string, string) (MountedFolderMediaReviewScope, error) {
+	return MountedFolderMediaReviewScope{}, fileError("files_storage_unavailable")
+}

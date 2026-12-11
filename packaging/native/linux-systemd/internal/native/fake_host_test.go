@@ -324,3 +324,7 @@ func (f *fakeFS) Write(file *os.File, p []byte) (int, error) {
 	}
 	return file.Write(p)
 }
+
+func (*FakeHost) InspectUpgradeUserMediaAsService(context.Context, Release, Owner) (string, error) {
+	return "", nil
+}

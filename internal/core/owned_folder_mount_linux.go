@@ -305,3 +305,40 @@ func (s *privateFileStorage) mountedMediaReviewScope() (MountedFolderMediaReview
 	}
 	return MountedFolderMediaReviewScope{MountID: stat.Mnt_id, Inode: stat.Ino, DeviceMajor: stat.Dev_major, DeviceMinor: stat.Dev_minor}, nil
 }
+
+// Upgrade-only legacy mounts use the same unique ID as mounted-profile media.
+// Check it on both existing trusted descriptors; never fall back to SameFile
+// or classic, reusable mount IDs as cross-run evidence.
+func (s *privateFileStorage) upgradeMediaReviewScope(stateDir, mediaRoot string) (MountedFolderMediaReviewScope, error) {
+	bad := func() (MountedFolderMediaReviewScope, error) {
+		return MountedFolderMediaReviewScope{}, fileError("files_storage_unavailable")
+	}
+	expected, e := checkMountedFolderRoot(stateDir, mediaRoot)
+	if e != nil || s.checkRoot() != nil {
+		return bad()
+	}
+	root, e := openLocalPrivateInputRoot(mediaRoot)
+	if e != nil {
+		return bad()
+	}
+	defer root.Close()
+	d, e := siteOpen(root, ".")
+	if e != nil {
+		return bad()
+	}
+	defer d.Close()
+	actual, e := d.Stat()
+	if e != nil || !os.SameFile(expected, actual) || !localDescriptorACL(d) {
+		return bad()
+	}
+	const mask = unix.STATX_MNT_ID_UNIQUE | unix.STATX_INO
+	var media, store unix.Statx_t
+	if unix.Statx(int(d.Fd()), "", unix.AT_EMPTY_PATH, mask, &media) != nil ||
+		unix.Statx(int(s.dir.Fd()), "", unix.AT_EMPTY_PATH, mask, &store) != nil ||
+		media.Mask&mask != mask || store.Mask&mask != mask || media.Mnt_id == 0 ||
+		store.Mnt_id != media.Mnt_id || store.Ino == 0 ||
+		media.Dev_major != store.Dev_major || media.Dev_minor != store.Dev_minor || s.checkRoot() != nil {
+		return bad()
+	}
+	return MountedFolderMediaReviewScope{MountID: store.Mnt_id, Inode: store.Ino, DeviceMajor: store.Dev_major, DeviceMinor: store.Dev_minor}, nil
+}

@@ -44,6 +44,7 @@ type ControllerHost interface {
 	OpenOwned(context.Context, Paths, Owner, Purpose) (Custody, error)
 	Manager(context.Context, ManagerAction) (UnitSnapshot, error)
 	InspectAsService(context.Context, Release, Owner) (Inspection, error)
+	InspectUpgradeUserMediaAsService(context.Context, Release, Owner) (string, error)
 	HealthAndOwnership(context.Context, Release, Owner) (ProcessHealth, error)
 }
 

@@ -1572,3 +1572,7 @@ func TestManagerEnvironmentFilesProofDoesNotCrossObservationChanges(t *testing.T
 		}
 	}
 }
+
+func (*transitionHost) InspectUpgradeUserMediaAsService(context.Context, Release, Owner) (string, error) {
+	return "", nil
+}
