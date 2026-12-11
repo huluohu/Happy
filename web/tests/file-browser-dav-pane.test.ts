@@ -464,6 +464,8 @@ test("DAV pane saves a registered folder ZIP and never hands off a retired sessi
   let requestSignal: AbortSignal | undefined;
   let complete: (blob: Blob) => void = () => {};
   let downloads = 0;
+  let created = 0;
+  const revoked: string[] = [];
   const saved: string[] = [];
   const anchor = {
     download: "",
@@ -513,9 +515,11 @@ test("DAV pane saves a registered folder ZIP and never hands off a retired sessi
         URL: {
           createObjectURL(blob: Blob) {
             assert.equal(blob, archive);
-            return "blob:export";
+            return "blob:export-" + ++created;
           },
-          revokeObjectURL() {},
+          revokeObjectURL(url: string) {
+            revoked.push(url);
+          },
         },
         document: { createElement: () => anchor },
       },
@@ -545,6 +549,7 @@ test("DAV pane saves a registered folder ZIP and never hands off a retired sessi
     mounted.props.session = "next";
     await flush();
     assert.equal(requestSignal?.aborted, true);
+    assert.deepEqual(revoked, ["blob:export-1", "blob:export-2"]);
     complete(archive);
     await pending;
     await flush();
