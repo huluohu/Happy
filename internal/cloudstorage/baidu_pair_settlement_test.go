@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,20 +21,24 @@ import (
 func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 	const owner, app, folder, token = "owner", "approved-app", "/approved", "only-owned-fixture"
 	const lostName, original, changed = "lost.txt", "exact original", "wrong namesake"
+	const earlierName, earlier = "a-new.txt", "original independent next bytes"
 	const incomingName, incoming = "pending.txt", "independent remote file"
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(original)))
 	proof := BaiduFileDigest{Name: lostName, SHA256: digest, Size: len(original)}
 	for _, tc := range []struct {
 		name, remote, comparison         string
 		seedLost, wantStopped, wantDrift bool
-		journalEdge                      string
+		journalEdge, earlier             string
 	}{
-		{"wrong same-name bytes", changed, "conflict", true, true, false, ""},
-		{"exact remote bytes", original, "equal", true, false, false, ""},
-		{"ordinary namesake without reservation", changed, "conflict", false, false, false, ""},
-		{"exact namesake disappears from the fresh roster", original, "equal", true, false, true, ""},
-		{"cold journal contains malformed attempt", original, "", true, false, false, "malformed"},
-		{"cold journal has prior same name but local bytes changed", original, "", true, false, false, "different-local"},
+		{"wrong same-name bytes", changed, "conflict", true, true, false, "", ""},
+		{"exact remote bytes", original, "equal", true, false, false, "", ""},
+		{"ordinary namesake without reservation", changed, "conflict", false, false, false, "", ""},
+		{"exact namesake disappears from the fresh roster", original, "equal", true, false, true, "", ""},
+		{"cold journal contains malformed attempt", original, "", true, false, false, "malformed", ""},
+		{"cold journal has prior same name but local bytes changed", original, "", true, false, false, "different-local", ""},
+		{"cold absent original must fence a newly earlier local upload", "", "", true, false, false, "", "fenced"},
+		{"earlier local upload without prior uncertainty can proceed", original, "", false, false, false, "", "normal"},
+		{"protected remote-absent old name is not a pending upload", "", "", true, false, false, "", "protected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, err := filepath.EvalSymlinks(t.TempDir())
@@ -59,6 +64,8 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 			}
 
 			writes, saved, incomingBodies, namesakeBodies := 0, 0, 0, 0
+			var earlierCalls int
+			var earlierStaged, earlierCreated bool
 			visible := ""
 			var dropAfterBody, droppedFromRoster bool
 			local := map[string]string{lostName: original}
@@ -66,6 +73,49 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				q := req.URL.Query()
 				if q.Get("access_token") != token {
 					t.Fatalf("wrong synthetic grant at %q", req.URL.Path)
+				}
+				if req.Method == http.MethodPost && tc.earlier != "" {
+					remote := folder + "/" + earlierName
+					switch q.Get("method") {
+					case "precreate", "create":
+						if req.URL.Host != "baidu-owned.invalid" || req.URL.Path != "/rest/2.0/xpan/file" || req.ParseForm() != nil {
+							t.Fatal("unexpected owned transfer envelope")
+						}
+						if req.PostForm.Get("path") == remote {
+							earlierCalls++
+							if req.PostForm.Get("rtype") != "0" || req.PostForm.Get("size") != fmt.Sprint(len(earlier)) {
+								t.Fatal("earlier owned transfer did not preserve exact byte bounds or no-overwrite mode")
+							}
+							if q.Get("method") == "precreate" {
+								return deviceBatchResponse(`{"errno":0,"return_type":1,"uploadid":"owned-a-upload","block_list":[0]}`)
+							}
+							if !earlierStaged || earlierCreated || req.PostForm.Get("uploadid") != "owned-a-upload" {
+								t.Fatal("earlier owned creation lacked exact uploaded bytes")
+							}
+							earlierCreated = true
+							return deviceBatchResponse(fmt.Sprintf(`{"errno":0,"fs_id":78,"path":%q,"size":%d,"isdir":0}`, remote, len(earlier)))
+						}
+					case "upload":
+						earlierCalls++
+						if req.URL.Host != "d.pcs.baidu.com" || req.URL.Path != "/rest/2.0/pcs/superfile2" ||
+							q.Get("path") != remote || q.Get("uploadid") != "owned-a-upload" || q.Get("partseq") != "0" {
+							t.Fatal("unexpected owned earlier upload part")
+						}
+						multipart, err := req.MultipartReader()
+						if err != nil {
+							t.Fatal(err)
+						}
+						part, err := multipart.NextPart()
+						if err != nil || part.FormName() != "file" {
+							t.Fatal("owned multipart payload missing", err)
+						}
+						data, err := io.ReadAll(part)
+						if err != nil || string(data) != earlier {
+							t.Fatal("earlier owned bytes changed", err)
+						}
+						earlierStaged = true
+						return deviceBatchResponse(fmt.Sprintf(`{"errno":0,"md5":"%x"}`, md5.Sum(data)))
+					}
 				}
 				if req.Method == http.MethodPost {
 					writes++
@@ -93,6 +143,9 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 					if visible != "" && !droppedFromRoster {
 						rows += fmt.Sprintf(`,{"fs_id":77,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, folder+"/"+lostName, lostName, len(visible))
 					}
+					if earlierCreated {
+						rows += fmt.Sprintf(`,{"fs_id":78,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, folder+"/"+earlierName, earlierName, len(earlier))
+					}
 					return deviceBatchResponse(`{"errno":0,"list":[` + rows + `]}`)
 				case "/rest/2.0/xpan/multimedia":
 					if q.Get("method") != "filemetas" {
@@ -101,6 +154,11 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 					id, name, body := 76, incomingName, incoming
 					switch q.Get("fsids") {
 					case "[76]":
+					case "[78]":
+						if !earlierCreated {
+							t.Fatal("earlier fixture object does not exist")
+						}
+						id, name, body = 78, earlierName, earlier
 					case "[77]":
 						if visible == "" {
 							t.Fatal("attempted to read a nonvisible same name")
@@ -120,6 +178,11 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 						droppedFromRoster = true
 					}
 					return deviceBatchResponse(visible)
+				case "/file/" + earlierName:
+					if !earlierCreated || req.URL.Host != "d.pcs.baidu.com" {
+						t.Fatal("invalid earlier file readback")
+					}
+					return deviceBatchResponse(earlier)
 				case "/file/" + incomingName:
 					if req.URL.Host != "d.pcs.baidu.com" {
 						t.Fatal("invalid pending body request")
@@ -161,10 +224,14 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				}
 				return source
 			}
+			protected := false
 			work := func() BaiduPairWork {
 				localBody := local[lostName]
 				localDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(localBody)))
-				roster := []BaiduPairLocal{{Name: lostName, SHA256: localDigest, Bytes: len(localBody)}}
+				roster := []BaiduPairLocal{{Name: lostName, SHA256: localDigest, Bytes: len(localBody), Protected: protected}}
+				if existing, ok := local[earlierName]; ok {
+					roster = append(roster, BaiduPairLocal{Name: earlierName, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(existing))), Bytes: len(existing)})
+				}
 				if _, exists := local[incomingName]; exists {
 					roster = append(roster, BaiduPairLocal{Name: incomingName, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(incoming))), Bytes: len(incoming)})
 				}
@@ -172,6 +239,12 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 					Active: func() bool { return true }, Check: func(context.Context) error { return nil },
 					ValidateImport: func(name string) bool { return name == incomingName },
 					Read: func(_ context.Context, check BaiduPairLocal) ([]byte, error) {
+						if check.Name == earlierName {
+							if body, ok := local[earlierName]; ok && check.Bytes == len(body) && check.SHA256 == fmt.Sprintf("%x", sha256.Sum256([]byte(body))) {
+								return []byte(body), nil
+							}
+							t.Fatal("verification did not bind exact earlier local bytes")
+						}
 						if check.Name != lostName || check.SHA256 != localDigest || check.Bytes != len(localBody) {
 							t.Fatal("read did not bind original file bytes")
 						}
@@ -232,6 +305,35 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 			source := bind(c)
 			wantWrites := writes
 			visible = tc.remote
+			if tc.earlier != "" {
+				local[earlierName] = earlier
+				protected = tc.earlier == "protected"
+				out, err := source.RunPair(ctx, work())
+				earlierProof := fmt.Sprintf("%x", sha256.Sum256([]byte(earlier)))
+				durableEarlier := fence.priorExactBaidu(app, folder, earlierName, earlierProof, len(earlier))
+				if tc.earlier == "fenced" {
+					if !errors.Is(err, ErrBaiduScheduledWrite) || !out.Stopped || out.CheckUpload != proof ||
+						earlierCalls != 0 || earlierCreated || durableEarlier || out.Uploaded != 0 || out.Imported != 0 || saved != 0 || incomingBodies != 0 ||
+						writes != wantWrites {
+						t.Fatalf("BAIDU_COLD_EARLIER_TRANSFER: earlierCalls=%d created=%t journal=%t uploaded=%d imported=%d originalProof=%t",
+							earlierCalls, earlierCreated, durableEarlier, out.Uploaded, out.Imported, out.CheckUpload == proof)
+					}
+					wantSteps := []baiduPairStep{
+						{lostName, "upload", "unknown"},
+						{earlierName, "upload", "not-started"},
+						{incomingName, "import", "not-started"},
+					}
+					if !slices.Equal(out.Steps, wantSteps) || !fence.priorExactBaidu(app, folder, lostName, digest, len(original)) {
+						t.Fatalf("expected one original unknown receipt, retained proof, and distinct pending transfers: %+v", out.Steps)
+					}
+					return
+				}
+				if err != nil || out.Stopped || earlierCalls != 3 || !earlierCreated || !durableEarlier ||
+					out.Uploaded != 1 || out.Imported != 1 || saved != 1 || local[incomingName] != incoming || writes != wantWrites {
+					t.Fatalf("ordinary earlier local file did not complete exact owned create and pending import: %+v %v", out, err)
+				}
+				return
+			}
 			if tc.journalEdge != "" {
 				snapshotLocal := local[lostName]
 				out, err := source.RunPair(ctx, work()) // New explicit action after cold reopen.

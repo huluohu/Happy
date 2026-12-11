@@ -182,9 +182,9 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 		}
 	}
 	if scheduled {
-		// The planner normally keeps a same-name remote row without reading
-		// it. An exact prior reservation is different: names alone cannot
-		// settle a possibly committed upload or release other pair work.
+		// Check prior reservations before any transfer, including planned
+		// uploads absent from the remote roster. Absence does not settle a
+		// possibly committed upload or release unrelated work in this round.
 		hits := make(map[string][]Entry)
 		for _, row := range roster.Entries {
 			key := baiduCompareKey(row.Name)
@@ -193,6 +193,10 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 		localNames := make(map[string]int)
 		for _, f := range items {
 			localNames[baiduCompareKey(f.name)]++
+		}
+		planned := make(map[string]bool, len(p.upload))
+		for _, f := range p.upload {
+			planned[baiduCompareKey(f.name)] = true
 		}
 		fence := c.baiduUpload.fence
 		app := c.baiduUpload.app
@@ -206,7 +210,9 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 				out.Steps = append(out.Steps, baiduPairStep{f.name, "upload", "not-started"})
 			}
 			for _, pending := range p.upload {
-				out.Steps = append(out.Steps, baiduPairStep{pending.name, "upload", "not-started"})
+				if baiduCompareKey(pending.name) != baiduCompareKey(f.name) {
+					out.Steps = append(out.Steps, baiduPairStep{pending.name, "upload", "not-started"})
+				}
 			}
 			for _, pending := range p.imports {
 				out.Steps = append(out.Steps, baiduPairStep{pending.Name, "import", "not-started"})
@@ -219,7 +225,7 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 		for _, f := range items {
 			key := baiduCompareKey(f.name)
 			matching := hits[key]
-			if len(matching) == 0 || !validBaiduUploadName(f.name) {
+			if (len(matching) == 0 && !planned[key]) || !validBaiduUploadName(f.name) {
 				continue
 			}
 			prior := fence.lookupPriorBaidu(app, remote, f.name, f.sum, f.size)
