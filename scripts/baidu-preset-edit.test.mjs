@@ -136,7 +136,7 @@ async function scenario(kind){
         return result({code:"baidu_recovery_grant_unverified"},412);
       }
       verifiedReads++;
-      if(kind.stopDuringVerification)return new Promise(resolve=>{
+      if(kind.stopDuringVerification||kind.refreshWhileVerifying)return new Promise(resolve=>{
         releaseVerification=()=>resolve(result({result:verification}));
         heldVerification();
       });
@@ -237,6 +237,24 @@ async function scenario(kind){
       assert.equal(q("baidu-scheduled-check"),null);
       assert.equal(button("start"),null);
       assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    if(kind.refreshWhileVerifying){
+      assert.equal(await Promise.race([verificationReached.then(()=>true),checking.then(()=>false)]),true);
+      const verifier=q("baidu-scheduled-verifier");
+      const before=traces.filter(([url,method])=>method==="GET"&&url.endsWith("/pair-schedule/status")).length;
+      for(const refresh of intervals)await refresh();
+      assert.equal(traces.filter(([url,method])=>method==="GET"&&url.endsWith("/pair-schedule/status")).length,before+1);
+      assert.equal(q("baidu-scheduled-verifier"),verifier,"an identical receipt preserves the owner's open verifier");
+      assert.equal(q("baidu-verify-file-result"),null,"refresh does not settle the pending comparison");
+      releaseVerification();
+      await checking;
+      assert.equal(q("baidu-verify-file-result")?.dataset.baiduVerifyFileResult,"equal");
+      assert.ok(q("baidu-pair-verification-guidance"),"equal result still explains the manual start boundary");
+      assert.equal(postRoutes().length,1,"only the exact read-only verification was sent");
+      assert.equal(verifiedReads,1);
+      assert.equal(button("start"),null);
       assert.deepEqual(unexpected,[]);
       return;
     }
@@ -623,3 +641,5 @@ test("a 412 for a superseded receipt makes no verdict or retry and requires expl
 
 test("Baidu first Save 503 shows the visible paused pair without claiming durable success",()=>scenario("first-save-durability-unknown"));
 test("Baidu first Save with an unrelated 200 receipt does not borrow visible paused state as success",()=>scenario("first-save-unrelated-receipt"));
+
+test("Baidu cold exact receipt: an unchanged refresh keeps one in-flight original comparison",()=>scenario({verify:"equal",refreshWhileVerifying:true}));
