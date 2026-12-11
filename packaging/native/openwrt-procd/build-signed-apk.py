@@ -7,9 +7,12 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import selectors
+import signal
 import stat
 import subprocess
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[2]
@@ -104,6 +107,159 @@ def read_signing_key(path):
     return result
 
 
+MAX_ADBDUMP = 128 * 1024
+MAX_APK = 80 << 20
+PATH_SEGMENT = re.compile(r"[a-zA-Z0-9_@.+~-]{1,255}")
+
+
+def bounded_adbdump(argv, env, fd, *, timeout=25, limit=MAX_ADBDUMP):
+    """Read actual tool output without relying on an after-the-fact size check."""
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    completed = False
+    with subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,)) as child:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(child.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    block = os.read(child.stdout.fileno(), min(8192, limit + 1 - len(data)))
+                    if not block:
+                        break
+                    data.extend(block)
+                    if len(data) > limit:
+                        raise ValueError("stock APK metadata exceeds the readback bound")
+            if child.wait(timeout=max(0, deadline - time.monotonic())):
+                raise subprocess.CalledProcessError(child.returncode, argv)
+            completed = True
+        finally:
+            if not completed:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait(timeout=3)
+    return bytes(data)
+
+
+def verify_current_metadata(raw, version, target, expected_members):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate stock APK metadata key")
+            result[key] = value
+        return result
+
+    def segment(name):
+        return isinstance(name, str) and name not in (".", "..") and PATH_SEGMENT.fullmatch(name)
+
+    if not 0 < len(raw) <= MAX_ADBDUMP:
+        raise ValueError("invalid stock APK metadata size")
+    def reject_constant(_):
+        raise ValueError("non-JSON value in stock APK metadata")
+
+    try:
+        parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant)
+    except (ValueError, RecursionError) as error:
+        raise ValueError("invalid stock APK metadata") from error
+    if not isinstance(parsed, dict) or set(parsed) != {"info", "paths"}:
+        raise ValueError("unexpected stock APK envelope")
+    info = parsed["info"]
+    if not isinstance(info, dict) or (info.get("name"), info.get("version"), info.get("arch"),
+                                      info.get("origin"), info.get("license")) != (
+            "happy", version, APK_ARCH[target], "happy", "LicenseRef-Happy"):
+        raise ValueError("stock APK package identity does not match current profile")
+    deps = info.get("depends")
+    if (not isinstance(deps, list) or not all(isinstance(item, str) for item in deps)
+            or sorted(deps) != sorted(STAGE.RUNTIME_DEPENDS)):
+        raise ValueError("stock APK dependencies do not match current profile")
+    paths = parsed["paths"]
+    if not isinstance(paths, list) or not 1 <= len(paths) <= 256:
+        raise ValueError("invalid stock APK path roster")
+    dirs, files = set(), {}
+    for entry in paths:
+        if (not isinstance(entry, dict) or not set(entry) <= {"name", "acl", "files"}
+                or entry.get("acl") != {"user": "root", "group": "root", "mode": 0o755}):
+            raise ValueError("invalid stock APK directory metadata")
+        name = entry.get("name")
+        if "name" not in entry:  # A single stock root entry is unnamed.
+            name = ""
+        elif not isinstance(name, str) or not all(segment(part) for part in name.split("/")):
+            raise ValueError("non-canonical stock APK directory")
+        if name in dirs or name in files:
+            raise ValueError("duplicate or aliased stock APK path")
+        dirs.add(name)
+        entries = entry.get("files", [])
+        if not isinstance(entries, list) or len(entries) > 256:
+            raise ValueError("invalid stock APK directory members")
+        for file in entries:
+            if (not isinstance(file, dict) or set(file) != {"name", "acl", "size", "mtime", "hash"}
+                    or not segment(file["name"])):
+                raise ValueError("non-regular or aliased stock APK member")
+            path = name + "/" + file["name"] if name else file["name"]
+            if path in files or path in dirs:
+                raise ValueError("duplicate or aliased stock APK member")
+            files[path] = file
+    if "" not in dirs or any(name.rpartition("/")[0] not in dirs for name in dirs if name):
+        raise ValueError("missing parent in stock APK directory roster")
+    for name, (mode, size, digest) in expected_members.items():
+        file = files.get(name)
+        if not file or (file["acl"], file["size"], file["hash"]) != (
+                {"user": "root", "group": "root", "mode": mode}, size, digest):
+            raise ValueError("stock APK required current-profile member mismatch")
+
+
+def inode_pin(info):
+    return (info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_mode,
+            info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def bounded_fd_sha256(stream, size):
+    if not 0 < size < MAX_APK:
+        raise ValueError("invalid signed APK input size")
+    stream.seek(0)
+    remaining = size
+    digest = hashlib.sha256()
+    while remaining:
+        data = stream.read(min(remaining, 1 << 20))
+        if not data:
+            raise ValueError("APK input shortened during bounded read")
+        digest.update(data)
+        remaining -= len(data)
+    if stream.read(1):
+        raise ValueError("APK input grew during bounded read")
+    return digest.hexdigest()
+
+
+def current_profile(root, approved):
+    """Only boot/config custody files, pinned from the staged tree before signing."""
+    profile = {}
+    for name, mode, limit in (
+            ("usr/sbin/happy", 0o755, STAGE.MAX_BINARY),
+            ("etc/init.d/happy", 0o755, STAGE.MAX_INIT),
+            ("etc/config/happy", 0o644, 4096),
+            (STAGE.UCI_HELPER, 0o644, STAGE.MAX_UCI_HELPER),
+            ("lib/apk/packages/happy.conffiles", 0o644, 4096),
+            ("lib/apk/packages/happy.conffiles_static", 0o644, 4096)):
+        path = root / name
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb", buffering=0) as stream:
+            before = os.fstat(fd)
+            if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                    or stat.S_IMODE(before.st_mode) != mode or not 0 < before.st_size <= limit):
+                raise ValueError("unexpected staged current-profile member")
+            digest = bounded_fd_sha256(stream, before.st_size)
+            if (inode_pin(os.fstat(fd)) != inode_pin(before)
+                    or (name == "usr/sbin/happy" and digest != approved)):
+                raise ValueError("staged current-profile member changed")
+            profile[name] = (mode, before.st_size, digest)
+    return profile
+
+
 def build(binary, approved, version, host, key, public_key, output, target="linux-amd64"):
     if target not in APK_ARCH:
         raise ValueError("unsupported OpenWrt APK target")
@@ -115,6 +271,9 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
     fakeroot_library = host / "lib/libfakeroot.so"
     if not all(path.is_file() and os.access(path, os.X_OK) for path in (apk, fakeroot, faked)) or not fakeroot_library.is_file():
         raise ValueError("verified OpenWrt host packaging tools are incomplete")
+    if apk.resolve(strict=True) != apk or not stat.S_ISREG(apk.lstat().st_mode):
+        raise ValueError("verified ImageBuilder APK program is not canonical")
+    tool_pin = inode_pin(apk.lstat())
     parent = output.parent
     if not output.is_absolute() or output.suffix != ".apk" or parent.resolve(strict=True) != parent:
         raise ValueError("output must be a canonical absolute .apk path")
@@ -127,6 +286,7 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
         scratch = Path(work)
         root = scratch / "root"
         stage_payload(binary, approved, root, target)
+        expected_members = current_profile(root, approved)
         signed = scratch / "package.apk"
         key_file = scratch / "signing.pem"
         key_file.touch(mode=0o600, exist_ok=False)
@@ -143,18 +303,37 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
                 "--files", str(root), "--output", str(signed)]
         subprocess.run(form, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=True, timeout=120)
-        subprocess.run([str(apk), "--keys-dir", str(keys), "verify", str(signed)], env=env,
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       check=True, timeout=60)
         key_file.unlink()
-        size = signed.stat()
-        if not stat.S_ISREG(size.st_mode) or not 0 < size.st_size < 80 << 20:
-            raise ValueError("unexpected signed APK shape")
-        signed.chmod(0o600)
-        with signed.open("rb") as package:
-            digest = hashlib.file_digest(package, "sha256").hexdigest()
-            os.fsync(package.fileno())
-        os.link(signed, output)
+        fd = os.open(signed, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb", buffering=0) as package:
+            size = os.fstat(fd)
+            if (not stat.S_ISREG(size.st_mode) or size.st_uid != os.geteuid()
+                    or size.st_nlink != 1 or not 0 < size.st_size < MAX_APK):
+                raise ValueError("unexpected signed APK shape")
+            os.fchmod(fd, 0o600)
+            started = os.fstat(fd)
+            if started.st_size != size.st_size:
+                raise ValueError("signed APK size changed before verification")
+            pin = inode_pin(started)
+            digest = bounded_fd_sha256(package, size.st_size)
+            if inode_pin(os.fstat(fd)) != pin:
+                raise ValueError("signed APK changed before verification")
+            on_fd = f"/proc/self/fd/{fd}"
+            apk_offline = [str(apk), "--no-network", "--no-cache", "--no-logfile",
+                           "--repositories-file", "/dev/null", "--keys-dir", str(keys)]
+            subprocess.run([*apk_offline, "verify", on_fd], env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+                           timeout=60, pass_fds=(fd,))
+            if inode_pin(os.fstat(fd)) != pin or inode_pin(apk.lstat()) != tool_pin:
+                raise ValueError("signed APK or verified APK tool changed during verification")
+            metadata = bounded_adbdump([*apk_offline, "adbdump", "--format", "json", on_fd], env, fd)
+            verify_current_metadata(metadata, version, target, expected_members)
+            if (bounded_fd_sha256(package, size.st_size) != digest
+                    or inode_pin(os.fstat(fd)) != pin or inode_pin(signed.lstat()) != pin
+                    or inode_pin(apk.lstat()) != tool_pin):
+                raise ValueError("signed APK changed during metadata readback")
+            os.fsync(fd)
+            os.link(signed, output, follow_symlinks=False)
         fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fsync(fd)

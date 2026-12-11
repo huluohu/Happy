@@ -24,8 +24,9 @@ python3 packaging/native/openwrt-procd/build-signed-apk.py \
 ARM64 参考平台（OpenWrt `armsr/armv8`）使用 `--target linux-arm64`、ARM64 静态二进制及对应固件的 ImageBuilder。
 包被标记为 `aarch64_generic`，这不含其他固件目标、不同 APK 架构或板型兼容性的承诺。省略 `--target` 仍构建 x86-64。
 
-输出目录须归构建者、权限 0700；工具拒绝覆盖，先使用单独提供的公钥验证签名后才交付
-归档和摘要。不改动系统包、状态或用户。软件包声明 `procd`、`uci`、`coreutils-stat`、`ucode`、`ucode-mod-uci`
+输出目录须归构建者、权限 0700；工具拒绝覆盖。用同一已核验的 ImageBuilder APK 工具先验签，
+再读取同一归档的元数据，核对版本、架构、依赖、程序、procd 脚本、默认关闭配置及其保留记录、
+只读 UCI 核验器后才交付归档和摘要。不改动系统包、状态或用户。软件包声明 `procd`、`uci`、`coreutils-stat`、`ucode`、`ucode-mod-uci`
 依赖，用 OpenWrt 的配置保护清单保留 `/etc/config/happy`。使用已授权设备时，先从可信
 来源确认并单独导入运营方的公钥和 SHA-256，再使用 `apk verify`、`apk add /absolute/file.apk`。
 不要使用 `--allow-untrusted`。离线端需提前准备同固件、同架构的可信依赖；外置盘模式另外需要 `block-mount`。

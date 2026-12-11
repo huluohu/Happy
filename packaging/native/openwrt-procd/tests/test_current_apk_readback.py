@@ -1,0 +1,239 @@
+"""Mocks the signing boundary, never executes a vendor tool or uses keys."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from test_signed_apk import apk
+from test_stage import executable
+
+
+def shape(target, version, fault=None):
+    acl = lambda mode: {"user": "root", "group": "root", "mode": mode}
+    helper = apk.STAGE.split_reader()
+    config = (apk.ROOT / "files/happy.config").read_bytes()
+
+    def file(name, data, mode=0o644):
+        return {"name": name, "size": len(data), "mtime": 0,
+                "acl": acl(mode), "hash": hashlib.sha256(data).hexdigest()}
+
+    h = file("openwrt-split-uci.uc", helper)
+    cfg = file("happy", config)
+    # Same field shape and an unnamed root as actual stock 7e adbdump.
+    meta = {"info": {"name": "happy", "version": version, "arch": apk.APK_ARCH[target],
+                     "origin": "happy", "license": "LicenseRef-Happy",
+                     "description": "Happy native private network management",
+                     "depends": sorted(apk.STAGE.RUNTIME_DEPENDS), "hashes": "a" * 40},
+            "paths": [{"acl": acl(0o755)},
+                      *({"name": d, "acl": acl(0o755)} for d in ("etc", "usr", "usr/libexec")),
+                      {"name": "usr/libexec/happy", "acl": acl(0o755), "files": [h]},
+                      {"name": "etc/config", "acl": acl(0o755), "files": [cfg]}]}
+    closure = {
+        "executable": ("usr/sbin", "happy", executable(62 if target == "linux-amd64" else 183), 0o755),
+        "init": ("etc/init.d", "happy", (apk.ROOT / "files/happy.init").read_bytes(), 0o755),
+        "conffiles": ("lib/apk/packages", "happy.conffiles", b"/etc/config/happy\n", 0o644),
+        "conffiles-static": ("lib/apk/packages", "happy.conffiles_static",
+                            ("/etc/config/happy " + hashlib.sha256(config).hexdigest() + "\n").encode(), 0o644),
+    }
+    all_dirs = {e.get("name", ""): e for e in meta["paths"]}
+    for label, (directory, name, content, mode) in closure.items():
+        pieces = directory.split("/")
+        for n in range(1, len(pieces) + 1):
+            d = "/".join(pieces[:n])
+            if d not in all_dirs:
+                entry = {"name": d, "acl": acl(0o755)}
+                all_dirs[d] = entry
+                meta["paths"].append(entry)
+        if fault == "missing-" + label:
+            continue
+        member = file(name, content, mode)
+        if fault == "wrong-" + label:
+            member["hash"] = "c" * 64
+        if fault == "wrong-mode-" + label:
+            member["acl"]["mode"] = 0o600
+        if fault == "wrong-size-" + label:
+            member["size"] += 1
+        all_dirs[directory].setdefault("files", []).append(member)
+    if fault == "missing-helper":
+        meta["paths"][4]["files"].clear()
+    elif fault == "wrong-helper-mode":
+        h["acl"]["mode"] = 0o777
+    elif fault == "wrong-helper-owner":
+        h["acl"]["user"] = "happy"
+    elif fault == "wrong-helper-hash":
+        h["hash"] = "b" * 64
+    elif fault == "wrong-dependencies":
+        meta["info"]["depends"].remove("ucode-mod-uci")
+    elif fault == "extra-dependency":
+        meta["info"]["depends"].append("unrelated")
+    elif fault == "wrong-name":
+        meta["info"]["name"] = "other"
+    elif fault == "wrong-version":
+        meta["info"]["version"] = "0.1.2-r4"
+    elif fault == "wrong-arch":
+        meta["info"]["arch"] = "x86"
+    elif fault == "wrong-config":
+        cfg["hash"] = hashlib.sha256(config.replace(b"enabled '0'", b"enabled '1'")).hexdigest()
+    elif fault == "duplicate-dir":
+        meta["paths"].append(meta["paths"][4])
+    elif fault == "duplicate-file":
+        meta["paths"][4]["files"].append(h)
+    elif fault == "directory-alias":
+        meta["paths"][4]["name"] = "usr/libexec//happy"
+    elif fault == "traversal":
+        meta["paths"][4]["name"] = "usr/libexec/other/../happy"
+    elif fault == "directory-file-collision":
+        meta["paths"][3]["files"] = [file("happy", helper)]
+    elif fault == "link":
+        h["target"] = "somewhere"
+    elif fault == "script":
+        meta["scripts"] = {}
+    raw = json.dumps(meta).encode()
+    if fault == "duplicate-key":
+        raw = raw.replace(b'"version":', b'"version":"old", "version":', 1)
+    return raw
+
+
+class ExactCurrentAPKReadback(unittest.TestCase):
+    def invoke(self, fault, target):
+        version = "0.1.2-r5"
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            tool = td / "host"
+            (tool / "bin").mkdir(parents=True)
+            (tool / "lib").mkdir()
+            for name in ("apk", "fakeroot", "faked"):
+                f = tool / "bin" / name
+                f.write_bytes(b"not executed")
+                f.chmod(0o700)
+            (tool / "lib/libfakeroot.so").write_bytes(b"not executed")
+            binary = td / "fixture-elf"
+            binary.write_bytes(executable(62 if target == "linux-amd64" else 183))
+            pub = td / "synthetic-public-data"
+            pub.write_bytes(b"not a public key")
+            output = td / "candidate.apk"
+            signed_bytes = b"only a mock result"
+            seen = []
+            witness = {}
+
+            def stub(argv, **kwargs):
+                if "mkpkg" in argv:
+                    seen.append("mkpkg")
+                    witness["scratch"] = Path(argv[argv.index("--output") + 1])
+                    witness["scratch"].write_bytes(signed_bytes)
+                elif "verify" in argv:
+                    seen.append("verify")
+                    self.assertEqual(argv[0], str(tool / "bin/apk"))
+                    witness["fd"], = kwargs["pass_fds"]
+                    self.assertEqual(argv[-1], f"/proc/self/fd/{witness['fd']}")
+                    self.assertEqual(Path(argv[-1]).read_bytes(), signed_bytes)
+                    witness["offline"] = argv[1:-2]
+                    if fault == "bad-signature":
+                        raise subprocess.CalledProcessError(1, argv)
+                else:
+                    self.fail("unexpected tool request")
+                return subprocess.CompletedProcess(argv, 0)
+
+            def adbdump(argv, env, fd):
+                seen.append("adbdump")
+                self.assertEqual(fd, witness["fd"])
+                self.assertEqual(argv[-1], f"/proc/self/fd/{fd}")
+                self.assertEqual(argv[0], str(tool / "bin/apk"))
+                self.assertEqual(argv[1:-4], witness["offline"])
+                self.assertIn("--no-network", argv)
+                self.assertIn("--no-cache", argv)
+                self.assertIn("--no-logfile", argv)
+                self.assertNotIn("--allow-untrusted", argv)
+                self.assertEqual(Path(argv[-1]).read_bytes(), signed_bytes)
+                if fault == "changed-inode":
+                    witness["scratch"].unlink()
+                    witness["scratch"].write_bytes(signed_bytes)
+                if fault == "changed-bytes":
+                    witness["scratch"].write_bytes(b"tampered mock body")
+                if fault == "grew":
+                    with witness["scratch"].open("ab") as stream:
+                        stream.write(b"extra")
+                if fault == "shortened":
+                    witness["scratch"].write_bytes(b"short")
+                if fault == "oversize":
+                    return bytes(apk.MAX_ADBDUMP + 1)
+                if fault == "timeout":
+                    raise subprocess.TimeoutExpired(argv, 25)
+                return shape(target, version, fault)
+
+            with mock.patch.object(apk.subprocess, "run", side_effect=stub), \
+                 mock.patch.object(apk, "bounded_adbdump", side_effect=adbdump), \
+                 mock.patch.object(apk, "read_signing_key", return_value=b"mock token, not a key"):
+                args = (binary, hashlib.sha256(binary.read_bytes()).hexdigest(), version,
+                        tool, td / "unused-private-input", pub, output, target)
+                if fault:
+                    with self.assertRaises((ValueError, subprocess.SubprocessError)):
+                        apk.build(*args)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(apk.build(*args), hashlib.sha256(signed_bytes).hexdigest())
+                    self.assertEqual(output.read_bytes(), signed_bytes)
+            self.assertEqual(seen, ["mkpkg", "verify"] if fault == "bad-signature"
+                             else ["mkpkg", "verify", "adbdump"])
+
+    def test_current_signed_profile_both_arches(self):
+        for target in ("linux-amd64", "linux-arm64"):
+            with self.subTest(target=target):
+                self.invoke(None, target)
+
+    def test_no_publication_for_failed_or_mismatched_current_profile(self):
+        for fault in ("bad-signature", "missing-helper", "wrong-helper-mode", "wrong-helper-owner",
+                      "wrong-helper-hash", "wrong-dependencies", "extra-dependency", "wrong-name",
+                      "wrong-version", "wrong-arch", "wrong-config", "duplicate-dir", "duplicate-file",
+                      "directory-alias", "traversal", "duplicate-key", "directory-file-collision",
+                      "link", "script", "changed-inode", "changed-bytes", "grew", "shortened", "oversize", "timeout"):
+            with self.subTest(fault=fault):
+                self.invoke(fault, "linux-amd64")
+
+    def test_missing_or_changed_staged_package_closure_is_refused(self):
+        for name in ("executable", "init", "conffiles", "conffiles-static"):
+            for kind in ("missing", "wrong", "wrong-mode", "wrong-size"):
+                with self.subTest(member=name, fault=kind):
+                    self.invoke(kind + "-" + name, "linux-amd64")
+
+    def test_fd_hash_reads_only_initial_size_plus_growth_sentinel(self):
+        class CountingStream(io.BytesIO):
+            bytes_read = 0
+
+            def read(self, size):
+                assert 0 < size <= 1 << 20
+                out = super().read(size)
+                self.bytes_read += len(out)
+                return out
+
+        pinned = b"a" * ((1 << 20) + 3)
+        stream = CountingStream(pinned)
+        self.assertEqual(apk.bounded_fd_sha256(stream, len(pinned)), hashlib.sha256(pinned).hexdigest())
+        self.assertEqual(stream.bytes_read, len(pinned))
+        stream = CountingStream(pinned + b"x" * (2 << 20))
+        with self.assertRaisesRegex(ValueError, "grew"):
+            apk.bounded_fd_sha256(stream, len(pinned))
+        self.assertEqual(stream.bytes_read, len(pinned) + 1)
+        stream = CountingStream(pinned[:-1])
+        with self.assertRaisesRegex(ValueError, "shortened"):
+            apk.bounded_fd_sha256(stream, len(pinned))
+        self.assertEqual(stream.bytes_read, len(pinned) - 1)
+
+    def test_readback_bounds_as_output_arrives(self):
+        with open(os.devnull, "rb") as data:
+            env = {"PATH": os.defpath, "LC_ALL": "C"}
+            py = [sys.executable, "-B", "-c"]
+            self.assertEqual(apk.bounded_adbdump(py + ["print('small',end='')"], env, data.fileno(),
+                                                 timeout=3, limit=5), b"small")
+            with self.assertRaisesRegex(ValueError, "readback bound"):
+                apk.bounded_adbdump(py + ["print('a'*16384)"], env, data.fileno(),
+                                    timeout=3, limit=128)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                apk.bounded_adbdump(py + ["import time; time.sleep(3)"], env, data.fileno(),
+                                    timeout=.15, limit=128)
