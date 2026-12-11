@@ -38,4 +38,20 @@ chmod 600 "$DATA/password-policy.json"
 - 登录后，在左侧选择功能：[管理台实拍](../README.md) · [SMB 文件共享](smb-local-serve.md) · [网盘支持表](cloud-storage/provider-scope.md)。
 - 升级前先停机，备份整个数据目录，保留旧版本；需要时按[回滚指南](rollback.md)操作。不要清空数据目录来重设账号。
 
+
+### 验证本机 MCP 只读授权
+
+这条路径只适用于 Linux 原生版的本机 IPv4 回环 HTTP 管理实例，不适用于管理 HTTPS、Docker 或远程入口。以管理员身份打开 MCP 面板，预览并确认**一个**服务别名。把一次性凭证原样保存为新建的本人独占 `0600` 文件；不要把令牌放在命令参数、环境变量或聊天中。
+
+从可信的同版本源码中，将 `scripts/happy-mcp-read-check.py` 放到可信 `happy` 可执行文件旁。用本机 Python 3 运行，替换凭证文件路径和已审核的别名：
+
+```sh
+python3 ./happy-mcp-read-check.py \
+  --credential /absolute/private/mcp-credential.json --expect-service alpha
+```
+
+检查器通过匿名管道调用同目录的 `happy`，只发现并调用 `happy.services.read` 一次，不签发、续期或撤销授权。仅当结果恰好是指定的一个服务时输出 `mcp_read_check_ok`；不打印凭证或服务内容。出现 `mcp_read_check_unconfirmed` 时，请检查别名、授权期限、文件权限及管理实例是否仍在运行。
+
+对接其他客户端时，Happy 仍只接受实际 FIFO。部分运行时中名为 `pipe` 的选项会创建套接字，得到 `mcp_stdio_unavailable`；需要能向 Happy 传入实际匿名管道的启动方式。此检查器不为其他 MCP 客户端提供兼容性保证。
+
 本手册不适用于 NAS、OpenWrt 或 Docker。想用容器部署，请看 [Docker 指南](docker.md)。
