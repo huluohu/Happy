@@ -37,8 +37,11 @@ func (c *ownedCustody) VerifyBackup(w BackupReceipt, inv TreeInventory) error {
 		if e = validateObject(s, 0, 0, 0600, "file", s.Device, false); e != nil {
 			return e
 		}
-		actual, e := hashFile(f, s.Size)
-		if e != nil || s.Size != size || actual != sum {
+		if s.Size != size {
+			return errors.New("backup_member_changed")
+		}
+		actual, e := hashFile(f, size)
+		if e != nil || actual != sum {
 			return errors.New("backup_member_changed")
 		}
 		return nil

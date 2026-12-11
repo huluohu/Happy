@@ -45,6 +45,56 @@ func TestReviewBackupRejectsDirectorySubstitution(t *testing.T) {
 	}
 }
 
+func TestReviewBackupChecksSmallRegularMemberLengthAndDigest(t *testing.T) {
+	c, f, _ := backupFixture(t)
+	const member = "reviewed-member.txt"
+	original := []byte("abc")
+	putTest(t, f, path.Join(c.paths.Data, member), original, 0600)
+	inv, err := c.InventoryData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var installation InstallationReceipt
+	if err = readRecord(c, "receipt.json", &installation); err != nil {
+		t.Fatal(err)
+	}
+	tx := Transaction{Format: "happy-transaction-v1", ID: "review-member", Operation: "upgrade", Owner: c.owner, OldRelease: installation.Release, NewRelease: installation.Release, SelectedRelease: installation.Release, OldUnitSHA256: installation.UnitSHA256, NewUnitSHA256: installation.UnitSHA256, Phase: "stopped", GateState: "blocked", Attempts: []Attempt{}}
+	putTest(t, f, path.Join(c.paths.Control, "transaction.json"), mustJSON(tx), 0600)
+	receipt, err := c.Backup(tx.ID, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.VerifyBackup(receipt, inv); err != nil {
+		t.Fatalf("original bytes: %v", err)
+	}
+	dst, err := f.resolve(path.Join(c.paths.Control, "backups", tx.ID, "data", member))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"same length, different digest", "xyz"},
+		{"different length, matching original prefix", "abc!"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(dst, []byte(tc.body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.VerifyBackup(receipt, inv); err == nil || err.Error() != "backup_member_changed" {
+				t.Fatalf("wrong verification result: %v", err)
+			}
+		})
+	}
+	if err = os.WriteFile(dst, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.VerifyBackup(receipt, inv); err != nil {
+		t.Fatalf("restored fixture bytes: %v", err)
+	}
+}
+
 func TestReviewDiagnosePendingNotAssessed(t *testing.T) {
 	h, b := transitionFixture(t)
 	h.fail = ManagerReload
