@@ -3,7 +3,7 @@ import { messages } from "../src/locales.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { harness, flush } from "./auth-static-harness.ts";
+import { harness, flush, set } from "./auth-static-harness.ts";
 const golden = JSON.parse(
   readFileSync(new URL("./docker-go-golden.json", import.meta.url), "utf8"),
 );
@@ -933,4 +933,97 @@ test("Docker failed status read preserves the exact durable unknown without auth
   } finally {
     x.view.app.unmount();
   }
+});
+
+test("Docker refresh keeps the selected target but requires a fresh matching observation after its pins change", async (t) => {
+  const first = golden.configured.descriptor.targets[0];
+  const second = {
+    ...first,
+    Name: "owned-secondary",
+    ContainerID: "c".repeat(64),
+    ImageID: "sha256:" + "d".repeat(64),
+  };
+  const newer = {
+    ...second,
+    ContainerID: "e".repeat(64),
+    ImageID: "sha256:" + "f".repeat(64),
+    SecuritySHA256: "3".repeat(64),
+  };
+  const status = (target: typeof second) => ({
+    ...golden.configured,
+    descriptor: {
+      ...golden.configured.descriptor,
+      targets: [first, target],
+    },
+  });
+  const observation = (target: typeof second) => ({
+    ...golden.snapshot,
+    target: target.Name,
+    containerId: target.ContainerID,
+    imageId: target.ImageID,
+    securitySHA256: target.SecuritySHA256,
+  });
+  const options = {
+    statusReply: status(second),
+    inspectReply: observation(second),
+  };
+  const x = setup(options);
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await set(x.host.id("docker-target"), second.Name);
+  const inspect = async () => {
+    await x.host.id("docker-inspect").props.onClick();
+    await flush();
+  };
+  const byId = (id: string) =>
+    x.host.nodes().find((node) => node.props.id === id);
+  await inspect();
+  assert.equal(byId("docker-observed-image")?.text, second.ImageID);
+
+  options.statusReply = status(newer);
+  const refresh = x.host
+    .nodes()
+    .find((node) => node.type === "button" && node.text === "Refresh status");
+  assert.ok(refresh);
+  await refresh.props.onClick();
+  await flush();
+  assert.equal(byId("docker-observed-image"), undefined);
+  assert.equal(x.host.id("docker-preview").props.disabled, true);
+  assert.deepEqual(
+    x.calls.map((call) => call.action),
+    ["status", "inspect", "status"],
+  );
+
+  // The target label remains selected, but it is not authority or evidence.
+  // Mix the new container/capability with a stale image; it must not be shown.
+  options.inspectReply = { ...observation(newer), imageId: second.ImageID };
+  await inspect();
+  assert.equal(x.calls.at(-1)?.body.target, second.Name);
+  assert.equal(byId("docker-observed-image"), undefined);
+  assert.equal(x.host.id("docker-preview").props.disabled, true);
+  assert.ok(byId("docker-error"));
+
+  options.inspectReply = observation(newer);
+  await inspect();
+  assert.equal(x.calls.at(-1)?.body.target, second.Name);
+  assert.equal(byId("docker-observed-image")?.text, newer.ImageID);
+  assert.equal(byId("docker-observed-container")?.text, newer.ContainerID);
+  assert.equal(x.host.id("docker-preview").props.disabled, false);
+  assert.ok(
+    !x.calls.some((call) => ["preview", "execute"].includes(call.action)),
+  );
+
+  options.statusReply = golden.configured;
+  await refresh.props.onClick();
+  await flush();
+  assert.equal(byId("docker-observed-image"), undefined);
+  assert.equal(x.host.id("docker-preview").props.disabled, true);
+  options.inspectReply = golden.snapshot;
+  await inspect();
+  assert.equal(x.calls.at(-1)?.body.target, first.Name);
+  assert.equal(byId("docker-observed-image")?.text, first.ImageID);
+  assert.deepEqual(
+    x.calls.map((call) => call.action),
+    ["status", "inspect", "status", "inspect", "inspect", "status", "inspect"],
+  );
 });

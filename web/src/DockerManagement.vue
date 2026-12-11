@@ -263,7 +263,13 @@ async function refresh() {
     resources.value = null;
     resourceError.value = false;
     review.value = null;
-    selected.value = status.value.descriptor?.targets[0]?.Name ?? "";
+    reviewContext.value = null;
+    // Preserve the operator's target label, not its previous observation.
+    const targets = status.value.descriptor?.targets ?? [];
+    selected.value =
+      targets.find((target) => target.Name === selected.value)?.Name ??
+      targets[0]?.Name ??
+      "";
   } catch {
     if (current(a)) {
       // Keep the last known durable receipt visible, but never reuse a
