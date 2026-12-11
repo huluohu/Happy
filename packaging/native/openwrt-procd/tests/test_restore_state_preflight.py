@@ -10,7 +10,7 @@ MAIN = 'if [ "${1:-}" = --verify-split-recovery ]; then'
 
 
 class RestoreStatePreflightTests(unittest.TestCase):
-    def invoke(self, fault=None, recover=True):
+    def invoke(self, fault=None, recover=True, remount=None):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             state = root / "mnt/happy-data/state"
@@ -51,7 +51,17 @@ class RestoreStatePreflightTests(unittest.TestCase):
                 (state / "state.json.identity-pending").write_text("synthetic never read")
             if fault == "pending-alias":
                 (state / "state.json.identity-pending").symlink_to(root / "absent")
-            source = SCRIPT.read_text()
+            initial_mounts = root / "mount-before"
+            later_mounts = root / "mount-after"
+            rows = [f"71 1 9:1 / {root}/mnt/happy-data rw - ext4 /dev/testa rw\n",
+                    f"72 1 9:2 / {root}/mnt/happy-user-files rw - ext4 /dev/testb rw\n"]
+            initial_mounts.write_text("".join(rows))
+            if remount == "app":
+                rows[0] = rows[0].replace("71 ", "81 ", 1)
+            if remount == "files":
+                rows[1] = rows[1].replace("72 ", "82 ", 1)
+            later_mounts.write_text("".join(rows))
+            source = SCRIPT.read_text().replace("mount_record() {", "fixture_parse_mount_record() {", 1)
             source = source.replace("start-stop-daemon", "qa_start_stop_daemon")
             for p in ("/usr/sbin/happy", "/sbin/block", "/etc/config", "/mnt"):
                 source = source.replace(p, str(root) + p)
@@ -63,7 +73,11 @@ verify_stock_package_arch() { [ "$1" = aarch64_generic ]; }
 id() { case "$*" in -u) echo 0;; "-u happy"|"-g happy") echo 111;; "-gn happy") echo happy;; *) return 1;; esac; }
 account_custody() { return 0; }
 mount_record() {
- case "$2" in */happy-data) echo '9:1 /dev/testa';; */happy-user-files) echo '9:2 /dev/testb';; *) return 1;; esac
+    n=0
+    [ ! -f "$QA_MOUNT_CALLS" ] || read -r n <"$QA_MOUNT_CALLS"
+    printf '%s\n' "$((n + 1))" >"$QA_MOUNT_CALLS"
+    if [ "$n" -lt 2 ]; then input=$QA_MOUNT_BEFORE; else input=$QA_MOUNT_AFTER; fi
+    fixture_parse_mount_record "$input" "$2"
 }
 check_block() { case "$1:$2" in "9:1 /dev/testa:$QA_APP"|"9:2 /dev/testb:$QA_FILES") return 0;; *) return 1;; esac; }
 happy_split_uci() { printf 'split %s %s\n' "$QA_APP" "$QA_FILES"; }
@@ -88,7 +102,10 @@ stat() {
             source = source.replace(MAIN, stubs + "\n" + MAIN)
             args = ["--verify-split-recovery"] if recover else []
             return subprocess.run(["/bin/sh", "-s", "--", *args, APP, FILES],
-                                  env={**os.environ, "QA_APP": APP, "QA_FILES": FILES},
+                                  env={**os.environ, "QA_APP": APP, "QA_FILES": FILES,
+                                       "QA_MOUNT_BEFORE": str(initial_mounts),
+                                       "QA_MOUNT_AFTER": str(later_mounts),
+                                       "QA_MOUNT_CALLS": str(root / "mount-calls")},
                                   input=source, text=True, capture_output=True)
 
     def test_complete_synthetic_recovery_and_first_install_remain_distinct(self):
@@ -106,3 +123,12 @@ stat() {
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("refused", result.stderr)
+
+    def test_mount_replacement_cannot_reuse_the_prior_inspection_receipt(self):
+        for recover in (False, True):
+            for remount in ("app", "files"):
+                with self.subTest(recover=recover, remount=remount):
+                    r = self.invoke(recover=recover, remount=remount)
+                    self.assertEqual(r.returncode, 1, r.stdout)
+                    self.assertEqual(r.stdout, "")
+                    self.assertIn("mount identities changed", r.stderr)

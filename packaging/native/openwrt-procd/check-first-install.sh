@@ -19,13 +19,13 @@ mount_record() {
 		$5 == path {
 			n++
 			for(i=7;i<=NF && $i!="-";i++) {}
-			if(i+3==NF && $3 ~ /^[0-9]+:[0-9]+$/ && $4=="/" && $(i+1)=="ext4" &&
+			if(i+3==NF && $1 ~ /^[1-9][0-9]*$/ && $3 ~ /^[0-9]+:[0-9]+$/ && $4=="/" && $(i+1)=="ext4" &&
 			   rw($6) && rw($(i+3)) && $(i+2) ~ /^\/dev\/[A-Za-z0-9][A-Za-z0-9._-]*$/){
-				ok++; device=$3; source=$(i+2)
+				ok++; device=$3; source=$(i+2); mount_id=$1
 			}
 		}
 		index($5,path "/")==1 { nested++ }
-		END {if(n!=1 || ok!=1 || nested)exit 1; print device, source}
+		END {if(n!=1 || ok!=1 || nested)exit 1; print device, source, mount_id}
 	' "$1"
 }
 
@@ -255,8 +255,13 @@ uid=$(id -u happy) && gid=$(id -g happy) || refuse 'first prepare the dedicated 
 account_custody "$uid" "$gid" /etc/passwd /etc/group /etc/shadow || refuse 'Happy needs one locked non-login account with dedicated UID and GID'
 ar=$(mount_record /proc/self/mountinfo "$app") || refuse 'cannot prove dedicated writable ext4 app data mount'
 ur=$(mount_record /proc/self/mountinfo "$files") || refuse 'cannot prove dedicated writable ext4 user-files mount'
-[ "${ar%% *}" != "${ur%% *}" ] && [ "${ar#* }" != "${ur#* }" ] || refuse 'two independent filesystem devices required'
-check_block "$ar" "$1" && check_block "$ur" "$2" || refuse 'filesystem UUID or block-device identity does not match'
+# The final field binds the inspected mount instance; the first two still
+# independently identify the device for role separation and UUID verification.
+app_device=${ar% *}; files_device=${ur% *}
+[ "${app_device%% *}" != "${files_device%% *}" ] && [ "${app_device#* }" != "${files_device#* }" ] ||
+	refuse 'two independent filesystem devices required'
+check_block "$app_device" "$1" && check_block "$files_device" "$2" ||
+	refuse 'filesystem UUID or block-device identity does not match'
 for p in /mnt "$app" "$state" "$files"; do
 	[ -d "$p" ] && [ ! -L "$p" ] && [ "$(readlink -f "$p")" = "$p" ] || refuse 'mount/state path is unavailable or aliased'
 done
@@ -273,12 +278,14 @@ else
 	[ ! -e "$state/state.json.identity-required" ] && [ ! -L "$state/state.json.identity-required" ] ||
 		refuse 'already enrolled; do not run first initialization again'
 fi
-[ "$(mount_record /proc/self/mountinfo "$app")" = "$ar" ] && [ "$(mount_record /proc/self/mountinfo "$files")" = "$ur" ] || refuse 'mount identities changed during inspection'
 verify_stock_package_arch "$abi" || refuse 'stock APK package architecture changed during inspection'
 if [ "$check_mode" = split-recovery ]; then
 	recovery_config "$1" "$2" && [ ! -L /etc/config/happy ] &&
 		[ "$(sha256sum /etc/config/happy)" = "$restored_config" ] || refuse 'restored Happy UCI changed during inspection'
 	restored_enrollment_custody "$state" "$uid" "$gid" || refuse 'restored enrollment changed during inspection'
+fi
+[ "$(mount_record /proc/self/mountinfo "$app")" = "$ar" ] && [ "$(mount_record /proc/self/mountinfo "$files")" = "$ur" ] || refuse 'mount identities changed during inspection'
+if [ "$check_mode" = split-recovery ]; then
 	printf 'Happy split-recovery configuration and mounts passed for %s; UI files and service were not tested.\n' "$abi"
 else
 	printf 'Happy first-install preflight passed for %s; no files modified and no service started.\n' "$abi"
