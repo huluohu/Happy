@@ -64,7 +64,7 @@ const flush = async () => {
   await new Promise<void>((resolve) => setImmediate(resolve));
   await nextTick();
 };
-function mounted(fetcher: typeof fetch) {
+function mounted(fetcher: typeof fetch, locale = "en") {
   const exports: { default?: Component } = {};
   const active = ref({ owner: "a".repeat(64), session });
   let stamp = session;
@@ -141,7 +141,7 @@ function mounted(fetcher: typeof fetch) {
   function remount() {
     root = node();
     app = renderer.createApp({
-      render: () => h(exports.default!, { ...active.value, locale: "en" }),
+      render: () => h(exports.default!, { ...active.value, locale }),
     });
     app.mount(root);
   }
@@ -412,5 +412,43 @@ test("a matching partial durable receipt remains manually unresolved after a reo
     assert.equal(h.get("preview-a"), undefined);
   } finally {
     h.unmount();
+  }
+});
+
+test("named retirement explains the unavailable prerequisite without dispatching", async (t) => {
+  for (const [locale, bothRunning, notSubstitute] of [
+    ["zh-Hans", "A 和 B 的进程都在运行", "整体停止不是替代"],
+    ["zh-Hant", "A 和 B 的程序都在執行", "整體停止不能替代"],
+    ["lzh-Hant", "A、B 兩程序皆行", "盡止舊中繼，非此事之替"],
+    ["en", "Both A and B workers must be running", "entire old relay is a different action"],
+    ["fr", "Les processus A et B doivent être actifs", "ancien relais entier est une autre action"],
+    ["eo", "procezoj A kaj B devas funkcii", "tutan malnovan relajson estas alia ago"],
+  ] as const) {
+    await t.test(locale, async () => {
+      const v = fixture();
+      v.services[1].state = "stopped";
+      const calls: string[] = [];
+      const h = mounted(async (_s, init) => {
+        calls.push(init?.method ?? "GET");
+        return Response.json(v);
+      }, locale);
+      try {
+        await flush();
+        const notice = h.read("retirement-prerequisite");
+        assert.ok(notice.includes(bothRunning));
+        assert.ok(notice.includes(notSubstitute));
+        assert.equal(h.get("preview-a"), undefined);
+        assert.equal(h.get("preview-b"), undefined);
+        assert.deepEqual(calls, ["GET"]);
+        v.services[1].state = "running";
+        await h.click("refresh");
+        assert.equal(h.get("retirement-prerequisite"), undefined);
+        assert.ok(h.get("preview-a"));
+        assert.ok(h.get("preview-b"));
+        assert.deepEqual(calls, ["GET", "GET"]);
+      } finally {
+        h.unmount();
+      }
+    });
   }
 });

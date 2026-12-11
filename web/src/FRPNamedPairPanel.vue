@@ -26,6 +26,15 @@ const partialDurable: Record<Locale, string> = {
   eo: "La revoko estas konservita. Fermo de la malnovaj konektoj kaj daŭro de la alia relajso ne estas plene konfirmitaj. Kontrolu la staton nurlege; la peto ne estos resendita.",
 };
 
+const retirementPrerequisite: Record<Locale, string> = {
+  "zh-Hans": "只有 A 和 B 的进程都在运行时，才能预览只撤销其中一项。旧中继的整体停止不是替代操作。",
+  "zh-Hant": "只有 A 和 B 的程序都在執行時，才能預覽只撤銷其中一項。舊中繼的整體停止不能替代這項操作。",
+  "lzh-Hant": "A、B 兩程序皆行，方可預覽獨撤其一。盡止舊中繼，非此事之替。",
+  en: "Both A and B workers must be running to review retirement of just one. Stopping the entire old relay is a different action.",
+  fr: "Les processus A et B doivent être actifs pour examiner le retrait d’un seul service. Arrêter l’ancien relais entier est une autre action.",
+  eo: "La procezoj A kaj B devas funkcii por revizii la revokon de nur unu servo. Haltigi la tutan malnovan relajson estas alia ago.",
+};
+
 const copy: Record<Locale, readonly string[]> = {
   "zh-Hans": [
     "具名 FRP 共享入口",
@@ -593,6 +602,12 @@ async function mutate(action: "start" | "retire", slot: NamedSlot) {
           </button>
         </li>
       </ul>
+      <p
+        v-if="!plan && !unknown && !receipt && !canReview(pair)"
+        id="frp-named-retirement-prerequisite"
+      >
+        {{ retirementPrerequisite[props.locale] }}
+      </p>
       <div v-if="plan" id="frp-named-review" role="status">
         <p>
           {{ t[7] }} <code>{{ plan.pair.services[idx(plan.slot)].host }}</code>
