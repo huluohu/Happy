@@ -171,17 +171,17 @@ func stageManagementTLSWithClock(origin, path, candidate, expected, approved str
 	}
 	now := clock()
 	anchor, expiry, e := managementTLSChain(current, u.Hostname(), now)
-	expired := allowExpired && issuedChain != nil && !now.Before(current[0].NotAfter)
-	if e != nil && expired {
-		// An expired leaf is not an admissible server certificate. In this
-		// proof-only cold path, verify the historical chain at a time when
-		// every member was valid solely to pin the prior issuer and key.
-		at := current[0].NotAfter
-		for _, c := range current[1:] {
-			if c.NotAfter.Before(at) {
-				at = c.NotAfter
-			}
+	at := current[0].NotAfter
+	for _, cert := range current[1:] {
+		if cert.NotAfter.Before(at) {
+			at = cert.NotAfter
 		}
+	}
+	expired := allowExpired && issuedChain != nil && approved != "" && !now.Before(at)
+	if e != nil && expired {
+		// In this proof-only cold path, the leaf or a required issuer
+		// can have expired. Verify the whole old chain at its last
+		// valid interval solely to pin the prior issuer and key.
 		anchor, expiry, e = managementTLSChain(current, u.Hostname(), at.Add(-time.Second))
 	}
 	if e != nil {
