@@ -6,6 +6,8 @@ import selectors
 import subprocess
 import time
 
+from docker_tested_image import inspect_container
+
 
 def check_fixture_log_segment(command, environment, sentinels, limit, timeout=20):
     """Check combined streams privately; incomplete or excessive input fails."""
@@ -87,22 +89,27 @@ ENROLLED_MARKER = {'name': 'docker-enrolled-fixture', 'listen': '127.0.0.1:21083
 
 def check_enrolled_recreate(dc, execute, request, login, project, owner_client,
                             owner_login, bootstrap, fresh_client, *,
-                            expected_images=None, select_upgrade=None, operator_recreate=None):
+                            expected_images=None, select_upgrade=None, operator_recreate=None, same_image=None):
     assert re.fullmatch(r'happy-docker-test-[a-f0-9]{12}', project), 'not an owned fixture project'
 
     assert select_upgrade is None or operator_recreate is None, 'ambiguous upgrade path'
     assert (expected_images is None) == (select_upgrade is None and operator_recreate is None), 'incomplete image upgrade witness'
+    assert same_image is None or expected_images is None, 'same image and upgrade modes are exclusive'
     if expected_images is not None:
         before, after = expected_images
         assert all(re.fullmatch(r'sha256:[a-f0-9]{64}', iid) for iid in (before, after))
         assert before != after, 'upgrade needs distinct image IDs'
 
     def endpoint(expected_image=None):
-        ref = dc('ps', '-q', 'happy').decode().strip()
-        assert re.fullmatch(r'[a-f0-9]{12,64}', ref), 'expected one owned container'
-        items = json.loads(execute(['docker', 'inspect', ref]))
-        assert len(items) == 1, 'unexpected container inspect count'
-        item = items[0]
+        if same_image is not None:
+            ref = dc('ps', '-q', '--no-trunc', 'happy').decode().strip()
+            item = inspect_container(execute, ref, same_image[0])
+        else:
+            ref = dc('ps', '-q', 'happy').decode().strip()
+            assert re.fullmatch(r'[a-f0-9]{12,64}', ref), 'expected one owned container'
+            items = json.loads(execute(['docker', 'inspect', ref]))
+            assert len(items) == 1, 'unexpected container inspect count'
+            item = items[0]
         cid = item['Id']
         labels = item['Config']['Labels']
         assert re.fullmatch(r'[a-f0-9]{64}', cid) and cid.startswith(ref), 'container identity differs'
@@ -120,6 +127,8 @@ def check_enrolled_recreate(dc, execute, request, login, project, owner_client,
         return cid, (mount['Name'], mount['Source'], mount['Driver'])
 
     original, volume = endpoint(expected_images[0] if expected_images else None)
+    if same_image is not None:
+        assert original == same_image[1], 'enrolled container changed before owner recreate'
     marker = ENROLLED_MARKER
 
     def assert_marker(client):
@@ -154,4 +163,6 @@ def check_enrolled_recreate(dc, execute, request, login, project, owner_client,
     denied = fresh_client()
     assert request('/api/auth/mode', opener=denied)[0] == 200
     assert request('/api/login', {'token': bootstrap}, denied)[0] == 401, 'old bootstrap regained authority'
+    if same_image is not None:
+        assert endpoint() == (current, current_volume), 'final owner witness container changed'
     return fresh

@@ -18,7 +18,10 @@ import time
 import urllib.error
 import urllib.request
 
+from docker_tested_image import capture, inspect_container, write_receipt
+
 parser = argparse.ArgumentParser()
+parser.add_argument('--tested-image-id-file', type=Path, help='exclusive private ID receipt for this owned candidate test')
 parser.add_argument('--image', help='already locally built candidate (fixture path only)')
 parser.add_argument('--upgrade-from-image', help='separately built previous local image, same architecture, with full source revision label')
 parser.add_argument('--operator-upgrade', action='store_true', help='use the shipped backup-gated upgrade entrypoint in this disposable project')
@@ -30,6 +33,11 @@ parser.add_argument('--backend-dns-only', action='store_true', help='independent
 parser.add_argument('--loopback-ingress', action='store_true', help='actual optional restricted ingress profile')
 parser.add_argument('--probe-loopback-publication', action='store_true', help='characterize explicit loopback-only business mapping; no remote exposure')
 args = parser.parse_args()
+if args.tested_image_id_file is not None:
+    if not args.image or args.exact_default_compose or args.upgrade_from_image:
+        parser.error('--tested-image-id-file requires the explicit single-image owned candidate test')
+    if os.path.lexists(args.tested_image_id_file):
+        parser.error('--tested-image-id-file must not already exist')
 if args.backend_ipv6_only:
     args.backend_dns_only = True
 assert not args.backend_dns_only or args.network_fixture, 'DNS scenario needs owned peer binary'
@@ -140,7 +148,8 @@ def ceremony(command):
 with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
     upgrade = None
     starting_image = args.image
-    if args.exact_default_compose or args.upgrade_from_image:
+    tested_image_id = None
+    if args.exact_default_compose or args.upgrade_from_image or args.tested_image_id_file is not None:
         daemon = os.environ.get('DOCKER_HOST')
         if not daemon or os.environ.get('DOCKER_CONTEXT'):
             daemon = execute(['docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}']).decode().strip()
@@ -156,7 +165,7 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
             starting_image = args.upgrade_from_image
             architecture = upgrade[0][2]
         else:
-            architecture = json.loads(execute(['docker', 'image', 'inspect', starting_image]))[0]['Architecture']
+            tested_image_id, architecture = capture(execute, starting_image)
         assert architecture in ['arm64', 'amd64']
         config = {'services': {'happy': {'image': starting_image, 'pull_policy': 'never', 'platform': 'linux/' + architecture}}}
         if args.network_fixture:
@@ -243,8 +252,12 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
         resources_possible = True
         dc('up', '-d', '--build' if args.exact_default_compose else '--no-build', '--wait', '--wait-timeout', '45',
            timeout=900 if args.exact_default_compose else 120)
-        container = dc('ps', '-q', 'happy').decode().strip()
-        details = json.loads(execute(['docker', 'inspect', container]))[0]
+        container = dc('ps', '-q', '--no-trunc', 'happy').decode().strip()
+        if tested_image_id is not None:
+            first_container_id = container
+            details = inspect_container(execute, container, tested_image_id)
+        else:
+            details = json.loads(execute(['docker', 'inspect', container]))[0]
         if args.exact_default_compose:
             check_default_runtime(details, project, port)
         if upgrade is not None:
@@ -269,6 +282,9 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
         plan = json.loads(raw)
         assert request('/api/execute', {'planId': plan['id'], 'key': 'docker-fixture-once', 'confirm': True}, client)[0] == 200
         dc('up', '-d', '--no-build', '--force-recreate', '--wait', '--wait-timeout', '45')
+        if tested_image_id is not None:
+            recreated = dc('ps', '-q', '--no-trunc', 'happy').decode().strip()
+            inspect_container(execute, recreated, tested_image_id, previous=first_container_id)
         assert request('/api/state', opener=client)[0] == 401, 'restart retained RAM session'
         client = login({'token': bootstrap})
         status, raw = request('/api/state', opener=client)
@@ -280,6 +296,9 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
         ceremony(compose + ['run', '--rm', '--no-deps', '-it', 'happy', '-data', '/var/lib/happy', '-identity-action', 'initialize', '-identity-input', '/var/lib/happy/owner-input.json', '-password-policy', '/var/lib/happy/password-policy.json'])
         dc('run', '--rm', '--no-deps', '-T', '--entrypoint', '/bin/rm', 'happy', '-f', '/var/lib/happy/owner-input.json')
         dc('up', '-d', '--no-build', '--wait', '--wait-timeout', '45')
+        if tested_image_id is not None:
+            enrolled_container = dc('ps', '-q', '--no-trunc', 'happy').decode().strip()
+            inspect_container(execute, enrolled_container, tested_image_id)
         assert json.loads(request('/api/auth/mode')[1])['kind'] == 'local-account'
         client = login({'username': 'docker-owner', 'password': secret})
         assert request('/api/state', opener=client)[0] == 200
@@ -289,7 +308,12 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
         request('/api/auth/mode', opener=denied)
         assert request('/api/login', {'token': bootstrap}, denied)[0] == 401, 'old bootstrap gained enrolled authority'
         dc('stop', 'happy')
-        stopped = json.loads(execute(['docker', 'inspect', dc('ps', '-aq', 'happy').decode().strip()]))[0]
+        if tested_image_id is not None:
+            stopped_ref = dc('ps', '-aq', '--no-trunc', 'happy').decode().strip()
+            assert stopped_ref == enrolled_container, 'enrolled container changed before start'
+            stopped = inspect_container(execute, stopped_ref, tested_image_id)
+        else:
+            stopped = json.loads(execute(['docker', 'inspect', dc('ps', '-aq', 'happy').decode().strip()]))[0]
         assert stopped['State']['ExitCode'] == 0, 'SIGTERM not graceful'
         from docker_enrolled_recreate import start_same_healthy
         start_same_healthy(execute, stopped['Id'])
@@ -301,6 +325,8 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
             compose + ['logs', '--no-color', 'happy'], environment, sentinels, 32 * 1024 * 1024,
         )
         upgrade_options = {}
+        if tested_image_id is not None:
+            upgrade_options['same_image'] = (tested_image_id, enrolled_container)
         if upgrade is not None:
             upgrade_options['expected_images'] = tuple(image[0] for image in upgrade)
             if args.operator_upgrade:
@@ -365,3 +391,5 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
             else:
                 assert b'No such image' in inspection.stderr, 'owned ingress image absence uncertain'
 print('PASS: disposable Compose containers/network/volume removed; no real identity or host configuration changed')
+if args.tested_image_id_file is not None:
+    write_receipt(args.tested_image_id_file, tested_image_id)
