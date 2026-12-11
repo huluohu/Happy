@@ -1,0 +1,232 @@
+//go:build linux || darwin
+
+package server
+
+import (
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"happy.local/happy/internal/cloudstorage"
+	"happy.local/happy/internal/core"
+	"happy.local/happy/internal/identity"
+)
+
+type baiduColdHTTPTransport func(*http.Request) (*http.Response, error)
+
+func (f baiduColdHTTPTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// This runs the management and native callback endpoints on real owned
+// loopback sockets; the configured provider transport is entirely synthetic.
+func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
+	const user, password = "fixture-owner", "synthetic enrolled server fixture"
+	const base, folder, payload = "/api/cloud-storage/baidu/", "/approved", "owned exact UTF-8 文件\n"
+	var exchanges, lists, bodies, denied atomic.Int32
+	var callbacks atomic.Value
+	transport := baiduColdHTTPTransport(func(r *http.Request) (*http.Response, error) {
+		q, endpoint := r.URL.Query(), r.URL.Host+r.URL.Path
+		refuse := func() (*http.Response, error) {
+			denied.Add(1)
+			return nil, cloudstorage.ErrScope
+		}
+		if r.Method != http.MethodGet {
+			return refuse()
+		}
+		response := ""
+		switch endpoint {
+		case "pan.baidu.com/xpan/oauth/get":
+			callback, _ := callbacks.Load().(string)
+			if q.Get("redirect_uri") != callback || q.Get("code") != "owned-code" || len(q.Get("state")) != 43 {
+				return refuse()
+			}
+			exchanges.Add(1)
+			response = fmt.Sprintf(`{"errno":0,"data":{"access_token":"fixture-token","scope":"basic,netdisk","authorized_paths":[%q],"expires_in":3600,"redirect_uri":%q}}`, folder, callback+"?state="+url.QueryEscape(q.Get("state")))
+		case "pan.baidu.com/rest/2.0/xpan/file":
+			if q.Get("method") != "list" || q.Get("dir") != folder || q.Get("access_token") != "fixture-token" {
+				return refuse()
+			}
+			lists.Add(1)
+			response = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":42,"path":"/approved/明细.txt","server_filename":"明细.txt","isdir":0,"size":%d}]}`, len(payload))
+		case "pan.baidu.com/rest/2.0/xpan/multimedia":
+			if q.Get("method") != "filemetas" || q.Get("fsids") != "[42]" || q.Get("access_token") != "fixture-token" {
+				return refuse()
+			}
+			response = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":42,"path":"/approved/明细.txt","filename":"明细.txt","isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/owned"}]}`, len(payload), md5.Sum([]byte(payload)))
+		case "d.pcs.baidu.com/file/owned":
+			if q.Get("access_token") != "fixture-token" {
+				return refuse()
+			}
+			bodies.Add(1)
+			response = payload
+		default:
+			return refuse()
+		}
+		return &http.Response{StatusCode: 200, ContentLength: int64(len(response)), Body: io.NopCloser(strings.NewReader(response))}, nil
+	})
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil || os.Chmod(dir, 0700) != nil {
+		t.Fatal("make private owned app root", err)
+	}
+	originalState := filepath.Join(dir, "state.json")
+	policy, err := identity.ParsePasswordPolicy([]byte(`{"version":1,"source":"fixture","license":"CC0","entries":["synthetic prohibited value"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialize, err := core.OpenLocalIdentity(originalState, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := initialize.Preview(core.LocalIdentityDraft{Operation: "initialize", Username: user, DisplayName: "Fixture owner"}, password)
+	if err == nil {
+		_, err = initialize.Execute(review.ID, true)
+	}
+	initialize.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := func(path string) (*deviceHTTPSClient, *core.Gateway, *httptest.Server, string) {
+		t.Helper()
+		gateway, err := core.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(gateway.Close)
+		h := httptest.NewUnstartedServer(nil)
+		t.Cleanup(h.Close)
+		origin := "https://" + h.Listener.Addr().String()
+		port, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		callback := "http://" + port.Addr().String() + "/baidu/callback"
+		port.Close()
+		callbacks.Store(callback)
+		g, err := NewWithOrigin(gateway, "owned-unused-bootstrap", origin, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = g.ConfigureRegionalBaiduDirectory("ownedBaidu", "owned-test-secret", folder, callback, transport); err != nil {
+			t.Fatal(err)
+		}
+		h.Config.Handler = g
+		h.StartTLS()
+		client := h.Client()
+		client.Jar, _ = cookiejar.New(nil)
+		client.Timeout = 3 * time.Second
+		return &deviceHTTPSClient{client: client, origin: origin}, gateway, h, callback
+	}
+	login := func(c *deviceHTTPSClient) {
+		t.Helper()
+		if w := c.call(t, "/api/auth/mode", nil); w.status != 200 {
+			t.Fatal("login intent", w.status)
+		}
+		if w := c.call(t, "/api/login", map[string]string{"username": user, "password": password}); w.status != 200 {
+			t.Fatal("owner login", w.status)
+		}
+		c.refresh(t)
+	}
+	authorizeAndRead := func(c *deviceHTTPSClient, callback string) {
+		t.Helper()
+		w := c.call(t, base+"begin", struct{}{})
+		var begin cloudstorage.BrowserStart
+		if w.status != 200 || json.Unmarshal(w.body, &begin) != nil || begin.Folder != folder {
+			t.Fatal("exact directory authorization did not start", w.status)
+		}
+		u, err := url.Parse(begin.URL)
+		if err != nil || u.Host != "pan.baidu.com" || u.Query().Get("redirect_uri") != callback || len(u.Query().Get("state")) != 43 {
+			t.Fatal("unexpected owned authorization link")
+		}
+		cbh := &http.Client{Transport: &http.Transport{}, Timeout: time.Second}
+		defer cbh.CloseIdleConnections()
+		res, err := cbh.Get(callback + "?" + url.Values{"state": {u.Query().Get("state")}, "code": {"owned-code"}}.Encode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatal("owned native callback failed", res.StatusCode)
+		}
+		status := c.call(t, base+"status", nil)
+		var review cloudstorage.BrowserStatus
+		if status.status != 200 || json.Unmarshal(status.body, &review) != nil || review.BaiduReviewID == "" {
+			t.Fatal("native callback did not queue consent review", status.status)
+		}
+		w = c.call(t, base+"directory/finish", map[string]string{"review": review.BaiduReviewID})
+		if w.status != 200 {
+			t.Fatal("fresh owner consent was not accepted", w.status)
+		}
+		w = c.call(t, base+"list", nil)
+		var catalog cloudstorage.Catalog
+		if w.status != 200 || json.Unmarshal(w.body, &catalog) != nil || len(catalog.Entries) != 1 || catalog.Entries[0].Name != "明细.txt" {
+			t.Fatal("exact approved folder roster missing", w.status)
+		}
+		w = c.call(t, base+"download", map[string]any{"id": catalog.Entries[0].ID, "selected": catalog.Entries[0]})
+		if w.status != 200 || w.tls == 0 || sha256.Sum256(w.body) != sha256.Sum256([]byte(payload)) {
+			t.Fatal("TLS exact approved byte read failed", w.status)
+		}
+	}
+	original, gateway, server, callback := start(originalState)
+	login(original)
+	authorizeAndRead(original, callback)
+	oldAuth := original.cookie(t)
+	oldStamp := original.stamp
+	if oldAuth == "" {
+		t.Fatal("missing original authorized owner cookie")
+	}
+	if w := original.call(t, base+"disconnect", struct{}{}); w.status != 200 {
+		t.Fatal("could not disconnect original provider", w.status)
+	}
+	server.Close()
+	gateway.Close()
+	originalBytes, err := os.ReadFile(originalState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coldPath := stageOwnedColdCopy(t, originalState)
+	originalInfo, e1 := os.Stat(originalState)
+	coldInfo, e2 := os.Stat(coldPath)
+	coldBytes, e3 := os.ReadFile(coldPath)
+	if e1 != nil || e2 != nil || e3 != nil || os.SameFile(originalInfo, coldInfo) || sha256.Sum256(coldBytes) != sha256.Sum256(originalBytes) {
+		t.Fatal("cold gateway state is not an exact independent file")
+	}
+	cold, _, _, callback := start(coldPath)
+	cold.stamp = oldStamp
+	if w := cold.callWithHeaders(t, base+"status", nil, map[string]string{"Cookie": core.ManagementCookieName + "=" + oldAuth}); w.status != 401 {
+		t.Fatal("old owner session reached cold gateway", w.status)
+	}
+	cold.stamp = ""
+	login(cold)
+	before := [3]int32{exchanges.Load(), lists.Load(), bodies.Load()}
+	var coldStatus cloudstorage.BrowserStatus
+	if w := cold.call(t, base+"status", nil); w.status != 200 || json.Unmarshal(w.body, &coldStatus) != nil || coldStatus.Connected || coldStatus.BaiduReviewID != "" {
+		t.Fatal("copied gateway revived old provider consent", w.status)
+	}
+	if w := cold.call(t, base+"download", map[string]string{"id": "42"}); w.status == 200 {
+		t.Fatal("cold gateway exposed bytes without fresh consent")
+	}
+	if before != ([3]int32{exchanges.Load(), lists.Load(), bodies.Load()}) {
+		t.Fatal("cold gateway contacted provider before fresh consent")
+	}
+	authorizeAndRead(cold, callback)
+	if exchanges.Load() != 2 || bodies.Load() != 2 || denied.Load() != 0 {
+		t.Fatal("provider exchanges/body reads were repeated or escaped the owned fixture")
+	}
+	last, err := os.ReadFile(originalState)
+	if err != nil || sha256.Sum256(last) != sha256.Sum256(originalBytes) {
+		t.Fatal("cold gateway altered original app records")
+	}
+}
