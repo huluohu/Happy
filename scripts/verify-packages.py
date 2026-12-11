@@ -151,6 +151,17 @@ def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum
                 require(indexed[name] == expected and item.size == expected['size'] and item.mode == expected['mode'] and
                         hashlib.sha256(archive.extractfile(item).read(item.size + 1)).hexdigest() == expected['sha256'],
                         'Native runtime notice bytes or metadata differ: ' + name)
+            help_paths = set(build.NATIVE_OFFLINE_HELP)
+            help_rows = {row['path']: row for row in expected_inventory['payloadFiles'] if row['path'] in help_paths}
+            help_members = {m.name: m for m in members if m.name in help_paths}
+            require(help_paths == help_rows.keys() == help_members.keys() and help_paths <= records.keys(),
+                    'Native offline help member missing')
+            for name, row in help_rows.items():
+                item = help_members[name]
+                require(records[name] == {k: row[k] for k in ('path', 'sha256', 'size', 'mode')} and
+                        item.size == row['size'] and item.mode == row['mode'] and
+                        hashlib.sha256(archive.extractfile(item).read(item.size + 1)).hexdigest() == row['sha256'],
+                        'Native offline help bytes or metadata differ: ' + name)
             require(records['happy']['sha256'] == legacy_hashes['happy'] == actual_inventory['product']['sha256'], 'Native product differs from exact legacy binary')
             for name, checksum in legacy_hashes.items():
                 require(name in records and records[name]['sha256'] == checksum, 'Native payload differs from legacy payload: ' + name)

@@ -19,6 +19,16 @@ ADAPTER = 'packaging/native/linux-systemd'
 HASH = re.compile(r'[0-9a-f]{64}\Z')
 RUNTIME_NOTICE_ROOT = pathlib.PurePosixPath('docs/reference/licenses/runtime')
 RUNTIME_NOTICE_PREFIX = 'licenses/runtime/'
+# Preserve the repository paths so the canonical offline help links also work
+# after the archive is unpacked, including the matrix's OpenWrt guidance.
+NATIVE_OFFLINE_HELP = (
+    'docs/native-linux-systemd.md',
+    'docs/platform-installation-matrix.md',
+    'docs/files/owned-folders.md',
+    'packaging/native/openwrt-procd/README.md',
+    'packaging/native/openwrt-procd/check-first-install.sh',
+    'packaging/native/openwrt-procd/check-upgrade-space.sh',
+)
 MODULE_PATH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*')
 MODULE_VERSION = re.compile(r'v[0-9][A-Za-z0-9.+_-]{0,126}')
 NOTICE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,99}')
@@ -341,7 +351,8 @@ def inventory(root, version, arch, source):
     files = [(name, package / name) for name in ['README.md', 'THIRD_PARTY_NOTICES.md', 'docs/rollback.md', 'docs/local-identity.md', 'docs/password-policy.md', 'core.cdx.json', 'web.cdx.json']]
     files += [(name, package / name) for name in OPERATOR_GUIDES]
     files += [('licenses/' + p.name, p) for p in sorted((package / 'licenses').iterdir())]
-    files += [('happy.service.in', ROOT / ADAPTER / 'internal/native/assets/happy.service.in'), ('docs/native-linux-systemd.md', ROOT / ADAPTER / 'docs/bundle.md')]
+    files += [('happy.service.in', ROOT / ADAPTER / 'internal/native/assets/happy.service.in')]
+    files += [(name, ROOT / name) for name in NATIVE_OFFLINE_HELP]
     require(all(name != RUNTIME_NOTICE_PREFIX.rstrip('/') and not name.startswith(RUNTIME_NOTICE_PREFIX)
                 for name, _ in files), 'Native runtime notice namespace collides with legacy payload')
     payload = [{'path': name, 'sourcePath': str(path.resolve()), 'sha256': digest(path), 'size': path.stat().st_size, 'mode': 0o644} for name, path in files]

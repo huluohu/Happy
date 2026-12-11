@@ -8,6 +8,8 @@ import shutil
 import io
 import json
 import pathlib
+import posixpath
+import re
 import subprocess
 import sys
 import tarfile
@@ -252,6 +254,36 @@ def owned_package(helper_dependencies=None):
             yield root, runtime, package
 
 
+class NativeOfflineHelp(unittest.TestCase):
+    def test_native_help_tree_is_exact_and_all_local_links_resolve(self):
+        paths = (
+            'docs/native-linux-systemd.md',
+            'docs/platform-installation-matrix.md',
+            'packaging/native/openwrt-procd/README.md',
+            'packaging/native/openwrt-procd/check-first-install.sh',
+            'packaging/native/openwrt-procd/check-upgrade-space.sh',
+            'docs/files/owned-folders.md',
+        )
+        with owned_package() as (root, _, _):
+            inv = build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+            entries = {row['path']: row for row in inv['payloadFiles']}
+            guide = pathlib.Path(entries[paths[0]]['sourcePath']).read_text()
+            self.assertIn('](platform-installation-matrix.md)', guide)
+            for name in paths:
+                row = entries[name]
+                expected = (REPO / name).read_bytes()
+                self.assertEqual(pathlib.Path(row['sourcePath']).read_bytes(), expected)
+                self.assertEqual((row['sha256'], row['size'], row['mode']),
+                                 (hashlib.sha256(expected).hexdigest(), len(expected), 0o644))
+                if name.endswith('.md'):
+                    for link in re.findall(r'\]\(([^)]+)\)', expected.decode()):
+                        if link.startswith('https://') or link.startswith('#'):
+                            continue
+                        target = posixpath.normpath(posixpath.join(posixpath.dirname(name), link.split('#', 1)[0]))
+                        self.assertFalse(target.startswith(('/', '../')), (name, link))
+                        self.assertIn(target, entries, (name, link))
+
+
 class NativeRuntimeNotices(unittest.TestCase):
     def test_inventory_contains_exact_native_only_retained_notice_tree(self):
         with owned_package() as (root, runtime, package):
@@ -324,17 +356,24 @@ class NativeRuntimeNotices(unittest.TestCase):
             with self.assertRaises((OSError, ValueError)):
                 build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
 
-    def test_verifier_checks_notice_bytes_after_strict_rebuild_and_equality(self):
-        scenarios = {'member': 'Native runtime notice member set differs',
-                     'member-and-manifest': 'Native runtime notice member set differs',
-                     'changed-member': 'Native runtime notice bytes or metadata differ',
-                     'stale-sidecar': 'Native runtime notice inventory missing or stale'}
-        for variant, reason in scenarios.items():
-            with self.subTest(variant=variant), owned_package() as (root, _, package):
+    def test_verifier_checks_notice_and_help_bytes_after_strict_rebuild_and_equality(self):
+        help_member = 'docs/platform-installation-matrix.md'
+        scenarios = (
+            (PREFIX + PKCS12, 'member', 'Native runtime notice member set differs'),
+            (PREFIX + PKCS12, 'member-and-manifest', 'Native runtime notice member set differs'),
+            (PREFIX + PKCS12, 'changed-member', 'Native runtime notice bytes or metadata differ'),
+            (PREFIX + PKCS12, 'stale-sidecar', 'Native runtime notice inventory missing or stale'),
+            (help_member, 'member', 'Native offline help member missing'),
+            (help_member, 'member-and-manifest', 'Native offline help member missing'),
+            (help_member, 'changed-member', 'Native offline help bytes or metadata differ'),
+            (help_member, 'stale-sidecar', 'Native inventory source/binary/payload/evidence differs'),
+            (help_member, 'exact', None),
+        )
+        for omitted, variant, reason in scenarios:
+            with self.subTest(member=omitted, variant=variant), owned_package() as (root, _, package):
                 inv = build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
                 evidence = build.evidence_dir(root, NOTICE_VERSION)
                 evidence.mkdir(parents=True)
-                omitted = PREFIX + PKCS12
                 sidecar = inv if variant != 'stale-sidecar' else {
                     **inv, 'payloadFiles': [entry for entry in inv['payloadFiles'] if entry['path'] != omitted]}
                 (evidence / (ARCH + '-inventory.json')).write_bytes(build.json_bytes(sidecar))
@@ -373,8 +412,12 @@ class NativeRuntimeNotices(unittest.TestCase):
 
                 with patch.object(build, 'build_bundle', side_effect=rebuild_fixture) as rebuild, \
                      patch.object(verify.tarfile, 'open', side_effect=observe_parse):
-                    with self.assertRaisesRegex(ValueError, reason):
-                        verify.verify_native(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE, {'happy': product['sha256']})
+                    if reason is None:
+                        result = verify.verify_native(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE, {'happy': product['sha256']})
+                        self.assertEqual(result, hashlib.sha256(members['manifest.json'][1]).hexdigest())
+                    else:
+                        with self.assertRaisesRegex(ValueError, reason):
+                            verify.verify_native(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE, {'happy': product['sha256']})
                     if variant == 'stale-sidecar':
                         rebuild.assert_not_called()
                         self.assertEqual(parsed, [])
