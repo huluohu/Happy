@@ -10,8 +10,8 @@ python3 -I packaging/native/synology/build-input-preflight.py /absolute/path/to/
   --dsm-arch "$DSM_ARCH" --minimum-dsm "$DSM_MINIMUM"
 ```
 
-Exit 0 means the two staged files match the explicit target. The JSON receipt
-includes the SHA-256 of each file. Exit 1 gives a typed refusal. This narrow
+Without a payload pin, exit 0 means the two staged metadata files match the
+explicit target. The JSON receipt includes the SHA-256 of each file. Exit 1 gives a typed refusal. This narrow
 Happy profile requires one architecture string, DSM 7, package-user execution,
 and no resource worker or privilege overrides. The only accepted INFO fields
 are `package`, `version`, `arch`, `os_min_ver`, `maintainer` and `description`;
@@ -20,9 +20,15 @@ Architecture checking is a literal string match to the supplied target, not
 validation against Synology's device or SDK mapping. It is not a generic
 SPK linter.
 
-The preflight does not pack, sign, install, start, or verify the package
-payload or DSM compatibility. It does not establish a package user's runtime
-identity or authorize access to user folders.
+Before creating `package.tgz`, put the unpacked Happy binary at
+`package/bin/happy` in the stage and add `--payload-sha256 "$APPROVED_ELF_SHA256"`
+to check its bytes against an independently approved hash and its ELF machine
+against the selected DSM family. This optional check is limited to `x86_64`
+and `armv8`; other target strings still work for metadata-only checks.
+
+The preflight does not pack, sign, install, start, or verify the resulting
+SPK or DSM device compatibility. It does not establish a package user's
+runtime identity or authorize access to user folders.
 
 See Synology's [required INFO fields](https://help.synology.com/developer-guide/synology_package/INFO_necessary_fields.html)
 and [privilege configuration](https://help.synology.com/developer-guide/privilege/privilege_config.html).

@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Check explicit DSM 7 stage metadata before SPK packing. Never installs/builds."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import struct
 import sys
 
 MAX_INPUT = 65_536
+MAX_PAYLOAD = 128 << 20
+PAYLOAD_MACHINE = {"x86_64": 62, "armv8": 183}
 FORMAT = "happy-dsm-stage-metadata-v1"
 CORE = {"package", "version", "arch", "os_min_ver", "maintainer", "description"}
 IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
@@ -129,6 +133,42 @@ def read_bounded(fd, name):
 
 
 
+def checked_payload(stack, stage, arch, digest):
+    need(re.fullmatch(r"[a-f0-9]{64}", digest), "payload_pin_invalid")
+    machine = PAYLOAD_MACHINE.get(arch)
+    need(machine is not None, "payload_arch_unsupported")
+    package = open_directory("package", stage)
+    stack.callback(os.close, package)
+    bin_dir = open_directory("bin", package)
+    stack.callback(os.close, bin_dir)
+    handle = os.open("happy", os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=bin_dir)
+    stack.callback(os.close, handle)
+    state = os.fstat(handle)
+    need(stat.S_ISREG(state.st_mode) and state.st_nlink == 1
+         and not state.st_mode & (stat.S_ISUID | stat.S_ISGID | 0o022)
+         and state.st_mode & 0o111 and 64 <= state.st_size <= MAX_PAYLOAD, "unsafe_input")
+    edges = [(stage, "package", package, stamp(os.fstat(package))),
+             (package, "bin", bin_dir, stamp(os.fstat(bin_dir))),
+             (bin_dir, "happy", handle, stamp(state))]
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
+    with os.fdopen(os.open(f"/proc/self/fd/{handle}", flags), "rb") as stream:
+        need(stamp(os.fstat(stream.fileno())) == stamp(state), "unsafe_input")
+        header = stream.read(64)
+        need(len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01"
+             and struct.unpack_from("<HHI", header, 16) in {(2, machine, 1), (3, machine, 1)},
+             "payload_arch_mismatch")
+        h = hashlib.sha256(header)
+        remaining = state.st_size - len(header)
+        while remaining:
+            chunk = stream.read(min(remaining, 256 << 10))
+            need(bool(chunk), "unsafe_input")
+            h.update(chunk)
+            remaining -= len(chunk)
+        need(not stream.read(1) and stamp(os.fstat(stream.fileno())) == stamp(state), "unsafe_input")
+    need(h.hexdigest() == digest, "payload_sha_mismatch")
+    return {"member": "package/bin/happy", "sha256": digest, "bytes": state.st_size}, edges
+
+
 def check_stage(args):
     need(sys.platform == "linux" and hasattr(os, "O_PATH"), "unsupported_build_host")
     requested = (args.package, args.version, args.dsm_arch, args.minimum_dsm)
@@ -136,7 +176,8 @@ def check_stage(args):
     path = Path(args.stage)
     need(path.is_absolute() and str(path) == args.stage and path.resolve(strict=True) == path, "unsafe_input")
     stage = open_directory(path)
-    try:
+    with ExitStack() as payload_stack:
+        payload_stack.callback(os.close, stage)
         initial_stage = stamp(os.fstat(stage))
         conf = open_directory("conf", stage)
         try:
@@ -149,7 +190,11 @@ def check_stage(args):
                 raise Refusal("resource_not_supported")
             info, info_stamp = read_bounded(stage, "INFO")
             privilege, privilege_stamp = read_bounded(conf, "privilege")
-            # Compare path and descriptor identities again after both reads.
+            payload = None
+            edges = []
+            if getattr(args, "payload_sha256", None) is not None:
+                payload, edges = checked_payload(payload_stack, stage, args.dsm_arch, args.payload_sha256)
+            # Compare path and descriptor identities again after all reads.
             need(stamp(os.fstat(stage)) == initial_stage
                  and stamp(os.fstat(conf)) == initial_conf
                  and path.resolve(strict=True) == path
@@ -158,10 +203,11 @@ def check_stage(args):
                  and stamp(os.stat("INFO", dir_fd=stage, follow_symlinks=False)) == info_stamp
                  and stamp(os.stat("privilege", dir_fd=conf, follow_symlinks=False)) == privilege_stamp,
                  "unsafe_input")
+            for parent, name, held, before in edges:
+                need(stamp(os.fstat(held)) == before
+                     and stamp(os.stat(name, dir_fd=parent, follow_symlinks=False)) == before, "unsafe_input")
         finally:
             os.close(conf)
-    finally:
-        os.close(stage)
     try:
         decoded = decode_info(info)
     except UnicodeError as exc:
@@ -169,12 +215,16 @@ def check_stage(args):
     need(tuple(decoded[name] for name in ("package", "version", "arch", "os_min_ver")) == requested,
          "target_mismatch")
     check_privilege(privilege)
-    return {
+    result = {
         "target": dict(zip(("package", "version", "dsmArch", "minimumDSM"), requested)),
         "runAs": "package",
         "sha256": {name: hashlib.sha256(raw).hexdigest()
                    for name, raw in (("INFO", info), ("conf/privilege", privilege))},
     }
+    if payload is not None:
+        result.update(payload=payload, scope="staged_metadata_and_payload",
+                      architectureValidation="staged_elf_machine_match")
+    return result
 
 
 def main(argv=None):
@@ -182,6 +232,7 @@ def main(argv=None):
     parser.add_argument("stage", help="absolute canonical path to the proposed SPK staging directory")
     for key in ("package", "version", "dsm-arch", "minimum-dsm"):
         parser.add_argument("--" + key, required=True)
+    parser.add_argument("--payload-sha256", help="independent SHA-256 of staged package/bin/happy for x86_64 or armv8")
     args = parser.parse_args(argv)
     result = {"format": FORMAT, "scope": "staged_metadata_only", "packageBuilt": False,
               "installationVerified": False, "architectureValidation": "literal_match_only",

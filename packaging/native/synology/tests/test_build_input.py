@@ -122,6 +122,46 @@ class BuildInputTest(unittest.TestCase):
         self.assertEqual(result["architectureValidation"], "literal_match_only")
         self.assertFalse(result["dsmCompatibilityVerified"])
 
+    def test_optional_payload_pin_binds_dsm_arch_and_exact_bytes(self):
+        for target, machine in (("x86_64", 62), ("armv8", 183)):
+            with self.subTest(target=target), tempfile.TemporaryDirectory(dir=self.stage.parent) as scope:
+                stage = Path(scope)
+                (stage / "conf").mkdir()
+                (stage / "conf/privilege").write_bytes(PRIVILEGE)
+                (stage / "INFO").write_bytes(INFO.replace(b"geminilake", target.encode()))
+                binary = stage / "package/bin/happy"
+                binary.parent.mkdir(parents=True)
+                header = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x02\x00" + machine.to_bytes(2, "little") + b"\x01\0\0\0"
+                raw = header.ljust(64, b"\0") + b"owned synthetic Happy fixture"
+                binary.write_bytes(raw)
+                binary.chmod(0o755)
+                pin = hashlib.sha256(raw).hexdigest()
+                args = [*EXPECTED]
+                args[args.index("geminilake")] = target
+                def check(expected, digest):
+                    result = subprocess.run([sys.executable, "-IB", str(ENTRY), str(stage), *args,
+                                             "--payload-sha256", digest], capture_output=True, text=True, timeout=4)
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    return json.loads(result.stdout)
+                valid = check(0, pin)
+                self.assertEqual(valid["payload"]["sha256"], pin)
+                self.assertEqual(valid["architectureValidation"], "staged_elf_machine_match")
+                self.assertFalse(valid["dsmCompatibilityVerified"])
+                self.assertEqual(binary.read_bytes(), raw)
+                self.assertEqual(check(1, "f" * 64)["reason"], "payload_sha_mismatch")
+                for mode in (0o4755, 0o2755):
+                    binary.chmod(mode)
+                    self.assertEqual(check(1, pin)["reason"], "unsafe_input")
+                binary.chmod(0o755)
+                other = 183 if machine == 62 else 62
+                swapped = raw[:18] + other.to_bytes(2, "little") + raw[20:]
+                binary.write_bytes(swapped)
+                self.assertEqual(check(1, hashlib.sha256(swapped).hexdigest())["reason"], "payload_arch_mismatch")
+                binary.unlink()
+                (stage / "other").write_bytes(raw)
+                binary.symlink_to(stage / "other")
+                self.assertEqual(check(1, pin)["reason"], "unsafe_input")
+
     def test_stage_identity_is_rechecked_after_metadata_reads(self):
         spec = importlib.util.spec_from_file_location("syno_stage", ENTRY)
         module = importlib.util.module_from_spec(spec)
