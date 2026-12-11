@@ -234,7 +234,12 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
    文件盘。按下文为应用盘配置 `storage=mounted` 和其 UUID，并把首装检查中已核准的
    文件盘 UUID 写入 `happy.main.user_files_uuid` 并提交 UCI。启动、健康和恢复检查不会把未提交、
    临时移除或与持久设置不符的盘绑定当成旧单盘配置。再启用管理端 HTTPS；
-   `start` 返回零不代表已监听，另运行 `/etc/init.d/happy health`，再登录核对两块盘。
+   `start` 返回零不证明 procd 已注册，也不代表服务已监听。启动后，由获准管理员在设备上
+   分别读取两次 `ubus call service list '{"name":"happy"}'` 的成功结果，保存为私有采集文件。
+   可在 Linux 管理工作站用 [注册核对工具](verify-mounted-procd-registration.py)
+   `python3 verify-mounted-procd-registration.py --port "$APPROVED_PORT" "$FIRST_CAPTURE" "$SECOND_CAPTURE"`
+   检查这份 mounted HTTPS 配置的注册元数据是否一致。该工具不连接设备，不证明本次启动
+   成功，也不判断进程就绪。再运行 `/etc/init.d/happy health`，登录核对两块盘。
    **如需开机自启**，先完成这次手动验收，再由管理员运行 `/etc/init.d/happy enable`，
    随后在设备上用随本版本审阅的只读脚本
    `sh ./check-boot-registration.sh "$APPROVED_HAPPY_INIT_SHA256"` 核对 S95、K10 两个链接和目标脚本。

@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Compare two captured stock procd registration replies; never call the router."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+MAX_REPLY = 32768
+STATE = "/mnt/happy-data/state"
+
+
+def stamp(value):
+    return (value.st_dev, value.st_ino, value.st_mode, value.st_size,
+            value.st_mtime_ns, value.st_ctime_ns)
+
+
+def read_capture(path):
+    if not getattr(os, "O_PATH", 0):
+        raise OSError("Linux path-only open is unavailable")
+    held = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        before = os.fstat(held)
+        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= MAX_REPLY:
+            raise ValueError("expected a bounded regular capture")
+        # Linux procfd resolves to the held object, never the unchecked
+        # pathname. Fail if procfd cannot reopen it; no fallback data open.
+        fd = os.open(f"/proc/self/fd/{held}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            if stamp(os.fstat(fd)) != stamp(before):
+                raise ValueError("capture changed during reopen")
+            data = stream.read(before.st_size + 1)
+            if (len(data) != before.st_size or stamp(os.fstat(fd)) != stamp(before)
+                    or stamp(os.fstat(held)) != stamp(before)
+                    or stamp(path.lstat()) != stamp(before)):
+                raise ValueError("capture changed during read")
+        return data, (before.st_dev, before.st_ino)
+    finally:
+        os.close(held)
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("ambiguous controller reply")
+        result[key] = value
+    return result
+
+
+def invalid(_):
+    raise ValueError("invalid controller value")
+
+
+def exact_object(value, keys):
+    if type(value) is not dict or value.keys() != set(keys):
+        raise ValueError("unexpected or missing controller scope")
+    return value
+
+
+def controller_instance(raw, port):
+    listen = "127.0.0.1:" + port
+    expected = ["/usr/sbin/happy", "--data", STATE, "--listen", listen,
+                "--password-policy", STATE + "/password-policy.json",
+                "--management-origin", "https://" + listen,
+                "--management-tls-input", STATE + "/management-tls.json",
+                "--management-trust-ca"]
+    root = exact_object(json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+                                   parse_float=invalid, parse_constant=invalid), ("happy",))
+    service = exact_object(root["happy"], ("instances",))
+    instances = exact_object(service["instances"], ("instance1",))
+    view = instances["instance1"]
+    if type(view) is not dict or type(view.get("running")) is not bool:
+        raise ValueError("missing exact procd pending indicator")
+    running = view["running"]
+    dynamic = "pid" if running else "exit_code"
+    exact_object(view, ("running", "command", "user", "group", "term_timeout", dynamic))
+    integer = view[dynamic]
+    if (view["command"] != expected or view["user"] != "happy" or view["group"] != "happy"
+            or type(view["term_timeout"]) is not int or view["term_timeout"] != 5
+            or type(integer) is not int or not int(running) <= integer < 2**32):
+        raise ValueError("controller settings differ from the reviewed profile")
+    return ("pending" if running else "stopped"), integer
+
+
+def main():
+    args = argparse.ArgumentParser(
+        description="Compare two separately acquired local OpenWrt 25.12.6 controller captures "
+                    "for the mounted HTTPS Happy profile. No readiness or new-start proof.")
+    args.add_argument("--port", required=True)
+    args.add_argument("before", type=Path)
+    args.add_argument("after", type=Path)
+    options = args.parse_args()
+    try:
+        if not re.fullmatch(r"[1-9][0-9]{3,4}", options.port) or not 1024 <= int(options.port) <= 65535:
+            raise ValueError("invalid approved management port")
+        before, a = read_capture(options.before)
+        after, b = read_capture(options.after)
+        first = controller_instance(before, options.port)
+        second = controller_instance(after, options.port)
+        if a == b or first != second:
+            raise ValueError("controller observation is reused or changed")
+    except (ValueError, OSError, RecursionError) as error:
+        print("Happy registration refused: " + (str(error) if type(error) is ValueError
+                                                 else "cannot inspect controller capture"), file=sys.stderr)
+        return 1
+    print(json.dumps({"claim": "matching-controller-metadata-only", "instance": "happy/instance1",
+                      "reported": first[0], "readiness": "not-verified"}, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
