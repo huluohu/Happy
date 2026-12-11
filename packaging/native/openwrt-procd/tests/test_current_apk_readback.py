@@ -72,6 +72,21 @@ def shape(target, version, fault=None, *, package_list, staged_docs):
                 meta["paths"].append(entry)
         if fault != "missing-doc" or not name.endswith("/manifest.json"):
             all_dirs[directory].setdefault("files", []).append(file(basename, content))
+    meta["info"]["installed-size"] = sum(
+        member["size"] for directory in meta["paths"] for member in directory.get("files", [])
+    )
+    if fault == "missing-installed-size":
+        del meta["info"]["installed-size"]
+    elif fault == "understated-installed-size":
+        meta["info"]["installed-size"] -= 1
+    elif fault == "overstated-installed-size":
+        meta["info"]["installed-size"] += 1
+    elif fault == "noninteger-installed-size":
+        meta["info"]["installed-size"] = str(meta["info"]["installed-size"])
+    elif fault == "wrong-doc-size-with-same-total":
+        files = all_dirs["usr/share/doc/happy"]["files"]
+        files[0]["size"] += 1
+        files[1]["size"] -= 1
     if fault == "extra-runtime-file":
         meta["paths"].append({"name": "etc/rc.d", "acl": acl(0o755),
                               "files": [file("synthetic-unexpected", b"not executed", 0o755)]})
@@ -244,6 +259,13 @@ class ExactCurrentAPKReadback(unittest.TestCase):
         for fault in ("extra-runtime-file", "extra-directory", "extra-existing-directory-file", "missing-doc"):
             with self.subTest(fault=fault):
                 self.invoke(fault, "linux-arm64")
+
+    def test_installed_size_matches_staged_regular_file_bytes(self):
+        for target in ("linux-amd64", "linux-arm64"):
+            for fault in ("missing-installed-size", "understated-installed-size", "overstated-installed-size",
+                          "noninteger-installed-size", "wrong-doc-size-with-same-total"):
+                with self.subTest(target=target, fault=fault):
+                    self.invoke(fault, target)
 
     def test_fd_hash_reads_only_initial_size_plus_growth_sentinel(self):
         class CountingStream(io.BytesIO):
