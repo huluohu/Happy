@@ -108,6 +108,17 @@ ordering="$(apk_local version --test "$installed_version" "$candidate_version")"
 	refuse 'cannot compare installed and candidate Happy APK versions'
 [ "$ordering" = '<' ] || refuse 'normal upgrade requires a strictly newer Happy APK'
 
+safe_installed_happy_config() {
+	# The conffile may survive APK upgrade. Match the native launcher's
+	# custody contract before the operator takes the current service down.
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	case "$(stat -c '%u:%g:%a' "$1" 2>/dev/null)" in
+		0:0:600|0:0:644) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+safe_installed_happy_config /etc/config/happy || refuse 'installed Happy UCI is not safe for a managed upgrade'
+
 # This workflow is qualified for one firmware filesystem. Do not estimate
 # space for separate package destination mounts or other installations.
 device="$(stat -Lc '%F:%d' /usr/sbin)" || refuse 'cannot identify the package filesystem'

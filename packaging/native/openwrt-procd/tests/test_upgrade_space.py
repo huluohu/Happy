@@ -19,6 +19,8 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.apk.write_bytes(b"owned candidate fixture")
         self.digest = hashlib.sha256(self.apk.read_bytes()).hexdigest()
         self.log = self.root / "commands"
+        self.config = self.root / "installed-happy"
+        self.config.write_text("owned installed UCI fixture")
         self.mountinfo = self.root / "mountinfo"
         self.mountinfo.write_text("15 0 0:1 / / rw,relatime - overlay overlay rw\n")
         self.env = {**os.environ, "QA_LOG": str(self.log), "QA_SPACE": "40000",
@@ -40,6 +42,7 @@ esac
 case "$1" in
   -c)
     case "$2" in
+      '%u:%g:%a') echo "${QA_INSTALLED_CONFIG_STAT:-0:0:644}" ;;
       '%u:%a:%F') if [ "$3" = "${QA_UNSAFE_PARENT:-}" ]; then echo 0:777:directory; else echo 0:755:directory; fi ;;
       *) /usr/bin/stat -c "%F:0:%a:%h:%s:%d:%i" "$3" ;;
     esac ;;
@@ -96,9 +99,25 @@ esac
                                 f"PATH={self.repo}:/usr/sbin:/usr/bin:/sbin:/bin")
         # Feed kernel-shaped mount data without requiring a mount or root.
         source = source.replace("/proc/self/mountinfo", str(self.mountinfo))
+        source = source.replace("safe_installed_happy_config /etc/config/happy ||",
+                                f"safe_installed_happy_config '{self.config}' ||")
         script.write_text(source)
         return subprocess.run(["/bin/sh", str(script), str(env.pop("candidate", self.apk)), env.pop("digest", self.digest)],
                               env={**self.env, **env}, capture_output=True, text=True)
+
+    def test_unsafe_installed_uci_refused_before_capacity(self):
+        for shape in ("0:0:666", "42:0:644", "0:42:600"):
+            with self.subTest(shape=shape):
+                self.log.write_text("")
+                result = self.invoke(QA_INSTALLED_CONFIG_STAT=shape, QA_SPACE="100000")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("installed Happy UCI", result.stderr)
+                self.assertNotIn("capacity", self.log.read_text().splitlines())
+        self.config.unlink()
+        self.config.symlink_to(self.apk)
+        result = self.invoke(QA_SPACE="100000")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("installed Happy UCI", result.stderr)
 
     def test_enough_space_and_low_space_require_different_results(self):
         enough = self.invoke(QA_SPACE="100000")
