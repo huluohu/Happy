@@ -25,6 +25,11 @@ const namedHTTPPath = "/api/frp-peer/named-pair"
 
 func newNamedHTTPAttestedServer(t *testing.T) *server.Server {
 	t.Helper()
+	return newNamedHTTPAttestedServerAt(t, namedHTTPOrigin)
+}
+
+func newNamedHTTPAttestedServerAt(t *testing.T, origin string) *server.Server {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "state.json")
 	first, e := core.Open(path)
 	if e != nil {
@@ -76,7 +81,7 @@ func newNamedHTTPAttestedServer(t *testing.T) *server.Server {
 		t.Fatal(e)
 	}
 	t.Cleanup(g.Close)
-	s, e := server.NewWithOrigin(g, "unused", namedHTTPOrigin, nil)
+	s, e := server.NewWithOrigin(g, "unused", origin, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
