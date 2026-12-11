@@ -47,3 +47,8 @@ func privateDescriptor(f *os.File, dir bool) bool {
 	_, d := unix.Fgetxattr(int(f.Fd()), "system.posix_acl_default", nil)
 	return a == unix.ENODATA && d == unix.ENODATA
 }
+
+// Publish a fully verified recovery without ever replacing a destination.
+func publishCommittedRecoveryDir(stage, target *os.File, name string) error {
+	return unix.Renameat2(int(stage.Fd()), name, int(target.Fd()), name, unix.RENAME_NOREPLACE)
+}

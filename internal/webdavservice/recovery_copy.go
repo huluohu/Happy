@@ -14,6 +14,13 @@ import (
 	"time"
 )
 
+var (
+	ErrRecoveryCopyStaged           = errors.New("webdav recovery not published; keep .happy-webdav-recovery and retry only in a new empty private destination")
+	ErrRecoveryCopyPublishUncertain = errors.New("webdav recovery publication not confirmed; keep the destination intact and verify it before any retry")
+)
+
+const recoveryCopyStageName = ".happy-webdav-recovery"
+
 type CommittedCopyReview struct {
 	Digest  string `json:"digest"`
 	Bytes   int64  `json:"bytes"`
@@ -68,10 +75,10 @@ func recoverySHA(raw []byte) string {
 // cooperating caller must hold its exclusive gateway lifetime lock, recheck
 // its metadata, and supply only an unrelated empty private destination.
 func RecoverCommittedCopy(ctx context.Context, source, target *os.Root, service string, limits Limits,
-	subjects []string, custody DescriptorCustody, pin, approved string, check func() error) (CommittedCopyReview, error) {
+	subjects []string, custody DescriptorCustody, pin, approved string, check, verifySource, verifyTarget func() error) (_ CommittedCopyReview, err error) {
 	deny := func() (CommittedCopyReview, error) { return CommittedCopyReview{}, ErrUnavailable }
-	if ctx == nil || ctx.Err() != nil || source == nil || !identifier(service) || custody == nil || check == nil ||
-		pin == "" || len(pin) > 256 || len(subjects) == 0 || len(subjects) > 64 || (approved == "") != (target == nil) {
+	if ctx == nil || ctx.Err() != nil || source == nil || !identifier(service) || custody == nil || check == nil || verifySource == nil ||
+		target != nil && verifyTarget == nil || pin == "" || len(pin) > 256 || len(subjects) == 0 || len(subjects) > 64 || (approved == "") != (target == nil) {
 		return deny()
 	}
 	if l, e := defaults(limits); e != nil || l != limits {
@@ -92,7 +99,10 @@ func RecoverCommittedCopy(ctx context.Context, source, target *os.Root, service 
 		if ctx.Err() != nil {
 			return ErrUnavailable
 		}
-		return check()
+		if check() != nil || target != nil && verifyTarget() != nil {
+			return ErrUnavailable
+		}
+		return nil
 	}
 	if live() != nil {
 		return deny()
@@ -141,6 +151,9 @@ func RecoverCommittedCopy(ctx context.Context, source, target *os.Root, service 
 		return deny()
 	}
 	if target == nil {
+		if verifySource() != nil || live() != nil {
+			return deny()
+		}
 		return plan.review, nil
 	}
 	if plan.review.Digest != approved {
@@ -158,16 +171,54 @@ func RecoverCommittedCopy(ctx context.Context, source, target *os.Root, service 
 	if entries, e := dstDir.ReadDir(1); e != io.EOF || len(entries) != 0 {
 		return deny()
 	}
-	if live() != nil || target.Mkdir(name, 0700) != nil {
+	// Recover into a noncanonical parent, so failure or process interruption
+	// cannot expose a manifest the ordinary target opener might adopt.
+	if live() != nil || target.Mkdir(recoveryCopyStageName, 0700) != nil {
 		return deny()
 	}
-	dest, e := open(target)
+	defer func() {
+		if errors.Is(err, ErrUnavailable) {
+			err = ErrRecoveryCopyStaged
+		}
+	}()
+	stageDir, e := recoveryPrivateEntry(target, recoveryCopyStageName, true, custody)
+	if e != nil {
+		return deny()
+	}
+	defer stageDir.Close()
+	stageInfo, e := stageDir.Stat()
+	if e != nil {
+		return deny()
+	}
+	stage, e := target.OpenRoot(recoveryCopyStageName)
+	if e != nil {
+		return deny()
+	}
+	defer stage.Close()
+	stageRootInfo, e := stage.Stat(".")
+	if e != nil || !os.SameFile(stageInfo, stageRootInfo) || stage.Mkdir(name, 0700) != nil {
+		return deny()
+	}
+	dest, e := open(stage)
 	if e != nil {
 		return deny()
 	}
 	defer dest.Close()
-	// The manifest is the only entry that permits a later production reopen.
-	// Publish it only after all pending content and the source review agree.
+	destInfo, e := dest.Stat(".")
+	if e != nil {
+		return deny()
+	}
+	bound := func(parent *os.Root, leaf string, expected os.FileInfo) bool {
+		d, e := recoveryPrivateEntry(parent, leaf, true, custody)
+		if e != nil {
+			return false
+		}
+		defer d.Close()
+		info, e := d.Stat()
+		return e == nil && os.SameFile(info, expected)
+	}
+	// Write the ordinary manifest only inside the staging parent until all
+	// destination checks, durable readback, and the final source check agree.
 	var meta recoveryCopyRow
 	syncDirs := []recoveryCopyRow{{Name: ".", Directory: true}}
 	for _, row := range plan.rows {
@@ -206,20 +257,33 @@ func RecoverCommittedCopy(ctx context.Context, source, target *os.Root, service 
 			return deny()
 		}
 	}
-	if dstDir.Sync() != nil {
+	if stageDir.Sync() != nil {
 		return deny()
 	}
 	actual, e := scan(dest)
 	if e != nil || len(actual.ignored) != 0 || !slices.Equal(actual.rows, plan.rows) || live() != nil {
 		return deny()
 	}
-	verified, e := OpenPrivateWithCustody(target, service, custody)
+	verified, e := OpenPrivateWithCustody(stage, service, custody)
 	if e != nil {
 		return deny()
 	}
-	if e = verified.Close(); e != nil || live() != nil {
+	sameVerified := os.SameFile(verified.info, destInfo)
+	if e = verified.Close(); e != nil || !sameVerified || live() != nil || verifySource() != nil || live() != nil ||
+		!bound(target, recoveryCopyStageName, stageInfo) || !bound(stage, name, destInfo) {
 		return deny()
 	}
+	if e = publishCommittedRecoveryDir(stageDir, dstDir, name); e != nil {
+		return deny()
+	}
+	// Both directory entries participate in the cross-directory rename. A
+	// sync/readback failure now means uncertain publication, never refusal.
+	if errors.Join(stageDir.Sync(), dstDir.Sync()) != nil || verifyTarget() != nil ||
+		!bound(target, recoveryCopyStageName, stageInfo) || !bound(target, name, destInfo) {
+		return CommittedCopyReview{}, ErrRecoveryCopyPublishUncertain
+	}
+	// Retain the staging parent (empty after success). Cleanup is not part
+	// of this transaction and must not remove an operator's renamed data.
 	return plan.review, nil
 }
 

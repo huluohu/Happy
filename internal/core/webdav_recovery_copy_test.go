@@ -180,3 +180,32 @@ func TestNativeWebDAVCrashRecoveryHelper(t *testing.T) {
 	// select-deadlock so the parent can verify busy refusal and terminate.
 	<-time.After(30 * time.Second)
 }
+
+func TestNativeWebDAVRecoveryRechecksOperatorDestination(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "destination")
+	if e := os.Mkdir(out, 0700); e != nil {
+		t.Fatal(e)
+	}
+	dir, e := openLocalPrivateInputRoot(out)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer dir.Close()
+	info, e := dir.Stat(".")
+	if e != nil || verifyNativeWebDAVRecoveryTarget(out, dir, info) != nil {
+		t.Fatalf("original private output not admitted: %v", e)
+	}
+	earlier := out + "-kept"
+	if e = os.Rename(out, earlier); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Mkdir(out, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e = verifyNativeWebDAVRecoveryTarget(out, dir, info); e == nil {
+		t.Fatal("a different directory inherited the original output approval")
+	}
+	if e = verifyNativeWebDAVRecoveryTarget(earlier, dir, info); e != nil {
+		t.Fatalf("pinned private directory could not be identified: %v", e)
+	}
+}

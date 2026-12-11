@@ -3,7 +3,9 @@
 package webdavservice
 
 import (
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,7 +90,7 @@ func TestCommittedCopyPreservesOnlyReviewedContentsAfterInterruption(t *testing.
 	}
 	check := func() error { return nil }
 	do := func(target *os.Root, want string) (CommittedCopyReview, error) {
-		return RecoverCommittedCopy(ctx, src, target, service, limits, []string{user}, privateDescriptor, "fixture-state", want, check)
+		return RecoverCommittedCopy(ctx, src, target, service, limits, []string{user}, privateDescriptor, "fixture-state", want, check, check, check)
 	}
 	plan, e := do(nil, "")
 	if e != nil || len(plan.Digest) != 64 || plan.Skipped != 1 || plan.Entries != 2 || plan.Bytes != int64(len(content)) {
@@ -110,7 +112,7 @@ func TestCommittedCopyPreservesOnlyReviewedContentsAfterInterruption(t *testing.
 	if _, e = dst.Stat(dirName); !os.IsNotExist(e) {
 		t.Fatal("denied recovery wrote")
 	}
-	if _, e = RecoverCommittedCopy(ctx, src, dst, service, limits, []string{"different-epoch"}, privateDescriptor, "fixture-state", plan.Digest, check); e == nil {
+	if _, e = RecoverCommittedCopy(ctx, src, dst, service, limits, []string{"different-epoch"}, privateDescriptor, "fixture-state", plan.Digest, check, check, check); e == nil {
 		t.Fatal("different subject adopted")
 	}
 	originalStamp := time.Unix(1720000000, 123000000)
@@ -129,6 +131,89 @@ func TestCommittedCopyPreservesOnlyReviewedContentsAfterInterruption(t *testing.
 	plan, e = do(nil, "")
 	if e != nil {
 		t.Fatal(e)
+	}
+	interruptedDir := owned()
+	interrupted, e := os.OpenRoot(interruptedDir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer interrupted.Close()
+	lateCheck := func() error {
+		return fs.WalkDir(interrupted.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.Name() == "manifest.json" {
+				return errors.New("approval invalidated before destination readback")
+			}
+			return err
+		})
+	}
+	if _, e = RecoverCommittedCopy(ctx, src, interrupted, service, limits, []string{user}, privateDescriptor,
+		"fixture-state", plan.Digest, lateCheck, check, check); !errors.Is(e, ErrRecoveryCopyStaged) {
+		t.Fatalf("late failure did not report retained staging: %v", e)
+	}
+	if _, e := interrupted.Lstat(dirName); !os.IsNotExist(e) {
+		t.Fatalf("failed recovery published canonical WebDAV data: %v", e)
+	}
+	if _, e := OpenPrivate(interrupted, service); e == nil {
+		t.Fatal("ordinary WebDAV startup accepted interrupted destination")
+	}
+	occupied, e := os.OpenRoot(owned())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer occupied.Close()
+	claimFinalName := func() error {
+		// Simulate a cooperating caller acquiring the name after the initial
+		// empty-directory check. Even an empty directory cannot be replaced.
+		return occupied.Mkdir(dirName, 0700)
+	}
+	if _, e = RecoverCommittedCopy(ctx, src, occupied, service, limits, []string{user}, privateDescriptor,
+		"fixture-state", plan.Digest, check, claimFinalName, check); e == nil {
+		t.Fatal("late occupied target was replaced")
+	}
+	if _, e := occupied.Lstat(dirName + "/manifest.json"); !os.IsNotExist(e) {
+		t.Fatalf("late occupied target was modified: %v", e)
+	}
+	changed, e := os.OpenRoot(owned())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer changed.Close()
+	changeBinding := func() error {
+		name := recoveryCopyStageName + "/" + dirName
+		if e := changed.Rename(name, recoveryCopyStageName+"/reviewed"); e != nil {
+			t.Fatal(e)
+		}
+		return changed.Mkdir(name, 0700)
+	}
+	if _, e = RecoverCommittedCopy(ctx, src, changed, service, limits, []string{user}, privateDescriptor,
+		"fixture-state", plan.Digest, check, changeBinding, check); !errors.Is(e, ErrRecoveryCopyStaged) {
+		t.Fatalf("changed staged binding was not refused: %v", e)
+	}
+	if _, e := changed.Lstat(dirName); !os.IsNotExist(e) {
+		t.Fatalf("changed stage binding was published: %v", e)
+	}
+	if _, e := changed.Lstat(recoveryCopyStageName + "/reviewed/manifest.json"); e != nil {
+		t.Fatalf("failed recovery did not preserve reviewed staging: %v", e)
+	}
+	uncertain, e := os.OpenRoot(owned())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer uncertain.Close()
+	stopAfterPublish := func() error {
+		if _, e := uncertain.Lstat(dirName); os.IsNotExist(e) {
+			return nil
+		}
+		return errors.New("operator destination could not be confirmed after publication")
+	}
+	if _, e = RecoverCommittedCopy(ctx, src, uncertain, service, limits, []string{user}, privateDescriptor,
+		"fixture-state", plan.Digest, check, check, stopAfterPublish); !errors.Is(e, ErrRecoveryCopyPublishUncertain) {
+		t.Fatalf("post-publication failure did not report uncertainty: %v", e)
+	}
+	if r, e := OpenPrivate(uncertain, service); e != nil {
+		t.Fatalf("uncertain publication data was removed: %v", e)
+	} else {
+		r.Close()
 	}
 	if report, e := do(dst, plan.Digest); e != nil || report != plan {
 		t.Fatalf("restore: %+v %v", report, e)

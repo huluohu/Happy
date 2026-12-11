@@ -49,15 +49,15 @@ func runWebDAVRecoveryCopyCLI(parent context.Context, args []string, out io.Writ
 	default:
 		return errWebDAVRecoveryCopyUsage
 	}
+	leaf, e := webdavservice.PrivateDirectoryName(opts["--resource"])
+	if e != nil {
+		return errWebDAVRecoveryCopyUsage
+	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
 	report, e := core.RecoverNativeWebDAVCopy(ctx, opts["--data"], output, opts["--resource"], approve)
 	if e != nil {
 		return e
-	}
-	leaf, e := webdavservice.PrivateDirectoryName(opts["--resource"])
-	if e != nil || ctx.Err() != nil {
-		return errWebDAVRecoveryCopyUsage
 	}
 	return json.NewEncoder(out).Encode(struct {
 		Action    string `json:"action"`

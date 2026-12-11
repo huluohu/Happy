@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,6 +33,7 @@ func RecoverNativeWebDAVCopy(ctx context.Context, source, output, resource, expe
 	}
 	defer src.Close()
 	var dest *os.Root
+	var outputInfo os.FileInfo
 	if output != "" {
 		a, e := filepath.EvalSymlinks(source)
 		if e != nil {
@@ -49,6 +52,10 @@ func RecoverNativeWebDAVCopy(ctx context.Context, source, output, resource, expe
 			return deny()
 		}
 		defer dest.Close()
+		outputInfo, e = dest.Stat(".")
+		if e != nil {
+			return deny()
+		}
 	}
 	lock, e := existingFolderReadLock(src)
 	if e != nil {
@@ -118,14 +125,42 @@ func RecoverNativeWebDAVCopy(ctx context.Context, source, output, resource, expe
 		}
 		return nil
 	}
-	result, e := webdavservice.RecoverCommittedCopy(ctx, src, dest, resource, guard.Limits, subjects, webdavNativeCustody, hex.EncodeToString(pin[:]), expected, live)
-	if e != nil || live() != nil {
-		return deny()
+	verifySource := func() error {
+		current, e := localRead(src, "state.json", stateMaxBytes)
+		defer clear(current)
+		if e != nil || sha256.Sum256(current) != pin {
+			return fail("webdav_recovery_unavailable")
+		}
+		return nil
 	}
-	current, e := localRead(src, "state.json", stateMaxBytes)
-	defer clear(current)
-	if e != nil || sha256.Sum256(current) != pin {
+	verifyTarget := func() error {
+		return verifyNativeWebDAVRecoveryTarget(output, dest, outputInfo)
+	}
+	result, e := webdavservice.RecoverCommittedCopy(ctx, src, dest, resource, guard.Limits, subjects, webdavNativeCustody,
+		hex.EncodeToString(pin[:]), expected, live, verifySource, verifyTarget)
+	switch {
+	case errors.Is(e, webdavservice.ErrRecoveryCopyStaged):
+		return webdavservice.CommittedCopyReview{}, fmt.Errorf("webdav_recovery_staged: %w", e)
+	case errors.Is(e, webdavservice.ErrRecoveryCopyPublishUncertain):
+		return webdavservice.CommittedCopyReview{}, fmt.Errorf("webdav_recovery_publish_uncertain: %w", e)
+	case e != nil:
 		return deny()
 	}
 	return result, nil
+}
+
+func verifyNativeWebDAVRecoveryTarget(output string, dest *os.Root, outputInfo os.FileInfo) error {
+	actual, e := os.Lstat(output)
+	if e != nil || dest == nil || outputInfo == nil || actual.Mode() != os.ModeDir|0700 || !os.SameFile(actual, outputInfo) {
+		return fail("webdav_recovery_unavailable")
+	}
+	dir, e := dest.Open(".")
+	if e != nil {
+		return fail("webdav_recovery_unavailable")
+	}
+	defer dir.Close()
+	if !webdavNativeCustody(dir, true) {
+		return fail("webdav_recovery_unavailable")
+	}
+	return nil
 }
