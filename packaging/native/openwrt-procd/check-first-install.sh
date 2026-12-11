@@ -185,6 +185,28 @@ recovery_config() (
 	[ "$view" = "split $(lower_uuid "$1") $(lower_uuid "$2")" ]
 )
 
+# Match procd's enrolled-state boundary without reading application data,
+# password policy or any pending journal. Only the fixed marker is read.
+restored_enrollment_custody() (
+	directory=$1; owner=$2; group=$3
+	marker="$directory/state.json.identity-required"
+	pending="$directory/state.json.identity-pending"
+	[ ! -e "$pending" ] && [ ! -L "$pending" ] || exit 1
+	for file in "$directory/state.json" "$marker" "$directory/password-policy.json"; do
+		[ -f "$file" ] && [ ! -L "$file" ] &&
+			[ "$(stat -c '%u:%g:%a:%h' "$file" 2>/dev/null)" = "$owner:$group:600:1" ] || exit 1
+	done
+	shape='%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s'
+	before=$(stat -c "$shape" "$marker") || exit 1
+	case "$before" in "regular file:$owner:$group:600:1:"*':27') ;; *) exit 1 ;; esac
+	exec 3< "$marker"
+	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] || exit 1
+	printf 'happy-identity-required-v1\n' | cmp -s - /proc/self/fd/3 || exit 1
+	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] &&
+		[ ! -L "$marker" ] && [ "$(stat -c "$shape" "$marker")" = "$before" ] &&
+		[ ! -e "$pending" ] && [ ! -L "$pending" ]
+)
+
 if [ "${1:-}" = --verify-split-recovery ]; then
 	check_mode=split-recovery
 	shift
@@ -245,9 +267,8 @@ for p in "$state" "$files"; do
 	[ "$(stat -c '%u:%g:%a' "$p")" = "$uid:$gid:700" ] || refuse 'state and user-files roots must be private happy-owned directories'
 done
 if [ "$check_mode" = split-recovery ]; then
-	marker="$state/state.json.identity-required"
-	[ -f "$marker" ] && [ ! -L "$marker" ] &&
-		[ "$(stat -c '%u:%g:%a' "$marker")" = "$uid:$gid:600" ] || refuse 'restored state enrollment marker is missing or unsafe'
+	restored_enrollment_custody "$state" "$uid" "$gid" ||
+		refuse 'restored enrollment files are incomplete or unsafe, or identity recovery is unfinished'
 else
 	[ ! -e "$state/state.json.identity-required" ] && [ ! -L "$state/state.json.identity-required" ] ||
 		refuse 'already enrolled; do not run first initialization again'
@@ -257,6 +278,7 @@ verify_stock_package_arch "$abi" || refuse 'stock APK package architecture chang
 if [ "$check_mode" = split-recovery ]; then
 	recovery_config "$1" "$2" && [ ! -L /etc/config/happy ] &&
 		[ "$(sha256sum /etc/config/happy)" = "$restored_config" ] || refuse 'restored Happy UCI changed during inspection'
+	restored_enrollment_custody "$state" "$uid" "$gid" || refuse 'restored enrollment changed during inspection'
 	printf 'Happy split-recovery configuration and mounts passed for %s; UI files and service were not tested.\n' "$abi"
 else
 	printf 'Happy first-install preflight passed for %s; no files modified and no service started.\n' "$abi"

@@ -1,0 +1,108 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from test_split_recovery import APP, FILES, SCRIPT
+
+MAIN = 'if [ "${1:-}" = --verify-split-recovery ]; then'
+
+
+class RestoreStatePreflightTests(unittest.TestCase):
+    def invoke(self, fault=None, recover=True):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = root / "mnt/happy-data/state"
+            state.mkdir(parents=True, mode=0o700)
+            (root / "mnt/happy-user-files").mkdir(mode=0o700)
+            config = root / "etc/config/happy"
+            config.parent.mkdir(parents=True)
+            config.write_text("synthetic split")
+            executable = root / "usr/sbin/happy"
+            executable.parent.mkdir(parents=True)
+            executable.write_text("# Never executed by this fixture.\n")
+            executable.chmod(0o755)
+            block = root / "sbin/block"
+            block.parent.mkdir()
+            block.write_text("# Never executed by this fixture.\n")
+            block.chmod(0o700)
+            marker = state / "state.json.identity-required"
+            for f, payload in [(marker, b"happy-identity-required-v1\n"),
+                               (state / "state.json", b"synthetic not read"),
+                               (state / "password-policy.json", b"synthetic not read")]:
+                if recover:
+                    f.write_bytes(payload)
+                    f.chmod(0o600)
+            if fault == "marker-content":
+                marker.write_bytes(b"not-an-enrollment-marker!!\n")
+            if fault == "state-missing":
+                (state / "state.json").unlink()
+            if fault == "policy-missing":
+                (state / "password-policy.json").unlink()
+            if fault == "policy-mode":
+                (state / "password-policy.json").chmod(0o644)
+            if fault == "state-hardlink":
+                os.link(state / "state.json", root / "other-link")
+            if fault == "policy-alias":
+                (state / "password-policy.json").unlink()
+                (state / "password-policy.json").symlink_to(state / "state.json")
+            if fault == "pending":
+                (state / "state.json.identity-pending").write_text("synthetic never read")
+            if fault == "pending-alias":
+                (state / "state.json.identity-pending").symlink_to(root / "absent")
+            source = SCRIPT.read_text()
+            source = source.replace("start-stop-daemon", "qa_start_stop_daemon")
+            for p in ("/usr/sbin/happy", "/sbin/block", "/etc/config", "/mnt"):
+                source = source.replace(p, str(root) + p)
+            stubs = r'''
+read_stock_release() { echo 25.12.6:armsr/armv8:aarch64_generic; }
+uname() { echo aarch64; }
+apk() { [ "$*" = "--network=no --print-arch" ] && echo aarch64; }
+verify_stock_package_arch() { [ "$1" = aarch64_generic ]; }
+id() { case "$*" in -u) echo 0;; "-u happy"|"-g happy") echo 111;; "-gn happy") echo happy;; *) return 1;; esac; }
+account_custody() { return 0; }
+mount_record() {
+ case "$2" in */happy-data) echo '9:1 /dev/testa';; */happy-user-files) echo '9:2 /dev/testb';; *) return 1;; esac
+}
+check_block() { case "$1:$2" in "9:1 /dev/testa:$QA_APP"|"9:2 /dev/testb:$QA_FILES") return 0;; *) return 1;; esac; }
+happy_split_uci() { printf 'split %s %s\n' "$QA_APP" "$QA_FILES"; }
+uci() { [ "$*" = "-q get happy.main.enabled" ] && echo 0; }
+timeout() { return 91; }
+qa_start_stop_daemon() { return 92; }
+stat() {
+ fmt=$2; f=$3
+ case "$fmt" in
+ '%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s')
+   shape=$(command stat "$1" '%F:%a:%h:%d:%i:%Y:%Z:%s' "$f") || return 1
+   printf '%s:111:111:%s\n' "${shape%%:*}" "${shape#*:}" ;;
+ '%u:%g:%a'|'%u:%g:%a:%h')
+   shape=$(command stat "$1" "${fmt#%u:%g:}" "$f") || return 1
+   case "$f" in */happy-data/state|*/happy-data/state/*|*/happy-user-files) printf '111:111:%s\n' "$shape";;
+   *) printf '0:0:%s\n' "$shape";; esac ;;
+ *) command stat "$@" ;;
+ esac
+}
+'''
+            self.assertEqual(source.count(MAIN), 1)
+            source = source.replace(MAIN, stubs + "\n" + MAIN)
+            args = ["--verify-split-recovery"] if recover else []
+            return subprocess.run(["/bin/sh", "-s", "--", *args, APP, FILES],
+                                  env={**os.environ, "QA_APP": APP, "QA_FILES": FILES},
+                                  input=source, text=True, capture_output=True)
+
+    def test_complete_synthetic_recovery_and_first_install_remain_distinct(self):
+        for mode, message in ((True, "split-recovery"), (False, "first-install")):
+            with self.subTest(mode=mode):
+                result = self.invoke(recover=mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(message, result.stdout)
+
+    def test_incomplete_enrollment_never_reports_recovery_success(self):
+        for fault in ("marker-content", "state-missing", "policy-missing", "policy-mode",
+                      "state-hardlink", "policy-alias", "pending", "pending-alias"):
+            with self.subTest(fault=fault):
+                result = self.invoke(fault)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("refused", result.stderr)
