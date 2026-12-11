@@ -74,6 +74,8 @@ def export(args):
              '--revision', args.revision, '--arch', args.arch],
             capture_output=True, timeout=900)
         require(verified.returncode == 0, 'saved image archive failed verification')
+        require(json.loads(verified.stdout)['repo_tags'] == [],
+                'trial archive must not contain tags that docker load could replace')
         run_url = (f'https://github.com/{args.repository}/actions/runs/{args.run_id}'
                    f'/attempts/{args.run_attempt}')
         load = f'''# Happy private trial image: loading instructions
@@ -95,9 +97,8 @@ integrity, not publisher authenticity. Then, on your own Docker host:
 # On macOS, use shasum -a 256 -c SHA256SUMS as first command, keeping &&.
 sha256sum -c SHA256SUMS &&
 docker image load --input happy-image.tar &&
-loaded_image_id="$(docker image inspect --format '{{{{.Id}}}}' {expected_id})" &&
-[ "$loaded_image_id" = "{expected_id}" ] &&
-docker image tag {expected_id} happy-private:trial
+loaded_image="$(docker image inspect --format '{{{{.Id}}}} {{{{.Os}}}}/{{{{.Architecture}}}}' {expected_id})" &&
+[ "$loaded_image" = "{expected_id} {platform}" ]
 ```
 
 Use the complete source checkout for the SAME revision above, including its
@@ -106,21 +107,26 @@ Docker Compose files and docs/docker.md. Create trial-image.yml there:
 ```yaml
 services:
   happy:
-    image: happy-private:trial
+    build: !reset null
+    image: "{expected_id}"
     pull_policy: never
     platform: {platform}
 ```
 
-Check that the tag still resolves to {expected_id} before starting:
+This override uses the verified immutable image ID directly, not a local
+mutable tag. It requires Compose support for `!reset`; stop if Compose rejects
+it, rather than removing the build reset. Check the resulting image before
+starting:
 
 ```sh
-trial_image_id="$(docker image inspect --format '{{{{.Id}}}}' happy-private:trial)" &&
-[ "$trial_image_id" = "{expected_id}" ] &&
+trial_image="$(docker image inspect --format '{{{{.Id}}}} {{{{.Os}}}}/{{{{.Architecture}}}}' {expected_id})" &&
+[ "$trial_image" = "{expected_id} {platform}" ] &&
 # Keep this override active for ALL later Compose commands in docs/docker.md.
 # Re-export it when opening another shell in the same source directory.
 export COMPOSE_FILE=docker-compose.yml:trial-image.yml &&
-docker compose config -q &&
-docker compose up -d --no-build --wait
+resolved_image="$(docker compose config --images)" &&
+[ "$resolved_image" = "{expected_id}" ] &&
+docker compose up -d --no-build --pull never --wait
 ```
 
 Stop on any error or ID mismatch. This default preview publishes management

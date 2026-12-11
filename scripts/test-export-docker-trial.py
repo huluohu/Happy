@@ -17,7 +17,7 @@ REVISION = 'a' * 40
 REPOSITORY = 'example/happy'
 
 
-def saved_image(arch="amd64"):
+def saved_image(arch="amd64", tags=None):
     layer = io.BytesIO()
     with tarfile.open(fileobj=layer, mode='w') as tar:
         item = tarfile.TarInfo('synthetic.txt')
@@ -33,7 +33,7 @@ def saved_image(arch="amd64"):
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode='w') as tar:
         manifest = json.dumps([{'Config': config_id + '.json',
-                                'RepoTags': None, 'Layers': ['layer/layer.tar']}]).encode()
+                                'RepoTags': tags, 'Layers': ['layer/layer.tar']}]).encode()
         for name, data in (('manifest.json', manifest), (config_id + '.json', config),
                            ('layer/layer.tar', layer)):
             item = tarfile.TarInfo(name)
@@ -89,13 +89,27 @@ if args[:2] == ['image', 'load']:
     sys.exit(21 if mode == 'load-failure' else 0)
 if args[:2] == ['image', 'inspect']:
     if mode == 'inspect-failure': sys.exit(22)
-    print('sha256:' + 'c' * 64 if mode == 'wrong-id' else os.environ['EXPECTED_IMAGE_ID'])
+    image = 'sha256:' + 'c' * 64 if mode == 'wrong-id' else os.environ['EXPECTED_IMAGE_ID']
+    if '.Architecture' in args[3]:
+        image += ' linux/arm64' if mode == 'wrong-platform' else ' linux/amd64'
+    print(image)
     sys.exit(0)
 if args[:2] == ['image', 'tag']:
-    sys.exit(23 if mode == 'tag-failure' else 0)
+    sys.exit(23)
 if args[:2] == ['compose', 'config']:
-    sys.exit(24 if mode == 'config-failure' else 0)
+    if mode == 'config-failure':
+        sys.exit(24)
+    if mode == 'override-changed':
+        print('happy-private:trial')
+    else:
+        print(os.environ['EXPECTED_IMAGE_ID'])
+    sys.exit(0)
 if args[:2] == ['compose', 'up']:
+    raw = pathlib.Path('trial-image.yml').read_text()
+    reference = next(line.split(':', 1)[1].strip().strip('"')
+                     for line in raw.splitlines() if line.strip().startswith('image:'))
+    selected = 'sha256:' + 'c' * 64 if mode == 'retag-after-check' and reference == 'happy-private:trial' else reference
+    pathlib.Path('created-image').write_text(selected)
     sys.exit(25 if mode == 'up-failure' else 0)
 sys.exit(26)
 '''
@@ -216,6 +230,8 @@ class ExportContract(unittest.TestCase):
         load = (self.output / 'LOAD.md').read_text()
         stages = re.findall(r'```sh\n(.*?)```', load, re.DOTALL)
         self.assertEqual(len(stages), 2, 'test the two actual generated executable stages')
+        override, = re.findall(r'```yaml\n(.*?)```', load, re.DOTALL)
+        (self.output / 'trial-image.yml').write_text(override)
         self.log.unlink()
         for name in ('docker', 'sha256sum'):
             binary = self.root / name
@@ -235,15 +251,14 @@ class ExportContract(unittest.TestCase):
         stage = self.generated_stages()[0]
         checksum = ['checksum', '-c', 'SHA256SUMS']
         load = ['image', 'load', '--input', 'happy-image.tar']
-        inspect = ['image', 'inspect', '--format', '{{.Id}}', IMAGE_ID]
-        tag = ['image', 'tag', IMAGE_ID, 'happy-private:trial']
+        inspect = ['image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}}', IMAGE_ID]
         for mode, expected in (
                 ('corrupt-archive', [checksum]),
                 ('load-failure', [checksum, load]),
                 ('inspect-failure', [checksum, load, inspect]),
                 ('wrong-id', [checksum, load, inspect]),
-                ('tag-failure', [checksum, load, inspect, tag]),
-                ('', [checksum, load, inspect, tag])):
+                ('wrong-platform', [checksum, load, inspect]),
+                ('', [checksum, load, inspect])):
             with self.subTest(mode=mode):
                 self.log.unlink(missing_ok=True)
                 (self.output / 'happy-image.tar').write_bytes(
@@ -256,12 +271,12 @@ class ExportContract(unittest.TestCase):
 
     def test_generated_start_stage_checks_id_before_compose_and_keeps_export(self):
         stage = self.generated_stages()[1]
-        inspect = ['image', 'inspect', '--format', '{{.Id}}', 'happy-private:trial']
-        config = ['compose', 'config', '-q']
-        up = ['compose', 'up', '-d', '--no-build', '--wait']
+        inspect = ['image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}}', IMAGE_ID]
+        config = ['compose', 'config', '--images']
+        up = ['compose', 'up', '-d', '--no-build', '--pull', 'never', '--wait']
         for mode, expected in (
-                ('inspect-failure', [inspect]), ('wrong-id', [inspect]),
-                ('config-failure', [inspect, config]),
+                ('inspect-failure', [inspect]), ('wrong-id', [inspect]), ('wrong-platform', [inspect]),
+                ('config-failure', [inspect, config]), ('override-changed', [inspect, config]),
                 ('up-failure', [inspect, config, up]), ('', [inspect, config, up])):
             with self.subTest(mode=mode):
                 self.log.unlink(missing_ok=True)
@@ -271,6 +286,13 @@ class ExportContract(unittest.TestCase):
                 if mode == '':
                     self.assertEqual((self.output / 'retained-compose-file').read_text(),
                                      'docker-compose.yml:trial-image.yml')
+
+    def test_generated_start_pins_image_after_mutable_tag_changes(self):
+        stage = self.generated_stages()[1]
+        result = self.run_stage(stage, 'retag-after-check')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual((self.output / 'created-image').read_text(), IMAGE_ID,
+                         'Compose selected another image after a mutable-tag rebind')
 
     def test_failures_leave_no_successful_output(self):
         for mode in ('inspect-failure', 'invalid-json', 'wrong-id', 'wrong-platform',
@@ -296,6 +318,17 @@ class ExportContract(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, 'invalid saved bytes became a trial artifact')
                 self.assertFalse(self.output.exists(), result.stderr)
 
+
+    def test_revision_tag_in_saved_tar_is_not_safe_to_hand_off(self):
+        # Docker load may retag an existing image even when archive checksum and
+        # the exact config ID are valid; this trial must never ship such a tag.
+        expected_id, tagged = saved_image(tags=['happy-private:' + REVISION])
+        self.assertEqual(expected_id, IMAGE_ID)
+        Path(self.env['SAVE_PAYLOAD']).write_bytes(tagged)
+        result = self.run_export()
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b'must not contain tags', result.stderr)
+        self.assertFalse(self.output.exists())
 
     def test_invalid_metadata_refused_before_docker(self):
         for field, invalid in (('revision', 'main'), ('revision', '-' + 'a' * 39),
