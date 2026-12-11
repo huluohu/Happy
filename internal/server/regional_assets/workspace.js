@@ -1129,13 +1129,15 @@
             };
             showConsent(s.ready===true);
             const cancel=button(actions,t("baiduDirectoryCancel"),async()=>{
-              if(finishing)return;
+              if(!ownsConsentControl()||!cancel.isConnected||finishing)return;
               finishing=true;
               finish.disabled=true;
               try{
                 await req(provider,"directory/cancel",{review});
-                baiduConsentNotice="baiduDirectoryCancelled";
-              } finally{await paint();}
+                if(ownsConsentControl())baiduConsentNotice="baiduDirectoryCancelled";
+              } catch(error) {
+                if(ownsConsentControl())throw error;
+              } finally{if(ownsConsentControl())await paint();}
             });
             const pending=()=>paintID===paintRequest&&finish.isConnected&&!finishing;
             const checkConsent=async()=>{

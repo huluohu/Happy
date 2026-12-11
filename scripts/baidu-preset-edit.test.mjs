@@ -70,7 +70,9 @@ async function scenario(kind){
   const manualReselect=kind==="manual-upload-reselect";
   const manualUpload=kind==="manual-upload-uncertain"||manualReselect;
   let dropManualUpload;
-  const coldConsent=kind==="cold-app-consent"||detachedFinish, reviewID="c".repeat(43), consentPolls=[];
+  const retiredCancel=kind==="cold-app-retired-cancel";
+  const coldConsent=kind==="cold-app-consent"||detachedFinish||retiredCancel, consentPolls=[];
+  let reviewID="c".repeat(43), begins=0;
   let awaiting=false, callbackReady=false, holdFinishStatus=false, releaseFinishStatus;
   const reopening=typeof kind==="object"?kind.reopen:null;
   const verification=typeof kind==="object"?kind.verify:null;
@@ -121,7 +123,7 @@ async function scenario(kind){
     }
     const route=url.slice(prefix.length);
     if(method!==((route==="pair-preset/save"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
-      coldConsent&&["begin","directory/finish"].includes(route)||
+      coldConsent&&["begin","directory/finish","directory/cancel"].includes(route)||
       manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
       closedPair&&["pair/preview","pair/commit"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
@@ -168,7 +170,12 @@ async function scenario(kind){
       assert.ok(coldConsent&&!grant&&!awaiting);
       assert.deepEqual(JSON.parse(init.body),{});
       awaiting=true;
+      if(++begins===2)reviewID="d".repeat(43);
       return result({folder:"/approved"});
+    case "directory/cancel":
+      assert.ok(retiredCancel,"only retired cancel test allows this closed route");
+      assert.equal(JSON.parse(init.body).review,"c".repeat(43));
+      return result({code:"cloud_storage_operation_refused"},409);
     case "directory/finish":
       assert.ok(coldConsent&&!grant&&awaiting&&callbackReady);
       assert.deepEqual(JSON.parse(init.body),{review:reviewID});
@@ -376,7 +383,37 @@ async function scenario(kind){
     assert.deepEqual(postRoutes(),[]);
     await control("begin").click();
     await tick();
-    const finish=control("finish");
+    let finish=control("finish");
+    if(retiredCancel){
+      const oldCancel=finish.parent.children.find(n=>n.textContent===env.window.happyRegionalTranslate("baiduDirectoryCancel"));
+      assert.ok(oldCancel?.isConnected);
+      awaiting=false;
+      await consentPolls.shift()();
+      assert.equal(oldCancel.isConnected,false,"the expired consent view was retired");
+      await control("begin").click();
+      finish=control("finish");
+      assert.equal(reviewID,"d".repeat(43));
+      await oldCancel.listeners.click();
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/begin"],
+        "obsolete cancel cannot submit a stale review action");
+      assert.ok(finish.isConnected,"obsolete cancel cannot repaint the fresh explicit review");
+      callbackReady=true;
+      // An earlier detached polling closure is allowed to return without work.
+      for(const poll of consentPolls.splice(0)){
+        if(!finish.disabled)break;
+        await poll();
+      }
+      assert.equal(finish.disabled,false);
+      await finish.click();
+      await tick();
+      assert.equal(grant,grantB);
+      assert.ok(button("use"));
+      assert.equal(button("start"),null,"archived pair remains unstarted after the new explicit authorization");
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/begin",
+        "/api/cloud-storage/baidu/directory/finish"]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     assert.equal(finish.disabled,true,"pre-callback confirmation is still blocked");
     assert.ok(finish.parent.children.some(node=>node.tag==="a"&&node.href.startsWith("https://pan.baidu.com/union/oauth/authorize?")&&node.rel==="noopener noreferrer"));
     await finish.listeners.click();
@@ -923,3 +960,5 @@ test("Baidu single upload does not repeat an in-flight or detached uncertain con
 test("Baidu reselecting a single upload retires the pending old preview",()=>scenario("manual-upload-reselect"));
 
 test("Baidu cancelling a reviewed manual pair retires its queued confirmation",()=>scenario("manual-pair-closed-confirm"));
+
+test("Baidu cold reauthorization ignores cancellation from the retired prior review",()=>scenario("cold-app-retired-cancel"));
