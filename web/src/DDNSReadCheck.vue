@@ -181,10 +181,20 @@ const labels: Record<Locale, string[]> = {
   ],
 };
 const text = computed(() => labels[props.locale]);
+const acknowledgeCopy: Record<Locale, string> = {
+  "zh-Hans": "确认已查看状态（不重发）",
+  "zh-Hant": "確認已查看狀態（不重送）",
+  "lzh-Hant": "已察其狀（不復發）",
+  en: "Acknowledge status without resending",
+  fr: "Confirmer la lecture sans renvoyer",
+  eo: "Agnoski la staton sen resendo",
+};
 const review = ref<Review | null>(null),
   result = ref<CheckStatus | null>(null),
   busy = ref(false),
   unknown = ref(false),
+  unconfirmedEnable = ref<Review | null>(null),
+  observedAfterEnable = ref(false),
   late = ref(false),
   reviewDiscarded = ref(false),
   reviewAlreadyScheduled = ref(false);
@@ -210,6 +220,8 @@ function reset() {
   review.value = null;
   result.value = null;
   unknown.value = false;
+  unconfirmedEnable.value = null;
+  observedAfterEnable.value = false;
   late.value = false;
   reviewDiscarded.value = false;
   reviewAlreadyScheduled.value = false;
@@ -260,6 +272,17 @@ function exactStatus(v: CheckStatus): boolean {
         (v.completedUTC ?? "") === "")
   );
 }
+function acknowledgeStatus() {
+  if (disabled.value || !unconfirmedEnable.value || !observedAfterEnable.value)
+    return;
+  // The operator acknowledges the reading, not that the original check ran.
+  // An unrelated queue observation isn't actionable after acknowledgement.
+  // A fresh, explicit status read can make that check available separately.
+  if (result.value?.state === "scheduled_read_only") result.value = null;
+  unconfirmedEnable.value = null;
+  observedAfterEnable.value = false;
+  unknown.value = false;
+}
 async function call(
   action: "prepare" | "enable" | "status" | "cancel" | "discard-review",
 ) {
@@ -282,6 +305,7 @@ async function call(
   late.value = false;
   reviewDiscarded.value = false;
   reviewAlreadyScheduled.value = false;
+  if (action === "status") observedAfterEnable.value = false;
   if (
     (action === "enable" || action === "discard-review") &&
     (!held || !exactReview(held))
@@ -346,6 +370,20 @@ async function call(
       )
         throw new Error("invalid status");
       result.value = next;
+      const attempted = unconfirmedEnable.value;
+      if (
+        action === "status" &&
+        attempted &&
+        (next.state !== "scheduled_read_only" ||
+          next.dueUTC !== attempted.dueUTC ||
+          next.scheduleId !== attempted.id)
+      ) {
+        // Historical or unrelated status may be useful without identifying
+        // the original enable; a completed result has no schedule ID.
+        observedAfterEnable.value = true;
+        return;
+      }
+      unconfirmedEnable.value = null;
       unknown.value = false;
     }
   } catch (error) {
@@ -377,6 +415,7 @@ async function call(
         return;
       }
     }
+    if (action === "enable" && held) unconfirmedEnable.value = held;
     unknown.value = true;
   } finally {
     if (request === controller) {
@@ -459,5 +498,13 @@ async function call(
     <p v-if="reviewAlreadyScheduled" role="alert">{{ text[20] }}</p>
     <p v-if="late" role="alert">{{ text[17] }}</p>
     <p v-if="unknown" role="alert">{{ text[9] }}</p>
+    <button
+      v-if="unconfirmedEnable && observedAfterEnable"
+      type="button"
+      :disabled="disabled"
+      @click="acknowledgeStatus"
+    >
+      {{ acknowledgeCopy[locale] }}
+    </button>
   </div>
 </template>
