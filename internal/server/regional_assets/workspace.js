@@ -1573,8 +1573,10 @@
                 });
                 recover.dataset.baiduManualRecovery="";
               };
-              button(importPanel,t("baiduUploadConfirm"),async()=>{
-                if(!current())return;
+              let dispatched=false;
+              const confirm=button(importPanel,t("baiduUploadConfirm"),async()=>{
+                if(!current()||!confirm.isConnected||dispatched)return;
+                dispatched=true;
                 cancel.disabled=true;
                 try{
                   const reply=await fetch("/api/cloud-storage/baidu/upload/commit",{...base,method:"POST",headers:{"X-Happy-Session":stamp,"Content-Type":"application/octet-stream","X-Happy-Upload-Review":prepared.review},body:data});
@@ -1591,7 +1593,8 @@
                 } catch {
                   if(current())showUnconfirmed("baiduUploadUnknown");
                 } finally {new Uint8Array(data).fill(0);}
-              }).dataset.action="baidu-upload-confirm";
+              });
+              confirm.dataset.action="baidu-upload-confirm";
             });
           });
         }

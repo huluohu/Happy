@@ -65,6 +65,8 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
   const firstSave=kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
   const detachedFinish=kind==="cold-app-detached-finish";
+  const manualUpload=kind==="manual-upload-uncertain";
+  let dropManualUpload;
   const coldConsent=kind==="cold-app-consent"||detachedFinish, reviewID="c".repeat(43), consentPolls=[];
   let awaiting=false, callbackReady=false, holdFinishStatus=false, releaseFinishStatus;
   const reopening=typeof kind==="object"?kind.reopen:null;
@@ -116,11 +118,12 @@ async function scenario(kind){
     }
     const route=url.slice(prefix.length);
     if(method!==((route==="pair-preset/save"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
-      coldConsent&&["begin","directory/finish"].includes(route))?"POST":"GET"))return reject("unexpected request method");
+      coldConsent&&["begin","directory/finish"].includes(route)||
+      manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
     case "setup/status":return result({mode:"managed-sync",settingsEditable:false});
     case "status":{
-      const response=result({available:true,connected:!readOnly&&!!grant,directory:true,folder:"/approved",baiduScheduleUpload:!readOnly,baiduDirectoryGrant:grant,
+      const response=result({available:true,connected:!readOnly&&!!grant,directory:true,folder:"/approved",baiduScheduleUpload:!readOnly,baiduDirectoryGrant:grant,baiduUpload:manualUpload,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
       if(holdFinishStatus){
@@ -129,6 +132,21 @@ async function scenario(kind){
       }
       return response;
     }
+    case "upload/preview":
+      assert.ok(manualUpload);
+      assert.deepEqual(JSON.parse(init.body),{name:"original.txt",size:originalBody.length,
+        sha256:createHash("sha256").update(originalBody).digest("hex"),grant:grantA});
+      return result({review:"r".repeat(43)});
+    case "upload/commit":
+      assert.ok(manualUpload);
+      assert.equal(init.headers["X-Happy-Upload-Review"],"r".repeat(43));
+      assert.deepEqual(new Uint8Array(init.body),originalBody);
+      return new Promise((_,reject)=>{dropManualUpload=()=>reject(Error("owned fixture lost the commit reply"));});
+    case "verify-file":
+      assert.ok(manualUpload);
+      assert.deepEqual(JSON.parse(init.body),{name:"original.txt",size:originalBody.length,
+        sha256:createHash("sha256").update(originalBody).digest("hex"),grant:grantA});
+      return result({code:"cloud_storage_grant_expired"},410);
     case "begin":
       assert.ok(coldConsent&&!grant&&!awaiting);
       assert.deepEqual(JSON.parse(init.body),{});
@@ -233,11 +251,49 @@ async function scenario(kind){
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(journalReceipt||reopening||verification||coldConsent)vm.runInNewContext(localeSource,env,vmOptions);
+  if(journalReceipt||reopening||verification||coldConsent||manualUpload)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(manualUpload){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const action=s=>pane.querySelector("[data-action="+s+"]");
+    const postRoutes=()=>traces.filter(([,m])=>m==="POST").map(([url])=>url);
+    const section=pane.children.find(n=>n.className==="actions"&&n.children.some(x=>x.dataset.action==="baidu-fill-open"));
+    const open=section.children.find(n=>n.textContent===env.window.happyRegionalTranslate("baiduUploadOpen"));
+    assert.ok(open);
+    await open.click();
+    const container=pane.children.find(n=>n.children.some(x=>x.tag==="label"&&x.children.some(y=>y.tag==="input")));
+    assert.ok(container);
+    const input=container.children.find(x=>x.tag==="label").children[0];
+    input.files=[{name:"original.txt",size:originalBody.length,arrayBuffer:async()=>originalBody.slice().buffer}];
+    await container.children.find(n=>n.tag==="button").click();
+    const confirm=action("baidu-upload-confirm");
+    assert.ok(confirm?.isConnected);
+    const dispatch=confirm.click();
+    assert.equal(typeof dropManualUpload,"function");
+    const retryWhilePending=confirm.listeners.click();
+    assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/upload/preview","/api/cloud-storage/baidu/upload/commit"],
+      "queued confirmation must not resend an in-flight approved write");
+    await retryWhilePending;
+    dropManualUpload();
+    await dispatch;
+    assert.equal(confirm.isConnected,false);
+    assert.ok(pane.querySelector("[data-baidu-manual-recovery]"),"uncertain original remains read-only recoverable");
+    await confirm.listeners.click();
+    assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/upload/preview","/api/cloud-storage/baidu/upload/commit"],
+      "old detached confirmation must not resend after unknown outcome");
+    await pane.querySelector("[data-baidu-manual-recovery]").click();
+    const compare= pane.querySelector("[data-baidu-verify-file-input]");
+    compare.files=input.files;
+    await pane.querySelector("[data-baidu-verify-file-run]").click();
+    assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/upload/preview","/api/cloud-storage/baidu/upload/commit",
+      "/api/cloud-storage/baidu/verify-file"],"an explicit expired-grant comparison may only send a read-only request");
+    assert.equal(pane.querySelector("[data-baidu-verify-file-run]"),null,"expired verifier cannot reuse the old grant");
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(coldConsent){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const control=name=>pane.querySelector("[data-baidu-directory-"+name+"]");
@@ -789,3 +845,5 @@ test("Baidu first Save with an unrelated 200 receipt does not borrow visible pau
 test("Baidu cold exact receipt: an unchanged refresh keeps one in-flight original comparison",()=>scenario({verify:"equal",refreshWhileVerifying:true}));
 
 test("Baidu cold consent refuses a detached Finish while checking status",()=>scenario("cold-app-detached-finish"));
+
+test("Baidu single upload does not repeat an in-flight or detached uncertain confirmation",()=>scenario("manual-upload-uncertain"));
