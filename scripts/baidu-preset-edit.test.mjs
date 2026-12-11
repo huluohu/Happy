@@ -467,6 +467,10 @@ async function scenario(kind){
     assert.equal(receipt().dataset.state,journalReceipt.initial.state);
     const stale=check();
     assert.equal(!!stale,journalReceipt.initial.state==="check-remote","only a genuinely confirmable exact receipt offers a check");
+    if(journalReceipt.initial.active){
+      assert.equal(stop().hidden,false,"initial reviewed round is still running");
+      assert.equal(button("paused"),null,"do not advertise paused controls during a live round");
+    }
     if(journalReceipt.after){
       const authorityBefore=authorityReads();
       pairReceipt=journalReceipt.after;
@@ -487,6 +491,17 @@ async function scenario(kind){
       const text=receipt().textContent;
       assert.ok(/本地/.test(text)&&/原始文件/.test(text)&&/(不要|请勿|勿).{0,4}(重传|重新上传)/.test(text)&&!/重新授权后|请重新授权|重试/.test(text),
         "BAIDU_LOCAL_RECORD_GUIDANCE_MISSING: "+text);
+    }else if(pairReceipt.state==="pair-stopped"){
+      assert.match(receipt().textContent,/已停止。请核对两边的目录；已核对的写入不会撤回/);
+      assert.doesNotMatch(receipt().textContent,/本轮完成/);
+      assert.equal(receipt().dataset.uploaded,1,"verified outbound survives incomplete inbound");
+      assert.equal(receipt().dataset.imported,0,"unattempted local save is never a completed import");
+      assert.equal(receipt().dataset.totalUploaded,2);
+      assert.equal(receipt().dataset.totalImported,1);
+      const rows=panel.querySelector("[data-regional-timed-pair-rows]").children;
+      assert.deepEqual(rows.map(row=>[row.dataset.direction,row.dataset.outcome]),[["upload","verified"],["import","not-started"]]);
+      assert.match(rows[0].textContent,/verified-remote\.txt/);
+      assert.match(rows[1].textContent,/pending-local\.txt/);
     }else{
       assert.match(receipt().textContent,/本轮完成|完成/);
       assert.doesNotMatch(receipt().textContent,/记录无法|原始文件/);
@@ -645,6 +660,15 @@ test("Baidu local journal receipt: a different original suppresses stale exact a
   initial:exactCold,after:{...stoppedLocal,checkUploadName:"original.txt"}
 }));
 test("Baidu local journal receipt: ordinary unrelated namesake still completes without a recovery action",()=>scenario({initial:completedPair}));
+
+test("Baidu partial scheduled receipt preserves verified upload and never retries a pending local import",()=>scenario({
+  initial:{...completedPair,state:"scanning",active:true,uploaded:1,imported:1,totalUploaded:1,totalImported:1},
+  after:{...completedPair,state:"pair-stopped",rounds:2,uploaded:1,imported:0,totalUploaded:2,totalImported:1,
+    checkUploadName:"verified-remote.txt",checkUploadReceiptRevision:"2".repeat(48),pairRows:[
+      {name:"verified-remote.txt",direction:"upload",state:"verified"},
+      {name:"pending-local.txt",direction:"import",state:"not-started"},
+    ]},
+}));
 
 test("Baidu cold saved pair: missing original local folder remains paused with local guidance",()=>scenario({reopen:"missing"}));
 test("Baidu cold saved pair: moved original local folder remains paused with local guidance",()=>scenario({reopen:"moved"}));
