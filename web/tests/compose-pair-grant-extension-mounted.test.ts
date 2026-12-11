@@ -7,6 +7,8 @@ const day = 24 * 60 * 60 * 1000;
 function fixture(t: test.TestContext) {
   let now = Date.UTC(2026, 11, 9, 12);
   let mismatch = false;
+  let wake: (() => void) | undefined;
+  let cleared = 0;
   let queueNext = false;
   let release: (() => void) | undefined;
   let changes = 0;
@@ -56,6 +58,14 @@ function fixture(t: test.TestContext) {
     },
     {
       globals: {
+        setTimeout(callback: () => void, delay: number) {
+          assert.equal(delay, 120000);
+          wake = callback;
+          return 1;
+        },
+        clearTimeout() {
+          cleared++;
+        },
         Date: class extends Date {
           static now() {
             return now;
@@ -81,6 +91,9 @@ function fixture(t: test.TestContext) {
     view,
     exists,
     changes: () => changes,
+    wake: () => wake,
+    cleared: () => cleared,
+    host: h,
     configure: (value: boolean) => (mismatch = value),
     hold: () => (queueNext = true),
     release: () => {
@@ -172,4 +185,20 @@ test("a paused pair without an explicit extension grant cannot start review", as
   assert.equal(s.exists("compose-grant-extension-review"), false);
   assert.deepEqual(s.calls, []);
   assert.equal(s.changes(), 0);
+});
+
+test("an expired renewal extension no longer offers confirmation and preserves its draft", async (t) => {
+  const s = fixture(t);
+  await flush();
+  await s.review();
+  const staleButton = s.host.id("compose-grant-extend-confirm");
+  s.expire();
+  s.wake()?.();
+  await flush();
+  assert.equal(s.exists("compose-grant-extend-confirm"), false);
+  assert.equal(s.host.id("compose-grant-extend-days").value, 5);
+  await click(staleButton);
+  assert.deepEqual(s.calls.map((call) => call.action), ["extend-preview"]);
+  assert.equal(s.changes(), 0);
+  assert.equal(s.cleared(), 1);
 });

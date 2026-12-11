@@ -35,6 +35,27 @@ const scope = computed(() => JSON.stringify([
 ]));
 watch(scope, clear, { flush: "sync" });
 onUnmounted(clear);
+// Expire the displayed review too, not only the dispatch permission.
+watch(
+  review,
+  (value, _, cleanup) => {
+    if (!value) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    cleanup(() => clearTimeout(timer));
+    const check = () => {
+      if (review.value !== value) return;
+      const remaining = Date.parse(value.confirmationUntil) - Date.now();
+      if (!(remaining > 0)) {
+        review.value = undefined;
+        if (!busy.value) problem.value = true;
+        return;
+      }
+      timer = setTimeout(check, Math.min(remaining, 2147483647));
+    };
+    check();
+  },
+  { flush: "sync" },
+);
 function canReview(): boolean {
   return props.active && !props.blocked && props.pair.grantExtendable === true &&
     !props.pair.enabled && props.pair.phase === "paused";
