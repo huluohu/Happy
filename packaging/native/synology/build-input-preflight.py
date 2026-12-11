@@ -133,6 +133,36 @@ def read_bounded(fd, name):
 
 
 
+ELF_PROGRAM_HEADER = struct.Struct("<IIQQQQQQ")
+ELF_MAX_PROGRAM_HEADERS = 128
+
+
+def check_loadable_entry(stream, header, size):
+    reason = "payload_elf_layout_invalid"
+    entry, table_offset = struct.unpack_from("<QQ", header, 24)
+    item_size, count = struct.unpack_from("<HH", header, 54)
+    need(item_size == ELF_PROGRAM_HEADER.size and 1 <= count <= ELF_MAX_PROGRAM_HEADERS
+         and table_offset >= len(header) and table_offset <= size - item_size * count,
+         reason)
+    wanted = item_size * count
+    table = os.pread(stream.fileno(), wanted, table_offset)
+    need(len(table) == wanted, reason)
+    executable = False
+    for segment, flags, offset, vaddr, _, file_size, memory_size, align in ELF_PROGRAM_HEADER.iter_unpack(table):
+        if segment != 1:  # PT_LOAD
+            continue
+        need(file_size <= memory_size and offset <= size - file_size
+             and vaddr <= (1 << 64) - memory_size, reason)
+        need(align in (0, 1) or (align & (align - 1) == 0 and vaddr % align == offset % align),
+             reason)
+        # 4 KiB is the supported architectures' minimum, not a target page-size claim.
+        need(not file_size or vaddr % 4096 == offset % 4096, reason)
+        if flags & 1 and vaddr <= entry < vaddr + file_size:  # PF_X
+            executable = True
+    need(executable, reason)
+
+
+
 def checked_payload(stack, stage, arch, digest):
     need(re.fullmatch(r"[a-f0-9]{64}", digest), "payload_pin_invalid")
     machine = PAYLOAD_MACHINE.get(arch)
@@ -157,6 +187,8 @@ def checked_payload(stack, stage, arch, digest):
         need(len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01"
              and struct.unpack_from("<HHI", header, 16) in {(2, machine, 1), (3, machine, 1)},
              "payload_arch_mismatch")
+        need(struct.unpack_from("<H", header, 52)[0] == len(header), "payload_elf_layout_invalid")
+        check_loadable_entry(stream, header, state.st_size)
         h = hashlib.sha256(header)
         remaining = state.st_size - len(header)
         while remaining:

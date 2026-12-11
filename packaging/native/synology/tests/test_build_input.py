@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import struct
 import sys
 import tempfile
 import unittest
@@ -132,7 +133,14 @@ class BuildInputTest(unittest.TestCase):
                 binary = stage / "package/bin/happy"
                 binary.parent.mkdir(parents=True)
                 header = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x02\x00" + machine.to_bytes(2, "little") + b"\x01\0\0\0"
-                raw = header.ljust(64, b"\0") + b"owned synthetic Happy fixture"
+                inert = b"owned synthetic Happy fixture"
+                absent = header.ljust(64, b"\0") + inert
+                ehdr = bytearray(header.ljust(64, b"\0"))
+                entry = 0x400078  # program bytes start at file offset 64 + 56
+                struct.pack_into("<QQ", ehdr, 24, entry, 64)
+                struct.pack_into("<HHH", ehdr, 52, 64, 56, 1)
+                phdr = struct.pack("<IIQQQQQQ", 1, 5, 120, entry, 0, len(inert), len(inert), 4096)
+                raw = bytes(ehdr) + phdr + inert
                 binary.write_bytes(raw)
                 binary.chmod(0o755)
                 pin = hashlib.sha256(raw).hexdigest()
@@ -149,6 +157,11 @@ class BuildInputTest(unittest.TestCase):
                 self.assertFalse(valid["dsmCompatibilityVerified"])
                 self.assertEqual(binary.read_bytes(), raw)
                 self.assertEqual(check(1, "f" * 64)["reason"], "payload_sha_mismatch")
+                for invalid in (absent, raw[:68] + (4).to_bytes(4, "little") + raw[72:]):
+                    binary.write_bytes(invalid)
+                    self.assertEqual(check(1, hashlib.sha256(invalid).hexdigest())["reason"],
+                                     "payload_elf_layout_invalid")
+                binary.write_bytes(raw)
                 for mode in (0o4755, 0o2755):
                     binary.chmod(mode)
                     self.assertEqual(check(1, pin)["reason"], "unsafe_input")
