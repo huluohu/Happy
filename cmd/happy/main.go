@@ -101,6 +101,10 @@ func bootstrapCredentialMode(mode, directory string) (string, string, error) {
 }
 
 func run() error {
+	// Only the first token selects the dedicated fixed-role observer.
+	if len(os.Args) > 1 && os.Args[1] == dockerStorageObserveCommand {
+		return runDockerStorageObserver(os.Args[2:], os.Stdout)
+	}
 	if len(os.Args) > 1 && os.Args[1] == baiduDataFingerprintCommand {
 		return runBaiduDataFingerprint(os.Args[2:], os.Stdout)
 	}
@@ -455,6 +459,11 @@ func run() error {
 	}
 	if formalContainerRequested(os.Args[1:]) {
 		return runFormalContainerCLI(os.Args[1:])
+	}
+	// Explicit commands own their operands. On the otherwise-normal service
+	// path, a misplaced observer token still refuses before parsing flags.
+	if slices.Contains(os.Args[1:], dockerStorageObserveCommand) {
+		return errDockerStorageObserverUsage
 	}
 	var cloudflareInput cloudflareDNSPathFlag
 	flag.Var(&cloudflareInput, "ddns-cloudflare-input", "explicit owner-private Cloudflare DNS credential snapshot; enrolled native account only")
