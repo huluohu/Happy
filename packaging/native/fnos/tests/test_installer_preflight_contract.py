@@ -12,6 +12,41 @@ import unittest
 PREFLIGHT = Path(__file__).resolve().parents[1] / "installer-input-preflight.py"
 
 
+def elf_fixture(case, arch):
+    kind, machine = ((3, 183) if arch == "aarch64" else (2, 62))
+    content = b"intentional inert ELF-format fixture"
+    entry, offset, phsize, count = 0x400000, 64, 56, 1
+    segment_type, flags, file_offset = 1, 5, offset + phsize
+    vaddr, filesz, memsz = entry, len(content), len(content)
+    if case == "no-program-headers":
+        count = 0
+    elif case == "oversized-program-table":
+        count = 129
+    elif case == "wrong-program-header-size":
+        phsize = 55
+    elif case == "program-table-out-of-file":
+        offset += 1 << 30
+    elif case == "load-out-of-file":
+        file_offset += 1
+    elif case == "load-file-exceeds-memory":
+        memsz -= 1
+    elif case == "load-virtual-overflow":
+        vaddr = (1 << 64) - 1
+    elif case == "entry-is-bss":
+        entry += filesz
+        memsz += 1
+    elif case == "entry-is-not-executable":
+        flags &= ~1
+    elif case == "no-load-segment":
+        segment_type = 4
+    header = bytearray(64)
+    header[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into("<HHIQQ", header, 16, kind, machine, 1, entry, offset)
+    struct.pack_into("<HHH", header, 52, 64, phsize, count)
+    program = struct.pack("<IIQQQQQQ", segment_type, flags, file_offset, vaddr, 0, filesz, memsz, 1)
+    return bytes(header) + program + content
+
+
 def pinned(root):
     st = root.lstat()
     return {"path":str(root), "dev":st.st_dev, "ino":st.st_ino}
@@ -109,64 +144,64 @@ class InstallerInputPreflight(unittest.TestCase):
 
     def test_payload_custody_from_held_target_directory(self):
         for case in ("exact", "wrong-bytes", "wrong-arch", "missing", "fifo",
-                     "symlink", "hardlink", "group-writable", "partial-pin", "wrong-size"):
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
-                fixture = Path(directory).resolve()
-                roots = {role:fixture/role for role in ("target","app","etc","files")}
-                for root in roots.values():
-                    root.mkdir(mode=0o700)
-                (roots["target"]/"bin").mkdir(mode=0o700)
-                elf = bytearray(64)
-                elf[:7] = b"\x7fELF\x02\x01\x01"
-                struct.pack_into("<HHI", elf, 16, 2, 62, 1)
-                struct.pack_into("<H", elf, 52, 64)
-                expected = bytes(elf) + b"intentional inert ELF-format fixture"
-                binary = roots["target"]/"bin"/"happy"
-                if case == "fifo":
-                    os.mkfifo(binary, mode=0o500)
-                elif case == "symlink":
-                    original = fixture/"alternate"
-                    original.write_bytes(expected)
-                    binary.symlink_to(original)
-                elif case != "missing":
-                    binary.write_bytes(expected if case != "wrong-bytes" else expected[:-1]+b"X")
-                    binary.chmod(0o770 if case == "group-writable" else 0o755)
-                    if case == "hardlink":
-                        (fixture/"hardlink").hardlink_to(binary)
-                uid, gid = os.geteuid(), os.getegid()
-                review = {"format":"happy-fnos-installer-path-input-v1", "appname":"Happy",
-                          "uid":uid,"gid":gid,"roots":{r:pinned(p) for r,p in roots.items()}}
-                record = fixture/"review.json"
-                raw = json.dumps(review,sort_keys=True,separators=(",",":")).encode()
-                record.write_bytes(raw)
-                record.chmod(0o600)
-                env = {"PATH":os.defpath,"LC_ALL":"C","TRIM_APPNAME":"Happy",
-                       "TRIM_UID":str(uid),"TRIM_GID":str(gid),
-                       "TRIM_RUN_UID":str(uid),"TRIM_RUN_GID":str(gid),
-                       "TRIM_APPDEST":str(roots["target"]),"TRIM_PKGVAR":str(roots["app"]),
-                       "TRIM_PKGETC":str(roots["etc"]),"TRIM_DATA_ACCESSIBLE_PATHS":str(roots["files"])}
-                pin = hashlib.sha256(expected).hexdigest()
-                args = ["--payload-sha256",pin]
-                if case != "partial-pin":
-                    args += ["--payload-size",str(len(expected)+(case=="wrong-size")),
-                             "--payload-arch","aarch64" if case=="wrong-arch" else "x86_64"]
-                before = snapshot(fixture)
-                result = subprocess.run([sys.executable,"-I","-B",str(PREFLIGHT),"--review",str(record),
-                                         "--review-sha256",hashlib.sha256(raw).hexdigest(),*args],
-                                         cwd=fixture,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=3)
-                self.assertEqual(snapshot(fixture),before)
-                if case == "exact":
-                    self.assertEqual(result.returncode,0,result.stderr)
-                    receipt = json.loads(result.stdout)
-                    self.assertEqual(receipt["status"],"path-input-custody-only")
-                    self.assertEqual(receipt["payload"], {"member":"bin/happy","sha256":pin,
-                                                          "bytes":len(expected),"architecture":"x86_64"})
-                    self.assertIs(receipt["managerIdentityVerified"],False)
-                    self.assertIs(receipt["mountsVerified"],False)
-                    self.assertIs(receipt["installationAuthorized"],False)
-                else:
-                    self.assertNotEqual(result.returncode,0)
-                    self.assertEqual(result.stdout,b"")
+                     "symlink", "hardlink", "group-writable", "partial-pin", "wrong-size",
+                     "no-program-headers", "oversized-program-table", "wrong-program-header-size",
+                     "program-table-out-of-file", "load-out-of-file", "load-file-exceeds-memory",
+                     "load-virtual-overflow", "entry-is-bss", "entry-is-not-executable", "no-load-segment"):
+            for arch in ("x86_64", "aarch64"):
+                with self.subTest(case=case, arch=arch), tempfile.TemporaryDirectory() as directory:
+                    fixture = Path(directory).resolve()
+                    roots = {role:fixture/role for role in ("target","app","etc","files")}
+                    for root in roots.values():
+                        root.mkdir(mode=0o700)
+                    (roots["target"]/"bin").mkdir(mode=0o700)
+                    expected = elf_fixture(case, arch)
+                    binary = roots["target"]/"bin"/"happy"
+                    if case == "fifo":
+                        os.mkfifo(binary, mode=0o500)
+                    elif case == "symlink":
+                        original = fixture/"alternate"
+                        original.write_bytes(expected)
+                        binary.symlink_to(original)
+                    elif case != "missing":
+                        binary.write_bytes(expected if case != "wrong-bytes" else expected[:-1]+b"X")
+                        binary.chmod(0o770 if case == "group-writable" else 0o755)
+                        if case == "hardlink":
+                            (fixture/"hardlink").hardlink_to(binary)
+                    uid, gid = os.geteuid(), os.getegid()
+                    review = {"format":"happy-fnos-installer-path-input-v1", "appname":"Happy",
+                              "uid":uid,"gid":gid,"roots":{r:pinned(p) for r,p in roots.items()}}
+                    record = fixture/"review.json"
+                    raw = json.dumps(review,sort_keys=True,separators=(",",":")).encode()
+                    record.write_bytes(raw)
+                    record.chmod(0o600)
+                    env = {"PATH":os.defpath,"LC_ALL":"C","TRIM_APPNAME":"Happy",
+                           "TRIM_UID":str(uid),"TRIM_GID":str(gid),
+                           "TRIM_RUN_UID":str(uid),"TRIM_RUN_GID":str(gid),
+                           "TRIM_APPDEST":str(roots["target"]),"TRIM_PKGVAR":str(roots["app"]),
+                           "TRIM_PKGETC":str(roots["etc"]),"TRIM_DATA_ACCESSIBLE_PATHS":str(roots["files"])}
+                    pin = hashlib.sha256(expected).hexdigest()
+                    args = ["--payload-sha256",pin]
+                    if case != "partial-pin":
+                        args += ["--payload-size",str(len(expected)+(case=="wrong-size")),
+                                 "--payload-arch", ("aarch64" if arch == "x86_64" else "x86_64") if case=="wrong-arch" else arch]
+                    before = snapshot(fixture)
+                    result = subprocess.run([sys.executable,"-I","-B",str(PREFLIGHT),"--review",str(record),
+                                             "--review-sha256",hashlib.sha256(raw).hexdigest(),*args],
+                                             cwd=fixture,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=3)
+                    self.assertEqual(snapshot(fixture),before)
+                    if case == "exact":
+                        self.assertEqual(result.returncode,0,result.stderr)
+                        receipt = json.loads(result.stdout)
+                        self.assertEqual(receipt["status"],"path-input-custody-only")
+                        self.assertEqual(receipt["payload"], {"member":"bin/happy","sha256":pin,
+                                                              "bytes":len(expected),"architecture":arch})
+                        self.assertIs(receipt["managerIdentityVerified"],False)
+                        self.assertIs(receipt["mountsVerified"],False)
+                        self.assertIs(receipt["installationAuthorized"],False)
+                    else:
+                        self.assertNotEqual(result.returncode,0)
+                        self.assertEqual(result.stdout,b"")
 
 
 if __name__ == "__main__":

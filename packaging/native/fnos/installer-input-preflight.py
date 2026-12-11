@@ -84,6 +84,30 @@ ELF_MAX_BYTES = 128 << 20
 ELF_MACHINE = {"x86_64": 62, "aarch64": 183}
 
 
+ELF_PROGRAM_HEADER = struct.Struct("<IIQQQQQQ")
+ELF_MAX_PROGRAM_HEADERS = 128
+
+
+def check_loadable_entry(stream, header, size):
+    entry, table_offset = struct.unpack_from("<QQ", header, 24)
+    item_size, count = struct.unpack_from("<HH", header, 54)
+    need(item_size == ELF_PROGRAM_HEADER.size and 1 <= count <= ELF_MAX_PROGRAM_HEADERS
+         and table_offset >= len(header) and table_offset <= size - item_size * count,
+         "invalid ELF program header table")
+    wanted = item_size * count
+    table = os.pread(stream.fileno(), wanted, table_offset)
+    need(len(table) == wanted, "truncated ELF program header table")
+    executable = False
+    for segment, flags, offset, vaddr, _, file_size, memory_size, _ in ELF_PROGRAM_HEADER.iter_unpack(table):
+        if segment != 1:  # PT_LOAD
+            continue
+        need(file_size <= memory_size and offset <= size - file_size
+             and vaddr <= (1 << 64) - memory_size, "invalid ELF load segment")
+        if flags & 1 and vaddr <= entry < vaddr + file_size:  # PF_X
+            executable = True
+    need(executable, "ELF entry is not backed by an executable load segment")
+
+
 def payload_input(args):
     digest, size, arch = args.payload_sha256, args.payload_size, args.payload_arch
     if digest is size is arch is None:
@@ -120,6 +144,7 @@ def held_payload(stack, target_fd, uid, gid, edges, payload):
         need(len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01" and
              struct.unpack_from("<HHI", header, 16) in {(2, ELF_MACHINE[arch], 1), (3, ELF_MACHINE[arch], 1)}
              and struct.unpack_from("<H", header, 52)[0] == 64, "unexpected ELF payload architecture")
+        check_loadable_entry(stream, header, size)
         hasher.update(header)
         remaining = size - len(header)
         while remaining:
