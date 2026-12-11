@@ -254,16 +254,19 @@ async function refresh() {
   if (!live(snapshot()) || busy.value) return;
   const a = start();
   checkedDurable.value = "";
+  // Revoke the previous observation as soon as its replacement is requested.
+  // Cancelling or losing that read cannot make the previous pins current again.
+  statusFresh.value = false;
+  observed.value = null;
+  resources.value = null;
+  resourceError.value = false;
+  review.value = null;
+  reviewContext.value = null;
   try {
     const v = await props.request("status", {}, a.c, a.signal, () => check(a));
     if (!current(a)) return;
     status.value = decodeDockerStatus(v);
     statusFresh.value = true;
-    observed.value = null;
-    resources.value = null;
-    resourceError.value = false;
-    review.value = null;
-    reviewContext.value = null;
     // Preserve the operator's target label, not its previous observation.
     const targets = status.value.descriptor?.targets ?? [];
     selected.value =
@@ -274,12 +277,6 @@ async function refresh() {
     if (current(a)) {
       // Keep the last known durable receipt visible, but never reuse a
       // stale observation or approval after the operator's status read failed.
-      statusFresh.value = false;
-      observed.value = null;
-      resources.value = null;
-      resourceError.value = false;
-      review.value = null;
-      reviewContext.value = null;
       error.value = true;
     }
   } finally {

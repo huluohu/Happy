@@ -29,6 +29,7 @@ function setup(options: any = {}) {
   ) => {
     calls.push({ action, body, c });
     if (action === "status") {
+      if (options.statusWait) await options.statusWait();
       if (options.statusFail) throw Error("status unavailable");
       return options.off
         ? golden.defaultOff
@@ -1025,5 +1026,54 @@ test("Docker refresh keeps the selected target but requires a fresh matching obs
   assert.deepEqual(
     x.calls.map((call) => call.action),
     ["status", "inspect", "status", "inspect", "inspect", "status", "inspect"],
+  );
+});
+
+test("cancelling an explicit Docker status refresh does not restore a stale observation", async (t) => {
+  let release = () => {};
+  let park = false;
+  const options = {
+    statusWait: () =>
+      park
+        ? new Promise<void>((resolve) => { release = resolve; })
+        : Promise.resolve(),
+  };
+  const x = setup(options);
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await x.host.id("docker-inspect").props.onClick();
+  await flush();
+  assert.ok(x.host.id("docker-observed-state"));
+  assert.equal(x.host.id("docker-preview").props.disabled, false);
+
+  const refresh = x.host.nodes().find(
+    (node) => node.type === "button" && node.text === "Refresh status",
+  );
+  assert.ok(refresh);
+  park = true;
+  const flight = refresh.props.onClick();
+  await flush();
+  await x.host.id("docker-cancel-pending").props.onClick();
+  park = false;
+  release();
+  await flight;
+  await flush();
+
+  assert.ok(!x.host.nodes().some((node) => node.props.id === "docker-observed-state"));
+  assert.equal(x.host.id("docker-inspect").props.disabled, true);
+  assert.equal(x.host.id("docker-preview").props.disabled, true);
+  await x.host.id("docker-inspect").props.onClick();
+  await x.host.id("docker-preview").props.onClick();
+  assert.deepEqual(x.calls.map((call) => call.action), ["status", "inspect", "status"]);
+
+  await refresh.props.onClick();
+  await flush();
+  assert.equal(x.host.id("docker-preview").props.disabled, true);
+  await x.host.id("docker-inspect").props.onClick();
+  await flush();
+  assert.equal(x.host.id("docker-preview").props.disabled, false);
+  assert.deepEqual(
+    x.calls.map((call) => call.action),
+    ["status", "inspect", "status", "status", "inspect"],
   );
 });
