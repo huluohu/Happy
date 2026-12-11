@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { harness, flush, click } from "./auth-static-harness.ts";
 import { LOCAL_AI_MODEL } from "../src/local-ai-model.ts";
+import { localAIText } from "../src/local-ai-locales.ts";
 const context = {
   session: "a".repeat(64),
   owner: "b".repeat(64),
@@ -89,7 +90,7 @@ function setup(t: test.TestContext, opts: any = {}) {
     if (action === "status")
       return {
         jobId: "d".repeat(48),
-        status: "succeeded",
+        status: opts.loseCancel ? "cancelled" : "succeeded",
         expires: "2099-01-01T00:00:00Z",
       };
     if (action === "result")
@@ -101,6 +102,7 @@ function setup(t: test.TestContext, opts: any = {}) {
         finish: "unspecified",
         modelId: LOCAL_AI_MODEL.ID,
       };
+    if (action === "cancel" && opts.loseCancel) throw Error("lost cancel reply");
     if (action === "cancel")
       return {
         jobId: "d".repeat(48),
@@ -285,4 +287,29 @@ test("the actual review shows the configured brief generation limit", async (t) 
           n.text?.includes("at most 128 generated tokens"),
       ),
   );
+});
+
+
+test("a lost cancellation reply stays uncertain without repeating inference", async (t) => {
+  const x = setup(t, { loseCancel: true });
+  const notice = (value: string) => x.host.nodes().some((n) => n.text === value);
+  await prepare(x);
+  await confirm(x);
+  const cancel = x.host
+    .nodes()
+    .find((n) => n.type === "button" && n.text === localAIText.en.cancel);
+  assert.ok(cancel);
+  await click(cancel);
+  await flush();
+  assert.ok(notice(localAIText.en.cancelUnknown));
+  assert.ok(!notice(localAIText.en.requestFailed));
+  assert.equal(x.calls.filter((c) => c.action === "cancel").length, 1);
+  assert.equal(x.calls.filter((c) => c.action === "status").length, 0);
+  await click(x.host.id("local-ai-check"));
+  await flush();
+  assert.ok(notice(localAIText.en.cancelled));
+  assert.ok(!notice(localAIText.en.cancelUnknown));
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+  assert.equal(x.calls.filter((c) => c.action === "status").length, 1);
+  assert.equal(x.calls.filter((c) => c.action === "result").length, 0);
 });

@@ -163,9 +163,14 @@ async function call(
     pending.value--;
   }
 }
-function error(c: LocalAIContext, e: number, err: unknown) {
+function error(
+  c: LocalAIContext,
+  e: number,
+  err: unknown,
+  message = t.value.requestFailed,
+) {
   if (!valid(c, e)) return;
-  notice.value = t.value.requestFailed;
+  notice.value = message;
   if (
     err &&
     typeof err === "object" &&
@@ -347,6 +352,12 @@ async function check() {
     f.status = s;
     f.unknown = false;
     publish(f);
+    if (
+      s.status === "cancelled" &&
+      valid(f.context, e) &&
+      notice.value === t.value.cancelUnknown
+    )
+      notice.value = "";
     if (valid(f.context, e) && !f.retired && s.status === "succeeded")
       await result(f, true);
     else schedule(f);
@@ -379,8 +390,7 @@ async function cancel(f = flow.value) {
       f.unknown = true;
       publish(f);
     }
-    if (valid(f.context, e)) notice.value = t.value.cancelUnknown;
-    error(f.context, e, err);
+    error(f.context, e, err, t.value.cancelUnknown);
   }
 }
 async function execute(recover = false) {
