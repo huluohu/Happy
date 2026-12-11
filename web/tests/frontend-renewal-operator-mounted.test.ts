@@ -179,3 +179,67 @@ for (const scenario of [
     ]);
   });
 }
+
+test("failed renewal status refresh does not revive old owner approval controls", async (t) => {
+  const pair: FrontendPairRenewal = {
+    listen: "127.0.0.1:18443",
+    hosts: ["owned.test", "edge.owned.test"],
+    binding: "a".repeat(64),
+    revision: 2,
+    enabled: true,
+    phase: "scheduled",
+    activeLeafSHA256: "b".repeat(64),
+  };
+  let reads = 0;
+  const requests: string[] = [];
+  const host = harness(async (path) => {
+    requests.push(path);
+    assert.equal(path, "http/tls");
+    reads++;
+    if (reads === 2) throw Error("status unavailable");
+    return {
+      mode: "short-term-sealed-memory",
+      version: 9,
+      canManage: true,
+      privateKeyMaxBytes: 4096,
+      items: [],
+      pairRenewal:
+        reads === 1
+          ? pair
+          : { ...pair, revision: 3, activeLeafSHA256: "c".repeat(64) },
+    };
+  });
+  const v = host.mount("FrontendTLSView.vue", {
+    state: {
+      version: 9,
+      identityVersion: 4,
+      sessionStamp: "session",
+      ownerStamp: "owner",
+      canManageAccounts: true,
+      writeBlocked: false,
+      jobs: [],
+      services: [],
+    },
+    locale: "en",
+    active: true,
+    blocked: false,
+    recovery: null,
+  });
+  t.after(() => v.app.unmount());
+  await flush();
+  const original = host.id("frontend-pair-renewal-action");
+  await click(host.id("frontend-tls-refresh"));
+  await click(original);
+  assert.equal(
+    host.nodes().some((n) => n.props.id === "frontend-pair-renewal-apply"),
+    false,
+  );
+  await click(host.id("frontend-tls-refresh"));
+  await click(host.id("frontend-pair-renewal-action"));
+  assert.ok(
+    host.id("frontend-pair-renewal-review-leaf").children.some(
+      (n) => n.text === "c".repeat(64),
+    ),
+  );
+  assert.deepEqual(requests, ["http/tls", "http/tls", "http/tls"]);
+});

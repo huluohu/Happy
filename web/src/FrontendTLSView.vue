@@ -238,7 +238,13 @@ const pairReview = ref<{
   handoff?: { label: string; service: string; renewals?: 2; revoked: boolean };
 }>();
 const pairUncertain = ref(false);
-const pair = computed(() => status.value?.pairRenewal);
+const pairStatusAuthority = ref<string>();
+const pair = computed(() =>
+  pairStatusAuthority.value === operatorAuthority.value &&
+  status.value?.version === props.state.version
+    ? status.value.pairRenewal
+    : undefined,
+);
 const pairGrantElapsed = ref(false);
 watch(
   () => pair.value?.grantExpires,
@@ -478,12 +484,21 @@ async function restore(l: ReturnType<typeof lease>) {
 }
 async function read() {
   if (!props.active) return;
-  const epoch = gate.begin();
+  const epoch = gate.begin(),
+    authority = operatorAuthority.value;
   error.value = "";
   reading.value = true;
+  // A failed refresh must not make a cached leaf actionable again.
+  pairStatusAuthority.value = undefined;
   try {
     const value = await request<FrontendTLSState>("");
-    if (!alive || !props.active || !gate.accepts(epoch)) return;
+    if (
+      !alive ||
+      !props.active ||
+      !gate.accepts(epoch) ||
+      authority !== operatorAuthority.value
+    )
+      return;
     if (
       value.mode !== "short-term-sealed-memory" ||
       value.version !== props.state.version
@@ -515,6 +530,7 @@ async function read() {
       sni.value = true;
       fillSNI();
     }
+    pairStatusAuthority.value = authority;
   } catch (e) {
     if (alive && gate.accepts(epoch)) report(e);
   } finally {
