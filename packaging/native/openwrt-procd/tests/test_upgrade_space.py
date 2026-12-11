@@ -40,7 +40,7 @@ if [ "$2" = "${QA_ALIAS_FROM:-}" ] && [ -n "${QA_ALIAS_TO:-}" ]; then
   exit 0
 fi
 case "$2" in
-  /|/usr/sbin|/usr/share/doc/happy|/etc/config|/etc/init.d|/etc/apk|/lib/apk|/lib/apk/db|/lib/apk/packages)
+  /|/usr/sbin|/usr/libexec|/usr/libexec/happy|/usr/share/doc/happy|/etc/config|/etc/init.d|/etc/apk|/lib/apk|/lib/apk/db|/lib/apk/packages)
     printf "%s\\n" "$2" ;;
   *) /usr/bin/readlink "$@" ;;
 esac
@@ -381,6 +381,29 @@ esac
                 result = self.invoke(QA_SPACE="100000")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("space-only", result.stdout)
+
+    def test_new_uci_reader_destination_requires_same_writable_mount(self):
+        base = self.mountinfo.read_text()
+        for destination, mode in (
+            ("/usr/libexec", "ro"),
+            ("/usr/libexec/happy", "ro"), ("/usr/libexec/happy", "rw"),
+            ("/usr/libexec/happy/openwrt-split-uci.uc", "ro"),
+            ("/usr/libexec/happy/openwrt-split-uci.uc", "rw"),
+        ):
+            with self.subTest(destination=destination, mode=mode):
+                self.mountinfo.write_text(base + f"16 15 0:1 {destination} {destination} {mode} - overlay overlay rw\n")
+                self.log.write_text("")
+                r = self.invoke(QA_SPACE="100000")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertEqual(r.stdout, "")
+                self.assertNotIn("capacity", self.log.read_text().splitlines())
+
+    def test_uci_reader_guard_keeps_legacy_and_unrelated_mounts_supported(self):
+        self.mountinfo.write_text(self.mountinfo.read_text() +
+                                  "16 15 0:1 /usr/libexec/happy-old /usr/libexec/happy-old ro - overlay overlay rw\n")
+        r = self.invoke(QA_SPACE="100000")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("space-only", r.stdout)
 
     def test_apk_world_database_has_no_secondary_or_read_only_mount(self):
         base = self.mountinfo.read_text()

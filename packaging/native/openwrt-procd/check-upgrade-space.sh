@@ -215,6 +215,19 @@ for dir in / /usr/sbin /usr/share/doc/happy /etc/config /etc/init.d /etc/apk /li
 		*) check_package_mount "$dir" ;;
 	esac
 done
+# The current package installs the typed UCI reader in a private libexec
+# directory. An older installed APK may legitimately not have this directory
+# yet; in that case, check the existing parent and the future destination.
+helper_parent=/usr/libexec
+helper_dir=$helper_parent/happy
+[ "$(stat -Lc '%F:%d' "$helper_parent")" = "$device" ] ||
+	refuse 'package paths are not on one supported firmware filesystem'
+check_package_mount "$helper_parent" 0 happy
+if [ -e "$helper_dir" ] || [ -L "$helper_dir" ]; then
+	[ "$(stat -Lc '%F:%d' "$helper_dir")" = "$device" ] ||
+		refuse 'package paths are not on one supported firmware filesystem'
+fi
+check_package_mount "$helper_dir" 0 openwrt-split-uci.uc
 available="$(stat -fLc '%a %S' /usr/sbin)" || refuse 'cannot read available package filesystem space'
 # The new unpacked package must fit beside the old program. The reserve
 # covers filesystem allocation, package bookkeeping and backup/config
