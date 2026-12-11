@@ -918,7 +918,13 @@ async function exportFolder(tree = false) {
     if (!live(request)) return;
     const code = errorCode(error);
     if (code === "dav_source_changed") setSource(null);
-    else downloadError.value = code;
+    else {
+      downloadError.value = code;
+      if (code === "dav_source_access_denied") {
+        entries.value = null;
+        listedSource.value = undefined;
+      }
+    }
   } finally {
     finish(request);
   }
