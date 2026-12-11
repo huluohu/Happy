@@ -169,10 +169,15 @@ function invalidatePreview() {
   if (!uncertain.value) plan.value = null;
 }
 watch(
-  [draft, file, () => selection.name, () => selection.version],
-  invalidatePreview,
-  { deep: true },
+  () => selection.name,
+  () => {
+    // The same global snapshot may contain revisions for several aliases.
+    selection.version = "";
+    invalidatePreview();
+  },
+  { flush: "sync" },
 );
+watch([draft, file, () => selection.version], invalidatePreview, { deep: true });
 watch(
   [
     () => selection.name,
@@ -210,6 +215,7 @@ watch(
 );
 async function prepare(spec?: Spec, restore = false) {
   if (
+    (restore && !selection.version) ||
     props.blocked ||
     busy.value ||
     uncertain.value ||
