@@ -1148,7 +1148,17 @@ onUnmounted(() => {
               <td class="technical-wrap">
                 {{ item.names.join(", ") }}<br /><small>{{ item.id }}</small>
               </td>
-              <td>{{ copy[item.status] }}</td>
+              <td>
+                <template v-if="item.status === 'active' && list">
+                  {{ copy.activeAtObservation }}<br />
+                  <small>
+                    <time :datetime="list.observedAt">{{
+                      date(list.observedAt)
+                    }}</time>
+                  </small>
+                </template>
+                <template v-else>{{ copy[item.status] }}</template>
+              </td>
               <td>{{ date(item.expires) }}</td>
               <td>
                 <button

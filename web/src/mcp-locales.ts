@@ -55,6 +55,7 @@ const en = {
   inventoryFailed:
     "Could not refresh grant metadata. Refresh the list to check current access.",
   active: "Active",
+  activeAtObservation: "Active when observed",
   revoked: "Revoked",
   expired: "Expired",
   invalidated: "Invalidated",
@@ -119,6 +120,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     processId: "原生进程 ID",
     inventoryFailed: "未能刷新授权信息。请刷新列表以核对当前访问权限。",
     active: "有效",
+    activeAtObservation: "观测时有效",
     revoked: "已撤销",
     expired: "已到期",
     invalidated: "已失效",
@@ -180,6 +182,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     processId: "原生行程 ID",
     inventoryFailed: "未能重新整理授權資訊。請重新整理清單以核對目前的存取權。",
     active: "有效",
+    activeAtObservation: "觀測時有效",
     revoked: "已撤銷",
     expired: "已到期",
     invalidated: "已失效",
@@ -240,6 +243,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     processId: "原生程序之識",
     inventoryFailed: "授權之錄未能更新。請重閱其錄，以察今權。",
     active: "有效",
+    activeAtObservation: "所錄之時有效",
     revoked: "已撤",
     expired: "期滿",
     invalidated: "失效",
@@ -308,6 +312,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     inventoryFailed:
       "Impossible d’actualiser les autorisations. Actualisez la liste pour vérifier les accès en cours.",
     active: "Active",
+    activeAtObservation: "Active lors du relevé",
     revoked: "Révoquée",
     expired: "Expirée",
     invalidated: "Invalidée",
@@ -375,6 +380,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     inventoryFailed:
       "Ne eblis ĝisdatigi la permesojn. Refreŝigu la liston por kontroli la nunan aliron.",
     active: "Aktiva",
+    activeAtObservation: "Aktiva dum observado",
     revoked: "Revokita",
     expired: "Eksvalidiĝinta",
     invalidated: "Malvalidigita",

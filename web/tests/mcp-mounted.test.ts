@@ -145,7 +145,7 @@ function setup(opts: any = {}) {
     throw Error("unexpected action");
   };
   mounted = host.mount("MCPManagement.vue", {
-    locale: "en",
+    locale: opts.locale ?? "en",
     state: {
       services: [{ name: "alpha" }, { name: "beta" }],
       canManageMCPGrants: opts.owner ?? true,
@@ -1157,4 +1157,55 @@ test("confirmed null credential distinguishes an exact ended grant without a rev
     x.calls.map((c) => c.action),
     ["list", "preview", "list", "execute", "list", "list", "list", "list"],
   );
+});
+
+test("mounted inventory dates the active observation and refresh shows revoked status without mutation", async () => {
+  const observedAt = "2026-11-18T00:00:00Z";
+  const active = {
+    id: grant,
+    planId: id,
+    names: ["alpha"],
+    expires: expiry,
+    configVersion: 4,
+    status: "active",
+  };
+  for (const locale of Object.keys(
+    mcpMessages,
+  ) as (keyof typeof mcpMessages)[]) {
+    const x = setup({ locale, observedAt, items: [active] });
+    try {
+      await flush();
+      const button = x.host.id("mcp-revoke-" + grant);
+      const status = button.parent!.parent!.children[1];
+      const rendered = status.children.map((n) => n.text ?? "").join("");
+      assert.ok(rendered.includes(mcpMessages[locale].activeAtObservation));
+      assert.notEqual(rendered.trim(), mcpMessages[locale].active);
+      assert.equal(
+        status.children.find((n) => n.type === "small")?.children[0]?.props
+          .datetime,
+        observedAt,
+      );
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list"],
+      );
+      x.setItems([{ ...active, status: "revoked" }]);
+      await click(x.host.id("mcp-refresh"));
+      await flush();
+      const revoked = x.host.id("mcp-revoke-" + grant);
+      assert.ok(revoked.props.disabled);
+      const ended = revoked.parent!.parent!.children[1];
+      assert.equal(
+        (ended.text ?? ended.children.map((n) => n.text ?? "").join("")).trim(),
+        mcpMessages[locale].revoked,
+      );
+      assert.ok(!ended.children.some((n) => n.type === "small"));
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list", "list"],
+      );
+    } finally {
+      x.mounted.app.unmount();
+    }
+  }
 });
