@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,12 @@ import (
 )
 
 func TestBaiduPausedPresetColdSameNameFoldersKeepExactBinding(t *testing.T) {
+	t.Run("same-directory reopen", func(t *testing.T) { testBaiduPausedPresetColdSameNameFolders(t, false) })
+	t.Run("independent copied roles", func(t *testing.T) { testBaiduPausedPresetColdSameNameFolders(t, true) })
+}
+
+func testBaiduPausedPresetColdSameNameFolders(t *testing.T, copyRoles bool) {
+	t.Helper()
 	g, owner := fileInitializationGateway(t)
 	if _, err := g.IssueManagementSession(owner); err != nil {
 		t.Fatal(err)
@@ -113,9 +120,19 @@ func TestBaiduPausedPresetColdSameNameFoldersKeepExactBinding(t *testing.T) {
 	}
 	g.Close()
 
-	cold, err := Open(path)
+	// Copy after shutdown; do not use rename, links, or a second independent
+	// initialization. Application records and managed media are copied by
+	// separate walks so each explicit role has independent inode custody.
+	restored := dir
+	if copyRoles {
+		restored = filepath.Join(t.TempDir(), "restored")
+		copyBaiduPausedPairFixture(t, dir, restored, ownedFolderRootName)
+		copyBaiduPausedPairFixture(t, folderRoot, filepath.Join(restored, ownedFolderRootName), "")
+	}
+	coldPath := filepath.Join(restored, filepath.Base(path))
+	cold, err := Open(coldPath)
 	if err != nil {
-		t.Fatal("reopen same private files", err)
+		t.Fatal("open cold fixture files", err)
 	}
 	defer cold.Close()
 	if got, err := cold.BaiduPairPreset(ctx, owner, BaiduPresetChange{Action: "read"}); err == nil || got != nil {
@@ -154,7 +171,54 @@ func TestBaiduPausedPresetColdSameNameFoldersKeepExactBinding(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil || !bytes.Equal(presetBefore, privateTestBytes(t, presetPath)) {
+	if err != nil || !bytes.Equal(presetBefore, privateTestBytes(t, presetPath)) ||
+		!bytes.Equal(presetBefore, privateTestBytes(t, filepath.Join(restored, baiduPairPresetFile))) ||
+		!bytes.Equal(stateBefore, privateTestBytes(t, path)) {
 		t.Fatal("cold verification changed local files or paused setting", err)
+	}
+}
+
+// This helper is fixture-only: no mount requirement is mocked, and this test
+// does not claim real separate devices or production restore tooling.
+func copyBaiduPausedPairFixture(t *testing.T, source, target, excludedRoot string) {
+	t.Helper()
+	err := filepath.WalkDir(source, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(source, name)
+		if err != nil {
+			return err
+		}
+		if excludedRoot != "" && rel == excludedRoot {
+			if !entry.IsDir() {
+				return fmt.Errorf("copy role is not a directory")
+			}
+			return fs.SkipDir
+		}
+		to := filepath.Join(target, rel)
+		if entry.IsDir() {
+			return os.Mkdir(to, 0700)
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("non-regular cold fixture entry: %q", rel)
+		}
+		body, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		defer clear(body)
+		if err := os.WriteFile(to, body, 0600); err != nil {
+			return err
+		}
+		a, e1 := os.Stat(name)
+		b, e2 := os.Stat(to)
+		if e1 != nil || e2 != nil || os.SameFile(a, b) || !bytes.Equal(body, privateTestBytes(t, to)) {
+			return fmt.Errorf("cold fixture file is not an independent exact copy: %q", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
