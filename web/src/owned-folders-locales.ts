@@ -306,6 +306,8 @@ export const ownedFileCopy: Record<
     | "downloading"
     | "ready"
     | "downloadFailed"
+    | "cancelDownload"
+    | "downloadCancelled"
     | "saveFile",
     string
   >
@@ -320,6 +322,8 @@ export const ownedFileCopy: Record<
     uploadInvalid: "Choose a file with a valid name, up to 16 MiB.",
     download: "Download",
     downloading: "Verifying the download…",
+    cancelDownload: "Cancel download",
+    downloadCancelled: "Download cancelled. No file was prepared.",
     ready: "File verified and ready to save.",
     downloadFailed: "The file could not be verified. No file was prepared.",
     saveFile: "Save file",
@@ -333,6 +337,8 @@ export const ownedFileCopy: Record<
     uploadInvalid: "请选择名称有效且不超过 16 MiB 的文件。",
     download: "下载",
     downloading: "正在校验下载文件…",
+    cancelDownload: "取消下载",
+    downloadCancelled: "已取消下载，未生成保存链接。",
     ready: "文件已校验，可以保存。",
     downloadFailed: "文件校验未通过，未生成保存链接。",
     saveFile: "保存文件",
@@ -346,6 +352,8 @@ export const ownedFileCopy: Record<
     uploadInvalid: "請選擇名稱有效且不超過 16 MiB 的檔案。",
     download: "下載",
     downloading: "正在驗證下載檔案…",
+    cancelDownload: "取消下載",
+    downloadCancelled: "已取消下載，未建立儲存連結。",
     ready: "檔案已驗證，可以儲存。",
     downloadFailed: "檔案驗證未通過，未建立儲存連結。",
     saveFile: "儲存檔案",
@@ -359,6 +367,8 @@ export const ownedFileCopy: Record<
     uploadInvalid: "請擇名合式且不逾 16 MiB 之檔。",
     download: "取檔",
     downloading: "方驗所取之檔…",
+    cancelDownload: "止取檔",
+    downloadCancelled: "已止取檔，無可存之鏈。",
     ready: "檔已驗，可存。",
     downloadFailed: "檔未能驗，無可存之鏈。",
     saveFile: "存檔",
@@ -374,6 +384,8 @@ export const ownedFileCopy: Record<
       "Choisissez un fichier de 16 Mio maximum avec un nom valide.",
     download: "Télécharger",
     downloading: "Vérification du téléchargement…",
+    cancelDownload: "Annuler le téléchargement",
+    downloadCancelled: "Téléchargement annulé. Aucun fichier n’a été préparé.",
     ready: "Fichier vérifié, prêt à enregistrer.",
     downloadFailed: "La vérification a échoué. Aucun fichier n’a été préparé.",
     saveFile: "Enregistrer le fichier",
@@ -388,6 +400,8 @@ export const ownedFileCopy: Record<
     uploadInvalid: "Elektu dosieron kun valida nomo, ĝis 16 MiB.",
     download: "Elŝuti",
     downloading: "Kontrolado de la elŝuto…",
+    cancelDownload: "Nuligi elŝuton",
+    downloadCancelled: "Elŝuto nuligita. Neniu dosiero estas preta.",
     ready: "Dosiero kontrolita kaj preta por konservi.",
     downloadFailed: "La kontrolo malsukcesis. Neniu dosiero estas preta.",
     saveFile: "Konservi dosieron",

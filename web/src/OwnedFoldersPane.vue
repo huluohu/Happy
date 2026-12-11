@@ -343,10 +343,12 @@ const heading = ref<HTMLElement>(),
   input = ref<HTMLInputElement>(),
   toggleButton = ref<HTMLButtonElement>();
 let flight: AbortController | null = null;
+const cancelFolderDownload = shallowRef<(() => Promise<void>) | null>(null);
 
 function reset() {
   flight?.abort();
   flight = null;
+  cancelFolderDownload.value = null;
   working.value = "";
   view.value = null;
   name.value = "";
@@ -912,6 +914,28 @@ async function prepareDownload(item: FileItem) {
   flight = run;
   working.value = "read";
   status.value = "downloading";
+  cancelFolderDownload.value = async () => {
+    if (!current(run, scope)) return;
+    const control = document.getElementById("owned-folder-cancel-download");
+    const restoreFocus = !!control && document.activeElement === control;
+    flight = null;
+    cancelFolderDownload.value = null;
+    run.abort();
+    clearSave();
+    working.value = "";
+    status.value = "downloadCancelled";
+    await nextTick();
+    if (
+      restoreFocus &&
+      opened.value &&
+      props.scope === scope &&
+      view.value === latest &&
+      !working.value &&
+      (document.activeElement === control ||
+        document.activeElement === document.body)
+    )
+      document.getElementById("owned-folder-download-" + item.id)?.focus();
+  };
   try {
     const verified = await props.download(
       latest.current.id,
@@ -936,6 +960,7 @@ async function prepareDownload(item: FileItem) {
   } finally {
     if (flight === run) {
       flight = null;
+      cancelFolderDownload.value = null;
       working.value = "";
     }
   }
@@ -963,6 +988,14 @@ async function prepareDownload(item: FileItem) {
     <div v-if="opened" id="owned-folders-content" class="owned-folder-content">
       <p v-if="status" role="status" aria-live="polite">{{ copy[status] }}</p>
       <p v-if="mountedMoveExpired" role="status">{{ mediaCopy.expired }}</p>
+      <button
+        v-if="cancelFolderDownload"
+        id="owned-folder-cancel-download"
+        type="button"
+        v-on="{ click: cancelFolderDownload }"
+      >
+        {{ copy.cancelDownload }}
+      </button>
       <details
         v-if="status === 'storageUnavailable'"
         id="owned-folder-local-setup"
