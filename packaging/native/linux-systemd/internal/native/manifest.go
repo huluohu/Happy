@@ -365,6 +365,13 @@ func validateManifest(m Manifest) error {
 			return errors.New("duplicate manifest member")
 		}
 		names[f.Path] = true
+		// ABI1 always renders the built-in template. An archive that
+		// describes different template bytes is not this installer ABI
+		// even if all of its supplied metadata and member hashes agree.
+		if f.Path == "happy.service.in" && (f.Mode != 0644 || f.Size != int64(len(unitTemplate)) ||
+			f.SHA256 != digest([]byte(unitTemplate))) {
+			return errors.New("native ABI1 template differs from built-in service unit")
+		}
 		if f.Size > maxDecompressedBytes-total {
 			return errors.New("decompressed size limit")
 		}

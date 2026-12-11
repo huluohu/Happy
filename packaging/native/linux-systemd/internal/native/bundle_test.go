@@ -28,7 +28,11 @@ func fixtureManifest() Manifest {
 		if name == "happy" || name == "happy-native" {
 			mode = 0755
 		}
-		m.Files = append(m.Files, FileRecord{Path: name, SHA256: hashBytes([]byte("x")), Size: 1, Mode: mode})
+		content := []byte("x")
+		if name == "happy.service.in" {
+			content = []byte(unitTemplate)
+		}
+		m.Files = append(m.Files, FileRecord{Path: name, SHA256: hashBytes(content), Size: int64(len(content)), Mode: mode})
 	}
 	return m
 }
@@ -88,6 +92,9 @@ func fixtureInventory(t *testing.T, arch string) BinaryInventory {
 			t.Fatal(err)
 		}
 		raw := []byte("synthetic fixture " + f.Path + "\n")
+		if f.Path == "happy.service.in" {
+			raw = []byte(unitTemplate)
+		}
 		if err := os.WriteFile(p, raw, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -576,5 +583,33 @@ func TestBundleVerifiedIdentityReusableCheck(t *testing.T) {
 	}
 	if v.ValidateIdentity() == nil {
 		t.Fatal("closed original descriptor accepted")
+	}
+}
+
+func TestABI1ManifestRefusesDifferentBuiltinServiceUnit(t *testing.T) {
+	m := fixtureManifest()
+	raw, e := json.Marshal(m)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = parseManifest(raw); e != nil {
+		t.Fatal("exact fixture:", e)
+	}
+	altered := strings.Replace(unitTemplate, "Restart=no", "Restart=on-failure", 1)
+	if altered == unitTemplate {
+		t.Fatal("fixture cannot change the unit")
+	}
+	for i := range m.Files {
+		if m.Files[i].Path == "happy.service.in" {
+			m.Files[i].Size = int64(len(altered))
+			m.Files[i].SHA256 = hashBytes([]byte(altered))
+		}
+	}
+	raw, e = json.Marshal(m)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = parseManifest(raw); e == nil {
+		t.Fatal("ABI1 accepted a self-consistent foreign unit fingerprint")
 	}
 }
