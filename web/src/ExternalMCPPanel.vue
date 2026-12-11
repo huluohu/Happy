@@ -64,6 +64,7 @@ watch(
   (blocked) => {
     if (!blocked) return;
     reviewFence++;
+    if (result.value?.state === "resource_read") result.value = null;
     // A displayed but unused approval belongs to the view before the hold.
     // Retire the local plan, never the endpoint connection.
     if (review.value && !busy.value) void cancelReview(true);
@@ -399,6 +400,13 @@ async function execute() {
         });
         return;
       }
+      // A management hold retires the view that approved this body.
+      // The read may already have happened; do not replay or disclose it.
+      if (
+        r.state === "resource_read" &&
+        (fence !== reviewFence || props.blocked)
+      )
+        return;
       result.value = r;
       if (r.state === "called" || r.state === "resource_read")
         lastReadUnconfirmed.value = false;

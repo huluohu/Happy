@@ -435,7 +435,16 @@ test("external MCP confirms listing resource metadata and renders names without 
   }
 });
 
-test("external MCP reads a selected resource only after two explicit approvals and clears the literal text with the identity", async () => {
+test("external MCP reads a selected resource only after two explicit approvals and clears the literal text with the identity", () =>
+  exerciseApprovedMCPResourceRead(false),
+);
+test("an MCP management hold fences an approved resource body even after release", () =>
+  exerciseApprovedMCPResourceRead("late"),
+);
+test("an MCP management hold clears an already displayed approved body", () =>
+  exerciseApprovedMCPResourceRead("shown"),
+);
+async function exerciseApprovedMCPResourceRead(interruptWithHold: false | "late" | "shown") {
   const endpoint = "https://localhost:19433/mcp";
   const resource = "项目指南";
   const resourceURI = "fixture://owned/text";
@@ -605,6 +614,12 @@ test("external MCP reads a selected resource only after two explicit approvals a
         host.nodes().some((n) => n.text?.includes("No read was sent")),
         false,
       );
+      if (interruptWithHold === "late") {
+        mounted.props.blocked = true;
+        await flush();
+        mounted.props.blocked = false;
+        await flush();
+      }
     } finally {
       finishRead();
       await inFlight;
@@ -615,7 +630,18 @@ test("external MCP reads a selected resource only after two explicit approvals a
       seen.filter((step) => step === "execute resource-read").length,
       1,
     );
-    assert.ok(host.nodes().some((n) => n.type === "pre" && n.text === literal));
+    assert.equal(
+      host.nodes().some((n) => n.type === "pre" && n.text === literal),
+      interruptWithHold !== "late",
+      "a reply must belong to the same uninterrupted owner review view",
+    );
+    if (interruptWithHold === "shown") {
+      mounted.props.blocked = true;
+      await flush();
+      mounted.props.blocked = false;
+      await flush();
+      assert.equal(host.nodes().some((n) => n.text === literal), false);
+    }
     assert.equal(
       host.nodes().some((n) => n.type === "strong" && n.text === "not markup"),
       false,
@@ -630,7 +656,7 @@ test("external MCP reads a selected resource only after two explicit approvals a
   } finally {
     mounted.app.unmount();
   }
-});
+}
 
 test("a protected provider rejection stays distinct, renders safely and never retries", async () => {
   const context = {
