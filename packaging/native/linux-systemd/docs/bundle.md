@@ -18,6 +18,8 @@ If the command exits 3 with `account_source_not_exclusively_local`, this adapter
 
 Only after successful initialization is an explicit `happy-native start` appropriate; boot enablement requires `--enable-at-boot`. `stop` preserves boot intent. `diagnose` and `reconcile --transaction ID` are read-only; settlement requires the exact transaction and an allowed explicit action. `uninstall` retains all data, backups, provenance and the account. Explicit retained reuse requires its complete original provenance and the existing product lock. There is no purge, downgrade, data restore, marker deletion, identity replay, automatic startup or vendor-NAS/router adapter.
 
+A native managed-upgrade cold backup does not publish a verified receipt if the application data tree contains a non-UTF-8 filename. The service may already be stopped at this point. The check does not rename or delete source files; preserve them and resolve the naming issue before retrying.
+
 Portable tests, FakeHost/owned temporary-tree tests, Linux cross-compilation and bundle construction are separate from actual Linux install/start/stop/boot/TTY/upgrade/uninstall qualification. The unsigned `6233836` amd64 sequence-1 candidate passed fresh install, controlling-terminal owner enrollment, systemd start, owner login and reboot retention in an isolated Ubuntu 24.04 guest. This does not qualify the current release, ARM64 native runtime, managed upgrade, backup recovery, or uninstall/reuse. For other packaging targets, see the [platform installation matrix](../../../../docs/platform-installation-matrix.md). Process failures do not establish physical power-loss behavior; no low-resource measurements are claimed.
 
 

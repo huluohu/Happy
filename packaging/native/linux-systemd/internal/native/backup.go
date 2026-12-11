@@ -11,6 +11,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 const maxBackupBytes int64 = 16 << 30
@@ -102,7 +103,8 @@ func inventory(fs fsAccess, root string, owner Owner) (TreeInventory, error) {
 			}
 			sort.Strings(names)
 			for _, child := range names {
-				if child == "" || child == "." || child == ".." || strings.Contains(child, "/") || strings.ContainsRune(child, '\\') || strings.ContainsRune(child, 0) {
+				// JSON would silently replace invalid UTF-8 and name different backup bytes.
+				if !utf8.ValidString(child) || child == "" || child == "." || child == ".." || strings.Contains(child, "/") || strings.ContainsRune(child, '\\') || strings.ContainsRune(child, 0) {
 					return errors.New("unsafe_data_name")
 				}
 				next := child
