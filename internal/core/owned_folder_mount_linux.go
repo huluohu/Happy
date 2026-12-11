@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -52,7 +53,7 @@ func checkMountedFolderRoot(stateDir, mediaRoot string) (os.FileInfo, error) {
 		return bad()
 	}
 	defer f.Close()
-	if !ownedFolderWritableMount(f, mediaRoot) {
+	if !ownedFolderWritableMount(f, stateDir, mediaRoot) {
 		return bad()
 	}
 	named, err := os.Lstat(mediaRoot)
@@ -70,44 +71,136 @@ func localPathsOverlap(a, b string) bool {
 	return contains(a, b) || contains(b, a)
 }
 
-func ownedFolderWritableMount(r io.Reader, path string) bool {
+// mountinfo escapes only these four bytes. Decode once so a literal escaped
+// backslash cannot turn into a second path separator or control character.
+func ownedFolderMountPath(value string) (string, bool) {
+	var path strings.Builder
+	for i := 0; i < len(value); i++ {
+		if value[i] != '\\' {
+			path.WriteByte(value[i])
+			continue
+		}
+		if i+3 >= len(value) {
+			return "", false
+		}
+		switch value[i+1 : i+4] {
+		case "040":
+			path.WriteByte(' ')
+		case "011":
+			path.WriteByte('\t')
+		case "012":
+			path.WriteByte('\n')
+		case "134":
+			path.WriteByte('\\')
+		default:
+			return "", false
+		}
+		i += 3
+	}
+	decoded := path.String()
+	return decoded, filepath.IsAbs(decoded) && filepath.Clean(decoded) == decoded
+}
+
+func ownedFolderMountContains(parent, path string) bool {
+	return parent == "/" || parent == path || strings.HasPrefix(path, parent+"/")
+}
+
+func ownedFolderMountDevice(value string) ([2]uint64, bool) {
+	a, b, ok := strings.Cut(value, ":")
+	major, ea := strconv.ParseUint(a, 10, 32)
+	minor, eb := strconv.ParseUint(b, 10, 32)
+	return [2]uint64{major, minor}, ok && ea == nil && eb == nil
+}
+
+func ownedFolderMountRW(value string) bool {
+	writable := false
+	for _, opt := range strings.Split(value, ",") {
+		if opt == "ro" {
+			return false
+		}
+		writable = writable || opt == "rw"
+	}
+	return writable
+}
+
+// Compare both paths in one namespace snapshot. A bind target can look
+// independent in the namespace while mapping to the same underlying subtree.
+// This is an admission check, not a lease on either mount across later I/O.
+func ownedFolderWritableMount(r io.Reader, state, path string) bool {
+	if !filepath.IsAbs(state) || filepath.Clean(state) != state ||
+		!filepath.IsAbs(path) || filepath.Clean(path) != path || localPathsOverlap(state, path) {
+		return false
+	}
 	s := bufio.NewScanner(r)
 	// Some container mountinfo lines include long overlay metadata.
 	s.Buffer(make([]byte, 4096), 256<<10)
-	encoded := strings.ReplaceAll(path, " ", `\040`)
-	found := false
+	var appAt, appRoot, fileRoot string
+	var appDev, fileDev [2]uint64
+	seen := make(map[string]bool)
 	for s.Scan() {
-		line := strings.Fields(s.Text())
-		if len(line) < 10 || line[4] != encoded {
-			continue
-		}
-		if found {
+		// mountinfo uses literal ASCII spaces as delimiters and octal
+		// escapes ASCII whitespace in paths. Unicode whitespace is a valid
+		// path byte sequence, not a delimiter (notably U+00A0).
+		line := strings.Split(s.Text(), " ")
+		if len(line) < 10 {
 			return false
 		}
-		hasRW := func(value string) bool {
-			writable := false
-			for _, opt := range strings.Split(value, ",") {
-				if opt == "ro" {
-					return false
-				}
-				writable = writable || opt == "rw"
+		for _, field := range line {
+			if field == "" {
+				return false
 			}
-			return writable
 		}
+		at, ok := ownedFolderMountPath(line[4])
+		if !ok {
+			return false
+		}
+		appAncestor := ownedFolderMountContains(at, state)
+		fileAncestor := ownedFolderMountContains(at, path)
+		if (at != state && ownedFolderMountContains(state, at)) ||
+			(at != path && ownedFolderMountContains(path, at)) {
+			// A mount beneath either tree can map it back into the other.
+			// The selected roots alone cannot certify a subtree with nested mounts.
+			return false
+		}
+		if !appAncestor && !fileAncestor {
+			continue
+		}
+		if seen[at] {
+			return false // stacked mount: pathname alone cannot identify the visible row
+		}
+		seen[at] = true
+		root, rootOK := ownedFolderMountPath(line[3])
+		device, devOK := ownedFolderMountDevice(line[2])
 		gap := 6
 		for gap < len(line) && line[gap] != "-" {
 			gap++
 		}
-		if gap+3 != len(line)-1 || !hasRW(line[5]) || !hasRW(line[gap+3]) {
+		if !rootOK || !devOK || gap+3 != len(line)-1 {
 			return false
 		}
-		switch line[gap+1] {
-		case "tmpfs", "ramfs", "devtmpfs", "proc", "sysfs":
-			return false
+		if appAncestor && len(at) > len(appAt) {
+			appAt, appRoot, appDev = at, root, device
 		}
-		found = true
+		if at == path {
+			if !ownedFolderMountRW(line[5]) || !ownedFolderMountRW(line[gap+3]) {
+				return false
+			}
+			switch line[gap+1] {
+			case "tmpfs", "ramfs", "devtmpfs", "proc", "sysfs":
+				return false
+			}
+			fileRoot, fileDev = root, device
+		}
 	}
-	return found && s.Err() == nil
+	if s.Err() != nil || appAt == "" || fileRoot == "" {
+		return false
+	}
+	relative, err := filepath.Rel(appAt, state)
+	if err != nil {
+		return false
+	}
+	appPhysical := filepath.Join(appRoot, relative)
+	return appDev != fileDev || !localPathsOverlap(appPhysical, fileRoot)
 }
 
 // Pin both the explicitly enrolled root and its mount identity. SameFile

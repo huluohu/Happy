@@ -22,12 +22,13 @@ func TestOwnedFolderMountRequiresExactPersistentWritableTarget(t *testing.T) {
 		"parent only":      strings.Replace(rw, "/media/user\\040files", "/media", 1),
 		"malformed":        "32 21 8:1 /media /media/user\\040files rw,relatime shared:8 - ext4 /dev/vdb\n",
 	}
-	if !ownedFolderWritableMount(strings.NewReader(rw), "/media/user files") {
+	const app = "21 1 8:2 / / rw - ext4 /dev/vda rw\n"
+	if !ownedFolderWritableMount(strings.NewReader(app+rw), "/srv/happy", "/media/user files") {
 		t.Fatal("exact ext4 mount refused")
 	}
 	for name, raw := range cases {
 		t.Run(name, func(t *testing.T) {
-			if ownedFolderWritableMount(strings.NewReader(raw), "/media/user files") {
+			if ownedFolderWritableMount(strings.NewReader(app+raw), "/srv/happy", "/media/user files") {
 				t.Fatal("unsafe mount accepted")
 			}
 		})
