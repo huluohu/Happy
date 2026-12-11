@@ -61,13 +61,14 @@ func (c *ownedCustody) proveAppBackupScope() error {
 // BackupApp never starts or stops a service. The caller must establish an
 // already stopped, disabled owned installation before making this request.
 func BackupApp(ctx context.Context, h ControllerHost) (out AppBackupResult, err error) {
-	out = AppBackupResult{Operation: "backup-app", Scope: "application-only", Status: "refused", Code: "app_backup_custody_required"}
+	out = AppBackupResult{Operation: "backup-app", Scope: "application-only", Status: "refused", Code: "app_backup_established_custody_required"}
 	defer func() {
 		if errors.Is(err, ErrOutcomeUnknown) {
 			out = AppBackupResult{Operation: "backup-app", Scope: "application-only", Status: "unknown", Code: "outcome_unknown"}
 		}
 	}()
 	if h == nil {
+		out.Code = "app_backup_custody_unsupported"
 		return out, ErrUnavailable
 	}
 	c, s, r, _, _, err := openEstablished(ctx, h)
@@ -77,15 +78,18 @@ func BackupApp(ctx context.Context, h ControllerHost) (out AppBackupResult, err 
 	defer func() { err = errors.Join(err, uncertainOutcome(c.Close())) }()
 	lease, fresh, err := lockStopped(ctx, h, c)
 	if err != nil {
+		out.Code = "app_backup_stopped_custody_required"
 		return out, err
 	}
 	defer func() { err = errors.Join(err, uncertainOutcome(lease.Close())) }()
 	if validateOwnedUnit(fresh.Unit) != nil || s.Unit.UnitFileState != "disabled" || fresh.Unit.UnitFileState != "disabled" ||
 		fresh.BootID != s.BootID || fresh.Account.UID != r.Owner.UID || fresh.Account.GID != r.Owner.GID || fresh.Account.Name != r.Owner.Name {
+		out.Code = "app_backup_stopped_disabled_required"
 		return out, errors.New("app_backup_stopped_disabled_required")
 	}
 	owned, ok := c.(*ownedCustody)
 	if !ok {
+		out.Code = "app_backup_custody_unsupported"
 		return out, ErrUnavailable
 	}
 	if err = owned.proveAppBackupScope(); err != nil {
