@@ -207,6 +207,7 @@ const confirmButton = ref<HTMLButtonElement>();
 const receiptLine = ref<HTMLElement>();
 let operation = new AbortController();
 let visibility = 0;
+let foregroundRead: Scope | undefined;
 let expires: ReturnType<typeof setTimeout> | undefined;
 const hashed = /^[a-f0-9]{64}$/;
 const revision = /^[a-f0-9]{32}$/;
@@ -343,6 +344,7 @@ async function refresh(manual = true) {
   }
 }
 function reset() {
+  foregroundRead = undefined;
   operation.abort();
   operation = new AbortController();
   clearPlan();
@@ -361,14 +363,24 @@ function visibilityChanged() {
   clearPlan();
   pair.value = undefined;
   acknowledgedRead.value = false;
-  if (visible() && !busy.value) void refresh(false);
+  foregroundRead = readScope();
+  drainForegroundRead();
+}
+function drainForegroundRead() {
+  if (busy.value || !foregroundRead) return;
+  const s = foregroundRead;
+  foregroundRead = undefined;
+  // A foreground observation must never acknowledge an unknown mutation.
+  if (valid(s)) void refresh(false);
 }
 watch(() => [props.owner, props.session], reset, { flush: "sync" });
+watch(busy, drainForegroundRead, { flush: "post" });
 onMounted(() => {
   document.addEventListener("visibilitychange", visibilityChanged);
   reset();
 });
 onUnmounted(() => {
+  foregroundRead = undefined;
   document.removeEventListener("visibilitychange", visibilityChanged);
   operation.abort();
   clearPlan();
