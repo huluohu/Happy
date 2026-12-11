@@ -1,11 +1,12 @@
 #!/bin/sh
-# Read-only checks for a new Happy installation with two dedicated ext4 mounts.
+# Read-only checks for first installation or explicit recovery with two ext4 mounts.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
 export PATH LC_ALL
 
-refuse() { printf 'Happy first-install check refused: %s\n' "$1" >&2; exit 1; }
+check_mode=first-install
+refuse() { printf 'Happy %s check refused: %s\n' "$check_mode" "$1" >&2; exit 1; }
 
 valid_uuid() {
 	case "$1" in 00000000-0000-0000-0000-000000000000|*[!0-9a-fA-F-]*) return 1 ;; esac
@@ -129,7 +130,33 @@ read_stock_release() (
 	printf '%s\n' "$fields"
 )
 
-[ "$#" = 2 ] || refuse 'usage: check-first-install.sh APP_EXT4_UUID USER_FILES_EXT4_UUID'
+lower_uuid() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
+
+recovery_config() (
+	exec 3< /etc/config/happy || return 1
+	local needed_app="$1" needed_files="$2" persisted_app persisted_files effective_app effective_files
+	# Check persisted configuration and the effective UCI view. A transient
+	# override cannot supply a split setting missing from the restored file.
+	[ "$(uci -q -c /proc/self/fd -C /dev/null -P /dev/null -t /dev/null get 3.main.storage)" = mounted ] &&
+		[ "$(uci -q get happy.main.storage)" = mounted ] || return 1
+	persisted_app=$(uci -q -c /proc/self/fd -C /dev/null -P /dev/null -t /dev/null get 3.main.mount_uuid) &&
+		persisted_files=$(uci -q -c /proc/self/fd -C /dev/null -P /dev/null -t /dev/null get 3.main.user_files_uuid) &&
+		effective_app=$(uci -q get happy.main.mount_uuid) &&
+		effective_files=$(uci -q get happy.main.user_files_uuid) || return 1
+	for uuid in "$persisted_app" "$persisted_files" "$effective_app" "$effective_files"; do
+		valid_uuid "$uuid" || return 1
+	done
+	[ "$(lower_uuid "$persisted_app")" = "$(lower_uuid "$needed_app")" ] &&
+		[ "$(lower_uuid "$effective_app")" = "$(lower_uuid "$needed_app")" ] &&
+		[ "$(lower_uuid "$persisted_files")" = "$(lower_uuid "$needed_files")" ] &&
+		[ "$(lower_uuid "$effective_files")" = "$(lower_uuid "$needed_files")" ]
+)
+
+if [ "${1:-}" = --verify-split-recovery ]; then
+	check_mode=split-recovery
+	shift
+fi
+[ "$#" = 2 ] || refuse 'usage: check-first-install.sh [--verify-split-recovery] APP_EXT4_UUID USER_FILES_EXT4_UUID'
 [ "$(id -u)" = 0 ] || refuse 'run as the authorized administrator'
 command -v stat >/dev/null || refuse 'install the original coreutils-stat package'
 release=$(read_stock_release) || refuse 'cannot establish protected literal stock release metadata'
@@ -147,7 +174,24 @@ done
 [ -x /sbin/block ] || refuse 'install the original target block-mount package'
 [ -f /usr/sbin/happy ] && [ ! -L /usr/sbin/happy ] && [ -x /usr/sbin/happy ] || refuse 'missing installed Happy binary'
 [ "$(stat -c '%u:%g:%a' /usr/sbin/happy)" = 0:0:755 ] || refuse 'invalid installed Happy binary ownership'
-[ "$(uci -q get happy.main.enabled)" = 0 ] || refuse 'keep Happy disabled during first enrollment'
+if [ "$check_mode" = split-recovery ]; then
+	[ -d /etc/config ] && [ ! -L /etc/config ] &&
+		[ "$(readlink -f /etc/config)" = /etc/config ] || refuse 'restored UCI directory is missing or aliased'
+	case "$(stat -c '%u:%g:%a' /etc/config)" in
+		0:0:700|0:0:711|0:0:750|0:0:755) ;;
+		*) refuse 'restored UCI directory has unsafe ownership or mode' ;;
+	esac
+	[ -f /etc/config/happy ] && [ ! -L /etc/config/happy ] &&
+		[ "$(readlink -f /etc/config/happy)" = /etc/config/happy ] || refuse 'restored Happy UCI file is missing or aliased'
+	case "$(stat -c '%u:%g:%a' /etc/config/happy)" in
+		0:0:600|0:0:644) ;;
+		*) refuse 'restored Happy UCI file has unsafe ownership or mode' ;;
+	esac
+	restored_config=$(sha256sum /etc/config/happy) || refuse 'cannot read restored Happy UCI checksum'
+	recovery_config "$1" "$2" || refuse 'restored Happy UCI does not match both approved UUIDs'
+else
+	[ "$(uci -q get happy.main.enabled)" = 0 ] || refuse 'keep Happy disabled during first enrollment'
+fi
 uid=$(id -u happy) && gid=$(id -g happy) || refuse 'first prepare the dedicated happy account and group'
 [ "$(id -gn happy)" = happy ] || refuse 'Happy must use its own group'
 account_custody "$uid" "$gid" /etc/passwd /etc/group /etc/shadow || refuse 'Happy needs one locked non-login account with dedicated UID and GID'
@@ -164,6 +208,19 @@ done
 for p in "$state" "$files"; do
 	[ "$(stat -c '%u:%g:%a' "$p")" = "$uid:$gid:700" ] || refuse 'state and user-files roots must be private happy-owned directories'
 done
-[ ! -e "$state/state.json.identity-required" ] && [ ! -L "$state/state.json.identity-required" ] || refuse 'already enrolled; do not run first initialization again'
+if [ "$check_mode" = split-recovery ]; then
+	marker="$state/state.json.identity-required"
+	[ -f "$marker" ] && [ ! -L "$marker" ] &&
+		[ "$(stat -c '%u:%g:%a' "$marker")" = "$uid:$gid:600" ] || refuse 'restored state enrollment marker is missing or unsafe'
+else
+	[ ! -e "$state/state.json.identity-required" ] && [ ! -L "$state/state.json.identity-required" ] ||
+		refuse 'already enrolled; do not run first initialization again'
+fi
 [ "$(mount_record /proc/self/mountinfo "$app")" = "$ar" ] && [ "$(mount_record /proc/self/mountinfo "$files")" = "$ur" ] || refuse 'mount identities changed during inspection'
-printf 'Happy first-install preflight passed for %s; no files modified and no service started.\n' "$abi"
+if [ "$check_mode" = split-recovery ]; then
+	recovery_config "$1" "$2" && [ ! -L /etc/config/happy ] &&
+		[ "$(sha256sum /etc/config/happy)" = "$restored_config" ] || refuse 'restored Happy UCI changed during inspection'
+	printf 'Happy split-recovery configuration and mounts passed for %s; UI files and service were not tested.\n' "$abi"
+else
+	printf 'Happy first-install preflight passed for %s; no files modified and no service started.\n' "$abi"
+fi
