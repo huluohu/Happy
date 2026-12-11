@@ -7,6 +7,57 @@ export PATH LC_ALL
 
 refuse() { printf 'Happy APK space check refused: %s\n' "$1" >&2; exit 1; }
 
+# Read the stock release record as data. This checker never sources it.
+parse_openwrt_release() {
+	awk -v quote="'" '
+		BEGIN {
+			allow["DISTRIB_ID"]=allow["DISTRIB_RELEASE"]=allow["DISTRIB_REVISION"]=1
+			allow["DISTRIB_TARGET"]=allow["DISTRIB_ARCH"]=allow["DISTRIB_DESCRIPTION"]=allow["DISTRIB_TAINTS"]=1
+		}
+		{
+			if (length($0)>256 || NR>8) {bad=1; next}
+			if ($0=="") {if (NR!=8) bad=1; next}
+			eq=index($0,"=")
+			if (eq<2) {bad=1; next}
+			key=substr($0,1,eq-1); literal=substr($0,eq+1)
+			if (!(key in allow) || seen[key]++ || length(literal)<2 ||
+			    substr(literal,1,1)!=quote || substr(literal,length(literal),1)!=quote) {bad=1; next}
+			v[key]=substr(literal,2,length(literal)-2)
+			if (v[key] ~ /[^-A-Za-z0-9 ._+\/]/) bad=1
+		}
+		END {
+			for (k in allow) if (seen[k]!=1) bad=1
+			if (bad || v["DISTRIB_ID"]!="OpenWrt" || v["DISTRIB_RELEASE"]!="25.12.6" ||
+			    v["DISTRIB_REVISION"]!="r33311-981c978eff" || v["DISTRIB_TAINTS"]!="" ||
+			    v["DISTRIB_DESCRIPTION"]!="OpenWrt 25.12.6 r33311-981c978eff") exit 1
+			pair=v["DISTRIB_TARGET"] ":" v["DISTRIB_ARCH"]
+			if (pair!="x86/64:x86_64" && pair!="armsr/armv8:aarch64_generic") exit 1
+			print v["DISTRIB_RELEASE"] ":" pair
+		}'
+}
+
+read_stock_release() (
+	file=/etc/openwrt_release
+	# Fixed path, no symlink components, and no unprivileged directory writers.
+	for dir in / /etc; do
+		[ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+		case "$(stat -c '%u:%g:%a' "$dir")" in 0:0:755|0:0:750|0:0:711|0:0:700) ;; *) exit 1 ;; esac
+	done
+	[ -f "$file" ] && [ ! -L "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || exit 1
+	shape='%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s'
+	before=$(stat -c "$shape" "$file") || exit 1
+	case "$before" in 'regular file:0:0:644:1:'*|'regular file:0:0:444:1:'*|'regular file:0:0:600:1:'*|'regular file:0:0:400:1:'*) ;; *) exit 1 ;; esac
+	bytes=${before##*:}
+	case "$bytes" in ''|*[!0-9]*) exit 1 ;; esac
+	[ "$bytes" -gt 0 ] && [ "$bytes" -le 4096 ] || exit 1
+	exec 3< "$file"
+	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] || exit 1
+	fields=$(parse_openwrt_release <&3) || exit 1
+	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$before" ] || exit 1
+	[ ! -L "$file" ] && [ "$(stat -c "$shape" "$file")" = "$before" ] || exit 1
+	printf '%s\n' "$fields"
+)
+
 resolve_offline=0
 prior_checksum=
 if [ "${1:-}" = '--resolve-offline-bound' ]; then
@@ -88,11 +139,20 @@ apk_local verify "$held" >/dev/null 2>&1 || refuse 'APK not verified by the exis
 # apk --print-arch reports the compiled APK_DEFAULT_ARCH. The local database
 # instead reads /etc/apk/arch, which stock armsr/armv8 sets to aarch64_generic.
 compiled_arch="$(apk_local --print-arch)" || refuse 'cannot identify compiled OpenWrt APK architecture'
-case "$compiled_arch" in
-	x86_64) arch=x86_64 ;;
-	aarch64) arch=aarch64_generic ;;
-	*) refuse 'OpenWrt APK architecture not supported' ;;
-esac
+stock_upgrade_arch() (
+	local release machine
+	release="$(read_stock_release)" && machine="$(uname -m)" || exit 1
+	case "$release:$machine:$1" in
+		25.12.6:x86/64:x86_64:x86_64:x86_64) printf '%s\n' x86_64 ;;
+		25.12.6:armsr/armv8:aarch64_generic:aarch64:aarch64) printf '%s\n' aarch64_generic ;;
+		*) exit 1 ;;
+	esac
+)
+arch="$(stock_upgrade_arch "$compiled_arch")" || refuse 'unsupported firmware target or APK architecture'
+recheck_stock_release() {
+	[ "$(stock_upgrade_arch "$compiled_arch")" = "$arch" ] ||
+		refuse 'firmware classification changed during inspection; keep Happy running'
+}
 verify_package_arch() {
 	architecture_file=/etc/apk/arch
 	[ -f "$architecture_file" ] && [ ! -L "$architecture_file" ] &&
@@ -356,6 +416,7 @@ if [ "$resolve_offline" -eq 1 ]; then
 	check_package_destinations
 	report="$(read_package_capacity)" || exit 1
 	recheck_installed_config
+	recheck_stock_release
 	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
 	if [ -n "$prior_checksum" ]; then
 		printf 'Happy APK offline plan verified and bound to the independently approved prior package: %s -> %s; no package operation applied\n' "$installed_version" "$candidate_version"
@@ -364,6 +425,7 @@ if [ "$resolve_offline" -eq 1 ]; then
 	fi
 else
 	recheck_installed_config
+	recheck_stock_release
 	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
 fi
 printf 'Happy APK space-only check passed: %s\n' "$report"

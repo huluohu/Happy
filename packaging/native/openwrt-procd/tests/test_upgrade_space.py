@@ -22,6 +22,7 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.log = self.root / "commands"
         self.world = self.root / "world"
         self.world.write_text("busybox\nhappy><Q167dpK29gm1eWn1TR2/37lRJZRqc=\n")
+        self.release_file = self.root / "openwrt_release"
         self.arch_config = self.root / "arch"
         self.arch_config.write_text("x86_64\n")
         self.installed_db = self.root / "installed"
@@ -41,7 +42,8 @@ class UpgradeSpaceTests(unittest.TestCase):
                     "QA_MOUNTINFO": str(self.mountinfo), "QA_LATE_CAPACITY": str(self.late_capacity),
                     "QA_ARCH": "x86_64", "QA_PACKAGE": "happy",
                     "QA_NEXT_VERSION": "1.0.1-r0", "QA_INSTALLED_ROW": "happy-1.0.0-r0 x86_64 {happy} (LicenseRef-Happy) [installed]",
-                    "QA_STOCK_WORLD": str(self.world), "QA_STOCK_ARCH": str(self.arch_config)}
+                    "QA_STOCK_WORLD": str(self.world), "QA_STOCK_ARCH": str(self.arch_config),
+                    "QA_RELEASE_FILE": str(self.release_file)}
         self.tool("id", 'printf "%s\\n" 0')
         self.tool("sha256sum", """
 if [ "${QA_CHANGE_CANDIDATE_LATE:-}" = after-rehash ] &&
@@ -50,6 +52,7 @@ if [ "${QA_CHANGE_CANDIDATE_LATE:-}" = after-rehash ] &&
 fi
 exec /usr/bin/sha256sum "$@"
 """)
+        self.tool("uname", 'printf "%s\\n" "${QA_MACHINE:-${QA_COMPILED_ARCH:-x86_64}}"')
         self.tool("readlink", """
 if [ "$2" = "$QA_CANDIDATE_PATH" ] && [ -e "$QA_AFTER_REHASH" ]; then
   printf '%s\n' "$2-other"
@@ -74,6 +77,8 @@ esac
 case "$1" in
   -c)
     case "$2" in
+      '%u:%g:%a') printf '0:0:755\n' ;;
+      '%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s') /usr/bin/stat "$1" '%F:0:0:%a:%h:%d:%i:%Y:%Z:%s' "$3" ;;
       '%u:%g:%a:%h:%d:%i:%s:%Y:%Z')
         rest=$(/usr/bin/stat -c '%h:%d:%i:%s:%Y:%Z' "$3") || exit 1
         printf '%s:%s\n' "${QA_INSTALLED_CONFIG_STAT:-0:0:644}" "$rest" ;;
@@ -87,6 +92,7 @@ case "$1" in
     esac ;;
   -Lc)
     case "$2" in
+      '%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s') /usr/bin/stat "$1" '%F:0:0:%a:%h:%d:%i:%Y:%Z:%s' "$3" ;;
       '%u:%g:%a:%h:%d:%i:%s:%Y:%Z')
         rest=$(/usr/bin/stat -Lc '%h:%d:%i:%s:%Y:%Z' "$3") || exit 1
         printf '%s:%s\n' "${QA_INSTALLED_CONFIG_STAT:-0:0:644}" "$rest" ;;
@@ -149,6 +155,9 @@ EOF
       changed_mount)
         printf '%s\n' '16 15 0:1 /etc/config /etc/config ro - overlay overlay rw' >> "$QA_MOUNTINFO"
         echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
+      changed_firmware)
+        printf '%s\n' 'modified after approved metadata' > "$QA_RELEASE_FILE"
+        echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
       changed_config)
         printf "%s" "new fixture same-size UCI!" > "$QA_INSTALLED_CONFIG_PATH"
         echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
@@ -171,6 +180,15 @@ esac
         p.chmod(0o755)
 
     def invoke(self, **env):
+        arm = env.get("QA_COMPILED_ARCH") == "aarch64"
+        target, arch = ("armsr/armv8", "aarch64_generic") if arm else ("x86/64", "x86_64")
+        release = env.pop("release_version", "25.12.6")
+        self.release_file.write_text(
+            f"DISTRIB_ID='OpenWrt'\nDISTRIB_RELEASE='{release}'\n"
+            "DISTRIB_REVISION='r33311-981c978eff'\n"
+            f"DISTRIB_TARGET='{target}'\nDISTRIB_ARCH='{arch}'\n"
+            f"DISTRIB_DESCRIPTION='OpenWrt {release} r33311-981c978eff'\n"
+            "DISTRIB_TAINTS=''\n")
         script = self.root / "script.sh"
         # Redirect only the fixed stock executable search path for unit fixtures.
         source = SCRIPT.read_text()
@@ -182,6 +200,7 @@ esac
                                 f"config_path='{self.config}'")
         source = source.replace("/etc/apk/world", str(self.world))
         source = source.replace("/etc/apk/arch", str(self.arch_config))
+        source = source.replace("/etc/openwrt_release", str(self.release_file))
         source = source.replace("/lib/apk/db/installed", str(self.installed_db))
         script.write_text(source)
         flags = ["--resolve-offline"] if env.pop("resolve_offline", False) else []
@@ -232,6 +251,25 @@ esac
                     self.assertIn("unsupported signed Happy APK metadata", result.stderr)
                     for later in ("capacity", "add"):
                         self.assertNotIn(later, self.log.read_text().splitlines())
+
+    def test_upgrade_cannot_accept_a_matching_abi_on_unqualified_firmware(self):
+        for fault in ({"release_version": "25.12.5"}, {"QA_MACHINE": "aarch64"}):
+            for offline in (False, True):
+                with self.subTest(fault=fault, offline=offline):
+                    self.log.write_text("")
+                    result = self.invoke(resolve_offline=offline, QA_SPACE="100000", **fault)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("firmware target or APK architecture", result.stderr)
+                    for later in ("capacity", "add"):
+                        self.assertNotIn(later, self.log.read_text().splitlines())
+
+    def test_firmware_record_change_after_solver_withdraws_receipt(self):
+        result = self.invoke(resolve_offline=True, QA_SPACE="100000", QA_SOLVER="changed_firmware")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("firmware classification changed", result.stderr)
+        self.assertIn("add", self.log.read_text().splitlines())
 
     def test_explicit_offline_resolver_plan_only(self):
         baseline = self.invoke(QA_SPACE="100000")
