@@ -142,3 +142,96 @@ test("lost execute is not retried and a new scope erases prior plain text", asyn
     "descriptor",
   ]);
 });
+
+test("a queued confirmation from the old owner scope cannot be readmitted during a view update", async (t) => {
+  const calls: string[] = [];
+  const state = {
+    sessionStamp: "a".repeat(64),
+    ownerStamp: "b".repeat(64),
+    identityVersion: 2,
+    version: 3,
+    appliedVersion: 3,
+    canWrite: true,
+    writeBlocked: false,
+    services: [],
+    runtime: {},
+    snapshots: [],
+    jobs: [],
+    audit: [],
+  };
+  const ui = harness(
+    async (p) => {
+      if (p === "auth/mode") return { kind: "local-account" };
+      if (p === "state") return structuredClone(state);
+      throw Error("unexpected request " + p);
+    },
+    undefined,
+    {
+      components: ["./CloudAIConsent.vue"],
+      expose: ["assistantOpen", "state", "cloudAIScope"],
+      imports: {
+        "./cloud-ai-api": {
+          cloudAIRequest: async (
+            action: string,
+            body: Record<string, unknown> | undefined,
+          ) => {
+            calls.push(action);
+            if (action === "descriptor")
+              return {
+                available: true,
+                provider: "openai",
+                model: cloudModel,
+                maxInputBytes: 4000,
+              };
+            if (action === "preview")
+              return {
+                id: "d".repeat(48),
+                provider: "openai",
+                model: cloudModel,
+                consent: cloudConsent,
+                prompt: body?.prompt,
+                expires: "2099-01-01T00:00:00Z",
+              };
+            return { status: "no_result" };
+          },
+        },
+      },
+    },
+  );
+  const mounted = ui.mount("App.vue");
+  t.after(() => mounted.app.unmount());
+  await flush();
+  const root = mounted.exposed.value.testState;
+  root.assistantOpen.value = true;
+  await flush();
+  await click(ui.id("cloud-ai-toggle"));
+  ui.id("cloud-ai-prompt").props.onInput({
+    target: { value: "old owner synthetic review" },
+  });
+  await click(ui.id("cloud-ai-preview"));
+  ui.id("cloud-ai-acknowledge").props.onChange({ target: { checked: true } });
+  await flush();
+  assert.deepEqual(calls, ["descriptor", "preview"]);
+  const approveFromOldRender = ui.id("cloud-ai-execute").props.onClick;
+  const oldScope = root.cloudAIScope.value;
+  // Parent authority changes synchronously; the queued child render has not
+  // yet removed the old button/props.
+  root.state.value.identityVersion++;
+  assert.notEqual(root.cloudAIScope.value, oldScope);
+  await approveFromOldRender();
+  await flush();
+  assert.equal(calls.includes("execute"), false);
+  assert.equal(
+    ui.nodes().some((node) => node.text === "old owner synthetic review"),
+    false,
+  );
+  await click(ui.id("cloud-ai-toggle"));
+  ui.id("cloud-ai-prompt").props.onInput({
+    target: { value: "new owner synthetic review" },
+  });
+  await click(ui.id("cloud-ai-preview"));
+  assert.equal(calls.includes("execute"), false);
+  ui.id("cloud-ai-acknowledge").props.onChange({ target: { checked: true } });
+  await click(ui.id("cloud-ai-execute"));
+  assert.equal(calls.filter((action) => action === "execute").length, 1);
+});

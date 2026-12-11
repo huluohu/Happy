@@ -32,6 +32,7 @@ export type CloudRequest = (
   action: CloudAct,
   body: Record<string, string | boolean> | undefined,
   signal: AbortSignal,
+  expectedScope: string,
 ) => Promise<CloudWire>;
 function invalid(): never {
   throw new Error("cloud_invalid_response");

@@ -2779,14 +2779,18 @@ const cloudAIScope = computed(() => {
     tab.value,
   ].join(":");
 });
-const cloudAITransport: CloudRequest = (action, body, signal) => {
-  const original = localAICurrent(),
-    scope = cloudAIScope.value;
-  const snapshot = body ? { ...body } : undefined;
+const cloudAITransport: CloudRequest = (
+  action,
+  body,
+  signal,
+  expectedScope,
+) => {
+  const original = localAICurrent();
   const current = () =>
-    !!scope && cloudAIScope.value === scope && !signal.aborted;
+    !!expectedScope && cloudAIScope.value === expectedScope && !signal.aborted;
   if (!original || !current())
     return Promise.reject(new Error("authentication_superseded"));
+  const snapshot = body ? { ...body } : undefined;
   return authenticationTransaction(async () => {
     if (!current()) throw Error("authentication_superseded");
     const response = await cloudAIRequest(

@@ -51,7 +51,12 @@ watch(
     if (!props.active || !props.scope) return;
     const seq = generation;
     try {
-      const v = await props.request("descriptor", undefined, aborter.signal);
+      const v = await props.request(
+        "descriptor",
+        undefined,
+        aborter.signal,
+        props.scope,
+      );
       if (isCurrent(seq) && "available" in v) available.value = v.available;
     } catch {
       /* A disabled or unverified cloud capability is never substituted. */
@@ -87,6 +92,7 @@ async function preview() {
       "preview",
       { prompt: exact },
       aborter.signal,
+      props.scope,
     );
     if (!isCurrent(seq)) return;
     if (
@@ -124,7 +130,7 @@ async function execute() {
   busy.value = submitted.value = true;
   acknowledged.value = false;
   try {
-    await props.request("execute", consent, aborter.signal);
+    await props.request("execute", consent, aborter.signal, props.scope);
     if (isCurrent(seq)) notice.value = 9;
   } catch {
     // A lost receipt may already have caused transmission. Never retry send.
@@ -140,7 +146,12 @@ async function query(action: "result" | "cancel") {
     reviewId = review.value.id;
   busy.value = true;
   try {
-    const v = await props.request(action, { reviewId }, aborter.signal);
+    const v = await props.request(
+      action,
+      { reviewId },
+      aborter.signal,
+      props.scope,
+    );
     if (!isCurrent(seq)) return;
     if (!("status" in v)) throw Error("cloud_invalid_response");
     if (v.status === "cancelled_locally") {
