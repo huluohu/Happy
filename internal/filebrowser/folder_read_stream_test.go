@@ -94,3 +94,105 @@ func TestFolderPreparedDownloadStreamsBoundedAndReleasesOnDisconnect(t *testing.
 		}
 	}
 }
+
+type folderAuthorityReadStorage struct {
+	*ft.Storage
+	afterRead func()
+}
+
+func (s *folderAuthorityReadStorage) OpenBlob(id fb.BlobID) (fb.BlobReader, error) {
+	reader, err := s.Storage.OpenBlob(id)
+	if err != nil {
+		return nil, err
+	}
+	return folderAuthorityRead{reader, s}, nil
+}
+
+type folderAuthorityRead struct {
+	fb.BlobReader
+	storage *folderAuthorityReadStorage
+}
+
+func (r folderAuthorityRead) Read(p []byte) (int, error) {
+	n, e := r.BlobReader.Read(p)
+	if n > 0 && r.storage.afterRead != nil {
+		after := r.storage.afterRead
+		r.storage.afterRead = nil
+		after()
+	}
+	return n, e
+}
+
+func TestFolderRangeCannotDeliverAfterPreparedReaderOwnerRevokes(t *testing.T) {
+	original := access("owner", "epoch", "prior session")
+	defer original.Close()
+	binding := fb.FolderBinding{Store: testStoreID, Owner: original.OwnerID(), Epoch: original.IdentityEpoch()}
+	raw, err := fb.InitialFolderMedia(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := &folderAuthorityReadStorage{Storage: ft.NewStorage(image(raw), nil)}
+	folder, err := fb.OpenFolderMedia(storage, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer folder.Close()
+	root, err := folder.List(original, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("immutable owned fixture")
+	item, err := folder.Upload(original, fb.FolderUploadRequest{
+		Parent: "root", Name: "approved.txt", ParentRevision: root.Current.Revision,
+		Version: root.Version, Generation: root.Generation,
+	}, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := fb.DownloadRequest{FileID: item.ID, Revision: item.Revision, SHA256: item.SHA256}
+	ready, err := folder.PrepareReadFile(original, "root", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+
+	// Use the normal authority retirement callback after the owned descriptor
+	// returns bytes and before any of those bytes can reach our sink.
+	retired := false
+	storage.afterRead = func() {
+		retired = true
+		original.Revoke()
+	}
+	var stale bytes.Buffer
+	const start, end = 2, 9
+	n, err := ready.WriteRangeTo(&stale, start, end)
+	code := fb.ErrorCode(err)
+	if !retired || n != 0 || stale.Len() != 0 || (code != "files_forbidden" && code != "files_expired") {
+		t.Fatalf("retired authorization at handoff: retired=%v count=%d delivered=%d error=%v", retired, n, stale.Len(), err)
+	}
+	if err := ready.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := original.Check(); err == nil {
+		t.Fatal("previous authority recovered unexpectedly")
+	}
+
+	// The denial does not alter the owned roster or make the reviewed bytes
+	// unreadable to a freshly admitted session of the same owner.
+	fresh := access("owner", "epoch", "fresh session")
+	defer fresh.Close()
+	view, err := folder.List(fresh, "root")
+	if err != nil || len(view.Items) != 1 || view.Items[0] != item {
+		t.Fatalf("revocation changed the owned roster: items=%d error=%v", len(view.Items), err)
+	}
+	next, err := folder.PrepareReadFile(fresh, "root", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	var out bytes.Buffer
+	n, err = next.WriteRangeTo(&out, start, end)
+	if err != nil || n != end-start || !bytes.Equal(out.Bytes(), body[start:end]) {
+		t.Fatalf("fresh owner ranged read: count=%d error=%v", n, err)
+	}
+}
