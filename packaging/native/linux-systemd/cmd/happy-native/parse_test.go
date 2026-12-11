@@ -105,3 +105,19 @@ func TestCLIUpgradeUnresolvedControllerContract(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIInstallNSSPolicyRefusalIsFixedAndRemainsExit3(t *testing.T) {
+	for _, operation := range []string{"preflight", "install"} {
+		var b bytes.Buffer
+		out := native.Outcome{Operation: operation, Status: "refused", Code: "account_source_not_exclusively_local", AllowedActions: []native.SettlementAction{}}
+		if got := emitOutcome(&b, out, errors.New("private profile, synthetic account and filesystem path")); got != 3 {
+			t.Fatalf("exit=%d", got)
+		}
+		var got native.Outcome
+		if e := json.Unmarshal(b.Bytes(), &got); e != nil || got.Operation != operation || got.Status != "refused" ||
+			got.Code != "account_source_not_exclusively_local" || got.TransactionID != "" || len(got.AllowedActions) != 0 ||
+			bytes.Contains(b.Bytes(), []byte("private profile")) || bytes.Contains(b.Bytes(), []byte("synthetic account")) {
+			t.Fatal("unexpected or sensitive refusal response", e)
+		}
+	}
+}

@@ -87,6 +87,16 @@ func preflightSnapshot(ctx context.Context, h ControllerHost, req InstallRequest
 	}
 	return s, nil
 }
+
+// Only the audited, fixed policy refusal is part of the CLI contract. Never
+// expose raw NSS directives, account values or filesystem observation details.
+func installPreflightCode(err error, fallback string) string {
+	if errors.Is(err, errAccountSourceNotExclusivelyLocal) {
+		return errAccountSourceNotExclusivelyLocal.Error()
+	}
+	return fallback
+}
+
 func Preflight(ctx context.Context, h ControllerHost, operation string, req InstallRequest) (Outcome, error) {
 	o := outcome("preflight", "refused", "")
 	if operation == "upgrade" {
@@ -99,7 +109,7 @@ func Preflight(ctx context.Context, h ControllerHost, operation string, req Inst
 		return preflightRetained(ctx, h, req)
 	}
 	if _, e := preflightSnapshot(ctx, h, req); e != nil {
-		o.Code = "preflight_refused"
+		o.Code = installPreflightCode(e, "preflight_refused")
 		return o, e
 	}
 	o.Status = "preflight_passed"
@@ -121,11 +131,13 @@ func Install(ctx context.Context, h ControllerHost, req InstallRequest) (out Out
 		selectServiceUser(context.Context, string) error
 	}); ok {
 		if e := p.selectServiceUser(ctx, req.ServiceUser); e != nil {
+			out.Code = installPreflightCode(e, "")
 			return out, e
 		}
 	}
 	observed, e := h.Observe(ctx)
 	if e != nil {
+		out.Code = installPreflightCode(e, "")
 		return out, e
 	}
 	if observed.Unit.LoadState == "loaded" && observed.Unit.FragmentPath == ProductionPaths().Unit {
@@ -146,7 +158,7 @@ func Install(ctx context.Context, h ControllerHost, req InstallRequest) (out Out
 	}
 	s, e := preflightSnapshot(ctx, h, req)
 	if e != nil {
-		out.Code = "preflight_refused"
+		out.Code = installPreflightCode(e, "preflight_refused")
 		return out, e
 	}
 	owner := Owner{Name: req.ServiceUser, UID: s.Account.UID, GID: s.Account.GID}

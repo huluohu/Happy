@@ -56,6 +56,8 @@ type ServiceReader interface {
 	InspectOwnData(context.Context, Release) (Inspection, error)
 }
 
+var errAccountSourceNotExclusivelyLocal = errors.New("account_source_not_exclusively_local")
+
 func parseLocalAccount(owner Owner, passwd, group, nss []byte) (AccountObservation, error) {
 	a := AccountObservation{Name: owner.Name, SupplementaryGroups: []uint32{}}
 	foundNS := map[string]bool{}
@@ -67,7 +69,7 @@ func parseLocalAccount(owner Owner, passwd, group, nss []byte) (AccountObservati
 		}
 		if len(parts) == 2 && (parts[0] == "passwd" || parts[0] == "group" || parts[0] == "initgroups") {
 			if foundNS[parts[0]] || strings.TrimSpace(parts[1]) != "files" {
-				return a, errors.New("account_source_not_exclusively_local")
+				return a, errAccountSourceNotExclusivelyLocal
 			}
 			foundNS[parts[0]] = true
 		}
