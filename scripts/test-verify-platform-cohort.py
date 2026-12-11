@@ -118,43 +118,52 @@ class Cohort(unittest.TestCase):
 
     def test_docker_executable_is_bound_to_the_verified_layer_chain(self):
         verify = runpy.run_path(str(TOOL))["artifact"]
-        binary = b"\x7fELF\x02\x01" + bytes(12) + bytes([62, 0]) + b"owned"
-        def layer(name, data):
+        def layer(name, data, mode=0o755):
             out = io.BytesIO()
             with tarfile.open(fileobj=out, mode="w") as tar:
                 info = tarfile.TarInfo(name)
+                info.mode = mode
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
             return out.getvalue()
 
-        base, top = layer("etc/fixture", b"owned base"), layer("usr/local/bin/happy", binary)
-        for case, diff_ids, lower, final in (
-            ("exact", [h(base), h(top)], base, top),
-            ("compressed", [h(base), h(top)], gzip.compress(base), gzip.compress(top)),
-            ("wrong base", [h(base), h(top)], layer("etc/fixture", b"other base"), top),
-            ("wrong top", [h(base), h(base)], base, top),
-            ("missing layer identity", [h(top)], base, top),
-        ):
-            with self.subTest(case=case):
-                cfg = dict(architecture="amd64", os="linux",
-                           config={"Labels": {"org.opencontainers.image.revision": SOURCE}},
-                           rootfs={"type":"layers", "diff_ids":["sha256:" + v for v in diff_ids]})
-                manifest = [{"Config":"image.json", "Layers":["base.tar", "top.tar"]}]
-                with tarfile.open(self.archive, "w") as bundle:
-                    data = (("manifest.json", json.dumps(manifest).encode()),
-                            ("image.json", json.dumps(cfg).encode()),
-                            ("base.tar", lower), ("top.tar", final))
-                    for name, member in data:
-                        info = tarfile.TarInfo(name)
-                        info.size = len(member)
-                        bundle.addfile(info, io.BytesIO(member))
-                row = {"platform":"docker", "architecture":"amd64", "path":str(self.archive),
-                       "sha256":h(self.archive.read_bytes())}
-                if case in {"exact", "compressed"}:
-                    self.assertEqual(verify(row, SOURCE, TREE, h(binary), None)["happySHA256"], h(binary))
-                else:
-                    with self.assertRaisesRegex(ValueError, "diff ID|layer count"):
-                        verify(row, SOURCE, TREE, h(binary), None)
+        for arch, machine in (("amd64", 62), ("arm64", 183)):
+            binary = b"\x7fELF\x02\x01" + bytes(12) + machine.to_bytes(2, "little") + b"owned"
+            base, top = layer("etc/fixture", b"owned base"), layer("usr/local/bin/happy", binary)
+            blocked = layer("usr/local/bin/happy", binary, 0o644)
+            owner_only = layer("usr/local/bin/happy", binary, 0o700)
+            for case, diff_ids, lower, final in (
+                ("not executable", [h(base), h(blocked)], base, blocked),
+                ("owner only", [h(base), h(owner_only)], base, owner_only),
+                ("exact", [h(base), h(top)], base, top),
+                ("compressed", [h(base), h(top)], gzip.compress(base), gzip.compress(top)),
+                ("wrong base", [h(base), h(top)], layer("etc/fixture", b"other base"), top),
+                ("wrong top", [h(base), h(base)], base, top),
+                ("missing layer identity", [h(top)], base, top),
+            ):
+                with self.subTest(arch=arch, case=case):
+                    cfg = dict(architecture=arch, os="linux",
+                               config={"Labels": {"org.opencontainers.image.revision": SOURCE}},
+                               rootfs={"type":"layers", "diff_ids":["sha256:" + v for v in diff_ids]})
+                    manifest = [{"Config":"image.json", "Layers":["base.tar", "top.tar"]}]
+                    with tarfile.open(self.archive, "w") as bundle:
+                        data = (("manifest.json", json.dumps(manifest).encode()),
+                                ("image.json", json.dumps(cfg).encode()),
+                                ("base.tar", lower), ("top.tar", final))
+                        for name, member in data:
+                            info = tarfile.TarInfo(name)
+                            info.size = len(member)
+                            bundle.addfile(info, io.BytesIO(member))
+                    row = {"platform":"docker", "architecture":arch, "path":str(self.archive),
+                           "sha256":h(self.archive.read_bytes())}
+                    if case in {"exact", "compressed"}:
+                        self.assertEqual(verify(row, SOURCE, TREE, h(binary), None)["happySHA256"], h(binary))
+                    elif case in {"not executable", "owner only"}:
+                        with self.assertRaisesRegex(ValueError, "Docker Happy payload is not executable by the container user"):
+                            verify(row, SOURCE, TREE, h(binary), None)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "diff ID|layer count"):
+                            verify(row, SOURCE, TREE, h(binary), None)
 
     def test_malformed_docker_manifest_and_empty_layers_refuse_without_traceback(self):
         self.r["artifacts"].insert(0, self.r["artifacts"].pop(2))

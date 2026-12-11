@@ -39,7 +39,7 @@ def sha(path):
         return file_digest(f, "sha256").hexdigest()
 
 
-def select(tar, name, limit):
+def select(tar, name, limit, *, docker_executable=False):
     hits = []
     for count, member in enumerate(tar, start=1):
         need(count <= 10000, "archive member count exceeds reviewed bound")
@@ -47,6 +47,11 @@ def select(tar, name, limit):
             hits.append(member)
     need(len(hits) == 1 and hits[0].isreg() and not hits[0].issparse()
          and 0 < hits[0].size <= limit, "missing/nonregular/oversized member "+name)
+    if docker_executable:
+        # The portable layer must work for the image's non-root runtime
+        # regardless of the loaded file ownership/group mapping.
+        need(hits[0].mode & 0o111 == 0o111,
+             "Docker Happy payload is not executable by the container user")
     return tar.extractfile(hits[0])
 
 
@@ -55,8 +60,8 @@ def metadata(tar, name):
         return obj(stream.read())
 
 
-def binary(tar, name, arch, wanted):
-    with select(tar, name, 64 << 20) as f:
+def binary(tar, name, arch, wanted, *, docker_executable=False):
+    with select(tar, name, 64 << 20, docker_executable=docker_executable) as f:
         head = f.read(20)
         need(head[:6] == b"\x7fELF\x02\x01"
              and int.from_bytes(head[18:20], "little") == {"amd64":62,"arm64":183}[arch],
@@ -236,7 +241,7 @@ def artifact(row, rev, tree, wanted, apk_root):
                      == (arch,"linux",rev), "Docker archive source or architecture differs")
                 top = docker_layer_chain(outer, layers, config, cfg)
                 with outer.extractfile(top) as f, tarfile.open(fileobj=f) as tar:
-                    binary(tar,"usr/local/bin/happy",arch,wanted)
+                    binary(tar,"usr/local/bin/happy",arch,wanted,docker_executable=True)
             else:
                 name = "package.tgz" if platform == "dsm" else "app.tgz"
                 with select(outer, name, 64 << 20) as f, tarfile.open(fileobj=f) as tar:
