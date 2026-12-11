@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 )
@@ -23,6 +24,7 @@ type DiskOptions struct {
 	Directory string
 	// OpenAnonymous provides a private writeable, already-unlinked file
 	// through a caller-pinned storage capability. It is exclusive with Directory.
+	// Any returned file is transferred to Import, including on error.
 	OpenAnonymous func() (*os.File, error)
 	MaxBytes      int64
 	MaxItems      int
@@ -79,18 +81,17 @@ func Import(ctx context.Context, o DiskOptions, approval string, resources []Imp
 			return nil, e
 		}
 		defer os.Remove(dir)
+		var syncDir func() error
+		if runtime.GOOS == "linux" {
+			directory, err := os.Open(dir)
+			if err != nil {
+				return nil, err
+			}
+			defer directory.Close()
+			syncDir = directory.Sync
+		}
 		create = func() (*os.File, error) {
-			f, e := os.CreateTemp(dir, "media-")
-			if e != nil {
-				return nil, e
-			}
-			name := f.Name()
-			if e = os.Remove(name); e != nil {
-				f.Close()
-				os.Remove(name)
-				return nil, fmt.Errorf("dlna_anonymous_storage_unavailable: %w", e)
-			}
-			return f, nil
+			return createDiskSpool(dir, syncDir)
 		}
 	}
 	p := &DiskSnapshot{approval: approval, entries: map[string]diskEntry{}}
@@ -112,6 +113,9 @@ func Import(ctx context.Context, o DiskOptions, approval string, resources []Imp
 		}
 		f, e := create()
 		if e != nil {
+			if f != nil {
+				_ = f.Close()
+			}
 			return nil, e
 		}
 		if f == nil {
@@ -142,6 +146,29 @@ func Import(ctx context.Context, o DiskOptions, approval string, resources []Imp
 		p.entries[r.ID] = diskEntry{meta: meta, file: f}
 	}
 	return p, nil
+}
+
+// On Linux persist removal before Import can write media. The new private
+// directory need not survive; if it does, its synced contents omit this name.
+// Other platforms retain their existing unlink-before-write behavior without
+// a new durability claim. Windows FlushFileBuffers requires a writable handle.
+func createDiskSpool(dir string, syncDir func() error) (*os.File, error) {
+	f, err := os.CreateTemp(dir, "media-")
+	if err != nil {
+		return nil, err
+	}
+	if err = os.Remove(f.Name()); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return nil, fmt.Errorf("dlna_anonymous_storage_unavailable: %w", err)
+	}
+	if syncDir != nil {
+		if err = syncDir(); err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("dlna_anonymous_storage_unavailable: %w", err)
+		}
+	}
+	return f, nil
 }
 
 type contextReader struct {

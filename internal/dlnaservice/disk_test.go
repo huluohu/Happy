@@ -3,6 +3,7 @@ package dlnaservice
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -148,5 +149,47 @@ func TestImportClosesEachTransferredSourceOnce(t *testing.T) {
 	p.Close()
 	if r.calls != 1 {
 		t.Fatalf("source closed %d times, expected one ownership transfer", r.calls)
+	}
+}
+
+func TestDiskImportClosesHandleOnAnonymousFactoryFailure(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "media-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := os.Remove(f.Name()); err != nil {
+		t.Fatal(err)
+	}
+	factoryErr := fmt.Errorf("anonymous storage failed")
+	p, err := Import(context.Background(), DiskOptions{OpenAnonymous: func() (*os.File, error) {
+		return f, factoryErr
+	}}, "approved", []ImportResource{{ID: "one", Title: "One", MIME: "audio/mpeg", Reader: io.NopCloser(strings.NewReader("1234"))}})
+	if p != nil || err != factoryErr {
+		t.Fatalf("unexpected import result: %v %v", p, err)
+	}
+	if _, err := f.Stat(); err == nil {
+		t.Fatal("failed anonymous factory left its transferred handle open")
+	}
+}
+
+func TestDiskSpoolFailsClosedIfUnlinkCannotBeCommitted(t *testing.T) {
+	dir := t.TempDir()
+	syncErr := fmt.Errorf("directory sync failed")
+	called := false
+	f, err := createDiskSpool(dir, func() error {
+		called = true
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("path still visible when syncing directory: %v %v", entries, err)
+		}
+		return syncErr
+	})
+	if f != nil {
+		f.Close()
+		t.Fatal("a writable handle escaped the failed unlink barrier")
+	}
+	if !called || !errors.Is(err, syncErr) {
+		t.Fatalf("missing unlink barrier error: %v", err)
 	}
 }
