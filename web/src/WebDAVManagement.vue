@@ -343,7 +343,7 @@ async function previewConfiguration() {
     } else
       value = await authenticationTransaction(
         () => api<unknown>("preview", spec),
-        () => transportCurrent(c) && !props.blocked,
+        () => writeCurrent(c),
       );
     if (value === null) return;
     const plan = parseWebDAVConfigurationPlan(

@@ -88,6 +88,7 @@ async function submit(h: ReturnType<typeof harness>, id: string) {
 async function setup() {
   const calls: { path: string; body: unknown }[] = [],
     recoveries: unknown[] = [];
+  let queued: Promise<void> | undefined;
   let live = copy(context),
     response: ((p: string, b: unknown) => Promise<unknown>) | undefined;
   let resources: unknown[] = [];
@@ -133,6 +134,9 @@ async function setup() {
   const host = harness(
     request,
     async (f, current) => {
+      const gate = queued;
+      queued = undefined;
+      if (gate) await gate;
       if (current && !current()) throw new APIError("unauthorized");
       return f();
     },
@@ -162,6 +166,9 @@ async function setup() {
     },
     respond: (f: typeof response) => {
       response = f;
+    },
+    queueNext: (gate: Promise<void>) => {
+      queued = gate;
     },
     resources: (xs: unknown[]) => {
       resources = xs;
@@ -562,6 +569,30 @@ test("mounted WebDAV creates a read-only credential bound to the exact writer sh
     assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, 0);
     await click(confirmation(host));
     assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, 1);
+  } finally {
+    view.app.unmount();
+  }
+});
+
+
+test("mounted WebDAV queued disabled configuration preview cannot dispatch after the root read becomes stale", async () => {
+  const { host, view, calls, queueNext } = await setup();
+  try {
+    await set(host.id("webdav-init-service"), "private-dav");
+    await set(host.id("webdav-init-users"), "alice");
+    await submit(host, "webdav-init-preview");
+    await click(confirmation(host));
+    await click(host.id("webdav-select-" + resource.resourceID));
+    const gate = Promise.withResolvers<void>();
+    queueNext(gate.promise);
+    const pending = submit(host, "webdav-config-preview");
+    await flush();
+    assert.equal(calls.filter((c) => c.path === "preview").length, 0);
+    view.props.readStatus = "stale";
+    await flush();
+    gate.resolve();
+    await pending;
+    assert.equal(calls.filter((c) => c.path === "preview").length, 0);
   } finally {
     view.app.unmount();
   }
