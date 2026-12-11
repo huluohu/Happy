@@ -31,7 +31,12 @@ mount_record() {
 check_block() {
 	row=$1; expected=$2; source=${row#* }; device=${row%% *}
 	[ -b "$source" ] && [ ! -L "$source" ] || return 1
-	devhex=$(stat -c '%t:%T' "$source") || return 1
+	# Bind the observation to the same block node before and after the
+	# vendor query; mountinfo can stay unchanged while hotplug swaps it.
+	local before after devhex
+	before=$(stat -c '%t:%T:%d:%i' "$source") || return 1
+	case "$before" in *:*:*:*) ;; *) return 1 ;; esac
+	devhex=${before%:*:*}
 	major=${devhex%:*}; minor=${devhex#*:}
 	[ "$devhex" = "$major:$minor" ] || return 1
 	case "$major:$minor" in :*|*:|*[!a-fA-F0-9:]*) return 1 ;; esac
@@ -40,7 +45,10 @@ check_block() {
 	info=$(/sbin/block info "$source") || return 1
 	printf '%s\n' "$info" | awk -v dev="$source" -v uuid="$expected" '
 		$1 == dev ":" && tolower($2) == "uuid=\"" tolower(uuid) "\"" && $NF == "TYPE=\"ext4\"" {ok=1}
-		END{exit !(NR==1 && ok)}'
+		END{exit !(NR==1 && ok)}' || return 1
+	[ -b "$source" ] && [ ! -L "$source" ] || return 1
+	after=$(stat -c '%t:%T:%d:%i' "$source") || return 1
+	[ "$before" = "$after" ]
 }
 
 account_custody() {
