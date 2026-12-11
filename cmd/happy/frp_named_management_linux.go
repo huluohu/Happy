@@ -31,7 +31,7 @@ func (m *namedFRPManagement) ViewNamed() server.NamedFRPPairView {
 	for i, w := range p.workers {
 		w.mu.Lock()
 		state, rev := w.state, w.revision
-		if w.ctx.Err() != nil || w.closeDone != nil {
+		if w.ctx.Err() != nil || w.closeDone != nil || w.profile != p.profiles[i] {
 			state = "unavailable"
 			rev = ""
 		}
@@ -40,7 +40,7 @@ func (m *namedFRPManagement) ViewNamed() server.NamedFRPPairView {
 			state = "retired"
 			rev = ""
 		}
-		result.Services[i] = server.NamedFRPServiceView{Slot: [2]string{"a", "b"}[i], Host: m.entry.hosts[i], State: state, Revision: rev}
+		result.Services[i] = server.NamedFRPServiceView{Slot: [2]string{"a", "b"}[i], Host: p.routeHosts[i], State: state, Revision: rev}
 	}
 	return result
 }
@@ -88,7 +88,7 @@ func (m *namedFRPManagement) ControlNamed(ctx context.Context, owner [2]string, 
 		m.preview = &namedHTTPPreview{token: token, owner: owner, expiry: time.Now().Add(time.Minute), review: frpingress.RetirementReview{
 			Slot: slot, Binding: digest, Version: version, Run: got.Runs[slot], SiblingRun: got.Runs[1-slot],
 		}}
-		return server.NamedFRPControlResult{Status: "preview", Preview: token, Slot: q.Slot, Host: m.entry.hosts[slot], OtherHost: m.entry.hosts[1-slot], Port: m.entry.addr.Port()}
+		return server.NamedFRPControlResult{Status: "preview", Preview: token, Slot: q.Slot, Host: p.routeHosts[slot], OtherHost: p.routeHosts[1-slot], Port: m.entry.addr.Port()}
 	case "retire":
 		if !q.Confirm || q.Preview == "" || q.Revision != "" || q.Version != 0 {
 			return refuse
@@ -110,7 +110,7 @@ func (m *namedFRPManagement) ControlNamed(ctx context.Context, owner [2]string, 
 			}
 			status = "unconfirmed"
 		}
-		return server.NamedFRPControlResult{Status: status, Slot: q.Slot, Host: m.entry.hosts[slot], Durable: r.Durable, Drained: r.Drained, WorkerStopped: r.WorkerStopped, SameSiblingObserved: r.SameSiblingObserved}
+		return server.NamedFRPControlResult{Status: status, Slot: q.Slot, Host: p.routeHosts[slot], Durable: r.Durable, Drained: r.Drained, WorkerStopped: r.WorkerStopped, SameSiblingObserved: r.SameSiblingObserved}
 	default:
 		return refuse
 	}

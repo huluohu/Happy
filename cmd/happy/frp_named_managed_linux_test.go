@@ -97,14 +97,31 @@ func TestNamedManagedFRPPairJoinsExactWorkerAndRereadsRetirement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := &namedFRPManagement{entry: namedEntry{pair: m, addr: netip.MustParseAddrPort("127.0.0.1:17450"), hosts: [2]string{"a.frp.test", "b.frp.test"}}}
+	api := &namedFRPManagement{entry: namedEntry{pair: m, addr: netip.MustParseAddrPort("127.0.0.1:17450")}}
 	owner := [2]string{"owner", "session"}
 	live := func() bool { return true }
 	startView := api.ViewNamed()
 	if startView.Port != 17450 || startView.Version != 1 || startView.Services[0].Host != "a.frp.test" || before.Runs[1] != bRun.id {
 		t.Fatal("wrong scoped view")
 	}
-	review := api.ControlNamed(t.Context(), owner, server.NamedFRPControlRequest{Action: "preview-retirement", Slot: "a", Version: 1}, live)
+	// A restarted with another local profile must not be advertised as
+	// the running instance carrying the originally reviewed DNS name.
+	pinned := a.profile
+	a.mu.Lock()
+	a.profile = namedManagedFixtureProfile(t, "replacement.frp.test", 17451, "e", "f")
+	a.mu.Unlock()
+	if view := api.ViewNamed(); view.Services[0].Host != "a.frp.test" || view.Services[0].State != "unavailable" ||
+		view.Services[0].Revision != "" || view.Services[1] != startView.Services[1] {
+		t.Fatalf("readback falsely attributed replacement profile to pinned route: %+v", view)
+	}
+	previewRequest := server.NamedFRPControlRequest{Action: "preview-retirement", Slot: "a", Version: 1}
+	if got := api.ControlNamed(t.Context(), owner, previewRequest, live); got.Status != "refused" {
+		t.Fatalf("unexpected preview of the replacement profile: %+v", got)
+	}
+	a.mu.Lock()
+	a.profile = pinned
+	a.mu.Unlock()
+	review := api.ControlNamed(t.Context(), owner, previewRequest, live)
 	if review.Status != "preview" || review.Preview == "" || review.Host != "a.frp.test" || review.OtherHost != "b.frp.test" {
 		t.Fatalf("invalid preview %+v", review)
 	}

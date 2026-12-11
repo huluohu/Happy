@@ -227,9 +227,8 @@ func namedPortsPermit(cfg *namedBootConfig, reserved ...int) bool {
 }
 
 type namedEntry struct {
-	pair  *namedManagedFRPRelayPair
-	addr  netip.AddrPort
-	hosts [2]string
+	pair *namedManagedFRPRelayPair
+	addr netip.AddrPort
 }
 
 func startOptInNamedFRP(ctx context.Context, data, binary, digest string, managementPort int, listen func(string, string) (net.Listener, error), attach func(namedEntry), reserved ...int) func() {
@@ -282,7 +281,7 @@ func startOptInNamedFRP(ctx context.Context, data, binary, digest string, manage
 			}
 		}
 	}()
-	attach(namedEntry{pair: m, addr: w.cfg.Listener, hosts: [2]string{w.cfg.Binding.Services[0].Route.Host, w.cfg.Binding.Services[1].Route.Host}})
+	attach(namedEntry{pair: m, addr: w.cfg.Listener})
 	var once sync.Once
 	return func() {
 		once.Do(func() {

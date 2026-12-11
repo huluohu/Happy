@@ -21,12 +21,13 @@ import (
 // must give it exclusive lifecycle ownership of the two private workers.
 // No legacy profile, listener or HTTP route opts into it automatically.
 type namedManagedFRPRelayPair struct {
-	mu       sync.Mutex
-	workers  [2]*managedFRPVisitor
-	profiles [2]*server.FRPVisitorProfile
-	binding  string
-	retire   *frpingress.RetirementController
-	closed   bool
+	mu         sync.Mutex
+	workers    [2]*managedFRPVisitor
+	profiles   [2]*server.FRPVisitorProfile
+	binding    string
+	routeHosts [2]string
+	retire     *frpingress.RetirementController
+	closed     bool
 }
 
 var errNamedRelayBinding = errors.New("frp_named_relay_binding_unavailable")
@@ -47,7 +48,10 @@ func checkNamedManagedPair(ctx context.Context, binding frpingress.PairBinding, 
 	if err != nil {
 		return nil, err
 	}
-	m := &namedManagedFRPRelayPair{workers: [2]*managedFRPVisitor{a, b}, binding: digest}
+	m := &namedManagedFRPRelayPair{
+		workers: [2]*managedFRPVisitor{a, b}, binding: digest,
+		routeHosts: [2]string{binding.Services[0].Route.Host, binding.Services[1].Route.Host},
+	}
 	var roots [2]*x509.Certificate
 	for i, w := range m.workers {
 		w.mu.Lock()
