@@ -373,6 +373,98 @@ class UpgradeBackupRefusal(unittest.TestCase):
 
 
 
+class UpgradeRecoveryReceipt(unittest.TestCase):
+    def test_readonly_recovery_requires_a_pristine_exclusive_unchanged_target(self):
+        outcomes = {
+            "original-created": "storage_recovery_target_not_started",
+            "foreign-sibling": "storage_recovery_target_not_started",
+            "already-ran": "storage_recovery_target_has_run",
+            "prior-finish": "storage_recovery_state_unknown",
+            "failed-start": "storage_recovery_state_unknown",
+            "restarted": "storage_recovery_state_unknown",
+            "other-mount-user": "storage_recovery_state_unknown",
+            "other-project-target": "storage_recovery_state_unknown",
+            "second-read-started": "storage_recovery_state_unknown",
+            "inventory-unavailable": "storage_recovery_state_unknown",
+        }
+        for fault, expected in outcomes.items():
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as d:
+                parent = Path(d)
+                pair, digest = pack(parent, "a", b"owned pair for read-only recovery")
+                real_pair = parent / "happy-pair.abcdefgh"
+                pair.rename(real_pair)
+                receipt = parent / "happy-storage-upgrade.abcdefgh"
+                receipt.mkdir(mode=0o700)
+
+                tool = upgrade_tool
+                source, target, peer = "1" * 64, "2" * 64, "3" * 64
+                old, new = "sha256:" + "4" * 64, "sha256:" + "5" * 64
+                app = {"Type": "volume", "Driver": "local", "Name": "owned_happy_data",
+                       "Source": "/fixture/application", "Destination": tool.STATE, "RW": True}
+                media = {"Type": "bind", "Source": "/fixture/media", "Destination": tool.MEDIA,
+                         "RW": True, "Propagation": "rprivate"}
+                origin, project, epoch = "https://localhost:16971", "owned", "2026-12-11T00:10:00Z"
+                stamp = (101, 202)
+                tool.save_record(receipt, "intent.json", {
+                    "version": 1, "pair": real_pair.name, "manifestSHA256": digest,
+                    "project": project, "originalImage": old, "image": new, "source": source,
+                    "engine": "engine-fixture-01", "storageIdentity": list(stamp),
+                    "origin": origin, "app": app, "media": media,
+                })
+                tool.save_record(receipt, "start-pending.json", {
+                    "version": 1, "phase": "start_pending", "target": target, "manifestSHA256": digest,
+                })
+                state = {"Status": "created", "Pid": 0, "Running": False, "Restarting": False,
+                         "Dead": False, "Paused": False, "OOMKilled": False, "Error": "",
+                         "ExitCode": 0, "StartedAt": tool.ZERO_STARTED, "FinishedAt": tool.ZERO_STARTED}
+                if fault == "already-ran":
+                    state.update(StartedAt=epoch, Status="exited")
+                if fault == "prior-finish":
+                    state["FinishedAt"] = epoch
+                if fault == "failed-start":
+                    state["Error"] = "owned synthetic start failure"
+
+                observations = []
+
+                def execute(argv, env, timeout):
+                    if argv[:3] == ["docker", "context", "inspect"]:
+                        return b'"unix:///var/run/docker.sock"\n'
+                    self.assertEqual(argv[:3], ["docker", "--host", "unix:///var/run/docker.sock"])
+                    args = argv[3:]
+                    if args == ["info", "--format", "{{.ID}}"]:
+                        return b"engine-fixture-01\n"
+                    if args == ["container", "inspect", target]:
+                        observations.append("target")
+                        latest = dict(state)
+                        if fault == "second-read-started" and observations.count("target") > 1:
+                            latest.update(Status="running", Running=True, Pid=17, StartedAt=epoch)
+                        return json.dumps([{
+                            "Id": target, "Image": new, "State": latest, "Mounts": [app, media],
+                            "RestartCount": 1 if fault == "restarted" else 0,
+                            "Config": {"Cmd": ["-management-origin", origin], "Labels": {
+                                "com.docker.compose.project": project, "com.docker.compose.service": "happy"}},
+                        }]).encode()
+                    if args == ["container", "ls", "-aq", "--no-trunc"]:
+                        if fault == "inventory-unavailable":
+                            raise subprocess.CalledProcessError(1, argv)
+                        suffix = peer + "\n" if fault in ("other-mount-user", "other-project-target", "foreign-sibling") else ""
+                        return (target + "\n" + suffix).encode()
+                    if args[:3] == ["container", "inspect", "--format"] and args[-1] == peer:
+                        labels = [project, "happy"] if fault == "other-project-target" else ["unrelated", "worker"]
+                        mounts = [{**media, "Source": "/fixture/media-sibling"}] if fault == "foreign-sibling" else [app] if fault == "other-mount-user" else []
+                        return (json.dumps([peer, *labels, mounts]) + "\n").encode()
+                    self.fail("inspection ran an unexpected non-read-only command: " + repr(args))
+
+                with (patch.object(tool, "host_identity", return_value=stamp),
+                      patch.dict(os.environ, {"DOCKER_HOST": "", "DOCKER_CONTEXT": ""})):
+                    actual = tool.inspect_recovery(str(receipt), execute=execute)
+                self.assertEqual(actual["status"], expected)
+                self.assertEqual(actual["path"], str(real_pair))
+                self.assertEqual(actual["manifestSHA256"], digest)
+                if expected == "storage_recovery_target_not_started":
+                    self.assertGreaterEqual(observations.count("target"), 2)
+
+
 class MountedMediaColdPair(unittest.TestCase):
     def test_mounted_pair_requires_trusted_canonical_roster_and_every_blob(self):
         with tempfile.TemporaryDirectory() as tmp:

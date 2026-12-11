@@ -183,6 +183,51 @@ def engine_identity(call):
     return value
 
 
+def recovery_peer_snapshot(call, target, project, app, media):
+    ids = call("container", "ls", "-aq", "--no-trunc").decode().splitlines()
+    need(len(ids) <= 256 and target in ids and len(ids) == len(set(ids))
+         and all(PAIR.IDS.fullmatch(cid) for cid in ids), "cannot_check_recovery_mounts")
+    peers = sorted(cid for cid in ids if cid != target)
+    if not peers:
+        return ()
+    fields = ('[{{json .Id}},{{json (index .Config.Labels "com.docker.compose.project")}},'
+              '{{json (index .Config.Labels "com.docker.compose.service")}},{{json .Mounts}}]')
+    raw = call("container", "inspect", "--format", fields, *peers)
+    need(len(raw) <= (1 << 20), "cannot_check_recovery_mounts")
+    records = [PAIR.read_json(row) for row in raw.splitlines()]
+    need(len(records) == len(peers), "cannot_check_recovery_mounts")
+    for cid, record in zip(peers, records):
+        need(isinstance(record, list) and len(record) == 4 and record[0] == cid, "cannot_check_recovery_mounts")
+        _, peer_project, peer_service, mounts = record
+        need(all(x is None or isinstance(x, str) for x in (peer_project, peer_service))
+             and (peer_project, peer_service) != (project, "happy"), "other_project_container")
+        if mounts is None:
+            mounts = []
+        need(isinstance(mounts, list) and all(isinstance(m, dict) for m in mounts),
+             "cannot_check_recovery_mounts")
+        for m in mounts:
+            where = m.get("Source")
+            if m.get("Type") == "tmpfs" and where in (None, "") and not m.get("Name"):
+                continue
+            need(m.get("Type") in ("bind", "volume") and isinstance(where, str) and os.path.isabs(where)
+                 and (m.get("Type") != "volume" or isinstance(m.get("Name"), str) and m["Name"]),
+                 "cannot_check_recovery_mounts")
+            need(m.get("Name") != app["Name"] and not any(
+                overlap(os.path.realpath(where), record["Source"]) for record in (app, media)),
+                "recovery_storage_in_use")
+    return records
+
+
+def recovery_pristine(obj):
+    state = obj["State"]
+    return (state["Status"] == "created" and type(state.get("Pid")) is int and state["Pid"] == 0
+            and type(state.get("ExitCode")) is int and state["ExitCode"] == 0
+            and type(obj.get("RestartCount")) is int and obj["RestartCount"] == 0
+            and all(state.get(key) is False for key in ("Running", "Restarting", "Paused", "Dead", "OOMKilled"))
+            and state.get("Error") == "" and state["StartedAt"] == ZERO_STARTED
+            and state.get("FinishedAt") == ZERO_STARTED)
+
+
 def inspect_recovery(path, *, execute=run):
     """Reconcile without starting, stopping, retagging or changing any mount."""
     location = PAIR.private_parent(path)
@@ -210,21 +255,31 @@ def inspect_recovery(path, *, execute=run):
             return execute(docker + list(argv), env, 15)
 
         need(engine_identity(call) == plan["engine"], "different_docker_engine")
-        obj = singular(call("container", "inspect", target))
-        cfg, state = obj["Config"], obj["State"]
-        av, mv = PAIR.fs_record(obj)
-        need(obj["Id"] == target and obj["Image"] == plan["image"]
-             and cfg["Labels"]["com.docker.compose.project"] == plan["project"]
-             and cfg["Labels"]["com.docker.compose.service"] == "happy"
-             and flag_value(cfg["Cmd"], "-management-origin") == plan["origin"]
-             and av == plan["app"] and mv == plan["media"]
-             and list(host_identity(mv["Source"])) == plan["storageIdentity"], "replacement_identity_changed")
+
+        def checked_target():
+            obj = singular(call("container", "inspect", target))
+            cfg = obj["Config"]
+            av, mv = PAIR.fs_record(obj)
+            need(obj["Id"] == target and obj["Image"] == plan["image"]
+                 and cfg["Labels"]["com.docker.compose.project"] == plan["project"]
+                 and cfg["Labels"]["com.docker.compose.service"] == "happy"
+                 and flag_value(cfg["Cmd"], "-management-origin") == plan["origin"]
+                 and av == plan["app"] and mv == plan["media"]
+                 and list(host_identity(mv["Source"])) == plan["storageIdentity"], "replacement_identity_changed")
+            return obj
+
+        obj = checked_target()
         result["container"] = target
-        started = state["StartedAt"]
-        if state["Status"] == "created" and state["Pid"] == 0 and not state["Running"] and not state["Restarting"] and started == ZERO_STARTED:
-            result["status"] = "storage_recovery_target_not_started"
-        elif isinstance(started, str) and not started.startswith("0001-") and re.fullmatch(r"20[0-9]{2}-[0-9TZ:.+-]+", started):
+        started = obj["State"]["StartedAt"]
+        if isinstance(started, str) and not started.startswith("0001-") and re.fullmatch(r"20[0-9]{2}-[0-9TZ:.+-]+", started):
             result["status"] = "storage_recovery_target_has_run"
+        elif recovery_pristine(obj):
+            peers = recovery_peer_snapshot(call, target, plan["project"], plan["app"], plan["media"])
+            need(engine_identity(call) == plan["engine"]
+                 and recovery_peer_snapshot(call, target, plan["project"], plan["app"], plan["media"]) == peers
+                 and recovery_pristine(checked_target()), "recovery_observation_changed")
+            # This is a bounded observation, not permission to roll back in place.
+            result["status"] = "storage_recovery_target_not_started"
     except (OSError, ValueError, KeyError, AttributeError, TypeError, IndexError, subprocess.SubprocessError):
         pass
     return result
@@ -432,7 +487,7 @@ def main():
     parser.add_argument("--private-parent", help="Existing private directory for the matched backup pair")
     parser.add_argument("--apply", action="store_true", help="Stop, back up, and recreate after preflight")
     parser.add_argument("--resume-on-backup-refusal", action="store_true",
-                        help="Resume only the proven original deployment after a known backup refusal")
+                        help="Resume only the proven original after a completed read-only check fails before archive capture")
     parser.add_argument("--inspect-recovery", metavar="RECEIPT",
                         help="Read-only inspection of a saved upgrade and its matching cold pair")
     args = parser.parse_args()
