@@ -25,13 +25,38 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
       },
     },
   );
-  let problem = "files_storage_read_only";
+  let problem: string | null = null;
+  let releaseReadOnly: (() => void) | undefined;
   const network = t.mock.method(
     globalThis,
     "fetch",
     async (path: string, init: RequestInit) => {
       assert.equal(path, "/api/files/folders?parent=root");
       assert.equal(init.method, "GET");
+      if (problem === null) {
+        return new Response(
+          JSON.stringify({
+            version: 2,
+            generation: 2,
+            current: { id: "root", parent: "", name: "root", revision: 2 },
+            children: [
+              {
+                id: "d-" + "2".repeat(32),
+                parent: "root",
+                name: "Previously owned files",
+                revision: 1,
+              },
+            ],
+            items: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (problem === "files_storage_read_only") {
+        await new Promise<void>((resolve) => {
+          releaseReadOnly = resolve;
+        });
+      }
       return new Response(JSON.stringify({ code: problem }), {
         status: 503,
         headers: { "Content-Type": "application/json" },
@@ -73,17 +98,44 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
     host.nodes().find((n) => n.props.id === "owned-folder-local-setup");
   assert.equal(guide(), undefined);
   await click(button(folderCopy.ownedFolderCopy.en.open));
+  assert.ok(host.nodes().some((n) => n.text === "Previously owned files"));
+  assert.ok(host.nodes().some((n) => n.props.id === "owned-folder-form"));
+  problem = "files_storage_read_only";
+  const refresh = click(button(folderCopy.ownedFolderCopy.en.refresh));
+  await flush();
+  assert.ok(releaseReadOnly, "refresh reached the storage response");
+  try {
+    assert.equal(
+      host.nodes().some((n) => n.text === "Previously owned files"),
+      false,
+    );
+    assert.equal(
+      host.nodes().some((n) => n.props.id === "owned-folder-form"),
+      false,
+    );
+  } finally {
+    releaseReadOnly();
+    await refresh;
+  }
+  assert.equal(
+    host.nodes().some((n) => n.text === "Previously owned files"),
+    false,
+  );
+  assert.equal(
+    host.nodes().some((n) => n.props.id === "owned-folder-form"),
+    false,
+  );
   assert.equal(status(), folderCopy.ownedFolderCopy.en.storageReadOnly);
   assert.match(
     status() ?? "",
     /configured folder location.*identity was not verified/i,
   );
-  assert.equal(network.mock.callCount(), 1);
+  assert.equal(network.mock.callCount(), 2);
   assert.equal(guide(), undefined, "readonly does not suggest enrollment");
   problem = "files_storage_unavailable";
   await click(button(folderCopy.ownedFolderCopy.en.refresh));
   assert.equal(status(), folderCopy.ownedFolderCopy.en.storageUnavailable);
-  assert.equal(network.mock.callCount(), 2);
+  assert.equal(network.mock.callCount(), 3);
   assert.equal(
     guide()?.type,
     "details",
@@ -112,7 +164,7 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
   await flush();
   assert.equal(
     network.mock.callCount(),
-    2,
+    3,
     "guidance does not start enrollment",
   );
   problem = "files_invalid";
@@ -132,7 +184,7 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
     undefined,
     "a session change withdraws the prior guide",
   );
-  assert.equal(network.mock.callCount(), 4);
+  assert.equal(network.mock.callCount(), 5);
   assert.equal(
     host.nodes().some((n) => n.type === "form" || n.type === "input"),
     false,
