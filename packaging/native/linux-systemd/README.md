@@ -54,6 +54,11 @@ Install ends selected, stopped and disabled. An operator must prepare the existi
 
 Review and type the single-use plan ID in that terminal. Input is the existing strict username/displayName/newPassword/confirmPassword JSON contract, maximum 8KiB; never put secrets in argv, environment, logs or screenshots. See [local identity](../../../docs/local-identity.md) and [password policy](../../../docs/password-policy.md). Never delete a marker/pending journal or attempt disabled recover/resume to force startup.
 
+要让「文件」与 DLNA 使用同一块独立用户文件盘，在此处先保持服务停止并完成
+[独立文件盘登记](../../../docs/files/owned-folders.md#在独立文件盘启用-dlna-大文件)。
+在所选发行版的同一控制终端，以同一个服务用户运行该发行版的 `happy folders-enroll`；
+不要把文件盘当作 `--data`。原挂载确认在线后再启动。
+
 ```sh
 happy-native start --enable-at-boot
 happy-native stop
