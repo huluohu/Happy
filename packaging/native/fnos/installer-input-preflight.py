@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import struct
 import sys
 
 FORMAT = "happy-fnos-installer-path-input-v1"
@@ -79,7 +80,59 @@ def unchanged(edges):
              "path identity or shape changed during admission")
 
 
-def run(review_path, digest, env):
+ELF_MAX_BYTES = 128 << 20
+ELF_MACHINE = {"x86_64": 62, "aarch64": 183}
+
+
+def payload_input(args):
+    digest, size, arch = args.payload_sha256, args.payload_size, args.payload_arch
+    if digest is size is arch is None:
+        return None
+    need(digest is not None and re.fullmatch("[a-f0-9]{64}", digest)
+         and type(size) is int and 64 <= size <= ELF_MAX_BYTES and arch in ELF_MACHINE,
+         "expected complete independent payload SHA-256, size and architecture")
+    return digest, size, arch
+
+
+def held_payload(stack, target_fd, uid, gid, edges, payload):
+    digest, size, arch = payload
+    directory = os.open("bin", os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                        dir_fd=target_fd)
+    stack.callback(os.close, directory)
+    info = os.fstat(directory)
+    need((info.st_uid, info.st_gid) in {(uid, gid), (0, 0)}
+         and stat.S_IMODE(info.st_mode) in {0o700, 0o755}, "unsafe payload parent")
+    edges.append((target_fd, "bin", directory, stamp(info)))
+    file_fd = os.open("happy", os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+    stack.callback(os.close, file_fd)
+    info = os.fstat(file_fd)
+    need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == size
+         and (info.st_uid, info.st_gid) in {(uid, gid), (0, 0)}
+         and stat.S_IMODE(info.st_mode) in {0o500, 0o555, 0o700, 0o755},
+         "unsafe or unexpected payload file")
+    original = stamp(info)
+    edges.append((directory, "happy", file_fd, original))
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
+    hasher = hashlib.sha256()
+    with os.fdopen(os.open(f"/proc/self/fd/{file_fd}", flags), "rb") as stream:
+        need(stamp(os.fstat(stream.fileno())) == original, "payload descriptor changed before read")
+        header = stream.read(64)
+        need(len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01" and
+             struct.unpack_from("<HHI", header, 16) in {(2, ELF_MACHINE[arch], 1), (3, ELF_MACHINE[arch], 1)}
+             and struct.unpack_from("<H", header, 52)[0] == 64, "unexpected ELF payload architecture")
+        hasher.update(header)
+        remaining = size - len(header)
+        while remaining:
+            chunk = stream.read(min(remaining, 256 << 10))
+            need(bool(chunk), "payload truncated during read")
+            hasher.update(chunk)
+            remaining -= len(chunk)
+        need(not stream.read(1) and stamp(os.fstat(stream.fileno())) == original
+             and hasher.hexdigest() == digest, "payload differs from reviewed bytes")
+    return {"member":"bin/happy", "sha256":digest, "bytes":size, "architecture":arch}
+
+
+def run(review_path, digest, env, payload=None):
     need(re.fullmatch("[a-f0-9]{64}", digest), "expected independent review SHA-256")
     uid, gid = actor()
     with ExitStack() as stack:
@@ -128,6 +181,7 @@ def run(review_path, digest, env):
         for i, a in enumerate(pairs):
             need(not any(a[:len(b)] == b or b[:len(a)] == a for b in pairs[:i]), "overlapping path roles")
         identities = set()
+        target_fd = None
         for role, parts in names.items():
             fd = held_path(stack, parts, uid, edges)
             st = os.fstat(fd)
@@ -137,23 +191,31 @@ def run(review_path, digest, env):
             identities.add(identity)
             mode = stat.S_IMODE(st.st_mode)
             if role == "target":
+                target_fd = fd
                 need((st.st_uid, st.st_gid, mode) in {(uid, gid, 0o700), (uid, gid, 0o755), (0, 0, 0o755)},
                      "unsafe target ownership or mode")
             else:
                 need((st.st_uid, st.st_gid, mode) == (uid, gid, 0o700), "unsafe private role ownership or mode")
+        payload_receipt = held_payload(stack, target_fd, uid, gid, edges, payload) if payload else None
         unchanged(edges)
         need(actor() == (uid, gid), "process custody changed")
-    return {"status":"path-input-custody-only", "managerIdentityVerified":False,
-            "mountsVerified":False, "installationAuthorized":False}
+    result = {"status":"path-input-custody-only", "managerIdentityVerified":False,
+              "mountsVerified":False, "installationAuthorized":False}
+    if payload_receipt is not None:
+        result["payload"] = payload_receipt
+    return result
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument("--review", required=True)
     p.add_argument("--review-sha256", required=True)
+    p.add_argument("--payload-sha256", help="independently reviewed installed bin/happy SHA-256")
+    p.add_argument("--payload-size", type=int, help="independently reviewed installed bin/happy bytes")
+    p.add_argument("--payload-arch", choices=sorted(ELF_MACHINE), help="independently reviewed ELF architecture")
     args = p.parse_args()
     try:
-        print(json.dumps(run(args.review, args.review_sha256, os.environ), sort_keys=True))
+        print(json.dumps(run(args.review, args.review_sha256, os.environ, payload_input(args)), sort_keys=True))
     except (OSError, ValueError, RecursionError) as error:
         p.exit(1, "fnOS preflight refused: " + str(error) + "\n")
 
