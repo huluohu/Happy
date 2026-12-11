@@ -148,11 +148,13 @@ async function dispatchUncertainSessionRevoke(
   account: typeof owner,
   chosen?: "current" | "other",
   earlyReceipt?: "unmatched" | "fetch-loss",
+  cancelReply?: "lost" | "ok" | "wrong-visit" | "self-busy",
 ) {
   const planId = "3".repeat(48);
   const calls: { path: string; body?: unknown }[] = [];
   const events: string[] = [];
   let readJobs: TestJob[] = [];
+  let resolveCancel: (() => void) | undefined;
   const now = Date.now();
   const current = {
     id: "1".repeat(48),
@@ -224,6 +226,27 @@ async function dispatchUncertainSessionRevoke(
         };
       }
       if (
+        path === "account/sessions-cancel" ||
+        path === "account/sessions-selective-cancel"
+      ) {
+        assert.ok(cancelReply);
+        assert.deepEqual({ ...body }, { planId });
+        if (cancelReply === "lost") throw new FixtureAPIError();
+        if (cancelReply === "self-busy") {
+          // The actual parent includes this module's busy flag in blocked.
+          v.props.blocked = true;
+          await flush();
+          v.props.blocked = false;
+          await flush();
+          throw new FixtureAPIError();
+        }
+        if (cancelReply === "wrong-visit") {
+          await new Promise<void>((resolve) => { resolveCancel = resolve; });
+          throw Object.assign(new FixtureAPIError(), { code: "unauthorized" });
+        }
+        return {};
+      }
+      if (
         path === "account/sessions-execute" ||
         path === "account/sessions-selective-execute"
       ) {
@@ -286,8 +309,30 @@ async function dispatchUncertainSessionRevoke(
     at: new Date().toISOString(),
     ...(chosen ? { sessionSelection: selection } : {}),
   });
-  await click(execute);
-  if (!earlyReceipt) assert.deepEqual(events, ["receipt:" + planId]);
+  if (cancelReply) {
+    const cancel = h
+      .nodes()
+      .find((n) => n.type === "button" && !n.props.class && review.contains(n));
+    assert.ok(cancel);
+    if (cancelReply === "wrong-visit") {
+      const cancelling = click(cancel);
+      try {
+        await flush();
+        assert.ok(resolveCancel);
+        v.props.active = false;
+        await flush();
+        v.props.active = true;
+        await flush();
+      } finally {
+        resolveCancel?.();
+        await cancelling;
+      }
+    } else await click(cancel);
+    await click(execute); // detached or still-present old button, never re-review
+  } else {
+    await click(execute);
+    if (!earlyReceipt) assert.deepEqual(events, ["receipt:" + planId]);
+  }
   const writes = () => calls.filter(({ body }) => body !== undefined);
   const refresh = async (rows: TestJob[]) => {
     readJobs = rows;
@@ -434,4 +479,45 @@ test("a receipt for another selective session cannot sign out the current client
     "unauthorized",
   ]);
   assert.equal(x.writes().length, 2);
+});
+
+test("cancelled session revocation cannot execute after an ambiguous cancel", async (t) => {
+  for (const [choice, cancelReply] of [
+    [undefined, "lost"],
+    ["other", "lost"],
+    ["other", "ok"],
+    ["other", "wrong-visit"],
+    ["other", "self-busy"],
+  ] as const) {
+    const route = choice ? "sessions-selective" : "sessions";
+    await t.test(route + ":" + cancelReply, async (t) => {
+      const x = await dispatchUncertainSessionRevoke(
+        t,
+        owner,
+        choice,
+        undefined,
+        cancelReply,
+      );
+      assert.deepEqual(
+        x.writes().map(({ path }) => path),
+        ["account/" + route + "-preview", "account/" + route + "-cancel"],
+        "a cancelled review may not dispatch a revocation",
+      );
+      assert.equal(visible(x.h, "sessions-review"), false);
+      assert.equal(x.h.id("sessions-mode").props.disabled, false);
+      assert.deepEqual(
+        x.events,
+        [],
+        "no execution receipt or reauthentication",
+      );
+      assert.equal(
+        x.h
+          .nodes()
+          .some((n) =>
+            n.text?.includes("The server did not confirm cancellation"),
+          ),
+        cancelReply === "lost" || cancelReply === "self-busy",
+      );
+    });
+  }
 });

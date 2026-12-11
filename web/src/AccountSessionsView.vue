@@ -39,6 +39,15 @@ const returnToOwnText: Record<Locale, string> = {
   fr: "Revenir à mes sessions",
   eo: "Reveni al miaj seancoj",
 };
+const cancelUnconfirmedText: Record<Locale, string> = {
+  "zh-Hans": "已撤下本次确认。服务器未确认取消；如需撤销会话，请重新发起审核。",
+  "zh-Hant":
+    "已撤下本次確認。伺服器未確認取消；若要撤銷工作階段，請重新發起審核。",
+  "lzh-Hant": "此確認已撤；伺服者未證取消。欲撤會話，須復請審。",
+  en: "The review was withdrawn. The server did not confirm cancellation. Request a new review if you still want to revoke sessions.",
+  fr: "La confirmation a été retirée. Le serveur n’a pas confirmé l’annulation. Pour révoquer les sessions, demandez une nouvelle vérification.",
+  eo: "La konfirmo estis retirita. La servilo ne konfirmis la nuligon. Petu novan revizion se vi ankoraŭ volas revoki seancojn.",
+};
 const data = ref<SessionsState | null>(null),
   options = ref<ProfileAccount[]>([]),
   ownID = ref(""),
@@ -119,11 +128,13 @@ const held = computed(
     data.value.identityVersion !== props.state.identityVersion,
 );
 const errorText = computed(() =>
-  t(
-    error.value in messages.en
-      ? (error.value as MessageKey)
-      : "account_access_failed",
-  ),
+  error.value === "session_cancel_unconfirmed"
+    ? cancelUnconfirmedText[props.locale]
+    : t(
+        error.value in messages.en
+          ? (error.value as MessageKey)
+          : "account_access_failed",
+      ),
 );
 const date = (value: string) =>
   new Intl.DateTimeFormat(formatLocale(props.locale), {
@@ -154,11 +165,16 @@ function focusLease() {
     epoch: focusEpoch,
   };
 }
-async function restoreFocus(lease: ReturnType<typeof focusLease>, id: string) {
+async function restoreFocus(
+  lease: ReturnType<typeof focusLease>,
+  id: string,
+  current = () => true,
+) {
   await nextTick();
   if (
     alive &&
     props.active &&
+    current() &&
     lease.owned &&
     lease.epoch === focusEpoch &&
     document.activeElement === document.body
@@ -378,26 +394,57 @@ async function preview() {
     }
   }
 }
+let cancelViewEpoch = 0;
+// The parent's blocked flag includes our own busy state. It gates dispatch,
+// but is not a change of view, account or permissions for the reply.
+watch(
+  [
+    () => props.active,
+    () => props.state.ownerStamp,
+    () => props.state.sessionStamp,
+    () => props.state.identityVersion,
+    () => props.state.canEditProfile,
+    () => props.state.canManageAccounts,
+    () => props.state.writeBlocked,
+    target,
+  ],
+  () => { cancelViewEpoch++; },
+  { flush: "sync" },
+);
 async function cancel() {
   if (held.value || !plan.value) return;
-  const lease = focusLease();
+  const approval = plan.value,
+    lease = focusLease(),
+    returnTarget = reviewReturn,
+    viewEpoch = cancelViewEpoch,
+    { ownerStamp, sessionStamp, identityVersion, canManageAccounts } =
+      props.state;
+  const sameScope = () =>
+    alive &&
+    props.active &&
+    cancelViewEpoch === viewEpoch &&
+    props.state.canEditProfile === true &&
+    props.state.canManageAccounts === canManageAccounts &&
+    props.state.identityVersion === identityVersion &&
+    props.state.ownerStamp === ownerStamp &&
+    props.state.sessionStamp === sessionStamp;
   busy.value = true;
-  let completed = false;
+  error.value = "";
+  // Local withdrawal is final even when the server's cancel reply is lost.
+  invalidate();
+  key = "";
   try {
-    await api("account/" + planRoute(plan.value) + "-cancel", {
-      planId: plan.value.id,
+    await api("account/" + planRoute(approval) + "-cancel", {
+      planId: approval.id,
     });
-    if (alive) {
-      plan.value = null;
-      completed = true;
-    }
   } catch (e) {
-    if (alive) report(e);
-  } finally {
-    if (alive) {
-      busy.value = false;
-      if (completed) await restoreFocus(lease, reviewReturn);
+    if (sameScope()) {
+      if (e instanceof APIError && e.code === "unauthorized") report(e);
+      else error.value = "session_cancel_unconfirmed";
     }
+  } finally {
+    if (alive) busy.value = false;
+    if (sameScope()) await restoreFocus(lease, returnTarget, sameScope);
   }
 }
 function recordUncertain(
