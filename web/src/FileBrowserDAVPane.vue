@@ -938,7 +938,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
       props.session,
       request.signal,
       [...folder.value],
-      source.value ?? undefined,
+      listedSource.value ?? source.value ?? undefined,
       entry.etag,
     );
     if (!live(request)) return;

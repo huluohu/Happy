@@ -273,6 +273,49 @@ test("DAV pane opens nested folders, downloads within them, and returns one leve
   }
 });
 
+test("a registered WebDAV file download stays bound to the source seen in its directory listing", async () => {
+  const source = "dav-" + "a".repeat(32);
+  const name = "Quarterly.txt";
+  const requested: unknown[][] = [];
+  const host = harness(async () => { throw Error("unexpected management request"); }, undefined, {
+    imports: {
+      "./files-dav-api": {
+        davFolderSegment,
+        listFilesDAV: async (_session: string, _signal: AbortSignal, _folder: string[],
+          pinned: string | undefined, observe: (id: string) => void) => {
+          assert.equal(pinned, undefined, "this view did not manually select a catalog source");
+          observe(source);
+          return [{ name, directory: false, etag: '"v1"' }];
+        },
+        downloadFilesDAV: async (file: string, _session: string, _signal: AbortSignal,
+          folder: string[], pinned: string | undefined, validator: string) => {
+          requested.push([file, [...folder], pinned, validator]);
+          throw Error("dav_source_changed");
+        },
+      },
+    },
+  });
+  const view = host.mount("FileBrowserDAVPane.vue", {
+    active: true, authorized: true, locale: "en", session: "current",
+  });
+  try {
+    const byTestId = (id: string) => host.nodes().find((n) => n.props["data-testid"] === id);
+    const refresh = byTestId("dav-files-refresh");
+    assert.ok(refresh);
+    await refresh.props.onClick();
+    await flush();
+    const download = host.nodes().find((n) => String(n.props["aria-label"]).endsWith(name));
+    assert.ok(download);
+    await download.props.onClick();
+    await flush();
+    assert.deepEqual(JSON.parse(JSON.stringify(requested)), [[name, [], source, '"v1"']]);
+    assert.equal(host.nodes().some((n) => String(n.props["aria-label"]).endsWith(name)), false);
+    assert.equal(byTestId("dav-files-refresh")?.props.disabled, true);
+  } finally {
+    view.app.unmount();
+  }
+});
+
 test("DAV quota is requested explicitly, shows provider state and discards expired session results", async () => {
   let calls = 0;
   let pending: AbortSignal | undefined;
