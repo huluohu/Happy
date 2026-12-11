@@ -64,6 +64,9 @@ class InstallLocal(unittest.TestCase):
                     "/usr/local/bin/happy", "owner-enrollment-status", "--listen", f"127.0.0.1:{PORT}"])
                 self.assertEqual(timeout, 5)
                 events.append("owner-probe")
+                if owner_status == "restart-during-probe":
+                    info["epoch"] = "2026-11-30T05:01:00Z"
+                    return "owner_enrollment_required\n"
                 if owner_status == "displaced":
                     info["mount"] = "/replaced"
                     return "owner_enrolled_login_not_checked\n"
@@ -173,7 +176,7 @@ class InstallLocal(unittest.TestCase):
                 if owner_status is not None:
                     if resume_fault != "created":
                         info["status"] = "running"
-                    if owner_status in ("unrecognized", "displaced") or resume_fault in ("created", "wrong-nonce"):
+                    if owner_status in ("unrecognized", "displaced", "restart-during-probe") or resume_fault in ("created", "wrong-nonce"):
                         with self.assertRaises(ValueError):
                             MODULE.install(root, PROJECT, PORT, IMAGE, check_owner_status=True, execute=driver)
                     else:
@@ -278,6 +281,11 @@ class InstallLocal(unittest.TestCase):
                 self.assertNotIn("start-exact", events)
                 if fault != "running":
                     self.assertNotIn("owner-probe", events)
+
+    def test_check_owner_status_refuses_a_reply_from_the_previous_started_epoch(self):
+        events, output = self.scenario(resume_fault="running", owner_status="restart-during-probe")
+        self.assertEqual(events.count("owner-probe"), 1)
+        self.assertNotIn("owner_enrollment_required", output)
 
     def test_fresh_owner_login_requires_real_auth_and_logout_in_exact_container(self):
         events, output = self.scenario(resume_fault="running", login="ok")

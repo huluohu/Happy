@@ -242,14 +242,14 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
             print("install_owner_login_verified_and_signed_out; upgrade_and_restore_not_checked", flush=True)
             return
         if check_owner_status:
-            require(check(container, nonce, ("running",), path) == ("running", "healthy"))
+            started = check(container, nonce, ("running",), path, epoch=True)
             result = call(["docker", "container", "exec", container, "/usr/local/bin/happy",
                            "owner-enrollment-status", "--listen", f"127.0.0.1:{port}"], timeout=5)
             statuses = {"owner_enrollment_required\n", "owner_enrolled_login_not_checked\n",
                         "owner_recovery_required\n"}
             require(result in statuses)
             checkpoint(fixed, container, frozen, override)
-            require(check(container, nonce, ("running",), path) == ("running", "healthy"))
+            require(check(container, nonce, ("running",), path, epoch=True) == started)
             print(result.rstrip("\n"), flush=True)
             return
         status, _ = check(container, nonce, ("created", "running"), path)
