@@ -70,6 +70,16 @@ class BuildInputTest(unittest.TestCase):
                 self.info.write_bytes(body)
                 self.assertEqual(self.result(1)["reason"], reason)
 
+    def test_required_display_fields_cannot_be_blank(self):
+        for original in (b"Fixture Maintainer", b"Local fixture, not a package"):
+            for blank in (" ", " \t ", "\u3000"):
+                with self.subTest(field=original, blank=blank):
+                    self.info.write_bytes(INFO.replace(original, blank.encode("utf-8")))
+                    self.assertEqual(self.result(1)["reason"], "info_invalid")
+        localized = INFO.replace(b"Fixture Maintainer", " 大喜维护团队 ".encode())
+        self.info.write_bytes(localized)
+        self.assertEqual(self.result(0)["sha256"]["INFO"], hashlib.sha256(localized).hexdigest())
+
     def test_rejects_extra_info_fields_not_safe_for_narrow_profile(self):
         for field in (b'precheckstartstop="yes"', b'install_replace_packages="other"',
                       b'dsmuidir="ui"', b'unknown="value"'):

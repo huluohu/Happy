@@ -50,6 +50,7 @@ def decode_info(raw):
         need(name not in out and value, "info_invalid")
         out[name] = value
     need(CORE == out.keys(), "info_invalid")
+    need(all(out[name].strip() for name in ("maintainer", "description")), "info_invalid")
     need(identifiers(out["package"], out["version"], out["arch"], out["os_min_ver"]), "info_invalid")
     return out
 
