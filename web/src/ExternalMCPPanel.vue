@@ -14,6 +14,7 @@ import {
   mcpProviderCredentialsRejectedCopy,
   mcpResourceCopy,
   mcpResourceReadCopy,
+  mcpResourceApprovalExpiredCopy,
   mcpResourceChangedCopy,
 } from "./mcp-external-locales";
 import { sameMCPContext, type MCPContext } from "./mcp-model";
@@ -229,6 +230,8 @@ function code(error: unknown) {
 function label(code: string) {
   if (code === "mcp_external_not_enabled") return copy.value[8];
   if (code === "mcp_external_access_expired") return copy.value[16];
+  if (code === "mcp_external_resource_approval_expired")
+    return mcpResourceApprovalExpiredCopy[props.locale];
   if (code === "mcp_external_resource_changed")
     return mcpResourceChangedCopy[props.locale];
   if (code === "mcp_external_provider_credentials_rejected")
@@ -343,11 +346,22 @@ async function execute() {
   if (
     !approved ||
     !active.value ||
+    busy.value ||
     props.blocked ||
     uncertain.value ||
     !allowsAssistantAction(approved.action)
   )
     return;
+  // The provider body approval is separate from identifying its resource.
+  // An expired read does not dispatch, retry or cancel anything remotely.
+  if (
+    approved.action === "resource-read" &&
+    !(Date.parse(approved.expires) > Date.now())
+  ) {
+    review.value = result.value = null;
+    notice.value = "mcp_external_resource_approval_expired";
+    return;
+  }
   const op = start();
   if (!op) return;
   const originMode = props.assistantMode;

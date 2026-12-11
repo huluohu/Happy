@@ -440,6 +440,14 @@ test("external MCP reads a selected resource only after two explicit approvals a
   const resource = "项目指南";
   const resourceURI = "fixture://owned/text";
   const literal = "<strong>not markup</strong>";
+  let readExpires = "2000-01-01T00:00:00Z";
+  let now = Date.parse("2027-01-01T00:00:00Z");
+  let finishRead: (() => void) | undefined;
+  class FixtureDate extends Date {
+    static now() {
+      return now;
+    }
+  }
   const context = {
     owner: "a".repeat(64),
     session: "b".repeat(64),
@@ -453,6 +461,7 @@ test("external MCP reads a selected resource only after two explicit approvals a
     },
     undefined,
     {
+      globals: { Date: FixtureDate },
       imports: {
         "./mcp-external-api": {
           readExternalMCP: async () => ({
@@ -496,10 +505,13 @@ test("external MCP reads a selected resource only after two explicit approvals a
                   target: endpoint,
                   resource,
                   resourceURI,
-                  expires: "2030-01-01T00:00:00Z",
+                  expires: readExpires,
                 },
               };
             assert.equal(plan.action, "resource-read");
+            await new Promise<void>((resolve) => {
+              finishRead = resolve;
+            });
             return { state: "resource_read", resource, text: literal };
           },
         },
@@ -516,14 +528,17 @@ test("external MCP reads a selected resource only after two explicit approvals a
   });
   const button = (id: string) =>
     host.nodes().find((n) => n.props["data-testid"] === id);
-  const approve = async (label: string) => {
+  const approval = (label: string) => {
     const target = host
       .nodes()
       .find(
         (n) => n.type === "button" && n.text === label && !n.props.disabled,
       );
     assert.ok(target, label);
-    await target.props.onClick();
+    return target.props.onClick as () => Promise<void>;
+  };
+  const approve = async (label: string) => {
+    await approval(label)();
     await flush();
   };
   try {
@@ -554,7 +569,52 @@ test("external MCP reads a selected resource only after two explicit approvals a
       false,
     );
     await approve("Read this resource");
+    assert.equal(seen.at(-1), "execute resource-preview");
+    assert.ok(
+      host.nodes().some((n) => n.text?.includes("Resource approval expired")),
+    );
+    assert.equal(
+      host.nodes().some((n) => n.props.id === "mcp-external-review"),
+      false,
+    );
+    assert.equal(
+      host.nodes().some((n) => n.text === literal),
+      false,
+    );
+
+    readExpires = "2030-01-01T00:00:00Z";
+    await button("external-mcp-resources")?.props.onClick();
+    await flush();
+    await approve("List resource names");
+    await button("external-mcp-resource-select")?.props.onClick();
+    await flush();
+    await approve("Identify resource");
+    const read = approval("Read this resource");
+    const inFlight = read();
+    await flush();
+    assert.ok(finishRead, "approved read reached the transport");
+    try {
+      now = Date.parse(readExpires);
+      await read(); // a queued handler from before the button became disabled
+      await flush();
+      assert.equal(
+        seen.filter((step) => step === "execute resource-read").length,
+        1,
+      );
+      assert.equal(
+        host.nodes().some((n) => n.text?.includes("No read was sent")),
+        false,
+      );
+    } finally {
+      finishRead();
+      await inFlight;
+    }
+    await flush();
     assert.equal(seen.at(-1), "execute resource-read");
+    assert.equal(
+      seen.filter((step) => step === "execute resource-read").length,
+      1,
+    );
     assert.ok(host.nodes().some((n) => n.type === "pre" && n.text === literal));
     assert.equal(
       host.nodes().some((n) => n.type === "strong" && n.text === "not markup"),
@@ -1362,40 +1422,62 @@ test("a management hold retires the displayed, unused MCP disconnect review", as
   const stopped = new Promise<void>((resolve) => {
     finishCancel = resolve;
   });
-  const host = harness(async () => assert.fail("no ambient network"), undefined, {
-    imports: {
-      "./mcp-external-api": {
-        readExternalMCP: async () => {
-          seen.push("status");
-          return { state: "connected", endpoint };
-        },
-        previewExternalMCP: async (action: string) => {
-          seen.push("preview:" + action);
-          return { id, action, target: endpoint, expires: "2030-01-01T00:00:00Z" };
-        },
-        cancelExternalMCP: async (plan: string, who: typeof context) => {
-          assert.deepEqual(who, context);
-          seen.push("cancel:" + plan);
-          await stopped;
-        },
-        executeExternalMCP: async () => {
-          seen.push("execute");
-          return { state: "disconnected" };
+  const host = harness(
+    async () => assert.fail("no ambient network"),
+    undefined,
+    {
+      imports: {
+        "./mcp-external-api": {
+          readExternalMCP: async () => {
+            seen.push("status");
+            return { state: "connected", endpoint };
+          },
+          previewExternalMCP: async (action: string) => {
+            seen.push("preview:" + action);
+            return {
+              id,
+              action,
+              target: endpoint,
+              expires: "2030-01-01T00:00:00Z",
+            };
+          },
+          cancelExternalMCP: async (plan: string, who: typeof context) => {
+            assert.deepEqual(who, context);
+            seen.push("cancel:" + plan);
+            await stopped;
+          },
+          executeExternalMCP: async () => {
+            seen.push("execute");
+            return { state: "disconnected" };
+          },
         },
       },
     },
-  });
+  );
   const mounted = host.mount("ExternalMCPPanel.vue", {
-    active: true, blocked: false, locale: "en", context, current: () => context,
+    active: true,
+    blocked: false,
+    locale: "en",
+    context,
+    current: () => context,
   });
   t.after(() => mounted.app.unmount());
   const button = (testid: string) =>
-    host.nodes().find((row) => row.props["data-testid"] === "external-mcp-" + testid);
+    host
+      .nodes()
+      .find((row) => row.props["data-testid"] === "external-mcp-" + testid);
   await button("check")!.props.onClick();
   await flush();
   await button("disconnect")!.props.onClick();
   await flush();
-  const approve = host.nodes().find((row) => row.type === "button" && row.props.class === "danger" && row.text === "Disconnect locally");
+  const approve = host
+    .nodes()
+    .find(
+      (row) =>
+        row.type === "button" &&
+        row.props.class === "danger" &&
+        row.text === "Disconnect locally",
+    );
   assert.ok(approve);
   const staleConfirm = approve.props.onClick;
   mounted.props.blocked = true;
@@ -1404,8 +1486,15 @@ test("a management hold retires the displayed, unused MCP disconnect review", as
   await flush();
   finishCancel();
   await flush();
-  assert.equal(host.nodes().some((row) => row.props.id === "mcp-external-review"), false);
+  assert.equal(
+    host.nodes().some((row) => row.props.id === "mcp-external-review"),
+    false,
+  );
   await staleConfirm();
   assert.deepEqual(seen, ["status", "preview:disconnect", "cancel:" + id]);
-  assert.equal(button("disconnect")?.props.disabled, false, "a fresh review remains available");
+  assert.equal(
+    button("disconnect")?.props.disabled,
+    false,
+    "a fresh review remains available",
+  );
 });

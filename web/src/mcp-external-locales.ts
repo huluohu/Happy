@@ -271,6 +271,15 @@ export const mcpResourceReadCopy: Record<Locale, ResourceReadCopy> = {
   ],
 };
 
+export const mcpResourceApprovalExpiredCopy: Record<Locale, string> = {
+  "zh-Hans": "读取授权已过期，未发送读取请求。请重新核对资源。",
+  "zh-Hant": "讀取授權已過期，未送出讀取請求。請重新核對資源。",
+  "lzh-Hant": "讀許已逾期，未發讀請；請復核其資。",
+  en: "Resource approval expired. No read was sent. Identify the resource again.",
+  fr: "L’autorisation de lecture a expiré. Aucune lecture n’a été envoyée. Identifiez de nouveau la ressource.",
+  eo: "La aprobo por legado eksvalidiĝis. Neniu legopeto estis sendita. Identigu la rimedon denove.",
+};
+
 export const mcpProviderCredentialsRejectedCopy: Record<Locale, string> = {
   "zh-Hans": "服务商拒绝了当前凭据。请核对该连接的授权；大喜没有自动重试。",
   "zh-Hant":
