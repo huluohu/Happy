@@ -88,3 +88,66 @@ for (const loss of ["hold", "owner replacement", "queued hold"] as const) {
     assert.equal(downloads, 1, "fresh explicit issuance did not download once");
   });
 }
+
+for (const loss of ["hold", "owner replacement", "unmount", "natural expiry", "click failure"] as const) {
+  test(`device PFX Blob URL is retired on ${loss}`, async () => {
+    const live = new Set<string>(), revocations: string[] = [];
+    const timers: (() => void)[] = [];
+    let writes = 0;
+    const state = { devices: [], revision: 1 };
+    const h = harness(async (_path, body) => {
+      if (!body) return state;
+      assert.equal(body.action, "issue");
+      assert.equal(body.confirm, true);
+      writes++;
+      return { state: { ...state, revision: 2 }, pfx: "ZmFrZQ==" };
+    }, undefined, {
+      globals: {
+        atob,
+        URL: {
+          createObjectURL() {
+            live.add("blob:owned-test");
+            return "blob:owned-test";
+          },
+          revokeObjectURL(url: string) {
+            revocations.push(url);
+            live.delete(url);
+          },
+        },
+        document: {
+          createElement: () => ({
+            click() {
+              assert.deepEqual([...live], ["blob:owned-test"]);
+              if (loss === "click failure") throw new Error("owned click failure");
+            },
+          }),
+        },
+        window: { setTimeout: (f: () => void) => timers.push(f) },
+      },
+    });
+    const view = h.mount("FrontendDeviceGate.vue", {
+      locale: "en", active: true, blocked: false, authority: "owner-1",
+    });
+    try {
+      await flush();
+      await set(h.id("frontend-device-label"), "Test device");
+      await set(h.id("frontend-device-password"), "owned fixture password");
+      await set(h.id("frontend-device-approve-issue"), true);
+      h.id("frontend-device-issue").parent!.props.onSubmit({ preventDefault() {} });
+      await flush();
+      assert.equal(writes, 1);
+      if (loss !== "click failure") assert.equal(live.size, 1);
+      if (loss === "hold") view.props.blocked = true;
+      if (loss === "owner replacement") view.props.authority = "owner-2";
+      if (loss === "unmount") view.app.unmount();
+      if (loss === "natural expiry") timers.splice(0).forEach((f) => f());
+      await flush();
+      assert.equal(live.size, 0, "retired issuance Blob URL is still live");
+      timers.splice(0).forEach((f) => f());
+      assert.deepEqual(revocations, ["blob:owned-test"], "only one revocation");
+      assert.equal(writes, 1, "no issuance replay");
+    } finally {
+      if (loss !== "unmount") view.app.unmount();
+    }
+  });
+}

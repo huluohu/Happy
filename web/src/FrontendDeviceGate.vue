@@ -90,13 +90,16 @@ function chooseReview(value="") {
   reissueUnlock.value="";
   approveReissue.value=false;
 }
+const downloads=new Set<()=>void>();
 let epoch=0;
 function requestCurrent(stamp:number) {
   const authority=props.authority;
   return ()=>stamp===epoch && props.active && !props.blocked && props.authority===authority;
 }
 function retire() {
-  ++epoch;busy.value=false;view.value=null;label.value="";password.value="";issueUnlock.value="";issuer.value="";
+  ++epoch;
+  for(const revoke of downloads) revoke();
+  busy.value=false;view.value=null;label.value="";password.value="";issueUnlock.value="";issuer.value="";
   resetCAReview();chooseReview();editSite();confirmIssue.value=false;
   failed.value=false;caUnlockFailed.value=false;
 }
@@ -164,12 +167,22 @@ async function retireCA() {
 }
 function download(contents:string) {
   const data=Uint8Array.from(atob(contents),x=>x.charCodeAt(0));
-  const url=URL.createObjectURL(new Blob([data],{type:"application/x-pkcs12"}));
-  data.fill(0);
-  const link=document.createElement("a");
-  link.href=url;link.download="happy-device.p12";
-  link.click();
-  window.setTimeout(()=>URL.revokeObjectURL(url),3000);
+  let url:string;
+  try{url=URL.createObjectURL(new Blob([data],{type:"application/x-pkcs12"}));}
+  finally{data.fill(0);}
+  const revoke=()=>{
+    if(downloads.delete(revoke)) URL.revokeObjectURL(url);
+  };
+  downloads.add(revoke);
+  try{
+    const link=document.createElement("a");
+    link.href=url;link.download="happy-device.p12";
+    link.click();
+    window.setTimeout(revoke,3000);
+  }catch(e){
+    revoke();
+    throw e;
+  }
 }
 async function mutate(action:"issue"|"save-site"|"clear-site"|"revoke"|"reissue"|"clear",id="") {
   const d=view.value;
