@@ -81,9 +81,20 @@ python3 docker/cold-storage-pair.py stage --pair /安全备份目录/本次备�
   --manifest-sha256 <备份时记录的摘要> --private-parent /安全暂存目录
 ```
 
-暂存成功后才会返回包含 `app` 和 `media` 的新路径。按原部署的账号和权限分别导入独立的应用卷
-与新文件目录，从独立实例登录并抽查文件名和内容后，再决定是否切换。暂存不自动创建或启动
-容器，不修改现有部署，也不迁移已有单卷文件库。
+暂存成功后，从输出的 JSON 读取 `path`，将这个绝对路径设为 `STAGED_PAIR`。
+不要手工拼接其他备份批次的目录，也不要先覆盖任何现有目录。标准文件夹库在导入前执行：
+
+```sh
+python3 docker/cold-storage-pair.py verify-staged --pair /安全备份目录/本次备份 \
+  --manifest-sha256 "$EXPECTED_PAIR_SHA256" \
+  --app-dir "$STAGED_PAIR/app" --media-dir "$STAGED_PAIR/media"
+```
+
+`EXPECTED_PAIR_SHA256` 必须是备份时单独保存的摘要。只有命令退出码为 0，且 JSON 的
+`status` 为 `restore_pair_readback_verified`、摘要和两个路径均符合预期，才继续分别导入
+独立的应用卷与新文件目录。随后从独立实例登录，核对文件名和内容，再决定是否切换。
+若为挂载媒体模式（V9），须按下节为上述回读添加可信验证器参数。
+暂存和回读均不会创建或启动容器，不修改现有部署，也不迁移已有单卷文件库。
 
 ### 使用挂载媒体模式（V9）
 
