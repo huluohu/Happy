@@ -244,7 +244,7 @@ test("named pane reviews exact A/B, performs one scoped revoke and rejects an ol
       confirm: true,
     });
     assert.equal(posts.length, 3);
-    assert.match(h.read("pane"), /A\s*·\s*files\.frp\.test\s*·\s*Retired/);
+    assert.match(h.read("pane"), /A\s*·\s*files\.frp\.test\s*·\s*Retirement saved/);
     assert.match(
       h.read("pane"),
       /B\s*·\s*photos\.frp\.test\s*·\s*Worker running/,
@@ -425,6 +425,14 @@ test("a matching partial durable receipt remains manually unresolved after a reo
     await h.click("ack");
     assert.deepEqual(posts, ["preview-retirement", "retire"]);
     assert.equal(h.get("preview-a"), undefined);
+    assert.equal(h.get("start-a"), undefined);
+    assert.equal(h.get("receipt"), undefined);
+    assert.match(
+      h.read("pane"),
+      /A\s*·\s*files\.frp\.test\s*·\s*Retirement saved; old connections not verified by status/,
+    );
+    assert.match(h.read("pane"), /B\s*·\s*photos\.frp\.test\s*·\s*Worker running/);
+    assert.doesNotMatch(h.read("pane"), /Durably retired|Stop (all|relay)/i);
   } finally {
     h.unmount();
   }
