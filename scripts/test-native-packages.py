@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import contextmanager
 from unittest.mock import patch
 from urllib.parse import quote
 
@@ -189,12 +190,260 @@ SPEC.loader.exec_module(verify)
 build = verify.build
 
 
+RETAINED = 'docs/reference/licenses/runtime'
+NOTICE_VERSION = 'native-runtime-notice-fixture'
+ARCH = 'amd64'
+NOTICE_SOURCE = {'sourceCommit': 'a' * 40, 'sourceTree': 'b' * 40, 'sourceDateEpoch': 1234}
+PREFIX = 'licenses/runtime/'
+PKCS12 = 'software.sslmate.com__src__go-pkcs12@v0.7.4/LICENSE'
+PKCS12_SHA = '05c9cf1167d0584c9192f73a550a2089547e8366114da257f51279ec6a3fc568'
+@contextmanager
+def owned_package(helper_dependencies=None):
+    """Reuse the exact retained repository notices, not synthetic license text."""
+    with tempfile.TemporaryDirectory(prefix='native-notice-fixture-') as temporary:
+        root = pathlib.Path(temporary)
+        runtime = root / RETAINED
+        shutil.copytree(REPO / RETAINED, runtime)
+        package = root / 'bin/packages' / ('happy-' + NOTICE_VERSION + '-linux-' + ARCH)
+        for name in [*build.OPERATOR_GUIDES,
+                     'README.md', 'THIRD_PARTY_NOTICES.md', 'docs/rollback.md',
+                     'docs/local-identity.md', 'docs/password-policy.md',
+                     'core.cdx.json', 'web.cdx.json', 'licenses/legacy.txt']:
+            path = package / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'owned unrelated fixture\n')
+        # This test substitutes compiler evidence and metadata, not the
+        # inventory builder or source/archive notice verification.
+        products = {}
+        inodes = {}
+        for kind in ('product', 'helper'):
+            path = package / (kind + '-synthetic')
+            data = (kind + ' synthetic bytes, never run').encode()
+            path.write_bytes(data)
+            inodes[path.stat().st_ino] = kind
+            products[kind] = {'path': str(path), 'sha256': hashlib.sha256(data).hexdigest(),
+                              'sourceCommit': NOTICE_SOURCE['sourceCommit'], 'sourceTree': NOTICE_SOURCE['sourceTree'],
+                              'goVersion': 'go1.27.4', 'os': 'linux', 'arch': ARCH, 'isa': 'v1',
+                              'cgoEnabled': False, 'verificationSHA256': '1' * 64}
+        raw_index = (REPO / RETAINED / 'inventory.json').read_bytes()
+        original = json.loads(raw_index)
+        dependencies = {module: record['version'] for module, record in original['modules'].items()}
+
+        def output(args, **kwargs):
+            if args[0] == 'git':
+                if 'cat-file' in args:
+                    return f'{len(raw_index)}\n'.encode()
+                self_check = NOTICE_SOURCE['sourceCommit'] + ':' + RETAINED + '/inventory.json'
+                if args[-2:] != ['show', self_check]:
+                    raise AssertionError('unexpected tracked index read')
+                return raw_index
+            if args[:4] != ['sh', 'scripts/go.sh', 'version', '-m']:
+                raise AssertionError('unexpected metadata command')
+            fd, = kwargs['pass_fds']
+            if args[-1] != f'/dev/fd/{fd}':
+                raise AssertionError('metadata did not use the held binary')
+            kind = inodes[os.fstat(fd).st_ino]
+            actual = dependencies if kind == 'product' or helper_dependencies is None else helper_dependencies
+            return ('\n'.join([args[-1]+': go1.27.4', '\tpath\tcommand-line-arguments'] +
+                              ['\tdep\t'+name+'\t'+version+'\th1:synthetic' for name,version in sorted(actual.items())]) + '\n')
+
+        with patch.object(build, 'verified_program', side_effect=lambda root, version, arch, kind, source: products[kind]), \
+             patch.object(build.subprocess, 'check_output', side_effect=output), patch.object(verify, 'build', build):
+            yield root, runtime, package
+
+
+class NativeRuntimeNotices(unittest.TestCase):
+    def test_inventory_contains_exact_native_only_retained_notice_tree(self):
+        with owned_package() as (root, runtime, package):
+            inventory_bytes = (runtime / 'inventory.json').read_bytes()
+            records = json.loads(inventory_bytes)['modules']
+            expected = {PREFIX + name: digest for entry in records.values()
+                        for name,digest in entry['files'].items()}
+            self.assertEqual(expected[PREFIX + PKCS12], PKCS12_SHA)
+            expected[PREFIX + 'inventory.json'] = hashlib.sha256(inventory_bytes).hexdigest()
+            result = build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+            added = {row['path']: row for row in result['payloadFiles'] if row['path'].startswith(PREFIX)}
+            self.assertEqual(
+                sorted(added), sorted(expected),
+                f'native-only runtime payload omitted {len(expected) - len(added)} of {len(expected)} exact members')
+            for name, digest in expected.items():
+                row = added[name]
+                retained = runtime / name.removeprefix(PREFIX)
+                self.assertEqual((row['sha256'], row['size'], row['mode']), (digest, retained.stat().st_size, 0o644))
+                self.assertEqual(pathlib.Path(row['sourcePath']).read_bytes(), retained.read_bytes())
+            self.assertFalse((package / PREFIX).exists(), 'legacy staging layout changed')
+            self.assertIn('licenses/legacy.txt', {row['path'] for row in result['payloadFiles']})
+
+    def test_native_inventory_refuses_missing_runtime_notice(self):
+        with owned_package() as (root, runtime, _):
+            (runtime / PKCS12).unlink()
+            with self.assertRaises((OSError, ValueError)):
+                build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+
+    def test_native_inventory_refuses_changed_runtime_notice(self):
+        with owned_package() as (root, runtime, _):
+            notice = runtime / PKCS12
+            original = notice.read_bytes()
+            notice.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+            with self.assertRaises((OSError, ValueError)):
+                build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+
+    def test_native_inventory_refuses_missing_runtime_index(self):
+        with owned_package() as (root, runtime, _):
+            (runtime / 'inventory.json').unlink()
+            with self.assertRaises((OSError, ValueError)):
+                build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+
+    def test_refuses_helper_only_missing_module_or_stale_version(self):
+        for dependencies in ({'example.test/helper': 'v1.0.0'},
+                             {'software.sslmate.com/src/go-pkcs12': 'v0.7.3'}):
+            with self.subTest(linked=dependencies), owned_package(dependencies) as (root, _, _):
+                with self.assertRaisesRegex(ValueError, 'linked runtime module'):
+                    build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+
+    def test_refuses_self_consistent_but_untracked_notice_inventory(self):
+        with owned_package() as (root, runtime, _):
+            notice = runtime / PKCS12
+            notice.write_bytes(notice.read_bytes() + b'x')
+            index = runtime / 'inventory.json'
+            raw = index.read_bytes().replace(PKCS12_SHA.encode(), hashlib.sha256(notice.read_bytes()).hexdigest().encode())
+            index.write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, 'exact source commit'):
+                build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+
+    def test_refuses_runtime_namespace_collision_and_parent_symlink(self):
+        with owned_package() as (root, runtime, package):
+            (package / PREFIX).mkdir()
+            with self.assertRaisesRegex(ValueError, 'runtime notice namespace'):
+                build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+        with owned_package() as (root, runtime, _):
+            module = (runtime / PKCS12).parent
+            target = runtime.parent / 'alternate-notice-root'
+            module.rename(target)
+            module.symlink_to(target, target_is_directory=True)
+            with self.assertRaises((OSError, ValueError)):
+                build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+
+    def test_verifier_checks_notice_bytes_after_strict_rebuild_and_equality(self):
+        scenarios = {'member': 'Native runtime notice member set differs',
+                     'member-and-manifest': 'Native runtime notice member set differs',
+                     'changed-member': 'Native runtime notice bytes or metadata differ',
+                     'stale-sidecar': 'Native runtime notice inventory missing or stale'}
+        for variant, reason in scenarios.items():
+            with self.subTest(variant=variant), owned_package() as (root, _, package):
+                inv = build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+                evidence = build.evidence_dir(root, NOTICE_VERSION)
+                evidence.mkdir(parents=True)
+                omitted = PREFIX + PKCS12
+                sidecar = inv if variant != 'stale-sidecar' else {
+                    **inv, 'payloadFiles': [entry for entry in inv['payloadFiles'] if entry['path'] != omitted]}
+                (evidence / (ARCH + '-inventory.json')).write_bytes(build.json_bytes(sidecar))
+                product = {'path': 'happy', 'mode': 0o755,
+                           'size': (package / 'product-synthetic').stat().st_size,
+                           'sha256': inv['product']['sha256']}
+                manifest_files = [{k: entry[k] for k in ('path', 'mode', 'size', 'sha256')}
+                                  for entry in inv['payloadFiles'] if not (variant == 'member-and-manifest' and entry['path'] == omitted)]
+                manifest = {**NOTICE_SOURCE, 'releaseId': 'candidate-' + NOTICE_SOURCE['sourceCommit'],
+                            'releaseSequence': 1, 'upgradeFrom': [], 'files': [product, *manifest_files]}
+                archive = package.parent / ('happy-native-' + NOTICE_VERSION + '-linux-' + ARCH + '.tar.gz')
+                members = {entry['path']: (entry['mode'], pathlib.Path(entry['sourcePath']).read_bytes())
+                           for entry in inv['payloadFiles'] if not (variant in ('member', 'member-and-manifest') and entry['path'] == omitted)}
+                if variant == 'changed-member':
+                    mode, original = members[omitted]
+                    members[omitted] = mode, bytes([original[0] ^ 1]) + original[1:]
+                members['happy'] = (product['mode'], (package / 'product-synthetic').read_bytes())
+                members['manifest.json'] = (0o644, build.json_bytes(manifest))
+                with tarfile.open(archive, 'w:gz', format=tarfile.USTAR_FORMAT) as handle:
+                    for name,(mode,contents) in sorted(members.items()):
+                        member = tarfile.TarInfo(name)
+                        member.mode, member.size = mode, len(contents)
+                        handle.addfile(member, io.BytesIO(contents))
+                parsed = []
+                real_open = tarfile.open
+
+                def rebuild_fixture(inventory, source, target):
+                    # Simulate an already strictly verified Go result with
+                    # the same bytes only to reach the subsequent assertions.
+                    shutil.copyfile(archive, target)
+
+                def observe_parse(path, *args, **kwargs):
+                    self.assertNotEqual(path, archive, 'candidate itself must not be opened as tar')
+                    parsed.append(path)
+                    return real_open(path, *args, **kwargs)
+
+                with patch.object(build, 'build_bundle', side_effect=rebuild_fixture) as rebuild, \
+                     patch.object(verify.tarfile, 'open', side_effect=observe_parse):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        verify.verify_native(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE, {'happy': product['sha256']})
+                    if variant == 'stale-sidecar':
+                        rebuild.assert_not_called()
+                        self.assertEqual(parsed, [])
+                    else:
+                        rebuild.assert_called_once()
+                        self.assertEqual(len(parsed), 1)
+
+    def test_native_checksum_rejects_sparse_oversize_and_fifo(self):
+        with owned_package() as (_, _, package):
+            name = 'happy-native-' + NOTICE_VERSION + '-linux-' + ARCH + '.tar.gz'
+            candidate = package.parent / name
+            (package.parent / 'SHA256SUMS').write_text('0' * 64 + '  ' + name + '\n')
+            with candidate.open('wb') as handle:
+                handle.truncate((1 << 30) + 1)  # Sparse: no large data write.
+            with patch.object(build, 'digest', side_effect=AssertionError('used legacy digest')):
+                with self.assertRaisesRegex(ValueError, 'Native compressed archive limit'):
+                    verify.verify_checksums(package.parent, [name], [name])
+                candidate.unlink()
+                os.mkfifo(candidate)
+                with self.assertRaisesRegex(ValueError, 'Native compressed archive must be regular'):
+                    verify.verify_checksums(package.parent, [name], [name])
+
+    def test_native_digest_refuses_in_place_mutation(self):
+        with owned_package() as (_, _, package):
+            candidate = package.parent / 'native.tar.gz'
+            candidate.write_bytes(b'old')
+            self.assertEqual(verify.native_archive_digest(candidate), hashlib.sha256(b'old').hexdigest())
+            old = candidate.stat()
+            read = os.read
+
+            def mutate(fd, count):
+                chunk = read(fd, count)
+                if chunk:
+                    candidate.write_bytes(b'new')  # Same size/same inode.
+                    os.utime(candidate, ns=(old.st_atime_ns, old.st_mtime_ns - 1_000_000_000))
+                return chunk
+
+            with patch.object(verify.os, 'read', side_effect=mutate):
+                with self.assertRaisesRegex(ValueError, 'Native compressed archive changed'):
+                    verify.native_archive_digest(candidate)
+
+    def test_nonmatching_candidate_refuses_before_python_tar_parsing(self):
+        with owned_package() as (root, _, package):
+            inventory = build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+            evidence = build.evidence_dir(root, NOTICE_VERSION)
+            evidence.mkdir(parents=True)
+            (evidence / (ARCH + '-inventory.json')).write_bytes(build.json_bytes(inventory))
+            candidate = package.parent / ('happy-native-' + NOTICE_VERSION + '-linux-' + ARCH + '.tar.gz')
+            candidate.write_bytes(b'untrusted candidate that must not be parsed')
+
+            def different_rebuild(inventory, source, target):
+                target.write_bytes(b'different strict result')
+
+            with patch.object(build, 'build_bundle', side_effect=different_rebuild) as rebuild, \
+                 patch.object(verify.tarfile, 'open', side_effect=AssertionError('untrusted tar parser reached')) as parse:
+                with self.assertRaisesRegex(ValueError, 'Native bundle is not deterministic'):
+                    verify.verify_native(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE, {})
+                rebuild.assert_called_once()
+                parse.assert_not_called()
+
+
+
 class NativeFixtureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temporary = tempfile.TemporaryDirectory(prefix='task6-packages-')
         cls.root = pathlib.Path(cls.temporary.name)
         cls.packages = make_legacy(cls.root)
+        shutil.copytree(REPO / build.RUNTIME_NOTICE_ROOT, cls.root / build.RUNTIME_NOTICE_ROOT)
         cls.source = {'sourceCommit': subprocess.check_output(['git','rev-parse','HEAD'],cwd=REPO,text=True).strip(),
                       'sourceTree': subprocess.check_output(['git','rev-parse','HEAD^{tree}'],cwd=REPO,text=True).strip(),
                       'sourceDateEpoch': 1234567890}
@@ -214,6 +463,16 @@ class NativeFixtureTests(unittest.TestCase):
             return compiler, settings
 
         override = patch.object(build, 'build_metadata', side_effect=fixture_metadata)
+        override.start()
+        cls.addClassCleanup(override.stop)
+        def fixture_tracked_runtime_index(root, source, size):
+            if root != cls.root or source != cls.source:
+                raise ValueError('unexpected native fixture notice source')
+            raw = (REPO / build.RUNTIME_NOTICE_ROOT / 'inventory.json').read_bytes()
+            if len(raw) != size:
+                raise ValueError('unexpected native fixture notice size')
+            return raw
+        override = patch.object(build, 'tracked_runtime_index', side_effect=fixture_tracked_runtime_index)
         override.start()
         cls.addClassCleanup(override.stop)
         for arch in ['amd64','arm64']:
@@ -253,7 +512,7 @@ class NativeFixtureTests(unittest.TestCase):
         cls.temporary.cleanup()
 
     def test_exact_six_and_same_input_deterministic_native_bytes(self):
-        checksums=verify.verify_checksums(self.packages,self.names)
+        checksums=verify.verify_checksums(self.packages,self.names,build.archive_names(VERSION)[1])
         self.assertEqual(set(checksums),set(self.names))
         for arch in ['amd64','arm64']:
             hashes=verify.verify_legacy(self.packages/('happy-'+VERSION+'-linux-'+arch+'.tar.gz'))
@@ -267,7 +526,7 @@ class NativeFixtureTests(unittest.TestCase):
             for case in cases:
                 with self.subTest(case=case[-1]):
                     path.write_text('\n'.join(case)+'\n')
-                    with self.assertRaises(ValueError):verify.verify_checksums(self.packages,self.names)
+                    with self.assertRaises(ValueError):verify.verify_checksums(self.packages,self.names,build.archive_names(VERSION)[1])
         finally:path.write_bytes(original)
 
     def test_native_wrong_source_binary_or_verification_evidence_rejected(self):

@@ -3,8 +3,10 @@
 import hashlib
 import importlib.util
 import json
+import os
 import pathlib
 import re
+import stat
 import sys
 import tarfile
 import tempfile
@@ -18,7 +20,30 @@ SPEC.loader.exec_module(build)
 require = build.require
 
 
-def verify_checksums(packages, names):
+def native_archive_digest(path):
+    def identity(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        before = os.fstat(fd)
+        require(stat.S_ISREG(before.st_mode), 'Native compressed archive must be regular')
+        require(0 < before.st_size <= 1 << 30, 'Native compressed archive limit')
+        digest = hashlib.sha256()
+        remaining = before.st_size
+        while remaining:
+            chunk = os.read(fd, min(remaining, 1 << 20))
+            require(chunk, 'Native compressed archive changed while hashing')
+            digest.update(chunk)
+            remaining -= len(chunk)
+        require(identity(before) == identity(os.fstat(fd)) == identity(path.lstat()),
+                'Native compressed archive changed while hashing')
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
+def verify_checksums(packages, names, native_names=()):
     entries = {}
     for line in (packages / 'SHA256SUMS').read_text().splitlines():
         parts = line.split('  ')
@@ -28,7 +53,8 @@ def verify_checksums(packages, names):
         entries[name] = checksum
     require(set(entries) == set(names), 'Missing checksum entry')
     for name in names:
-        require(build.digest(packages / name) == entries[name], 'Archive checksum differs: ' + name)
+        digest = native_archive_digest if name in native_names else build.digest
+        require(digest(packages / name) == entries[name], 'Archive checksum differs: ' + name)
     return entries
 
 
@@ -77,37 +103,57 @@ def verify_legacy(path):
         return hashes
 
 
-def verify_native(root, version, arch, source, legacy_hashes):
+def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum=None):
     packages = root / 'bin/packages'
     path = packages / ('happy-native-' + version + '-linux-' + arch + '.tar.gz')
     inventory_path = build.evidence_dir(root, version) / (arch + '-inventory.json')
     actual_inventory = build.closed_json(inventory_path)
     expected_inventory = build.inventory(root, version, arch, source)
+    require(isinstance(actual_inventory, dict) and isinstance(actual_inventory.get('payloadFiles'), list) and
+            all(isinstance(row, dict) and isinstance(row.get('path'), str) for row in actual_inventory['payloadFiles']),
+            'Invalid native inventory payload')
+    def runtime_members(inventory):
+        return {row['path']: row for row in inventory['payloadFiles'] if row['path'].startswith(build.RUNTIME_NOTICE_PREFIX)}
+    runtime = runtime_members(expected_inventory)
+    require(runtime and runtime_members(actual_inventory) == runtime, 'Native runtime notice inventory missing or stale')
     require(actual_inventory == expected_inventory, 'Native inventory source/binary/payload/evidence differs')
     require(actual_inventory['predecessors'] == [] and actual_inventory['compatibilityFiles'] == [], 'Actual Linux compatibility is unavailable; relation must be empty')
-    require(build.digest(path) and path.stat().st_size <= 1 << 30, 'Native compressed archive limit')
     # Rebuild only the archive from its exact existing binaries. The CLI performs
     # strict inventory/ELF/manifest/evidence validation plus strict output readback.
-    # Equality also proves the original archive has those exact verified bytes.
+    # Equality to the bounded strict result precedes all Python tar parsing.
+    # Inspect that private rebuilt copy, never reopen the candidate as a tar.
     with tempfile.TemporaryDirectory(prefix='native-reverify-') as temporary:
         rebuilt = pathlib.Path(temporary) / 'bundle.tar.gz'
         build.build_bundle(inventory_path, source, rebuilt)
-        require(build.digest(rebuilt) == build.digest(path), 'Native bundle is not deterministic from its exact verified inventory')
-    with tarfile.open(path) as archive:
-        members = archive.getmembers()
-        require(len(members) <= 4096 and all(m.isfile() for m in members), 'Native member budget/type')
-        require([m.name for m in members] == sorted(set(m.name for m in members)), 'Native output must be canonical sorted unique members')
-        manifests = [m for m in members if m.name == 'manifest.json']
-        require(len(manifests) == 1 and manifests[0].size <= 256 << 10, 'Native manifest bounds')
-        raw = archive.extractfile(manifests[0]).read()
-        manifest = json.loads(raw)
-        require(manifest['sourceCommit'] == source['sourceCommit'] and manifest['sourceTree'] == source['sourceTree'], 'Native manifest source differs')
-        require(manifest['releaseId'] == 'candidate-' + source['sourceCommit'] and manifest['releaseSequence'] == 1, 'Native local candidate identity differs')
-        require(manifest['upgradeFrom'] == [], 'Unproven release upgrade relation')
-        records = {entry['path']: entry for entry in manifest['files']}
-        require(records['happy']['sha256'] == legacy_hashes['happy'] == actual_inventory['product']['sha256'], 'Native product differs from exact legacy binary')
-        for name, checksum in legacy_hashes.items():
-            require(name in records and records[name]['sha256'] == checksum, 'Native payload differs from legacy payload: ' + name)
+        candidate_digest = native_archive_digest(path)
+        require(candidate_checksum is None or candidate_digest == candidate_checksum,
+                'Native archive checksum changed during verification')
+        require(native_archive_digest(rebuilt) == candidate_digest,
+                'Native bundle is not deterministic from its exact verified inventory')
+        with tarfile.open(rebuilt) as archive:
+            members = archive.getmembers()
+            require(len(members) <= 4096 and all(m.isfile() for m in members), 'Native member budget/type')
+            require([m.name for m in members] == sorted(set(m.name for m in members)), 'Native output must be canonical sorted unique members')
+            manifests = [m for m in members if m.name == 'manifest.json']
+            require(len(manifests) == 1 and manifests[0].size <= 256 << 10, 'Native manifest bounds')
+            raw = archive.extractfile(manifests[0]).read()
+            manifest = json.loads(raw)
+            require(manifest['sourceCommit'] == source['sourceCommit'] and manifest['sourceTree'] == source['sourceTree'], 'Native manifest source differs')
+            require(manifest['releaseId'] == 'candidate-' + source['sourceCommit'] and manifest['releaseSequence'] == 1, 'Native local candidate identity differs')
+            require(manifest['upgradeFrom'] == [], 'Unproven release upgrade relation')
+            records = {entry['path']: entry for entry in manifest['files']}
+            notices = {name: {k: entry[k] for k in ('path', 'sha256', 'size', 'mode')} for name, entry in runtime.items()}
+            found = {m.name: m for m in members if m.name.startswith(build.RUNTIME_NOTICE_PREFIX)}
+            indexed = {name: record for name, record in records.items() if name.startswith(build.RUNTIME_NOTICE_PREFIX)}
+            require(notices and notices.keys() == found.keys() == indexed.keys(), 'Native runtime notice member set differs')
+            for name, expected in notices.items():
+                item = found[name]
+                require(indexed[name] == expected and item.size == expected['size'] and item.mode == expected['mode'] and
+                        hashlib.sha256(archive.extractfile(item).read(item.size + 1)).hexdigest() == expected['sha256'],
+                        'Native runtime notice bytes or metadata differ: ' + name)
+            require(records['happy']['sha256'] == legacy_hashes['happy'] == actual_inventory['product']['sha256'], 'Native product differs from exact legacy binary')
+            for name, checksum in legacy_hashes.items():
+                require(name in records and records[name]['sha256'] == checksum, 'Native payload differs from legacy payload: ' + name)
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -117,13 +163,14 @@ def main():
     legacy, native = build.archive_names(version)
     packages = root / 'bin/packages'
     require(all((packages / name).is_file() and not (packages / name).is_symlink() for name in legacy + native), 'Expected four legacy archives and two native bundles')
-    verify_checksums(packages, legacy + native)
+    checksums = verify_checksums(packages, legacy + native, native)
     source = build.source_identity(root)
     for name in legacy:
         hashes = verify_legacy(packages / name)
         if name.endswith('-linux-amd64.tar.gz') or name.endswith('-linux-arm64.tar.gz'):
             arch = 'amd64' if name.endswith('-amd64.tar.gz') else 'arm64'
-            verify_native(root, version, arch, source, hashes)
+            native_name = 'happy-native-' + version + '-linux-' + arch + '.tar.gz'
+            verify_native(root, version, arch, source, hashes, checksums[native_name])
     require(build.source_identity(root) == source, 'Source changed during package verification')
     print('Four unchanged legacy layouts plus two native bundles: exact current checksums, inventory/build evidence, shared product bytes and deterministic strict bundles verified. Native lifecycle NOT RUN.')
 

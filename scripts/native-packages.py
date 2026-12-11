@@ -11,11 +11,19 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TARGETS = [('linux', 'amd64'), ('linux', 'arm64'), ('darwin', 'amd64'), ('darwin', 'arm64')]
 ADAPTER = 'packaging/native/linux-systemd'
 HASH = re.compile(r'[0-9a-f]{64}\Z')
+RUNTIME_NOTICE_ROOT = pathlib.PurePosixPath('docs/reference/licenses/runtime')
+RUNTIME_NOTICE_PREFIX = 'licenses/runtime/'
+MODULE_PATH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*')
+MODULE_VERSION = re.compile(r'v[0-9][A-Za-z0-9.+_-]{0,126}')
+NOTICE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,99}')
+MAX_NOTICE = 1 << 20
+
 
 
 def require(condition, message):
@@ -36,13 +44,17 @@ def json_bytes(value):
     return (json.dumps(value, ensure_ascii=True, separators=(',', ':')) + '\n').encode()
 
 
-def closed_json(path):
+def parse_closed_json(data):
     def pairs(values):
         result = {}
         for key, value in values:
             require(key not in result, 'Duplicate JSON key')
             result[key] = value
         return result
+    return json.loads(data, object_pairs_hook=pairs)
+
+
+def closed_json(path):
     flags = ('O_NOFOLLOW', 'O_NONBLOCK', 'O_CLOEXEC')
     require(os.name == 'posix' and all(hasattr(os, name) for name in flags),
             'Native build metadata requires a supported POSIX build host')
@@ -58,7 +70,7 @@ def closed_json(path):
                 (before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
                 (after.st_size, after.st_mtime_ns, after.st_ctime_ns),
                 'Build metadata changed during read')
-    return json.loads(raw, object_pairs_hook=pairs)
+    return parse_closed_json(raw)
 
 
 def archive_names(version):
@@ -201,6 +213,127 @@ def copy_operator_guides(directory):
             os.replace(staged, destination)
 
 
+def linked_modules(program):
+    # Hold the same binary while Go reads its build info without execution.
+    # A mutable pathname cannot supply another input to the metadata reader.
+    path = pathlib.Path(program['path'])
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), 'rb') as binary:
+        fd = binary.fileno()
+        before = os.fstat(fd)
+        require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= 256 << 20,
+                'Expected bounded regular runtime binary')
+        require(hashlib.file_digest(binary, 'sha256').hexdigest() == program['sha256'],
+                'Linked runtime binary differs from verified input')
+        descriptor_path = '/dev/fd/' + str(fd)
+        output = subprocess.check_output(['sh', 'scripts/go.sh', 'version', '-m', descriptor_path],
+                                         cwd=ROOT, text=True, pass_fds=(fd,))
+        after = os.fstat(fd)
+        require(os.path.samestat(before, path.lstat()) and
+                (before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
+                (after.st_size, after.st_mtime_ns, after.st_ctime_ns),
+                'Linked runtime binary changed while reading metadata')
+    lines = output.splitlines()
+    require(lines and lines[0] == descriptor_path + ': ' + program['goVersion'] and
+            sum(line.startswith('\tpath\t') for line in lines) == 1, 'Missing descriptor-bound Go runtime build information')
+    linked = {}
+    previous = None
+    for line in lines[1:]:
+        row = line.strip().split('\t')
+        if row[0] == 'dep':
+            require(len(row) in (3, 4) and MODULE_PATH.fullmatch(row[1]) and
+                    MODULE_VERSION.fullmatch(row[2]) and row[1] not in linked, 'Invalid linked runtime module')
+            previous = row[1]
+            linked[previous] = row[2]
+        elif row[0] == '=>':
+            require(previous == 'github.com/fclairamb/ftpserverlib' and
+                    row == ['=>', './third_party/ftpserverlib', '(devel)'], 'Unreviewed runtime module replacement')
+            previous = None
+        else:
+            previous = None
+    return linked
+
+
+def tracked_runtime_index(root, source, size):
+    require(bool(re.fullmatch(r'[0-9a-f]{40}', source['sourceCommit'])), 'Invalid runtime notice source commit')
+    git = ['git', '--no-optional-locks', '--no-replace-objects']
+    ref = source['sourceCommit'] + ':' + str(RUNTIME_NOTICE_ROOT / 'inventory.json')
+    env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
+    require(subprocess.check_output(git + ['cat-file', '-s', ref], cwd=root, env=env) == f'{size}\n'.encode(),
+            'Tracked runtime notice inventory size differs')
+    return subprocess.check_output(git + ['show', ref], cwd=root, env=env)
+
+
+def runtime_notice_bytes(root, relative):
+    # Traverse only exact retained components, holding directory descriptors.
+    # No symlinks (including intermediate ones), FIFOs or multiple hard links.
+    flags = ('O_NOFOLLOW', 'O_NONBLOCK', 'O_CLOEXEC', 'O_DIRECTORY')
+    require(os.name == 'posix' and all(hasattr(os, name) for name in flags),
+            'Runtime notice inputs require POSIX descriptor checks')
+    directory_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_DIRECTORY
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    parts = (RUNTIME_NOTICE_ROOT / relative).parts
+    with ExitStack() as opened:
+        base = os.open(root, directory_flags)
+        opened.callback(os.close, base)
+        links = []
+        for component in parts[:-1]:
+            child = os.open(component, directory_flags, dir_fd=base)
+            opened.callback(os.close, child)
+            links.append((base, component, child))
+            base = child
+        fd = os.open(parts[-1], file_flags, dir_fd=base)
+        with os.fdopen(fd, 'rb') as notice:
+            before = os.fstat(notice.fileno())
+            require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1 and
+                    0 < before.st_size <= MAX_NOTICE, 'Invalid bounded runtime notice file')
+            raw = notice.read(MAX_NOTICE + 1)
+            after = os.fstat(notice.fileno())
+            named = os.stat(parts[-1], dir_fd=base, follow_symlinks=False)
+            def stamp(s):
+                return (s.st_dev, s.st_ino, s.st_mode, s.st_nlink, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+            require(len(raw) == before.st_size and stamp(before) == stamp(after) == stamp(named) and
+                    all(os.path.samestat(os.fstat(child), os.stat(component, dir_fd=parent, follow_symlinks=False))
+                        for parent, component, child in links), 'Runtime notice input changed')
+    return raw
+
+
+def native_runtime_notices(root, source, product, helper):
+    root = root.resolve(strict=True)
+    index = 'inventory.json'
+    raw = runtime_notice_bytes(root, index)
+    require(raw == tracked_runtime_index(root, source, len(raw)), 'Runtime notice inventory differs from exact source commit')
+    index_data = parse_closed_json(raw)
+    require(isinstance(index_data, dict) and set(index_data) == {'qualification', 'modules'} and
+            isinstance(index_data['qualification'], str) and index_data['qualification'].strip() and
+            isinstance(index_data['modules'], dict) and index_data['modules'], 'Invalid runtime notice inventory')
+    modules = index_data['modules']
+
+    def record(name, contents):
+        return {'path': RUNTIME_NOTICE_PREFIX + name, 'sourcePath': str(root / RUNTIME_NOTICE_ROOT / name),
+                'sha256': hashlib.sha256(contents).hexdigest(), 'size': len(contents), 'mode': 0o644}
+
+    selected = {index: record(index, raw)}
+    for module, value in modules.items():
+        require(MODULE_PATH.fullmatch(module) and isinstance(value, dict) and set(value) == {'version', 'source', 'files'} and
+                isinstance(value['version'], str) and MODULE_VERSION.fullmatch(value['version']) and
+                isinstance(value['source'], str) and value['source'].strip() and isinstance(value['files'], dict) and
+                value['files'], 'Invalid retained runtime module')
+        base = module.replace('/', '__') + '@' + value['version'] + '/'
+        for name, expected in value['files'].items():
+            require(name.startswith(base) and NOTICE_NAME.fullmatch(name[len(base):]) and
+                    name not in selected and isinstance(expected, str) and HASH.fullmatch(expected),
+                    'Invalid or duplicate runtime notice path')
+            item = record(name, runtime_notice_bytes(root, name))
+            require(item['sha256'] == expected, 'Retained runtime notice digest differs: ' + name)
+            selected[name] = item
+    for binary in (product, helper):
+        for module, version in linked_modules(binary).items():
+            require(module in modules and modules[module]['version'] == version,
+                    'Missing or stale notice for linked runtime module: ' + module)
+    return list(selected.values())
+
+
 def inventory(root, version, arch, source):
     product = verified_program(root, version, arch, 'product', source)
     helper = verified_program(root, version, arch, 'helper', source)
@@ -209,7 +342,12 @@ def inventory(root, version, arch, source):
     files += [(name, package / name) for name in OPERATOR_GUIDES]
     files += [('licenses/' + p.name, p) for p in sorted((package / 'licenses').iterdir())]
     files += [('happy.service.in', ROOT / ADAPTER / 'internal/native/assets/happy.service.in'), ('docs/native-linux-systemd.md', ROOT / ADAPTER / 'docs/bundle.md')]
-    payload = [{'path': name, 'sourcePath': str(path.resolve()), 'sha256': digest(path), 'size': path.stat().st_size, 'mode': 0o644} for name, path in sorted(files)]
+    require(all(name != RUNTIME_NOTICE_PREFIX.rstrip('/') and not name.startswith(RUNTIME_NOTICE_PREFIX)
+                for name, _ in files), 'Native runtime notice namespace collides with legacy payload')
+    payload = [{'path': name, 'sourcePath': str(path.resolve()), 'sha256': digest(path), 'size': path.stat().st_size, 'mode': 0o644} for name, path in files]
+    payload.extend(native_runtime_notices(root, source, product, helper))
+    require(len({item['path'] for item in payload}) == len(payload), 'Duplicate native payload path')
+    payload.sort(key=lambda item: item['path'])
     return {'format': 'happy-native-inventory-v1', 'product': product, 'helper': helper, 'payloadFiles': payload,
             'compatibilityFiles': [], 'sourceDateEpoch': source['sourceDateEpoch'], 'predecessors': []}
 
