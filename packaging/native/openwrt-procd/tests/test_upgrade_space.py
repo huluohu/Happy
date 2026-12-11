@@ -138,6 +138,9 @@ EOF
       changed_mount)
         printf '%s\n' '16 15 0:1 /etc/config /etc/config ro - overlay overlay rw' >> "$QA_MOUNTINFO"
         echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
+      changed_sidecar_mount)
+        printf '%s\n' "16 15 0:1 /other $QA_LATE_SIDECAR ro - overlay overlay rw" >> "$QA_MOUNTINFO"
+        echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
       filled_space)
         printf '%s\n' '34656 1024' > "$QA_LATE_CAPACITY"
         echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
@@ -460,6 +463,29 @@ esac
                 self.assertEqual(result.stdout, "")
                 for forbidden in ("capacity", "add", "stop"):
                     self.assertNotIn(forbidden, self.log.read_text().splitlines())
+
+    def test_protected_apk_conflict_sidecar_cannot_hide_an_explicit_mount(self):
+        for path in ("/etc/config/happy.apk-new", "/etc/init.d/happy.apk-new"):
+            for options in ("rw", "ro"):
+                with self.subTest(path=path, options=options, stage="initial"):
+                    self.mountinfo.write_text(
+                        "15 0 0:1 / / rw,relatime - overlay overlay rw\n"
+                        f"16 15 0:1 /other {path} {options} - overlay overlay rw\n")
+                    self.log.write_text("")
+                    result = self.invoke(QA_SPACE="100000")
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("package payload crosses an explicit mount", result.stderr)
+                    self.assertNotIn("capacity", self.log.read_text().splitlines())
+            with self.subTest(path=path, stage="after solver"):
+                self.mountinfo.write_text("15 0 0:1 / / rw,relatime - overlay overlay rw\n")
+                self.log.write_text("")
+                result = self.invoke(resolve_offline=True, QA_SPACE="100000",
+                                     QA_SOLVER="changed_sidecar_mount", QA_LATE_SIDECAR=path)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("package payload crosses an explicit mount", result.stderr)
+                self.assertIn("add", self.log.read_text().splitlines())
 
     def test_mount_outside_package_payload_paths_does_not_block_upgrade(self):
         base = self.mountinfo.read_text()

@@ -223,7 +223,10 @@ check_package_destinations() {
 		# Docs and the package database also have managed nested content.
 		case "$dir" in
 			/usr/share/doc/happy|/lib/apk/db) check_package_mount "$dir" 1 ;;
-			/usr/sbin|/etc/config|/etc/init.d) check_package_mount "$dir" 0 happy ;;
+			# Protected /etc files may also be written to the stock APK
+			# conflict destination when local contents are preserved.
+			/etc/config|/etc/init.d) check_package_mount "$dir" 0 'happy happy.apk-new' ;;
+			/usr/sbin) check_package_mount "$dir" 0 happy ;;
 			/etc/apk) check_package_mount "$dir" 0 world ;;
 			/lib/apk/packages) check_package_mount "$dir" 0 'happy.conffiles happy.conffiles_static happy.list' ;;
 			*) check_package_mount "$dir" ;;
