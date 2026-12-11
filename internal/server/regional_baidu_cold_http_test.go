@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/json"
@@ -32,10 +33,19 @@ func (f baiduColdHTTPTransport) RoundTrip(r *http.Request) (*http.Response, erro
 // This runs the management and native callback endpoints on real owned
 // loopback sockets; the configured provider transport is entirely synthetic.
 func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
+	t.Run("explicit provider disconnect", func(t *testing.T) { testBaiduOwnedColdHTTPFreshGrant(t, true) })
+	t.Run("native shutdown with active consent", func(t *testing.T) { testBaiduOwnedColdHTTPFreshGrant(t, false) })
+}
+
+func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
+	t.Helper()
 	const user, password = "fixture-owner", "synthetic enrolled server fixture"
+	const appID, appSecret = "ownedBaidu", "synthetic-ext-private-baidu-app-key"
 	const base, folder, payload = "/api/cloud-storage/baidu/", "/approved", "owned exact UTF-8 文件\n"
-	var exchanges, lists, bodies, denied atomic.Int32
+	var exchanges, lists, metas, bodies, denied atomic.Int32
+	var renamed, renameAfterBody atomic.Bool
 	var callbacks atomic.Value
+	token := func(generation int32) string { return fmt.Sprintf("fixture-token-%d", generation) }
 	transport := baiduColdHTTPTransport(func(r *http.Request) (*http.Response, error) {
 		q, endpoint := r.URL.Query(), r.URL.Host+r.URL.Path
 		refuse := func() (*http.Response, error) {
@@ -49,27 +59,35 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 		switch endpoint {
 		case "pan.baidu.com/xpan/oauth/get":
 			callback, _ := callbacks.Load().(string)
-			if q.Get("redirect_uri") != callback || q.Get("code") != "owned-code" || len(q.Get("state")) != 43 {
+			if q.Get("client_id") != appID || q.Get("client_secret") != appSecret || q.Get("redirect_uri") != callback || q.Get("code") != "owned-code" || len(q.Get("state")) != 43 {
 				return refuse()
 			}
-			exchanges.Add(1)
-			response = fmt.Sprintf(`{"errno":0,"data":{"access_token":"fixture-token","scope":"basic,netdisk","authorized_paths":[%q],"expires_in":3600,"redirect_uri":%q}}`, folder, callback+"?state="+url.QueryEscape(q.Get("state")))
+			generation := exchanges.Add(1)
+			response = fmt.Sprintf(`{"errno":0,"data":{"access_token":%q,"scope":"basic,netdisk","authorized_paths":[%q],"expires_in":3600,"redirect_uri":%q}}`, token(generation), folder, callback+"?state="+url.QueryEscape(q.Get("state")))
 		case "pan.baidu.com/rest/2.0/xpan/file":
-			if q.Get("method") != "list" || q.Get("dir") != folder || q.Get("access_token") != "fixture-token" {
+			if q.Get("method") != "list" || q.Get("dir") != folder || q.Get("access_token") != token(exchanges.Load()) {
 				return refuse()
 			}
 			lists.Add(1)
-			response = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":42,"path":"/approved/明细.txt","server_filename":"明细.txt","isdir":0,"size":%d}]}`, len(payload))
+			name := "明细.txt"
+			if renamed.Load() {
+				name = "替代.txt"
+			}
+			response = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":42,"path":%q,"server_filename":%q,"isdir":0,"size":%d}]}`, folder+"/"+name, name, len(payload))
 		case "pan.baidu.com/rest/2.0/xpan/multimedia":
-			if q.Get("method") != "filemetas" || q.Get("fsids") != "[42]" || q.Get("access_token") != "fixture-token" {
+			if q.Get("method") != "filemetas" || q.Get("fsids") != "[42]" || q.Get("access_token") != token(exchanges.Load()) {
 				return refuse()
 			}
+			metas.Add(1)
 			response = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":42,"path":"/approved/明细.txt","filename":"明细.txt","isdir":0,"size":%d,"md5":"%x","dlink":"https://d.pcs.baidu.com/file/owned"}]}`, len(payload), md5.Sum([]byte(payload)))
 		case "d.pcs.baidu.com/file/owned":
-			if q.Get("access_token") != "fixture-token" {
+			if q.Get("access_token") != token(exchanges.Load()) {
 				return refuse()
 			}
 			bodies.Add(1)
+			if renameAfterBody.CompareAndSwap(true, false) {
+				renamed.Store(true)
+			}
 			response = payload
 		default:
 			return refuse()
@@ -100,7 +118,11 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 
 	// Provision journal custody outside both application snapshots; no user
 	// storage is enrolled in this fixture so the pair cannot start writing.
-	journal := filepath.Join(t.TempDir(), "native-upload-journal")
+	journalParent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal("resolve private journal parent", err)
+	}
+	journal := filepath.Join(journalParent, "native-upload-journal")
 	if err := os.Mkdir(journal, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +134,22 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 	fingerprint, err := cloudstorage.BaiduUploadJournalFingerprint(journal)
 	if err != nil {
 		t.Fatal(err)
+	}
+	private, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil || os.Chmod(private, 0700) != nil {
+		t.Fatal("could not provision the separate private profile role")
+	}
+	secretPath := filepath.Join(private, "client-secret")
+	if err := os.WriteFile(secretPath, []byte(appSecret+"\n"), 0600); err != nil {
+		t.Fatal("could not provision private synthetic app credentials")
+	}
+	checkPrivateFile := func(path string, expected []byte) {
+		t.Helper()
+		info, statErr := os.Lstat(path)
+		b, readErr := os.ReadFile(path)
+		if statErr != nil || readErr != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || sha256.Sum256(b) != sha256.Sum256(expected) {
+			t.Fatal("external private app material was changed or its permissions weakened")
+		}
 	}
 	start := func(path string) (*deviceHTTPSClient, *core.Gateway, *httptest.Server, string, net.Listener) {
 		t.Helper()
@@ -134,7 +172,23 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = g.ConfigureRegionalBaiduUpload("ownedBaidu", "owned-test-secret", folder, callback, journal, journalIdentity, fingerprint, transport); err != nil {
+		// The real callback listens on an OS-picked owned port, so each
+		// process has an immutable profile pointing at the same secret.
+		profilePath := filepath.Join(private, fmt.Sprintf("native-%d.json", exchanges.Load()))
+		raw, err := json.Marshal(map[string]any{
+			"version": 1, "clientId": appID, "clientSecretFile": secretPath,
+			"folder": folder, "callback": callback, "uploadJournalDirectory": journal,
+			"uploadJournalIdentity": journalIdentity, "uploadJournalFingerprint": fingerprint,
+		})
+		if err != nil || os.WriteFile(profilePath, raw, 0600) != nil {
+			t.Fatal("could not provision private native startup profile")
+		}
+		t.Cleanup(func() { checkPrivateFile(profilePath, raw) })
+		profile, err := core.LoadBaiduNativeProfile(profilePath, filepath.Dir(path))
+		if err != nil || profile.ClientID != appID || profile.Secret != appSecret {
+			t.Fatal("external app credentials were not admitted")
+		}
+		if err = g.ConfigureRegionalBaiduUpload(profile.ClientID, profile.Secret, profile.Folder, profile.Callback, profile.UploadJournal, profile.JournalIdentity, profile.JournalFingerprint, transport); err != nil {
 			t.Fatal(err)
 		}
 		h.Config.Handler = g
@@ -228,10 +282,30 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 	if oldAuth == "" {
 		t.Fatal("missing original authorized owner cookie")
 	}
-	if w := original.call(t, base+"disconnect", struct{}{}); w.status != 200 {
-		t.Fatal("could not disconnect original provider", w.status)
+	grantOf := func(c *deviceHTTPSClient) string {
+		t.Helper()
+		var status cloudstorage.BrowserStatus
+		if w := c.call(t, base+"status", nil); w.status != 200 || json.Unmarshal(w.body, &status) != nil || !status.Connected || len(status.BaiduGrantID) != 43 {
+			t.Fatal("missing exact live owned directory consent", w.status)
+		}
+		return status.BaiduGrantID
 	}
+	originalGrant := grantOf(original)
+	if disconnect {
+		if w := original.call(t, base+"disconnect", struct{}{}); w.status != 200 {
+			t.Fatal("could not disconnect original provider", w.status)
+		}
+	}
+	// A native shutdown stops the listener and drains current schedules;
+	// it does not require a preceding user-level cloud Disconnect.
+	app := server.Config.Handler.(*Server)
 	server.Close()
+	drain, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	drainErr := app.DrainStorageSchedules(drain)
+	cancel()
+	if drainErr != nil {
+		t.Fatal("original native service did not drain before app snapshot", drainErr)
+	}
 	gateway.Close()
 	originalBytes, err := os.ReadFile(originalState)
 	if err != nil {
@@ -244,6 +318,12 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 	if e1 != nil || e2 != nil || e3 != nil || os.SameFile(originalInfo, coldInfo) || sha256.Sum256(coldBytes) != sha256.Sum256(originalBytes) {
 		t.Fatal("cold gateway state is not an exact independent file")
 	}
+	for _, unexpected := range []string{appSecret, secretPath, token(1), originalGrant, retiredReview, oldAuth} {
+		if unexpected == "" || strings.Contains(string(coldBytes), unexpected) {
+			t.Fatal("persistent application JSON contains private Baidu or owner material")
+		}
+	}
+	checkPrivateFile(secretPath, []byte(appSecret+"\n"))
 	cold, _, _, callback, held := start(coldPath)
 	if err := held.Close(); err != nil {
 		t.Fatal(err)
@@ -256,7 +336,7 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 	login(cold)
 	before := [3]int32{exchanges.Load(), lists.Load(), bodies.Load()}
 	var coldStatus cloudstorage.BrowserStatus
-	if w := cold.call(t, base+"status", nil); w.status != 200 || json.Unmarshal(w.body, &coldStatus) != nil || coldStatus.Connected || coldStatus.BaiduReviewID != "" {
+	if w := cold.call(t, base+"status", nil); w.status != 200 || json.Unmarshal(w.body, &coldStatus) != nil || coldStatus.Connected || coldStatus.BaiduReviewID != "" || coldStatus.BaiduGrantID != "" {
 		t.Fatal("copied gateway revived old provider consent", w.status)
 	}
 	if w := cold.call(t, base+"download", map[string]string{"id": "42"}); w.status == 200 {
@@ -266,6 +346,72 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 		t.Fatal("cold gateway contacted provider before fresh consent")
 	}
 	authorizeAndRead(cold, callback, retiredReview)
+	if grantOf(cold) == originalGrant {
+		t.Fatal("cold replacement reused the original application grant")
+	}
+
+	// The provider still uses the same numeric ID. Check both stale selection
+	// before fetching bytes and a row that changes after bytes were read.
+	var selectedCatalog cloudstorage.Catalog
+	if w := cold.call(t, base+"list", nil); w.status != 200 ||
+		json.Unmarshal(w.body, &selectedCatalog) != nil || len(selectedCatalog.Entries) != 1 {
+		t.Fatal("missing selected cold row", w.status)
+	}
+	selected := selectedCatalog.Entries[0]
+	selectedWire, err := json.Marshal(map[string]any{"id": selected.ID, "selected": selected})
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloadSelected := func() (int, http.Header, []byte) {
+		t.Helper()
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, cold.origin+base+"download", strings.NewReader(string(selectedWire)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Origin", cold.origin)
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Happy-Session", cold.stamp)
+		response, err := cold.client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+		if err != nil || response.TLS == nil {
+			t.Fatal("selected response was not a complete real TLS read", err)
+		}
+		return response.StatusCode, response.Header.Clone(), body
+	}
+
+	for _, late := range []bool{false, true} {
+		startMeta, startBodies := metas.Load(), bodies.Load()
+		var wantMeta, wantBodies int32
+		if late {
+			renameAfterBody.Store(true)
+			// The selected read independently checks per-ID metadata before and
+			// after the body, then checks the reviewed directory roster again.
+			wantMeta, wantBodies = 2, 1
+		} else {
+			renamed.Store(true)
+		}
+		status, headers, body := downloadSelected()
+		var refusal map[string]string
+		if status != http.StatusConflict || headers.Get("Content-Disposition") != "" ||
+			headers.Get("X-Happy-SHA256") != "" || strings.Contains(string(body), payload) ||
+			json.Unmarshal(body, &refusal) != nil || refusal["code"] != "cloud_storage_operation_refused" ||
+			metas.Load() != startMeta+wantMeta || bodies.Load() != startBodies+wantBodies ||
+			renameAfterBody.Load() {
+			t.Fatalf("selection drift escaped the exact attachment gate: late=%t status=%d", late, status)
+		}
+		renamed.Store(false)
+	}
+	status, headers, attachment := downloadSelected()
+	wantSHA := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	if status != http.StatusOK || headers.Get("X-Happy-SHA256") != wantSHA ||
+		!strings.HasPrefix(headers.Get("Content-Disposition"), "attachment;") || string(attachment) != payload {
+		t.Fatal("the same fresh grant and restored exact selection did not produce the expected attachment", status)
+	}
 	// The actual writable native profile and exact live directory consent are
 	// present. No user-files mount/registration was supplied. Explicit Start
 	// must fail before launching any schedule or doing even a provider read.
@@ -282,6 +428,9 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 		countsBeforeStart != ([4]int32{exchanges.Load(), lists.Load(), bodies.Load(), denied.Load()}) {
 		t.Fatal("invalid admission started a job or touched the owned provider", response.status)
 	}
+	checkBaiduSavedPairLocalPreflight(t, cold, base, folder, func() [4]int32 {
+		return [4]int32{exchanges.Load(), lists.Load(), bodies.Load(), denied.Load()}
+	})
 	journalFiles, err := os.ReadDir(journal)
 	if err != nil || len(journalFiles) != 1 || journalFiles[0].Name() != filepath.Base(marker) {
 		t.Fatal("missing media started a provider reservation", err)
@@ -289,9 +438,10 @@ func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
 	if w := cold.call(t, base+"disconnect", struct{}{}); w.status != 200 {
 		t.Fatal("could not disconnect owned cold provider", w.status)
 	}
-	if exchanges.Load() != 2 || bodies.Load() != 2 || denied.Load() != 0 {
+	if exchanges.Load() != 2 || bodies.Load() != 4 || denied.Load() != 0 {
 		t.Fatal("provider exchanges/body reads were repeated or escaped the owned fixture")
 	}
+	checkPrivateFile(secretPath, []byte(appSecret+"\n"))
 	last, err := os.ReadFile(originalState)
 	if err != nil || sha256.Sum256(last) != sha256.Sum256(originalBytes) {
 		t.Fatal("cold gateway altered original app records")

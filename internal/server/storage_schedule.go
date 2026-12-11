@@ -349,9 +349,30 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			bound, e = b.BindBaiduScheduledUpload(p.Session, in.SourceFolder)
 			if e == nil {
 				grantFingerprint = bound.DirectoryGrantFingerprint()
-				if provider == baiduPairSchedule && in.Preset != "" && !matchesReviewedBaiduGrant(grantFingerprint, in.ReviewedGrant) {
-					problem(w, 409, "baidu_preset_unavailable")
-					return
+				if provider == baiduPairSchedule && in.Preset != "" {
+					if !matchesReviewedBaiduGrant(grantFingerprint, in.ReviewedGrant) {
+						problem(w, 409, "baidu_preset_unavailable")
+						return
+					}
+					// Refuse an unavailable or changed local target before
+					// looking up provider identity. The normal checks below
+					// still verify the preset and recheck the live target.
+					if localErr := s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
+						_, err := loadCloudBatchTarget(v, a, in.Destination)
+						return err
+					}); localErr != nil {
+						fileInitializationProblem(w, localErr)
+						return
+					}
+					// Reject a live but different local selection before
+					// requesting provider account metadata. This read is
+					// not the final account or media authorization.
+					saved, err := s.gateway.BaiduPairPreset(r.Context(), p, core.BaiduPresetChange{Action: "read"})
+					if err != nil || saved == nil || saved.ID != in.Preset || saved.Remote != in.SourceFolder ||
+						saved.Local.ID != in.Destination.Parent {
+						problem(w, 409, "baidu_preset_unavailable")
+						return
+					}
 				}
 				source, e = bound.WithWriteAccount(r.Context())
 			}
