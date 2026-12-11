@@ -9,11 +9,12 @@ UUID = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956"
 SCRIPT = Path(__file__).resolve().parents[1] / "files" / "happy.init"
 
 
-def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0", tls_preflight="0", split_projection=None):
+def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0", tls_preflight="0", split_projection=None, typed_activation="1"):
     shell = r"""
 . "$1"
 happy_config_custody() { return "$TEST_CONFIG_CUSTODY"; }
 happy_split_uci() {
+    if [ "$*" = 1 ]; then [ "$TEST_TYPED_ACTIVATION" = 1 ] || return 1; fi
     [ "$TEST_SPLIT_PROJECTION" != REFUSE ] || return 1
     if [ "$TEST_SPLIT_PROJECTION" != AUTO ]; then printf '%s\n' "$TEST_SPLIT_PROJECTION"
     elif [ -n "$TEST_FILES_UUID" ]; then printf 'split %s %s\n' "$TEST_UUID" "$TEST_FILES_UUID" | tr 'A-F' 'a-f'
@@ -70,7 +71,7 @@ stock_rc_start_shape() {
         ["sh", "-c", shell, "scope-test", str(SCRIPT)],
         env={**os.environ, "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
              "TEST_STORAGE": storage, "TEST_MOUNTED": mounted, "TEST_UUID": uuid,
-             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_ACTION": action, "TEST_TLS_PREFLIGHT": tls_preflight, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk, "TEST_SPLIT_PROJECTION": split_projection or "AUTO"},
+             "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_ACTION": action, "TEST_TLS_PREFLIGHT": tls_preflight, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk, "TEST_SPLIT_PROJECTION": split_projection or "AUTO", "TEST_TYPED_ACTIVATION": typed_activation},
         capture_output=True, text=True, check=False,
     )
 
@@ -141,6 +142,15 @@ class ProcdContract(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertIn(diagnostic, result.stderr)
+
+    def test_public_start_never_uses_an_uncommitted_uci_enable(self):
+        # Typed projections model committed/effective disagreement. The
+        # split-reader test checks both exact option values independently.
+        pending_enable = invoke("1", "16666", typed_activation="0", action="stock_rc_start_shape")
+        self.assertEqual(pending_enable.returncode, 1)
+        self.assertEqual(pending_enable.stdout, "")
+        pending_disable = invoke("0", "16666", typed_activation="0", action="stock_rc_start_shape")
+        self.assertEqual((pending_disable.returncode, pending_disable.stdout), (0, ""))
 
     def test_public_start_preserves_disabled_noop_and_enrolled_instance(self):
         disabled = invoke("0", "16666", custody="1", action="stock_rc_start_shape")

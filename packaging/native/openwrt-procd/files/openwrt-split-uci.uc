@@ -43,6 +43,12 @@ let current = cursor();
 let effective = current ? current.get_all("happy", "main") : null;
 if (!main_section(committed) || !main_section(effective))
 	exit(1);
+// Only a startup/health caller requires activation on the exact committed
+// and freshly loaded effective config. Recovery still verifies storage only.
+if (getenv("HAPPY_OPENWRT_REQUIRE_ENABLED") == "1" &&
+	(type(committed.enabled) != "string" || committed.enabled != "1" ||
+	 type(effective.enabled) != "string" || effective.enabled != "1"))
+	exit(1);
 let a = optional_files(committed), b = optional_files(effective);
 if (a == "" && b == "") {
 	let mode = legacy_storage(committed);

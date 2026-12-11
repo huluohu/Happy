@@ -7,13 +7,13 @@ const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../files/openwrt-split-uci.uc"), "utf8");
 const header = 'import { cursor } from "uci";\n';
 assert(source.startsWith(header));
-const invoke = new Function("cursor", "type", "exists", "length", "match", "lc", "exit", "print", source.slice(header.length));
+const invoke = new Function("cursor", "type", "exists", "length", "match", "lc", "exit", "print", "getenv", source.slice(header.length));
 const A = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956";
 const B = "31cc1034-7667-4a23-81e6-cd8fbbd36510";
 const main = { ".type": "happy", ".name": "main", ".anonymous": false };
 const split = { ...main, storage: "mounted", mount_uuid: A, user_files_uuid: B };
 const terminated = Symbol("exit");
-function check(saved, effective, expected, canLoad = true) {
+function check(saved, effective, expected, canLoad = true, activation = "") {
     let output = "";
     let loadCount = 0;
     let rc = 0;
@@ -41,7 +41,7 @@ function check(saved, effective, expected, canLoad = true) {
         invoke(cursor, (x) => x == null ? "null" : Array.isArray(x) ? "array" : typeof x,
             (o, k) => Object.hasOwn(o, k), (s) => s.length, (s, p) => s.match(p),
             (s) => s.toLowerCase(),
-            (status) => { rc = status; throw terminated; }, (...ss) => { output += ss.join(""); });
+            (status) => { rc = status; throw terminated; }, (...ss) => { output += ss.join(""); }, () => activation);
     } catch (error) {
         if (error !== terminated)
             throw error;
@@ -88,4 +88,14 @@ for (const [label, saved, effective] of [
     catch (e) { failures.push(label + ": " + e.message); }
 }
 assert.equal(failures.length, 0, failures.join("\n"));
-console.log("31 mocked typed UCI cases passed (not native ucode)");
+// Do not turn a temporary activation into a start or upgrade restart.
+const enabled = { ...main, enabled: "1" };
+const disabled = { ...main, enabled: "0" };
+check(enabled, enabled, legacy, true, "1");
+check(disabled, enabled, refused, true, "1");
+check(enabled, disabled, refused, true, "1");
+check(main, enabled, refused, true, "1");
+check(enabled, { ...enabled, enabled: ["1"] }, refused, true, "1");
+check({ ...enabled, enabled: 1 }, enabled, refused, true, "1");
+check(disabled, enabled, legacy); // Default recovery profile stays as before.
+console.log("38 mocked typed UCI cases passed (not native ucode)");
