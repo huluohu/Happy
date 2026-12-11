@@ -14,7 +14,7 @@ from test_signed_apk import apk
 from test_stage import executable
 
 
-def shape(target, version, fault=None):
+def shape(target, version, fault=None, *, package_list):
     acl = lambda mode: {"user": "root", "group": "root", "mode": mode}
     helper = apk.STAGE.split_reader()
     config = (apk.ROOT / "files/happy.config").read_bytes()
@@ -38,6 +38,7 @@ def shape(target, version, fault=None):
         "executable": ("usr/sbin", "happy", executable(62 if target == "linux-amd64" else 183), 0o755),
         "init": ("etc/init.d", "happy", (apk.ROOT / "files/happy.init").read_bytes(), 0o755),
         "conffiles": ("lib/apk/packages", "happy.conffiles", b"/etc/config/happy\n", 0o644),
+        "package-list": ("lib/apk/packages", "happy.list", package_list, 0o644),
         "conffiles-static": ("lib/apk/packages", "happy.conffiles_static",
                             ("/etc/config/happy " + hashlib.sha256(config).hexdigest() + "\n").encode(), 0o644),
     }
@@ -127,6 +128,8 @@ class ExactCurrentAPKReadback(unittest.TestCase):
                     seen.append("mkpkg")
                     witness["scratch"] = Path(argv[argv.index("--output") + 1])
                     witness["scratch"].write_bytes(signed_bytes)
+                    staged = Path(argv[argv.index("--files") + 1])
+                    witness["package_list"] = (staged / "lib/apk/packages/happy.list").read_bytes()
                 elif "verify" in argv:
                     seen.append("verify")
                     self.assertEqual(argv[0], str(tool / "bin/apk"))
@@ -165,7 +168,7 @@ class ExactCurrentAPKReadback(unittest.TestCase):
                     return bytes(apk.MAX_ADBDUMP + 1)
                 if fault == "timeout":
                     raise subprocess.TimeoutExpired(argv, 25)
-                return shape(target, version, fault)
+                return shape(target, version, fault, package_list=witness["package_list"])
 
             with mock.patch.object(apk.subprocess, "run", side_effect=stub), \
                  mock.patch.object(apk, "bounded_adbdump", side_effect=adbdump), \
@@ -197,7 +200,7 @@ class ExactCurrentAPKReadback(unittest.TestCase):
                 self.invoke(fault, "linux-amd64")
 
     def test_missing_or_changed_staged_package_closure_is_refused(self):
-        for name in ("executable", "init", "conffiles", "conffiles-static"):
+        for name in ("executable", "init", "conffiles", "conffiles-static", "package-list"):
             for kind in ("missing", "wrong", "wrong-mode", "wrong-size"):
                 with self.subTest(member=name, fault=kind):
                     self.invoke(kind + "-" + name, "linux-amd64")

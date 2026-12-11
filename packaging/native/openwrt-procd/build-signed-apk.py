@@ -244,7 +244,8 @@ def current_profile(root, approved):
             ("etc/config/happy", 0o644, 4096),
             (STAGE.UCI_HELPER, 0o644, STAGE.MAX_UCI_HELPER),
             ("lib/apk/packages/happy.conffiles", 0o644, 4096),
-            ("lib/apk/packages/happy.conffiles_static", 0o644, 4096)):
+            ("lib/apk/packages/happy.conffiles_static", 0o644, 4096),
+            ("lib/apk/packages/happy.list", 0o644, MAX_ADBDUMP)):
         path = root / name
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb", buffering=0) as stream:
