@@ -35,8 +35,10 @@ type FRPVisitorCommand struct {
 }
 
 type FRPVisitorView struct {
-	State               string   `json:"state"`
-	Revision            string   `json:"revision"`
+	State    string `json:"state"`
+	Revision string `json:"revision"`
+	// Mutation receipt only: GET never proves which request stopped a run.
+	StoppedFromRevision string   `json:"stoppedFromRevision,omitempty"`
 	RelayIP             string   `json:"relayIP,omitempty"`
 	RelayPort           int      `json:"relayPort,omitempty"`
 	VisitorPort         int      `json:"visitorPort,omitempty"`
@@ -154,7 +156,7 @@ func (s *Server) serveFRPVisitor(w http.ResponseWriter, r *http.Request) {
 				fileServerProblem(w, 400, code)
 			case "frp_visitor_conflict", "frp_visitor_unconfigured", "frp_visitor_active",
 				"frp_visitor_unavailable", "frp_visitor_port_in_use", "frp_visitor_storage_failed",
-				"frp_visitor_retired_key", "frp_visitor_retirement_limit":
+				"frp_visitor_retired_key", "frp_visitor_retirement_limit", "frp_visitor_stop_unconfirmed":
 				fileServerProblem(w, 409, code)
 			default:
 				fileServerProblem(w, 409, "frp_visitor_unavailable")

@@ -397,7 +397,7 @@ test("a clamped timer cannot extend the exact role confirmation beyond wall or m
       assert.equal(path, "/api/frp-peer/relay");
       calls.push(init!.method!);
       return Response.json(init!.method === "POST"
-        ? { state: "stopped", revision: rev2 } : { state: "running", revision: rev1 });
+        ? { state: "stopped", revision: rev2, stoppedFromRevision: rev1 } : { state: "running", revision: rev1 });
     }, "9".repeat(64), { now: () => time.monotonic }, undefined, timed.timers,
     () => time.wall);
     try {
@@ -837,6 +837,7 @@ test("a dedicated relay stop reviews the exact A endpoint before stopping only A
       return Response.json({
         state: "stopped",
         revision: rev2,
+        stoppedFromRevision: rev1,
         relayIP: ip,
         relayPort: port,
       });
@@ -889,6 +890,7 @@ test("a shared relay stop reviews both named services without revoking access", 
         return Response.json({
           state: "stopped",
           revision: rev2,
+          stoppedFromRevision: rev1,
           serviceName: "camera",
           secondServiceName: "files",
         });
@@ -1428,5 +1430,54 @@ test("local visitor listener evidence is not remote target readiness", async () 
     assert.equal(ui.get("readiness")?.props["data-readiness"], "unverified");
   } finally {
     ui.app.unmount();
+  }
+});
+
+test("a dedicated A stop with an inexact receipt stays unresolved without changing B", async () => {
+  for (const receipt of [
+    { state: "running", revision: rev2, stoppedFromRevision: rev1 },
+    { state: "stopping", revision: rev2, stoppedFromRevision: rev1 },
+    { state: "stopped", revision: rev1, stoppedFromRevision: rev1 },
+    { state: "stopped", revision: rev2 },
+    { state: "stopped", revision: rev2, stoppedFromRevision: "5".repeat(32) },
+  ]) {
+    const post: string[] = [];
+    let attempted = false;
+    const actor = "e".repeat(64);
+    const fetcher: typeof fetch = async (path, init) => {
+      const route = String(path);
+      const secondary = route.endsWith("-secondary");
+      if (init?.method === "POST") {
+        post.push(route);
+        attempted = true;
+      }
+      return Response.json({
+        state: "running",
+        revision: !secondary && attempted ? rev2 : rev1,
+        relayIP: "10.42.0.6",
+        relayPort: secondary ? 17452 : 17451,
+        ...(init?.method === "POST" ? receipt : {}),
+      });
+    };
+    const a = mount("relay", fetcher, actor);
+    const b = mount("relay-secondary", fetcher, actor);
+    try {
+      await flush();
+      await a.click("stop");
+      await a.click("confirm");
+      assert.equal(a.get("outcome")?.props["data-action"], "stop");
+      assert.equal(a.get("review-outcome")?.props.disabled, true);
+      assert.equal(b.get("state")?.props["data-state"], "running");
+      assert.ok(!b.get("outcome"));
+      await a.click("retry-state");
+      assert.equal(a.get("state")?.props["data-state"], "running");
+      assert.equal(a.get("review-outcome")?.props.disabled, false);
+      await a.click("review-outcome");
+      assert.ok(!a.get("outcome"));
+      assert.deepEqual(post, ["/api/frp-peer/relay"]);
+    } finally {
+      b.app.unmount();
+      a.app.unmount();
+    }
   }
 });

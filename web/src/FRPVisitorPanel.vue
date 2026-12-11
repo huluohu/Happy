@@ -617,6 +617,7 @@ type State = (typeof states)[number];
 type View = {
   state: State;
   revision: string;
+  stoppedFromRevision?: string;
   relayIP?: string;
   relayPort?: number;
   visitorPort?: number;
@@ -869,7 +870,7 @@ function reset() {
 }
 async function request(
   operation: AbortController,
-  command?: { action: FRPOperatorAction },
+  command?: { action: FRPOperatorAction; revision: string },
 ) {
   const ongoing = ++sequence;
   const started = readClocks();
@@ -923,6 +924,15 @@ async function request(
     !/^[a-f0-9]{32}$/.test(result.revision)
   )
     throw Error("frp_visitor_unavailable");
+  // Current state is not proof of an earlier Stop. Do not publish an
+  // inexact mutation reply; the existing unknown-outcome flow reads state.
+  if (
+    command?.action === "stop" &&
+    (result.state !== "stopped" ||
+      result.revision === command.revision ||
+      result.stoppedFromRevision !== command.revision)
+  )
+    throw Error("frp_stop_receipt_unconfirmed");
   if (view.value && !sameDecision(view.value, result)) invalidateDecision();
   if (reviewedView.value && !sameDecision(reviewedView.value, result))
     reviewedView.value = undefined;

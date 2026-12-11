@@ -262,7 +262,15 @@ func (m *pairedManagedFRPRelay) Change(c server.FRPVisitorCommand) (server.FRPVi
 		_, err = m.worker.Change(server.FRPVisitorCommand{Action: "clear", Confirm: true, Revision: m.worker.View().Revision})
 		return m.view(), err
 	}
-	_, err := m.worker.Change(c)
+	out, err := m.worker.Change(c)
+	if c.Action == "stop" && err == nil {
+		// Keep the receipt from the worker, not a replacement from View.
+		// Retirement cannot interleave under the pair lock.
+		if cur.State == "revoked" {
+			return server.FRPVisitorView{}, errors.New("frp_visitor_stop_unconfirmed")
+		}
+		return out, nil
+	}
 	return m.view(), err
 }
 

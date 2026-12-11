@@ -51,6 +51,7 @@ type visitorRun struct {
 	done      chan struct{}
 	readiness string
 	observed  time.Time
+	stopped   bool
 }
 
 type visitorStartWriter struct{ notify func() }
@@ -419,17 +420,24 @@ func (m *managedFRPVisitor) Change(cmd server.FRPVisitorCommand) (server.FRPVisi
 		}
 		m.start(*m.profile)
 	case "stop":
-		if m.active == nil {
+		if m.active == nil || m.state == "stopping" {
 			return m.snapshot(), errors.New("frp_visitor_conflict")
 		}
 		run := m.active
 		m.state = "stopping"
-		m.revision = visitorRevision()
+		stopRevision := visitorRevision()
+		m.revision = stopRevision
 		run.cancel()
 		m.mu.Unlock()
 		<-run.done
 		m.mu.Lock()
-		return m.snapshot(), nil
+		if !run.stopped || m.active != nil || m.state != "stopped" ||
+			m.revision != stopRevision || m.closeDone != nil || m.ctx.Err() != nil {
+			return server.FRPVisitorView{}, errors.New("frp_visitor_stop_unconfirmed")
+		}
+		out := m.snapshot()
+		out.StoppedFromRevision = cmd.Revision
+		return out, nil
 	default:
 		return m.snapshot(), errors.New("frp_visitor_invalid")
 	}
@@ -482,21 +490,34 @@ func (m *managedFRPVisitor) start(p server.FRPVisitorProfile) {
 				m.state = "running"
 			}
 		}}, observe)
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.active = nil
-		switch {
-		case ctx.Err() != nil:
-			m.state = "stopped"
-		case errors.Is(e, errFRPPeerMaterialRevoked):
-			m.state = "revoked"
-		default:
-			m.state = "failed"
-		}
+		m.publishExit(run, e)
 	}()
 }
 
+// Publish the terminal cause returned by the single child wait owner. A
+// cancellation that arrives while this function waits for m.mu is not a cause.
+func (m *managedFRPVisitor) publishExit(run *visitorRun, e error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active != run {
+		return
+	}
+	m.active = nil
+	switch {
+	case errors.Is(e, errFRPPeerManagedCanceled):
+		run.stopped = true
+		m.state = "stopped"
+	case errors.Is(e, errFRPPeerMaterialRevoked):
+		m.state = "revoked"
+	default:
+		m.state = "failed"
+	}
+}
+
 func (m *managedFRPVisitor) run(ctx context.Context, p server.FRPVisitorProfile, w io.Writer, observe func(context.Context, int)) error {
+	if ctx.Err() != nil {
+		return errFRPPeerManagedCanceled // Explicitly stopped before starting a child.
+	}
 	dir, e := os.MkdirTemp("", "happy-frp-visitor-input-")
 	if e != nil {
 		return e
@@ -517,12 +538,12 @@ func (m *managedFRPVisitor) run(ctx context.Context, p server.FRPVisitorProfile,
 		if !ok {
 			return errFRPPeerMaterial
 		}
-		return runFRPPeerConfigured(ctx, m.args(p, dir), w, m.binary, "", "", grants)
+		return runFRPPeerLifecycle(ctx, m.args(p, dir), w, m.binary, "", "", grants, nil, true)
 	}
 	if m.role == "relay" {
-		return runFRPPeerWithRelayGrant(ctx, m.args(p, dir), w, m.binary, p.VisitorSecret)
+		return runFRPPeerLifecycle(ctx, m.args(p, dir), w, m.binary, p.VisitorSecret, "", frpNamedGrants{}, nil, true)
 	}
-	return runFRPPeerObserved(ctx, m.args(p, dir), w, m.binary, "", p.ServiceName, frpNamedGrants{}, observe)
+	return runFRPPeerLifecycle(ctx, m.args(p, dir), w, m.binary, "", p.ServiceName, frpNamedGrants{}, observe, true)
 }
 
 func (m *managedFRPVisitor) Close() {

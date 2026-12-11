@@ -16,6 +16,7 @@ import (
 const frpPeerMaterialWatchInterval = 500 * time.Millisecond
 
 var errFRPPeerMaterialRevoked = errors.New("frp_peer_credentials_revoked")
+var errFRPPeerManagedCanceled = errors.New("frp_peer_managed_canceled")
 
 // Hold only keyed comparisons, not another in-memory copy of the material.
 // Identical bytes written atomically remain valid; new bytes cannot grant new
@@ -66,7 +67,7 @@ func (w *frpPeerMaterialWatch) current() bool {
 
 // Own the single Wait call on every exit, including revocation, so the
 // controller doesn't return until the child and its established sockets end.
-func waitFRPPeer(ctx context.Context, child *exec.Cmd, watch *frpPeerMaterialWatch, reporter *frpPeerReporter, observe func(context.Context, int)) error {
+func waitFRPPeer(ctx context.Context, child *exec.Cmd, watch *frpPeerMaterialWatch, reporter *frpPeerReporter, observe func(context.Context, int), managed bool) error {
 	result := make(chan error, 1)
 	go func() { result <- child.Wait() }()
 	ticker := time.NewTicker(frpPeerMaterialWatchInterval)
@@ -96,6 +97,9 @@ func waitFRPPeer(ctx context.Context, child *exec.Cmd, watch *frpPeerMaterialWat
 		}()
 		defer func() { stopStatus(); <-statusDone }()
 	}
+	if managed {
+		return waitManagedFRPPeerResult(ctx, result, ticker.C, watch.current, child.Process.Kill, frpPeerKilledBySignal)
+	}
 	for {
 		select {
 		case err := <-result:
@@ -117,6 +121,47 @@ func waitFRPPeer(ctx context.Context, child *exec.Cmd, watch *frpPeerMaterialWat
 				if ctx.Err() != nil {
 					return nil
 				}
+				return errFRPPeerMaterialRevoked
+			}
+		}
+	}
+}
+
+func waitManagedFRPPeerResult(ctx context.Context, result <-chan error, ticks <-chan time.Time, materialCurrent func() bool, kill func() error, killedBySignal func(error) bool) error {
+	classifyExit := func(err error) error {
+		if err != nil {
+			return errors.New("frp_peer_stopped_unexpectedly")
+		}
+		return errors.New("frp_peer_exited_unexpectedly")
+	}
+	for {
+		select {
+		case err := <-result:
+			return classifyExit(err)
+		case <-ctx.Done():
+			// A completed child was not stopped by this request, even when
+			// the runtime chooses the cancellation channel first.
+			select {
+			case err := <-result:
+				return classifyExit(err)
+			default:
+			}
+			// Known revoked material takes precedence over manager Stop.
+			if !materialCurrent() {
+				_ = kill()
+				<-result
+				return errFRPPeerMaterialRevoked
+			}
+			stoppedByUs := kill() == nil
+			err := <-result
+			if stoppedByUs && killedBySignal(err) {
+				return errFRPPeerManagedCanceled
+			}
+			return classifyExit(err)
+		case <-ticks:
+			if !materialCurrent() {
+				_ = kill()
+				<-result
 				return errFRPPeerMaterialRevoked
 			}
 		}

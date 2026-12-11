@@ -215,6 +215,10 @@ func runFRPPeerConfigured(ctx context.Context, args []string, out io.Writer, ins
 }
 
 func runFRPPeerObserved(ctx context.Context, args []string, out io.Writer, installed, pinnedSecret, service string, grants frpNamedGrants, observe func(context.Context, int)) error {
+	return runFRPPeerLifecycle(ctx, args, out, installed, pinnedSecret, service, grants, observe, false)
+}
+
+func runFRPPeerLifecycle(ctx context.Context, args []string, out io.Writer, installed, pinnedSecret, service string, grants frpNamedGrants, observe func(context.Context, int), managed bool) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("frp_peer_platform_unavailable")
 	}
@@ -236,6 +240,9 @@ func runFRPPeerObserved(ctx context.Context, args []string, out io.Writer, insta
 	}
 
 	if ctx.Err() != nil {
+		if managed {
+			return errFRPPeerManagedCanceled
+		}
 		return nil
 	}
 	reporter, err := openFRPPeerReporter(peer)
@@ -306,7 +313,14 @@ func runFRPPeerObserved(ctx context.Context, args []string, out io.Writer, insta
 	if err = os.WriteFile(filepath.Join(dir, "peer.toml"), []byte(config), 0600); err != nil {
 		return errors.New("frp_peer_private_runtime_unavailable")
 	}
-	cmd := exec.CommandContext(ctx, exe, "-c", "peer.toml")
+	var cmd *exec.Cmd
+	if managed {
+		// The single Wait owner must also own cancellation. An automatic
+		// CommandContext Kill can obscure which event ended this process.
+		cmd = exec.Command(exe, "-c", "peer.toml")
+	} else {
+		cmd = exec.CommandContext(ctx, exe, "-c", "peer.toml")
+	}
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 	if !watch.current() {
@@ -314,6 +328,9 @@ func runFRPPeerObserved(ctx context.Context, args []string, out io.Writer, insta
 	}
 	releaseThread := pinFRPPeerChild(cmd)
 	defer releaseThread()
+	if managed && ctx.Err() != nil {
+		return errFRPPeerManagedCanceled
+	}
 	if err = cmd.Start(); err != nil {
 		return errors.New("frp_peer_start_failed")
 	}
@@ -328,7 +345,7 @@ func runFRPPeerObserved(ctx context.Context, args []string, out io.Writer, insta
 		_ = cmd.Wait()
 		return err
 	}
-	err = waitFRPPeer(ctx, cmd, watch, reporter, observe)
+	err = waitFRPPeer(ctx, cmd, watch, reporter, observe, managed)
 	if errors.Is(err, errFRPPeerMaterialRevoked) {
 		endState = "revoked"
 	}
