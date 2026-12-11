@@ -123,6 +123,7 @@ info:
   installed-size: 41171334
   ${QA_DUPLICATE:-}
 paths: # 1 items
+${QA_APK_EXTRA_ROOT:-}
 EOF
     test -z "${QA_TRUNCATED:-}" ;;
   info) test -z "${QA_MISSING:-}" ;;
@@ -216,6 +217,21 @@ esac
         self.assertEqual(result.stdout, "")
         self.assertIn("installed Happy UCI changed during inspection", result.stderr)
         self.assertIn("add", self.log.read_text().splitlines())
+
+    def test_upgrade_never_accepts_an_apk_lifecycle_envelope(self):
+        for stanza in ("scripts:\n  pre-upgrade: |\n    exit 0",
+                       "triggers: # 1 items\n  - /etc/config",
+                       "replaces-priority: 10"):
+            for offline in (False, True):
+                with self.subTest(stanza=stanza, offline=offline):
+                    self.log.write_text("")
+                    result = self.invoke(resolve_offline=offline, QA_SPACE="100000",
+                                         QA_APK_EXTRA_ROOT=stanza)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("unsupported signed Happy APK metadata", result.stderr)
+                    for later in ("capacity", "add"):
+                        self.assertNotIn(later, self.log.read_text().splitlines())
 
     def test_explicit_offline_resolver_plan_only(self):
         baseline = self.invoke(QA_SPACE="100000")

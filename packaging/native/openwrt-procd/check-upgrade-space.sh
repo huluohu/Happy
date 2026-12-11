@@ -106,7 +106,10 @@ candidate_metadata="$(
 		/^#%SCHEMA: 676[Bb]6370$/ { schema++ }
 		/^info:$/ { section = 1; info++; next }
 		/^paths: #[[:space:]]+[0-9]+ items?$/ { section = 0; paths++; next }
-		/^INVALID_APK_DUMP$/ { invalid = 1 }
+		# The signed Happy APK profile has only info and paths at the root.
+		# Refuse lifecycle hooks, triggers or collision overrides: the
+		# offline solver deliberately does not exercise those effects.
+		/^[^[:space:]#]/ { invalid = 1 }
 		section && /^  name:/ { names++; pkg = $2; name_fields = NF }
 		section && /^  version:/ { versions++; version = $2; version_fields = NF }
 		section && /^  arch:/ { arches++; actual = $2; arch_fields = NF }
