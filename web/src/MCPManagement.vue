@@ -999,6 +999,12 @@ onUnmounted(() => {
               <dt>{{ copy.requestedLifetime }}</dt>
               <dd>{{ reviewer.review.ttlSeconds }}</dd></template
             >
+            <template v-if="reviewer.revokeGrant">
+              <dt>{{ copy.grantId }}</dt>
+              <dd class="technical-wrap">
+                <code>{{ reviewer.revokeGrant.id }}</code>
+              </dd>
+            </template>
             <dt>{{ copy.grantExpiry }}</dt>
             <dd>
               <time
