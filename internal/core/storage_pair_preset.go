@@ -139,6 +139,9 @@ func (g *Gateway) StoragePairPreset(ctx context.Context, p Principal, kind PairP
 				return bad()
 			}
 			if e = writeStoragePreset(root, file, wire); e != nil {
+				if kind == PairPresetBaidu && e == ErrStoragePresetDurabilityUnknown {
+					return e
+				}
 				return bad()
 			}
 			out = &next.View
@@ -243,33 +246,6 @@ func (g *Gateway) readStoragePresetRecord(ctx context.Context, p Principal, file
 	return saved, nil
 }
 
-func syncBaiduPresetRoot(root *os.Root) error {
-	d, e := root.Open(".")
-	if e != nil {
-		return e
-	}
-	defer d.Close()
-	return d.Sync()
-}
 func writeStoragePreset(root *os.Root, file string, wire []byte) error {
-	name := ".pair-preset-" + NewID()
-	f, e := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if e != nil {
-		return e
-	}
-	defer root.Remove(name)
-	defer f.Close()
-	if _, e = f.Write(wire); e != nil {
-		return e
-	}
-	if e = f.Sync(); e != nil {
-		return e
-	}
-	if e = f.Close(); e != nil {
-		return e
-	}
-	if e = root.Rename(name, file); e != nil {
-		return e
-	}
-	return syncBaiduPresetRoot(root)
+	return publishStoragePreset(root, file, ".pair-preset-"+NewID(), wire, storagePresetPublisher())
 }

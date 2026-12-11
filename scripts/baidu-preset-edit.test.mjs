@@ -145,6 +145,10 @@ async function scenario(kind){
       if(kind==="denied")return result({},409);
       record=kind==="raced"?{...updated,id:c}:updated;
       if(kind==="ack")return result({preset:updated});
+      if(kind==="durability-unknown"){
+        readbackBlocked=true;
+        return result({code:"baidu_preset_save_outcome_unknown"},503);
+      }
       if(kind==="changed-grant")grant=grantB;
       if(kind==="readback")readbackBlocked=true;
       return new Promise((_,reject)=>{lost=()=>reject(Error("owned fixture dropped transport reply"));});
@@ -406,6 +410,25 @@ async function scenario(kind){
     assert.notEqual(feedback.textContent,"baiduPresetSaved");
     await first.listeners.click(); // Detached stale handler cannot write.
     break;
+  case "durability-unknown":
+    assert.equal(button("editSave"),null,"503 must retire the submitted Save");
+    assert.equal(button("use"),null,"unreadable readback must not offer a start review");
+    assert.equal(button("start"),null);
+    assert.notEqual(feedback.textContent,"baiduPresetSaved");
+    await first.listeners.click();
+    assertNoOtherPosts();
+    readbackBlocked=false;
+    for(const refresh of intervals)await refresh();
+    await tick();
+    assert.equal(feedback.textContent,"baiduPresetEditUnconfirmed");
+    assert.match(button("paused").textContent,/new folder/);
+    assert.equal(button("editSave"),null,"authoritative readback does not recreate the previous Save");
+    assert.equal(button("start"),null);
+    await first.listeners.click();
+    for(const refresh of intervals)await refresh();
+    await tick();
+    assertNoOtherPosts();
+    break;
   case "readback":
     assert.equal(button("editSave"),null);
     assert.equal(button("use"),null);
@@ -424,6 +447,7 @@ async function scenario(kind){
 }
 for(const [kind,label] of Object.entries({
   lost:"reads the current paused pair after a lost save reply without attributing it",
+  "durability-unknown":"reads back a post-rename 503 without resubmitting or starting",
   ack:"reports a save only after receipt and current pair match",
   "hidden-during-edit-review":"does not save after a hide-show during confirmation",
   raced:"does not attribute a concurrently changed preset with the same folder",

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 
 	"happy.local/happy/internal/cloudstorage"
@@ -140,10 +141,22 @@ func (s *Server) regionalStoragePreset(w http.ResponseWriter, r *http.Request, p
 		problem(w, 409, failure)
 		return
 	}
-	preset, err := s.gateway.StoragePairPreset(r.Context(), p, kind, change)
+	finishRegionalStoragePreset(w, kind, change.Action, failure, func() (*core.BaiduPairPreset, error) {
+		return s.gateway.StoragePairPreset(r.Context(), p, kind, change)
+	})
+}
+
+// finishRegionalStoragePreset projects a single authorized operation. It
+// neither replays an uncertain save nor reads back a visible unconfirmed value.
+func finishRegionalStoragePreset(w http.ResponseWriter, kind core.PairPresetKind, operation, failure string, execute func() (*core.BaiduPairPreset, error)) {
+	preset, err := execute()
 	if err != nil {
-		problem(w, 409, failure)
+		if kind == core.PairPresetBaidu && operation == "save" && errors.Is(err, core.ErrStoragePresetDurabilityUnknown) {
+			problem(w, http.StatusServiceUnavailable, "baidu_preset_save_outcome_unknown")
+			return
+		}
+		problem(w, http.StatusConflict, failure)
 		return
 	}
-	write(w, 200, map[string]any{"preset": preset})
+	write(w, http.StatusOK, map[string]any{"preset": preset})
 }
