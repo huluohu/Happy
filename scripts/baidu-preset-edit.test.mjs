@@ -64,8 +64,9 @@ const savedReviewFingerprint=grant=>createHash("sha256").update("happy:baidu:pai
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
   const firstSave=kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
-  const coldConsent=kind==="cold-app-consent", reviewID="c".repeat(43), consentPolls=[];
-  let awaiting=false, callbackReady=false;
+  const detachedFinish=kind==="cold-app-detached-finish";
+  const coldConsent=kind==="cold-app-consent"||detachedFinish, reviewID="c".repeat(43), consentPolls=[];
+  let awaiting=false, callbackReady=false, holdFinishStatus=false, releaseFinishStatus;
   const reopening=typeof kind==="object"?kind.reopen:null;
   const verification=typeof kind==="object"?kind.verify:null;
   const journalReceipt=typeof kind==="object"&&!reopening&&!verification?kind:null;
@@ -118,9 +119,16 @@ async function scenario(kind){
       coldConsent&&["begin","directory/finish"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
     case "setup/status":return result({mode:"managed-sync",settingsEditable:false});
-    case "status":return result({available:true,connected:!readOnly&&!!grant,directory:true,folder:"/approved",baiduScheduleUpload:!readOnly,baiduDirectoryGrant:grant,
-      ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
-        ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
+    case "status":{
+      const response=result({available:true,connected:!readOnly&&!!grant,directory:true,folder:"/approved",baiduScheduleUpload:!readOnly,baiduDirectoryGrant:grant,
+        ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
+          ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
+      if(holdFinishStatus){
+        holdFinishStatus=false;
+        return new Promise(resolve=>{releaseFinishStatus=()=>resolve(response);});
+      }
+      return response;
+    }
     case "begin":
       assert.ok(coldConsent&&!grant&&!awaiting);
       assert.deepEqual(JSON.parse(init.body),{});
@@ -252,6 +260,19 @@ async function scenario(kind){
     assert.equal(finish.parent.children.some(node=>node.tag==="a"),false,"consumed link is retired");
     assert.equal(button("start"),null);
     assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin"],"callback alone never exchanges or starts");
+    if(detachedFinish){
+      holdFinishStatus=true;
+      const attempt=finish.click();
+      assert.equal(typeof releaseFinishStatus,"function");
+      pane.remove();
+      assert.equal(finish.isConnected,false);
+      releaseFinishStatus();
+      await attempt;
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin"],"detached confirmation cannot exchange credentials after its status request");
+      assert.equal(grant,null);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     await finish.click();
     await tick();
     assert.equal(grant,grantB);
@@ -766,3 +787,5 @@ test("Baidu first Save 503 shows the visible paused pair without claiming durabl
 test("Baidu first Save with an unrelated 200 receipt does not borrow visible paused state as success",()=>scenario("first-save-unrelated-receipt"));
 
 test("Baidu cold exact receipt: an unchanged refresh keeps one in-flight original comparison",()=>scenario({verify:"equal",refreshWhileVerifying:true}));
+
+test("Baidu cold consent refuses a detached Finish while checking status",()=>scenario("cold-app-detached-finish"));

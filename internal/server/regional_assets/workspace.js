@@ -1097,21 +1097,23 @@
             const finish=add(actions,"button",t("baiduDirectoryFinish"));
             finish.type="button";
             finish.dataset.baiduDirectoryFinish="";
+            const ownsConsentControl=()=>paintID===paintRequest&&finish.isConnected;
             finish.addEventListener("click",async()=>{
-              if(finishing||finish.disabled)return;
+              if(!ownsConsentControl()||finishing||finish.disabled)return;
               finishing=true;
               finish.disabled=true;
               cancel.disabled=true;
               try {
                 const current=await(await req(provider,"status")).json();
+                if(!ownsConsentControl())return;
                 if(!current.ready||current.baiduDirectoryReview!==review){
                   if(!current.awaiting&&!current.connected)baiduConsentNotice="baiduDirectoryEnded";
                   else if(!current.connected)report(t("baiduDirectoryWaiting"));
                   return;
                 }
                 await req(provider,"directory/finish",{review});
-              } catch {report(t("fail"));}
-              finally {await paint();}
+              } catch {if(ownsConsentControl())report(t("fail"));}
+              finally {if(ownsConsentControl())await paint();}
             });
             const showConsent=(ready,available=true)=>{
               const message=t(!available?"baiduSetupUnavailable":ready?"baiduDirectoryReady":"baiduDirectoryWaiting");
