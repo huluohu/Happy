@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -79,9 +81,10 @@ type storageScheduleStatus struct {
 	Next          *time.Time                            `json:"next,omitempty"`
 	WindowEnds    *time.Time                            `json:"windowEnds,omitempty"`
 
-	CheckUploadName string `json:"checkUploadName,omitempty"`
-	PresetLocked    bool   `json:"presetLocked,omitempty"`
-	baiduPairProof  cloudstorage.BaiduFileDigest
+	CheckUploadName            string `json:"checkUploadName,omitempty"`
+	CheckUploadReceiptRevision string `json:"checkUploadReceiptRevision,omitempty"`
+	PresetLocked               bool   `json:"presetLocked,omitempty"`
+	baiduPairProof             cloudstorage.BaiduFileDigest
 }
 
 type scheduledAlipanBinder interface {
@@ -124,8 +127,9 @@ type storageScheduleJob struct {
 	status      storageScheduleStatus // all access under storageScheduleMu
 
 	// Kept after source is cleared; it does not authorize provider access.
-	baiduGrantFingerprint [32]byte
-	baiduPairPresetID     string // immutable original preset; empty for an unsaved pair
+	baiduGrantFingerprint    [32]byte
+	baiduPairPresetID        string // immutable original preset; empty for an unsaved pair
+	baiduPairReceiptRevision string // opaque identity of this job, not an authorization
 }
 
 func (s *Server) storageScheduleAuthority(p core.Principal) bool {
@@ -161,6 +165,14 @@ func baiduTerminalPairCheckName(state storageScheduleStatus) string {
 	return name
 }
 
+func readBaiduPairReceiptRevision(random io.Reader) (string, error) {
+	var opaque [24]byte
+	if _, err := io.ReadFull(random, opaque[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(opaque[:]), nil
+}
+
 func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p core.Principal, provider string) {
 	if !s.requireTLS || r.TLS == nil || (provider == oneDrivePairSchedule && (s.oneDrive == nil || s.oneDriveUpload == nil)) || (provider == "onedrive" && s.oneDrive == nil) || ((provider == cloudstorage.QuarkOwnedProvider || provider == quarkUploadSchedule || provider == quarkPairSchedule) && s.regionalStorage[cloudstorage.QuarkOwnedProvider] == nil) || (provider == reference115PairSchedule && s.regionalStorage[cloudstorage.Reference115Provider] == nil) || (provider == alipanPairSchedule && s.regionalStorage["alipan-reference"] == nil) || ((provider == "baidu" || provider == baiduUploadSchedule || provider == baiduPairSchedule) && s.regionalStorage["baidu"] == nil) {
 		problem(w, 404, "cloud_storage_unavailable")
@@ -193,6 +205,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			original = j.baiduGrantFingerprint
 			if provider == baiduPairSchedule {
 				state.CheckUploadName = ""
+				state.CheckUploadReceiptRevision = ""
 				select {
 				case <-j.done:
 					state.CheckUploadName = baiduTerminalPairCheckName(state)
@@ -215,8 +228,12 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				state.CheckUploadName = ""
 			}
 		}
-		if state.CheckUploadName != "" && receiptJob != nil && !s.baiduPairReceiptStillCurrent(r.Context(), p, receiptJob) {
-			state.CheckUploadName = ""
+		if state.CheckUploadName != "" && receiptJob != nil {
+			if receiptJob.baiduPairReceiptRevision == "" || !s.baiduPairReceiptStillCurrent(r.Context(), p, receiptJob) {
+				state.CheckUploadName = ""
+			} else {
+				state.CheckUploadReceiptRevision = receiptJob.baiduPairReceiptRevision
+			}
 		}
 		write(w, 200, state)
 	case "stop":
@@ -268,6 +285,16 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		if in.ReviewedGrant != "" && (provider != baiduPairSchedule || in.Preset == "") {
 			problem(w, 400, "invalid_input")
 			return
+		}
+		var receiptRevision string
+		if provider == baiduPairSchedule {
+			// An unavailable selector must not start a job. Read it before
+			// acquiring schedule locks, contacting the provider or making a timer.
+			var err error
+			if receiptRevision, err = readBaiduPairReceiptRevision(rand.Reader); err != nil {
+				problem(w, http.StatusServiceUnavailable, "baidu_recovery_receipt_unavailable")
+				return
+			}
 		}
 		if provider == baiduPairSchedule || provider == reference115PairSchedule || provider == alipanPairSchedule {
 			// Serialize admission against replacement/forget so a stale saved
@@ -436,6 +463,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		j.baiduGrantFingerprint = grantFingerprint
 		if provider == baiduPairSchedule {
 			j.baiduPairPresetID = in.Preset
+			j.baiduPairReceiptRevision = receiptRevision
 		}
 		if provider == alipanPairSchedule || provider == baiduPairSchedule {
 			// Operator-facing upper bound for this explicit, non-renewing

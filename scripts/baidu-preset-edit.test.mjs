@@ -118,7 +118,7 @@ async function scenario(kind){
     case "pair-schedule/status":return result(pairReceipt??{active:false,state:readOnly?"auth-failed":"idle"});
     case "verify-pair-receipt":{
       assert.ok(verification);
-      assert.deepEqual(JSON.parse(init.body),{grant:grantA,name:"original.txt",size:originalBody.length,sha256:createHash("sha256").update(originalBody).digest("hex")});
+      assert.deepEqual(JSON.parse(init.body),{grant:grantA,name:"original.txt",size:originalBody.length,sha256:createHash("sha256").update(originalBody).digest("hex"),receiptRevision:pairReceipt.checkUploadReceiptRevision});
       return result({result:verification});
     }
     case "pair-schedule/start":{
@@ -197,6 +197,22 @@ async function scenario(kind){
     assert.match(button("paused").textContent,/root/);
     assert.equal(q("baidu-verify-file-result")?.dataset.baiduVerifyFileResult,verification);
     assert.deepEqual(unexpected,[]);
+    if(kind.changeSource||kind.changeRevision){
+      const oldVerifier=q("baidu-scheduled-verifier");
+      const oldCheck=q("baidu-verify-file-run");
+      assert.ok(oldVerifier&&oldVerifier.isConnected&&oldCheck);
+      pairReceipt=kind.changeRevision?{...exactCold,checkUploadReceiptRevision:"2".repeat(48)}:{...exactCold,source:child.name};
+      for(const refresh of intervals)await refresh();
+      await tick();
+      assert.equal(oldVerifier.isConnected,false,"the old result belongs only to the previous local source");
+      assert.equal(q("baidu-verify-file-result"),null);
+      assert.ok(q("baidu-scheduled-check"),"the new local source needs a separate explicit check");
+      assert.equal(button("start"),null);
+      await oldCheck.listeners.click();
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt"]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(verification==="not-visible"){
       assert.ok(/仍未知/.test(label)&&/本次核对不会重传，也不会恢复同步/.test(label)&&!/上传失败|可重试/.test(label),
         "BAIDU_COLD_VERIFY_ABSENT_GUIDANCE_MISSING");
@@ -463,7 +479,7 @@ const completedPair={state:"complete",active:false,source:"root",destination:"/a
 const stoppedLocal={...completedPair,state:"pair-local-record-unverified",imported:0,totalImported:0,pairRows:[
   {name:"original.txt",direction:"upload",state:"not-started"},{name:"pending.txt",direction:"import",state:"not-started"}
 ]};
-const exactCold={...stoppedLocal,state:"check-remote",checkUploadName:"original.txt",pairRows:[
+const exactCold={...stoppedLocal,state:"check-remote",checkUploadName:"original.txt",checkUploadReceiptRevision:"1".repeat(48),pairRows:[
   {name:"original.txt",direction:"upload",state:"unknown"},{name:"pending.txt",direction:"import",state:"not-started"}
 ]};
 test("Baidu local journal receipt: unavailable original gives local-only paused guidance",()=>scenario({initial:stoppedLocal}));
@@ -492,3 +508,7 @@ test("Baidu saved review retires the exact confirmation after a lost Start reply
 test("Baidu saved review distinguishes refusal from a lost Start reply",()=>scenario({verify:"equal",rejectedStart:true}));
 
 test("Baidu first saved pair uses the exact reviewed grant without starting",()=>scenario("first-save"));
+
+test("a new local source with the same unresolved filename retires the previous result",()=>scenario({verify:"not-visible",changeSource:true}));
+
+test("a replacement terminal receipt with identical local label and filename retires the old verifier",()=>scenario({verify:"not-visible",changeRevision:true}));

@@ -15,6 +15,32 @@ type regionalBaiduFilesVerifier interface {
 	VerifyBaiduFiles(context.Context, string, string, []cloudstorage.BaiduFileDigest, func() bool, func(string, string) bool) ([]string, error)
 }
 
+type baiduVerifyFileInput struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	Size   int    `json:"size"`
+	Grant  string `json:"grant"`
+}
+
+func decodeBaiduVerifyFile(w http.ResponseWriter, r *http.Request, pairReceipt bool) (baiduVerifyFileInput, string, bool) {
+	var basic baiduVerifyFileInput
+	if !pairReceipt {
+		ok := decodeFrontendTLS(w, r, &basic)
+		return basic, "", ok
+	}
+	var wire struct {
+		Name            string `json:"name"`
+		SHA256          string `json:"sha256"`
+		Size            int    `json:"size"`
+		Grant           string `json:"grant"`
+		ReceiptRevision string `json:"receiptRevision"`
+	}
+	if !decodeFrontendTLS(w, r, &wire) {
+		return basic, "", false
+	}
+	return baiduVerifyFileInput{wire.Name, wire.SHA256, wire.Size, wire.Grant}, wire.ReceiptRevision, true
+}
+
 func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider, batch, pairReceipt bool) {
 	verify, ok := c.(regionalBaiduFilesVerifier)
 	state := c.Status(p.Session)
@@ -36,23 +62,22 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 		}
 		files = in.Files
 	} else {
-		var in struct {
-			Name   string `json:"name"`
-			SHA256 string `json:"sha256"`
-			Size   int    `json:"size"`
-			Grant  string `json:"grant"`
-		}
-		if !decodeFrontendTLS(w, r, &in) {
+		in, revision, ok := decodeBaiduVerifyFile(w, r, pairReceipt)
+		if !ok {
 			return
 		}
 		files = []cloudstorage.BaiduFileDigest{{Name: in.Name, SHA256: in.SHA256, Size: in.Size}}
 		grant = in.Grant
 		if pairReceipt {
+			if len(revision) != 48 {
+				problem(w, http.StatusPreconditionFailed, "baidu_recovery_receipt_unverified")
+				return
+			}
 			if len(grant) != 43 || state.BaiduGrantID != grant {
 				problem(w, http.StatusPreconditionFailed, "baidu_recovery_grant_unverified")
 				return
 			}
-			job, proof := s.currentBaiduPairReceipt(p.Session, state.Folder, sha256.Sum256([]byte(grant)))
+			job, proof := s.currentBaiduPairReceipt(p.Session, state.Folder, sha256.Sum256([]byte(grant)), revision)
 			if job == nil || !s.baiduPairReceiptStillCurrent(r.Context(), p, job) {
 				problem(w, http.StatusPreconditionFailed, "baidu_recovery_grant_unverified")
 				return
@@ -143,12 +168,13 @@ func (s *Server) baiduPairReceiptStillCurrent(ctx context.Context, p core.Princi
 	return err == nil && binding.MatchesPresetID(j.baiduPairPresetID) && ctx.Err() == nil && current()
 }
 
-func (s *Server) currentBaiduPairReceipt(session, folder string, grant [32]byte) (*storageScheduleJob, cloudstorage.BaiduFileDigest) {
+func (s *Server) currentBaiduPairReceipt(session, folder string, grant [32]byte, revision string) (*storageScheduleJob, cloudstorage.BaiduFileDigest) {
 	s.storageScheduleMu.Lock()
 	defer s.storageScheduleMu.Unlock()
 	j := s.storageSchedule
 	if j == nil || j.provider != baiduPairSchedule || j.owner.Session != session ||
-		folder == "" || j.status.Target != folder || grant == ([32]byte{}) || j.baiduGrantFingerprint != grant {
+		folder == "" || j.status.Target != folder || grant == ([32]byte{}) || j.baiduGrantFingerprint != grant ||
+		len(revision) != 48 || j.baiduPairReceiptRevision != revision {
 		return nil, cloudstorage.BaiduFileDigest{}
 	}
 	select {

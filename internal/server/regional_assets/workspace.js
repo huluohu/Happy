@@ -139,7 +139,7 @@
         notice.dataset.baiduSavedStartNotice="";
         notice.setAttribute("role","status");
       };
-      let scheduleStatusBusy=false, scheduleMutation=false, scheduledCheckName=null;
+      let scheduleStatusBusy=false, scheduleMutation=false, scheduledCheck=null;
       const supportsPreset=(provider==="baidu"||ref115||ali)&&pair;
       const requireSavedResume=(ref115||ali)&&pair;
       let preset=null,presetLoaded=false,scheduleActive=false,presetGeneration=0;
@@ -154,7 +154,7 @@
       const sameBaiduPreset=(a,b)=>validBaiduPreset(a)&&validBaiduPreset(b)&&
         a.id===b.id&&a.remote===b.remote&&sameBaiduFolder(a.local,b.local);
       const clearBaiduScheduleCheck=()=>{
-        scheduledCheckName=null;
+        scheduledCheck=null;
         schedulePanel.querySelector("[data-baidu-scheduled-recovery]")?.replaceChildren();
       };
       const clearBaiduEdit=()=>{
@@ -315,9 +315,17 @@
             const unresolved=comparable&&typeof result.checkUploadName==="string"?result.checkUploadName:"";
             const opener=openBaiduScheduleCheck;
             const eligibleGrant=!baiduOutbound||scheduleGrant!==refusedBaiduOutboundGrant;
-            const name=!result.active&&scheduleConnected&&result.destination===scheduleFolder&&opener&&unresolved&&eligibleGrant?unresolved:null;
-            if(entry&&name!==scheduledCheckName){
-              scheduledCheckName=name;
+            const receiptRevision=baiduPair&&typeof result.checkUploadReceiptRevision==="string"&&
+              /^[a-f0-9]{48}$/.test(result.checkUploadReceiptRevision)?result.checkUploadReceiptRevision:"";
+            const name=!result.active&&scheduleConnected&&result.destination===scheduleFolder&&opener&&unresolved&&eligibleGrant&&
+              (!baiduPair||receiptRevision)?unresolved:null;
+            const source=typeof result.source==="string"?result.source:"";
+            const target=typeof result.destination==="string"?result.destination:"";
+            const state=result.state;
+            if(entry&&(name?scheduledCheck?.name!==name||scheduledCheck.source!==source||
+                scheduledCheck.target!==target||scheduledCheck.state!==state||scheduledCheck.receiptRevision!==receiptRevision:scheduledCheck!==null)){
+              const binding=name?{name,source,target,state,receiptRevision}:null;
+              scheduledCheck=binding;
               entry.replaceChildren();
               if(name){
                 const check=button(entry,t("baiduVerifyFileOpen")+" · "+name,()=>{
@@ -325,9 +333,9 @@
                   check.remove();
                   const review=add(entry,"section");
                   review.dataset.baiduScheduledVerifier="";
-                  opener(review,()=>current()&&review.isConnected,name,mode);
+                  opener(review,()=>current()&&review.isConnected,name,mode,receiptRevision);
                 });
-                const current=()=>generation===pageGeneration&&scheduledCheckName===name&&!scheduleMutation&&!baiduEditFenced()&&openBaiduScheduleCheck===opener&&entry.isConnected;
+                const current=()=>generation===pageGeneration&&scheduledCheck===binding&&!scheduleMutation&&!baiduEditFenced()&&openBaiduScheduleCheck===opener&&entry.isConnected;
                 check.dataset.baiduScheduledCheck="";
               }
             }
@@ -372,7 +380,7 @@
         scheduleFolder=state.folder;
         scheduleGrant=typeof state.baiduDirectoryGrant==="string"?state.baiduDirectoryGrant:null;
         scheduleSelection="";
-        scheduledCheckName=null;
+        scheduledCheck=null;
         scheduleEnabled=(open115&&!pair&&!outbound&&state.available)||(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||(pair&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
         schedulePick++;
         if(!scheduleEnabled) {
@@ -464,6 +472,7 @@
               const pending={page:editPage,grant:editGrant,pick,previous:edit,requested:f.current,ack:null,denied:false};
               baiduEditReceipt=pending;
               scheduleMutation=true;
+              clearBaiduScheduleCheck();
               clearBaiduEdit();
               schedulePanel.querySelector("[data-baidu-preset]")?.replaceChildren();
               const choose=schedulePanel.querySelector("[data-schedule-choose]");
@@ -568,6 +577,7 @@
               ownsMutation=true;
               scheduleMutation=true;
             }
+            if(baiduPair)clearBaiduScheduleCheck();
             submitted=true;
             await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:scheduleSelection||scheduleFolder,localSource:local,...(prior?{presetId:prior.id}:{}),...(reviewedGrant?{reviewedGrant}:{})}:
               {confirm:true,sourceFolder:scheduleFolder,destination:local});
@@ -1293,7 +1303,7 @@
             if(!current()||selected!==selection)return;
             if(expected&&!expected.scheduled&&digests[0].sha256!==expected.sha256){mismatch();return;}
             const isBatch=digests.length>1;
-            const payload=isBatch?{files:digests}:expected?{...digests[0],grant:expected.grant}:digests[0];
+            const payload=isBatch?{files:digests}:expected?{...digests[0],grant:expected.grant,...(expected.pairReceipt?{receiptRevision:expected.receiptRevision}:{})}:digests[0];
             let response;
             try {
               response=await(await req(provider,isBatch?"verify-files":expected?.pairReceipt?"verify-pair-receipt":"verify-file",payload)).json();
@@ -1329,7 +1339,7 @@
         if (provider === "baidu" && s.directory) {
           if(typeof s.baiduDirectoryGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)){
             baiduManualFillScope=Object.freeze({folder:s.folder,grant:s.baiduDirectoryGrant});
-            openBaiduScheduleCheck=(review,current,name,mode)=>{
+            openBaiduScheduleCheck=(review,current,name,mode,receiptRevision)=>{
               add(review,"p",t("baiduScheduledCheckScope"));
               mountBaiduVerifier(review,current,()=>{
                 const wasFocused=review.contains(document.activeElement);
@@ -1358,7 +1368,7 @@
                   target.focus();
                 });
                 if(wasFocused)go.focus({preventScroll:true});
-              },{name,grant:s.baiduDirectoryGrant,scheduled:true,pairReceipt:mode==="pair"});
+              },{name,grant:s.baiduDirectoryGrant,scheduled:true,pairReceipt:mode==="pair",receiptRevision});
             };
           }
           button(actions,t("baiduVerifyFileOpen"),()=>{

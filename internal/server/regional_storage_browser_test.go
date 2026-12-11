@@ -5884,9 +5884,32 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					return js(`!!document.querySelector(`+strconv.Quote(action)+`)`) == true
 				})
 				beforeCheck := calls.Load()
+				beforeRevisionWrites := baiduFillWrites.Load()
+				wrongRevision := js(`(async()=>{
+					const {session}=await(await fetch("/api/account/me")).json();
+					const headers={"X-Happy-Session":session.stamp,"Content-Type":"application/json"};
+					const base="/api/cloud-storage/baidu/";
+					const status=await fetch(base+"pair-schedule/status",{headers});
+					const check=await status.json(), authority=await(await fetch(base+"status",{headers})).json();
+					const rev=check.checkUploadReceiptRevision, grant=authority.baiduDirectoryGrant;
+					if(!status.ok||check.active||check.state!=="check-remote"||
+					   check.checkUploadName!==`+strconv.Quote(fillUnknownName)+`||
+					   typeof rev!=="string"||!/^[a-f0-9]{48}$/.test(rev)||
+					   typeof grant!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(grant))return false;
+					window.ownedBaiduExpectedReceipt=rev;
+					const revision=(rev[0]==="0"?"1":"0")+rev.slice(1);
+					const r=await fetch(base+"verify-pair-receipt",{method:"POST",headers,body:JSON.stringify({
+						name:`+strconv.Quote(fillUnknownName)+`,sha256:`+strconv.Quote(fmt.Sprintf("%x", sha256.Sum256([]byte(fillNewPayload))))+`,
+						size:`+strconv.Itoa(len(fillNewPayload))+`,grant,receiptRevision:revision
+					})});
+					return r.status===412;
+				})()`)
+				if wrongRevision != true || calls.Load() != beforeCheck || baiduFillWrites.Load() != beforeRevisionWrites {
+					t.Fatal("an unrelated receipt revision was not refused before any owned provider request")
+				}
 				js(`(()=>{const fetchOriginal=window.fetch.bind(window);window.scheduledVerify=[];window.fetch=(url,init)=>{
 					if(url==="/api/cloud-storage/baidu/verify-pair-receipt"){const b=JSON.parse(init.body);window.scheduledVerify.push({
-						fields:Object.keys(b).sort().join(","),name:b.name,sha256:b.sha256,size:b.size,scoped:/^[A-Za-z0-9_-]{43}$/.test(b.grant)});
+						fields:Object.keys(b).sort().join(","),name:b.name,sha256:b.sha256,size:b.size,scoped:/^[A-Za-z0-9_-]{43}$/.test(b.grant),receiptRevisionExact:b.receiptRevision===window.ownedBaiduExpectedReceipt});
 					}
 					return fetchOriginal(url,init)
 				};})()`)
@@ -5916,7 +5939,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if calls.Load() < beforeCheck+2 || baiduFillWrites.Load() != 7 {
 					t.Fatal("explicit comparison did not read the two rosters or performed a write")
 				}
-				if js(`(()=>{const rows=window.scheduledVerify;return rows.length===2&&rows[0].sha256!==rows[1].sha256&&rows.every(r=>r.fields==="grant,name,sha256,size"&&r.scoped&&r.name===`+strconv.Quote(fillUnknownName)+`&&r.size===`+strconv.Itoa(len(fillNewPayload))+`&&/^[0-9a-f]{64}$/.test(r.sha256))})()`) != true {
+				if js(`(()=>{const rows=window.scheduledVerify;return rows.length===2&&rows[0].sha256!==rows[1].sha256&&rows.every(r=>r.fields==="grant,name,receiptRevision,sha256,size"&&r.scoped&&r.receiptRevisionExact&&r.name===`+strconv.Quote(fillUnknownName)+`&&r.size===`+strconv.Itoa(len(fillNewPayload))+`&&/^[0-9a-f]{64}$/.test(r.sha256))})()`) != true {
 					t.Fatal("comparison did not send exactly the two selected digests, lacked exact grant or included file contents")
 				}
 				finalJSON, _ := json.Marshal(snapshotPairFolder("uncertain folder is readable", baiduPairUncertainTarget))
@@ -5954,7 +5977,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				receipt := js(`(async()=>{const {session}=await(await fetch("/api/account/me")).json();const headers={"X-Happy-Session":session.stamp};
 					for(let i=0;i<2;i++){
 						const r=await fetch("/api/cloud-storage/baidu/pair-schedule/status",{headers});const st=await r.json();
-						if(!r.ok||st.active||st.presetLocked||st.state!=="check-remote"||st.checkUploadName||
+						if(!r.ok||st.active||st.presetLocked||st.state!=="check-remote"||st.checkUploadName||st.checkUploadReceiptRevision||
 							!st.pairRows?.some(row=>row.state==="unknown"&&row.direction==="upload"&&row.name===` + strconv.Quote(fillUnknownName) + `))return false;
 					}
 					return !document.querySelector(` + strconv.Quote(action) + `);
@@ -5996,7 +6019,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				changedAfter, _ := json.Marshal(snapshotPairFolder("changed-name local fixture is readable", changedID))
 				checked, _ := json.Marshal(stoppedPair)
 				if !strings.Contains(string(checked), `"state":"pair-stopped"`) ||
-					strings.Contains(string(checked), `"checkUploadName"`) ||
+					strings.Contains(string(checked), `"checkUploadName"`) || strings.Contains(string(checked), `"checkUploadReceiptRevision"`) ||
 					!strings.Contains(string(checked), `"direction":"upload","name":`+strconv.Quote(fillUnknownName)+`,"state":"not-started"`) ||
 					string(changedBefore) != string(changedAfter) || baiduFillWrites.Load() != 7 || calls.Load() <= providersBefore {
 					t.Fatal("different same-name bytes acquired an uncertain-write action or changed transferred data")
