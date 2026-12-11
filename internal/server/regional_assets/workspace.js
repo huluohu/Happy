@@ -503,15 +503,17 @@
             },async(reviewedGrant)=>{
               const page=pageGeneration, remote=scheduleFolder;
               const currentPicker=()=>pick.isConnected&&pick===schedulePanel.querySelector("[data-schedule-target]");
-              let acknowledged=false;
+              let acknowledged=false, refused=false;
               scheduleMutation=true;
               schedulePick++;
               pick.replaceChildren();
               try{
-                await req(provider,"pair-preset/save",{id:"",local,reviewedGrant});
-                acknowledged=true;
-              }catch{
-                // An unavailable response is not permission to repeat the save or start.
+                const receipt=(await(await req(provider,"pair-preset/save",{id:"",local,reviewedGrant})).json())?.preset;
+                acknowledged=validBaiduPreset(receipt)&&receipt.remote===remote&&sameBaiduFolder(receipt.local,f.current);
+              }catch(e){
+                // Visibility on readback alone is not proof of a durable save.
+                // Never retry or start when the original receipt is missing.
+                refused=e?.status===409;
               }finally{
                 scheduleMutation=false;
                 // Browsing may advance the page generation without replacing this picker.
@@ -521,8 +523,7 @@
                 }
               }
               if(page===pageGeneration&&editGrant===scheduleGrant&&currentPicker()){
-                const saved=acknowledged||(preset?.local.id===id&&preset.remote===remote);
-                report(t(saved?"baiduPresetSaved":"fail"));
+                report(t(acknowledged?"baiduPresetSaved":refused?"fail":"baiduPresetFirstSaveUnconfirmed"));
               }
             });
             await req(provider,"pair-preset/save",{id:preset?.id||"",local,...(ali?{remoteFolder:scheduleSelection}:{})});

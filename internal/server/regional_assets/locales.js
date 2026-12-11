@@ -394,6 +394,13 @@ translations["lzh-Hant"].push("方核所存之配，其事未啟。","未得可�
 translations.en.push("Checking the currently saved pair. This action has not started sync.","No verifiable save receipt was received. The current saved pair is shown here. This action has not started sync.");
 translations.fr.push("Vérification de la paire enregistrée. Cette action n’a lancé aucune synchronisation.","Aucun reçu vérifiable n’a été reçu. L’état actuel de la paire est affiché ici. Cette action n’a lancé aucune synchronisation.");
 translations.eo.push("Kontrolante la nun konservitan paron. Ĉi tiu ago ne startigis sinkronigon.","Neniu kontrolebla kvitanco estis ricevita. La nuna stato de la konservita paro estas montrata ĉi tie. Ĉi tiu ago ne startigis sinkronigon.");
+keys.push("baiduPresetFirstSaveUnconfirmed");
+translations["zh-Hans"].push("未收到可核对的保存回执，无法确认配对已保存。没有启动同步。");
+translations["zh-Hant"].push("未收到可核對的儲存回執，無法確認配對已儲存。沒有啟動同步。");
+translations["lzh-Hant"].push("未得可驗之存據，不可確言其配已存；同步未啟。");
+translations.en.push("The save receipt could not be verified. Whether the pair was saved is unconfirmed. Sync was not started.");
+translations.fr.push("Le reçu n’a pas pu être vérifié. L’enregistrement de la paire n’est pas confirmé. La synchronisation n’a pas démarré.");
+translations.eo.push("La kvitanco ne povis esti kontrolita. Ne estas konfirmite ĉu la paro estis konservita. Sinkronigo ne estis startigita.");
 keys.push("baiduPresetReadOnly");
 translations["zh-Hans"].push("当前为只读恢复。只显示上次保存的配对，不会启动同步或修改配对。");
 translations["zh-Hant"].push("目前為唯讀復原。只顯示上次儲存的配對，不會啟動同步或修改配對。");

@@ -63,7 +63,7 @@ const reviewFingerprint=grant=>createHash("sha256").update("happy:baidu:saved-pa
 const savedReviewFingerprint=grant=>createHash("sha256").update("happy:baidu:pair-preset-save:v1\x00").update(createHash("sha256").update(grant).digest()).digest("hex");
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
-  const firstSave=kind==="first-save";
+  const firstSave=kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
   const reopening=typeof kind==="object"?kind.reopen:null;
   const verification=typeof kind==="object"?kind.verify:null;
   const journalReceipt=typeof kind==="object"&&!reopening&&!verification?kind:null;
@@ -154,6 +154,8 @@ async function scenario(kind){
       if(firstSave){
         assert.deepEqual(JSON.parse(init.body),{id:"",local:{parent:"root",parentRevision:1,version:3,generation:1},reviewedGrant:savedReviewFingerprint(grantA)});
         record=original;
+        if(kind==="first-save-durability-unknown")return result({code:"baidu_preset_save_outcome_unknown"},503);
+        if(kind==="first-save-unrelated-receipt")return result({preset:updated});
         return result({preset:record});
       }
       assert.deepEqual(JSON.parse(init.body),{id:a,local:{parent:d,parentRevision:2,version:3,generation:1},reviewedGrant:savedReviewFingerprint(grantA)});
@@ -415,8 +417,10 @@ async function scenario(kind){
     await button("choose").click();
     await panel.querySelector("[data-baidu-preset-save]").click();
     await tick();
-    assert.equal(feedback.textContent,"baiduPresetSaved");
+    assert.equal(feedback.textContent,kind==="first-save"?"baiduPresetSaved":"baiduPresetFirstSaveUnconfirmed");
     assert.match(button("paused").textContent,/root/);
+    assert.equal(button("start"),null);
+    for(const refresh of intervals)await refresh();
     assert.deepEqual(traces.filter(([,m])=>m==="POST"),[["/api/cloud-storage/baidu/pair-preset/save","POST"]]);
     assert.deepEqual(unexpected,[]);
     return;
@@ -575,3 +579,6 @@ test("a new local source with the same unresolved filename retires the previous 
 test("a replacement terminal receipt with identical local label and filename retires the old verifier",()=>scenario({verify:"not-visible",changeRevision:true}));
 
 test("a 412 for a superseded receipt makes no verdict or retry and requires explicit fresh verification",()=>scenario({verify:"not-visible",changedAtAdmission:"2".repeat(48)}));
+
+test("Baidu first Save 503 shows the visible paused pair without claiming durable success",()=>scenario("first-save-durability-unknown"));
+test("Baidu first Save with an unrelated 200 receipt does not borrow visible paused state as success",()=>scenario("first-save-unrelated-receipt"));
