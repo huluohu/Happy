@@ -145,6 +145,13 @@ class Cohort(unittest.TestCase):
             base, top = layer("etc/fixture", b"owned base"), layer("usr/local/bin/happy", binary)
             blocked = layer("usr/local/bin/happy", binary, 0o644)
             owner_only = layer("usr/local/bin/happy", binary, 0o700)
+            startup_faults = {
+                "wrong entrypoint": {"Entrypoint": ["/bin/true"]},
+                "missing cmd": {"Cmd": None},
+                "wrong runtime user": {"User": "10002:10002"},
+                "wrong health probe": {"Healthcheck": {"Test": ["CMD", "/bin/true"]}},
+                "lowercase entrypoint": {"Entrypoint": None, "entrypoint": ["/usr/local/bin/happy"]},
+            }
             for case, diff_ids, lower, final in (
                 ("not executable", [h(base), h(blocked)], base, blocked),
                 ("owner only", [h(base), h(owner_only)], base, owner_only),
@@ -153,10 +160,22 @@ class Cohort(unittest.TestCase):
                 ("wrong base", [h(base), h(top)], layer("etc/fixture", b"other base"), top),
                 ("wrong top", [h(base), h(base)], base, top),
                 ("missing layer identity", [h(top)], base, top),
+                *((case, [h(base), h(top)], base, top) for case in startup_faults),
             ):
                 with self.subTest(arch=arch, case=case):
-                    cfg = dict(architecture=arch, os="linux",
-                               config={"Labels": {"org.opencontainers.image.revision": SOURCE}},
+                    runtime = {
+                        "Labels": {"org.opencontainers.image.revision": SOURCE},
+                        "Entrypoint": ["/usr/local/bin/happy"],
+                        "Cmd": ["-data", "/var/lib/happy", "-listen", "127.0.0.1:16666",
+                                "-container-bind", "0.0.0.0:16666", "-password-policy",
+                                "/var/lib/happy/password-policy.json"],
+                        "User": "10001:10001", "WorkingDir": "/var/lib/happy", "StopSignal": "SIGTERM",
+                        "Healthcheck": {"Test": ["CMD", "/usr/local/bin/happy", "-healthcheck"]},
+                    }
+                    runtime.update(startup_faults.get(case, {}))
+                    if case == "lowercase entrypoint":
+                        del runtime["Entrypoint"]
+                    cfg = dict(architecture=arch, os="linux", config=runtime,
                                rootfs={"type":"layers", "diff_ids":["sha256:" + v for v in diff_ids]})
                     manifest = [{"Config":"image.json", "Layers":["base.tar", "top.tar"]}]
                     with tarfile.open(self.archive, "w") as bundle:
@@ -171,6 +190,9 @@ class Cohort(unittest.TestCase):
                            "sha256":h(self.archive.read_bytes())}
                     if case in {"exact", "compressed"}:
                         self.assertEqual(verify(row, SOURCE, TREE, h(binary), None)["happySHA256"], h(binary))
+                    elif case in startup_faults:
+                        with self.assertRaisesRegex(ValueError, "Docker archive default (startup|health probe) differs"):
+                            verify(row, SOURCE, TREE, h(binary), None)
                     elif case in {"not executable", "owner only"}:
                         with self.assertRaisesRegex(ValueError, "Docker Happy payload is not executable by the container user"):
                             verify(row, SOURCE, TREE, h(binary), None)

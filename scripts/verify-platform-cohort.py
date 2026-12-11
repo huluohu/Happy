@@ -145,6 +145,21 @@ def qdk_held_shell(tar, arch, wanted):
     binary(tar, "happy", arch, wanted)
 
 
+def verify_docker_startup(config):
+    # Docker-save OCI uses a lowercase outer "config"; its runtime keys
+    # match Docker inspect Config's spelling, not lowercase aliases.
+    need(isinstance(config, dict) and config.get("Entrypoint") == ["/usr/local/bin/happy"]
+         and config.get("Cmd") == ["-data", "/var/lib/happy", "-listen", "127.0.0.1:16666",
+                                   "-container-bind", "0.0.0.0:16666", "-password-policy",
+                                   "/var/lib/happy/password-policy.json"]
+         and config.get("User") == "10001:10001" and config.get("WorkingDir") == "/var/lib/happy"
+         and config.get("StopSignal") == "SIGTERM",
+         "Docker archive default startup differs")
+    health = config.get("Healthcheck")
+    need(isinstance(health, dict) and health.get("Test") == ["CMD", "/usr/local/bin/happy", "-healthcheck"],
+         "Docker archive default health probe differs")
+
+
 def docker_layer_chain(archive, layers, config_name, cfg):
     rootfs = cfg.get("rootfs")
     diffs = rootfs.get("diff_ids") if isinstance(rootfs, dict) else None
@@ -239,6 +254,7 @@ def artifact(row, rev, tree, wanted, apk_root):
                 cfg = metadata(outer, config)
                 need((cfg["architecture"],cfg["os"],cfg["config"]["Labels"]["org.opencontainers.image.revision"])
                      == (arch,"linux",rev), "Docker archive source or architecture differs")
+                verify_docker_startup(cfg["config"])
                 top = docker_layer_chain(outer, layers, config, cfg)
                 with outer.extractfile(top) as f, tarfile.open(fileobj=f) as tar:
                     binary(tar,"usr/local/bin/happy",arch,wanted,docker_executable=True)
