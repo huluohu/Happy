@@ -3,6 +3,7 @@
 package cloudstorage
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
@@ -38,6 +39,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 		{"cold journal has prior same name but local bytes changed", original, "", true, false, false, "different-local", ""},
 		{"cold absent original must fence a newly earlier local upload", "", "", true, false, false, "", "fenced"},
 		{"earlier local upload without prior uncertainty can proceed", original, "", false, false, false, "", "normal"},
+		{"cold local copy requires fresh matching account and moves each direction once", original, "", false, false, false, "", "copied"},
 		{"protected remote-absent old name is not a pending upload", "", "", true, false, false, "", "protected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,7 +66,9 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 			}
 
 			writes, saved, incomingBodies, namesakeBodies := 0, 0, 0, 0
-			var earlierCalls int
+			var earlierCalls, listCalls int
+			accountUK := 761
+			var copiedFiles string
 			var earlierStaged, earlierCreated bool
 			visible := ""
 			var dropAfterBody, droppedFromRoster bool
@@ -134,11 +138,12 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 					if q.Get("method") != "uinfo" {
 						t.Fatal("unexpected account query")
 					}
-					return deviceBatchResponse(`{"errno":0,"uk":761}`)
+					return deviceBatchResponse(fmt.Sprintf(`{"errno":0,"uk":%d}`, accountUK))
 				case "/rest/2.0/xpan/file":
 					if q.Get("method") != "list" || q.Get("dir") != folder {
 						t.Fatal("fixture read escaped the approved folder")
 					}
+					listCalls++
 					rows := fmt.Sprintf(`{"fs_id":76,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, folder+"/"+incomingName, incomingName, len(incoming))
 					if visible != "" && !droppedFromRoster {
 						rows += fmt.Sprintf(`,{"fs_id":77,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, folder+"/"+lostName, lostName, len(visible))
@@ -241,6 +246,13 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 					Read: func(_ context.Context, check BaiduPairLocal) ([]byte, error) {
 						if check.Name == earlierName {
 							if body, ok := local[earlierName]; ok && check.Bytes == len(body) && check.SHA256 == fmt.Sprintf("%x", sha256.Sum256([]byte(body))) {
+								if copiedFiles != "" {
+									exact, err := os.ReadFile(filepath.Join(copiedFiles, check.Name))
+									if err != nil || !bytes.Equal(exact, []byte(body)) {
+										return nil, ErrBaiduPairLocalRecordUnverified
+									}
+									return exact, nil
+								}
 								return []byte(body), nil
 							}
 							t.Fatal("verification did not bind exact earlier local bytes")
@@ -253,6 +265,19 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 					Save: func(_ context.Context, data Download) (string, error) {
 						if data.Entry.Name != incomingName || string(data.Data) != incoming || local[incomingName] != "" {
 							t.Fatal("unexpected or repeated local import")
+						}
+						if copiedFiles != "" {
+							path := filepath.Join(copiedFiles, incomingName)
+							f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+							if err != nil {
+								return "not-started", err
+							}
+							_, err = f.Write(data.Data)
+							err = errors.Join(err, f.Sync(), f.Close())
+							exact, readErr := os.ReadFile(path)
+							if err != nil || readErr != nil || !bytes.Equal(exact, data.Data) {
+								return "unknown", ErrIncomplete
+							}
 						}
 						saved++
 						local[incomingName] = string(data.Data)
@@ -271,6 +296,42 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				closeBefore()
 				if err := prior.(*baiduFileFence).root.Close(); err != nil {
 					t.Fatal(err)
+				}
+			}
+
+			var savedAccount, originalFiles string
+			if tc.earlier == "copied" {
+				prior := reopenFence()
+				originalSession, cancelOriginal := connect(prior, strings.Repeat("a", 43))
+				initial := bind(originalSession)
+				savedAccount, err = initial.PresetAccount(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cancelOriginal()
+				if initial.Active() || prior.(*baiduFileFence).root.Close() != nil {
+					t.Fatal("original grant or journal was not shut down")
+				}
+				originalFiles, copiedFiles = filepath.Join(root, "original-data"), filepath.Join(root, "cold-data")
+				for _, role := range []string{originalFiles, copiedFiles} {
+					if err := os.Mkdir(role, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for name, body := range map[string]string{lostName: original, earlierName: earlier} {
+					src, dst := filepath.Join(originalFiles, name), filepath.Join(copiedFiles, name)
+					if err := os.WriteFile(src, []byte(body), 0600); err != nil {
+						t.Fatal(err)
+					}
+					readBack, err := os.ReadFile(src)
+					if err != nil || os.WriteFile(dst, readBack, 0600) != nil {
+						t.Fatal("copy of exact original fixture failed", err)
+					}
+					a, e1 := os.Stat(src)
+					b, e2 := os.Stat(dst)
+					if e1 != nil || e2 != nil || os.SameFile(a, b) {
+						t.Fatal("cold file is not an independent inode")
+					}
 				}
 			}
 
@@ -301,8 +362,43 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				t.Fatalf("cold exact original reservation did not match fixture state, wanted=%v", want)
 			}
 			grant := strings.Repeat("b", 43)
+			if tc.earlier == "copied" {
+				accountUK = 762
+			}
 			c, _ := connect(fence, grant)
-			source := bind(c)
+			var source *BaiduScheduledSource
+			if tc.earlier != "copied" {
+				source = bind(c)
+			} else {
+				source, err = c.BindBaiduScheduledUpload(owner, folder)
+				if err == nil {
+					source, err = source.WithVerifiedPairAccount(savedAccount)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				local[earlierName] = earlier
+				// A new authorization with the same folder text but a different
+				// account must be refused before roster/body or any mutation.
+				if out, err := source.RunPair(ctx, work()); !errors.Is(err, ErrBaiduPairAccountChanged) ||
+					out.Uploaded != 0 || out.Imported != 0 || listCalls != 0 || writes != 0 ||
+					earlierCalls != 0 || incomingBodies != 0 || saved != 0 {
+					t.Fatalf("wrong fresh account reached transfer work: %+v %v", out, err)
+				}
+				if _, err := os.Stat(filepath.Join(copiedFiles, incomingName)); !os.IsNotExist(err) {
+					t.Fatal("wrong-account attempt created a local file")
+				}
+				// Explicitly withdraw that connection before accepting a new
+				// matching grant; do not retry or change the saved binding.
+				source.Revoke()
+				accountUK = 761
+				matching, _ := connect(fence, strings.Repeat("c", 43))
+				source = bind(matching)
+				readBack, err := source.PresetAccount(ctx)
+				if err != nil || readBack != savedAccount {
+					t.Fatal("new matching grant did not match the saved account")
+				}
+			}
 			wantWrites := writes
 			visible = tc.remote
 			if tc.earlier != "" {
@@ -331,6 +427,24 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				if err != nil || out.Stopped || earlierCalls != 3 || !earlierCreated || !durableEarlier ||
 					out.Uploaded != 1 || out.Imported != 1 || saved != 1 || local[incomingName] != incoming || writes != wantWrites {
 					t.Fatalf("ordinary earlier local file did not complete exact owned create and pending import: %+v %v", out, err)
+				}
+				if tc.earlier == "copied" {
+					again, err := source.RunPair(ctx, work())
+					if err != nil || again.Stopped || again.Imported != 0 || again.Uploaded != 0 || earlierCalls != 3 ||
+						incomingBodies != 1 || saved != 1 {
+						t.Fatalf("new operator round replayed a cold transfer: %+v %v", again, err)
+					}
+					for name, want := range map[string]string{lostName: original, earlierName: earlier, incomingName: incoming} {
+						got, err := os.ReadFile(filepath.Join(copiedFiles, name))
+						if err != nil || string(got) != want {
+							t.Fatal("cold copy bytes changed", name)
+						}
+						original, err := os.ReadFile(filepath.Join(originalFiles, name))
+						if (name == incomingName && !os.IsNotExist(err)) ||
+							(name != incomingName && (err != nil || string(original) != want)) {
+							t.Fatal("cold transfer touched the original media", name)
+						}
+					}
 				}
 				return
 			}
