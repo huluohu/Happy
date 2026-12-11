@@ -683,8 +683,24 @@ async function restoreFocus() {
     }
   }
 }
+function stopEligible(service: FTPService) {
+  return (
+    service.phase !== "initializing" &&
+    (service.enabled || service.runtime !== "stopped")
+  );
+}
+function currentStop(service: FTPService) {
+  const current = data.value?.services.find((item) => item.name === service.name);
+  return (
+    !!current &&
+    stopEligible(current) &&
+    JSON.stringify(publicRecord(current)) === JSON.stringify(publicRecord(service))
+  );
+}
 async function preview(stop?: FTPService) {
   if (held.value || plan.value || composing.value || !data.value) return;
+  // A retained row action must not preview a different share by the same name.
+  if (stop && !currentStop(stop)) return;
   if (!stop) {
     if (loadedRetired.value) return;
     tried.value = true;
@@ -741,7 +757,8 @@ async function preview(stop?: FTPService) {
           stop ? "ftp/stop-preview" : "ftp/preview",
           stop ? { name: stop.name, version: data.value!.version } : request,
         ),
-      () => current(origin) && generation === epoch,
+      () =>
+        current(origin) && generation === epoch && (!stop || currentStop(stop)),
     );
     if (!current(origin) || epoch !== generation) return;
     const review = decodeFTPReview(raw, expected);
@@ -1417,8 +1434,7 @@ onUnmounted(() => {
                     :disabled="
                       held ||
                       !!plan ||
-                      s.phase === 'initializing' ||
-                      (!s.enabled && s.runtime === 'stopped')
+                      !stopEligible(s)
                     "
                     @click="preview(s)"
                   >

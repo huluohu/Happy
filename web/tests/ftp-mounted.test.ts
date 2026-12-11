@@ -1208,3 +1208,39 @@ test("same FTPS resource refresh preserves typed and staged credentials and an e
   );
   assert.ok(!x.calls.some((call) => call.path === "ftp/execute"));
 });
+
+test("an old FTPS Stop action cannot preview a replacement or already stopped share", async (t) => {
+  for (const change of ["replaced", "stopped"] as const) {
+    await t.test(change, async (t) => {
+      const original = { ...(await savedFixture()), enabled: true, runtime: "restart_locked" };
+      const x = setup();
+      t.after(() => x.view.app.unmount());
+      await flush();
+      x.setModule(savedStatus(original));
+      await click(x.host.id("ftp-refresh"));
+      const oldStop = x.host.id("ftp-stop-owned-ftps").props.onClick;
+      assert.equal(x.host.id("ftp-stop-owned-ftps").props.disabled, false);
+
+      const resourceId = "ftp-" + "8".repeat(32);
+      x.setModule(savedStatus(change === "stopped"
+        ? { ...original, enabled: false, runtime: "stopped" }
+        : { ...original, revision: 2, resourceId,
+            config: { ...original.config, ServiceID: resourceId } }));
+      await click(x.host.id("ftp-refresh"));
+      const sinceRefresh = x.calls.length;
+      await oldStop();
+      await flush();
+      assert.deepEqual(x.calls.slice(sinceRefresh), []);
+      assert.equal(x.host.nodes().some((node) => node.props.id === "ftp-review"), false);
+
+      if (change === "replaced") {
+        await click(x.host.id("ftp-stop-owned-ftps"));
+        assert.equal(x.calls.at(-1)?.path, "ftp/stop-preview");
+        assert.equal(x.calls.at(-1)?.body.version, 2);
+      } else {
+        assert.equal(x.host.id("ftp-stop-owned-ftps").props.disabled, true);
+      }
+      assert.equal(x.calls.some((entry) => entry.path === "ftp/execute"), false);
+    });
+  }
+});
