@@ -29,7 +29,7 @@ def shape(target, version, fault=None, *, package_list, staged_docs):
     meta = {"info": {"name": "happy", "version": version, "arch": apk.APK_ARCH[target],
                      "origin": "happy", "license": "LicenseRef-Happy",
                      "description": "Happy native private network management",
-                     "depends": sorted(apk.STAGE.RUNTIME_DEPENDS), "hashes": "a" * 40},
+                     "depends": sorted(apk.APK_RUNTIME_DEPENDS), "hashes": "a" * 40},
             "paths": [{"acl": acl(0o755)},
                       *({"name": d, "acl": acl(0o755)} for d in ("etc", "usr", "usr/libexec")),
                       {"name": "usr/libexec/happy", "acl": acl(0o755), "files": [h]},
@@ -89,6 +89,8 @@ def shape(target, version, fault=None, *, package_list, staged_docs):
         h["hash"] = "b" * 64
     elif fault == "wrong-dependencies":
         meta["info"]["depends"].remove("ucode-mod-uci")
+    elif fault == "missing-runtime-timeout":
+        meta["info"]["depends"].remove("coreutils-timeout")
     elif fault == "extra-dependency":
         meta["info"]["depends"].append("unrelated")
     elif fault == "wrong-name":
@@ -144,6 +146,10 @@ class ExactCurrentAPKReadback(unittest.TestCase):
             def stub(argv, **kwargs):
                 if "mkpkg" in argv:
                     seen.append("mkpkg")
+                    if fault == "required-runtime-timeout":
+                        info = [argv[i + 1] for i, value in enumerate(argv) if value == "--info"]
+                        deps, = (row.removeprefix("depends:").split() for row in info if row.startswith("depends:"))
+                        self.assertEqual(deps.count("coreutils-timeout"), 1)
                     witness["scratch"] = Path(argv[argv.index("--output") + 1])
                     witness["scratch"].write_bytes(signed_bytes)
                     staged = Path(argv[argv.index("--files") + 1])
@@ -197,7 +203,7 @@ class ExactCurrentAPKReadback(unittest.TestCase):
                  mock.patch.object(apk, "read_signing_key", return_value=b"mock token, not a key"):
                 args = (binary, hashlib.sha256(binary.read_bytes()).hexdigest(), version,
                         tool, td / "unused-private-input", pub, output, target)
-                if fault:
+                if fault and fault != "required-runtime-timeout":
                     with self.assertRaises((ValueError, subprocess.SubprocessError)):
                         apk.build(*args)
                     self.assertFalse(output.exists())
@@ -211,6 +217,13 @@ class ExactCurrentAPKReadback(unittest.TestCase):
         for target in ("linux-amd64", "linux-arm64"):
             with self.subTest(target=target):
                 self.invoke(None, target)
+
+    def test_stock_https_timeout_is_required_by_both_apk_profiles(self):
+        for target in ("linux-amd64", "linux-arm64"):
+            with self.subTest(target=target, phase="builder"):
+                self.invoke("required-runtime-timeout", target)
+            with self.subTest(target=target, phase="missing signed dependency"):
+                self.invoke("missing-runtime-timeout", target)
 
     def test_no_publication_for_failed_or_mismatched_current_profile(self):
         for fault in ("bad-signature", "missing-helper", "wrong-helper-mode", "wrong-helper-owner",

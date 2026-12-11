@@ -22,6 +22,8 @@ APK_ARCH = {"linux-amd64": "x86_64", "linux-arm64": "aarch64_generic"}
 SPEC = importlib.util.spec_from_file_location("happy_openwrt_stage", ROOT / "stage-openwrt.py")
 STAGE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(STAGE)
+# Stock OpenWrt 25.12 lacks the timeout applet needed by managed HTTPS.
+APK_RUNTIME_DEPENDS = (*STAGE.RUNTIME_DEPENDS, "coreutils-timeout")
 
 
 def stage_payload(binary, approved, root, target="linux-amd64"):
@@ -177,7 +179,7 @@ def verify_current_metadata(raw, version, target, expected_members, staged_paths
         raise ValueError("stock APK package identity does not match current profile")
     deps = info.get("depends")
     if (not isinstance(deps, list) or not all(isinstance(item, str) for item in deps)
-            or sorted(deps) != sorted(STAGE.RUNTIME_DEPENDS)):
+            or sorted(deps) != sorted(APK_RUNTIME_DEPENDS)):
         raise ValueError("stock APK dependencies do not match current profile")
     paths = parsed["paths"]
     if not isinstance(paths, list) or not 1 <= len(paths) <= 256:
@@ -310,7 +312,7 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
         form = [str(fakeroot), "-l", str(fakeroot_library), "-f", str(faked), "--", str(apk), "mkpkg",
                 "--sign-key", str(key_file), "--info", "name:happy", "--info", "version:" + version,
                 "--info", "arch:" + APK_ARCH[target], "--info", "description:Happy native private network management",
-                "--info", "license:LicenseRef-Happy", "--info", "origin:happy", "--info", "depends:" + " ".join(STAGE.RUNTIME_DEPENDS),
+                "--info", "license:LicenseRef-Happy", "--info", "origin:happy", "--info", "depends:" + " ".join(APK_RUNTIME_DEPENDS),
                 "--files", str(root), "--output", str(signed)]
         subprocess.run(form, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=True, timeout=120)

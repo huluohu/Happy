@@ -26,8 +26,8 @@ ARM64 参考平台（OpenWrt `armsr/armv8`）使用 `--target linux-arm64`、ARM
 
 输出目录须归构建者、权限 0700；工具拒绝覆盖。用同一已核验的 ImageBuilder APK 工具先验签，
 再读取同一归档的元数据，核对版本、架构、依赖、程序、procd 脚本、默认关闭配置及其保留记录、
-只读 UCI 核验器后才交付归档和摘要。不改动系统包、状态或用户。软件包声明 `procd`、`uci`、`coreutils-stat`、`ucode`、`ucode-mod-uci`
-依赖，用 OpenWrt 的配置保护清单保留 `/etc/config/happy`。使用已授权设备时，先从可信
+只读 UCI 核验器后才交付归档和摘要。不改动系统包、状态或用户。软件包声明 `procd`、`uci`、`coreutils-stat`、`ucode`、`ucode-mod-uci` 和 `coreutils-timeout`
+依赖。HTTPS 启动与健康检查使用 `timeout`；原厂 25.12.6 不自带该程序。软件包用 OpenWrt 的配置保护清单保留 `/etc/config/happy`。使用已授权设备时，先从可信
 来源确认并单独导入运营方的公钥和 SHA-256，再使用 `apk verify`、`apk add /absolute/file.apk`。
 不要使用 `--allow-untrusted`。离线端需提前准备同固件、同架构的可信依赖；外置盘模式另外需要 `block-mount`。
 建议构建时去掉调试符号，例如用 Go 的 `-ldflags "-s -w"`。新安装默认关闭，安装前置条件见下文。24.10/IPK 与其他 CPU 不是这一包的范围。
@@ -54,7 +54,7 @@ sh "$TRUSTED_SPACE_CHECK" --resolve-offline-bound "$APPROVED_PRIOR_APK_Q1" "$APP
 旧包的 `APPROVED_PRIOR_APK_Q1` 必须来自已独立核对签名和完整 SHA-256 的原始旧 APK：
 取原厂 `apk adbdump` 的 `info.hashes`（40 位十六进制），将其表示的 20 字节编码成
 Base64 并加前缀 `Q1`。不要从设备当前记录反填这个值；同名同版本也可能是不同的包。
-该选项不联网、不执行安装脚本，要求已装包身份与批准的旧包一致，只接受升级 Happy 一个包的计划。
+该选项不联网、不执行安装脚本，要求已装包身份与批准的旧包一致，只接受升级 Happy 一个包的计划。若旧环境缺少 `coreutils-timeout`，应先从匹配固件与架构的官方签名源准备该依赖，再重新核对计划。
 旧版 `--resolve-offline` 不核对独立提供的旧包身份，不应当作该检查的替代。
 如果检查拒绝，保持旧服务运行，先核对已装包和本地索引，不要使用强制参数。
 模拟通过仍不代表安装成功。
