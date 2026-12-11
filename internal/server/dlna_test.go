@@ -57,6 +57,13 @@ func TestDLNAHTTPRealOwnerShareConfirmBrowseRangeStop(t *testing.T) {
 		t.Fatalf("execute %d %s", r.status, r.body)
 	}
 	status := dlnaHTTPStatus(t, f, draft.Name, "listening")
+	// A delayed request to discard the original review must not stop a
+	// successful share. Continue below with the ordinary media read and
+	// separately reviewed Stop using this same authorized owner.
+	r = f.json(t, "/api/dlna/cancel", map[string]string{"planId": review.ID})
+	if r.status != http.StatusNotFound || strings.TrimSpace(string(r.body)) != `{"code":"plan_missing"}` {
+		t.Fatalf("consumed review was still cancellable: %d %s", r.status, r.body)
+	}
 	req, _ := http.NewRequest("GET", "http://"+address+"/media/"+item.ID, nil)
 	req.Header.Set("Range", "bytes=0-4")
 	resp, e := http.DefaultClient.Do(req)

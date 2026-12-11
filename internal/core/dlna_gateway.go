@@ -297,7 +297,10 @@ func (g *Gateway) CancelDLNA(p Principal, id string) error {
 		return nil
 	}
 	for _, run := range g.dlna.active {
-		if run.planID == id {
+		// A successful start consumed its review. Retiring a stale review
+		// must not stop a ready listener; the exact separate approved Stop
+		// remains the only owner request to stop that ready share.
+		if run.planID == id && !run.ready {
 			run.reason = "cancelled"
 			run.cancel()
 			g.mu.Unlock()
