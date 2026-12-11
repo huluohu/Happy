@@ -59,6 +59,16 @@ if os.environ['FIXTURE_FLAW']=='media_changed_during_check' and args[4]==os.envi
     if read.exists():
         record['mounts'][1]['Source']='/owned/changed-while-checking'
     read.touch()
+if os.environ['FIXTURE_FLAW'] == 'single_old_drift' and record['project'] == 'source':
+    read = root/'old-marker'
+    if read.exists():
+        record['mounts'][0]['Name'] = 'other'
+    read.touch()
+if os.environ['FIXTURE_FLAW'] == 'single_restore_drift' and args[4] == os.environ['RESTORE_ID']:
+    read = root/'restore-marker'
+    if read.exists():
+        record['bindings']['26666/tcp'][0]['HostIp'] = '0.0.0.0'
+    read.touch()
 print(json.dumps(record))
 ''')
             cli.chmod(0o700)
@@ -169,6 +179,15 @@ print(json.dumps(record))
                 result=self.invoke(unsafe,phase='healthy',split=True)
                 self.assertEqual(result.returncode,1,result.stderr)
                 self.assertEqual(result.stdout,'')
+
+    def test_single_volume_refuses_metadata_drift_before_reporting_success(self):
+        for phase in ('created', 'healthy'):
+            for flaw in ('single_old_drift', 'single_restore_drift'):
+                with self.subTest(phase=phase, flaw=flaw):
+                    result = self.invoke(flaw, phase=phase)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stderr.strip(), 'restore_mount_refused')
+                    self.assertEqual(result.stdout, '')
 
     def test_running_container_requires_health_and_actual_bound_port(self):
         for flaw in ('unhealthy', 'missing-health', 'missing-publication', 'extra-bound-port'):

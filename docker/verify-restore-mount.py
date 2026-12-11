@@ -148,7 +148,9 @@ def verify(args):
     elif (restored["status"] != "running" or restored["health"] != "healthy"
           or published_ports(restored) != desired):
         raise ValueError
-    if split and (original != inspect(args.source_container) or restored != inspect(args.restore_container)):
+    # For either mount layout, refuse observable changes while collecting
+    # the two records. This is not a lock or a claim of physical independence.
+    if original != inspect(args.source_container) or restored != inspect(args.restore_container):
         raise ValueError
     return split
 
