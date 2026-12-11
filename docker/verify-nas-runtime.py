@@ -45,12 +45,26 @@ def inspect(kind, fields, identity):
     return data
 
 
-def storage_path(value):
-    if not value.startswith('/share/') or len(value) > 512:
+def storage_path(value, target):
+    if len(value.encode('utf-8')) > 512:
         return False
-    return all(part == part.strip() and part not in ('.', '..') and
-               re.fullmatch(r'[A-Za-z0-9._ -]{1,255}', part)
-               for part in value.removeprefix('/share/').split('/'))
+    if target == 'synology':
+        match = re.fullmatch(r'/volume[1-9][0-9]{0,3}/(.+)', value)
+        if not match:
+            return False
+        parts = match[1].split('/')
+        if len(parts) < 2:
+            return False
+        component = r'[\w. -]+'
+    else:
+        if not value.startswith('/share/'):
+            return False
+        parts = value.removeprefix('/share/').split('/')
+        component = r'[A-Za-z0-9._ -]+'
+    # Match render-nas-compose.py's reviewed per-platform path grammar.
+    return all(part == part.strip() and part not in ('.', '..')
+               and 0 < len(part.encode('utf-8')) <= 255 and re.fullmatch(component, part)
+               for part in parts)
 
 
 def storage_mount(live, args):
@@ -88,7 +102,7 @@ def verify(args):
 
     storage = args.storage_dir is not None
     if storage:
-        require(storage_path(args.storage_dir), "invalid dedicated storage directory")
+        require(storage_path(args.storage_dir, args.target), "invalid dedicated storage directory")
     live = inspect("container", CONTAINER_STORAGE_INSPECT if storage else CONTAINER_INSPECT,
                    args.container)
     expected = {"id": args.container, "image": args.image_id, "project": args.project,
@@ -137,6 +151,8 @@ def main():
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--arch", choices=("amd64", "arm64"), required=True)
     parser.add_argument("--port", type=int, default=16666)
+    parser.add_argument("--target", choices=("qnap", "synology"), default="qnap",
+                        help="match the NAS path convention selected when rendering Compose")
     parser.add_argument("--storage-dir", help="attest the dedicated user-files bind in the opt-in NAS storage profile")
     args = parser.parse_args()
     try:

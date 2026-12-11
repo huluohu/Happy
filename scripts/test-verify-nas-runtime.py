@@ -77,8 +77,7 @@ else:
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(result.stdout, '')
 
-    def storage_fixture(self):
-        path = '/share/CACHEDEV1_DATA/Happy User Files'
+    def storage_fixture(self, path='/share/CACHEDEV1_DATA/Happy User Files'):
         storage = dict(Type='bind', Source=path, Destination='/var/lib/happy-storage',
                        RW=True, Propagation='rprivate')
         network = 'happy-nas_happy_storage_management'
@@ -99,6 +98,25 @@ else:
         self.assertEqual(out['management'], '127.0.0.1:16666')
         self.assertNotIn(path, result.stdout)
         self.assertEqual(self.run_cli(live).returncode, 1, 'default cannot silently accept another mount')
+
+    def test_synology_rendered_storage_path_has_matching_readonly_runtime_preflight(self):
+        path, live = self.storage_fixture('/volume1/共享资料/大喜 Files')
+        rendered = subprocess.run([sys.executable, str(ROOT / 'scripts/render-nas-compose.py'),
+            '--revision', REV, '--arch', 'amd64', '--target', 'synology', '--storage-dir', path],
+            text=True, capture_output=True, timeout=5)
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        self.assertIn(json.dumps(path), rendered.stdout)
+        result = self.run_cli(live, args=(*ARGS, '--target', 'synology', '--storage-dir', path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['storage_mount'], 'verified-exact-user-files-bind')
+        self.assertNotIn(path, result.stdout)
+        self.assertEqual(self.run_cli(live, args=(*ARGS, '--storage-dir', path)).returncode, 1)
+        for bad in ('/volume0/share/data', '/volume1/share', '/volume1/share/..',
+                    '/volume1/share/a$b', '/share/Happy', '/volume1/share/'+'界'*86):
+            with self.subTest(bad=bad):
+                _, bad_live = self.storage_fixture(bad)
+                result = self.run_cli(bad_live, args=(*ARGS, '--target','synology','--storage-dir',bad))
+                self.assertEqual((result.returncode, result.stdout), (1, ''))
 
     def test_explicit_storage_refuses_wrong_path_mode_network_or_tls(self):
         path, live = self.storage_fixture()
