@@ -68,6 +68,25 @@ func AdmitInspection(r Inspection, mode Admission) error {
 	return nil
 }
 
+// AdmitReleaseInspection enforces the reader profile of the already verified
+// release whose executable produced the observation. A different artifact's
+// accepted schemas cannot authorize this release. Global projection checks
+// remain an independent ceiling; this cannot add schema support by itself.
+func AdmitReleaseInspection(release Release, report Inspection, mode Admission) error {
+	if err := validateRelease(release); err != nil {
+		return err
+	}
+	if err := AdmitInspection(report, mode); err != nil {
+		return err
+	}
+	for _, schema := range release.Manifest.StateReadSchemas {
+		if schema == report.Source.Schema {
+			return nil
+		}
+	}
+	return errNativeStateSchemaUnqualified
+}
+
 func inspectionArguments() []string {
 	return []string{"-data", ProductionPaths().Data, "-recovery-inspect", path.Join(ProductionPaths().Data, "state.json")}
 }

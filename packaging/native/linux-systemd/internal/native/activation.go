@@ -38,7 +38,7 @@ func Start(ctx context.Context, h ControllerHost, enable bool) (out Outcome, err
 	if e != nil {
 		return out, e
 	}
-	if e = AdmitInspection(inspected, RestartAdmission); e != nil {
+	if e = AdmitReleaseInspection(r, inspected, RestartAdmission); e != nil {
 		if errors.Is(e, errNativeStateSchemaUnqualified) {
 			out.Code = errNativeStateSchemaUnqualified.Error()
 		}

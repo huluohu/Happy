@@ -114,7 +114,7 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 		if e != nil {
 			return out, e
 		}
-		if e = AdmitInspection(inspected, UpgradeAdmission); e != nil {
+		if e = AdmitReleaseInspection(r, inspected, UpgradeAdmission); e != nil {
 			if errors.Is(e, errNativeStateSchemaUnqualified) {
 				out.Code = errNativeStateSchemaUnqualified.Error()
 			}
@@ -314,7 +314,7 @@ func requireUpgradeSchemaObservation(ctx context.Context, h ControllerHost, old 
 	if err != nil {
 		return errUpgradeSchemaObservationUnknown
 	}
-	err = AdmitInspection(seen, RestartAdmission)
+	err = AdmitReleaseInspection(old, seen, RestartAdmission)
 	if errors.Is(err, errNativeStateSchemaUnqualified) {
 		return err
 	}

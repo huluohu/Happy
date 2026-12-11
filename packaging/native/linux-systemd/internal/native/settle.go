@@ -165,7 +165,7 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 			if e != nil {
 				return out, e
 			}
-			if e = AdmitInspection(inspection, RestartAdmission); e != nil {
+			if e = AdmitReleaseInspection(ob.release, inspection, RestartAdmission); e != nil {
 				return out, e
 			}
 		}
@@ -294,7 +294,7 @@ func restoreOldSelection(ctx context.Context, h ControllerHost, c Custody, ob tr
 	if e != nil {
 		return out, e
 	}
-	if e = AdmitInspection(inspection, RestartAdmission); e != nil {
+	if e = AdmitReleaseInspection(old, inspection, RestartAdmission); e != nil {
 		return out, e
 	}
 	// Inspection itself is not assumed harmless: recheck the complete held tree.

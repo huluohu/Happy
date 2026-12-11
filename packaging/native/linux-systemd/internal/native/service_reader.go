@@ -63,7 +63,7 @@ func ServiceCheck(ctx context.Context, reader ServiceReader) error {
 	if e != nil {
 		return e
 	}
-	if e = AdmitInspection(inspection, RestartAdmission); e != nil {
+	if e = AdmitReleaseInspection(r, inspection, RestartAdmission); e != nil {
 		return e
 	}
 	// A maintenance gate changed during inspection must never be admitted.
