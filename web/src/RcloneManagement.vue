@@ -610,6 +610,16 @@ async function readOriginal() {
   const expected = { ...recovery.value },
     epoch = ++generation,
     c = context();
+  const sameOriginal = () => {
+    const selected = recovery.value;
+    return (
+      current(epoch, c) &&
+      !!selected &&
+      rcloneRecoveryKey(selected) === rcloneRecoveryKey(expected) &&
+      selected.jobId === expected.jobId &&
+      (!expected.actor || selected.actor === expected.actor)
+    );
+  };
   reading.value = true;
   error.value = null;
   aborter = new AbortController();
@@ -619,7 +629,7 @@ async function readOriginal() {
       { jobId: expected.jobId },
       aborter.signal,
     );
-    if (!current(epoch, c)) return;
+    if (!sameOriginal()) return;
     const j = decodeRcloneJob(value, expected);
     adopt(j);
     if (j.status === "running") {
@@ -627,12 +637,12 @@ async function readOriginal() {
         await props.request("progress", { jobId: j.id }, aborter?.signal),
         j.id,
       );
-      if (!current(epoch, c)) return;
+      if (!sameOriginal()) return;
       progress.value = p;
       schedule();
     }
   } catch (e) {
-    if (current(epoch, c)) {
+    if (sameOriginal()) {
       uncertain.value = true;
       report(e, "readFailed", c);
     }

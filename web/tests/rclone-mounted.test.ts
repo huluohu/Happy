@@ -549,3 +549,28 @@ test("a current catalog revision change won't silently substitute the selected c
   );
   assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
 });
+
+test("a delayed dedicated receipt does not overwrite a different currently selected original", async (t) => {
+  const first = await fixture(),
+    second = await fixture("b");
+  const owner = "b".repeat(64);
+  const a = { ...recoveryFromReview(first, owner), jobId: "4".repeat(48) };
+  const b = { ...recoveryFromReview(second, owner), jobId: "7".repeat(48) };
+  const response = Promise.withResolvers<unknown>();
+  const x = setup(t, { recoveries: [a] });
+  x.respond(async (action) =>
+    action === "capability" ? structuredClone(capability) : response.promise,
+  );
+  await until(
+    () => x.has("rclone-result") && !x.h.id("rclone-result").props.disabled,
+  );
+  const pending = click(x.h.id("rclone-result"));
+  await until(() => x.calls.some((call) => call.action === "receipt"));
+  x.v.props.recoveries = [b];
+  await until(() => x.events.at(-1)?.[0]?.planId === b.planId);
+  response.resolve(receipt(first, "running"));
+  await pending;
+  assert.deepEqual(x.events.at(-1), [b]);
+  assert.equal(x.calls.filter((call) => call.action === "progress").length, 0);
+  assert.equal(x.calls.filter((call) => call.action === "execute").length, 0);
+});
