@@ -150,8 +150,6 @@ safe_installed_happy_config /etc/config/happy || refuse 'installed Happy UCI is 
 
 # This workflow is qualified for one firmware filesystem. Do not estimate
 # space for separate package destination mounts or other installations.
-device="$(stat -Lc '%F:%d' /usr/sbin)" || refuse 'cannot identify the package filesystem'
-case "$device" in directory:[0-9]*) ;; *) refuse 'cannot identify the package filesystem' ;; esac
 # st_dev and statfs do not identify per-mount read-only bind flags.
 # Inspect the effective mount for each canonical destination without writing
 # a probe file. An unidentifiable/stacked mount is outside this preflight.
@@ -202,45 +200,56 @@ check_package_mount() {
 		esac
 	fi
 }
-for dir in / /usr/sbin /usr/share/doc/happy /etc/config /etc/init.d /etc/apk /lib/apk /lib/apk/db /lib/apk/packages; do
-	[ "$(stat -Lc '%F:%d' "$dir")" = "$device" ] ||
+check_package_destinations() {
+	local device dir helper_parent helper_dir
+	device="$(stat -Lc '%F:%d' /usr/sbin)" || refuse 'cannot identify the package filesystem'
+	case "$device" in directory:[0-9]*) ;; *) refuse 'cannot identify the package filesystem' ;; esac
+	for dir in / /usr/sbin /usr/share/doc/happy /etc/config /etc/init.d /etc/apk /lib/apk /lib/apk/db /lib/apk/packages; do
+		[ "$(stat -Lc '%F:%d' "$dir")" = "$device" ] ||
+			refuse 'package paths are not on one supported firmware filesystem'
+		# A direct file mount may prevent replacement even when writable.
+		# Docs and the package database also have managed nested content.
+		case "$dir" in
+			/usr/share/doc/happy|/lib/apk/db) check_package_mount "$dir" 1 ;;
+			/usr/sbin|/etc/config|/etc/init.d) check_package_mount "$dir" 0 happy ;;
+			/etc/apk) check_package_mount "$dir" 0 world ;;
+			/lib/apk/packages) check_package_mount "$dir" 0 'happy.conffiles happy.conffiles_static happy.list' ;;
+			*) check_package_mount "$dir" ;;
+		esac
+	done
+	# The current package installs the typed UCI reader in a private libexec
+	# directory. An older installed APK may legitimately not have this directory
+	# yet; in that case, check the existing parent and the future destination.
+	helper_parent=/usr/libexec
+	helper_dir=$helper_parent/happy
+	[ "$(stat -Lc '%F:%d' "$helper_parent")" = "$device" ] ||
 		refuse 'package paths are not on one supported firmware filesystem'
-	# A direct file mount may prevent replacement even when writable.
-	# Docs and the package database also have managed nested content.
-	case "$dir" in
-		/usr/share/doc/happy|/lib/apk/db) check_package_mount "$dir" 1 ;;
-		/usr/sbin|/etc/config|/etc/init.d) check_package_mount "$dir" 0 happy ;;
-		/etc/apk) check_package_mount "$dir" 0 world ;;
-		/lib/apk/packages) check_package_mount "$dir" 0 'happy.conffiles happy.conffiles_static happy.list' ;;
-		*) check_package_mount "$dir" ;;
-	esac
-done
-# The current package installs the typed UCI reader in a private libexec
-# directory. An older installed APK may legitimately not have this directory
-# yet; in that case, check the existing parent and the future destination.
-helper_parent=/usr/libexec
-helper_dir=$helper_parent/happy
-[ "$(stat -Lc '%F:%d' "$helper_parent")" = "$device" ] ||
-	refuse 'package paths are not on one supported firmware filesystem'
-check_package_mount "$helper_parent" 0 happy
-if [ -e "$helper_dir" ] || [ -L "$helper_dir" ]; then
-	[ "$(stat -Lc '%F:%d' "$helper_dir")" = "$device" ] ||
-		refuse 'package paths are not on one supported firmware filesystem'
-fi
-check_package_mount "$helper_dir" 0 openwrt-split-uci.uc
-available="$(stat -fLc '%a %S' /usr/sbin)" || refuse 'cannot read available package filesystem space'
-# The new unpacked package must fit beside the old program. The reserve
-# covers filesystem allocation, package bookkeeping and backup/config
-# overhead for this bounded package, not a claim that upgrade will succeed.
-report="$(printf '%s\n' "$available" | awk -v installed="$installed" '
-	NR != 1 || NF != 2 || $1 !~ /^[0-9]+$/ || $2 !~ /^[1-9][0-9]*$/ { bad = 1 }
-	{ free = $1 * $2; needed = installed + 8 * 1024 * 1024 }
-	END {
-		if (NR != 1 || bad || free < 0 || free > 9007199254740991) exit 2
-		printf "available=%.0f bytes, required=%.0f bytes (includes 8 MiB reserve)", free, needed
-		if (free < needed) exit 1
-	}'
-)" || refuse "${report:+insufficient available space: }${report:-invalid filesystem capacity reading}"
+	check_package_mount "$helper_parent" 0 happy
+	if [ -e "$helper_dir" ] || [ -L "$helper_dir" ]; then
+		[ "$(stat -Lc '%F:%d' "$helper_dir")" = "$device" ] ||
+			refuse 'package paths are not on one supported firmware filesystem'
+	fi
+	check_package_mount "$helper_dir" 0 openwrt-split-uci.uc
+}
+check_package_destinations
+read_package_capacity() {
+	local available report
+	available="$(stat -fLc '%a %S' /usr/sbin)" || refuse 'cannot read available package filesystem space'
+	# The new unpacked package must fit beside the old program. The reserve
+	# covers filesystem allocation, package bookkeeping and backup/config
+	# overhead for this bounded package, not a claim that upgrade will succeed.
+	report="$(printf '%s\n' "$available" | awk -v installed="$installed" '
+		NR != 1 || NF != 2 || $1 !~ /^[0-9]+$/ || $2 !~ /^[1-9][0-9]*$/ { bad = 1 }
+		{ free = $1 * $2; needed = installed + 8 * 1024 * 1024 }
+		END {
+			if (NR != 1 || bad || free < 0 || free > 9007199254740991) exit 2
+			printf "available=%.0f bytes, required=%.0f bytes (includes 8 MiB reserve)", free, needed
+			if (free < needed) exit 1
+		}'
+	)" || refuse "${report:+insufficient available space: }${report:-invalid filesystem capacity reading}"
+	printf '%s\n' "$report"
+}
+report="$(read_package_capacity)" || exit 1
 if [ "$resolve_offline" -eq 1 ]; then
 	# The stock applet uses a local .apk pathname, not an anonymous FD.
 	# Recheck the safe pathname and held bytes around the no-commit plan.
@@ -312,6 +321,10 @@ if [ "$resolve_offline" -eq 1 ]; then
 	' || refuse 'offline solver did not produce only the approved Happy upgrade; keep Happy running'
 	after="$(snapshot_package_state)" || refuse 'cannot recheck installed APK state after offline resolution'
 	[ "$before" = "$after" ] && verify_package_arch && recheck_candidate || refuse 'installed state or approved APK changed during offline resolution'
+	# The solver may have waited while another process changed the mount
+	# or consumed space. Do not return the old checks as a current pass.
+	check_package_destinations
+	report="$(read_package_capacity)" || exit 1
 	if [ -n "$prior_checksum" ]; then
 		printf 'Happy APK offline plan verified and bound to the independently approved prior package: %s -> %s; no package operation applied\n' "$installed_version" "$candidate_version"
 	else

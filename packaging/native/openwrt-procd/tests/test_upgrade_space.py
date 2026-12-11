@@ -30,7 +30,9 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.config.write_text("owned installed UCI fixture")
         self.mountinfo = self.root / "mountinfo"
         self.mountinfo.write_text("15 0 0:1 / / rw,relatime - overlay overlay rw\n")
+        self.late_capacity = self.root / "capacity-after-solver"
         self.env = {**os.environ, "QA_LOG": str(self.log), "QA_SPACE": "40000",
+                    "QA_MOUNTINFO": str(self.mountinfo), "QA_LATE_CAPACITY": str(self.late_capacity),
                     "QA_ARCH": "x86_64", "QA_PACKAGE": "happy",
                     "QA_NEXT_VERSION": "1.0.1-r0", "QA_INSTALLED_ROW": "happy-1.0.0-r0 x86_64 {happy} (LicenseRef-Happy) [installed]",
                     "QA_STOCK_WORLD": str(self.world), "QA_STOCK_ARCH": str(self.arch_config)}
@@ -59,7 +61,9 @@ case "$1" in
       '%F:%d') if [ "$3" = '/etc/config' ] && [ "${QA_SPLIT:-}" ]; then echo directory:2; else echo directory:1; fi ;;
       *) /usr/bin/stat -Lc "%F:0:%a:%h:%s:%d:%i" "$3" ;;
     esac ;;
-  -fLc) echo capacity >> "$QA_LOG"; echo "$QA_SPACE 1024" ;;
+  -fLc)
+    echo capacity >> "$QA_LOG"
+    if [ -f "$QA_LATE_CAPACITY" ]; then cat "$QA_LATE_CAPACITY"; else echo "$QA_SPACE 1024"; fi ;;
   *) exit 88 ;;
 esac
 """)
@@ -103,6 +107,12 @@ EOF
         echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
       changed_arch)
         printf '%s\n' 'aarch64_generic' > "$QA_STOCK_ARCH"
+        echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
+      changed_mount)
+        printf '%s\n' '16 15 0:1 /etc/config /etc/config ro - overlay overlay rw' >> "$QA_MOUNTINFO"
+        echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
+      filled_space)
+        printf '%s\n' '34656 1024' > "$QA_LATE_CAPACITY"
         echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
       *) echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
     esac
@@ -282,6 +292,18 @@ esac
         self.assertEqual(r.stdout, "")
         self.assertEqual(self.log.read_text().splitlines().count("add"), 1)
         self.assertEqual(self.arch_config.read_text(), "aarch64_generic\n")
+
+    def test_bound_offline_plan_does_not_return_a_stale_destination_or_capacity_pass(self):
+        baseline = self.mountinfo.read_text()
+        for solver, message in (("changed_mount", "read-only mount"), ("filled_space", "insufficient available space")):
+            with self.subTest(solver=solver):
+                self.mountinfo.write_text(baseline)
+                self.late_capacity.unlink(missing_ok=True)
+                r = self.invoke(prior_checksum="Q167dpK29gm1eWn1TR2/37lRJZRqc=",
+                                QA_SOLVER=solver, QA_SPACE="100000")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertEqual(r.stdout, "")
+                self.assertIn(message, r.stderr)
 
     def test_enough_space_and_low_space_require_different_results(self):
         enough = self.invoke(QA_SPACE="100000")
