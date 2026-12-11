@@ -41,12 +41,38 @@ def stamp(st):
             st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
+def check_status_credentials(path, uid, gid):
+    limit = 32 << 10
+    with open(path, "rb") as status:
+        raw = status.read(limit + 1)
+    need(len(raw) <= limit, "oversized Linux credential status")
+    zero = b"0000000000000000"
+    expected = {
+        b"Uid": [str(uid).encode()] * 4,
+        b"Gid": [str(gid).encode()] * 4,
+        **dict.fromkeys((b"CapInh", b"CapPrm", b"CapEff", b"CapAmb"), [zero]),
+    }
+    seen = set()
+    for line in raw.splitlines():
+        key, sep, value = line.partition(b":")
+        if sep and key in expected:
+            need(key not in seen and value.split() == expected[key],
+                 "unexpected Linux credential status")
+            seen.add(key)
+    need(seen == expected.keys(), "missing Linux credential status")
+
+
 def actor():
     need(sys.platform == "linux", "Linux host-side preflight required")
     uid, gid = os.geteuid(), os.getegid()
     need(uid > 0 and gid > 0 and os.getresuid() == (uid,) * 3
          and os.getresgid() == (gid,) * 3 and set(os.getgroups()) <= {gid},
          "expected exact non-root process credentials")
+    # The fourth UID/GID columns govern filesystem access. Check the
+    # calling thread as well as the process leader and reject capabilities
+    # that can be used or made effective. CapBnd alone grants none.
+    check_status_credentials("/proc/self/status", uid, gid)
+    check_status_credentials("/proc/thread-self/status", uid, gid)
     return uid, gid
 
 

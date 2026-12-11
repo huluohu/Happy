@@ -1,13 +1,16 @@
 """Host-side installer-input contract. No fnOS manager, media mount or installer."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 PREFLIGHT = Path(__file__).resolve().parents[1] / "installer-input-preflight.py"
 
@@ -62,6 +65,45 @@ def snapshot(top):
 
 
 class InstallerInputPreflight(unittest.TestCase):
+    def test_actor_rejects_filesystem_identity_and_capability_disagreement(self):
+        actor = runpy.run_path(str(PREFLIGHT))["actor"]
+        uid, gid = os.geteuid(), os.getegid()
+        self.assertEqual(actor(), (uid, gid))
+        zero = b"0000000000000000"
+        clean = {
+            b"Uid": b" ".join([str(uid).encode()] * 4),
+            b"Gid": b" ".join([str(gid).encode()] * 4),
+            **dict.fromkeys((b"CapInh", b"CapPrm", b"CapEff", b"CapAmb"), zero),
+        }
+
+        def encode(values):
+            return b"".join(key + b":\t" + value + b"\n" for key, value in values.items())
+
+        normal = encode(clean)
+        negatives = {
+            "process_fsuid": ("process", encode({**clean, b"Uid": clean[b"Uid"].rsplit(b" ", 1)[0] +
+                                                b" " + str(uid + 1).encode()})),
+            "thread_fsgid": ("thread", encode({**clean, b"Gid": clean[b"Gid"].rsplit(b" ", 1)[0] +
+                                               b" " + str(gid + 1).encode()})),
+            "retained_permitted": ("process", encode({**clean, b"CapPrm": b"0000000000000001"})),
+            "active_thread_capability": ("thread", encode({**clean, b"CapEff": b"0000000000000001"})),
+            "inheritable_capability": ("thread", encode({**clean, b"CapInh": b"0000000000000001"})),
+            "ambient_capability": ("process", encode({**clean, b"CapAmb": b"0000000000000001"})),
+            "duplicate": ("process", normal + b"Uid:\t" + clean[b"Uid"] + b"\n"),
+            "missing": ("thread", encode({k: v for k, v in clean.items() if k != b"CapAmb"})),
+            "over_limit": ("thread", normal + b"Name:\t" + b"x" * (32 << 10)),
+        }
+        paths = {"/proc/self/status": "process", "/proc/thread-self/status": "thread"}
+        for name, (target, bad) in negatives.items():
+            with self.subTest(case=name):
+                def status(path, mode):
+                    self.assertEqual(mode, "rb")
+                    return io.BytesIO(bad if paths[path] == target else normal)
+
+                with patch("builtins.open", side_effect=status):
+                    with self.assertRaisesRegex(ValueError, "credential"):
+                        actor()
+
     def test_host_contract_refuses_unsafe_roles_before_any_effect(self):
         self.assertTrue(PREFLIGHT.is_file(), "missing tracked fnOS offline installer-input admission")
         self.assertNotEqual(os.geteuid(), 0, "use an ordinary local non-root test actor")
