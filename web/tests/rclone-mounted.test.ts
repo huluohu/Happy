@@ -574,3 +574,38 @@ test("a delayed dedicated receipt does not overwrite a different currently selec
   assert.equal(x.calls.filter((call) => call.action === "progress").length, 0);
   assert.equal(x.calls.filter((call) => call.action === "execute").length, 0);
 });
+
+test("an unused expired copy review unlocks a fresh preview without submitting or canceling a copy", async (t) => {
+  const approved = await fixture();
+  const now = Date.now();
+  const clock = t.mock.method(Date, "now", () => now);
+  let expire: (() => void) | undefined;
+  const setRealTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+    if (typeof delay === "number" && delay > 30_000) {
+      expire = () => callback(...args);
+      return setRealTimeout(() => {}, 0);
+    }
+    return setRealTimeout(callback, delay, ...args);
+  });
+  const x = setup(t);
+  x.respond(async (action) =>
+    action === "capability" ? structuredClone(capability) : approved,
+  );
+  await x.prepare();
+  await flush();
+  assert.equal(x.h.id("rclone-refresh").props.disabled, true);
+  clock.mock.mockImplementation(() => Date.parse(approved.expires));
+  expire?.();
+  await flush();
+  assert.equal(x.has("rclone-review"), false);
+  assert.equal(x.h.id("rclone-refresh").props.disabled, false);
+  assert.equal(x.h.id("rclone-source").value, file.id);
+  assert.equal(x.h.id("rclone-preview").props.disabled, false);
+  assert.equal(
+    x.calls.filter((call) =>
+      ["execute", "cancel", "review-cancel"].includes(call.action),
+    ).length,
+    0,
+  );
+});

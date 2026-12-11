@@ -377,6 +377,26 @@ async function prepare() {
     if (current(epoch, c)) busy.value = false;
   }
 }
+// Renew an unused review explicitly after expiry. Admitted requests retain
+// their original receipt and are handled by the execute/recovery paths.
+watch([review, busy], ([plan, working], _, onCleanup) => {
+  if (!plan || working) return;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const expire = () => {
+    if (review.value !== plan || busy.value) return;
+    const remaining = Date.parse(plan.expires) - Date.now();
+    if (remaining > 0) {
+      deadline = setTimeout(expire, Math.min(remaining, 2_147_483_647));
+      return;
+    }
+    review.value = null;
+    error.value = "expired";
+  };
+  expire();
+  onCleanup(() => {
+    if (deadline !== undefined) clearTimeout(deadline);
+  });
+});
 // Draft edits invalidate only their preview, never an admitted receipt.
 watch(
   [selected, excluded, bandwidth],
