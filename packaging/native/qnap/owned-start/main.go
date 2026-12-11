@@ -254,6 +254,35 @@ func pinExecutable(source *os.File, want string) (*os.File, error) {
 	image = nil
 	return result, nil
 }
+
+type roleOwner struct{ uid, gid, mode uint32 }
+
+func rootOwner(f *os.File) (roleOwner, error) {
+	var s syscall.Stat_t
+	e := syscall.Fstat(int(f.Fd()), &s)
+	return roleOwner{s.Uid, s.Gid, s.Mode}, e
+}
+
+func recheckRole(path string, held *os.File, expected root, owner roleOwner, rows map[uint64]mount) error {
+	matches := func(f *os.File) bool {
+		got, e := observe(f, path, rows)
+		creds, statErr := rootOwner(f)
+		return e == nil && statErr == nil && got == expected && creds == owner
+	}
+	if !matches(held) {
+		return errors.New("held package, app or user-file directory identity changed")
+	}
+	current, err := openDir(path)
+	if err != nil {
+		return errors.New("named package, app or user-file directory changed")
+	}
+	defer current.Close()
+	if !matches(current) {
+		return errors.New("reopened package, app or user-file directory identity differs")
+	}
+	return nil
+}
+
 func identity(paths [3]string) (review, error) {
 	who := review{Format: rootsFormat, UID: os.Geteuid(), GID: os.Getegid()}
 	if who.UID <= 0 || who.GID <= 0 {
@@ -280,27 +309,44 @@ func identity(paths [3]string) (review, error) {
 	if err != nil {
 		return review{}, err
 	}
+	var held [3]*os.File
+	var owners [3]roleOwner
 	for i, p := range paths {
 		f, e := openDir(p)
 		if e != nil {
 			return review{}, errors.New("role directory missing or symbolic")
 		}
+		defer f.Close()
+		held[i] = f
 		who.Roots[i], e = observe(f, p, rows)
-		var st syscall.Stat_t
-		statErr := syscall.Fstat(int(f.Fd()), &st)
-		f.Close()
+		owner, statErr := rootOwner(f)
 		if e != nil || statErr != nil {
 			return review{}, errors.New("cannot resolve role mount identity")
 		}
+		owners[i] = owner
 		if i == 0 {
-			if (st.Uid != 0 && int(st.Uid) != who.UID) || st.Mode&0022 != 0 {
+			if (owner.uid != 0 && int(owner.uid) != who.UID) || owner.mode&0022 != 0 {
 				return review{}, errors.New("unsafe package target owner or mode")
 			}
-		} else if !secureOwner(who.UID, st.Mode, st.Uid, 0700) {
+		} else if !secureOwner(who.UID, owner.mode, owner.uid, 0700) {
 			return review{}, errors.New("durable role must be private and owned by package UID")
 		}
 	}
-	return who, separate(who.Roots)
+	if err := separate(who.Roots); err != nil {
+		return review{}, err
+	}
+	// All role handles stay live through a second observation. Compare
+	// identity and ownership, not the contents or timestamps of user files.
+	rows, err = mounts()
+	if err != nil {
+		return review{}, err
+	}
+	for i, p := range paths {
+		if err := recheckRole(p, held[i], who.Roots[i], owners[i], rows); err != nil {
+			return review{}, err
+		}
+	}
+	return who, nil
 }
 
 type boundBuffer struct{ bytes.Buffer }

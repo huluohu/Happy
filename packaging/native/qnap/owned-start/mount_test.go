@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestActualMountCoordinates(t *testing.T) {
 	base := [3]root{
@@ -36,5 +40,66 @@ func TestReleaseDisallowsVolatileAndNetworkFilesystems(t *testing.T) {
 	}
 	if supportedFS("tmpfs") != fixtureTmpfs {
 		t.Fatal("unexpected volatile root policy")
+	}
+}
+
+func TestRoleRootRecheckDistinguishesContentChangeFromReplacement(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "userfiles")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openDir(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	rows, err := mounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := observe(f, path, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := rootOwner(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "owned-fixture"), []byte("ordinary user file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := recheckRole(path, f, want, owner, rows); err != nil {
+		t.Fatal("ordinary user content changed identity", err)
+	}
+
+	row := rows[want.ID]
+	drift := make(map[uint64]mount, len(rows))
+	for k, v := range rows {
+		drift[k] = v
+	}
+	row.Backing = filepath.Join(row.Backing, "fixture-mount-drift")
+	drift[want.ID] = row
+	if err := recheckRole(path, f, want, owner, drift); err == nil {
+		t.Fatal("different mount coordinates accepted")
+	}
+
+	if err := os.Chmod(path, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := recheckRole(path, f, want, owner, rows); err == nil {
+		t.Fatal("changed role ownership mode accepted")
+	}
+	if err := os.Chmod(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, filepath.Join(base, "old-files")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := recheckRole(path, f, want, owner, rows); err == nil {
+		t.Fatal("different directory accepted at the same spelling")
 	}
 }
