@@ -145,7 +145,14 @@ async function scenario(kind){
     case "pair-schedule/start":{
       assert.ok(verification==="equal"&&permitStart,"receipt alone must not start a round");
       assert.deepEqual(JSON.parse(init.body),{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},presetId:a,reviewedGrant:reviewFingerprint(grant)});
-      if(rejectedStart){rejectedStart=false;return result({},409);}
+      if(rejectedStart){
+        const refusal=rejectedStart;
+        rejectedStart=false;
+        if(refusal==="storage")return result({code:"files_storage_unavailable"},503);
+        if(refusal==="redirected-storage")return Object.assign(result({code:"files_storage_unavailable"},503),{redirected:true});
+        if(refusal==="untyped-503")return result({code:"unrecognized_problem"},503);
+        return result({},409);
+      }
       if(lostStart){lostStart=false;throw Error("owned fixture dropped Start response");}
       pairReceipt={...completedPair,state:"waiting",active:true};
       return result(pairReceipt);
@@ -370,7 +377,9 @@ async function scenario(kind){
         const activity=postRoutes();
         assert.deepEqual(activity,["/api/cloud-storage/baidu/verify-pair-receipt","/api/cloud-storage/baidu/pair-schedule/start"]);
         assert.equal(button("start"),null,"unknown outcome retired this exact confirmation");
-        assert.match(q("baidu-saved-start-notice")?.textContent??"",kind?.lostStart?/可能已经启动/:/这次启动未获准/);
+        const noticePattern=kind?.rejectedStart==="storage"?/未启动：无法核对本地原始目录/:
+          kind?.lostStart||["untyped-503","redirected-storage"].includes(kind?.rejectedStart)?/可能已经启动/:/这次启动未获准/;
+        assert.match(q("baidu-saved-start-notice")?.textContent??"",noticePattern);
         assert.equal(traces.slice(lastRequest).filter(([path,method])=>path.endsWith("/pair-schedule/status")&&method==="GET").length,1,
           "Start refusal or missing acknowledgement triggers exactly one existing read-only status refresh");
         await originalStart.listeners.click();
@@ -630,6 +639,10 @@ for(const [which,num] of [["first",1],["second",2]])test(`Baidu saved review rej
 test("Baidu saved review retires the exact confirmation after a lost Start reply",()=>scenario({verify:"equal",lostStart:true}));
 
 test("Baidu saved review distinguishes refusal from a lost Start reply",()=>scenario({verify:"equal",rejectedStart:true}));
+
+test("Baidu saved review reports a confirmed local storage refusal and never retries",()=>scenario({verify:"equal",rejectedStart:"storage"}));
+test("Baidu saved review keeps an unrecognized 503 start outcome uncertain",()=>scenario({verify:"equal",rejectedStart:"untyped-503"}));
+test("Baidu saved review keeps a redirected 503 start outcome uncertain",()=>scenario({verify:"equal",rejectedStart:"redirected-storage"}));
 
 test("Baidu first saved pair uses the exact reviewed grant without starting",()=>scenario("first-save"));
 

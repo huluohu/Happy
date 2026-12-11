@@ -30,7 +30,13 @@
       headers["Content-Type"] = "application/json";
     }
     const r = await fetch("/api/cloud-storage/" + provider + "/" + action, init);
-    if (!r.ok) throw Object.assign(Error("refused"),{status:r.status});
+    if (!r.ok) {
+      const failure=Object.assign(Error("refused"),{status:r.status});
+      if(provider==="baidu"&&action==="pair-schedule/start"&&r.status===503&&!r.redirected){
+        try { failure.localFolderUnavailable=(await r.json())?.code==="files_storage_unavailable"; } catch { /* Keep an unrecognized reply uncertain. */ }
+      }
+      throw failure;
+    }
     return r;
   };
   async function withReviewedBaiduPresetSave(grant, stillCurrent, submit) {
@@ -593,7 +599,8 @@
                   // Retire this exact confirmation before the read-only status refresh.
                   schedulePick++;
                   pick.replaceChildren();
-                  savedStartNotice=e?.status===409?"baiduPresetStartRefused":"baiduPresetStartOutcomeUnknown";
+                  savedStartNotice=e?.localFolderUnavailable?"baiduPresetLocalUnverified":
+                    e?.status===409?"baiduPresetStartRefused":"baiduPresetStartOutcomeUnknown";
                   showSavedStartNotice();
                 }else denial.textContent=t("baiduPresetStartUnconfirmed");
               }
