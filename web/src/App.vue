@@ -5982,7 +5982,13 @@ async function preview(event?: Event) {
       (document.activeElement === focused ||
         document.activeElement === document.body)
     )
-      document.getElementById("review")?.focus();
+      document
+        .getElementById(
+          conversation?.intent.kind === "service.set-tcp-idle"
+            ? "assistant-service-review"
+            : "review",
+        )
+        ?.focus();
   } catch (e) {
     if (
       !workspace.accepts(ticket) ||
@@ -6436,6 +6442,11 @@ function applyServiceEditor(intent: ServiceEditorIntent) {
       !serviceEditorVisible.value ||
       (document.activeElement !== focused &&
         document.activeElement !== document.body)
+    )
+      return;
+    if (
+      intent.launcher === "assistant-command" &&
+      assistantService.value?.intent.kind === "service.set-tcp-idle"
     )
       return;
     if (intent.mode === "enabled") rootPreviewButton.value?.focus();

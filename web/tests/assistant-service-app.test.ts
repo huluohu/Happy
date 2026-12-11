@@ -715,3 +715,44 @@ test("explicit RuiShou status distinguishes configured service from reported loc
   assert.match(unknown, /Reported local listener: unavailable/);
   assert.doesNotMatch(unknown, /provider-token-or-unrecognized-status/);
 });
+
+test("TCP idle inverse opens the in-assistant approval and does not execute", async (t) => {
+  const x = setup(t, undefined, { tcp: true });
+  await flush();
+  await idleCommand(x, 123);
+  await click(idleConfirm(x));
+  const inverse = x.h.id("assistant-service-reverse");
+  inverse.focus();
+  await click(inverse);
+  assert.equal(x.h.id("assistant-service-review").props.tabindex, "-1");
+  assert.equal(x.h.focused, "assistant-service-review");
+  assert.equal(x.current.services[0].tcpIdleSeconds, 123);
+  assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
+});
+test("TCP idle inverse does not steal focus moved while the preview is pending", async (t) => {
+  let finish: (() => void) | undefined;
+  let previews = 0;
+  const x = setup(
+    t,
+    (review) =>
+      ++previews === 1
+        ? review
+        : new Promise((resolve) => {
+            finish = () => resolve(review);
+          }),
+    { tcp: true },
+  );
+  await flush();
+  await idleCommand(x, 123);
+  await click(idleConfirm(x));
+  const inverse = x.h.id("assistant-service-reverse");
+  inverse.focus();
+  await click(inverse);
+  assert.ok(finish);
+  x.h.id("top-theme").focus();
+  finish();
+  await flush();
+  assert.ok(x.h.id("assistant-service-review"));
+  assert.equal(x.h.focused, "top-theme");
+  assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
+});
