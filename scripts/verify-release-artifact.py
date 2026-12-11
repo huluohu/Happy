@@ -38,7 +38,7 @@ SAFE_OPEN = load_helper("cold_backup_open", DIRECTORY.parent / "docker" / "verif
 
 
 def read_explicit(path, limit, consume):
-    if sys.platform != "linux" or not path or path.endswith(("/", "/.")):
+    if sys.platform != "linux" or not hasattr(os, "O_PATH") or not path or path.endswith(("/", "/.")):
         raise ValueError
     components = [p for p in path.split("/") if p not in ("", ".")]
     if not components or ".." in components:
@@ -49,21 +49,27 @@ def read_explicit(path, limit, consume):
         def inspect(directory):
             return os.stat(leaf, dir_fd=directory, follow_symlinks=False)
 
-        before = inspect(parent)
-        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= limit:
-            raise ValueError
-        expected = SAFE_OPEN.fingerprint(before)
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        with os.fdopen(os.open(leaf, flags, dir_fd=parent), "rb", buffering=0) as file:
-            if SAFE_OPEN.fingerprint(os.fstat(file.fileno())) != expected:
+        # Inspect the named inode without opening it for data. Only the
+        # kernel link to this held, known regular descriptor is followed.
+        path_fd = os.open(leaf, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+        try:
+            before = os.fstat(path_fd)
+            if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= limit:
                 raise ValueError
-            value = consume(file, before.st_size)
-            if SAFE_OPEN.fingerprint(os.fstat(file.fileno())) != expected:
-                raise ValueError
-        with SAFE_OPEN.open_parent(root, parents) as current:
-            if SAFE_OPEN.fingerprint(inspect(current)) != expected:
-                raise ValueError
-        return value
+            expected = SAFE_OPEN.fingerprint(before)
+            flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
+            with os.fdopen(os.open(f"/proc/self/fd/{path_fd}", flags), "rb", buffering=0) as file:
+                if SAFE_OPEN.fingerprint(os.fstat(file.fileno())) != expected:
+                    raise ValueError
+                value = consume(file, before.st_size)
+                if SAFE_OPEN.fingerprint(os.fstat(file.fileno())) != expected:
+                    raise ValueError
+            with SAFE_OPEN.open_parent(root, parents) as current:
+                if SAFE_OPEN.fingerprint(inspect(current)) != expected:
+                    raise ValueError
+            return value
+        finally:
+            os.close(path_fd)
 
 
 def manifest_digest(raw, selected, exact_version=None):

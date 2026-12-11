@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 import hashlib
 import importlib.util
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parent
 VERIFIER = ROOT / "verify-release-artifact.py"
@@ -149,6 +151,30 @@ class ReleaseArtifactTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertNotIn(str(self.root), result.stderr)
             self.assertEqual(result.stdout, "")
+
+    @unittest.skipUnless(hasattr(os, "O_PATH"), "requires Linux path descriptors")
+    def test_archive_reads_its_held_regular_descriptor_not_its_name(self):
+        spec = importlib.util.spec_from_file_location("release_artifact_under_test", VERIFIER)
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        opened = []
+        original_open = os.open
+
+        def capture(name, flags, *args, **kwargs):
+            fd = original_open(name, flags, *args, **kwargs)
+            if name == EXPECTED or str(name).startswith("/proc/self/fd/"):
+                opened.append((str(name), flags, fd))
+            return fd
+
+        with patch.object(reader.os, "open", side_effect=capture):
+            digest = reader.read_explicit(str(self.artifact), 1024, reader.digest_file)
+        self.assertEqual(digest, hashlib.sha256(DATA).hexdigest())
+        self.assertEqual(len(opened), 2)
+        name, flags, descriptor = opened[0]
+        self.assertEqual(name, EXPECTED)
+        self.assertTrue(flags & os.O_PATH)
+        self.assertEqual(opened[1][0], f"/proc/self/fd/{descriptor}")
+        self.assertFalse(opened[1][1] & os.O_PATH)
 
     def test_selected_symlinks_and_size_limits_are_refused(self):
         alias = self.root / "alias"
