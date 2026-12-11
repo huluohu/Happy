@@ -16,6 +16,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+PREVIEW_SCOPE = "Topology only; state compatibility was not checked. Do not apply based on this preview."
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("happy_mount", ROOT / "docker/verify-restore-mount.py")
 MOUNT = importlib.util.module_from_spec(SPEC)
@@ -373,6 +374,7 @@ def upgrade(root, project, port, source, image, *, apply=False, restart_source_o
             return
         print(f"upgrade_plan_verified project={project} source={source} from={old_image} to={image}", flush=True)
         if not apply:
+            print(PREVIEW_SCOPE, file=sys.stderr, flush=True)
             return
 
         require_same_pin()
@@ -440,7 +442,7 @@ def upgrade(root, project, port, source, image, *, apply=False, restart_source_o
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=PREVIEW_SCOPE, allow_abbrev=False)
     parser.add_argument("--project", help="existing Compose project; initial preview/apply can discover it from the full source container ID")
     parser.add_argument("--port", type=int, help="original port; inferred with project discovery, otherwise defaults to 16666")
     parser.add_argument("--source-container", required=True)

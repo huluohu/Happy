@@ -16,6 +16,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+PREVIEW_SCOPE = "Topology only; state compatibility was not checked. Do not apply based on this preview."
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("happy_pair", ROOT / "docker/cold-storage-pair.py")
 PAIR = importlib.util.module_from_spec(SPEC)
@@ -396,6 +397,7 @@ def upgrade(args, *, execute=run):
         started = old["State"]["StartedAt"]
         need(current["State"]["StartedAt"] == started, "source_restarted")
         if not args.apply:
+            print(PREVIEW_SCOPE, file=sys.stderr, flush=True)
             return {"status": "storage_upgrade_ready", "project": project, "port": port, "container": source}
 
         def unchanged():
@@ -481,7 +483,7 @@ def upgrade(args, *, execute=run):
 
 def main():
     os.umask(0o077)
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=PREVIEW_SCOPE, allow_abbrev=False)
     parser.add_argument("--source-container")
     parser.add_argument("--image", help="Exact replacement image ID already in this local Docker engine")
     parser.add_argument("--private-parent", help="Existing private directory for the matched backup pair")
