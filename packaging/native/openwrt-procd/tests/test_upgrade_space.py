@@ -41,6 +41,9 @@ class UpgradeSpaceTests(unittest.TestCase):
                     "QA_CANDIDATE_PARENT": str(self.root),
                     "QA_MOUNTINFO": str(self.mountinfo), "QA_LATE_CAPACITY": str(self.late_capacity),
                     "QA_ARCH": "x86_64", "QA_PACKAGE": "happy",
+                    "QA_APK_DEPS": "  depends: # 6 items\n" + "\n".join(
+                        "    - " + name for name in (
+                            "coreutils-stat", "coreutils-timeout", "procd", "uci", "ucode", "ucode-mod-uci")),
                     "QA_NEXT_VERSION": "1.0.1-r0", "QA_INSTALLED_ROW": "happy-1.0.0-r0 x86_64 {happy} (LicenseRef-Happy) [installed]",
                     "QA_STOCK_WORLD": str(self.world), "QA_STOCK_ARCH": str(self.arch_config),
                     "QA_RELEASE_FILE": str(self.release_file)}
@@ -127,6 +130,7 @@ info:
   version: $QA_NEXT_VERSION
   arch: $QA_ARCH
   installed-size: 41171334
+${QA_APK_DEPS}
   ${QA_DUPLICATE:-}
 paths: # 1 items
 ${QA_APK_EXTRA_ROOT:-}
@@ -629,6 +633,25 @@ esac
                 result = self.invoke(QA_SPACE="100000")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("space-only", result.stdout)
+
+    def test_only_current_candidate_dependencies_are_accepted_before_stop(self):
+        baseline = self.env["QA_APK_DEPS"]
+        good = self.invoke(QA_SPACE="100000")
+        self.assertEqual(good.returncode, 0, good.stderr)
+        for dependency_text in (
+                "",
+                "  depends: # 3 items\n    - coreutils-stat\n    - procd\n    - uci",
+                baseline.replace("    - coreutils-timeout", "    - coreutils-stat"),
+                baseline.replace("    - coreutils-timeout", "    - coreutils-timeout>=9"),
+                baseline.replace("    - coreutils-timeout", "    - extra"),
+                baseline + "\n" + baseline):
+            with self.subTest(dependency_text=dependency_text):
+                self.log.write_text("")
+                got = self.invoke(resolve_offline=True, QA_SPACE="100000", QA_APK_DEPS=dependency_text)
+                self.assertEqual(got.returncode, 1, got.stdout)
+                self.assertEqual(got.stdout, "")
+                self.assertIn("unsupported signed Happy APK metadata", got.stderr)
+                self.assertNotIn("add", self.log.read_text().splitlines())
 
     def test_apk_trust_has_to_pass_before_metadata_is_read(self):
         result = self.invoke(QA_UNTRUSTED="1")

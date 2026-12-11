@@ -163,19 +163,40 @@ verify_package_arch || refuse 'configured OpenWrt APK architecture is missing or
 candidate_metadata="$(
 	{ apk_local adbdump "$held" 2>/dev/null || printf '\nINVALID_APK_DUMP\n'; } |
 	awk -v arch="$arch" '
+		BEGIN {
+			split("coreutils-stat coreutils-timeout procd uci ucode ucode-mod-uci", required, " ")
+			for (i in required) expected[required[i]] = 1
+		}
 		/^#%SCHEMA: 676[Bb]6370$/ { schema++ }
 		/^info:$/ { section = 1; info++; next }
-		/^paths: #[[:space:]]+[0-9]+ items?$/ { section = 0; paths++; next }
+		/^paths: #[[:space:]]+[0-9]+ items?$/ { section = 0; dep_array = 0; paths++; next }
 		# The signed Happy APK profile has only info and paths at the root.
 		# Refuse lifecycle hooks, triggers or collision overrides: the
 		# offline solver deliberately does not exercise those effects.
 		/^[^[:space:]#]/ { invalid = 1 }
+		# Match the current signed candidate dependencies, not those of its
+		# installed predecessor. Only literal package names belong here.
+		section && /^  depends:/ {
+			dep_sections++
+			if ($0 != "  depends: # 6 items") invalid = 1
+			dep_array = 1
+			next
+		}
+		section && /^  [^ ]/ { dep_array = 0 }
+		section && dep_array && /^[[:space:]]*$/ { next }
+		section && dep_array {
+			if ($0 !~ /^    - [a-z0-9-]+$/ || !($2 in expected) || seen_dep[$2]++)
+				invalid = 1
+			deps++
+			next
+		}
 		section && /^  name:/ { names++; pkg = $2; name_fields = NF }
 		section && /^  version:/ { versions++; version = $2; version_fields = NF }
 		section && /^  arch:/ { arches++; actual = $2; arch_fields = NF }
 		section && /^  installed-size:/ { sizes++; size = $2; size_fields = NF }
 		END {
 			if (schema != 1 || info != 1 || paths != 1 || invalid ||
+			    dep_sections != 1 || deps != 6 ||
 			    names != 1 || versions != 1 || arches != 1 || sizes != 1 || name_fields != 2 ||
 			    version_fields != 2 || version !~ /^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$/ || length(version)>32 ||
 			    arch_fields != 2 || size_fields != 2 ||
