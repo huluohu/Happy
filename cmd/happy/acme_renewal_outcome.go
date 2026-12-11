@@ -37,3 +37,17 @@ func runACMERenewalOutcome(parent context.Context, args []string, out io.Writer)
 	}
 	return nil
 }
+
+func nativeAutoACMERenewalNotice(changed bool, err error, canceled bool) string {
+	if err != nil && !canceled {
+		status := core.NativeAutoACMERenewalStatus(err)
+		if changed {
+			return "Activated an approved management HTTPS renewal. Later renewal progress could not be confirmed (" + status + "); no automatic retry."
+		}
+		return "Automatic management ACME renewal stopped without confirmed activation (" + status + "); no automatic retry."
+	}
+	if changed {
+		return "Automatically renewed and activated the management HTTPS certificate."
+	}
+	return ""
+}

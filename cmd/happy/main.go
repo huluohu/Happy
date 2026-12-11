@@ -1337,11 +1337,8 @@ func run() error {
 		go func() {
 			defer close(done)
 			changed, err := acmeAuto.Run(ctx, managementTLS)
-			switch {
-			case err != nil && ctx.Err() == nil:
-				log.Printf("Automatic management ACME renewal stopped without confirmed activation (%s); no automatic retry.", core.NativeAutoACMERenewalStatus(err))
-			case changed:
-				log.Print("Automatically renewed and activated the management HTTPS certificate.")
+			if notice := nativeAutoACMERenewalNotice(changed, err, ctx.Err() != nil); notice != "" {
+				log.Print(notice)
 			}
 		}()
 		defer func() { stop(); <-done }()
