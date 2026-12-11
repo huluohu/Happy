@@ -187,6 +187,60 @@ def held_payload(stack, target_fd, uid, gid, edges, payload):
     return {"member":"bin/happy", "sha256":digest, "bytes":size, "architecture":arch}
 
 
+def fd_mount_id(fd):
+    with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
+        raw = info.read(8193)
+    need(len(raw) <= 8192, "unqualified role mount identity")
+    ids = re.findall(rb"^mnt_id:[ \t]*([1-9][0-9]{0,19})$", raw, re.MULTILINE)
+    need(len(ids) == 1, "unqualified role mount identity")
+    return ids[0]
+
+
+def mount_parts(raw):
+    escapes = {b"040": b" ", b"011": b"\t", b"012": b"\n", b"134": b"\\"}
+    need(re.fullmatch(rb"(?:[^\\]|\\(?:040|011|012|134))+", raw) is not None,
+         "invalid kernel mount path")
+    path = os.fsdecode(re.sub(rb"\\(040|011|012|134)", lambda m: escapes[m[1]], raw))
+    return () if path == "/" else components(path)
+
+
+def backing_coordinates(raw, roles):
+    # Each input is (canonical path components, held fd mount ID, held st_dev).
+    need(0 < len(raw) <= 2 << 20 and raw.endswith(b"\n"), "unqualified mount roster")
+    rows = raw.splitlines()
+    need(len(rows) <= 8192, "unqualified mount roster")
+    expected = {mount for _, mount, _ in roles}
+    selected = {}
+    for line in rows:
+        parts = line.split()
+        if not parts or parts[0] not in expected:
+            continue
+        need(len(parts) >= 10 and parts.count(b"-") == 1 and parts.index(b"-") >= 6
+             and len(parts) == parts.index(b"-") + 4
+             and parts[0] not in selected and re.fullmatch(rb"[0-9]+:[0-9]+", parts[2]),
+             "unqualified role mount row")
+        selected[parts[0]] = (parts[2], mount_parts(parts[3]), mount_parts(parts[4]))
+    result = []
+    for path, mount, dev in roles:
+        need(mount in selected, "unqualified role mount row")
+        major_minor, backing, at = selected[mount]
+        need(path[:len(at)] == at and major_minor == f"{os.major(dev)}:{os.minor(dev)}".encode(),
+             "role does not match held mount coordinates")
+        coordinate = backing + path[len(at):]
+        need(not any(dev == other_dev and
+                     (coordinate[:len(other)] == other or other[:len(coordinate)] == coordinate)
+                     for _, other_dev, other in result), "overlapping backing role paths")
+        result.append((mount, dev, coordinate))
+    return tuple(result)
+
+
+def held_backing(roles):
+    with open("/proc/self/mountinfo", "rb") as info:
+        raw = info.read((2 << 20) + 1)
+    return backing_coordinates(raw, [(parts, fd_mount_id(fd), os.fstat(fd).st_dev)
+                                    for parts, fd in roles])
+
+
 def run(review_path, digest, env, payload=None):
     need(re.fullmatch("[a-f0-9]{64}", digest), "expected independent review SHA-256")
     uid, gid = actor()
@@ -236,6 +290,7 @@ def run(review_path, digest, env, payload=None):
         for i, a in enumerate(pairs):
             need(not any(a[:len(b)] == b or b[:len(a)] == a for b in pairs[:i]), "overlapping path roles")
         identities = set()
+        held_roles = []
         target_fd = None
         for role, parts in names.items():
             fd = held_path(stack, parts, uid, edges)
@@ -244,6 +299,7 @@ def run(review_path, digest, env, payload=None):
             need(identity == (roots[role]["dev"], roots[role]["ino"]) and identity not in identities,
                  "missing, changed or aliased role identity")
             identities.add(identity)
+            held_roles.append((parts, fd))
             mode = stat.S_IMODE(st.st_mode)
             if role == "target":
                 target_fd = fd
@@ -251,8 +307,10 @@ def run(review_path, digest, env, payload=None):
                      "unsafe target ownership or mode")
             else:
                 need((st.st_uid, st.st_gid, mode) == (uid, gid, 0o700), "unsafe private role ownership or mode")
+        backing = held_backing(held_roles)
         payload_receipt = held_payload(stack, target_fd, uid, gid, edges, payload) if payload else None
         unchanged(edges)
+        need(held_backing(held_roles) == backing, "backing role paths changed during admission")
         need(actor() == (uid, gid), "process custody changed")
     result = {"status":"path-input-custody-only", "managerIdentityVerified":False,
               "mountsVerified":False, "installationAuthorized":False}

@@ -276,5 +276,25 @@ class InstallerArgumentContract(unittest.TestCase):
                 self.assertEqual(got.stdout, "")
 
 
+class BackingRoleTest(unittest.TestCase):
+    def test_distinct_visible_roles_cannot_overlap_in_kernel_backing(self):
+        compare = runpy.run_path(str(PREFLIGHT))["backing_coordinates"]
+        device = os.makedev(8, 1)
+        roles = [(("mnt", "payload"), b"10", device),
+                 (("mnt", "data"), b"11", device),
+                 (("mnt", "user"), b"12", device)]
+        base = (b"10 9 8:1 /packages/Happy /mnt/payload rw - ext4 fixture rw\n"
+                b"11 9 8:1 /state /mnt/data rw - ext4 fixture rw\n"
+                b"12 9 8:1 /files /mnt/user rw - ext4 fixture rw\n")
+        self.assertEqual(compare(base, roles)[-1], (b"12", device, ("files",)))
+        for bad in (base.replace(b"/files ", b"/state/child "),
+                    base.replace(b"/files ", b"/packages/Happy/retained "),
+                    base.replace(b"8:1 /files", b"8:2 /files"),
+                    base.replace(b"12 9 ", b"13 9 ")):
+            with self.subTest(raw=bad):
+                with self.assertRaises(ValueError):
+                    compare(bad, roles)
+
+
 if __name__ == "__main__":
     unittest.main()
