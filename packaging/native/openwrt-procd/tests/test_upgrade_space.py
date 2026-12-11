@@ -21,6 +21,8 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.log = self.root / "commands"
         self.world = self.root / "world"
         self.world.write_text("busybox\nhappy><Q167dpK29gm1eWn1TR2/37lRJZRqc=\n")
+        self.arch_config = self.root / "arch"
+        self.arch_config.write_text("x86_64\n")
         self.installed_db = self.root / "installed"
         self.installed_db.write_text("C:Q167dpK29gm1eWn1TR2/37lRJZRqc=\nP:happy\nV:1.0.0-r0\nA:x86_64\n\n")
         self.config = self.root / "installed-happy"
@@ -30,7 +32,7 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.env = {**os.environ, "QA_LOG": str(self.log), "QA_SPACE": "40000",
                     "QA_ARCH": "x86_64", "QA_PACKAGE": "happy",
                     "QA_NEXT_VERSION": "1.0.1-r0", "QA_INSTALLED_ROW": "happy-1.0.0-r0 x86_64 {happy} (LicenseRef-Happy) [installed]",
-                    "QA_STOCK_WORLD": str(self.world)}
+                    "QA_STOCK_WORLD": str(self.world), "QA_STOCK_ARCH": str(self.arch_config)}
         self.tool("id", 'printf "%s\\n" 0')
         self.tool("readlink", """
 if [ "$2" = "${QA_ALIAS_FROM:-}" ] && [ -n "${QA_ALIAS_TO:-}" ]; then
@@ -62,7 +64,7 @@ esac
 """)
         self.tool("apk", """
 while [ "${1#--}" != "$1" ]; do
-  if [ "$1" = --print-arch ]; then echo x86_64; exit; fi
+  if [ "$1" = --print-arch ]; then echo "${QA_COMPILED_ARCH:-x86_64}"; exit; fi
   if [ "$1" = --version ]; then echo "apk-tools 3.0.5, compiled for x86_64."; exit; fi
   shift
 done
@@ -98,6 +100,9 @@ EOF
       changed)
         echo 'extra' >> "$QA_STOCK_WORLD"
         echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
+      changed_arch)
+        printf '%s\n' 'aarch64_generic' > "$QA_STOCK_ARCH"
+        echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
       *) echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
     esac
     echo 'OK: 15.1 MiB in 130 packages' ;;
@@ -121,6 +126,7 @@ esac
         source = source.replace("safe_installed_happy_config /etc/config/happy ||",
                                 f"safe_installed_happy_config '{self.config}' ||")
         source = source.replace("/etc/apk/world", str(self.world))
+        source = source.replace("/etc/apk/arch", str(self.arch_config))
         source = source.replace("/lib/apk/db/installed", str(self.installed_db))
         script.write_text(source)
         flags = ["--resolve-offline"] if env.pop("resolve_offline", False) else []
@@ -205,6 +211,44 @@ esac
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("invalid independently approved prior APK checksum", result.stderr)
                 self.assertFalse(self.log.exists())
+
+    def test_stock_arm_compiler_and_package_architecture_are_distinct(self):
+        self.arch_config.write_text("aarch64_generic\n")
+        self.installed_db.write_text(self.installed_db.read_text().replace("x86_64", "aarch64_generic"))
+        arm = {"QA_COMPILED_ARCH": "aarch64", "QA_ARCH": "aarch64_generic",
+               "QA_INSTALLED_ROW": self.env["QA_INSTALLED_ROW"].replace("x86_64", "aarch64_generic"),
+               "QA_SPACE": "100000"}
+        for mode in ({}, {"prior_checksum": "Q167dpK29gm1eWn1TR2/37lRJZRqc="}):
+            with self.subTest(mode=mode):
+                result = self.invoke(**arm, **mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_conflicting_or_noncanonical_configured_arch_refused(self):
+        for bad in (b"aarch64_generic\n", b"x86_64\nnoarch\n", b"x86_64", b"x86_64\n\n"):
+            with self.subTest(bad=bad):
+                self.arch_config.write_bytes(bad)
+                self.log.write_text("")
+                result = self.invoke(QA_SPACE="100000")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("APK architecture", result.stderr)
+                self.assertNotIn("capacity", self.log.read_text().splitlines())
+        original = self.arch_config
+        other = self.root / "real-arch"
+        original.unlink()
+        other.write_text("x86_64\n")
+        original.symlink_to(other)
+        self.assertEqual(self.invoke(QA_SPACE="100000").returncode, 1)
+        original.unlink()
+        self.assertEqual(self.invoke(QA_SPACE="100000").returncode, 1)
+
+    def test_bound_offline_plan_refuses_architecture_changed_by_solver(self):
+        r = self.invoke(prior_checksum="Q167dpK29gm1eWn1TR2/37lRJZRqc=",
+                        QA_SOLVER="changed_arch", QA_SPACE="100000")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("changed during offline resolution", r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(self.log.read_text().splitlines().count("add"), 1)
+        self.assertEqual(self.arch_config.read_text(), "aarch64_generic\n")
 
     def test_enough_space_and_low_space_require_different_results(self):
         enough = self.invoke(QA_SPACE="100000")

@@ -73,8 +73,21 @@ check_digest || refuse 'APK does not match the independently approved SHA-256'
 # Never feed unverified metadata into the space calculation.
 apk_local() { apk --no-network --no-cache --no-logfile "$@"; }
 apk_local verify "$held" >/dev/null 2>&1 || refuse 'APK not verified by the existing OpenWrt trust store'
-arch="$(apk_local --print-arch)" || refuse 'cannot identify installed OpenWrt APK architecture'
-case "$arch" in x86_64|aarch64_generic) ;; *) refuse 'OpenWrt APK architecture not supported' ;; esac
+# apk --print-arch reports the compiled APK_DEFAULT_ARCH. The local database
+# instead reads /etc/apk/arch, which stock armsr/armv8 sets to aarch64_generic.
+compiled_arch="$(apk_local --print-arch)" || refuse 'cannot identify compiled OpenWrt APK architecture'
+case "$compiled_arch" in
+	x86_64) arch=x86_64 ;;
+	aarch64) arch=aarch64_generic ;;
+	*) refuse 'OpenWrt APK architecture not supported' ;;
+esac
+verify_package_arch() {
+	architecture_file=/etc/apk/arch
+	[ -f "$architecture_file" ] && [ ! -L "$architecture_file" ] &&
+	[ "$(readlink -f "$architecture_file")" = "$architecture_file" ] &&
+	printf '%s\n' "$arch" | cmp -s - "$architecture_file"
+}
+verify_package_arch || refuse 'configured OpenWrt APK architecture is missing or inconsistent'
 candidate_metadata="$(
 	{ apk_local adbdump "$held" 2>/dev/null || printf '\nINVALID_APK_DUMP\n'; } |
 	awk -v arch="$arch" '
@@ -285,7 +298,7 @@ if [ "$resolve_offline" -eq 1 ]; then
 		END {exit !(actions==1 && exact==1 && summaries==1 && !bad)}
 	' || refuse 'offline solver did not produce only the approved Happy upgrade; keep Happy running'
 	after="$(snapshot_package_state)" || refuse 'cannot recheck installed APK state after offline resolution'
-	[ "$before" = "$after" ] && recheck_candidate || refuse 'installed state or approved APK changed during offline resolution'
+	[ "$before" = "$after" ] && verify_package_arch && recheck_candidate || refuse 'installed state or approved APK changed during offline resolution'
 	if [ -n "$prior_checksum" ]; then
 		printf 'Happy APK offline plan verified and bound to the independently approved prior package: %s -> %s; no package operation applied\n' "$installed_version" "$candidate_version"
 	else
