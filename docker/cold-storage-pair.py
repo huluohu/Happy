@@ -24,6 +24,11 @@ verify = restore.verifier
 STATE = "/var/lib/happy"
 MEDIA = "/var/lib/happy-storage"
 APP_REGISTRATION = "file-folders-enrolled-v1.json"
+NATIVE_SMB_CUSTODY = frozenset({
+    "smb-owner-roster.key", "smb-owner-roster.manifest.json",
+    "smb-owner-revocations.lock", "smb-owner-revocations.json",
+    "smb-owner-revocations.pending.json",
+})
 MEDIA_LIMIT = 8 << 30
 MEDIA_ENTRIES = 65536
 IDS = re.compile(r"[a-f0-9]{64}")
@@ -143,6 +148,11 @@ def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mount
 
     def collect(reader, item, parts):
         nonlocal content_bytes
+        # Native SMB enrollments are not portable Docker restore state.
+        # Never stamp a backup pair as usable if it carries any part of
+        # native account/deny custody (including an incomplete journal).
+        if role == "app":
+            need(parts[0] not in NATIVE_SMB_CUSTODY)
         if role == "media":
             need(parts[0] == "private-files-v1")
             if len(parts) == 1:

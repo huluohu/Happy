@@ -69,6 +69,49 @@ class ColdPairReadback(unittest.TestCase):
             target.write_bytes(b"j" + payload[1:])
             self.assertEqual(self.run_cli(*check, *opt, native_sha).returncode, 1)
 
+    def test_native_smb_custody_is_not_portable_app_or_media_state(self):
+        names = (
+            "smb-owner-roster.key", "smb-owner-roster.manifest.json",
+            "smb-owner-revocations.lock", "smb-owner-revocations.json",
+            "smb-owner-revocations.pending.json",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshots, out = root / "snapshots", root / "out"
+            for d in snapshots, out:
+                d.mkdir(mode=0o700)
+            pair, baseline = FIXTURES["pack"](snapshots, "a", b"owned payload")
+            good = self.run_cli("stage", "--pair", str(pair), "--manifest-sha256", baseline,
+                                "--private-parent", str(out))
+            self.assertEqual(good.returncode, 0, good.stderr)
+            stage = Path(json.loads(good.stdout)["path"])
+            media = stage / "media/private-files-v1" / ("b-" + "1"*32)
+            original = (media.read_bytes(), media.stat().st_ino, media.stat().st_mtime_ns)
+            registration = json.dumps({"store":"fs-fixture","epoch":"owned-epoch",
+                                       "owner":"fixture","mediaRoot":"/var/lib/happy-storage"}).encode()
+            manifest = pair / "manifest.json"
+            baseline_pair = json.loads(manifest.read_bytes())
+            for name in names:
+                with self.subTest(name=name):
+                    # Every refusal has a freshly correct outer digest and
+                    # internally matching immutable independent media.
+                    app = FIXTURES["archive"](pair / "app.tgz", [
+                        (".", None), ("./state.json", b"app-owned payload"),
+                        ("./file-folders-enrolled-v1.json", registration),
+                        ("./" + name, b"synthetic sealed custody"),
+                    ])
+                    raw = json.dumps({**baseline_pair, "app":app}).encode()
+                    manifest.write_bytes(raw)
+                    sha = hashlib.sha256(raw).hexdigest()
+                    common = ["--pair", str(pair), "--manifest-sha256", sha]
+                    refused = self.run_cli("stage", *common, "--private-parent", str(out))
+                    self.assertEqual((refused.returncode, refused.stdout), (1,b""))
+                    readback = self.run_cli("verify-staged", *common,
+                                            "--app-dir", str(stage/"app"), "--media-dir", str(stage/"media"))
+                    self.assertEqual((readback.returncode, readback.stdout), (1,b""))
+                    self.assertEqual(list(out.iterdir()), [stage])
+                    self.assertEqual((media.read_bytes(), media.stat().st_ino, media.stat().st_mtime_ns), original)
+
     def test_exact_pair_and_two_distinct_roles_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
