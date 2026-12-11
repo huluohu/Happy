@@ -14,7 +14,8 @@ ARGS = ('--container', CID, '--revision', REV, '--image-id', IMAGE,
         '--arch', 'amd64', '--project', 'happy-nas', '--volume', 'happy-nas_happy_data')
 CONTAINER = dict(id=CID, image=IMAGE, user='10001:10001', project='happy-nas',
                  service='happy', mounts=[dict(Type='volume', Name='happy-nas_happy_data',
-                     Destination='/var/lib/happy', RW=True)], status='running', health='healthy',
+                     Destination='/var/lib/happy', RW=True, Driver='local',
+                     Source='/nas/docker/volumes/happy-nas_happy_data/_data')], status='running', health='healthy',
                  bindings=BIND, actual={**BIND, '9999/tcp': None},
                  privileged=False, read_only=True, cap_add=None, cap_drop=['ALL'],
                  security=['no-new-privileges:true'], network='happy-nas_default', networks={'happy-nas_default': {}},
@@ -98,6 +99,17 @@ else:
         self.assertEqual(out['management'], '127.0.0.1:16666')
         self.assertNotIn(path, result.stdout)
         self.assertEqual(self.run_cli(live).returncode, 1, 'default cannot silently accept another mount')
+
+    def test_explicit_storage_refuses_proven_source_overlap_or_unreviewed_application_driver(self):
+        path, baseline = self.storage_fixture()
+        for change in (dict(Source=path), dict(Source=path + "/app"), dict(Source="/share"),
+                       dict(Source="/nas//repeat"), dict(Source=None), dict(Driver="other")):
+            with self.subTest(change=change):
+                live = copy.deepcopy(baseline)
+                live["mounts"][0].update(change)
+                result = self.run_cli(live, args=(*ARGS, "--storage-dir", path))
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertNotIn(path, result.stderr)
 
     def test_synology_rendered_storage_path_has_matching_readonly_runtime_preflight(self):
         path, live = self.storage_fixture('/volume1/共享资料/大喜 Files')

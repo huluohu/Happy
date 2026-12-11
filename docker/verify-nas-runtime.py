@@ -4,6 +4,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
@@ -67,16 +68,15 @@ def storage_path(value, target):
                for part in parts)
 
 
-def storage_mount(live, args):
-    mounts = live.get("mounts")
-    require(isinstance(mounts, list), "invalid mount record")
-    files = [mount for mount in mounts if mount.get("Destination") == "/var/lib/happy-storage"]
-    require(len(files) == 1, "expected exactly one separate files bind")
-    entry = files[0]
-    require(entry.get("Type") == "bind" and entry.get("Source") == args.storage_dir and
-            entry.get("RW") is True and entry.get("Propagation") == "rprivate" and not entry.get("Name"),
-            "separate files bind does not match the reviewed source and mode")
-    status = {**live, "mounts": [mount for mount in mounts if mount is not entry]}
+def verify_storage_mount(live, args):
+    try:
+        app, files = MOUNT.verify_split_mount_metadata(live, args.volume, args.storage_dir)
+    except ValueError:
+        raise ValueError("split application volume or files bind differs from reviewed metadata") from None
+    # The Engine paths can disprove separation; they cannot establish physical
+    # independence across symlinks, aliases or the daemon's mount namespace.
+    require(posixpath.commonpath((app, files)) not in (app, files),
+            "application and file sources overlap in Docker metadata")
     port = args.port
     expected = [
         "-data", "/var/lib/happy", "-listen", f"127.0.0.1:{port}",
@@ -86,7 +86,6 @@ def storage_mount(live, args):
         "/var/lib/happy/management-tls.json",
     ]
     require(live.get("cmd") == expected, "storage management command differs from reviewed private HTTPS")
-    return status
 
 
 def verify(args):
@@ -110,11 +109,13 @@ def verify(args):
                 "status": "running", "health": "healthy"}
     for field, value in expected.items():
         require(live.get(field) == value, "container " + field + " differs from expectation")
-    reviewed_mounts = storage_mount(live, args) if storage else live
-    try:
-        MOUNT.verify_mount(reviewed_mounts, args.volume)
-    except ValueError:
-        raise ValueError("unexpected persistent volume or extra mount") from None
+    if storage:
+        verify_storage_mount(live, args)
+    else:
+        try:
+            MOUNT.verify_mount(live, args.volume)
+        except ValueError:
+            raise ValueError("unexpected persistent volume or extra mount") from None
 
     desired = {f"{args.port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(args.port)}]}
     require(live["bindings"] == desired and MOUNT.published_ports(live) == desired,
