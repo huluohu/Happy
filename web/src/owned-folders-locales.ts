@@ -23,6 +23,13 @@ const en = {
     "The configured folder location has a read-only mount. Its identity was not verified. Check that the original volume is mounted and writable, then refresh.",
   storageUnavailable:
     "Folder storage is unavailable. If this library uses a separate volume, reconnect the original writable volume, then refresh.",
+  localSetupTitle: "Check an existing library or set up a new one locally",
+  localSetupRecover:
+    "If this instance previously had a folder library or you are unsure, do not enroll. Keep the existing files and registration. Check the original writable volume; when it is available again, refresh here.",
+  localSetupFirst:
+    "Only if you know this instance has never been enrolled: on a native Linux installation with management HTTPS, stop Happy before setup. Use the local terminal as Happy’s existing OS user. The input is a private file for the existing Happy owner (file mode 0600, directory mode 0700). Never put a password in the browser, command, or log for this setup.",
+  localSetupReview:
+    "Replace the placeholders with existing absolute paths. Review the separate writable mount and confirm the exact plan ID. This creates an empty library, not a migration. Resume the existing HTTPS startup and open Files again.",
   unavailable:
     "The folder library is unavailable. Verify it is enabled for this instance.",
 };
@@ -49,6 +56,13 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "文件夹库的配置位置存在只读挂载，尚未核实该卷的身份。请确认挂载的是原卷且可写，再刷新。",
     storageUnavailable:
       "文件夹库的存储不可用。若使用独立卷，请重新挂载原可写卷后刷新。",
+    localSetupTitle: "核对现有文件夹库或首次在本机设置",
+    localSetupRecover:
+      "如果这台实例以前有文件夹库，或你不确定，请勿重新登记。保留原文件与登记记录，核对原卷是否可写；恢复后在此刷新。",
+    localSetupFirst:
+      "仅在确认此实例从未登记文件夹库时使用：Linux 原生实例须已配置管理 HTTPS。设置前停止 Happy，在本机终端使用其原有系统运行用户。为现有 Happy 所有者准备私有输入文件（文件权限 0600，目录权限 0700），不要把密码放进网页、命令或日志。",
+    localSetupReview:
+      "用现有绝对路径替换占位符。核对独立可写挂载点，再确认准确的计划 ID。此操作创建空库，不迁移文件。按原 HTTPS 配置启动后，重新进入「文件」。",
     unavailable: "文件夹库不可用。请确认此实例已启用文件夹库。",
   },
   "zh-Hant": {
@@ -72,6 +86,13 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "資料夾庫的設定位置存在唯讀掛載，尚未核實該磁碟區的身分。請確認掛載的是原磁碟區且可寫入，再重新整理。",
     storageUnavailable:
       "資料夾庫的儲存空間無法使用。若使用獨立磁碟區，請重新掛載原可寫入的磁碟區，再重新整理。",
+    localSetupTitle: "核對現有資料夾庫或首次在本機設定",
+    localSetupRecover:
+      "若此執行個體曾有資料夾庫，或你不確定，請勿重新登記。保留原檔案與登記記錄，核對原磁碟區是否可寫入；恢復後在此重新整理。",
+    localSetupFirst:
+      "僅在確認此執行個體從未登記資料夾庫時使用：Linux 原生執行個體須已設定管理 HTTPS。設定前停止 Happy，在本機終端機使用其原有系統執行帳號。為現有 Happy 擁有者準備私有輸入檔（檔案權限 0600，目錄權限 0700），請勿把密碼放進網頁、命令或記錄。",
+    localSetupReview:
+      "以現有絕對路徑替換佔位符。核對獨立可寫入的掛載點，再確認確切的計畫 ID。此操作建立空庫，不遷移檔案。依原 HTTPS 設定啟動後，重新開啟「檔案」。",
     unavailable: "資料夾庫無法使用。請確認此執行個體已啟用資料夾庫。",
   },
   "lzh-Hant": {
@@ -94,6 +115,13 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
     storageReadOnly:
       "所設庫址之卷惟可讀，未驗其歸屬。查明原卷已掛且可寫，乃重覽。",
     storageUnavailable: "目庫之藏不可用。若別置一卷，復其原可寫之卷，乃重覽。",
+    localSetupTitle: "驗舊庫，或於本機初設",
+    localSetupRecover:
+      "素有目庫，或未能確知，毋復登記。留舊檔與登記，驗原卷可寫；復後於此重覽。",
+    localSetupFirst:
+      "惟確知此例從未登記始可為：Linux 原生之例須已具 HTTPS 管理。先停大喜，以其原有系統帳於本機終端施行。為原有主人備私檔，檔權 0600，所在目權 0700。密語毋入網頁、命令、日誌。",
+    localSetupReview:
+      "以實存之絕對路徑代其符。驗別卷可寫，核其計畫 ID。是立空庫，非移舊檔。依舊 HTTPS 之法啟行，再啟「檔案」。",
     unavailable: "此目庫不可用，請查其已啟否。",
   },
   fr: {
@@ -119,6 +147,14 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "Un volume est monté en lecture seule à l’emplacement configuré. Son identité n’a pas été vérifiée. Vérifiez que le volume d’origine est monté et accessible en écriture, puis actualisez.",
     storageUnavailable:
       "Le stockage de la bibliothèque est indisponible. Si vous utilisez un volume séparé, reconnectez le volume d’origine accessible en écriture, puis actualisez.",
+    localSetupTitle:
+      "Vérifier une bibliothèque existante ou en créer une localement",
+    localSetupRecover:
+      "Si cette instance possédait déjà une bibliothèque ou si vous avez un doute, ne lancez pas d’inscription. Conservez les fichiers et l’inscription existants. Vérifiez le volume d’origine, puis actualisez ici une fois l’accès en écriture rétabli.",
+    localSetupFirst:
+      "Uniquement si vous savez que cette instance n’a jamais été inscrite : sur une installation Linux native déjà configurée en HTTPS pour la gestion, arrêtez Happy. Utilisez le terminal local avec le compte système habituel de Happy. Préparez un fichier privé pour le propriétaire Happy existant (fichier 0600, dossier 0700). Ne saisissez pas le mot de passe dans le navigateur, la commande ou les journaux.",
+    localSetupReview:
+      "Remplacez les paramètres fictifs par des chemins absolus existants. Vérifiez le point de montage séparé accessible en écriture, puis confirmez l’identifiant exact du plan. Cela crée une bibliothèque vide, sans migration. Redémarrez avec la configuration HTTPS existante, puis rouvrez Fichiers.",
     unavailable:
       "La bibliothèque est indisponible. Vérifiez qu’elle est activée sur cette instance.",
   },
@@ -145,6 +181,13 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "Volumo estas muntita nurlege ĉe la agordita dosieruja loko. Ĝia identeco ne estis kontrolita. Kontrolu, ke la originala volumo estas muntita kaj skribebla, poste refreŝigu.",
     storageUnavailable:
       "La dosieruja konservejo ne disponeblas. Se ĝi uzas apartan volumon, remuntu la originalan skribeblan volumon, poste refreŝigu.",
+    localSetupTitle: "Kontroli ekzistantan kolekton aŭ agordi novan loke",
+    localSetupRecover:
+      "Se ĉi tiu instanco jam havis kolekton aŭ se vi ne certas, ne registru ĝin denove. Konservu la ekzistantajn dosierojn kaj registron. Kontrolu la originalan skribeblan volumon; kiam ĝi denove disponeblas, refreŝigu ĉi tie.",
+    localSetupFirst:
+      "Nur se vi certe scias, ke ĉi tiu instanco neniam estis registrita: ĉe denaska Linux-instalo jam agordita por HTTPS-administrado, haltigu Happy. Uzu la lokan terminalon kun la ekzistanta sistema konto de Happy. Preparu privatan enigdosieron por la ekzistanta posedanto de Happy (dosiero 0600, dosierujo 0700). Ne metu la pasvorton en la retumilon, komandon aŭ protokolon.",
+    localSetupReview:
+      "Anstataŭigu la lokokupilojn per ekzistantaj absolutaj vojoj. Kontrolu la apartan skribeblan muntlokon kaj konfirmu la precizan planan identigilon. Tio kreas malplenan kolekton, sen migrado. Restartigu kun la ekzistanta HTTPS-agordo kaj remalfermu Dosierojn.",
     unavailable:
       "La dosieruja kolekto ne disponeblas. Kontrolu ĉu ĝi estas ŝaltita.",
   },

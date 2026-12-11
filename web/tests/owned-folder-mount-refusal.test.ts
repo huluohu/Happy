@@ -6,7 +6,7 @@ import * as folderModel from "../src/owned-folders-model.ts";
 import * as folderCopy from "../src/owned-folders-locales.ts";
 import * as mediaCopy from "../src/owned-mounted-media-locales.ts";
 import * as artifact from "../src/download-artifact.ts";
-import { click, harness } from "./auth-static-harness.ts";
+import { click, flush, harness } from "./auth-static-harness.ts";
 
 test("owner folder library distinguishes mount refusals and does not retry or show write controls", async (t) => {
   const session = "1".repeat(64);
@@ -69,6 +69,9 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
   };
   const status = () =>
     host.nodes().find((n) => n.props.role === "status")?.text;
+  const guide = () =>
+    host.nodes().find((n) => n.props.id === "owned-folder-local-setup");
+  assert.equal(guide(), undefined);
   await click(button(folderCopy.ownedFolderCopy.en.open));
   assert.equal(status(), folderCopy.ownedFolderCopy.en.storageReadOnly);
   assert.match(
@@ -76,10 +79,60 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
     /configured folder location.*identity was not verified/i,
   );
   assert.equal(network.mock.callCount(), 1);
+  assert.equal(guide(), undefined, "readonly does not suggest enrollment");
   problem = "files_storage_unavailable";
   await click(button(folderCopy.ownedFolderCopy.en.refresh));
   assert.equal(status(), folderCopy.ownedFolderCopy.en.storageUnavailable);
   assert.equal(network.mock.callCount(), 2);
+  assert.equal(
+    guide()?.type,
+    "details",
+    "unavailable storage has a guarded local handoff",
+  );
+  const visible = () =>
+    host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  assert.match(visible(), /only if .* never .* enrolled/i);
+  assert.match(visible(), /previously had .* or .* unsure.*do not enroll/i);
+  assert.match(
+    visible(),
+    /happy folders-enroll --data APP_DATA --owner-input OWNER_INPUT --media-root USER_FILES_MOUNT/i,
+  );
+  for (const [locale, copy] of Object.entries(folderCopy.ownedFolderCopy)) {
+    mount.props.locale = locale;
+    await flush();
+    assert.ok(visible().includes(copy.localSetupTitle), locale);
+    assert.ok(visible().includes(copy.localSetupRecover), locale);
+    assert.ok(visible().includes(copy.localSetupFirst), locale);
+    assert.ok(visible().includes(copy.localSetupReview), locale);
+  }
+  mount.props.locale = "en";
+  await flush();
+  assert.equal(
+    network.mock.callCount(),
+    2,
+    "guidance does not start enrollment",
+  );
+  problem = "files_invalid";
+  await click(button(folderCopy.ownedFolderCopy.en.refresh));
+  assert.equal(
+    guide(),
+    undefined,
+    "an invalid reply does not suggest enrollment",
+  );
+  problem = "files_storage_unavailable";
+  await click(button(folderCopy.ownedFolderCopy.en.refresh));
+  assert.ok(guide());
+  mount.props.scope = "other-session";
+  await flush();
+  assert.equal(
+    guide(),
+    undefined,
+    "a session change withdraws the prior guide",
+  );
+  assert.equal(network.mock.callCount(), 4);
   assert.equal(
     host.nodes().some((n) => n.type === "form" || n.type === "input"),
     false,

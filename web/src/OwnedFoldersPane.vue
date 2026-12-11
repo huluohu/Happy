@@ -963,6 +963,20 @@ async function prepareDownload(item: FileItem) {
     <div v-if="opened" id="owned-folders-content" class="owned-folder-content">
       <p v-if="status" role="status" aria-live="polite">{{ copy[status] }}</p>
       <p v-if="mountedMoveExpired" role="status">{{ mediaCopy.expired }}</p>
+      <details
+        v-if="status === 'storageUnavailable'"
+        id="owned-folder-local-setup"
+        class="surface"
+      >
+        <summary>{{ copy.localSetupTitle }}</summary>
+        <p>{{ copy.localSetupRecover }}</p>
+        <p>{{ copy.localSetupFirst }}</p>
+        <code
+          >happy folders-enroll --data APP_DATA --owner-input OWNER_INPUT
+          --media-root USER_FILES_MOUNT</code
+        >
+        <p>{{ copy.localSetupReview }}</p>
+      </details>
       <button type="button" :disabled="!!working" @click="load(target)">
         {{ copy.refresh }}
       </button>
