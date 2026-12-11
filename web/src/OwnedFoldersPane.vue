@@ -368,6 +368,13 @@ watch(
   },
   { flush: "sync" },
 );
+watch(
+  () => props.canCreate,
+  (allowed) => {
+    if (!allowed && !working.value) trashItem.value = null;
+  },
+  { flush: "sync" },
+);
 onUnmounted(reset);
 
 function current(run: AbortController, scope: string) {
