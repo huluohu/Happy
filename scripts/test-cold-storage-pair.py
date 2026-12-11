@@ -273,7 +273,19 @@ class UpgradeBackupRefusal(unittest.TestCase):
         self.check_refusal(ValueError("archive streaming refused"), "capture_overrun", False,
                            volume_case="empty-options")
 
-    def check_refusal(self, fault, phase, should_resume, *, volume_case=None):
+    def test_upgrade_refuses_unverified_or_shared_live_roots_before_stop(self):
+        for root_case, diagnostic in (
+            ("same", "application_and_storage_share_root"),
+            ("missing", "running_mount_identity_unverified"),
+            ("extra", "running_mount_identity_unverified"),
+            ("wrong-media", "running_bind_differs_from_host_directory"),
+        ):
+            with self.subTest(root_case=root_case):
+                self.check_refusal(ValueError("unused backup fault"), "root", False,
+                                   root_case=root_case, root_diagnostic=diagnostic)
+
+    def check_refusal(self, fault, phase, should_resume, *, volume_case=None,
+                      root_case=None, root_diagnostic=None):
         tool = upgrade_tool
         old, new = "sha256:" + "1" * 64, "sha256:" + "2" * 64
         cid = "3" * 64
@@ -339,7 +351,17 @@ class UpgradeBackupRefusal(unittest.TestCase):
                     raise fault
                 return cid.encode()
             if argv[:2] == ["container", "exec"]:
-                return b"10:20"
+                if argv == ["container", "exec", cid, "/usr/bin/stat", "-c", "%d:%i", tool.MEDIA]:
+                    # Only the test-only RED preimage uses the old single-role probe.
+                    return b"10:20"
+                self.assertEqual(argv, ["container", "exec", cid, "/usr/bin/stat", "-c", "%d:%i",
+                                        "--", tool.STATE, tool.MEDIA])
+                return {
+                    "same": b"10:20\n10:20\n",
+                    "missing": b"10:20\n",
+                    "extra": b"10:21\n10:20\n10:22\n",
+                    "wrong-media": b"10:21\n10:22\n",
+                }.get(root_case, b"10:21\n10:20\n")
             if argv[:2] == ["container", "stop"]:
                 self.assertEqual(argv, ["container", "stop", "--time", "15", cid])
                 mutations.append(("stop", argv[-1]))
@@ -392,14 +414,15 @@ class UpgradeBackupRefusal(unittest.TestCase):
               patch.object(tool.PAIR, "backup", side_effect=failed_backup) as backup,
               patch.object(tool.PAIR.restore, "copy_bounded_readback", side_effect=capture_local),
               redirect_stdout(output)):
-            if phase == "volume":
-                with self.assertRaisesRegex(ValueError, "application_volume_changed"):
+            if phase in ("volume", "root"):
+                diagnostic = "application_volume_changed" if phase == "volume" else root_diagnostic
+                with self.assertRaisesRegex(ValueError, diagnostic):
                     tool.upgrade(args, execute=execute)
             else:
                 expected_error = ValueError if phase in ("metadata", "changed") else type(fault)
                 with self.assertRaises(expected_error):
                     tool.upgrade(args, execute=execute)
-        if phase == "volume":
+        if phase in ("volume", "root"):
             self.assertEqual(volume_reads, 2 if volume_case == "redirected-at-second-probe" else 1)
             self.assertEqual(backup.call_count, 0)
             self.assertEqual((captures, mutations, output.getvalue()), ([], [], ""))

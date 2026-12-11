@@ -355,8 +355,15 @@ def upgrade(args, *, execute=run):
         return cid
 
     def verify_live_bind(cid):
-        raw = call("container", "exec", cid, "/usr/bin/stat", "-c", "%d:%i", MEDIA).decode().strip()
-        need(raw == ":".join(map(str, host_stamp)) and host_identity(media_path) == host_stamp,
+        raw = call("container", "exec", cid, "/usr/bin/stat", "-c", "%d:%i", "--", STATE, MEDIA)
+        # One namespace observation of both roots. This does not establish
+        # physical separation of nested mounts or their descendants.
+        need(isinstance(raw, bytes) and len(raw) <= 86
+             and re.fullmatch(rb"[0-9]{1,20}:[1-9][0-9]{0,19}\n[0-9]{1,20}:[1-9][0-9]{0,19}\n", raw),
+             "running_mount_identity_unverified")
+        state_root, media_root = (tuple(map(int, line.split(b":"))) for line in raw.splitlines())
+        need(state_root != media_root, "application_and_storage_share_root")
+        need(media_root == host_stamp and host_identity(media_path) == host_stamp,
              "running_bind_differs_from_host_directory")
 
     def rendered():
@@ -485,6 +492,7 @@ def upgrade(args, *, execute=run):
         new = check(target, image, "created")["State"]
         need(new["StartedAt"] == ZERO_STARTED and new["Pid"] == 0, "replacement_already_started")
         exclusive(target)
+        verify_app_volume()
         call("container", "start", target, timeout=60)
         wait_healthy(target, image, network)
         return {"status": "storage_upgrade_healthy", "project": project, "port": port, "container": target}
