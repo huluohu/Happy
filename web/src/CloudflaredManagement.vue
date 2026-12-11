@@ -240,7 +240,11 @@ async function loadStatus() {
       (review.value.configVersion !== value.configVersion ||
         (review.value.operation === "cloudflared.prepare"
           ? review.value.component.sha256
-          : review.value.componentSHA256) !== value.component.sha256)
+          : review.value.componentSHA256) !== value.component.sha256 ||
+        (review.value.operation === "cloudflared.stop" &&
+          (!value.liveAvailable ||
+            value.services.find((row) => row.name === review.value?.name)
+              ?.runtime !== "not_connected")))
     )
       clearReview();
     view.value = value;

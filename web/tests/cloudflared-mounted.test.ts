@@ -561,3 +561,21 @@ test("independent M22 delayed cancel preserves a moved user focus", async (t) =>
     "late cancellation must not steal moved focus",
   );
 });
+
+test("fresh Closed status retires the prior stop approval without dispatch or cancellation", async (t) => {
+  const x = setup(t, "stop");
+  const stop = "cloudflared-live-stop-owned-tunnel";
+  await until(() => x.has(stop));
+  await click(x.h.id(stop));
+  await until(() => x.has("cloudflared-review"));
+  await click(x.button("Refresh status"));
+  await until(() => x.calls.filter((c) => c.action === "status").length === 2);
+  assert.ok(x.has("cloudflared-review"), "unchanged status keeps the reviewed run");
+
+  x.state.services[0].runtime = "closed";
+  await click(x.button("Refresh status"));
+  await until(() => x.h.id(stop).props.disabled);
+  assert.ok(!x.has("cloudflared-review"), "Closed status removes the stale confirmation");
+  assert.ok(!x.calls.some((c) => /\/(execute|cancel|receipt)$/.test(c.action)));
+  assert.deepEqual(x.events, []);
+});
