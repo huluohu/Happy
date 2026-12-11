@@ -106,6 +106,7 @@ func (c *ownedCustody) VerifyBackup(w BackupReceipt, inv TreeInventory) error {
 		}
 	}
 	seen := map[string]bool{}
+	var bytes int64
 	var walk func(string, int) error
 	walk = func(rel string, depth int) error {
 		if depth > maxBackupDepth+2 {
@@ -144,8 +145,15 @@ func (c *ownedCustody) VerifyBackup(w BackupReceipt, inv TreeInventory) error {
 				if e = walk(next, depth+1); e != nil {
 					return e
 				}
-			} else if s.Kind != "file" {
-				return errors.New("backup_special_member")
+			} else {
+				if s.Kind != "file" {
+					return errors.New("backup_special_member")
+				}
+				// Recount the stored regular files, including verified.json itself.
+				if s.Size < 0 || s.Size > maxBackupBytes-bytes {
+					return errors.New("backup_receipt_totals_mismatch")
+				}
+				bytes += s.Size
 			}
 		}
 		return nil
@@ -155,6 +163,9 @@ func (c *ownedCustody) VerifyBackup(w BackupReceipt, inv TreeInventory) error {
 	}
 	if len(seen) != len(expected) {
 		return errors.New("backup_member_missing")
+	}
+	if bytes != w.Bytes || uint64(len(seen)) != w.EntryCount {
+		return errors.New("backup_receipt_totals_mismatch")
 	}
 	return nil
 }
