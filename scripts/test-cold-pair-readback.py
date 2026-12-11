@@ -1,0 +1,119 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+
+FIXTURES = runpy.run_path(str(Path(__file__).with_name("test-cold-storage-pair.py")))
+TOOL = Path(FIXTURES["pair_tool"].__file__)
+
+
+class ColdPairReadback(unittest.TestCase):
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, "-B", str(TOOL), *args],
+                              capture_output=True, timeout=10, check=False)
+
+    def test_actual_native_v9_catalog_and_both_roots(self):
+        native = os.environ.get("HAPPY_COLD_MOUNTED_VERIFIER")
+        if not native:
+            self.skipTest("requires opt-in pinned native mounted catalog verifier")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshots, out = root / "backup", root / "out"
+            for path in (snapshots, out):
+                path.mkdir(mode=0o700)
+            js = lambda obj: json.dumps(obj, separators=(",", ":")).encode()
+            digest = lambda data: hashlib.sha256(data).hexdigest()
+            binding = dict(store="fs-"+"1"*32, owner="2"*64, epoch="3"*64,
+                           largeMediaProfile="mounted-media-v1")
+            file_id, child, blob = "f-"+"4"*32, "d-"+"5"*32, "b-"+"6"*32
+            payload = b"owned media"
+            index = dict(schema=1, storeId=binding["store"], generation=4, catalogVersion=0,
+                         records=[dict(ownerId=binding["owner"], ownerEpoch=binding["epoch"], blobId=blob,
+                                       item=dict(id=file_id, name="sample.wav", bytes=len(payload),
+                                                 sha256=digest(payload), revision=1, trashed=False))],
+                         stages=[], intents=[], receipts=[])
+            namespace = dict(binding=binding, version=3,
+                             nodes={child: dict(Parent="root", Name="media", Rev=2),
+                                    "root": dict(Parent="", Name="root", Rev=2)},
+                             files={file_id: child})
+            archive = FIXTURES["archive"]
+            registration = js({**binding, "mediaRoot": "/var/lib/happy-storage"})
+            app_archive = archive(snapshots / "app.tgz", [(".", None), ("./state.json", b"{}"),
+                                  ("./file-folders-enrolled-v1.json", registration)])
+            media_archive = archive(snapshots / "media.tgz", [(".", None), ("./private-files-v1", None),
+                                    ("./private-files-v1/index.json",
+                                     js(dict(format="happy-owned-folders-v9", index=index, namespace=namespace))),
+                                    ("./private-files-v1/" + blob, payload)])
+            raw = js(dict(version=1, generation="e"*32, app=app_archive, media=media_archive))
+            manifest = snapshots / "manifest.json"
+            manifest.write_bytes(raw)
+            manifest.chmod(0o600)
+            shared = ["--pair", str(snapshots), "--manifest-sha256", digest(raw)]
+            native_sha = digest(Path(native).read_bytes())
+            opt = ["--mounted-catalog-verifier", native, "--mounted-catalog-verifier-sha256"]
+            stage = self.run_cli("stage", *shared, "--private-parent", str(out), *opt, native_sha)
+            self.assertEqual(stage.returncode, 0, stage.stderr)
+            restored = Path(json.loads(stage.stdout)["path"])
+            check = ["verify-staged", *shared, "--app-dir", str(restored / "app"),
+                     "--media-dir", str(restored / "media")]
+            self.assertEqual(self.run_cli(*check).returncode, 1)
+            self.assertEqual(self.run_cli(*check, *opt, "0"*64).returncode, 1)
+            correct = self.run_cli(*check, *opt, native_sha)
+            self.assertEqual(correct.returncode, 0, correct.stderr)
+            target = restored / "media" / "private-files-v1" / blob
+            target.write_bytes(b"j" + payload[1:])
+            self.assertEqual(self.run_cli(*check, *opt, native_sha).returncode, 1)
+
+    def test_exact_pair_and_two_distinct_roles_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backups, destination = root / "backups", root / "destination"
+            for path in (backups, destination):
+                path.mkdir(mode=0o700)
+            pair, digest = FIXTURES["pack"](backups, "a", b"owned payload")
+            baseline = {p.name: (p.stat().st_ino, p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
+                        for p in pair.iterdir()}
+            stage = self.run_cli("stage", "--pair", str(pair), "--manifest-sha256", digest,
+                                 "--private-parent", str(destination))
+            self.assertEqual(stage.returncode, 0, stage.stderr)
+            staged = Path(json.loads(stage.stdout)["path"])
+            app, media = staged / "app", staged / "media"
+
+            def check(a=app, m=media, digest=digest):
+                return self.run_cli("verify-staged", "--pair", str(pair), "--manifest-sha256", digest,
+                                    "--app-dir", str(a), "--media-dir", str(m))
+
+            good = check()
+            self.assertEqual(good.returncode, 0, good.stderr)
+            self.assertEqual(json.loads(good.stdout)["status"], "restore_pair_readback_verified")
+            alias = staged / "alias"
+            alias.symlink_to(media, target_is_directory=True)
+            for a, m, sha in ((app, app, digest), (media, app, digest), (app, alias, digest),
+                              (app, media, "0"*64), (app, app / "state.json", digest),
+                              (pair, media, digest)):
+                with self.subTest(a=a, m=m, manifest=sha):
+                    result = check(a, m, sha)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, b"")
+            for target in (app / "state.json", media / ("private-files-v1/b-" + "1"*32)):
+                original = target.read_bytes()
+                target.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                self.assertEqual(check().returncode, 1)
+                target.write_bytes(original)
+            link = media / "private-files-v1/extra"
+            os.link(media / ("private-files-v1/b-" + "1"*32), link)
+            self.assertEqual(check().returncode, 1)
+            link.unlink()
+            self.assertEqual(check().returncode, 0)
+            self.assertEqual(baseline, {p.name: (p.stat().st_ino, p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
+                                        for p in pair.iterdir()})
+            self.assertEqual(list(destination.iterdir()), [staged])
+
+
+if __name__ == "__main__":
+    unittest.main()

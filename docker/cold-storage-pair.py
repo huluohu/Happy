@@ -356,6 +356,106 @@ def stage(pair, manifest_sha, destination, *, mounted_catalog=None):
         raise
 
 
+def verify_staged(pair, manifest_sha, app_dir, media_dir, *, mounted_catalog=None):
+    """Read back both private staged directories against their exact backup roles.
+
+    This does not import an application volume, inspect a live Docker mount, or
+    authorize starting an instance. Reverify on actual imported mounts.
+    """
+    pair = private_parent(pair)
+    roots = {"app": private_parent(app_dir), "media": private_parent(media_dir)}
+    parent = private_parent(str(roots["app"].parent))
+    need(re.fullmatch(r"happy-pair-restore\.[A-Za-z0-9_-]{8}", parent.name)
+         and all(path == parent / role for role, path in roots.items())
+         and os.path.commonpath((pair, parent)) not in (str(pair), str(parent)))
+    raw, manifest = validate_pair(str(pair), manifest_sha, mounted_catalog=mounted_catalog)
+    identities = set()
+    role_stamps = {}
+    for role, path in roots.items():
+        expected = {}
+
+        def collect(reader, member, parts):
+            name = "/".join(parts)
+            if member.type == b"5":
+                expected[name] = ("dir", 0, "")
+                return
+            md = hashlib.sha256()
+            remaining = member.size
+            while remaining:
+                size = min(remaining, verify.CHUNK_BYTES)
+                chunk = reader.read(size)
+                need(len(chunk) == size)
+                md.update(chunk)
+                remaining -= size
+            expected[name] = ("file", member.size, md.hexdigest())
+
+        digest = manifest[role]
+        actual, layout = verify.archive_checksum(str(pair / (role + ".tgz")), digest, collect,
+                                                 require_folder_index=role == "media", **limits(role))
+        need(hmac.compare_digest(actual, digest) and layout)
+        # Index immediate children so a large unexpected directory cannot
+        # expand our traversal or allocate an unbounded file list.
+        children = {}
+        for item in expected:
+            children.setdefault(item.rpartition("/")[0], set()).add(item.rpartition("/")[2])
+
+        def inspect(fd, relative, device):
+            before = os.fstat(fd)
+            stamp = verify.fingerprint(before)
+            identity = stamp[:2]
+            need(identity not in identities and before.st_dev == device
+                 and before.st_uid == os.geteuid() and stat.S_IMODE(before.st_mode) == 0o700)
+            identities.add(identity)
+            remaining = set(children.get(relative, ()))
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    need(entry.name in remaining)
+                    remaining.remove(entry.name)
+                    rel = relative + "/" + entry.name if relative else entry.name
+                    kind, size, checksum = expected[rel]
+                    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOATIME
+                    metadata = entry.stat(follow_symlinks=False)
+                    if kind == "dir":
+                        need(stat.S_ISDIR(metadata.st_mode))
+                        flags |= os.O_DIRECTORY
+                    else:
+                        need(stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
+                             and stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_size == size
+                             and metadata.st_uid == os.geteuid() and metadata.st_dev == device)
+                    child = os.open(entry.name, flags, dir_fd=fd)
+                    try:
+                        initial = verify.fingerprint(metadata)
+                        need(verify.fingerprint(os.fstat(child)) == initial)
+                        if kind == "dir":
+                            inspect(child, rel, device)
+                        else:
+                            md = hashlib.sha256()
+                            left = size
+                            while left:
+                                chunk = os.read(child, min(left, verify.CHUNK_BYTES))
+                                need(chunk)
+                                md.update(chunk)
+                                left -= len(chunk)
+                            need(not os.read(child, 1) and hmac.compare_digest(md.hexdigest(), checksum))
+                        need(verify.fingerprint(os.fstat(child)) == initial
+                             and verify.fingerprint(os.stat(entry.name, dir_fd=fd, follow_symlinks=False)) == initial)
+                    finally:
+                        os.close(child)
+            need(not remaining and verify.fingerprint(os.fstat(fd)) == stamp)
+            return stamp
+
+        with verify.open_parent("/", path.parts[1:]) as anchor:
+            fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOATIME, dir_fd=anchor)
+            try:
+                role_stamps[role] = inspect(fd, "", os.fstat(fd).st_dev)
+            finally:
+                os.close(fd)
+    for role, path in roots.items():
+        with verify.open_parent("/", path.parts[1:]) as current:
+            need(verify.fingerprint(os.fstat(current)) == role_stamps[role])
+    need(small_file(pair / "manifest.json", 4096) == raw)
+
+
 def trusted_catalog_inspector(executable, expected_sha):
     if executable is None and expected_sha is None:
         return None
@@ -439,7 +539,13 @@ def main():
     s.add_argument("--pair", required=True)
     s.add_argument("--manifest-sha256", required=True)
     s.add_argument("--private-parent", required=True)
-    for action in (b, s):
+    v = actions.add_parser("verify-staged", allow_abbrev=False,
+                           help="Read back both exact staged roles; does not import or start Docker")
+    v.add_argument("--pair", required=True)
+    v.add_argument("--manifest-sha256", required=True)
+    v.add_argument("--app-dir", required=True)
+    v.add_argument("--media-dir", required=True)
+    for action in (b, s, v):
         action.add_argument("--mounted-catalog-verifier", metavar="/absolute/happy")
         action.add_argument("--mounted-catalog-verifier-sha256", metavar="SHA256")
     args = p.parse_args()
@@ -448,9 +554,14 @@ def main():
         if args.action == "backup":
             path, digest = backup(args.container, args.private_parent, mounted_catalog=mounted_catalog)
             print(json.dumps({"status": "backup_pair_ready", "path": str(path), "manifestSHA256": digest}))
-        else:
+        elif args.action == "stage":
             path = stage(args.pair, args.manifest_sha256, args.private_parent, mounted_catalog=mounted_catalog)
             print(json.dumps({"status": "restore_pair_staged", "path": str(path)}))
+        else:
+            verify_staged(args.pair, args.manifest_sha256, args.app_dir, args.media_dir,
+                          mounted_catalog=mounted_catalog)
+            print(json.dumps({"status": "restore_pair_readback_verified", "manifestSHA256": args.manifest_sha256,
+                              "appDir": args.app_dir, "mediaDir": args.media_dir}))
         return 0
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError):
         print("storage_pair_refused", file=sys.stderr)
