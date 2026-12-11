@@ -162,28 +162,56 @@ func secureOwner(uid int, mode uint32, owner uint32, want uint32) bool {
 	return uid > 0 && uint32(uid) == owner && mode&07777 == want
 }
 func openChild(parent *os.File, name string, mode uint32, owner int) (*os.File, error) {
+	return openChildWithRead(parent, name, mode, owner, readPinnedChild)
+}
+
+func readPinnedChild(handle *os.File) (*os.File, error) {
+	// This follows only the kernel link to the still-held ordinary file.
+	fd, err := syscall.Open(fmt.Sprintf("/proc/self/fd/%d", handle.Fd()),
+		syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), handle.Name()), nil
+}
+
+func openChildWithRead(parent *os.File, name string, mode uint32, owner int, openRead func(*os.File) (*os.File, error)) (*os.File, error) {
 	if name == "" || strings.Contains(name, "/") {
 		return nil, errors.New("invalid child name")
 	}
-	fd, e := syscall.Openat(int(parent.Fd()), name, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-	if e != nil {
-		return nil, e
+	// A nonblocking data open can still act on a device. Admit the object and
+	// mount from a path-only descriptor before any data open.
+	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
 	}
+	handle := os.NewFile(uintptr(fd), name)
+	defer handle.Close()
 	var st syscall.Stat_t
-	f := os.NewFile(uintptr(fd), name)
 	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG ||
 		st.Nlink != 1 || st.Mode&07777 != mode || (owner >= 0 && st.Uid != uint32(owner)) ||
 		(owner < 0 && st.Uid != 0 && st.Uid != uint32(os.Geteuid())) {
-		f.Close()
 		return nil, errors.New("unexpected package or state file custody")
 	}
 	parentMount, pe := mntFD(parent)
-	childMount, ce := mntFD(f)
+	childMount, ce := mntFD(handle)
 	if pe != nil || ce != nil || parentMount != childMount {
-		f.Close()
 		return nil, errors.New("cross-mounted package or state file")
 	}
-	return f, nil
+	data, err := openRead(handle)
+	if err != nil {
+		return nil, err
+	}
+	var read syscall.Stat_t
+	gotMount, me := mntFD(data)
+	if syscall.Fstat(int(data.Fd()), &read) != nil || me != nil || gotMount != childMount ||
+		read.Dev != st.Dev || read.Ino != st.Ino || read.Mode != st.Mode ||
+		read.Nlink != st.Nlink || read.Uid != st.Uid || read.Gid != st.Gid ||
+		read.Size != st.Size || read.Ctim != st.Ctim || read.Mtim != st.Mtim {
+		data.Close()
+		return nil, errors.New("package or state file custody changed while opening")
+	}
+	return data, nil
 }
 func hashFD(f *os.File, cap int64) (string, error) {
 	if _, err := f.Seek(0, 0); err != nil {
