@@ -98,7 +98,13 @@ check_block() {
     : >"$flag"
     printf '9:1:8:%s\n' "$stamp"
 }
-happy_split_uci() { printf 'split %s %s\n' "$QA_APP" "$QA_FILES"; }
+happy_split_uci() {
+    if [ "${1:-}" = disabled ]; then
+        [ "$QA_ACTIVATION" != saved-active ] || return 1
+        if [ "$QA_ACTIVATION" = late-active ] && [ -f "$QA_MOUNT_CALLS" ]; then return 1; fi
+        printf 'disabled\n'
+    else printf 'split %s %s\n' "$QA_APP" "$QA_FILES"; fi
+}
 uci() { [ "$*" = "-q get happy.main.enabled" ] && echo 0; }
 timeout() { return 91; }
 qa_start_stop_daemon() { return 92; }
@@ -127,7 +133,8 @@ stat() {
                                        "QA_PENDING_PATH": str(state / "state.json.identity-pending"),
                                        "QA_PENDING_LATE": "yes" if fault == "pending-late" else "",
                                        "QA_BLOCK_CALLS": str(root / "block-called"),
-                                       "QA_LATE_BLOCK": late_block or ""},
+                                       "QA_LATE_BLOCK": late_block or "",
+                                       "QA_ACTIVATION": fault or ""},
                                   input=source, text=True, capture_output=True)
 
     def test_complete_synthetic_recovery_and_first_install_remain_distinct(self):
@@ -153,6 +160,14 @@ stat() {
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("unfinished", result.stderr)
+
+    def test_first_install_requires_durable_disable_before_and_after_mount_check(self):
+        for fault in ("saved-active", "late-active"):
+            with self.subTest(fault=fault):
+                result = self.invoke(fault, recover=False)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("activation" if fault == "late-active" else "committed", result.stderr)
 
     def test_unchanged_mount_table_cannot_hide_late_block_identity_changes(self):
         for recover in (False, True):

@@ -171,7 +171,7 @@ happy_split_uci() (
 	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
 		[ "$(stat -Lc "$shape" /proc/self/fd/4)" = "$helper_id" ] || exit 1
 	digest="$(sha256sum /proc/self/fd/4)" || exit 1
-	[ "${digest%% *}" = d0bcffd58f60ae5916d9c79e354327beadc9c3f2547862e3702ee9a9df8f27d1 ] || exit 1
+	[ "${digest%% *}" = 7bbb207abe154fdad718915344a2d4b87ca0283f25e04e3d5d7dc008e56563fc ] || exit 1
 	projection="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HAPPY_OPENWRT_REQUIRE_ENABLED="${1:-0}" /usr/bin/ucode - <&4 2>/dev/null)" || exit 1
 	[ ! -L "$config" ] && [ ! -L "$helper" ] &&
 		[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
@@ -260,7 +260,8 @@ if [ "$check_mode" = split-recovery ]; then
 	restored_config=$(sha256sum /etc/config/happy) || refuse 'cannot read restored Happy UCI checksum'
 	recovery_config "$1" "$2" || refuse 'restored Happy UCI does not match both approved UUIDs'
 else
-	[ "$(uci -q get happy.main.enabled)" = 0 ] || refuse 'keep Happy disabled during first enrollment'
+	[ "$(happy_split_uci disabled)" = disabled ] ||
+		refuse 'keep Happy disabled in both committed and effective UCI during first enrollment'
 fi
 uid=$(id -u happy) && gid=$(id -g happy) || refuse 'first prepare the dedicated happy account and group'
 [ "$(id -gn happy)" = happy ] || refuse 'Happy must use its own group'
@@ -306,5 +307,7 @@ if [ "$check_mode" = split-recovery ]; then
 	printf 'Happy split-recovery configuration and mounts passed for %s; UI files and service were not tested.\n' "$abi"
 else
 	first_enrollment_clear "$state"
+	[ "$(happy_split_uci disabled)" = disabled ] ||
+		refuse 'committed or effective activation changed during inspection'
 	printf 'Happy first-install preflight passed for %s; no files modified and no service started.\n' "$abi"
 fi

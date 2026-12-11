@@ -98,4 +98,12 @@ check(main, enabled, refused, true, "1");
 check(enabled, { ...enabled, enabled: ["1"] }, refused, true, "1");
 check({ ...enabled, enabled: 1 }, enabled, refused, true, "1");
 check(disabled, enabled, legacy); // Default recovery profile stays as before.
-console.log("38 mocked typed UCI cases passed (not native ucode)");
+const stopped = [0, "disabled\n"];
+check(enabled, disabled, refused, true, "disabled");
+check(disabled, disabled, stopped, true, "disabled");
+check(disabled, enabled, refused, true, "disabled");
+check(disabled, { ...disabled, enabled: ["0"] }, refused, true, "disabled");
+check({ ...disabled, enabled: 0 }, disabled, refused, true, "disabled");
+check(main, disabled, refused, true, "disabled");
+check(disabled, main, refused, true, "disabled");
+console.log("45 mocked typed UCI cases passed (not native ucode)");
