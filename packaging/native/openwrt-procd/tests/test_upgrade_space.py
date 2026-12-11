@@ -22,7 +22,8 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.mountinfo = self.root / "mountinfo"
         self.mountinfo.write_text("15 0 0:1 / / rw,relatime - overlay overlay rw\n")
         self.env = {**os.environ, "QA_LOG": str(self.log), "QA_SPACE": "40000",
-                    "QA_ARCH": "x86_64", "QA_PACKAGE": "happy"}
+                    "QA_ARCH": "x86_64", "QA_PACKAGE": "happy",
+                    "QA_NEXT_VERSION": "1.0.1-r0", "QA_INSTALLED_ROW": "happy-1.0.0-r0 x86_64 {happy} (LicenseRef-Happy) [installed]"}
         self.tool("id", 'printf "%s\\n" 0')
         self.tool("readlink", """
 case "$2" in
@@ -60,7 +61,7 @@ case "$1" in
 #%SCHEMA: 676B6370
 info:
   name: $QA_PACKAGE
-  version: 1.0.1-r0
+  version: $QA_NEXT_VERSION
   arch: $QA_ARCH
   installed-size: 41171334
   ${QA_DUPLICATE:-}
@@ -68,6 +69,12 @@ paths: # 1 items
 EOF
     test -z "${QA_TRUNCATED:-}" ;;
   info) test -z "${QA_MISSING:-}" ;;
+  list)
+    test "$2:$3" = "--installed:happy" || exit 92
+    printf '%s\\n' "$QA_INSTALLED_ROW"; test -z "${QA_LIST_ERROR:-}" ;;
+  version)
+    test "$2" = --test || exit 93
+    printf '%s\\n' "${QA_COMPARE:-<}"; test -z "${QA_COMPARE_ERROR:-}" ;;
   *) exit 89 ;;
 esac
 """)
@@ -97,6 +104,35 @@ esac
         self.assertNotEqual(low.returncode, 0)
         self.assertIn("insufficient", low.stderr)
         self.assertNotIn("add", self.log.read_text().splitlines())
+
+    def test_newer_version_is_required_before_applying_capacity_checks(self):
+        for version, order in (("1.0.0-r0", "="), ("0.9.9-r9", ">")):
+            with self.subTest(version=version):
+                self.log.unlink(missing_ok=True)
+                r = self.invoke(QA_NEXT_VERSION=version, QA_COMPARE=order, QA_SPACE="100000")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("strictly newer", r.stderr)
+                self.assertNotIn("capacity", self.log.read_text().splitlines())
+
+    def test_unusable_installed_version_fails_closed(self):
+        good = self.env["QA_INSTALLED_ROW"]
+        for row in ("", good + "\n" + good, good.replace("x86_64", "aarch64_generic"),
+                    good.replace("happy-1.0.0-r0", "unrelated-1.0.0-r0"),
+                    good.replace("[installed]", "[upgradable]")):
+            with self.subTest(row=row):
+                self.log.unlink(missing_ok=True)
+                r = self.invoke(QA_INSTALLED_ROW=row, QA_SPACE="100000")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("installed Happy APK version", r.stderr)
+                self.assertNotIn("capacity", self.log.read_text().splitlines())
+
+    def test_version_compare_error_or_unexpected_result_is_not_a_pass(self):
+        for env in (dict(QA_COMPARE_ERROR="1"), dict(QA_COMPARE="unrecognized")):
+            with self.subTest(env=env):
+                self.log.unlink(missing_ok=True)
+                r = self.invoke(QA_SPACE="100000", **env)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertNotIn("capacity", self.log.read_text().splitlines())
 
     def test_same_device_read_only_bind_is_refused_before_capacity(self):
         self.mountinfo.write_text(self.mountinfo.read_text() +

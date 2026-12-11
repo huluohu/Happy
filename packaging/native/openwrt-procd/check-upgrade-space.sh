@@ -59,7 +59,7 @@ apk_local() { apk --no-network --no-cache --no-logfile "$@"; }
 apk_local verify "$held" >/dev/null 2>&1 || refuse 'APK not verified by the existing OpenWrt trust store'
 arch="$(apk_local --print-arch)" || refuse 'cannot identify installed OpenWrt APK architecture'
 case "$arch" in x86_64|aarch64_generic) ;; *) refuse 'OpenWrt APK architecture not supported' ;; esac
-installed="$(
+candidate_metadata="$(
 	{ apk_local adbdump "$held" 2>/dev/null || printf '\nINVALID_APK_DUMP\n'; } |
 	awk -v arch="$arch" '
 		/^#%SCHEMA: 676[Bb]6370$/ { schema++ }
@@ -67,23 +67,46 @@ installed="$(
 		/^paths: #[[:space:]]+[0-9]+ items?$/ { section = 0; paths++; next }
 		/^INVALID_APK_DUMP$/ { invalid = 1 }
 		section && /^  name:/ { names++; pkg = $2; name_fields = NF }
+		section && /^  version:/ { versions++; version = $2; version_fields = NF }
 		section && /^  arch:/ { arches++; actual = $2; arch_fields = NF }
 		section && /^  installed-size:/ { sizes++; size = $2; size_fields = NF }
 		END {
 			if (schema != 1 || info != 1 || paths != 1 || invalid ||
-			    names != 1 || arches != 1 || sizes != 1 || name_fields != 2 ||
+			    names != 1 || versions != 1 || arches != 1 || sizes != 1 || name_fields != 2 ||
+			    version_fields != 2 || version !~ /^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$/ || length(version)>32 ||
 			    arch_fields != 2 || size_fields != 2 ||
 			    pkg != "happy" || actual != arch || size !~ /^[1-9][0-9]*$/ || size > 83886080)
 				exit 1
-			print size
+			print version, size
 		}
 	'
 )" || refuse 'unsupported signed Happy APK metadata'
+candidate_version=${candidate_metadata%% *}
+installed=${candidate_metadata#* }
 check_digest && [ "$(stat -Lc "$file_shape" "$held")" = "$shape" ] || refuse 'APK changed during inspection'
 for pkg in happy procd uci coreutils-stat; do
 	apk_local info --installed "$pkg" >/dev/null 2>&1 ||
 		refuse 'expected installed Happy and original dependencies; this is not a fresh-install check'
 done
+
+# A valid signature, ABI and available space do not make a package newer.
+# Read the actual installed row (apk info -v need not include its version)
+# and let apk compare versions using its own package ordering.
+installed_version="$(
+	{ apk_local list --installed happy 2>/dev/null || printf '\nINVALID_INSTALLED_HAPPY\n'; } |
+	awk -v arch="$arch" '
+		{
+			rows++
+			if ($1 !~ /^happy-[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$/ ||
+			    length($1)>38 || $2!=arch || $NF!="[installed]") exit 1
+			v=substr($1,7)
+		}
+		END { if(rows!=1 || v=="") exit 1; print v }
+	'
+)" || refuse 'cannot identify one supported installed Happy APK version'
+ordering="$(apk_local version --test "$installed_version" "$candidate_version")" ||
+	refuse 'cannot compare installed and candidate Happy APK versions'
+[ "$ordering" = '<' ] || refuse 'normal upgrade requires a strictly newer Happy APK'
 
 # This workflow is qualified for one firmware filesystem. Do not estimate
 # space for separate package destination mounts or other installations.
