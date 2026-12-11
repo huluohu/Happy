@@ -29,9 +29,7 @@ def stage_payload(binary, approved, root, target="linux-amd64"):
     if hashlib.sha256(payload).hexdigest() != approved:
         raise ValueError("binary SHA-256 does not match")
     STAGE.check_elf(payload, target)
-    config = STAGE.read_input(ROOT / "files/happy.config", 4096)
-    if b"option enabled '0'" not in config:
-        raise ValueError("factory configuration is not disabled")
+    config = STAGE.disabled_factory_uci(STAGE.read_input(ROOT / "files/happy.config", 4096))
     init = STAGE.read_input(ROOT / "files/happy.init", STAGE.MAX_INIT)
     rows = [
         ("etc/config/happy", 0o644, config),

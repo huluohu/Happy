@@ -43,9 +43,7 @@ def make_ipk(binary, approved, version):
     if hashlib.sha256(executable).hexdigest() != approved:
         raise ValueError("binary SHA-256 does not match")
     STAGE.check_elf(executable, TARGET)
-    config = STAGE.read_input(ROOT / "files/happy.config", 4096)
-    if b"option enabled '0'" not in config:
-        raise ValueError("factory UCI configuration is not disabled")
+    config = STAGE.disabled_factory_uci(STAGE.read_input(ROOT / "files/happy.config", 4096))
     rows = [
         ("etc/config/happy", 0o644, config),
         ("etc/init.d/happy", 0o755, STAGE.read_input(ROOT / "files/happy.init", STAGE.MAX_INIT)),

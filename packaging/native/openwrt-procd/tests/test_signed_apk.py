@@ -15,6 +15,18 @@ spec.loader.exec_module(apk)
 
 
 class SignedAPKPayload(unittest.TestCase):
+    def test_factory_uci_requires_one_explicit_disabled_main(self):
+        valid = b"config happy 'main'\n\toption enabled '0'\n"
+        probes = (
+            valid.replace(b"enabled '0'", b"enabled '1'"),
+            valid + b"option enabled '0'\n",
+        )
+        self.assertEqual(apk.STAGE.disabled_factory_uci(valid), valid)
+        for cfg in probes:
+            with self.subTest(cfg=cfg):
+                with self.assertRaises(ValueError):
+                    apk.STAGE.disabled_factory_uci(cfg)
+
     def test_payload_is_disabled_root_modes_and_does_not_include_signing_or_state(self):
         with tempfile.TemporaryDirectory() as work:
             scratch = Path(work)

@@ -41,6 +41,31 @@ def read_input(path, limit):
         return content
 
 
+def disabled_factory_uci(config):
+    # Validate the project-owned, intentionally small factory schema, not
+    # an administrator's existing UCI. Comments cannot prove disabled.
+    if re.search(rb"[^\x09\x0a\x20-\x7e]", config):
+        raise ValueError("unsupported factory UCI bytes")
+    main = False
+    values = {}
+    for original in config.split(b"\n"):
+        line = original.strip()
+        if not line or line.startswith(b"#"):
+            continue
+        if re.fullmatch(rb"config[ \t]+happy[ \t]+'main'", line):
+            if main:
+                raise ValueError("duplicate factory UCI section")
+            main = True
+            continue
+        option = re.fullmatch(rb"option[ \t]+([a-z][a-z0-9_]*)[ \t]+'([A-Za-z0-9_.:-]*)'", line)
+        if not main or option is None or option[1] in values:
+            raise ValueError("unsupported or duplicate factory UCI option")
+        values[option[1]] = option[2]
+    if values.get(b"enabled") != b"0":
+        raise ValueError("factory UCI configuration is not disabled")
+    return config
+
+
 def check_elf(content, target):
     if len(content) < ELF.size:
         raise ValueError("ELF truncated")
@@ -158,7 +183,7 @@ def build(binary, approved, target, output, *, upgrade_from=None):
     init = read_input(ROOT / "files" / "happy.init", MAX_INIT)
     if upgrade_from is None:
         rows = [
-            ("etc/config/happy", 0o644, read_input(ROOT / "files" / "happy.config", 4096)),
+            ("etc/config/happy", 0o644, disabled_factory_uci(read_input(ROOT / "files" / "happy.config", 4096))),
             ("etc/init.d/happy", 0o755, init),
             ("usr/sbin/happy", 0o755, payload),
         ]
