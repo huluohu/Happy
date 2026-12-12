@@ -30,25 +30,10 @@ SPEC.loader.exec_module(STAGE)
 APK_RUNTIME_DEPENDS = STAGE.RUNTIME_DEPENDS
 
 
-def stage_payload(binary, approved, root, target="linux-amd64"):
-    if target not in APK_ARCH:
-        raise ValueError("unsupported OpenWrt APK target")
-    if not STAGE.SHA256.fullmatch(approved):
-        raise ValueError("invalid independently approved binary digest")
-    payload = STAGE.read_input(binary, STAGE.MAX_BINARY)
-    if hashlib.sha256(payload).hexdigest() != approved:
-        raise ValueError("binary SHA-256 does not match")
-    STAGE.check_elf(payload, target)
-    config = STAGE.disabled_factory_uci(STAGE.read_input(ROOT / "files/happy.config", 4096))
-    init = STAGE.read_input(ROOT / "files/happy.init", STAGE.MAX_INIT)
-    rows = [
-        ("etc/config/happy", 0o644, config),
-        ("etc/init.d/happy", 0o755, init),
-        ("usr/sbin/happy", 0o755, payload),
-        (STAGE.UCI_HELPER, 0o644, STAGE.split_reader(init)),
-    ]
+def package_rows(payload, target, manifest_format):
+    rows = STAGE.fresh_install_rows(payload)
     doc = "usr/share/doc/happy/"
-    manifest = STAGE.manifest_bytes({"format": "happy-openwrt-25.12-apk-payload-v1"}, target, rows)
+    manifest = STAGE.manifest_bytes({"format": manifest_format}, target, rows)
     rows.extend([
         (doc + "manifest.json", 0o644, manifest),
         (doc + "THIRD_PARTY_NOTICES.md", 0o644, STAGE.read_input(REPO / "THIRD_PARTY_NOTICES.md", 1 << 20)),
@@ -80,6 +65,21 @@ def stage_payload(binary, approved, root, target="linux-amd64"):
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError("retained runtime license inventory does not match staged notices") from error
     rows.extend((doc + "licenses/" + rel, 0o644, content) for rel, content in licenses.items())
+    return rows
+
+
+def stage_payload(binary, approved, root, target="linux-amd64"):
+    if target not in APK_ARCH:
+        raise ValueError("unsupported OpenWrt APK target")
+    if not STAGE.SHA256.fullmatch(approved):
+        raise ValueError("invalid independently approved binary digest")
+    payload = STAGE.read_input(binary, STAGE.MAX_BINARY)
+    if hashlib.sha256(payload).hexdigest() != approved:
+        raise ValueError("binary SHA-256 does not match")
+    STAGE.check_elf(payload, target)
+    rows = package_rows(payload, target, "happy-openwrt-25.12-apk-payload-v1")
+    config = next(data for name, _, data in rows if name == "etc/config/happy")
+    doc = "usr/share/doc/happy/"
     key = "lib/apk/packages/happy."
     rows.extend([
         (key + "conffiles", 0o644, b"/etc/config/happy\n"),

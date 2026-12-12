@@ -62,6 +62,65 @@ class SignedIPKFeed(unittest.TestCase):
             self.assertFalse(any("/state" in k or k.endswith((".pem", ".key")) for k in data))
             self.assertEqual(json.loads(data["usr/share/doc/happy/manifest.json"][0])["target"], "linux-amd64")
 
+    def test_installed_files_and_receipt_match_manual_and_apk_staging(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            binary = root / "happy"
+            binary.write_bytes(executable(62))
+            approved = hashlib.sha256(binary.read_bytes()).hexdigest()
+            package, index = ipk.make_ipk(binary, approved, "1.0.0-r1")
+            data = members(members(package)["data.tar.gz"][0])
+            manifest = "usr/share/doc/happy/manifest.json"
+            ipk.STAGE.build(binary, approved, ipk.TARGET, root / "manual.gz")
+            manual = members((root / "manual.gz").read_bytes())
+            ipk.APK.stage_payload(binary, approved, root / "apk")
+            files = json.loads(manual["manifest.json"][0])["files"]
+            self.assertEqual(json.loads(data[manifest][0])["files"], files)
+            self.assertEqual(json.loads((root / "apk" / manifest).read_bytes())["files"], files)
+            for f in files:
+                name = f["path"]
+                self.assertEqual(data[name][0], manual[name][0])
+                self.assertEqual(data[name][0], (root / "apk" / name).read_bytes())
+            self.assertEqual(ipk.verify_split_reader_member(package, index), approved)
+
+    def test_ipk_readback_requires_disabled_factory_config_native_payload_and_receipt(self):
+        with tempfile.TemporaryDirectory() as d:
+            binary = Path(d) / "happy"
+            binary.write_bytes(executable(62))
+            package, index = ipk.make_ipk(binary, hashlib.sha256(binary.read_bytes()).hexdigest(), "1.0.0-r1")
+            outer = members(package)
+            data = members(outer["data.tar.gz"][0])
+            config, program = "etc/config/happy", "usr/sbin/happy"
+            manifest = "usr/share/doc/happy/manifest.json"
+            for name, replacement in (
+                    (config, None), (config, data[config][0].replace(b"enabled '0'", b"enabled '1'")),
+                    (program, None), (program, executable(183)), (program, executable(62)[:-1] + b"x"),
+                    (manifest, None), (manifest, data[manifest][0].replace(b"amd64", b"arm64")),
+                    ("etc/init.d/happy", data["etc/init.d/happy"][0] + b"\n"),
+                    ("usr/share/doc/happy/THIRD_PARTY_NOTICES.md", b"missing")):
+                with self.subTest(name=name, absent=replacement is None):
+                    rows = [(path, f.mode, raw if path != name else replacement)
+                            for path, (raw, f) in data.items() if path != name or replacement is not None]
+                    changed = ipk.tar_bytes([(path, f.mode, raw if path != "data.tar.gz" else ipk.tar_bytes(rows))
+                                             for path, (raw, f) in outer.items()])
+                    with self.assertRaises(ValueError):
+                        ipk.verify_split_reader_member(changed, index)
+
+    def test_matching_index_and_control_must_report_the_real_installed_size(self):
+        with tempfile.TemporaryDirectory() as d:
+            binary = Path(d) / "happy"
+            binary.write_bytes(executable(62))
+            package, index = ipk.make_ipk(binary, hashlib.sha256(binary.read_bytes()).hexdigest(), "1.0.0-r1")
+            outer = members(package)
+            size = next(line for line in index.splitlines() if line.startswith(b"Installed-Size: "))
+            changed = index.replace(size, b"Installed-Size: 1")
+            control = changed.split(b"\nFilename: ", 1)[0] + b"\n"
+            meta = ipk.tar_bytes([("control", 0o644, control), ("conffiles", 0o644, b"/etc/config/happy\n")])
+            bad = ipk.tar_bytes([(path, f.mode, raw if path != "control.tar.gz" else meta)
+                                 for path, (raw, f) in outer.items()])
+            with self.assertRaisesRegex(ValueError, "installed size"):
+                ipk.verify_split_reader_member(bad, changed)
+
     def test_feed_rejects_control_disagreement_and_noncanonical_control_archive(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -104,7 +163,9 @@ class SignedIPKFeed(unittest.TestCase):
                     with patch.object(ipk, "host_usign", return_value=root/"never-run"), \
                          patch.object(ipk.subprocess, "run") as verified:
                         if case == "canonical":
-                            self.assertEqual(ipk.verify(root, root, pub, public_hash)["package"], filename)
+                            receipt = ipk.verify(root, root, pub, public_hash)
+                            self.assertEqual(receipt["package"], filename)
+                            self.assertEqual(receipt["binarySha256"], hashlib.sha256(binary.read_bytes()).hexdigest())
                         else:
                             with self.assertRaisesRegex(ValueError, "IPK control archive"):
                                 ipk.verify(root, root, pub, public_hash)

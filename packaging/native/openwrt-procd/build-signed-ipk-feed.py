@@ -18,13 +18,13 @@ import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parent
-REPO = ROOT.parents[2]
 SPEC = importlib.util.spec_from_file_location("happy_openwrt_apk", ROOT / "build-signed-apk.py")
 APK = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(APK)
 STAGE = APK.STAGE
 TARGET = "linux-amd64"
 ARCH = "x86_64"
+PAYLOAD_FORMAT = "happy-openwrt-24.10-ipk-payload-v1"
 
 
 def tar_bytes(rows):
@@ -43,26 +43,7 @@ def make_ipk(binary, approved, version):
     if hashlib.sha256(executable).hexdigest() != approved:
         raise ValueError("binary SHA-256 does not match")
     STAGE.check_elf(executable, TARGET)
-    config = STAGE.disabled_factory_uci(STAGE.read_input(ROOT / "files/happy.config", 4096))
-    init = STAGE.read_input(ROOT / "files/happy.init", STAGE.MAX_INIT)
-    rows = [
-        ("etc/config/happy", 0o644, config),
-        ("etc/init.d/happy", 0o755, init),
-        ("usr/sbin/happy", 0o755, executable),
-        (STAGE.UCI_HELPER, 0o644, STAGE.split_reader(init)),
-    ]
-    doc = "usr/share/doc/happy/"
-    rows.extend([
-        (doc + "manifest.json", 0o644, STAGE.manifest_bytes({"format": "happy-openwrt-24.10-ipk-payload-v1"}, TARGET, rows)),
-        (doc + "THIRD_PARTY_NOTICES.md", 0o644, STAGE.read_input(REPO / "THIRD_PARTY_NOTICES.md", 1 << 20)),
-        (doc + "xterm-LICENSE.txt", 0o644, STAGE.read_input(REPO / "docs/terminal/xterm-LICENSE.txt", 1 << 20)),
-    ])
-    license_root = REPO / "docs/reference/licenses"
-    for path in sorted(license_root.rglob("*")):
-        if path.is_symlink():
-            raise ValueError("license symlinks are not supported")
-        if path.is_file():
-            rows.append((doc + "licenses/" + path.relative_to(license_root).as_posix(), 0o644, STAGE.read_input(path, 1 << 20)))
+    rows = APK.package_rows(executable, TARGET, PAYLOAD_FORMAT)
     data_archive = tar_bytes(sorted(rows))
     size = sum(len(data) for _, _, data in rows)
     control = (
@@ -137,16 +118,14 @@ def verify_control_archive(compressed, index):
 
 
 def verify_split_reader_member(package, index):
-    """Check exact package-owned helper and installed metadata; never extract."""
-    helper = STAGE.split_reader()
+    """Bind the index to the installed native files and their manifest without extracting."""
     data_name = "./data.tar.gz"
-    reader_name = "./" + STAGE.UCI_HELPER
-    init_name = "./etc/init.d/happy"
+    installed = {}
+    executable = None
     installed_init = None
     try:
         with tarfile.open(fileobj=io.BytesIO(package), mode="r|gz") as outer:
             seen = set()
-            found = 0
             for member in outer:
                 if (not member.isfile() or member.name not in
                         {"./debian-binary", "./control.tar.gz", data_name} or member.name in seen
@@ -156,37 +135,44 @@ def verify_split_reader_member(package, index):
                 if member.name != data_name:
                     if member.size > 8192:
                         raise ValueError("invalid IPK metadata size")
+                    if member.name == "./debian-binary" and outer.extractfile(member).read(5) != b"2.0\n":
+                        raise ValueError("invalid IPK format marker")
                     if member.name == "./control.tar.gz":
                         verify_control_archive(outer.extractfile(member).read(member.size), index)
                     continue
                 with tarfile.open(fileobj=outer.extractfile(member), mode="r|gz") as data:
-                    paths = set()
                     for entry in data:
+                        path = entry.name[2:]
                         if (not entry.isfile() or not entry.name.startswith("./") or
-                                any(p in {"", ".", ".."} for p in entry.name[2:].split("/")) or
-                                entry.name in paths):
-                            raise ValueError("unsafe, aliased or duplicate IPK payload entry")
-                        paths.add(entry.name)
-                        if entry.offset_data + entry.size > STAGE.MAX_BINARY + (16 << 20):
+                                any(p in {"", ".", ".."} for p in path.split("/")) or
+                                path in installed or entry.uid or entry.gid):
+                            raise ValueError("invalid or duplicate IPK payload entry")
+                        limit = STAGE.MAX_BINARY if path == "usr/sbin/happy" else 1 << 20
+                        if not 0 < entry.size <= limit or entry.offset_data + entry.size > STAGE.MAX_BINARY + (16 << 20):
                             raise ValueError("IPK payload exceeds verification bound")
-                        if entry.name == init_name:
-                            if ((entry.uid, entry.gid, entry.mode) != (0, 0, 0o755)
-                                    or not 0 < entry.size <= STAGE.MAX_INIT):
-                                raise ValueError("invalid package-owned init script")
-                            installed_init = data.extractfile(entry).read(entry.size + 1)
-                            if len(installed_init) != entry.size:
-                                raise ValueError("truncated package-owned init script")
-                        if entry.name != reader_name:
-                            continue
-                        found += 1
-                        if ((entry.uid, entry.gid, entry.mode, entry.size) != (0, 0, 0o644, len(helper)) or
-                                data.extractfile(entry).read(len(helper) + 1) != helper):
-                            raise ValueError("invalid package-owned UCI helper")
-            if len(seen) != 3 or found != 1:
-                raise ValueError("missing or duplicate package-owned UCI helper")
-            if not installed_init:
-                raise ValueError("missing package-owned init script")
-            STAGE.require_split_reader_pin(installed_init, hashlib.sha256(helper).hexdigest())
+                        raw = data.extractfile(entry).read(entry.size + 1)
+                        if len(raw) != entry.size:
+                            raise ValueError("truncated IPK payload entry")
+                        installed[path] = (entry.mode, len(raw), hashlib.sha256(raw).hexdigest())
+                        if path == "etc/init.d/happy":
+                            installed_init = raw
+                        if path == "usr/sbin/happy":
+                            executable = raw
+        if len(seen) != 3 or not installed_init or not executable:
+            raise ValueError("missing IPK native files")
+        STAGE.check_elf(executable, TARGET)
+        expected = {name: (mode, len(raw), hashlib.sha256(raw).hexdigest())
+                    for name, mode, raw in APK.package_rows(executable, TARGET, PAYLOAD_FORMAT)}
+        helper = expected[STAGE.UCI_HELPER]
+        if installed.get(STAGE.UCI_HELPER) != helper:
+            raise ValueError("missing or invalid package-owned UCI helper")
+        STAGE.require_split_reader_pin(installed_init, helper[2])
+        if installed != expected:
+            raise ValueError("IPK installed payload differs from the native package profile")
+        size = sum(length for _, length, _ in installed.values())
+        if f"Installed-Size: {size}".encode() not in index.splitlines():
+            raise ValueError("IPK installed size does not match its payload")
+        return installed["usr/sbin/happy"][2]
     except (tarfile.TarError, EOFError) as error:
         raise ValueError("invalid IPK archive") from error
 
@@ -216,8 +202,9 @@ def verify(feed, host, pub, public_digest):
     package = STAGE.read_input(feed / filename, 80 << 20)
     if len(package) != size or hashlib.sha256(package).hexdigest() != digest:
         raise ValueError("package disagrees with the signed index")
-    verify_split_reader_member(package, index)
-    return {"package": filename, "packageSha256": digest, "operatorPublicKeySha256": public_digest}
+    binary_digest = verify_split_reader_member(package, index)
+    return {"package": filename, "packageSha256": digest, "operatorPublicKeySha256": public_digest,
+            "binarySha256": binary_digest}
 
 
 def build(binary, approved, version, host, key, pub, output):
@@ -231,6 +218,8 @@ def build(binary, approved, version, host, key, pub, output):
     if os.path.lexists(output):
         raise FileExistsError("output already exists")
     package, index = make_ipk(binary, approved, version)
+    if verify_split_reader_member(package, index) != approved:
+        raise ValueError("IPK embedded binary differs from the approved input")
     public = STAGE.read_input(pub, 4096)
     filename = f"happy_{version}_{ARCH}.ipk"
     with tempfile.TemporaryDirectory(prefix=".happy-ipk-", dir=parent) as scratch_name:

@@ -129,6 +129,9 @@ python3 packaging/native/openwrt-procd/build-signed-ipk-feed.py --verify \
   --public-key /private/operator.pub --public-key-sha256 "$APPROVED_KEY_SHA256"
 ```
 
+请用构建该包的同一版本源码执行核验。工具会比对默认关闭的 UCI 配置、启动脚本、
+双盘读取器、原生程序、包内清单、许可文件和安装总字节数。将输出的 `binarySha256`
+与独立批准的原生程序摘要核对，不能用 IPK 整包摘要代替。
 此核验不会联网、写入目标或加载陌生密钥，只验证复制件。管理员独立核对公钥后才在设备上
 导入。用设备已有的 `check_signature` 从授权的离线本地源执行 `opkg update`，核对
 Happy 源显示 `Signature check passed.`；部分 opkg 即使某个源签名验证失败也返回 0，

@@ -222,6 +222,17 @@ def verify_upgrade(archive, approved_archive, target, installed_binary, installe
             "installedInitSha256": init, "installedSplitReaderSha256": helper, "replacementBinarySha256": new, "deviceQualification": "not-run"}
 
 
+def fresh_install_rows(payload):
+    """Common native files, in manifest order, for staging, APK and IPK."""
+    init = read_input(ROOT / "files" / "happy.init", MAX_INIT)
+    return [
+        ("etc/config/happy", 0o644, disabled_factory_uci(read_input(ROOT / "files" / "happy.config", 4096))),
+        ("etc/init.d/happy", 0o755, init),
+        ("usr/sbin/happy", 0o755, payload),
+        (UCI_HELPER, 0o644, split_reader(init)),
+    ]
+
+
 def build(binary, approved, target, output, *, upgrade_from=None):
     if not SHA256.fullmatch(approved):
         raise ValueError("invalid approved SHA-256")
@@ -231,17 +242,12 @@ def build(binary, approved, target, output, *, upgrade_from=None):
     if hashlib.sha256(payload).hexdigest() != approved:
         raise ValueError("binary SHA-256 does not match")
     check_elf(payload, target)
-    init = read_input(ROOT / "files" / "happy.init", MAX_INIT)
-    helper = split_reader(init)
     if upgrade_from is None:
-        rows = [
-            ("etc/config/happy", 0o644, disabled_factory_uci(read_input(ROOT / "files" / "happy.config", 4096))),
-            ("etc/init.d/happy", 0o755, init),
-            ("usr/sbin/happy", 0o755, payload),
-            (UCI_HELPER, 0o644, helper),
-        ]
+        rows = fresh_install_rows(payload)
         kind = {"format": "happy-openwrt-procd-staging-v1"}
     else:
+        init = read_input(ROOT / "files" / "happy.init", MAX_INIT)
+        helper = split_reader(init)
         # Upgrade archives are staging inputs, not overlays. Even extracting
         # the archive cannot overwrite an installed binary, UCI or procd.
         rows = [("payload/happy", 0o755, payload)]
