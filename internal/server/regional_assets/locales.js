@@ -163,6 +163,13 @@ translations["lzh-Hant"].push("重取可行之事（清此頁預覽及暫存回�
 translations.en.push("Reload available actions (clears previews and temporary receipts on this page)");
 translations.fr.push("Actualiser les actions disponibles (efface les aperçus et les reçus temporaires de cette page)");
 translations.eo.push("Reŝargi disponeblajn agojn (forigas antaŭvidojn kaj provizorajn kvitancojn de ĉi tiu paĝo)");
+keys.push("baiduLocalPairDrained","baiduLocalPairUnconfirmed");
+translations["zh-Hans"].push("本次双向任务已结束。已发送的请求仍可能完成，请重新检查接入状态核对结果。","暂时无法确认双向任务状态。请重新检查接入状态。");
+translations["zh-Hant"].push("本次雙向任務已結束。已送出的請求仍可能完成，請重新檢查接入狀態核對結果。","暫時無法確認雙向任務狀態。請重新檢查接入狀態。");
+translations["lzh-Hant"].push("此雙向之役已止。已發者猶可成，請再察接入之狀以核其果。","雙向之役未可知，請再察接入之狀。");
+translations.en.push("This two-way job has ended. Sent requests may still complete. Check setup again to review the outcome.","Two-way job status is unconfirmed. Check setup again.");
+translations.fr.push("Cette tâche bidirectionnelle est terminée. Les requêtes envoyées peuvent encore aboutir. Revérifiez la configuration pour consulter le résultat.","État de la tâche bidirectionnelle non confirmé. Revérifiez la configuration.");
+translations.eo.push("Ĉi tiu dudirekta tasko finiĝis. Jam senditaj petoj ankoraŭ povas sukcesi. Rekontrolu la agordan staton por vidi la rezulton.","La stato de la dudirekta tasko ne estas konfirmita. Rekontrolu la agordan staton.");
 keys.push("baiduDownloadRebrowse");
 translations["zh-Hans"].push("未能核对所选文件，未下载。请重新浏览目录后再试。");
 translations["zh-Hant"].push("無法核對所選檔案，未下載。請重新瀏覽資料夾後再試。");

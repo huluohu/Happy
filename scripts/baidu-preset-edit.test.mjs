@@ -77,8 +77,11 @@ async function scenario(kind){
   const closedPair=kind==="manual-pair-closed-confirm";
   let pairPreviews=0, finishPairCommit;
   const custody=typeof kind==="string"&&kind.startsWith("setup-");
+  const localJob=custody&&kind.startsWith("setup-job-");
+  let job="d".repeat(64), completeStop;
   const manualOnly=kind==="setup-manual";
-  let ready=kind==="setup-loss", failStatus=false;
+  const liveLoss=kind==="setup-job-live";
+  let ready=liveLoss||kind==="setup-loss", failStatus=false;
   const manualReselect=kind==="manual-upload-reselect";
   const manualUpload=kind==="manual-upload-uncertain"||manualReselect;
   let dropManualUpload;
@@ -152,6 +155,7 @@ async function scenario(kind){
     }
     const route=url.slice(prefix.length);
     if(method!==((route==="pair-preset/save"||journalReceipt?.stopWhileReading&&route==="pair-schedule/stop"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
+      localJob&&route==="pair-schedule/local-stop"||
       coldConsent&&["begin","directory/finish","directory/cancel"].includes(route)||
       savedRestart&&["pair-preset/forget","pair-schedule/start"].includes(route)||
       orphan&&["device-batch/preview","device-batch/commit","verify-file"].includes(route)||
@@ -159,6 +163,21 @@ async function scenario(kind){
       manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
       closedPair&&["pair/preview","pair/commit"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
+    case "pair-schedule/local-status":
+      if(!custody||manualOnly||ready)return reject("unexpected local job read");
+      return result(localJob?{running:!!job,job,state:job?"waiting":"check-remote",rounds:1,totalUploaded:3,totalImported:2}:
+        {running:false,rounds:0,totalUploaded:0,totalImported:0});
+    case "pair-schedule/local-stop":
+      assert.deepEqual(JSON.parse(init.body),{job});
+      return new Promise(resolve=>{completeStop=()=>{
+        if(kind==="setup-job-replaced"){
+          job="f".repeat(64);
+          resolve(result({code:"cloud_storage_busy"},409));
+        }else{
+          job="";
+          resolve(result({stopped:true}));
+        }
+      };});
     case "setup/status":return result(custody?{mode:manualOnly?"managed-manual-upload":"managed-sync",
       directory:true,consent:"connected",settingsEditable:false,writeCustody:ready?"ready":"blocked"}:{mode:readOnly?"managed-read-only":"managed-sync",settingsEditable:false});
     case "status":{
@@ -257,6 +276,7 @@ async function scenario(kind){
       pairReceipt=journalReceipt.after;
       return result({stopped:true});
     case "pair-schedule/status":{
+      if(liveLoss)return ready?result({active:true,state:"waiting",rounds:1,totalUploaded:3,totalImported:2}):result({code:"cloud_storage_unavailable"},404);
       const response=result(pairReceipt??{active:false,state:readOnly?"auth-failed":"idle"});
       if(holdPairRefresh){
         holdPairRefresh=false;
@@ -362,6 +382,47 @@ async function scenario(kind){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const refresh=pane.querySelector("[data-baidu-setup-refresh]");
     const reload=()=>pane.querySelector("[data-baidu-setup-reload]");
+    if(localJob){
+      const stop=()=>pane.querySelector("[data-baidu-local-pair-stop]");
+      const view=()=>pane.querySelector("[data-baidu-local-pair-state]");
+      const posts=()=>traces.filter(([,m])=>m==="POST").map(([url])=>url);
+      if(liveLoss){
+        assert.equal(stop(),null);
+        const normal=panel.querySelector("[data-schedule-stop]");
+        assert.equal(normal.hidden,false);
+        ready=false;
+        for(const fn of intervals)await fn();
+        assert.equal(normal.hidden,true);
+        await normal.listeners.click();
+        assert.deepEqual(posts(),[]);
+        for(const fn of intervals)await fn();
+        assert.equal(traces.filter(([path])=>path.endsWith("/pair-schedule/local-status")).length,1);
+      }
+      const old=stop();
+      assert.ok(old,"owner can reach an existing job without upload storage");
+      assert.match(view().textContent,/3.*2/);
+      assert.equal(!!panel.querySelector("[data-schedule-choose]")?.hidden,liveLoss);
+      job="e".repeat(64);
+      await refresh.click();
+      await old.listeners.click();
+      assert.deepEqual(posts(),[]);
+      const current=stop();
+      const pending=current.click();
+      await current.listeners.click();
+      assert.deepEqual(posts(),["/api/cloud-storage/baidu/pair-schedule/local-stop"]);
+      assert.equal(stop(),null);
+      completeStop();
+      await pending;
+      assert.equal(view().dataset.baiduLocalPairState,job?"unconfirmed":"drained");
+      await current.listeners.click();
+      assert.equal(posts().length,1);
+      await refresh.click();
+      assert.equal(!!stop(),!!job);
+      assert.equal(view().dataset.baiduLocalPairState,job?"waiting":"check-remote");
+      assert.equal(posts().length,1);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     const check=(writable)=>{
       const label=env.window.happyRegionalTranslate("baiduUploadOpen");
       assert.equal(pane.children.some(x=>x.children.some(y=>y.textContent===label)),writable);
@@ -1330,3 +1391,6 @@ for(const localProbe of ["available","readonly","missing","remounted","readonly-
 
 for(const change of ["sync","manual","loss","flap","retry"])
   test("Baidu setup reload uses current session capabilities after custody change: "+change,()=>scenario("setup-"+change));
+
+for(const mode of ["drained","replaced","live"])
+  test("Baidu lost custody allows only an explicit generation-bound local stop: "+mode,()=>scenario("setup-job-"+mode));

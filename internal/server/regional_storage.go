@@ -271,6 +271,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.regionalStoragePreset(w, r, p, c, operation, kind)
 		return
 	}
+	if provider == "baidu" && (action == "pair-schedule/local-status" || action == "pair-schedule/local-stop") {
+		s.baiduPairLocalControl(w, r, p, action == "pair-schedule/local-stop")
+		return
+	}
 	if provider == "baidu" && (action == "pair-schedule/status" || action == "pair-schedule/start" || action == "pair-schedule/stop") {
 		st := c.Status(p.Session)
 		if !st.Directory || !st.BaiduScheduleUpload {
