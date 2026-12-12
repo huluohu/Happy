@@ -53,7 +53,7 @@ const busy = ref(false),
   reading = ref(false),
   error = ref(""),
   notice = ref<MessageKey | null>(null),
-  selected = ref(""),
+  selected = ref<Spec | null>(null),
   tried = ref(false),
   result = ref<Job | null>(null),
   verifiedTerminals = ref(new Map<string, Job>());
@@ -97,7 +97,13 @@ const held = computed(
     props.state.writeBlocked ||
     !owner.value,
 );
-const field = computed(() => (tried.value ? stunField(draft) : null));
+const field = computed(() =>
+  error.value === "stunNameTaken"
+    ? "name"
+    : tried.value
+      ? stunField(draft)
+      : null,
+);
 const errorText = computed(() =>
   t(
     error.value in messages.en
@@ -193,13 +199,29 @@ function fresh(s?: Spec, copy = false) {
         }
       : stunDraft(),
   );
-  selected.value = s && !copy ? s.name : "";
+  selected.value = s && !copy ? snapshot(s) : null;
   tried.value = false;
   error.value = "";
   notice.value = null;
   void nextTick(() => {
     if (alive && props.active) document.getElementById("stun-name")?.focus();
   });
+}
+function snapshot(s: Spec): Spec {
+  return { ...s, stun: s.stun ? { ...s.stun } : undefined };
+}
+function sameRule(candidate: Spec | null, spec: Spec) {
+  return (
+    candidate?.kind === "stun" &&
+    candidate.name === spec.name &&
+    !!candidate.stun &&
+    !!spec.stun &&
+    candidate.stun.server === spec.stun.server &&
+    candidate.stun.timeoutMs === spec.stun.timeoutMs &&
+    candidate.stun.attempts === spec.stun.attempts &&
+    candidate.stun.transport === spec.stun.transport &&
+    candidate.enabled === spec.enabled
+  );
 }
 async function prepare(s?: Spec) {
   if (held.value || approval.plan) return;
@@ -211,22 +233,28 @@ async function prepare(s?: Spec) {
       return;
     }
   }
-  const spec = s
-      ? { ...s, stun: s.stun ? { ...s.stun } : undefined }
-      : stunPayload(draft),
+  const spec = s ? snapshot(s) : stunPayload(draft),
+    before = s ? spec : selected.value,
     { version, sessionStamp, ownerStamp } = props.state,
     identity = props.state.identityVersion ?? 0;
   launcher = s ? "stun-probe-" + s.name : "stun-preview";
   const token = gate.begin(version, identity);
-  const sameRule = (candidate: Spec) =>
-    candidate.kind === "stun" &&
-    candidate.name === spec.name &&
-    candidate.stun?.server === spec.stun?.server &&
-    candidate.stun?.timeoutMs === spec.stun?.timeoutMs &&
-    candidate.stun?.attempts === spec.stun?.attempts &&
-    candidate.stun?.transport === spec.stun?.transport &&
-    candidate.enabled === spec.enabled;
-  const current = () =>
+  // Generic preview is an upsert. New/copy may never select an existing
+  // service implicitly, and edits retain the original route while queued.
+  const stillSelected = () => {
+    const matches = props.state.services.filter(
+      (row) => row.name === spec.name,
+    );
+    return before
+      ? matches.length === 1 && sameRule(matches[0]!, before)
+      : matches.length === 0;
+  };
+  if (!stillSelected()) {
+    error.value = before ? "stunChanged" : "stunNameTaken";
+    if (!before) document.getElementById("stun-name")?.focus();
+    return;
+  }
+  const inScope = () =>
     alive &&
     props.active &&
     owner.value &&
@@ -240,7 +268,8 @@ async function prepare(s?: Spec) {
       props.state.version,
       props.state.identityVersion ?? 0,
     ) &&
-    (!s || (spec.enabled && configs.value.some(sameRule)));
+    (!s || spec.enabled);
+  const current = () => inScope() && stillSelected();
   busy.value = true;
   error.value = "";
   notice.value = null;
@@ -256,7 +285,8 @@ async function prepare(s?: Spec) {
     if (!current()) return;
     if (
       p.version !== version ||
-      !sameRule(p.after) ||
+      !sameRule(p.after, spec) ||
+      (!s && (before ? !sameRule(p.before, before) : p.before !== null)) ||
       !!s !== (p.operation === "stun.binding")
     )
       throw new Error("approval_binding");
@@ -266,6 +296,8 @@ async function prepare(s?: Spec) {
   } catch (e) {
     if (current()) report(e);
   } finally {
+    if (inScope() && !stillSelected())
+      error.value = before ? "stunChanged" : "stunNameTaken";
     if (alive) busy.value = false;
   }
 }
@@ -281,11 +313,16 @@ function accept(j: Job) {
   )
     return;
   result.value = j;
+  const reviewed = approval.plan.after;
   if (approval.resolve(j)) {
     notice.value = status(j);
     error.value = j.code ?? "";
-    if (j.status === "succeeded" && j.operation !== "stun.binding")
-      selected.value = draft.name;
+    if (
+      j.status === "succeeded" &&
+      j.operation !== "stun.binding" &&
+      reviewed.name === draft.name
+    )
+      selected.value = snapshot(reviewed);
     emit("recovery", approval.recovery());
     emit("receipt", "");
   } else evidence();
@@ -526,6 +563,12 @@ function reconcile() {
   const j = observedJobs.value.find((j) => j.planId === approval.plan!.id);
   if (j) accept(j);
 }
+watch(
+  () => draft.name,
+  () => {
+    if (error.value === "stunNameTaken") error.value = "";
+  },
+);
 watch(draft, invalidate, { deep: true });
 watch(
   [

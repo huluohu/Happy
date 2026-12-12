@@ -1925,6 +1925,14 @@ const rows = {
     "Redirection refusée ; aucun autre serveur contacté.",
     "Alidirekto rifuzita; neniu alia servilo kontaktata.",
   ],
+  stunNameTaken: [
+    "此名称已被占用。请换个名称，或在已有的 STUN 规则上点“编辑配置”。",
+    "此名稱已被使用。請更換名稱，或編輯已有的 STUN 規則。",
+    "此名已用。請易名，或改舊 STUN 則。",
+    "Name in use. Choose another name or edit the existing STUN rule.",
+    "Nom déjà utilisé. Choisissez un autre nom ou modifiez la règle STUN existante.",
+    "Nomo jam uzata. Elektu alian nomon aŭ redaktu la ekzistantan STUN-regulon.",
+  ],
   stunChanged: [
     "配置或权限已变化；旧结果不再有效。",
     "設定或權限已變更；舊結果不再有效。",

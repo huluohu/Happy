@@ -4,7 +4,7 @@ import { grpcMessages } from "../src/grpc-locales.ts";
 import * as tcpResourceModel from "../src/tcp-resource-model.ts";
 import * as textModel from "../src/http-text-model.ts";
 import * as httpModel from "../src/service-http-model.ts";
-import { harness, click, flush } from "./auth-static-harness.ts";
+import { harness, click, flush, set } from "./auth-static-harness.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -702,6 +702,111 @@ test("an owner-queued saved STUN preview does not follow a replaced session or r
         paths,
         change === "unchanged" ? ["stun/probe-preview"] : [],
       );
+    });
+  }
+});
+
+test("STUN setup distinguishes new, copied and explicitly selected routes", async (t) => {
+  for (const mode of [
+    "new collision",
+    "copy collision",
+    "changed edit",
+    "queued change",
+    "wrong before",
+    "new",
+    "edit",
+    "new queued collision",
+    "new wrong before",
+  ] as const) {
+    await t.test(mode, async (t) => {
+      const wait = Promise.withResolvers<void>();
+      const paths: string[] = [];
+      const creating = mode.startsWith("new") || mode === "copy collision";
+      const host = harness(
+        async (path, body) => {
+          paths.push(path);
+          return {
+            id: "setup",
+            version: 2,
+            identityVersion: 1,
+            actor: "owner",
+            expires: "2099-01-01T00:00:00Z",
+            cancelled: false,
+            digest: "d".repeat(64),
+            after: body,
+            before:
+              mode === "new wrong before"
+                ? config
+                : creating || mode === "wrong before"
+                  ? null
+                  : config,
+          };
+        },
+        async (action, current) => {
+          await wait.promise;
+          if (current && !current()) throw Error("authentication_superseded");
+          return action();
+        },
+        { components: ["./ConfigurationReview.vue"] },
+      );
+      const mounted = host.mount("StunView.vue", {
+        locale: "en",
+        active: true,
+        blocked: false,
+        recovery: null,
+        state: {
+          version: 2,
+          identityVersion: 1,
+          canWrite: true,
+          writeBlocked: false,
+          sessionStamp: "a".repeat(64),
+          ownerStamp: "b".repeat(64),
+          services: [structuredClone(config)],
+          jobs: [],
+        },
+      });
+      t.after(() => mounted.app.unmount());
+      if (!mode.startsWith("new")) {
+        const label = creating ? messages.en.stunCopy : messages.en.stunEdit;
+        await click(
+          host
+            .nodes()
+            .find((n) => n.type === "button" && n.text?.trim() === label)!,
+        );
+      }
+      if (creating)
+        await set(
+          host.id("stun-name"),
+          mode.startsWith("new") && mode !== "new collision"
+            ? "new-route"
+            : config.name,
+        );
+      await set(host.id("stun-server"), "[::1]:16675");
+      const change = () => {
+        mounted.props.state.services[0].stun.server = "127.0.0.1:16676";
+      };
+      if (mode === "changed edit") change();
+      const submit = host
+        .nodes()
+        .find((n) => n.type === "form")!
+        .props.onSubmit({ preventDefault() {} });
+      await flush();
+      if (mode === "queued change") change();
+      if (mode === "new queued collision")
+        mounted.props.state.services.push({ ...config, name: "new-route" });
+      wait.resolve();
+      await submit;
+      await flush();
+      const valid = mode === "new" || mode === "edit";
+      assert.deepEqual(
+        paths,
+        valid || mode.endsWith("wrong before") ? ["preview"] : [],
+      );
+      assert.equal(
+        host.nodes().some((n) => n.props.id === "stun-review"),
+        valid,
+      );
+      if (!valid) assert.ok(host.id("stun-error").text);
     });
   }
 });
