@@ -81,13 +81,15 @@ async function scenario(kind){
   const closedPair=kind==="manual-pair-closed-confirm";
   let pairPreviews=0, finishPairCommit;
   const custody=typeof kind==="string"&&kind.startsWith("setup-");
+  const coldSetup=custody&&kind.startsWith("setup-cold-");
+  let setupFolder="/approved", unknownCustody=false;
   const localJob=custody&&kind.startsWith("setup-job-");
   let job="d".repeat(64), completeStop;
   const manualOnly=kind==="setup-manual";
   const liveLoss=kind==="setup-job-live";
   const initialLoss=kind==="setup-job-initial";
   const staleIdle=kind==="setup-job-idle";
-  let ready=initialLoss||staleIdle||liveLoss||kind==="setup-loss", failStatus=false;
+  let ready=kind==="setup-cold-loss"||initialLoss||staleIdle||liveLoss||kind==="setup-loss", failStatus=false;
   const manualReselect=kind==="manual-upload-reselect";
   const manualUpload=kind==="manual-upload-uncertain"||manualReselect;
   let dropManualUpload;
@@ -123,7 +125,7 @@ async function scenario(kind){
   };
   const originalBody = new TextEncoder().encode("owned original bytes for read-only Baidu test");
   let record=firstSave?null:(reopening||localProbe)?updated:original, lost, readbackBlocked=false;
-  let readOnly=localProbe==="readonly"||kind==="preset-read-readonly", grant=coldConsent?null:grantA, folderReads=0;
+  let readOnly=localProbe==="readonly"||kind==="preset-read-readonly", grant=coldConsent||coldSetup?null:grantA, folderReads=0;
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const fetch=async(url,init)=>{
     const method=init?.method??"GET";
@@ -199,12 +201,12 @@ async function scenario(kind){
         }
       };});
     case "setup/status":return result(custody?{mode:manualOnly?"managed-manual-upload":"managed-sync",
-      directory:true,consent:"connected",settingsEditable:false,writeCustody:ready?"ready":"blocked"}:{mode:readOnly?"managed-read-only":"managed-sync",settingsEditable:false});
+      directory:true,consent:coldSetup?(awaiting?"pending":"required"):"connected",settingsEditable:false,writeCustody:unknownCustody?"unknown":ready?"ready":"blocked"}:{mode:readOnly?"managed-read-only":"managed-sync",settingsEditable:false});
     case "status":{
       if(failStatus)return result({code:"unavailable"},503);
       if(invalidGrant==="owner")return result({code:"cloud_storage_owner_required"},403);
       if(invalidGrant)return result({available:true,connected:true,authorized:true,directory:true,folder:"/approved"});
-      const response=result({available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:"/approved",baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:grant,baiduUpload:custody?ready:manualUpload||closedPair||orphan,
+      const response=result({available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
       if(holdFinishStatus){
@@ -486,6 +488,86 @@ async function scenario(kind){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const refresh=pane.querySelector("[data-baidu-setup-refresh]");
     const reload=()=>pane.querySelector("[data-baidu-setup-reload]");
+    if(coldSetup){
+      const check=available=>{
+        assert.ok(button("paused")?.isConnected);
+        assert.equal(!!panel.querySelector("[data-baidu-preset-read-only]"),!available);
+        assert.equal(!!panel.querySelector("[data-baidu-preset-reconnect]"),available);
+        assert.ok(panel.querySelector("[data-baidu-preset-local-check]"));
+        assert.ok(pane.querySelector("[data-baidu-directory-begin]"));
+        assert.equal(button("use"),null);
+        assert.equal(button("edit"),null);
+        assert.equal(button("start"),null);
+        assert.equal(button("choose")?.hidden??true,true);
+        assert.equal(pane.querySelector("[data-action=baidu-device-batch-open]"),null);
+      };
+      const initial=ready;
+      check(initial);
+      await refresh.click();
+      assert.equal(reload(),null);
+      ready=!initial;
+      await refresh.click();
+      check(initial);
+      const old=reload();
+      assert.ok(old,"the owner can reload changed storage before consenting");
+      awaiting=true;
+      await refresh.click();
+      assert.equal(reload(),null,"a pending review must stay in place");
+      const before=traces.length;
+      await old.listeners.click();
+      assert.equal(traces.length,before);
+      awaiting=false;
+      await refresh.click();
+      assert.ok(reload());
+      if(kind==="setup-cold-stale"){
+        holdFinishStatus=true;
+        const late=reload().click();
+        await tick();
+        assert.equal(typeof releaseFinishStatus,"function");
+        ready=initial;
+        await refresh.click();
+        releaseFinishStatus();
+        await late;
+        assert.equal(reload(),null);
+        check(initial);
+        ready=!initial;
+        await refresh.click();
+      }
+      if(kind==="setup-cold-changed"){
+        setupFolder="/different";
+        await reload().click();
+        check(initial);
+        await refresh.click();
+        assert.equal(reload(),null);
+        setupFolder="/approved";
+        unknownCustody=true;
+        await refresh.click();
+        assert.equal(reload(),null);
+        unknownCustody=false;
+        await refresh.click();
+        grant=grantB;
+        await reload().click();
+        check(initial);
+        assert.equal(reload(),null);
+        grant=null;
+        await refresh.click();
+      }
+      if(kind==="setup-cold-flap")ready=initial;
+      if(kind==="setup-cold-retry"){
+        failStatus=true;
+        await reload().click();
+        check(initial);
+        failStatus=false;
+        await refresh.click();
+      }
+      await reload().click();
+      await tick();
+      check(ready);
+      assert.equal(reload(),null);
+      assert.deepEqual(traces.filter(([path,m])=>m!=="GET"||path.endsWith("/list")||path.startsWith("/api/files/")),[]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(localJob){
       const stop=()=>pane.querySelector("[data-baidu-local-pair-stop]");
       const view=()=>pane.querySelector("[data-baidu-local-pair-state]");
@@ -1728,3 +1810,6 @@ for(const outcome of ["busy","lost","ack","replaced"])
 
 for(const outcome of ["retained","readonly","empty","busy","navigation","replaced"])
   test("Baidu cold pair lookup can be repeated without mutation after an unavailable or incomplete read: "+outcome,()=>scenario("preset-read-"+outcome));
+
+for(const mode of ["restore","loss","flap","retry","stale","changed"])
+  test("Baidu cold storage recheck before consent: "+mode,()=>scenario("setup-cold-"+mode));

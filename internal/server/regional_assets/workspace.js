@@ -1186,7 +1186,12 @@
       });
     };
     let setupRequest = 0, baiduConsentNotice = "";
-    let displayedBaiduUpload=null, reloadBaiduActions=null;
+    let displayedBaiduUpload=null, displayedColdPair=null, reloadBaiduActions=null;
+    const coldPairScope=s=>s?.available===true&&s.directory===true&&s.connected===false&&
+      !s.authorized&&!s.awaiting&&!s.baiduDirectoryGrant&&!s.baiduDirectoryReview&&!s.baiduUpload&&
+      typeof s.folder==="string"&&s.folder.startsWith("/")&&
+      (s.baiduScheduleUpload===undefined||typeof s.baiduScheduleUpload==="boolean")?
+      {folder:s.folder,enabled:s.baiduScheduleUpload===true}:null;
     const localPair=setupArea?add(setupArea,"div"):null;
     let pendingLocalStop=false, localStops=0;
     const readLocalPair=async ticket=>{
@@ -1249,13 +1254,26 @@
         setup.textContent = t(label) + (health.writeCustody === "blocked" ? " " + t("baiduSetupCustodyBlocked") : "");
         // A local custody check never grants write access or replaces an
         // outstanding review. Only an explicit reload reads fresh controls.
-        if(explicit&&displayedBaiduUpload!==null&&health.consent==="connected"&&
-           ["managed-sync","managed-manual-upload"].includes(health.mode)&&
-           ["ready","blocked"].includes(health.writeCustody)&&
-           displayedBaiduUpload!==(health.writeCustody==="ready")){
+        const known=["ready","blocked"].includes(health.writeCustody);
+        const ready=health.writeCustody==="ready";
+        const connectedChange=displayedBaiduUpload!==null&&health.consent==="connected"&&
+          ["managed-sync","managed-manual-upload"].includes(health.mode)&&displayedBaiduUpload!==ready;
+        let cold=null;
+        if(explicit&&known&&displayedColdPair&&health.directory===true&&health.mode==="managed-sync"&&
+           health.consent==="required"&&displayedColdPair.enabled!==ready){
+          // Custody has no folder identifier. Only offer a cold reload if
+          // the current owner still sees the same unconnected directory.
+          const previous=displayedColdPair;
+          const response=await req(provider,"status");
+          const scope=coldPairScope(await response.json());
+          if(ticket!==setupRequest||previous!==displayedColdPair)return;
+          if(!response.redirected&&response.status===200&&scope?.folder===previous.folder&&scope.enabled===ready)
+            cold={ticket,previous};
+        }
+        if(explicit&&known&&(connectedChange||cold)){
           const reload=button(setupArea,t("baiduSetupReload"),async()=>{
-            if(ticket!==setupRequest||!reload.isConnected)return;
-            await paint();
+            if(ticket!==setupRequest||!reload.isConnected||pendingLocalStop)return;
+            await paint(cold);
           });
           reload.dataset.baiduSetupReload="";
           reloadBaiduActions=reload;
@@ -1280,14 +1298,23 @@
       fill.replaceChildren();
     };
     let baiduDisconnect=null;
-    const paint = async () => {
+    const paint = async (cold=null) => {
       if(baiduDisconnect?.pending)return;
       const paintID = ali || setup ? ++paintRequest : 0;
-      if (setup) void paintBaiduSetup();
+      if (setup&&!cold) void paintBaiduSetup();
       try {
         const response=await req(provider,"status");
         const s=await response.json();
         if (paintID!==paintRequest) return;
+        if(cold){
+          if(cold.ticket!==setupRequest||cold.previous!==displayedColdPair||pendingLocalStop)return;
+          if(response.redirected||response.status!==200||coldPairScope(s)?.folder!==cold.previous.folder){
+            reloadBaiduActions?.remove();
+            report(t("baiduSetupUnavailable"));
+            return;
+          }
+          void paintBaiduSetup();
+        }
         if(baiduDisconnect){
           // The owner-authenticated status is the only way to recover. A
           // busy stop can follow revocation; neither the POST nor a custody
@@ -1316,6 +1343,7 @@
           reloadBaiduActions?.remove();
           reloadBaiduActions=null;
           displayedBaiduUpload=s.connected===true?s.baiduUpload===true:null;
+          displayedColdPair=coldPairScope(s);
           openBaiduScheduleCheck=null;
           baiduManualFillScope=null;
           if(s.connected)baiduConsentNotice="";
@@ -1352,11 +1380,20 @@
               notice.setAttribute("role","status");
               notice.dataset.baiduDirectoryEnded="";
             }
-            button(actions,t("baiduDirectoryBegin"),async()=>{
-              await req(provider,"begin",{});
+            const begin=button(actions,t("baiduDirectoryBegin"),async()=>{
+              if(!begin.isConnected)return;
+              const old=displayedColdPair;
+              displayedColdPair=null;
+              reloadBaiduActions?.remove();
+              try{await req(provider,"begin",{});}
+              catch(error){
+                if(old&&begin.isConnected)displayedColdPair={...old};
+                throw error;
+              }
               baiduConsentNotice="";
               await paint();
-            }).dataset.baiduDirectoryBegin="";
+            });
+            begin.dataset.baiduDirectoryBegin="";
           } else {
             const review=s.baiduDirectoryReview;
             if(typeof review!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(review))throw Error();
@@ -2231,6 +2268,10 @@
         if(provider==="baidu"&&s.directory)disconnect.dataset.baiduDirectoryDisconnect="";
       } catch {
         if(paintID!==paintRequest)return;
+        if(cold){
+          if(cold.ticket===setupRequest&&cold.previous===displayedColdPair)report(t("baiduSetupUnavailable"));
+          return;
+        }
         if(baiduDisconnect){
           actions.replaceChildren();
           context.textContent=t("baiduDisconnectUnconfirmed");
