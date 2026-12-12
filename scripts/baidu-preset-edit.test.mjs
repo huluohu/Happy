@@ -974,3 +974,13 @@ test("Baidu cancelling a reviewed manual pair retires its queued confirmation",(
 test("Baidu cold reauthorization ignores cancellation from the retired prior review",()=>scenario("cold-app-retired-cancel"));
 
 test("Baidu over-limit scheduled pair stops without transfers, false completion, or automatic batches",()=>scenario({initial:{...completedPair,state:"pair-round-limit",uploaded:0,imported:0,totalUploaded:0,totalImported:0}}));
+
+test("Every scheduled Baidu limit receipt explains both count and byte budgets",()=>{
+  for(const locale of ["zh-Hans","zh-Hant","lzh-Hant","en","fr","eo"]){
+    const window={}, document={documentElement:{},querySelectorAll:()=>[],querySelector:()=>null};
+    vm.runInNewContext(localeSource,{window,document,localStorage:{getItem:()=>JSON.stringify({locale})}});
+    assert.equal(document.documentElement.lang,locale);
+    const receipt=window.happyRegionalTranslate("baiduSchedule-pair-round-limit");
+    assert.match(receipt,/\b4\b.*16 MiB.*\b8\b.*32 MiB.*16 MiB/,locale);
+  }
+});

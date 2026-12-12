@@ -66,9 +66,16 @@ func validBaiduUploadName(name string) bool {
 	return safeName(name) && name != "." && name != ".." && len(name) <= 200 && strings.TrimSpace(name) == name && !strings.ContainsAny(name, "/\\")
 }
 
-func validBaiduUpload(name, digest string, size int) bool {
+func validBaiduUploadIdentity(name, digest string) bool {
+	if !validBaiduUploadName(name) || len(digest) != 2*sha256.Size || strings.ToLower(digest) != digest {
+		return false
+	}
 	b, e := hex.DecodeString(digest)
-	return validBaiduUploadName(name) && len(b) == sha256.Size && e == nil && strings.ToLower(digest) == digest && size > 0 && size <= BaiduUploadLimit
+	return e == nil && len(b) == sha256.Size
+}
+
+func validBaiduUpload(name, digest string, size int) bool {
+	return size > 0 && size <= BaiduUploadLimit && validBaiduUploadIdentity(name, digest)
 }
 
 // ValidBaiduUploadJournalIdentity recognizes the explicitly provisioned marker.

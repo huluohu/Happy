@@ -123,3 +123,38 @@ func TestBaiduPairUnknownOutboundStopsInboundAndKeepsVisibleCopy(t *testing.T) {
 		t.Fatal("known local removal was not protected")
 	}
 }
+
+func TestBaiduPairRoundLimitDistinguishesOversizeFromInvalid(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	remote := Catalog{Coverage: AuthorizedSubset, Entries: []Entry{{Name: "incoming.txt", Kind: KindBinary, Bytes: 1}}}
+	for _, tc := range []struct {
+		name   string
+		size   int
+		digest string
+		want   error
+	}{
+		{"exact limit", BaiduUploadLimit, sum, nil},
+		{"one byte over", BaiduUploadLimit + 1, sum, ErrBaiduPairRoundLimit},
+		{"invalid digest is never a limit hint", BaiduUploadLimit + 1, "unknown", ErrInvalid},
+		{"empty file", 0, sum, ErrInvalid},
+		{"negative size", -1, sum, ErrInvalid},
+		{"noncanonical digest", BaiduUploadLimit + 1, strings.ToUpper(sum), ErrInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if validBaiduUpload("outgoing.txt", tc.digest, tc.size) != (tc.want == nil) {
+				t.Fatal("manual upload eligibility changed")
+			}
+			input := []baiduPairLocal{{"outgoing.txt", tc.digest, tc.size, false}}
+			plan, err := planBaiduPair(input, remote)
+			if err != tc.want {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if err == nil && (len(plan.upload) != 1 || len(plan.imports) != 1) {
+				t.Fatal("exact limit lost eligible transfers")
+			}
+			if err != nil && (len(plan.upload) != 0 || len(plan.imports) != 0) {
+				t.Fatal("rejected plan retained partial work")
+			}
+		})
+	}
+}

@@ -54,10 +54,10 @@ func planBaiduPair(local []baiduPairLocal, remote Catalog) (baiduPairPlan, error
 		if lNames[key] != 1 || rNames[key] != 0 || f.protected {
 			continue
 		}
-		if !validBaiduUpload(f.name, f.sum, f.size) {
+		if f.size <= 0 || !validBaiduUploadIdentity(f.name, f.sum) {
 			return baiduPairPlan{}, ErrInvalid
 		}
-		if len(out.upload) >= 4 || outBytes+f.size > BaiduUploadLimit {
+		if len(out.upload) >= 4 || f.size > BaiduUploadLimit-outBytes {
 			return baiduPairPlan{}, ErrBaiduPairRoundLimit
 		}
 		out.upload = append(out.upload, f)

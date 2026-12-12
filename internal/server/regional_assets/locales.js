@@ -199,12 +199,12 @@ translations["en"].push(...["Scheduled two-way fill", "Adds missing direct files
 translations["fr"].push(...["Complément planifié dans les deux sens", "Ajoute les fichiers manquants de ces deux dossiers, sans écraser ni supprimer. Un fichier supprimé d’un côté peut revenir. Contrôle immédiat puis à 5 minutes d’intervalle minimum, pendant 30 minutes au plus. Arrêt après déconnexion, résultat incertain ou redémarrage.", "Démarrer le complément dans les deux sens", "Arrêter le complément planifié", "Arrêté. Vérifiez les deux dossiers ; les écritures vérifiées ne sont pas annulées."]);
 translations["eo"].push(...["Planita dudirekta kompletigo", "Aldonas mankantajn rektajn dosierojn nur al ĉi tiu paro, sen anstataŭigo aŭ forigo. Forigita dosiero povas reveni se ĝi restas aliflanke. Kontrolas nun, poste je intervaloj de almenaŭ 5 minutoj, ĝis 30 minutoj. Haltas ĉe malkonekto, necerta rezulto aŭ restartigo.", "Komenci planitan dudirektan kompletigon", "Haltigi planitan dudirektan kompletigon", "Haltigita. Kontrolu ambaŭ dosierujojn; kontrolitaj skriboj ne estas malfaritaj."]);
 keys.push("baiduSchedule-pair-round-limit");
-translations["zh-Hans"].push("已停止：本轮缺失文件超过安全上限，未开始传输，也不会自动分批。请缩小配对范围，重新核对后手动启动。");
-translations["zh-Hant"].push("已停止：本輪缺少的檔案超過安全上限，未開始傳輸，也不會自動分批。請縮小配對範圍，重新核對後手動啟動。");
-translations["lzh-Hant"].push("此輪所闕逾限，未傳亦不自分批。宜縮兩目之域，復核而親啟。");
-translations.en.push("Stopped: missing files exceed this round’s safety limits. No transfers started; there will be no automatic batches. Narrow the pair’s scope, review, and start again.");
-translations.fr.push("Arrêté : les fichiers manquants dépassent les limites de ce passage. Aucun transfert n’a commencé et aucun lot ne sera lancé automatiquement. Réduisez la portée, vérifiez, puis relancez.");
-translations.eo.push("Haltigita: la mankantaj dosieroj superas la sekurlimojn de ĉi tiu rondo. Neniu transigo komenciĝis kaj neniu aro startos aŭtomate. Malvastigu la amplekson, rekontrolu kaj startigu.");
+translations["zh-Hans"].push("已停止：本轮缺失文件超过安全上限，未开始传输，也不会自动分批。每轮最多上传 4 个文件（合计 16 MiB）、导入 8 个文件（合计 32 MiB，单个不超过 16 MiB）。请缩小配对范围，核对后手动启动。");
+translations["zh-Hant"].push("已停止：本輪缺少的檔案超過安全上限，未開始傳輸，也不會自動分批。每輪最多上傳 4 個檔案（合計 16 MiB）、匯入 8 個檔案（合計 32 MiB，單一檔案不超過 16 MiB）。請縮小配對範圍，核對後手動啟動。");
+translations["lzh-Hant"].push("此輪所闕逾限，未傳亦不自分批。每輪上傳至多 4 件，共限 16 MiB；匯入至多 8 件，共限 32 MiB，每件限 16 MiB。宜縮兩目之域，復核而親啟。");
+translations.en.push("Stopped: missing files exceed this round’s safety limits. No transfers started; there will be no automatic batches. Each round allows up to 4 uploads (16 MiB total) and 8 imports (32 MiB total, 16 MiB each). Narrow the pair’s scope, review, and start again.");
+translations.fr.push("Arrêté : les fichiers manquants dépassent les limites de ce passage. Aucun transfert n’a commencé et aucun lot ne sera lancé automatiquement. Par passage : 4 envois au maximum (16 MiB au total) et 8 imports au maximum (32 MiB au total, 16 MiB par fichier). Réduisez la portée, vérifiez, puis relancez.");
+translations.eo.push("Haltigita: la mankantaj dosieroj superas la sekurlimojn de ĉi tiu rondo. Neniu transigo komenciĝis kaj neniu aro startos aŭtomate. En ĉiu rondo eblas ĝis 4 alŝutoj (entute 16 MiB) kaj ĝis 8 importoj (entute 32 MiB, po 16 MiB). Malvastigu la amplekson, rekontrolu kaj startigu.");
 keys.push("baiduSchedule-pair-local-record-unverified");
 translations["zh-Hans"].push("已暂停：无法核对上次上传的本地记录。请检查原存储和本地原始文件。不要重传或删除记录。");
 translations["zh-Hant"].push("已暫停：無法核對上次上傳的本機記錄。請檢查原儲存位置和本機原始檔案。請勿重傳或刪除記錄。");
