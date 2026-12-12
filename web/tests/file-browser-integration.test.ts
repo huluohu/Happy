@@ -2285,3 +2285,126 @@ test("mounted Files reviews one larger same-folder rename without sending stale 
     true,
   );
 });
+
+test("retained file history follows the file ID across rename, trash and restore, not a reused name", async (t) => {
+  const { filePlanDigest } = await import("../src/file-browser-model.ts");
+  const first = { ...filePlan().after, name: "Original.txt" };
+  const renamed = { ...first, name: "Renamed.txt", revision: 2 };
+  const trash = { ...renamed, revision: 3, trashed: true };
+  const restored = { ...renamed, revision: 4 };
+  const reused = { ...first, id: "f-" + "2".repeat(32) };
+  const missing = { ...first, id: "f-" + "3".repeat(32) };
+  const row = async (
+    n: number,
+    operation: "publish" | "rename" | "trash" | "restore",
+    before: typeof first | null,
+    after: typeof first,
+    applied = true,
+  ) => {
+    const bound = {
+      operation,
+      storeId: snapshot().storeId,
+      identityVersion: 7,
+      before,
+      after,
+      stageId: operation === "publish" ? filePlan().stageId : null,
+    };
+    return {
+      ...bound,
+      id: "r-" + String(n).repeat(32),
+      planId: "p-" + String(n).repeat(32),
+      planDigest: await filePlanDigest({ ...bound, version: n }, 2),
+      fileId: after.id,
+      baseVersion: n,
+      resultVersion: applied ? n + 1 : n,
+      status: applied ? "committed" : "not_applied",
+      recordedAt: "2026-11-13T00:00:00Z",
+    };
+  };
+  const receipts = [
+    await row(1, "rename", first, renamed),
+    await row(2, "trash", renamed, trash),
+    await row(3, "restore", trash, restored),
+    await row(4, "publish", null, missing, false),
+    await row(
+      5,
+      "trash",
+      reused,
+      { ...reused, revision: 2, trashed: true },
+      false,
+    ),
+  ];
+  const catalog = {
+    ...snapshot(),
+    schema: 2,
+    version: 5,
+    items: [restored, reused],
+    receipts,
+  };
+  const h = setup(t, (path) => (path === "/api/files" ? catalog : undefined));
+  h.current.schema = 19;
+  h.current.fileBrowser.initialized = true;
+  await flush();
+  await click(h.id("nav-files"));
+  await set(h.id("top-locale"), "en");
+  const rows = () =>
+    h
+      .nodes()
+      .filter((n) => n.type === "code" && all.includes(n.text ?? ""))
+      .map((n) => n.text);
+  const all = receipts.map((r) => r.id);
+  const waitForSnapshot = async () => {
+    const c = h.file().vm.c;
+    const deadline = Date.now() + 2000;
+    while (c.pending && Date.now() < deadline) await flush();
+    assert.equal(c.snapshot?.version, 5);
+  };
+  await waitForSnapshot();
+  assert.deepEqual(rows(), all);
+  const before = h.calls.length;
+  await set(h.id("file-history-filter"), first.id);
+  assert.deepEqual(rows(), all.slice(0, 3));
+  assert.equal(h.id("file-history-revision").text, "4");
+  await set(h.id("file-history-filter"), reused.id);
+  assert.deepEqual(rows(), all.slice(4));
+  assert.equal(h.id("file-history-revision").text, "1");
+  await set(h.id("file-history-filter"), missing.id);
+  assert.deepEqual(rows(), all.slice(3, 4));
+  assert.ok(
+    h
+      .nodes()
+      .some((n) => n.type === "p" && n.text === fileMessages.en.historyAbsent),
+  );
+  assert.ok(
+    h
+      .nodes()
+      .some((n) => n.type === "td" && n.text === fileMessages.en.not_applied),
+  );
+  assert.equal(h.calls.length, before);
+  catalog.blocked = true;
+  catalog.observation = "last_verified";
+  await click(h.id("file-refresh"));
+  await waitForSnapshot();
+  assert.deepEqual(rows(), all);
+  assert.equal(
+    h.nodes().some((n) => n.props.id === "file-history-revision"),
+    false,
+  );
+  await set(h.id("file-history-filter"), first.id);
+  assert.deepEqual(rows(), all.slice(0, 3));
+  assert.ok(
+    h
+      .nodes()
+      .some(
+        (n) =>
+          n.type === "p" &&
+          n.text === fileMessages.en.lastVerified &&
+          n.parent?.props["aria-live"] === "polite",
+      ),
+  );
+  assert.ok(
+    !h.storage.some(
+      (value) => value.includes(first.id) || value.includes(reused.id),
+    ),
+  );
+});

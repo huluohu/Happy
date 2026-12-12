@@ -82,6 +82,33 @@ const items = computed(() =>
     sortOrder.value,
   ),
 );
+const historyId = ref("");
+watch(
+  () => c.snapshot,
+  () => {
+    historyId.value = "";
+  },
+  { flush: "sync" },
+);
+const historyFiles = computed(() => {
+  const snapshot = c.snapshot;
+  if (!snapshot) return [];
+  const names = new Map(snapshot.items.map((item) => [item.id, item.name]));
+  // An unapplied publication can have a receipt but no catalog entry.
+  return [...new Set(snapshot.receipts.map((r) => r.fileId))].map((id) => ({
+    id,
+    name: names.get(id),
+  }));
+});
+const historyRecord = computed(() =>
+  c.snapshot?.items.find((item) => item.id === historyId.value),
+);
+const historyRows = computed(() => {
+  const rows = c.snapshot?.receipts ?? [];
+  return historyId.value
+    ? rows.filter((r) => r.fileId === historyId.value)
+    : rows;
+});
 const locked = computed(
   () =>
     c.locked ||
@@ -1271,10 +1298,41 @@ defineExpose({ c, name, query, requestDiscard });
     <details v-if="c.snapshot?.receipts.length">
       <summary>{{ t("history") }}</summary>
       <p>{{ t("historyHelp") }}</p>
+      <label for="file-history-filter">{{ t("historyFile") }}</label>
+      <select id="file-history-filter" v-model="historyId">
+        <option value="">{{ t("historyAll") }}</option>
+        <option v-for="file in historyFiles" :key="file.id" :value="file.id">
+          {{ file.name ?? t("historyAbsent") }} · {{ file.id }}
+        </option>
+      </select>
+      <section v-if="historyId" aria-live="polite" class="technical-wrap">
+        <p>
+          {{ t("historyFile") }}: <code>{{ historyId }}</code> ·
+          {{ number(historyRows.length) }}
+        </p>
+        <p v-if="c.snapshot.observation === 'last_verified'">
+          {{ t("lastVerified") }}
+        </p>
+        <dl v-if="historyRecord">
+          <dt>{{ t("name") }}</dt>
+          <dd>{{ historyRecord.name }}</dd>
+          <dt>{{ t("state") }}</dt>
+          <dd>{{ t(historyRecord.trashed ? "trash" : "active") }}</dd>
+          <dt>{{ t("revision") }}</dt>
+          <dd id="file-history-revision">
+            {{ number(historyRecord.revision) }}
+          </dd>
+          <dt>{{ t("size") }}</dt>
+          <dd>{{ number(historyRecord.bytes) }}</dd>
+          <dt>{{ t("sha") }}</dt>
+          <dd>
+            <code>{{ historyRecord.sha256 }}</code>
+          </dd>
+        </dl>
+        <p v-else>{{ t("historyAbsent") }}</p>
+      </section>
       <p
-        v-if="
-          c.snapshot.receipts.some((receipt) => receipt.operation === 'rename')
-        "
+        v-if="historyRows.some((receipt) => receipt.operation === 'rename')"
         data-orb-avoid
       >
         {{ t("renameFormat") }}
@@ -1292,7 +1350,7 @@ defineExpose({ c, name, query, requestDiscard });
             </tr>
           </thead>
           <tbody>
-            <tr v-for="receipt in c.snapshot.receipts" :key="receipt.id">
+            <tr v-for="receipt in historyRows" :key="receipt.id">
               <th scope="row" class="technical-wrap">
                 <template
                   v-if="receipt.operation === 'rename' && receipt.before"
@@ -1315,6 +1373,16 @@ defineExpose({ c, name, query, requestDiscard });
                 <details>
                   <summary>{{ t("receiptIdentity") }}</summary>
                   <dl>
+                    <dt>{{ t("historyFile") }}</dt>
+                    <dd>
+                      <code>{{ receipt.fileId }}</code>
+                    </dd>
+                    <dt>{{ t("revision") }} · {{ t("after") }}</dt>
+                    <dd>{{ number(receipt.after.revision) }}</dd>
+                    <dt>{{ t("sha") }}</dt>
+                    <dd>
+                      <code>{{ receipt.after.sha256 }}</code>
+                    </dd>
                     <dt>{{ t("receiptId") }}</dt>
                     <dd>
                       <code class="technical-wrap">{{ receipt.id }}</code>
@@ -1336,5 +1404,8 @@ defineExpose({ c, name, query, requestDiscard });
 <style scoped>
 .file-browser {
   min-width: 0;
+}
+#file-history-filter {
+  max-width: 100%;
 }
 </style>

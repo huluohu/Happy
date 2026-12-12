@@ -150,6 +150,9 @@ const en = {
   downloadStopping: "Stopping this download…",
   downloadCancelled:
     "Download cancelled. Nothing was handed to your browser for this attempt.",
+  historyFile: "File ID in this snapshot",
+  historyAll: "All retained receipts",
+  historyAbsent: "No matching catalog entry in this snapshot",
 };
 type Copy = { [K in keyof typeof en]: string };
 function translated(values: string[]): Copy {
@@ -274,6 +277,9 @@ const zhHans = translated([
   "取消本次下载",
   "正在停止本次下载…",
   "已取消下载。本次未将文件交给浏览器。",
+  "本次快照中的文件 ID",
+  "全部保留回执",
+  "本次快照中没有对应的文件记录",
 ]);
 const zhHant = translated([
   "私有檔案",
@@ -392,6 +398,9 @@ const zhHant = translated([
   "取消本次下載",
   "正在停止本次下載…",
   "已取消下載。本次未將檔案交給瀏覽器。",
+  "本次快照中的檔案 ID",
+  "全部保留回執",
+  "本次快照中沒有對應的檔案紀錄",
 ]);
 const lzhHant = translated([
   "私藏檔案",
@@ -510,6 +519,9 @@ const lzhHant = translated([
   "罷此次下載",
   "正止此次下載…",
   "下載已罷，此次未將檔交予瀏覽器。",
+  "此錄之檔識",
+  "所存回執皆列",
+  "此錄無對應之檔",
 ]);
 const fr = translated([
   "Fichiers privés",
@@ -628,6 +640,9 @@ const fr = translated([
   "Annuler ce téléchargement",
   "Arrêt de ce téléchargement…",
   "Téléchargement annulé. Aucun fichier n’a été transmis au navigateur pour cette tentative.",
+  "Identifiant du fichier dans cet instantané",
+  "Tous les reçus conservés",
+  "Aucune entrée correspondante dans cet instantané",
 ]);
 const eo = translated([
   "Privataj dosieroj",
@@ -746,6 +761,9 @@ const eo = translated([
   "Nuligi ĉi tiun elŝuton",
   "Haltigante ĉi tiun elŝuton…",
   "Elŝuto nuligita. Neniu dosiero estis transdonita al la retumilo por ĉi tiu provo.",
+  "Dosiera ID en ĉi tiu momentfoto",
+  "Ĉiuj konservitaj kvitancoj",
+  "Neniu kongrua ero en ĉi tiu momentfoto",
 ]);
 export const fileMessages: Record<Locale, Copy> = {
   "zh-Hans": zhHans,
