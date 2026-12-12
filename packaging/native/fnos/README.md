@@ -39,6 +39,24 @@ correct the cause and retry the same command. An existing destination,
 even an incomplete one from an older build, is never reused or deleted.
 Unsigned outputs are for local debugging only, not App Center releases.
 
+## Check a received unsigned FPK
+
+Copy only the three output files together into an owned private directory.
+Keep the original filenames and receipt bytes. Obtain the reviewed SHA-256
+of `fnos.json` separately, **not** by hashing the received copy. From a
+trusted copy of the matching Happy source on Linux with Python 3.11+:
+
+```sh
+python3 -IB packaging/native/fnos/verify-fpk.py \
+  --directory "$RECEIVED_DIRECTORY" --receipt-sha256 "$APPROVED_RECEIPT_SHA256"
+```
+
+Use an absolute, non-symlink directory path. The checker reads the local
+trio, never the producer's former location. It verifies the receipt, lock,
+FPK contents and embedded amd64 product without running fnpack or Happy.
+`unsigned_fpk_verified` does not establish a signature, reproduce the
+original native build, install the application or authorize a launch.
+
 ## Stage only, without executing fnpack
 
 Start with a reviewed Happy Linux amd64 native bundle, **not** a container

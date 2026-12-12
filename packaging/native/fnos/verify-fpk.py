@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Read back a received unsigned fnOS debug package, without executing or extracting it."""
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import stat
+import tarfile
+import zlib
+
+HERE = Path(__file__).resolve().parent
+builder = runpy.run_path(str(HERE / "build-fpk.py"))
+cohort = runpy.run_path(str(HERE.parents[2] / "scripts/verify-platform-cohort.py"))
+project = builder["project"]
+custody = project["custody"]
+need = project["need"]
+
+
+def verify_received(directory, pin):
+    # The independently approved receipt is the sole trust input. Its old
+    # absolute artifact path is metadata, never a path to resolve or open.
+    need(cohort["H"].fullmatch(pin), "expected an independently reviewed receipt digest")
+    with ExitStack() as stack:
+        uid, edges = os.geteuid(), []
+        root = custody["held_path"](stack, custody["components"](directory), uid, edges)
+        info = os.fstat(root)
+        need(info.st_uid == uid and not info.st_mode & 0o022, "use an owned private handoff directory")
+
+        def checked(name, expected, limit):
+            need(cohort["H"].fullmatch(expected), "invalid package digest")
+            fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
+            stack.callback(os.close, fd)
+            st = os.fstat(fd)
+            need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 < st.st_size <= limit
+                 and st.st_uid == uid and not st.st_mode & 0o022, "invalid received file")
+            edges.append((root, name, fd, custody["stamp"](st)))
+            stream = stack.enter_context(open(f"/proc/self/fd/{fd}", "rb"))
+            need(os.path.samestat(st, os.fstat(stream.fileno()))
+                 and hashlib.file_digest(stream, "sha256").hexdigest() == expected,
+                 "received digest differs")
+            stream.seek(0)
+            custody["unchanged"](edges)
+            return stream
+
+        receipt = cohort["obj"](checked("fnos.json", pin, 64 << 10).read((64 << 10) + 1))
+        need(set(receipt) == {"source", "tree", "binaries", "artifacts", "fnpackSHA256",
+                              "lockSHA256", "nativeArchiveSHA256", "version", "signed"}
+             and receipt["signed"] is False and receipt["fnpackSHA256"] == builder["FNPACK"]
+             and cohort["REV"].fullmatch(receipt["source"]) and cohort["REV"].fullmatch(receipt["tree"])
+             and cohort["H"].fullmatch(receipt["nativeArchiveSHA256"])
+             and set(receipt["binaries"]) == {"amd64"} and cohort["H"].fullmatch(receipt["binaries"]["amd64"]),
+             "invalid unsigned fnOS producer receipt")
+        version = receipt["version"]
+        project["metadata"](version)
+        name = f"Happy-{version}-x86-unsigned.fpk"
+        need(set(os.listdir(root)) == {"fnos.json", "Happy.lock.json", name}, "expected just the received trio")
+        row, = receipt["artifacts"]
+        need(set(row) == {"platform", "architecture", "path", "sha256"} and
+             (row["platform"], row["architecture"]) == ("fnos", "amd64")
+             and isinstance(row["path"], str) and row["path"].startswith("/") and "\0" not in row["path"]
+             and row["path"].endswith("/" + name) and all(part not in ("", ".", "..")
+             for part in row["path"][1:].split("/")), "unexpected fnOS artifact role or filename")
+        lock = cohort["obj"](checked("Happy.lock.json", receipt["lockSHA256"], 4 << 20).read((4 << 20) + 1))
+        need(set(lock) == {"format", "sourceCommit", "sourceTree", "archiveSHA256", "version", "members"}
+             and lock["format"] == "happy-fnos-project-v1" and lock["version"] == version
+             and lock["archiveSHA256"] == receipt["nativeArchiveSHA256"], "project lock differs")
+        wanted = receipt["binaries"]["amd64"]
+        builder["match"](lock, {"sourceCommit": receipt["source"], "sourceTree": receipt["tree"]},
+                         {"sha256": wanted})
+        package = checked(name, row["sha256"], builder["LIMIT"])
+        # Anchor the standard verifier's fixed leaf in the held directory.
+        need(builder["verify"](Path(f"/proc/self/fd/{root}") / name, lock) == row["sha256"],
+             "FPK differs from approved receipt")
+        with tarfile.open(fileobj=package, mode="r:gz") as outer:
+            with cohort["select"](outer, "app.tgz", 64 << 20) as member, \
+                    tarfile.open(fileobj=member, mode="r:gz") as inner:
+                cohort["binary"](inner, "bin/happy", "amd64", wanted)
+        custody["unchanged"](edges)
+        return dict(status="unsigned_fpk_verified", signed=False, filename=name, sha256=row["sha256"],
+                    version=version, source=receipt["source"], tree=receipt["tree"],
+                    happySHA256=wanted, lockSHA256=receipt["lockSHA256"], receiptSHA256=pin)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--directory", required=True, action=custody["StoreOnce"])
+    parser.add_argument("--receipt-sha256", required=True, action=custody["StoreOnce"])
+    args = parser.parse_args(argv)
+    try:
+        report = verify_received(args.directory, args.receipt_sha256)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError,
+            tarfile.TarError, EOFError, zlib.error):
+        parser.exit(1, "Unsigned fnOS handoff not verified. Check the approved receipt and three files.\n")
+    print(json.dumps(report, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
