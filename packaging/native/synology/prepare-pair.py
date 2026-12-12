@@ -50,19 +50,23 @@ def prepare(args):
             (Path(tmp)/arch).rename(output/arch)
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--native-version", required=True)
-    parser.add_argument("--version", required=True, help="common DSM package version")
+    parser.add_argument("--native-version", action=builder.PairInput, required=True)
+    parser.add_argument("--version", action=builder.PairInput, required=True, help="common DSM package version")
     for arch in ARCHES:
-        parser.add_argument("--"+arch, nargs=3, required=True,
+        parser.add_argument("--"+arch, nargs=3, action=builder.PairInput, required=True,
                             metavar=("DSM_ARCH", "MINIMUM_DSM", "APPROVED_ELF_SHA256"))
     for name in ("icons", "output"):
-        parser.add_argument("--"+name, type=Path, required=True)
-    args = parser.parse_args()
+        parser.add_argument("--"+name, type=Path, action=builder.PairInput, required=True)
+    args = parser.parse_args(argv)
     try:
         prepare(args)
     except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError, RecursionError,
             zlib.error, subprocess.SubprocessError):
         parser.exit(1, "DSM pair preparation refused: check targets (DSM 7.0-40314 or later), ELF approvals, source, native build and output\n")
     print("Unapproved DSM inputs: amd64/review.json and arm64/review.json. Review both stages separately.")
+
+
+if __name__ == "__main__":
+    main()

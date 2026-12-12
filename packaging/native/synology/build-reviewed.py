@@ -28,6 +28,14 @@ stage = load("synology_stage", HERE/"prepare-stage.py")
 spk = stage.SPK
 
 
+class PairInput(argparse.Action):
+    """Each reviewed architecture, pin and destination has one source."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            raise argparse.ArgumentError(self, "provide this input only once")
+        setattr(namespace, self.dest, values)
+
+
 def build(args):
     reviewed = spk.review_input(args.review, args.review_sha256)
     spk.need(reviewed["dsmArch"] == args.dsm_arch, "reviewed DSM target differs")

@@ -1,5 +1,7 @@
 """Two genuine local SPK assemblies, synthetic Go products and metadata."""
 import argparse
+import contextlib
+import io
 import importlib.util
 import json
 from pathlib import Path
@@ -153,6 +155,40 @@ class Pair(unittest.TestCase):
             review = json.loads(Path(getattr(self.args, arch)[0]).read_bytes())
             setattr(args, arch, [review["dsmArch"], review["minimumDSM"], review["binarySHA256"]])
         return prepare, args
+
+    def test_pair_cli_does_not_replace_a_target_approval_or_output(self):
+        prepare, args = self.prepare_inputs()
+        for module, inputs in ((prepare, args), (pair, self.args)):
+            command = ["--native-version", inputs.native_version, "--icons", str(inputs.icons),
+                       "--amd64", *inputs.amd64, "--arm64", *inputs.arm64, "--output", str(inputs.output)]
+            conflicts = [["--native-version=other"], ["--icons", "other"], ["--output=other"]]
+            if module is prepare:
+                command.extend(["--version", inputs.version])
+                conflicts.append(["--version", "2.0-1"])
+            for arch in ("amd64", "arm64"):
+                conflicts.append(["--"+arch, *getattr(inputs, arch)[:-1], "0"*64])
+            for index, conflict in enumerate(conflicts):
+                output = inputs.output.with_name(f"{inputs.output.name}-conflict-{index}")
+                attempt = command.copy()
+                attempt[attempt.index("--output")+1] = str(output)
+                before = self.native.source_identity.call_count
+                error = io.StringIO()
+                with self.subTest(module=module.__name__, flag=conflict[0]), contextlib.redirect_stderr(error):
+                    with self.assertRaises(SystemExit) as refused:
+                        module.main(conflict + attempt)
+                    self.assertEqual(refused.exception.code, 2)
+                    self.assertIn(conflict[0].split("=")[0], error.getvalue().splitlines()[-1])
+                    self.assertEqual(self.native.source_identity.call_count, before)
+                    self.assertFalse(output.exists())
+            with contextlib.redirect_stdout(io.StringIO()):
+                module.main(command)
+            if module is prepare:
+                for arch in ("amd64", "arm64"):
+                    path = args.output/arch/"review.json"
+                    self.assertEqual(self.native.digest(path), getattr(self.args, arch)[1])
+                    getattr(self.args, arch)[0] = str(path)
+        self.assertEqual(len(list(self.args.output.glob("*.spk"))), 2)
+        self.assertTrue((self.args.output/"dsm-pair.json").is_file())
 
     def test_pair_requires_persistent_data_support_on_each_architecture(self):
         for arch in ("amd64", "arm64"):

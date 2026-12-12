@@ -75,17 +75,21 @@ def build(args):
         publish(stage, output)
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--native-version", required=True)
+    parser.add_argument("--native-version", action=builder.PairInput, required=True)
     for arch in ("amd64","arm64"):
-        parser.add_argument("--"+arch, nargs=2, required=True, metavar=("REVIEW_JSON","APPROVED_SHA256"))
+        parser.add_argument("--"+arch, nargs=2, action=builder.PairInput, required=True, metavar=("REVIEW_JSON","APPROVED_SHA256"))
     for name in ("icons","output"):
-        parser.add_argument("--"+name, type=Path, required=True)
-    args = parser.parse_args()
+        parser.add_argument("--"+name, type=Path, action=builder.PairInput, required=True)
+    args = parser.parse_args(argv)
     try:
         build(args)
         print("dsm_pair_sha256", check["sha"](args.output/"dsm-pair.json"))
     except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError, RecursionError,
             zlib.error, subprocess.SubprocessError) as error:
         parser.exit(1, f"DSM pair refused: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
