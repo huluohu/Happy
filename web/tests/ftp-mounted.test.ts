@@ -1491,3 +1491,107 @@ test("FTPS exact-name scope includes other inventory pages without merging subje
   assert.equal(rows().length, 0);
   assert.ok(!x.host.nodes().some((n) => n.props.id === "ftp-subject-scope"));
 });
+
+for (const change of [
+  "resource",
+  "actor",
+  "revision",
+  "policy",
+  "missing",
+  "exact",
+] as const) {
+  test(
+    "FTPS lost Start receipt binds only its saved record: " + change,
+    async (t) => {
+      const x = setup({ lost: true });
+      t.after(() => x.view.app.unmount());
+      await fill(x);
+      const apply = x.host
+        .nodes()
+        .find(
+          (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+        );
+      assert.ok(apply);
+      await click(apply);
+      const { record, id } = x.review();
+      const resourceId =
+        change === "resource" ? "ftp-" + "8".repeat(32) : record.resourceId;
+      const row = {
+        ...record,
+        resourceId,
+        ownerId: change === "actor" ? "9".repeat(64) : record.ownerId,
+        enabled: true,
+        phase: "ready",
+        runtime: "restart_locked",
+        revision: change === "revision" ? 3 : 1,
+        digest: change === "policy" ? "8".repeat(64) : record.digest,
+        config: {
+          ...record.config,
+          ServiceID: resourceId,
+          MaxSessions: change === "policy" ? 16 : record.config.MaxSessions,
+        },
+      };
+      // Other services can advance the registry independently of this row.
+      const status = { ...savedStatus(row), version: 3 };
+      x.setModule(change === "missing" ? { ...status, services: [] } : status);
+      const start = x.calls.length;
+      await click(x.host.id("ftp-check-" + id));
+      await flush();
+      assert.equal(x.events.filter((e) => e.settled).length, 1);
+      assert.equal(x.calls.filter((c) => c.path === "ftp/execute").length, 1);
+      const has = (id: string) => x.host.nodes().some((n) => n.props.id === id);
+      const success = () =>
+        x.host.nodes().some((n) => n.text === ftpMessages.en.success);
+      assert.equal(has("ftp-reselect-saved"), change !== "exact");
+      assert.equal(success(), change === "exact");
+      assert.ok(!has("ftp-review") && !has("ftp-check-" + id));
+      if (change === "exact") {
+        assert.equal(x.host.id("ftp-name").props.readonly, true);
+        return;
+      }
+      x.setModule(status);
+      await click(x.host.id("ftp-refresh"));
+      assert.ok(has("ftp-reselect-saved"));
+      assert.equal(x.host.id("ftp-maxSessions").value, "8");
+      assert.equal(x.host.id("ftp-password-0").value, "");
+      assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+      await click(x.host.id("ftp-load-owned-ftps"));
+      const replace = x.host
+        .nodes()
+        .find(
+          (n) =>
+            n.type === "button" && n.text?.trim() === ftpMessages.en.replace,
+        );
+      assert.ok(replace);
+      await click(replace);
+      assert.ok(!has("ftp-reselect-saved"));
+      assert.equal(
+        x.host.id("ftp-maxSessions").value,
+        String(row.config.MaxSessions),
+      );
+      assert.deepEqual(
+        x.calls.slice(start).map((c) => c.path),
+        ["ftp/receipt", "ftp/status", "ftp/status"],
+      );
+    },
+  );
+}
+
+test("FTPS keeps a legacy Start recovery without a record digest unverified", async (t) => {
+  const source = setup();
+  t.after(() => source.view.app.unmount());
+  await fill(source);
+  const receipt: Partial<ReturnType<typeof ftpReceipt>> = ftpReceipt(
+    source.review(),
+    source.context,
+  );
+  delete receipt.recordDigest;
+  const x = setup({ recovery: { receipts: [receipt] } });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  assert.ok(x.host.nodes().some((n) => n.text === ftpMessages.en.unknown));
+  assert.ok(!x.host.nodes().some((n) => n.text === ftpMessages.en.success));
+  assert.ok(!x.events.some((e) => e.settled || e.recovery));
+  assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+  assert.ok(x.calls.every((c) => c.path === "ftp/status"));
+});

@@ -126,7 +126,21 @@ let pending: AbortController | null = null,
   expiry: ReturnType<typeof setTimeout> | undefined;
 const file = ref<HTMLInputElement>();
 const rowDirty = ref(false);
-let completedName = "";
+// A historical receipt can settle without authorizing a different saved
+// service to replace this draft. Only this form's Start may bind its row.
+let localStartId = "";
+let completedStart: FTPReceipt | null = null;
+function savedStartMatches(r: FTPReceipt, row: FTPService) {
+  return (
+    row.name === r.name &&
+    row.ownerId === r.actor &&
+    row.resourceId === r.resourceId &&
+    row.digest === r.recordDigest &&
+    row.revision === r.moduleVersion + 1 &&
+    row.phase === "ready" &&
+    row.enabled
+  );
+}
 const allowed = computed(
   () =>
     props.enrolled &&
@@ -415,19 +429,23 @@ async function read() {
     const saved = status.services.find(
       (s) => s.name === (previous?.name ?? draft.name),
     );
-    if (previous && (!saved || !sameSavedBinding(previous, saved))) {
+    const completed = completedStart;
+    completedStart = null;
+    if (
+      (previous && (!saved || !sameSavedBinding(previous, saved))) ||
+      (completed && (!saved || !savedStartMatches(completed, saved)))
+    ) {
       // The former selection is still the user's draft, not authority over
       // the new row. A later identical read must not adopt the replacement.
       loadedRetired.value = true;
-      if (plan.value?.name === previous.name) clearPlan();
+      if (plan.value?.name === (previous?.name ?? draft.name)) clearPlan();
       clearPasswords();
       clearStages();
-      completedName = "";
       if (notice.value === "staged") notice.value = null;
       return;
     }
     if (loadedRetired.value || !saved) return;
-    if (previous || completedName === saved.name) {
+    if (previous || completed) {
       const subjectsChanged =
         !previous ||
         JSON.stringify(previous.subjects) !== JSON.stringify(saved.subjects);
@@ -443,10 +461,10 @@ async function read() {
           applyingSavedPolicy = false;
         }
       }
-      if (completedName === saved.name) {
+      if (completed) {
         baseline = JSON.stringify(draft);
         rowDirty.value = false;
-        completedName = "";
+        notice.value = "success";
       }
       if (subjectsChanged) {
         clearStages();
@@ -846,11 +864,16 @@ function accept(r: FTPReceipt, raw: unknown) {
   }
   result.value = j;
   settledPlans.add(r.planId);
-  if (j.status === "succeeded" && j.operation === "ftp.start")
-    completedName = r.name;
+  const started = j.status === "succeeded" && j.operation === "ftp.start";
+  if (r.planId === localStartId) {
+    localStartId = "";
+    if (started) completedStart = r;
+  }
   evidence.value = evidence.value.filter((x) => x.planId !== r.planId);
   emit("settled", ftpEvidenceKey(r), ftpCopy(j));
-  notice.value = j.status === "succeeded" ? "success" : "failed";
+  notice.value = started
+    ? null
+    : j.status === "succeeded" ? "success" : "failed";
   fresh.value = false;
   clearStages();
   if (focusLease) focusLease.ready = true;
@@ -926,6 +949,7 @@ async function execute() {
           }
         }
         original = ftpReceipt(review, origin);
+        if (review.operation === "ftp.start") localStartId = review.id;
         evidence.value.push(original);
         clearPlan();
         publish();
