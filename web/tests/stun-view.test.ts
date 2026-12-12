@@ -1152,3 +1152,109 @@ test("a queued STUN recheck must still be approved at dispatch, not merely at cl
     });
   }
 });
+
+test("only a current direct STUN execution can be stopped before its history row arrives", async (t) => {
+  for (const scenario of [
+    "early", "after read", "digest mismatch", "receipt version", "recovered",
+    "conflict", "removed", "session", "owner", "identity", "version", "hold",
+    "unknown", "while queued", "wrong read", "next probe",
+  ]) {
+    await t.test(scenario, async (t) => {
+      const plan = {
+        id: "1".repeat(48), actor: "owner", digest: "d".repeat(64),
+        operation: "stun.binding", version: 2, identityVersion: 1,
+        before: config, after: config, expires: "2099-01-01T00:00:00Z", cancelled: false,
+      };
+      const run = {
+        id: "2".repeat(48), planId: plan.id, actor: "actor-alias",
+        operation: plan.operation, service: config.name, status: "running",
+        digest: scenario === "digest mismatch" ? "e".repeat(64) : plan.digest,
+        version: scenario === "receipt version" ? 1 : 2, at: job.at,
+      };
+      const calls: string[] = [];
+      const cancelled: unknown[] = [];
+      const queued = Promise.withResolvers<void>();
+      let pause = false;
+      const host = harness(async (path, body) => {
+        calls.push(path);
+        if (path === "stun/probe-preview") return plan;
+        if (path === "stun/probe-execute") return run;
+        if (path === "stun/probe-cancel") {
+          cancelled.push({ ...body });
+          return { jobId: run.id, cancelRequested: true };
+        }
+        assert.equal(path, "stun/probe-result");
+        assert.equal(body.jobId, run.id);
+        if (scenario === "wrong read") return { ...run, planId: "9".repeat(48) };
+        if (scenario === "next probe") return { ...run, status: "failed", code: "stun_timeout" };
+        if (scenario === "unknown") return { ...run, status: "unknown" };
+        return cancelled.length ? { ...run, status: "failed", code: "stun_cancelled" } : { ...run };
+      }, async (action, current) => {
+        if (pause) await queued.promise;
+        if (current && !current()) throw new Error("authentication_superseded");
+        return action();
+      }, { components: ["./ConfigurationReview.vue"] });
+      const m = host.mount("StunView.vue", {
+        locale: "en", active: true, blocked: false,
+        state: {
+          version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
+          sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
+          services: [config], jobs: [],
+        },
+        recovery: scenario === "recovered" ? { plan, key: "original", jobId: run.id } : null,
+      });
+      t.after(() => m.app.unmount());
+      const button = () => host.nodes().find((n) => n.props["data-stun-cancel"] === run.id);
+      if (scenario === "recovered") await click(host.id("stun-receipt"));
+      else {
+        await click(host.id("stun-probe-" + config.name));
+        await click(host.nodes().find((n) => n.type === "button" && n.text?.trim() === messages.en.execute)!);
+        assert.deepEqual(calls, ["stun/probe-preview", "stun/probe-execute"]);
+      }
+      const stop = button();
+      if (["digest mismatch", "receipt version", "recovered"].includes(scenario)) {
+        assert.equal(Boolean(stop), false);
+        return;
+      }
+      assert.ok(stop);
+      if (["after read", "unknown", "wrong read", "next probe"].includes(scenario))
+        await click(host.id("stun-receipt"));
+      if (scenario === "next probe") {
+        plan.id = run.planId = "4".repeat(48);
+        run.id = "5".repeat(48);
+        await click(host.id("stun-probe-" + config.name));
+        await click(host.nodes().find((n) => n.type === "button" && n.text?.trim() === messages.en.execute)!);
+        assert.ok(button());
+        await click(stop);
+        assert.deepEqual(cancelled, []);
+        return;
+      }
+      if (scenario === "removed" || scenario === "conflict") {
+        m.props.state.jobs = [scenario === "removed" ? run : { ...run, service: "other" }];
+        await flush();
+        m.props.state.jobs = [];
+      }
+      if (scenario === "session") m.props.state.sessionStamp = "f".repeat(64);
+      if (scenario === "owner") m.props.state.ownerStamp = "f".repeat(64);
+      if (scenario === "identity") m.props.state.identityVersion++;
+      if (scenario === "version") m.props.state.version++;
+      if (scenario === "hold") m.props.state.writeBlocked = true;
+      await flush();
+      pause = scenario === "while queued";
+      const done = click(stop);
+      if (pause) {
+        m.props.state.jobs = [{ ...run, status: "failed" }];
+        await flush();
+        queued.resolve();
+      }
+      await done;
+      const allowed = scenario === "early" || scenario === "after read";
+      assert.deepEqual(cancelled, allowed ? [{ jobId: run.id }] : []);
+      if (allowed) {
+        assert.deepEqual(calls.slice(-2), ["stun/probe-cancel", "stun/probe-result"]);
+        assert.equal(host.nodes().some((n) => n.text?.includes(messages.en.stunCancelled)), true);
+      }
+      assert.equal(Boolean(button()), false);
+    });
+  }
+});

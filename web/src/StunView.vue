@@ -410,7 +410,10 @@ async function execute() {
       sameSubmission,
     );
     if (!j || !sameSubmission()) return;
+    const direct = probe && !approval.jobId;
     accept(j);
+    if (direct && result.value && sameBinding(result.value, j))
+      earlyRun.value = { ...j };
     emit("refresh");
   } catch (e) {
     if (!sameSubmission()) return;
@@ -532,6 +535,8 @@ async function check(job?: Job) {
         current,
       );
       if (!current()) return;
+      if (earlyRun.value?.id === id && !sameBinding(earlyRun.value, j))
+        earlyRun.value = null;
       if (j.id !== id) throw new Error("outcome_unknown");
       const original = props.state.jobs.find((item) => item.id === id);
       if (original) {
@@ -556,8 +561,39 @@ async function check(job?: Job) {
     }
   }
 }
-async function stop(job: Job) {
+// Only the direct execution reply can bridge the interval before history.
+// A restored plan, a result poll or a removed history row cannot create it.
+const earlyRun = ref<Job | null>(null);
+const stopEarly = computed(() => {
+  const run = earlyRun.value;
+  return () => stop(run, true);
+});
+watch(
+  () => {
+    const j = earlyRun.value, p = approval.plan, latest = result.value;
+    if (!j) return true;
+    return !!(
+      props.active && owner.value && !props.state.writeBlocked &&
+      approval.submitted && p && p.operation === "stun.binding" &&
+      p.after.kind === "stun" && p.after.name === j.service &&
+      p.id === j.planId && approval.jobId === j.id &&
+      /^[a-f0-9]{48}$/.test(j.id) && /^[a-f0-9]{48}$/.test(p.id) &&
+      /^[a-f0-9]{64}$/.test(p.digest) && p.digest === j.digest &&
+      props.state.version === p.version && p.version === j.version &&
+      j.status === "running" && latest?.status === "running" &&
+      sameBinding(j, latest) && latest.digest === j.digest &&
+      latest.version === j.version &&
+      !verifiedTerminals.value.has(bindingKey(j)) &&
+      !props.state.jobs.some((row) => row.id === j.id || row.planId === j.planId)
+    );
+  },
+  (valid) => { if (!valid) earlyRun.value = null; },
+  { flush: "sync" },
+);
+async function stop(job: Job | null, early = false) {
+  if (!job) return;
   const runningHere = () => {
+    if (early) return !props.blocked && earlyRun.value === job;
     const matches = observedJobs.value.filter((j) => sameBinding(job, j));
     return matches.length === 1 && matches[0]?.status === "running";
   };
@@ -644,6 +680,7 @@ watch(
   () => {
     // Presentation/configuration updates and partial history reads cannot
     // withdraw exact terminal evidence within the same authenticated scope.
+    earlyRun.value = null;
     verifiedTerminals.value.clear();
     earlyTerminal.value = null;
     historyService.value = "";
@@ -842,10 +879,11 @@ onUnmounted(() => {
       <button id="stun-receipt" :disabled="reading || !active" @click="check()">
         {{ t("accessReceipt") }}</button
       ><button
-        v-if="owner && result?.status === 'running'"
-        :disabled="busy || !active"
-        :data-stun-cancel="result.id"
-        @click="stop(result)"
+        v-if="earlyRun"
+        :key="earlyRun.id"
+        :disabled="busy || blocked || !active"
+        :data-stun-cancel="earlyRun.id"
+        :onClick="stopEarly"
       >
         {{ t("cancel") }}
       </button>
