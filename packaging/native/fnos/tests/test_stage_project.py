@@ -43,18 +43,18 @@ class Project(unittest.TestCase):
 
     def package(self, name="module/LICENSE", raw=b"license", arch="amd64"):
         inventory = {"modules": {"module": {"files": {name: sha(b"license")}}}}
-        rows = {"happy": self.elf, "licenses/runtime/" + name: raw,
+        rows = {"happy": self.elf, "happy-native": self.elf+b"helper", "licenses/runtime/" + name: raw,
                 "licenses/runtime/inventory.json": json.dumps(inventory).encode(),
                 "docs/fixture.md": b"not projected"}
         manifest = {"format": "happy-native-linux-v1", "sourceCommit": "1" * 40, "sourceTree": "2" * 40,
                     "arch": arch, "os": "linux", "cgoEnabled": False,
                     "files": [{"path": p, "size": len(v), "sha256": sha(v),
-                               "mode": 0o755 if p == "happy" else 0o644} for p, v in rows.items()]}
+                               "mode": 0o755 if p in ("happy", "happy-native") else 0o644} for p, v in rows.items()]}
         rows["manifest.json"] = json.dumps(manifest).encode()
         with tarfile.open(self.args[0], "w:gz") as tar:
             for path, data in rows.items():
                 item = tarfile.TarInfo(path)
-                item.mode = 0o755 if path == "happy" else 0o644
+                item.mode = 0o755 if path in ("happy", "happy-native") else 0o644
                 item.size = len(data)
                 tar.addfile(item, io.BytesIO(data))
         self.args[1] = sha(self.args[0].read_bytes())

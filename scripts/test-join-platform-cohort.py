@@ -20,6 +20,8 @@ def archive(files, mode="w:gz"):
     with tarfile.open(fileobj=output, mode=mode) as tar:
         for name, data in files.items():
             entry = tarfile.TarInfo(name)
+            if name in ("happy", "happy-native"):
+                entry.mode = 0o755
             entry.size = len(data)
             tar.addfile(entry, io.BytesIO(data))
     return output.getvalue()
@@ -39,9 +41,34 @@ class Join(unittest.TestCase):
         products = {a: b"\x7fELF\x02\x01"+bytes(12)+m.to_bytes(2, "little")+b"owned"
                     for a,m in (("amd64",62),("arm64",183))}
         records = []
+        self.evidence = root/"native-evidence/happy-v1"
+        self.evidence.mkdir(parents=True)
         for arch, data in products.items():
-            manifest = dict(arch=arch, sourceCommit=source, sourceTree=tree)
-            raw = archive({"manifest.json":json.dumps(manifest).encode(), "happy":data})
+            identity = dict(arch=arch, sourceCommit=source, sourceTree=tree, os="linux",
+                            goVersion="go1.27.4", cgoEnabled=False, isa="v1" if arch=="amd64" else "v8.0")
+            manifest = dict(identity, files=[])
+            inventory = dict(format="happy-native-inventory-v1", sourceDateEpoch=10)
+            programs = {"happy": data, "happy-native": data+b"-helper"}
+            for kind, member in (("product","happy"),("helper","happy-native")):
+                program = programs[member]
+                pin = digest(program)
+                manifest["files"].append(dict(path=member, size=len(program), mode=0o755, sha256=pin))
+                settings = dict(tool["native"]["target_environment"]("linux", arch))
+                del settings["GOARM64" if arch=="amd64" else "GOAMD64"]
+                settings.update({"vcs":"git", "vcs.revision":source, "vcs.modified":"false"})
+                command = "./"+tool["native"]["PROGRAM_PATHS"][kind].split("/",2)[2]
+                record = dict(format="happy-native-build-verification-v1", kind=kind,
+                              scope="compile-and-metadata-only", sourceCommit=source, sourceTree=tree,
+                              sourceDateEpoch=10, command=["sh","scripts/go.sh","build","-trimpath",
+                                "-buildvcs=true","-ldflags","-s -w","-o",member,command],
+                              environment=tool["native"]["target_environment"]("linux", arch), exit=0,
+                              path="/fixture/"+member, sha256=pin, size=len(program),
+                              goVersion=identity["goVersion"], buildSettings=settings)
+                encoded = json.dumps(record).encode()
+                (self.evidence/(arch+"-"+kind+".json")).write_bytes(encoded)
+                inventory[kind] = dict(identity, sha256=pin, path=record["path"], verificationSHA256=digest(encoded))
+            (self.evidence/(arch+"-inventory.json")).write_text(json.dumps(inventory))
+            raw = archive({"manifest.json":json.dumps(manifest).encode(), **programs})
             name = f"happy-native-v1-linux-{arch}.tar.gz"
             (root/name).write_bytes(raw)
             records.extend([digest(raw)+"  "+name, "f"*64+"  happy-v1-linux-"+arch+".tar.gz"])
@@ -103,6 +130,59 @@ class Join(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.join(self.a)
         self.assertEqual(data,self.a.output.read_bytes())
+
+    def test_repackaged_linux_requires_both_distinct_programs_and_their_manifest_records(self):
+        path = self.a.output.parent/"happy-native-v1-linux-amd64.tar.gz"
+        with tarfile.open(path) as tar:
+            files = {m.name:tar.extractfile(m).read() for m in tar}
+        original = json.loads(files["manifest.json"])
+        for case in ("missing", "renamed", "wrong-arch", "duplicate-pin", "alias", "wrong-size", "wrong-mode"):
+            with self.subTest(case=case):
+                parts = dict(files)
+                doc = json.loads(files["manifest.json"])
+                if case == "missing":
+                    del parts["happy-native"]
+                elif case in ("renamed", "wrong-arch"):
+                    data = files["happy"] if case=="renamed" else files["happy-native"].replace(b"\x3e\x00", b"\xb7\x00")
+                    parts["happy-native"] = data
+                    doc["files"][1].update(size=len(data),sha256=digest(data))
+                elif case == "alias":
+                    parts["./happy-native"] = parts["happy-native"]
+                elif case == "duplicate-pin":
+                    doc["files"].append(doc["files"][1])
+                elif case == "wrong-size":
+                    doc["files"][1]["size"] += 1
+                else:
+                    doc["files"][1]["mode"] = 0o644
+                parts["manifest.json"] = json.dumps(doc).encode()
+                raw = archive(parts)
+                path.write_bytes(raw)
+                receipt = dict(platform="linux", architecture="amd64", path=str(path), sha256=digest(raw))
+                with self.assertRaises(ValueError):
+                    self.check["artifact"](receipt, "a"*40,"b"*40, original["files"][0]["sha256"],None)
+
+    def test_no_join_with_stale_helper_even_when_inventory_is_rehashed(self):
+        evidence = self.evidence/"arm64-helper.json"
+        inv = self.evidence/"arm64-inventory.json"
+        record, inventory = json.loads(evidence.read_bytes()), json.loads(inv.read_bytes())
+        record["buildSettings"]["vcs.revision"] = "f"*40
+        evidence.write_text(json.dumps(record))
+        inventory["helper"]["verificationSHA256"] = digest(evidence.read_bytes())
+        inv.write_text(json.dumps(inventory))
+        with self.assertRaises(ValueError):
+            self.join(self.a)
+        self.assertFalse(self.a.output.exists())
+
+    def test_reverify_binds_the_exact_inventory_and_build_records(self):
+        self.join(self.a)
+        cohort = json.loads(self.a.output.read_bytes())
+        for file in ("amd64-inventory.json", "arm64-helper.json", "amd64-product.json"):
+            path = self.evidence/file
+            raw = path.read_bytes()
+            path.write_bytes(raw+b" ")
+            with self.subTest(file=file), self.assertRaisesRegex(ValueError, "native build evidence differs"):
+                self.check["verify_candidate"](cohort, self.a.apk_root)
+            path.write_bytes(raw)
 
     def test_mixed_native_qpkg_versions_never_publish_a_draft(self):
         self.qpkg_versions["arm64"] = "1.1"

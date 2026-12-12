@@ -33,7 +33,8 @@ def linux_rows(path, version):
         need(check["H"].fullmatch(pin) and name not in entries, "invalid or repeated archive checksum")
         entries[name] = pin
     need(set(entries) == set(old+names), "wrong native package set or version")
-    return [dict(platform="linux", architecture=a, path=str(path.with_name(n)), sha256=entries[n])
+    return [dict(platform="linux", architecture=a, path=str(path.with_name(n)), sha256=entries[n],
+                 nativeInventorySHA256=check["sha"](check["linux_inventory"](path.with_name(n), a)))
             for a,n in zip(ARCHES, names)]
 
 

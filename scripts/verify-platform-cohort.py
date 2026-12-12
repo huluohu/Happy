@@ -71,6 +71,78 @@ def binary(tar, name, arch, wanted, *, docker_executable=False):
         need(file_digest(f, "sha256").hexdigest() == wanted, "different native Happy binary")
 
 
+def linux_inventory(path, arch):
+    match = re.fullmatch(r"happy-native-([A-Za-z0-9._-]+)-linux-"+arch+r"\.tar\.gz", path.name)
+    need(match is not None, "unexpected native package filename")
+    inventory = path.parent/"native-evidence"/("happy-"+match[1])/(arch+"-inventory.json")
+    need(0 < inventory.stat().st_size <= 16 << 20, "invalid native inventory size")
+    return inventory
+
+
+def linux_programs(outer, doc, row, wanted):
+    arch = row["architecture"]
+    binary(outer, "happy", arch, wanted)
+    records = unique([(entry["path"], entry) for entry in doc["files"]])
+    names = [member.name for member in outer]
+    need(set(names) == set(records) | {"manifest.json"} and len(names) == len(records)+1
+         and "manifest.json" not in records and all(part not in ("", ".", "..") for name in names
+                                                     for part in name.split("/")), "invalid native member roster")
+    helper = records.get("happy-native", {}).get("sha256")
+    need(isinstance(helper, str) and H.fullmatch(helper) and helper != wanted, "missing or identical native helper")
+    binary(outer, "happy-native", arch, helper)
+    for name, pin in (("happy", wanted), ("happy-native", helper)):
+        member = outer.getmember(name)
+        need(member.mode == 0o755 and type(records[name]["size"]) is int and type(records[name]["mode"]) is int
+             and records[name] == dict(path=name, size=member.size,
+             mode=member.mode, sha256=pin), "native program manifest or permissions differ")
+    result = {"helperSHA256":helper}
+    if "nativeInventorySHA256" not in row:
+        return result  # An older detached receipt can prove archive bytes only.
+    native = runpy.run_path(str(Path(__file__).with_name("native-packages.py")))
+    path = linux_inventory(Path(row["path"]), arch)
+
+    def pinned(file, pin):
+        need(H.fullmatch(pin) and file.is_absolute() and file.resolve(strict=True) == file and file.is_file(),
+             "invalid native build evidence path")
+        with file.open("rb") as stream:
+            raw = stream.read((16 << 20)+1)
+        need(0 < len(raw) <= 16 << 20 and sha256(raw).hexdigest() == pin, "native build evidence differs")
+        return obj(raw)
+
+    inventory = pinned(path, row["nativeInventorySHA256"])
+    epoch = inventory["sourceDateEpoch"]
+    need(inventory["format"] == "happy-native-inventory-v1" and type(epoch) is int and 0 <= epoch < 1 << 33,
+         "invalid native inventory")
+    target = native["target_environment"]("linux", arch)
+    isa = "GOAMD64" if arch == "amd64" else "GOARM64"
+    need(doc["os"] == "linux" and doc["isa"] == target[isa] and doc["cgoEnabled"] is False,
+         "wrong native manifest target")
+    for kind, name in (("product","happy"), ("helper","happy-native")):
+        item = inventory[kind]
+        build = pinned(path.with_name(arch+"-"+kind+".json"), item["verificationSHA256"])
+        settings = build["buildSettings"]
+        package = "./"+native["PROGRAM_PATHS"][kind].split("/",2)[2]
+        command = build["command"]
+        need(isinstance(command, list) and len(command) == 10 and all(isinstance(arg,str) and arg for arg in command)
+             and command[:8] == ["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true", "-ldflags", "-s -w", "-o"]
+             and command[-1] == package and Path(item["path"]).is_absolute()
+             and (command[-2] == item["path"] or not Path(command[-2]).is_absolute()
+                  and item["path"].endswith("/"+command[-2])), "native build command or role differs")
+        need(all(item[key] == doc[key] for key in ("sourceCommit","sourceTree","goVersion","os","arch","isa"))
+             and item["cgoEnabled"] is False and item["sha256"] == records[name]["sha256"]
+             and build["format"] == "happy-native-build-verification-v1" and build["kind"] == kind
+             and build["scope"] == "compile-and-metadata-only" and type(build["exit"]) is int and build["exit"] == 0
+             and all(build[key] == item[key] for key in ("path","sourceCommit","sourceTree","goVersion","sha256"))
+             and type(build["size"]) is int and build["size"] == records[name]["size"]
+             and type(build["sourceDateEpoch"]) is int and build["sourceDateEpoch"] == epoch
+             and build["environment"] == target
+             and all(settings[key] == target[key] for key in ("GOARCH","GOOS","CGO_ENABLED",isa))
+             and settings["vcs"] == "git" and settings["vcs.modified"] == "false"
+             and settings["vcs.revision"] == doc["sourceCommit"], "native "+kind+" build identity differs")
+    result["nativeInventorySHA256"] = row["nativeInventorySHA256"]
+    return result
+
+
 def apk(path, row, wanted, root):
     # The supplied OpenWrt tool root is authenticated separately. Check the
     # reviewed tool and loader bytes before invoking its read-only commands.
@@ -282,7 +354,9 @@ def artifact(row, rev, tree, wanted, apk_root):
     platform, arch = row["platform"], row["architecture"]
     evidence = {}
     fields = {"platform", "architecture", "path", "sha256"}
-    if platform == "openwrt":
+    if platform == "linux" and "nativeInventorySHA256" in row:
+        fields.add("nativeInventorySHA256")
+    elif platform == "openwrt":
         fields |= {"key", "key_sha256"}
     elif platform == "qnap" and row.get("qdkFormat") == "native-fresh-v1":
         fields.add("qdkFormat")
@@ -332,7 +406,7 @@ def artifact(row, rev, tree, wanted, apk_root):
                 doc = metadata(outer, "manifest.json")
                 need((doc["sourceCommit"],doc["sourceTree"],doc["arch"]) == (rev,tree,arch),
                      "Linux native source or platform differs")
-                binary(outer, "happy", arch, wanted)
+                evidence = linux_programs(outer, doc, row, wanted)
             elif platform == "docker":
                 rows = metadata(outer, "manifest.json")
                 need(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict),
@@ -414,6 +488,8 @@ def verify_candidate(c, apk_root):
          "incomplete, duplicate, or unsupported platform cohort")
     proof=[artifact(r,c["source"],c["tree"],c["binaries"][r["architecture"]],apk_root) for r in rows]
     qdk_pair(proof)
+    need(len({"nativeInventorySHA256" in r for r in rows if r["platform"] == "linux"}) == 1,
+         "incomplete Linux inventory pair")
     if "fnosReceiptSHA256" in c:
         verify_fnos_receipt(c, c["fnosReceiptSHA256"])
     return proof
@@ -423,7 +499,9 @@ def main():
     p=argparse.ArgumentParser(
         description=__doc__, allow_abbrev=False,
         epilog="Receipt JSON: source/tree full Git SHAs, binaries mapping amd64/arm64 to SHA-256, "
-        "artifacts array with platform/architecture/absolute path/sha256. OpenWrt adds key/key_sha256 "
+        "artifacts array with platform/architecture/absolute path/sha256. Both Linux rows may add "
+        "nativeInventorySHA256 to bind native-evidence/happy-VERSION/ inventory and compile records. "
+        "OpenWrt adds key/key_sha256 "
         "(one reviewed key in its directory). For build-qpkg.py outputs add only qdkFormat=native-fresh-v1; "
         "the QDK header selects the payload. Held QPKG adds dataOffset/dataBytes/payloadSHA256. "
         "The two-member held marker layout requires explicit qdkFormat=held-shell-v1; "
