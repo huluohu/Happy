@@ -51,14 +51,33 @@ Do not use this adapter for workloads that require those features until their re
 
 ### Optional same-release restart candidate (ABI 2)
 
-For a **fresh installation only**, after the Linux packaging and verification
-commands above, use the same clean Git checkout and retained build outputs:
+For a **fresh installation only**, choose one architecture (amd64 or arm64).
+If you already ran the two Linux packaging and verification commands above,
+keep that checkout and skip preparation. Otherwise, in a separate, clean
+checkout at the reviewed full commit, with the repository-pinned Go and Node
+toolchains, npm 11.19.1 and Python 3.11+, run:
 
-```sh
-python3 -B scripts/native-packages.py native-restart-v2 "$VERSION" amd64
-```
+~~~sh
+ARCH=arm64
+(cd web && npm ci --ignore-scripts)
+python3 -IB scripts/prepare-native-restart-v2.py "$VERSION" "$ARCH" --source "$REVIEWED_COMMIT"
+~~~
 
-Use `arm64` instead for that architecture. This creates
+Preparation builds the web interface, one Linux product and matching helper,
+then retains their build records, licenses, SBOMs and inventory. It requires
+absent web/dist, bin/packages and bin/native-helper. Use a fresh checkout
+after a failed attempt. No default archives or SHA256SUMS.linux are produced;
+do not reuse this checkout for a regular release.
+
+From the same checkout, with the selected ARCH and VERSION:
+
+~~~sh
+python3 -B scripts/native-packages.py native-restart-v2 "$VERSION" "$ARCH"
+# After independent review, supply the approved archive hash:
+python3 -IB scripts/verify-native-restart-v2.py "$VERSION" "$ARCH" --sha256 "$APPROVED_V2_SHA256"
+~~~
+
+The packaging command creates
 `bin/packages/happy-native-restart-v2-$VERSION-linux-$ARCH.tar.gz` and prints
 its separate SHA-256. It does not change the default archives or checksum
 roster. Independently verify the artifact and matching helper before using
