@@ -2,14 +2,18 @@
 
 No download, global go.mod edits, default frps override, deployment or signing.
 Use --check-inputs to resolve only the patched helper dependency graph.
+Use the review subcommand for offline bundle/owner argument checks (no Go needed).
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -54,7 +58,146 @@ def stage(archive, work):
     return src, vendor
 
 
+HELPER = 'happy-frp-managed-helper'
+FILES = ('happy', HELPER, 'FRP-LICENSE')
+
+
+def reviewed_pin(value):
+    if (not isinstance(value, str) or len(value) != 64 or
+            any(c not in '0123456789abcdef' for c in value) or value == '0' * 64):
+        raise ValueError
+    return value
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+@contextmanager
+def reviewed_directory(path, private=False):
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise ValueError
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if (info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o7022 or
+                private and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700)):
+            raise ValueError
+        yield fd
+        current = os.stat(path, follow_symlinks=False)
+        if not os.path.samestat(info, current) or info.st_ctime_ns != current.st_ctime_ns:
+            raise ValueError
+    finally:
+        os.close(fd)
+
+
+def check_file(directory, name, pin, arch):
+    # Only fixed names relative to a held directory. Never launch a binary.
+    private = name == 'approved.json'
+    binary = name in ('happy', HELPER)
+    limit = {'happy': 128 << 20, HELPER: 96 << 20, 'FRP-LICENSE': 1 << 20,
+             'managed-stcp.json': 4096, 'approved.json': 96 << 10}[name]
+    original = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    if not stat.S_ISREG(original.st_mode):
+        raise ValueError
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, 'rb') as f:
+        before = os.fstat(fd)
+        if (not os.path.samestat(original, before) or before.st_nlink != 1 or
+                before.st_uid not in (0, os.geteuid()) or before.st_mode & 0o7022 or
+                not 0 < before.st_size <= limit or
+                private and (before.st_uid != os.geteuid() or stat.S_IMODE(before.st_mode) != 0o600) or
+                binary and stat.S_IMODE(before.st_mode) != 0o755):
+            raise ValueError
+        if binary:
+            head = f.read(64)
+            machine = 62 if arch == 'amd64' else 183
+            if (len(head) != 64 or head[:7] != b'\x7fELF\x02\x01\x01' or
+                    head[16:18] not in (b'\x02\x00', b'\x03\x00') or
+                    int.from_bytes(head[18:20], 'little') != machine):
+                raise ValueError
+            f.seek(0)
+        h = hashlib.sha256()
+        remaining = before.st_size
+        data = bytearray()
+        while remaining:
+            chunk = f.read(min(remaining, 65536))
+            if not chunk:
+                raise ValueError
+            remaining -= len(chunk)
+            h.update(chunk)
+            if name.endswith('.json'):
+                data.extend(chunk)
+        after = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        if (f.read(1) or h.hexdigest() != reviewed_pin(pin) or
+                not os.path.samestat(before, after) or before.st_ctime_ns != after.st_ctime_ns):
+            raise ValueError
+    if data:
+        parsed = json.loads(data.decode('utf-8'), object_pairs_hook=unique_fields)
+        if not isinstance(parsed, dict):
+            raise ValueError
+        return parsed
+
+
+def review(argv):
+    parser = argparse.ArgumentParser(
+        prog='build-managed-stcp.py review', allow_abbrev=False,
+        description='Check reviewed local pins; print one argument, never start Happy.')
+    parser.add_argument('--arch', choices=('amd64', 'arm64'), required=True)
+    parser.add_argument('--bundle', type=Path, required=True)
+    parser.add_argument('--bundle-sha256', required=True, help='trusted SHA-256 of managed-stcp.json')
+    parser.add_argument('--profile', type=Path, help='private directory containing the reviewed approved.json')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--certificate-pins', help='approved DER SHA-256 values: CA,server,A,B')
+    mode.add_argument('--approved-sha256', help='approved.json SHA-256 from the owner review')
+    options = [word.partition('=')[0] for word in argv if word.startswith('--')]
+    if len(options) != len(set(options)):
+        parser.error('each review option must appear only once')
+    args = parser.parse_args(argv)
+    try:
+        with reviewed_directory(args.bundle) as fd:
+            if set(os.listdir(fd)) != {*FILES, 'managed-stcp.json'}:
+                raise ValueError
+            manifest = check_file(fd, 'managed-stcp.json', args.bundle_sha256, args.arch)
+            files = manifest.get('files')
+            if (not isinstance(files, dict) or set(files) != set(FILES) or
+                    manifest != {'linux': args.arch, 'frp': VERSION, 'sourceSHA256': ZIP,
+                                 'patchSHA256': PATCH, 'files': files}):
+                raise ValueError
+            for name in FILES:
+                check_file(fd, name, files[name], args.arch)
+        if args.certificate_pins is not None:
+            pins = [files[HELPER], *(reviewed_pin(p) for p in args.certificate_pins.split(','))]
+            if args.profile is not None or len(pins) != 5 or len(set(pins)) != 5:
+                raise ValueError
+            argument = '--frp-managed-stcp-prepare-pins=' + ','.join(pins)
+        else:
+            if args.profile is None:
+                raise ValueError
+            reviewed_pin(args.approved_sha256)
+            with reviewed_directory(args.profile, private=True) as fd:
+                approved = check_file(fd, 'approved.json', args.approved_sha256, args.arch)
+            # Only check compatibility with the operator-reviewed config.
+            # Happy still checks the full roster/manifest, owner and ledger.
+            helper = approved.get('Helper')
+            if (set(approved) != {'Version', 'Owner', 'Boot', 'Installation', 'Manifest', 'Helper',
+                                  'Port', 'Token', 'Cert', 'Key', 'CA', 'Routes', 'Retire'} or
+                    type(approved['Version']) is not int or approved['Version'] != 1 or
+                    not isinstance(helper, list) or len(helper) != 32 or
+                    any(type(b) is not int for b in helper) or bytes(helper).hex() != files[HELPER]):
+                raise ValueError
+            argument = '--frp-managed-stcp-sha256=' + args.approved_sha256
+    except (ValueError, OSError, RuntimeError, OverflowError):
+        parser.error('local managed STCP review failed; no argument generated')
+    print(json.dumps({'argument': argument}, sort_keys=True))
+
+
 def main():
+    if sys.argv[1:2] == ['review']:
+        return review(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--frp-zip', type=Path, required=True)
     parser.add_argument('--arch', choices=('amd64', 'arm64'), required=True)
