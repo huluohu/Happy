@@ -32,8 +32,6 @@ mount_record() {
 check_block() {
 	row=$1; expected=$2; source=${row#* }; device=${row%% *}
 	[ -b "$source" ] && [ ! -L "$source" ] || return 1
-	# Bind the observation to the same block node before and after the
-	# vendor query; mountinfo can stay unchanged while hotplug swaps it.
 	local before after devhex
 	before=$(stat -c '%t:%T:%d:%i' "$source") || return 1
 	case "$before" in *:*:*:*) ;; *) return 1 ;; esac
@@ -82,7 +80,6 @@ account_custody() {
 	' "$5"
 }
 
-# Read the stock release record as data. This checker never sources it.
 parse_openwrt_release() {
 	awk -v quote="'" '
 		BEGIN {
@@ -113,7 +110,6 @@ parse_openwrt_release() {
 
 read_stock_release() (
 	file=/etc/openwrt_release
-	# Fixed path, no symlink components, and no unprivileged directory writers.
 	for dir in / /etc; do
 		[ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
 		case "$(stat -c '%u:%g:%a' "$dir")" in 0:0:755|0:0:750|0:0:711|0:0:700) ;; *) exit 1 ;; esac
@@ -189,8 +185,6 @@ recovery_config() (
 )
 
 first_enrollment_clear() {
-	# A local identity transition can leave the journal before the marker.
-	# Neither file may be opened or discarded by first-install preflight.
 	path=$1/state.json.identity-pending
 	[ ! -e "$path" ] && [ ! -L "$path" ] ||
 		refuse 'unfinished local identity enrollment; do not initialize again'
@@ -199,8 +193,6 @@ first_enrollment_clear() {
 		refuse 'already enrolled; do not run first initialization again'
 }
 
-# Match procd's enrolled-state boundary without reading application data,
-# password policy or any pending journal. Only the fixed marker is read.
 restored_enrollment_custody() (
 	directory=$1; owner=$2; group=$3
 	marker="$directory/state.json.identity-required"
@@ -231,15 +223,37 @@ restored_files() (
 	stat -c '%u:%g:%a:%h:%d:%i:%s:%Y:%Z' "$dir" "$reg" "$dir/index.json"
 )
 
+elf_stamp() (
+	f=/usr/sbin/happy fd=/proc/self/fd/3 fmt='%u:%g:%a:%h:%d:%i:%y:%z:%s'
+	[ -f "$f" ] && [ "$(readlink -f "$f")" = "$f" ] || exit 1
+	for d in / /usr /usr/sbin; do
+		case $(stat -c '%u:%g:%a' "$d") in 0:0:755|0:0:711) ;; *) exit 1;; esac
+	done
+	s=$(stat -c "$fmt" "$f") || exit 1
+	case "$s" in 0:0:755:1:*) ;; *) exit 1;; esac
+	[ "${s##*:}" -gt 0 ] && [ "${s##*:}" -le 67108864 ] || exit 1
+	exec 3<"$f"
+	[ "$(stat -Lc "$fmt" "$fd")" = "$s" ] || exit 1
+	h=$(timeout -k 1 8 sha256sum "$fd") || exit 1
+	[ "${h%% *}" = "$1" ] && [ "$(stat -Lc "$fmt" "$fd")" = "$s" ] &&
+	[ "$(stat -c "$fmt" "$f")" = "$s" ] || exit 1
+	printf '%s\n' "$s"
+)
+
+elf=
 if [ "${1:-}" = --verify-split-recovery ]; then
 	check_mode=split-recovery
 	shift
 fi
-[ "$#" = 2 ] || refuse 'usage: check-first-install.sh [--verify-split-recovery] APP_EXT4_UUID USER_FILES_EXT4_UUID'
+if [ "$check_mode" = first-install ] && [ "$#" = 3 ]; then
+	elf=$3
+	case "$elf" in *[!0-9a-f]*) refuse 'invalid approved ELF digest';; esac
+	[ "${#elf}" = 64 ] || refuse 'invalid approved ELF digest'
+fi
+[ "$#" = 2 ] || [ -n "$elf" ] || refuse 'usage: check-first-install.sh [--verify-split-recovery] APP_EXT4_UUID USER_FILES_EXT4_UUID'
 [ "$(id -u)" = 0 ] || refuse 'run as the authorized administrator'
 command -v stat >/dev/null || refuse 'install the original coreutils-stat package'
 release=$(read_stock_release) || refuse 'cannot establish protected literal stock release metadata'
-# This CLI option reports the compiled default, not the APK database architecture.
 compiled_arch=$(apk --network=no --print-arch) || refuse 'cannot read compiled stock APK architecture'
 case "$release:$(uname -m):$compiled_arch" in
 	25.12.6:x86/64:x86_64:x86_64:x86_64) abi=x86_64 ;;
@@ -256,6 +270,7 @@ done
 [ -x /sbin/block ] || refuse 'install the original target block-mount package'
 [ -f /usr/sbin/happy ] && [ ! -L /usr/sbin/happy ] && [ -x /usr/sbin/happy ] || refuse 'missing installed Happy binary'
 [ "$(stat -c '%u:%g:%a' /usr/sbin/happy)" = 0:0:755 ] || refuse 'invalid installed Happy binary ownership'
+[ -z "$elf" ] || elf_before=$(elf_stamp "$elf") || refuse 'installed Happy differs from approved ELF'
 if [ "$check_mode" = split-recovery ]; then
 	[ -d /etc/config ] && [ ! -L /etc/config ] &&
 		[ "$(readlink -f /etc/config)" = /etc/config ] || refuse 'restored UCI directory is missing or aliased'
@@ -280,8 +295,6 @@ uid=$(id -u happy) && gid=$(id -g happy) || refuse 'first prepare the dedicated 
 account_custody "$uid" "$gid" /etc/passwd /etc/group /etc/shadow || refuse 'Happy needs one locked non-login account with dedicated UID and GID'
 ar=$(mount_record /proc/self/mountinfo "$app") || refuse 'cannot prove dedicated writable ext4 app data mount'
 ur=$(mount_record /proc/self/mountinfo "$files") || refuse 'cannot prove dedicated writable ext4 user-files mount'
-# The final field binds the inspected mount instance; the first two still
-# independently identify the device for role separation and UUID verification.
 app_device=${ar% *}; files_device=${ur% *}
 [ "${app_device%% *}" != "${files_device%% *}" ] && [ "${app_device#* }" != "${files_device#* }" ] ||
 	refuse 'two independent filesystem devices required'
@@ -310,9 +323,6 @@ if [ "$check_mode" = split-recovery ]; then
 		[ "$(sha256sum /etc/config/happy)" = "$restored_config" ] || refuse 'restored Happy UCI changed during inspection'
 	restored_enrollment_custody "$state" "$uid" "$gid" || refuse 'restored enrollment changed during inspection'
 fi
-# The same mount row can outlive replacement of its named /dev node.
-# Revalidate both UUIDs and compare the independently pinned node stamps
-# before matching the final mount table and issuing a read-only receipt.
 [ "$(check_block "$app_device" "$1")" = "$app_block" ] &&
 	[ "$(check_block "$files_device" "$2")" = "$files_block" ] ||
 	refuse 'filesystem UUID or block-device identity changed during inspection'
@@ -325,5 +335,9 @@ else
 	first_enrollment_clear "$state"
 	[ "$(happy_split_uci disabled)" = disabled ] ||
 		refuse 'committed or effective activation changed during inspection'
+	if [ -n "$elf" ]; then
+		[ "$(elf_stamp "$elf")" = "$elf_before" ] || refuse 'installed Happy ELF changed during preflight'
+		printf 'Installed Happy matches the independently approved ELF.\n'
+	fi
 	printf 'Happy first-install preflight passed for %s; no files modified and no service started.\n' "$abi"
 fi

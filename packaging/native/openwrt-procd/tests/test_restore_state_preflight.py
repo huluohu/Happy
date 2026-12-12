@@ -1,3 +1,4 @@
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -5,12 +6,13 @@ import tempfile
 import unittest
 
 from test_split_recovery import APP, FILES, SCRIPT
+from test_stage import executable as fixture_elf
 
 MAIN = 'if [ "${1:-}" = --verify-split-recovery ]; then'
 
 
 class RestoreStatePreflightTests(unittest.TestCase):
-    def invoke(self, fault=None, recover=True, remount=None, late_block=None):
+    def invoke(self, fault=None, recover=True, remount=None, late_block=None, elf=None, arch="aarch64"):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             state = root / "mnt/happy-data/state"
@@ -21,7 +23,8 @@ class RestoreStatePreflightTests(unittest.TestCase):
             config.write_text("synthetic split")
             executable = root / "usr/sbin/happy"
             executable.parent.mkdir(parents=True)
-            executable.write_text("# Never executed by this fixture.\n")
+            elf_payload = fixture_elf(62 if arch == "x86_64" else 183)
+            executable.write_bytes(elf_payload)
             executable.chmod(0o755)
             block = root / "sbin/block"
             block.parent.mkdir()
@@ -82,11 +85,16 @@ class RestoreStatePreflightTests(unittest.TestCase):
             for p in ("/usr/sbin/happy", "/sbin/block", "/etc/config", "/mnt"):
                 source = source.replace(p, str(root) + p)
             stubs = r'''
-read_stock_release() { echo 25.12.6:armsr/armv8:aarch64_generic; }
-uname() { echo aarch64; }
-apk() { [ "$*" = "--network=no --print-arch" ] && echo aarch64; }
+read_stock_release() {
+    if [ "$QA_MACHINE" = x86_64 ]; then echo 25.12.6:x86/64:x86_64; else echo 25.12.6:armsr/armv8:aarch64_generic; fi
+}
+uname() { echo "$QA_MACHINE"; }
+apk() { [ "$*" = "--network=no --print-arch" ] && echo "$QA_MACHINE"; }
 verify_stock_package_arch() {
-    [ "$1" = aarch64_generic ] || return 1
+    [ "$1" = "$QA_ARCH" ] || return 1
+    if [ "$QA_ELF_LATE" = yes ] && [ -e "$QA_MOUNT_CALLS" ]; then
+        cp -p "$QA_BINARY" "$QA_BINARY-next" && mv "$QA_BINARY-next" "$QA_BINARY" || return 1
+    fi
     if [ "${QA_PENDING_LATE:-}" = yes ] && [ -e "$QA_MOUNT_CALLS" ]; then
         printf '%s' 'synthetic never read' > "$QA_PENDING_PATH"
     fi
@@ -126,7 +134,7 @@ happy_split_uci() {
     else printf 'split %s %s\n' "$QA_APP" "$QA_FILES"; fi
 }
 uci() { [ "$*" = "-q get happy.main.enabled" ] && echo 0; }
-timeout() { return 91; }
+timeout() { [ "$*" = "-k 1 8 sha256sum /proc/self/fd/3" ] || return 91; shift 3; "$@"; }
 qa_start_stop_daemon() { return 92; }
 stat() {
  fmt=$2; f=$3
@@ -134,7 +142,7 @@ stat() {
  '%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s')
    shape=$(command stat "$1" '%F:%a:%h:%d:%i:%Y:%Z:%s' "$f") || return 1
    printf '%s:111:111:%s\n' "${shape%%:*}" "${shape#*:}" ;;
- '%u:%g:%a'|'%u:%g:%a:%h')
+ '%u:%g:%a'|'%u:%g:%a:%h'|'%u:%g:%a:%h:%d:%i:%y:%z:%s')
    shape=$(command stat "$1" "${fmt#%u:%g:}" "$f") || return 1
    case "$f" in */happy-data/state|*/happy-data/state/*|*/happy-user-files|*/happy-user-files/*) printf '111:111:%s\n' "$shape";;
    *) printf '0:0:%s\n' "$shape";; esac ;;
@@ -145,8 +153,14 @@ stat() {
             self.assertEqual(source.count(MAIN), 1)
             source = source.replace(MAIN, stubs + "\n" + MAIN)
             args = ["--verify-split-recovery"] if recover else []
-            return subprocess.run(["/bin/sh", "-s", "--", *args, APP, FILES],
+            args += [APP, FILES]
+            if elf is not None:
+                args.append(hashlib.sha256(elf_payload).hexdigest() if elf == "exact" else elf)
+            return subprocess.run(["/bin/sh", "-s", "--", *args],
                                   env={**os.environ, "QA_APP": APP, "QA_FILES": FILES,
+                                       "QA_ARCH": "x86_64" if arch == "x86_64" else "aarch64_generic",
+                                       "QA_MACHINE": arch, "QA_BINARY": str(executable),
+                                       "QA_ELF_LATE": "yes" if fault == "elf-late" else "",
                                        "QA_MOUNT_BEFORE": str(initial_mounts),
                                        "QA_MOUNT_AFTER": str(later_mounts),
                                        "QA_MOUNT_CALLS": str(root / "mount-calls"),
@@ -165,6 +179,24 @@ stat() {
                 result = self.invoke(recover=mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(message, result.stdout)
+
+    def test_first_install_pins_explicit_approved_elf_without_executing_it(self):
+        for arch in ("x86_64", "aarch64"):
+            for pin, fault, message in (
+                    ("exact", None, None), ("a" * 64, None, "differs from approved ELF"),
+                    ("exact", "elf-late", "ELF changed during preflight"), ("bad", None, "invalid approved ELF")):
+                with self.subTest(arch=arch, pin=pin, fault=fault):
+                    got = self.invoke(fault, recover=False, elf=pin, arch=arch)
+                    if message is None:
+                        self.assertEqual(got.returncode, 0, got.stderr)
+                        self.assertIn("matches the independently approved ELF", got.stdout)
+                    else:
+                        self.assertEqual(got.returncode, 1, got.stdout)
+                        self.assertEqual(got.stdout, "")
+                        self.assertIn(message, got.stderr)
+            legacy = self.invoke(recover=False, arch=arch)
+            self.assertEqual(legacy.returncode, 0, legacy.stderr)
+            self.assertNotIn("approved ELF", legacy.stdout)
 
     def test_incomplete_enrollment_never_reports_recovery_success(self):
         for fault in ("marker-content", "state-missing", "policy-missing", "policy-mode",

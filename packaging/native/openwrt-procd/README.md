@@ -204,13 +204,15 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
    和 `/mnt` 保持 root 所有，模式 `0755` 或 `0711`。不要对现有目录树递归改权限，
    也不要把普通目录、临时盘、同一盘的另一个目录当作独立文件盘。
 4. 安装已批准的 Happy APK 后，保持 `happy.main.enabled=0`。在管理员终端运行只读
-   [首装检查](check-first-install.sh)，两个 UUID 来自已批准记录，不能从陌生盘临时抄来：
+   [首装检查](check-first-install.sh)。两个 UUID 来自已批准记录；ELF 摘要取自同一份已独立核验的目标架构签名 APK
+   中的 `/usr/sbin/happy`，不要把设备现场计算值当作期望值：
 
    ```sh
-   sh ./check-first-install.sh "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID"
+   sh ./check-first-install.sh "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID" "$APPROVED_HAPPY_ELF_SHA256"
    ```
 
-   通过后，在有控制终端、Happy 服务已停止的前提下准备
+   旧两参数形式仅核对首装环境，不确认程序字节；不要据此提交首次登记输入。
+   三参数检查通过后，在有控制终端、Happy 服务已停止的前提下准备
    [首次登记所需私有输入及密码策略](../../../docs/local-identity.md)。不要把密码放进
    命令、环境变量或历史；以下例子传入的是私有输入文件路径：
 
