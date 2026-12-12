@@ -38,10 +38,10 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def run(recipe, archive, arch):
+def run(recipe, archive, arch, *flags):
     output, stderr = Output(), io.StringIO()
     with patch.object(sys, "stdout", output), patch.object(sys, "stderr", stderr):
-        status = recipe.main(["--arch", arch, "--archive", str(archive)])
+        status = recipe.main(["--arch", arch, "--archive", str(archive), *flags])
     return status, output.buffer.getvalue(), stderr.getvalue()
 
 
@@ -68,10 +68,10 @@ def exercise(recipe, archive, arch):
         assert sha(stream.extractfile(NOTICE + "/LICENSE").read()) == LICENSE
     print(f"{arch}: staged in memory, verified {len(entries)} root-owned entries, payload {sha(bundle)}")
 
-    client = io.BytesIO()
-    recipe.emit_payload(client, recipe.checked_members(arch, recipe.read_archive(archive)), client_only=True)
-    client.seek(0)
-    with tarfile.open(fileobj=client,mode="r:") as stream:
+    del stream, bundle
+    status, payload, errors = run(recipe, archive, arch, "--client-only")
+    assert status == 0 and not errors, errors
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as stream:
         expected = [BASE, NOTICE, BASE+"/frpc", BASE+"/frpc.sha256", NOTICE+"/LICENSE"]
         assert stream.getnames() == expected
         for entry, mode in zip(stream, [0o755,0o755,0o755,0o644,0o644]):
@@ -80,17 +80,27 @@ def exercise(recipe, archive, arch):
         assert sha(stream.extractfile(BASE+"/frpc").read()) == PINS[arch][0]
         assert stream.extractfile(BASE+"/frpc.sha256").read() == (PINS[arch][0]+"\n").encode()
         assert sha(stream.extractfile(NOTICE+"/LICENSE").read()) == LICENSE
-    print(f"{arch}: verified client-only root-owned entries, payload {sha(client.getvalue())}")
+    print(f"{arch}: verified client-only root-owned entries, payload {sha(payload)}")
+
+    del stream, payload
+
+    # Omitting the server from the payload must not omit its upstream pin.
+    archive_sha, machine, client_sha, _ = recipe.PINS[arch]
+    with patch.dict(recipe.PINS, {arch: (archive_sha, machine, client_sha, "0" * 64)}):
+        rejected, empty, errors = run(recipe, archive, arch, "--client-only")
+        assert rejected == 1 and not empty and errors
 
     other = "arm64" if arch == "amd64" else "amd64"
-    rejected, empty, errors = run(recipe, archive, other)
-    assert rejected == 1 and not empty and errors
+    for flags in [(), ("--client-only",)]:
+        rejected, empty, errors = run(recipe, archive, other, *flags)
+        assert rejected == 1 and not empty and errors
     # Mutated archive contents return nonzero without emitting any payload.
     raw = bytearray(archive.read_bytes())
     raw[len(raw) // 2] ^= 1
     with patch.object(recipe, "read_archive", return_value=bytes(raw)):
-        rejected, empty, errors = run(recipe, archive, arch)
-        assert rejected == 1 and not empty and errors
+        for flags in [(), ("--client-only",)]:
+            rejected, empty, errors = run(recipe, archive, arch, *flags)
+            assert rejected == 1 and not empty and errors
 
 
 def load_recipe():

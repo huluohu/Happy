@@ -107,13 +107,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--arch", choices=sorted(PINS), required=True)
     parser.add_argument("--archive", required=True, help="already obtained exact upstream release archive")
+    parser.add_argument("--client-only", action="store_true",
+                        help="include only frpc, its digest and license, after verifying both original binaries")
     args = parser.parse_args(argv)
     if sys.stdout.isatty():
         parser.error("redirect the verified payload to a staging artifact, not a terminal")
     try:
         files = checked_members(args.arch, read_archive(args.archive))
-        # Nothing reaches output until all three payload files are authenticated.
-        emit_payload(sys.stdout.buffer, files)
+        # The client-only output uses the same fully authenticated archive.
+        emit_payload(sys.stdout.buffer, files, client_only=args.client_only)
     except (OSError, ValueError, tarfile.TarError):
         print("native FRP supplement refused or output incomplete", file=sys.stderr)
         return 1

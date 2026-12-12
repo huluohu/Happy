@@ -58,6 +58,27 @@ python3 scripts/build-managed-stcp-cohort.py --source-commit "$COMMIT" \
 开始的父目录须由 root 持有、非链接且组和其他用户不可写。补充包不含 `frps`，
 构建不会安装或启动任何服务。只用专用主程序和辅助程序并不会自动提供客户端。
 
+若已有同版主程序及辅助程序，只缺本机客户端，无须重新构建。仍用同一版本脚本和
+官方 FRP v0.72.0 Linux 完整归档，按主机架构单独输出客户端包。下例为 amd64；
+arm64 须同时更换 `--arch`、归档及输出文件名。`$CLIENT_STAGE` 应是受信私有目录
+下尚不存在的新目录，不能是安装目录或程序包目录。
+
+```sh
+(
+  set -euC
+  umask 077
+  mkdir -- "${CLIENT_STAGE:?}"
+  python3 scripts/frp-native-supplement.py --client-only --arch amd64 \
+    --archive "${FRPC_AMD64_TAR_GZ:?}" > "$CLIENT_STAGE/frpc-amd64.tar"
+  sha256sum "$CLIENT_STAGE/frpc-amd64.tar"
+)
+```
+
+只使用命令成功且与独立审核记录中同架构客户端包摘要一致的文件。任何一步失败都
+不要部署输出文件。脚本仍核对完整归档中的客户端、服务端和许可证，`--client-only`
+仅省去输出中的服务端及其摘要。省略此选项会同时打包 `frps`，不适用于此步骤。
+本操作不改动已有配置、授权或服务。
+
 ### 2. 先审核，不启用
 
 在应用数据目录之外，另建当前运行用户独占的绝对路径目录 `$PROFILE`（0700）。
