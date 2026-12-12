@@ -209,6 +209,24 @@ in `happy/enable` (package-owned, 0600). The service uses HTTPS on
 `127.0.0.1:16666`. The hooks neither provision nor authorize a user share;
 keep user files outside the package target and application data.
 
+For a fresh install or a completed upgrade, use the following alternative
+to writing `enable` by hand. With Happy stopped, run the matching reviewed
+source scripts as the existing Happy package user in the package environment
+described above, outside any DSM install, upgrade or start callback.
+Supply the independently approved **installed binary** digest, not the SPK
+digest. The host must support Linux `renameat2(RENAME_NOREPLACE)`.
+
+```sh
+/usr/bin/python3 -IBS packaging/native/synology/configure-launch.py \
+  --binary-sha256 "$APPROVED_ELF_SHA256" --confirm allow-manual-start
+```
+
+This checks the stopped state, private inputs, local TLS, password policy and
+any enrolled media before writing the launch grant. It does not enroll an
+owner, replace an existing grant or start Happy. Use the normal package
+start action separately. If the result is uncertain, inspect the existing
+grant before retrying. Never reuse a previous version's approval.
+
 After the owner has explicitly enrolled an independent library with Happy
 (`folders-enroll` with `-media-root` and `-media-profile mounted-media-v1`),
 the next start reads Happy's private registration and passes its exact path
