@@ -64,6 +64,26 @@ Require a completed lock, review it against the approved inputs, and keep it
 outside the project. Discard incomplete output; never pack it or overlay a
 stock template. The lock records build inputs and is not a signature.
 
+## Build from an independently reviewed stage
+
+After reviewing the complete stage, keep the approved SHA-256 of
+`Happy.lock.json` separately. Do not derive approval from the files being
+packed. Use the same clean checkout, verified Linux build and pinned
+fnpack as above. Keep the checkout, reviewed stage and tool separate.
+Supply an absolute private stage directory instead of the six release inputs:
+
+```sh
+python3 -IB packaging/native/fnos/build-fpk.py \
+  --native-version "$NATIVE_VERSION" --fnpack "$FNPACK" \
+  --reviewed-stage "$BUILD" --lock-sha256 "$APPROVED_LOCK_SHA256"
+```
+
+Only the pinned lock and both icon files are read from that directory.
+Happy rebuilds the project privately from the native archive and clean
+source. It does not execute external stage scripts or include local edits.
+The new lock must match the approved bytes before fnpack runs. Output is
+the same unsigned FPK, lock and receipt; the reviewed stage is not modified.
+
 ## Installed commands
 
 The package runs as the dedicated non-root `happy_fnos` user and group.

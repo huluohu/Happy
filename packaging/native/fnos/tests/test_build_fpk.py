@@ -104,6 +104,70 @@ class BuildFPK(unittest.TestCase):
         linux = dict(platform="linux", architecture="amd64", path=str(self.bundle), sha256=self.args[2])
         self.cohort["verify_fnos_receipt"](dict(receipt,artifacts=[linux,row]), fixture["sha"](raw))
 
+    def stage_request(self):
+        parent = tempfile.TemporaryDirectory()
+        self.addCleanup(parent.cleanup)
+        self.review = Path(parent.name)/"reviewed"
+        self.project.stage(*self.project.args[:-1], self.review)
+        self.lock = self.review/"Happy.lock.json"
+        self.release()
+        return ["--native-version", "v1", "--fnpack", str(self.args[-1]),
+                "--reviewed-stage", str(self.review), "--lock-sha256", fixture["sha"](self.lock.read_bytes())]
+
+    def test_reviewed_stage_rebuilds_in_private_and_publishes_exact_lock(self):
+        argv = self.stage_request()
+        old = self.review/"Happy/cmd/main"
+        # Reuse only the approved lock and art, never an external script.
+        old.write_bytes(b"not an executable hook")
+        def inspect(tool, staged):
+            self.assertFalse(staged.is_relative_to(self.review))
+            self.assertEqual((staged/"cmd/main").read_bytes(), (HERE/"cmd/main").read_bytes())
+            return self.pack_fixture(tool, staged)
+        with patch.dict(self.build.__globals__, pack=inspect), patch("sys.stdout", new=io.StringIO()) as stdout:
+            self.cmd["main"](argv)
+        receipt = json.loads(stdout.getvalue())
+        self.check_output(receipt)
+        self.assertEqual(receipt["lockSHA256"], argv[-1])
+        self.assertEqual(self.lock.read_bytes(), (self.output/"Happy.lock.json").read_bytes())
+        self.assertEqual(old.read_bytes(), b"not an executable hook")
+
+    def test_reviewed_stage_bad_or_mixed_inputs_never_pack(self):
+        argv = self.stage_request()
+        def refuse(command):
+            with patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit) as error:
+                self.cmd["main"](command)
+            self.assertNotEqual(error.exception.code, 0)
+            self.assertFalse(self.output.exists())
+        with patch.dict(self.build.__globals__, pack=lambda *_: self.fail("unexpected pack")):
+            refuse(argv[:3]+[str(self.review/"fnpack")]+argv[4:])
+            refuse(argv[:-2])
+            refuse(argv[:4]+argv[6:])
+            refuse(argv[:-1]+["0"*64])
+            refuse(argv+["--lock-sha256",argv[-1]])
+            for flag in ("version","revision","sha256","icons","icon-sha256","large-icon-sha256"):
+                with self.subTest(flag=flag):
+                    refuse(argv+["--"+flag,"override"])
+            raw = self.lock.read_bytes()
+            lock = json.loads(raw)
+            lock["members"]["cmd/main"]["sha256"] = "f"*64
+            self.lock.write_text(json.dumps(lock, sort_keys=True, indent=2)+"\n")
+            refuse(argv[:-1]+[fixture["sha"](self.lock.read_bytes())])
+            self.lock.write_bytes(raw)
+            icon = self.review/"Happy/ICON.PNG"
+            icon.write_bytes(b"different")
+            refuse(argv)
+            icon.unlink()
+            icon.symlink_to(self.project.root/"ICON.PNG")
+            refuse(argv)
+
+    def test_original_explicit_input_cli_still_publishes(self):
+        self.release()
+        options = ("native-version","revision","sha256","version","icons","icon-sha256","large-icon-sha256","fnpack")
+        argv = [item for k,v in zip(options,self.args) for item in ("--"+k,str(v))]
+        with patch.dict(self.build.__globals__, pack=self.pack_fixture), patch("sys.stdout", new=io.StringIO()) as stdout:
+            self.cmd["main"](argv)
+        self.check_output(json.loads(stdout.getvalue()))
+
     def test_linux_only_output_under_shared_umask_supports_fpk(self):
         # Run the real package entry up to the SBOM step, before any compiler.
         root = self.project.root

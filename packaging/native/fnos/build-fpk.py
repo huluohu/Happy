@@ -149,7 +149,7 @@ def publish(stage, output):
         raise OSError(ctypes.get_errno(), "fnOS output requires renameat2(RENAME_NOREPLACE)")
 
 
-def build(native_version, revision, sha256, version, icons, icon_sha256, large_icon_sha256, fnpack):
+def build(native_version, revision, sha256, version, icons, icon_sha256, large_icon_sha256, fnpack, *, approved_lock=None):
     native = runpy.run_path(str(ROOT / "scripts/native-packages.py"))
     cohort = runpy.run_path(str(ROOT / "scripts/verify-platform-cohort.py"))
     project["metadata"](version)
@@ -168,6 +168,9 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
         lock = prepare(source, product, bundle, sha256, revision, version, icons,
                        icon_sha256, large_icon_sha256, stage)
         lock_bytes = (stage / "Happy.lock.json").read_bytes()
+        if approved_lock is not None:
+            need(lock_bytes == approved_lock and lock == json.loads(approved_lock, object_pairs_hook=project["unique"]),
+                 "regenerated project differs from reviewed lock")
         need(native["source_identity"](ROOT) == source, "source changed before fnpack")
         built = pack(fnpack, stage / "Happy")
         digest = verify(built, lock)
@@ -195,14 +198,49 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
     return result
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for key in ("native-version", "revision", "sha256", "version", "icons", "icon-sha256",
-                "large-icon-sha256", "fnpack"):
-        parser.add_argument("--" + key, required=True, action=project["custody"]["StoreOnce"],
-                            type=Path if key in ("icons", "fnpack") else str)
+def reviewed_inputs(directory, pin, fnpack):
+    need(directory.is_absolute() and directory.resolve(strict=True) == directory
+         and not directory.is_relative_to(ROOT) and not ROOT.is_relative_to(directory)
+         and not fnpack.is_relative_to(directory) and not directory.stat().st_mode & 0o022,
+         "expected private canonical stage outside the checkout")
+    need(re.fullmatch("[a-f0-9]{64}", pin), "expected independent lock SHA-256")
+    raw = project["reviewed"](directory/"Happy.lock.json", pin, 4 << 20)
+    lock = json.loads(raw, object_pairs_hook=project["unique"])
+    need(lock["format"] == "happy-fnos-project-v1", "unexpected fnOS project format")
+    icons = directory/"Happy"
+    need(icons.resolve(strict=True) == icons and icons.is_dir(), "expected original icon directory")
+    # No callbacks, executables or local configuration are copied from the
+    # external tree. The clean build must reproduce every approved member.
+    return dict(revision=lock["sourceCommit"], sha256=lock["archiveSHA256"], version=lock["version"],
+                icons=icons, icon_sha256=lock["members"]["ICON.PNG"]["sha256"],
+                large_icon_sha256=lock["members"]["ICON_256.PNG"]["sha256"], approved_lock=raw)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+        epilog="Supply the six explicit release inputs OR a reviewed stage and independent lock pin.")
+    manual = ("revision", "sha256", "version", "icons", "icon-sha256", "large-icon-sha256")
+    once = project["custody"]["StoreOnce"]
+    parser.add_argument("--native-version", required=True, action=once)
+    parser.add_argument("--fnpack", required=True, action=once, type=Path)
+    for key in manual:
+        parser.add_argument("--" + key, action=once, type=Path if key == "icons" else str)
+    parser.add_argument("--reviewed-stage", action=once, type=Path, help="private stage-project.py output directory")
+    parser.add_argument("--lock-sha256", action=once, help="independently approved Happy.lock.json digest")
+    args = parser.parse_args(argv)
+    values = {k.replace("-", "_"): getattr(args, k.replace("-", "_")) for k in manual}
     try:
-        print(json.dumps(build(**vars(parser.parse_args())), sort_keys=True))
+        if args.reviewed_stage is not None or args.lock_sha256 is not None:
+            if args.reviewed_stage is None or args.lock_sha256 is None or any(v is not None for v in values.values()):
+                parser.error("use --reviewed-stage and --lock-sha256 together without explicit release inputs")
+            values = reviewed_inputs(args.reviewed_stage, args.lock_sha256, args.fnpack)
+        elif any(v is None for v in values.values()):
+            parser.error("supply --revision --sha256 --version --icons --icon-sha256 --large-icon-sha256")
+        print(json.dumps(build(native_version=args.native_version, fnpack=args.fnpack, **values), sort_keys=True))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError, EOFError,
-            subprocess.SubprocessError) as error:
+            RecursionError, subprocess.SubprocessError) as error:
         parser.exit(1, f"fnOS build failed: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
