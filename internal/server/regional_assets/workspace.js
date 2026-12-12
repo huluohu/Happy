@@ -138,6 +138,7 @@
     const setupSchedule = (mode) => {
       const pair=mode==="pair", outbound=mode==="outbound";
       const baiduPair=provider==="baidu"&&pair, baiduOutbound=provider==="baidu"&&outbound;
+      const inboundBaidu=provider==="baidu"&&!pair&&!outbound;
       const showJobTotals=ali||(quark&&pair)||baiduPair;
       const route=pair?"pair-schedule":outbound?"upload-schedule":"schedule";
       const schedulePanel = add(pane,"div");
@@ -363,6 +364,8 @@
             info.textContent=result.state==="idle"?"":label+" · "+result.source+(pair?" ↔ ":" → ")+result.destination+
               (pair?" · "+t(ref115?"reference115Upload":ali?"alipanUpload":"baiduPair-upload")+": "+result.uploaded+" · "+t("baiduPair-import")+": "+result.imported:
               " · "+t("baiduScheduleAdded")+result.copied)+" · "+t("baiduScheduleKept")+result.kept+
+              (inboundBaidu&&Number.isSafeInteger(result.totalCopied)&&result.totalCopied>0?
+                " · "+t("baiduInboundTotals").replace("{count}",result.totalCopied):"")+
               (showJobTotals?" · "+t("alipanPairTotals").replace("{up}",result.totalUploaded).replace("{down}",result.totalImported):"")+
               (result.next?" · "+new Date(result.next).toLocaleTimeString():"")+
               (ali&&result.windowEnds?" · "+(result.state==="complete"&&!result.active?t("alipanPairWindowFinished"):
@@ -620,7 +623,6 @@
         const selectedPage=pageGeneration;
         const current=()=>generation===schedulePick&&selectedPage===pageGeneration&&scheduleConnected&&pick.isConnected&&
           (!reviewingSavedBaidu||savedReviewCurrent());
-        const inboundBaidu=provider==="baidu"&&!pair&&!outbound;
         const needsGrantReview=reviewingSavedBaidu||inboundBaidu;
         const grantCurrent=()=>inboundBaidu?
           current()&&!scheduleActive&&editGrant===scheduleGrant&&typeof editGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(editGrant):

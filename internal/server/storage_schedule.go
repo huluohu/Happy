@@ -72,6 +72,7 @@ type storageScheduleStatus struct {
 	Target        string                                `json:"destination,omitempty"`
 	Rounds        int                                   `json:"rounds"`
 	Copied        int                                   `json:"copied"`
+	TotalCopied   int                                   `json:"totalCopied,omitempty"`
 	Uploaded      int                                   `json:"uploaded"`
 	Imported      int                                   `json:"imported"`
 	TotalUploaded int                                   `json:"totalUploaded"`
@@ -514,7 +515,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		s.storageSchedule = j
 		state := j.status
 		s.storageScheduleMu.Unlock()
-		go s.runStorageSchedule(ctx, j)
+		go s.runStorageSchedule(ctx, j, s.runStorageScheduleRound)
 		write(w, 200, state)
 	}
 }
@@ -563,7 +564,8 @@ func (s *Server) stopStorageSchedule(ctx context.Context, session, provider stri
 	}
 }
 
-func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) {
+func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
+	round func(context.Context, *storageScheduleJob) (storageScheduleStatus, error)) {
 	defer close(j.done)
 	defer j.cancel()
 	defer func() { s.storageScheduleMu.Lock(); j.source = nil; s.storageScheduleMu.Unlock() }()
@@ -583,6 +585,9 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) 
 			j.status.baiduPairProof = result.baiduPairProof
 			j.status.Copied, j.status.Kept, j.status.Skipped = result.Copied, result.Kept, result.Skipped
 			j.status.Uploaded, j.status.Imported = result.Uploaded, result.Imported
+			if j.provider == "baidu" {
+				j.status.TotalCopied += result.Copied
+			}
 			j.status.TotalUploaded += result.Uploaded
 			j.status.TotalImported += result.Imported
 		}
@@ -598,7 +603,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) 
 		}
 		set("scanning", true, nil, nil)
 		call, stop := context.WithTimeout(ctx, 2*time.Minute)
-		result, e := s.runStorageScheduleRound(call, j)
+		result, e := round(call, j)
 		stop()
 		if errors.Is(e, cloudstorage.ErrBaiduGrant) || errors.Is(e, cloudstorage.Err115Expired) || (j.provider == oneDrivePairSchedule && errors.Is(e, onedrive.ErrProviderGrant)) {
 			if revoker, ok := j.source.(interface{ Revoke() }); ok {
@@ -648,6 +653,12 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) 
 		}
 		if errors.Is(e, cloudstorage.ErrQuarkOutboundUncertain) || errors.Is(e, cloudstorage.ErrBaiduScheduledWrite) {
 			set("check-remote", false, nil, &result)
+			return
+		}
+		// A local mutation can race a stop or owner retirement. Do not
+		// turn an uncertain write into an ordinary cancellation receipt.
+		if j.provider == "baidu" && errors.Is(e, errStorageScheduleWrite) {
+			set("check-local", false, nil, &result)
 			return
 		}
 		if ctx.Err() != nil || !j.source.Active() || !s.storageScheduleAuthority(j.owner) {

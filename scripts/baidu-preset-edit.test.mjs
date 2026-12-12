@@ -90,7 +90,7 @@ async function scenario(kind){
   const localProbe=kind?.localProbe;
   const inbound=typeof kind==="string"&&kind.startsWith("cold-inbound-");
   const inboundRequests=[];
-  let inboundStarted=false;
+  let inboundStarted=false,inboundReceipt;
   const coldConsent=inbound||!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel, consentPolls=[];
   let reviewID="c".repeat(43), begins=0;
   let awaiting=false, callbackReady=false, holdFinishStatus=false, releaseFinishStatus;
@@ -282,7 +282,7 @@ async function scenario(kind){
       if(kind==="cold-inbound-unknown")throw Error("lost local receipt");
       return result({active:true,state:"waiting"});
     }
-    case "schedule/status":return result({active:inboundStarted,state:inboundStarted?"waiting":"idle"});
+    case "schedule/status":return result(inboundReceipt??{active:inboundStarted,state:inboundStarted?"waiting":"idle"});
     case "upload-schedule/status":return result({active:false,state:"idle"});
     case "pair-schedule/stop":
       assert.ok(journalReceipt.stopWhileReading);
@@ -790,6 +790,25 @@ async function scenario(kind){
           destination:{parent:"root",parentRevision:1,version:3,generation:1}}]);
         assert.equal(start.isConnected,false);
         assert.equal(section.querySelector("[data-schedule-receipt]").dataset.state,inboundStarted?"waiting":"idle");
+        if(kind==="cold-inbound-expired"||kind==="cold-inbound-interrupted"){
+          const getReceipt=()=>section.querySelector("[data-schedule-receipt]");
+          inboundReceipt={state:"complete",active:true,source:"/approved",destination:"root",rounds:1,
+            copied:3,totalCopied:3,kept:1};
+          for(const poll of intervals)await poll();
+          assert.match(getReceipt().textContent,/累计确认导入 3/);
+          const expired=kind==="cold-inbound-expired";
+          if(expired)grant=null;
+          inboundReceipt={...inboundReceipt,state:expired?"auth-failed":"check-local",active:false,
+            rounds:2,copied:0,kept:0};
+          for(let i=0;i<2;i++)for(const poll of intervals)await poll();
+          assert.equal(getReceipt().dataset.state,inboundReceipt.state);
+          assert.match(getReceipt().textContent,/累计确认导入 3/);
+          assert.match(getReceipt().textContent,expired?/重新授权/:/核对本机/);
+          if(expired)assert.ok(control("begin")?.isConnected);
+          assert.equal(section.querySelector("[data-schedule-start]"),null);
+          assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/directory/finish",
+            "/api/cloud-storage/baidu/schedule/start"],"refresh cannot restart or renew");
+        }
         if(!inboundStarted||kind==="cold-inbound-unknown"){
           const expected=kind==="cold-inbound-media"?"baiduPresetLocalUnverified":
             kind==="cold-inbound-unknown"?"baiduPresetStartOutcomeUnknown":"baiduPresetStartRefused";
@@ -1445,5 +1464,5 @@ for(const change of ["sync","manual","loss","flap","retry"])
 for(const mode of ["drained","replaced","live"])
   test("Baidu lost custody allows only an explicit generation-bound local stop: "+mode,()=>scenario("setup-job-"+mode));
 
-for(const mode of ["fresh","replaced","hidden","media","unknown"])
+for(const mode of ["fresh","replaced","hidden","media","unknown","expired","interrupted"])
   test("Baidu inbound Start binds only the reviewed cold directory grant: "+mode,()=>scenario("cold-inbound-"+mode));
