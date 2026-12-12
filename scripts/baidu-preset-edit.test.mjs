@@ -79,7 +79,9 @@ async function scenario(kind){
     sha256:createHash("sha256").update(data).digest("hex")})):[];
   const coldRead=typeof kind==="string"&&kind.startsWith("preset-read-");
   let presetReadIssue=kind==="preset-read-busy"?"busy":coldRead?"unavailable":"";
-  const firstSave=kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
+  const pickerMode=kind?.picker;
+  let pickerReply=kind?.reply;
+  const firstSave=pickerMode==="first"||kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
   const detachedFinish=kind==="cold-app-detached-finish";
   const oneWay=typeof kind==="string"&&kind.startsWith("one-way-");
   const closedPair=typeof kind==="string"&&kind.startsWith("manual-pair-");
@@ -133,7 +135,7 @@ async function scenario(kind){
     for(const listener of visibilityListeners)listener({type:"visibilitychange"});
   };
   const originalBody = new TextEncoder().encode("owned original bytes for read-only Baidu test");
-  let record=firstSave?null:(reopening||localProbe)?updated:original, lost, readbackBlocked=false;
+  let record=firstSave?null:(reopening||localProbe||pickerMode==="saved")?updated:original, lost, readbackBlocked=false;
   let readOnly=localProbe==="readonly"||kind==="preset-read-readonly", grant=coldConsent||coldSetup?null:grantA, folderReads=0;
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const fetch=async(url,init)=>{
@@ -147,6 +149,16 @@ async function scenario(kind){
     if(init?.headers?.["X-Happy-Session"]!=="local-fixture")return reject("unexpected session");
     if(method==="GET"&&(url==="/api/files/folders?parent=root"||url==="/api/files/folders?parent="+d)){
       folderReads++;
+      if(pickerMode&&(url.endsWith(d)||pickerReply==="root-profile")){
+        const current=url.endsWith(d)?child:rootFolder;
+        if(pickerReply==="read-only")return result({code:"files_storage_read_only"},503);
+        const folder={current,children:[],version:3,generation:pickerReply==="zero"?0:1};
+        if(pickerReply!=="ordinary")folder.mountedMedia=pickerReply==="unsupported"?"future-media":"mounted-media-v1";
+        const reply=result(folder);
+        if(pickerReply==="redirect")reply.redirected=true;
+        if(pickerReply==="late")return new Promise(resolve=>{finishRead=()=>resolve(reply);});
+        return reply;
+      }
       if(recovery){
         const items=recovery==="absent"?[]:recovery==="ambiguous"?[reviewedUpload,reviewedUpload]:[reviewedUpload];
         return result({current:rootFolder,children:[child],items,version:3,generation:1});
@@ -507,6 +519,54 @@ async function scenario(kind){
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(pickerMode){
+    const picker=panel.querySelector("[data-schedule-target]");
+    const note=()=>picker.querySelector("[data-baidu-pair-location]");
+    const save=()=>panel.querySelector("[data-baidu-preset-save]");
+    const open=async()=>{
+      await button({first:"choose",edit:"edit",saved:"use"}[pickerMode]).click();
+      if(pickerMode!=="saved"&&pickerReply!=="root-profile")
+        await picker.children.find(x=>x.textContent===child.name).click();
+    };
+    const initial=record;
+    const pending=open();
+    if(pickerReply==="late"){
+      await tick();
+      pairReceipt={state:"scanning",active:true,rounds:0};
+      for(const refresh of intervals)await refresh();
+      finishRead();
+      await pending;
+      assert.equal(note(),null);
+      assert.equal(button("start"),null);
+      assert.equal(save(),null);
+      assert.equal(button("editSave"),null);
+    }else{
+      await pending;
+      if(!["mounted","ordinary"].includes(pickerReply)){
+        assert.equal(!!button("start"),false,"an unproven selection never arms a start");
+        assert.equal(!!save(),false,"an unproven selection never arms a first save");
+        assert.equal(!!button("editSave"),false,"an unproven selection never arms a replacement");
+        const warning=picker.querySelector("[data-baidu-preset-local-unverified]");
+        assert.match(warning?.textContent??"",pickerReply==="read-only"?/只读/:/未启动/);
+        assert.equal(note(),null);
+        const reads=folderReads;
+        for(const refresh of intervals)await refresh();
+        assert.equal(folderReads,reads,"no background read or re-selection");
+        pickerReply="mounted";
+        await open();
+      }
+      assert.ok(note()?.isConnected,"show the applicable rule at the reviewed location");
+      if(pickerReply==="ordinary")assert.match(note().textContent,/未标明挂载类型/);
+      else assert.match(note().textContent,/唯一挂载标识.*停止/);
+      assert.equal(!!button("start"),pickerMode!=="edit");
+      assert.equal(!!save(),pickerMode==="first");
+      assert.equal(!!button("editSave"),pickerMode==="edit");
+    }
+    assert.equal(record,initial);
+    assert.deepEqual(traces.filter(([,method])=>method==="POST"),[]);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(disconnecting){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const disconnect=()=>pane.querySelector("[data-baidu-directory-disconnect]");
@@ -2197,3 +2257,7 @@ for(const phase of ["idle","hashing","again"])
 
 for(const phase of ["lost","wrong","order","count","completion","redirect","unknown","local","absent","ambiguous","missing","expired","replaced","late"])
   test("Baidu manual pair keeps reviewed operations without replay: "+phase,()=>scenario("manual-pair-recovery-"+phase));
+
+for(const picker of ["first","edit","saved"])
+  for(const reply of ["mounted","ordinary","unsupported","redirect","zero","late",...(picker==="saved"?[]:["read-only","root-profile"])])
+    test("Baidu schedule location review "+picker+": "+reply,()=>scenario({picker,reply}));

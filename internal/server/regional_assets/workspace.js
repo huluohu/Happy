@@ -699,33 +699,42 @@
           typeof editGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(editGrant)&&
           pick.isConnected&&pick===schedulePanel.querySelector("[data-schedule-target]")&&scheduleConnected&&!scheduleActive&&
           !baiduEditFenced()&&prior.remote===scheduleFolder&&sameBaiduPreset(preset,prior);
-        const localUnverified=()=>{
-          if(!savedReviewCurrent())return;
+        const selectionCurrent=()=>reviewingSavedBaidu?savedReviewCurrent():edit?currentEdit():
+          generation===schedulePick&&editPage===pageGeneration&&editGrant===scheduleGrant&&
+          scheduleConnected&&!scheduleActive&&!scheduleMutation&&!baiduEditFenced()&&
+          pick.isConnected&&pick===schedulePanel.querySelector("[data-schedule-target]");
+        const localUnverified=(readOnly=false)=>{
+          if(!selectionCurrent())return;
           pick.replaceChildren();
-          const notice=add(pick,"p",t("baiduPresetLocalUnverified"));
+          const notice=add(pick,"p",t(readOnly?"baiduPresetLocalReadOnly":"baiduPresetLocalUnverified"));
           notice.dataset.baiduPresetLocalUnverified="";
           notice.setAttribute("role","status");
         };
         let response;
         try{response=await fetch("/api/files/folders?parent="+id,{...base,headers:{"X-Happy-Session":stamp}});}
-        catch(e){if(reviewingSavedBaidu){localUnverified();return;}throw e;}
-        if(reviewingSavedBaidu&&!savedReviewCurrent())return;
+        catch(e){if(baiduPair)return localUnverified();throw e;}
+        if(baiduPair&&!selectionCurrent())return;
         if(!response.ok){
-          if(reviewingSavedBaidu&&await readOnlyMount(response)){
-            if(savedReviewCurrent()&&!scheduleMutation)offerBaiduMountCheck(prior,pick);
+          if(baiduPair&&await readOnlyMount(response)){
+            if(reviewingSavedBaidu){
+              if(savedReviewCurrent()&&!scheduleMutation)offerBaiduMountCheck(prior,pick);
+            }else localUnverified(true);
             return;
           }
-          if(reviewingSavedBaidu&&[404,409,503].includes(response.status)){localUnverified();return;}
+          if(baiduPair)return localUnverified();
           throw Error();
         }
         let f;
         try{f=await response.json();}
-        catch(e){if(reviewingSavedBaidu){localUnverified();return;}throw e;}
-        if(generation!==schedulePick||(edit&&!currentEdit())||(reviewingSavedBaidu&&!savedReviewCurrent()))return;
-        if(f?.current?.id!==id||!Array.isArray(f.children)||
-           (reviewingSavedBaidu&&(response.status!==200||response.redirected||!supportedBaiduListing(f,id)))||
-           ![f.current.revision,f.version,f.generation].every(Number.isSafeInteger)){
-          if(reviewingSavedBaidu){localUnverified();return;}
+        catch(e){if(baiduPair)return localUnverified();throw e;}
+        if(generation!==schedulePick||(baiduPair&&!selectionCurrent()))return;
+        // Browsing, replacing and reopening a pair must all use the same
+        // current folder evidence. Omission never proves a storage type.
+        const counters=[f?.current?.revision,f?.version,f?.generation];
+        if(f?.current?.id!==id||!Array.isArray(f.children)||!counters.every(Number.isSafeInteger)||
+           (baiduPair&&(response.status!==200||response.redirected||!supportedBaiduListing(f,id)||
+             counters.some(n=>n<1)||typeof f.current.name!=="string"||typeof f.current.parent!=="string"))){
+          if(baiduPair)return localUnverified();
           throw Error();
         }
         if(prior&&(f.current.name!==prior.local.name||f.current.parent!==prior.local.parent||prior.remote!==scheduleFolder)){
@@ -734,6 +743,10 @@
         }
         pick.replaceChildren();
         add(pick,"p",pair?f.current.name+" ↔ "+scheduleFolder:outbound?f.current.name+" → "+scheduleFolder:scheduleFolder+" → "+f.current.name);
+        if(baiduPair){
+          const rule=Object.hasOwn(f,"mountedMedia")?"baiduPairMountedRule":"baiduPairLocationUndeclared";
+          add(pick,"p",t(rule)).dataset.baiduPairLocation="";
+        }
         if(!prior){
           if(id!=="root")button(pick,t("rootCompare"),()=>chooseScheduleFolder("root",pick,null,edit));
           for(const child of f.children)button(pick,child.name,()=>chooseScheduleFolder(child.id,pick,null,edit));
