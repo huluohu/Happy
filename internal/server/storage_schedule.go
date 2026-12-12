@@ -275,6 +275,18 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 			in = storageScheduleInput{SourceFolder: out.Remote, Destination: out.Local, Confirm: out.Confirm, Preset: out.Preset, ReviewedGrant: out.ReviewedGrant}
+		} else if provider == "baidu" {
+			var inbound struct {
+				SourceFolder  string           `json:"sourceFolder"`
+				Destination   cloudBatchTarget `json:"destination"`
+				Confirm       bool             `json:"confirm"`
+				ReviewedGrant string           `json:"reviewedGrant"`
+			}
+			if !decodeFrontendTLS(w, r, &inbound) {
+				return
+			}
+			in = storageScheduleInput{SourceFolder: inbound.SourceFolder, Destination: inbound.Destination,
+				Confirm: inbound.Confirm, ReviewedGrant: inbound.ReviewedGrant}
 		} else if !decodeFrontendTLS(w, r, &in) {
 			return
 		}
@@ -282,7 +294,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			problem(w, 400, "invalid_input")
 			return
 		}
-		if in.ReviewedGrant != "" && (provider != baiduPairSchedule || in.Preset == "") {
+		if in.ReviewedGrant != "" && provider != "baidu" && (provider != baiduPairSchedule || in.Preset == "") {
 			problem(w, 400, "invalid_input")
 			return
 		}
@@ -389,7 +401,15 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				problem(w, 404, "cloud_storage_unavailable")
 				return
 			}
-			source, e = b.BindBaiduScheduledSource(p.Session, in.SourceFolder)
+			var bound *cloudstorage.BaiduScheduledSource
+			bound, e = b.BindBaiduScheduledSource(p.Session, in.SourceFolder)
+			// Compare the captured lease, not a separate status read that may
+			// now refer to the same path on a replacement authorization.
+			if e == nil && (bound == nil || !matchesBaiduGrantReview("happy:baidu:scheduled-import:v1\x00", bound.DirectoryGrantFingerprint(), in.ReviewedGrant)) {
+				problem(w, 409, "baidu_import_review_changed")
+				return
+			}
+			source = bound
 		} else if provider == oneDrivePairSchedule {
 			source, e = s.oneDriveUpload.BindScheduledPair(p.Actor, p.Session, in.SourceFolder)
 		} else {

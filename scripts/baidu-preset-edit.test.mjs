@@ -88,7 +88,10 @@ async function scenario(kind){
   const retiredCancel=kind==="cold-app-retired-cancel";
   const savedRestart=kind==="cold-app-saved-restart";
   const localProbe=kind?.localProbe;
-  const coldConsent=!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel, consentPolls=[];
+  const inbound=typeof kind==="string"&&kind.startsWith("cold-inbound-");
+  const inboundRequests=[];
+  let inboundStarted=false;
+  const coldConsent=inbound||!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel, consentPolls=[];
   let reviewID="c".repeat(43), begins=0;
   let awaiting=false, callbackReady=false, holdFinishStatus=false, releaseFinishStatus;
   const reopening=typeof kind==="object"?kind.reopen:null;
@@ -155,6 +158,7 @@ async function scenario(kind){
     }
     const route=url.slice(prefix.length);
     if(method!==((route==="pair-preset/save"||journalReceipt?.stopWhileReading&&route==="pair-schedule/stop"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
+      inbound&&route==="schedule/start"||
       localJob&&route==="pair-schedule/local-stop"||
       coldConsent&&["begin","directory/finish","directory/cancel"].includes(route)||
       savedRestart&&["pair-preset/forget","pair-schedule/start"].includes(route)||
@@ -269,7 +273,17 @@ async function scenario(kind){
       grant=grantB;
       awaiting=false;
       return result({connected:true});
-    case "schedule/status":case "upload-schedule/status":return result({active:false,state:"idle"});
+    case "schedule/start":{
+      const payload=JSON.parse(init.body);
+      inboundRequests.push(payload);
+      if(kind==="cold-inbound-replaced")return result({code:"cloud_storage_disconnected"},409);
+      if(kind==="cold-inbound-media")return result({code:"files_storage_unavailable"},503);
+      inboundStarted=true;
+      if(kind==="cold-inbound-unknown")throw Error("lost local receipt");
+      return result({active:true,state:"waiting"});
+    }
+    case "schedule/status":return result({active:inboundStarted,state:inboundStarted?"waiting":"idle"});
+    case "upload-schedule/status":return result({active:false,state:"idle"});
     case "pair-schedule/stop":
       assert.ok(journalReceipt.stopWhileReading);
       assert.deepEqual(JSON.parse(init.body),{});
@@ -749,6 +763,42 @@ async function scenario(kind){
     assert.equal(pane.querySelector("[data-baidu-preset-reconnect]"),null,"fresh authorization removes the reconnect hint");
     assert.ok(button("use"),"fresh exact consent enables a new deliberate saved-pair review");
     assert.equal(button("start"),null,"fresh consent does not pick or start a schedule");
+    if(inbound){
+      const section=pane.querySelector("[data-schedule-direction=inbound]");
+      assert.deepEqual(inboundRequests,[]);
+      await section.querySelector("[data-schedule-choose]").click();
+      const start=section.querySelector("[data-schedule-start]");
+      assert.ok(start?.isConnected);
+      const reviewed=createHash("sha256").update("happy:baidu:scheduled-import:v1\x00")
+        .update(createHash("sha256").update(grantB).digest()).digest("hex");
+      if(kind==="cold-inbound-replaced")grant=grantA;
+      if(kind==="cold-inbound-hidden"){
+        pauseDigest=1;
+        const waiting=new Promise(resolve=>{digestReached=resolve;});
+        const attempt=start.click();
+        await Promise.race([waiting,attempt]);
+        assert.equal(typeof digestGate,"function");
+        setHidden(true);setHidden(false);digestGate();
+        await attempt;
+        assert.deepEqual(inboundRequests,[]);
+      }else{
+        const attempt=start.click();
+        await start.listeners.click();
+        await attempt;
+        await start.listeners.click();
+        assert.deepEqual(inboundRequests,[{confirm:true,sourceFolder:"/approved",reviewedGrant:reviewed,
+          destination:{parent:"root",parentRevision:1,version:3,generation:1}}]);
+        assert.equal(start.isConnected,false);
+        assert.equal(section.querySelector("[data-schedule-receipt]").dataset.state,inboundStarted?"waiting":"idle");
+        if(!inboundStarted||kind==="cold-inbound-unknown"){
+          const expected=kind==="cold-inbound-media"?"baiduPresetLocalUnverified":
+            kind==="cold-inbound-unknown"?"baiduPresetStartOutcomeUnknown":"baiduPresetStartRefused";
+          assert.equal(feedback.textContent,env.window.happyRegionalTranslate(expected));
+        }
+      }
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(savedRestart){
       assert.equal(oldForget.isConnected,false);
       await oldForget.listeners.click();
@@ -1394,3 +1444,6 @@ for(const change of ["sync","manual","loss","flap","retry"])
 
 for(const mode of ["drained","replaced","live"])
   test("Baidu lost custody allows only an explicit generation-bound local stop: "+mode,()=>scenario("setup-job-"+mode));
+
+for(const mode of ["fresh","replaced","hidden","media","unknown"])
+  test("Baidu inbound Start binds only the reviewed cold directory grant: "+mode,()=>scenario("cold-inbound-"+mode));

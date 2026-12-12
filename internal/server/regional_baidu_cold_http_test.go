@@ -416,6 +416,38 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 	// present. No user-files mount/registration was supplied. Explicit Start
 	// must fail before launching any schedule or doing even a provider read.
 	countsBeforeStart := [4]int32{exchanges.Load(), lists.Load(), bodies.Load(), denied.Load()}
+	// A cold login may approve the same folder under a different grant. An
+	// old one-way review must not silently arm a job on that replacement.
+	reviewImport := func(domain, grant string) string {
+		lease := sha256.Sum256([]byte(grant))
+		return fmt.Sprintf("%x", sha256.Sum256(append([]byte(domain), lease[:]...)))
+	}
+	const importDomain = "happy:baidu:scheduled-import:v1\x00"
+	freshGrant := grantOf(cold)
+	inbound := map[string]any{"sourceFolder": folder, "destination": cloudBatchTarget{
+		Parent: "root", Revision: 1, Version: 1, Generation: 1}, "confirm": true}
+	for _, reviewed := range []string{"", reviewImport(importDomain, originalGrant),
+		reviewImport("happy:baidu:saved-pair-start:v1\x00", freshGrant)} {
+		if reviewed != "" {
+			inbound["reviewedGrant"] = reviewed
+		}
+		if response := cold.call(t, base+"schedule/start", inbound); response.status != http.StatusConflict ||
+			!strings.Contains(string(response.body), "baidu_import_review_changed") {
+			t.Fatal("missing, stale or cross-purpose inbound review reached local media", response.status)
+		}
+	}
+	inbound["reviewedGrant"] = reviewImport(importDomain, freshGrant)
+	if response := cold.call(t, base+"schedule/start", inbound); response.status != http.StatusServiceUnavailable ||
+		!strings.Contains(string(response.body), "files_storage_unavailable") {
+		t.Fatal("fresh inbound review did not enforce current local storage", response.status)
+	}
+	var inboundStatus storageScheduleStatus
+	if response := cold.call(t, base+"schedule/status", nil); response.status != http.StatusOK ||
+		json.Unmarshal(response.body, &inboundStatus) != nil || inboundStatus.Active || inboundStatus.State != "idle" ||
+		countsBeforeStart != ([4]int32{exchanges.Load(), lists.Load(), bodies.Load(), denied.Load()}) {
+		t.Fatal("refused inbound review started a job or contacted the provider", response.status)
+	}
+
 	payloadStart := map[string]any{"remoteFolder": folder, "localSource": cloudBatchTarget{
 		Parent: "root", Revision: 1, Version: 1, Generation: 1}, "confirm": true}
 	if response := cold.call(t, base+"pair-schedule/start", payloadStart); response.status != 503 ||
