@@ -74,13 +74,22 @@ def build(args):
             raise OSError(ctypes.get_errno(), "QNAP pair requires renameat2(RENAME_NOREPLACE)")
 
 
+class StoreOnce(argparse.Action):
+    """A second option must not replace a reviewed input or destination."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(option_string+" supplied more than once")
+        setattr(namespace, self.dest, values)
+
+
 def parse(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--native-version", required=True)
+    parser.add_argument("--native-version", required=True, action=StoreOnce)
     for target in prepare["TARGETS"]:
-        parser.add_argument("--"+target+"-review-sha256", dest=target, required=True)
+        parser.add_argument("--"+target+"-review-sha256", dest=target, required=True, action=StoreOnce)
     for name in ("review-dir","qdk-deb","output"):
-        parser.add_argument("--"+name, type=Path, required=True)
+        parser.add_argument("--"+name, type=Path, required=True, action=StoreOnce)
     return parser.parse_args(argv)
 
 

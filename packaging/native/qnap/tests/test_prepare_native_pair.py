@@ -19,6 +19,27 @@ pair = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pair)
 
 
+class PairArguments(unittest.TestCase):
+    def test_pins_and_paths_must_each_be_supplied_once(self):
+        parse = runpy.run_path(str(HERE/"build-pair.py"))["parse"]
+        fields = {"native-version":"v1", "review-dir":"/reviews", "output":"/packages",
+                  "qdk-deb":"/input.deb", "x86_64-review-sha256":"a"*64, "arm_64-review-sha256":"b"*64}
+        argv = [arg for key, value in fields.items() for arg in ("--"+key, value)]
+        approved = parse(argv)
+        self.assertEqual(approved, argparse.Namespace(native_version="v1", review_dir=Path("/reviews"),
+                         output=Path("/packages"), qdk_deb=Path("/input.deb"), x86_64="a"*64, arm_64="b"*64))
+        self.assertEqual(parse(["--"+k+"="+v for k, v in fields.items()]), approved)
+        for key, value in fields.items():
+            other = "c"*64 if key.endswith("-sha256") else "v2" if key == "native-version" else "/changed"
+            for duplicate in (["--"+key, value], ["--"+key+"="+other]):
+                with self.subTest(key=key, same=len(duplicate) == 2), patch("sys.stderr", new=io.StringIO()) as err:
+                    with self.assertRaises(SystemExit) as refused:
+                        parse(argv+duplicate)
+                    self.assertEqual(refused.exception.code, 2)
+                    self.assertIn("--"+key+" supplied more than once", err.getvalue())
+                    self.assertNotIn(other, err.getvalue())
+
+
 class NativePair(unittest.TestCase):
     def setUp(self):
         f = fixture.ProjectFixture()
