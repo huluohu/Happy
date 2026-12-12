@@ -21,6 +21,7 @@ import {
 import {
   ftpForm,
   ftpField,
+  ftpPortField,
   ftpCopy,
   ftpPayload,
   decodeFTPStatus,
@@ -177,6 +178,7 @@ const secretHeld = computed(
     loaded.value?.phase === "initializing" ||
     !secure(),
 );
+const portConflict = computed(() => ftpPortField(draft) === "portConflict");
 const field = computed(() => (tried.value ? ftpField(draft) : null));
 const certificates = computed(() =>
   props.state.services.filter(
@@ -449,7 +451,7 @@ function focusField(id: string) {
   void nextTick(() => document.getElementById(id)?.focus());
 }
 async function stageCredentials() {
-  if (secretHeld.value || composing.value) return;
+  if (secretHeld.value || portConflict.value || composing.value) return;
   credentialError.value = businessAuthUsersError(users.value);
   if (!credentialError.value) {
     const index = users.value.findIndex(
@@ -526,7 +528,7 @@ async function stageCredentials() {
   }
 }
 async function stageTLS() {
-  if (secretHeld.value || !selectedFile) return;
+  if (secretHeld.value || portConflict.value || !selectedFile) return;
   if (!secure()) {
     error.value = "insecure";
     return;
@@ -1176,7 +1178,9 @@ onUnmounted(() => {
             }}<input
               :id="'ftp-' + item"
               v-model="draft[item]"
-              :aria-invalid="field === item"
+              :aria-invalid="
+                field === item || (item === 'listen' && portConflict)
+              "
               aria-describedby="ftp-policy-help ftp-error"
               autocomplete="off"
               inputmode="text" /></label
@@ -1214,7 +1218,13 @@ onUnmounted(() => {
           </select></label
         >
       </fieldset>
-      <p id="ftp-policy-help" class="muted">{{ t("budgetHelp") }}</p>
+      <p
+        id="ftp-policy-help"
+        :class="portConflict ? 'danger' : 'muted'"
+        aria-live="polite"
+      >
+        {{ t(portConflict ? "portConflict" : "budgetHelp") }}
+      </p>
       <button type="button" @click="emit('open-certificates')">
         {{ t("openCertificates") }}
       </button>
@@ -1282,7 +1292,12 @@ onUnmounted(() => {
             @click="add"
           >
             {{ t("add") }}</button
-          ><button id="ftp-credentials" type="button" @click="stageCredentials">
+          ><button
+            id="ftp-credentials"
+            type="button"
+            :disabled="portConflict"
+            @click="stageCredentials"
+          >
             {{ t("stageUsers") }}
           </button>
         </div>
@@ -1302,7 +1317,7 @@ onUnmounted(() => {
         <button
           id="ftp-tls-stage"
           type="button"
-          :disabled="!keySelected"
+          :disabled="portConflict || !keySelected"
           @click="stageTLS"
         >
           {{ t("stageKey") }}

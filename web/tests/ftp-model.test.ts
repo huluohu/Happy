@@ -277,3 +277,34 @@ test("FTP existing-resource start endpoint cannot substitute a valid exact-stop 
     decodeFTPReview({ ...start, operation: "ftp.stop" }, { context, existing }),
   );
 });
+
+test("FTPS control cannot consume a passive port, but old records stay editable", () => {
+  const { record } = fixture();
+  for (const port of [23231, 23234, 23238]) {
+    const listen = "127.0.0.1:" + port;
+    const status = decodeFTPStatus({
+      version: 1,
+      services: [
+        {
+          ...record,
+          revision: 1,
+          phase: "ready",
+          runtime: "stopped",
+          config: { ...record.config, ControlListen: listen },
+        },
+      ],
+      credentialMode: "transient-business-verifiers",
+      tlsMode: "short-term-sealed-memory",
+    });
+    assert.ok(status);
+    const draft = ftpForm(status.services[0]);
+    assert.equal(draft.listen, listen);
+    assert.equal(ftpField(draft), "listen");
+    assert.throws(() => ftpPayload(draft, 1, h(48), h(48)));
+    assert.equal(draft.listen, listen);
+    for (const free of [23230, 23239]) {
+      draft.listen = "127.0.0.1:" + free;
+      assert.equal(ftpField(draft), null);
+    }
+  }
+});

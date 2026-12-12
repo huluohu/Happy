@@ -1276,3 +1276,51 @@ test("a lost FTPS cleanup reply cannot leave a saved service review actionable",
   assert.equal(x.host.id("ftp-user-0").value, "alice");
   assert.equal(x.host.id("ftp-password-0").value, "");
 });
+
+test("FTPS highlights a passive port conflict before staging and accepts the operator's correction", async () => {
+  const x = setup();
+  try {
+    await flush();
+    await set(x.host.id("ftp-name"), "owned-ftps");
+    await set(x.host.id("ftp-user-0"), "alice");
+    await set(x.host.id("ftp-password-0"), "synthetic-only FTPS password 93!");
+    await set(x.host.id("ftp-listen"), "127.0.0.1:23234");
+    assert.equal(x.host.id("ftp-listen").props["aria-invalid"], true);
+    assert.equal(
+      x.host.id("ftp-policy-help").text,
+      ftpMessages.en.portConflict,
+    );
+    assert.equal(x.host.id("ftp-credentials").props.disabled, true);
+    await set(x.host.id("ftp-certificate"), "fixture-cert");
+    let reads = 0;
+    const file = {
+      size: 1,
+      arrayBuffer: async () => {
+        reads++;
+        return new ArrayBuffer(1);
+      },
+    };
+    await x.host.id("ftp-key").props.onChange({ target: { files: [file] } });
+    await flush();
+    assert.equal(x.host.id("ftp-tls-stage").props.disabled, true);
+    await x.host.id("ftp-tls-stage").props.onClick();
+    assert.equal(reads, 0);
+    await x.host.id("ftp-credentials").props.onClick();
+    await x.host
+      .nodes()
+      .find((n) => n.type === "form")!
+      .props.onSubmit({
+        preventDefault() {},
+      });
+    await flush();
+    assert.equal(x.host.id("ftp-listen").value, "127.0.0.1:23234");
+    assert.equal(x.host.focused, "ftp-listen");
+    assert.ok(x.calls.every((c) => c.path === "ftp/status"));
+    await set(x.host.id("ftp-listen"), "127.0.0.1:23230");
+    assert.equal(x.host.id("ftp-policy-help").text, ftpMessages.en.budgetHelp);
+    await fill(x);
+    assert.equal(x.review().record.config.ControlListen, "127.0.0.1:23230");
+  } finally {
+    x.view.app.unmount();
+  }
+});

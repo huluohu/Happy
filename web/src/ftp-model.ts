@@ -394,8 +394,8 @@ export function ftpForm(source?: FTPRecord): FTPForm {
 }
 const rawInt = (v: string, min: number, max: number) =>
   /^(?:0|[1-9]\d*)$/.test(v) && uint(Number(v), min, max);
-export function ftpField(f: FTPForm): keyof FTPForm | null {
-  if (!named(f.name)) return "name";
+// Launch policy only. Older saved records must remain readable for repair.
+export function ftpPortField(f: FTPForm) {
   if (!endpoint(f.listen)) return "listen";
   if (!rawInt(f.passiveFirst, 1024, 65535)) return "passiveFirst";
   if (
@@ -406,6 +406,15 @@ export function ftpField(f: FTPForm): keyof FTPForm | null {
     )
   )
     return "passiveLast";
+  const control = Number(f.listen.split(":")[1]);
+  return control >= +f.passiveFirst && control <= +f.passiveLast
+    ? "portConflict"
+    : null;
+}
+export function ftpField(f: FTPForm): keyof FTPForm | null {
+  if (!named(f.name)) return "name";
+  const port = ftpPortField(f);
+  if (port) return port === "portConflict" ? "listen" : port;
   const cidrs = f.cidrs.split("\n");
   if (cidrs.length < 1 || cidrs.length > 8 || !cidrs.every(prefix))
     return "cidrs";

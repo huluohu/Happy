@@ -84,6 +84,8 @@ const en = {
   previous: "Previous",
   next: "Next",
   page: "Page",
+  portConflict:
+    "Choose a control port outside the passive range, or change the passive range.",
   budgetHelp:
     "Ports 1024–65535; passive pool at most 32. Exact canonical 127/8 client CIDRs only. Sessions 1–32; idle 1–60 s; transfer 1–3600 s; session ≥ transfer, at most 86400 s.",
 };
@@ -164,6 +166,7 @@ const translations: Record<
     previous: "上一页",
     next: "下一页",
     page: "页",
+    portConflict: "控制端口不能占用被动端口。请修改控制端口或被动端口范围。",
     budgetHelp:
       "端口 1024–65535，被动池最多 32 个。仅精确规范 127/8 客户端 CIDR。会话 1–32；空闲 1–60 秒；传输 1–3600 秒；会话不少于传输且最多 86400 秒。",
   },
@@ -237,6 +240,7 @@ const translations: Record<
     previous: "上一頁",
     next: "下一頁",
     page: "頁",
+    portConflict: "控制埠不可占用被動埠。請修改控制埠或被動埠範圍。",
     budgetHelp:
       "連接埠 1024–65535，被動池最多 32 個。僅精確規範 127/8 客戶端 CIDR。會話 1–32；閒置 1–60 秒；傳輸 1–3600 秒；會話不少於傳輸且最多 86400 秒。",
   },
@@ -309,6 +313,7 @@ const translations: Record<
     previous: "前頁",
     next: "後頁",
     page: "頁",
+    portConflict: "控制埠勿與被動埠相重，請改其一。",
     budgetHelp:
       "埠 1024–65535，被動池至多 32。惟精確規範 127/8 CIDR。會話 1–32，閒置 1–60 秒，傳輸 1–3600 秒，會話不短於傳輸且至多 86400 秒。",
   },
@@ -396,6 +401,8 @@ const translations: Record<
     previous: "Précédent",
     next: "Suivant",
     page: "Page",
+    portConflict:
+      "Choisissez un port de contrôle hors de la plage passive ou modifiez cette plage.",
     budgetHelp:
       "Ports 1024–65535, au plus 32 passifs. CIDR canoniques exacts 127/8 uniquement. Sessions 1–32 ; inactivité 1–60 s ; transfert 1–3600 s ; session ≥ transfert, au plus 86400 s.",
   },
@@ -484,6 +491,8 @@ const translations: Record<
     previous: "Antaŭa",
     next: "Sekva",
     page: "Paĝo",
+    portConflict:
+      "Elektu regan pordon ekster la pasiva intervalo aŭ ŝanĝu la intervalon.",
     budgetHelp:
       "Pordoj 1024–65535, maksimume 32 pasivaj. Nur precizaj kanonaj 127/8 CIDR. Sesioj 1–32 ; senokupo 1–60 s ; transigo 1–3600 s ; sesio ≥ transigo, maksimume 86400 s.",
   },
