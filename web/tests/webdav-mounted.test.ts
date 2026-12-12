@@ -298,11 +298,11 @@ test("mounted WebDAV inactive pending review is retained and late preview never 
   view.app.unmount();
 });
 
-test("mounted WebDAV enabling reuses actual credential editor and keeps its approved stage until explicit execute", async () => {
-  const { host, view, calls, respond } = await setup();
+async function reviewCredentials(inventory: unknown[], username = "alice") {
+  const { host, view, calls, respond, queueNext } = await setup();
   let configPlan: Record<string, unknown> | undefined;
   respond(async (path, body) => {
-    if (path === "webdav/resources") return [copy(resource)];
+    if (path === "webdav/resources") return copy(inventory);
     if (path === "http/auth/stage")
       return {
         id: "c".repeat(48),
@@ -345,12 +345,16 @@ test("mounted WebDAV enabling reuses actual credential editor and keeps its appr
     .find((n) => n.type === "input" && n.props.type === "checkbox");
   assert.ok(checkbox);
   await set(checkbox, true);
-  await set(host.id("business-auth-username"), "alice");
+  await set(host.id("business-auth-username"), username);
   await set(
     host.id("business-auth-password"),
     "synthetic independent UI secret",
   );
   await submit(host, "webdav-config-preview");
+  return { host, view, calls, queueNext };
+}
+test("mounted WebDAV enabling reuses actual credential editor and keeps its approved stage until explicit execute", async () => {
+  const { host, view, calls } = await reviewCredentials([resource]);
   assert.ok(host.id("webdav-review"));
   assert.equal(host.id("business-auth-password").value, "");
   assert.equal(
@@ -574,7 +578,6 @@ test("mounted WebDAV creates a read-only credential bound to the exact writer sh
   }
 });
 
-
 test("mounted WebDAV queued disabled configuration preview cannot dispatch after the root read becomes stale", async () => {
   const { host, view, calls, queueNext } = await setup();
   try {
@@ -609,12 +612,14 @@ test("a lost WebDAV cleanup reply cannot leave a cancelled initialization review
     assert.equal(path, "webdav/initialize/cancel");
     throw Error("lost cleanup reply");
   });
-  const cancel = x.host.nodes().find(
-    (n) =>
-      review.contains(n) &&
-      n.type === "button" &&
-      label(n).trim() === messages.en.cancel,
-  );
+  const cancel = x.host
+    .nodes()
+    .find(
+      (n) =>
+        review.contains(n) &&
+        n.type === "button" &&
+        label(n).trim() === messages.en.cancel,
+    );
   assert.ok(cancel);
   await click(cancel);
   await flush();
@@ -630,4 +635,91 @@ test("a lost WebDAV cleanup reply cannot leave a cancelled initialization review
   assert.equal(sent("webdav/initialize/cancel").length, 1);
   assert.equal(sent("webdav/initialize/execute").length, 0);
   assert.ok(x.host.id("webdav-review"));
+});
+
+test("WebDAV replacement explicitly reviews retained resources and dependent readers, not unrelated services", async (t) => {
+  const old = {
+    ...resource,
+    resourceID: "dav-" + "9".repeat(32),
+    subjects: [
+      { ...resource.subjects[0]!, username: "publisher" },
+      {
+        username: "alice",
+        subjectID: "davsub-" + "2".repeat(32),
+        retired: false,
+        readOnlyFor: "publisher",
+      },
+      {
+        username: "retired",
+        subjectID: "davsub-" + "3".repeat(32),
+        retired: true,
+      },
+    ],
+  };
+  const inventory = [
+    resource,
+    old,
+    { ...old, service: "other", resourceID: "dav-" + "7".repeat(32) },
+  ];
+  const { host, view, calls } = await reviewCredentials(inventory);
+  t.after(() => view.app.unmount());
+  const impact = () => label(host.id("webdav-retirements"));
+  assert.match(impact(), /publisher/);
+  assert.match(impact(), /alice/);
+  assert.ok(impact().includes(old.resourceID));
+  assert.ok(!impact().includes(resource.resourceID));
+  assert.ok(!impact().includes(inventory[2]!.resourceID));
+  assert.ok(!impact().includes("retired"));
+  assert.equal(confirmation(host).props.disabled, true);
+  await click(confirmation(host));
+  assert.equal(calls.filter((x) => x.path === "execute").length, 0);
+  await set(host.id("webdav-confirm-retirements"), true);
+  assert.equal(confirmation(host).props.disabled, false);
+  inventory.push({ ...old, resourceID: "dav-" + "b".repeat(32) });
+  await click(host.id("webdav-refresh"));
+  assert.ok(impact().includes(inventory[3]!.resourceID));
+  assert.equal(confirmation(host).props.disabled, true);
+  await set(host.id("webdav-confirm-retirements"), true);
+  await click(confirmation(host));
+  assert.equal(calls.filter((x) => x.path === "execute").length, 1);
+});
+test("WebDAV cannot enable a service with no remaining binding on the chosen resource", async (t) => {
+  const { host, view, calls } = await reviewCredentials(
+    [resource],
+    "wrong-name",
+  );
+  t.after(() => view.app.unmount());
+  assert.equal(confirmation(host).props.disabled, true);
+  assert.ok(host.id("webdav-no-binding"));
+  await click(confirmation(host));
+  assert.equal(calls.filter((x) => x.path === "execute").length, 0);
+  const cancel = host
+    .nodes()
+    .find(
+      (n) => n.type === "button" && label(n).trim() === messages.en.cancel,
+    )!;
+  assert.ok(cancel && !cancel.props.disabled);
+  await click(cancel);
+  assert.equal(calls.filter((x) => x.path === "cancel").length, 1);
+});
+
+test("WebDAV rechecks the credential review after waiting for the account lock", async (t) => {
+  const { host, view, calls, queueNext } = await reviewCredentials([resource]);
+  t.after(() => view.app.unmount());
+  let release!: () => void;
+  queueNext(
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  const pending = click(confirmation(host));
+  await flush();
+  view.props.active = false;
+  await flush();
+  view.props.active = true;
+  await flush();
+  release();
+  await pending;
+  assert.equal(calls.filter((x) => x.path === "execute").length, 0);
+  assert.equal(calls.filter((x) => x.path === "http/auth/stage").length, 1);
 });

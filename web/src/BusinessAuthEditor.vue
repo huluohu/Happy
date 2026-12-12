@@ -15,6 +15,7 @@ import {
   type BusinessAuthUserDraft,
 } from "./business-auth-model";
 import { messages, type MessageKey } from "./locales";
+import type { WebDAVResource } from "./webdav-model";
 import type { Locale } from "./preferences";
 const props = defineProps<{
   modelValue?: BusinessAuthPolicy;
@@ -31,6 +32,7 @@ const props = defineProps<{
   current?: () => boolean;
   tried?: boolean;
   reviewPlanId?: string;
+  webdavResources?: WebDAVResource[];
 }>();
 const emit = defineEmits<{
   "update:modelValue": [BusinessAuthPolicy | undefined];
@@ -90,6 +92,28 @@ const visibleReview = computed(() => {
     staged?.id === r.stageId
     ? r
     : null;
+});
+// Mirror webdavRetireMissingSubjects for the owner's visible bindings only.
+// Never project new account names or secret material out of this component.
+const webdavImpact = computed(() => {
+  const r = visibleReview.value;
+  if (!r || props.kind !== "webdav" || !props.webdavResources) return null;
+  const present = new Set(r.names);
+  return props.webdavResources
+    .filter((resource) => resource.service === props.service)
+    .map((resource) => {
+      const active = resource.subjects.filter((u) => !u.retired);
+      const retiring = active.filter(
+        (u) =>
+          !present.has(u.username) ||
+          (u.readOnlyFor && !present.has(u.readOnlyFor)),
+      );
+      return {
+        resourceID: resource.resourceID,
+        usable: !resource.blocked && active.length > retiring.length,
+        retiring,
+      };
+    });
 });
 const composing = ref(false);
 const held = computed(
@@ -406,6 +430,7 @@ onUnmounted(() => {
   alive = false;
 });
 defineExpose({
+  webdavImpact,
   preview,
   validate,
   reset,

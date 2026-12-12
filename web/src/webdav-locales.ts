@@ -16,6 +16,11 @@ const en = {
   readerHelp:
     "Enter reader=writer on each line. A reader can list and download only the chosen writer’s files. Set a separate password when configuring the HTTPS service.",
   readerFor: "Read-only access to",
+  noBinding:
+    "No usable account binding could be verified for this resource. Cancel and check the accounts and resource.",
+  retirementImpact:
+    "These visible accounts will permanently lose access to the listed resources. Removing a writer also removes its readers. Reusing a name does not restore access.",
+  confirmRetirements: "I confirm these account removals.",
   initializePreview: "Review resource initialization",
   configure: "Configure HTTPS WebDAV service",
   select: "Use resource",
@@ -75,6 +80,10 @@ const zh: Row = {
   readerHelp:
     "每行填 只读账号=写入账号。只读账号仅能浏览和下载所指定账号的文件；在 HTTPS 服务中为它单独设置密码。",
   readerFor: "只读访问",
+  noBinding: "未能核实此资源有可用账号。请取消并核对账号与资源。",
+  retirementImpact:
+    "以下账号会永久失去对所列资源的访问权。撤销写入账号也会撤销其只读账号，以后添加同名账号无法恢复权限。",
+  confirmRetirements: "我确认撤销上述权限。",
   initializePreview: "审阅资源初始化",
   configure: "配置 HTTPS WebDAV 服务",
   select: "使用资源",
@@ -130,6 +139,10 @@ const zht: Row = {
   readerHelp:
     "每行填 唯讀帳號=寫入帳號。唯讀帳號只能瀏覽及下載指定帳號的檔案，請在 HTTPS 服務中為它另設密碼。",
   readerFor: "唯讀存取",
+  noBinding: "未能核實此資源有可用帳號。請取消並核對帳號與資源。",
+  retirementImpact:
+    "以下帳號會永久失去對所列資源的存取權。撤銷寫入帳號也會撤銷其唯讀帳號，重新加入同名帳號無法恢復權限。",
+  confirmRetirements: "我確認撤銷上述權限。",
   initializePreview: "檢視資源初始化",
   configure: "設定 HTTPS WebDAV 服務",
   select: "使用資源",
@@ -182,6 +195,11 @@ const fr: Row = {
   readerHelp:
     "Saisissez lecteur=compte_en_écriture par ligne. Le lecteur peut seulement lister et télécharger les fichiers du compte choisi. Définissez son propre mot de passe dans le service HTTPS.",
   readerFor: "Accès en lecture à",
+  noBinding:
+    "Aucun compte utilisable n’a pu être vérifié pour cette ressource. Annulez et vérifiez les comptes et la ressource.",
+  retirementImpact:
+    "Les comptes indiqués perdront définitivement l’accès aux ressources listées. Retirer un compte en écriture révoque aussi ses lecteurs. Recréer le même nom ne rétablit pas l’accès.",
+  confirmRetirements: "Je confirme ces révocations.",
   initializePreview: "Examiner l’initialisation",
   configure: "Configurer le service HTTPS WebDAV",
   select: "Utiliser la ressource",
@@ -238,6 +256,11 @@ const eo: Row = {
   readerHelp:
     "Enigu leganto=verkanto en ĉiu linio. Leganto povas nur listigi kaj elŝuti la dosierojn de la elektita verkanto. Agordu apartan pasvorton en la HTTPS-servo.",
   readerFor: "Nurlega aliro al",
+  noBinding:
+    "Neniu uzebla konto estis konfirmita por ĉi tiu rimedo. Nuligu kaj kontrolu la kontojn kaj la rimedon.",
+  retirementImpact:
+    "La montritaj kontoj definitive perdos aliron al la listigitaj rimedoj. Forigo de skribanto ankaŭ nuligas la aliron de ĝiaj legantoj. Reuzo de la nomo ne restarigas aliron.",
+  confirmRetirements: "Mi konfirmas ĉi tiujn revokojn.",
   initializePreview: "Revizii pravalorizon",
   configure: "Agordi HTTPS WebDAV-servon",
   select: "Uzi rimedon",
@@ -291,6 +314,10 @@ export const webdavMessages: Record<Locale, Row> = {
     readerHelp:
       "每行書 讀帳=寫帳。讀帳止得覽取所指之檔，須於 HTTPS 服務另設密語。",
     readerFor: "唯讀",
+    noBinding: "此資未見可用之帳，請罷而覆核。",
+    retirementImpact:
+      "下列諸帳將永失所列之權。撤寫帳，所繫讀帳亦撤；重立同名之帳，不復舊權。",
+    confirmRetirements: "確撤上列諸權。",
     help: "先核私有之資，乃設 HTTPS 之役。管理登入非業務檔案之權。",
     initialize: "立新私有資源",
     initializePreview: "審資源之立",

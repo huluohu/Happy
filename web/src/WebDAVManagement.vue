@@ -81,6 +81,35 @@ type Approval =
   | { kind: "initialization"; plan: WebDAVInitPlan; context: WebDAVContext }
   | { kind: "configuration"; plan: Plan; context: WebDAVContext };
 const approval = ref<Approval | null>(null);
+const reviewingAccess = computed(
+  () =>
+    approval.value?.kind === "configuration" &&
+    approval.value.plan.after.enabled,
+);
+const impact = computed(() =>
+  reviewingAccess.value ? credentials.value?.webdavImpact : null,
+);
+const noBinding = computed(
+  () =>
+    reviewingAccess.value &&
+    !impact.value?.some(
+      (r) => r.resourceID === selected.value?.resourceID && r.usable,
+    ),
+);
+const losses = computed(
+  () => impact.value?.filter((r) => r.retiring.length) ?? [],
+);
+const acknowledged = ref(false);
+watch(
+  () => JSON.stringify([approval.value?.plan.id, impact.value]),
+  () => {
+    acknowledged.value = false;
+  },
+  { flush: "sync" },
+);
+const accessBlocked = computed(
+  () => noBinding.value || (losses.value.length > 0 && !acknowledged.value),
+);
 let key = "",
   alive = true,
   generation = 0,
@@ -372,6 +401,7 @@ async function execute() {
   if (
     !a ||
     held.value ||
+    accessBlocked.value ||
     staleReview.value ||
     !writeCurrent(a.context) ||
     Date.parse(
@@ -415,7 +445,11 @@ async function execute() {
                 confirm: true,
               });
             },
-            () => writeCurrent(c),
+            () =>
+              approval.value === a &&
+              !staleReview.value &&
+              !accessBlocked.value &&
+              writeCurrent(c),
           );
     if (seq !== generation || !current(c)) return;
     if (a.kind === "initialization") {
@@ -860,6 +894,7 @@ onUnmounted(() => {
             <p class="caption" data-orb-avoid>{{ t("tlsHelp") }}</p>
             <BusinessAuthEditor
               ref="credentials"
+              :webdav-resources="resources"
               v-model="authPolicy"
               kind="webdav"
               :locale="locale"
@@ -902,6 +937,7 @@ onUnmounted(() => {
       v-if="approval && allowed"
       :locale="locale"
       :busy="held || staleReview || !current(approval.context)"
+      :execute-blocked="accessBlocked"
       :uncertain="false"
       :expires="
         approval.kind === 'initialization'
@@ -930,6 +966,32 @@ onUnmounted(() => {
             <bdi>{{ u.readOnlyFor }}</bdi>
           </p>
         </template>
+        <p v-if="noBinding" id="webdav-no-binding" role="alert">
+          {{ t("noBinding") }}
+        </p>
+        <div v-else-if="losses.length" id="webdav-retirements" data-orb-avoid>
+          <p class="danger" role="alert">{{ t("retirementImpact") }}</p>
+          <div v-for="r in losses" :key="r.resourceID" class="technical-wrap">
+            <strong>{{ r.resourceID }}</strong>
+            <ul>
+              <li v-for="u in r.retiring" :key="u.subjectID">
+                <bdi>{{ u.username }}</bdi>
+                <template v-if="u.readOnlyFor">
+                  · {{ t("readerFor") }}
+                  <bdi>{{ u.readOnlyFor }}</bdi></template
+                >
+              </li>
+            </ul>
+          </div>
+          <label
+            ><input
+              id="webdav-confirm-retirements"
+              type="checkbox"
+              v-model="acknowledged"
+              :disabled="held || staleReview"
+            />{{ t("confirmRetirements") }}</label
+          >
+        </div>
         <p v-if="staleReview" role="alert">{{ t("stale") }}</p></template
       ><template #diff>
         <pre class="service-configuration">{{ planDisplay }}</pre></template

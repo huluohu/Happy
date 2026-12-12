@@ -10,6 +10,7 @@ const props = defineProps<{
   identityVersion?: number;
   reviewId?: string;
   executeLabel?: string;
+  executeBlocked?: boolean;
   intent?: "danger";
 }>();
 defineEmits<{ execute: []; cancel: [] }>();
@@ -43,7 +44,7 @@ const date = (value: string) =>
         {{ t("cancel") }}</button
       ><button
         :class="intent === 'danger' ? 'danger' : 'primary'"
-        :disabled="busy"
+        :disabled="busy || !!executeBlocked"
         @click="$emit('execute')"
       >
         {{ busy ? t("pending") : (executeLabel ?? t("execute")) }}
