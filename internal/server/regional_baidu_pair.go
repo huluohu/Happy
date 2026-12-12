@@ -135,6 +135,7 @@ func (s *Server) serveDirectoryPair(w http.ResponseWriter, r *http.Request, p co
 type baiduPairFolderBinding struct {
 	name, parent          string
 	waitForLocalAdmission bool
+	media                 *baiduPairPlacement
 }
 
 // A scheduled Alipan round can briefly contend with a foreground folder
@@ -172,6 +173,12 @@ func (s *Server) buildBaiduPairWork(ctx context.Context, p core.Principal, targe
 			entered := false
 			err := s.gateway.WithEnrolledFolderMedia(call, p, func(v *fb.FolderMedia, a fb.Access) error {
 				entered = true
+				if binding != nil && binding.media != nil {
+					expected := *binding.media
+					if err := expected.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
+						return err
+					}
+				}
 				var current fb.FolderListing
 				var e error
 				if target.Revision == 0 && binding != nil {

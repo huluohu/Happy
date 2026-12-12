@@ -127,6 +127,8 @@ type storageScheduleJob struct {
 	done        chan struct{}
 	status      storageScheduleStatus // all access under storageScheduleMu
 
+	baiduPairMedia baiduPairPlacement // private to this run; released with the source
+
 	// Kept after source is cleared; it does not authorize provider access.
 	baiduGrantFingerprint    [32]byte
 	baiduPairPresetID        string // immutable original preset; empty for an unsaved pair
@@ -172,6 +174,40 @@ func readBaiduPairReceiptRevision(random io.Reader) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(opaque[:]), nil
+}
+
+var errBaiduPairMedia = errors.New("baidu_pair_media_unavailable")
+
+// An observed zero scope is an ordinary library, never a fallback for
+// missing mounted-media evidence. Only admission can set the original scope.
+type baiduPairPlacement struct {
+	observed bool
+	scope    core.MountedFolderMediaReviewScope
+}
+
+func (p *baiduPairPlacement) observe(current core.MountedFolderMediaReviewScope, err error) error {
+	if err != nil {
+		var local *fb.Error
+		if errors.As(err, &local) && local.Code != "files_storage_unavailable" {
+			return err
+		}
+		return errBaiduPairMedia
+	}
+	if p.observed && p.scope != current {
+		return errBaiduPairMedia
+	}
+	if !p.observed {
+		p.scope, p.observed = current, true
+	}
+	return nil
+}
+
+func pairAdmissionProblem(w http.ResponseWriter, err error) {
+	if errors.Is(err, errBaiduPairMedia) {
+		problem(w, http.StatusServiceUnavailable, "baidu_pair_media_unavailable")
+		return
+	}
+	fileInitializationProblem(w, err)
 }
 
 func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p core.Principal, provider string) {
@@ -324,6 +360,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		var source scheduledSourceBinding
 		var grantFingerprint [32]byte
+		var media baiduPairPlacement
 		var e error
 		if provider == cloudstorage.QuarkOwnedProvider || provider == quarkUploadSchedule || provider == quarkPairSchedule {
 			q, ok := s.regionalStorage[cloudstorage.QuarkOwnedProvider].(*cloudstorage.QuarkOwnedBrowser)
@@ -371,10 +408,13 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 					// looking up provider identity. The normal checks below
 					// still verify the preset and recheck the live target.
 					if localErr := s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
+						if err := media.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
+							return err
+						}
 						_, err := loadCloudBatchTarget(v, a, in.Destination)
 						return err
 					}); localErr != nil {
-						fileInitializationProblem(w, localErr)
+						pairAdmissionProblem(w, localErr)
 						return
 					}
 					// Reject a live but different local selection before
@@ -462,6 +502,11 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		var dest, parent string
 		e = s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
+			if provider == baiduPairSchedule {
+				if err := media.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
+					return err
+				}
+			}
 			f, e := loadCloudBatchTarget(v, a, in.Destination)
 			if e == nil {
 				dest, parent = f.Current.Name, f.Current.Parent
@@ -469,7 +514,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			return e
 		})
 		if e != nil {
-			fileInitializationProblem(w, e)
+			pairAdmissionProblem(w, e)
 			return
 		}
 		if !source.Active() || s.runningBuildAuthority(r, p) != 200 || r.Context().Err() != nil {
@@ -511,6 +556,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			status: storageScheduleStatus{Active: true, State: "waiting", Source: from, Target: into}}
 		j.baiduGrantFingerprint = grantFingerprint
 		if provider == baiduPairSchedule {
+			j.baiduPairMedia = media
 			j.baiduPairPresetID = in.Preset
 			j.baiduPairReceiptRevision = receiptRevision
 		}
@@ -610,7 +656,12 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 	round func(context.Context, *storageScheduleJob) (storageScheduleStatus, error)) {
 	defer close(j.done)
 	defer j.cancel()
-	defer func() { s.storageScheduleMu.Lock(); j.source = nil; s.storageScheduleMu.Unlock() }()
+	defer func() {
+		s.storageScheduleMu.Lock()
+		j.source = nil
+		j.baiduPairMedia = baiduPairPlacement{}
+		s.storageScheduleMu.Unlock()
+	}()
 	set := func(state string, active bool, next *time.Time, result *storageScheduleStatus) {
 		s.storageScheduleMu.Lock()
 		defer s.storageScheduleMu.Unlock()
@@ -712,6 +763,10 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 				partial = &result
 			}
 			set("stopped", false, nil, partial)
+			return
+		}
+		if j.provider == baiduPairSchedule && errors.Is(e, errBaiduPairMedia) {
+			set("pair-media-unavailable", false, nil, &result)
 			return
 		}
 		if j.provider == baiduPairSchedule && errors.Is(e, cloudstorage.ErrBaiduPairAccountChanged) {
@@ -836,7 +891,14 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			return out, cloudstorage.ErrScope
 		}
 		active := func() bool { return ctx.Err() == nil && s.storageScheduleAuthority(j.owner) }
-		work, e := s.buildBaiduPairWork(ctx, j.owner, cloudBatchTarget{Parent: j.target.Parent}, &baiduPairFolderBinding{name: j.localName, parent: j.localParent, waitForLocalAdmission: j.provider == alipanPairSchedule}, active)
+		binding := &baiduPairFolderBinding{name: j.localName, parent: j.localParent, waitForLocalAdmission: j.provider == alipanPairSchedule}
+		if j.provider == baiduPairSchedule {
+			if !j.baiduPairMedia.observed {
+				return out, errBaiduPairMedia
+			}
+			binding.media = &j.baiduPairMedia
+		}
+		work, e := s.buildBaiduPairWork(ctx, j.owner, cloudBatchTarget{Parent: j.target.Parent}, binding, active)
 		if e != nil {
 			return out, e
 		}

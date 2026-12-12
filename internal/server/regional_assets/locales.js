@@ -268,6 +268,13 @@ translations["lzh-Hant"].push("已止：前傳之本機舊錄未可勘。宜察�
 translations.en.push("Paused: the local record of the previous upload could not be verified. Check the original storage and local file. Do not resend the file or delete the record.");
 translations.fr.push("En pause : la trace locale du précédent envoi n’a pas pu être vérifiée. Contrôlez le stockage d’origine et le fichier local d’origine. Ne renvoyez pas le fichier et n’effacez pas la trace.");
 translations.eo.push("Paŭzigita: la loka registro de la antaŭa alŝuto ne povis esti kontrolita. Kontrolu la originalan konservejon kaj la originalan lokan dosieron. Ne resendu la dosieron nek forigu la registron.");
+keys.push("baiduPairMediaUnavailable","baiduSchedule-pair-media-unavailable");
+translations["zh-Hans"].push("未启动：无法核对原挂载盘的唯一标识。请确认挂载的是原盘，且系统支持唯一挂载标识。","已停止：无法核对原挂载盘的唯一标识。请核对原盘和两边的文件，已完成的写入不会撤回。");
+translations["zh-Hant"].push("未啟動：無法核對原掛載磁碟的唯一識別碼。請確認掛載的是原磁碟，且系統支援唯一掛載識別碼。","已停止：無法核對原掛載磁碟的唯一識別碼。請核對原磁碟和兩邊的檔案，已完成的寫入不會撤回。");
+translations["lzh-Hant"].push("未啟：原盤掛載之獨識未可驗。請核原盤，察系統能辨獨識否。","已止：原盤掛載之獨識未可驗。請核原盤與兩端之檔，既寫者不撤。");
+translations.en.push("Not started: the original mount could not be identified. Check the volume and system support for unique mount IDs.","Stopped: the original mount could not be verified. Check the volume and both folders. Completed writes have not been undone.");
+translations.fr.push("Non démarré : impossible de vérifier le montage initial. Vérifiez le volume et la prise en charge des identifiants de montage uniques.","Arrêt : impossible de vérifier le montage initial. Vérifiez le volume et les deux dossiers. Les écritures terminées sont conservées.");
+translations.eo.push("Ne komencita: ne eblis kontroli la originan muntadon. Kontrolu la diskon kaj la sisteman subtenon por unikaj muntaj identigiloj.","Haltigita: ne eblis kontroli la originan muntadon. Kontrolu la diskon kaj ambaŭ dosierujojn. Finitaj skriboj restas.");
 keys.push("baiduSchedule-pair-account-changed");
 translations["zh-Hans"].push("上次同步已停止：当时的网盘账号与保存配对时不同。需要继续时，请确认已连接原账号，再手动启动。");
 translations["zh-Hant"].push("上次同步已停止：當時的網盤帳號與儲存配對時不同。若要繼續，請確認已連線原帳號，再手動啟動。");

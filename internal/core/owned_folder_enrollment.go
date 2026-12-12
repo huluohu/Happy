@@ -254,3 +254,18 @@ func (g *Gateway) MountedFolderMediaScope(access fb.Access) (MountedFolderMediaR
 	scope.Store, scope.Session, scope.Epoch, scope.IdentityVersion = a.binding.Store, a.session, a.binding.Epoch, a.version
 	return scope, nil
 }
+
+// PairedFolderMediaScope distinguishes an ordinary library (zero, nil) from
+// unavailable mounted evidence. Even a root listing omits the media profile,
+// so use the enrolled binding, never the caller's path or listing.
+func (g *Gateway) PairedFolderMediaScope(access fb.Access) (MountedFolderMediaReviewScope, error) {
+	var empty MountedFolderMediaReviewScope
+	a, ok := access.(*enrolledFolderAccess)
+	if !ok || a == nil || a.gateway != g || a.storage == nil {
+		return empty, fileError("files_forbidden")
+	}
+	if a.binding.LargeMediaProfile == "" {
+		return empty, a.Check()
+	}
+	return g.MountedFolderMediaScope(access)
+}

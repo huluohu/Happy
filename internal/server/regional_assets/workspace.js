@@ -36,6 +36,7 @@
         try {
           const code=(await r.json())?.code;
           failure.localFolderUnavailable=code==="files_storage_unavailable"||code==="files_storage_uncertain";
+          failure.pairMediaUnavailable=action==="pair-schedule/start"&&code==="baidu_pair_media_unavailable";
           failure.localFolderReadOnly=code==="files_storage_read_only";
         } catch { /* Keep an unrecognized reply uncertain. */ }
       }
@@ -865,6 +866,14 @@
               }
               return;
             }
+            if(baiduPair&&!prior&&submitted&&e?.pairMediaUnavailable){
+              if(current()){
+                schedulePick++;
+                pick.replaceChildren();
+                report(t("baiduPairMediaUnavailable"));
+              }
+              return;
+            }
             if(!prior)throw e;
             if(denial){
               if(current()){
@@ -872,7 +881,7 @@
                   // Retire this exact confirmation before the read-only status refresh.
                   schedulePick++;
                   pick.replaceChildren();
-                  savedStartNotice=e?.localFolderReadOnly?"baiduPresetLocalReadOnly":e?.localFolderUnavailable?"baiduPresetLocalUnverified":
+                  savedStartNotice=e?.pairMediaUnavailable?"baiduPairMediaUnavailable":e?.localFolderReadOnly?"baiduPresetLocalReadOnly":e?.localFolderUnavailable?"baiduPresetLocalUnverified":
                     e?.status===409?"baiduPresetStartRefused":"baiduPresetStartOutcomeUnknown";
                   showSavedStartNotice();
                 }else denial.textContent=t("baiduPresetStartUnconfirmed");

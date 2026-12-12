@@ -407,6 +407,7 @@ async function scenario(kind){
         const refusal=rejectedStart;
         rejectedStart=false;
         if(refusal==="storage")return result({code:"files_storage_unavailable"},503);
+        if(refusal==="mount-proof")return result({code:"baidu_pair_media_unavailable"},503);
         if(refusal==="read-only-storage")return result({code:"files_storage_read_only"},503);
         if(refusal==="uncertain-storage")return result({code:"files_storage_uncertain"},503);
         if(refusal==="redirected-storage")return Object.assign(result({code:"files_storage_unavailable"},503),{redirected:true});
@@ -1464,6 +1465,7 @@ async function scenario(kind){
         assert.deepEqual(activity,["/api/cloud-storage/baidu/verify-pair-receipt","/api/cloud-storage/baidu/pair-schedule/start"]);
         assert.equal(button("start"),null,"unknown outcome retired this exact confirmation");
         const noticePattern=["storage","uncertain-storage"].includes(kind?.rejectedStart)?/未启动：无法核对本地原始目录/:
+          kind?.rejectedStart==="mount-proof"?/未启动：无法核对原挂载盘的唯一标识/:
           kind?.rejectedStart==="read-only-storage"?/未启动：配置的挂载位置处于只读状态。先确认挂载的是原存储且可写/:
           kind?.lostStart||["untyped-503","redirected-storage"].includes(kind?.rejectedStart)?/可能已经启动/:/这次启动未获准/;
         assert.match(q("baidu-saved-start-notice")?.textContent??"",noticePattern);
@@ -1680,6 +1682,11 @@ async function scenario(kind){
       const text=receipt().textContent;
       assert.ok(/本地/.test(text)&&/原始文件/.test(text)&&/(不要|请勿|勿).{0,4}(重传|重新上传)/.test(text)&&!/重新授权后|请重新授权|重试/.test(text),
         "BAIDU_LOCAL_RECORD_GUIDANCE_MISSING: "+text);
+    }else if(pairReceipt.state==="pair-media-unavailable"){
+      assert.match(receipt().textContent,/已停止：无法核对原挂载盘的唯一标识/);
+      assert.doesNotMatch(receipt().textContent,/本轮完成|全部完成/);
+      assert.equal(receipt().dataset.totalUploaded,2);
+      assert.equal(receipt().dataset.totalImported,1);
     }else if(pairReceipt.state==="pair-round-limit"){
       const text=receipt().textContent;
       assert.match(text,/超过安全上限.*未开始传输.*不会自动分批/);
@@ -2067,3 +2074,6 @@ for(const mountReview of ["recovered","still","ordinary","changed-again","unreco
 
 for(const mode of ["before","during","renamed","path","confirm-change","confirm-lost","confirm-pair","confirm-cancel","success","child"])
   test("Baidu one-way fill keeps the original authorization and folders: "+mode,()=>scenario("one-way-"+mode));
+
+test("Baidu saved pair retires its confirmation when the mount identity cannot be verified",()=>scenario({verify:"equal",rejectedStart:"mount-proof"}));
+test("Baidu mounted pair stop retains prior totals and never auto-restarts",()=>scenario({initial:{...completedPair,state:"pair-media-unavailable",uploaded:0,imported:0,totalUploaded:2,totalImported:1}}));
