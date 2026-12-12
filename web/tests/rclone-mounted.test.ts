@@ -8,7 +8,8 @@ import { recoveryFromReview, type RcloneReview } from "../src/rclone-model.ts";
 import { rcloneMessages } from "../src/rclone-locales.ts";
 import { messages } from "../src/locales.ts";
 import { locales } from "../src/preferences.ts";
-import { APIError } from "../src/api.ts";
+import { rcloneRequest } from "../src/rclone-api.ts";
+import { APIError, setExpectedSession } from "../src/api.ts";
 const text = (n: N): string => (n.text ?? "") + n.children.map(text).join("");
 async function until(f: () => boolean) {
   for (let i = 0; i < 60 && !f(); i++) await flush();
@@ -781,4 +782,153 @@ test("older retained copies page locally and only an exact receipt enables downl
   await flush();
   assert.equal(range(), "1–20 / 41");
   assert.equal(x.calls.length, initial + 1);
+});
+
+test("Rclone read-only comparison replaces its observation and retires it on a failed recheck", async (t) => {
+  const owner = "b".repeat(64),
+    session = "a".repeat(64);
+  const a = {
+    ...recoveryFromReview(await fixture(), owner),
+    jobId: "4".repeat(48),
+  };
+  const original = globalThis.fetch;
+  setExpectedSession(session);
+  t.after(() => {
+    globalThis.fetch = original;
+    setExpectedSession("");
+  });
+  const calls: string[] = [];
+  let fail = false;
+  globalThis.fetch = async (url, init) => {
+    calls.push(String(url));
+    assert.equal(new Headers(init?.headers).get("X-Happy-Session"), session);
+    const response = (value: unknown, status = 200) =>
+      new Response(JSON.stringify(value), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    if (url === "/api/rclone/capability") return response(capability);
+    assert.equal(url, "/api/rclone/reconcile");
+    assert.deepEqual(JSON.parse(String(init?.body)), { jobId: a.jobId });
+    return fail
+      ? response({ code: "rclone_unavailable" }, 503)
+      : response({
+          jobId: a.jobId,
+          originalStatus: "unknown",
+          matches: true,
+          observationStatus: "matches",
+          exitCode: 0,
+          observationOnly: true,
+        });
+  };
+  const x = setup(t, { recoveries: [a], request: rcloneRequest });
+  const compare = () => click(x.h.id("rclone-compare"));
+  await until(
+    () => x.has("rclone-compare") && !x.h.id("rclone-compare").props.disabled,
+  );
+  await compare();
+  assert.ok(x.has("rclone-observation"));
+  fail = true;
+  await compare();
+  assert.ok(x.has("rclone-error"));
+  assert.ok(!x.has("rclone-observation"));
+  fail = false;
+  await compare();
+  assert.match(text(x.h.id("rclone-observation")), /not a new success/);
+  assert.deepEqual(calls, [
+    "/api/rclone/capability",
+    ...Array(3).fill("/api/rclone/reconcile"),
+  ]);
+  assert.equal(x.settled.length, 0);
+});
+test("Rclone a different outstanding copy cannot inherit a displayed or late comparison", async (t) => {
+  const owner = "b".repeat(64);
+  const a = {
+    ...recoveryFromReview(await fixture(), owner),
+    jobId: "4".repeat(48),
+  };
+  const b = {
+    ...recoveryFromReview(await fixture("b"), owner),
+    jobId: "7".repeat(48),
+  };
+  const x = setup(t, { recoveries: [a] });
+  const compare = () => click(x.h.id("rclone-compare"));
+  await until(
+    () => x.has("rclone-compare") && !x.h.id("rclone-compare").props.disabled,
+  );
+  await compare();
+  assert.ok(x.has("rclone-observation"));
+  x.v.props.recoveries = [b];
+  await flush();
+  assert.ok(!x.has("rclone-observation"));
+  const deferred = Promise.withResolvers<unknown>();
+  x.respond(async () => deferred.promise);
+  const response = compare();
+  await until(() => x.calls.at(-1)?.body?.jobId === b.jobId);
+  x.v.props.recoveries = [a];
+  await flush();
+  assert.equal(x.calls.at(-1)?.signal?.aborted, true);
+  const current = Promise.withResolvers<unknown>();
+  x.respond(async () => current.promise);
+  const later = compare();
+  await until(() => x.calls.at(-1)?.body?.jobId === a.jobId);
+  deferred.resolve({
+    jobId: b.jobId,
+    originalStatus: "unknown",
+    matches: true,
+    observationStatus: "matches",
+    exitCode: 0,
+    observationOnly: true,
+  });
+  await response;
+  await flush();
+  assert.ok(!x.has("rclone-observation"));
+  assert.equal(x.h.id("rclone-compare").props.disabled, true);
+  current.resolve({
+    jobId: a.jobId,
+    originalStatus: "unknown",
+    matches: false,
+    observationStatus: "not_verified",
+    exitCode: 1,
+    observationOnly: true,
+  });
+  await later;
+  await flush();
+  assert.equal(
+    text(x.h.id("rclone-observation")),
+    rcloneMessages.en.notVerified,
+  );
+  assert.equal(x.h.id("rclone-compare").props.disabled, false);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["capability", "reconcile", "reconcile", "reconcile"],
+  );
+  assert.deepEqual(x.events.at(-1), [a]);
+  assert.equal(x.settled.length, 0);
+  x.v.props.recoveries = [{ ...a, identityVersion: a.identityVersion + 1 }];
+  await flush();
+  assert.ok(!x.has("rclone-observation"));
+  assert.equal(x.h.id("rclone-compare").props.disabled, true);
+  x.v.props.recoveries = [a];
+  await flush();
+  const previous = Promise.withResolvers<unknown>();
+  x.respond(async () => previous.promise);
+  const old = compare();
+  await until(() => x.calls.length === 5);
+  x.v.props.canManage = false;
+  await flush();
+  assert.equal(x.calls.at(-1)?.signal?.aborted, true);
+  previous.resolve({
+    jobId: a.jobId,
+    originalStatus: "unknown",
+    matches: true,
+    observationStatus: "matches",
+    exitCode: 0,
+    observationOnly: true,
+  });
+  await old;
+  await flush();
+  assert.ok(!x.has("rclone-observation"));
+  assert.deepEqual(x.events.at(-1), [a]);
+  assert.equal(x.settled.length, 0);
 });

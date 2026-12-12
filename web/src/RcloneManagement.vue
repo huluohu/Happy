@@ -735,11 +735,46 @@ async function downloadCopy() {
     if (current(epoch, c)) reading.value = false;
   }
 }
+// A comparison is an observation of one original, not a receipt. The
+// unresolved queue may change selection without a page or account change.
+const comparisonKey = computed(() => {
+  const r = recovery.value;
+  if (!r?.jobId || !ownRecovery.value) return null;
+  const key = rcloneRecoveryKey(r);
+  const row = records.value.find((item) => rcloneRecoveryKey(item) === key);
+  if (
+    row &&
+    (row.jobId !== r.jobId ||
+      (row.actor && row.actor !== r.actor) ||
+      ("identityVersion" in r && row.identityVersion !== r.identityVersion))
+  )
+    return null;
+  return JSON.stringify([
+    key,
+    r.jobId,
+    r.actor,
+    "identityVersion" in r ? r.identityVersion : null,
+  ]);
+});
+let comparing: AbortController | undefined;
+watch(
+  comparisonKey,
+  () => {
+    observation.value = null;
+    if (comparing && comparing === aborter) {
+      comparing.abort();
+      comparing = aborter = undefined;
+      reading.value = false;
+    }
+  },
+  { flush: "sync" },
+);
 async function compare() {
   if (
     !readable.value ||
     !ownRecovery.value ||
     !recovery.value?.jobId ||
+    !comparisonKey.value ||
     running.value ||
     busy.value ||
     reading.value
@@ -750,17 +785,23 @@ async function compare() {
     c = context();
   reading.value = true;
   error.value = null;
-  aborter = new AbortController();
+  observation.value = null;
+  const request = new AbortController();
+  comparing = aborter = request;
+  const live = () =>
+    comparing === request && !request.signal.aborted && current(epoch, c);
   try {
     const value = decodeRcloneObservation(
-      await props.request("reconcile", { jobId: id }, aborter.signal),
+      await props.request("reconcile", { jobId: id }, request.signal),
       id,
     );
-    if (current(epoch, c)) observation.value = value;
+    if (live()) observation.value = value;
   } catch (e) {
-    if (current(epoch, c)) report(e, "readFailed", c);
+    if (live()) report(e, "readFailed", c);
   } finally {
-    if (current(epoch, c)) reading.value = false;
+    if (live()) reading.value = false;
+    if (comparing === request) comparing = undefined;
+    if (aborter === request) aborter = undefined;
   }
 }
 async function cancelJob() {
@@ -1161,7 +1202,7 @@ onUnmounted(() => {
           ><button
             id="rclone-compare"
             :disabled="
-              busy || reading || !readable || running || !recovery?.jobId
+              busy || reading || !readable || running || !comparisonKey
             "
             @click="compare"
           >
