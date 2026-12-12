@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Read-only Linux layout check before happy folders-enroll, as the service user.
+
+Use --data APP_DATA --media-root FILES_MOUNT for ordinary folders. Pass
+--media-profile mounted-media-v1 for the large media layout, which requires
+different filesystems. A match is not proof of distinct physical disks,
+registration, write authorization or successful I/O. This tool never enrolls,
+mounts, starts Happy or opens any application or user file.
+"""
+import argparse
+from contextlib import contextmanager
+import json
+import os
+import re
+import stat
+import sys
+from typing import NamedTuple
+
+
+class Refused(ValueError):
+    pass
+
+
+class Mount(NamedTuple):
+    number: int
+    device: tuple
+    root: str
+    point: str
+
+
+def require(condition, reason="layout_unverified"):
+    if not condition:
+        raise Refused(reason)
+
+
+def canonical(path):
+    return path.startswith("/") and not path.startswith("//") and os.path.normpath(path) == path
+
+
+def contains(parent, path):
+    return parent == path or path.startswith(parent.rstrip("/") + "/")
+
+
+def separate(a, b):
+    require(not contains(a, b) and not contains(b, a), "overlap")
+
+
+def mount_path(value):
+    # Linux mountinfo escapes these bytes once, including literal backslashes.
+    escapes = {"040": " ", "011": "\t", "012": "\n", "134": "\\"}
+    require(not re.search(r"\\(?!040|011|012|134)", value))
+    decoded = re.sub(r"\\(...)", lambda m: escapes[m[1]], value)
+    require(canonical(decoded))
+    return decoded
+
+
+def select(data, media, profile, records):
+    """Resolve both roles from one mountinfo snapshot, not st_dev alone."""
+    points = set()
+    app = files = None
+    for line in records:
+        fields = line.rstrip("\n").split(" ")
+        require(len(line) < 256 * 1024 and len(fields) >= 10 and all(fields))
+        point = mount_path(fields[4])
+        for target in (data, media):
+            require(point == target or not contains(target, point), "nested_mount")
+        if not (contains(point, data) or contains(point, media)):
+            continue
+        require(point not in points, "stacked_mount")
+        points.add(point)
+        require(fields[-4] == "-" and "-" not in fields[6:-4])
+        require(re.fullmatch(r"[1-9][0-9]{0,19}", fields[0]))
+        require(re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}", fields[2]))
+        row = Mount(int(fields[0]), tuple(map(int, fields[2].split(":"))),
+                    mount_path(fields[3]), point)
+        require(row.number < 2**64 and max(row.device) < 2**32)
+        if contains(point, data) and (not app or len(point) > len(app.point)):
+            app = row
+        if point == media:
+            for options in (fields[5], fields[-1]):
+                require(set(options.split(",")) & {"ro", "rw"} == {"rw"}, "media_not_writable")
+            require(fields[-3] not in {"tmpfs", "ramfs", "devtmpfs", "proc", "sysfs"},
+                    "media_not_durable")
+            files = row
+    require(app and files and app.number != files.number, "separate_media_mount_required")
+    if app.device == files.device:
+        physical = os.path.normpath(os.path.join(app.root, os.path.relpath(data, app.point)))
+        separate(physical, files.root)
+        require(profile == "ordinary", "separate_filesystem_required")
+    return app, files
+
+
+@contextmanager
+def open_root(path):
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open("/", flags | os.O_PATH)
+    try:
+        for name in path[1:].split("/"):
+            nxt = os.open(name, flags | os.O_PATH, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def observe(fd, row):
+    info = os.fstat(fd)
+    require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+            "private_service_directory_required")
+    require((os.major(info.st_dev), os.minor(info.st_dev)) == row.device, "mount_changed")
+    with open("/proc/self/fdinfo/" + str(fd), encoding="ascii") as source:
+        numbers = [line.split()[1] for line in source if line.startswith("mnt_id:")]
+    require(numbers == [str(row.number)], "mount_changed")
+    require(not (os.fstatvfs(fd).f_flag & os.ST_RDONLY), "read_only")
+    return info
+
+
+def check(data, media, profile):
+    for path in (data, media):
+        require(canonical(path) and path != "/" and not set(path).intersection("\\\r\n\t\x00"),
+                "absolute_directory_required")
+    separate(data, media)
+    require(sys.platform == "linux" and os.geteuid() != 0, "linux_service_user_required")
+    require(profile in ("ordinary", "mounted-media-v1"))
+    with open_root(data) as app, open_root(media) as files:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape",
+                  newline="\n") as source:
+            roles = select(data, media, profile, source)
+        originals = [observe(app, roles[0]), observe(files, roles[1])]
+        require(not os.path.samestat(*originals), "overlap")
+        for path, row, original in zip((data, media), roles, originals):
+            with open_root(path) as current:
+                require(os.path.samestat(original, observe(current, row)), "mount_changed")
+        return roles[0].device == roles[1].device
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--data", required=True)
+    parser.add_argument("--media-root", required=True)
+    parser.add_argument("--media-profile", choices=("ordinary", "mounted-media-v1"), default="ordinary",
+                        help="ordinary is this check's default; omit --media-profile during ordinary enrollment")
+    args = parser.parse_args()
+    try:
+        shared = check(args.data, args.media_root, args.media_profile)
+    except (OSError, ValueError, IndexError, AttributeError) as exc:
+        print(json.dumps({"status": "not_verified", "reason":
+                          str(exc) if isinstance(exc, Refused) else "layout_unverified"}))
+        return 1
+    print(json.dumps({"status": "layout_only", "profile": args.media_profile,
+                      "sharedFilesystem": shared, "enrollmentChecked": False}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
