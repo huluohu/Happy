@@ -288,13 +288,41 @@ async function prepare(question: string) {
     error(c, e, err);
   }
 }
+function clearServiceContext() {
+  selected.value = [];
+  wantsSuggestion.value = false;
+}
+function questionOnly() {
+  if (flow.value || pending.value || !selected.value.length) return;
+  clearServiceContext();
+  notice.value = "";
+  invalidateDraft();
+}
+watch(
+  [() => props.services.map((s) => s.name), () => !!flow.value],
+  ([names]) => {
+    if (flow.value || selected.value.every((name) => names.includes(name)))
+      return;
+    // Losing the current roster must not leave an invisible selection
+    // or let a late preview restore its original approval.
+    clearServiceContext();
+    invalidateDraft();
+    notice.value = t.value.reviewStale;
+  },
+);
 function choose(name: string, event: Event) {
   const checked = (event.target as HTMLInputElement).checked;
-  if (flow.value || pending.value) return;
+  if (
+    flow.value ||
+    pending.value ||
+    !props.services.some((s) => s.name === name)
+  )
+    return;
   const next = checked
     ? [...selected.value, name]
     : selected.value.filter((n) => n !== name);
   if (next.length > 8) {
+    (event.target as HTMLInputElement).checked = false;
     notice.value = t.value.selectionLimit;
     return;
   }
@@ -477,6 +505,7 @@ async function execute(recover = false) {
 function clear() {
   const f = flow.value;
   if (f && terminal(f) && !pending.value) {
+    clearServiceContext();
     flow.value = null;
     approvedInput.value = "";
     output.value = "";
@@ -487,8 +516,7 @@ function retire() {
   epoch++;
   stopPoll();
   invalidateDraft();
-  selected.value = [];
-  wantsSuggestion.value = false;
+  clearServiceContext();
   approvedInput.value = "";
   output.value = "";
   capability.value = null;
@@ -544,7 +572,18 @@ defineExpose({ prepare, invalidateDraft });
       {{ t.availability }}
     </button>
     <fieldset v-if="capability?.available" :disabled="!!pending || !!flow">
-      <legend>{{ t.evidence }}</legend>
+      <legend>{{ t.evidence }} · {{ selected.length }}/8</legend>
+      <p v-if="capability.model">
+        <bdi>{{ capability.model.Model }}</bdi>
+      </p>
+      <button
+        v-if="selected.length > 0 && !flow"
+        id="local-ai-question-only"
+        type="button"
+        @click="questionOnly"
+      >
+        {{ t.questionOnly }}
+      </button>
       <p class="muted">{{ t.evidenceHelp }}</p>
       <label v-for="service in services" :key="service.name"
         ><input
@@ -632,7 +671,12 @@ defineExpose({ prepare, invalidateDraft });
           {{ t.read }}
         </button></template
       >
-      <button v-if="terminal(flow)" :disabled="!!pending" @click="clear">
+      <button
+        id="local-ai-clear"
+        v-if="terminal(flow)"
+        :disabled="!!pending"
+        @click="clear"
+      >
         {{ t.clear }}
       </button>
     </section>

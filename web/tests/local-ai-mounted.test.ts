@@ -313,3 +313,75 @@ test("a lost cancellation reply stays uncertain without repeating inference", as
   assert.equal(x.calls.filter((c) => c.action === "status").length, 1);
   assert.equal(x.calls.filter((c) => c.action === "result").length, 0);
 });
+
+for (const reset of ["question-only", "withdrawn", "finished"] as const)
+  test(`local AI service scope resets on ${reset} without a new inference`, async (t) => {
+    const x = setup(t);
+    await flush();
+    const service = x.host
+      .nodes()
+      .find((n) => n.type === "input" && n.props.type === "checkbox")!;
+    await service.props.onChange({ target: { checked: true } });
+    await prepare(x);
+    assert.deepEqual(
+      x.calls.find((c) => c.action === "preview").body.serviceNames,
+      ["alpha"],
+    );
+    if (reset === "question-only") {
+      await click(x.host.id("local-ai-question-only"));
+    } else if (reset === "withdrawn") {
+      x.mounted.props.services = [];
+      await flush();
+      x.mounted.props.services = [{ name: "alpha" }];
+    } else {
+      await confirm(x);
+      await click(x.host.id("local-ai-check"));
+      await flush();
+      await click(x.host.id("local-ai-clear"));
+    }
+    await flush();
+    assert.equal(
+      x.host.nodes().some((n) => n.props.id === "local-ai-review"),
+      false,
+    );
+    assert.equal(x.calls.filter((c) => c.action === "preview").length, 1);
+    await prepare(x);
+    assert.deepEqual(
+      x.calls.filter((c) => c.action === "preview").at(-1).body.serviceNames,
+      [],
+    );
+    assert.equal(
+      x.calls.filter((c) => c.action === "execute").length,
+      reset === "finished" ? 1 : 0,
+    );
+  });
+
+test("a withdrawn roster cannot restore service context through a delayed preview", async (t) => {
+  const x = setup(t);
+  await flush();
+  const original = x.mounted.props.request;
+  let release!: () => void;
+  x.mounted.props.request = async (...args: any[]) => {
+    const response = await original(...args);
+    if (args[0] === "preview") await new Promise<void>((r) => (release = r));
+    return response;
+  };
+  const box = x.host
+    .nodes()
+    .find((n) => n.type === "input" && n.props.type === "checkbox")!;
+  await box.props.onChange({ target: { checked: true } });
+  const pending = x.mounted.exposed.value.prepare("Explain alpha");
+  await flush();
+  x.mounted.props.services = [];
+  await flush();
+  x.mounted.props.services = [{ name: "alpha" }];
+  release();
+  await pending;
+  await flush();
+  assert.equal(
+    x.host.nodes().some((n) => n.props.id === "local-ai-review"),
+    false,
+  );
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+  assert.equal(x.calls.filter((c) => c.action === "review-cancel").length, 1);
+});

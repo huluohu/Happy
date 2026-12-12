@@ -53,6 +53,7 @@ const en = {
     "Cancellation could not be confirmed. Closing or timing out does not prove that the process has stopped.",
   resultCleared:
     "Private input and output were cleared. Only the original request metadata remains for status or cancellation.",
+  questionOnly: "Clear service context and use the question alone",
   selectionLimit: "Choose at most 8 services.",
 };
 export const localAIText: Record<Locale, typeof en> = {
@@ -103,6 +104,7 @@ export const localAIText: Record<Locale, typeof en> = {
     denied: "当前会话无权使用本地 AI。",
     cancelUnknown: "无法确认取消；关闭或超时不代表进程已停止。",
     resultCleared: "私密输入与输出已清除，仅保留原请求元数据供核对或取消。",
+    questionOnly: "仅保留问题，清除服务信息",
     selectionLimit: "最多选择 8 个服务。",
   },
   "zh-Hant": {
@@ -151,6 +153,7 @@ export const localAIText: Record<Locale, typeof en> = {
     denied: "目前工作階段無權使用本地 AI。",
     cancelUnknown: "無法確認取消；關閉或逾時不代表程序已停止。",
     resultCleared: "私密輸入與輸出已清除，僅保留原請求中繼資料供核對或取消。",
+    questionOnly: "僅保留問題，清除服務資訊",
     selectionLimit: "最多選擇 8 個服務。",
   },
   "lzh-Hant": {
@@ -197,6 +200,7 @@ export const localAIText: Record<Locale, typeof en> = {
     denied: "此會話無本機 AI 之權。",
     cancelUnknown: "未證取消；關閉或逾時非程序已止之證。",
     resultCleared: "私密輸入輸出已清，唯留原請求中繼資料供核查或取消。",
+    questionOnly: "去服務之訊，唯留所問",
     selectionLimit: "至多擇八服務。",
   },
   fr: {
@@ -254,6 +258,7 @@ export const localAIText: Record<Locale, typeof en> = {
       "Annulation non confirmée. Fermer ou atteindre un délai ne prouve pas l’arrêt du processus.",
     resultCleared:
       "Entrée et sortie privées effacées. Seules les métadonnées initiales restent pour vérification ou annulation.",
+    questionOnly: "Garder la question seule, sans données de service",
     selectionLimit: "Choisissez au plus 8 services.",
   },
   eo: {
@@ -310,6 +315,7 @@ export const localAIText: Record<Locale, typeof en> = {
       "Nuligo ne povis esti konfirmita. Fermo aŭ tempolimo ne pruvas, ke la procezo haltis.",
     resultCleared:
       "Privataj enigo kaj eligo estas forigitaj. Nur originaj petmetadatenoj restas por stato aŭ nuligo.",
+    questionOnly: "Uzi nur la demandon, sen servaj datumoj",
     selectionLimit: "Elektu maksimume 8 servojn.",
   },
 };
