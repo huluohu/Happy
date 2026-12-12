@@ -177,6 +177,13 @@ translations["lzh-Hant"].push("解繫止務之效未明。請核今之授權與�
 translations.en.push("Disconnection and task shutdown are unconfirmed. Check current access and tasks. Pending requests may still complete.");
 translations.fr.push("Déconnexion et arrêt des tâches non confirmés. Vérifiez les accès et tâches en cours. Les requêtes envoyées peuvent encore aboutir.");
 translations.eo.push("Malkonekto kaj ĉesigo de taskoj ne konfirmitaj. Kontrolu la nunajn rajtigojn kaj taskojn. Jam senditaj petoj ankoraŭ povas plenumiĝi.");
+keys.push("baiduPresetRecheck");
+translations["zh-Hans"].push("未能确认已保存的配对。重新读取（清除当前配对选择，不启动任务）");
+translations["zh-Hant"].push("未能確認已儲存的配對。重新讀取（清除目前配對選擇，不啟動任務）");
+translations["lzh-Hant"].push("未明所存之配。重讀之（清今所選，不啟務）");
+translations.en.push("Saved pair not verified. Read again (clears the current pair selection without starting a task)");
+translations.fr.push("Paire enregistrée non vérifiée. Relire (efface la sélection sans démarrer de tâche)");
+translations.eo.push("Konservita paro ne kontrolita. Relegi (forigas la nunan elekton sen lanĉi taskon)");
 keys.push("baiduSetupReload");
 translations["zh-Hans"].push("重新加载可用操作（清除本页预览和临时回执）");
 translations["zh-Hant"].push("重新載入可用操作（清除此頁預覽與暫存回執）");

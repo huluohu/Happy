@@ -74,6 +74,8 @@ async function scenario(kind){
   let acceptedBatch=false;
   const originals=orphan?["first","other"].map((data,i)=>({name:"part"+i+".txt",size:data.length,
     sha256:createHash("sha256").update(data).digest("hex")})):[];
+  const coldRead=typeof kind==="string"&&kind.startsWith("preset-read-");
+  let presetReadIssue=kind==="preset-read-busy"?"busy":coldRead?"unavailable":"";
   const firstSave=kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
   const detachedFinish=kind==="cold-app-detached-finish";
   const closedPair=kind==="manual-pair-closed-confirm";
@@ -121,7 +123,7 @@ async function scenario(kind){
   };
   const originalBody = new TextEncoder().encode("owned original bytes for read-only Baidu test");
   let record=firstSave?null:(reopening||localProbe)?updated:original, lost, readbackBlocked=false;
-  let readOnly=localProbe==="readonly", grant=coldConsent?null:grantA, folderReads=0;
+  let readOnly=localProbe==="readonly"||kind==="preset-read-readonly", grant=coldConsent?null:grantA, folderReads=0;
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const fetch=async(url,init)=>{
     const method=init?.method??"GET";
@@ -212,6 +214,7 @@ async function scenario(kind){
       return response;
     }
     case "list":
+      if(kind==="preset-read-navigation")return result({coverage:"authorized-subset",entries:[]});
       if(!batch)return reject("unplanned browse");
       return result({coverage:"authorized-subset",entries});
     case "batch/preview":
@@ -362,7 +365,10 @@ async function scenario(kind){
       pairReceipt={...completedPair,state:"waiting",active:true};
       return result(pairReceipt);
     }
-    case "pair-preset":{
+    case "pair-preset":
+      if(presetReadIssue==="busy")return result({},409);
+      if(presetReadIssue==="unavailable")return result({},503);
+      if(presetReadIssue==="incomplete")return result({});{
       if(kind==="changed-grant-during-read"&&record.id===b)grant=grantB;
       return readbackBlocked?result({},503):result({preset:record});
     }
@@ -392,7 +398,10 @@ async function scenario(kind){
     }
   };
   const env={
-    fetch,queueMicrotask,structuredClone,setTimeout,crypto:{subtle:{digest:async (alg,input)=>{
+    fetch,queueMicrotask,structuredClone,setTimeout:kind==="preset-read-busy"?((fn,ms)=>{
+      assert.equal(ms,125);
+      queueMicrotask(fn);
+    }):setTimeout,crypto:{subtle:{digest:async (alg,input)=>{
       if(pauseDigest>0&&--pauseDigest===0){
         await new Promise(resolve=>{digestGate=resolve;digestReached();});
       }
@@ -1367,6 +1376,88 @@ async function scenario(kind){
     }
     return;
   }
+  if(coldRead){
+    const retry=()=>panel.querySelector("[data-baidu-preset-recheck]");
+    const save=()=>panel.querySelector("[data-baidu-preset-save]");
+    const reads=()=>traces.filter(([url])=>url.endsWith("/pair-preset")).length;
+    assert.ok(retry()?.isConnected,"an unreadable preset needs a local retry");
+    if(!readOnly){
+      await button("choose").click();
+      assert.ok(button("start"),"independent manual review remains available");
+      assert.equal(save(),null,"failed read is not evidence of an empty preset");
+    }
+    const stale=button("start");
+    const before=reads();
+    assert.equal(before,kind==="preset-read-busy"?5:1);
+    for(const refresh of intervals)await refresh();
+    assert.equal(reads(),before,"no background preset reload loop");
+    presetReadIssue="incomplete";
+    const old=retry();
+    await old.click();
+    await old.listeners.click();
+    if(stale){
+      assert.equal(stale.isConnected,false);
+      await stale.listeners.click();
+    }
+    assert.equal(reads(),before+1);
+    assert.ok(retry()?.isConnected);
+    assert.equal(save(),null);
+    presetReadIssue="";
+    if(kind==="preset-read-navigation"){
+      holdFinishStatus=true;
+      const delayed=retry().click();
+      await tick();
+      assert.equal(typeof releaseFinishStatus,"function");
+      const pane=root.children.find(x=>x.id==="provider-baidu");
+      await pane.querySelector("[data-action=baidu-browse]").click();
+      releaseFinishStatus();
+      await delayed;
+      assert.equal(button("paused"),null);
+      assert.ok(retry(),"the stale read must leave a fresh local retry");
+      record=updated;
+      await retry().click();
+      assert.match(button("paused").textContent,/new folder/);
+      assert.deepEqual(traces.filter(([,method])=>method==="POST"),[]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    if(kind==="preset-read-replaced"){
+      grant=grantB;
+      await retry().click();
+      assert.equal(button("paused"),null);
+      assert.equal(button("edit"),null);
+      assert.equal(button("use"),null);
+      assert.equal(save(),null);
+      assert.equal(retry(),null);
+      assert.equal(button("choose").hidden,true);
+      const reload=panel.querySelector("[data-baidu-preset-reload]");
+      assert.ok(reload?.isConnected);
+      await reload.click();
+      await tick();
+      assert.ok(button("use"));
+      assert.equal(button("start"),null);
+      assert.deepEqual(traces.filter(([,method])=>method==="POST"),[]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    if(kind==="preset-read-empty")record=null;
+    await retry().click();
+    assert.equal(reads(),before+2);
+    assert.equal(retry(),null);
+    if(record){
+      assert.match(button("paused").textContent,/root/);
+      assert.equal(!!button("use"),!readOnly);
+      assert.equal(!!button("edit"),!readOnly);
+      assert.equal(!!button("forget"),!readOnly);
+      if(readOnly)assert.ok(panel.querySelector("[data-baidu-preset-read-only]"));
+    }else{
+      await button("choose").click();
+      assert.ok(save());
+    }
+    assert.deepEqual(traces.filter(([,method])=>method==="POST"),[]);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(firstSave){
     assert.equal(button("paused"),null);
     assert.equal(panel.querySelector("[data-baidu-preset-reconnect]"),null,"empty state does not need reconnection");
@@ -1634,3 +1725,6 @@ for(const mode of ["fresh","replaced","hidden","media","unknown","expired","inte
 
 for(const outcome of ["busy","lost","ack","replaced"])
   test("Baidu disconnect retires old starts and recovers only from current owner status: "+outcome,()=>scenario("disconnect-"+outcome));
+
+for(const outcome of ["retained","readonly","empty","busy","navigation","replaced"])
+  test("Baidu cold pair lookup can be repeated without mutation after an unavailable or incomplete read: "+outcome,()=>scenario("preset-read-"+outcome));
