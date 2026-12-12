@@ -260,7 +260,15 @@ def ready(app, exe, starting):
     raise ValueError("management HTTPS not ready")
 
 
-def main(hook, pin, args):
+def version_parts(text):
+    # Same restricted numeric INFO grammar as the Happy DSM stage generator.
+    require(re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,10}){0,2}-[0-9]{1,10}", text))
+    *features, build = map(int, re.split(r"[.-]", text))
+    require(max(*features, build) <= 2**31 - 1)
+    return features + [0]*(3-len(features)), build
+
+
+def main(hook, pin, version, args):
     os.umask(0o077)
     actor = pwd.getpwnam("Happy")
     require(os.getuid() == os.geteuid() == actor.pw_uid > 0
@@ -281,6 +289,14 @@ def main(hook, pin, args):
                   "preuninst": ("UNINSTALL", "UPGRADE"), "postuninst": ("UNINSTALL", "UPGRADE"),
                   "preupgrade": ("UPGRADE",), "postupgrade": ("UPGRADE",)}
         require(not args and phase in phases[hook])
+        # DSM runs preupgrade from the incoming package before it calls
+        # preuninst from the outgoing one. Do not bind the latter to the
+        # incoming version or prevent a stop during the transition.
+        if hook == "preupgrade":
+            require(os.environ["SYNOPKG_PKGVER"] == version)
+            old, previous = version_parts(os.environ["SYNOPKG_OLD_PKGVER"])
+            new, proposed = version_parts(version)
+            require(new >= old and proposed > previous)
     if hook in ("preinst", "postuninst") and not os.path.lexists(var):
         require(phase != "UPGRADE")
         return 0  # No previous package data on fresh install or after removal.
@@ -341,6 +357,6 @@ def main(hook, pin, args):
 
 if __name__ == "__main__":
     try:
-        sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3:]))
+        sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]))
     except Exception:
         sys.exit(4)

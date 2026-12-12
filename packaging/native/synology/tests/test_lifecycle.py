@@ -82,7 +82,8 @@ exec /bin/sleep 40
         self.worker.chmod(0o755)
         self.digest = spk.sha(self.worker.read_bytes())
         self.env = dict(SYNOPKG_PKGNAME="Happy", SYNOPKG_PKGVAR=str(self.var),
-                        SYNOPKG_PKGDEST=str(target))
+                        SYNOPKG_PKGDEST=str(target), SYNOPKG_PKGVER="0.1.2-7",
+                        SYNOPKG_OLD_PKGVER="0.1.1-6")
         self.assertEqual(self.invoke("status"), 4)  # Not a DSM package user.
         for script in self.scripts.iterdir():
             raw = script.read_text()
@@ -161,6 +162,22 @@ exec /bin/sleep 40
         self.assertEqual(grant.read_text(), self.digest+"\n")
         self.assertEqual(self.invoke("postuninst"), 0)
         self.assertFalse(grant.exists())
+
+    def test_upgrade_requires_the_reviewed_new_version_and_advancing_build(self):
+        self.install()
+        self.enroll()
+        self.registration()
+        before = {p.name:p.read_bytes() for p in self.app.iterdir()}
+        for old, new in (("0.1.2-7", "0.1.2-7"), ("0.1.1-07", "0.1.2-7"),
+                         ("0.1.1-8", "0.1.2-7"), ("0.1.10-6", "0.1.2-7"),
+                         ("0.1.1-6", "0.1.2-8"), ("0.1.1-6", ""),
+                         ("", "0.1.2-7"), ("0.1.1-+6", "0.1.2-7")):
+            self.env.update(SYNOPKG_PKGVER=new, SYNOPKG_OLD_PKGVER=old)
+            self.assertEqual(self.invoke("preupgrade"), 4, (old,new))
+        for old in ("0.1.2-0006", "0.1-6", "0-5"):
+            self.env.update(SYNOPKG_PKGVER="0.1.2-7", SYNOPKG_OLD_PKGVER=old)
+            self.assertEqual(self.invoke("preupgrade"), 0, old)
+        self.assertEqual({p.name:p.read_bytes() for p in self.app.iterdir()}, before)
 
     def test_upgrade_never_replaces_missing_owner_root(self):
         self.install()

@@ -171,6 +171,14 @@ uninstalling.
 
 Follow DSM's [script order](https://help.synology.com/developer-guide/synology_package/scripts.html)
 and [package phases](https://help.synology.com/developer-guide/synology_package/script_env_var.html).
+Before removing the old package, the incoming `preupgrade` requires
+`SYNOPKG_PKGVER` to equal the reviewed INFO version. Compared with
+`SYNOPKG_OLD_PKGVER`, the numeric feature version must not decrease and the
+[build number](https://help.synology.com/developer-guide/synology_package/INFO_necessary_fields.html)
+must increase, even for a rebuild of the same feature version. Leading
+zeroes do not increase a build number. This upgrade path does not accept
+a same-build reinstall or an in-place downgrade.
+
 The pre-hooks check for a stopped worker without sending it commands or
 withdrawing the existing grant. If the upgrade is abandoned before removal,
 the old installation can still be started. The old package's `postuninst`

@@ -54,7 +54,7 @@ def prepare(args):
     need(b"\nHAPPY_PY\n" not in code and code.endswith(b"\n"), "invalid embedded callback")
     for hook in SPK.HOOKS:
         prefix = ('#!/bin/sh\n[ -x /usr/bin/python3 ] || exit 4\n'
-                  f'exec /usr/bin/python3 -IBS - {hook} {args.binary_sha256} "$@" <<\'HAPPY_PY\'\n')
+                  f'exec /usr/bin/python3 -IBS - {hook} {args.binary_sha256} {args.version} "$@" <<\'HAPPY_PY\'\n')
         content["scripts/"+hook] = (0o755, prefix.encode()+code+b"HAPPY_PY\n")
     SPK.validate_stage(content, review)
     SPK.validate_payload(content["package.tgz"][1], review)
