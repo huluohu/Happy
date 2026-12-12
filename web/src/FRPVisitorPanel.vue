@@ -719,9 +719,25 @@ function clearObservation() {
   observationAt = undefined;
   observationFresh.value = false;
 }
+// Background polls can refresh the displayed worker, never the operator's
+// explicit read of an unresolved operation. Keep its original two clocks.
+let reviewedAt: LocalClock | undefined;
+let reviewTimer: ReturnType<typeof setTimeout> | undefined;
+function clearManualReview() {
+  clearTimeout(reviewTimer);
+  reviewedAt = undefined;
+  reviewedView.value = undefined;
+}
+function manualReviewCurrent() {
+  if (!reviewedAt || elapsedSince(reviewedAt) >= OBSERVATION_MS) {
+    clearManualReview();
+    return false;
+  }
+  return true;
+}
 function expireObservation() {
   clearObservation();
-  reviewedView.value = undefined;
+  clearManualReview();
   invalidateDecision();
 }
 function publishObservation(started: LocalClock) {
@@ -866,7 +882,7 @@ function reset() {
   outstanding = undefined;
   outcome.value = undefined;
   validationRejected.value = undefined;
-  reviewedView.value = undefined;
+  clearManualReview();
   clearTimeout(timer);
   clearObservation();
   awaitingFirstObservation.value = true;
@@ -921,7 +937,7 @@ async function request(
     setReadiness();
     statusFailed.value = false;
     view.value = undefined;
-    reviewedView.value = undefined;
+    clearManualReview();
     invalidateDecision();
     return;
   }
@@ -977,7 +993,7 @@ async function request(
     throw Error("frp_stop_receipt_unconfirmed");
   if (view.value && !sameDecision(view.value, result)) invalidateDecision();
   if (reviewedView.value && !sameDecision(reviewedView.value, result))
-    reviewedView.value = undefined;
+    clearManualReview();
   unavailable.value = false;
   statusFailed.value = false;
   awaitingFirstObservation.value = false;
@@ -1005,7 +1021,7 @@ async function refresh(operation: AbortController) {
       view.value = undefined;
       clearObservation();
       setReadiness();
-      reviewedView.value = undefined;
+      clearManualReview();
       invalidateDecision();
       unavailable.value = false;
       statusFailed.value = true;
@@ -1021,8 +1037,24 @@ async function retryStatus() {
   busy.value = true;
   try {
     const observed = await request(operation);
-    if (life === operation && outcome.value && observationIsCurrent())
-      reviewedView.value = observed;
+    if (
+      life === operation &&
+      outcome.value &&
+      observed &&
+      observationIsCurrent() &&
+      observationAt
+    ) {
+      clearManualReview();
+      const started = observationAt;
+      const remaining = OBSERVATION_MS - elapsedSince(started);
+      if (remaining > 0) {
+        reviewedAt = started;
+        reviewedView.value = observed;
+        reviewTimer = setTimeout(() => {
+          if (reviewedAt === started) clearManualReview();
+        }, remaining);
+      }
+    }
   } catch {
     if (life === operation) {
       unavailable.value = false;
@@ -1031,7 +1063,7 @@ async function retryStatus() {
       view.value = undefined;
       clearObservation();
       setReadiness();
-      reviewedView.value = undefined;
+      clearManualReview();
       invalidateDecision();
     }
   } finally {
@@ -1078,12 +1110,13 @@ function acknowledgeOutcome() {
     !observationIsCurrent() ||
     !view.value ||
     !reviewedView.value ||
+    !manualReviewCurrent() ||
     !sameDecision(view.value, reviewedView.value)
   )
     return;
   outstanding?.delete(role.value);
   outcome.value = undefined;
-  reviewedView.value = undefined;
+  clearManualReview();
   failed.value = false;
 }
 

@@ -1696,3 +1696,58 @@ test("shared relay receipts must refer to both reviewed services and their liste
     }
   }
 });
+
+test("shared relay polls cannot renew the operator's manual outcome review after remount", async (t) => {
+  for (const action of ["start", "stop"] as const) {
+    await t.test(action, async () => {
+      const actor = (action === "start" ? "da" : "db").repeat(32);
+      const calls: string[] = [];
+      let elapsed = 0;
+      const timers = captureTimers();
+      const open = () => mount("relay", async (url, init) => {
+        assert.equal(url, "/api/frp-peer/relay");
+        calls.push(init!.method!);
+        if (init?.method === "POST") throw Error("lost reply");
+        return Response.json({
+          relayIP: "127.0.0.1", relayPort: 18100,
+          serviceName: "files", secondServiceName: "photos",
+          state: action === "start" ? "stopped" : "running", revision: rev1,
+        });
+      }, actor, { now: () => elapsed }, undefined, timers.timers,
+      () => 10000 + elapsed);
+      const before = open();
+      try {
+        await flush();
+        await before.click(action);
+        await before.click("confirm");
+      } finally {
+        before.app.unmount();
+      }
+      const m = open();
+      try {
+        await flush();
+        assert.equal(m.get("outcome")?.props["data-action"], action);
+        await m.click("retry-state");
+        assert.equal(m.get("review-outcome")?.props.disabled, false);
+        for (elapsed of [1400, 2800]) {
+          timers.expire(1400);
+          await flush();
+        }
+        // The latest automatic snapshot is current, but the explicit read is
+        // too old. Simulate a delayed timer and a click before it is delivered.
+        elapsed = 3001;
+        await m.click("review-outcome");
+        assert.equal(m.get("outcome")?.props["data-action"], action);
+        assert.equal(m.get("review-outcome")?.props.disabled, true);
+        assert.ok(m.get("state"), "keep the fresh auto-read for display");
+        assert.ok(!m.get(action));
+        await m.click("retry-state");
+        await m.click("review-outcome");
+        assert.ok(m.get(action));
+        assert.deepEqual(calls, ["GET", "GET", "POST", "GET", "GET", "GET", "GET", "GET", "GET"]);
+      } finally {
+        m.app.unmount();
+      }
+    });
+  }
+});
