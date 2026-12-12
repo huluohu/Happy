@@ -349,3 +349,80 @@ test("DLNA folder choice keeps all eligible children, the exact parent and a har
   form.selected[0].folderId = undefined;
   assert.equal(dlnaField(form, fixtures, false), "resources");
 });
+
+test("a saved LAN share can return to loopback without hidden LAN settings", () => {
+  const saved = review();
+  const group = "239.255.255.250:1900";
+  saved.config.HTTPListen = "192.168.1.8:23020";
+  saved.config.AdvertiseURL = "http://" + saved.config.HTTPListen;
+  saved.config.AllowedClients = ["192.168.1.0/24"];
+  saved.config.Network = {
+    InterfaceName: "eth0",
+    InterfaceIndex: 2,
+    InterfaceAddress: "192.168.1.8/24",
+    MulticastGroup: group,
+  };
+  saved.config.ApprovedNetworkDigest = "1".repeat(64);
+  saved.config.SSDP = {
+    Multicast: true,
+    Listen: "192.168.1.8:1900",
+    NotifyTargets: [group],
+    MaxAge: 1800e9,
+    MulticastTTL: 2,
+  };
+  const form = dlnaForm({
+    name: saved.name,
+    revision: 1,
+    enabled: false,
+    runtime: "stopped",
+    digest: saved.digest,
+    config: saved.config,
+    selections: saved.selections,
+  });
+  const lan = dlnaPayload(form, [item], 0, true);
+  assert.deepEqual(lan.config.SSDP, saved.config.SSDP);
+  form.mode = "loopback";
+  assert.throws(() => dlnaPayload(form, [item], 0, false));
+  form.listen = "127.0.0.1:23020";
+  form.ssdpListen = "127.0.0.1:23021";
+  form.cidrs = "127.0.0.1/32";
+  const local = dlnaPayload(form, [item], 0, false);
+  assert.equal(local.config.Network, null);
+  assert.equal(local.config.AdvertiseURL, "");
+  assert.equal(local.config.SSDP?.Multicast, false);
+  assert.equal(local.config.SSDP?.NotifyTargets, null);
+  assert.equal(JSON.stringify(local).includes("192.168."), false);
+  assert.equal(decodeDLNAReview(saved, local, context, 0, [item]), null);
+  const checked = review();
+  checked.config.SSDP = local.config.SSDP;
+  assert.ok(decodeDLNAReview(checked, local, context, 0, [item]));
+  for (const key of ["notifyTargets", "eventTargets"] as const) {
+    form[key] = "192.168.1.12:1900";
+    assert.throws(() => dlnaPayload(form, [item], 0, false));
+    form[key] = "";
+  }
+  // The draft may switch back without silently weakening the LAN review.
+  form.mode = "lan";
+  form.listen = saved.config.HTTPListen;
+  form.ssdpListen = saved.config.SSDP.Listen;
+  form.cidrs = saved.config.AllowedClients.join("\n");
+  assert.throws(() => dlnaPayload(form, [item], 0, false));
+  assert.deepEqual(dlnaPayload(form, [item], 0, true), lan);
+});
+
+test("changing a local listener cannot strand a hidden explicit advertise URL", () => {
+  const form = dlnaForm();
+  const req = request();
+  form.name = req.name;
+  form.deviceId = req.config.DeviceID;
+  form.selected = [{ ...item, title: item.name, mime: "audio/wav" }];
+  form.advertise = "http://" + form.listen;
+  assert.equal(
+    dlnaPayload(form, [item], 0, false).config.AdvertiseURL,
+    form.advertise,
+  );
+  form.listen = "127.0.0.1:23333";
+  const config = dlnaPayload(form, [item], 0, false).config;
+  assert.equal(config.HTTPListen, form.listen);
+  assert.equal(config.AdvertiseURL, "");
+});

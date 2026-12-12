@@ -584,6 +584,10 @@ function resources(
   );
 }
 function configFromForm(d: DLNAForm): DLNAConfig {
+  // Loopback hides LAN controls. Only retain an explicit URL if it still
+  // matches the local listener; otherwise the service uses that listener.
+  // Keep visible targets subject to validation, and leave the draft intact.
+  const multicast = d.mode === "lan" && d.ssdp && d.multicast;
   return {
     Network:
       d.mode === "lan"
@@ -591,7 +595,7 @@ function configFromForm(d: DLNAForm): DLNAConfig {
             InterfaceName: d.interfaceName,
             InterfaceIndex: Number(d.interfaceIndex),
             InterfaceAddress: d.interfaceAddress,
-            MulticastGroup: d.ssdp && d.multicast ? "239.255.255.250:1900" : "",
+            MulticastGroup: multicast ? "239.255.255.250:1900" : "",
           }
         : null,
     ApprovedNetworkDigest: "",
@@ -599,7 +603,10 @@ function configFromForm(d: DLNAForm): DLNAConfig {
     FriendlyName: d.friendlyName,
     ...(d.groupByMediaType ? { GroupByMediaType: true as const } : {}),
     HTTPListen: d.listen,
-    AdvertiseURL: d.advertise,
+    AdvertiseURL:
+      d.mode === "lan" || d.advertise === "http://" + d.listen
+        ? d.advertise
+        : "",
     ApprovedShareID: "",
     ApprovedDigest: "",
     AllowedClients: lines(d.cidrs),
@@ -607,9 +614,9 @@ function configFromForm(d: DLNAForm): DLNAConfig {
     SSDP: d.ssdp
       ? {
           MulticastTTL: Number(d.ttl),
-          Multicast: d.multicast,
+          Multicast: multicast,
           Listen: d.ssdpListen,
-          NotifyTargets: d.multicast
+          NotifyTargets: multicast
             ? ["239.255.255.250:1900", ...lines(d.notifyTargets)]
             : lines(d.notifyTargets).length
               ? lines(d.notifyTargets)
