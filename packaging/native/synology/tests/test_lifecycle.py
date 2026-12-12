@@ -54,7 +54,21 @@ class Lifecycle(unittest.TestCase):
         self.var.mkdir()
         self.app = self.var/"happy"
         self.worker = target/"bin"/"happy"
-        self.worker.write_bytes(b"#!/bin/sh\nexec /bin/sleep 40\n")
+        self.worker.write_bytes(b'''#!/bin/sh
+if [ "$1" = "-healthcheck" ]; then
+    [ "$#" = 7 ] && [ "$2" = "-listen" ] && [ "$3" = "127.0.0.1:16666" ] || exit 41
+    [ "$4" = "-management-origin" ] && [ "$5" = "https://127.0.0.1:16666" ] || exit 42
+    [ "$6" = "-management-ca" ] && [ "${7##*/}" = "management-ca.pem" ] || exit 43
+    app=${7%/*}
+    [ -f "$app/worker-started" ] || exit 44
+    echo checked >>"$app/probe-log"
+    [ "$(cat "$7")" = fixture ] && [ ! -e "$app/unhealthy" ] || exit 45
+    exit 0
+fi
+[ "$1" = "-data" ] || exit 46
+echo worker >>"$2/worker-started"
+exec /bin/sleep 40
+''')
         self.worker.chmod(0o755)
         self.digest = spk.sha(self.worker.read_bytes())
         self.env = dict(SYNOPKG_PKGNAME="Happy", SYNOPKG_PKGVAR=str(self.var),
@@ -138,3 +152,34 @@ class Lifecycle(unittest.TestCase):
         (self.app/"enable").write_text(pin+"\n")
         for action in ("start", "status", "stop", "preuninst"):
             self.assertEqual(self.invoke(action), 4)
+
+    def test_https_failure_does_not_hide_stop_or_restart_worker(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertTrue((self.app/"probe-log").is_file())
+        (self.app/"unhealthy").touch()
+        for action in ("status", "start"):
+            self.assertEqual(self.invoke(action), 4)
+        (self.app/"unhealthy").unlink()
+        self.assertEqual(self.invoke("status"), 0)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+        ca = self.app/"management-ca.pem"
+        ca.write_text("untrusted")
+        self.assertEqual(self.invoke("status"), 4)
+        ca.unlink()
+        self.assertEqual(self.invoke("status"), 4)
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual(self.invoke("status"), 3)
+        self.assertEqual(self.invoke("start"), 4)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+
+    def test_start_refuses_live_unready_worker(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        (self.app/"unhealthy").touch()
+        self.assertEqual(self.invoke("start"), 4)
+        self.assertTrue((self.app/"probe-log").is_file())
+        self.assertEqual(self.invoke("status"), 3)

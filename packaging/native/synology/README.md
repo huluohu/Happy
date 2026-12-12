@@ -127,9 +127,13 @@ in `happy/enable` (package-owned, 0600). The service uses HTTPS on
 keep user files outside the package target and application data. This profile
 does not enable a file service or attach external storage.
 
-The service callback accepts `start`, `status` and `stop`. Status 0 means a
-live retained child, **not HTTPS readiness**; 3 means stopped; 4 means
-unknown or refused. Only the monitor can stop its own child. A lost monitor,
+The service callback accepts `start`, `status` and `stop`. Status 0 requires
+both a live retained child and the reviewed Happy binary's HTTPS
+`-healthcheck` against the private `management-ca.pem` on loopback.
+Status 3 means stopped; 4 means unknown, unhealthy or refused. A fresh
+start waits up to five seconds for the probe and requests shutdown of its
+new child on probe failure. An unhealthy status or repeated start does not
+replace or terminate a running child. Stop does not depend on TLS health. Only the monitor can stop its own child. A lost monitor,
 inconsistent lease, early exit or interrupted handshake needs investigation;
 do not remove the active marker to force restart. Stop before upgrading or
 uninstalling. The pre-hooks refuse a live or unknown worker and withdraw

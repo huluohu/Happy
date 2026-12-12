@@ -54,7 +54,7 @@ def private_inputs(app, pin):
         ("enable", 65, (pin+"\n").encode()),
         ("state.json.identity-required", 128, b"happy-identity-required-v1\n"),
         ("state.json", 8 << 20, None),
-        ("management-ca.pem", 2 << 20, None),
+        ("management-ca.pem", 1 << 20, None),
         ("management-tls.json", 2 << 20, None),
         ("password-policy.json", 2 << 20, None),
     ):
@@ -171,6 +171,30 @@ def service(app, action):
     raise ValueError("no process receipt")
 
 
+def ready(app, exe, starting):
+    # Probe only after the monitor confirmed its own worker. Do not give
+    # the probe a data argument, the TLS private input, or the worker lease.
+    deadline = time.monotonic() + (5 if starting else 3)
+    fd = exe.fileno()
+    ca = app/"management-ca.pem"
+    while time.monotonic() < deadline:
+        with regular(ca, {os.getuid()}, 0o600, 1 << 20) as checked:
+            probe = subprocess.run(
+                [f"/proc/self/fd/{fd}", "-healthcheck", "-listen", "127.0.0.1:16666",
+                 "-management-origin", "https://127.0.0.1:16666", "-management-ca", str(ca)],
+                pass_fds=(fd,), env={"LANG": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"},
+                cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=max(0.01, min(3, deadline-time.monotonic())))
+            require(os.path.samestat(os.fstat(checked.fileno()), ca.lstat()))
+            if probe.returncode == 0:
+                require(service(app, "status") == 0)
+                return
+        if not starting:
+            break
+        time.sleep(0.25)
+    raise ValueError("management HTTPS not ready")
+
+
 def main(hook, pin, args):
     os.umask(0o077)
     actor = pwd.getpwnam("Happy")
@@ -200,12 +224,24 @@ def main(hook, pin, args):
             require(len(args) == 1 and args[0] in ("status", "start", "stop"))
             action = args[0]
             status = service(app, action)
-            if action == "status":
-                return status
-            if action == "start" and status == 3:
+            if action == "stop":
+                return 0
+            if action == "status" and status == 3:
+                return 3
+            starting = status == 3
+            if starting:
                 private_inputs(app, pin)
-                with product(target, pin) as exe:
+            with product(target, pin) as exe:
+                if starting:
                     launch(app, exe, lock)
+                try:
+                    ready(app, exe, starting)
+                except Exception:
+                    # Failed first start: retire only the worker just launched.
+                    # Failed status or repeated start must not disrupt a live worker.
+                    if starting:
+                        service(app, "stop")
+                    raise
             return 0
         require(not args and service(app, "status") == 3)
         if hook in ("preupgrade", "preuninst"):
