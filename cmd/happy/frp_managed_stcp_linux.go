@@ -1,0 +1,29 @@
+//go:build linux && happy_managed_stcp_owner
+
+package main
+
+import (
+	"context"
+	"flag"
+	"happy.local/happy/internal/frpingress"
+	"happy.local/happy/internal/server"
+	"path/filepath"
+)
+
+var managedSTCPRoot = flag.String("frp-managed-stcp-dir", "", "private pre-approved local STCP installation directory")
+var managedSTCPPin = flag.String("frp-managed-stcp-sha256", "", "reviewed approved.json SHA-256")
+
+func configureOwnerSTCP(ctx context.Context, h *server.Server, data string, native bool) (func(), error) {
+	if *managedSTCPRoot == "" && *managedSTCPPin == "" {
+		return func() {}, nil
+	}
+	if !native || *managedSTCPRoot == "" || !outsideMCPManagementData(filepath.Join(*managedSTCPRoot, "approved.json"), data) {
+		return nil, frpingress.ErrRetirementUnavailable
+	}
+	m, e := frpingress.OpenManagedSTCPOwner(ctx, *managedSTCPRoot, *managedSTCPPin)
+	if e != nil {
+		return nil, frpingress.ErrRetirementUnavailable
+	}
+	h.ConfigureManagedSTCP(m)
+	return m.Close, nil
+}

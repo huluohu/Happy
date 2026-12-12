@@ -1,0 +1,375 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { managementHeaders } from "./api";
+import type { Locale } from "./preferences";
+
+const props = defineProps<{ owner: string; session: string; locale: Locale }>();
+const route = "frp-peer/managed-stcp";
+const copy: Record<Locale, readonly string[]> = {
+  "zh-Hans": [
+    "本机受管 STCP",
+    "只管理下方已批准的服务，不会停止整个中继。",
+    "初始化本机记录",
+    "启动本机监听",
+    "只撤销这项服务",
+    "预览",
+    "确认",
+    "取消",
+    "刷新状态",
+    "已绑定本机端口，尚未验证服务可达。",
+    "已保存撤销记录，不代表旧连接已经关闭。",
+    "已撤销该服务并关闭旧连接。",
+    "结果未确认。请刷新状态，操作不会自动重发。",
+    "监听已结束。",
+    "保留撤销记录并恢复监听",
+  ],
+  "zh-Hant": [
+    "本機受管 STCP",
+    "只管理下方已核准的服務，不會停止整個中繼。",
+    "初始化本機記錄",
+    "啟動本機監聽",
+    "只撤銷這項服務",
+    "預覽",
+    "確認",
+    "取消",
+    "重新整理狀態",
+    "已繫結本機連接埠，尚未驗證服務可達。",
+    "已儲存撤銷記錄，不代表舊連線已關閉。",
+    "已撤銷該服務並關閉舊連線。",
+    "結果未確認。請重新整理狀態，不會自動重送。",
+    "監聽已結束。",
+    "保留撤銷記錄並恢復監聽",
+  ],
+  "lzh-Hant": [
+    "本機所管 STCP",
+    "惟治下列已允之役，不停全驛。",
+    "始立本簿",
+    "啟本機之聽",
+    "惟撤此役",
+    "預覽",
+    "確認",
+    "作罷",
+    "重閱",
+    "本機已聽，未驗其通。",
+    "撤役已記，未證舊接盡絕。",
+    "已撤此役，舊接已絕。",
+    "未能確知。請重閱，不復發令。",
+    "聽已止。",
+    "存撤役之記而復聽",
+  ],
+  en: [
+    "Local managed STCP",
+    "Only the approved service below can be retired. The relay stays up.",
+    "Initialize local records",
+    "Start local listener",
+    "Retire only this service",
+    "Review",
+    "Confirm",
+    "Cancel",
+    "Refresh status",
+    "Local port bound. Service reachability has not been checked.",
+    "Retirement recorded. This does not prove old connections closed.",
+    "Service retired and its old connections closed.",
+    "Outcome unconfirmed. Refresh the status. No request will be repeated automatically.",
+    "Listener stopped.",
+    "Resume listener with retirement preserved",
+  ],
+  fr: [
+    "STCP local géré",
+    "Seul le service approuvé peut être retiré. Le relais reste actif.",
+    "Initialiser le registre",
+    "Démarrer l’écoute locale",
+    "Retirer uniquement ce service",
+    "Vérifier",
+    "Confirmer",
+    "Annuler",
+    "Actualiser",
+    "Port local lié. L’accès au service n’est pas vérifié.",
+    "Retrait enregistré, sans preuve de fermeture des anciennes connexions.",
+    "Service retiré et anciennes connexions fermées.",
+    "Résultat non confirmé. Actualisez l’état. Aucun renvoi automatique.",
+    "Écoute terminée.",
+    "Reprendre l’écoute en conservant le retrait",
+  ],
+  eo: [
+    "Loka administrata STCP",
+    "Nur la aprobita servo estas retirebla. La relajso plu funkcias.",
+    "Komenci lokan registron",
+    "Komenci lokan aŭskultadon",
+    "Revoki nur ĉi tiun servon",
+    "Revizii",
+    "Konfirmi",
+    "Nuligi",
+    "Relegi staton",
+    "Loka pordo ligita. Atingeblo ne estas kontrolita.",
+    "Revoko registrita. Fermo de malnovaj konektoj ne estas pruvita.",
+    "Servo revokita kaj antaŭaj konektoj fermitaj.",
+    "Rezulto nekonfirmita. Relegu la staton. Neniu aŭtomata resendo.",
+    "Aŭskultado ĉesis.",
+    "Reaŭskulti konservante la revokon",
+  ],
+};
+const t = computed(() => copy[props.locale]);
+type State = { service: string; port: number; version: number; status: string };
+type Action = "enroll" | "start" | "retire";
+const state = ref<State>();
+const review = ref<{
+  action: Action;
+  token: string;
+  at: number;
+  mono: number;
+}>();
+const message = ref<number>();
+const busy = ref(false);
+const action = computed<Action | undefined>(() => {
+  switch (state.value?.status) {
+    case "new":
+      return "enroll";
+    case "resume":
+    case "enrolled":
+      return "start";
+    case "bound":
+      return "retire";
+    default:
+      return undefined;
+  }
+});
+const title = computed(
+  () =>
+    t.value[
+      state.value?.status === "resume"
+        ? 14
+        : action.value === "enroll"
+          ? 2
+          : action.value === "start"
+            ? 3
+            : 4
+    ],
+);
+let scope = new AbortController();
+let timer: ReturnType<typeof setTimeout> | undefined;
+function dismiss() {
+  clearTimeout(timer);
+  review.value = undefined;
+}
+function valid(c: AbortController) {
+  return (
+    c === scope &&
+    !c.signal.aborted &&
+    document.visibilityState !== "hidden" &&
+    /^https:\/\/127\.0\.0\.1:\d+$/.test(window.location.origin) &&
+    /^[a-f0-9]{64}$/.test(props.owner) &&
+    /^[a-f0-9]{64}$/.test(props.session) &&
+    managementHeaders(route)["X-Happy-Session"] === props.session
+  );
+}
+function shape(s: State) {
+  return (
+    s &&
+    typeof s.service === "string" &&
+    s.service.length > 0 &&
+    s.service.length <= 128 &&
+    Number.isInteger(s.port) &&
+    s.port >= 1024 &&
+    s.port <= 65535 &&
+    Number.isSafeInteger(s.version) &&
+    s.version > 0
+  );
+}
+function fresh(plan: NonNullable<typeof review.value>) {
+  const wall = Date.now() - plan.at,
+    mono = performance.now() - plan.mono;
+  return wall >= 0 && mono >= 0 && Math.max(wall, mono) < 55000;
+}
+async function send(kind: "read" | "review" | "confirm") {
+  const c = scope,
+    before = state.value,
+    selected = action.value,
+    plan = review.value;
+  if (busy.value || !valid(c)) return;
+  if (kind !== "read" && (!before || !selected)) return;
+  if (
+    kind === "confirm" &&
+    (!plan || plan.action !== selected || !fresh(plan))
+  ) {
+    dismiss();
+    return;
+  }
+  dismiss();
+  busy.value = true;
+  const at = Date.now(),
+    mono = performance.now();
+  try {
+    const body =
+      kind === "read"
+        ? undefined
+        : JSON.stringify({
+            action: selected,
+            ...(kind === "confirm"
+              ? { confirm: true, preview: plan!.token }
+              : {}),
+          });
+    const response = await fetch("/api/" + route, {
+      method: body ? "POST" : "GET",
+      body,
+      credentials: "same-origin",
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.any([
+        c.signal,
+        AbortSignal.timeout(kind === "confirm" ? 48000 : 10000),
+      ]),
+      headers: {
+        ...managementHeaders(route),
+        "X-Happy-Owner": props.owner,
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+    });
+    if (!response.ok) throw Error();
+    const result = await response.json();
+    if (!valid(c)) return;
+    if (kind === "read") {
+      if (
+        !shape(result) ||
+        ![
+          "new",
+          "enrolled",
+          "resume",
+          "bound",
+          "recorded",
+          "stopped",
+          "unconfirmed",
+        ].includes(result.status)
+      )
+        throw Error();
+      state.value = result;
+      message.value =
+        result.status === "bound"
+          ? 9
+          : result.status === "recorded" || result.status === "resume"
+            ? 10
+            : result.status === "unconfirmed"
+              ? 12
+              : result.status === "stopped"
+                ? 13
+                : undefined;
+    } else if (kind === "review") {
+      if (
+        !shape(result) ||
+        result.status !== "preview" ||
+        result.service !== before!.service ||
+        result.port !== before!.port ||
+        result.version !== before!.version ||
+        typeof result.preview !== "string" ||
+        !/^[A-Za-z0-9_-]{20,64}$/.test(result.preview)
+      )
+        throw Error();
+      const next = { action: selected!, token: result.preview, at, mono };
+      if (!fresh(next)) return;
+      review.value = next;
+      timer = setTimeout(
+        dismiss,
+        55000 - Math.max(Date.now() - at, performance.now() - mono),
+      );
+    } else {
+      const expected =
+        selected === "enroll"
+          ? "enrolled"
+          : selected === "start"
+            ? "bound"
+            : "retired";
+      if (
+        result.status !== expected ||
+        (selected === "retire" &&
+          (result.service !== before!.service ||
+            result.version !== before!.version + 1))
+      )
+        throw Error();
+      const resumed = before!.status === "resume";
+      state.value = { ...before!, status: resumed ? "recorded" : expected };
+      message.value = resumed
+        ? 10
+        : selected === "retire"
+          ? 11
+          : selected === "start"
+            ? 9
+            : undefined;
+    }
+  } catch {
+    if (valid(c) && state.value) {
+      state.value = { ...state.value, status: "unconfirmed" };
+      message.value = 12;
+    }
+  } finally {
+    if (c === scope) busy.value = false;
+  }
+}
+function reset() {
+  scope.abort();
+  scope = new AbortController();
+  dismiss();
+  busy.value = false;
+  state.value = undefined;
+  message.value = undefined;
+  if (valid(scope)) void send("read");
+}
+watch(() => [props.owner, props.session], reset, { flush: "sync" });
+onMounted(() => {
+  document.addEventListener("visibilitychange", reset);
+  reset();
+});
+onUnmounted(() => {
+  document.removeEventListener("visibilitychange", reset);
+  scope.abort();
+  dismiss();
+});
+</script>
+<template>
+  <section v-if="state" class="surface" aria-labelledby="stcp-heading">
+    <h2 id="stcp-heading">{{ t[0] }}</h2>
+    <p>{{ t[1] }}</p>
+    <p>
+      <bdi>{{ state.service }}</bdi> · <code>127.0.0.1:{{ state.port }}</code>
+    </p>
+    <p v-if="message !== undefined" id="stcp-result" role="status">
+      {{ t[message] }}
+    </p>
+    <div class="actions">
+      <template v-if="review">
+        <strong
+          >{{ title }}: <bdi>{{ state.service }}</bdi></strong
+        >
+        <button
+          id="stcp-confirm"
+          type="button"
+          :disabled="busy"
+          @click="send('confirm')"
+        >
+          {{ t[6] }}
+        </button>
+        <button id="stcp-cancel" type="button" @click="dismiss">
+          {{ t[7] }}
+        </button>
+      </template>
+      <template v-else>
+        <button
+          v-if="action"
+          id="stcp-review"
+          type="button"
+          :disabled="busy"
+          @click="send('review')"
+        >
+          {{ t[5] }} · {{ title }}
+        </button>
+        <button
+          id="stcp-read"
+          type="button"
+          :disabled="busy"
+          @click="send('read')"
+        >
+          {{ t[8] }}
+        </button>
+      </template>
+    </div>
+  </section>
+</template>

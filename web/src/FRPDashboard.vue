@@ -2,6 +2,7 @@
 import { computed, reactive } from "vue";
 import FRPPeerPanel from "./FRPPeerPanel.vue";
 import FRPNamedPairPanel from "./FRPNamedPairPanel.vue";
+import FRPManagedSTCPPanel from "./FRPManagedSTCPPanel.vue";
 import FRPVisitorPanel from "./FRPVisitorPanel.vue";
 import type { FRPDashboardStatus } from "./frp-dashboard";
 import type { FRPManagedRole } from "./frp-operator-outcome";
@@ -93,6 +94,7 @@ function focusRole(id: string) {
       </div>
     </dl>
   </section>
+  <FRPManagedSTCPPanel :locale="locale" :owner="owner" :session="session" />
   <FRPNamedPairPanel :locale="locale" :owner="owner" :session="session" />
   <FRPPeerPanel :locale="locale" :owner="owner" :session="session" />
   <FRPVisitorPanel

@@ -1321,6 +1321,12 @@ func run() error {
 		}
 	}
 
+	closeOwnerSTCP, stcpErr := configureOwnerSTCP(ctx, h, *data, managementTLS != nil && g.AuthenticationMode() == "local-account" && admission == nil && !identityRequested && !dockerContainerRequested && mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork))
+	if stcpErr != nil {
+		return stcpErr
+	}
+	defer closeOwnerSTCP()
+
 	if managementTLS != nil && g.AuthenticationMode() == "local-account" &&
 		(admission != nil || mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork)) {
 		_, textPort, _ := net.SplitHostPort(l.Addr().String())

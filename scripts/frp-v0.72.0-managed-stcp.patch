@@ -1,0 +1,678 @@
+--- a/pkg/util/net/listener.go
++++ b/pkg/util/net/listener.go
+@@ -60,0 +61,20 @@
++// TryPutConn transfers ownership only when the connection is enqueued.
++// On failure the caller still owns the connection. Unlike PutConn, it
++// reports queue saturation and serializes admission with listener closure.
++func (l *InternalListener) TryPutConn(conn net.Conn) error {
++	if conn == nil {
++		return fmt.Errorf("put conn error: missing connection")
++	}
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if l.closed {
++		return fmt.Errorf("put conn error: listener is closed")
++	}
++	select {
++	case l.acceptCh <- conn:
++		return nil
++	default:
++		return fmt.Errorf("put conn error: listener queue is full")
++	}
++}
++
+--- a/server/control.go
++++ b/server/control.go
+@@ -43,0 +44 @@
++	"github.com/fatedier/frp/server/visitor"
+@@ -244,0 +246,6 @@
++	if input := ctl.sessionCtx.managedSTCP; input != nil {
++		ctl.managedControl = completedAfterLoginLocked(input.transport, ctl, uint64(entry.id))
++		if ctl.managedControl == nil {
++			return false, errOwnerTransportUnavailable
++		}
++	}
+@@ -357,0 +365,2 @@
++	managedSTCP *managedSTCPControlInput
++
+@@ -426,0 +436 @@
++	managedControl *completedOwnerControl
+@@ -520,0 +531,3 @@
++	if ctl.sessionCtx.managedSTCP != nil {
++		return false
++	}
+@@ -528,0 +542,5 @@
++	if ctl.managedControl != nil && !ctl.managedControl.publishLocked() {
++		ctl.managedControl.retireLocked()
++		ctl.state = controlStatePending // No worker was launched; Close must finish it.
++		return false
++	}
+@@ -536,0 +555 @@
++		ctl.retireManagedControlLocked()
+@@ -539,0 +559 @@
++		ctl.retireManagedControlLocked()
+@@ -560,0 +581 @@
++		ctl.retireManagedControlLocked()
+@@ -565,0 +587 @@
++		ctl.retireManagedControlLocked()
+@@ -569,0 +592 @@
++		ctl.retireManagedControlLocked()
+@@ -590,0 +614,6 @@
++func (ctl *Control) retireManagedControlLocked() {
++	if ctl.managedControl != nil {
++		ctl.managedControl.retireLocked()
++	}
++}
++
+@@ -591,0 +621 @@
++	ctl.retireManagedControlLocked()
+@@ -706,0 +737 @@
++		ctl.retireManagedControlLocked()
+@@ -833,0 +865,17 @@
++	var managedAdmission visitor.STCPAdmission
++	if input := ctl.sessionCtx.managedSTCP; input != nil {
++		if _, ok := pxyConf.(*v1.STCPProxyConfig); !ok {
++			return "", fmt.Errorf("managed STCP proxy not admitted")
++		}
++		ctl.lifecycleMu.Lock()
++		control := ctl.managedControl
++		running := ctl.state == controlStateRunning && control.current()
++		ctl.lifecycleMu.Unlock()
++		if !running {
++			return "", fmt.Errorf("managed STCP proxy not admitted")
++		}
++		managedAdmission, err = input.resolve(control, pxyConf.GetBaseConfig().Name)
++		if err != nil || managedAdmission == nil || !control.current() {
++			return "", fmt.Errorf("managed STCP proxy not admitted")
++		}
++	}
+@@ -844,10 +892,11 @@
+-		UserInfo:           userInfo,
+-		LoginMsg:           ctl.sessionCtx.LoginMsg,
+-		PoolCount:          ctl.poolCount,
+-		ResourceController: ctl.sessionCtx.RC,
+-		GetWorkConnFn:      ctl.GetWorkConn,
+-		Configurer:         pxyConf,
+-		ServerCfg:          ctl.sessionCtx.ServerCfg,
+-		EncryptionKey:      ctl.sessionCtx.EncryptionKey,
+-		WireProtocol:       ctl.sessionCtx.WireProtocol,
+-		UDPPacketCodec:     ctl.sessionCtx.UDPPacketCodec,
++		UserInfo:             userInfo,
++		LoginMsg:             ctl.sessionCtx.LoginMsg,
++		PoolCount:            ctl.poolCount,
++		ResourceController:   ctl.sessionCtx.RC,
++		GetWorkConnFn:        ctl.GetWorkConn,
++		Configurer:           pxyConf,
++		ServerCfg:            ctl.sessionCtx.ServerCfg,
++		EncryptionKey:        ctl.sessionCtx.EncryptionKey,
++		WireProtocol:         ctl.sessionCtx.WireProtocol,
++		UDPPacketCodec:       ctl.sessionCtx.UDPPacketCodec,
++		ManagedSTCPAdmission: managedAdmission,
+--- /dev/null
++++ b/server/managed_stcp_bootstrap.go
+@@ -0,0 +1,117 @@
++package server
++
++import (
++	"context"
++	"crypto/sha256"
++	"crypto/tls"
++	"net"
++	"net/netip"
++	"time"
++
++	v1 "github.com/fatedier/frp/pkg/config/v1"
++	"github.com/fatedier/frp/server/visitor"
++)
++
++// ManagedSTCPRoute is supplied by the verified local bootstrap, never by a
++// peer registration. Each service uses its own client certificate.
++type ManagedSTCPRoute struct {
++	Name     string
++	ID, Leaf [32]byte
++}
++
++type managedSTCPPolicy struct {
++	routes map[string]ManagedSTCPRoute
++	leaves map[[32]byte]bool
++	admit  func(*completedOwnerControl, [32]byte) (visitor.STCPAdmission, error)
++}
++
++type managedSTCPTransportKey struct{}
++
++// RunManagedSTCP is the explicit in-process entrypoint for the separately
++// built helper. Stock cmd/frps does not call it. The caller must first verify
++// local installation, exact helper and immutable roster custody.
++func RunManagedSTCP(ctx context.Context, cfg *v1.ServerConfig, roster []ManagedSTCPRoute, bound func() error,
++	admit func(*ManagedSTCPCompletion, [32]byte) (visitor.STCPAdmission, error)) error {
++	if ctx == nil || ctx.Err() != nil || cfg == nil || bound == nil {
++		return errOwnerTransportUnavailable
++	}
++	addr, err := netip.ParseAddr(cfg.BindAddr)
++	if err != nil || !addr.IsLoopback() {
++		return errOwnerTransportUnavailable
++	}
++	policy, err := newManagedSTCPPolicy(roster, admit)
++	if err != nil {
++		return err
++	}
++	service, err := newManagedSTCPService(cfg, policy)
++	if err != nil {
++		return err
++	}
++	defer service.Close()
++	// newManagedSTCPService has bound the requested loopback TCP port.
++	// No peer reachability or proxy registration is implied by this notice.
++	if ctx.Err() != nil || bound() != nil {
++		return errOwnerTransportUnavailable
++	}
++	service.Run(ctx)
++	return ctx.Err()
++}
++
++func newManagedSTCPPolicy(roster []ManagedSTCPRoute, admit func(*completedOwnerControl, [32]byte) (visitor.STCPAdmission, error)) (managedSTCPPolicy, error) {
++	if len(roster) < 2 || len(roster) > 16 || admit == nil {
++		return managedSTCPPolicy{}, errOwnerTransportUnavailable
++	}
++	p := managedSTCPPolicy{routes: make(map[string]ManagedSTCPRoute, len(roster)), leaves: make(map[[32]byte]bool, len(roster)), admit: admit}
++	ids := make(map[[32]byte]bool, len(roster))
++	for _, row := range roster {
++		if row.Name == "" || len(row.Name) > 128 || row.ID == ([32]byte{}) || row.Leaf == ([32]byte{}) || ids[row.ID] || p.leaves[row.Leaf] {
++			return managedSTCPPolicy{}, errOwnerTransportUnavailable
++		}
++		if _, ok := p.routes[row.Name]; ok {
++			return managedSTCPPolicy{}, errOwnerTransportUnavailable
++		}
++		p.routes[row.Name], ids[row.ID], p.leaves[row.Leaf] = row, true, true
++	}
++	return p, nil
++}
++
++func (p managedSTCPPolicy) ready() bool {
++	return p.admit != nil && len(p.routes) >= 2 && len(p.routes) == len(p.leaves)
++}
++
++func (p managedSTCPPolicy) accepts(f ownerTransportFact) bool {
++	return f.life != nil && f.life.Err() == nil && f.generation != ([32]byte{}) && p.leaves[f.leaf]
++}
++
++func (p managedSTCPPolicy) capture(ctx context.Context, raw net.Conn) (ownerTransportFact, context.CancelFunc, error) {
++	conn, ok := raw.(*tls.Conn)
++	if !ok || conn == nil || ctx == nil {
++		return ownerTransportFact{}, nil, errOwnerTransportUnavailable
++	}
++	limit, cancel := context.WithTimeout(ctx, 5*time.Second)
++	defer cancel()
++	if err := conn.HandshakeContext(limit); err != nil {
++		return ownerTransportFact{}, nil, err
++	}
++	state := conn.ConnectionState()
++	if len(state.PeerCertificates) == 0 {
++		return ownerTransportFact{}, nil, errOwnerTransportUnavailable
++	}
++	leaf := sha256.Sum256(state.PeerCertificates[0].Raw)
++	if !p.leaves[leaf] {
++		return ownerTransportFact{}, nil, errOwnerTransportUnavailable
++	}
++	return inspectOwnerTransport(ctx, conn, leaf)
++}
++
++func (p managedSTCPPolicy) resolve(c *completedOwnerControl, proposed string) (visitor.STCPAdmission, error) {
++	row, ok := p.routes[proposed]
++	if !ok || !c.current() || !p.accepts(c.transport) || row.Leaf != c.transport.leaf {
++		return nil, errOwnerTransportUnavailable
++	}
++	admit, err := p.admit(c, row.ID)
++	if err != nil || admit == nil || !c.current() {
++		return nil, errOwnerTransportUnavailable
++	}
++	return admit, nil
++}
+--- /dev/null
++++ b/server/managed_stcp_control.go
+@@ -0,0 +1,82 @@
++package server
++
++import (
++	"context"
++	"sync/atomic"
++
++	"github.com/fatedier/frp/server/visitor"
++)
++
++// completedOwnerControl is an internal capability held by one Control; never
++// exported as bytes, created from wire identifiers, or passed to a plugin.
++// Ownership is stamped only by completeLogin, while current run and Control
++// lifecycle are serialized. Shutdown/replacement invalidates before any I/O.
++type completedOwnerControl struct {
++	transport ownerTransportFact
++	control   *Control
++	id        uint64 // internal Control ID, never the client RunID
++	life      context.Context
++	cancel    context.CancelFunc
++	stage     atomic.Uint32 // 0 minted after write, 1 published, 2 retired forever
++}
++
++// completedAfterLoginLocked is the proposed hook just after successful
++// LoginResp write, before starting the worker. The caller retains the exact
++// current run lock plus lifecycle lock and ensures no stock Start() shortcut.
++func completedAfterLoginLocked(transport ownerTransportFact, ctl *Control, exactID uint64) *completedOwnerControl {
++	if ctl == nil || exactID == 0 || ctl.state != controlStatePending || !ctl.activated ||
++		uint64(ctl.controlID) != exactID || transport.life == nil || transport.life.Err() != nil ||
++		transport.generation == ([32]byte{}) || transport.leaf == ([32]byte{}) {
++		return nil
++	}
++	life, cancel := context.WithCancel(transport.life)
++	return &completedOwnerControl{transport: transport, control: ctl, id: exactID, life: life, cancel: cancel}
++}
++
++// publishLocked is between setting controlStateRunning and launching
++// its worker, with the same exact current run/Control locks held.
++func (c *completedOwnerControl) publishLocked() bool {
++	if c == nil || c.transport.life.Err() != nil || c.control.state != controlStateRunning {
++		return false
++	}
++	return c.stage.CompareAndSwap(0, 1)
++}
++
++func (c *completedOwnerControl) retireLocked() {
++	if c != nil {
++		c.stage.Store(2)
++		c.cancel()
++	}
++}
++
++// Checking current never calls back into the stock Control locks. An opaque
++// registrar adapter can derive a stable process-local representation from
++// this instance; identity proof still must be tied to the approved roster.
++func (c *completedOwnerControl) current() bool {
++	return c != nil && c.stage.Load() == 1 && c.life.Err() == nil
++}
++
++func (c *completedOwnerControl) lifetime() context.Context {
++	if c == nil {
++		return nil
++	}
++	return c.life
++}
++
++type managedSTCPControlInput struct {
++	transport ownerTransportFact
++	resolve   func(*completedOwnerControl, string) (visitor.STCPAdmission, error)
++}
++
++// ManagedSTCPCompletion can only be minted and published by completeLogin.
++// The instance pointer is epoch-local and must not be serialized.
++type ManagedSTCPCompletion = completedOwnerControl
++
++// VerifiedManagedBinding returns only the immutable facts needed by the local
++// approved manager. A zero/constructed/retired instance returns no authority.
++func (c *completedOwnerControl) VerifiedManagedBinding() (leaf, generation [32]byte, lifetime context.Context, active bool) {
++	if !c.current() {
++		return leaf, generation, nil, false
++	}
++	return c.transport.leaf, c.transport.generation, c.life, true
++}
+--- /dev/null
++++ b/server/managed_stcp_transport.go
+@@ -0,0 +1,60 @@
++package server
++
++import (
++	"bytes"
++	"context"
++	"crypto/rand"
++	"crypto/sha256"
++	"crypto/tls"
++	"errors"
++	"net"
++	"time"
++)
++
++// Verified trunk, not a scope grant. Peer labels, proxy names, RunID,
++// reusable text, and plugin invocations never manufacture this record.
++type ownerTransportFact struct {
++	leaf       [32]byte
++	generation [32]byte
++	life       context.Context
++}
++
++var errOwnerTransportUnavailable = errors.New("managed TLS transport unavailable")
++
++// Invoke only after pinned launcher/profile policy admits this helper's
++// forced-TLS, required-client-cert listener. No fallback to stock admission.
++// Caller must cancel life at the end of this parent transport's actual
++// lifetime, and must not treat this as a verified connector registration.
++func inspectOwnerTransport(parent context.Context, conn net.Conn, reviewedLeaf [32]byte) (ownerTransportFact, context.CancelFunc, error) {
++	tlsConn, ok := conn.(*tls.Conn)
++	if !ok || tlsConn == nil || parent == nil || parent.Err() != nil || reviewedLeaf == ([32]byte{}) {
++		return ownerTransportFact{}, nil, errOwnerTransportUnavailable
++	}
++	limit, finish := context.WithTimeout(parent, 5*time.Second)
++	defer finish()
++	if tlsConn.HandshakeContext(limit) != nil || limit.Err() != nil {
++		return ownerTransportFact{}, nil, errOwnerTransportUnavailable
++	}
++	state := tlsConn.ConnectionState()
++	if !state.HandshakeComplete || len(state.PeerCertificates) == 0 {
++		return ownerTransportFact{}, nil, errOwnerTransportUnavailable
++	}
++	leaf := state.PeerCertificates[0].Raw
++	verified := false
++	for _, chain := range state.VerifiedChains {
++		if len(chain) >= 2 && bytes.Equal(chain[0].Raw, leaf) {
++			verified = true
++			break
++		}
++	}
++	if !verified || sha256.Sum256(leaf) != reviewedLeaf {
++		return ownerTransportFact{}, nil, errOwnerTransportUnavailable
++	}
++	fact := ownerTransportFact{leaf: reviewedLeaf}
++	if _, err := rand.Read(fact.generation[:]); err != nil || fact.generation == ([32]byte{}) {
++		return ownerTransportFact{}, nil, errOwnerTransportUnavailable
++	}
++	life, cancel := context.WithCancel(parent)
++	fact.life = life
++	return fact, cancel, nil
++}
+--- a/server/proxy/proxy.go
++++ b/server/proxy/proxy.go
+@@ -40,0 +41 @@
++	"github.com/fatedier/frp/server/visitor"
+@@ -59,0 +61,17 @@
++	}
++	return c.conn, nil
++}
++
++func (c *WorkConn) startVisitorWork(m *msg.StartWorkConn, lease visitor.STCPStream) (net.Conn, error) {
++	if lease == nil {
++		return c.Start(m)
++	}
++	if err := startOwnedWork(c.conn, lease.StartWork, func() error {
++		_, err := c.Start(m)
++		return err
++	}); err != nil {
++		return nil, err
++	}
++	if !lease.ConfirmWorkStarted() {
++		_ = c.Close()
++		return nil, errOwnedWorkStart
+@@ -98,0 +117 @@
++	stcpAdmission  visitor.STCPAdmission
+@@ -147,0 +167,4 @@
++	return pxy.getWorkConnFromPool(src, dst, nil)
++}
++
++func (pxy *BaseProxy) getWorkConnFromPool(src, dst net.Addr, lease visitor.STCPStream) (workConn net.Conn, err error) {
+@@ -150,0 +174,3 @@
++		if lease != nil && !lease.Current() {
++			return nil, fmt.Errorf("managed visitor work unavailable")
++		}
+@@ -176 +202 @@
+-		workConn, err = pxyWorkConn.Start(&msg.StartWorkConn{
++		start := &msg.StartWorkConn{
+@@ -183 +209,2 @@
+-		})
++		}
++		workConn, err = pxyWorkConn.startVisitorWork(start, lease)
+@@ -187,0 +215,3 @@
++			if lease != nil {
++				break // never rebind a managed visitor to another work endpoint
++			}
+@@ -207 +237,7 @@
+-	listener, err := pxy.rc.VisitorManager.Listen(pxy.GetName(), secretKey, allowUsers)
++	var listener *netpkg.InternalListener
++	var err error
++	if proxyType == "stcp" {
++		listener, err = pxy.rc.VisitorManager.ListenSTCP(pxy.GetName(), secretKey, allowUsers, pxy.stcpAdmission)
++	} else {
++		listener, err = pxy.rc.VisitorManager.Listen(pxy.GetName(), secretKey, allowUsers)
++	}
+@@ -270 +306,10 @@
+-	defer userConn.Close()
++	var lease visitor.STCPStream
++	if owned, ok := userConn.(interface{ STCPStream() visitor.STCPStream }); ok {
++		lease = owned.STCPStream()
++	}
++	defer func() {
++		_ = userConn.Close()
++		if lease != nil {
++			lease.Finish()
++		}
++	}()
+@@ -288 +333 @@
+-	workConn, err := pxy.GetWorkConnFromPool(userConn.RemoteAddr(), userConn.LocalAddr())
++	workConn, err := pxy.getWorkConnFromPool(userConn.RemoteAddr(), userConn.LocalAddr(), lease)
+@@ -527,0 +573,3 @@
++	// ManagedSTCPAdmission must come from authenticated Control registration,
++	// never LoginMsg/UserInfo, a plugin, or incoming metadata.
++	ManagedSTCPAdmission visitor.STCPAdmission
+@@ -555,0 +604 @@
++		stcpAdmission:  options.ManagedSTCPAdmission,
+--- /dev/null
++++ b/server/proxy/work_start_once.go
+@@ -0,0 +1,58 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package proxy
++
++import (
++	"errors"
++	"net"
++	"sync"
++)
++
++var errOwnedWorkStart = errors.New("managed visitor work did not start synchronously exactly once")
++
++// startOwnedWork never transfers an endpoint selected by the hook. The hook
++// may choose whether to admit the one start of this endpoint; a failed or
++// ambiguous hook result aborts it before allowing the stream to settle.
++func startOwnedWork(work net.Conn, admit func(net.Conn, func() error) error, start func() error) error {
++	var mu sync.Mutex
++	var started, finished, duplicate, returned bool
++	var startErr error
++	done := make(chan struct{})
++	admitErr := admit(work, func() error {
++		mu.Lock()
++		if returned || started {
++			if !returned {
++				duplicate = true
++			}
++			mu.Unlock()
++			return errOwnedWorkStart
++		}
++		started = true
++		mu.Unlock()
++		err := start()
++		mu.Lock()
++		startErr = err
++		finished = true
++		close(done)
++		mu.Unlock()
++		return err
++	})
++	mu.Lock()
++	returned = true
++	wait := started && !finished
++	success := started && finished && !duplicate && admitErr == nil && startErr == nil
++	mu.Unlock()
++	if success {
++		return nil
++	}
++	_ = work.Close()
++	if wait {
++		// Do not allow the visitor lease to finish while a write that was
++		// entered before abort still owns the original logical endpoint.
++		<-done
++	}
++	mu.Lock()
++	err := errors.Join(errOwnedWorkStart, admitErr, startErr)
++	mu.Unlock()
++	return err
++}
+--- a/server/service.go
++++ b/server/service.go
+@@ -83,0 +84,2 @@
++	managedSTCP *managedSTCPPolicy
++
+@@ -148,0 +151,17 @@
++	return newService(cfg, nil)
++}
++
++// newManagedSTCPService is the private entrypoint for a reviewed helper
++// bootstrap. There is deliberately no default or flag to select it.
++func newManagedSTCPService(cfg *v1.ServerConfig, policy managedSTCPPolicy) (*Service, error) {
++	if cfg == nil || !cfg.Transport.TLS.Force || cfg.Transport.TLS.TrustedCaFile == "" ||
++		cfg.Transport.TLS.CertFile == "" || cfg.Transport.TLS.KeyFile == "" ||
++		cfg.KCPBindPort != 0 || cfg.QUICBindPort != 0 || cfg.VhostHTTPPort != 0 || cfg.VhostHTTPSPort != 0 ||
++		cfg.TCPMuxHTTPConnectPort != 0 || cfg.SSHTunnelGateway.BindPort != 0 || cfg.WebServer.Port != 0 ||
++		cfg.MetricsServer.Port != 0 || !policy.ready() {
++		return nil, errOwnerTransportUnavailable
++	}
++	return newService(cfg, &policy)
++}
++
++func newService(cfg *v1.ServerConfig, policy *managedSTCPPolicy) (*Service, error) {
+@@ -163,0 +183 @@
++		managedSTCP:    policy,
+@@ -169 +189 @@
+-			VisitorManager: visitor.NewManager(),
++			VisitorManager: visitor.NewManagerWithManagedSTCP(policy != nil),
+@@ -555 +575,2 @@
+-				ctl, err = svr.RegisterControl(controlConn, m, internal, acceptedConn.wireProtocol, acceptedConn.udpPacketCodec, session)
++				fact, _ := ctx.Value(managedSTCPTransportKey{}).(ownerTransportFact)
++				ctl, err = svr.registerControl(controlConn, m, internal, acceptedConn.wireProtocol, acceptedConn.udpPacketCodec, session, fact)
+@@ -795,0 +817,11 @@
++			if policy := svr.managedSTCP; policy != nil && !internal {
++				// This is the verified physical TLS connection, before mux
++				// wraps it or plugin metadata becomes available.
++				fact, cancel, err := policy.capture(svr.ctx, frpConn)
++				if err == nil {
++					defer cancel()
++					ctx = context.WithValue(ctx, managedSTCPTransportKey{}, fact)
++				}
++				// Non-connector peers still pass normal STCP visitor admission.
++				// No transport fact means their Login cannot create a Control.
++			}
+@@ -855,0 +888,11 @@
++	return svr.registerControl(ctlConn, loginMsg, internal, wireProtocol, udpPacketCodec, session, ownerTransportFact{})
++}
++
++func (svr *Service) registerControl(
++	ctlConn *msg.Conn,
++	loginMsg *msg.Login,
++	internal bool,
++	wireProtocol, udpPacketCodec string,
++	session io.Closer,
++	transportFact ownerTransportFact,
++) (*Control, error) {
+@@ -896,0 +940,10 @@
++	var managedInput *managedSTCPControlInput
++	if policy := svr.managedSTCP; policy != nil {
++		if internal {
++			return nil, errOwnerTransportUnavailable
++		}
++		if !policy.accepts(transportFact) {
++			return nil, errOwnerTransportUnavailable
++		}
++		managedInput = &managedSTCPControlInput{transport: transportFact, resolve: policy.resolve}
++	}
+@@ -897,0 +951 @@
++		managedSTCP:    managedInput,
+--- a/server/visitor/visitor.go
++++ b/server/visitor/visitor.go
+@@ -29,0 +30,15 @@
++// STCPStream is an opt-in owner of an authenticated visitor stream. It
++// must not start a work endpoint after withdrawal, and must keep ownership
++// until Finish, after the join handler closes its endpoints. Hook
++// implementations must not reenter the visitor manager or hold a policy
++// mutex across blocking work dispatch.
++type STCPStream interface {
++	Current() bool
++	StartWork(net.Conn, func() error) error
++	Finish()
++	// Called only once the outer stock one-shot start operation succeeds.
++	ConfirmWorkStarted() bool
++}
++
++type STCPAdmission func(front net.Conn) (STCPStream, error)
++
+@@ -33,0 +49 @@
++	admit      STCPAdmission
+@@ -38 +54,2 @@
+-	listeners map[string]*listenerBundle
++	listeners   map[string]*listenerBundle
++	managedSTCP bool
+@@ -43,0 +61,4 @@
++	return NewManagerWithManagedSTCP(false)
++}
++
++func NewManagerWithManagedSTCP(managedSTCP bool) *Manager {
+@@ -45 +66,2 @@
+-		listeners: make(map[string]*listenerBundle),
++		managedSTCP: managedSTCP,
++		listeners:   make(map[string]*listenerBundle),
+@@ -49,0 +72,11 @@
++	return vm.listen(name, sk, allowUsers, nil)
++}
++
++func (vm *Manager) ListenSTCP(name, sk string, allowUsers []string, admit STCPAdmission) (*netpkg.InternalListener, error) {
++	if vm.managedSTCP != (admit != nil) {
++		return nil, fmt.Errorf("managed STCP proxy not admitted")
++	}
++	return vm.listen(name, sk, allowUsers, admit)
++}
++
++func (vm *Manager) listen(name string, sk string, allowUsers []string, admit STCPAdmission) (*netpkg.InternalListener, error) {
+@@ -61,0 +95 @@
++		admit:      admit,
+@@ -75 +109,6 @@
+-	defer vm.mu.RUnlock()
++	locked := true
++	defer func() {
++		if locked {
++			vm.mu.RUnlock()
++		}
++	}()
+@@ -99 +138 @@
+-		err = l.l.PutConn(&wireProtocolConn{
++		wrapped := &wireProtocolConn{
+@@ -103 +142,24 @@
+-		})
++		}
++		if l.admit != nil {
++			vm.mu.RUnlock()
++			locked = false
++			// The registry has selected this listener and stock authentication
++			// has already succeeded. Do not positively acknowledge enqueue
++			// unless the controller accepted ownership and the queue accepted it.
++			lease, admitErr := l.admit(visitorConn)
++			if admitErr != nil || lease == nil {
++				_ = wrapped.Close()
++				if lease != nil {
++					lease.Finish()
++				}
++				return fmt.Errorf("managed visitor connection not admitted")
++			}
++			wrapped.stream = lease
++			if err = l.l.TryPutConn(wrapped); err != nil {
++				_ = wrapped.Close()
++				lease.Finish()
++				return err
++			}
++		} else {
++			err = l.l.PutConn(wrapped)
++		}
+@@ -115 +177,4 @@
+-}
++	stream         STCPStream
++}
++
++func (c *wireProtocolConn) STCPStream() STCPStream { return c.stream }
+@@ -128,0 +194,5 @@
++	if l := vm.listeners[name]; l != nil && l.admit != nil {
++		// Prevent a reviewed old bundle captured before replacement from
++		// acknowledging a new visitor after removal.
++		_ = l.l.Close()
++	}

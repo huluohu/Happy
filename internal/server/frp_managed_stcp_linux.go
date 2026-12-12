@@ -1,0 +1,56 @@
+//go:build linux && happy_managed_stcp_owner
+
+package server
+
+import (
+	"happy.local/happy/internal/frpingress"
+	"net/http"
+)
+
+// The main server's Host, TLS and same-origin checks run before dispatch.
+// An account epoch and the exact live owner session must survive confirmation.
+func (s *Server) ConfigureManagedSTCP(m *frpingress.ManagedSTCPOwner) {
+	if m == nil || !s.requireTLS {
+		return
+	}
+	s.managedSTCP = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if (r.Method != http.MethodGet && r.Method != http.MethodPost) || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+			fileServerProblem(w, 400, "frp_visitor_invalid")
+			return
+		}
+		p, ok := s.webdavManagementPrincipal(r)
+		live := func() bool { return s.gateway.CheckMCPGrantOwner(p) == nil }
+		if !ok || p.Scoped || p.Role != "owner" || len(r.Header.Values("X-Happy-Session")) != 1 || !s.trackedSessionMatches(r, p) || !live() {
+			fileServerProblem(w, 403, "frp_visitor_forbidden")
+			return
+		}
+		if r.Method == http.MethodGet {
+			if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+				fileServerProblem(w, 400, "frp_visitor_invalid")
+				return
+			}
+			state := m.View(r.Context(), p.Actor, p.IdentityEpoch, p.Session, live)
+			if state.Status == "refused" || !live() {
+				fileServerProblem(w, 409, "frp_managed_control_refused")
+				return
+			}
+			fileServerJSON(w, 200, state)
+			return
+		}
+		var req struct {
+			Action  string `json:"action"`
+			Preview string `json:"preview,omitempty"`
+			Confirm bool   `json:"confirm,omitempty"`
+		}
+		if !decodeFrontendTLS(w, r, &req) {
+			return
+		}
+		result := m.Control(r.Context(), p.Actor, p.IdentityEpoch, p.Session, req.Action, req.Preview, req.Confirm, live)
+		if result.Status == "refused" {
+			fileServerProblem(w, 409, "frp_managed_control_refused")
+			return
+		}
+		fileServerJSON(w, 200, result)
+	}
+}
