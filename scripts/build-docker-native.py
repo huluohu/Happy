@@ -36,6 +36,19 @@ def build_argv(revision, source, arch, product):
             '--output', 'type=docker,dest=-', '-']
 
 
+def verify_pair_member(row, source):
+    # Each archive has passed the cohort's image/layer and revision checks.
+    # Recheck the finished pair, including the repository requested by the
+    # operator: a Git commit can exist in more than one repository.
+    path = Path(row['path'])
+    require(COHORT['sha'](path) == row['sha256'], 'Docker archive changed during pair export')
+    with tarfile.open(path) as archive:
+        manifest = COHORT['metadata'](archive, 'manifest.json')
+        config = COHORT['metadata'](archive, manifest[0]['Config'])
+        require(config['config']['Labels'].get('org.opencontainers.image.source') == source,
+                'Docker repository label differs from the requested source')
+
+
 def build(version, revision, repository):
     source = NATIVE['source_identity'](ROOT)
     require(source['sourceCommit'] == revision, 'checkout must match the requested revision')
@@ -57,6 +70,8 @@ def build(version, revision, repository):
         COHORT['artifact'](row, revision, source['sourceTree'], product['sha256'], None)
         rows.append(row)
     require(NATIVE['source_identity'](ROOT) == source, 'source changed during distribution build')
+    for row in rows:
+        verify_pair_member(row, plan['source'])
     result = dict(source=revision, tree=source['sourceTree'], artifacts=rows,
                   binaries={arch: p['sha256'] for arch, p in products.items()})
     with (output / 'docker-pair.json').open('x') as receipt:
@@ -72,5 +87,5 @@ if __name__ == '__main__':
     args = p.parse_args()
     try:
         print(json.dumps(build(args.version, args.revision, args.repository), sort_keys=True))
-    except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as e:
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, EOFError, subprocess.SubprocessError, tarfile.TarError) as e:
         p.exit(1, f'Native Docker export failed: {e}\n')

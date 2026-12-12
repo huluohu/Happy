@@ -69,7 +69,7 @@ class NativeDistribution(unittest.TestCase):
                 self.assertIn('type=docker,dest=-', argv)
                 self.assertFalse({'--load', '--push'} & set(argv))
 
-    def test_pair_export_uses_both_verified_inputs_and_checks_last_layer(self):
+    def export(self, source='https://github.com/example/happy', *, replace_amd64=False):
         tool = runpy.run_path(str(TOOL))
         build = tool['build']
         build.__globals__['ROOT'] = self.root
@@ -88,12 +88,16 @@ class NativeDistribution(unittest.TestCase):
                 return run(argv, **kwargs)
             arch = argv[argv.index('--platform') + 1].split('/')[1]
             calls.append(arch)
+            if replace_amd64 and arch == 'arm64':
+                (self.root/'bin/packages/happy-docker-v1/happy-linux-amd64.tar').write_bytes(b'changed')
+            self.assertIn('org.opencontainers.image.source=https://github.com/example/happy', argv)
             with tarfile.open(fileobj=kwargs['stdin']) as context:
                 happy = context.extractfile('docker/happy-native/' + arch + '/happy').read()
             top = io.BytesIO()
             tar(top, {'usr/local/bin/happy': happy})
             config = dict(architecture=arch, os='linux', config={
-                'Labels': {'org.opencontainers.image.revision': self.rev},
+                'Labels': {'org.opencontainers.image.revision': self.rev,
+                           **({'org.opencontainers.image.source': source} if source is not None else {})},
                 'Entrypoint': ['/usr/local/bin/happy'], 'User': '10001:10001', 'StopSignal': 'SIGTERM',
                 'WorkingDir': '/var/lib/happy', 'Healthcheck': {'Test': ['CMD', '/usr/local/bin/happy', '-healthcheck']},
                 'Cmd': ['-data', '/var/lib/happy', '-listen', '127.0.0.1:16666', '-container-bind',
@@ -109,9 +113,28 @@ class NativeDistribution(unittest.TestCase):
 
         with patch.dict(tool['NATIVE'], verified_program=product), patch.object(subprocess, 'run', builder):
             result = build('v1', self.rev, 'example/happy')
+        return result, calls
+
+    def test_pair_export_uses_both_verified_inputs_and_checks_last_layer(self):
+        result, calls = self.export()
         self.assertEqual(calls, ['amd64', 'arm64'])
         self.assertEqual(result['binaries'], {a: row['sha256'] for a, row in self.products.items()})
         self.assertEqual(json.loads((self.root / 'bin/packages/happy-docker-v1/docker-pair.json').read_text()), result)
+
+    def test_missing_image_source_refuses_pair(self):
+        with self.assertRaisesRegex(ValueError, 'repository'):
+            self.export(None)
+        self.assertFalse((self.root/'bin/packages/happy-docker-v1/docker-pair.json').exists())
+
+    def test_different_source_with_matching_commit_refuses_pair(self):
+        with self.assertRaisesRegex(ValueError, 'repository'):
+            self.export('https://github.com/example/unrelated')
+        self.assertFalse((self.root/'bin/packages/happy-docker-v1/docker-pair.json').exists())
+
+    def test_first_archive_changed_during_second_export_refuses_pair(self):
+        with self.assertRaisesRegex(ValueError, 'archive changed'):
+            self.export(replace_amd64=True)
+        self.assertFalse((self.root/'bin/packages/happy-docker-v1/docker-pair.json').exists())
 
     def test_wrong_architecture_even_with_matching_digest_stops_before_build(self):
         tool = runpy.run_path(str(TOOL))
