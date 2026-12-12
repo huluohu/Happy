@@ -175,13 +175,18 @@ def apk(path, row, wanted, root):
     subprocess.run([*cmd,"--keys-dir",str(key.parent),"verify",str(path)], check=True,
                    timeout=15, capture_output=True, env=env)
     dump = subprocess.run([*cmd,"adbdump",str(path)],check=True,timeout=15,capture_output=True,env=env).stdout.decode()
-    verify_apk_dump(dump, row["architecture"], wanted)
+    return verify_apk_dump(dump, row["architecture"], wanted)
 
 
 def verify_apk_dump(dump, architecture, wanted):
     details = re.findall(r"(?m)^info:\n((?: +[^\n]*\n)+)", dump)
     need(len(details) == 1 and re.findall(r"(?m)^  name: (\S+)$", details[0]) == ["happy"],
          "OpenWrt package name differs")
+    versions = re.findall(r"(?m)^  version:([^\n]*)$", details[0])
+    # Match the signed producer's X.Y.Z-rN, including the package revision.
+    number = r"(?:0|[1-9][0-9]{0,5})"
+    need(len(versions) == 1 and re.fullmatch(rf" {number}\.{number}\.{number}-r{number}", versions[0]),
+         "invalid OpenWrt package version")
     expected_arch = {"amd64": "x86_64", "arm64": "aarch64_generic"}[architecture]
     need(re.findall(r"(?m)^  arch: (\S+)$", details[0]) == [expected_arch],
          "OpenWrt architecture differs")
@@ -192,6 +197,7 @@ def verify_apk_dump(dump, architecture, wanted):
     happy = [item for item in files if item.startswith("happy\n")]
     need(len(happy) == 1 and re.findall(r"(?m)^        hash: ([a-f0-9]{64})$", happy[0]) == [wanted],
          "OpenWrt Happy binary identity differs")
+    return versions[0].strip()
 
 
 def qdk_native(path, arch, rev, tree, wanted, *, paired=False):
@@ -395,7 +401,7 @@ def artifact(row, rev, tree, wanted, apk_root, *, docker_source=None):
     need(H.fullmatch(pinned) and path.stat().st_size <= 384 << 20 and sha(path) == pinned,
          "artifact digest or size differs")
     if platform == "openwrt":
-        apk(path, row, wanted, apk_root)
+        evidence["apkVersion"] = apk(path, row, wanted, apk_root)
     elif native_qnap:
         evidence = qdk_native(path, arch, rev, tree, wanted, paired=row["qdkFormat"]=="native-fresh-pair-v1")
     elif platform == "qnap":
@@ -515,6 +521,9 @@ def verify_candidate(c, apk_root):
     need(len(rows) == len(roles) and roles in (ROLES, ROLES | {("dsm","arm64")}),
          "incomplete, duplicate, or unsupported platform cohort")
     proof=[artifact(r,c["source"],c["tree"],c["binaries"][r["architecture"]],apk_root) for r in rows]
+    # Compare verified package metadata, never a filename or caller-supplied version.
+    versions = [item.pop("apkVersion", None) for item in proof if item["platform"] == "openwrt"]
+    need(len(versions) == 2 and all(versions) and versions[0] == versions[1], "OpenWrt package versions differ")
     qdk_pair(proof)
     need(len({"nativeInventorySHA256" in r for r in rows if r["platform"] == "linux"}) == 1,
          "incomplete Linux inventory pair")

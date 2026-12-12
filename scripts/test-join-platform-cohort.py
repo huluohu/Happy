@@ -112,6 +112,8 @@ class Join(unittest.TestCase):
                 return verify(row,*args)
             if row["platform"] == "qnap":
                 return dict(row, qpkgVersion=self.qpkg_versions[row["architecture"]])
+            if row["platform"] == "openwrt":
+                return dict(row, apkVersion="1.0.0-r1")
             return row
         override = patch.dict(self.check["verify_candidate"].__globals__,
                               artifact=read, verify_fnos_receipt=lambda c,p: self.assertEqual(

@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 TOOL = Path(__file__).with_name("verify-platform-cohort.py")
 ROLES = (("linux", "amd64"), ("linux", "arm64"), ("docker", "amd64"), ("docker", "arm64"),
@@ -33,6 +34,51 @@ class DockerfileLayout(unittest.TestCase):
         payload = "COPY --from=core /out/happy /usr/local/bin/happy"
         self.assertEqual(final_stage.count(payload), 1)
         self.assertEqual(final_stage[-1], payload)
+
+
+class OpenWrtPair(unittest.TestCase):
+    def test_pair_uses_the_versions_in_both_package_dumps(self):
+        tool = runpy.run_path(str(TOOL))
+        verify = tool["verify_candidate"]
+        fixture = Path(__file__).resolve()  # inert bytes; no package tool is run
+        binary = {"amd64": "1"*64, "arm64": "2"*64}
+        rows = [dict(platform=p, architecture=a) for p, a in ROLES]
+        for row in rows:
+            if row["platform"] == "openwrt":
+                row.update(path=str(fixture), sha256=h(fixture.read_bytes()), key="unused", key_sha256="3"*64)
+        cohort = dict(source=SOURCE, tree=TREE, binaries=binary, artifacts=rows)
+        versions = dict(amd64="1.0.0-r2", arm64="1.0.0-r2")
+
+        def package(path, row, wanted, root):
+            arch = row["architecture"]
+            abi = {"amd64": "x86_64", "arm64": "aarch64_generic"}[arch]
+            dump = (f"info:\n  name: happy\n  version: {versions[arch]}\n  arch: {abi}\npaths:\n"
+                    f"  - name: usr/sbin\n    files: # 1 items\n      - name: happy\n        hash: {wanted}\n")
+            return tool["verify_apk_dump"](dump, arch, wanted)
+
+        def read(row, *args):
+            return tool["artifact"](row, *args) if row["platform"] == "openwrt" else row
+
+        with patch.dict(verify.__globals__, apk=package, artifact=read):
+            for version in ("1.0.0-r2", "2.0.0-r3"):
+                versions.update(amd64=version, arm64=version)
+                proof = verify(cohort, None)
+                for item in proof:
+                    if item["platform"] == "openwrt":
+                        self.assertEqual(set(item), {"platform", "architecture", "artifactSHA256", "happySHA256"})
+            for other in ("2.0.0-r2", "1.0.0-r3"):
+                versions["amd64"] = other
+                with self.subTest(other=other), self.assertRaisesRegex(ValueError, "OpenWrt package versions differ"):
+                    verify(cohort, None)
+
+    def test_requires_one_canonical_package_version(self):
+        check = runpy.run_path(str(TOOL))["verify_apk_dump"]
+        for field in ("", "  version: 1.0.0-r1\n  version: 1.0.0-r1\n", "  version: 1.0.0\n",
+                      "  version: 01.0.0-r1\n", "  version: 1.0.0-r0000001\n"):
+            dump = (f"info:\n  name: happy\n{field}  arch: x86_64\npaths:\n"
+                    "  - name: usr/sbin\n    files: # 1 items\n      - name: happy\n        hash: "+"1"*64+"\n")
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "OpenWrt package version"):
+                check(dump, "amd64", "1"*64)
 
 
 class Cohort(unittest.TestCase):
