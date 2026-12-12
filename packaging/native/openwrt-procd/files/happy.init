@@ -247,8 +247,15 @@ happy_identity_transition_clear() {
 
 happy_probe() { /usr/sbin/happy "$@"; }
 
+restart() {
+	trap '' TERM
+	stop "$@" || { trap - TERM; return 1; }
+	trap - TERM
+	start "$@"
+}
+
 service_stopped() {
-	[ "$action" = stop ] || return 0
+	case "$action" in stop|restart) ;; *) return 0 ;; esac
 	local i reply
 	for i in 1 2; do
 		sleep 1 || return 1

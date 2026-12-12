@@ -126,7 +126,16 @@ shift
 class ProcdContract(unittest.TestCase):
     def test_stop_checks_procd_without_changing_boot_intent(self):
         # Both stock rc.common dispatchers call service_stopped after procd_kill.
-        shell = SCRIPT.read_text() + r"""
+        # rc.common 24.10.8 / 25.12.6 defines restart before sourcing
+        # the service, then dispatches through the procd stop hook below.
+        shell = r"""
+restart() {
+    trap '' TERM
+    stop "$@"
+    trap - TERM
+    start "$@"
+}
+""" + SCRIPT.read_text() + r"""
 initscript=/etc/init.d/happy
 action=$1
 shift
@@ -150,7 +159,12 @@ timeout() {
         *) return 99 ;;
     esac
 }
-stop
+start() { echo "start $*"; return "$START_CODE"; }
+if [ "$action" = restart ]; then
+    restart "$@"
+else
+    stop
+fi
 """
         empty = "{\n}\n"
         exiting = '{"happy":{"instances":{"instance1":{"running":false}}}}'
@@ -167,15 +181,31 @@ stop
             ("stop", "{}", 0, new, 0, 1, 2),
             ("stop", "{}", 0, "{}", 124, 1, 2),
             ("shutdown", "", 124, "", 124, 0, 0),
-            ("restart", "", 124, "", 124, 0, 0),
+            ("restart", "", 124, "", 124, 1, 1),
+            ("restart", exiting, 0, empty, 0, 1, 1),
+            ("restart", empty, 0, new, 0, 1, 2),
+            ("restart", empty, 0, "", 124, 1, 2),
+            ("restart", empty, 0, empty, 0, 0, 2),
         ):
             with self.subTest(action=action, first=first, code=code, second=second, late=late):
                 result = subprocess.run(
                     ["sh", "-c", shell, "fixture", action], text=True, capture_output=True,
                     env={"PATH": "/bin:/usr/bin", "FIRST": first, "SECOND": second,
-                         "CODE": str(code), "LATE": str(late)})
+                         "CODE": str(code), "LATE": str(late), "START_CODE": "0"})
                 self.assertEqual(result.returncode, expected, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), ["delete happy "] + ["wait 1"] * waits)
+                trace = ["delete happy "] + ["wait 1"] * waits
+                if action == "restart" and expected == 0:
+                    trace.append("start ")
+                self.assertEqual(result.stdout.splitlines(), trace)
+
+        # Preserve the request argument and surface a failed subsequent start.
+        result = subprocess.run(
+            ["sh", "-c", shell, "fixture", "restart", "instance1"], text=True, capture_output=True,
+            env={"PATH": "/bin:/usr/bin", "FIRST": empty, "SECOND": empty,
+                 "CODE": "0", "LATE": "0", "START_CODE": "9"})
+        self.assertEqual(result.returncode, 9, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "delete happy instance1", "wait 1", "wait 1", "start instance1"])
 
     def test_default_status_requires_the_named_instance(self):
         # OpenWrt v24.10.8 and v25.12.6 package/base-files/files/etc/rc.common:168-174.
