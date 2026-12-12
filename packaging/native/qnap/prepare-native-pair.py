@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare two unapproved QDK inputs. Requires Linux renameat2(RENAME_NOREPLACE).
+"""Prepare unapproved QDK inputs for both targets or one explicit --target. Requires Linux renameat2(RENAME_NOREPLACE).
 
 No qbuild, installation, secrets or actor invocation."""
 import argparse
@@ -54,6 +54,12 @@ def publish_pair(staged, output):
 
 
 def prepare(args):
+    selected = getattr(args, "target", None)
+    need(selected is None or selected in TARGETS, "unknown QDK target")
+    targets = TARGETS if selected is None else {selected: TARGETS[selected]}
+    need({key for key in TARGETS if getattr(args, key, None) is not None} == set(targets)
+         and all(qdk.match(qdk.HASH, getattr(args, key)) for key in targets),
+         "supply the exact approved ELF pins for the selected QDK targets")
     native.package_request([args.native_version])
     qdk.output_path(args.output)
     vendor = args.vendor_dir
@@ -71,7 +77,7 @@ def prepare(args):
         shared[qdk.ACTOR_HOOK] = actor
     source = native.source_identity()
     products = {}
-    for target, arch in TARGETS.items():
+    for target, arch in targets.items():
         product = native.verified_program(ROOT, args.native_version, arch, "product", source)
         need(product["sha256"] == getattr(args, target), "native product differs from approved pin")
         products[target] = Path(product["path"])
@@ -79,7 +85,7 @@ def prepare(args):
         ready = Path(tmp)/"pair"
         ready.mkdir(mode=0o700)
         proposals = {}
-        for target, arch in TARGETS.items():
+        for target, arch in targets.items():
             directory = ready/target
             stage = directory/"input"
             stage.mkdir(parents=True, mode=0o700)
@@ -106,7 +112,7 @@ def prepare(args):
             proposal = directory/"review.json"
             proposal.write_bytes(native.json_bytes(review))
             proposal.chmod(0o600)
-        # Check both complete proposals after the last write, before either
+        # Check all complete proposals after the last write, before any
         # is visible. Never merge into or replace a competing directory.
         for target, review in proposals.items():
             directory = ready/target
@@ -117,21 +123,35 @@ def prepare(args):
         publish_pair(ready, args.output)
 
 
+class Once(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(option_string + " supplied more than once")
+        setattr(namespace, self.dest, value)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("version","native-version","minimum-qts"):
         parser.add_argument("--"+name, required=True)
+    parser.add_argument("--target", choices=sorted(TARGETS), action=Once,
+                        help="stage only this selector and its --SELECTOR-sha256 under OUTPUT/SELECTOR "
+                             "for separate review and build-qpkg.py; omit to require both")
     for target in TARGETS:
-        parser.add_argument("--"+target+"-sha256", dest=target, required=True, help="approved native Happy ELF SHA-256")
+        parser.add_argument("--"+target+"-sha256", dest=target, action=Once, help="approved native Happy ELF SHA-256")
     for name in ("vendor-dir","output"):
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--with-local-actor", action="store_true", help="also build the separate local actor; not a QTS bridge")
     try:
-        prepare(parser.parse_args(argv))
+        args = parser.parse_args(argv)
+        prepare(args)
     except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
         parser.exit(1, "QDK input preparation refused: check source, tools, approved products, "
                        "vendor files and new output on Linux with renameat2(RENAME_NOREPLACE)\n")
-    print("Unapproved QDK inputs: x86_64 and arm_64. Independently review both rosters before qbuild.")
+    if args.target:
+        print(f"Unapproved QDK input: {args.target} only. Independently review {args.target}/review.json before build-qpkg.py.")
+    else:
+        print("Unapproved QDK inputs: x86_64 and arm_64. Independently review both rosters before qbuild.")
 
 
 if __name__ == "__main__":

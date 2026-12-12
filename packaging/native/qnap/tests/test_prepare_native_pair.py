@@ -333,6 +333,48 @@ class NativePair(unittest.TestCase):
                 self.assertEqual((project/target/"bin/happy-qnap-owned-start").exists(),actor)
                 self.assertEqual((project/"shared/Happy.sh").read_bytes(),self.f.service)
 
+    def test_only_selected_product_and_proposal(self):
+        for selected, other in (("x86_64", "arm_64"), ("arm_64", "x86_64")):
+            with self.subTest(selector=selected):
+                output = self.f.root/("only-" + selected)
+                argv = ["--version", self.args.version, "--native-version", self.args.native_version,
+                        "--minimum-qts", self.args.minimum_qts, "--vendor-dir", str(self.f.stage),
+                        "--output", str(output), "--target", selected,
+                        "--"+selected+"-sha256", getattr(self.args, selected)]
+                if selected == "arm_64":
+                    argv.append("--with-local-actor")
+                hidden = pair.native.record_path(self.root, "v1", pair.TARGETS[other], "product")
+                saved = hidden.rename(hidden.with_suffix(".absent"))
+                try:
+                    with patch("sys.stdout", new=io.StringIO()) as notice:
+                        pair.main(argv)
+                finally:
+                    saved.rename(hidden)
+                self.assertIn("Unapproved QDK input: "+selected+" only", notice.getvalue())
+                self.assertEqual(list(output.iterdir()), [output/selected])
+                proposed = output/selected/"review.json"
+                review = pair.qdk.review(proposed, fixture.digest(proposed.read_bytes()))
+                self.assertEqual(review["qdkArch"], selected)
+                self.assertEqual(review["files"]["happy"], getattr(self.args, selected))
+                self.assertEqual(pair.qdk.ACTOR_HELPER in review["files"], selected == "arm_64")
+                pair.qdk.approved_inputs(output/selected/"input", review)
+                self.assertEqual(self.compile.call_count, int(selected == "arm_64"))
+
+    def test_single_selection_never_guesses_or_discards_a_pin(self):
+        base = ["--version", self.args.version, "--native-version", self.args.native_version,
+                "--minimum-qts", self.args.minimum_qts, "--vendor-dir", str(self.f.stage),
+                "--output", str(self.args.output)]
+        x86 = ["--x86_64-sha256", self.args.x86_64]
+        arm = ["--arm_64-sha256", self.args.arm_64]
+        target = ["--target", "x86_64"]
+        for flags in (x86, target, target+arm, target+x86+arm, target+target+x86,
+                      target+x86+x86, target+["--x86_64-sha256", self.args.arm_64]):
+            with patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit) as refused:
+                pair.main(base+flags)
+            self.assertNotEqual(refused.exception.code, 0)
+            self.assertFalse(self.args.output.exists())
+        self.compile.assert_not_called()
+
     def test_wrong_source_profile_and_elf_are_refused(self):
         args = self.args
         args.with_local_actor = True
