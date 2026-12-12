@@ -73,11 +73,13 @@ func Diagnose(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 	if e = validateOwnedUnit(before.Unit); e != nil {
 		return out, e
 	}
-	out = outcome("diagnose", "stopped_same_release", "not_assessed")
 	out.TransactionID = a.TransactionID
 	out.BootEnabled = before.Unit.UnitFileState == "enabled"
+	// A failed management sample does not establish a stopped service.
+	// Keep the refusal until the observations agree on a positive result.
+	stopped := validateStoppedObservation(before) == nil
 	var ready ProcessTuple
-	if validateStoppedObservation(before) != nil {
+	if !stopped {
 		ready, e = observeManagementReady(ctx, h, release, owner, before.Unit)
 		if e != nil {
 			return out, e
@@ -98,7 +100,9 @@ func Diagnose(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 	if !reflect.DeepEqual(before, final) || !reflect.DeepEqual(first, after) {
 		return out, uncertainOutcome(errors.New("diagnostic_observation_changed"))
 	}
-	if ready.PID != 0 {
+	if stopped {
+		out.Status = "stopped_same_release"
+	} else {
 		confirmed, e := observeManagementReady(ctx, h, latest, owner, final.Unit)
 		if e != nil || confirmed != ready {
 			return out, uncertainOutcome(errors.New("diagnostic_management_identity_changed"))
@@ -106,5 +110,6 @@ func Diagnose(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 		out.ManagementReady = true
 		out.Status = "running_management_ready"
 	}
+	out.Code = "not_assessed"
 	return out, nil
 }

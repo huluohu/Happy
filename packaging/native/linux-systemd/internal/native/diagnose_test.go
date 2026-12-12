@@ -63,6 +63,36 @@ func TestDiagnosticsRedactsErrorsAndPreservesUnknown(t *testing.T) {
 		}
 	}
 }
+func TestDiagnosticsRunningWithFailedHealthNeverReportsStopped(t *testing.T) {
+	ctx := context.Background()
+	h, _ := retainedFixture(t)
+	if out, err := Start(ctx, h, true); err != nil || !out.ManagementReady || !out.BootEnabled {
+		t.Fatal(out, err)
+	}
+	pid := h.snap.Unit.MainPID
+	if pid == 0 || h.snap.Unit.ActiveState != "active" || h.snap.Unit.SubState != "running" {
+		t.Fatal("fixture not running")
+	}
+	h.events, h.actions, h.fs.events = nil, nil, nil
+	h.notReady = true
+	out, err := Diagnose(ctx, h)
+	if err == nil || errors.Is(err, ErrOutcomeUnknown) || out.Status != "refused" ||
+		out.Code != "manual_recovery_required" || out.ManagementReady || !out.BootEnabled ||
+		len(out.AllowedActions) != 0 {
+		t.Fatalf("failed health sample misreported: %+v %v", out, err)
+	}
+	if len(h.events) != 1 || !strings.HasPrefix(h.events[0], "health:") {
+		t.Fatalf("expected one health sample, got %v", h.events)
+	}
+	h.notReady = false
+	out, err = Diagnose(ctx, h)
+	if err != nil || out.Status != "running_management_ready" || !out.ManagementReady ||
+		!out.BootEnabled || h.snap.Unit.MainPID != pid || len(h.actions) != 0 {
+		t.Fatalf("fresh diagnostic did not confirm the original running service: %+v %v", out, err)
+	}
+	assertReadOnly(t, h)
+}
+
 func TestDiagnosticsAfterOrdinaryStopReportsStopped(t *testing.T) {
 	h, _ := retainedFixture(t)
 	if _, e := Start(context.Background(), h, true); e != nil {
