@@ -15,7 +15,8 @@ async function setup(
   values = new Map<string, string>(),
   open = true,
 ) {
-  let unreadable = false,
+  let ignore = false,
+    unreadable = false,
     writes = 0;
   const h = harness(
     async (path) => {
@@ -27,6 +28,9 @@ async function setup(
     {
       expose: [
         "prefs",
+        "authenticated",
+        "state",
+        "tab",
         "query",
         "ask",
         "assistantOpen",
@@ -42,7 +46,7 @@ async function setup(
           },
           setItem: (k: string, v: string) => {
             writes++;
-            values.set(k, v);
+            if (!ignore) values.set(k, v);
           },
         },
       },
@@ -60,6 +64,9 @@ async function setup(
     h,
     values,
     writes: () => writes,
+    ignore: (value: boolean) => {
+      ignore = value;
+    },
     unreadable: () => {
       unreadable = true;
     },
@@ -320,5 +327,114 @@ test("operator opt-out stays after App remount with same storage", async (t) => 
   } finally {
     if (previous) Object.defineProperty(globalThis, "localStorage", previous);
     else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("an ignored opt-out stays hidden, warns outside the panel, and only an explicit retry saves it", async (t) => {
+  const x = await setup(t);
+  const before = JSON.parse(x.values.get("happy.preferences")!);
+  assert.equal(x.r.authenticated.value, true);
+  x.ignore(true);
+  const label = (n: N): string =>
+    (n.text ?? "") + n.children.map(label).join("");
+  const hide = x.h
+    .nodes()
+    .find(
+      (n) => n.type === "button" && label(n).trim() === "Hide floating entry",
+    );
+  assert.ok(hide);
+  const writes = x.writes();
+  await click(hide);
+  assert.equal(x.r.assistantOpen.value, false);
+  assert.equal(x.r.prefs.orb, false);
+  assert.equal(x.writes(), writes + 1);
+  assert.deepEqual(JSON.parse(x.values.get("happy.preferences")!), before);
+  assert.equal(x.h.id("orb-save-notice").props.role, "status");
+  assert.ok(!x.h.id("assistant-panel").contains(x.h.id("orb-save-notice")));
+  x.ignore(false);
+  await click(x.h.id("orb-save-retry"));
+  assert.equal(x.writes(), writes + 2);
+  assert.deepEqual(JSON.parse(x.values.get("happy.preferences")!), {
+    ...before,
+    orb: false,
+  });
+  assert.ok(!x.h.nodes().some((n) => n.props.id === "orb-save-notice"));
+});
+test("settings opt-out closes the panel, and retry never overwrites another tab's settings", async (t) => {
+  const x = await setup(t);
+  x.r.tab.value = "settings";
+  await flush();
+  x.r.assistantOpen.value = true;
+  await flush();
+  x.ignore(true);
+  const toggle = x.h.id("orb-visibility");
+  toggle.props["onUpdate:modelValue"](false);
+  await flush();
+  assert.equal(x.r.assistantOpen.value, false);
+  const writes = x.writes();
+  x.ignore(false);
+  const other = JSON.stringify({
+    ...x.r.prefs,
+    orb: true,
+    theme: "yaolu",
+    name: "松声",
+  });
+  x.values.set("happy.preferences", other);
+  await click(x.h.id("orb-save-retry"));
+  assert.equal(x.writes(), writes);
+  assert.equal(x.values.get("happy.preferences"), other);
+  assert.ok(x.h.id("orb-save-notice"));
+  assert.ok(!x.h.nodes().some((n) => n.props.id === "orb-save-retry"));
+});
+test("a failed visibility write cannot be retried after the active identity changes", async (t) => {
+  const x = await setup(t);
+  x.ignore(true);
+  x.r.prefs.orb = false;
+  await flush();
+  const retry = x.h.id("orb-save-retry");
+  const writes = x.writes();
+  x.ignore(false);
+  x.r.state.value = {
+    ...x.r.state.value,
+    identityVersion: (x.r.state.value.identityVersion ?? 0) + 1,
+  };
+  await flush();
+  await click(retry);
+  assert.equal(x.writes(), writes);
+  assert.ok(!x.h.nodes().some((n) => n.props.id === "orb-save-retry"));
+});
+test("all six languages can recover a failed restore without reopening the panel or changing the theme", async (t) => {
+  const { locales, themes } = await import("../src/preferences.ts");
+  const { assistantOperationText } = await import(
+    "../src/assistant-operation-locales.ts"
+  );
+  const label = (n: N): string =>
+    (n.text ?? "") + n.children.map(label).join("");
+  const x = await setup(t);
+  x.r.tab.value = "settings";
+  for (const [i, locale] of locales.entries()) {
+    x.r.prefs.locale = locale;
+    x.r.prefs.theme = themes[i % themes.length];
+    x.r.prefs.orb = false;
+    await flush();
+    const before = JSON.parse(x.values.get("happy.preferences")!);
+    assert.equal(before.orb, false);
+    x.ignore(true);
+    x.h.id("orb-visibility").props["onUpdate:modelValue"](true);
+    await flush();
+    assert.equal(x.r.prefs.orb, true);
+    assert.equal(x.r.assistantOpen.value, false);
+    assert.ok(
+      label(x.h.id("orb-save-notice")).includes(
+        assistantOperationText[locale].unsaved,
+      ),
+    );
+    x.ignore(false);
+    await click(x.h.id("orb-save-retry"));
+    assert.deepEqual(JSON.parse(x.values.get("happy.preferences")!), {
+      ...before,
+      orb: true,
+    });
+    assert.ok(!x.h.nodes().some((n) => n.props.id === "orb-save-notice"));
   }
 });

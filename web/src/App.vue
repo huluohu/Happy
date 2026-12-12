@@ -467,6 +467,49 @@ onUnmounted(() => localeChoice.dispose());
 const preferenceRevision = ref(0);
 const preferencesStored = ref(true);
 let preferencePersistedRaw = saved;
+let lastOrb = prefs.orb;
+const orbStorageConflict = ref(false);
+const orbRetry = shallowRef<{
+  expected: string;
+  baseline: string | null;
+  ticket: ReturnType<typeof workspace.ticket>;
+  identity: number | undefined;
+} | null>(null);
+// Visibility must still change locally if saving fails. Do not let a stale
+// snapshot overwrite preferences saved by a different page.
+function saveOrbPreference(expected: string, baseline: string | null) {
+  const current = localStorage.getItem("happy.preferences");
+  if (current !== expected) {
+    if (current !== baseline) {
+      orbStorageConflict.value = true;
+      throw Error("preference_storage_changed");
+    }
+    localStorage.setItem("happy.preferences", expected);
+    if (localStorage.getItem("happy.preferences") !== expected)
+      throw Error("preference_readback_mismatch");
+  }
+  preferencePersistedRaw = expected;
+}
+function retryOrbSave() {
+  const pending = orbRetry.value;
+  if (
+    !pending ||
+    !authenticated.value ||
+    !workspace.accepts(pending.ticket) ||
+    pending.identity !== state.value.identityVersion ||
+    pending.expected !== JSON.stringify(prefs) ||
+    pending.baseline !== preferencePersistedRaw
+  )
+    return;
+  try {
+    saveOrbPreference(pending.expected, pending.baseline);
+    orbRetry.value = null;
+    preferencesStored.value = true;
+  } catch {
+    if (orbStorageConflict.value) orbRetry.value = null;
+  }
+}
+
 let assistantAlreadyPersistedSnapshot: string | null = null;
 let preferenceWriteGuard: { raw: string | null } | null =
   props.initialPreferences ? { raw: saved } : null;
@@ -505,6 +548,8 @@ const currentWordmark = computed(() =>
 watch(
   prefs,
   () => {
+    const verifyVisibility = lastOrb !== prefs.orb || !!orbRetry.value;
+    lastOrb = prefs.orb;
     const guard = preferenceWriteGuard;
     preferenceWriteGuard = null;
     const alreadyPersisted = assistantAlreadyPersistedSnapshot;
@@ -513,13 +558,27 @@ watch(
       if (guard && localStorage.getItem("happy.preferences") !== guard.raw)
         throw Error("preference_storage_changed");
       const serialized = JSON.stringify(prefs);
-      if (serialized !== alreadyPersisted) {
+      if (verifyVisibility && serialized !== alreadyPersisted) {
+        orbRetry.value = null;
+        orbStorageConflict.value = false;
+        saveOrbPreference(serialized, preferencePersistedRaw);
+      } else if (serialized !== alreadyPersisted) {
+        if (orbStorageConflict.value) throw Error("preference_storage_changed");
         localStorage.setItem("happy.preferences", serialized);
         preferencePersistedRaw = serialized;
       }
       preferencesStored.value = true;
+      orbRetry.value = null;
+      orbStorageConflict.value = false;
     } catch {
       preferencesStored.value = false;
+      if (verifyVisibility && authenticated.value && !orbStorageConflict.value)
+        orbRetry.value = {
+          expected: JSON.stringify(prefs),
+          baseline: preferencePersistedRaw,
+          ticket: workspace.ticket(),
+          identity: state.value.identityVersion,
+        };
     }
     preferenceRevision.value++;
     document.documentElement.lang =
@@ -1858,6 +1917,8 @@ function clearAuditArtifact() {
   auditDownload.clear();
 }
 function resetSessionViews(context: ReceiptContext) {
+  orbRetry.value = null;
+  orbStorageConflict.value = false;
   oidcIntentEpoch.value++;
   oidcAccounts.value = null;
   sessionState.invalidate();
@@ -7213,9 +7274,22 @@ async function ask() {
   const question = query.value;
   await localAIConversation.value?.prepare(question);
 }
+watch(
+  () => state.value.identityVersion,
+  () => {
+    orbRetry.value = null;
+  },
+  { flush: "sync" },
+);
+watch(
+  () => prefs.orb,
+  (visible) => {
+    if (!visible) assistantOpen.value = false;
+  },
+  { flush: "sync" },
+);
 function hideOrb() {
   prefs.orb = false;
-  assistantOpen.value = false;
   nextTick(() => {
     if (!prefs.orb)
       (orbPreferenceToggle.value ?? consoleHeading.value)?.focus();
@@ -7458,6 +7532,28 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="console-content">
+        <div
+          v-if="authenticated && (orbRetry || orbStorageConflict)"
+          class="actions"
+        >
+          <p id="orb-save-notice" role="status">
+            {{ t("orb") }} ·
+            {{
+              orbStorageConflict
+                ? operationText.storageCurrentUnverified
+                : operationText.unsaved
+            }}
+          </p>
+          <button
+            v-if="orbRetry && !orbStorageConflict"
+            id="orb-save-retry"
+            type="button"
+            aria-describedby="orb-save-notice"
+            @click="retryOrbSave"
+          >
+            {{ operationText.confirm }}
+          </button>
+        </div>
         <p v-if="localeLoading" id="language-load-status" role="status">
           {{ t("language") }}: {{ t("pending") }}
         </p>
@@ -10299,6 +10395,7 @@ onUnmounted(() => {
             </div>
             <label class="check"
               ><input
+                id="orb-visibility"
                 ref="orbPreferenceToggle"
                 v-model="prefs.orb"
                 type="checkbox"
