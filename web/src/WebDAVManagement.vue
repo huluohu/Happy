@@ -207,9 +207,15 @@ function writeCurrent(c: WebDAVContext) {
     !props.state.writeBlocked
   );
 }
-// Once an initialization review has been shown, leaving its authorized
-// context retires it. A later healthy read must not revive an old click
-// that is still waiting for the authentication lock.
+function isStop(a: Approval) {
+  return (
+    a.kind === "configuration" &&
+    a.plan.before?.enabled === true &&
+    !a.plan.after.enabled
+  );
+}
+// A later healthy read must not revive an initialization or a stop
+// confirmation still waiting for the authentication lock.
 watch(
   [
     () => writeCurrent(context()),
@@ -220,7 +226,8 @@ watch(
   ],
   () => {
     const a = approval.value;
-    if (a?.kind !== "initialization" || dispatching.value) return;
+    if (!a || dispatching.value) return;
+    if (a.kind !== "initialization" && !(busy.value && isStop(a))) return;
     if (
       writeCurrent(a.context) &&
       !staleReview.value &&
@@ -517,6 +524,11 @@ async function execute() {
           )
         : await authenticationTransaction(
             () => {
+              if (isStop(a) && Date.parse(a.plan.expires) <= Date.now()) {
+                approval.value = null;
+                key = "";
+                throw Error("webdav_review_interrupted");
+              }
               dispatch();
               return api<unknown>("execute", {
                 planId: a.plan.id,
@@ -543,6 +555,8 @@ async function execute() {
       }
     } else jobTerminal(e, [v]);
   } catch (err) {
+    // A locally retired stop is neither an API failure nor a logout.
+    if (!dispatched && isStop(a) && approval.value !== a) return;
     if (seq === generation && (dispatched || writeCurrent(c))) report(err, c);
   } finally {
     if (seq === generation) {

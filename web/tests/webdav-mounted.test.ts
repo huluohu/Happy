@@ -886,3 +886,105 @@ test("WebDAV retires a displayed initialization before confirmation on a brief h
   await click(confirmation(host));
   assert.equal(calls.filter((c) => c.path.endsWith("/execute")).length, 1);
 });
+
+for (const change of [
+  "expiry",
+  "owner",
+  "write hold",
+  "inactive",
+  "blocked",
+  "stale",
+] as const) {
+  test(
+    "WebDAV cannot dispatch an interrupted reviewed stop: " + change,
+    async (t) => {
+      const x = await setup();
+      t.after(() => x.view.app.unmount());
+      const active = {
+        kind: "webdav",
+        name: resource.service,
+        enabled: true,
+        listen: "127.0.0.1:23001",
+        httpHost: "dav.test:23001",
+        frontendProtocol: "https",
+        httpPathPrefix: "/dav",
+        target: "",
+        httpAuth: { mode: "basic", version: "rebuild-v1" },
+        webdav: {
+          resourceID: resource.resourceID,
+          version: "private-dav-v1",
+          maxRequestBytes: 67108864,
+          requestTimeoutSeconds: 120,
+        },
+      };
+      let expires = Date.now() + 60000;
+      let plan = "8".repeat(48);
+      let unauthorized = 0;
+      x.view.props.onUnauthorized = () => unauthorized++;
+      x.respond(async (path, body) => {
+        if (path === "webdav/resources") return [resource];
+        if (path === "preview")
+          return {
+            id: plan,
+            actor: "9".repeat(64),
+            digest: "a".repeat(64),
+            version: 1,
+            identityVersion: 4,
+            before: active,
+            after: body,
+            expires: new Date(expires).toISOString(),
+            cancelled: false,
+          };
+        throw Error(path);
+      });
+      const live = { ...state, version: 1, services: [active] };
+      x.view.props.state = live;
+      await flush();
+      const review = async () => {
+        await click(x.host.id("webdav-select-" + resource.resourceID));
+        await set(x.host.id("webdav-enabled"), false);
+        await submit(x.host, "webdav-config-preview");
+      };
+      await review();
+      const gate = Promise.withResolvers<void>();
+      x.queueNext(gate.promise);
+      const pending = click(confirmation(x.host));
+      await flush();
+      if (change === "expiry") t.mock.method(Date, "now", () => expires);
+      else
+        for (const held of [true, false]) {
+          if (change === "write hold")
+            x.view.props.state = { ...live, writeBlocked: held };
+          if (change === "owner")
+            x.view.props.state = { ...live, canManageAccounts: !held };
+          if (change === "inactive") x.view.props.active = !held;
+          if (change === "blocked") x.view.props.blocked = held;
+          if (change === "stale")
+            x.view.props.readStatus = held ? "stale" : "current";
+          await flush();
+        }
+      gate.resolve();
+      await pending;
+      await flush();
+      assert.equal(x.calls.filter((call) => call.path === "execute").length, 0);
+      assert.equal(x.recoveries.flat().length, 0);
+      assert.ok(!x.host.nodes().some((n) => n.props.id === "webdav-review"));
+      assert.equal(unauthorized, 0);
+      t.mock.restoreAll();
+      plan = "7".repeat(48);
+      expires = Date.now() + 60000;
+      await review();
+      await click(confirmation(x.host));
+      await flush();
+      assert.equal(x.calls.filter((call) => call.path === "execute").length, 1);
+      assert.ok(x.host.id("webdav-check-" + plan));
+      x.view.props.blocked = true;
+      await flush();
+      x.view.props.blocked = false;
+      await flush();
+      await click(x.host.id("webdav-check-" + plan));
+      assert.ok(x.host.id("webdav-check-" + plan));
+      assert.equal(x.calls.filter((call) => call.path === "execute").length, 1);
+    },
+  );
+}
