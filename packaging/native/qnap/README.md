@@ -182,3 +182,41 @@ workaround. A later start rechecks the current approved owner state.
 This entry has only a local ordinary Linux child-protocol witness. It is not
 a QTS or QuTS install, lifecycle, boot, actor-switching, or vendor-compatibility
 acceptance result.
+
+### Local actor launcher and opt-in QDK project members
+
+This is an optional foreground entry, not a stock App Center callback.
+From an existing, authorized non-root package user with the exact approved
+actor and owner reviews, run the package's fixed helper:
+
+```sh
+"$PACKAGE_ROOT/bin/happy-qnap-owned-start" --qdk-launch-local-as \
+  "$ACTOR_FILE" "$APPROVED_ACTOR_SHA256" \
+  "$OWNER_REVIEW_FILE" "$APPROVED_OWNER_REVIEW_SHA256"
+```
+
+The approved package root comes from the owner review, not a launcher option.
+Wait for `ready`, then send one complete command line and read its receipt
+before sending another. Use `start`, `status`, `stop`, `status`, then
+`quit` for a complete clean session. The launcher controls the worker slot
+and provides a private descriptor 3 to each serial invocation of its fixed
+`Happy-local-actor.sh`; no peer can discover the socket by name. Running
+status is 0, confirmed stopped is 3, and refusal/unknown is 1. EOF, a broken
+receipt pipe or a refused callback is not a clean quit: the launcher attempts
+bounded stop of only its retained child and keeps the slot for review.
+Uncatchable process termination is not guaranteed to stop the child.
+These receipts do not prove application HTTPS readiness.
+
+For optional QDK source staging, use review format
+`happy-qdk-project-local-actor-input-v1`. In addition to all inputs for the
+ordinary profile, add the architecture-matched static
+`happy-qnap-owned-start` built from this source and a byte-exact copy of this
+directory's `Happy.sh` named `Happy-local-actor.sh`. Include both in the
+independently approved files digest roster. The generator stages them at
+`ARCH/bin/happy-qnap-owned-start` and `shared/Happy-local-actor.sh`, with
+readback for both. Do not include actor or owner review records in the
+package. The separately reviewed vendor `shared/Happy.sh` and registration
+remain unchanged. Stock QDK 2.5.4 is not known to supply the required actor
+or inherited descriptor to its independent callbacks; do not replace the
+vendor hook with the local actor script. No QPKG installation, QTS/QuTS
+lifecycle, or App Center compatibility is asserted by this profile.

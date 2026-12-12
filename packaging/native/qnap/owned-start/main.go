@@ -512,6 +512,14 @@ func runWithReview(args []string, stdout io.Writer, inspect func(plan) error) er
 	}
 }
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--qdk-launch-local-as" {
+		runQDKActorMain(os.Args[2:])
+		return
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == "--qdk-action-as" {
+		os.Exit(qdkClient(os.Args[2:]))
+	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(3)

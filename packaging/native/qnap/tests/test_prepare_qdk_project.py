@@ -149,3 +149,31 @@ class ProjectFixture(unittest.TestCase):
         sentinel.write_bytes(b"keep")
         self.assertNotEqual(self.call(self.pin()).returncode,0)
         self.assertEqual({p.name for p in self.project.iterdir()},{"keep"})
+
+    def test_explicit_local_actor_profile_stages_helper_without_replacing_vendor_hook(self):
+        helper = "happy-qnap-owned-start"
+        self.put(helper, (self.stage/"happy").read_bytes())
+        self.put("Happy-local-actor.sh",(TOOL.parent/"Happy.sh").read_bytes())
+        names = REQUIRED | {helper,"Happy-local-actor.sh"}
+        pins = {key:digest((self.stage/key).read_bytes()) for key in names}
+        r = self.call(self.pin(format="happy-qdk-project-local-actor-input-v1", files=pins))
+        self.assertEqual(r.returncode,0,r.stderr)
+        proof=json.loads(r.stdout)
+        self.assertIs(proof["localActorLauncherStaged"],True)
+        self.assertIs(proof["appCenterVerified"],False)
+        self.assertEqual((self.project/"shared/Happy.sh").read_bytes(),self.service)
+        self.assertEqual((self.project/"shared/Happy-local-actor.sh").read_bytes(),(TOOL.parent/"Happy.sh").read_bytes())
+        self.assertEqual((self.project/"x86_64/bin"/helper).read_bytes(),(self.stage/helper).read_bytes())
+        self.assertEqual(proof["files"]["x86_64/bin/"+helper],pins[helper])
+        self.assertFalse((self.project/"shared/actor.json").exists())
+
+    def test_local_actor_profile_rejects_unapproved_or_cross_arch_helper(self):
+        helper = "happy-qnap-owned-start"
+        self.elf(183)
+        self.put(helper,(self.stage/"happy").read_bytes())
+        self.elf(62)
+        self.put("Happy-local-actor.sh",(TOOL.parent/"Happy.sh").read_bytes())
+        pins={key:digest((self.stage/key).read_bytes()) for key in REQUIRED|{helper,"Happy-local-actor.sh"}}
+        self.refusal(self.pin(format="happy-qdk-project-local-actor-input-v1",files=pins),"ELF")
+        self.put(helper,b"replacement")
+        self.refusal(self.pin(format="happy-qdk-project-local-actor-input-v1",files=pins),"approved bytes")

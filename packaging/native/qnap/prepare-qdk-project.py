@@ -12,6 +12,9 @@ import struct
 import subprocess
 
 FORMAT = "happy-qdk-project-input-v1"
+ACTOR_FORMAT = "happy-qdk-project-local-actor-input-v1"
+ACTOR_HOOK = "Happy-local-actor.sh"
+ACTOR_HELPER = "happy-qnap-owned-start"
 STORAGE = "application-state-and-user-files-outside-package-root"
 LIMITS = {"happy": 64 << 20, "Happy.sh": 65536, "package_routines": 65536, "THIRD_PARTY_NOTICES.md": 1 << 20}
 MACHINES = {"x86_64": 62, "arm_64": 183}
@@ -63,6 +66,10 @@ def read_regular(name, directory, limit):
         os.close(handle)
 
 
+def member_limits(profile):
+    return LIMITS | {ACTOR_HELPER: 64 << 20, ACTOR_HOOK: LIMITS["Happy.sh"]} if profile == ACTOR_FORMAT else LIMITS
+
+
 def review(path, pin):
     need(match(HASH, pin), "invalid independent review digest")
     raw = read_regular(path, None, 65536)
@@ -70,12 +77,12 @@ def review(path, pin):
     r = json.loads(raw, object_pairs_hook=unique)
     need(type(r) is dict and set(r) == {
         "format", "revision", "tree", "qdkArch", "version", "minimumQTS", "storage", "files"
-    } and r["format"] == FORMAT and match(GIT, r["revision"]) and match(GIT, r["tree"]), "invalid review profile")
+    } and r["format"] in (FORMAT, ACTOR_FORMAT) and match(GIT, r["revision"]) and match(GIT, r["tree"]), "invalid review profile")
     need(type(r["qdkArch"]) is str and r["qdkArch"] in MACHINES, "invalid QDK architecture")
     need(match(VERSION, r["version"]) and len(r["version"]) <= 10, "invalid QDK version")
     need(match(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", r["minimumQTS"]), "invalid minimum QTS version")
     need(r["storage"] == STORAGE, "invalid reviewed storage separation")
-    need(type(r["files"]) is dict and set(r["files"]) == LIMITS.keys()
+    need(type(r["files"]) is dict and set(r["files"]) == member_limits(r["format"]).keys()
          and all(match(HASH, value) for value in r["files"].values()), "invalid reviewed input roster")
     return r
 
@@ -85,8 +92,9 @@ def inputs(path, r):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         before = os.fstat(fd)
-        need(not before.st_mode & 0o022 and set(os.listdir(fd)) == LIMITS.keys(), "wrong input directory or roster")
-        files = {key:read_regular(key,fd,limit) for key,limit in LIMITS.items()}
+        limits = member_limits(r["format"])
+        need(not before.st_mode & 0o022 and set(os.listdir(fd)) == limits.keys(), "wrong input directory or roster")
+        files = {key:read_regular(key,fd,limit) for key,limit in limits.items()}
         need(stamp(before) == stamp(os.fstat(fd)) == stamp(path.lstat()), "input directory changed")
         need(all(digest(raw) == r["files"][key] for key,raw in files.items()), "input differs from approved bytes")
         return files
@@ -152,6 +160,9 @@ def write_project(project, qbuild_output, stage, files, r):
               "shared/Happy.sh":(0o755,files["Happy.sh"]),
               "shared/share/happy/THIRD_PARTY_NOTICES.md":(0o644,files["THIRD_PARTY_NOTICES.md"]),
               f"{selector}/bin/happy":(0o755,files["happy"]),f"{selector}/share/source.json":(0o644,marker)}
+    if r["format"] == ACTOR_FORMAT:
+        roster.update({f"shared/{ACTOR_HOOK}": (0o755, files[ACTOR_HOOK]),
+                       f"{selector}/bin/{ACTOR_HELPER}": (0o755, files[ACTOR_HELPER])})
     project.mkdir(mode=0o700)  # Exclusive: failure never removes an existing tree.
     try:
         for name,(mode,raw) in sorted(roster.items()):
@@ -186,6 +197,12 @@ def main():
         files = inputs(args.input,r)
         validate_elf(files["happy"],r["qdkArch"])
         validate_hooks(files["Happy.sh"],files["package_routines"])
+        if r["format"] == ACTOR_FORMAT:
+            validate_elf(files[ACTOR_HELPER],r["qdkArch"])
+            validate_hooks(files[ACTOR_HOOK],files["package_routines"])
+            expected = read_regular(Path(__file__).parent/"Happy.sh",None,LIMITS["Happy.sh"])
+            need(files[ACTOR_HOOK] == expected, "local actor hook differs from source")
+            need(files["Happy.sh"] != expected, "local actor hook is not a vendor lifecycle hook")
         output = write_project(args.output,args.qbuild_output,args.input,files,r)
     except (OSError,ValueError,RecursionError,subprocess.SubprocessError) as e:
         p.exit(1,f"QDK project refused: {e}\n")
@@ -195,6 +212,8 @@ def main():
                                     "--build-dir",str(args.qbuild_output)],
                       "files":output,"freshGuardRequired":True,"qbuildExecuted":False,"packageBuilt":False,
                       "signed":False,"installationVerified":False,"runtimeVerified":False,
+                      **({"localActorLauncherStaged":True,"appCenterVerified":False}
+                         if r["format"] == ACTOR_FORMAT else {}),
                       "storage":r["storage"]},sort_keys=True))
 
 

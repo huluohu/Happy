@@ -1,0 +1,205 @@
+//go:build linux
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const qdkLocalHook = "Happy-local-actor.sh"
+
+func runQDKActorMain(args []string) {
+	// A closed receipt pipe must surface as a write error, allowing the
+	// session to settle its exact child instead of dying on SIGPIPE.
+	signal.Ignore(syscall.SIGPIPE)
+	if err := runQDKActorLauncher(args, os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func runQDKActorLauncher(args []string, input io.Reader, output io.Writer) error {
+	// The existing supervisor verifies the actor, the owner plan and live dual
+	// storage custody before acquiring the private worker slot.
+	return withQNAPLocalSupervisor(args, func(w *retainedQNAPWorker, prepare qnapPrepareCommand) error {
+		p, err := selectSupervisorPlan(args, checkStart)
+		if err != nil {
+			return err
+		}
+		pkg := p.Identity.Roots[0]
+		dir, err := openDir(pkg.Path)
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		s, err := rootOwner(dir)
+		m, me := mntFD(dir)
+		if err != nil || me != nil || m != pkg.ID || s.mode&0022 != 0 ||
+			(s.uid != 0 && int(s.uid) != p.Identity.UID) {
+			return errors.New("QDK launcher package custody differs")
+		}
+		return launchQDKActorSession(args, pkg.Path, input, output, w, prepare)
+	})
+}
+
+// The package files are trusted install inputs, never caller-selected scripts.
+func checkQDKLocalEntrypoints(pkg string) error {
+	dir, err := openDir(pkg)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	bin, err := openDir(filepath.Join(pkg, "bin"))
+	if err != nil {
+		return err
+	}
+	defer bin.Close()
+	mount, err := mntFD(dir)
+	if err != nil {
+		return err
+	}
+	for _, folder := range []*os.File{dir, bin} {
+		s, err := rootOwner(folder)
+		m, me := mntFD(folder)
+		if err != nil || me != nil || m != mount || s.mode&0022 != 0 ||
+			(s.uid != 0 && int(s.uid) != os.Geteuid()) {
+			return errors.New("unsafe QDK local actor package directory")
+		}
+	}
+	hook, err := openChild(dir, qdkLocalHook, 0755, -1)
+	if err != nil {
+		return err
+	}
+	defer hook.Close()
+	helper, err := openChild(bin, "happy-qnap-owned-start", 0755, -1)
+	if err != nil {
+		return err
+	}
+	return helper.Close()
+}
+
+func launchQDKActorSession(args []string, pkg string, input io.Reader, output io.Writer,
+	worker *retainedQNAPWorker, prepare qnapPrepareCommand) error {
+	if len(args) != 4 || !canonical(pkg) || !shaRE.MatchString(args[1]) || !shaRE.MatchString(args[3]) ||
+		liveCustody(os.Geteuid(), os.Getegid()) != nil {
+		return errors.New("explicit nonroot QDK actor launcher custody required")
+	}
+	if err := checkQDKLocalEntrypoints(pkg); err != nil {
+		return err
+	}
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	serverFile := os.NewFile(uintptr(pair[0]), "qdk-actor-supervisor")
+	defer serverFile.Close()
+	clientFile := os.NewFile(uintptr(pair[1]), "qdk-actor-callback")
+	defer clientFile.Close()
+	server, err := openQDKChannel(pair[0], os.Geteuid(), os.Getegid())
+	if err != nil {
+		return err
+	}
+	client, err := openQDKChannel(pair[1], os.Geteuid(), os.Getegid())
+	if err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		// Closing the peer promptly also wakes a callback when the server rejects
+		// an invalid message instead of making it wait for its full timeout.
+		defer serverFile.Close()
+		for {
+			if err := server.serveOne(worker, args[1], args[3], prepare); err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	finish := func() error { clientFile.Close(); return <-done }
+	clean := false
+	defer func() {
+		if !clean {
+			_ = finish()
+			_ = worker.stop(context.Background())
+		}
+	}()
+	emit := func(s string) error {
+		if n, err := io.WriteString(output, s); err != nil {
+			return err
+		} else if n != len(s) {
+			return io.ErrShortWrite
+		}
+		return nil
+	}
+	if err := emit("ready\n"); err != nil {
+		return err
+	}
+	sc := bufio.NewScanner(input)
+	sc.Buffer(make([]byte, 32), 32)
+	sc.Split(func(b []byte, eof bool) (int, []byte, error) {
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			return i + 1, b[:i], nil
+		}
+		if eof && len(b) != 0 {
+			return 0, nil, errors.New("incomplete QDK launcher action")
+		}
+		return 0, nil, nil
+	})
+	for sc.Scan() {
+		action := sc.Text()
+		if action == "quit" {
+			if client.call("quit", args[1], args[3]) != 0 {
+				return errors.New("explicit confirmed stop required before QDK launcher quit")
+			}
+			result := finish()
+			clean = true
+			if result != errQDKBridgeQuit {
+				return errors.New("QDK launcher quit not confirmed")
+			}
+			return nil
+		}
+		if !qdkAction(action) {
+			return errors.New("unknown QDK launcher action")
+		}
+		if err := checkQDKLocalEntrypoints(pkg); err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 23*time.Second)
+		cmd := exec.CommandContext(ctx, filepath.Join(pkg, qdkLocalHook), action)
+		cmd.Dir = "/"
+		cmd.Env = []string{"PATH=/bin:/usr/bin", "LANG=C", "HOME=/nonexistent", "HAPPY_QDK_ACTOR_FILE=" + args[0],
+			"HAPPY_QDK_ACTOR_SHA256=" + args[1], "HAPPY_QDK_OWNER_REVIEW=" + args[2], "HAPPY_QDK_OWNER_REVIEW_SHA256=" + args[3]}
+		cmd.ExtraFiles = []*os.File{clientFile}
+		err := cmd.Run()
+		cancel()
+		code := 0
+		if err != nil {
+			var exited *exec.ExitError
+			if action != "status" || !errors.As(err, &exited) || exited.ExitCode() != 3 {
+				_ = emit("1\n")
+				return errors.New("QDK actor callback not confirmed")
+			}
+			code = 3
+		}
+		if err := emit(fmt.Sprintf("%d\n", code)); err != nil {
+			return err
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	return errors.New("QDK actor launcher disconnected without confirmed quit")
+}

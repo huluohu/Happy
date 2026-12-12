@@ -169,6 +169,14 @@ func prepareQNAPLocalWorker(p plan) (*exec.Cmd, func(), error) {
 }
 
 func runQNAPLocalSupervisor(args []string, input io.Reader, output io.Writer) error {
+	return withQNAPLocalSupervisor(args, func(c *retainedQNAPWorker, prepare qnapPrepareCommand) error {
+		return supervisorProtocol(input, output, c, prepare)
+	})
+}
+
+type qnapPrepareCommand func() (*exec.Cmd, func(), error)
+
+func withQNAPLocalSupervisor(args []string, session func(*retainedQNAPWorker, qnapPrepareCommand) error) error {
 	p, err := selectSupervisorPlan(args, checkStart)
 	if err != nil {
 		return err
@@ -208,7 +216,7 @@ func runQNAPLocalSupervisor(args []string, input io.Reader, output io.Writer) er
 	}
 	defer slot.Close()
 	c := retainedQNAPWorker{knownStopped: true, authorize: authorize}
-	err = supervisorProtocol(input, output, &c, func() (*exec.Cmd, func(), error) {
+	err = session(&c, func() (*exec.Cmd, func(), error) {
 		return prepareQNAPLocalWorker(p)
 	})
 	if err != nil {
