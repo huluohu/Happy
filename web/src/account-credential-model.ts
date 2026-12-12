@@ -185,13 +185,17 @@ export function parseCredentialPlan(
   };
 }
 
-// An account-creation receipt must describe the reviewed creation, not a
+// A credential receipt must describe the reviewed change, not a
 // same-ID status from another credential operation or an ambiguous projection.
-export function credentialCreationOutcome(
+export function credentialOutcome(
   plan: CredentialPlan,
   jobs: unknown[],
 ): "succeeded" | "failed" | "unknown" {
-  if (plan.operation !== "identity.create") return "unknown";
+  if (
+    plan.operation !== "identity.create" &&
+    plan.operation !== "identity.password"
+  )
+    return "unknown";
   const matching = jobs.filter(
     (row) =>
       !!row &&

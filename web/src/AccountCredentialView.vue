@@ -1,14 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { api, APIError, type State } from "./api";
-import {
-  ProfileGate,
-  profileOutcome,
-  type ProfileAccount,
-} from "./profile-model";
+import { ProfileGate, type ProfileAccount } from "./profile-model";
 import {
   credentialPayload,
-  credentialCreationOutcome,
+  credentialOutcome,
   parseCredentialPlan,
   type CredentialDraft,
   type CredentialPlan,
@@ -17,7 +13,6 @@ import type { AccountsState } from "./account-access-model";
 import ApprovalReview from "./ApprovalReview.vue";
 import { messages, type MessageKey } from "./locales";
 import type { Locale } from "./preferences";
-import { resolveOutcome } from "./outcome";
 const props = defineProps<{
   locale: Locale;
   state: State;
@@ -51,7 +46,7 @@ const username = ref(""),
   error = ref(""),
   notice = ref("");
 const gate = new ProfileGate();
-let creating: CredentialPlan | null = null;
+let submitted: CredentialPlan | null = null;
 let alive = true,
   key = "",
   clearing = false,
@@ -105,7 +100,7 @@ function clearSecrets() {
 }
 function invalidate() {
   gate.invalidate();
-  if (!uncertain.value && !creating) plan.value = null;
+  if (!uncertain.value && !submitted) plan.value = null;
 }
 function report(e: unknown) {
   error.value =
@@ -221,8 +216,9 @@ function resetCreationDraft() {
   clearSecrets();
 }
 function settle(result: "succeeded" | "failed", endsCurrent: boolean) {
-  const completedCreation = creating !== null && result === "succeeded";
-  creating = null;
+  const completedCreation =
+    submitted?.operation === "identity.create" && result === "succeeded";
+  submitted = null;
   uncertain.value = "";
   uncertainEndsCurrent = false;
   plan.value = null;
@@ -237,9 +233,9 @@ function settle(result: "succeeded" | "failed", endsCurrent: boolean) {
 }
 function recordUncertain(id: string, endsCurrent: boolean, code: string) {
   // A refresh can receive the exact original job while execute is pending.
-  const observed = creating
-    ? credentialCreationOutcome(creating, props.state.jobs)
-    : resolveOutcome(id, props.state.jobs);
+  const observed = submitted
+    ? credentialOutcome(submitted, props.state.jobs)
+    : "unknown";
   if (observed !== "unknown") return settle(observed, endsCurrent);
   uncertainEndsCurrent = endsCurrent;
   uncertain.value = id;
@@ -254,7 +250,7 @@ async function execute() {
       approval.operation === "identity.password" &&
       approval.after.id === approval.actor;
   let completed = false;
-  if (approval.operation === "identity.create") creating = approval;
+  submitted = approval;
   busy.value = true;
   error.value = "";
   emit("receipt", approval.id);
@@ -265,10 +261,7 @@ async function execute() {
       confirm: true,
     });
     if (!alive) return;
-    const result =
-      approval.operation === "identity.create"
-        ? credentialCreationOutcome(approval, [job])
-        : profileOutcome(approval.id, job);
+    const result = credentialOutcome(approval, [job]);
     if (result === "unknown") {
       if (recordUncertain(approval.id, endsCurrent, "outcome_unknown")) return;
     } else {
@@ -285,7 +278,7 @@ async function execute() {
     ) {
       if (recordUncertain(approval.id, endsCurrent, error.value)) return;
     } else {
-      creating = null;
+      submitted = null;
       plan.value = null;
       emit("receipt", "");
     }
@@ -374,10 +367,8 @@ watch(
 watch(
   () => props.state.jobs,
   () => {
-    if (!uncertain.value) return;
-    const result = creating
-      ? credentialCreationOutcome(creating, props.state.jobs)
-      : resolveOutcome(uncertain.value, props.state.jobs);
+    if (!uncertain.value || !submitted) return;
+    const result = credentialOutcome(submitted, props.state.jobs);
     if (result !== "unknown" && !settle(result, uncertainEndsCurrent))
       emit("refresh");
   },

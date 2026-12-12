@@ -25,7 +25,20 @@ const other = {
 const receiptID = "1".repeat(48);
 const fingerprint = "d".repeat(64);
 
-async function setup(t: test.TestContext, target: typeof owner) {
+const receipt = {
+  id: "3".repeat(48),
+  planId: receiptID,
+  operation: "identity.password",
+  digest: "e".repeat(64),
+  version: 2,
+  status: "succeeded",
+};
+
+async function setup(
+  t: test.TestContext,
+  target: typeof owner,
+  reply?: unknown,
+) {
   let drop!: () => void;
   const calls: string[] = [];
   const events: string[] = [];
@@ -57,6 +70,7 @@ async function setup(t: test.TestContext, target: typeof owner) {
           expires: new Date(Date.now() + 120000).toISOString(),
         };
       assert.equal(path, "account/credential-execute");
+      if (reply) return reply;
       return new Promise((_resolve, reject) => {
         drop = () => reject(new FixtureAPIError("connection_unknown"));
       });
@@ -113,13 +127,20 @@ async function setup(t: test.TestContext, target: typeof owner) {
         .nodes()
         .find((n) => n.type === "button" && n.text === messages.en.execute)!,
     );
-  const publishReceipt = (planId: string, status: string) => {
-    view.props.state = {
-      ...view.props.state,
-      jobs: [{ planId, status }],
-    };
+  const publishJobs = (jobs: unknown[]) => {
+    view.props.state = { ...view.props.state, jobs };
   };
-  return { host, calls, events, launch, publishReceipt, drop: () => drop() };
+  const publishReceipt = (planId: string, status: string) =>
+    publishJobs([{ ...receipt, planId, status }]);
+  return {
+    host,
+    calls,
+    events,
+    launch,
+    publishJobs,
+    publishReceipt,
+    drop: () => drop(),
+  };
 }
 
 for (const { early, target, status, relogin } of [
@@ -167,3 +188,30 @@ for (const { early, target, status, relogin } of [
     }
   });
 }
+
+test("password changes require one matching reviewed job before retiring the session", async (t) => {
+  const x = await setup(t, owner, { ...receipt, operation: "identity.create" });
+  await x.launch();
+  await flush();
+  const pending = ["receipt:" + receiptID, "refresh"];
+  assert.deepEqual(x.events, pending);
+  for (const jobs of [
+    [{ ...receipt, version: 3 }],
+    [{ ...receipt, digest: "a".repeat(64) }],
+    [{ ...receipt, operation: "identity.create" }],
+    [{ ...receipt, id: "" }],
+    [{ planId: receiptID, status: "succeeded" }],
+    [receipt, { ...receipt, status: "failed" }],
+  ]) {
+    x.publishJobs(jobs);
+    await flush();
+    assert.deepEqual(x.events, pending);
+  }
+  x.publishJobs([receipt]);
+  await flush();
+  assert.deepEqual(x.events, [...pending, "receipt:", "reauthenticate"]);
+  assert.deepEqual(x.calls, [
+    "account/credential-preview",
+    "account/credential-execute",
+  ]);
+});
