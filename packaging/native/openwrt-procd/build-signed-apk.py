@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build and verify one offline Happy APK for OpenWrt 25.12 x86-64 or ARM64 generic."""
 import argparse
+import base64
+import sys
 import hashlib
 import json
 import importlib.util
@@ -245,6 +247,7 @@ def verify_current_metadata(raw, version, target, expected_members, staged_sizes
         if not file or (file["acl"], file["size"], file["hash"]) != (
                 {"user": "root", "group": "root", "mode": mode}, size, digest):
             raise ValueError("stock APK required current-profile member mismatch")
+    return info["hashes"]
 
 
 def inode_pin(info):
@@ -295,6 +298,41 @@ def current_profile(root, approved):
     return profile
 
 
+def verify_signed_fd(package, signed, apk, tool_pin, keys, env, version, target,
+                     expected_members, staged_sizes, *, approved_digest):
+    fd = package.fileno()
+    size = os.fstat(fd)
+    if (not stat.S_ISREG(size.st_mode) or size.st_uid != os.geteuid()
+            or size.st_nlink != 1 or not 0 < size.st_size < MAX_APK):
+        raise ValueError("unexpected signed APK shape")
+    if approved_digest is None:  # Builder-owned scratch file, never the retained input.
+        os.fchmod(fd, 0o600)
+    started = os.fstat(fd)
+    if started.st_size != size.st_size:
+        raise ValueError("signed APK size changed before verification")
+    pin = inode_pin(started)
+    digest = bounded_fd_sha256(package, size.st_size)
+    if approved_digest is not None and digest != approved_digest:
+        raise ValueError("retained APK digest mismatch")
+    if inode_pin(os.fstat(fd)) != pin:
+        raise ValueError("signed APK changed before verification")
+    on_fd = f"/proc/self/fd/{fd}"
+    apk_offline = [str(apk), "--no-network", "--no-cache", "--no-logfile",
+                   "--repositories-file", "/dev/null", "--keys-dir", str(keys)]
+    subprocess.run([*apk_offline, "verify", on_fd], env=env, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+                   timeout=60, pass_fds=(fd,))
+    if inode_pin(os.fstat(fd)) != pin or inode_pin(apk.lstat()) != tool_pin:
+        raise ValueError("signed APK or verified APK tool changed during verification")
+    metadata = bounded_adbdump([*apk_offline, "adbdump", "--format", "json", on_fd], env, fd)
+    hashes = verify_current_metadata(metadata, version, target, expected_members, staged_sizes)
+    if (bounded_fd_sha256(package, size.st_size) != digest
+            or inode_pin(os.fstat(fd)) != pin or inode_pin(signed.lstat()) != pin
+            or inode_pin(apk.lstat()) != tool_pin):
+        raise ValueError("signed APK changed during metadata readback")
+    return digest, hashes
+
+
 def build(binary, approved, version, host, key, public_key, output, target="linux-amd64"):
     if target not in APK_ARCH:
         raise ValueError("unsupported OpenWrt APK target")
@@ -342,32 +380,8 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
         key_file.unlink()
         fd = os.open(signed, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb", buffering=0) as package:
-            size = os.fstat(fd)
-            if (not stat.S_ISREG(size.st_mode) or size.st_uid != os.geteuid()
-                    or size.st_nlink != 1 or not 0 < size.st_size < MAX_APK):
-                raise ValueError("unexpected signed APK shape")
-            os.fchmod(fd, 0o600)
-            started = os.fstat(fd)
-            if started.st_size != size.st_size:
-                raise ValueError("signed APK size changed before verification")
-            pin = inode_pin(started)
-            digest = bounded_fd_sha256(package, size.st_size)
-            if inode_pin(os.fstat(fd)) != pin:
-                raise ValueError("signed APK changed before verification")
-            on_fd = f"/proc/self/fd/{fd}"
-            apk_offline = [str(apk), "--no-network", "--no-cache", "--no-logfile",
-                           "--repositories-file", "/dev/null", "--keys-dir", str(keys)]
-            subprocess.run([*apk_offline, "verify", on_fd], env=env, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-                           timeout=60, pass_fds=(fd,))
-            if inode_pin(os.fstat(fd)) != pin or inode_pin(apk.lstat()) != tool_pin:
-                raise ValueError("signed APK or verified APK tool changed during verification")
-            metadata = bounded_adbdump([*apk_offline, "adbdump", "--format", "json", on_fd], env, fd)
-            verify_current_metadata(metadata, version, target, expected_members, staged_sizes)
-            if (bounded_fd_sha256(package, size.st_size) != digest
-                    or inode_pin(os.fstat(fd)) != pin or inode_pin(signed.lstat()) != pin
-                    or inode_pin(apk.lstat()) != tool_pin):
-                raise ValueError("signed APK changed during metadata readback")
+            digest, _ = verify_signed_fd(package, signed, apk, tool_pin, keys, env, version, target,
+                                         expected_members, staged_sizes, approved_digest=None)
             os.fsync(fd)
             os.link(signed, output, follow_symlinks=False)
         fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -378,7 +392,61 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
     return digest
 
 
+def verify_local_apk(args):
+    """Read a retained local-file install, never infer the identity of a repository selection."""
+    signed, host = args.apk, args.imagebuilder_host
+    if (not VERSION.fullmatch(args.version) or signed.suffix != ".apk"
+            or not signed.is_absolute() or signed.resolve(strict=True) != signed
+            or not STAGE.SHA256.fullmatch(args.apk_sha256)
+            or not STAGE.SHA256.fullmatch(args.public_key_sha256)):
+        raise ValueError("canonical local APK, version and independent SHA-256 values required")
+    apk = host / "bin/apk"
+    if (not TOOL_PATH.fullmatch(str(host)) or apk.resolve(strict=True) != apk
+            or not stat.S_ISREG(apk.lstat().st_mode) or not os.access(apk, os.X_OK)):
+        raise ValueError("use a verified ImageBuilder host APK tool")
+    tool_pin = inode_pin(apk.lstat())
+    public = STAGE.read_input(args.public_key, 1 << 16)
+    if hashlib.sha256(public).hexdigest() != args.public_key_sha256:
+        raise ValueError("operator public key mismatch")
+    with tempfile.TemporaryDirectory(prefix="happy-openwrt-local-") as work:
+        scratch = Path(work)
+        root = scratch / "root"
+        sizes, notices = stage_payload(args.binary, args.sha256, root, args.target)
+        expected = current_profile(root, args.sha256)
+        expected.update(notices)
+        keys = scratch / "keys"
+        keys.mkdir(mode=0o700)
+        (keys / "operator.pem").write_bytes(public)
+        env = {"PATH": str(host / "bin") + ":/usr/bin:/bin", "STAGING_DIR_HOST": str(host),
+               "HOME": work, "LANG": "C", "TZ": "UTC", "SOURCE_DATE_EPOCH": "0"}
+        fd = os.open(signed, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb", buffering=0) as package:
+            digest, hashes = verify_signed_fd(package, signed, apk, tool_pin, keys, env, args.version,
+                                              args.target, expected, sizes, approved_digest=args.apk_sha256)
+    return {"version": args.version, "target": args.target, "packageSha256": digest,
+            "operatorPublicKeySha256": args.public_key_sha256, "binarySha256": args.sha256,
+            "initSha256": expected["etc/init.d/happy"][2],
+            "localFileQ1": "Q1" + base64.b64encode(bytes.fromhex(hashes)).decode("ascii")}
+
+
+def verify_local_main(argv):
+    parser = argparse.ArgumentParser(description=verify_local_apk.__doc__, allow_abbrev=False)
+    for name in ("apk", "binary", "imagebuilder-host", "public-key"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    for name in ("apk-sha256", "sha256", "public-key-sha256", "version"):
+        parser.add_argument("--" + name, required=True)
+    parser.add_argument("--target", choices=tuple(APK_ARCH), required=True)
+    args = parser.parse_args(argv)
+    try:
+        receipt = verify_local_apk(args)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"Retained OpenWrt local APK refused ({type(error).__name__}).\n")
+    print(json.dumps(receipt, sort_keys=True))
+
+
 def main():
+    if sys.argv[1:2] == ["--verify-local-apk"]:
+        return verify_local_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("binary", "imagebuilder-host", "signing-key", "public-key", "output"):
         parser.add_argument("--" + name, required=True, type=Path)

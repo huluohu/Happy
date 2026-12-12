@@ -80,6 +80,24 @@ sh "$TRUSTED_SPACE_CHECK" --resolve-offline-bound "$APPROVED_PRIOR_APK_Q1" "$APP
   （原厂 `apk adbdump` 输出的 `packages` 中匹配包名、版本、架构的记录）。将该记录 `hashes` 字段（64 位十六进制）表示的 32 字节摘要取前 20 字节编码成 Base64，再加前缀 `Q1`。
   不使用旧 APK 自身的 `info.hashes`，也不使用整个索引或 APK 文件的 SHA-256。
 
+**仅当已独立确认旧版是通过本地 APK 文件安装时**，可在 Linux 工作站从留存材料直接核对并取得上述值。
+使用与旧包安装文件、许可清单完全一致的可信源码和已核验的对应 ImageBuilder；提供的是**旧版**原生程序、
+旧包和发布公钥各自独立批准的摘要。旧 APK 复制件必须是当前用户所有、无链接的常规文件。
+
+```sh
+python3 -B packaging/native/openwrt-procd/build-signed-apk.py --verify-local-apk \
+  --apk "$ORIGINAL_LOCAL_APK" --apk-sha256 "$APPROVED_OLD_APK_SHA256" \
+  --binary "$OLD_NATIVE_BINARY" --sha256 "$APPROVED_OLD_BINARY_SHA256" \
+  --version "$OLD_PACKAGE_VERSION" --target linux-amd64 \
+  --imagebuilder-host "$VERIFIED_IMAGEBUILDER_HOST" \
+  --public-key "$OPERATOR_PUBLIC_KEY" --public-key-sha256 "$APPROVED_KEY_SHA256"
+```
+
+ARM64 请用 `--target linux-arm64`。工具仅在临时目录重建预期文件清单，用隔离公钥离线验签并核对版本、架构、
+依赖和包内文件，不需签名私钥。核对成功后，JSON 的 `localFileQ1` 对应前文的 `APPROVED_PRIOR_APK_Q1`；
+`initSha256` 对应下文的 `APPROVED_INSTALLED_INIT_SHA256`。这不证明设备实际装的是该包。
+软件源安装**不能使用** `localFileQ1`。若旧包与当前校验器的文件布局不同，保留旧服务，按对应版的核验流程处理。
+
 不要从设备当前记录反填这个值，也不要轮试不同摘要；同名同版本也可能是不同的包。
 无法独立确认原安装来源或缺少原始凭据时，保留旧服务运行，不用未绑定的检查代替。
 该选项不联网、不执行安装脚本，要求已装包身份与批准的旧包一致，只接受升级 Happy 一个包的计划。若旧环境缺少 `coreutils-timeout`，应先从匹配固件与架构的官方签名源准备该依赖，再重新核对计划。
