@@ -14,7 +14,7 @@ def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mo
 . "$1"
 happy_config_custody() { return "$TEST_CONFIG_CUSTODY"; }
 happy_split_uci() {
-    if [ "$TEST_ACTION" = check_storage ]; then
+    if [ "$TEST_ACTION" = check_storage ] || [ "$TEST_ACTION" = check_https ]; then
         [ "$1" = plan ] && [ "$TEST_TYPED_ACTIVATION" = 0 ] || return 1
     else
         [ "$1" = 1 ] && [ "$TEST_TYPED_ACTIVATION" = 1 ] || return 1
@@ -57,6 +57,14 @@ procd_open_instance() { printf '%s\n' 'open'; }
 procd_close_instance() { printf '%s\n' 'close'; }
 procd_set_param() { printf 'parameter'; for v in "$@"; do printf '|%s' "$v"; done; printf '\n'; }
 happy_https_custody() { [ "$1" = "/etc/happy/state" ] || [ "$1" = "/mnt/happy-data/state" ] || return 25; return "$TEST_TLS"; }
+if [ "$TEST_HEALTH_MODE" = check-cli ]; then
+    mktemp() {
+        [ "$*" = "-d /tmp/.happy-https.XXXXXX" ] || return 1
+        echo /tmp/.happy-https.MOCKED
+    }
+    rmdir() { [ "$*" = /tmp/.happy-https.MOCKED ]; }
+    command() { [ "$*" = "-v start-stop-daemon" ] || [ "$*" = "-v timeout" ]; }
+else
 happy_https_preflight() {
     [ "$1" = "/etc/happy/state" ] || [ "$1" = "/mnt/happy-data/state" ] || return 29
     [ "$2" = "127.0.0.1:$TEST_PORT" ] || return 30
@@ -67,12 +75,14 @@ happy_https_preflight() {
         app-unavailable) TEST_MOUNTED=1;;
         files-unavailable) TEST_FILES_DISK=1;;
         disabled) TEST_ENABLED=0;;
+        enabled) TEST_ENABLED=1;;
         transport) TEST_TRANSPORT=http;;
         app-remounted) TEST_APP_MOUNT_ID=33;;
         files-remounted) TEST_FILES_MOUNT_ID=34;;
     esac
     return "$TEST_TLS_PREFLIGHT"
 }
+fi
 _procd_status() {
     [ "$*" = "happy instance1" ] || return 1
     [ "$TEST_MANAGED_INSTANCE_STATUS" = 0 ] || return 1
@@ -86,6 +96,10 @@ happy_probe() {
 }
 checks=0
 timeout() {
+    if [ "$TEST_HEALTH_MODE" = check-cli ]; then
+        [ "$#" = 15 ] && [ "$*" = "-k 1 8 start-stop-daemon -S -c happy:happy -p /tmp/.happy-https.MOCKED/not-running.pid -x /usr/sbin/happy -- management-tls-check --data=/mnt/happy-data/state --listen=127.0.0.1:16666" ] || return 125
+        return "$TEST_TLS_PREFLIGHT"
+    fi
     if [ "$*" = "-k 1 1 /bin/sh -c :" ]; then
         [ "$TEST_HEALTH_MODE" != no-timeout ]
         return
@@ -112,6 +126,9 @@ stock_rc_start_shape() {
     return "$result"
 }
 shift
+if [ "$TEST_ACTION" = check_https ]; then
+    case " $EXTRA_COMMANDS " in *" check_https "*) ;; *) exit 127 ;; esac
+fi
 "$TEST_ACTION" "$@"
 """
     return subprocess.run(
@@ -348,6 +365,35 @@ service_started
                 self.assertNotEqual(got.returncode, 0, got.stdout)
                 self.assertNotRegex(got.stdout, r"open|probe")
 
+
+    def test_disabled_https_checks_only_the_approved_split_endpoint(self):
+        files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        approved = (UUID, files, "16666")
+        def check(args=approved, active="0", **changes):
+            opts = dict(typed_activation="0", action="check_https", storage="mounted",
+                        transport="https", files_uuid=files, args=args)
+            opts.update(changes)
+            return invoke(active, "16666", **opts)
+        ok = check(health_mode="check-cli")
+        self.assertIn("failed verification", check(health_mode="check-cli", tls_preflight="124").stderr)
+        self.assertEqual((ok.returncode, ok.stdout), (0, "Happy: HTTPS plan matches; no start requested.\n"), ok.stderr)
+        for args in (approved[:2], approved + ("extra",), (files, UUID, "16666"),
+                     (UUID, files, "16667"), (UUID, files, "016666")):
+            with self.subTest(args=args):
+                self.assertNotEqual(check(args).returncode, 0)
+        for changes in (dict(active="1"), dict(typed_activation="1"), dict(custody="1"),
+                        dict(storage="overlay", files_uuid=""), dict(files_uuid=""),
+                        dict(files_disk="1"), dict(mounted="1"), dict(transport="http"), dict(tls="1")):
+            with self.subTest(changes=changes):
+                got = check(tls_preflight="1", **changes)
+                self.assertEqual((got.returncode, got.stdout), (1, ""))
+                self.assertNotIn("failed verification", got.stderr)
+        self.assertIn("failed verification", check(tls_preflight="1").stderr)
+        for drift in ("port", "enabled", "recovery", "transport", "app-remounted", "files-remounted"):
+            with self.subTest(drift=drift):
+                got = check(plan_drift=drift)
+                self.assertEqual((got.returncode, got.stdout), (1, ""))
+                self.assertIn("plan changed during preflight", got.stderr)
 
     def test_disabled_storage_check_distinguishes_legacy_and_opted_in_layouts(self):
         files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
