@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -28,7 +29,7 @@ class BuildFPK(unittest.TestCase):
         # readback, paths, cohort validation and filesystem publication.
         root = self.project.root
         packages = root/"bin/packages"
-        packages.mkdir(parents=True)
+        packages.mkdir(parents=True, exist_ok=True)
         self.bundle = packages/"happy-native-v1-linux-amd64.tar.gz"
         self.project.args[0].rename(self.bundle)
         self.output = packages/"happy-fnos-v1-1.2.3"
@@ -69,6 +70,20 @@ class BuildFPK(unittest.TestCase):
         self.assertEqual(json.loads(raw),receipt)
         linux = dict(platform="linux", architecture="amd64", path=str(self.bundle), sha256=self.args[2])
         self.cohort["verify_fnos_receipt"](dict(receipt,artifacts=[linux,row]), fixture["sha"](raw))
+
+    def test_linux_only_output_under_shared_umask_supports_fpk(self):
+        # Run the real package entry up to the SBOM step, before any compiler.
+        root = self.project.root
+        (root/"scripts").mkdir()
+        (root/"scripts/web_build_sbom.py").write_text("raise SystemExit(17)\n")
+        result = subprocess.run(["sh", str(HERE.parents[2]/"scripts/package.sh"), "--linux-only", "v1"],
+                                cwd=root, umask=0o002, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.release()
+        with patch.dict(self.build.__globals__, pack=self.pack_fixture):
+            self.check_output(self.build(*self.args))
+        for path in (root/"bin", root/"bin/packages"):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700)
 
     def test_reject_then_retry_identical_inputs(self):
         self.release()

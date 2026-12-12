@@ -20,6 +20,43 @@ case "$version" in *[!A-Za-z0-9._-]*|'') printf '%s\n' 'Invalid package version'
 set -- linux/amd64 linux/arm64
 if [ "$linux_only" = no ]; then
   set -- "$@" darwin/amd64 darwin/arm64
+else
+  # Downstream builders require canonical output without group/other writes.
+  # Check each component before descending; never chmod an existing path.
+  python3 -IB - <<'PY'
+import os
+import stat
+import sys
+from contextlib import contextmanager
+
+def check(name, parent, expected):
+    info = os.lstat(name, dir_fd=parent)
+    if (not os.path.samestat(info, expected) or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid() or info.st_mode & 0o722 != 0o700):
+        raise ValueError("directory changed or unsafe")
+
+@contextmanager
+def directory(name, parent=None):
+    try:
+        os.mkdir(name, 0o700, dir_fd=parent)
+    except FileExistsError:
+        pass
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        held = os.fstat(fd)
+        check(name, parent, held)
+        yield fd
+        check(name, parent, held)
+    finally:
+        os.close(fd)
+
+try:
+    with directory("bin") as base, directory("packages", base):
+        pass
+except (OSError, ValueError):
+    sys.exit("Unsafe or inaccessible bin/ or bin/packages/. Use a clean private checkout "
+             "with owned directories, owner rwx, no symlinks or group/other writes.")
+PY
 fi
 # Refuse before writing any archive: native packaging cannot replace an
 # existing candidate, and a failed rerun must not replace portable siblings.
@@ -35,7 +72,9 @@ done
 for arch in amd64 arm64; do
   refuse_occupied "bin/packages/happy-native-$version-linux-$arch.tar.gz"
 done
-mkdir -p bin/packages
+if [ "$linux_only" = no ]; then
+  mkdir -p bin/packages
+fi
 web_build_sbom=$(mktemp "${TMPDIR:-/tmp}/happy-web-sbom.XXXXXXXX")
 trap 'rm -f "$web_build_sbom"' 0
 python3 -B scripts/web_build_sbom.py > "$web_build_sbom"

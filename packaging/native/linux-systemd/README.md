@@ -19,7 +19,13 @@ and arm64) in `bin/packages/`, with a separate four-entry
 Verification still requires the original build evidence, helper inventory,
 runtime notices and deterministic native archive readback. It does not
 launch or install either build. Use a fresh output version: existing archive
-names are never replaced. Omitting the flag keeps the normal six archives,
+names are never replaced. Use a clean private checkout under your exclusive
+control for the entire build. The initial directory check does not lock later
+build steps. Linux-only creates missing `bin/` and `bin/packages/`
+with mode 0700. Existing directories must belong to the builder, allow owner
+read/write/traversal, and have no symlinks or group/other write permissions.
+The command refuses older group-writable paths rather than changing permissions.
+Omitting the flag keeps the normal six archives,
 including both Darwin targets, and the release workflow's `SHA256SUMS`.
 A Linux-only set is not a substitute for the six-archive release manifest.
 

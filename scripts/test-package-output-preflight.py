@@ -38,14 +38,17 @@ class PackageOutputPreflight(unittest.TestCase):
         self.tools.mkdir()
         self.packages = self.root / "bin/packages"
         self.packages.mkdir(parents=True)
+        self.packages.parent.chmod(0o750)
+        self.packages.chmod(0o750)
         self.sums = self.packages / "SHA256SUMS"
         self.sums.write_bytes(b"previous candidate manifest\n")
         self.marker = self.root / "build-entered"
         fake = self.tools / "python3"
-        fake.write_text('#!/bin/sh\n: > "$MARKER"\nexit 17\n')
+        self.wrapper = '#!/bin/sh\nif [ "$1" = -IB ]; then exec "$TEST_PYTHON" "$@"; fi\n'
+        fake.write_text(self.wrapper + ': > "$MARKER"\nexit 17\n')
         fake.chmod(0o700)
         self.env = {**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
-                    "MARKER": str(self.marker), "TMPDIR": str(self.root)}
+                    "TEST_PYTHON": sys.executable, "MARKER": str(self.marker), "TMPDIR": str(self.root)}
 
     def invoke(self, *args):
         return subprocess.run(["sh", str(ENTRY.resolve()), *(args or ("fixture",))], cwd=self.root,
@@ -84,12 +87,66 @@ class PackageOutputPreflight(unittest.TestCase):
         self.assertTrue(self.marker.is_file())
         self.assertEqual(self.sums.read_bytes(), b"previous candidate manifest\n")
 
+    def test_linux_only_rejects_unsafe_existing_directories_without_changing_them(self):
+        for path in (self.packages, self.packages.parent):
+            for mode in (0o770, 0o707, 0o500):
+                with self.subTest(path=path, mode=mode):
+                    path.chmod(mode)
+                    result = self.invoke("--linux-only", "fixture")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertFalse(self.marker.exists())
+                    self.assertEqual(path.stat().st_mode & 0o777, mode)
+                    path.chmod(0o750)
+            saved = path.with_name("original")
+            path.rename(saved)
+            path.symlink_to(saved)
+            self.assertEqual(self.invoke("--linux-only", "fixture").returncode, 1)
+            self.assertTrue(path.is_symlink())
+            path.unlink()
+            path.write_bytes(b"existing")
+            self.assertEqual(self.invoke("--linux-only", "fixture").returncode, 1)
+            self.assertEqual(path.read_bytes(), b"existing")
+            path.unlink()
+            saved.rename(path)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.invoke("--linux-only", "fixture").returncode, 17)
+        self.assertEqual(self.packages.stat().st_mode & 0o777, 0o750)
+        self.packages.chmod(0o770)
+        self.assertEqual(self.invoke("fixture").returncode, 17)
+        self.assertEqual(self.packages.stat().st_mode & 0o777, 0o770)
+
+    def test_linux_only_replaced_bin_cannot_redirect_packages_creation(self):
+        other = self.root / "unrelated"
+        other.mkdir()
+        # Interpose just before the real mkdir syscall in the shell preflight.
+        (self.root / "race.py").write_text("""
+import os, sys
+
+def swap(event, args):
+    if event == "os.mkdir" and args[0] in ("bin/packages", "packages"):
+        os.rename("bin", "original")
+        os.symlink("unrelated", "bin")
+
+sys.addaudithook(swap)
+exec(sys.stdin.read())
+""")
+        (self.tools / "python3").write_text(self.wrapper.replace('"$@"', '-IB race.py')
+                                           + ': > "$MARKER"\nexit 17\n')
+        result = self.invoke("--linux-only", "fixture")
+        self.assertTrue((self.root / "bin").is_symlink())
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("clean private checkout", result.stderr)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual((self.root / "original/packages/SHA256SUMS").read_bytes(),
+                         b"previous candidate manifest\n")
+
     def test_real_shell_target_order_and_checksum_mode_reach_the_expected_commands(self):
         # Record arguments at process boundaries. No Go compiler, package or
         # distribution is produced, and the actual entry-point loops run.
         (self.root / "scripts").mkdir()
         (self.root / "scripts/go.sh").write_text("exit 0\n")
-        (self.tools / "python3").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$MARKER"\n')
+        (self.tools / "python3").write_text(self.wrapper + 'printf "%s\\n" "$*" >> "$MARKER"\n')
         for tool in ("cp", "tar"):
             path = self.tools / tool
             path.write_text("#!/bin/sh\nexit 0\n")
