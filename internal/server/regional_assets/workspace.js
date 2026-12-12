@@ -275,7 +275,36 @@
           return observed;
         }
         button(box,t("baiduPresetForget"),async()=>{
-          if(baiduPair&&!currentBaiduPreset())return;
+          if(baiduPair){
+            if(!currentBaiduPreset()||!validBaiduPreset(p))return;
+            // Forget and Start can coexist during review. Retire the exact
+            // review before dispatch, not when the removal reply arrives.
+            const page=pageGeneration;
+            scheduleMutation=true;
+            scheduleStatusRead=null;
+            baiduScheduleKnown=false;
+            presetGeneration++;
+            schedulePick++;
+            baiduEditing=false;
+            clearBaiduScheduleCheck();
+            box.replaceChildren();
+            schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+            if(choose)choose.hidden=true;
+            let acknowledged=false;
+            try{
+              const receipt=await(await req(provider,"pair-preset/forget",{id:p.id})).json();
+              acknowledged=receipt?.preset===null&&Object.keys(receipt).length===1;
+            }catch{ /* Lost replies and directory sync failure are both uncertain. */ }
+            finally{
+              scheduleMutation=false;
+              // A fresh status re-reads the saved pair if still paused. No
+              // read can stand in for the original durable removal receipt.
+              await showScheduledImport().catch(()=>{});
+            }
+            if(!acknowledged&&page===pageGeneration&&box.isConnected)
+              report(t("baiduPresetForgetUnconfirmed"));
+            return;
+          }
           await req(provider,"pair-preset/forget",{id:p.id}); schedulePick++;
           schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren(); await paintPreset();
         }).dataset.baiduPresetForget="";

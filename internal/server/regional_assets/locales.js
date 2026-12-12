@@ -429,6 +429,13 @@ translations["lzh-Hant"].push("方核所存之配，其事未啟。","未得可�
 translations.en.push("Checking the currently saved pair. This action has not started sync.","No verifiable save receipt was received. The current saved pair is shown here. This action has not started sync.");
 translations.fr.push("Vérification de la paire enregistrée. Cette action n’a lancé aucune synchronisation.","Aucun reçu vérifiable n’a été reçu. L’état actuel de la paire est affiché ici. Cette action n’a lancé aucune synchronisation.");
 translations.eo.push("Kontrolante la nun konservitan paron. Ĉi tiu ago ne startigis sinkronigon.","Neniu kontrolebla kvitanco estis ricevita. La nuna stato de la konservita paro estas montrata ĉi tie. Ĉi tiu ago ne startigis sinkronigon.");
+keys.push("baiduPresetForgetUnconfirmed");
+translations["zh-Hans"].push("无法确认已移除配对。请重新核对已保存的目录，原启动确认已取消。");
+translations["zh-Hant"].push("無法確認已移除配對。請重新核對已儲存的目錄，原啟動確認已取消。");
+translations["lzh-Hant"].push("配對去否未明。請復核所存之目，前啟之許已廢。");
+translations.en.push("Pair removal is unconfirmed. Check the saved folders again. The earlier start review was cancelled.");
+translations.fr.push("Suppression de la paire non confirmée. Vérifiez à nouveau les dossiers enregistrés. La confirmation de démarrage précédente est annulée.");
+translations.eo.push("La forigo de la paro ne estas konfirmita. Rekontrolu la konservitajn dosierujojn. La antaŭa startkonfirmo estas nuligita.");
 keys.push("baiduPresetFirstSaveUnconfirmed");
 translations["zh-Hans"].push("未收到可核对的保存回执，无法确认配对已保存。没有启动同步。");
 translations["zh-Hant"].push("未收到可核對的儲存回執，無法確認配對已儲存。沒有啟動同步。");

@@ -88,7 +88,9 @@ async function scenario(kind){
   const manualUpload=kind==="manual-upload-uncertain"||manualReselect;
   let dropManualUpload;
   const retiredCancel=kind==="cold-app-retired-cancel";
-  const savedRestart=kind==="cold-app-saved-restart";
+  const forgetting=typeof kind==="string"&&kind.startsWith("cold-forget-");
+  let releaseForget;
+  const savedRestart=kind==="cold-app-saved-restart"||forgetting;
   const localProbe=kind?.localProbe;
   const inbound=typeof kind==="string"&&kind.startsWith("cold-inbound-");
   const inboundRequests=[];
@@ -324,6 +326,11 @@ async function scenario(kind){
     case "pair-preset/forget":
       assert.ok(savedRestart);
       assert.deepEqual(JSON.parse(init.body),{id:a});
+      if(forgetting)return new Promise((resolve,reject)=>{releaseForget=()=>{
+        record=kind==="cold-forget-replaced"?updated:null;
+        if(kind==="cold-forget-lost")reject(Error("reply lost"));
+        else resolve(result({preset:kind==="cold-forget-replaced"?updated:null}));
+      };});
       record=null;
       return result({preset:null});
     case "pair-schedule/start":{
@@ -883,6 +890,40 @@ async function scenario(kind){
     if(savedRestart){
       permitStart=true;
       const start=button("start");
+      if(forgetting){
+        const forget=button("forget");
+        let hashing;
+        if(kind==="cold-forget-hashing"){
+          pauseDigest=1;
+          const gate=new Promise(resolve=>{digestReached=resolve;});
+          hashing=start.click();
+          await Promise.race([gate,hashing]);
+          assert.equal(typeof digestGate,"function");
+        }
+        const pending=forget.click();
+        assert.equal(typeof releaseForget,"function");
+        if(hashing){digestGate();await hashing;}
+        await start.listeners.click();
+        const expected=["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/directory/finish","/api/cloud-storage/baidu/pair-preset/forget"];
+        assert.deepEqual(postRoutes(),expected,"a Forget in progress retires the earlier launch confirmation");
+        assert.equal(start.isConnected,false);
+        assert.equal(forget.isConnected,false);
+        await forget.listeners.click();
+        for(const poll of intervals)await poll();
+        assert.deepEqual(postRoutes(),expected);
+        releaseForget();
+        await pending;
+        await tick();
+        await start.listeners.click();
+        await forget.listeners.click();
+        assert.deepEqual(postRoutes(),expected);
+        assert.equal(button("start"),null);
+        assert.equal(!!button("use"),kind==="cold-forget-replaced");
+        if(kind==="cold-forget-replaced")assert.match(button("paused").textContent,/new folder/);
+        if(kind==="cold-forget-lost"||kind==="cold-forget-replaced")assert.equal(feedback.textContent,env.window.happyRegionalTranslate("baiduPresetForgetUnconfirmed"));
+        assert.deepEqual(unexpected,[]);
+        return;
+      }
       await start.click();
       await start.listeners.click();
       assert.equal(panel.querySelector("[data-schedule-receipt]").dataset.state,"waiting");
@@ -1498,6 +1539,8 @@ test("Baidu stale poll cannot release the status slot of the stop that replaced 
   stopWhileReading:true,holdStoppedRead:true,after:{...completedPair,state:"stopped"},
 }));
 
+for(const mode of ["ok","lost","replaced","hashing"])
+  test("Baidu Forget retires saved launch and reads back without replay: "+mode,()=>scenario("cold-forget-"+mode));
 test("Baidu reauthorization retires the old Forget control and starts only the reviewed saved pair",()=>scenario("cold-app-saved-restart"));
 
 test("Baidu batch selection changes retire the preview before any import",()=>scenario("baidu-batch-change"));
