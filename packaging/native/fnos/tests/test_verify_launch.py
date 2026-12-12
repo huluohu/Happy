@@ -62,6 +62,43 @@ class VerifyLaunch(unittest.TestCase):
                         setup("verify", *args)
                 self.assertEqual(setup("verify", *args), receipt)
 
+            # A helper can be replaced after both the detached lock and the
+            # installed records have passed their individual checks.
+            helper = target / "libexec/owned-worker.py"
+            original = helper.read_bytes()
+            for data in (original, original + b"# other release\n"):
+                def replace_helper(*params):
+                    checked = read_pair(*params)
+                    other = helper.with_name("incoming")
+                    other.write_bytes(data)
+                    other.chmod(0o644)
+                    other.replace(helper)
+                    return checked
+
+                with self.subTest(same_bytes=data == original), patch.object(preflight, "run", replace_helper):
+                    with self.assertRaises((OSError, ValueError)):
+                        setup("verify", *args)
+                self.assertEqual({path.name: path.read_bytes() for path in cfg.iterdir()}, before)
+                if data != original:
+                    with self.assertRaisesRegex(ValueError, "launch helpers"):
+                        setup("verify", *args)
+                    helper.write_bytes(original)
+                self.assertEqual(setup("verify", *args), receipt)
+
+            def replace_payload(*params):
+                checked = read_pair(*params)
+                payload = target / "bin/happy"
+                incoming = payload.with_name("incoming")
+                incoming.write_bytes(payload.read_bytes())
+                incoming.chmod(0o755)
+                incoming.replace(payload)
+                return checked
+
+            with patch.object(preflight, "run", replace_payload):
+                with self.assertRaises((OSError, ValueError)):
+                    setup("verify", *args)
+            self.assertEqual(setup("verify", *args), receipt)
+
             def retire(*params):
                 checked = read_pair(*params)
                 # Both original readers succeeded; retire this exact pair

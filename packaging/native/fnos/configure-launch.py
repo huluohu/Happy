@@ -85,7 +85,7 @@ def installed_helpers(stack, edges, target, members, uid, gid):
         raise ValueError(message) from None
 
 
-def proposal(files, lock, pin, *, revoking=False, preparing=False):
+def proposal(files, lock, pin, *, revoking=False, preparing=False, verification=None):
     env = os.environ
     uid, gid = p.actor()
     lifecycle["verify_package_labels"](env, uid, gid)
@@ -106,8 +106,18 @@ def proposal(files, lock, pin, *, revoking=False, preparing=False):
                 target = fd
         raw = encode(review)
         review_pin = hashlib.sha256(raw).hexdigest()
+        if verification is not None:
+            # Keep the installed release under observation until the launch
+            # records are read. Do not extend custody of live app/file trees.
+            held, observed = verification
+            parts = p.components(review["roots"]["target"]["path"])
+            installed = p.held_path(held, parts, uid, observed)
+            p.need(os.path.samestat(os.fstat(target), os.fstat(installed)), "target changed")
+            p.held_path(held, parts + ("bin", "happy"), uid, observed, regular=True)
         p.check_preview(raw, env, (digest, size, "x86_64"))
-        if not revoking:
+        if verification is not None:
+            installed_helpers(held, observed, installed, members, uid, gid)
+        elif not revoking:
             installed_helpers(stack, edges, target, members, uid, gid)
         registration = None if revoking or preparing else lifecycle["media_registration"](stack, edges, p, review, uid, gid)
         p.unchanged(edges)
@@ -316,23 +326,24 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None):
                "use --archive and --prior-review-sha256 from the retained revocation receipt")
     else:
         p.need(archive is None and prior_pin is None, "archive options are only for check-upgrade")
-    draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in DIRECTORY_ACTIONS)
-    if action == "preview":
-        return draft
-    if action == "approve":
-        p.need(confirm(draft), "approval cancelled")
-        p.need(proposal(files, lock, pin) == draft, "reviewed inputs changed; review again")
-    review = draft["review"]
-    uid, gid = p.actor()
-    p.need((uid, gid) == (review["uid"], review["gid"]), "actor changed")
-    cfg = review["roots"]["etc"]
-    approved = {k: draft[k] for k in ("reviewSHA256", "payloadSHA256", "payloadBytes")}
-    approved["enabled"] = True
-    if "mediaRegistrationSHA256" in draft:
-        approved["mediaRegistrationSHA256"] = draft["mediaRegistrationSHA256"]
-    payload = (approved["payloadSHA256"], approved["payloadBytes"], "x86_64")
     with ExitStack() as stack:
         edges = []
+        draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in DIRECTORY_ACTIONS,
+                         verification=(stack, edges) if action == "verify" else None)
+        if action == "preview":
+            return draft
+        if action == "approve":
+            p.need(confirm(draft), "approval cancelled")
+            p.need(proposal(files, lock, pin) == draft, "reviewed inputs changed; review again")
+        review = draft["review"]
+        uid, gid = p.actor()
+        p.need((uid, gid) == (review["uid"], review["gid"]), "actor changed")
+        cfg = review["roots"]["etc"]
+        approved = {k: draft[k] for k in ("reviewSHA256", "payloadSHA256", "payloadBytes")}
+        approved["enabled"] = True
+        if "mediaRegistrationSHA256" in draft:
+            approved["mediaRegistrationSHA256"] = draft["mediaRegistrationSHA256"]
+        payload = (approved["payloadSHA256"], approved["payloadBytes"], "x86_64")
         fd = p.held_path(stack, p.components(cfg["path"]), uid, edges)
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
