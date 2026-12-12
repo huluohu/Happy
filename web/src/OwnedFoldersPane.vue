@@ -125,6 +125,44 @@ const status = ref<keyof typeof copy.value | "">("");
 const needsRead = ref(false);
 const trashItem = shallowRef<FileItem | null>(null);
 const trashConfirm = ref<HTMLButtonElement>();
+// Only metadata from this open owner view survives a lost reply. Refresh
+// can check the transition but cannot establish who performed it.
+let pendingTrashRead: {
+  folder: Folder;
+  version: number;
+  generation: number;
+  mountedMedia: FolderView["mountedMedia"];
+  item: FileItem;
+} | null = null;
+function reconcileTrash(next: FolderView) {
+  const prior = pendingTrashRead;
+  pendingTrashRead = null;
+  if (!prior) return;
+  const { folder, item } = prior;
+  const rows = item.trashed ? next.items : (next.trash ?? []);
+  const matched =
+    next.current.id === folder.id &&
+    next.current.name === folder.name &&
+    next.current.parent === folder.parent &&
+    next.current.revision === folder.revision + 1 &&
+    next.version === prior.version + 1 &&
+    next.generation === prior.generation + 1 &&
+    next.mountedMedia === prior.mountedMedia &&
+    rows.some(
+      (row) =>
+        row.id === item.id &&
+        row.revision === item.revision + 1 &&
+        row.trashed !== item.trashed &&
+        row.name === item.name &&
+        row.bytes === item.bytes &&
+        row.sha256 === item.sha256,
+    );
+  status.value = !matched
+    ? "trashMismatch"
+    : item.trashed
+      ? "foundInFolder"
+      : "foundInTrash";
+}
 type RenameChoice =
   | { kind: "folder"; row: Folder }
   | {
@@ -437,6 +475,7 @@ let flight: AbortController | null = null;
 const cancelFolderDownload = shallowRef<(() => Promise<void>) | null>(null);
 
 function reset() {
+  pendingTrashRead = null;
   requireMount.value = false;
   flight?.abort();
   flight = null;
@@ -463,6 +502,7 @@ watch(
 watch(
   () => props.canCreate,
   (allowed) => {
+    if (!allowed) pendingTrashRead = null;
     if (!allowed && !working.value) trashItem.value = null;
     if (!allowed && requireMount.value) {
       placementEpoch++;
@@ -508,6 +548,7 @@ async function load(
   trashItem.value = null;
   clearRename();
   clearPayloadUI();
+  if (target.value !== id) pendingTrashRead = null;
   if (target.value !== id && !saved) name.value = "";
   target.value = id;
   const run = new AbortController();
@@ -553,6 +594,8 @@ async function load(
                 : "uploadUnknown";
       needsRead.value = true;
     }
+    if (!saved) reconcileTrash(next);
+    else if (!needsRead.value) pendingTrashRead = null;
     if (
       picked.value &&
       (next.version !== picked.value.from.version ||
@@ -979,6 +1022,13 @@ async function confirmTrash() {
   status.value = "";
   let changed: FileItem | undefined;
   try {
+    pendingTrashRead = {
+      folder: { ...latest.current },
+      version: latest.version,
+      generation: latest.generation,
+      mountedMedia: latest.mountedMedia,
+      item: { ...item },
+    };
     changed = await props.setFileTrashed(
       {
         parent: latest.current.id,
@@ -997,6 +1047,7 @@ async function confirmTrash() {
   } catch (error) {
     if (current(run, scope)) {
       needsRead.value = true;
+      if (code(error) === "files_conflict") pendingTrashRead = null;
       status.value =
         code(error) === "files_conflict" ? "conflict" : "trashUnknown";
     }

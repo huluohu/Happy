@@ -110,3 +110,139 @@ test("owned folder trash review does not return when a management hold is releas
   await openReview();
   assert.ok(form(), "only a fresh explicit choice restores the review");
 });
+
+for (const mode of [
+  "restore",
+  "trash",
+  "different ID",
+  "different hash",
+  "later version",
+  "same state",
+  "read unavailable",
+  "management hold",
+  "owner changed",
+]) {
+  test(
+    "A lost recycle-bin reply is reconciled only by a fresh folder read: " +
+      mode,
+    async (t) => {
+      const original = {
+        id: "f-" + "3".repeat(32),
+        name: "contract.txt",
+        bytes: 3,
+        sha256: "a".repeat(64),
+        revision: 2,
+        trashed: mode !== "trash",
+      };
+      const listing = (after: boolean) => {
+        const next = { ...original, revision: 3, trashed: !original.trashed };
+        if (mode === "different ID") next.id = "f-" + "4".repeat(32);
+        if (mode === "different hash") next.sha256 = "b".repeat(64);
+        const item = after && mode !== "same state" ? next : original;
+        const version = after ? 4 : 3;
+        return ownedFolderView(
+          {
+            version,
+            generation: version + (after && mode === "later version" ? 1 : 0),
+            current: {
+              id: "root",
+              parent: "",
+              name: "root",
+              revision: version,
+            },
+            children: [],
+            [item.trashed ? "trash" : "items"]: [item],
+          },
+          "root",
+        );
+      };
+      let reads = 0,
+        writes = 0;
+      const deny = () => assert.fail("no transfer or other mutation");
+      const host = harness(deny, undefined, {
+        imports: {
+          "./file-browser-model.ts": fileModel,
+          "./owned-folders-model.ts": folderModel,
+          "./owned-folders-locales.ts": folderCopy,
+          "./owned-mounted-media-locales.ts": mediaCopy,
+          "./download-artifact.ts": artifact,
+        },
+      });
+      const mounted = host.mount("OwnedFoldersPane.vue", {
+        locale: "en",
+        scope: "owner",
+        canCreate: true,
+        list: async (id: string) => {
+          assert.equal(id, "root");
+          if (++reads === 2 && mode === "read unavailable")
+            throw Object.assign(Error("unavailable"), {
+              code: "files_storage_unavailable",
+            });
+          return listing(reads > 1);
+        },
+        create: deny,
+        move: deny,
+        moveFile: deny,
+        renameFolder: deny,
+        renameFile: deny,
+        upload: deny,
+        download: deny,
+        setFileTrashed: async () => {
+          writes++;
+          throw Error("lost reply");
+        },
+      });
+      t.after(() => mounted.app.unmount());
+      const status = () =>
+        host.nodes().find((n) => n.props.role === "status")?.text;
+      const refresh = () =>
+        click(
+          host
+            .nodes()
+            .find((n) => n.type === "button" && n.text === "Refresh folder")!,
+        );
+      await click(host.id("owned-folders-toggle"));
+      await click(
+        host.id(
+          (original.trashed
+            ? "owned-folder-restore-file-"
+            : "owned-folder-trash-file-") + original.id,
+        ),
+      );
+      const submit = host.id("owned-folder-trash-confirm").props.onSubmit;
+      await submit({ preventDefault() {} });
+      await flush();
+      assert.equal(reads, 1, "no automatic retry or follow-up");
+      assert.equal(status(), folderCopy.ownedTrashCopy.en.trashUnknown);
+      if (mode === "management hold") {
+        mounted.props.canCreate = false;
+        await flush();
+        mounted.props.canCreate = true;
+        await flush();
+      }
+      if (mode === "owner changed") {
+        mounted.props.scope = "another";
+        await flush();
+        await click(host.id("owned-folders-toggle"));
+      } else await refresh();
+      if (mode === "read unavailable") {
+        assert.equal(
+          status(),
+          folderCopy.ownedFolderCopy.en.storageUnavailable,
+        );
+        await refresh();
+      }
+      await submit({ preventDefault() {} });
+      await flush();
+      assert.equal(writes, 1);
+      assert.equal(reads, mode === "read unavailable" ? 3 : 2);
+      if (mode === "management hold" || mode === "owner changed") {
+        assert.doesNotMatch(status() ?? "", /original file|not confirmed/i);
+      } else if (mode === "restore" || mode === "read unavailable") {
+        assert.match(status() ?? "", /original file in this folder/i);
+      } else if (mode === "trash") {
+        assert.match(status() ?? "", /original file in the recycle bin/i);
+      } else assert.match(status() ?? "", /not confirmed/i);
+    },
+  );
+}
