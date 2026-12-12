@@ -10,6 +10,60 @@ fixture = runpy.run_path(str(Path(__file__).with_name("test_stage_project.py")))
 
 
 class VerifyLaunch(unittest.TestCase):
+    def test_current_manager_version_is_not_a_substitute_for_release_approval(self):
+        project = fixture["Project"]()
+        project.setUp()
+        self.addCleanup(project.doCleanups)
+        project.stage(*project.args)
+        target = project.out / "Happy/app"
+        lock = project.out / "Happy.lock.json"
+        app, cfg, files = (project.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
+        setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        args = (str(files), str(lock), fixture["sha"](lock.read_bytes()))
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            legacy = setup("preview", *args)
+            current = legacy["version"]
+            self.assertEqual(current, "1.2.3")
+            with patch.dict(os.environ, TRIM_APPVER=current, TRIM_OLD_APPVER="1.2.2"):
+                self.assertEqual(setup("preview", *args), legacy)
+                with self.assertRaisesRegex(ValueError, "release lock changed"):
+                    setup("preview", *args[:2], "0" * 64)
+            for other in ("1.2.2", "1.2.4", "1.2.3 ", ""):
+                with self.subTest(version=other), patch.dict(os.environ, TRIM_APPVER=other,
+                                                            TRIM_OLD_APPVER=current), \
+                        patch.dict(setup.__globals__, confirm=lambda _: self.fail("unexpected prompt")):
+                    for action in ("preview", "approve", "prepare-directories"):
+                        with self.assertRaisesRegex(ValueError, "^manager version differs from reviewed release$"):
+                            setup(action, *args)
+                    with self.assertRaisesRegex(ValueError, "^manager version differs from reviewed release$"):
+                        setup("check-upgrade", *args, "revoked-" + "1" * 32, "2" * 64)
+            self.assertEqual(list(cfg.iterdir()), [])
+            self.assertEqual(list(app.iterdir()), [app / "happy-lifecycle"])
+            with patch.dict(setup.__globals__, confirm=lambda _: True):
+                with patch.dict(os.environ, TRIM_APPVER=current):
+                    approved = setup("approve", *args)
+                    self.assertEqual(setup("verify", *args), approved)
+                with patch.dict(os.environ, TRIM_APPVER="1.2.4", TRIM_OLD_APPVER=current):
+                    with self.assertRaisesRegex(ValueError, "^manager version differs from reviewed release$"):
+                        setup("verify", *args)
+                    self.assertEqual(main("stop"), 0)
+                    self.assertFalse(setup("revoke", *args)["enabled"])
+            self.assertEqual(main("status"), 3)
+            self.assertEqual(list(files.iterdir()), [])
+            process.assert_not_called()
+
     def test_concurrent_revocation_retires_inflight_verification(self):
         project = fixture["Project"]()
         project.setUp()

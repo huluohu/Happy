@@ -90,6 +90,10 @@ def proposal(files, lock, pin, *, revoking=False, preparing=False, verification=
     uid, gid = p.actor()
     lifecycle["verify_package_labels"](env, uid, gid)
     version, commit, digest, size, members = release(lock, pin, uid)
+    # Manual setup checks the installed release, not the previous upgrade
+    # version. Manager labels can contradict a lock, never authorize one.
+    if not revoking and "TRIM_APPVER" in env:
+        p.need(env["TRIM_APPVER"] == version, "manager version differs from reviewed release")
     review = {"format": p.FORMAT, "appname": "Happy", "uid": uid, "gid": gid, "roots": {}}
     # No mount discovery, no default file store. Require the operator's explicit
     # choice and a matching manager grant even if only one entry is available.
