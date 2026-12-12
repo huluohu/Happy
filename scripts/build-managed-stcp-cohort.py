@@ -82,12 +82,9 @@ def inspect(program, arch, commit):
 
 def bundle_pin(path, arch):
     manifest = path / 'managed-stcp.json'
-    record = json.loads(manifest.read_bytes())
-    names = ('happy', 'happy-frp-managed-helper', 'FRP-LICENSE')
-    need(record.get('linux') == arch and
-         record.get('files') == {name: digest(path / name) for name in names},
-         'bundle changed during build')
-    return digest(manifest)
+    pin = digest(manifest)
+    pair['checked_bundle'](path, arch, pin)
+    return pin
 
 
 def installed(web, lock):
@@ -177,9 +174,10 @@ def assemble(archive, commit, dest, *, clients=None):
             need(source(commit) == tree and web_digest(dist) == web, 'build inputs changed')
             bundle = stage / arch
             build_pair(archive, arch, bundle, stamp_owner=True)
+            pins[arch] = bundle_pin(bundle, arch)
             for name in ('happy', 'happy-frp-managed-helper'):
                 inspect(bundle / name, arch, commit)
-            pins[arch] = bundle_pin(bundle, arch)
+            need(bundle_pin(bundle, arch) == pins[arch], 'bundle changed during inspection')
         need(source(commit) == tree and web_digest(dist) == web, 'build inputs changed')
         need(pins == {arch: bundle_pin(stage / arch, arch) for arch in ARCHES}, 'bundle drift')
         report = {'format': 'happy-managed-stcp-cohort-v1', 'sourceCommit': commit,

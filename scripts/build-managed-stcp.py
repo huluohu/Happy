@@ -143,6 +143,25 @@ def check_file(directory, name, pin, arch):
         return parsed
 
 
+def checked_bundle(bundle, arch, pin):
+    # One contract for the native pair, the dual-arch producer and offline
+    # review. The manifest pin is mandatory; a matching hash alone cannot
+    # make a different upstream release or a copy of the owner a helper.
+    with reviewed_directory(bundle) as fd:
+        if arch not in ('amd64', 'arm64') or set(os.listdir(fd)) != {*FILES, 'managed-stcp.json'}:
+            raise ValueError
+        manifest = check_file(fd, 'managed-stcp.json', pin, arch)
+        files = manifest.get('files')
+        if (not isinstance(files, dict) or set(files) != set(FILES) or
+                manifest != {'linux': arch, 'frp': VERSION, 'sourceSHA256': ZIP,
+                             'patchSHA256': PATCH, 'files': files} or
+                files['happy'] == files[HELPER]):
+            raise ValueError
+        for name in FILES:
+            check_file(fd, name, files[name], arch)
+        return files
+
+
 def client_plan(approved, leaf_pins):
     # Only project a v1 Happy preparation. The retirement target may be B;
     # never infer the certificate order from the target/other display.
@@ -209,17 +228,7 @@ def review(argv):
         parser.error('each review option must appear only once')
     args = parser.parse_args(argv)
     try:
-        with reviewed_directory(args.bundle) as fd:
-            if set(os.listdir(fd)) != {*FILES, 'managed-stcp.json'}:
-                raise ValueError
-            manifest = check_file(fd, 'managed-stcp.json', args.bundle_sha256, args.arch)
-            files = manifest.get('files')
-            if (not isinstance(files, dict) or set(files) != set(FILES) or
-                    manifest != {'linux': args.arch, 'frp': VERSION, 'sourceSHA256': ZIP,
-                                 'patchSHA256': PATCH, 'files': files}):
-                raise ValueError
-            for name in FILES:
-                check_file(fd, name, files[name], args.arch)
+        files = checked_bundle(args.bundle, args.arch, args.bundle_sha256)
         if args.certificate_pins is not None:
             pins = [files[HELPER], *(reviewed_pin(p) for p in args.certificate_pins.split(','))]
             if args.client_plan is not None or args.profile is not None or len(pins) != 5 or len(set(pins)) != 5:
@@ -286,7 +295,7 @@ def build_pair(archive, arch, output, *, check_inputs=False, stamp_owner=False):
             print('managed helper dependencies resolved; no binary built')
             return
         bundle = Path(tmp) / 'bundle'
-        bundle.mkdir()
+        bundle.mkdir(mode=0o700)
         for cwd, tags, target, name in (
                 (src, tag, helper, 'happy-frp-managed-helper'),
                 (ROOT, '-tags=happy_managed_stcp_owner', './cmd/happy', 'happy')):
@@ -295,10 +304,19 @@ def build_pair(archive, arch, output, *, check_inputs=False, stamp_owner=False):
             subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', vcs,
                             tags, '-o', str(bundle / name), target], cwd=cwd, env=env, check=True)
             (bundle / name).chmod(0o755)
-        shutil.copyfile(vendor / 'LICENSE', bundle / 'FRP-LICENSE')
+        # Only newly created staging entries get normalized permissions.
+        # Never relax the review gate or change the supplied source or destination.
+        with (vendor / 'LICENSE').open('rb') as upstream, (bundle / 'FRP-LICENSE').open('xb') as copied:
+            shutil.copyfileobj(upstream, copied)
+            os.fchmod(copied.fileno(), 0o644)
         manifest = {'linux': arch, 'frp': VERSION, 'sourceSHA256': ZIP,
                     'patchSHA256': PATCH, 'files': {p.name: digest(p) for p in bundle.iterdir()}}
-        (bundle / 'managed-stcp.json').write_text(json.dumps(manifest, sort_keys=True) + '\n')
+        raw = (json.dumps(manifest, sort_keys=True) + '\n').encode('utf-8')
+        with (bundle / 'managed-stcp.json').open('xb') as created:
+            created.write(raw)
+            os.fchmod(created.fileno(), 0o644)
+        bundle.chmod(0o755)
+        checked_bundle(bundle, arch, hashlib.sha256(raw).hexdigest())
         bundle.rename(dest)
 
 

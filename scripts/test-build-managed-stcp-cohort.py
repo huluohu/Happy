@@ -2,6 +2,8 @@
 from hashlib import sha256
 import importlib.util
 import json
+import os
+import stat
 from pathlib import Path
 import tempfile
 import tarfile
@@ -13,6 +15,15 @@ SCRIPT = Path(__file__).with_name('build-managed-stcp-cohort.py')
 spec = importlib.util.spec_from_file_location('cohort', SCRIPT)
 cohort = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cohort)
+
+
+def fixture_program(path, arch):
+    # Synthetic ELF headers exercise the same offline review gate as the CLI.
+    header = bytearray(64)
+    header[:7] = bytes([127, 69, 76, 70, 2, 1, 1])
+    header[16:20] = bytes([2, 0, 62 if arch == 'amd64' else 183, 0])
+    path.write_bytes(header + path.name.encode())
+    path.chmod(0o755)
 
 
 class Cohort(unittest.TestCase):
@@ -77,6 +88,14 @@ class Cohort(unittest.TestCase):
                 settings['GOARM64'] = 'v8.2'
         info = {'Path':'happy.local/happy/cmd/'+path.name, 'GoVersion':'go1.27.4',
                 'Settings':[{'Key': k, 'Value': v} for k,v in settings.items()]}
+        if self.bad == 'during-inspect' and not owner:
+            # Both hashes now match, but not the owner image already inspected.
+            manifest = path.parent / 'managed-stcp.json'
+            record = json.loads(manifest.read_bytes())
+            program = path.parent / 'happy'
+            program.write_bytes(program.read_bytes() + b'changed')
+            record['files']['happy'] = sha256(program.read_bytes()).hexdigest()
+            manifest.write_text(json.dumps(record))
         return json.dumps(info).encode()
 
     def npm(self, args, **kwargs):
@@ -91,13 +110,22 @@ class Cohort(unittest.TestCase):
     def build(self, archive, arch, dest, **kwargs):
         self.assertTrue(kwargs['stamp_owner'])
         self.calls.append(arch)
-        dest.mkdir()
+        dest.mkdir(mode=0o755)
         files = {}
         for name in ('happy', 'happy-frp-managed-helper', 'FRP-LICENSE'):
-            data = (arch + name).encode()
-            (dest/name).write_bytes(data)
-            files[name] = sha256(data).hexdigest()
-        (dest/'managed-stcp.json').write_text(json.dumps({'files':files,'linux':arch}))
+            path = dest / name
+            if name == 'FRP-LICENSE':
+                path.write_bytes(b'license fixture')
+                path.chmod(0o644)
+            else:
+                fixture_program(path, arch)
+            files[name] = sha256(path.read_bytes()).hexdigest()
+        record = {'files': files, 'linux': arch, 'frp': cohort.pair['VERSION'],
+                  'sourceSHA256': cohort.pair['ZIP'], 'patchSHA256': cohort.pair['PATCH']}
+        if arch == 'arm64' and self.bad == 'wrong-source':
+            record['sourceSHA256'] = 'b' * 64
+        (dest/'managed-stcp.json').write_text(json.dumps(record))
+        (dest/'managed-stcp.json').chmod(0o644)
         if arch == 'arm64' and self.bad == 'web':
             (self.web/'app.js').write_text('changed')
         if arch == 'arm64' and self.bad == 'client':
@@ -185,7 +213,7 @@ class Cohort(unittest.TestCase):
             self.assertEqual(args[:2], ['go', 'build'])
             program = Path(args[args.index('-o') + 1])
             seen.append((program.name, args[4], args[5]))
-            program.write_text(program.name)
+            fixture_program(program, 'arm64')
         with patch.dict(cohort.build_pair.__globals__, {'stage':stage}), \
              patch.object(cohort.subprocess, 'check_output', return_value=b'go1.27.4'), \
              patch.object(cohort.subprocess, 'run', record):
@@ -198,6 +226,75 @@ class Cohort(unittest.TestCase):
                     ('happy', '-buildvcs=' + str(stamp).lower(), '-tags=happy_managed_stcp_owner'),
                 ])
                 self.assertEqual(len(cohort.bundle_pin(target, 'arm64')), 64)
+
+    def test_producer_rejects_incompatible_metadata_and_roles(self):
+        for arch in ('amd64', 'arm64'):
+            directory = self.root / arch
+            self.build(None, arch, directory, stamp_owner=True)
+            path = directory / 'managed-stcp.json'
+            original = json.loads(path.read_bytes())
+            self.assertEqual(cohort.bundle_pin(directory, arch), sha256(path.read_bytes()).hexdigest())
+            for key, bad in (('sourceSHA256', '1' * 64), ('patchSHA256', '2' * 64),
+                             ('frp', 'v0.0.0'), ('extra', True), ('frp', None)):
+                with self.subTest(arch=arch, key=key, value=bad):
+                    changed = dict(original)
+                    if bad is None:
+                        del changed[key]
+                    else:
+                        changed[key] = bad
+                    path.write_text(json.dumps(changed))
+                    with self.assertRaises(ValueError):
+                        cohort.bundle_pin(directory, arch)
+            with self.subTest(arch=arch, key='duplicate'):
+                path.write_text('{"linux":"ignored",' + json.dumps(original)[1:])
+                with self.assertRaises(ValueError):
+                    cohort.bundle_pin(directory, arch)
+            with self.subTest(arch=arch, key='helper'):
+                helper = directory / 'happy-frp-managed-helper'
+                helper.write_bytes((directory / 'happy').read_bytes())
+                original['files'][helper.name] = original['files']['happy']
+                path.write_text(json.dumps(original))
+                with self.assertRaises(ValueError):
+                    cohort.bundle_pin(directory, arch)
+
+    def test_fresh_pair_does_not_inherit_group_write_from_shared_umask(self):
+        vendor = self.root / 'vendor'
+        vendor.mkdir()
+        license_file = vendor / 'LICENSE'
+        license_file.write_bytes(b'upstream fixture')
+        license_file.chmod(0o664)
+
+        def stub_build(args, **kwargs):
+            if args[:2] == ['go', 'list']:
+                return
+            self.assertEqual(args[:2], ['go', 'build'])
+            fixture_program(Path(args[args.index('-o') + 1]), kwargs['env']['GOARCH'])
+
+        previous = os.umask(0o002)
+        try:
+            with patch.dict(cohort.build_pair.__globals__, {'stage': lambda archive, work: (work, vendor)}), \
+                 patch.object(cohort.subprocess, 'check_output', return_value=b'go1.27.4'), \
+                 patch.object(cohort.subprocess, 'run', stub_build):
+                for arch in ('amd64', 'arm64'):
+                    with self.subTest(arch=arch):
+                        target = self.root / arch
+                        cohort.build_pair(self.root / 'fixture.zip', arch, target, stamp_owner=True)
+                        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
+                        for name, mode in (('happy', 0o755), ('happy-frp-managed-helper', 0o755),
+                                           ('FRP-LICENSE', 0o644), ('managed-stcp.json', 0o644)):
+                            self.assertEqual(stat.S_IMODE((target / name).stat().st_mode), mode)
+                        self.assertEqual(cohort.bundle_pin(target, arch),
+                                         sha256((target / 'managed-stcp.json').read_bytes()).hexdigest())
+                        self.assertEqual(stat.S_IMODE(license_file.stat().st_mode), 0o664)
+                        # Existing files remain untouched and the gate still refuses them.
+                        (target / 'FRP-LICENSE').chmod(0o664)
+                        with self.assertRaises(ValueError):
+                            cohort.bundle_pin(target, arch)
+                        with self.assertRaises(ValueError):
+                            cohort.build_pair(self.root / 'fixture.zip', arch, target)
+                        self.assertEqual(stat.S_IMODE((target / 'FRP-LICENSE').stat().st_mode), 0o664)
+        finally:
+            os.umask(previous)
 
     def test_wrong_runtime_before_build(self):
         for runtime in ('node', 'npm'):
@@ -243,7 +340,7 @@ class Cohort(unittest.TestCase):
         self.assertFalse(self.calls)
 
 
-for case in ('dirty','revision','tag','isa','web','pair'):
+for case in ('dirty','revision','tag','isa','web','pair','wrong-source','during-inspect'):
     def check(self, case=case):
         self.bad = case
         with self.assertRaises(ValueError):

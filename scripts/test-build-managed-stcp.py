@@ -42,6 +42,7 @@ class Review(unittest.TestCase):
             f.write_bytes(header + f.name.encode())
             f.chmod(0o755)
         (self.bundle / 'FRP-LICENSE').write_bytes(b'fixture')
+        (self.bundle / 'FRP-LICENSE').chmod(0o644)
         self.arch = arch
         self.refresh()
 
@@ -53,6 +54,7 @@ class Review(unittest.TestCase):
                           'sourceSHA256': managed.ZIP, 'patchSHA256': managed.PATCH,
                           'files': self.files}, sort_keys=True) + '\n'
         self.manifest.write_text(raw)
+        self.manifest.chmod(0o644)
         self.pin = sha(raw.encode())
 
     def run_review(self, args, ok=False):
@@ -75,6 +77,14 @@ class Review(unittest.TestCase):
             pins = [self.files[self.helper.name], *self.certs]
             self.assertEqual(result, {'argument': '--frp-managed-stcp-prepare-pins=' + ','.join(pins)})
             self.assertEqual(list(self.profile.iterdir()), [])
+
+    def test_owner_cannot_double_as_helper_even_with_matching_pins(self):
+        for arch in ('amd64', 'arm64'):
+            with self.subTest(arch=arch):
+                self.build(arch)
+                self.helper.write_bytes(self.owner.read_bytes())
+                self.refresh()
+                self.run_review(self.prepare)
 
     def test_drift_and_cross_arch(self):
         self.arch = 'arm64'
