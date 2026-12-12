@@ -106,7 +106,9 @@ async function scenario(kind){
   const manualOnly=kind==="setup-manual";
   const liveLoss=kind==="setup-job-live";
   const initialLoss=kind==="setup-job-initial";
-  const staleIdle=kind==="setup-job-idle";
+  const restored=custody&&kind.startsWith("setup-restore-")?kind.slice("setup-restore-".length):"";
+  const staleIdle=kind==="setup-job-idle"||!!restored;
+  if(restored==="unavailable")presetReadIssue="unavailable";
   let ready=kind==="setup-cold-loss"||initialLoss||staleIdle||liveLoss||kind==="setup-loss", failStatus=false;
   const manualReselect=kind==="manual-upload-reselect";
   const manualUpload=kind==="manual-upload-uncertain"||manualReselect;
@@ -146,7 +148,7 @@ async function scenario(kind){
     for(const listener of visibilityListeners)listener({type:"visibilitychange"});
   };
   const originalBody = new TextEncoder().encode("owned original bytes for read-only Baidu test");
-  let record=firstSave?null:(reopening||localProbe||pickerMode==="saved")?updated:original, lost, readbackBlocked=false;
+  let record=firstSave||restored?null:(reopening||localProbe||pickerMode==="saved")?updated:original, lost, readbackBlocked=false;
   let readOnly=localProbe==="readonly"||kind==="preset-read-readonly", grant=terminal?grantA:coldConsent||coldSetup?null:grantA, folderReads=0;
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const fetch=async(url,init)=>{
@@ -724,6 +726,70 @@ async function scenario(kind){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const refresh=pane.querySelector("[data-baidu-setup-refresh]");
     const reload=()=>pane.querySelector("[data-baidu-setup-reload]");
+    if(restored){
+      const poll=async()=>{for(const fn of intervals)await fn();};
+      const retry=()=>panel.querySelector("[data-baidu-preset-recheck]");
+      const reads=()=>traces.filter(([path])=>path.endsWith("/pair-preset")).length;
+      const choose=button("choose");
+      assert.equal(choose.hidden,false);
+      if(restored==="unavailable")assert.ok(retry());
+      ready=false;
+      await poll();
+      assert.equal(choose.hidden,true);
+      assert.ok(!retry());
+      const before=reads();
+      record=restored==="absent"?null:original;
+      presetReadIssue=["retry","late"].includes(restored)?"unavailable":"";
+      if(restored==="grant")grant=grantB;
+      if(restored==="active")pairReceipt={active:true,state:"waiting"};
+      ready=true;
+      await poll();
+      if(restored==="active"){
+        assert.equal(reads(),before);
+        assert.equal(choose.hidden,true);
+        assert.ok(!button("use"));
+        pairReceipt={active:false,state:"idle"};
+        await poll();
+      }
+      assert.equal(reads(),before+1,"restoring the schedule must retire the old unavailable or empty preset");
+      if(["retry","late"].includes(restored)){
+        assert.ok(retry());
+        assert.equal(choose.hidden,true);
+        await choose.listeners.click();
+        assert.equal(folderReads,0);
+        await poll();
+        assert.equal(reads(),before+1,"failed readback remains explicitly retryable");
+        presetReadIssue="";
+        if(restored==="late"){
+          holdFinishStatus=true;
+          const pending=retry().click();
+          await tick();
+          assert.equal(typeof releaseFinishStatus,"function");
+          ready=false;
+          await poll();
+          releaseFinishStatus();
+          await pending;
+          assert.ok(!button("use"));
+          assert.equal(choose.hidden,true);
+          ready=true;
+          await poll();
+        }else await retry().click();
+      }
+      if(restored==="grant"){
+        assert.ok(!button("use"));
+        assert.ok(panel.querySelector("[data-baidu-preset-reload]"));
+        assert.equal(choose.hidden,true);
+      }else{
+        assert.equal(!!button("use")?.isConnected,!!record);
+        assert.equal(choose.hidden,false);
+        assert.equal(folderReads,0);
+        await choose.click();
+        assert.equal(!!panel.querySelector("[data-baidu-preset-save]"),!record,"only a new empty read permits first-save");
+      }
+      assert.deepEqual(traces.filter(([,method])=>method==="POST"),[]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(coldSetup){
       const check=available=>{
         assert.ok(button("paused")?.isConnected);
@@ -2590,3 +2656,6 @@ for(const flow of ["single","multi","wrong","before","hash","move","swap","singl
 
 for (const mode of ["lost","source","destination","hash","truncated","wrong-order","stopped","reserved","impossible","before","after","expired","late"])
   test("One-way fill verifies only reviewed snapshots after an uncertain reply: "+mode,()=>scenario("one-way-receipt-"+mode));
+
+for(const mode of ["unavailable","empty","active","retry","grant","late","absent"])
+  test("Baidu mount recovery re-reads an idle saved pair and current authority before restoring actions: "+mode,()=>scenario("setup-restore-"+mode));

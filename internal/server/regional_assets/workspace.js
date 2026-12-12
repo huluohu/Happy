@@ -167,7 +167,7 @@
       const supportsPreset=(provider==="baidu"||ref115||ali)&&pair;
       const requireSavedResume=(ref115||ali)&&pair;
       let preset=null,presetLoaded=false,scheduleActive=false,presetGeneration=0;
-      let baiduScheduleKnown=false,baiduEditing=false,baiduEditReceipt=null;
+      let baiduScheduleKnown=false,restorePending=false,baiduEditing=false,baiduEditReceipt=null;
       const baiduEditFenced=()=>baiduPair&&baiduEditReceipt!==null;
       const validBaiduPreset=p=>p&&typeof p.id==="string"&&/^[a-f0-9]{48}$/.test(p.id)&&
         typeof p.remote==="string"&&p.remote.startsWith("/")&&p.remote.length<=512&&
@@ -367,6 +367,10 @@
         preset=wire.preset||null;presetLoaded=true;
         const observed={preset};
         const choose=schedulePanel.querySelector("[data-schedule-choose]");
+        if(restorePending&&(manualRead||editReadback)){
+          restorePending=false;
+          if(choose)choose.hidden=scheduleActive||!scheduleConnected||baiduEditFenced()||!baiduScheduleKnown;
+        }
         if(choose&&requireSavedResume)choose.hidden=scheduleActive||!scheduleConnected||!!preset;
         box.replaceChildren();
         if(!preset || (baiduPair&&scheduleEnabled&&(!baiduScheduleKnown||scheduleActive))) return observed;
@@ -551,6 +555,12 @@
             // view. Neither proves the absence of a worker in this session.
             if(baiduPair&&currentRead()&&error.status===404&&!localPairOnly){
               localPairOnly=true;
+              // An absent status route says nothing about the durable pair.
+              // Even a formerly empty read cannot admit first-save on return.
+              restorePending=true;
+              presetGeneration++;
+              preset=null;
+              presetLoaded=false;
               baiduScheduleKnown=false;
               baiduEditing=false;
               schedulePick++;
@@ -566,6 +576,8 @@
             throw error;
           }
           if(!currentRead()||baiduEditReceipt!==pendingEdit||baiduPair&&scheduleMutation)return;
+          if(restorePending&&(statusReply.status!==200||statusReply.redirected||
+              typeof result?.active!=="boolean"||!(result.presetLocked===undefined||typeof result.presetLocked==="boolean")))return;
           if(localPairOnly){
             localPairOnly=false;
             localPair.replaceChildren();
@@ -673,11 +685,15 @@
             }
           }
           if(baiduEditFenced())await reconcileBaiduEdit(result);
-          else if((requireSavedResume||baiduPair)&&preset&&(firstBaiduStatus||before!==scheduleActive))await paintPreset();
+          else if(restorePending){
+            // Read local owner data once at the first unlocked poll. A failed
+            // lookup leaves the explicit GET retry rather than a polling loop.
+            if(!scheduleActive&&(firstBaiduStatus||before))await paintPreset(0,null,true);
+          }else if((requireSavedResume||baiduPair)&&preset&&(firstBaiduStatus||before!==scheduleActive))await paintPreset();
           if(!currentRead())return;
           const start=schedulePanel.querySelector("[data-schedule-choose]");
           const stop=schedulePanel.querySelector("[data-schedule-stop]");
-          if(start)start.hidden=scheduleActive||!scheduleConnected||baiduEditFenced()||(requireSavedResume&&(!presetLoaded||!!preset));
+          if(start)start.hidden=restorePending||scheduleActive||!scheduleConnected||baiduEditFenced()||(requireSavedResume&&(!presetLoaded||!!preset));
           if(stop)stop.hidden=!scheduleActive;
           if(baiduPair&&statusReply.status===200&&!statusReply.redirected&&
              (result.state==="complete"||result.state==="stopped")){
@@ -699,6 +715,7 @@
       function scheduleView(state){
         schedulePanel.replaceChildren();
         localPairOnly=false;
+        restorePending=false;
         if(baiduPair)showSavedStartNotice();
         preset=null;presetLoaded=false;scheduleActive=false;
         checkedWindow=null;
@@ -746,7 +763,7 @@
         queueMicrotask(()=>showScheduledImport().catch(()=>{}));
       }
       async function chooseScheduleFolder(id,pick,prior=null,edit=null,denied=false) {
-        if(baiduPair&&(!baiduScheduleKnown||scheduleActive||scheduleMutation||baiduEditFenced()))return;
+        if(baiduPair&&(restorePending||!baiduScheduleKnown||scheduleActive||scheduleMutation||baiduEditFenced()))return;
         if(!/^(root|d-[a-f0-9]{32})$/.test(id)||!scheduleConnected||scheduleSelection===null)throw Error();
         const generation=++schedulePick, editPage=pageGeneration, editGrant=scheduleGrant;
         const currentEdit=()=>generation===schedulePick&&editPage===pageGeneration&&editGrant===scheduleGrant&&
