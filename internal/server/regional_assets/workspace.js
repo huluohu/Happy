@@ -1256,15 +1256,17 @@
       button(choices,t("cancelFill"),cancel);
       const statuses=["equal","conflict","not-visible","unverified"];
       const receiptMap={"stored":"fill-verified","reserved":"fill-fenced","unknown":"fill-unknown","not-attempted":"fill-not-applied"};
-      const draw=(payload,receipt=false)=>{
+      const draw=(payload,receipt=false,lost=false,waiting=0)=>{
         if(!Array.isArray(payload.rows)||payload.rows.length<1||payload.rows.length>(write?4:8)||
            typeof payload.source!=="string"||typeof payload.destination!=="string")throw Error();
         for(const row of payload.rows) {
           if(typeof row.name!=="string"||!(statuses.includes(row.result)||receipt&&Object.hasOwn(receiptMap,row.result))||
              !Number.isSafeInteger(row.bytes)||row.bytes<0||!/^[a-f0-9]{64}$/.test(row.sha256))throw Error();
         }
+        if(write&&!receipt&&(new Set(payload.rows.map(r=>r.name)).size!==payload.rows.length||
+           payload.rows.some(r=>r.result==="not-visible"&&(!r.name||r.bytes<1||r.bytes>16*1024*1024))))throw Error();
         fill.replaceChildren();
-        add(fill,"h3",t(receipt?"receipt":write?"baiduFill":"baiduCompare"));
+        add(fill,"h3",t(lost?"unknownFill":receipt?"receipt":write?"baiduFill":"baiduCompare"));
         add(fill,"p",payload.source+" → "+payload.destination);
         add(fill,"p",t(write?"baiduFillBoundary":"baiduCompareBoundary"));
         const listing=add(fill,"ul");
@@ -1275,39 +1277,62 @@
             (write?" · "+row.bytes+" B · SHA-256 "+row.sha256:""));
           if(write)line.dataset.baiduFillResult=row.result;
           else line.dataset.baiduCompareResult=row.result;
+          if(receipt&&(row.result==="unknown"||row.result==="reserved"))offerSnapshot(line,row,waiting);
         }
       };
-      const offerStoppedReceiptCheck=(result,draft,waiting)=>{
-        if(!scope||baiduManualFillScope!==scope||result.destination!==scope.folder||
-           draft.destination!==scope.folder||result.source!==draft.source)return;
-        const unresolved=result.rows.filter(row=>["unknown","reserved"].includes(row.result));
-        if(unresolved.length!==1)return;
-        const row=unresolved[0];
-        const reviewed=draft.rows.filter(x=>x.name===row.name);
-        if(reviewed.length!==1||reviewed[0].result!=="not-visible"||reviewed[0].bytes!==row.bytes||
-           reviewed[0].sha256!==row.sha256||row.bytes<1||row.bytes>16*1024*1024)return;
-        const exact=reviewed[0];
+      // Commit preserves the preview order and the exact reviewed metadata.
+      // After a stopped create, later candidates cannot have been attempted.
+      const matchesReceipt=(draft,result)=>{
+        if(result?.source!==draft.source||result.destination!==draft.destination||
+           !Array.isArray(result.rows)||result.rows.length!==draft.rows.length)return false;
+        let stopped=false;
+        for(const [i,row] of result.rows.entries()){
+          const original=draft.rows[i];
+          if(row?.name!==original.name||row.bytes!==original.bytes||row.sha256!==original.sha256||
+             row.existingName!==original.existingName)return false;
+          if(original.result!=="not-visible"){
+            if(row.result!==original.result)return false;
+          }else{
+            if(stopped&&row.result!=="not-attempted")return false;
+            if(["reserved","unknown","not-attempted"].includes(row.result))stopped=true;
+            else if(!["stored","conflict"].includes(row.result))return false;
+          }
+        }
+        return true;
+      };
+      const grantCurrent=async requiresWrite=>{
+        try{
+          const response=await req(provider,"status");
+          const s=response.status===200&&!response.redirected&&await response.json();
+          return s?.available===true&&s.authorized===true&&s.directory===true&&s.connected===true&&
+            (!requiresWrite||s.baiduUpload===true&&s.baiduScheduleUpload===true)&&
+            s.folder===scope.folder&&s.baiduDirectoryGrant===scope.grant;
+        }catch{return false;}
+      };
+      const offerSnapshot=(line,exact,waiting)=>{
         const body=Object.freeze({name:exact.name,size:exact.bytes,sha256:exact.sha256,grant:scope.grant});
-        const panel=add(fill,"div");
+        const panel=add(line,"div");
         add(panel,"p",t("baiduStoppedFillSnapshotScope"));
         const output=add(panel,"p");
         output.setAttribute("role","status");
         const live=()=>waiting===folderLoad&&scope===baiduManualFillScope&&panel.isConnected;
-        const check=button(panel,t("baiduVerifyFileRun")+" · "+row.name,async()=>{
+        const show=result=>{
           if(!live())return;
+          output.dataset.baiduFillVerifyOutcome=result;
+          output.textContent=t(result==="equal"?"baiduVerifyFileMatch":result==="closed"?"baiduManualRecoveryClosed":"baiduCompare-"+result);
+        };
+        const check=button(panel,t("baiduVerifyFileRun")+" · "+exact.name,async()=>{
+          if(!live()||!check.isConnected)return;
           check.remove();
           output.textContent=t("checking");
           try{
-            const current=await(await req(provider,"verify-file",body)).json();
-            if(!live())return;
-            const result=["equal","conflict","not-visible","unverified"].includes(current.result)?current.result:"unverified";
-            output.dataset.baiduFillVerifyOutcome=result;
-            output.textContent=t(result==="equal"?"baiduVerifyFileMatch":"baiduCompare-"+result);
+            if(!await grantCurrent(false)||!live())return show("closed");
+            const reply=await req(provider,"verify-file",body);
+            const result=reply.status===200&&!reply.redirected&&(await reply.json())?.result;
+            if(!live()||!await grantCurrent(false))return show("closed");
+            show(statuses.includes(result)?result:"unverified");
           }catch(error){
-            if(!live())return;
-            const closed=[401,403,404,410,412].includes(error.status);
-            output.dataset.baiduFillVerifyOutcome=closed?"closed":"unverified";
-            output.textContent=t(closed?"baiduManualRecoveryClosed":"baiduCompare-unverified");
+            show([401,403,404,410,412].includes(error.status)?"closed":"unverified");
           }
         });
         check.dataset.baiduFillVerify="";
@@ -1325,13 +1350,7 @@
       const live=control=>current()&&control.isConnected;
       const verifyFill=async(control)=>{
         if(!live(control))return false;
-        try{
-          const response=await req(provider,"status");
-          const s=response.status===200&&!response.redirected&&await response.json();
-          if(s?.available===true&&s.authorized===true&&s.directory===true&&s.connected===true&&
-             s.baiduUpload===true&&s.baiduScheduleUpload===true&&s.folder===scope.folder&&
-             s.baiduDirectoryGrant===scope.grant)return live(control);
-        }catch{ /* Only a positive status can keep the selected destination. */ }
+        if(await grantCurrent(true))return live(control);
         if(live(control))discard();
         return false;
       };
@@ -1358,15 +1377,17 @@
             const waiting=++folderLoad;
             fill.replaceChildren();
             add(fill,"p",t("checking"));
+            let receipt=null;
             try{
-              const result=await(await req(provider,"fill/commit",{folder,review:reply.review,confirm:true})).json();
-              if(waiting!==folderLoad)return;
-              draw(result,true);
-              offerStoppedReceiptCheck(result,reply,waiting);
-            }catch{
-              if(waiting!==folderLoad)return;
-              fill.replaceChildren();add(fill,"p",t("unknownFill"));
-            }
+              const response=await req(provider,"fill/commit",{folder,review:reply.review,confirm:true});
+              const result=response.status===200&&!response.redirected&&await response.json();
+              if(matchesReceipt(reply,result))receipt=result;
+            }catch{ /* The write may already have reached the provider. */ }
+            if(waiting!==folderLoad||scope!==baiduManualFillScope)return;
+            // Without an exact receipt we cannot infer which writes ran.
+            // Only the reviewed create candidates have an uncertain effect.
+            draw(receipt||{source:reply.source,destination:reply.destination,
+              rows:reply.rows.filter(row=>row.result==="not-visible").map(row=>({...row,result:"unknown"}))},true,!receipt,waiting);
             button(fill,t("again"),again);
             button(fill,t("cancelFill"),cancel);
           });

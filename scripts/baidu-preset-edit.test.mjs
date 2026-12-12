@@ -87,6 +87,11 @@ async function scenario(kind){
   let pickerReply=kind?.reply;
   const firstSave=pickerMode==="first"||kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
   const detachedFinish=kind==="cold-app-detached-finish";
+  const fillLost=typeof kind==="string"&&kind.startsWith("one-way-receipt-")?kind.slice("one-way-receipt-".length):"";
+  const fillPlan=["equal","not-visible","conflict","not-visible"].map((result,i)=>({
+    name:"original"+i+".txt",bytes:5+i,sha256:String(i+1).repeat(64),result,
+  }));
+  const fillChecks=[];
   const oneWay=typeof kind==="string"&&kind.startsWith("one-way-");
   const closedPair=typeof kind==="string"&&kind.startsWith("manual-pair-");
   let pairPreviews=0, finishPairCommit;
@@ -227,6 +232,7 @@ async function scenario(kind){
       orphan&&["device-batch/preview","device-batch/commit","verify-file"].includes(route)||
       batch&&["batch/preview","batch/commit"].includes(route)||
       manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
+      fillLost&&route==="verify-file"||
       oneWay&&["fill/preview","fill/commit"].includes(route)||
       direct&&["verify-file","verify-files"].includes(route)||
       recovery&&route==="verify-file"||
@@ -311,9 +317,27 @@ async function scenario(kind){
     case "fill/commit":{
       assert.ok(oneWay);
       const commit=route==="fill/commit";
-      const folder=kind==="one-way-child"?d:"root";
+      const folder=fillLost||kind==="one-way-child"?d:"root";
       const review="F".repeat(43);
       assert.deepEqual(JSON.parse(init.body),commit?{folder,review,confirm:true}:{folder});
+      if(fillLost){
+        const draft={source:child.name,destination:"/approved",rows:fillPlan};
+        if(!commit)return result({...draft,review});
+        if(fillLost==="lost")throw Error("lost reply after dispatch");
+        const rows=fillPlan.map(row=>({...row,result:row.result==="not-visible"?"stored":row.result}));
+        const receipt={...draft,rows};
+        if(fillLost==="source")receipt.source="replacement";
+        if(fillLost==="destination")receipt.destination="/other";
+        if(fillLost==="hash")rows[1].sha256="a".repeat(64);
+        if(fillLost==="truncated")rows.pop();
+        if(fillLost==="wrong-order")rows.reverse();
+        if(["stopped","reserved","impossible"].includes(fillLost)){
+          rows[1].result=fillLost==="reserved"?"reserved":"unknown";
+          if(fillLost!=="impossible")rows[3].result="not-attempted";
+        }
+        if(["before","after","late","expired"].includes(fillLost))throw Error("lost result");
+        return result(receipt);
+      }
       if(kind==="one-way-during")grant=grantB;
       return result({source:folder===d?child.name:kind==="one-way-renamed"?"renamed":"root",
         destination:kind==="one-way-path"?"/changed":"/approved",...(commit?{}:{review}),
@@ -378,6 +402,13 @@ async function scenario(kind){
       return new Promise((_,reject)=>{dropManualUpload=()=>reject(Error("owned fixture lost the commit reply"));});
     case "verify-files":
     case "verify-file":
+      if(fillLost){
+        fillChecks.push(JSON.parse(init.body));
+        if(fillLost==="after")grant=grantB;
+        if(fillLost==="expired")return result({code:"baidu_recovery_grant_unverified"},412);
+        if(fillLost==="late")return new Promise(resolve=>{finishRead=()=>resolve(result({result:"equal"}));});
+        return result({result:fillChecks.length===1?"equal":"not-visible"});
+      }
       if(direct){
         payloadSeen=JSON.parse(init.body);
         if(direct==="wrong")return result({code:"baidu_recovery_account_unverified"},412);
@@ -1092,12 +1123,57 @@ async function scenario(kind){
     const action=id=>pane.querySelector("[data-action=baidu-"+id+"]");
     const posts=()=>traces.filter(([,m])=>m==="POST").map(([url])=>url.split("/baidu/")[1]);
     await action("fill-open").click();
-    if(kind==="one-way-child")
+    if(fillLost||kind==="one-way-child")
       await action("fill-preview").parent.children.find(n=>n.textContent===child.name).click();
     if(kind==="one-way-before")grant=grantB;
     const preview=action("fill-preview");
     await preview.click();
     const confirm=action("fill-commit");
+    if(fillLost){
+      await confirm.click();
+      await confirm.listeners.click();
+      assert.deepEqual(posts(),["fill/preview","fill/commit"]);
+      assert.equal(action("fill-commit"),null);
+      const exact=fillLost==="reserved"||fillLost==="stopped";
+      const states=()=>pane.querySelectorAll("[data-baidu-fill-result]").map(n=>n.dataset.baiduFillResult);
+      const original=exact?["equal",fillLost==="reserved"?"reserved":"unknown","conflict","not-attempted"]:["unknown","unknown"];
+      assert.deepEqual(states(),original);
+      const checks=pane.querySelectorAll("[data-baidu-fill-verify]");
+      assert.equal(checks.length,exact?1:2);
+      const wanted=[];
+      for(const [i,control] of checks.entries()){
+        const item=fillPlan[i===0?1:3];
+        const row=control.parent.parent;
+        assert.ok(control.textContent.includes(item.name));
+        if(fillLost==="before")grant=grantB;
+        const pending=control.click();
+        if(fillLost==="late"){
+          await tick();
+          assert.equal(typeof finishRead,"function");
+          await action("pair-open").click();
+          finishRead();
+        }
+        await pending;
+        await control.listeners.click();
+        if(fillLost!=="before")wanted.push({grant:grantA,name:item.name,size:item.bytes,sha256:item.sha256});
+        assert.deepEqual(fillChecks,wanted);
+        if(fillLost==="late"){
+          assert.ok(pane.querySelector("[data-pair-preview]"));
+          assert.equal(pane.querySelector("[data-baidu-fill-verify-outcome]"),null);
+          break;
+        }
+        const closed=["before","after","expired"].includes(fillLost);
+        const outcome=closed?"closed":i===0?"equal":"not-visible";
+        assert.ok(row.textContent.includes(item.name)&&row.textContent.includes(item.sha256));
+        assert.ok(row.querySelector("[data-baidu-fill-verify-outcome="+outcome+"]"));
+        assert.deepEqual(states(),original,"an explicit comparison cannot settle an unknown write");
+        assert.equal(folderReads,2,"no second read of local file content");
+        if(closed)break;
+      }
+      assert.deepEqual(posts(),["fill/preview","fill/commit",...wanted.map(()=>"verify-file")]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     const success=kind==="one-way-child"||kind==="one-way-success";
     if(success||kind.startsWith("one-way-confirm-")){
       assert.ok(confirm);
@@ -2511,3 +2587,6 @@ for(const phase of ["complete","stopped","current","replaced","unknown","redirec
 
 for(const flow of ["single","multi","wrong","before","hash","move","swap","single-swap","offline","late"])
   test("Owner checks local files against the original approved directory: "+flow,()=>scenario("direct-verify-"+flow));
+
+for (const mode of ["lost","source","destination","hash","truncated","wrong-order","stopped","reserved","impossible","before","after","expired","late"])
+  test("One-way fill verifies only reviewed snapshots after an uncertain reply: "+mode,()=>scenario("one-way-receipt-"+mode));
