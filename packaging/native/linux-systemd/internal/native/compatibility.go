@@ -179,6 +179,9 @@ func CheckUpgradeRelation(old Manifest, next *VerifiedBundle) error {
 		}
 		return errors.New("release ID reused for different artifact")
 	}
+	if old.AdapterABI == 2 || next.Manifest.AdapterABI == 2 {
+		return errors.New("native_restart_upgrade_unqualified")
+	}
 	if old.ReleaseSequence >= next.Manifest.ReleaseSequence {
 		return errors.New("upgrade sequence must increase")
 	}

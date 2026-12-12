@@ -45,9 +45,37 @@ A Linux-only set is not a substitute for the six-archive release manifest.
 
 ### State compatibility warning
 
-The native adapter currently refuses a cold start when the persisted application state schema is above 19. This check applies to both `happy-native start` and the installed systemd unit's `service-check`, including boot. The application can persist higher schemas while running. For example, enabling automatic DDNS after owner confirmation can persist schema 36. A healthy running service or a successful upgrade preflight does not establish that the installation can restart afterwards.
+The default native adapter (ABI 1) refuses a cold start when the persisted application state schema is above 19. This check applies to both `happy-native start` and the installed systemd unit's `service-check`, including boot. The application can persist higher schemas while running. For example, enabling automatic DDNS after owner confirmation can persist schema 36. A healthy running service or a successful upgrade preflight does not establish that the installation can restart afterwards.
 
 Do not use this adapter for workloads that require those features until their restart and upgrade compatibility is qualified. Do not edit the schema number, bypass `service-check`, or use `restore-old-selection` to try to repair the state. That action never restores data.
+
+### Optional same-release restart candidate (ABI 2)
+
+For a **fresh installation only**, after the Linux packaging and verification
+commands above, use the same clean Git checkout and retained build outputs:
+
+```sh
+python3 -B scripts/native-packages.py native-restart-v2 "$VERSION" amd64
+```
+
+Use `arm64` instead for that architecture. This creates
+`bin/packages/happy-native-restart-v2-$VERSION-linux-$ARCH.tar.gz` and prints
+its separate SHA-256. It does not change the default archives or checksum
+roster. Independently verify the artifact and matching helper before using
+the normal pinned install procedure. A local hash is not publisher approval.
+
+The installed product and helper must agree on the exact clean revision
+and reader profile. Both controller start and boot-time service-check use
+the selected product's read-only inspection of the enrolled state. The
+controller releases its exclusive state lock before asking systemd to start.
+During ABI 2 service-check only, the service account takes a nonblocking
+shared lock on the existing product lock file and rechecks its identity.
+It never creates the lock or carries it into ExecStart. Supported
+enrolled schemas are 3–12, 16–28 and 31–36, subject to the full state checks.
+Restart is not permission to re-arm a scheduled provider operation. There
+is no upgrade or rollback relation to another release, including ABI 1.
+This is not a repair path for an existing installation, a migration, or
+a qualified production release.
 
 ## Narrow production assumptions
 

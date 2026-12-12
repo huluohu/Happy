@@ -571,11 +571,11 @@ func verifyProgram(fs *linuxFS, r Release, name string) (*os.File, ObjectIdentit
 }
 
 func (h *linuxHost) InspectAsService(ctx context.Context, r Release, owner Owner) (Inspection, error) {
-	raw, err := h.inspectProductAsService(ctx, r, owner, inspectionArguments(), 16<<10)
+	raw, err := h.inspectProductAsService(ctx, r, owner, inspectionArgumentsForRelease(r), 16<<10)
 	if err != nil {
 		return Inspection{}, err
 	}
-	return ParseInspection(raw)
+	return parseReleaseInspection(r, raw)
 }
 
 func (h *linuxHost) InspectUpgradeUserMediaAsService(ctx context.Context, r Release, owner Owner) (string, error) {

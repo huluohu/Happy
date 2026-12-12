@@ -9,10 +9,12 @@ import (
 	"path"
 	"runtime"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Only public release/activation files and this service UID's own data are read.
-// This type never constructs linuxHost/ownedCustody or opens Control/locks.
+// This type never constructs linuxHost/ownedCustody or opens the controller lock.
 type linuxServiceReader struct{ fs *linuxFS }
 
 func NewServiceReader() (ServiceReader, error) {
@@ -144,7 +146,11 @@ func (s *linuxServiceReader) VerifySelected(ctx context.Context, a Activation) (
 	}
 	return r, nil
 }
-func (s *linuxServiceReader) InspectOwnData(ctx context.Context, r Release) (Inspection, error) {
+
+// The controller releases its exclusive state lease before requesting
+// ManagerStart. For ABI 2, ExecStartPre shares the existing product lock only
+// while inspecting. The product acquires its own exclusive lock on ExecStart.
+func (s *linuxServiceReader) InspectOwnData(ctx context.Context, r Release) (result Inspection, err error) {
 	if os.Geteuid() == 0 || uint32(os.Geteuid()) != s.fs.owner.UID || uint32(os.Getegid()) != s.fs.owner.GID {
 		return Inspection{}, errors.New("service_identity_changed")
 	}
@@ -153,11 +159,67 @@ func (s *linuxServiceReader) InspectOwnData(ctx context.Context, r Release) (Ins
 		return Inspection{}, e
 	}
 	defer f.Close()
-	raw, e := runDescriptor(ctx, f, path.Join(r.Directory, "happy"), inspectionArguments(), nil, 16<<10, 15*time.Second)
+	if r.Manifest.AdapterABI == 2 {
+		dir := ProductionPaths().Data
+		root, e := s.fs.Stat(dir)
+		if e != nil {
+			return Inspection{}, e
+		}
+		lock, id, e := s.fs.Open(path.Join(dir, "state.json.lock"))
+		if e != nil {
+			return Inspection{}, e
+		}
+		defer func() {
+			if closeErr := lock.Close(); closeErr != nil {
+				result = Inspection{}
+				err = errors.Join(err, closeErr)
+			}
+		}()
+		if e = acquireRestartReadLease(lock, s.fs.owner, root, id); e != nil {
+			return Inspection{}, e
+		}
+		if e = verifyRestartReadLease(s.fs.Stat, dir, root, id); e != nil {
+			return Inspection{}, e
+		}
+		defer func() {
+			if changed := verifyRestartReadLease(s.fs.Stat, dir, root, id); changed != nil {
+				result = Inspection{}
+				err = errors.Join(err, changed)
+			}
+		}()
+	}
+	raw, e := runDescriptor(ctx, f, path.Join(r.Directory, "happy"), inspectionArgumentsForRelease(r), nil, 16<<10, 15*time.Second)
 	if e != nil {
 		return Inspection{}, e
 	}
-	return ParseInspection(raw)
+	return parseReleaseInspection(r, raw)
+}
+
+func acquireRestartReadLease(lock *os.File, owner Owner, root, id ObjectIdentity) error {
+	if e := validateObject(root, owner.UID, owner.GID, 0700, "directory", root.Device, false); e != nil {
+		return e
+	}
+	if e := validateExistingLock(id, owner, root.Device); e != nil {
+		return e
+	}
+	fd := int(lock.Fd())
+	if e := unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB); e != nil {
+		return e
+	}
+	if current, e := linuxIdentity(fd); e != nil || current != id {
+		return errors.New("restart_lock_changed")
+	}
+	return nil
+}
+
+func verifyRestartReadLease(stat func(string) (ObjectIdentity, error), dir string, root, id ObjectIdentity) error {
+	if current, e := stat(path.Join(dir, "state.json.lock")); e != nil || current != id {
+		return errors.New("restart_lock_changed")
+	}
+	if current, e := stat(dir); e != nil || current != root {
+		return errors.New("restart_directory_changed")
+	}
+	return nil
 }
 
 var _ ServiceReader = (*linuxServiceReader)(nil)

@@ -225,6 +225,12 @@ func parseManifest(raw []byte) (Manifest, error) {
 	if err := validateManifest(m); err != nil {
 		return Manifest{}, err
 	}
+	if m.AdapterABI == 2 {
+		canonical, e := json.Marshal(m)
+		if e != nil || !bytes.Equal(raw, canonical) {
+			return Manifest{}, errors.New("native_restart_noncanonical_manifest")
+		}
+	}
 	return m, nil
 }
 
@@ -337,10 +343,12 @@ func validateFile(f FileRecord) error {
 	return nil
 }
 func validateManifest(m Manifest) error {
-	if m.Format != manifestFormat || m.AdapterABI != 1 || !validID(m.ReleaseID) || m.ReleaseSequence == 0 || m.ReleaseSequence > maxSequence {
+	v1 := m.Format == manifestFormat && m.AdapterABI == 1 && m.CLIProfile == cliProfile
+	v2 := m.Format == restartManifestV2 && m.AdapterABI == 2 && m.CLIProfile == restartCLIV2 && m.ReleaseSequence == 1 && m.ReleaseID == "candidate-v2-"+m.SourceCommit && len(m.UpgradeFrom) == 0
+	if (!v1 && !v2) || !validID(m.ReleaseID) || m.ReleaseSequence == 0 || m.ReleaseSequence > maxSequence {
 		return errors.New("unsupported manifest identity")
 	}
-	if !gitPattern.MatchString(m.SourceCommit) || !gitPattern.MatchString(m.SourceTree) || m.CLIProfile != cliProfile {
+	if !gitPattern.MatchString(m.SourceCommit) || !gitPattern.MatchString(m.SourceTree) {
 		return errors.New("unsupported source/profile")
 	}
 	if err := validateTarget(m.OS, m.Arch, m.ISA, m.GoVersion, m.CGOEnabled); err != nil {
@@ -349,7 +357,7 @@ func validateManifest(m Manifest) error {
 	legacy := m.StateWriteCeiling == 17 && reflect.DeepEqual(m.StateReadSchemas, legacy17Schemas)
 	current := m.StateWriteCeiling == 18 && reflect.DeepEqual(m.StateReadSchemas, current18Schemas)
 	files := m.StateWriteCeiling == 19 && reflect.DeepEqual(m.StateReadSchemas, current19Schemas)
-	if !legacy && !current && !files {
+	if (v1 && !legacy && !current && !files) || (v2 && (m.StateWriteCeiling != 36 || !reflect.DeepEqual(m.StateReadSchemas, restartSchemasV2))) {
 		return errors.New("unsupported state schema contract")
 	}
 	if len(m.Files) == 0 || len(m.Files) >= maxMembers || m.Files == nil || m.UpgradeFrom == nil || len(m.UpgradeFrom) > maxPredecessors {
@@ -365,7 +373,7 @@ func validateManifest(m Manifest) error {
 			return errors.New("duplicate manifest member")
 		}
 		names[f.Path] = true
-		// ABI1 always renders the built-in template. An archive that
+		// Both profiles render the built-in template. An archive that
 		// describes different template bytes is not this installer ABI
 		// even if all of its supplied metadata and member hashes agree.
 		if f.Path == "happy.service.in" && (f.Mode != 0644 || f.Size != int64(len(unitTemplate)) ||
@@ -404,7 +412,8 @@ func validateManifest(m Manifest) error {
 	return nil
 }
 func validateInventory(in BinaryInventory) error {
-	if in.Format != inventoryFormat || in.SourceDateEpoch < 0 || in.SourceDateEpoch > (1<<33)-1 || len(in.Predecessors) > maxPredecessors {
+	v2 := in.Format == restartInventoryV2 && len(in.Predecessors) == 0 && len(in.CompatibilityFiles) == 0
+	if (!v2 && in.Format != inventoryFormat) || in.SourceDateEpoch < 0 || in.SourceDateEpoch > (1<<33)-1 || len(in.Predecessors) > maxPredecessors {
 		return errors.New("unsupported inventory or epoch")
 	}
 	for _, p := range []ProgramInventory{in.Product, in.Helper} {

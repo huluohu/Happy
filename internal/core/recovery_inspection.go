@@ -102,6 +102,32 @@ func InspectLocalRecovery(directory, candidatePath string) (RecoveryInspection, 
 // The exported API fixes the native private-file reader. The private dependency
 // allows consistency tests to reproduce an intervening real filesystem write.
 func inspectLocalRecovery(directory, candidatePath string, readCandidate func(string, int) ([]byte, error)) (RecoveryInspection, error) {
+	return inspectRecovery(directory, candidatePath, readCandidate, false)
+}
+
+// NativeRestartInspection exposes only this reader's actual schema set and
+// the existing safe projection. It is neither an upgrade nor a restore grant.
+type NativeRestartInspection struct {
+	ReadSchemas  []int              `json:"readSchemas"`
+	WriteCeiling int                `json:"writeCeiling"`
+	Inspection   RecoveryInspection `json:"inspection"`
+}
+
+func InspectNativeRestart(directory string) (NativeRestartInspection, error) {
+	report, err := inspectRecovery(directory, filepath.Join(directory, "state.json"), readLocalPrivateInput, true)
+	if err != nil {
+		return NativeRestartInspection{}, err
+	}
+	out := NativeRestartInspection{WriteCeiling: autoDNSSchema, Inspection: report}
+	for n := 1; n <= out.WriteCeiling; n++ {
+		if supportedStateSchema(n) {
+			out.ReadSchemas = append(out.ReadSchemas, n)
+		}
+	}
+	return out, nil
+}
+
+func inspectRecovery(directory, candidatePath string, readCandidate func(string, int) ([]byte, error), nativeRestart bool) (RecoveryInspection, error) {
 	failReport := func(code string) (RecoveryInspection, error) { return RecoveryInspection{}, fail(code) }
 	select {
 	case recoveryInspectionBudget <- struct{}{}:
@@ -133,6 +159,9 @@ func inspectLocalRecovery(directory, candidatePath string, readCandidate func(st
 		return RecoveryInspection{}, e
 	}
 	defer clear(candidate)
+	if nativeRestart && (sourceErr != nil || sourceState.WriteBlocked || sourceState.Identity == nil || !bytes.Equal(first[0], candidate) || string(first[1]) != identityMarker || first[2] != nil) {
+		return failReport("native_restart_state_invalid")
+	}
 	second, e := readRecoveryObservation(root)
 	if e != nil {
 		return RecoveryInspection{}, e
@@ -210,6 +239,9 @@ func inspectLocalRecovery(directory, candidatePath string, readCandidate func(st
 	}
 	if report.Candidate.Format == "invalid" || report.Candidate.Format == "missing" {
 		report.Blockers = append(report.Blockers, "candidate_invalid")
+	}
+	if nativeRestart && (report.Source.Format != "enrolled" || report.Source != report.Candidate) {
+		return failReport("native_restart_state_invalid")
 	}
 	return report, nil
 }

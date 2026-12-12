@@ -408,11 +408,11 @@ def inventory(root, version, arch, source):
             'compatibilityFiles': [], 'sourceDateEpoch': source['sourceDateEpoch'], 'predecessors': []}
 
 
-def build_bundle(inventory_path, source, output):
+def build_bundle(inventory_path, source, output, *, restart_v2=False):
     # This is the build-only entrypoint. Foreign Linux input binaries are read,
     # never run. The command independently strict-verifies its completed bytes.
     command = ['sh', 'scripts/go.sh', 'run', './' + ADAPTER + '/cmd/happy-native', 'bundle', '--inventory', str(inventory_path),
-               '--release-id', 'candidate-' + source['sourceCommit'], '--release-sequence', '1', '--out', str(output)]
+               '--release-id', ('candidate-v2-' if restart_v2 else 'candidate-') + source['sourceCommit'], '--release-sequence', '1', '--out', str(output)]
     subprocess.run(command, cwd=ROOT, check=True)
 
 
@@ -426,6 +426,27 @@ def publish_native_bundle(built, output):
         os.link(built, output, follow_symlinks=False)
     except FileExistsError as error:
         raise ValueError('Native artifact name already occupied') from error
+
+
+def restart_bundle_v2(args):
+    """Build a separate, restart-only first-install candidate from existing verified programs."""
+    require(len(args) == 2 and args[1] in ('amd64', 'arm64'), 'Expected VERSION amd64|arm64')
+    version, arch = args
+    package_request([version])
+    before = source_identity()
+    output = ROOT / 'bin/packages' / f'happy-native-restart-v2-{version}-linux-{arch}.tar.gz'
+    require(not output.exists() and not output.is_symlink(), 'Native artifact name already occupied')
+    data = inventory(ROOT, version, arch, before)
+    data['format'] = 'happy-native-restart-inventory-v2'
+    with tempfile.TemporaryDirectory(prefix='.restart-v2-', dir=output.parent) as temporary:
+        path = pathlib.Path(temporary) / 'inventory.json'
+        path.write_bytes(json_bytes(data))
+        built = path.with_name(output.name)
+        build_bundle(path, before, built, restart_v2=True)
+        require(source_identity() == before, 'Source changed during native packaging')
+        fingerprint = digest(built)
+        publish_native_bundle(built, output)
+    print(fingerprint + '  ' + output.name)
 
 
 def native_bundles(version):
@@ -479,6 +500,8 @@ def main():
         copy_operator_guides(pathlib.Path(sys.argv[2]))
     elif operation == 'native':
         native_bundles(sys.argv[2])
+    elif operation == 'native-restart-v2':
+        restart_bundle_v2(sys.argv[2:])
     elif operation == 'checksums':
         version, linux_only = package_request(sys.argv[2:])
         write_checksums(ROOT, version, linux_only=linux_only)

@@ -118,6 +118,9 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 	if tx.Operation == "install" || tx.Operation == "uninstall" {
 		return out, errors.New("settlement_action_not_applicable")
 	}
+	if tx.Operation == "upgrade" && ob.release.Manifest.AdapterABI == 2 {
+		return out, errors.New("native_restart_upgrade_unqualified")
+	}
 	if req.Action == RestoreOldSelection {
 		return restoreOldSelection(ctx, h, c, ob, out)
 	}
@@ -279,6 +282,9 @@ func restoreOldSelection(ctx context.Context, h ControllerHost, c Custody, ob tr
 	old, e := c.VerifyRelease(tx.OldRelease)
 	if e != nil {
 		return out, e
+	}
+	if old.Manifest.AdapterABI == 2 {
+		return out, errors.New("native_restart_upgrade_unqualified")
 	}
 	raw, e := c.ReadUnit()
 	if e != nil {

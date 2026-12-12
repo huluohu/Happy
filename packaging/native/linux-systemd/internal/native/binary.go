@@ -14,6 +14,8 @@ import (
 )
 
 type binaryMetadata struct {
+	MainPath                           string
+	CleanGit                           bool
 	OS, Arch, ISA, GoVersion, Revision string
 	CGOEnabled, Modified               bool
 }
@@ -77,7 +79,7 @@ func inspectBinary(raw []byte) (binaryMetadata, error) {
 	if settings["vcs.modified"] != "" && settings["vcs.modified"] != "false" {
 		return out, errors.New("modified source buildinfo")
 	}
-	out = binaryMetadata{OS: settings["GOOS"], Arch: arch, ISA: isa, GoVersion: bi.GoVersion, Revision: settings["vcs.revision"]}
+	out = binaryMetadata{MainPath: bi.Path, CleanGit: settings["vcs"] == "git" && settings["vcs.modified"] == "false", OS: settings["GOOS"], Arch: arch, ISA: isa, GoVersion: bi.GoVersion, Revision: settings["vcs.revision"]}
 	return out, nil
 }
 

@@ -19,6 +19,10 @@ func ParseInspection(raw []byte) (Inspection, error) {
 	return out, nil
 }
 func AdmitInspection(r Inspection, mode Admission) error {
+	return admitInspectionForSchemas(r, mode, current19Schemas)
+}
+
+func admitInspectionForSchemas(r Inspection, mode Admission, schemas []int) error {
 	if mode != RestartAdmission && mode != UpgradeAdmission {
 		return errors.New("admission_mode_invalid")
 	}
@@ -27,12 +31,12 @@ func AdmitInspection(r Inspection, mode Admission) error {
 		return errors.New("inspection_not_admissible")
 	}
 	valid := false
-	for _, n := range current19Schemas {
+	for _, n := range schemas {
 		if n >= 3 && s.Schema == n {
 			valid = true
 		}
 	}
-	if s.Schema > current19Schemas[len(current19Schemas)-1] {
+	if s.Schema > schemas[len(schemas)-1] {
 		return errNativeStateSchemaUnqualified
 	}
 	if !valid || s.Services < 0 || s.EnabledServices < 0 || s.EnabledServices > s.Services || s.UnresolvedJobs < 0 || s.UnresolvedJobs > 10000 {
@@ -76,7 +80,16 @@ func AdmitReleaseInspection(release Release, report Inspection, mode Admission) 
 	if err := validateRelease(release); err != nil {
 		return err
 	}
-	if err := AdmitInspection(report, mode); err != nil {
+	schemas := current19Schemas
+	if release.Manifest.AdapterABI == 2 {
+		if mode != RestartAdmission || report.restartBinding == "" || report.restartBinding != restartBinding(release, report) {
+			return errNativeStateSchemaUnqualified
+		}
+		schemas = restartSchemasV2
+	} else if report.restartBinding != "" {
+		return errNativeStateSchemaUnqualified
+	}
+	if err := admitInspectionForSchemas(report, mode, schemas); err != nil {
 		return err
 	}
 	for _, schema := range release.Manifest.StateReadSchemas {

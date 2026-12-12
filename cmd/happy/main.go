@@ -101,6 +101,12 @@ func bootstrapCredentialMode(mode, directory string) (string, string, error) {
 }
 
 func run() error {
+	if slices.Contains(os.Args[1:], "--native-restart-inspect-v2") {
+		if len(os.Args) != 2 {
+			return fmt.Errorf("native_restart_arguments_invalid")
+		}
+		return runNativeRestartInspection(os.Stdout)
+	}
 	// Only the first token selects the dedicated fixed-role observer.
 	if len(os.Args) > 1 && os.Args[1] == dockerStorageObserveCommand {
 		return runDockerStorageObserver(os.Args[2:], os.Stdout)

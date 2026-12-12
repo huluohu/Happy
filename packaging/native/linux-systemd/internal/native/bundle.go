@@ -301,7 +301,7 @@ func VerifyBundle(f *os.File, expectedSHA256 string) (*VerifiedBundle, error) {
 		}
 	}
 	for _, name := range []string{"happy", "happy-native"} {
-		if err := checkBinaryIdentity(binaries[name], m); err != nil {
+		if err := checkProgramIdentity(name, binaries[name], m); err != nil {
 			return nil, err
 		}
 	}
@@ -412,6 +412,9 @@ func BuildBundle(in BinaryInventory, releaseID string, sequence uint64, out io.W
 	}
 	p := in.Product
 	m := Manifest{Format: manifestFormat, AdapterABI: 1, ReleaseID: releaseID, ReleaseSequence: sequence, SourceCommit: p.SourceCommit, SourceTree: p.SourceTree, OS: p.OS, Arch: p.Arch, GoVersion: p.GoVersion, ISA: p.ISA, CGOEnabled: p.CGOEnabled, StateReadSchemas: append([]int{}, current19Schemas...), StateWriteCeiling: 19, CLIProfile: cliProfile, Files: []FileRecord{}, UpgradeFrom: []UpgradeFrom{}}
+	if in.Format == restartInventoryV2 {
+		selectRestartV2(&m)
+	}
 	sources := make([]bundleSource, 0, len(in.PayloadFiles)+len(in.CompatibilityFiles)+3)
 	for i, prog := range []ProgramInventory{in.Product, in.Helper} {
 		raw, err := readSource(prog.Path, maxProgramBytes)
@@ -425,12 +428,12 @@ func BuildBundle(in BinaryInventory, releaseID string, sequence uint64, out io.W
 		if err != nil {
 			return Manifest{}, err
 		}
-		if err := checkBinaryIdentity(metadata, m); err != nil {
-			return Manifest{}, err
-		}
 		name := "happy"
 		if i == 1 {
 			name = "happy-native"
+		}
+		if err := checkProgramIdentity(name, metadata, m); err != nil {
+			return Manifest{}, err
 		}
 		record := FileRecord{Path: name, SHA256: prog.SHA256, Size: int64(len(raw)), Mode: 0755}
 		sources = append(sources, bundleSource{record: record, path: prog.Path})

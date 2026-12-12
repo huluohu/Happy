@@ -74,6 +74,7 @@ type StateInspection struct {
 	UnresolvedJobs  int    `json:"unresolvedJobs"`
 }
 type Inspection struct {
+	restartBinding string
 	Mode           string          `json:"mode"`
 	Source         StateInspection `json:"source"`
 	Candidate      StateInspection `json:"candidate"`
