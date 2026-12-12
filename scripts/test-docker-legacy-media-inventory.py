@@ -30,10 +30,21 @@ class StrictLegacyPair(unittest.TestCase):
             ns=dict(binding=binding,version=4,nodes={child:dict(Parent="root",Name="renamed",Rev=3),
                    "root":dict(Parent="",Name="root",Rev=3)},files={item:child},folderRenames=1)
             good=None
-            for case in ("damaged","good","extra","missing","pending","wrong-owner","unsupported-profile"):
+            def readback(staged, strict):
+                cmd=[sys.executable,"-I","-B",TOOL,"verify-staged","--pair",str(path),
+                     "--manifest-sha256",hashlib.sha256(raw).hexdigest(),
+                     "--app-dir",str(staged/"app"),"--media-dir",str(staged/"media")]
+                if strict:cmd.append("--verify-legacy-v8-media-content")
+                return subprocess.run(cmd,capture_output=True,check=False,timeout=8)
+
+            registration=js({**binding,"mediaRoot":"/var/lib/happy-storage"})
+            malformed={"newline":registration+b"\n",
+                       "order":js({"mediaRoot":"/var/lib/happy-storage",**binding}),
+                       "escaped":registration.replace(b"/var",br"\/var")}
+            for case in ("damaged","good","extra","missing","pending","wrong-owner","unsupported-profile",*malformed):
                 path=incoming/case;path.mkdir(mode=0o700)
                 app=archive(path/"app.tgz",[(".",None),("./state.json",b"{}"),
-                  ("./file-folders-enrolled-v1.json",js({**binding,"mediaRoot":"/var/lib/happy-storage"}))])
+                  ("./file-folders-enrolled-v1.json",malformed.get(case,registration))])
                 selected=dict(index)
                 if case=="pending": selected["stages"]=[{"ownerId":binding["owner"]}]
                 if case=="wrong-owner": selected["records"]=[{**record,"ownerId":"0"*64}]
@@ -46,12 +57,17 @@ class StrictLegacyPair(unittest.TestCase):
                 receipt.write_bytes(raw);receipt.chmod(0o600)
                 args=[sys.executable,"-I","-B",TOOL,"stage","--pair",str(path),
                       "--manifest-sha256",hashlib.sha256(raw).hexdigest(),"--private-parent",str(parent)]
-                if case=="damaged":
+                if case=="damaged" or case in malformed:
                     legacy=subprocess.run(args,capture_output=True,check=False,timeout=8)
                     self.assertEqual(legacy.returncode,0,legacy.stderr)
                     # The established unqualified mode matches outer bytes only.
                     old=Path(json.loads(legacy.stdout)["path"])
-                    self.assertEqual((old/"media/private-files-v1"/tag).read_bytes(),damaged)
+                    self.assertEqual((old/"media/private-files-v1"/tag).read_bytes(),damaged if case=="damaged" else correct)
+                    ordinary=readback(old,False)
+                    self.assertEqual(ordinary.returncode,0,ordinary.stderr)
+                    self.assertEqual(json.loads(ordinary.stdout)["status"],"restore_pair_readback_verified")
+                    strict=readback(old,True)
+                    self.assertEqual((strict.returncode,strict.stdout,strict.stderr),(1,b"",b"storage_pair_refused\n"))
                     from shutil import rmtree
                     rmtree(old)
                 result=subprocess.run(args+["--verify-legacy-v8-media-content"],capture_output=True,check=False,timeout=8)
@@ -62,6 +78,13 @@ class StrictLegacyPair(unittest.TestCase):
                     good=Path(details["path"])
                     self.assertEqual((good/"app/state.json").read_bytes(),b"{}")
                     self.assertEqual((good/"media/private-files-v1"/tag).read_bytes(),correct)
+                    checked=readback(good,True)
+                    self.assertEqual(checked.returncode,0,checked.stderr)
+                    self.assertEqual(json.loads(checked.stdout)["status"],"restore_pair_readback_v8_media_content_verified")
+                    (good/"media/private-files-v1"/tag).write_bytes(damaged)
+                    changed=readback(good,True)
+                    self.assertEqual((changed.returncode,changed.stdout),(1,b""))
+                    self.assertEqual((good/"media/private-files-v1"/tag).read_bytes(),damaged)
                 else:
                     self.assertEqual((result.returncode,result.stdout),(1,b""),result.stderr)
                     self.assertEqual(list(parent.iterdir()),[good] if good else [])

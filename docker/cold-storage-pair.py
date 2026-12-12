@@ -119,13 +119,13 @@ def limits(role):
     return {}
 
 
-def app_registration(raw, allow_mounted):
+def app_registration(raw, allow_mounted, *, verify_legacy_v8=False):
     reg = read_json(raw)
     standard = {"store", "owner", "epoch", "mediaRoot"}
     need(isinstance(reg, dict) and reg.get("mediaRoot") == MEDIA)
     keys = set(reg)
     if keys == standard | {"largeMediaProfile"}:
-        need(allow_mounted and reg["largeMediaProfile"] == MOUNTED_MEDIA)
+        need(not verify_legacy_v8 and allow_mounted and reg["largeMediaProfile"] == MOUNTED_MEDIA)
         need(all(isinstance(reg[k], str) for k in ("store", "owner", "epoch"))
              and re.fullmatch(r"fs-[a-f0-9]{32}", reg["store"]) is not None
              and all(IDS.fullmatch(reg[k]) for k in ("owner", "epoch")))
@@ -137,15 +137,27 @@ def app_registration(raw, allow_mounted):
         return binding
     need(keys == standard
          and all(isinstance(reg[k], str) and 0 < len(reg[k]) <= 128 for k in ("store", "owner", "epoch")))
-    return {k: reg[k] for k in ("store", "owner", "epoch")}
+    binding = {k: reg[k] for k in ("store", "owner", "epoch")}
+    if verify_legacy_v8:
+        # decodeOwnedFolderRegistration compares json.Marshal bytes. In the
+        # bounded legacy v8 profile the IDs are lowercase ASCII hex and the
+        # mount path is fixed; none of these fields require Go JSON escapes.
+        require_legacy_binding(binding)
+        canonical = json.dumps({**binding, "mediaRoot": MEDIA}, separators=(",", ":")).encode("ascii")
+        need(bytes(raw) == canonical)
+    return binding
+
+
+def require_legacy_binding(binding):
+    need(set(binding) == {"store", "owner", "epoch"} and re.fullmatch(r"fs-[a-f0-9]{32}", binding["store"])
+         and all(IDS.fullmatch(binding[k]) for k in ("owner", "epoch")))
 
 
 def legacy_v8_media_inventory(index, binding):
     # This opt-in checks the bounded v8 diskRecord content projection only.
     # It does not infer authority, accept an unfinished transaction, or replace
     # the native owner/catalog validation on startup.
-    need(set(binding) == {"store", "owner", "epoch"} and re.fullmatch(r"fs-[a-f0-9]{32}", binding["store"])
-         and all(IDS.fullmatch(binding[k]) for k in ("owner", "epoch")))
+    require_legacy_binding(binding)
     need(isinstance(index, dict) and set(index) == {"format", "index", "namespace"}
          and index["format"] == "happy-owned-folders-v8")
     disk, namespace = index["index"], index["namespace"]
@@ -228,7 +240,7 @@ def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mount
     need(hmac.compare_digest(actual, sha) and layout)
     if role == "app":
         need(" state_entry=present " in layout and " pending_journal_entry=absent" in layout)
-        binding = app_registration(registration, mounted_catalog is not None)
+        binding = app_registration(registration, mounted_catalog is not None, verify_legacy_v8=verify_legacy_v8)
         if frame is not None:
             frame.update(binding)
     if role == "media" and frame is not None:
@@ -364,7 +376,8 @@ def validate_pair(pair, manifest_sha, *, mounted_catalog=None, inventory=None, v
          and all(IDS.fullmatch(manifest[k]) for k in ("app", "media")))
     frames = {"app": {}, "media": {}}
     binding = frames["app"]
-    validate_archive(pair / "app.tgz", manifest["app"], "app", frame=binding, mounted_catalog=mounted_catalog)
+    validate_archive(pair / "app.tgz", manifest["app"], "app", frame=binding, mounted_catalog=mounted_catalog,
+                     verify_legacy_v8=verify_legacy_v8)
     mounted = binding if binding.get("largeMediaProfile") == MOUNTED_MEDIA else None
     need(not verify_legacy_v8 or mounted is None)
     validate_archive(pair / "media.tgz", manifest["media"], "media", frame=frames["media"],
@@ -397,7 +410,8 @@ def stage(pair, manifest_sha, destination, *, mounted_catalog=None, verify_legac
             out.rename(fresh / role)
         # Confirm the registered mount and restored folder frame agree before
         # making the pair available. No derivation of grants from media.
-        reg = app_registration(small_file(fresh / "app" / APP_REGISTRATION, 4096), mounted_catalog is not None)
+        reg = app_registration(small_file(fresh / "app" / APP_REGISTRATION, 4096), mounted_catalog is not None,
+                               verify_legacy_v8=verify_legacy_v8)
         index = read_json(small_file(fresh / "media" / "private-files-v1" / "index.json", 2 << 20))
         need(isinstance(index, dict) and index.get("namespace", {}).get("binding") == reg)
         if reg.get("largeMediaProfile") == MOUNTED_MEDIA or verify_legacy_v8:
@@ -414,7 +428,7 @@ def stage(pair, manifest_sha, destination, *, mounted_catalog=None, verify_legac
         raise
 
 
-def verify_staged(pair, manifest_sha, app_dir, media_dir, *, mounted_catalog=None):
+def verify_staged(pair, manifest_sha, app_dir, media_dir, *, mounted_catalog=None, verify_legacy_v8=False):
     """Read back both private staged directories against their exact backup roles.
 
     This does not import an application volume, inspect a live Docker mount, or
@@ -426,7 +440,8 @@ def verify_staged(pair, manifest_sha, app_dir, media_dir, *, mounted_catalog=Non
     need(re.fullmatch(r"happy-pair-restore\.[A-Za-z0-9_-]{8}", parent.name)
          and all(path == parent / role for role, path in roots.items())
          and os.path.commonpath((pair, parent)) not in (str(pair), str(parent)))
-    raw, manifest = validate_pair(str(pair), manifest_sha, mounted_catalog=mounted_catalog)
+    raw, manifest = validate_pair(str(pair), manifest_sha, mounted_catalog=mounted_catalog,
+                                  inventory={} if verify_legacy_v8 else None, verify_legacy_v8=verify_legacy_v8)
     identities = set()
     role_stamps = {}
     for role, path in roots.items():
@@ -601,6 +616,8 @@ def main():
     s.add_argument("--private-parent", required=True)
     v = actions.add_parser("verify-staged", allow_abbrev=False,
                            help="Read back both exact staged roles; does not import or start Docker")
+    v.add_argument("--verify-legacy-v8-media-content", action="store_true",
+                   help="also require canonical v8 registration and settled catalog content hashes")
     v.add_argument("--pair", required=True)
     v.add_argument("--manifest-sha256", required=True)
     v.add_argument("--app-dir", required=True)
@@ -622,8 +639,10 @@ def main():
             print(json.dumps({"status": disposition, "path": str(path)}))
         else:
             verify_staged(args.pair, args.manifest_sha256, args.app_dir, args.media_dir,
-                          mounted_catalog=mounted_catalog)
-            print(json.dumps({"status": "restore_pair_readback_verified", "manifestSHA256": args.manifest_sha256,
+                          mounted_catalog=mounted_catalog, verify_legacy_v8=args.verify_legacy_v8_media_content)
+            disposition = ("restore_pair_readback_v8_media_content_verified" if args.verify_legacy_v8_media_content
+                           else "restore_pair_readback_verified")
+            print(json.dumps({"status": disposition, "manifestSHA256": args.manifest_sha256,
                               "appDir": args.app_dir, "mediaDir": args.media_dir}))
         return 0
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError):
