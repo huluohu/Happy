@@ -329,3 +329,15 @@ export const smbReceiptHistory: Record<Locale, string> = {
   fr: "Demandes confirmées ou reçus trouvés ici, sans garantie de déconnexion. Choisissez un compte pour consulter son résultat uniquement. La fermeture efface la liste.",
   eo: "Petoj konfirmitaj aŭ kvitancoj trovitaj ĉi tie ne pruvas malkonekton. Elektu konton por nur kontroli ĝian rezulton. Fermo forigas la liston.",
 };
+
+export const smbAccountFormat: Record<Locale, string> = {
+  "zh-Hans":
+    "账号为 1–32 位，以 a–z 或 _ 开头，之后还可用 0–9 和 -。不能使用 root、nobody、guest。",
+  "zh-Hant":
+    "帳號為 1–32 字元，首字用 a–z 或 _，其後亦可用 0–9 和 -。不可使用 root、nobody、guest。",
+  "lzh-Hant":
+    "戶名一至三十二字，始以 a–z 或 _，其後亦可用 0–9 及 -。勿用 root、nobody、guest。",
+  en: "Use 1–32 characters. Start with a–z or _; digits and - are also allowed after that. Exclude root, nobody and guest.",
+  fr: "De 1 à 32 caractères. Commencez par a–z ou _ ; les chiffres et - sont ensuite permis. Sauf root, nobody et guest.",
+  eo: "Uzu 1–32 signojn. Komencu per a–z aŭ _; poste ankaŭ ciferoj kaj - estas permesataj. Ne uzu root, nobody aŭ guest.",
+};

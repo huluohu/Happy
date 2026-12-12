@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setExpectedSession } from "../src/api.ts";
 import { flush, harness } from "./auth-static-harness.ts";
 
 test("SMB view reads only on request and discards an earlier owner's listener response", async () => {
@@ -1191,4 +1192,148 @@ test("SMB checks the age of the unsent review on click, not just on timer delive
   await flush();
   await click("receipt");
   assert.deepEqual([previews, executes, receipts], [4, 1, 3]);
+});
+
+test("SMB pasted account must remain exact before review, confirmation and receipt", async (t) => {
+  const session = "1".repeat(64),
+    owner = "2".repeat(64);
+  const original = globalThis.fetch;
+  const host = harness(async () => {
+    throw Error("unexpected request");
+  });
+  const mounted = host.mount("SMBNativePanel.vue", {
+    active: true,
+    session,
+    owner,
+    locale: "en",
+  });
+  t.after(() => {
+    mounted.app.unmount();
+    globalThis.fetch = original;
+    setExpectedSession("");
+  });
+  setExpectedSession(session);
+  const calls: string[] = [];
+  const user = "_" + "a".repeat(28) + "1-_";
+  const review = "1900000000." + "3".repeat(64);
+  globalThis.fetch = async (url, init) => {
+    const route = String(url).split("/").at(-1)!;
+    calls.push(route);
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("X-Happy-Session"), session);
+    assert.equal(headers.get("X-Happy-Owner"), owner);
+    function json(value: unknown, status = 200) {
+      const body = JSON.stringify(value);
+      return new Response(body, {
+        status,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+      });
+    }
+    if (route === "status")
+      return json({
+        enabled: true,
+        listening: true,
+        readOnly: true,
+        signingRequired: true,
+        share: "happy",
+        address: "192.168.1.4:1445",
+        encryptionRequired: true,
+      });
+    assert.deepEqual(
+      JSON.parse(String(init?.body)),
+      route === "execute"
+        ? { account: user, review, confirmUntilRestart: true }
+        : { account: user },
+    );
+    if (route === "preview") return json({ review });
+    return route === "execute"
+      ? json({ state: "pending", untilRestart: true }, 202)
+      : json({ state: "settled", untilRestart: true });
+  };
+  const node = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+  async function click(id: string) {
+    assert.ok(node(id), id);
+    await node(id)!.props.onClick();
+    await flush();
+  }
+  const paste = async (value: string) => {
+    const field = node("account")!;
+    let prevented = false;
+    field.props.onPaste?.({
+      clipboardData: { getData: () => value },
+      preventDefault() {
+        prevented = true;
+      },
+    });
+    if (!prevented) field.props.onInput({ target: { value } });
+    await flush();
+    return prevented;
+  };
+  await click("read");
+  await click("retire");
+
+  for (const bad of [
+    user + "x",
+    "Alice",
+    " alice",
+    "alice ",
+    "-one",
+    "1a",
+    "a.b",
+    "guest",
+    "nobody",
+    "root",
+  ]) {
+    await paste(bad);
+    assert.equal(node("account")!.props.value, bad);
+    assert.equal(node("review")!.props.disabled, true);
+    assert.equal(node("receipt")!.props.disabled, true);
+    await click("review");
+    await click("receipt");
+  }
+  assert.deepEqual(calls, ["status"]);
+  assert.equal(node("account")!.props.maxlength, undefined);
+  for (const locale of ["zh-Hans", "zh-Hant", "lzh-Hant", "fr", "eo", "en"]) {
+    mounted.props.locale = locale;
+    await flush();
+    assert.ok(
+      host
+        .nodes()
+        .some(
+          (n) =>
+            n.props.id === "native-smb-format" && n.text?.includes("nobody"),
+        ),
+    );
+  }
+  await paste("_");
+  assert.equal(node("review")!.props.disabled, false);
+  await paste(user);
+  await click("review");
+  const old = node("confirm")!.props.onClick;
+  assert.equal(await paste("al\r\nice"), true);
+  await old();
+  await flush();
+  assert.ok(!node("confirm"));
+  assert.equal(node("review")!.props.disabled, true);
+  assert.deepEqual(calls, ["status", "preview"]);
+  await paste(user);
+  await click("review");
+  await click("confirm");
+  await click("receipt");
+  assert.deepEqual(calls, [
+    "status",
+    "preview",
+    "preview",
+    "execute",
+    "receipt",
+  ]);
+  assert.ok(
+    host
+      .nodes()
+      .some((n) => n.text?.includes("all sessions for this account had ended")),
+  );
 });

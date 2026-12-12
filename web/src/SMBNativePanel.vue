@@ -6,6 +6,7 @@ import {
   smbNativeRecovery,
   smbRetirementCopy,
   smbReceiptHistory,
+  smbAccountFormat,
 } from "./smb-native-locales";
 import { messages } from "./locales";
 import {
@@ -173,6 +174,17 @@ async function read() {
 }
 const dialog = ref(false);
 const account = ref("");
+// Match core.ValidNativeSMBAccount without normalizing the target. A
+// maxlength could silently turn a longer paste into another valid name.
+const accountValid = computed(
+  () =>
+    /^[a-z_][a-z0-9_-]{0,31}$/.test(account.value) &&
+    !["root", "nobody", "guest"].includes(account.value),
+);
+const rejectedPaste = ref(false);
+const invalidAccount = computed(
+  () => rejectedPaste.value || (!!account.value && !accountValid.value),
+);
 const review = ref("");
 // Only names the operator has confirmed here or obtained an authorized receipt
 // for. This is neither a directory of accounts nor proof of a completed action.
@@ -229,6 +241,7 @@ function expireUnsent() {
 }
 function clearReview() {
   dropToken();
+  rejectedPaste.value = false;
   action?.abort();
   action = null;
   outcome.value = "";
@@ -239,6 +252,16 @@ function dismiss() {
   account.value = "";
   targets.value.clear();
   dialog.value = false;
+}
+function pasteAccount(event: ClipboardEvent) {
+  // A single-line input strips line breaks before its input event.
+  const pasted = event.clipboardData?.getData("text/plain");
+  if (pasted !== undefined && !/[\r\n]/.test(pasted)) return;
+  event.preventDefault();
+  if (action || pending.value) return;
+  clearReview();
+  account.value = "";
+  rejectedPaste.value = true;
 }
 function edit(event: Event) {
   if (action || pending.value) return;
@@ -266,7 +289,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
     !dialog.value ||
     isHidden() ||
     action ||
-    !account.value ||
+    !accountValid.value ||
     pending.value ||
     (mode === "confirm" && !review.value) ||
     (mode === "review" && (!!review.value || receiptOnly.value))
@@ -442,7 +465,9 @@ async function act(mode: "review" | "confirm" | "receipt") {
         <input
           data-testid="native-smb-account"
           :value="account"
-          maxlength="32"
+          :aria-invalid="invalidAccount"
+          :aria-describedby="invalidAccount ? 'native-smb-format' : undefined"
+          @paste="pasteAccount"
           :disabled="running || pending"
           autocomplete="off"
           spellcheck="false"
@@ -450,11 +475,14 @@ async function act(mode: "review" | "confirm" | "receipt") {
           @input="edit"
         />
       </label>
+      <p v-if="invalidAccount" id="native-smb-format" role="status">
+        {{ smbAccountFormat[locale] }}
+      </p>
       <button
         v-if="!review && !receiptOnly && !running"
         type="button"
         data-testid="native-smb-review"
-        :disabled="pending || running || !account"
+        :disabled="pending || running || !accountValid"
         @click="act('review')"
       >
         {{ retirementCopy[3] }}
@@ -472,7 +500,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
       <button
         type="button"
         data-testid="native-smb-receipt"
-        :disabled="pending || running || !account"
+        :disabled="pending || running || !accountValid"
         @click="act('receipt')"
       >
         {{ retirementCopy[10] }}
