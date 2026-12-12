@@ -6,6 +6,7 @@ import { messages } from "./locales";
 import { davRegistryCopy } from "./dav-registry-locales";
 import {
   mcpExternalCopy,
+  mcpClearOutputCopy,
   mcpUnconfirmedReviewCopy,
   mcpOwnerActivationCopy,
   mcpAssistantCopy,
@@ -59,12 +60,25 @@ const notice = ref("");
 const statusButton = ref<HTMLButtonElement | null>(null);
 let pending: AbortController | null = null;
 let reviewFence = 0;
+// Only provider payloads belong to this view. Clearing them must not dismiss
+// a disconnect receipt, an uncertain outcome, or a pending approval.
+function isProviderOutput(r: ExternalResult | null) {
+  return (
+    r?.state === "listed" ||
+    r?.state === "resources_listed" ||
+    r?.state === "called" ||
+    r?.state === "resource_read"
+  );
+}
+function clearOutput() {
+  if (isProviderOutput(result.value)) result.value = null;
+}
 watch(
   () => props.blocked,
   (blocked) => {
     if (!blocked) return;
     reviewFence++;
-    if (result.value?.state === "resource_read") result.value = null;
+    clearOutput();
     // A displayed but unused approval belongs to the view before the hold.
     // Retire the local plan, never the endpoint connection.
     if (review.value && !busy.value) void cancelReview(true);
@@ -250,6 +264,8 @@ function retainExpiredConnection(error: string) {
   return true;
 }
 async function check() {
+  if (props.blocked || review.value) return;
+  const fence = reviewFence;
   const op = start();
   if (!op) return;
   // Connection status is not a receipt for an earlier external operation.
@@ -257,7 +273,7 @@ async function check() {
   review.value = result.value = null;
   try {
     const r = await readExternalMCP(props.context, op.signal);
-    if (live(op)) {
+    if (live(op) && fence === reviewFence && !props.blocked) {
       state.value = r;
       checkedAfterUncertainty.value = uncertain.value;
     }
@@ -291,6 +307,15 @@ async function preview(
       ? state.value?.revocationEndpoint
       : state.value?.endpoint;
   if (held.value || !target || !allowsAssistantAction(action)) return;
+  // A removed listing can still have a queued selection handler.
+  if (
+    action === "resource-preview" &&
+    (!resource ||
+      result.value?.state !== "resources_listed" ||
+      result.value.limited ||
+      !result.value.names.includes(resource))
+  )
+    return;
   const op = start();
   if (!op) return;
   const starter = event?.currentTarget;
@@ -400,12 +425,9 @@ async function execute() {
         });
         return;
       }
-      // A management hold retires the view that approved this body.
-      // The read may already have happened; do not replay or disclose it.
-      if (
-        r.state === "resource_read" &&
-        (fence !== reviewFence || props.blocked)
-      )
+      // The read may already have happened. Never replay it or display its
+      // payload to a view restored after a management hold.
+      if (isProviderOutput(r) && (fence !== reviewFence || props.blocked))
         return;
       result.value = r;
       if (r.state === "called" || r.state === "resource_read")
@@ -521,7 +543,7 @@ watch(
       <button
         ref="statusButton"
         type="button"
-        :disabled="busy || !!review"
+        :disabled="blocked || busy || !!review"
         data-testid="external-mcp-check"
         @click="check"
       >
@@ -585,6 +607,15 @@ watch(
     <p v-if="resultLabel || stateLabel" role="status">
       {{ resultLabel || stateLabel }}
     </p>
+    <button
+      v-if="isProviderOutput(result)"
+      type="button"
+      :disabled="held"
+      data-testid="external-mcp-clear-output"
+      @click="clearOutput"
+    >
+      {{ mcpClearOutputCopy[locale] }}
+    </button>
     <template v-if="result?.state === 'listed'">
       <p v-if="result.limited" role="status">{{ copy[10] }}</p>
       <p v-if="!result.names.length" role="status">{{ copy[9] }}</p>

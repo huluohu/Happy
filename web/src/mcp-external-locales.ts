@@ -454,3 +454,12 @@ export const mcpUnconfirmedReviewCopy: Record<
     "Agnoski, ke la rezulto estas nekonata",
   ],
 };
+
+export const mcpClearOutputCopy: Record<Locale, string> = {
+  "zh-Hans": "清除页面上的来源结果",
+  "zh-Hant": "清除頁面上的來源結果",
+  "lzh-Hant": "清此頁所示之果",
+  en: "Clear provider results from this view",
+  fr: "Effacer les résultats du fournisseur de cette vue",
+  eo: "Forigi la rezultojn de la provizanto el ĉi tiu vido",
+};
