@@ -214,11 +214,23 @@ const resultCopy = computed(() =>
 );
 let action: AbortController | null = null;
 let expiry: ReturnType<typeof setTimeout> | undefined;
-function clearReview() {
+// The server verifies its own 60-second stamp. Do not compare that stamp
+// with a browser wall clock; bound the entire local round trip instead.
+const REVIEW_MS = 55000;
+let reviewStarted: ReadingTime | undefined;
+function dropToken() {
   clearTimeout(expiry);
+  reviewStarted = undefined;
+  review.value = "";
+}
+function expireUnsent() {
+  dropToken();
+  outcome.value = targets.value.has(account.value) ? "unknown" : "noReview";
+}
+function clearReview() {
+  dropToken();
   action?.abort();
   action = null;
-  review.value = "";
   outcome.value = "";
   running.value = false;
 }
@@ -260,6 +272,13 @@ async function act(mode: "review" | "confirm" | "receipt") {
     (mode === "review" && (!!review.value || receiptOnly.value))
   )
     return;
+  if (
+    mode === "confirm" &&
+    (!reviewStarted || elapsed(reviewStarted) >= REVIEW_MS)
+  ) {
+    expireUnsent();
+    return;
+  }
   const identity = { owner: props.owner, session: props.session };
   const op = new AbortController();
   action = op;
@@ -269,8 +288,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
     action === op && !op.signal.aborted && !isHidden() && eligible.value;
   try {
     if (mode === "receipt") {
-      clearTimeout(expiry);
-      review.value = "";
+      dropToken();
       const state = await readNativeSMBRetirement(
         identity,
         account.value,
@@ -281,32 +299,37 @@ async function act(mode: "review" | "confirm" | "receipt") {
         outcome.value = state;
       }
     } else if (mode === "review") {
+      const started = readTime();
       const token = await reviewNativeSMBRetirement(
         identity,
         account.value,
         op.signal,
       );
       if (currentAction()) {
+        const remaining = REVIEW_MS - elapsed(started);
+        if (remaining <= 0) {
+          expireUnsent();
+          return;
+        }
+        reviewStarted = started;
         reviewNumber.value++;
         review.value = token;
         expiry = setTimeout(() => {
-          review.value = "";
-        }, 55000);
+          if (reviewStarted === started) expireUnsent();
+        }, remaining);
       }
     } else {
       // A lost response still needs readback, never a second implicit submit.
+      const token = review.value;
+      dropToken();
       targets.value.add(account.value);
       const state = await executeNativeSMBRetirement(
         identity,
         account.value,
-        review.value,
+        token,
         op.signal,
       );
-      if (currentAction()) {
-        outcome.value = state;
-        clearTimeout(expiry);
-        review.value = "";
-      }
+      if (currentAction()) outcome.value = state;
     }
   } catch (error) {
     if (currentAction()) {
@@ -322,8 +345,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
         unavailable.value = reason;
         return;
       }
-      clearTimeout(expiry);
-      review.value = "";
+      dropToken();
       outcome.value = mode === "review" ? "noReview" : "unknown";
     }
   } finally {

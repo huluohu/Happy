@@ -1068,3 +1068,127 @@ test("SMB explains shared encrypted transport before confirmation and after lost
   assert.match(impact(), /receipt covers only the selected account/);
   assert.deepEqual(calls, ["review", "alice:fresh-review", "receipt"]);
 });
+
+test("SMB checks the age of the unsent review on click, not just on timer delivery", async (t) => {
+  let wall = 2000000000000,
+    mono = 0,
+    previews = 0,
+    executes = 0,
+    receipts = 0;
+  const timers: { run: () => void; delay: number }[] = [];
+  let finish!: () => void;
+  const host = harness(
+    async () => assert.fail("unexpected transport"),
+    undefined,
+    {
+      globals: {
+        Date: { now: () => wall },
+        performance: { now: () => mono },
+        setTimeout(run: () => void, delay: number) {
+          if (delay > 3000) timers.push({ run, delay });
+          return timers.length;
+        },
+        clearTimeout() {},
+      },
+      imports: {
+        "./smb-native-api": {
+          readNativeSMBStatus: async () => ({ enabled: true, listening: true }),
+          reviewNativeSMBRetirement: async () => {
+            previews++;
+            if (previews === 1) wall += 7000;
+            // The issuer clock differs from the browser. The stamp belongs to the server.
+            return "1700000060." + "a".repeat(64);
+          },
+          executeNativeSMBRetirement: async () => {
+            executes++;
+            if (previews !== 3) throw Error("expired review");
+            await new Promise<void>((resolve) => {
+              finish = resolve;
+            });
+            throw Error("lost response");
+          },
+          readNativeSMBRetirement: async () =>
+            ++receipts === 1 ? "retry" : "settled",
+        },
+      },
+    },
+  );
+  const mount = () =>
+    host.mount("SMBNativePanel.vue", {
+      active: true,
+      owner: "a".repeat(64),
+      session: "b".repeat(64),
+      locale: "en",
+    });
+  let view = mount();
+  t.after(() => view.app.unmount());
+  const row = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+  const click = async (id: string) => {
+    assert.ok(row(id), id);
+    await row(id)!.props.onClick();
+    await flush();
+  };
+  await click("read");
+  await click("retire");
+  row("account")!.props.onInput({ target: { value: "alice" } });
+  await flush();
+  await click("review");
+  wall += 54000;
+  await click("confirm");
+  assert.equal(
+    executes,
+    0,
+    "a slow preview cannot extend the local confirmation window",
+  );
+  assert.equal(timers[0].delay, 48000);
+  assert.ok(!row("recheck") && row("review"));
+  await click("review");
+  timers[0].run();
+  await flush();
+  assert.ok(row("confirm"), "a retired timer cannot cancel a new review");
+  mono += 55000;
+  await click("confirm");
+  assert.equal(executes, 0);
+  await click("review");
+  const oldClick = row("confirm")!.props.onClick;
+  const sent = oldClick();
+  await flush();
+  assert.equal(executes, 1, "a fresh review works despite clock skew");
+  timers.at(-1)!.run();
+  await flush();
+  finish();
+  await sent;
+  await flush();
+  assert.ok(!row("review") && row("recheck"));
+  await click("receipt");
+  await click("review");
+  wall += 55000;
+  await click("confirm");
+  assert.ok(
+    !row("review") && row("recheck"),
+    "retry expiry preserves the original uncertain receipt",
+  );
+  await click("receipt");
+  assert.equal(executes, 1);
+  assert.equal(receipts, 2);
+  assert.ok(
+    host
+      .nodes()
+      .some((n) => n.text?.includes("all sessions for this account had ended")),
+  );
+  view.app.unmount();
+  view = mount();
+  await flush();
+  await click("read");
+  await click("retire");
+  await oldClick();
+  timers.at(-1)!.run();
+  await flush();
+  assert.equal(row("account")!.props.value, "");
+  assert.ok(!row("confirm") && !row("recheck"));
+  row("account")!.props.onInput({ target: { value: "alice" } });
+  await flush();
+  await click("receipt");
+  assert.deepEqual([previews, executes, receipts], [4, 1, 3]);
+});
