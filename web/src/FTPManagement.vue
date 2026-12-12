@@ -189,6 +189,39 @@ const certificates = computed(() =>
       /^[a-f0-9]{64}$/.test(s.certificateSHA256),
   ),
 );
+// Compare saved bindings across pages, never staged credentials or an edited draft.
+const scopeName = ref("");
+const scopeUsers = computed(() => [
+  ...new Set(
+    data.value?.services.flatMap((s) => s.subjects.map((u) => u.username)),
+  ),
+]);
+const bindings = computed(() =>
+  !scopeName.value || held.value
+    ? []
+    : (data.value?.services.flatMap((s) => {
+        const target = s.subjects.find((u) => u.username === scopeName.value);
+        if (!target) return [];
+        return [
+          {
+            name: s.name,
+            runtime: s.runtime,
+            resource: s.resourceId,
+            subject: target.subjectId,
+            others: s.subjects
+              .filter((u) => u !== target)
+              .map((u) => JSON.stringify(u.username)),
+          },
+        ];
+      }) ?? []),
+);
+watch(
+  held,
+  (blocked) => {
+    if (blocked) scopeName.value = "";
+  },
+  { flush: "sync" },
+);
 const pages = computed(() =>
   Math.max(1, Math.ceil((data.value?.services.length ?? 0) / 10)),
 );
@@ -1460,6 +1493,33 @@ onUnmounted(() => {
     <p v-if="recoveryInvalid" class="danger" role="alert">{{ t("unknown") }}</p>
     <section>
       <h3>{{ t("saved") }}</h3>
+      <div v-if="!held && scopeUsers.length">
+        <label for="ftp-subject-scope">{{ t("scope") }}</label>
+        <select id="ftp-subject-scope" v-model="scopeName">
+          <option value="">{{ t("chooseSubject") }}</option>
+          <option v-for="name in scopeUsers" :key="name" :value="name">
+            {{ JSON.stringify(name) }}
+          </option>
+        </select>
+        <template v-if="bindings.length">
+          <p class="muted">{{ t("scopeHelp") }}</p>
+          <ul aria-live="polite">
+            <li
+              v-for="row in bindings"
+              :key="row.subject"
+              class="technical-wrap ftp-scope-row"
+            >
+              <strong>{{ row.name }} · {{ row.runtime }}</strong>
+              <div>
+                <code>{{ row.resource }} / {{ row.subject }}</code>
+              </div>
+              <span v-if="row.others.length"
+                >{{ t("alsoStops") }}: {{ row.others.join(", ") }}</span
+              >
+            </li>
+          </ul>
+        </template>
+      </div>
       <p v-if="!data?.services.length">{{ t("empty") }}</p>
       <div v-else class="table-scroll">
         <table>

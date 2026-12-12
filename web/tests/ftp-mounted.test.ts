@@ -1438,3 +1438,56 @@ test("FTPS idle guard refuses late replies after a hold", async (t) => {
   assert.equal(x.calls.filter((c) => c.path === "ftp/execute").length, 1);
   assert.equal(x.events.filter((e) => e.settled).length, 1);
 });
+
+test("FTPS exact-name scope includes other inventory pages without merging subjects or changing the draft", async (t) => {
+  const record = await savedFixture();
+  const services = Array.from({ length: 11 }, (_, i) => {
+    const n = i.toString(16).repeat(32);
+    const resourceId = "ftp-" + n;
+    return {
+      ...record,
+      name: "owned-" + i,
+      resourceId,
+      config: { ...record.config, ServiceID: resourceId },
+      subjects: [
+        {
+          username: i === 0 || i === 10 ? "alice" : "Alice",
+          subjectId: "ftpsub-" + n,
+        },
+      ],
+      ...(i === 10 ? { enabled: true, runtime: "restart_locked" } : {}),
+    };
+  });
+  services[0].subjects.push({
+    username: "other",
+    subjectId: "ftpsub-" + "f".repeat(32),
+  });
+  const x = setup();
+  t.after(() => x.view.app.unmount());
+  await flush();
+  x.setModule({ ...savedStatus(record), services });
+  await click(x.host.id("ftp-refresh"));
+  await set(x.host.id("ftp-name"), "unsubmitted");
+  const calls = x.calls.length;
+  const rows = () =>
+    x.host
+      .nodes()
+      .filter((n) => n.props.class === "technical-wrap ftp-scope-row");
+  await set(x.host.id("ftp-subject-scope"), "alice");
+  assert.equal(rows().length, 2);
+  const text = (node: import("./auth-static-harness.ts").N): string =>
+    [node.text, ...node.children.map(text)].join(" ");
+  assert.match(text(rows()[0]), /owned-0 .*stopped .*ftpsub-0{32} .*other/);
+  assert.match(text(rows()[1]), /owned-10 .*restart_locked .*ftpsub-a{32}/);
+  assert.equal(x.host.id("ftp-name").value, "unsubmitted");
+  await set(x.host.id("ftp-subject-scope"), "Alice");
+  assert.equal(rows().length, 9);
+  assert.equal(x.calls.length, calls);
+  await click(x.host.id("ftp-refresh"));
+  assert.equal(rows().length, 0);
+  await set(x.host.id("ftp-subject-scope"), "alice");
+  x.context.allowed = false;
+  await flush();
+  assert.equal(rows().length, 0);
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "ftp-subject-scope"));
+});
