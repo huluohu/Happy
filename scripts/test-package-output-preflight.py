@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Packaging entry-point checks; no compiler, tar writer or installer runs."""
+import hashlib
+import importlib.util
 import os
+import sys
+from unittest.mock import patch
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,6 +20,13 @@ TARGETS = (
     "happy-native-fixture-linux-amd64.tar.gz",
     "happy-native-fixture-linux-arm64.tar.gz",
 )
+
+
+SPEC = importlib.util.spec_from_file_location("verify_packages", ENTRY.with_name("verify-packages.py"))
+verify = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(verify)
+build = verify.build
+LINUX = TARGETS[:2] + TARGETS[4:]
 
 
 class PackageOutputPreflight(unittest.TestCase):
@@ -36,8 +47,8 @@ class PackageOutputPreflight(unittest.TestCase):
         self.env = {**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
                     "MARKER": str(self.marker), "TMPDIR": str(self.root)}
 
-    def invoke(self):
-        return subprocess.run(["sh", str(ENTRY.resolve()), "fixture"], cwd=self.root,
+    def invoke(self, *args):
+        return subprocess.run(["sh", str(ENTRY.resolve()), *(args or ("fixture",))], cwd=self.root,
                               env=self.env, capture_output=True, text=True, timeout=4)
 
     def assert_refusal(self):
@@ -56,6 +67,63 @@ class PackageOutputPreflight(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), b"prior verified candidate")
                 path.unlink()
 
+    def test_linux_only_reserves_both_linux_pairs_before_entering_builder(self):
+        for name in LINUX:
+            with self.subTest(name=name):
+                path = self.packages / name
+                path.write_bytes(b"previous Linux candidate")
+                result = self.invoke("--linux-only", "fixture")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(name, result.stderr)
+                self.assertFalse(self.marker.exists())
+                self.assertEqual(path.read_bytes(), b"previous Linux candidate")
+                path.unlink()
+        for name in TARGETS[2:4]:
+            (self.packages / name).write_bytes(b"unrelated Darwin archive")
+        self.assertEqual(self.invoke("--linux-only", "fixture").returncode, 17)
+        self.assertTrue(self.marker.is_file())
+        self.assertEqual(self.sums.read_bytes(), b"previous candidate manifest\n")
+
+    def test_real_shell_target_order_and_checksum_mode_reach_the_expected_commands(self):
+        # Record arguments at process boundaries. No Go compiler, package or
+        # distribution is produced, and the actual entry-point loops run.
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts/go.sh").write_text("exit 0\n")
+        (self.tools / "python3").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$MARKER"\n')
+        for tool in ("cp", "tar"):
+            path = self.tools / tool
+            path.write_text("#!/bin/sh\nexit 0\n")
+            path.chmod(0o700)
+        for flag, targets in (([], TARGETS[:4]), (["--linux-only"], TARGETS[:2])):
+            with self.subTest(flag=flag):
+                self.marker.write_text("")
+                result = self.invoke(*flag, "fixture")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = self.marker.read_text().splitlines()
+                expected = []
+                for name in targets:
+                    directory = name.removesuffix(".tar.gz")
+                    system, arch = directory.rsplit("-", 2)[1:]
+                    expected.append(f"scripts/native-packages.py product fixture bin/packages/{directory}/happy {system} {arch}")
+                self.assertEqual([line for line in lines if " product " in line], expected)
+                self.assertEqual(lines[-2:], [
+                    "scripts/native-packages.py native fixture",
+                    " ".join(["scripts/native-packages.py", "checksums", *flag, "fixture"]),
+                ])
+
+    def test_mode_is_explicit_and_closed_before_build_or_verification(self):
+        for args in (("-l",), ("--linux-only",), ("--linux", "fixture"), ("--linux",),
+                     ("--linux-only", "--linux-only"), ("--linux-only", ""),
+                     ("fixture", "--linux-only"), ("fixture", "extra"),
+                     ("--linux-only", "fixture", "extra")):
+            with self.subTest(args=args):
+                self.assertNotEqual(self.invoke(*args).returncode, 0)
+                self.assertFalse(self.marker.exists())
+                with self.assertRaises(ValueError):
+                    build.package_request(list(args))
+        self.assertEqual(build.package_request(["fixture"]), ("fixture", False))
+        self.assertEqual(build.package_request(["--linux-only", "fixture"]), ("fixture", True))
+
     def test_dangling_name_is_preserved(self):
         path = self.packages / TARGETS[-1]
         path.symlink_to(self.root / "not-created")
@@ -70,6 +138,65 @@ class PackageOutputPreflight(unittest.TestCase):
         self.assertTrue(self.marker.is_file())
         self.assertEqual(other.read_bytes(), b"untouched")
         self.assertEqual(self.sums.read_bytes(), b"previous candidate manifest\n")
+
+
+class LinuxPackageRoster(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.packages = self.root / "bin/packages"
+        self.packages.mkdir(parents=True)
+        for name in LINUX:
+            (self.packages / name).write_bytes(name.encode())
+        self.linux_sums = self.packages / "SHA256SUMS.linux"
+
+    def test_linux_checksums_are_exact_separate_and_preserve_six_archive_default(self):
+        self.assertEqual(sum(build.archive_names("fixture"), []), list(TARGETS))
+        portable, native = build.archive_names("fixture", linux_only=True)
+        self.assertEqual(portable + native, list(LINUX))
+        with self.assertRaises(ValueError):
+            build.archive_names("fixture", linux_only="yes")
+        build.write_checksums(self.root, "fixture", linux_only=True)
+        hashes = verify.verify_checksums(self.packages, portable + native, native, linux_only=True)
+        self.assertEqual(hashes, {name: hashlib.sha256(name.encode()).hexdigest() for name in LINUX})
+        previous = self.linux_sums.read_bytes()
+        for name in TARGETS[2:4]:
+            (self.packages / name).write_bytes(name.encode())
+        build.write_checksums(self.root, "fixture")
+        self.assertEqual(self.linux_sums.read_bytes(), previous)
+        default = self.packages / "SHA256SUMS"
+        full = default.read_bytes()
+        self.assertEqual(set(verify.verify_checksums(self.packages, TARGETS, native)), set(TARGETS))
+        build.write_checksums(self.root, "fixture", linux_only=True)
+        self.assertEqual(default.read_bytes(), full)
+        for bad in (full, previous.split(b"\n", 1)[1], previous + previous, b"0" * 64 + previous[64:]):
+            self.linux_sums.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                verify.verify_checksums(self.packages, portable + native, native, linux_only=True)
+        self.linux_sums.unlink()
+        with self.assertRaises((OSError, ValueError)):
+            verify.verify_checksums(self.packages, portable + native, native, linux_only=True)
+
+    def test_verifier_preserves_both_native_evidence_and_portable_hash_handoffs(self):
+        build.write_checksums(self.root, "fixture", linux_only=True)
+        source = {"sourceCommit": "1" * 40}
+        with patch.object(sys, "argv", ["verify-packages.py", "--linux-only", "fixture"]), \
+             patch.object(Path, "cwd", return_value=self.root), \
+             patch.object(build, "source_identity", return_value=source), \
+             patch.object(verify, "verify_legacy", side_effect=lambda path, checksum: {"happy": checksum}), \
+             patch.object(verify, "verify_native") as check, patch("builtins.print"):
+            verify.main()
+            self.assertEqual(check.call_count, 2)
+            for i, arch in enumerate(("amd64", "arm64")):
+                self.assertEqual(check.call_args_list[i].args, (
+                    self.root, "fixture", arch, source, {"happy": hashlib.sha256(LINUX[i].encode()).hexdigest()},
+                    hashlib.sha256(LINUX[i + 2].encode()).hexdigest()))
+            with patch.object(sys, "argv", ["verify-packages.py", "fixture"]), self.assertRaises(ValueError):
+                verify.main()
+        # Real native verifier must still refuse an absent inventory.
+        with self.assertRaises(FileNotFoundError):
+            verify.verify_native(self.root, "fixture", "amd64", source, {})
 
 
 if __name__ == "__main__":

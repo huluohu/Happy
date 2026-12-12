@@ -28,6 +28,7 @@ NATIVE_OFFLINE_HELP = (
     'packaging/native/openwrt-procd/README.md',
     'packaging/native/openwrt-procd/check-first-install.sh',
     'packaging/native/openwrt-procd/check-upgrade-space.sh',
+    'packaging/native/openwrt-procd/verify-mounted-procd-registration.py',
 )
 MODULE_PATH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*')
 MODULE_VERSION = re.compile(r'v[0-9][A-Za-z0-9.+_-]{0,126}')
@@ -83,9 +84,25 @@ def closed_json(path):
     return parse_closed_json(raw)
 
 
-def archive_names(version):
+def package_request(args):
+    linux_only = len(args) == 2 and args[0] == '--linux-only'
+    require((linux_only or len(args) == 1) and not args[-1].startswith('-'),
+            'Expected [--linux-only] VERSION')
+    version = args[-1]
+    archive_names(version, linux_only=linux_only)
+    return version, linux_only
+
+
+def checksum_name(linux_only):
+    require(type(linux_only) is bool, 'Invalid package mode')
+    return 'SHA256SUMS.linux' if linux_only else 'SHA256SUMS'
+
+
+def archive_names(version, *, linux_only=False):
+    require(type(linux_only) is bool, 'Invalid package mode')
     require(bool(re.fullmatch(r'[A-Za-z0-9._-]+', version)), 'Invalid package version')
-    legacy = ['happy-' + version + '-' + system + '-' + arch + '.tar.gz' for system, arch in TARGETS]
+    legacy = ['happy-' + version + '-' + system + '-' + arch + '.tar.gz' for system, arch in TARGETS
+              if not linux_only or system == 'linux']
     native = ['happy-native-' + version + '-linux-' + arch + '.tar.gz' for arch in ['amd64', 'arm64']]
     return legacy, native
 
@@ -441,10 +458,16 @@ def native_bundles(version):
     require(source_identity() == before, 'Source changed during native packaging')
 
 
-def write_checksums(root, version):
-    legacy, native = archive_names(version)
+def write_checksums(root, version, *, linux_only=False):
+    legacy, native = archive_names(version, linux_only=linux_only)
     packages = root / 'bin/packages'
-    (packages / 'SHA256SUMS').write_text(''.join(digest(packages / name) + '  ' + name + '\n' for name in sorted(legacy + native)))
+    out = packages / checksum_name(linux_only)
+    text = ''.join(digest(packages / name) + '  ' + name + '\n' for name in sorted(legacy + native))
+    # Keep the two manifests independent even if the old name is a link.
+    with tempfile.TemporaryDirectory(prefix='.checksums-', dir=packages) as temp:
+        staged = pathlib.Path(temp) / out.name
+        staged.write_text(text)
+        os.replace(staged, out)
 
 
 def main():
@@ -457,7 +480,8 @@ def main():
     elif operation == 'native':
         native_bundles(sys.argv[2])
     elif operation == 'checksums':
-        write_checksums(ROOT, sys.argv[2])
+        version, linux_only = package_request(sys.argv[2:])
+        write_checksums(ROOT, version, linux_only=linux_only)
     else:
         raise ValueError('Unknown build operation')
 

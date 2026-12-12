@@ -3,6 +3,26 @@
 This is lifecycle adapter source, not a native-qualified installation release.
 Linux amd64 (GOAMD64=v1) and arm64 (GOARM64=v8.0), CGO disabled, are the intended targets. macOS entrypoints reject before host effects. No Linux service, account, target directory, network probe or native binary has been operated during Mac verification.
 
+## Package both Linux architectures without Darwin
+
+From the same clean source checkout, prepare the web build and dependencies
+as for a normal release, then run both commands with the same version:
+
+```sh
+sh scripts/package.sh --linux-only "$VERSION"
+python3 -B scripts/verify-packages.py --linux-only "$VERSION"
+```
+
+This produces two portable Linux archives and two native bundles (amd64
+and arm64) in `bin/packages/`, with a separate four-entry
+`SHA256SUMS.linux`. Native bundles reuse the exact portable Linux binaries.
+Verification still requires the original build evidence, helper inventory,
+runtime notices and deterministic native archive readback. It does not
+launch or install either build. Use a fresh output version: existing archive
+names are never replaced. Omitting the flag keeps the normal six archives,
+including both Darwin targets, and the release workflow's `SHA256SUMS`.
+A Linux-only set is not a substitute for the six-archive release manifest.
+
 ## Implemented boundary
 
 - `preflight --operation install --bundle FILE --bundle-sha256 SHA256 [--service-user NAME]` and `install --bundle FILE --bundle-sha256 SHA256 --service-user NAME` validate a byte-bound bundle and a pre-existing dedicated nonroot account. Install records ownership and transaction intent, stages the immutable release, publishes a blocked gate, installs the exact unit, reloads and observes it, and ends **stopped and disabled** with a selected gate and `installed_initialization_required`. It never creates accounts, policy, passwords, tokens, product state, identity markers or a product lock.

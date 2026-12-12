@@ -1,7 +1,26 @@
 #!/bin/sh
 set -eu
+usage() {
+  printf '%s\n' 'Usage: sh scripts/package.sh [VERSION] | --linux-only VERSION' >&2
+  exit 1
+}
+linux_only=no
+if [ "${1-}" = --linux-only ]; then
+  [ "$#" -eq 2 ] || usage
+  linux_only=yes
+  shift
+fi
+[ "$#" -le 1 ] || usage
+if [ "$#" -eq 1 ]; then
+  case "$1" in -*|'') usage;; esac
+fi
 version=${1:-candidate-local}
 case "$version" in *[!A-Za-z0-9._-]*|'') printf '%s\n' 'Invalid package version'; exit 1;; esac
+# One closed target list drives both collision checks and the actual builds.
+set -- linux/amd64 linux/arm64
+if [ "$linux_only" = no ]; then
+  set -- "$@" darwin/amd64 darwin/arm64
+fi
 # Refuse before writing any archive: native packaging cannot replace an
 # existing candidate, and a failed rerun must not replace portable siblings.
 refuse_occupied() {
@@ -10,7 +29,7 @@ refuse_occupied() {
     exit 1
   fi
 }
-for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+for target in "$@"; do
   refuse_occupied "bin/packages/happy-$version-${target%/*}-${target#*/}.tar.gz"
 done
 for arch in amd64 arm64; do
@@ -20,7 +39,7 @@ mkdir -p bin/packages
 web_build_sbom=$(mktemp "${TMPDIR:-/tmp}/happy-web-sbom.XXXXXXXX")
 trap 'rm -f "$web_build_sbom"' 0
 python3 -B scripts/web_build_sbom.py > "$web_build_sbom"
-for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+for target in "$@"; do
   target_os=${target%/*}; target_arch=${target#*/}
   name="happy-$version-$target_os-$target_arch"
   directory="bin/packages/$name"
@@ -42,4 +61,8 @@ for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
 done
 # The native bundles read these exact Linux product binaries, never rebuild them.
 python3 scripts/native-packages.py native "$version"
-python3 scripts/native-packages.py checksums "$version"
+if [ "$linux_only" = yes ]; then
+  python3 scripts/native-packages.py checksums --linux-only "$version"
+else
+  python3 scripts/native-packages.py checksums "$version"
+fi
