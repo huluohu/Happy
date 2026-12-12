@@ -1355,3 +1355,90 @@ test("WoL save only accepts the requested configuration for this owner revision"
     assert.ok(h.nodes().some((n) => n.text === messages.en.wol_receipt_invalid));
   }
 });
+
+for (const drift of ["group", "same name", "removed and recreated", "unrelated", "after review"]) {
+  test("WoL group edit keeps its original device: " + drift, async () => {
+    const { h, v, calls } = setup((path, body) =>
+      path === "preview"
+        ? {
+            ...plan(), operation: "wol.configure", wol: undefined,
+            version: v.props.state.version, before: v.props.state.services[0], after: body,
+          }
+        : undefined,
+    );
+    const edit = async () => {
+      await h.id("wol-edit-synthetic").props.onClick();
+      await flush();
+      h.id("wol-group").props["onUpdate:modelValue"]("Workshop");
+      await flush();
+    };
+    const submit = async () => {
+      await h.nodes().find((n) => n.type === "form")!.props.onSubmit({ preventDefault() {} });
+      await flush();
+    };
+    const reviewed = () => h.nodes().some((n) => n.props.id === "wol-review");
+    await edit();
+    if (drift === "after review") {
+      await submit();
+      assert.ok(reviewed());
+    }
+    if (drift === "removed and recreated") {
+      v.props.state.services = [];
+      v.props.state.version++;
+      await flush();
+      v.props.state.services = [plan().after];
+    } else if (drift === "group") {
+      v.props.state.services[0].wol.group = "New Group";
+    } else if (drift === "unrelated") {
+      v.props.state.services.push({ ...plan().after, name: "other" });
+    } else {
+      v.props.state.services = [{ ...plan().after, wol: { ...config, mac: "02:11:22:33:44:66" } }];
+    }
+    if (drift !== "after review") v.props.state.version++;
+    await flush();
+    if (drift !== "after review") await submit();
+    if (drift !== "unrelated") {
+      assert.equal(reviewed(), false, "a stale edit must not become a new review");
+      assert.ok(h.nodes().some((n) => n.text === messages.en.config_conflict));
+      assert.equal(calls.length, drift === "after review" ? 1 : 0);
+      await edit();
+      await submit();
+    }
+    assert.ok(reviewed());
+    assert.ok(calls.every((c) => c.path === "preview"));
+    assert.equal(calls.at(-1)?.body.wol.mac, v.props.state.services[0].wol.mac);
+    assert.equal(calls.at(-1)?.body.wol.group, "Workshop");
+  });
+}
+
+test("a confirmed WoL group save becomes the baseline for the next draft edit", async () => {
+  let saved = plan().after;
+  const { h, v, calls } = setup((path, body) => {
+    if (path === "preview")
+      return {
+        ...plan(), operation: "wol.configure", wol: undefined,
+        version: v.props.state.version, before: saved, after: body,
+      };
+    if (path === "execute")
+      return { ...job("succeeded"), operation: "wol.configure", version: 4, wol: undefined };
+  });
+  await h.id("wol-edit-synthetic").props.onClick();
+  await flush();
+  const submit = async (group: string) => {
+    h.id("wol-group").props["onUpdate:modelValue"](group);
+    await flush();
+    await h.nodes().find((n) => n.type === "form")!.props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.ok(h.id("wol-review"));
+  };
+  await submit("Office");
+  await h.nodes().find((n) => n.type === "button" && n.text === messages.en.execute)!.props.onClick();
+  await flush();
+  saved = calls[0]!.body;
+  v.props.state.services = [saved];
+  v.props.state.version++;
+  await flush();
+  await submit("Workshop");
+  assert.deepEqual(calls.map((c) => c.path), ["preview", "execute", "preview"]);
+  assert.equal(calls.at(-1)?.body.wol.group, "Workshop");
+});

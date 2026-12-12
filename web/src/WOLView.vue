@@ -75,7 +75,7 @@ const configuration = ref<ServiceReceipt | null>(
 );
 if (props.recovery?.send) approval.restore(props.recovery.send);
 const configPlan = ref<Plan | null>(null),
-  configurationDraftName = ref(""),
+  configurationDraft = ref<Spec | null>(null),
   historyPage = ref(1),
   busy = ref(false),
   reading = ref(false),
@@ -86,7 +86,8 @@ const configPlan = ref<Plan | null>(null),
   inventory = ref<WOLInterfaceResponse | null>(null),
   review = ref<WOLStage | null>(null),
   ack = ref<WOLStage | null>(null),
-  selected = ref(""),
+  selected = ref<Spec | null>(null),
+  staleEdit = ref(false),
   tried = ref(false),
   composing = ref(false),
   expired = ref(false),
@@ -283,6 +284,33 @@ function report(e: unknown) {
     emit("unauthorized");
   }
 }
+function deviceSnapshot(s: Spec): Spec {
+  return { ...s, wol: s.wol ? { ...s.wol } : undefined };
+}
+function currentSelection() {
+  if (!selected.value) return true;
+  const original = selected.value;
+  const matching = props.state.services.filter((s) => s.name === original.name);
+  return (
+    !staleEdit.value &&
+    matching.length === 1 &&
+    sameWOLConfiguration(matching[0], original)
+  );
+}
+// A name can be reused. Once the selected device disappears or changes,
+// never silently rebase an open group edit onto the replacement.
+watch(
+  configs,
+  () => {
+    if (!selected.value || staleEdit.value || currentSelection()) return;
+    staleEdit.value = true;
+    if (configPlan.value && configurationDraft.value) {
+      invalidate();
+      error.value = "config_conflict";
+    }
+  },
+  { deep: true, flush: "sync" },
+);
 function edit(s: Spec) {
   if (held.value || plan.value || !s.wol) return;
   Object.assign(draft, {
@@ -291,13 +319,17 @@ function edit(s: Spec) {
     name: s.name,
     enabled: s.enabled,
   });
-  selected.value = s.name;
+  selected.value = deviceSnapshot(s);
+  staleEdit.value = false;
+  if (error.value === "config_conflict") error.value = "";
   nextTick(() => document.getElementById("wol-mac")?.focus());
 }
 function fresh() {
   if (held.value || plan.value) return;
   Object.assign(draft, wolDraft());
-  selected.value = "";
+  selected.value = null;
+  staleEdit.value = false;
+  if (error.value === "config_conflict") error.value = "";
   tried.value = false;
 }
 async function refreshInterfaces() {
@@ -335,6 +367,10 @@ async function prepare(s?: Spec, send = false) {
   )
     return;
   if (!s && !send) {
+    if (!currentSelection()) {
+      error.value = "config_conflict";
+      return;
+    }
     tried.value = true;
     if (field.value) {
       await nextTick();
@@ -376,7 +412,8 @@ async function prepare(s?: Spec, send = false) {
       ack.value = null;
     } else {
       const requested = s ?? wolPayload(draft);
-      const editing = s?.name ?? selected.value;
+      if (!s && !currentSelection()) throw new APIError("config_conflict");
+      const editing = s?.name ?? selected.value?.name;
       const saved = props.state.services.find((row) => row.name === requested.name);
       if (
         p.wol ||
@@ -394,7 +431,7 @@ async function prepare(s?: Spec, send = false) {
       approval.clear();
       result.value = null;
       configPlan.value = p;
-      configurationDraftName.value = s ? "" : p.after.name;
+      configurationDraft.value = s ? null : deviceSnapshot(p.after);
       key = crypto.randomUUID();
     }
     expired.value = false;
@@ -484,11 +521,14 @@ function acceptConfiguration(list: Job[]) {
   if (j.status === "succeeded" || j.status === "failed") {
     if (
       j.status === "succeeded" &&
-      j.service === configurationDraftName.value &&
-      draft.name === configurationDraftName.value
-    )
-      selected.value = configurationDraftName.value;
-    configurationDraftName.value = "";
+      configurationDraft.value &&
+      j.service === configurationDraft.value.name &&
+      draft.name === configurationDraft.value.name
+    ) {
+      selected.value = configurationDraft.value;
+      staleEdit.value = false;
+    }
+    configurationDraft.value = null;
     configuration.value = null;
     notice.value = j.status === "succeeded" ? "wolSaved" : "wol_request_failed";
   }
