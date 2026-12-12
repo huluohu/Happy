@@ -227,6 +227,19 @@ owner, replace an existing grant or start Happy. Use the normal package
 start action separately. If the result is uncertain, inspect the existing
 grant before retrying. Never reuse a previous version's approval.
 
+To withdraw that permission without uninstalling Happy, stop the package
+first. As the same package user, outside any callback, run:
+
+```sh
+/usr/bin/python3 -IBS packaging/native/synology/configure-launch.py \
+  --binary-sha256 "$APPROVED_ELF_SHA256" --confirm revoke-manual-start
+```
+
+This removes only the matching private grant for the installed binary.
+Repeating it with no grant is safe. It does not stop a running service,
+change settings or access user media. To start again, review and grant
+permission again before using the package start action.
+
 After the owner has explicitly enrolled an independent library with Happy
 (`folders-enroll` with `-media-root` and `-media-profile mounted-media-v1`),
 the next start reads Happy's private registration and passes its exact path

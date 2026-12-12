@@ -130,3 +130,101 @@ class ConfigureLaunch(unittest.TestCase):
             self.assertNotEqual(self.call(*self.args).returncode, 0)
             self.assertEqual(self.grant.read_bytes(), raw)
             self.assertTrue(os.path.samestat(before, self.grant.stat()))
+
+    def test_revoke_is_repeatable_without_start_or_private_preflight_and_allows_regrant(self):
+        f = self.f
+        revoke = [*self.args[:-1], "revoke-manual-start"]
+        self.assertEqual(self.call(*self.args).returncode, 0)
+        # Lost TLS inputs must prevent starting but not prevent withdrawing a grant.
+        (f.app/"management-ca.pem").unlink()
+        saved = {p: p.read_bytes() for p in f.app.iterdir() if p != self.grant}
+        for _ in range(2):
+            proc = self.call(*revoke)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(b"not authorized", proc.stdout)
+            self.assertFalse(os.path.lexists(self.grant))
+            self.assertEqual({p: p.read_bytes() for p in f.app.iterdir()}, saved)
+        (f.app/"management-ca.pem").write_text("fixture")
+        (f.app/"management-ca.pem").chmod(0o600)
+        self.assertNotEqual(f.invoke("start"), 0)
+        self.assertFalse((f.app/"worker-started").exists())
+        self.assertEqual(self.call(*self.args).returncode, 0)
+        self.assertEqual(self.grant.read_text(), f.digest+"\n")
+        self.assertEqual(f.invoke("preuninst"), 0)
+        self.assertEqual(f.invoke("postuninst"), 0)
+        self.assertFalse(self.grant.exists())
+
+    def test_revoke_requires_the_current_package_and_a_matching_private_grant(self):
+        f = self.f
+        revoke = [*self.args[:-1], "revoke-manual-start"]
+        self.assertEqual(self.call(*self.args).returncode, 0)
+        def refused(*args, **env):
+            before = self.grant.lstat()
+            self.assertEqual(self.call(*(args or revoke), **env).returncode, 1)
+            self.assertTrue(os.path.samestat(before, self.grant.lstat()))
+        refused(SYNOPKG_PKG_STATUS="UPGRADE")
+        refused(SYNOPKG_PKGNAME="Other")
+        old = f.worker.read_bytes()
+        f.worker.write_bytes(old+b"# updated\n")
+        refused()
+        f.worker.write_bytes(old)
+        self.grant.chmod(0o644)
+        refused()
+        self.grant.chmod(0o600)
+        for data in ("0"*64+"\n", "not an authorization"):
+            self.grant.write_text(data)
+            refused()
+            self.assertEqual(self.grant.read_text(), data)
+        self.grant.write_text(f.digest+"\n")
+        alias = f.base/"user-file"
+        os.link(self.grant, alias)
+        refused()
+        self.grant.unlink()
+        self.grant.symlink_to(alias)
+        refused()
+        self.assertEqual(alias.read_text(), f.digest+"\n")
+
+    def test_revoke_refuses_a_live_lease_and_does_not_queue_stop(self):
+        f = self.f
+        revoke = [*self.args[:-1], "revoke-manual-start"]
+        self.assertEqual(self.call(*self.args).returncode, 0)
+        for folder in (f.var, f.app):
+            lock = os.open(folder, os.O_DIRECTORY)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if folder == f.app:
+                    (f.app/"active").mkdir()
+                self.assertEqual(self.call(*revoke).returncode, 1)
+                self.assertEqual(self.grant.read_text(), f.digest+"\n")
+            finally:
+                os.close(lock)
+        self.assertEqual(list((f.app/"active").iterdir()), [])
+        self.assertEqual(self.call(*revoke).returncode, 1)
+        self.assertTrue(self.grant.exists())
+
+    def test_revoke_rejects_same_name_replacement_after_read_and_holds_lease(self):
+        f = self.f
+        self.assertEqual(self.call(*self.args).returncode, 0)
+        replacement = f.app/"replacement"
+        replacement.write_bytes(self.grant.read_bytes())
+        replacement.chmod(0o600)
+        expected = replacement.stat()
+        checks = []
+        def changed():
+            lease = os.open(f.app, os.O_DIRECTORY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(lease)
+            checks.append(True)
+            if len(checks) == 2:
+                replacement.replace(self.grant)
+        directory = os.open(f.app, os.O_DIRECTORY)
+        try:
+            with self.assertRaises(ValueError):
+                runpy.run_path(str(COMMAND))["withdraw"](f.app, directory, f.digest, changed)
+        finally:
+            os.close(directory)
+        self.assertEqual(len(checks), 2)
+        self.assertTrue(os.path.samestat(expected, self.grant.stat()))
