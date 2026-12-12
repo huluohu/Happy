@@ -175,6 +175,40 @@
         baiduEditing=false;schedulePick++;
         schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
       };
+      const offerBaiduLocalCheck=(box,p,current)=>{
+        let busy=false;
+        const check=button(box,t("baiduPresetLocalCheck"),async()=>{
+          if(busy||!current()||!check.isConnected)return;
+          busy=true;
+          result.dataset.baiduPresetLocalResult="checking";
+          result.textContent=t("checking");
+          let matched=false;
+          try{
+            const response=await fetch("/api/files/folders?parent="+p.local.id,{...base,headers:{"X-Happy-Session":stamp}});
+            if(!current()||!response.ok)return;
+            const folder=await response.json();
+            const entry=folder?.current;
+            // The saved revision can predate legitimate file additions. Compare
+            // identity and location, never reuse this snapshot to start a job.
+            if(!current()||entry?.id!==p.local.id||entry.name!==p.local.name||entry.parent!==p.local.parent||
+              ![entry.revision,folder.version,folder.generation].every(n=>Number.isSafeInteger(n)&&n>0))return;
+            const saved=await(await req(provider,"pair-preset")).json();
+            matched=sameBaiduPreset(saved?.preset,p);
+          }catch{
+            // A missing volume, changed pairing or failed read proves no match.
+          }finally{
+            busy=false;
+            if(current()&&check.isConnected){
+              result.dataset.baiduPresetLocalResult=matched?"matched":"unverified";
+              result.textContent=t(matched?"baiduPresetLocalMatch":"baiduPresetLocalCheckFailed");
+            }
+          }
+        });
+        check.dataset.baiduPresetLocalCheck="";
+        const result=add(box,"p");
+        result.setAttribute("role","status");
+        result.dataset.baiduPresetLocalResult="idle";
+      };
       async function paintPreset(retries=4, editReadback=null) {
         const box=schedulePanel.querySelector("[data-baidu-preset]");
         const readOnlyRestore=baiduPair&&!scheduleEnabled;
@@ -225,6 +259,10 @@
           }
         } else if(ali&&scheduleEnabled&&!scheduleActive) {
           add(box,"p",t("alipanPresetFind"));
+        }
+        if(baiduPair&&!scheduleConnected&&validBaiduPreset(p)){
+          offerBaiduLocalCheck(box,p,()=>row.isConnected&&preset===p&&!scheduleConnected&&
+            (!scheduleEnabled||currentBaiduPreset()));
         }
         if(baiduPair&&scheduleEnabled&&!scheduleConnected){
           const note=add(box,"p",t("baiduPresetReconnect"));
@@ -1022,9 +1060,12 @@
       });
     };
     let setupRequest = 0, baiduConsentNotice = "";
-    const paintBaiduSetup = async () => {
+    let displayedBaiduUpload=null, reloadBaiduActions=null;
+    const paintBaiduSetup = async (explicit=false) => {
       if (!setup) return;
       const ticket = ++setupRequest;
+      reloadBaiduActions?.remove();
+      reloadBaiduActions=null;
       setup.textContent = t("checking");
       delete setup.dataset.mode;
       try {
@@ -1039,12 +1080,25 @@
         if (!label || health.settingsEditable !== false) throw Error();
         setup.dataset.mode = health.mode;
         setup.textContent = t(label) + (health.writeCustody === "blocked" ? " " + t("baiduSetupCustodyBlocked") : "");
+        // A local custody check never grants write access or replaces an
+        // outstanding review. Only an explicit reload reads fresh controls.
+        if(explicit&&displayedBaiduUpload!==null&&health.consent==="connected"&&
+           ["managed-sync","managed-manual-upload"].includes(health.mode)&&
+           ["ready","blocked"].includes(health.writeCustody)&&
+           displayedBaiduUpload!==(health.writeCustody==="ready")){
+          const reload=button(setupArea,t("baiduSetupReload"),async()=>{
+            if(ticket!==setupRequest||!reload.isConnected)return;
+            await paint();
+          });
+          reload.dataset.baiduSetupReload="";
+          reloadBaiduActions=reload;
+        }
       } catch {
         if (ticket === setupRequest) setup.textContent = t("baiduSetupUnavailable");
       }
     };
     if (setupArea)
-      button(setupArea,t("baiduSetupRefresh"),paintBaiduSetup).dataset.baiduSetupRefresh="";
+      button(setupArea,t("baiduSetupRefresh"),()=>paintBaiduSetup(true)).dataset.baiduSetupRefresh="";
     const paint = async () => {
       const paintID = ali || setup ? ++paintRequest : 0;
       if (setup) void paintBaiduSetup();
@@ -1073,6 +1127,9 @@
         context.textContent = s.available ? (s.folder ? t("folder") + s.folder : t("wait")) : t("off");
         if(provider==="alipan-reference"||openAli||open115||ref115||quark){pane.hidden=!s.available;}
         if(provider==="baidu"){
+          reloadBaiduActions?.remove();
+          reloadBaiduActions=null;
+          displayedBaiduUpload=s.connected===true?s.baiduUpload===true:null;
           openBaiduScheduleCheck=null;
           baiduManualFillScope=null;
           if(s.connected)baiduConsentNotice="";

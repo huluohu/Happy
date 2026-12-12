@@ -76,12 +76,16 @@ async function scenario(kind){
   const detachedFinish=kind==="cold-app-detached-finish";
   const closedPair=kind==="manual-pair-closed-confirm";
   let pairPreviews=0, finishPairCommit;
+  const custody=typeof kind==="string"&&kind.startsWith("setup-");
+  const manualOnly=kind==="setup-manual";
+  let ready=kind==="setup-loss", failStatus=false;
   const manualReselect=kind==="manual-upload-reselect";
   const manualUpload=kind==="manual-upload-uncertain"||manualReselect;
   let dropManualUpload;
   const retiredCancel=kind==="cold-app-retired-cancel";
   const savedRestart=kind==="cold-app-saved-restart";
-  const coldConsent=savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel, consentPolls=[];
+  const localProbe=kind?.localProbe;
+  const coldConsent=!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel, consentPolls=[];
   let reviewID="c".repeat(43), begins=0;
   let awaiting=false, callbackReady=false, holdFinishStatus=false, releaseFinishStatus;
   const reopening=typeof kind==="object"?kind.reopen:null;
@@ -104,7 +108,8 @@ async function scenario(kind){
     for(const listener of visibilityListeners)listener({type:"visibilitychange"});
   };
   const originalBody = new TextEncoder().encode("owned original bytes for read-only Baidu test");
-  let record=firstSave?null:reopening?updated:original, lost, readbackBlocked=false, readOnly=false, grant=coldConsent?null:grantA, folderReads=0;
+  let record=firstSave?null:(reopening||localProbe)?updated:original, lost, readbackBlocked=false;
+  let readOnly=localProbe==="readonly", grant=coldConsent?null:grantA, folderReads=0;
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const fetch=async(url,init)=>{
     const method=init?.method??"GET";
@@ -117,6 +122,20 @@ async function scenario(kind){
     if(init?.headers?.["X-Happy-Session"]!=="local-fixture")return reject("unexpected session");
     if(method==="GET"&&(url==="/api/files/folders?parent=root"||url==="/api/files/folders?parent="+d)){
       folderReads++;
+      if(localProbe){
+        assert.equal(url,"/api/files/folders?parent="+d);
+        if(localProbe==="missing")return result({code:"files_not_found"},404);
+        if(localProbe==="readonly-mount")return result({code:"files_storage_read_only"},503);
+        if(localProbe==="remounted")return result({code:"files_storage_unavailable"},503);
+        const current={...child,revision:child.revision+1};
+        if(localProbe==="renamed")current.name="renamed";
+        if(localProbe==="moved")current.parent="d-"+"2".repeat(32);
+        if(localProbe==="replaced")current.id="d-"+"3".repeat(32);
+        if(localProbe==="preset-changed")record={...updated,id:c};
+        const listing=result({current,children:[],version:4,generation:1});
+        if(localProbe==="retired")return new Promise(resolve=>{finishRead=()=>resolve(listing)});
+        return listing;
+      }
       if(url.endsWith(d)&&reopening==="missing")return result({code:"files_not_found"},404);
       if(url.endsWith(d)&&reopening==="moved")return result({current:{...child,name:"moved folder"},children:[],version:3,generation:1});
       if(url.endsWith(d)&&reopening==="stale")return new Promise(resolve=>{
@@ -140,9 +159,11 @@ async function scenario(kind){
       manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
       closedPair&&["pair/preview","pair/commit"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
-    case "setup/status":return result({mode:"managed-sync",settingsEditable:false});
+    case "setup/status":return result(custody?{mode:manualOnly?"managed-manual-upload":"managed-sync",
+      directory:true,consent:"connected",settingsEditable:false,writeCustody:ready?"ready":"blocked"}:{mode:readOnly?"managed-read-only":"managed-sync",settingsEditable:false});
     case "status":{
-      const response=result({available:true,connected:!readOnly&&!!grant,directory:true,folder:"/approved",baiduScheduleUpload:!readOnly,baiduDirectoryGrant:grant,baiduUpload:manualUpload||closedPair||orphan,
+      if(failStatus)return result({code:"unavailable"},503);
+      const response=result({available:true,connected:!readOnly&&!!grant,directory:true,folder:"/approved",baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:grant,baiduUpload:custody?ready:manualUpload||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
       if(holdFinishStatus){
@@ -332,11 +353,54 @@ async function scenario(kind){
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(journalReceipt||reopening||verification||coldConsent||manualUpload||closedPair||batch||orphan)vm.runInNewContext(localeSource,env,vmOptions);
+  if(journalReceipt||reopening||verification||coldConsent||manualUpload||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(custody){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const refresh=pane.querySelector("[data-baidu-setup-refresh]");
+    const reload=()=>pane.querySelector("[data-baidu-setup-reload]");
+    const check=(writable)=>{
+      const label=env.window.happyRegionalTranslate("baiduUploadOpen");
+      assert.equal(pane.children.some(x=>x.children.some(y=>y.textContent===label)),writable);
+      assert.equal(!!pane.querySelector("[data-action=baidu-device-batch-open]"),writable&&!manualOnly);
+      assert.equal(!!panel.querySelector("[data-schedule-choose]"),writable&&!manualOnly);
+    };
+    check(ready);
+    await refresh.click();
+    assert.equal(reload(),null);
+    ready=!ready;
+    await refresh.click();
+    check(!ready); // The health probe must not discard a pending selection or receipt.
+    const first=reload();
+    assert.ok(first,"offer an explicit action reload after custody changes");
+    ready=!ready;
+    await refresh.click();
+    assert.equal(reload(),null);
+    const before=traces.length;
+    await first.listeners.click();
+    assert.equal(traces.length,before,"a detached reload cannot discard a newer review");
+    ready=!ready;
+    await refresh.click();
+    if(kind==="setup-retry"){
+      failStatus=true;
+      await reload().click();
+      check(false);
+      failStatus=false;
+      await refresh.click();
+      assert.ok(reload(),"allow retry after a failed local status read");
+    }
+    if(kind==="setup-flap")ready=false;
+    await reload().click();
+    await tick();
+    check(ready); // Read fresh session capabilities; never infer them from a previous check.
+    assert.equal(reload(),null);
+    assert.deepEqual(traces.filter(([path,m])=>m!=="GET"||path.endsWith("/list")),[]);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(orphan){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const action=key=>pane.querySelector("[data-action=baidu-device-batch-"+key+"]");
@@ -514,6 +578,40 @@ async function scenario(kind){
     assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/upload/preview","/api/cloud-storage/baidu/upload/commit",
       "/api/cloud-storage/baidu/verify-file"],"an explicit expired-grant comparison may only send a read-only request");
     assert.equal(pane.querySelector("[data-baidu-verify-file-run]"),null,"expired verifier cannot reuse the old grant");
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
+  if(localProbe){
+    const read=()=>panel.querySelector("[data-baidu-preset-local-check]");
+    const status=()=>panel.querySelector("[data-baidu-preset-local-result]");
+    assert.match(button("paused").textContent,/new folder/);
+    assert.equal(folderReads,0,"showing the saved preference must not read the file volume");
+    assert.ok(read()?.isConnected,"a cold operator can verify the exact local folder before authorizing Baidu");
+    const before=traces.length;
+    const current=read();
+    const pending=current.click();
+    await current.listeners.click();
+    if(localProbe==="retired"){
+      const pane=root.children.find(x=>x.id==="provider-baidu");
+      await pane.querySelector("[data-baidu-directory-begin]").click();
+      await tick();
+      assert.equal(current.isConnected,false);
+      finishRead();
+      await pending;
+      assert.notEqual(status()?.dataset.baiduPresetLocalResult,"matched");
+      assert.deepEqual(traces.filter(([,m])=>m==="POST"),[["/api/cloud-storage/baidu/begin","POST"]]);
+    }else{
+      await pending;
+      const pass=["available","readonly"].includes(localProbe);
+      assert.equal(status().dataset.baiduPresetLocalResult,pass?"matched":"unverified");
+      assert.match(status().textContent,pass?/本机.*未核对百度/:/未能核对/);
+      assert.ok(traces.slice(before).every(([url,m])=>m==="GET"&&
+        ["/api/files/folders?parent="+d,"/api/cloud-storage/baidu/pair-preset"].includes(url)));
+      if(pass)assert.equal(traces.length-before,2,"re-read the stored pair before reporting a match");
+      if(readOnly)for(const id of ["edit","forget","choose"])assert.equal(button(id),null);
+    }
+    assert.equal(folderReads,1);
+    for(const id of ["use","start"])assert.equal(button(id),null);
     assert.deepEqual(unexpected,[]);
     return;
   }
@@ -1226,3 +1324,9 @@ test("Baidu batch import consumes the confirmation once and keeps its in-flight 
 
 test("Baidu lost batch acknowledgement retains each original for explicit read-only reconciliation",()=>scenario("orphan-lost"));
 test("Baidu mismatched batch receipt cannot claim partial success or replay an upload",()=>scenario("orphan-mismatch"));
+
+for(const localProbe of ["available","readonly","missing","remounted","readonly-mount","moved","renamed","replaced","preset-changed","retired"])
+  test("Baidu cold local folder check before consent: "+localProbe,()=>scenario({localProbe}));
+
+for(const change of ["sync","manual","loss","flap","retry"])
+  test("Baidu setup reload uses current session capabilities after custody change: "+change,()=>scenario("setup-"+change));
