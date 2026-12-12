@@ -152,7 +152,7 @@
         notice.dataset.baiduSavedStartNotice="";
         notice.setAttribute("role","status");
       };
-      let scheduleStatusBusy=false, scheduleMutation=false, scheduledCheck=null;
+      let scheduleStatusRead=null, scheduleMutation=false, scheduledCheck=null;
       const supportsPreset=(provider==="baidu"||ref115||ali)&&pair;
       const requireSavedResume=(ref115||ali)&&pair;
       let preset=null,presetLoaded=false,scheduleActive=false,presetGeneration=0;
@@ -276,12 +276,15 @@
       }
 
       async function showScheduledImport() {
-        if(!scheduleEnabled||scheduleStatusBusy||scheduleMutation||document.hidden)return;
-        scheduleStatusBusy=true;
+        if(!scheduleEnabled||scheduleStatusRead||scheduleMutation||document.hidden)return;
+        // A Baidu pair mutation retires the pending read. Its late response
+        // must neither restore old controls nor release a newer read's slot.
+        const read={}, generation=pageGeneration, pendingEdit=baiduEditReceipt;
+        scheduleStatusRead=read;
+        const currentRead=()=>scheduleStatusRead===read&&generation===pageGeneration;
         try {
-          const generation=pageGeneration, pendingEdit=baiduEditReceipt;
           const result=await(await req(provider,route+"/status")).json();
-          if(generation!==pageGeneration||baiduEditReceipt!==pendingEdit||baiduPair&&scheduleMutation)return;
+          if(!currentRead()||baiduEditReceipt!==pendingEdit||baiduPair&&scheduleMutation)return;
           const info=schedulePanel.querySelector("[data-schedule-receipt]");
           if(info) {
             info.dataset.state=result.state;
@@ -374,6 +377,7 @@
           }
           if(baiduEditFenced())await reconcileBaiduEdit(result);
           else if((requireSavedResume||baiduPair)&&preset&&(firstBaiduStatus||before!==scheduleActive))await paintPreset();
+          if(!currentRead())return;
           const start=schedulePanel.querySelector("[data-schedule-choose]");
           const stop=schedulePanel.querySelector("[data-schedule-stop]");
           if(start)start.hidden=scheduleActive||!scheduleConnected||baiduEditFenced()||(requireSavedResume&&(!presetLoaded||!!preset));
@@ -383,12 +387,12 @@
             const authority=await(await req(provider,"status")).json();
             const reviewedLeaseChanged=baiduPair&&!!preset&&authority.connected&&
               (typeof authority.baiduDirectoryGrant==="string"?authority.baiduDirectoryGrant:null)!==scheduleGrant;
-            if(generation===pageGeneration&&(!authority.connected||reviewedLeaseChanged)){
+            if(currentRead()&&(!authority.connected||reviewedLeaseChanged)){
               scheduleConnected=false;
               await paint();
             }
           }
-        }finally{scheduleStatusBusy=false}
+        }finally{if(scheduleStatusRead===read)scheduleStatusRead=null}
       }
       function scheduleView(state){
         schedulePanel.replaceChildren();
@@ -430,6 +434,7 @@
         const stop=button(schedulePanel,t(pair?"baiduPairScheduleStop":outbound?"baiduUploadScheduleStop":"baiduScheduleStop"),async()=>{
           if(baiduPair&&(!stop.isConnected||scheduleMutation||!scheduleActive))return;
           scheduleMutation=true;
+          if(baiduPair)scheduleStatusRead=null;
           try{await req(provider,route+"/stop",{});}
           finally{scheduleMutation=false;await showScheduledImport()}
         });
@@ -597,7 +602,10 @@
               ownsMutation=true;
               scheduleMutation=true;
             }
-            if(baiduPair)clearBaiduScheduleCheck();
+            if(baiduPair){
+              scheduleStatusRead=null;
+              clearBaiduScheduleCheck();
+            }
             submitted=true;
             await req(provider,route+"/start",(outbound||pair)?{confirm:true,remoteFolder:scheduleSelection||scheduleFolder,localSource:local,...(prior?{presetId:prior.id}:{}),...(reviewedGrant?{reviewedGrant}:{})}:
               {confirm:true,sourceFolder:scheduleFolder,destination:local});

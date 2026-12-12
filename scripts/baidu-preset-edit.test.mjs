@@ -122,7 +122,7 @@ async function scenario(kind){
       return reject("unexpected provider action");
     }
     const route=url.slice(prefix.length);
-    if(method!==((route==="pair-preset/save"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
+    if(method!==((route==="pair-preset/save"||journalReceipt?.stopWhileReading&&route==="pair-schedule/stop"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
       coldConsent&&["begin","directory/finish","directory/cancel"].includes(route)||
       manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
       closedPair&&["pair/preview","pair/commit"].includes(route))?"POST":"GET"))return reject("unexpected request method");
@@ -183,6 +183,11 @@ async function scenario(kind){
       awaiting=false;
       return result({connected:true});
     case "schedule/status":case "upload-schedule/status":return result({active:false,state:"idle"});
+    case "pair-schedule/stop":
+      assert.ok(journalReceipt.stopWhileReading);
+      assert.deepEqual(JSON.parse(init.body),{});
+      pairReceipt=journalReceipt.after;
+      return result({stopped:true});
     case "pair-schedule/status":{
       const response=result(pairReceipt??{active:false,state:readOnly?"auth-failed":"idle"});
       if(holdPairRefresh){
@@ -656,7 +661,22 @@ async function scenario(kind){
         assert.ok(button("start"),"only a new explicit current review offers Start again");
         assert.deepEqual(postRoutes(),activity);
       }
+      let oldPoll;
+      if(kind.startWhileReading){
+        holdPairRefresh=true;
+        oldPoll=Promise.all(intervals.map(refresh=>refresh()));
+        assert.equal(typeof releasePairRefresh,"function");
+      }
       await button("start").click();
+      if(oldPoll){
+        const immediate=q("schedule-receipt").dataset.state;
+        releasePairRefresh();
+        await oldPoll;
+        assert.equal(q("schedule-receipt").dataset.state,"waiting","a pre-start poll cannot restore an old verification receipt");
+        assert.equal(immediate,"waiting");
+        assert.equal(q("baidu-scheduled-check"),null);
+        assert.equal(q("schedule-stop").hidden,false);
+      }
       await tick();
       assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/verify-pair-receipt","/api/cloud-storage/baidu/pair-schedule/start",...(kind?.lostStart||kind?.rejectedStart?["/api/cloud-storage/baidu/pair-schedule/start"]:[])]);
       assert.equal(q("schedule-receipt").dataset.state,"waiting");
@@ -711,6 +731,41 @@ async function scenario(kind){
     if(journalReceipt.initial.active){
       assert.equal(stop().hidden,false,"initial reviewed round is still running");
       assert.equal(button("paused"),null,"do not advertise paused controls during a live round");
+    }
+    if(journalReceipt.stopWhileReading){
+      holdPairRefresh=true;
+      const poll=Promise.all(intervals.map(refresh=>refresh()));
+      assert.equal(typeof releasePairRefresh,"function");
+      const beforeStop=traces.length;
+      const releaseOld=releasePairRefresh;
+      holdPairRefresh=!!journalReceipt.holdStoppedRead;
+      const stopping=stop().click();
+      if(journalReceipt.holdStoppedRead){
+        await tick();
+        assert.notEqual(releasePairRefresh,releaseOld,"stop reserves an independent status read");
+        releaseOld();
+        await poll;
+        await Promise.all(intervals.map(refresh=>refresh()));
+        // The old read's finally must not have opened a third request slot.
+        releasePairRefresh();
+      }
+      await stopping;
+      const immediatelyAfterStop=receipt().dataset.state;
+      if(!journalReceipt.holdStoppedRead){
+        releaseOld();
+        await poll;
+      }
+      await tick();
+      assert.equal(receipt().dataset.state,"stopped","an old active poll must not repaint a stopped pair");
+      assert.equal(immediatelyAfterStop,"stopped","stop must read current status even if an old poll stalls");
+      assert.equal(stop().hidden,true);
+      assert.ok(button("paused"));
+      assert.deepEqual(traces.slice(beforeStop).filter(([url])=>url.includes("/pair-schedule/")).map(([url,m])=>[url,m]),[
+        ["/api/cloud-storage/baidu/pair-schedule/stop","POST"],
+        ["/api/cloud-storage/baidu/pair-schedule/status","GET"],
+      ]);
+      assert.deepEqual(unexpected,[]);
+      return;
     }
     if(journalReceipt.after){
       const authorityBefore=authorityReads();
@@ -984,3 +1039,15 @@ test("Every scheduled Baidu limit receipt explains both count and byte budgets",
     assert.match(receipt,/\b4\b.*16 MiB.*\b8\b.*32 MiB.*16 MiB/,locale);
   }
 });
+
+test("Baidu stopping a pair retires an in-flight active poll before reading the stopped receipt",()=>scenario({
+  initial:{...completedPair,state:"scanning",active:true,presetLocked:true},
+  stopWhileReading:true,after:{...completedPair,state:"stopped"},
+}));
+
+test("Baidu starting a reviewed pair retires a delayed check-remote poll",()=>scenario({verify:"equal",startWhileReading:true}));
+
+test("Baidu stale poll cannot release the status slot of the stop that replaced it",()=>scenario({
+  initial:{...completedPair,state:"scanning",active:true,presetLocked:true},
+  stopWhileReading:true,holdStoppedRead:true,after:{...completedPair,state:"stopped"},
+}));
