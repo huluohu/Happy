@@ -50,6 +50,21 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py \
 回读，最后生成 `openwrt-pair.json`。这是多平台核对所需的两条 APK 记录，不含 24.10 IPK；
 其中的产物和公钥路径为本机绝对路径，不要将回执当作可公开分发的安装包或实机验收证明。
 
+如还要为 24.10 x86-64 生成同版本签名源，在上面同一条命令末尾追加以下四个参数（上一行末尾加续行符）：
+
+```sh
+  --ipk-host /private/openwrt-24.10-x86/staging_dir/host \
+  --ipk-signing-key /private/opkg-signing/operator.sec \
+  --ipk-public-key /private/opkg-trust/operator.pub \
+  --ipk-public-key-sha256 "$APPROVED_OPKG_PUBLIC_SHA256"
+```
+
+使用独立核验的 24.10 ImageBuilder 和 usign 密钥，不能拿 APK 密钥代替。
+`opkg-24.10/` 子目录内的签名源复用 x86-64 APK 的同一份原生程序；
+工具先回读签名索引和包内程序，再输出原有双 APK 回执。IPK 的独立清单是
+`opkg-24.10/manifest.json`，不增加第三条 APK 记录。若命令失败或缺少最终回执，
+不要使用残留文件。设备安装仍按下文 24.10 离线签名源步骤执行。
+
 升级已有 APK 安装前，把新版包存为系统管理员拥有且其他用户不可修改的常规文件。包及其各级目录不可经由符号链接，所有上级目录须由 root 控制且组用户及其他用户均不可写。
 从可信源取得 [空间检查脚本](check-upgrade-space.sh)，复制到目标。先用独立批准的包 SHA-256 做只读空间检查，**通过后再停止服务**：
 

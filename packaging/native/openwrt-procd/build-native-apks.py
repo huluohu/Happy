@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build both OpenWrt 25.12 APKs from one verified Happy Linux product pair."""
+"""Build both OpenWrt 25.12 APKs and optionally the 24.10 x86-64 feed from one verified Linux pair."""
 import argparse
 import hashlib
 import importlib.util
@@ -36,7 +36,8 @@ def trusted_public(path, digest):
 
 
 def build(*, native_version, version, revision, amd64_host, arm64_host,
-          signing_key, public_key, public_key_sha256, output):
+          signing_key, public_key, public_key_sha256, output, ipk_host=None,
+          ipk_signing_key=None, ipk_public_key=None, ipk_public_key_sha256=None):
     if os.path.lexists(output):
         raise FileExistsError("Output already exists")
     info = output.parent.stat()
@@ -51,6 +52,15 @@ def build(*, native_version, version, revision, amd64_host, arm64_host,
     products = {arch: native.verified_program(ROOT, native_version, arch, "product", source)
                 for arch in hosts}
     public = trusted_public(public_key, public_key_sha256)
+    feed_inputs = (ipk_host, ipk_signing_key, ipk_public_key, ipk_public_key_sha256)
+    ipk = None
+    if any(value is not None for value in feed_inputs):
+        native.require(all(feed_inputs), "Provide all four IPK feed options together")
+        ipk = load("openwrt_opkg", HERE / "build-signed-ipk-feed.py")
+        ipk.host_usign(ipk_host)
+        feed_public = ipk.STAGE.read_input(ipk_public_key, 4096)
+        native.require(hashlib.sha256(feed_public).hexdigest() == ipk_public_key_sha256,
+                       "IPK operator public key digest differs")
     rows = []
     with tempfile.TemporaryDirectory(prefix=".happy-apks-", dir=output.parent) as tmp:
         work = Path(tmp)
@@ -63,6 +73,13 @@ def build(*, native_version, version, revision, amd64_host, arm64_host,
                                signing_key, pinned, work / name, "linux-" + arch)
             rows.append(dict(platform="openwrt", architecture=arch, path=str(output / name),
                              sha256=digest, key=str(public_key), key_sha256=public_key_sha256))
+        if ipk:
+            program = products["amd64"]
+            feed = work / "opkg-24.10"
+            opkg_pub = work / "opkg.pub"
+            opkg_pub.write_bytes(feed_public)
+            package_hash = ipk.build(Path(program["path"]), program["sha256"], version,
+                                     ipk_host, ipk_signing_key, opkg_pub, feed)
         receipt = dict(source=revision, tree=source["sourceTree"], artifacts=rows,
                        binaries={arch: product["sha256"] for arch, product in products.items()})
         native.require(native.source_identity(ROOT) == source, "Source changed during OpenWrt build")
@@ -75,7 +92,13 @@ def build(*, native_version, version, revision, amd64_host, arm64_host,
         for row in rows:
             native.require(native.digest(work / Path(row["path"]).name) == row["sha256"],
                            "APK changed during pair assembly")
-        # Publish only after both stock verification calls, receipt last. Never
+        if ipk:
+            checked = ipk.verify(feed, ipk_host, ipk_public_key, ipk_public_key_sha256)
+            filename = f"happy_{version}_{ipk.ARCH}.ipk"
+            native.require(checked["package"] == filename and checked["packageSha256"] == package_hash
+                           and checked["binarySha256"] == program["sha256"],
+                           "Signed IPK selection differs from the native AMD64 product")
+        # Publish only after all stock verification calls, receipt last. Never
         # replace an existing path, including output created during the build.
         record = "openwrt-pair.json"
         (work / record).write_bytes(native.json_bytes(receipt))
@@ -83,6 +106,10 @@ def build(*, native_version, version, revision, amd64_host, arm64_host,
         for row in rows:
             dest = Path(row["path"])
             os.link(work / dest.name, dest, follow_symlinks=False)
+        if ipk:
+            (output / feed.name).mkdir(mode=0o700)
+            for name in (filename, "Packages.gz", "Packages.sig", "manifest.json"):
+                os.link(feed / name, output / feed.name / name, follow_symlinks=False)
         os.link(work / record, output / record, follow_symlinks=False)
     return receipt
 
@@ -93,11 +120,14 @@ def main():
         parser.add_argument("--" + name, required=True)
     for name in ("amd64-host", "arm64-host", "signing-key", "public-key", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
+    for name in ("ipk-host", "ipk-signing-key", "ipk-public-key"):
+        parser.add_argument("--" + name, type=Path)
+    parser.add_argument("--ipk-public-key-sha256")
     args = parser.parse_args()
     try:
         build(**vars(args))
         print("openwrt_pair_sha256", native.digest(args.output / "openwrt-pair.json"))
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, EOFError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"OpenWrt pair rejected ({type(error).__name__}); inspect output before retrying.\n")
 
 

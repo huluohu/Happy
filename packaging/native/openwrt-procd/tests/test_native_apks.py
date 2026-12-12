@@ -135,3 +135,59 @@ class NativeAPKs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "build evidence changed"):
             pair.build(**self.options)
         self.assertFalse(self.output.exists())
+
+    def feed_options(self):
+        host = self.root / "opkg"
+        usign = host / "bin/usign"
+        usign.parent.mkdir(parents=True)
+        usign.write_bytes(b"never launched")
+        usign.chmod(0o700)
+        public = host / "operator.pub"
+        public.write_bytes(b"fixture opkg public")
+        return dict(ipk_host=host, ipk_public_key=public,
+                    ipk_public_key_sha256=pair.native.digest(public),
+                    ipk_signing_key=host / "not-present")
+
+    def test_feed_incomplete_or_untrusted_never_builds_apks(self):
+        options = self.feed_options()
+        for field in options:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                pair.build(**self.options, **{**options, field: None})
+        with self.assertRaises(ValueError):
+            pair.build(**self.options, **{**options, "ipk_public_key_sha256": "d"*64})
+        self.builder.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_feed_reuses_exact_native_amd64_and_checks_final_signed_selection(self):
+        options = self.feed_options()
+        feed = pair.load("fixture_ipk", path.with_name("build-signed-ipk-feed.py"))
+        self.patch(pair, "load", return_value=feed)
+        self.patch(feed.APK, "read_signing_key", return_value=b"not a key")
+        def fake_tool(args, **kw):
+            self.assertEqual(args[0], str(options["ipk_host"] / "bin/usign"))
+            sig = Path(args[args.index("-x") + 1])
+            if args[1] == "-S":
+                sig.write_bytes(b"synthetic")
+            else:
+                self.assertEqual(args[1], "-V")
+                self.assertEqual(sig.read_bytes(), b"synthetic")
+                self.assertEqual(Path(args[args.index("-p") + 1]).read_bytes(), b"fixture opkg public")
+        tool = self.patch(feed.subprocess, "run", side_effect=fake_tool)
+        original = feed.verify
+        with patch.object(feed, "verify", side_effect=lambda *a, **kw: {
+                **original(*a, **kw), "binarySha256": "c"*64}):
+            with self.assertRaises(ValueError):
+                pair.build(**self.options, **options)
+        self.assertFalse(self.output.exists())
+        tool.reset_mock()
+        receipt = pair.build(**self.options, **options)
+        out = self.output / "opkg-24.10"
+        name = "happy_1.2.3-r1_x86_64.ipk"
+        self.assertEqual({p.name for p in out.iterdir()}, {name, "Packages.gz", "Packages.sig", "manifest.json"})
+        self.assertEqual([call.args[0][1] for call in tool.call_args_list], ["-S", "-V", "-V"])
+        verified = original(out, options["ipk_host"], options["ipk_public_key"], options["ipk_public_key_sha256"])
+        self.assertEqual(verified["binarySha256"], receipt["binaries"]["amd64"])
+        self.assertNotEqual(verified["binarySha256"], receipt["binaries"]["arm64"])
+        self.assertEqual(verified["packageSha256"], pair.native.digest(out / name))
+        self.assertEqual(receipt, json.loads((self.output / "openwrt-pair.json").read_bytes()))
+        self.assertEqual(len(receipt["artifacts"]), 2)
