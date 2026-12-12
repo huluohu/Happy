@@ -3002,3 +3002,116 @@ test("a DLNA stop retires the pending load of a locked policy before editing and
       .some((n) => n.text?.includes(dlnaMessages.en.runtime_listening)),
   );
 });
+
+test("DLNA rechecks the loaded restart-locked folder before a new approval, never adding neighbors", async (t) => {
+  const first = setup();
+  await fill(first);
+  const reviewed = structuredClone(first.review());
+  first.view.app.unmount();
+  const id = "d-" + "6".repeat(32);
+  const service = {
+    name: reviewed.name,
+    revision: 1,
+    enabled: true,
+    runtime: "restart_locked",
+    digest: "2".repeat(64),
+    config: reviewed.config,
+    selections: [{ ...reviewed.selections[0], folderId: id }],
+    folderScope: { mode: "exact-members", folderId: id, folderRevision: 4 },
+  };
+  let revision = 4;
+  const extra = {
+    ...source,
+    id: "f-" + "8".repeat(32),
+    name: "not-in-share.wav",
+  };
+  let unavailable = false,
+    delayed = false,
+    release!: () => void;
+  const x = setup({
+    filesUnavailable: () => true,
+    folder: async (target: string) => {
+      assert.equal(target, id);
+      if (unavailable) throw Error("offline");
+      if (delayed)
+        await new Promise<void>((r) => {
+          release = r;
+        });
+      return {
+        version: 7,
+        generation: 7,
+        current: { id, name: "Album", parent: "root", revision },
+        children: [],
+        items: [source, extra],
+        excluded: 0,
+        overLimit: false,
+        mountedMedia: "mounted-media-v1",
+      };
+    },
+  });
+  t.after(() => x.view.app.unmount());
+  x.setModule({ version: 1, services: [service] });
+  await flush();
+  await click(x.host.id("dlna-refresh"));
+  await click(x.host.id("dlna-load-media"));
+  const check = () => click(x.host.id("dlna-folder-check-media"));
+  const prepare = () => x.host.id("dlna-prepare");
+  const writes = () => x.calls.filter((c) => /preview|execute/.test(c.path));
+  const text = () =>
+    x.host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  assert.equal(prepare().props.disabled, true);
+  await check();
+  assert.ok(text().includes(dlnaMessages.en.savedFolderMatches));
+  assert.equal(prepare().props.disabled, false);
+  assert.ok(!text().includes(extra.name));
+  unavailable = true;
+  await check();
+  assert.equal(prepare().props.disabled, true);
+  assert.ok(text().includes(dlnaMessages.en.savedSourceUnavailable));
+  unavailable = false;
+  revision = 5;
+  await check();
+  assert.ok(text().includes(dlnaMessages.en.savedFolderChanged));
+  assert.equal(prepare().props.disabled, true);
+  revision = 4;
+  await check();
+  assert.equal(prepare().props.disabled, false);
+  delayed = true;
+  const late = check();
+  await flush();
+  assert.equal(prepare().props.disabled, true);
+  await click(x.host.id("dlna-new"));
+  await click(x.host.id("dlna-load-media"));
+  release();
+  await late;
+  await flush();
+  assert.equal(prepare().props.disabled, true);
+  delayed = false;
+  await check();
+  assert.equal(prepare().props.disabled, false);
+  assert.deepEqual(writes(), []);
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.ok(x.host.id("dlna-review"));
+  assert.deepEqual(x.review().selections, service.selections);
+  assert.deepEqual(x.review().folderScope, service.folderScope);
+  assert.deepEqual(
+    writes().map((c) => c.path),
+    ["dlna/preview"],
+  );
+  const approve = x.host
+    .nodes()
+    .find((n) => n.type === "button" && n.text?.trim() === messages.en.execute);
+  assert.ok(approve);
+  await click(approve);
+  await flush();
+  assert.deepEqual(
+    writes().map((c) => c.path),
+    ["dlna/preview", "dlna/execute"],
+  );
+  assert.ok(text().includes(dlnaMessages.en.runtime_listening));
+  assert.ok(!text().includes(extra.name));
+});

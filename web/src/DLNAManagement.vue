@@ -318,7 +318,7 @@ function clearFolderCheck() {
   checkingFolder.value = null;
   folderCheck.value = null;
 }
-watch([checkHeld, data], clearFolderCheck, { flush: "sync" });
+watch([checkHeld, data, loaded], clearFolderCheck, { flush: "sync" });
 onUnmounted(clearFolderCheck);
 async function checkSavedFolder(service: DLNAService) {
   const id = service.selections[0]?.folderId;
@@ -332,6 +332,16 @@ async function checkSavedFolder(service: DLNAService) {
     origin.blocked
   )
     return;
+  // A locked share cannot use the editable picker. Only its own explicit
+  // check can supply a fresh roster here, never a check of a different row.
+  const recheck =
+    service.enabled &&
+    service.runtime === "restart_locked" &&
+    loaded.value &&
+    samePolicy(service, loaded.value) &&
+    !formDirty.value &&
+    folderSelected.value === id;
+  if (recheck) pickedFolder.value = null;
   const controller = new AbortController();
   const { signal } = controller;
   checkingFolder.value = controller;
@@ -397,6 +407,13 @@ async function checkSavedFolder(service: DLNAService) {
         ? scope.folderRevision === view.current.revision
         : !view.overLimit && service.selections.length === view.items.length) &&
       [...rows.values()].every((status) => status === "savedSourceMatches");
+    if (recheck && unchanged && !formDirty.value) {
+      pickedFolder.value = {
+        ...view,
+        children: [],
+        items: view.items.filter((item) => rows.has(item.id)),
+      };
+    }
     publish(unchanged ? "savedFolderMatches" : "savedFolderChanged", rows);
   } catch (e) {
     if (!live()) return;
