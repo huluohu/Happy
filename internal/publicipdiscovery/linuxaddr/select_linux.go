@@ -1,5 +1,5 @@
-// Package linuxaddr selects from caller-supplied Linux address metadata.
-// It does not open a socket, query an interface or authorize a DNS change.
+// Package linuxaddr provides an explicit local snapshot and a pure selector.
+// Select performs no I/O. Neither operation authorizes a DNS change.
 package linuxaddr
 
 import (
