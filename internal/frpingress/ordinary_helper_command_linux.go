@@ -208,7 +208,7 @@ func RunManagedFRPHelper(ctx context.Context) error {
 	cancel()
 	_ = in.Close() // Also wake a reader if startup failed or service ended.
 	actionErr := <-actionDone
-	bound, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	shutdownCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
-	return errors.Join(runErr, actionErr, manager.close(bound))
+	return errors.Join(runErr, actionErr, manager.close(shutdownCtx))
 }
