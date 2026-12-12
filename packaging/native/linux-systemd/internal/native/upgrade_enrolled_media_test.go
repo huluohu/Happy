@@ -14,8 +14,9 @@ import (
 
 type reloadMediaUpgradeFixture struct {
 	*transitionHost
-	reloaded bool
-	observed int
+	reloaded        bool
+	observed        int
+	initiallyAbsent bool
 }
 
 func (h *reloadMediaUpgradeFixture) InspectUpgradeUserMediaAsService(_ context.Context, _ Release, _ Owner) (string, error) {
@@ -25,13 +26,25 @@ func (h *reloadMediaUpgradeFixture) InspectUpgradeUserMediaAsService(_ context.C
 		// is reloaded. The previously observed receipt is no longer current.
 		return strings.Repeat("b", 64), nil
 	}
+	if h.initiallyAbsent {
+		return "", nil
+	}
 	return strings.Repeat("a", 64), nil
 }
 
 func TestUpgradeRefusesMediaReboundDuringManagerReload(t *testing.T) {
+	testUpgradeMediaChangeDuringReload(t, false)
+}
+
+func TestUpgradeRefusesNewMediaDuringManagerReload(t *testing.T) {
+	testUpgradeMediaChangeDuringReload(t, true)
+}
+
+func testUpgradeMediaChangeDuringReload(t *testing.T, initiallyAbsent bool) {
+	t.Helper()
 	ctx := context.Background()
 	h, previous := transitionFixture(t)
-	mock := &reloadMediaUpgradeFixture{transitionHost: h}
+	mock := &reloadMediaUpgradeFixture{transitionHost: h, initiallyAbsent: initiallyAbsent}
 	if out, err := Start(ctx, mock, true); err != nil || !out.ManagementReady {
 		t.Fatalf("old release did not reach ready: %+v %v", out, err)
 	}
@@ -127,11 +140,10 @@ func TestUpgradeOnlyMediaCheckPreservesColdControlBoundary(t *testing.T) {
 			h.events, h.actions = nil, nil
 			out, err := Upgrade(ctx, mock, next)
 			count := 1
-			if tc.err == nil || tc.changeToken {
-				count = 2
-			}
-			if tc.err == nil && !tc.noMedia {
+			if tc.err == nil {
 				count = 3
+			} else if tc.changeToken {
+				count = 2
 			}
 			if mock.observed != count {
 				t.Fatalf("upgrade-specific observation count = %d", mock.observed)

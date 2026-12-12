@@ -167,12 +167,8 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 		mediaRefused(e)
 		return out, e
 	}
-	// With external media, retain the old journal selection until the
-	// reload-time check passes. A reloaded candidate fragment alone must
-	// not appear as a selectable recovery target.
-	if mediaReceipt == "" {
-		tx.SelectedRelease = tx.NewRelease
-	}
+	// Absence of an external registration is also a decision. Keep the
+	// previous release selected until that decision survives manager reload.
 	tx.Phase = "selection_intent"
 	if e = writeRecord(c, "transaction.json", tx); e != nil {
 		return out, e
@@ -199,19 +195,18 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 	if e = verifySelectedUnit(c, next, tx.Owner, tx.NewUnitSHA256); e != nil {
 		return out, e
 	}
-	// Reload can span a change to the enrolled external mount. Recheck the
-	// exact read-only media receipt before publishing the candidate selection.
-	if mediaReceipt != "" {
-		reloadedMediaReceipt, e := h.InspectUpgradeUserMediaAsService(ctx, next, tx.Owner)
-		if e == nil && reloadedMediaReceipt != mediaReceipt {
-			e = errUpgradeUserMediaUnverified
-		}
-		if e != nil {
-			mediaRefused(e)
-			return out, e
-		}
-		tx.SelectedRelease = tx.NewRelease
+	// Even an app-only installation can acquire an external registration
+	// during reload. A new, missing or changed receipt is not the plan we
+	// checked on both sides of the verified application backup.
+	reloadedMediaReceipt, e := h.InspectUpgradeUserMediaAsService(ctx, next, tx.Owner)
+	if e == nil && reloadedMediaReceipt != mediaReceipt {
+		e = errUpgradeUserMediaUnverified
 	}
+	if e != nil {
+		mediaRefused(e)
+		return out, e
+	}
+	tx.SelectedRelease = tx.NewRelease
 	receipt.Release = tx.NewRelease
 	receipt.UnitSHA256 = tx.NewUnitSHA256
 	if e = writeRecord(c, "receipt.json", receipt); e != nil {
