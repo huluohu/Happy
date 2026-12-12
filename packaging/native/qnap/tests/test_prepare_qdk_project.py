@@ -150,6 +150,14 @@ class ProjectFixture(unittest.TestCase):
         self.assertNotEqual(self.call(self.pin()).returncode,0)
         self.assertEqual({p.name for p in self.project.iterdir()},{"keep"})
 
+    def test_vendor_service_cannot_be_the_local_actor_even_without_actor_members(self):
+        # The ordinary project has no helper binary or inherited actor channel.
+        self.put("Happy.sh",(TOOL.parent/"Happy.sh").read_bytes())
+        for target,machine in (("x86_64",62),("arm_64",183)):
+            with self.subTest(target=target):
+                self.elf(machine)
+                self.refusal(self.pin(target),"local actor hook is not a vendor lifecycle hook")
+
     def test_explicit_local_actor_profile_stages_helper_without_replacing_vendor_hook(self):
         helper = "happy-qnap-owned-start"
         self.put(helper, (self.stage/"happy").read_bytes())
