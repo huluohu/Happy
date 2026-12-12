@@ -152,7 +152,48 @@ Use a controlling terminal **as the existing package actor**, with Happy
 stopped and no active launch approval. These are native commands, not
 installer callbacks. If no approved terminal is available to that actor,
 do not run them as root or emulate the package identity. First verify
-`setup_happy preview`, prepare the private state directory and follow
+`setup_happy preview`. On a fresh, stopped installation with only
+`happy-lifecycle` under `TRIM_PKGVAR` and an empty `TRIM_PKGETC`, run:
+
+```sh
+setup_happy prepare-directories
+```
+
+Review both paths on the controlling terminal and type the displayed
+`PREPARE Happy …` phrase. This creates only the empty 0700 directories
+`$TRIM_PKGVAR/state` and `$TRIM_PKGETC/happy`. It does not create an owner,
+write secrets, grant launch approval, start a service or modify the user
+file store. Existing directories, even empty ones, are never adopted or
+replaced. Creation across two roots is not atomic: if interrupted, leave
+any partial result in place and reconcile independently before continuing.
+Do not use this command for upgrades or existing installations.
+
+After an interrupted first setup, keep Happy stopped. With the same
+package actor, manager grant and reviewed release lock, run:
+
+```sh
+setup_happy inspect-directories
+```
+
+This reads directory metadata and checks for entries under the stopped
+package lock. It never reads file contents in the two proposed directories,
+follows a leaf symlink, adopts a directory or changes either path. The
+result names only the roles `state` and `config`:
+
+* Both `missing`: verify the initial grant, available space and permissions
+  before repeating the interactive preparation.
+* One `empty-private`, one `missing`: do not repeat preparation. Have the
+  administrator identify the retained directory from the original install,
+  reconcile the failed filesystem or permission check and provision **only**
+  the missing private directory through the authorized package environment.
+  Repeat inspection. Do not switch users or replace an existing directory.
+* Both `empty-private`: this checks shape, not provenance. Continue with
+  first enrollment only after independently establishing that both belong
+  to this new installation.
+* Any `conflict` or refusal: leave all contents untouched. Have the package
+  administrator reconcile ownership, mounts and installation history first.
+
+Provision the password policy privately in the indicated location and follow
 [local first enrollment](../../../docs/local-identity.md) and the
 [policy check](../../../docs/password-policy.md). Supply only private
 input file paths, never credentials, in these arguments.

@@ -16,6 +16,8 @@ p = lifecycle["load"]("installer-input-preflight")
 worker = lifecycle["load"]("owned-worker")
 REVIEW = "launch-review.json"
 APPROVAL = "launch-approval.json"
+DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories")
+ACTIONS = ("preview", "approve", "verify", "revoke", "check-upgrade", *DIRECTORY_ACTIONS)
 
 
 def encode(value):
@@ -83,7 +85,7 @@ def installed_helpers(stack, edges, target, members, uid, gid):
         raise ValueError(message) from None
 
 
-def proposal(files, lock, pin, *, revoking=False):
+def proposal(files, lock, pin, *, revoking=False, preparing=False):
     env = os.environ
     uid, gid = p.actor()
     lifecycle["verify_package_labels"](env, uid, gid)
@@ -107,7 +109,7 @@ def proposal(files, lock, pin, *, revoking=False):
         p.check_preview(raw, env, (digest, size, "x86_64"))
         if not revoking:
             installed_helpers(stack, edges, target, members, uid, gid)
-        registration = None if revoking else lifecycle["media_registration"](stack, edges, p, review, uid, gid)
+        registration = None if revoking or preparing else lifecycle["media_registration"](stack, edges, p, review, uid, gid)
         p.unchanged(edges)
     result = {"enabled": False, "version": version, "sourceCommit": commit,
               "lockSHA256": pin, "review": review, "reviewSHA256": review_pin,
@@ -124,6 +126,9 @@ def confirm(draft):
     code = verb + " Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
     question = ("Disable future starts and archive this approval and review?" if revoke else
                 "Enable this exact configuration for future starts? Happy will not start now.")
+    if draft.get("action") == "prepare-directories":
+        code = "PREPARE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+        question = "Create only these two empty private directories? No launch approval will be written."
     with open("/dev/tty", "r+b", buffering=0) as tty:
         p.need(tty.isatty(), "interactive review required")
         prompt = (json.dumps(draft, sort_keys=True, indent=2) +
@@ -216,15 +221,102 @@ def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registr
     p.need(len(mounts) == 2, "application and user files require distinct writable mounts")
 
 
+def directory_status(stack, edges, parent, name, uid, gid):
+    try:
+        st = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return "missing"
+    if not stat.S_ISDIR(st.st_mode) or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, 0o700):
+        return "conflict"
+    child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+    stack.callback(os.close, child)
+    edges.append((parent, name, child, p.stamp(st)))
+    p.unchanged(edges)
+    if p.fd_mount_id(child) != p.fd_mount_id(parent) or os.listdir(child):
+        return "conflict"
+    return "empty-private"
+
+
+def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, action):
+    review = draft["review"]
+    uid, gid = review["uid"], review["gid"]
+    roots = review["roots"]
+    app = p.held_path(stack, p.components(roots["app"]["path"]), uid, edges)
+    parents = ((app, "state", "app"), (cfg, "happy", "etc"))
+    paths = {"state": roots["app"]["path"] + "/state", "config": roots["etc"]["path"] + "/happy"}
+    for path in paths.values():
+        p.components(path)
+
+    def check_roots():
+        p.need(worker.confirmed_stopped(state), "a confirmed stopped package is required")
+        for fd, _, role in parents:
+            lifecycle["private_dir"](fd, uid, gid)
+            st = os.fstat(fd)
+            p.need((st.st_dev, st.st_ino) == (roots[role]["dev"], roots[role]["ino"]),
+                   "private root changed")
+        p.unchanged(edges)
+
+    if action == "inspect-directories":
+        check_roots()
+        p.need(set(os.listdir(app)) <= {"happy-lifecycle", "state"} and set(os.listdir(cfg)) <= {"happy"},
+               "not an isolated first installation")
+        result = {"state": directory_status(stack, edges, app, "state", uid, gid),
+                  "config": directory_status(stack, edges, cfg, "happy", uid, gid)}
+        check_roots()
+        return dict(action=action, stopped=True, enabled=False, directories=result)
+
+    def fresh():
+        check_roots()
+        p.need(set(os.listdir(app)) == {"happy-lifecycle"} and not os.listdir(cfg),
+               "first setup requires fresh private roots; use setup inspect-directories")
+
+    fresh()
+    request = dict(draft, action="prepare-directories", directories=paths)
+    p.need(confirm(request), "directory preparation cancelled")
+    p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
+    fresh()
+    created = []
+    try:
+        create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state)
+        p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        step = ("no directory confirmed", "state created; directory pair incomplete",
+                "state and config created; final checks incomplete")[len(created)]
+        raise ValueError(step + "; keep stopped and preserve both paths; use setup inspect-directories") from None
+    return dict(request, stopped=True)
+
+
+def create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state):
+    # Exclusive mkdir under held parents. Do not adopt, repair or remove
+    # anything if interrupted between filesystems. No grants are created.
+    children = []
+    for fd, name, _ in parents:
+        os.mkdir(name, 0o700, dir_fd=fd)
+        created.append(name)
+        child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        stack.callback(os.close, child)
+        lifecycle["private_dir"](child, uid, gid)
+        p.need(p.fd_mount_id(child) == p.fd_mount_id(fd) and not os.listdir(child),
+               "unexpected private directory or contents")
+        children.append((fd, name, child, p.stamp(os.fstat(child))))
+        os.fsync(child)
+        os.fsync(fd)
+    # mkdir changes the parent stamps. Rewalk the same approved identities
+    # and check each new leaf and the original locked lifecycle descriptor.
+    p.need(set(os.listdir(app)) == {"happy-lifecycle", "state"} and os.listdir(cfg) == ["happy"]
+           and worker.confirmed_stopped(state), "installation changed during preparation")
+    p.unchanged(children + [edge for edge in edges if edge[2] == state])
+
+
 def setup(action, files, lock, pin, archive=None, prior_pin=None):
-    p.need(action in ("preview", "approve", "verify", "revoke", "check-upgrade"), "unknown setup command")
+    p.need(action in ACTIONS, "unknown setup command")
     if action == "check-upgrade":
         p.need(isinstance(archive, str) and re.fullmatch("revoked-[a-f0-9]{32}", archive)
                and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
                "use --archive and --prior-review-sha256 from the retained revocation receipt")
     else:
         p.need(archive is None and prior_pin is None, "archive options are only for check-upgrade")
-    draft = proposal(files, lock, pin, revoking=action == "revoke")
+    draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in DIRECTORY_ACTIONS)
     if action == "preview":
         return draft
     if action == "approve":
@@ -245,13 +337,15 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None):
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (cfg["dev"], cfg["ino"]), "configuration root changed")
-        if action in ("approve", "revoke", "check-upgrade"):
+        if action in ("approve", "revoke", "check-upgrade", *DIRECTORY_ACTIONS):
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
             lifecycle["lock_transition"](state)
             p.need(worker.confirmed_stopped(state), "a confirmed stopped package is required")
             p.unchanged(edges)
+            if action in DIRECTORY_ACTIONS:
+                return prepare_directories(stack, edges, state, fd, draft, files, lock, pin, action)
             if action == "check-upgrade":
                 p.need(not {APPROVAL, REVIEW}.intersection(os.listdir(fd)),
                        "current launch approval or review present")
@@ -294,7 +388,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None):
 def cli(argv):
     parser = argparse.ArgumentParser(prog="installer-input-preflight.py setup",
                                      description=__doc__, allow_abbrev=False)
-    parser.add_argument("action", choices=("preview", "approve", "verify", "revoke", "check-upgrade"))
+    parser.add_argument("action", choices=ACTIONS)
     for option, help_text in (("files", "explicit manager-authorized absolute user-files directory"),
                               ("lock", "absolute path to reviewed Happy.lock.json"),
                               ("lock-sha256", "independently approved release lock SHA-256")):
@@ -309,5 +403,7 @@ def cli(argv):
     except OSError:
         parser.exit(1, "fnOS setup refused: check installed files and private record access.\n")
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        if args.action in DIRECTORY_ACTIONS:
+            parser.exit(1, f"fnOS setup refused: {exc}. Keep stopped; preserve existing directories.\n")
         parser.exit(1, f"fnOS setup refused: {exc}. Verify private records before retrying.\n")
     print(json.dumps(result, sort_keys=True, indent=2))

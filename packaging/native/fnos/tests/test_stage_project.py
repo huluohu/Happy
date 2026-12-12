@@ -245,6 +245,120 @@ class Project(unittest.TestCase):
             with patch.dict(setup.__globals__, confirm=lambda _: True):
                 self.assertFalse(setup("revoke", *args)["enabled"])
 
+    def test_prepare_directories_only_on_explicit_stopped_fresh_setup(self):
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        lock = self.out / "Happy.lock.json"
+        app, cfg, files = (self.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
+        setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        args = ("prepare-directories", str(files), str(lock), sha(lock.read_bytes()))
+        state, config = app / "state", cfg / "happy"
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            self.assertFalse(state.exists() or config.exists())
+            with patch.dict(setup.__globals__, confirm=lambda _: False):
+                with self.assertRaisesRegex(ValueError, "cancelled"):
+                    setup(*args)
+
+            def concurrent_setup(request):
+                self.assertEqual(request["action"], "prepare-directories")
+                config.mkdir(mode=0o700)
+                return True
+
+            with patch.dict(setup.__globals__, confirm=concurrent_setup):
+                with self.assertRaises(ValueError):
+                    setup(*args)
+            self.assertFalse(state.exists())
+            self.assertEqual(list(config.iterdir()), [])
+            config.rmdir()
+            with patch.dict(setup.__globals__, confirm=lambda _: True):
+                with patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS=""):
+                    with self.assertRaises(ValueError):
+                        setup(*args)
+                with patch.dict(os.environ, TRIM_RUN_UID="0"):
+                    with self.assertRaises(ValueError):
+                        setup(*args)
+                handle = os.open(app / "happy-lifecycle", os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    with self.assertRaises(BlockingIOError):
+                        setup(*args)
+                finally:
+                    os.close(handle)
+                self.assertFalse(state.exists() or config.exists())
+                def inspect():
+                    return setup("inspect-directories", *args[1:])["directories"]
+
+                config.symlink_to(files)
+                with self.assertRaises(ValueError):
+                    setup(*args)
+                self.assertEqual(inspect(), {"state": "missing", "config": "conflict"})
+                self.assertTrue(config.is_symlink())
+                self.assertFalse(state.exists())
+                config.unlink()
+                state.mkdir(mode=0o700)
+                old = state / "state.json"
+                old.write_bytes(b"keep")
+                with self.assertRaises(ValueError):
+                    setup(*args)
+                self.assertEqual(inspect(), {"state": "conflict", "config": "missing"})
+                self.assertEqual(old.read_bytes(), b"keep")
+                self.assertFalse(config.exists())
+                old.unlink()
+                state.rmdir()
+                mkdir = os.mkdir
+
+                def deny_second(name, *values, **kwargs):
+                    if name == "happy":
+                        raise PermissionError("private-path")
+                    return mkdir(name, *values, **kwargs)
+
+                with patch("os.mkdir", side_effect=deny_second):
+                    with self.assertRaisesRegex(ValueError, "state created.*inspect-directories") as failure:
+                        setup(*args)
+                    self.assertNotIn("private-path", str(failure.exception))
+                def stamp():
+                    return [(entry.stat().st_ino, entry.stat().st_mode, entry.stat().st_ctime_ns)
+                            for entry in (app, state, cfg)]
+
+                initial = stamp()
+                with patch.dict(os.environ, TRIM_RUN_UID="0"):
+                    with self.assertRaises(ValueError):
+                        inspect()
+                self.assertEqual(inspect(), {"state": "empty-private", "config": "missing"})
+                with self.assertRaises(ValueError):
+                    setup(*args)
+                self.assertEqual(stamp(), initial)
+                self.assertEqual(list(state.iterdir()), [])
+                self.assertEqual(list(cfg.iterdir()), [])
+                state.rmdir()  # Remove only the test-owned empty fixture for a fresh case.
+                receipt = setup(*args)
+                self.assertEqual(inspect(), {"state": "empty-private", "config": "empty-private"})
+                self.assertEqual(receipt["directories"], {"state": str(state), "config": str(config)})
+                self.assertFalse(receipt["enabled"])
+                self.assertTrue(receipt["stopped"])
+                with self.assertRaises(ValueError):
+                    setup(*args)
+            self.assertEqual(main("status"), 3)
+            self.assertEqual(list(cfg.iterdir()), [config])
+            self.assertEqual(list(files.iterdir()), [])
+            for directory in (state, config):
+                self.assertEqual(list(directory.iterdir()), [])
+                self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+                self.assertEqual(directory.stat().st_uid, os.getuid())
+            process.assert_not_called()
+
     def test_private_setup_requires_explicit_grant_release_pin_and_fresh_confirmation(self):
         self.stage(*self.args)
         target = self.out / "Happy/app"
@@ -549,6 +663,11 @@ class Project(unittest.TestCase):
             tty.readline.return_value = b"REVOKE Happy " + sha(confirm.__globals__["encode"](revoke))[:10].encode() + b"\n"
             self.assertTrue(confirm(revoke))
             self.assertIn(b"Disable", tty.write.call_args[0][0])
+            prepare = dict(draft, action="prepare-directories")
+            self.assertFalse(confirm(prepare))
+            tty.readline.return_value = b"PREPARE Happy " + sha(confirm.__globals__["encode"](prepare))[:10].encode() + b"\n"
+            self.assertTrue(confirm(prepare))
+            self.assertIn(b"No launch approval", tty.write.call_args[0][0])
             opened.assert_called_with("/dev/tty", "r+b", buffering=0)
 
     def test_installed_setup_cli_requires_an_explicit_location(self):
