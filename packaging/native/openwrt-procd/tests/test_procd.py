@@ -9,12 +9,17 @@ UUID = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956"
 SCRIPT = Path(__file__).resolve().parents[1] / "files" / "happy.init"
 
 
-def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0", tls_preflight="0", split_projection=None, typed_activation="1", plan_drift="", health_mode="", expected_checks=None):
+def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0", tls_preflight="0", split_projection=None, typed_activation="1", plan_drift="", health_mode="", expected_checks=None, args=()):
     shell = r"""
 . "$1"
 happy_config_custody() { return "$TEST_CONFIG_CUSTODY"; }
 happy_split_uci() {
-    [ "$#" = 2 ] && [ "$1" = 1 ] && [ "$TEST_TYPED_ACTIVATION" = 1 ] &&
+    if [ "$TEST_ACTION" = check_storage ]; then
+        [ "$1" = plan ] && [ "$TEST_TYPED_ACTIVATION" = 0 ] || return 1
+    else
+        [ "$1" = 1 ] && [ "$TEST_TYPED_ACTIVATION" = 1 ] || return 1
+    fi
+    [ "$#" = 2 ] &&
         [ "$2" = "$TEST_PORT:$TEST_TRANSPORT" ] || return 1
     [ "$TEST_SPLIT_PROJECTION" != REFUSE ] || return 1
     if [ "$TEST_SPLIT_PROJECTION" != AUTO ]; then printf '%s\n' "$TEST_SPLIT_PROJECTION"
@@ -105,10 +110,11 @@ stock_rc_start_shape() {
     [ -z "$TEST_EXPECTED_CHECKS" ] || [ "$TEST_EXPECTED_CHECKS" = "$checks" ] || return 91
     return "$result"
 }
-"$TEST_ACTION"
+shift
+"$TEST_ACTION" "$@"
 """
     return subprocess.run(
-        ["sh", "-c", shell, "scope-test", str(SCRIPT)],
+        ["sh", "-c", shell, "scope-test", str(SCRIPT), *args],
         env={**os.environ, "TEST_HEALTH_MODE": health_mode, "TEST_EXPECTED_CHECKS": "" if expected_checks is None else str(expected_checks), "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
              "TEST_STORAGE": storage, "TEST_MOUNTED": mounted, "TEST_UUID": uuid,
              "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_PLAN_DRIFT": plan_drift, "TEST_ACTION": action, "TEST_TLS_PREFLIGHT": tls_preflight, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk, "TEST_SPLIT_PROJECTION": split_projection or "AUTO", "TEST_TYPED_ACTIVATION": typed_activation},
@@ -214,6 +220,35 @@ service_started
                 self.assertNotEqual(got.returncode, 0, got.stdout)
                 self.assertNotRegex(got.stdout, r"open|probe")
 
+
+    def test_disabled_storage_check_distinguishes_legacy_and_opted_in_layouts(self):
+        files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        split = dict(storage="mounted", files_uuid=files)
+        def check(args, **options):
+            settings = dict(typed_activation="0", action="check_storage", args=args)
+            settings.update(options)
+            return invoke(settings.pop("active", "0"), "16666", **settings)
+
+        for args, options in ((("overlay",), {}), ((UUID,), dict(storage="mounted")),
+                              ((UUID.upper(), files.upper()), split)):
+            with self.subTest(args=args):
+                r = check(args, **options)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout, "Happy: storage plan matches; no start requested.\n")
+        for args, options in (
+            ((UUID, files), dict(storage="mounted")), ((UUID,), split),
+            (("overlay",), split), ((files, UUID), split), ((UUID, files), {}),
+            ((), {}), ((UUID, ""), dict(storage="mounted")), ((UUID, files, "extra"), split),
+            ((UUID, files), dict(split, files_disk="1")), ((UUID, files), dict(split, mounted="1")),
+            ((UUID, files), dict(split, custody="1")), ((UUID, files), dict(split, identity_clear="1")),
+            ((UUID, files), dict(split, split_projection="REFUSE")),
+            ((UUID, files), dict(split, active="1")), ((UUID, files), dict(split, typed_activation="1")),
+        ):
+            with self.subTest(args=args, options=options):
+                r = check(args, **options)
+                self.assertEqual((r.returncode, r.stdout), (1, ""))
+                self.assertNotIn(files, r.stderr)
+        self.assertIn("user_files_uuid", check((UUID, files), storage="mounted").stderr)
 
     def test_legacy_projection_binds_the_already_loaded_shell_snapshot(self):
         another_uuid = "31cc1034-7667-4a23-81e6-cd8fbbd36510"

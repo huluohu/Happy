@@ -3,8 +3,9 @@
 START=95
 STOP=10
 USE_PROCD=1
-EXTRA_COMMANDS=health
-EXTRA_HELP='        health  Check storage preflight and the configured loopback endpoint'
+EXTRA_COMMANDS='health check_storage'
+EXTRA_HELP='        health  Check the running instance
+        check_storage overlay | APP_UUID [FILES_UUID]  Check while disabled'
 
 happy_config_custody() {
 	[ -f /etc/config/happy ] && [ ! -L /etc/config/happy ] || return 1
@@ -34,7 +35,7 @@ happy_split_uci() (
 	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
 		[ "$(stat -Lc "$shape" /proc/self/fd/4)" = "$helper_id" ] || exit 1
 	digest="$(sha256sum /proc/self/fd/4)" || exit 1
-	[ "${digest%% *}" = 108c3aa89d8d7b418afc37502e4bc483ce308a8ca80e25b8ec4abd808d1f5556 ] || exit 1
+	[ "${digest%% *}" = 096d0a52cdcbd70367c2c94836b7b62a06ac563e13f9f427490fc2e337e0dcdc ] || exit 1
 	projection="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HAPPY_OPENWRT_REQUIRE_ENABLED="${1:-0}" HAPPY_OPENWRT_ENDPOINT="${2-}" /usr/bin/ucode - <&4 2>/dev/null)" || exit 1
 	[ ! -L "$config" ] && [ ! -L "$helper" ] &&
 		[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
@@ -86,8 +87,7 @@ happy_valid_uuid() {
 }
 
 happy_block_reports_uuid() {
-	# fstools prints UUID immediately after the device, before the
-	# optional filesystem label; never treat a label as an identity.
+	# UUID precedes the optional label.
 	happy_valid_uuid "$2" || return 1
 	printf '%s\n' "$3" | awk -v device="$1" -v expected="$2" '
 		$1 == device ":" && tolower($2) == "uuid=\"" tolower(expected) "\"" &&
@@ -138,8 +138,7 @@ happy_mounted_custody() {
 	node="$(happy_block_mount_stamp "$source" "$device")" || return 1
 	info="$(/sbin/block info "$source" 2>/dev/null)" || return 1
 	happy_block_reports_uuid "$source" "$1" "$info" || return 1
-	# UUID and rdev alone do not prove that the named node stayed in
-	# place while the vendor probe ran. Recheck the original node as well.
+	# Recheck node identity after the probe.
 	[ -b "$source" ] && [ ! -L "$source" ] &&
 		[ "$(happy_block_mount_stamp "$source" "$device")" = "$node" ] || return 1
 	[ "$(happy_mounted_rw_ext4 /proc/self/mountinfo "$target" "$child")" = "$mounted" ] || return 1
@@ -214,8 +213,7 @@ happy_service_custody() {
 	[ -d "$data" ] && [ ! -L "$data" ] || return 1
 	[ "$(stat -c '%u:%g:%a' "$data" 2>/dev/null)" = "$uid:$gid:700" ] || return 1
 
-	# Never create or silently switch to an empty enrollment. The main
-	# Happy process still independently validates identity on startup.
+	# Never create an empty enrollment.
 	mark="$data/state.json.identity-required"
 	for file in "$data/state.json" "$mark" "$data/password-policy.json"; do
 		happy_private_regular "$file" "$uid" "$gid" || return 1
@@ -224,8 +222,7 @@ happy_service_custody() {
 	[ "$(cat "$mark" 2>/dev/null)" = "happy-identity-required-v1" ] || return 1
 }
 
-# Both inputs belong to this exact service identity and state directory.
-# A malformed key/chain/CA never causes a fallback to HTTP.
+# No fallback to HTTP.
 happy_https_custody() {
 	local uid gid
 	uid="$(id -u happy 2>/dev/null)" && gid="$(id -g happy 2>/dev/null)" || return 1
@@ -260,14 +257,25 @@ happy_managed_instance_running() {
 	[ "$state" = running ]
 }
 
-# Outputs go only into caller-local variables; no command strings are evaluated.
+check_storage() (
+	case "$#:${1-}" in
+		1:overlay) want='legacy overlay' ;;
+		1:*) happy_valid_uuid "$1" && want="legacy mounted $1" ;;
+		2:*) happy_valid_uuid "$1" && happy_valid_uuid "$2" && want="split $1 $2" ;;
+		*) false ;;
+	esac || { echo 'Happy: expected overlay or APP_UUID [FILES_UUID]' >&2; exit 1; }
+	happy_service_context plan "$want" || exit 1
+	echo 'Happy: storage plan matches; no start requested.'
+)
+
 happy_service_context() {
+	case "${1-}" in ''|plan) ;; *) return 1 ;; esac
 	happy_config_custody || { echo 'Happy: invalid UCI configuration ownership' >&2; return 1; }
 	config_load happy || return 1
 	config_get enabled main enabled 0
 	case "$enabled" in
-		0) return 0 ;;
-		1) ;;
+		0) [ "${1-}" = plan ] || return 0 ;;
+		1) [ "${1-}" != plan ] || { echo 'Happy: disable first' >&2; return 1; } ;;
 		*) echo 'Happy: enabled must be 0 or 1' >&2; return 1 ;;
 	esac
 	config_get port main port 16666
@@ -298,7 +306,7 @@ happy_service_context() {
 		expected_storage="$(printf 'split %s %s' "$mount_uuid" "$files_uuid" | tr 'A-F' 'a-f')"
 	fi
 	config_get management_transport main management_transport http
-	storage_view="$(happy_split_uci 1 "$port:$management_transport")" || {
+	storage_view="$(happy_split_uci "${1:-1}" "$port:$management_transport")" || {
 		echo 'Happy: cannot verify UCI activation, endpoint or storage; check pending edits' >&2
 		return 1
 	}
@@ -306,6 +314,10 @@ happy_service_context() {
 		echo 'Happy: loaded storage configuration does not match the verified binding' >&2
 		return 1
 	}
+	if [ "${1-}" = plan ] && [ "$storage_view" != "$(printf '%s' "$2" | tr 'A-F' 'a-f')" ]; then
+		echo 'Happy: check storage, mount_uuid and user_files_uuid against the approved layout' >&2
+		return 1
+	fi
 	case "$storage" in
 		overlay) data=/etc/happy/state ;;
 		mounted)
@@ -381,7 +393,7 @@ start_service() {
 	}
 	if [ "$management_transport" = https ]; then
 		happy_https_preflight "$data" "127.0.0.1:$port" >/dev/null 2>&1 || { echo 'Happy: HTTPS certificate, key or CA failed verification' >&2; return 1; }
-		# TLS verification may outlast the startup plan. Reload without changing it.
+		# Recheck after TLS verification.
 		if ! (
 			set -- "$port" "$data" "${mount_uuid-}" "$files_uuid" "$app_mount" "$files_mount" "$storage"
 			happy_service_context && [ "$enabled" = 1 ] &&
@@ -404,8 +416,7 @@ start_service() {
 	procd_set_param command "$@"
 	procd_set_param user happy
 	procd_set_param group happy
-	# procd respawn bypasses the mount and certificate custody preflight.
-	# A stop/crash in mounted or HTTPS mode needs a fresh checked start.
+	# Respawn skips preflight; only for overlay HTTP.
 	if [ "$storage" = overlay ] && [ "$management_transport" = http ]; then
 		procd_set_param respawn 3600 5 3
 	fi

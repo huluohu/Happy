@@ -169,7 +169,7 @@ happy_split_uci() (
 	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
 		[ "$(stat -Lc "$shape" /proc/self/fd/4)" = "$helper_id" ] || exit 1
 	digest="$(sha256sum /proc/self/fd/4)" || exit 1
-	[ "${digest%% *}" = 108c3aa89d8d7b418afc37502e4bc483ce308a8ca80e25b8ec4abd808d1f5556 ] || exit 1
+	[ "${digest%% *}" = 096d0a52cdcbd70367c2c94836b7b62a06ac563e13f9f427490fc2e337e0dcdc ] || exit 1
 	projection="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HAPPY_OPENWRT_REQUIRE_ENABLED="${1:-0}" HAPPY_OPENWRT_ENDPOINT="${2-}" /usr/bin/ucode - <&4 2>/dev/null)" || exit 1
 	[ ! -L "$config" ] && [ ! -L "$helper" ] &&
 		[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&

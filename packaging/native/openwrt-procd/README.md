@@ -296,6 +296,23 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
 
 
 
+## 已登记实例：启用前只读核对存储布局
+
+24.10 IPK 和 25.12 APK 均可使用本版本的 `/etc/init.d/happy check_storage`。
+在维护窗口确认服务已停止、UCI 已提交 `enabled=0` 后，按原始部署记录选**一条**命令。
+不要从待核对的当前配置反抄 UUID，也不要为通过检查而切换布局。
+
+```sh
+/etc/init.d/happy check_storage overlay
+/etc/init.d/happy check_storage "$APPROVED_APP_UUID"
+/etc/init.d/happy check_storage "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID"
+```
+
+依次对应内置、单应用盘、独立应用盘和文件盘。缺少文件盘绑定时，第三条不会按单盘通过。
+核对失败时保持停用，检查 UCI 未提交的改动、`storage`、`mount_uuid`、`user_files_uuid`
+及实际挂载，勿重新登记。命令只检查配置、所选挂载、服务账号及登记文件权限，
+不会迁移数据或启动服务；它不判断进程是否已停，也不验证库内容、证书链或替代启动后的健康检查。
+
 ## 管理端使用 HTTPS（可选）
 
 默认在回环地址 `127.0.0.1:16666` 提供 HTTP。启动和 `health` 检查要求端口与管理协议和已保存的 UCI 配置一致；更改后请先核对并提交配置。

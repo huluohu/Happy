@@ -129,4 +129,13 @@ for (const fields of [{port: ["16666"]}, {port: 16666}, {management_transport: [
 }
 check(secured, { ...secured, port: "17008" }, admitted, true, "0", null);
 check(disabled, { ...disabled, port: "17008" }, stopped, true, "disabled", null);
+// The offline layout command must verify both storage and disabled state.
+const parked = { ...secured, enabled: "0" };
+check(parked, parked, admitted, true, "plan", "17007:https");
+check(parked, secured, refused, true, "plan", "17007:https");
+check(secured, parked, refused, true, "plan", "17007:https");
+check(parked, { ...parked, user_files_uuid: "" }, refused, true, "plan", "17007:https");
+check(parked, parked, refused, true, "plan", "17007:http");
+check(disabled, disabled, legacy, true, "plan");
+check(main, main, refused, true, "plan");
 console.log(cases + " mocked typed UCI cases passed (not native ucode)");

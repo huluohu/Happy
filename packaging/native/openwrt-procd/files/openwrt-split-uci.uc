@@ -61,18 +61,20 @@ if (!main_section(committed) || !main_section(effective))
 // Recovery still verifies storage only. First-install separately needs an
 // explicit disabled value in both layers before any owner enrollment.
 let activation = getenv("HAPPY_OPENWRT_REQUIRE_ENABLED");
-if (activation == "disabled") {
+if (activation == "disabled" || activation == "plan") {
     if (type(committed.enabled) != "string" || committed.enabled != "0" ||
         type(effective.enabled) != "string" || effective.enabled != "0")
         exit(1);
-    print("disabled\n");
-    exit(0);
+    if (activation == "disabled") {
+        print("disabled\n");
+        exit(0);
+    }
 }
 if (activation == "1" &&
 	(type(committed.enabled) != "string" || committed.enabled != "1" ||
 	 type(effective.enabled) != "string" || effective.enabled != "1"))
 	exit(1);
-if (activation == "1") {
+if (activation == "1" || activation == "plan") {
 	let endpoint = getenv("HAPPY_OPENWRT_ENDPOINT");
 	if (!endpoint_matches(committed, endpoint) || !endpoint_matches(effective, endpoint))
 		exit(1);
