@@ -1819,3 +1819,92 @@ test("FTPS reads siblings while first resource initialization is starting; only 
   assert.ok(x.calls.every((c) => c.path === "ftp/status"));
   assert.ok(!x.events.some((e) => e.settled));
 });
+
+test("FTPS duplicate name requires explicit discard and load before staging for the saved resource", async (t) => {
+  const saved = await savedFixture();
+  const x = setup();
+  t.after(() => x.view.app.unmount());
+  await flush();
+  x.setModule(savedStatus(saved));
+  await click(x.host.id("ftp-refresh"));
+  await set(x.host.id("ftp-name"), "other-draft");
+  await set(x.host.id("ftp-certificate"), "fixture-cert");
+  await set(x.host.id("ftp-user-0"), "local");
+  await set(x.host.id("ftp-password-0"), "synthetic-only FTPS password 93!");
+  await set(x.host.id("ftp-name"), saved.name);
+  const held = () =>
+    x.host.nodes().filter((n) => n.type === "fieldset")[1].props.disabled;
+  const collision = () =>
+    x.host.nodes().find((n) => n.props.id === "ftp-load-existing");
+  await click(x.host.id("ftp-credentials"));
+  await stageFixtureKey(x);
+  assert.deepEqual(
+    x.calls.map((c) => c.path),
+    ["ftp/status", "ftp/status"],
+  );
+  assert.equal(held(), true);
+  await click(x.host.id("ftp-load-existing"));
+  await click(x.host.id("ftp-keep"));
+  assert.equal(x.host.id("ftp-user-0").value, "local");
+  await set(x.host.id("ftp-name"), "new-unique");
+  assert.equal(collision(), undefined);
+  assert.equal(held(), false);
+  await set(x.host.id("ftp-name"), saved.name);
+  await click(x.host.id("ftp-load-existing"));
+  const discard = x.host
+    .nodes()
+    .find(
+      (n) => n.type === "button" && n.text?.trim() === ftpMessages.en.replace,
+    );
+  assert.ok(discard);
+  await click(discard);
+  assert.equal(collision(), undefined);
+  assert.equal(x.host.id("ftp-user-0").value, "alice");
+  assert.equal(x.host.id("ftp-password-0").value, "");
+  assert.ok(x.calls.every((c) => c.path === "ftp/status"));
+  await set(x.host.id("ftp-password-0"), "synthetic-only FTPS password 94!");
+  await click(x.host.id("ftp-credentials"));
+  await stageFixtureKey(x);
+  await x.host
+    .nodes()
+    .find((n) => n.type === "form")!
+    .props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.ok(x.host.id("ftp-review"));
+  assert.equal(x.review().record.resourceId, saved.resourceId);
+  assert.deepEqual(x.review().record.subjects, saved.subjects);
+  assert.deepEqual(
+    x.calls.filter((c) => c.path !== "ftp/status").map((c) => c.path),
+    ["ftp/stage-credentials", "ftp/stage-tls", "ftp/preview"],
+  );
+});
+
+test("FTPS a refresh finding the draft name retires both stages and a stale load question", async (t) => {
+  const x = setup();
+  t.after(() => x.view.app.unmount());
+  await fill(x, false);
+  const saved = await savedFixture();
+  const before = x.calls.length;
+  x.setModule(savedStatus(saved));
+  await click(x.host.id("ftp-refresh"));
+  assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+  await click(x.host.id("ftp-load-existing"));
+  const discard = x.host
+    .nodes()
+    .find(
+      (n) => n.type === "button" && n.text?.trim() === ftpMessages.en.replace,
+    );
+  assert.ok(discard);
+  x.setModule({ ...savedStatus(saved), version: 2, services: [] });
+  await click(x.host.id("ftp-refresh"));
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "ftp-keep"));
+  await click(discard);
+  assert.ok(!x.host.id("ftp-name").props.readonly);
+  assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+  assert.ok(!x.host.nodes().some((n) => n.text === ftpMessages.en.staged));
+  await set(x.host.id("ftp-password-0"), "synthetic-only FTPS password 93!");
+  x.context.session = "3".repeat(64);
+  await flush();
+  assert.equal(x.host.id("ftp-password-0").value, "");
+  assert.ok(x.calls.slice(before).every((c) => c.path === "ftp/status"));
+});

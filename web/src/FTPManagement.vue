@@ -183,11 +183,23 @@ const editingHeld = computed(
   () =>
     held.value || loadedRetired.value || !!plan.value || policyReadOnly.value,
 );
-// A new-form draft can have the same name as a pending first launch.
-const initializing = computed(() =>
-  !!data.value?.services.some(
-    (s) => s.name === draft.name && s.phase === "initializing",
+// A typed name is not a binding to an existing service. Even a stopped
+// service needs its saved subjects and resource ID before staging.
+const conflicting = computed(() =>
+  data.value?.services.find(
+    (s) => s.name === draft.name && (!loaded.value || s.phase === "initializing"),
   ),
+);
+watch(
+  conflicting,
+  (row, previous) => {
+    if (previous && replacement.value === previous) replacement.value = null;
+    if (row) {
+      clearStages();
+      if (notice.value === "staged") notice.value = null;
+    }
+  },
+  { flush: "sync" },
 );
 const secretHeld = computed(
   () =>
@@ -195,7 +207,7 @@ const secretHeld = computed(
     loadedRetired.value ||
     !!plan.value ||
     live.value ||
-    initializing.value ||
+    !!conflicting.value ||
     !secure(),
 );
 const portConflict = computed(() => ftpPortField(draft) === "portConflict");
@@ -811,7 +823,7 @@ async function preview(stop?: FTPService) {
       focusField("ftp-" + ftpField(draft));
       return;
     }
-    if (live.value || initializing.value || !stagesReady()) {
+    if (live.value || !!conflicting.value || !stagesReady()) {
       if (notice.value !== "expired") error.value = "invalidCredentials";
       return;
     }
@@ -1286,7 +1298,7 @@ onUnmounted(() => {
       <div class="actions">
         <button id="ftp-keep" @click="replacement = null">
           {{ t("keep") }}</button
-        ><button :disabled="held || !!plan" @click="adopt(replacement!)">
+        ><button :disabled="held || !!plan" @click="replacement && adopt(replacement)">
           {{ t("replace") }}
         </button>
       </div>
@@ -1385,6 +1397,21 @@ onUnmounted(() => {
       </p>
       <p v-if="loaded?.phase === 'initializing'" class="danger" role="alert">
         {{ t("initializationUnknown") }}
+      </p>
+      <p v-if="conflicting && !held && !loaded" role="status">
+        {{ t("saved") }}: <bdi>{{ conflicting.name }}</bdi>
+        <button
+          v-if="conflicting.phase === 'ready'"
+          id="ftp-load-existing"
+          type="button"
+          :disabled="!!plan"
+          @click="conflicting && replace(conflicting)"
+        >
+          {{ t("load") }}
+        </button>
+        <span v-else>{{
+          t(conflicting.runtime === "starting" ? "pending" : "initializationUnknown")
+        }}</span>
       </p>
       <p v-if="!secure()" class="danger">{{ t("insecure") }}</p>
       <fieldset :disabled="secretHeld">
@@ -1494,7 +1521,7 @@ onUnmounted(() => {
             !!plan ||
             live ||
             loadedRetired ||
-            initializing ||
+            !!conflicting ||
             !credentialStage ||
             !tlsStage
           "
