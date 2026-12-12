@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { harness, flush, click } from "./auth-static-harness.ts";
+import { harness, flush, click, type N } from "./auth-static-harness.ts";
 import { APIError } from "../src/api.ts";
 const state = JSON.parse(
   readFileSync(
@@ -10,8 +10,11 @@ const state = JSON.parse(
     "utf8",
   ),
 ).stateBefore;
-async function setup(t: test.TestContext) {
-  const values = new Map<string, string>();
+async function setup(
+  t: test.TestContext,
+  values = new Map<string, string>(),
+  open = true,
+) {
   let unreadable = false,
     writes = 0;
   const h = harness(
@@ -50,7 +53,7 @@ async function setup(t: test.TestContext) {
   await flush();
   const r = v.exposed.value.testState;
   r.prefs.locale = "en";
-  r.assistantOpen.value = true;
+  if (open) r.assistantOpen.value = true;
   await flush();
   return {
     r,
@@ -276,5 +279,46 @@ test("theme change does not claim the stored result after a competing write or u
         );
       },
     );
+  }
+});
+
+test("operator opt-out stays after App remount with same storage", async (t) => {
+  const x = await setup(t);
+  assert.ok(
+    x.h.nodes().some((n) => n.props["aria-controls"] === "assistant-panel"),
+  );
+  const label = (n: N): string =>
+    (n.text ?? "") + n.children.map(label).join("");
+  const hide = x.h
+    .nodes()
+    .find(
+      (n) => n.type === "button" && label(n).trim() === "Hide floating entry",
+    );
+  assert.ok(hide, "actual hide button is present");
+  await click(hide);
+  await flush();
+  const stored = x.values.get("happy.preferences");
+  assert.ok(stored);
+  assert.equal(JSON.parse(stored).orb, false);
+  assert.ok(
+    !x.h.nodes().some((n) => n.props["aria-controls"] === "assistant-panel"),
+  );
+
+  // The shared preferences module reads storage in the outer test realm.
+  // Seed that same store only while mounting the fresh application.
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: (key: string) => x.values.get(key) ?? null },
+  });
+  try {
+    const y = await setup(t, x.values, false);
+    assert.equal(y.r.prefs.orb, false);
+    assert.ok(
+      !y.h.nodes().some((n) => n.props["aria-controls"] === "assistant-panel"),
+    );
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
   }
 });
