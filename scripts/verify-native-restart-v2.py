@@ -78,8 +78,9 @@ if __name__ == "__main__":
     parser.add_argument("architecture", choices=("amd64", "arm64"))
     parser.add_argument("--sha256", required=True, help="independently reviewed SHA-256 of this ABI2 archive")
     args = parser.parse_args()
+    build.PRIVATE_METADATA = True
     try:
         print(json.dumps(verify(args.version, args.architecture, args.sha256), sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, EOFError, RecursionError, tarfile.TarError,
-            subprocess.CalledProcessError) as error:
-        parser.exit(1, f"Restart verification refused: {error}\n")
+            subprocess.CalledProcessError):
+        parser.exit(1, "Restart verification refused: check the candidate pin, source and build evidence\n")

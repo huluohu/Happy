@@ -61,3 +61,30 @@ class RestartBundle(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReceiptStreams(unittest.TestCase):
+    def test_only_explicit_v2_keeps_bundle_diagnostics_out_of_public_streams(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            (root / "scripts/go.sh").write_text(
+                'echo \'{"operation":"bundle","status":"built"}\'\n'
+                'echo "$PWD/private-input" >&2\n'
+                'test "$5" = input\n')
+            run = ('import runpy,sys; from pathlib import Path; '
+                   'b=runpy.run_path("native-packages.py")["build_bundle"]; '
+                   'b.__globals__["ROOT"]=Path(sys.argv[1]); '
+                   'b(sys.argv[2],dict(sourceCommit="c"*40),"output",restart_v2=sys.argv[3]=="v2"); '
+                   'print("public receipt")')
+            for mode, value in [("v1", "input"), ("v2", "input"), ("v2", "error")]:
+                with self.subTest(mode=mode, value=value):
+                    p = subprocess.run([sys.executable, "-IBc", run, directory, value, mode],
+                                       cwd=Path(__file__).resolve().parent, capture_output=True, text=True)
+                    self.assertEqual(p.returncode == 0, value == "input")
+                    self.assertEqual("private-input" in p.stderr, mode == "v1")
+                    self.assertEqual(p.stdout.splitlines(), [] if value == "error" else
+                                     (['{"operation":"bundle","status":"built"}'] if mode == "v1" else []) +
+                                     ["public receipt"])

@@ -107,9 +107,20 @@ def archive_names(version, *, linux_only=False):
     return legacy, native
 
 
+# Only the standalone restart commands publish machine-readable receipts.
+# Never forward private checkout/temporary paths from their tool diagnostics.
+PRIVATE_METADATA = False
+
+
+def metadata_output(*args, **kwargs):
+    if PRIVATE_METADATA:
+        kwargs['stderr'] = subprocess.DEVNULL
+    return subprocess.check_output(*args, **kwargs)
+
+
 def source_identity(root=ROOT):
     def git(*args):
-        return subprocess.check_output(['git', '--no-optional-locks', *args], cwd=root, text=True).strip()
+        return metadata_output(['git', '--no-optional-locks', *args], cwd=root, text=True).strip()
     require(not git('status', '--porcelain=v1', '--untracked-files=normal'), 'Freeze a clean source commit before candidate packaging')
     commit, tree = git('rev-parse', 'HEAD'), git('rev-parse', 'HEAD^{tree}')
     require(bool(re.fullmatch(r'[0-9a-f]{40}', commit)) and bool(re.fullmatch(r'[0-9a-f]{40}', tree)), 'Expected exact SHA1 Git source identities')
@@ -123,7 +134,7 @@ def target_environment(system, arch):
 
 
 def read_go_metadata(program, system, arch):
-    output = subprocess.check_output(['sh', 'scripts/go.sh', 'version', '-m', str(program)], cwd=ROOT, text=True)
+    output = metadata_output(['sh', 'scripts/go.sh', 'version', '-m', str(program)], cwd=ROOT, text=True)
     lines = output.splitlines()
     require(bool(lines) and ': ' in lines[0], 'Missing Go build information')
     compiler = lines[0].rsplit(': ', 1)[1]
@@ -253,8 +264,8 @@ def linked_modules(program):
         require(hashlib.file_digest(binary, 'sha256').hexdigest() == program['sha256'],
                 'Linked runtime binary differs from verified input')
         descriptor_path = '/dev/fd/' + str(fd)
-        output = subprocess.check_output(['sh', 'scripts/go.sh', 'version', '-m', descriptor_path],
-                                         cwd=ROOT, text=True, pass_fds=(fd,))
+        output = metadata_output(['sh', 'scripts/go.sh', 'version', '-m', descriptor_path],
+                                 cwd=ROOT, text=True, pass_fds=(fd,))
         after = os.fstat(fd)
         require(os.path.samestat(before, path.lstat()) and
                 (before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
@@ -291,9 +302,9 @@ def tracked_runtime_index(root, source, size):
     git = ['git', '--no-optional-locks', '--no-replace-objects']
     ref = source['sourceCommit'] + ':' + str(RUNTIME_NOTICE_ROOT / 'inventory.json')
     env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
-    require(subprocess.check_output(git + ['cat-file', '-s', ref], cwd=root, env=env) == f'{size}\n'.encode(),
+    require(metadata_output(git + ['cat-file', '-s', ref], cwd=root, env=env) == f'{size}\n'.encode(),
             'Tracked runtime notice inventory size differs')
-    return subprocess.check_output(git + ['show', ref], cwd=root, env=env)
+    return metadata_output(git + ['show', ref], cwd=root, env=env)
 
 
 def runtime_notice_bytes(root, relative):
@@ -375,12 +386,12 @@ def require_tracked_native_unit_template(root, source, record):
             bool(re.fullmatch(r'[0-9a-f]{40}', tree)), 'Invalid native unit source identity')
     git = ['git', '--no-optional-locks', '--no-replace-objects']
     env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
-    require(subprocess.check_output(git + ['rev-parse', commit + '^{tree}'], cwd=root, env=env) ==
+    require(metadata_output(git + ['rev-parse', commit + '^{tree}'], cwd=root, env=env) ==
             (tree + '\n').encode(), 'Native unit source tree differs')
     ref = commit + ':' + ADAPTER + '/internal/native/assets/happy.service.in'
-    size = int(subprocess.check_output(git + ['cat-file', '-s', ref], cwd=root, env=env))
+    size = int(metadata_output(git + ['cat-file', '-s', ref], cwd=root, env=env))
     require(0 < size <= 16 << 10, 'Tracked native unit template size unsupported')
-    raw = subprocess.check_output(git + ['show', ref], cwd=root, env=env)
+    raw = metadata_output(git + ['show', ref], cwd=root, env=env)
     require(len(raw) == size and record.get('path') == 'happy.service.in' and
             record.get('mode') == 0o644 and record.get('size') == size and
             record.get('sha256') == hashlib.sha256(raw).hexdigest(),
@@ -413,7 +424,10 @@ def build_bundle(inventory_path, source, output, *, restart_v2=False):
     # never run. The command independently strict-verifies its completed bytes.
     command = ['sh', 'scripts/go.sh', 'run', './' + ADAPTER + '/cmd/happy-native', 'bundle', '--inventory', str(inventory_path),
                '--release-id', ('candidate-v2-' if restart_v2 else 'candidate-') + source['sourceCommit'], '--release-sequence', '1', '--out', str(output)]
-    subprocess.run(command, cwd=ROOT, check=True)
+    # A successful Go bundle emits its own JSON, before the final archive
+    # is published or checked. It is not the caller's verified receipt.
+    streams = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if restart_v2 else {}
+    subprocess.run(command, cwd=ROOT, check=True, **streams)
 
 
 def publish_native_bundle(built, output):
@@ -510,7 +524,13 @@ def main():
 
 
 if __name__ == '__main__':
+    PRIVATE_METADATA = sys.argv[1:2] == ['native-restart-v2']
     try:
         main()
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
-        raise SystemExit(str(error))
+    except (ValueError, OSError, subprocess.CalledProcessError, KeyError, TypeError,
+            IndexError, RecursionError) as error:
+        if PRIVATE_METADATA:
+            raise SystemExit('Restart build refused: check the source, build evidence and output name') from None
+        if isinstance(error, (ValueError, OSError, subprocess.CalledProcessError)):
+            raise SystemExit(str(error))
+        raise
