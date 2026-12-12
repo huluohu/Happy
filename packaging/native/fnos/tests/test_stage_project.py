@@ -176,6 +176,102 @@ class Project(unittest.TestCase):
                              ["management-tls-check", "password-policy-check", "--data=" + str(state)])
             self.assertNotIn(str(roles["files"]), argv)
 
+    def test_private_setup_requires_explicit_grant_release_pin_and_fresh_confirmation(self):
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        lock = self.out / "Happy.lock.json"
+        digest = sha(lock.read_bytes())
+        app, cfg, files = (self.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
+        setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        args = (str(files), str(lock), digest)
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            for bad in ((str(files), str(lock), "9" * 64), (str(app), str(lock), digest)):
+                with self.assertRaises(ValueError):
+                    setup("preview", *bad)
+            with patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS=""):
+                with self.assertRaises(ValueError):
+                    setup("preview", *args)
+            draft = setup("preview", *args)
+            self.assertFalse(draft["enabled"])
+            self.assertEqual(draft["review"]["roots"]["files"]["ino"], files.stat().st_ino)
+            self.assertEqual(list(cfg.iterdir()), [])
+            with patch.dict(setup.__globals__, confirm=lambda proposal: False):
+                with self.assertRaises(ValueError):
+                    setup("approve", *args)
+            self.assertEqual(list(cfg.iterdir()), [])
+
+            def swap(_):
+                files.rename(self.root / "previous")
+                files.mkdir(mode=0o700)
+                return True
+
+            with patch.dict(setup.__globals__, confirm=swap):
+                with self.assertRaises(ValueError):
+                    setup("approve", *args)
+            self.assertEqual(list(cfg.iterdir()), [])
+            with patch.dict(setup.__globals__, confirm=lambda proposal: True):
+                receipt = setup("approve", *args)
+                self.assertTrue(receipt["enabled"])
+                self.assertEqual(receipt, setup("verify", *args))
+                with self.assertRaises((FileExistsError, ValueError)):
+                    setup("approve", *args)
+            review = cfg / "launch-review.json"
+            approval = cfg / "launch-approval.json"
+            self.assertEqual({review, approval}, set(cfg.iterdir()))
+            for path in (review, approval):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                self.assertEqual(path.stat().st_nlink, 1)
+            pin = json.loads(approval.read_bytes())
+            self.assertEqual(pin, {"enabled": True, "reviewSHA256": sha(review.read_bytes()),
+                                   "payloadBytes": len(self.elf), "payloadSHA256": sha(self.elf)})
+            self.assertEqual(json.loads(review.read_bytes()), receipt["review"])
+            review.write_bytes(review.read_bytes() + b" ")
+            with self.assertRaises(ValueError):
+                setup("verify", *args)
+            process.assert_not_called()
+            self.assertEqual(list(files.iterdir()), [])
+            self.assertEqual(main("status"), 3)
+
+    def test_manual_confirmation_is_bound_to_shown_draft_and_never_reads_piped_input(self):
+        confirm = runpy.run_path(str(ROOT / "configure-launch.py"))["confirm"]
+        draft = {"enabled": False, "review": {"files": "chosen directory"}}
+        phrase = b"APPROVE Happy " + sha(confirm.__globals__["encode"](draft))[:10].encode() + b"\n"
+        with patch("builtins.open") as opened:
+            tty = opened.return_value.__enter__.return_value
+            tty.isatty.return_value = False
+            with self.assertRaises(ValueError):
+                confirm(draft)
+            tty.readline.assert_not_called()
+            tty.isatty.return_value = True
+            tty.write.side_effect = len
+            for answer in (b"yes\n", b"\n", phrase):
+                tty.readline.return_value = answer
+                self.assertEqual(confirm(draft), answer == phrase)
+            self.assertFalse(confirm(dict(draft, version="changed")))
+            opened.assert_called_with("/dev/tty", "r+b", buffering=0)
+
+    def test_installed_setup_cli_requires_an_explicit_location(self):
+        self.stage(*self.args)
+        entry = self.out / "Happy/app/libexec/installer-input-preflight.py"
+        proc = subprocess.run(["/usr/bin/python3", "-IB", str(entry), "setup", "preview",
+                               "--lock", str(self.out / "Happy.lock.json"), "--lock-sha256", "9" * 64],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--files", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
     def test_wrong_source_bundle_icon_architecture_or_notice_fails_closed(self):
         for idx in (1, 2, 5, 6):
             args = self.args.copy()

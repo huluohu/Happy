@@ -100,7 +100,8 @@ def stage(bundle, sha256, source, version, icons, icon_sha256, large_icon_sha256
         need(data[:16] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" and data[16:24] == struct.pack(">II", size, size),
              "unexpected icon format or size")
         members[name] = data, 0o644
-    for name in ("happy-fnos-lifecycle.py", "owned-worker.py", "installer-input-preflight.py"):
+    for name in ("happy-fnos-lifecycle.py", "owned-worker.py", "installer-input-preflight.py",
+                 "configure-launch.py"):
         members["app/libexec/" + name] = (HERE / name).read_bytes(), 0o644
     members["cmd/main"] = (HERE / "cmd/main").read_bytes(), 0o755
     for name in HOOKS:

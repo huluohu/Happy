@@ -56,6 +56,40 @@ does not create shares, add privileges or open an external management port.
   An unclean supervisor exit can leave a pending record. Do not delete it
   and retry: reconcile the package and process ownership independently.
 
+## Review and enable the installed configuration
+
+Run the installed CLI as the dedicated package actor in a trusted manager
+environment. Use canonical absolute paths. The administrator must first
+grant the chosen user-files directory, review the package and storage
+independently, and supply the trusted release lock digest separately. Do
+not compute that approval digest from whatever file is on the device.
+
+```sh
+setup_happy() {
+    /usr/bin/python3 -IB "$TRIM_APPDEST/libexec/installer-input-preflight.py" \
+        setup "$1" --files "$AUTHORIZED_FILES" \
+        --lock "$REVIEWED_LOCK" --lock-sha256 "$TRUSTED_LOCK_SHA256"
+}
+setup_happy preview
+```
+
+Preview displays the proposed UID/GID, directory paths and filesystem
+identities, version, native source and executable pins. It never writes
+records. The disabled proposal is **not** a reading of current approval.
+After checking those details, run `setup_happy approve` with the package
+stopped. It shows the exact proposal again and requires typing its approval
+phrase on the controlling terminal. Press Enter to cancel. No unattended
+option exists. The command rechecks the inputs, creates the two private
+records below without replacing an approval, then validates both with the
+launcher's own readers. It does not start Happy.
+
+Use `setup_happy verify` for read-only verification of this generated pair.
+Verification does not attest account enrollment, TLS, platform identity
+or service health. If an interruption leaves only the exact reviewed file,
+repeat the interactive review. If an existing approval or changed review
+blocks setup, reconcile those records separately; never grant access by
+simply selecting a newly detected mount.
+
 ## Private inputs, never inside the FPK
 
 Use the manager's dedicated private directories (0700), with regular,

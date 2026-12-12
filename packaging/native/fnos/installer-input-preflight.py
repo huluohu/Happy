@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only Linux host/post-stage path custody check, not fnOS identity verification."""
+"""Read-only path custody check by default; explicit setup subcommands never start Happy."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -242,25 +242,44 @@ def held_backing(roles):
                                     for parts, fd in roles])
 
 
+def read_review(review_path, digest, uid, gid, stack, edges):
+    fd = held_path(stack, components(review_path), uid, edges, regular=True)
+    st = os.fstat(fd)
+    need(stat.S_ISREG(st.st_mode) and st.st_uid == uid and st.st_gid == gid
+         and stat.S_IMODE(st.st_mode) == 0o600 and st.st_nlink == 1 and 0 < st.st_size <= LIMIT,
+         "unsafe review file")
+    # The only followed link is the kernel link to our own held, known
+    # regular descriptor. Do not reopen the user-supplied name.
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
+    with os.fdopen(os.open(f"/proc/self/fd/{fd}", flags), "rb") as file:
+        need(stamp(os.fstat(file.fileno())) == stamp(st), "review descriptor reopened a different object")
+        raw = file.read(LIMIT + 1)
+        need(stamp(os.fstat(file.fileno())) == stamp(st), "review descriptor changed during read")
+    need(len(raw) == st.st_size and hashlib.sha256(raw).hexdigest() == digest,
+         "review input differs from approved bytes")
+    return raw
+
+
 def run(review_path, digest, env, payload=None):
+    return _check(review_path, digest, env, payload, None)
+
+
+def check_preview(raw, env, payload):
+    """Check unstored draft inputs; never substitute for run() at launch."""
+    return _check(None, hashlib.sha256(raw).hexdigest(), env, payload, raw)
+
+
+def _check(review_path, digest, env, payload, draft):
     need(re.fullmatch("[a-f0-9]{64}", digest), "expected independent review SHA-256")
     uid, gid = actor()
     with ExitStack() as stack:
         edges = []
-        fd = held_path(stack, components(review_path), uid, edges, regular=True)
-        st = os.fstat(fd)
-        need(stat.S_ISREG(st.st_mode) and st.st_uid == uid and st.st_gid == gid
-             and stat.S_IMODE(st.st_mode) == 0o600 and st.st_nlink == 1 and 0 < st.st_size <= LIMIT,
-             "unsafe review file")
-        # The only followed link is the kernel link to our own held, known
-        # regular descriptor. Do not reopen the user-supplied name.
-        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
-        with os.fdopen(os.open(f"/proc/self/fd/{fd}", flags), "rb") as file:
-            need(stamp(os.fstat(file.fileno())) == stamp(st), "review descriptor reopened a different object")
-            raw = file.read(LIMIT + 1)
-            need(stamp(os.fstat(file.fileno())) == stamp(st), "review descriptor changed during read")
-        need(len(raw) == st.st_size and hashlib.sha256(raw).hexdigest() == digest,
-             "review input differs from approved bytes")
+        if draft is None:
+            raw = read_review(review_path, digest, uid, gid, stack, edges)
+        else:
+            need(review_path is None and isinstance(draft, bytes) and 0 < len(draft) <= LIMIT
+                 and hashlib.sha256(draft).hexdigest() == digest, "invalid review preview")
+            raw = draft
         review = json.loads(raw, object_pairs_hook=unique)
         # TRIM labels are a caller-approved projection, not an authenticated
         # manager assertion or a platform account lookup.
@@ -328,7 +347,13 @@ class StoreOnce(argparse.Action):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    if sys.argv[1:2] == ["setup"]:
+        from pathlib import Path
+        import runpy
+        command = runpy.run_path(str(Path(__file__).with_name("configure-launch.py")))
+        return command["cli"](sys.argv[2:])
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                epilog="Private configuration: installer-input-preflight.py setup --help")
     p.add_argument("--review", action=StoreOnce, required=True)
     p.add_argument("--review-sha256", action=StoreOnce, required=True)
     p.add_argument("--payload-sha256", action=StoreOnce, help="independently reviewed installed bin/happy SHA-256")
