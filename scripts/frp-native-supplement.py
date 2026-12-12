@@ -81,7 +81,7 @@ def checked_members(arch, archive):
     return files
 
 
-def emit_payload(output, files):
+def emit_payload(output, files, *, client_only=False):
     with tarfile.open(fileobj=output, mode="w|", format=tarfile.USTAR_FORMAT) as result:
         for name in (HELPERS, LICENSES):
             entry = tarfile.TarInfo(name)
@@ -89,13 +89,13 @@ def emit_payload(output, files):
             entry.uid, entry.gid = 0, 0
             entry.uname, entry.gname = "root", "root"
             result.addfile(entry)
-        for name, raw, mode in (
-            (HELPERS + "/frpc", files["frpc"], 0o755),
-            (HELPERS + "/frpc.sha256", (sha256(files["frpc"]) + "\n").encode("ascii"), 0o644),
-            (HELPERS + "/frps", files["frps"], 0o755),
-            (HELPERS + "/frps.sha256", (sha256(files["frps"]) + "\n").encode("ascii"), 0o644),
-            (LICENSES + "/LICENSE", files["LICENSE"], 0o644),
-        ):
+        payload = []
+        for role in (("frpc",) if client_only else ("frpc", "frps")):
+            path = HELPERS + "/" + role
+            payload.append((path, files[role], 0o755))
+            payload.append((path + ".sha256", (sha256(files[role]) + "\n").encode("ascii"), 0o644))
+        payload.append((LICENSES + "/LICENSE", files["LICENSE"], 0o644))
+        for name, raw, mode in payload:
             entry = tarfile.TarInfo(name)
             entry.mode, entry.size = mode, len(raw)
             entry.uid, entry.gid = 0, 0

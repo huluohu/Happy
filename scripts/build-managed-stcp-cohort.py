@@ -15,9 +15,12 @@ import re
 import runpy
 import subprocess
 import tempfile
+import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
-build_pair = runpy.run_path(str(ROOT / 'scripts/build-managed-stcp.py'))['build_pair']
+pair = runpy.run_path(str(ROOT / 'scripts/build-managed-stcp.py'))
+build_pair = pair['build_pair']
+supplement = runpy.run_path(str(ROOT / 'scripts/frp-native-supplement.py'))
 sbom = runpy.run_path(str(ROOT / 'scripts/web_build_sbom.py'))
 ARCHES = ('amd64', 'arm64')
 
@@ -140,19 +143,36 @@ def frontend(web):
     return {'node': node, 'npm': npm, 'lockSHA256': sha256(lock).hexdigest()}
 
 
-def assemble(archive, commit, dest):
+def client_payloads(stage, clients):
+    # Separate installation payloads: never place an extra binary or digest
+    # inside an approved owner directory. Both upstream archives are pinned.
+    need(len(clients) == len(ARCHES) and 'v' + supplement['VERSION'] == pair['VERSION'],
+         'matching amd64 and arm64 FRP release archives required')
+    receipts = {}
+    for arch, path in zip(ARCHES, clients):
+        files = supplement['checked_members'](arch, supplement['read_archive'](path))
+        output = stage / ('frpc-' + arch + '.tar')
+        with output.open('xb') as stream:
+            supplement['emit_payload'](stream, files, client_only=True)
+        receipts[arch] = {'file': output.name, 'sha256': digest(output),
+                          'version': supplement['VERSION'], 'frpcSHA256': sha256(files['frpc']).hexdigest()}
+    return receipts
+
+
+def assemble(archive, commit, dest, *, clients=None):
     dest = dest.absolute()
     need(dest.parent.resolve(strict=True) == dest.parent and not dest.is_relative_to(ROOT)
          and not dest.exists() and not dest.is_symlink(), 'fresh output outside checkout required')
     tree = source(commit)
     dist = ROOT / 'web/dist'
     need(not dist.exists() and not dist.is_symlink(), 'use a fresh checkout without web/dist')
-    inputs = frontend(ROOT / 'web')
-    web = web_digest(dist)
     pins = {}
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         stage = Path(tmp) / 'cohort'
         stage.mkdir()
+        extras = client_payloads(stage, clients) if clients is not None else {}
+        inputs = frontend(ROOT / 'web')
+        web = web_digest(dist)
         for arch in ARCHES:
             need(source(commit) == tree and web_digest(dist) == web, 'build inputs changed')
             bundle = stage / arch
@@ -164,6 +184,10 @@ def assemble(archive, commit, dest):
         need(pins == {arch: bundle_pin(stage / arch, arch) for arch in ARCHES}, 'bundle drift')
         report = {'format': 'happy-managed-stcp-cohort-v1', 'sourceCommit': commit,
                   'sourceTree': tree, 'frontend': inputs, 'webSHA256': web, 'bundles': pins}
+        if extras:
+            need(all(digest(stage / entry['file']) == entry['sha256'] for entry in extras.values()),
+                 'client supplement changed during build')
+            report.update(format='happy-managed-stcp-cohort-v2', clientSupplements=extras)
         (stage / 'cohort.json').write_text(json.dumps(report, sort_keys=True) + '\n')
         need(not dest.exists() and not dest.is_symlink(), 'output no longer fresh')
         stage.rename(dest)
@@ -174,8 +198,13 @@ if __name__ == '__main__':
     parser.add_argument('--frp-zip', type=Path, required=True)
     parser.add_argument('--source-commit', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--frpc-archives', nargs=2, type=Path, action='append', metavar=('AMD64','ARM64'),
+                        help='stage client-only supplements from both pinned Linux release archives')
     args = parser.parse_args()
+    if args.frpc_archives and len(args.frpc_archives) != 1:
+        parser.error('--frpc-archives may only be supplied once')
     try:
-        assemble(args.frp_zip, args.source_commit, args.output)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as e:
+        assemble(args.frp_zip, args.source_commit, args.output,
+                 clients=args.frpc_archives[0] if args.frpc_archives else None)
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.CalledProcessError) as e:
         parser.error(str(e))

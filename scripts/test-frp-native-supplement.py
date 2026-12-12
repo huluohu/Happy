@@ -68,6 +68,20 @@ def exercise(recipe, archive, arch):
         assert sha(stream.extractfile(NOTICE + "/LICENSE").read()) == LICENSE
     print(f"{arch}: staged in memory, verified {len(entries)} root-owned entries, payload {sha(bundle)}")
 
+    client = io.BytesIO()
+    recipe.emit_payload(client, recipe.checked_members(arch, recipe.read_archive(archive)), client_only=True)
+    client.seek(0)
+    with tarfile.open(fileobj=client,mode="r:") as stream:
+        expected = [BASE, NOTICE, BASE+"/frpc", BASE+"/frpc.sha256", NOTICE+"/LICENSE"]
+        assert stream.getnames() == expected
+        for entry, mode in zip(stream, [0o755,0o755,0o755,0o644,0o644]):
+            assert (entry.uid,entry.gid,entry.mode) == (0,0,mode)
+            assert entry.isdir() if entry.name in (BASE, NOTICE) else entry.isfile()
+        assert sha(stream.extractfile(BASE+"/frpc").read()) == PINS[arch][0]
+        assert stream.extractfile(BASE+"/frpc.sha256").read() == (PINS[arch][0]+"\n").encode()
+        assert sha(stream.extractfile(NOTICE+"/LICENSE").read()) == LICENSE
+    print(f"{arch}: verified client-only root-owned entries, payload {sha(client.getvalue())}")
+
     other = "arm64" if arch == "amd64" else "amd64"
     rejected, empty, errors = run(recipe, archive, other)
     assert rejected == 1 and not empty and errors

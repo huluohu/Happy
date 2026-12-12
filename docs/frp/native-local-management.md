@@ -38,6 +38,26 @@ python3 scripts/build-managed-stcp.py --frp-zip "$FRP_ZIP" --arch arm64 --output
 从可信交付记录单独取得已审核的 `managed-stcp.json` 文件 SHA-256，赋给
 `BUNDLE_SHA`。不要把收到的目录自带的摘要当作独立批准。下文用 amd64 举例。
 
+#### 可选：同时准备本机访客和连接器
+
+如果还需要在 Happy 中设置 A、B 各自的访客和连接器，可用以下命令**替代**上面的
+构建步骤。在锁定依赖已就绪、尚无 `web/dist` 的干净检出中，使用已审核的完整提交号、
+仓库外新目录及原版 FRP v0.72.0 Linux 发布归档（先 amd64，后 arm64）：
+
+```sh
+python3 scripts/build-managed-stcp-cohort.py --source-commit "$COMMIT" \
+  --frp-zip "$FRP_ZIP" --output "$OUT" \
+  --frpc-archives "$FRPC_AMD64_TAR_GZ" "$FRPC_ARM64_TAR_GZ"
+```
+
+此时用 `$OUT/amd64` 或 `$OUT/arm64` 替代下文的程序目录。独立的
+`frpc-amd64.tar`、`frpc-arm64.tar` 不放入程序目录。按架构核对经独立审核的
+`cohort.json` 中 `clientSupplements` 的包摘要和客户端摘要；它不是签名。
+交由管理员按原路径部署同架构客户端、摘要及许可证，不覆盖既有实例。
+`/usr/local/libexec/happy/frpc` 和相邻的 `frpc.sha256` 以及从 `/usr/local`
+开始的父目录须由 root 持有、非链接且组和其他用户不可写。补充包不含 `frps`，
+构建不会安装或启动任何服务。只用专用主程序和辅助程序并不会自动提供客户端。
+
 ### 2. 先审核，不启用
 
 在应用数据目录之外，另建当前运行用户独占的绝对路径目录 `$PROFILE`（0700）。
@@ -75,3 +95,14 @@ python3 scripts/build-managed-stcp.py review --bundle /opt/happy-kit-amd64 \
 私有目录参数，改用本次返回的 `--frp-managed-stcp-sha256=…` 参数重启同包主程序。
 两个模式不能同时使用。登录后还须分别预览并确认初始化和启动；端口已绑定不等于
 服务已可达。撤销操作另需确认，只针对审核时选定的服务。
+
+### 4. 对应两组本机客户端
+
+使用上面的可选客户端时，登录后在 FRP 的两个连接器和两个访客中分别设置 A、B。
+每组两端使用相同的已批准服务名、该组客户端证书及配套私钥、该组独有的访客密钥；
+访客密钥使用 64 位小写十六进制随机值，不能与中继令牌相同。两组均使用同一受审 CA、
+中继令牌及 `127.0.0.1` 上已批准的监听端口，不填共享入口 TLS 名称。分别指定连接器
+目标端口和访客本机端口；两访客端口须互异，且不能指向任一目标端口。逐项审核、保存、
+启动。不要另外启动普通中继。重启 Happy 后按原批准参数重新登录，已有撤销记录时
+使用「保留撤销记录并恢复监听」，仅恢复未撤销服务所需的客户端。持久记录不是旧连接
+已经关闭的回执。

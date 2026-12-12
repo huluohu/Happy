@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import tarfile
 import shutil
 import unittest
 from unittest.mock import patch
@@ -99,18 +100,67 @@ class Cohort(unittest.TestCase):
         (dest/'managed-stcp.json').write_text(json.dumps({'files':files,'linux':arch}))
         if arch == 'arm64' and self.bad == 'web':
             (self.web/'app.js').write_text('changed')
+        if arch == 'arm64' and self.bad == 'client':
+            (dest.parent/'frpc-amd64.tar').write_bytes(b'changed')
         if arch == 'arm64' and self.bad == 'pair':
             (dest.parent/'amd64'/'happy').write_text('changed')
 
-    def invoke(self):
+    def invoke(self, clients=None):
         with patch.object(cohort,'ROOT',self.checkout), patch.object(cohort,'build_pair',self.build), \
              patch.object(cohort.subprocess, 'check_output', self.git), patch.object(cohort.subprocess, 'run', self.npm):
-            cohort.assemble(self.root/'pinned.zip', self.commit, self.dest)
+            cohort.assemble(self.root/'pinned.zip', self.commit, self.dest, clients=clients)
+
+    def test_client_only_payload_is_bound_to_the_same_arch_and_outside_approval(self):
+        archives = []
+        for arch in ('amd64', 'arm64'):
+            archive = self.root / arch
+            archive.write_bytes(arch.encode())
+            archives.append(archive)
+        def checked(arch, raw):
+            self.assertEqual(arch.encode(), raw)
+            return {'frpc': raw, 'frps': b'never-stage', 'LICENSE': b'notice'}
+        with patch.dict(cohort.supplement, {'checked_members': checked}):
+            self.invoke(archives)
+        report = json.loads((self.dest/'cohort.json').read_bytes())
+        self.assertEqual(report['format'], 'happy-managed-stcp-cohort-v2')
+        for arch in ('amd64', 'arm64'):
+            self.assertEqual({p.name for p in (self.dest/arch).iterdir()},
+                             {'happy','happy-frp-managed-helper','FRP-LICENSE','managed-stcp.json'})
+            name = 'frpc-' + arch + '.tar'
+            payload = self.dest/name
+            self.assertEqual(report['clientSupplements'][arch],
+                             {'file':name,'sha256':sha256(payload.read_bytes()).hexdigest(),
+                              'version':'0.72.0', 'frpcSHA256':sha256(arch.encode()).hexdigest()})
+            with tarfile.open(payload) as tar:
+                base = 'usr/local/libexec/happy/'
+                self.assertEqual({e.name for e in tar if e.isfile()},
+                    {base+'frpc',base+'frpc.sha256','usr/local/share/licenses/happy-frp/LICENSE'})
+                self.assertEqual(tar.extractfile(base+'frpc').read(), arch.encode())
+
+    def test_client_supplement_drift_during_native_build_withholds_both_arches(self):
+        self.bad = 'client'
+        archive = self.root / 'fixture'
+        archive.write_bytes(b'fixture')
+        with patch.dict(cohort.supplement, {'checked_members': lambda a, b: {'frpc': b, 'LICENSE': a.encode()}}):
+            with self.assertRaisesRegex(ValueError, 'client supplement changed'):
+                self.invoke([archive, archive])
+        self.assertFalse(self.dest.exists())
+
+    def test_client_pair_must_be_complete_and_verified_before_frontend(self):
+        archive = self.root / 'bad'
+        archive.write_bytes(b'unreviewed')
+        for clients in ([archive], [archive,archive]):
+            with self.assertRaises(ValueError):
+                self.invoke(clients)
+            self.assertFalse(self.tools)
+            self.assertFalse(self.dest.exists())
 
     def test_two_architectures_identical_source_distinct_manifest_pins(self):
         self.invoke()
         report = json.loads((self.dest/'cohort.json').read_bytes())
         self.assertEqual(report['sourceCommit'],self.commit)
+        self.assertEqual(report['format'],'happy-managed-stcp-cohort-v1')
+        self.assertNotIn('clientSupplements', report)
         self.assertEqual(report['frontend'], {'node': self.node, 'npm': '11.19.1',
                          'lockSHA256':sha256(self.lock.read_bytes()).hexdigest()})
         self.assertEqual(self.tools, ['node', 'npm', 'build'])
