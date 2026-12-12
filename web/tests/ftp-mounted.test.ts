@@ -214,7 +214,26 @@ function setup(options: any = {}) {
     job,
   };
 }
-async function fill(x: ReturnType<typeof setup>) {
+async function stageFixtureKey(x: ReturnType<typeof setup>) {
+  const input = x.host.id("ftp-key");
+  await input.props.onChange({
+    target: {
+      files: [
+        {
+          size: new TextEncoder().encode("synthetic fixture private key bytes")
+            .length,
+          arrayBuffer: async () =>
+            new TextEncoder().encode("synthetic fixture private key bytes")
+              .buffer,
+        },
+      ],
+      value: "fixture.pem",
+    },
+  });
+  await flush();
+  await click(x.host.id("ftp-tls-stage"));
+}
+async function fill(x: ReturnType<typeof setup>, preview = true) {
   await flush();
   await set(x.host.id("ftp-name"), "owned-ftps");
   await set(x.host.id("ftp-certificate"), "fixture-cert");
@@ -239,23 +258,8 @@ async function fill(x: ReturnType<typeof setup>) {
         .filter((n) => n.p["aria-invalid"] || n.p.role === "alert"),
     ),
   );
-  const input = x.host.id("ftp-key");
-  await input.props.onChange({
-    target: {
-      files: [
-        {
-          size: new TextEncoder().encode("synthetic fixture private key bytes")
-            .length,
-          arrayBuffer: async () =>
-            new TextEncoder().encode("synthetic fixture private key bytes")
-              .buffer,
-        },
-      ],
-      value: "fixture.pem",
-    },
-  });
-  await flush();
-  await click(x.host.id("ftp-tls-stage"));
+  await stageFixtureKey(x);
+  if (!preview) return;
   await x.host
     .nodes()
     .find((n) => n.type === "form")!
@@ -1594,4 +1598,128 @@ test("FTPS keeps a legacy Start recovery without a record digest unverified", as
   assert.ok(!x.events.some((e) => e.settled || e.recovery));
   assert.equal(x.host.id("ftp-prepare").props.disabled, true);
   assert.ok(x.calls.every((c) => c.path === "ftp/status"));
+});
+
+test("FTPS expires only the earlier stage, then accepts its replacement", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let first = true;
+  const x = setup({
+    request(path: string) {
+      if (path === "ftp/stage-credentials" && first) {
+        first = false;
+        return { id: "a".repeat(48), expires: new Date(now + 50).toISOString() };
+      }
+    },
+  });
+  t.after(() => x.view.app.unmount());
+  await fill(x, false);
+  assert.equal(x.host.id("ftp-prepare").props.disabled, false);
+  now += 50;
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  await flush();
+  assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+  assert.equal(x.calls.filter((c) => c.path === "ftp/preview").length, 0);
+  await set(x.host.id("ftp-password-0"), "synthetic-only FTPS password 94!");
+  await click(x.host.id("ftp-credentials"));
+  assert.equal(x.host.id("ftp-prepare").props.disabled, false);
+  assert.equal(x.calls.filter((c) => c.path === "ftp/stage-tls").length, 1);
+});
+
+for (const step of ["preview", "execute", "sent"]) {
+  test("FTPS lock expiry boundary: " + step, async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    let delayed = false;
+    const x = setup({
+      lost: true,
+      transaction: async (action: any, current: any) => {
+        if (delayed) {
+          delayed = false;
+          now += step === "sent" ? 59999 : 60000;
+        }
+        if (current && !current()) throw Error("auth_context_changed");
+        return action();
+      },
+      request(path: string) {
+        if (step === "sent" && path === "ftp/execute") now += 1;
+      },
+    });
+    t.after(() => x.view.app.unmount());
+    await fill(x, step !== "preview");
+    delayed = true;
+    if (step === "preview") {
+      await x.host.nodes().find((n) => n.type === "form")!.props.onSubmit({
+        preventDefault() {},
+      });
+      assert.equal(x.calls.filter((c) => c.path === "ftp/preview").length, 0);
+    } else {
+      await click(x.host.nodes().find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      )!);
+    }
+    await flush();
+    assert.equal(x.calls.filter((c) => c.path === "ftp/execute").length, step === "sent" ? 1 : 0);
+    assert.equal(x.events.some((e) => e.recovery?.receipts.length), step === "sent");
+    assert.ok(!x.host.nodes().some((n) => n.props.id === "ftp-review"));
+    if (step === "sent") assert.ok(x.host.id("ftp-check-" + x.review().id));
+  });
+}
+
+test("FTPS expired key leaves the separately staged password set valid", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let first = true;
+  const x = setup({
+    request(path: string) {
+      if (path === "ftp/stage-tls" && first) {
+        first = false;
+        return {
+          id: "b".repeat(48),
+          expires: new Date(now + 1000).toISOString(),
+          fingerprint: "4".repeat(64),
+          spki: "5".repeat(64),
+        };
+      }
+    },
+  });
+  t.after(() => x.view.app.unmount());
+  await fill(x, false);
+  now += 1000;
+  await x.host.nodes().find((n) => n.type === "form")!.props.onSubmit({
+    preventDefault() {},
+  });
+  await flush();
+  assert.equal(x.host.id("ftp-prepare").props.disabled, true);
+  assert.equal(x.calls.filter((c) => c.path === "ftp/preview").length, 0);
+  assert.ok(x.host.nodes().some((n) => n.text === ftpMessages.en.expired));
+  await stageFixtureKey(x);
+  assert.equal(x.host.id("ftp-prepare").props.disabled, false);
+  assert.equal(x.calls.filter((c) => c.path === "ftp/stage-credentials").length, 1);
+});
+
+test("FTPS exact Stop also expires inside the owner queue without creating evidence", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let boundary = false;
+  const { x, apply } = await guardedStop(t, {
+    transaction: async (action: any, current: any) => {
+      if (boundary) {
+        boundary = false;
+        now += 60000;
+      }
+      if (current && !current()) throw Error("auth_context_changed");
+      return action();
+    },
+  });
+  await set(x.host.id("ftp-stop-if-idle"), false);
+  const before = x.calls.length;
+  const events = x.events.length;
+  boundary = true;
+  await apply();
+  await flush();
+  assert.ok(!x.calls.slice(before).some((c) => c.path === "ftp/execute"));
+  assert.ok(!x.events.slice(events).some((e) => e.recovery?.receipts.length));
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "ftp-review"));
+  assert.equal(x.host.id("ftp-stop-owned-ftps").props.disabled, false);
 });

@@ -63,6 +63,7 @@ const en = {
     "Correct the indicated field. Network values are exact; no trimming or automatic widening.",
   invalidCredentials:
     "Use 1–8 unique valid usernames and fresh 15–128 character passwords. Anonymous is forbidden; the server password policy is authoritative.",
+  expired: "Review or staged input expired. Restage only the missing items, then review again.",
   insecure:
     "Private-key and password entry requires a protected browser context.",
   pending:
@@ -160,6 +161,7 @@ const translations: Record<
     invalid: "请修正所示字段。网络值必须精确，不会自动去空格或扩大范围。",
     invalidCredentials:
       "使用 1–8 个有效且唯一的用户名及 15–128 字符新密码。禁止匿名；服务器密码策略为准。",
+    expired: "审阅或暂存已到期。只需重新暂存缺少的项目，再次审阅。",
     insecure: "私钥和密码输入需要安全浏览器环境。",
     pending: "原操作处理中。仅核对原回执，不得再次提交。",
     unknown:
@@ -244,6 +246,7 @@ const translations: Record<
     invalid: "請修正所示欄位。網路值必須精確，不會自動去空白或擴大範圍。",
     invalidCredentials:
       "使用 1–8 個有效唯一名稱及 15–128 字元新密碼。禁止匿名，以伺服器密碼政策為準。",
+    expired: "審閱或暫存已到期。只需重新暫存缺少的項目，再次審閱。",
     insecure: "私鑰及密碼輸入需要安全瀏覽器環境。",
     pending: "原操作處理中。僅核對原回執，不得重送。",
     unknown:
@@ -325,6 +328,7 @@ const translations: Record<
     invalid: "請正所示欄。網域須精確，不自去空白或擴界。",
     invalidCredentials:
       "須 1–8 有效異名及 15–128 字新密碼；禁匿名，以伺服器策為準。",
+    expired: "審閱或暫存已逾期。補所缺，再審之。",
     insecure: "私鑰及密碼須於安全瀏覽環境輸入。",
     pending: "原事未竟，惟核原執，勿重送。",
     unknown: "成敗未明。缺證非未受理，惟讀原執，不可重行。",
@@ -412,6 +416,7 @@ const translations: Record<
       "Corrigez le champ indiqué. Les valeurs réseau sont exactes, sans correction ni élargissement automatique.",
     invalidCredentials:
       "Utilisez 1–8 noms uniques valides et des mots de passe neufs de 15–128 caractères. Anonyme interdit ; la politique serveur fait autorité.",
+    expired: "Le délai a expiré. Saisissez uniquement les éléments manquants, puis vérifiez à nouveau.",
     insecure: "Un contexte protégé est requis pour les mots de passe et clés.",
     pending:
       "Opération originale en cours. Vérifiez son reçu, sans nouvel envoi.",
@@ -509,6 +514,7 @@ const translations: Record<
       "Korektu la indikitan kampon. Retvaloroj estas precizaj, sen aŭtomata spacforigo aŭ vastigo.",
     invalidCredentials:
       "Uzu 1–8 validajn unikajn nomojn kaj novajn pasvortojn de 15–128 signoj. Anonimeco estas malpermesita ; la servila politiko decidas.",
+    expired: "La revizio aŭ provizora enigo eksvalidiĝis. Reenigu nur la mankantajn erojn kaj reviziu denove.",
     insecure:
       "Ŝlosiloj kaj pasvortoj bezonas protektitan retumilan kuntekston.",
     pending:

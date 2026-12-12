@@ -296,7 +296,46 @@ function clearPlan() {
   plan.value = null;
   key = "";
   previewContext = null;
+}
+// Timers can be delayed in a background tab. Recheck the same absolute
+// cutoffs at dispatch without invalidating an already submitted receipt.
+function expireStale() {
   clearTimeout(expiry);
+  const now = Date.now();
+  let expired = false;
+  if (credentialStage.value && Date.parse(credentialStage.value.expires) <= now) {
+    credentialStage.value = null;
+    stagedUsers = [];
+    expired = true;
+  }
+  if (tlsStage.value && Date.parse(tlsStage.value.expires) <= now) {
+    tlsStage.value = null;
+    expired = true;
+  }
+  const review = plan.value;
+  if (
+    review &&
+    (Date.parse(review.expires) <= now ||
+      (review.operation === "ftp.start" && expired))
+  ) {
+    const origin = previewContext;
+    clearPlan();
+    retire(review, origin);
+    expired = true;
+  }
+  if (expired && !evidence.value.length && !plan.value) notice.value = "expired";
+  const next = Math.min(
+    ...[credentialStage.value, tlsStage.value, plan.value].map((item) =>
+      item ? Date.parse(item.expires) : Infinity,
+    ),
+  );
+  if (Number.isFinite(next))
+    expiry = setTimeout(expireStale, Math.min(125_000, Math.max(1, next - now)));
+}
+watch([credentialStage, tlsStage, plan], expireStale);
+function stagesReady() {
+  expireStale();
+  return !!credentialStage.value && !!tlsStage.value;
 }
 function retire(old: FTPReview | null, origin: FTPContext | null) {
   if (!old || !origin) return;
@@ -766,13 +805,8 @@ async function preview(stop?: FTPService) {
       focusField("ftp-" + ftpField(draft));
       return;
     }
-    if (
-      live.value ||
-      loaded.value?.phase === "initializing" ||
-      !credentialStage.value ||
-      !tlsStage.value
-    ) {
-      error.value = "invalidCredentials";
+    if (live.value || loaded.value?.phase === "initializing" || !stagesReady()) {
+      if (notice.value !== "expired") error.value = "invalidCredentials";
       return;
     }
   }
@@ -809,30 +843,24 @@ async function preview(stop?: FTPService) {
   notice.value = null;
   try {
     const raw = await authenticationTransaction(
-      () =>
-        props.request(
+      async () => {
+        if (!stop && !stagesReady()) return;
+        return props.request(
           stop ? "ftp/stop-preview" : "ftp/preview",
           stop ? { name: stop.name, version: data.value!.version } : request,
-        ),
+        );
+      },
       () =>
         current(origin) && generation === epoch && (!stop || currentStop(stop)),
     );
     if (!current(origin) || epoch !== generation) return;
+    if (!stop && !stagesReady()) return;
     const review = decodeFTPReview(raw, expected);
     if (!review || review.version !== data.value?.version)
       throw Error("ftp_invalid");
     plan.value = review;
     previewContext = origin;
     key = crypto.randomUUID();
-    expiry = setTimeout(
-      () => {
-        if (plan.value?.id === review.id) {
-          invalidate();
-          clearStages();
-        }
-      },
-      Math.max(1, Date.parse(review.expires) - Date.now()),
-    );
     await nextTick();
     if (current(origin)) document.getElementById("ftp-review")?.focus();
   } catch (e) {
@@ -893,6 +921,7 @@ function idleSnapshot(raw: unknown, review: FTPReview) {
   );
 }
 async function execute() {
+  expireStale();
   const review = plan.value,
     origin = previewContext ? { ...previewContext } : null,
     executionKey = key;
@@ -922,6 +951,16 @@ async function execute() {
       async () => {
         if (!current(origin) || generation !== epoch)
           throw Error("ftp_cancelled");
+        expireStale();
+        if (
+          plan.value !== review ||
+          controller.signal.aborted ||
+          props.blocked ||
+          props.state.writeBlocked ||
+          evidence.value.length ||
+          recoveryInvalid.value
+        )
+          return;
         if (guarded) {
           // Sample inside the same owner transaction, after any queue wait.
           // This is not a server-side lock against newly arriving clients.
@@ -1146,6 +1185,8 @@ watch(
     clearPasswords();
     clearStages();
     focusLease = null;
+    if (notice.value === "expired" || notice.value === "staged")
+      notice.value = null;
     replacement.value = null;
     fresh.value = false;
     busy.value = reading.value = checking.value = staging.value = false;
@@ -1189,6 +1230,7 @@ onMounted(() => {
   void read();
 });
 onUnmounted(() => {
+  clearTimeout(expiry);
   invalidate();
   clearPasswords();
   clearStages();
