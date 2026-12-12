@@ -284,6 +284,32 @@ and verification before starting. An interrupted archival, changed mount,
 missing grant or already replaced binary needs independent reconciliation;
 do not restore a record from an archive just to make a launch succeed.
 
+### Complete one interrupted revocation
+
+Before revoking, independently preserve the verified `reviewSHA256` and
+SHA-256 of the exact approved `launch-approval.json` bytes. If either
+was not recorded before interruption, **do not derive it from the leftovers**.
+Keep the package stopped for independent reconciliation.
+
+Only if the selected private archive contains just that approval and the
+original review alone remains active, use the same installed version, actor,
+lock and grant. This narrow recovery requires a single revocation archive
+and no additional configuration-root entries except the optional `happy`
+directory. A second copy or hard link does not qualify.
+
+```sh
+/usr/bin/python3 -IB "$TRIM_APPDEST/libexec/installer-input-preflight.py" \
+    setup finish-revoke --files "$AUTHORIZED_FILES" \
+    --lock "$REVIEWED_LOCK" --lock-sha256 "$TRUSTED_LOCK_SHA256" \
+    --archive "$REVOKED_DIRECTORY_NAME" --prior-review-sha256 "$OLD_REVIEW_SHA256" \
+    --prior-approval-sha256 "$OLD_APPROVAL_SHA256"
+```
+
+Confirm `FINISH REVOKE Happy …` on the controlling terminal only after
+checking the archive and original pins. This only moves the remaining review
+without replacement. It never re-enables launch. On uncertain results,
+leave stopped and inspect both locations; do not repeat or restore an approval.
+
 ## Check retained storage after upgrading a configured installation
 
 Save the `archive` and `reviewSHA256` values from the revocation receipt

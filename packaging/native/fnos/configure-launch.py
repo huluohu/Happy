@@ -17,7 +17,7 @@ worker = lifecycle["load"]("owned-worker")
 REVIEW = "launch-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories")
-ACTIONS = ("preview", "approve", "verify", "revoke", "check-upgrade", *DIRECTORY_ACTIONS)
+ACTIONS = ("preview", "approve", "verify", "revoke", "finish-revoke", "check-upgrade", *DIRECTORY_ACTIONS)
 
 
 def encode(value):
@@ -143,6 +143,9 @@ def confirm(draft):
     if draft.get("action") == "prepare-directories":
         code = "PREPARE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Create only these two empty private directories? No launch approval will be written."
+    if draft.get("action") == "finish-revoke":
+        code = "FINISH REVOKE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+        question = "Move only the remaining review into this archive? Launch will stay disabled."
     with open("/dev/tty", "r+b", buffering=0) as tty:
         p.need(tty.isatty(), "interactive review required")
         prompt = (json.dumps(draft, sort_keys=True, indent=2) +
@@ -322,18 +325,96 @@ def create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state)
     p.unchanged(children + [edge for edge in edges if edge[2] == state])
 
 
-def setup(action, files, lock, pin, archive=None, prior_pin=None):
+def move_review(directory, archive):
+    import ctypes
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    p.need(rename is not None, "atomic no-replace rename unavailable")
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(directory, REVIEW.encode(), archive, REVIEW.encode(), 1) != 0:
+        raise OSError(ctypes.get_errno(), "review not moved")
+
+
+def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin, approval_pin, inputs):
+    # Only the stable gap after archiving the approval and before linking
+    # the review is eligible. Never discover a grant or move one back.
+    review = draft["review"]
+    uid, gid = review["uid"], review["gid"]
+    base = review["roots"]["etc"]["path"]
+    folder = p.held_path(stack, p.components(base + "/" + archive), uid, edges)
+    lifecycle["private_dir"](folder, uid, gid)
+    p.need(p.fd_mount_id(cfg) == p.fd_mount_id(folder), "unexpected archive mount")
+    p.need(draft["reviewSHA256"] == prior_pin and
+           hashlib.sha256(encode(approved)).hexdigest() == approval_pin,
+           "original approval or review does not match current inputs")
+
+    def check(directory, moved):
+        names = set(os.listdir(cfg))
+        expected = {archive} if moved else {archive, REVIEW}
+        retained = {APPROVAL, REVIEW} if moved else {APPROVAL}
+        p.need(names in (expected, expected | {"happy"}) and set(os.listdir(folder)) == retained,
+               "ambiguous revocation records")
+        p.need(worker.confirmed_stopped(state), "package status changed")
+        return os.stat(REVIEW, dir_fd=directory, follow_symlinks=False)
+
+    original = check(cfg, False)
+    p.need(p.read_review(base + "/" + archive + "/" + APPROVAL, approval_pin, uid, gid,
+                         stack, edges) == encode(approved), "archived approval changed")
+    p.need(p.read_review(base + "/" + REVIEW, prior_pin, uid, gid, stack, edges) == encode(review),
+           "review changed")
+    p.unchanged(edges)
+    p.need(confirm(dict(draft, action="finish-revoke", archive=archive, priorApprovalSHA256=approval_pin)),
+           "revocation completion cancelled")
+    p.need(proposal(*inputs) == draft, "installed inputs changed")
+    check(cfg, False)
+    p.unchanged(edges)
+    move_review(cfg, folder)
+    try:
+        os.fsync(folder)
+        os.fsync(cfg)
+        # Only these directory stamps and the moved review's ctime may
+        # have changed. Check the original names and descriptors again.
+        moved = check(folder, True)
+        seen = []
+        for name, pin, value in ((APPROVAL, approval_pin, approved), (REVIEW, prior_pin, review)):
+            p.need(p.read_review(base + "/" + archive + "/" + name, pin, uid, gid,
+                                 stack, seen) == encode(value), "archived input changed")
+        p.unchanged(seen)
+        p.need(p.stamp(original)[:-1] == p.stamp(moved)[:-1], "review identity changed")
+        changed = {(s.st_dev, s.st_ino) for s in (os.fstat(cfg), os.fstat(folder))}
+        for parent, name, held, before in edges:
+            after = p.stamp(os.fstat(held))
+            if before[:2] in changed:
+                p.need(before[:6] == after[:6], "directory identity changed")
+            elif before[:2] == (original.st_dev, original.st_ino):
+                p.need(after == p.stamp(moved), "review identity changed")
+                parent = folder
+            else:
+                p.need(before == after, "input changed")
+            p.need(p.stamp(os.stat(name, dir_fd=parent, follow_symlinks=False)) == after,
+                   "path changed")
+    except (OSError, ValueError) as exc:
+        raise ValueError("archive completion unconfirmed; keep stopped and inspect both locations") from exc
+    return dict(draft, archive=archive, priorApprovalSHA256=approval_pin)
+
+
+def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None):
     p.need(action in ACTIONS, "unknown setup command")
-    if action == "check-upgrade":
+    if action == "finish-revoke":
+        p.need(isinstance(approval_pin, str) and re.fullmatch("[a-f0-9]{64}", approval_pin),
+               "original --prior-approval-sha256 required")
+    else:
+        p.need(approval_pin is None, "approval digest is only for finish-revoke")
+    if action in ("check-upgrade", "finish-revoke"):
         p.need(isinstance(archive, str) and re.fullmatch("revoked-[a-f0-9]{32}", archive)
                and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
-               "use --archive and --prior-review-sha256 from the retained revocation receipt")
+               "use --archive and --prior-review-sha256 from the independent review")
     else:
-        p.need(archive is None and prior_pin is None, "archive options are only for check-upgrade")
+        p.need(archive is None and prior_pin is None, "archive options are only for check-upgrade or finish-revoke")
     with ExitStack() as stack:
         edges = []
         draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in DIRECTORY_ACTIONS,
-                         verification=(stack, edges) if action == "verify" else None)
+                         verification=(stack, edges) if action in ("verify", "finish-revoke") else None)
         if action == "preview":
             return draft
         if action == "approve":
@@ -352,7 +433,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None):
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (cfg["dev"], cfg["ino"]), "configuration root changed")
-        if action in ("approve", "revoke", "check-upgrade", *DIRECTORY_ACTIONS):
+        if action in ("approve", "revoke", "finish-revoke", "check-upgrade", *DIRECTORY_ACTIONS):
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
@@ -361,6 +442,9 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None):
             p.unchanged(edges)
             if action in DIRECTORY_ACTIONS:
                 return prepare_directories(stack, edges, state, fd, draft, files, lock, pin, action)
+            if action == "finish-revoke":
+                return finish_revoke(stack, edges, state, fd, draft, approved, archive, prior_pin,
+                                     approval_pin, (files, lock, pin))
             if action == "check-upgrade":
                 p.need(not {APPROVAL, REVIEW}.intersection(os.listdir(fd)),
                        "current launch approval or review present")
@@ -422,10 +506,12 @@ def cli(argv):
     parser.add_argument("--archive", action=p.StoreOnce, help="retained revocation directory name")
     parser.add_argument("--prior-review-sha256", action=p.StoreOnce,
                         help="prior reviewSHA256 from the retained revocation receipt")
+    parser.add_argument("--prior-approval-sha256", action=p.StoreOnce,
+                        help="independent pre-interruption approval SHA-256 for finish-revoke")
     args = parser.parse_args(argv)
     try:
         result = setup(args.action, args.files, args.lock, args.lock_sha256,
-                       args.archive, args.prior_review_sha256)
+                       args.archive, args.prior_review_sha256, args.prior_approval_sha256)
     except OSError:
         parser.exit(1, "fnOS setup refused: check installed files and private record access.\n")
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
