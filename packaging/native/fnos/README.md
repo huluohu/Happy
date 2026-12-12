@@ -86,6 +86,23 @@ does not create shares, add privileges or open an external management port.
   An unclean supervisor exit can leave a pending record. Do not delete it
   and retry: reconcile the package and process ownership independently.
 
+### If the package refuses to start
+
+After launch approval and executable verification, `cmd/main start` can
+report a failed configuration step on standard error. These labels cover
+both an unavailable private input and a failed or timed-out native check:
+
+* `owner-state`: verify the existing owner enrollment and recovery state.
+  Do not initialize over existing state or delete a pending journal.
+* `management-tls`: check the private TLS bundle and trust anchor together
+  with `"$TRIM_APPDEST/bin/happy" management-tls-check --data="$TRIM_PKGVAR/state" --listen=127.0.0.1:16666`.
+* `password-policy`: check the private policy with
+  `"$TRIM_APPDEST/bin/happy" password-policy-check --file "$TRIM_PKGETC/happy/password-policy.json"`.
+
+Run checks as the package actor while stopped. The labels do not include
+native diagnostics or private paths. A refusal before these steps, such as
+missing launch approval, need not produce a configuration label.
+
 ## Review and enable the installed configuration
 
 Run the installed CLI as the dedicated package actor in a trusted manager

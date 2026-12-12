@@ -227,26 +227,45 @@ def main(action):
         preflight.unchanged(edges)
         binary = destination + "/bin/happy"
         state = app + "/state"
-        data_fd = os.open("state", flags, dir_fd=app_fd)
-        held.callback(os.close, data_fd)
-        private_dir(data_fd, uid, gid)
-        edges.append((app_fd, "state", data_fd, preflight.stamp(os.fstat(data_fd))))
-        if {"access-token", "state.json.identity-pending"}.intersection(os.listdir(data_fd)):
+
+        # The manager may display stderr. Never relay paths, raw probe output
+        # or exceptions from an installed configuration to that surface.
+        def refused(step):
+            print(f"Happy start refused: {step}.", file=sys.stderr)
             return 1
-        policy_fd = os.open("happy", flags, dir_fd=conf)
-        held.callback(os.close, policy_fd)
-        private_dir(policy_fd, uid, gid)
-        edges.append((conf, "happy", policy_fd, preflight.stamp(os.fstat(policy_fd))))
-        for directory, member in ((data_fd, "state.json.identity-required"), (data_fd, "state.json"),
-                                  (data_fd, "management-tls.json"), (data_fd, "management-ca.pem"),
-                                  (policy_fd, "password-policy.json")):
-            f = os.open(member, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
-            held.callback(os.close, f)
-            st = os.fstat(f)
-            if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not st.st_size
-                    or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, 0o600)):
-                return 1
-            edges.append((directory, member, f, preflight.stamp(st)))
+
+        def private_inputs(parent, name, members):
+            directory = os.open(name, flags, dir_fd=parent)
+            held.callback(os.close, directory)
+            private_dir(directory, uid, gid)
+            edges.append((parent, name, directory, preflight.stamp(os.fstat(directory))))
+            require_files(directory, members)
+            return directory
+
+        def require_files(directory, members):
+            for member in members:
+                f = os.open(member, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+                held.callback(os.close, f)
+                st = os.fstat(f)
+                if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not st.st_size
+                        or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, 0o600)):
+                    raise ValueError("unsafe private input")
+                edges.append((directory, member, f, preflight.stamp(st)))
+
+        try:
+            data_fd = private_inputs(app_fd, "state", ("state.json.identity-required", "state.json"))
+            if {"access-token", "state.json.identity-pending"}.intersection(os.listdir(data_fd)):
+                return refused("owner-state")
+        except (OSError, ValueError):
+            return refused("owner-state")
+        try:
+            require_files(data_fd, ("management-tls.json", "management-ca.pem"))
+        except (OSError, ValueError):
+            return refused("management-tls")
+        try:
+            private_inputs(conf, "happy", ("password-policy.json",))
+        except (OSError, ValueError):
+            return refused("password-policy")
         start = [binary, "--data=" + state, "--listen=" + LISTEN,
                  "--password-policy=" + cfg + "/happy/password-policy.json",
                  "--management-origin=" + ORIGIN,
@@ -277,8 +296,14 @@ def main(action):
         inspect = [binary, "--data=" + state, "--recovery-inspect=" + state + "/state.json",
                    "--listen=deliberately-not-a-listener"]
         policy = [binary, "password-policy-check", "--file", cfg + "/happy/password-policy.json"]
-        if not probe(tls) or not probe(policy) or not probe(inspect, capture=True):
-            return 1
+        for step, args, capture in (("management-tls", tls, False),
+                                    ("password-policy", policy, False),
+                                    ("owner-state", inspect, True)):
+            try:
+                if not probe(args, capture):
+                    return refused(step)
+            except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+                return refused(step)
         if approval(conf, preflight, uid, gid) != pin or preflight.stamp(os.fstat(exe)) != preflight.stamp(initial):
             return 1
         preflight.unchanged(edges)

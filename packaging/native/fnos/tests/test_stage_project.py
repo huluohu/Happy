@@ -170,6 +170,27 @@ class Project(unittest.TestCase):
                 write(state / name, b"fixture")
             write(state / "state.json.identity-required", b"happy-identity-required-v1\n")
             probe.return_value.returncode = 0
+            # Show which private setup step failed, never the underlying
+            # command, path, certificate, input, or native error text.
+            for member, reason in ((state / "management-ca.pem", "management-tls"),
+                                   (cfg / "happy/password-policy.json", "password-policy"),
+                                   (state / "state.json", "owner-state")):
+                data = member.read_bytes()
+                member.unlink()
+                with patch("sys.stderr", new_callable=io.StringIO) as stream:
+                    self.assertEqual(main("start"), 1)
+                    self.assertEqual(stream.getvalue(), "Happy start refused: " + reason + ".\n")
+                write(member, data)
+                launch.assert_not_called()
+                probe.assert_not_called()
+            for index, reason in enumerate(("management-tls", "password-policy", "owner-state")):
+                ok = subprocess.CompletedProcess([], 0, stdout=json.dumps(report).encode())
+                probe.side_effect = [ok] * index + [subprocess.TimeoutExpired(["private"], 3)]
+                with patch("sys.stderr", new_callable=io.StringIO) as stream:
+                    self.assertEqual(main("start"), 1)
+                    self.assertEqual(stream.getvalue(), "Happy start refused: " + reason + ".\n")
+                launch.assert_not_called()
+                probe.reset_mock(side_effect=True)
             for bad in ({"enrolledFence": False}, {"pendingJournal": True}, {"grantIssued": True},
                         {"candidate": dict(row, schema=37)}, {"source": dict(row, format="missing")}):
                 probe.return_value.stdout = json.dumps(dict(report, **bad)).encode()
