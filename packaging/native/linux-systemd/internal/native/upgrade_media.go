@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path"
 	"strings"
@@ -16,6 +17,82 @@ var (
 
 const upgradeUserMediaCommand = "folders-upgrade-media-check"
 const upgradeFolderRegistration = "file-folders-enrolled-v1.json"
+
+// The media probe deliberately returns no receipt for both absent and
+// legacy app-only registrations. That exemption must not make them
+// interchangeable during an upgrade. Bind this one file to the stopped
+// inventory without rescanning the entire data tree or opening user media.
+func upgradeRegistrationIdentity(c Custody, lease io.Closer, inv TreeInventory) (ObjectIdentity, error) {
+	owned, ok := c.(*ownedCustody)
+	if !ok || owned == nil {
+		return ObjectIdentity{}, errUpgradeUserMediaUnavailable
+	}
+	// Upgrade already proved the manager stopped. Recheck only the same
+	// operation custody and held state lease around this bounded read.
+	check := func() error {
+		state := owned.state
+		if state == nil || lease != state || state.custody != owned || state.closed || state.lock == nil || state.file == nil {
+			return errUpgradeUserMediaUnavailable
+		}
+		if err := owned.guard(); err != nil {
+			return errors.Join(errUpgradeUserMediaUnavailable, err)
+		}
+		lock, err := owned.fs.Stat(path.Join(owned.paths.Data, "state.json.lock"))
+		if err != nil || lock != state.identity {
+			return errUpgradeUserMediaUnavailable
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return ObjectIdentity{}, err
+	}
+	var expected TreeEntry
+	for _, entry := range inv.Entries {
+		if entry.Name == upgradeFolderRegistration {
+			expected = entry
+			break
+		}
+	}
+	name := path.Join(owned.paths.Data, upgradeFolderRegistration)
+	before, err := owned.fs.Stat(name)
+	if expected.Name == "" {
+		if errors.Is(err, os.ErrNotExist) {
+			if _, again := owned.fs.Stat(name); errors.Is(again, os.ErrNotExist) {
+				return ObjectIdentity{}, check()
+			}
+		}
+		return ObjectIdentity{}, errUpgradeUserMediaUnverified
+	}
+	if err != nil || before.Size <= 0 || before.Size > 4096 ||
+		validateObject(before, owned.owner.UID, owned.owner.GID, 0600, "file", owned.state.identity.Device, false) != nil {
+		return ObjectIdentity{}, errUpgradeUserMediaUnverified
+	}
+	file, opened, err := owned.fs.Open(name)
+	if err != nil {
+		return ObjectIdentity{}, errUpgradeUserMediaUnverified
+	}
+	if opened != before {
+		_ = file.Close()
+		return ObjectIdentity{}, errUpgradeUserMediaUnverified
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 4097))
+	defer clear(raw)
+	closeErr := file.Close()
+	after, statErr := owned.fs.Stat(name)
+	if err != nil || closeErr != nil || statErr != nil || before != after || int64(len(raw)) != before.Size {
+		return ObjectIdentity{}, errUpgradeUserMediaUnverified
+	}
+	got := TreeEntry{Name: upgradeFolderRegistration, Kind: before.Kind, Mode: before.Mode,
+		UID: before.UID, GID: before.GID, Device: before.Device, Inode: before.Inode,
+		Size: before.Size, SHA256: digest(raw)}
+	if got != expected {
+		return ObjectIdentity{}, errUpgradeUserMediaUnverified
+	}
+	if err := check(); err != nil {
+		return ObjectIdentity{}, err
+	}
+	return before, nil
+}
 
 type upgradeFolderRecord struct {
 	Store string `json:"store"`

@@ -145,6 +145,11 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 			out.Code = errUpgradeUserMediaUnverified.Error()
 		}
 	}
+	registration, e := upgradeRegistrationIdentity(c, lease, inv)
+	if e != nil {
+		mediaRefused(e)
+		return out, e
+	}
 	mediaReceipt, e := h.InspectUpgradeUserMediaAsService(ctx, next, tx.Owner)
 	if e != nil {
 		mediaRefused(e)
@@ -201,6 +206,13 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 	reloadedMediaReceipt, e := h.InspectUpgradeUserMediaAsService(ctx, next, tx.Owner)
 	if e == nil && reloadedMediaReceipt != mediaReceipt {
 		e = errUpgradeUserMediaUnverified
+	}
+	if e == nil {
+		var final ObjectIdentity
+		final, e = upgradeRegistrationIdentity(c, lease, inv)
+		if e == nil && final != registration {
+			e = errUpgradeUserMediaUnverified
+		}
 	}
 	if e != nil {
 		mediaRefused(e)

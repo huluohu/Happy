@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type reloadMediaUpgradeFixture struct {
@@ -38,6 +39,180 @@ func TestUpgradeRefusesMediaReboundDuringManagerReload(t *testing.T) {
 
 func TestUpgradeRefusesNewMediaDuringManagerReload(t *testing.T) {
 	testUpgradeMediaChangeDuringReload(t, true)
+}
+
+type registrationProbeFS struct {
+	*fakeFS
+	registration string
+	other        string
+	statCount    int
+	afterRead    func()
+}
+
+func (f *registrationProbeFS) Stat(name string) (ObjectIdentity, error) {
+	s, err := f.fakeFS.Stat(name)
+	if name == f.registration {
+		f.statCount++
+		if f.statCount == 2 && f.afterRead != nil {
+			f.afterRead()
+		}
+	}
+	return s, err
+}
+
+func (f *registrationProbeFS) Open(name string) (*os.File, ObjectIdentity, error) {
+	if name == f.registration && f.other != "" {
+		return f.fakeFS.Open(f.other)
+	}
+	return f.fakeFS.Open(name)
+}
+
+func TestUpgradeRegistrationProbeBoundToDescriptorAndOriginalLease(t *testing.T) {
+	for _, mode := range []string{"absent", "present", "other descriptor", "replace lock absent", "replace lock present"} {
+		t.Run(mode, func(t *testing.T) {
+			c, fs := testCustody(t)
+			lock := path.Join(c.paths.Data, "state.json.lock")
+			reg := path.Join(c.paths.Data, upgradeFolderRegistration)
+			putTest(t, fs, lock, nil, 0600)
+			raw, err := json.Marshal(upgradeFolderRecord{Store: "fs-0123456789abcdef0123456789abcdef", Owner: strings.Repeat("a", 64), Epoch: strings.Repeat("b", 64)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(mode, "absent") {
+				putTest(t, fs, reg, raw, 0600)
+			}
+			lease, err := c.LockExistingState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			inv, err := c.InventoryData()
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe := &registrationProbeFS{fakeFS: fs, registration: reg}
+			if mode == "other descriptor" {
+				probe.other = reg + ".other"
+				putTest(t, fs, probe.other, raw, 0600)
+			}
+			if strings.HasPrefix(mode, "replace lock") {
+				probe.afterRead = func() {
+					putTest(t, fs, lock+".new", nil, 0600)
+					if err := fs.Rename(lock+".new", lock, true); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			c.fs = probe
+			c.observe = func() (HostSnapshot, error) {
+				t.Fatal("registration read repeated host-wide observation")
+				return HostSnapshot{}, ErrUnavailable
+			}
+			got, err := upgradeRegistrationIdentity(c, lease, inv)
+			switch mode {
+			case "present", "absent":
+				if err != nil || (got.Inode == 0) != (mode == "absent") {
+					t.Fatal(got, err)
+				}
+			case "other descriptor":
+				if !errors.Is(err, errUpgradeUserMediaUnverified) {
+					t.Fatal("different open object with equal content accepted", err)
+				}
+			default:
+				if probe.statCount != 2 || !errors.Is(err, errUpgradeUserMediaUnavailable) {
+					t.Fatal("lease replacement after registration read went unnoticed", err)
+				}
+			}
+		})
+	}
+}
+
+func TestUpgradeAppOnlyRegistrationContinuityDuringReload(t *testing.T) {
+	for _, change := range []string{"unchanged", "appears", "disappears", "owner", "same bytes new inode", "changed time", "lost lock"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := context.Background()
+			h, previous := transitionFixture(t)
+			name := path.Join(ProductionPaths().Data, upgradeFolderRegistration)
+			rec := upgradeFolderRecord{Store: "fs-0123456789abcdef0123456789abcdef", Owner: strings.Repeat("a", 64), Epoch: strings.Repeat("b", 64)}
+			raw, err := json.Marshal(rec)
+			if err != nil || !upgradeAppOnlyFolder(raw) {
+				t.Fatal("invalid legacy fixture")
+			}
+			if change != "appears" {
+				putTest(t, h.fs, name, raw, 0600)
+			}
+			if out, err := Start(ctx, h, true); err != nil || !out.ManagementReady {
+				t.Fatal(out, err)
+			}
+			h.actions = nil
+			reloaded := false
+			h.onAction = func(action ManagerAction) {
+				if action != ManagerReload {
+					return
+				}
+				reloaded = true
+				switch change {
+				case "appears":
+					putTest(t, h.fs, name, raw, 0600)
+				case "disappears":
+					if err := h.fs.Remove(name, false); err != nil {
+						t.Fatal(err)
+					}
+				case "owner":
+					rec.Owner = strings.Repeat("c", 64)
+					changed, err := json.Marshal(rec)
+					if err != nil || !upgradeAppOnlyFolder(changed) {
+						t.Fatal("invalid replacement")
+					}
+					local, err := h.fs.resolve(name)
+					if err != nil || os.WriteFile(local, changed, 0600) != nil {
+						t.Fatal("could not change registration in place")
+					}
+				case "changed time":
+					local, err := h.fs.resolve(name)
+					when := time.Unix(1, 0)
+					if err != nil || os.Chtimes(local, when, when) != nil {
+						t.Fatal("could not touch registration in place")
+					}
+				case "same bytes new inode", "lost lock":
+					replace, contents := name, raw
+					if change == "lost lock" {
+						replace, contents = path.Join(ProductionPaths().Data, "state.json.lock"), nil
+					}
+					putTest(t, h.fs, replace+".new", contents, 0600)
+					if err := h.fs.Rename(replace+".new", replace, true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if pin, err := upgradeFolderCheckNeeded(h.fs, goodOwner()); err != nil || pin != "" {
+					t.Fatal("fixture must retain the same no-external-media decision")
+				}
+			}
+			out, err := Upgrade(ctx, h, nextBundle(t, previous.Manifest))
+			if !reloaded {
+				t.Fatalf("did not reach reload: %+v %v", out, err)
+			}
+			if change == "unchanged" {
+				if err != nil || !out.ManagementReady || !out.BootEnabled {
+					t.Fatal(out, err)
+				}
+				return
+			}
+			want := errUpgradeUserMediaUnverified
+			if change == "lost lock" {
+				want = errUpgradeUserMediaUnavailable
+			}
+			if !errors.Is(err, ErrChangesApplied) || !errors.Is(err, want) || out.Code != want.Error() || out.Status != "upgrade_partial" ||
+				out.ManagementReady || out.BootEnabled || out.TransactionID == "" ||
+				!reflect.DeepEqual(h.actions, []ManagerAction{ManagerDisable, ManagerStop, ManagerReload}) {
+				t.Fatalf("changed registration or lease accepted: %+v %v %v", out, err, h.actions)
+			}
+			tx := pendingTx(t, h)
+			if tx.Phase != "selection_intent" || tx.SelectedRelease != releaseIdentity(bundleRelease(previous)) ||
+				tx.CandidateMayHaveRun || tx.BackupReceipt == "" || publicGate(t, h).State != "blocked" {
+				t.Fatalf("lost stopped selection: %+v", tx)
+			}
+		})
+	}
 }
 
 func testUpgradeMediaChangeDuringReload(t *testing.T, initiallyAbsent bool) {
