@@ -91,12 +91,14 @@ const viewingOther = computed(
     !!selected.value &&
     selected.value !== ownID.value,
 );
-const currentOther = computed(
+const canReturnToOwn = computed(
   () =>
     viewingOther.value &&
     props.state.canEditProfile === true &&
-    data.value?.account.id === target() &&
-    data.value.identityVersion === props.state.identityVersion,
+    (data.value
+      ? data.value.account.id === target() &&
+        data.value.identityVersion === props.state.identityVersion
+      : !!error.value && error.value !== "unauthorized"),
 );
 const canOthers = computed(
   () =>
@@ -207,7 +209,10 @@ async function read() {
   if (sessionEnded.value || !props.active || !props.state.canEditProfile)
     return;
   const request = readGate.begin(),
-    id = target();
+    expected = target(),
+    // A failed targeted read must not strand the caller on that route.
+    // Read self through the authenticated default, still checking identity.
+    id = expected === ownID.value ? "" : expected;
   reading.value = true;
   password.value = "";
   showPassword.value = false;
@@ -225,7 +230,8 @@ async function read() {
     ]);
     if (!alive || !props.active || !readGate.accepts(request)) return;
     const value = parseSessionsState(raw);
-    if (id && value.account.id !== id) throw new Error("account_access_failed");
+    if (expected && value.account.id !== expected)
+      throw new Error("account_access_failed");
     const result = uncertainApproval
       ? sessionRevokeOutcome(uncertainApproval, value.jobs)
       : "unknown";
@@ -257,7 +263,7 @@ function choose(event: Event) {
   changeAccountTarget((event.target as HTMLSelectElement).value);
 }
 async function returnToOwn(event: MouseEvent) {
-  if (!currentOther.value || selectHeld.value) return;
+  if (!canReturnToOwn.value || selectHeld.value) return;
   const origin = event.target;
   const originOwned = document.activeElement === origin;
   const epoch = focusEpoch;
@@ -633,7 +639,7 @@ onUnmounted(() => {
         v-if="viewingOther"
         id="sessions-return-own"
         type="button"
-        :disabled="selectHeld || !currentOther"
+        :disabled="selectHeld || !canReturnToOwn"
         @click="returnToOwn"
       >
         {{ returnToOwnText[locale] }}

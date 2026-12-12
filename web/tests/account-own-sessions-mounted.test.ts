@@ -39,6 +39,7 @@ async function setup(
   t: TestContext,
   canManageAccounts = true,
   pendingOwn?: Promise<ReturnType<typeof sessions>>,
+  failTarget = false,
 ) {
   const calls: string[] = [];
   const h = harness(async (path, body) => {
@@ -50,9 +51,10 @@ async function setup(
     calls.push(path);
     if (path === "account/list")
       return { accounts: [owner, other], identityVersion: 7 };
-    if (path === "account/sessions") return sessions(owner);
-    if (path === "account/sessions?accountId=" + owner.id)
-      return pendingOwn ?? sessions(owner);
+    if (path === "account/sessions")
+      return calls.length > 1 && pendingOwn ? pendingOwn : sessions(owner);
+    if (failTarget && path.startsWith("account/sessions?"))
+      throw Error("account_access_failed");
     if (path === "account/sessions?accountId=" + other.id)
       return sessions(other);
     throw Error("unexpected " + path);
@@ -93,13 +95,40 @@ test("owner can return to their own sessions from another authorized target with
     "account/list",
     "account/sessions?accountId=" + other.id,
     "account/list",
-    "account/sessions?accountId=" + owner.id,
+    "account/sessions",
     "account/list",
   ]);
   assert.equal(x.h.id("sessions-password").value, "");
   assert.equal(visible(x.h, "sessions-choice-" + "1".repeat(48)), true);
   assert.equal(visible(x.h, "sessions-return-own"), false);
   assert.equal(x.h.focused, "sessions-heading");
+});
+test("a failed targeted read can return via the authenticated self endpoint without replay", async (t) => {
+  const { h, v, calls } = await setup(t, true, undefined, true);
+  await selectOther(h);
+  assert.equal(visible(h, "sessions-error"), true);
+  const action = h.id("sessions-return-own");
+  v.props.blocked = true;
+  await flush();
+  await click(action);
+  assert.equal(calls.length, 4);
+  v.props.blocked = false;
+  await flush();
+  assert.equal(action.props.disabled, false);
+  await click(action);
+  assert.deepEqual(calls.slice(4), ["account/sessions", "account/list"]);
+  assert.equal(visible(h, "sessions-choice-" + "1".repeat(48)), true);
+  assert.equal(visible(h, "sessions-choice-" + "2".repeat(48)), false);
+  assert.equal(visible(h, "sessions-return-own"), false);
+  assert.equal(visible(h, "sessions-error"), false);
+});
+test("a different account cannot be displayed as the caller on return", async (t) => {
+  const { h } = await setup(t, true, Promise.resolve(sessions(other)), true);
+  await selectOther(h);
+  await click(h.id("sessions-return-own"));
+  assert.equal(visible(h, "sessions-error"), true);
+  assert.equal(visible(h, "sessions-choice-" + "2".repeat(48)), false);
+  assert.equal(h.id("sessions-mode").props.disabled, true);
 });
 test("no return action for non-administrative self-view", async (t) => {
   const x = await setup(t, false);
