@@ -91,6 +91,27 @@ or implement the vendor lifecycle.
 See Synology's [SPK structure](https://help.synology.com/developer-guide/synology_package/introduction.html)
 and [required lifecycle scripts](https://help.synology.com/developer-guide/synology_package/scripts.html).
 
+## Recover an exact retained SPK without rebuilding Happy
+
+If the stage or compiler is no longer available, use a previously retained
+unsigned SPK from this assembler on the Linux build host. Supply its original
+independently approved whole-package digest and the matching review pin,
+not hashes calculated from the recovery inputs themselves.
+
+```sh
+python3 -IB packaging/native/synology/build-spk.py \
+  --retained-spk "$SAVED_SPK" --retained-sha256 "$APPROVED_SPK_SHA256" \
+  --retained-dsm-arch "$DSM_ARCH" --review "$REVIEW_JSON" \
+  --review-sha256 "$APPROVED_REVIEW_SHA256" --output "$NEW_ABSOLUTE_SPK"
+```
+
+This rechecks the reviewed files and executable and reconstructs a new
+private archive only if its bytes match the original package exactly.
+No hook runs. The archive contains neither the owner configuration nor
+the user library. Keep separate verified data backups. Recovering the
+package file does not authorize a downgrade, make a newer database
+readable by an old binary, or perform a DSM reinstall.
+
 ## Rebuild an approved package in one command
 
 From the exact clean, reviewed source checkout, use the previously reviewed

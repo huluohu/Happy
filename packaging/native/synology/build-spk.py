@@ -72,6 +72,38 @@ def review_input(path, expected):
     return r
 
 
+def file_profile(name):
+    mode = 0o755 if name.startswith("scripts/") else 0o644
+    limit = MAX_TGZ if name == "package.tgz" else CHUNK if name in ICONS else META.MAX_INPUT
+    return mode, limit
+
+
+def read_retained(path, pin, arch, r):
+    need(valid(DIGEST, pin) and arch == r["dsmArch"], "independent retained digest and exact DSM target required")
+    need(path.is_absolute() and path.suffix == ".spk" and path.resolve(strict=True) == path,
+         "expected canonical retained SPK")
+    raw = regular_at(path, None, MAX_TGZ + (4 << 20))
+    need(pinned(raw) == pin, "retained SPK differs from approved digest")
+    content = {}
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        for member in archive:
+            name = member.name
+            if name in ("conf", "scripts"):
+                need(member.isdir() and member.mode == 0o755 and member.size == 0, "invalid retained directory")
+                continue
+            need(name in FILES and name not in content and member.type == tarfile.REGTYPE
+                 and not member.issparse() and not member.pax_headers, "unexpected retained SPK member")
+            mode, limit = file_profile(name)
+            need(member.mode == mode and 0 < member.size <= limit, "invalid retained metadata: "+name)
+            with archive.extractfile(member) as stream:
+                data = stream.read(member.size)
+            need(len(data) == member.size and pinned(data) == r["files"][name],
+                 "retained bytes differ from reviewed roster: "+name)
+            content[name] = (mode, data)
+    need(content.keys() == FILES, "incomplete retained SPK")
+    return content
+
+
 def read_stage(path, r):
     need(path.is_absolute() and path.resolve(strict=True) == path, "stage must be a canonical absolute path")
     stage = META.open_directory(path)
@@ -85,8 +117,7 @@ def read_stage(path, r):
         content = {}
         for name in sorted(FILES):
             folder, _, leaf = name.rpartition("/")
-            mode = 0o755 if folder == "scripts" else 0o644
-            limit = MAX_TGZ if name == "package.tgz" else CHUNK if name in ICONS else META.MAX_INPUT
+            mode, limit = file_profile(name)
             raw = regular_at(leaf, folders[folder], limit, mode)
             need(pinned(raw) == r["files"][name], "stage differs from approved bytes: " + name)
             content[name] = (mode, raw)
@@ -182,7 +213,7 @@ def validate_payload(raw, r):
          "payload path descends through a file")
 
 
-def assemble(output, content):
+def assemble(output, content, *, expected=None):
     need(output.is_absolute() and output.suffix == ".spk" and output.parent.resolve(strict=True) == output.parent,
          "output must be an absolute .spk path in a canonical directory")
     need(not output.exists() and not output.is_symlink(), "output already exists")
@@ -217,6 +248,9 @@ def assemble(output, content):
         with candidate.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
             os.fsync(stream.fileno())
+        # A retained package must reproduce exactly, including the outer tar
+        # header order and padding. Never publish a merely similar replacement.
+        need(expected is None or digest == expected, "reconstructed SPK differs from retained release")
         candidate.chmod(0o600)
         os.link(candidate, output)
         return digest
@@ -224,18 +258,26 @@ def assemble(output, content):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--stage", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--stage", type=Path)
+    source.add_argument("--retained-spk", type=Path)
+    parser.add_argument("--retained-sha256")
+    parser.add_argument("--retained-dsm-arch")
     parser.add_argument("--review", required=True)
     parser.add_argument("--review-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         r = review_input(args.review, args.review_sha256)
-        need(not args.output.is_relative_to(args.stage), "output must be outside the stage")
-        content = read_stage(args.stage, r)
+        if args.stage is not None:
+            need(args.retained_sha256 is None and args.retained_dsm_arch is None, "unexpected retained options")
+            need(not args.output.is_relative_to(args.stage), "output must be outside the stage")
+            content = read_stage(args.stage, r)
+        else:
+            content = read_retained(args.retained_spk, args.retained_sha256, args.retained_dsm_arch, r)
         validate_stage(content, r)
         validate_payload(content["package.tgz"][1], r)
-        digest = assemble(args.output, content)
+        digest = assemble(args.output, content, expected=args.retained_sha256)
     except (OSError, ValueError, EOFError, tarfile.TarError, RecursionError, zlib.error) as error:
         parser.exit(1, f"SPK assembly refused: {error}\n")
     print(json.dumps({"status": "unsigned-spk-assembled-and-read-back", "sha256": digest,

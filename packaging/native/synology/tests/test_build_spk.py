@@ -111,6 +111,34 @@ class BuildSPK(unittest.TestCase):
         self.assertEqual(self.run_build(pin,output=again).returncode,0)
         self.assertEqual(self.out.read_bytes(),again.read_bytes())
 
+    def test_recover_retained_package_without_stage_or_toolchain(self):
+        pin = self.pin()
+        self.assertEqual(self.run_build(pin).returncode, 0)
+        original = self.out.read_bytes()
+        recovered = self.base/"recovered.spk"
+        self.stage.rename(self.base/"offline")
+
+        def recover(package_pin, review_pin=pin, arch="geminilake"):
+            return subprocess.run([sys.executable, "-IB", str(ENTRY), "--retained-spk", str(self.out),
+                "--retained-sha256", package_pin, "--retained-dsm-arch", arch, "--review", str(self.review),
+                "--review-sha256", review_pin, "--output", str(recovered)], capture_output=True, timeout=8)
+
+        approved = sha(original)
+        for result in (recover("0"*64), recover(approved, "0"*64), recover(approved, arch="x86_64")):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(recovered.exists())
+        for changed in (original+b"trailing", original.replace(b"exit 73", b"exit 72")):
+            self.out.write_bytes(changed)
+            self.assertNotEqual(recover(sha(changed)).returncode, 0)
+            self.assertFalse(recovered.exists())
+        self.out.write_bytes(original)
+        result = recover(approved)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["sha256"], approved)
+        self.assertEqual(recovered.read_bytes(), original)
+        self.assertNotEqual(recover(approved).returncode, 0)
+        self.assertEqual(self.out.read_bytes(), original)
+
     def test_missing_or_replaced_reviewed_hook_refuses(self):
         pin=self.pin()
         self.put("scripts/start-stop-status",b"#!/bin/sh\nexit 0\n",0o755)
