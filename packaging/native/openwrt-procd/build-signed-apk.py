@@ -27,8 +27,7 @@ APK_ARCH = {"linux-amd64": "x86_64", "linux-arm64": "aarch64_generic"}
 SPEC = importlib.util.spec_from_file_location("happy_openwrt_stage", ROOT / "stage-openwrt.py")
 STAGE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(STAGE)
-# Stock OpenWrt 25.12 lacks the timeout applet needed by managed HTTPS.
-APK_RUNTIME_DEPENDS = (*STAGE.RUNTIME_DEPENDS, "coreutils-timeout")
+APK_RUNTIME_DEPENDS = STAGE.RUNTIME_DEPENDS
 
 
 def stage_payload(binary, approved, root, target="linux-amd64"):

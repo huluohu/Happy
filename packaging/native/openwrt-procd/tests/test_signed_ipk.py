@@ -38,7 +38,7 @@ class SignedIPKFeed(unittest.TestCase):
             self.assertEqual(set(control), {"control", "conffiles"})
             self.assertEqual(control["conffiles"][0], b"/etc/config/happy\n")
             self.assertIn(b"Architecture: x86_64\n", control["control"][0])
-            self.assertIn(b"Depends: procd, uci, coreutils-stat, ucode, ucode-mod-uci\n", control["control"][0])
+            self.assertIn(b"Depends: procd, uci, coreutils-stat, ucode, ucode-mod-uci, coreutils-timeout\n", control["control"][0])
             data = members(outer["data.tar.gz"][0])
             self.assertEqual(data["usr/sbin/happy"][0], b.read_bytes())
             self.assertEqual(data["usr/sbin/happy"][1].mode, 0o755)
@@ -78,6 +78,7 @@ class SignedIPKFeed(unittest.TestCase):
                 "version": embedded(control.replace(b"Version: 1.0.0-r1", b"Version: 2.0.0-r1")),
                 "architecture": embedded(control.replace(b"Architecture: x86_64", b"Architecture: other")),
                 "deps": embedded(control.replace(b", ucode-mod-uci", b"")),
+                "timeout": embedded(control.replace(b", coreutils-timeout", b"")),
                 "duplicate": ipk.tar_bytes([("control", 0o644, control), conf, ("control", 0o644, control)]),
                 "alias": ipk.tar_bytes([("path/../control", 0o644, control), conf]),
                 "oversize": gzip.compress(b"\0" * (1 << 18)),

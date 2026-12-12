@@ -247,7 +247,7 @@ candidate_metadata="$(
 candidate_version=${candidate_metadata%% *}
 installed=${candidate_metadata#* }
 check_digest && [ "$(stat -Lc "$file_shape" "$held")" = "$shape" ] || refuse 'APK changed during inspection'
-for pkg in happy procd uci coreutils-stat; do
+for pkg in happy procd uci coreutils-stat coreutils-timeout ucode ucode-mod-uci; do
 	apk_local info --installed "$pkg" >/dev/null 2>&1 ||
 		refuse 'expected installed Happy and original dependencies; this is not a fresh-install check'
 done

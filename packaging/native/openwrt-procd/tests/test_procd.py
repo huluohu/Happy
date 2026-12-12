@@ -9,12 +9,13 @@ UUID = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956"
 SCRIPT = Path(__file__).resolve().parents[1] / "files" / "happy.init"
 
 
-def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0", tls_preflight="0", split_projection=None, typed_activation="1", plan_drift=""):
+def invoke(enabled, port, custody="0", config_custody="0", storage="overlay", mounted="0", uuid=UUID, transport="http", tls="0", action="start_service", files_uuid="", files_disk="0", managed_instance_status="0", identity_clear="0", tls_preflight="0", split_projection=None, typed_activation="1", plan_drift="", health_mode="", expected_checks=None):
     shell = r"""
 . "$1"
 happy_config_custody() { return "$TEST_CONFIG_CUSTODY"; }
 happy_split_uci() {
-    if [ "$*" = 1 ]; then [ "$TEST_TYPED_ACTIVATION" = 1 ] || return 1; fi
+    [ "$#" = 2 ] && [ "$1" = 1 ] && [ "$TEST_TYPED_ACTIVATION" = 1 ] &&
+        [ "$2" = "$TEST_PORT:$TEST_TRANSPORT" ] || return 1
     [ "$TEST_SPLIT_PROJECTION" != REFUSE ] || return 1
     if [ "$TEST_SPLIT_PROJECTION" != AUTO ]; then printf '%s\n' "$TEST_SPLIT_PROJECTION"
     elif [ -n "$TEST_FILES_UUID" ]; then printf 'split %s %s\n' "$TEST_UUID" "$TEST_FILES_UUID" | tr 'A-F' 'a-f'
@@ -56,6 +57,8 @@ happy_https_preflight() {
     [ "$2" = "127.0.0.1:$TEST_PORT" ] || return 30
     case "$TEST_PLAN_DRIFT" in
         port) TEST_PORT=16667;;
+        storage) TEST_STORAGE=mounted;;
+        recovery) TEST_IDENTITY_CLEAR=1;;
         app-unavailable) TEST_MOUNTED=1;;
         files-unavailable) TEST_FILES_DISK=1;;
         disabled) TEST_ENABLED=0;;
@@ -65,21 +68,48 @@ happy_https_preflight() {
     esac
     return "$TEST_TLS_PREFLIGHT"
 }
-happy_managed_instance_running() { return "${TEST_MANAGED_INSTANCE_STATUS:-0}"; }
+_procd_status() {
+    [ "$*" = "happy instance1" ] || return 1
+    [ "$TEST_MANAGED_INSTANCE_STATUS" = 0 ] || return 1
+    printf '%s\n' "${TEST_MANAGER_STATE:-running}"
+}
 happy_identity_transition_clear() { return "${TEST_IDENTITY_CLEAR:-0}"; }
-happy_probe() { printf 'probe'; for v in "$@"; do printf '|%s' "$v"; done; printf '\n'; }
+happy_probe() {
+    printf 'probe'; for v in "$@"; do printf '|%s' "$v"; done; printf '\n'
+    [ "$TEST_HEALTH_MODE" != vanished ] || TEST_MANAGER_STATE=stopped
+    [ "$TEST_HEALTH_MODE" != refused ]
+}
+checks=0
+timeout() {
+    if [ "$*" = "-k 1 1 /bin/sh -c :" ]; then
+        [ "$TEST_HEALTH_MODE" != no-timeout ]
+        return
+    fi
+    [ "$*" = "-k 1 12 /etc/init.d/happy health" ] || return 125
+    checks=$((checks + 1))
+    case "$TEST_HEALTH_MODE" in
+        delayed) [ "$checks" -gt 1 ] || return 124;;
+        timeout) return 124;;
+        empty) TEST_MANAGER_STATE='active with no instances';;
+    esac
+    (health)
+}
+sleep() { [ "$*" = 1 ]; }
 stock_rc_start_shape() {
     # rc.common dispatches start_service before closing its procd request,
     # then uses service_started for the visible exit status.
     start_service "$@"
     :
-    if command -v service_started >/dev/null; then service_started; fi
+    if command -v service_started >/dev/null; then service_started; else return 90; fi
+    result=$?
+    [ -z "$TEST_EXPECTED_CHECKS" ] || [ "$TEST_EXPECTED_CHECKS" = "$checks" ] || return 91
+    return "$result"
 }
 "$TEST_ACTION"
 """
     return subprocess.run(
         ["sh", "-c", shell, "scope-test", str(SCRIPT)],
-        env={**os.environ, "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
+        env={**os.environ, "TEST_HEALTH_MODE": health_mode, "TEST_EXPECTED_CHECKS": "" if expected_checks is None else str(expected_checks), "TEST_ENABLED": enabled, "TEST_PORT": port, "TEST_CUSTODY": custody, "TEST_CONFIG_CUSTODY": config_custody,
              "TEST_STORAGE": storage, "TEST_MOUNTED": mounted, "TEST_UUID": uuid,
              "TEST_TRANSPORT": transport, "TEST_TLS": tls, "TEST_PLAN_DRIFT": plan_drift, "TEST_ACTION": action, "TEST_TLS_PREFLIGHT": tls_preflight, "TEST_IDENTITY_CLEAR": identity_clear, "TEST_MANAGED_INSTANCE_STATUS": managed_instance_status, "TEST_FILES_UUID": files_uuid, "TEST_FILES_DISK": files_disk, "TEST_SPLIT_PROJECTION": split_projection or "AUTO", "TEST_TYPED_ACTIVATION": typed_activation},
         capture_output=True, text=True, check=False,
@@ -87,6 +117,82 @@ stock_rc_start_shape() {
 
 
 class ProcdContract(unittest.TestCase):
+    def test_enabled_start_waits_for_named_instance_and_loopback_without_restarting(self):
+        for transport in ("http", "https"):
+            for mode, managed, status, count in (
+                ("", "0", 0, 1), ("delayed", "0", 0, 2), ("", "1", 1, 2),
+                ("empty", "0", 1, 2), ("refused", "0", 1, 2),
+                ("vanished", "0", 1, 2), ("timeout", "0", 1, 2),
+            ):
+                with self.subTest(transport=transport, mode=mode, managed=managed):
+                    result = invoke("1", "16666", storage="mounted", transport=transport,
+                                    files_uuid="31cc1034-7667-4a23-81e6-cd8fbbd36510",
+                                    action="stock_rc_start_shape", managed_instance_status=managed,
+                                    health_mode=mode, expected_checks=count)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(result.stdout.splitlines().count("open"), 1)
+                    self.assertEqual(result.stdout.splitlines().count("close"), 1)
+                    self.assertNotIn("probe|", result.stdout)
+                    if status:
+                        self.assertIn("readiness not confirmed", result.stderr)
+
+    def test_start_timeout_executes_health_only_and_rechecks_named_instance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "trace"
+            child = Path(tmp) / "health.sh"
+            child.write_text(r"""
+. "$HAPPY_INIT"
+[ "$#" = 1 ] && [ "$1" = health ] || exit 2
+happy_service_context() { enabled=1 port=16666 management_transport=http; }
+_procd_status() { echo "status $*" >> "$TRACE"; echo running; }
+happy_probe() { echo "probe $*" >> "$TRACE"; }
+health
+""")
+            script = r"""
+. "$HAPPY_INIT"
+happy_start=requested
+timeout() {
+    [ "$#" = 5 ] && [ "$4" = /etc/init.d/happy ] || return 1
+    command timeout "$1" "$2" "$3" sh "$CHILD" "$5"
+}
+service_started
+"""
+            result = subprocess.run(["sh", "-c", script], capture_output=True, text=True,
+                                    env={**os.environ, "HAPPY_INIT": str(SCRIPT), "CHILD": str(child),
+                                         "TRACE": str(trace)}, timeout=5)
+            self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+            self.assertEqual(trace.read_text().splitlines(), [
+                "status happy instance1", "probe --healthcheck --listen 127.0.0.1:16666",
+                "status happy instance1",
+            ])
+
+    def test_unavailable_timeout_refuses_before_registration(self):
+        for enabled, status in (("0", 0), ("1", 1)):
+            result = invoke(enabled, "16666", action="stock_rc_start_shape",
+                            health_mode="no-timeout", expected_checks=0)
+            self.assertEqual((result.returncode, result.stdout), (status, ""))
+            if enabled == "1":
+                self.assertIn("timeout", result.stderr)
+
+    def test_disabled_or_refused_start_never_waits_or_probes(self):
+        for enabled, custody, status in (("0", "0", 0), ("1", "1", 1)):
+            result = invoke(enabled, "16666", custody=custody, action="stock_rc_start_shape",
+                            managed_instance_status="1", expected_checks=0)
+            self.assertEqual((result.returncode, result.stdout), (status, ""))
+
+    def test_overlay_https_start_rechecks_plan_before_opening_an_instance(self):
+        opts = dict(storage="overlay", transport="https", action="stock_rc_start_shape")
+        stable = invoke("1", "17007", expected_checks=1, **opts)
+        self.assertEqual(stable.returncode, 0, stable.stderr)
+        self.assertEqual(stable.stdout.count("open\n"), 1)
+        self.assertIn("--data|/etc/happy/state|--listen|127.0.0.1:17007|", stable.stdout)
+        self.assertIn("--management-origin|https://127.0.0.1:17007|", stable.stdout)
+        for drift in ("port", "disabled", "transport", "storage", "recovery"):
+            with self.subTest(drift=drift):
+                got = invoke("1", "17007", plan_drift=drift, expected_checks=0, **opts)
+                self.assertEqual((got.returncode, got.stdout), (1, ""))
+                self.assertIn("overlay HTTPS start plan changed during preflight", got.stderr)
+
     def test_mounted_https_start_rechecks_plan_after_tls(self):
         opts = dict(storage="mounted", transport="https", action="stock_rc_start_shape",
                     files_uuid="31cc1034-7667-4a23-81e6-cd8fbbd36510")

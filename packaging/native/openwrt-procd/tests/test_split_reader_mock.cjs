@@ -13,7 +13,9 @@ const B = "31cc1034-7667-4a23-81e6-cd8fbbd36510";
 const main = { ".type": "happy", ".name": "main", ".anonymous": false };
 const split = { ...main, storage: "mounted", mount_uuid: A, user_files_uuid: B };
 const terminated = Symbol("exit");
-function check(saved, effective, expected, canLoad = true, activation = "") {
+let cases = 0;
+function check(saved, effective, expected, canLoad = true, activation = "", endpoint = "16666:http") {
+    ++cases;
     let output = "";
     let loadCount = 0;
     let rc = 0;
@@ -41,7 +43,9 @@ function check(saved, effective, expected, canLoad = true, activation = "") {
         invoke(cursor, (x) => x == null ? "null" : Array.isArray(x) ? "array" : typeof x,
             (o, k) => Object.hasOwn(o, k), (s) => s.length, (s, p) => s.match(p),
             (s) => s.toLowerCase(),
-            (status) => { rc = status; throw terminated; }, (...ss) => { output += ss.join(""); }, () => activation);
+            (status) => { rc = status; throw terminated; }, (...ss) => { output += ss.join(""); }, (key) => ({
+                HAPPY_OPENWRT_REQUIRE_ENABLED: activation, HAPPY_OPENWRT_ENDPOINT: endpoint,
+            })[key]);
     } catch (error) {
         if (error !== terminated)
             throw error;
@@ -106,4 +110,23 @@ check(disabled, { ...disabled, enabled: ["0"] }, refused, true, "disabled");
 check({ ...disabled, enabled: 0 }, disabled, refused, true, "disabled");
 check(main, disabled, refused, true, "disabled");
 check(disabled, main, refused, true, "disabled");
-console.log("45 mocked typed UCI cases passed (not native ucode)");
+// Active starts and checks pin the saved, effective and already-loaded endpoint.
+const secured = { ...split, enabled: "1", port: "17007", management_transport: "https" };
+check(secured, { ...secured, management_transport: "http" }, refused, true, "1", "17007:http");
+check(secured, { ...secured, port: "17008" }, refused, true, "1", "17008:https");
+check(secured, { ...secured, port: "17008" }, refused, true, "1", "17007:https");
+check(secured, secured, refused, true, "1", "17007:http");
+check(secured, secured, refused, true, "1", "17008:https");
+check(secured, secured, admitted, true, "1", "17007:https");
+check(enabled, enabled, refused, true, "1", null);
+check(enabled, { ...enabled, port: "16666", management_transport: "http" }, legacy, true, "1");
+check({ ...enabled, port: "", management_transport: "" }, enabled, legacy, true, "1");
+check(enabled, { ...enabled, management_transport: "https" }, refused, true, "1", "16666:https");
+for (const fields of [{port: ["16666"]}, {port: 16666}, {management_transport: ["http"]},
+                      {management_transport: null}, {port: "016666"}]) {
+    check({ ...enabled, ...fields }, enabled, refused, true, "1");
+    check(enabled, { ...enabled, ...fields }, refused, true, "1");
+}
+check(secured, { ...secured, port: "17008" }, admitted, true, "0", null);
+check(disabled, { ...disabled, port: "17008" }, stopped, true, "disabled", null);
+console.log(cases + " mocked typed UCI cases passed (not native ucode)");

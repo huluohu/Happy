@@ -33,6 +33,21 @@ function legacy_storage(section) {
 	return section.storage;
 }
 
+// config_get supplies defaults for missing or empty strings, never lists.
+// The shell validates the numeric port before handing over its snapshot.
+function endpoint_matches(section, expected) {
+	let port = exists(section, "port") ? section.port : "";
+	let transport = exists(section, "management_transport") ? section.management_transport : "";
+	if (type(port) != "string" || type(transport) != "string")
+		return false;
+	if (port == "")
+		port = "16666";
+	if (transport == "")
+		transport = "http";
+	return (transport == "http" || transport == "https") &&
+		(port + ":" + transport) == expected;
+}
+
 // Absolute load disables libuci deltas; non-directory search roots also
 // forbid a normal load if the absolute-load basename is not already cached.
 let disk = cursor("/dev/null", "/dev/null", "/dev/null");
@@ -57,6 +72,11 @@ if (activation == "1" &&
 	(type(committed.enabled) != "string" || committed.enabled != "1" ||
 	 type(effective.enabled) != "string" || effective.enabled != "1"))
 	exit(1);
+if (activation == "1") {
+	let endpoint = getenv("HAPPY_OPENWRT_ENDPOINT");
+	if (!endpoint_matches(committed, endpoint) || !endpoint_matches(effective, endpoint))
+		exit(1);
+}
 let a = optional_files(committed), b = optional_files(effective);
 if (a == "" && b == "") {
 	let mode = legacy_storage(committed);

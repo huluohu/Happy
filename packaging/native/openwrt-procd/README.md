@@ -41,6 +41,8 @@ sh "$TRUSTED_SPACE_CHECK" "$APPROVED_APK_PATH" "$APPROVED_APK_SHA256"
 
 检查仅使用设备已信任的签名和核对过的新版 APK，按新包的解包大小加预留空间与固件分区的实际可用空间比较；
 旧程序仍会占用空间，不能按压缩 APK 的大小估算。空间不足时先扩容，不要尝试升级。
+检查也要求前述六项运行依赖均已安装。若旧版缺少其中任何一项，保留原服务运行，
+先从同固件、同架构的可信源补齐依赖，再重新检查；不要在升级 Happy 时一并更改依赖。
 必须确认新包版本严格高于已装版本；同版、降级或无法确认版本时，保持旧服务运行。
 空间检查只接纳上述 OpenWrt 25.12.6 的 x86-64 和 ARM64 固件标识与一致的内核、软件包架构。
 固件标识本身不是固件签名证明，仍应由管理员核对固件来源。
@@ -134,7 +136,7 @@ Happy 源显示 `Signature check passed.`；部分 opkg 即使某个源签名验
 `opkg install happy`，不要跳过签名或强制忽略依赖。离线时暂停原 WAN 源（先备份，
 操作后再恢复，不删除原有官方信任钥匙）；一个自定义 `opkg -f` 文件并不保证系统目录中
 已有的源不会被一并读取。使用同固件、同架构、可由官方钥匙验证的本地依赖源；
-需要 procd、uci、coreutils-stat、ucode、ucode-mod-uci 及其依赖。不以 Happy 的签名重新签官方依赖。
+需要 procd、uci、coreutils-stat、ucode、ucode-mod-uci、coreutils-timeout 及其依赖。不以 Happy 的签名重新签官方依赖。
 
 首装默认关闭；必须由专用非 root 账号完成本机登记并通过下述目录校验后再启动。
 更新已安装版本前停止服务和冷备份，再确认 opkg 选中准确的新版和正确来源。
@@ -250,7 +252,11 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
    正好是 `/mnt/happy-user-files`；登记缺失、不安全或指向其他路径时，Happy 不会启动监听。
    只有确认从未登记过，才按上面的停服务、本机登记步骤操作。恢复或情况不明时保留原盘及应用状态，
    由管理员核对原登记；不要删除登记、另建库或改用单盘来绕过检查。再启用管理端 HTTPS；
-   `start` 返回零不证明 procd 已注册，也不代表服务已监听。启动后，由获准管理员在设备上
+   提交启用设置后，`start` 只发起一次启动请求，随后最多执行两次 `health`，间隔一秒。
+   每次限时 12 秒，超时再给一秒结束检查；探测本机管理端点前后都要求 procd 的
+   `happy instance1` 报告正在运行。未就绪会返回非零，但不会自动停服、重启或回滚；
+   先检查 `status` 和 `health`，不要把失败当作已停机。禁用时仍不启动、不探测。
+   检查通过不证明是本次新建的进程，也不证明后续持续可用。启动后，由获准管理员在设备上
    分别读取两次 `ubus call service list '{"name":"happy"}'` 的成功结果，保存为私有采集文件。
    可在 Linux 管理工作站用 [注册核对工具](verify-mounted-procd-registration.py)
    `python3 verify-mounted-procd-registration.py --split --port "$APPROVED_PORT" "$FIRST_CAPTURE" "$SECOND_CAPTURE"`
@@ -271,11 +277,12 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
 
 ## 管理端使用 HTTPS（可选）
 
-默认仍只在回环地址提供 HTTP。独立文件夹库需要管理端直接使用 HTTPS，不能用反代替代 Happy 本身的 TLS。
+默认在回环地址 `127.0.0.1:16666` 提供 HTTP。启动和 `health` 检查要求端口与管理协议和已保存的 UCI 配置一致；更改后请先核对并提交配置。
+独立文件夹库需要管理端直接使用 HTTPS，不能用反代替代 Happy 本身的 TLS。
 为当前状态目录准备由 Happy 账号独占的 `management-tls.json`（仅含 `certificatePEM` 证书链和
 `privateKeyPEM`）及 `management-ca.pem`（用于核对该链的 CA）。两者须为 Happy 账号及同名组所有、
 模式 `0600` 的普通单链接文件。证书须适用于 `127.0.0.1` 的 IP SAN；不读取其他目录的证书。
-HTTPS 预检另需同固件、同架构的可信 `coreutils-timeout`，用来限制预检等待时间。
+启用 HTTP 和 HTTPS 都需要同固件、同架构的可信 `coreutils-timeout`。脚本在提交启动请求前会检查限时工具是否可用，HTTPS 预检也使用该工具。
 
 停服务后，用 UCI 将 `happy.main.management_transport` 设为 `https` 并保存，再启动并运行
 `/etc/init.d/happy health`。在受信客户端通过原有本地转发访问

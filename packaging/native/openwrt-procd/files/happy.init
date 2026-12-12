@@ -34,8 +34,8 @@ happy_split_uci() (
 	[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
 		[ "$(stat -Lc "$shape" /proc/self/fd/4)" = "$helper_id" ] || exit 1
 	digest="$(sha256sum /proc/self/fd/4)" || exit 1
-	[ "${digest%% *}" = 7bbb207abe154fdad718915344a2d4b87ca0283f25e04e3d5d7dc008e56563fc ] || exit 1
-	projection="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HAPPY_OPENWRT_REQUIRE_ENABLED="${1:-0}" /usr/bin/ucode - <&4 2>/dev/null)" || exit 1
+	[ "${digest%% *}" = 108c3aa89d8d7b418afc37502e4bc483ce308a8ca80e25b8ec4abd808d1f5556 ] || exit 1
+	projection="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HAPPY_OPENWRT_REQUIRE_ENABLED="${1:-0}" HAPPY_OPENWRT_ENDPOINT="${2-}" /usr/bin/ucode - <&4 2>/dev/null)" || exit 1
 	[ ! -L "$config" ] && [ ! -L "$helper" ] &&
 		[ "$(stat -Lc "$shape" /proc/self/fd/3)" = "$config_id" ] &&
 		[ "$(stat -c "$shape" "$config")" = "$config_id" ] &&
@@ -43,8 +43,7 @@ happy_split_uci() (
 	printf '%s\n' "$projection"
 )
 
-# mountinfo fields before "-" may include optional propagation entries.
-# Exactly one visible mount at this point avoids ambiguity from overmounts.
+# Reject overmounts; mountinfo may contain optional fields.
 happy_mounted_rw_ext4() {
 	[ -r "$1" ] || return 1
 	awk -v mountpoint="${2:-/mnt/happy-data}" -v child="${3:-/mnt/happy-data/state}" '
@@ -168,9 +167,7 @@ happy_private_regular() {
 
 happy_account_ids_are_dedicated() {
 	local uid="$1" gid="$2" number
-	# Use the same numeric exclusivity as first enrollment. After a
-	# restore, id can still resolve happy even when another name owns
-	# the same UID or can act through the same primary group.
+	# Reject shared numeric identities, including after restore.
 	for number in "$uid" "$gid"; do
 		case "$number" in ''|0|0*|*[!0-9]*) return 1 ;; esac
 		[ "${#number}" -le 10 ] && [ "$number" -le 4294967294 ] || return 1
@@ -236,9 +233,7 @@ happy_https_custody() {
 		happy_private_regular "$1/management-ca.pem" "$uid" "$gid"
 }
 
-# Run the native, no-listener check under the service UID. The nonexistent
-# PID file scopes BusyBox start-stop-daemon to this invocation even if the
-# same executable is already serving another isolated instance.
+# Fresh PID path isolates this service-user check from running instances.
 happy_https_preflight() (
 	local scratch
 	command -v timeout >/dev/null 2>&1 && command -v start-stop-daemon >/dev/null 2>&1 || exit 1
@@ -251,8 +246,7 @@ happy_https_preflight() (
 )
 
 happy_identity_transition_clear() {
-	# The native gateway refuses any unfinished identity journal. Check
-	# existence only, including a dangling symlink; never open its contents.
+	# Refuse even a dangling identity journal.
 	[ ! -e "$1/state.json.identity-pending" ] &&
 		[ ! -L "$1/state.json.identity-pending" ]
 }
@@ -260,8 +254,7 @@ happy_identity_transition_clear() {
 happy_probe() { /usr/sbin/happy "$@"; }
 
 happy_managed_instance_running() {
-	# Stock procd reports an active service with no instances as success
-	# unless the instance is specified. An endpoint alone is not enough.
+	# A service with no instances can be active; name the instance.
 	local state
 	state="$(_procd_status happy instance1 2>/dev/null)" || return 1
 	[ "$state" = running ]
@@ -304,8 +297,9 @@ happy_service_context() {
 		}
 		expected_storage="$(printf 'split %s %s' "$mount_uuid" "$files_uuid" | tr 'A-F' 'a-f')"
 	fi
-	storage_view="$(happy_split_uci 1)" || {
-		echo 'Happy: committed activation or effective storage configuration could not be verified' >&2
+	config_get management_transport main management_transport http
+	storage_view="$(happy_split_uci 1 "$port:$management_transport")" || {
+		echo 'Happy: cannot verify UCI activation, endpoint or storage; check pending edits' >&2
 		return 1
 	}
 	[ "$storage_view" = "$expected_storage" ] || {
@@ -331,7 +325,6 @@ happy_service_context() {
 			return 1
 		}
 	fi
-	config_get management_transport main management_transport http
 	case "$management_transport" in
 		http) ;;
 		https) happy_https_custody "$data" || { echo 'Happy: private HTTPS inputs are missing or unsafe' >&2; return 1; } ;;
@@ -351,38 +344,52 @@ health() {
 			echo 'Happy: HTTPS certificate, key or CA failed verification' >&2
 			return 1
 		}
-		happy_probe --healthcheck --listen "127.0.0.1:$port" --management-origin "https://127.0.0.1:$port" 			--management-ca "$data/management-ca.pem"
+		happy_probe --healthcheck --listen "127.0.0.1:$port" --management-origin "https://127.0.0.1:$port" --management-ca "$data/management-ca.pem" || return 1
 	else
-		happy_probe --healthcheck --listen "127.0.0.1:$port"
+		happy_probe --healthcheck --listen "127.0.0.1:$port" || return 1
 	fi
+	happy_managed_instance_running
 }
 
-# OpenWrt rc.common sends its procd update even when start_service refuses
-# custody. service_started is its supported hook for returning that refusal.
-# Success here is not a health check or proof that the daemon is listening.
+# rc.common closes the procd request before invoking this hook.
 service_started() {
-	return "${happy_start_preflight_status:-1}"
+	local attempt
+	case "${happy_start:-}" in
+		disabled) return 0 ;;
+		requested) ;;
+		*) return 1 ;;
+	esac
+	for attempt in 1 2; do
+		timeout -k 1 12 /etc/init.d/happy health >/dev/null 2>&1 && return 0
+		[ "$attempt" = 2 ] || sleep 1 || return 1
+	done
+	echo 'Happy: readiness not confirmed; check status and health' >&2
+	return 1
 }
 
 start_service() {
 	local enabled port storage data mount_uuid management_transport files_uuid app_mount files_mount
-	happy_start_preflight_status=1
+	happy_start=refused
 	happy_service_context || return 1
 	if [ "$enabled" != 1 ]; then
-		happy_start_preflight_status=0
+		happy_start=disabled
 		return 0
 	fi
+	timeout -k 1 1 /bin/sh -c : >/dev/null 2>&1 || {
+		echo 'Happy: a working timeout -k is required before registration' >&2
+		return 1
+	}
 	if [ "$management_transport" = https ]; then
 		happy_https_preflight "$data" "127.0.0.1:$port" >/dev/null 2>&1 || { echo 'Happy: HTTPS certificate, key or CA failed verification' >&2; return 1; }
-		# TLS verification may outlast the mounted plan. Reload without changing it.
-		if [ "$storage" = mounted ] && ! (
-			set -- "$port" "$data" "$mount_uuid" "$files_uuid" "$app_mount" "$files_mount"
+		# TLS verification may outlast the startup plan. Reload without changing it.
+		if ! (
+			set -- "$port" "$data" "${mount_uuid-}" "$files_uuid" "$app_mount" "$files_mount" "$storage"
 			happy_service_context && [ "$enabled" = 1 ] &&
-				[ "$storage:$management_transport" = mounted:https ] &&
-				[ "$port:$data:$mount_uuid:$files_uuid" = "$1:$2:$3:$4" ] &&
+				[ "$storage:$management_transport" = "$7:https" ] &&
+				[ "$port:$data:${mount_uuid-}:$files_uuid" = "$1:$2:$3:$4" ] &&
 				[ "$app_mount" = "$5" ] && [ "$files_mount" = "$6" ]
 		); then
-			echo 'Happy: mounted HTTPS start plan changed during preflight' >&2
+			echo "Happy: $storage HTTPS start plan changed during preflight" >&2
 			return 1
 		fi
 	fi
@@ -405,5 +412,5 @@ start_service() {
 	procd_set_param stdout 0
 	procd_set_param stderr 0
 	procd_close_instance || return 1
-	happy_start_preflight_status=0
+	happy_start=requested
 }

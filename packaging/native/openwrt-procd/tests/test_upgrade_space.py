@@ -142,7 +142,7 @@ ${QA_APK_PATHS}
 ${QA_APK_EXTRA_ROOT:-}
 EOF
     test -z "${QA_TRUNCATED:-}" ;;
-  info) test -z "${QA_MISSING:-}" ;;
+  info) test -z "${QA_MISSING:-}" && test "$3" != "${QA_MISSING_DEP:-}" ;;
   list)
     test "$2:$3" = "--installed:happy" || exit 92
     printf '%s\\n' "$QA_INSTALLED_ROW"; test -z "${QA_LIST_ERROR:-}" ;;
@@ -720,6 +720,15 @@ esac
                 self.assertEqual(got.returncode, 1, got.stdout)
                 self.assertEqual(got.stdout, "")
                 self.assertIn("unsupported signed Happy APK metadata", got.stderr)
+                self.assertNotIn("add", self.log.read_text().splitlines())
+
+    def test_missing_installed_runtime_dependency_blocks_upgrade_before_stop(self):
+        for missing in ("coreutils-timeout", "ucode", "ucode-mod-uci"):
+            with self.subTest(missing=missing):
+                self.log.write_text("")
+                got = self.invoke(QA_SPACE="100000", QA_MISSING_DEP=missing)
+                self.assertEqual((got.returncode, got.stdout), (1, ""))
+                self.assertIn("expected installed Happy", got.stderr)
                 self.assertNotIn("add", self.log.read_text().splitlines())
 
     def test_only_current_candidate_dependencies_are_accepted_before_stop(self):

@@ -21,7 +21,8 @@ MAX_INIT = 16384
 MAX_UCI_HELPER = 8192
 UCI_HELPER = "usr/libexec/happy/openwrt-split-uci.uc"
 UCI_HELPER_SOURCE = ROOT / "files" / "openwrt-split-uci.uc"
-RUNTIME_DEPENDS = ("procd", "uci", "coreutils-stat", "ucode", "ucode-mod-uci")
+# HTTP and HTTPS both require bounded post-registration readiness.
+RUNTIME_DEPENDS = ("procd", "uci", "coreutils-stat", "ucode", "ucode-mod-uci", "coreutils-timeout")
 MAX_MANIFEST = 4096
 UPGRADE_FORMAT = "happy-openwrt-procd-binary-upgrade-v2"
 ELF = struct.Struct("<16sHHIQQQIHHHHHH")
