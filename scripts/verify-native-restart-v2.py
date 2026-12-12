@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Reverify one separately pinned, fresh-only Linux ABI2 candidate. Never starts Happy."""
+import argparse
+from hashlib import file_digest, sha256
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # verify-packages imports its sibling web_build_sbom
+try:
+    package = runpy.run_path(str(HERE/"verify-packages.py"))
+finally:
+    sys.path.pop(0)
+build = package["build"]
+require = build.require
+archive_digest = package["native_archive_digest"]
+
+
+def verify(version, arch, pin):
+    build.package_request([version])
+    require(arch in ("amd64", "arm64") and build.HASH.fullmatch(pin), "Invalid restart candidate or pin")
+    candidate = build.ROOT/f"bin/packages/happy-native-restart-v2-{version}-linux-{arch}.tar.gz"
+    require(archive_digest(candidate) == pin, "Restart candidate differs from the reviewed SHA-256")
+    source = build.source_identity()
+    # The opt-in producer reuses the exact binaries and operator payload of
+    # the default build. Its temporary V2 inventory is never a new authority.
+    retained = build.evidence_dir(build.ROOT, version)/(arch+"-inventory.json")
+    inventory = build.inventory(build.ROOT, version, arch, source)
+    require(inventory["format"] == "happy-native-inventory-v1" and
+            inventory["predecessors"] == [] and inventory["compatibilityFiles"] == [] and
+            build.closed_json(retained) == inventory, "Default native build evidence differs")
+    data = build.json_bytes(dict(inventory, format="happy-native-restart-inventory-v2"))
+    with tempfile.TemporaryDirectory(prefix="native-restart-v2-verify-") as tmp:
+        path = Path(tmp)/"inventory.json"
+        path.write_bytes(data)
+        rebuilt = Path(tmp)/"bundle.tar.gz"
+        # The trusted source bundler performs strict VerifyBundle. Never
+        # unpack the supplied candidate, even if its outer hash was pinned.
+        build.build_bundle(path, source, rebuilt, restart_v2=True)
+        require(archive_digest(rebuilt) == pin, "Restart candidate differs from the strict rebuild")
+        with tarfile.open(rebuilt) as archive:
+            members = archive.getmembers()
+            require(len(members) <= 4096 and len({m.name for m in members}) == len(members)
+                    and all(m.isfile() and not m.issparse() for m in members), "Invalid native member roster")
+            manifest = archive.getmember("manifest.json")
+            require(0 < manifest.size <= 256 << 10, "Invalid native manifest size")
+            raw = archive.extractfile(manifest).read()
+            doc = build.parse_closed_json(raw)
+            expected = dict(format="happy-native-linux-v2", adapterABI=2, cliProfile="happy-native-restart-v2",
+                            releaseId="candidate-v2-"+source["sourceCommit"], releaseSequence=1,
+                            sourceCommit=source["sourceCommit"], sourceTree=source["sourceTree"],
+                            os="linux", arch=arch, upgradeFrom=[], stateWriteCeiling=36,
+                            stateReadSchemas=[*range(1,13), *range(16,29), *range(31,37)])
+            require(all(build.json_bytes(doc[k]) == build.json_bytes(value) for k,value in expected.items()),
+                    "Not a fresh-only ABI2 same-release restart profile")
+            for kind, name in (("product", "happy"), ("helper", "happy-native")):
+                member = archive.getmember(name)
+                with archive.extractfile(member) as stream:
+                    require(member.mode == 0o755 and 0 < member.size <= 512 << 20 and
+                            file_digest(stream, "sha256").hexdigest() == inventory[kind]["sha256"],
+                            "Native "+kind+" differs from the verified inventory")
+    require(build.source_identity() == source and archive_digest(candidate) == pin,
+            "Source or candidate changed during verification")
+    return dict(status="fresh-only-restart-v2-rebuilt", architecture=arch, archiveSHA256=pin,
+                manifestSHA256=sha256(raw).hexdigest(), source=source["sourceCommit"], tree=source["sourceTree"],
+                happySHA256=inventory["product"]["sha256"], helperSHA256=inventory["helper"]["sha256"],
+                runtimeVerified=False, upgradeAuthorized=False, release=False)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("version")
+    parser.add_argument("architecture", choices=("amd64", "arm64"))
+    parser.add_argument("--sha256", required=True, help="independently reviewed SHA-256 of this ABI2 archive")
+    args = parser.parse_args()
+    try:
+        print(json.dumps(verify(args.version, args.architecture, args.sha256), sort_keys=True))
+    except (OSError, ValueError, KeyError, TypeError, EOFError, RecursionError, tarfile.TarError,
+            subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Restart verification refused: {error}\n")
