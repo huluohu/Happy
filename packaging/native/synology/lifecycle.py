@@ -1,0 +1,230 @@
+"""Embedded by prepare-stage.py into each DSM callback. Linux, Python >=3.9."""
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import select
+import stat
+import subprocess
+import sys
+import time
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("unconfirmed package state")
+
+
+def folder(path, owners, mode=None):
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid in owners and not info.st_mode & 0o022)
+    if mode is not None:
+        require(stat.S_IMODE(info.st_mode) == mode)
+
+
+def regular(path, owners, mode, limit):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid in owners and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) == mode and 0 < info.st_size <= limit)
+    stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+    require(os.path.samestat(info, os.fstat(stream.fileno())))
+    return stream
+
+
+def product(target, pin):
+    owners = {0, os.getuid()}
+    folder(target, owners)
+    folder(target/"bin", owners)
+    exe = regular(target/"bin"/"happy", owners, 0o755, 64 << 20)
+    digest = hashlib.sha256()
+    for block in iter(lambda: exe.read(1 << 20), b""):
+        digest.update(block)
+    require(digest.hexdigest() == pin)
+    exe.seek(0)
+    return exe
+
+
+def private_inputs(app, pin):
+    for name in ("state.json.identity-pending", "access-token"):
+        require(not os.path.lexists(app/name))
+    for name, limit, expected in (
+        ("enable", 65, (pin+"\n").encode()),
+        ("state.json.identity-required", 128, b"happy-identity-required-v1\n"),
+        ("state.json", 8 << 20, None),
+        ("management-ca.pem", 2 << 20, None),
+        ("management-tls.json", 2 << 20, None),
+        ("password-policy.json", 2 << 20, None),
+    ):
+        with regular(app/name, {os.getuid()}, 0o600, limit) as stream:
+            if expected is not None:
+                require(stream.read(limit+1) == expected)
+
+
+def supervise(app, exe, notify, lock):
+    # The monitor alone retains the direct child. No callback signals a
+    # recorded PID. Losing the monitor leaves the active marker indeterminate.
+    os.setsid()
+    os.chdir("/")
+    with open("/dev/null", "r+b") as null:
+        for fd in (0, 1, 2):
+            os.dup2(null.fileno(), fd)
+    os.close(lock)
+    marker = app/"active"
+    lease = os.open(app, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fd = exe.fileno()
+    for name in os.listdir("/proc/self/fd"):
+        other = int(name)
+        if other > 2 and other not in (fd, lease, notify):
+            try:
+                os.close(other)
+            except OSError:
+                pass
+    worker = subprocess.Popen(
+        [f"/proc/self/fd/{fd}", "-data", str(app), "-listen", "127.0.0.1:16666",
+         "-password-policy", str(app/"password-policy.json"),
+         "-management-origin", "https://127.0.0.1:16666",
+         "-management-tls-input", str(app/"management-tls.json"), "-management-trust-ca"],
+        pass_fds=(fd, lease), env={"LANG": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
+    try:
+        time.sleep(0.4)
+        require(worker.poll() is None)
+        require(os.write(notify, b"running") == 7)
+        os.close(notify)
+        while worker.poll() is None:
+            time.sleep(0.15)
+            commands = list(marker.iterdir())
+            if not commands:
+                continue
+            require(len(commands) == 1)
+            request = commands[0]
+            if request.name.startswith("running-"):
+                continue
+            require(re.fullmatch(r"(status|stop)-[0-9a-f]{32}", request.name))
+            require(worker.poll() is None)
+            if request.name.startswith("status-"):
+                request.rename(marker/("running-"+request.name[7:]))
+            else:
+                worker.terminate()
+                require(worker.wait(timeout=12) in (0, -15))
+                os.close(lease)
+                marker.rename(app/("stopped-"+request.name[5:]))
+                return
+    finally:
+        if worker.poll() is None:
+            worker.terminate()
+            worker.wait(timeout=12)
+
+
+def launch(app, exe, lock):
+    (app/"active").mkdir(mode=0o700)
+    reader, writer = os.pipe()
+    if os.fork() == 0:
+        os.close(reader)
+        try:
+            supervise(app, exe, writer, lock)
+        except BaseException:
+            os._exit(4)
+        os._exit(0)
+    os.close(writer)
+    try:
+        require(select.select([reader], [], [], 5)[0] and os.read(reader, 16) == b"running")
+    finally:
+        os.close(reader)
+
+
+def service(app, action):
+    marker = app/"active"
+    require(not any(app.glob("stopped-*")))
+    active = os.path.lexists(marker)
+    probe = os.open(app, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            require(active)
+        else:
+            require(not active)
+            return 3
+    finally:
+        os.close(probe)
+    folder(marker, {os.getuid()}, 0o700)
+    require(not list(marker.iterdir()))
+    token = secrets.token_hex(16)
+    stop = action == "stop"
+    command = ("stop-" if stop else "status-")+token
+    result = app/("stopped-"+token) if stop else marker/("running-"+token)
+    (marker/command).touch(mode=0o600, exist_ok=False)
+    deadline = time.monotonic() + (14 if stop else 2)
+    while time.monotonic() < deadline:
+        if os.path.lexists(result):
+            if stop:
+                (result/command).unlink()
+                result.rmdir()
+            else:
+                result.unlink()
+            return 0
+        time.sleep(0.05)
+    raise ValueError("no process receipt")
+
+
+def main(hook, pin, args):
+    os.umask(0o077)
+    actor = pwd.getpwnam("Happy")
+    require(os.getuid() == os.geteuid() == actor.pw_uid > 0
+            and os.getgid() == os.getegid() == actor.pw_gid > 0 and 0 not in os.getgroups()
+            and os.environ["SYNOPKG_PKGNAME"] == "Happy")
+    target = Path(os.environ["SYNOPKG_PKGDEST"]).resolve()
+    var = Path(os.environ["SYNOPKG_PKGVAR"]).resolve()
+    require(re.fullmatch(r"/volume[1-9][0-9]*/@appstore/Happy", str(target))
+            and re.fullmatch(r"/volume[1-9][0-9]*/@appdata/Happy", str(var)))
+    require(hook == "start-stop-status" or not args)
+    if hook in ("preinst", "postuninst") and not os.path.lexists(var):
+        return 0  # No previous package data on fresh install or after removal.
+    folder(var, {actor.pw_uid})
+    app = var/"happy"
+    lock = os.open(var, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if hook == "postinst":
+            product(target, pin).close()
+            if not os.path.lexists(app):
+                app.mkdir(mode=0o700)
+        if hook == "preinst" and not os.path.lexists(app):
+            return 0
+        folder(app, {actor.pw_uid}, 0o700)
+        if hook == "start-stop-status":
+            require(len(args) == 1 and args[0] in ("status", "start", "stop"))
+            action = args[0]
+            status = service(app, action)
+            if action == "status":
+                return status
+            if action == "start" and status == 3:
+                private_inputs(app, pin)
+                with product(target, pin) as exe:
+                    launch(app, exe, lock)
+            return 0
+        require(not args and service(app, "status") == 3)
+        if hook in ("preupgrade", "preuninst"):
+            enable = app/"enable"
+            if os.path.lexists(enable):
+                with regular(enable, {actor.pw_uid}, 0o600, 65):
+                    enable.unlink()
+        elif hook in ("postinst", "postupgrade"):
+            product(target, pin).close()
+            require(not os.path.lexists(app/"enable"))
+        else:
+            require(hook in ("preinst", "postuninst"))
+        return 0
+    finally:
+        os.close(lock)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3:]))
+    except Exception:
+        sys.exit(4)

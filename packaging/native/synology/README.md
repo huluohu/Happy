@@ -90,3 +90,51 @@ or implement the vendor lifecycle.
 
 See Synology's [SPK structure](https://help.synology.com/developer-guide/synology_package/introduction.html)
 and [required lifecycle scripts](https://help.synology.com/developer-guide/synology_package/scripts.html).
+
+## Generate a native, manually enabled DSM 7 stage
+
+This optional profile requires a **dedicated non-root Happy package user**,
+a DSM 7 package environment with `SYNOPKG_PKGNAME=Happy`, `SYNOPKG_PKGDEST`
+and `SYNOPKG_PKGVAR`, Linux procfs, directory flock and Python 3.9+ at
+`/usr/bin/python3`. Both paths must resolve to the standard
+`/volumeN/@appstore/Happy` and `/volumeN/@appdata/Happy` layout respectively.
+Do not switch the privilege declaration to root to work around a refusal.
+
+On a Linux build host with Python 3.11+, supply the reviewed native Happy
+executable (mode 0755) and both PNGs named above. The output must be a new
+absolute directory under a private parent.
+
+```sh
+python3 -IB packaging/native/synology/prepare-stage.py \
+  --binary "$HAPPY_ELF" --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --revision "$GIT_REVISION" --tree "$GIT_TREE" --icons "$ICON_DIR" \
+  --version "$PACKAGE_VERSION" --dsm-arch "$DSM_ARCH" \
+  --minimum-dsm "$DSM_MINIMUM" --output "$NEW_DIRECTORY"
+```
+
+Review `stage/` and `review.json` under the new directory independently,
+including all seven generated callbacks. The generated review **is not
+approval**. Use the assembler above only after obtaining its approved digest.
+The stage contains no credentials, launch grant, owner state or user share.
+
+Installation verifies the executable and creates only a private
+`$SYNOPKG_PKGVAR/happy` directory (0700). It never starts Happy. Prepare an
+enrolled native owner, password policy and trusted loopback management TLS
+profile there as the package user before enabling. Only after reviewing
+the deployment, place the approved executable SHA-256 plus a single newline
+in `happy/enable` (package-owned, 0600). The service uses HTTPS on
+`127.0.0.1:16666`. The hooks neither provision nor authorize a user share;
+keep user files outside the package target and application data. This profile
+does not enable a file service or attach external storage.
+
+The service callback accepts `start`, `status` and `stop`. Status 0 means a
+live retained child, **not HTTPS readiness**; 3 means stopped; 4 means
+unknown or refused. Only the monitor can stop its own child. A lost monitor,
+inconsistent lease, early exit or interrupted handshake needs investigation;
+do not remove the active marker to force restart. Stop before upgrading or
+uninstalling. The pre-hooks refuse a live or unknown worker and withdraw
+the launch grant before replacement. Re-enable only after verifying the new
+payload and retained state. The hooks do not migrate or delete owner data,
+back it up, implement schema rollback or control DSM's data-removal policy.
+Keep a separate verified backup. This profile does not establish Package
+Center compatibility, manager retention of the monitor, or device acceptance.

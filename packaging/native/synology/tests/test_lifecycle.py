@@ -1,0 +1,140 @@
+"""Owned ordinary Linux process and synthetic SPK fixtures, never DSM."""
+import fcntl
+import os
+import unittest
+import subprocess
+import sys
+from pathlib import Path
+import test_build_spk as spk
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Lifecycle(unittest.TestCase):
+    def setUp(self):
+        fixture = spk.BuildSPK()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.fixture = fixture
+        self.base = fixture.base
+        self.output = self.base / "prepared"
+        self.exe = self.base / "happy"
+        self.exe.write_bytes(fixture.program)
+        self.exe.chmod(0o755)
+        self.args = [sys.executable, "-IB", str(ROOT/"prepare-stage.py"),
+                     "--binary", str(self.exe), "--binary-sha256", spk.sha(fixture.program),
+                     "--icons", str(fixture.stage), "--version", "0.1.2-7",
+                     "--minimum-dsm", "7.2-72806", "--dsm-arch", "geminilake",
+                     "--revision", spk.REV, "--tree", spk.TREE, "--output", str(self.output)]
+
+    def prepare(self):
+        proc = subprocess.run(self.args, capture_output=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return self.output/"stage"
+
+    def test_review_round_trip(self):
+        self.fixture.stage = self.prepare()
+        self.fixture.review = self.output/"review.json"
+        pin = spk.sha(self.fixture.review.read_bytes())
+        result = self.fixture.run_build(pin)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(subprocess.run(self.args, capture_output=True).returncode, 0)
+
+    def test_wrong_target_or_hash(self):
+        for old, new in (("geminilake", "rtd1619b"), (spk.sha(self.fixture.program), "0"*64)):
+            proc = subprocess.run([new if v == old else v for v in self.args], capture_output=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertFalse(self.output.exists())
+
+    def install(self):
+        self.scripts = self.prepare()/"scripts"
+        target = self.base/"target"
+        self.var = self.base/"var"
+        (target/"bin").mkdir(parents=True)
+        self.var.mkdir()
+        self.app = self.var/"happy"
+        self.worker = target/"bin"/"happy"
+        self.worker.write_bytes(b"#!/bin/sh\nexec /bin/sleep 40\n")
+        self.worker.chmod(0o755)
+        self.digest = spk.sha(self.worker.read_bytes())
+        self.env = dict(SYNOPKG_PKGNAME="Happy", SYNOPKG_PKGVAR=str(self.var),
+                        SYNOPKG_PKGDEST=str(target))
+        self.assertEqual(self.invoke("status"), 4)  # Not a DSM package user.
+        for script in self.scripts.iterdir():
+            raw = script.read_text()
+            # Only the disposable test copy uses this UID and temp directory layout.
+            raw = raw.replace('pwd.getpwnam("Happy")', 'pwd.getpwuid(os.getuid())')
+            raw = raw.replace('r"/volume[1-9][0-9]*/@appstore/Happy"', repr(str(target)))
+            raw = raw.replace('r"/volume[1-9][0-9]*/@appdata/Happy"', repr(str(self.var)))
+            script.write_text(raw.replace(spk.sha(self.fixture.program), self.digest))
+        self.assertEqual(self.invoke("preinst"), 0)
+        self.assertEqual(self.invoke("postinst"), 0)
+        self.assertEqual(self.invoke("status"), 3)
+        self.assertNotEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("status"), 3)
+
+    def invoke(self, action):
+        cmd = [self.scripts/action] if action in spk.HOOKS else [self.scripts/"start-stop-status", action]
+        return subprocess.run(cmd, env=self.env, capture_output=True, timeout=10).returncode
+
+    def enroll(self):
+        for name, value in (("state.json.identity-required", "happy-identity-required-v1\n"),
+                            ("state.json", "{}"), ("password-policy.json", "{}"),
+                            ("management-ca.pem", "fixture"), ("management-tls.json", "{}"), ("enable", self.digest+"\n")):
+            path = self.app/name
+            path.write_text(value)
+            path.chmod(0o600)
+
+    def test_owned_worker_stop_and_upgrade(self):
+        self.install()
+        self.enroll()
+        sentinel = self.base/"user-file"
+        sentinel.write_bytes(b"original")
+        self.addCleanup(self.invoke, "stop")
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("status"), 0)
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertNotEqual(self.invoke("preupgrade"), 0)
+        self.assertNotEqual(self.invoke("preuninst"), 0)
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual(self.invoke("status"), 3)
+        for hook in ("preupgrade", "preuninst", "postuninst", "preinst", "postinst", "postupgrade"):
+            self.assertEqual(self.invoke(hook), 0, hook)
+        self.assertFalse((self.app/"enable").exists())
+        self.assertNotEqual(self.invoke("start"), 0)
+        self.assertEqual((self.app/"state.json").read_text(), "{}")
+        self.assertEqual(sentinel.read_bytes(), b"original")
+
+    def test_drift_unknown_and_foreign_link(self):
+        self.install()
+        self.enroll()
+        self.worker.write_bytes(b"#!/bin/sh\nexit 1\n")
+        self.assertNotEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("status"), 3)
+        (self.app/"active").write_bytes(b"stale")
+        for operation in ("status", "stop", "start", "preuninst", "preupgrade"):
+            self.assertEqual(self.invoke(operation), 4)
+        self.app.rename(self.var/"other")
+        self.app.symlink_to(self.var/"other")
+        self.assertEqual(self.invoke("status"), 4)
+
+    def test_missing_marker_with_live_lease(self):
+        self.install()
+        self.enroll()
+        fd = os.open(self.app, os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        for operation in ("start", "stop", "status", "preupgrade", "preuninst"):
+            self.assertEqual(self.invoke(operation), 4)
+        self.assertTrue((self.app/"enable").exists())
+
+    def test_early_worker_exit_never_accepted(self):
+        self.install()
+        self.enroll()
+        self.worker.write_bytes(b"#!/bin/sh\nexit 0\n")
+        script = self.scripts/"start-stop-status"
+        pin = spk.sha(self.worker.read_bytes())
+        script.write_text(script.read_text().replace(self.digest, pin))
+        (self.app/"enable").write_text(pin+"\n")
+        for action in ("start", "status", "stop", "preuninst"):
+            self.assertEqual(self.invoke(action), 4)
