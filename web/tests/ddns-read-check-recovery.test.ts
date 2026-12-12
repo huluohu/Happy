@@ -544,3 +544,59 @@ test("a DDNS review cannot outlive its one-minute confirmation window or applied
     });
   }
 });
+
+test("a stale DDNS action cannot confirm, discard or cancel the next check with the same due time", async (t) => {
+  for (const [action, label] of [
+    ["enable", confirm],
+    ["discard-review", "Cancel"],
+    ["cancel", "Cancel scheduled check"],
+  ] as const) {
+    await t.test(action, async (t) => {
+      let id = review.id;
+      let expire: (() => void) | undefined;
+      const calls: string[] = [];
+      const sent: unknown[] = [];
+      const h = harness(async (path, body) => {
+        calls.push(path);
+        if (path.endsWith("/prepare")) return { ...review, id };
+        if (path.endsWith("/status")) return { ...scheduled, scheduleId: id };
+        sent.push({ ...body });
+        if (action === "enable") return { ...scheduled, scheduleId: id };
+        if (action === "cancel")
+          return { ...scheduled, state: "cancelled_before_read", scheduleId: "" };
+        return { service: review.service, dueUTC: review.dueUTC, id, discarded: true };
+      }, undefined, { globals: {
+        setTimeout: (fn: () => void) => { expire = fn; return 1; },
+        clearTimeout: () => { expire = undefined; },
+      } });
+      const m = h.mount("DDNSReadCheck.vue", {
+        ...review, name: review.service, enabled: true, blocked: false, locale: "en",
+        state: { version: 2, appliedVersion: 2, identityVersion: 1, canManageAccounts: true },
+      });
+      t.after(() => m.app.unmount());
+      const button = (text: string) => h.nodes().find((n) => n.type === "button" && n.text === text)!;
+      await flush();
+      const load = action === "cancel" ? status : prepare;
+      await click(button(load));
+      const old = button(label);
+      assert.ok(old);
+      if (action !== "cancel") {
+        expire!();
+        await flush();
+      }
+      id = "b".repeat(48);
+      await click(button(load));
+      const current = button(label);
+      assert.ok(current);
+      await click(old);
+      assert.deepEqual(sent, [], "the old click must not target the replacement");
+      assert.equal(calls.length, 2);
+      assert.equal(current.props.disabled, false);
+      await click(current);
+      assert.equal(calls.at(-1), "ddns/read-check/" + action);
+      const expected = action === "enable" ? { id, confirm: id }
+        : { name: review.service, dueUTC: review.dueUTC, [action === "cancel" ? "scheduleId" : "id"]: id };
+      assert.deepEqual(sent, [expected]);
+    });
+  }
+});

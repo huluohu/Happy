@@ -369,6 +369,18 @@ function acknowledgeStatus() {
   observedAfterEnable.value = false;
   unknown.value = false;
 }
+// Bind intent to the object shown when this control was rendered. A new
+// review or status can have the same service and due time but a different ID.
+function forReview(action: "enable" | "discard-review", shown: Review) {
+  return () => {
+    if (review.value === shown) return call(action);
+  };
+}
+function forSchedule(shown: CheckStatus) {
+  return () => {
+    if (result.value === shown) return call("cancel");
+  };
+}
 async function call(
   action: "prepare" | "enable" | "status" | "cancel" | "discard-review",
 ) {
@@ -557,7 +569,8 @@ async function call(
         v-if="result?.state === 'scheduled_read_only' && result.scheduleId"
         type="button"
         :disabled="disabled || unknown"
-        @click="call('cancel')"
+        :key="result.scheduleId"
+        :onClick="forSchedule(result)"
       >
         {{ text[14] }}
       </button>
@@ -565,19 +578,19 @@ async function call(
         {{ text[2] }}
       </button>
     </div>
-    <div v-if="review" class="ddns-read-review">
+    <div v-if="review" :key="review.id" class="ddns-read-review">
       <p class="ddns-read-disclosure">{{ text[13] }}</p>
       <p>
         <code>{{ review.recordName }} · {{ review.recordType }}</code> ·
         <time :datetime="review.dueUTC">{{ review.dueUTC }}</time>
       </p>
-      <button type="button" :disabled="disabled" @click="call('enable')">
+      <button type="button" :disabled="disabled" :onClick="forReview('enable', review)">
         {{ text[1] }}
       </button>
       <button
         type="button"
         :disabled="disabled"
-        @click="call('discard-review')"
+        :onClick="forReview('discard-review', review)"
       >
         {{ text[10] }}
       </button>
