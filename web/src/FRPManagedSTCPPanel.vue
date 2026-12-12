@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import FRPManagedSTCPSetup from "./FRPManagedSTCPSetup.vue";
 import { managementHeaders } from "./api";
 import type { Locale } from "./preferences";
 
@@ -113,6 +114,7 @@ const t = computed(() => copy[props.locale]);
 type State = { service: string; port: number; version: number; status: string };
 type Action = "enroll" | "start" | "retire";
 const state = ref<State>();
+const setup = ref<{ pins: string[]; saved?: string }>();
 const review = ref<{
   action: Action;
   token: string;
@@ -229,6 +231,32 @@ async function send(kind: "read" | "review" | "confirm") {
     const result = await response.json();
     if (!valid(c)) return;
     if (kind === "read") {
+      if (result.status === "prepare" || result.status === "prepared") {
+        if (
+          !Array.isArray(result.pins) ||
+          result.pins.length !== 5 ||
+          new Set(result.pins).size !== 5 ||
+          !result.pins.every(
+            (pin: unknown) =>
+              typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin),
+          )
+        )
+          throw Error();
+        if (
+          result.status === "prepared" &&
+          !(
+            typeof result.digest === "string" &&
+            /^[a-f0-9]{64}$/.test(result.digest)
+          )
+        )
+          throw Error();
+        state.value = undefined;
+        setup.value = {
+          pins: result.pins,
+          saved: result.status === "prepared" ? result.digest : undefined,
+        };
+        return;
+      }
       if (
         !shape(result) ||
         ![
@@ -310,6 +338,7 @@ function reset() {
   dismiss();
   busy.value = false;
   state.value = undefined;
+  setup.value = undefined;
   message.value = undefined;
   if (valid(scope)) void send("read");
 }
@@ -325,7 +354,15 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <section v-if="state" class="surface" aria-labelledby="stcp-heading">
+  <FRPManagedSTCPSetup
+    v-if="setup"
+    :pins="setup.pins"
+    :saved="setup.saved"
+    :session="session"
+    :owner="owner"
+    :locale="locale"
+  />
+  <section v-else-if="state" class="surface" aria-labelledby="stcp-heading">
     <h2 id="stcp-heading">{{ t[0] }}</h2>
     <p>{{ t[1] }}</p>
     <p>

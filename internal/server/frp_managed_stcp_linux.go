@@ -10,7 +10,17 @@ import (
 // The main server's Host, TLS and same-origin checks run before dispatch.
 // An account epoch and the exact live owner session must survive confirmation.
 func (s *Server) ConfigureManagedSTCP(m *frpingress.ManagedSTCPOwner) {
-	if m == nil || !s.requireTLS {
+	if m != nil {
+		s.configureSTCP(m, nil)
+	}
+}
+func (s *Server) ConfigureManagedSTCPPreparation(prepare *frpingress.ManagedSTCPPreparation) {
+	if prepare != nil {
+		s.configureSTCP(nil, prepare)
+	}
+}
+func (s *Server) configureSTCP(m *frpingress.ManagedSTCPOwner, prepare *frpingress.ManagedSTCPPreparation) {
+	if (m == nil) == (prepare == nil) || s.managedSTCP != nil || !s.requireTLS {
 		return
 	}
 	s.managedSTCP = func(w http.ResponseWriter, r *http.Request) {
@@ -30,12 +40,34 @@ func (s *Server) ConfigureManagedSTCP(m *frpingress.ManagedSTCPOwner) {
 				fileServerProblem(w, 400, "frp_visitor_invalid")
 				return
 			}
+			if prepare != nil {
+				result := prepare.Prepare(r.Context(), p.Actor, p.IdentityEpoch, p.Session, nil, live)
+				if result.Status == "refused" || !live() {
+					fileServerProblem(w, 409, "frp_managed_control_refused")
+					return
+				}
+				fileServerJSON(w, 200, result)
+				return
+			}
 			state := m.View(r.Context(), p.Actor, p.IdentityEpoch, p.Session, live)
 			if state.Status == "refused" || !live() {
 				fileServerProblem(w, 409, "frp_managed_control_refused")
 				return
 			}
 			fileServerJSON(w, 200, state)
+			return
+		}
+		if prepare != nil {
+			var q frpingress.STCPPrepareRequest
+			if !decodeFrontendTLS(w, r, &q) {
+				return
+			}
+			result := prepare.Prepare(r.Context(), p.Actor, p.IdentityEpoch, p.Session, &q, live)
+			if result.Status == "refused" || !live() {
+				fileServerProblem(w, 409, "frp_managed_control_refused")
+				return
+			}
+			fileServerJSON(w, 200, result)
 			return
 		}
 		var req struct {
