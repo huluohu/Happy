@@ -2496,23 +2496,28 @@ watch(
 async function ownedFolderOperation<T>(
   scope: string,
   signal: AbortSignal,
-  action: (stamp: string) => Promise<T>,
+  action: (stamp: string, current: () => boolean) => Promise<T>,
+  flight?: symbol,
 ) {
   const ticket = workspace.ticket();
   const stamp = sessionStamp.value;
   const current = () =>
     !!scope &&
     scope === ownedFoldersScope() &&
+    (flight === undefined || ownedFolderPending.value === flight) &&
     !signal.aborted &&
     workspace.accepts(ticket);
   if (!current()) throw Error("cancelled");
   try {
-    return await authenticationTransaction(() => {
+    const result = await authenticationTransaction(() => {
       if (!current()) throw Error("cancelled");
-      return action(stamp);
+      return action(stamp, current);
     }, current);
+    if (!current()) throw Error("cancelled");
+    return result;
   } catch (error) {
-    if (current() && error instanceof APIError && error.code === "unauthorized")
+    if (!current()) throw Error("cancelled", { cause: error });
+    if (error instanceof APIError && error.code === "unauthorized")
       onError(error);
     throw error;
   }
@@ -2591,9 +2596,13 @@ function uploadOwnedFolder(
   file: File,
   scope: string,
   signal: AbortSignal,
+  controls: import("./api.ts").FolderUploadControls,
 ) {
-  return mutateOwnedFolder(scope, signal, (stamp) =>
-    ownedFoldersUpload(input, file, stamp, signal),
+  return mutateOwnedFolder(scope, signal, (stamp, current) =>
+    ownedFoldersUpload(input, file, stamp, signal, {
+      ...controls,
+      active: current,
+    }),
   );
 }
 const ownedMediaIntake = {
@@ -2632,14 +2641,21 @@ function downloadOwnedFolder(
 async function mutateOwnedFolder<T>(
   scope: string,
   signal: AbortSignal,
-  send: (stamp: string) => Promise<T>,
+  send: (stamp: string, current: () => boolean) => Promise<T>,
 ) {
   if (mutationHeld.value || scope !== ownedFoldersScope())
     throw Error("files_busy");
   const flight = Symbol();
   ownedFolderPending.value = flight;
   try {
-    return await ownedFolderOperation(scope, signal, send);
+    const result = await ownedFolderOperation(scope, signal, send, flight);
+    if (ownedFolderPending.value !== flight || signal.aborted)
+      throw Error("cancelled");
+    return result;
+  } catch (error) {
+    if (ownedFolderPending.value !== flight || signal.aborted)
+      throw Error("cancelled", { cause: error });
+    throw error;
   } finally {
     if (ownedFolderPending.value === flight) ownedFolderPending.value = null;
   }

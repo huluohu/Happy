@@ -1097,11 +1097,19 @@ export async function cancelMountedMedia(
     throw new APIError("connection_unknown");
 }
 
+export type FolderUploadControls = {
+  // User intent, separate from the transport lifetime (logout/navigation).
+  stop: AbortSignal;
+  progress: (confirmed: number, finishing: boolean) => void;
+  released: (receipt: Error) => void;
+  active?: () => boolean;
+};
 export async function ownedFoldersUpload(
   input: FolderCreate,
   file: File,
   session: string,
   signal: AbortSignal,
+  controls?: FolderUploadControls,
 ) {
   if (!/^[a-f0-9]{64}$/.test(session)) throw new APIError("files_invalid");
   const meta = ownedFolderPayload(input);
@@ -1115,11 +1123,21 @@ export async function ownedFoldersUpload(
   const absolute = AbortSignal.any([signal, AbortSignal.timeout(295_000)]);
   let id = "";
   let finishing = false;
+  const stopRequested = new Error("folder_upload_stop");
+  let offset = 0;
+  function checkpoint() {
+    if (controls?.stop.aborted) throw stopRequested;
+  }
+  function requireActive() {
+    if (absolute.aborted || controls?.active?.() === false)
+      throw new APIError("connection_unknown");
+  }
   const send = async (
     action: FolderResumeAction,
     offset = 0,
     bytes = new Blob(),
   ) => {
+    requireActive();
     const request = {
       action,
       id,
@@ -1145,6 +1163,7 @@ export async function ownedFoldersUpload(
         resume: { bytes, encoded, action },
       },
     );
+    requireActive();
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
       throw new APIError("files_invalid");
     const r = raw as FolderResumeReceipt;
@@ -1164,11 +1183,14 @@ export async function ownedFoldersUpload(
       throw new APIError("files_invalid");
     return r;
   };
+  checkpoint();
   const started = await send("start");
+  requireActive();
   id = started.id;
   try {
     if (started.offset !== 0) throw new APIError("files_invalid");
-    let offset = 0;
+    controls?.progress(0, false);
+    checkpoint();
     while (offset < file.size) {
       const next = Math.min(offset + folderUploadChunkBytes, file.size);
       const chunk = file.slice(offset, next);
@@ -1193,16 +1215,23 @@ export async function ownedFoldersUpload(
             true,
           );
           if (observed.offset === next) break;
-          if (observed.offset !== offset || recovered) throw error;
+          if (observed.offset !== offset) throw error;
+          checkpoint();
+          if (recovered) throw error;
           // This replay is safe only because the exact current offset is a CAS:
           // either the previous identical chunk or this one can advance it once.
           recovered = true;
         }
       }
       offset = next;
+      requireActive();
+      controls?.progress(offset, false);
+      checkpoint();
     }
     finishing = true;
+    controls?.progress(offset, true);
     const closed = await send("finish");
+    requireActive();
     if (closed.offset !== file.size) throw new APIError("files_invalid");
     const item = ownedFolderItem(closed.item);
     if (
@@ -1214,11 +1243,21 @@ export async function ownedFoldersUpload(
       throw new APIError("files_invalid");
     return item;
   } catch (error) {
+    // Only reached after start or a fully reconciled chunk. Do not abort a
+    // pending write: the returned offset must match this exact staging ID.
+    if (error === stopRequested) {
+      const cleared = await send("cancel");
+      requireActive();
+      if (cleared.offset !== offset) throw new APIError("files_invalid");
+      controls?.released(stopRequested);
+      throw error;
+    }
     // Once finish was dispatched, a lost response does not establish that a write
     // failed. Never replay publication or send cancellation after that boundary.
     if (
       !finishing &&
       !absolute.aborted &&
+      !controls?.stop.aborted &&
       !(error instanceof APIError && error.code === "unauthorized")
     ) {
       try {

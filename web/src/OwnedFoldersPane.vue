@@ -8,7 +8,7 @@ import {
   type FileItem,
 } from "./file-browser-model.ts";
 import { BlobArtifact } from "./download-artifact.ts";
-import type { MountedMediaReview } from "./api.ts";
+import type { FolderUploadControls, MountedMediaReview } from "./api.ts";
 import OwnedMountedMediaIntake from "./OwnedMountedMediaIntake.vue";
 import {
   isSameMountedMediaKind,
@@ -83,6 +83,7 @@ const props = defineProps<{
     file: File,
     scope: string,
     signal: AbortSignal,
+    controls: FolderUploadControls,
   ) => Promise<FileItem>;
   mediaIntake?: {
     preview: (
@@ -242,6 +243,11 @@ async function cancelRename() {
   if (opened.value) heading.value?.focus({ preventScroll: true });
 }
 const uploadFile = shallowRef<File | null>(null);
+const uploadProgress = shallowRef<{
+  confirmed: number;
+  total: number;
+  cancel?: () => void;
+} | null>(null);
 // This is a per-open preflight, not an enrollment or server policy.
 // The root and legacy catalogs do not attest placement.
 const requireMount = ref(false);
@@ -527,6 +533,7 @@ function reset() {
   flight?.abort();
   flight = null;
   cancelFolderDownload.value = null;
+  uploadProgress.value = null;
   working.value = "";
   view.value = null;
   name.value = "";
@@ -859,6 +866,17 @@ async function confirmUpload() {
   const run = new AbortController();
   flight = run;
   let stored: FileItem | undefined;
+  const stop = new AbortController();
+  let released: Error | undefined;
+  function cancel() {
+    if (!current(run, scope) || uploadProgress.value?.cancel !== cancel) return;
+    stop.abort();
+    status.value = "uploadStopping";
+    uploadProgress.value = {
+      confirmed: uploadProgress.value.confirmed,
+      total: uploadProgress.value.total,
+    };
+  }
   let checking = requireMount.value;
   const epoch = placementEpoch;
   try {
@@ -895,10 +913,29 @@ async function confirmUpload() {
       pickedFile,
       scope,
       run.signal,
+      {
+        stop: stop.signal,
+        progress(confirmed, finishing) {
+          if (!current(run, scope)) return;
+          if (finishing) status.value = "uploadFinishing";
+          uploadProgress.value = {
+            confirmed,
+            total: pickedFile.size,
+            ...(!finishing && !stop.signal.aborted ? { cancel } : {}),
+          };
+        },
+        released(receipt) {
+          if (current(run, scope) && stop.signal.aborted) released = receipt;
+        },
+      },
     );
     if (!current(run, scope)) stored = undefined;
   } catch (error) {
     if (current(run, scope)) {
+      if (released && error === released) {
+        status.value = "uploadReleased";
+        return;
+      }
       needsRead.value = true;
       if (checking) view.value = null;
       // A failed list precedes dispatch. Never promise "not sent" once
@@ -922,6 +959,7 @@ async function confirmUpload() {
     }
   } finally {
     if (flight === run) {
+      uploadProgress.value = null;
       flight = null;
       working.value = "";
     }
@@ -1718,6 +1756,25 @@ async function prepareDownload(item: FileItem) {
             {{ copy.upload }}
           </button>
         </div>
+        <div v-if="uploadProgress" class="owned-folder-create">
+          <label for="owned-folder-upload-progress">
+            {{ copy.uploadConfirmed }}: {{ uploadProgress.confirmed }} /
+            {{ uploadProgress.total }} B
+          </label>
+          <progress
+            id="owned-folder-upload-progress"
+            :value="uploadProgress.confirmed"
+            :max="uploadProgress.total || 1"
+          />
+          <button
+            v-if="uploadProgress.cancel"
+            id="owned-folder-cancel-upload"
+            type="button"
+            v-on="{ click: uploadProgress.cancel }"
+          >
+            {{ copy.cancelUpload }}
+          </button>
+        </div>
         <OwnedMountedMediaIntake
           v-if="mediaIntake && view.mountedMedia === 'mounted-media-v1'"
           :view="view"
@@ -1831,7 +1888,8 @@ async function prepareDownload(item: FileItem) {
   max-inline-size: 24rem;
   margin-block-start: 0.75rem;
 }
-.owned-folder-create input {
+.owned-folder-create input,
+.owned-folder-create progress {
   min-inline-size: 0;
   max-inline-size: 100%;
 }

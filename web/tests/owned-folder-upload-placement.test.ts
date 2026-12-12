@@ -1,12 +1,143 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { APIError, ownedFoldersList, setExpectedSession } from "../src/api.ts";
+import { ownedFoldersUpload, type FolderUploadControls } from "../src/api.ts";
 import * as fileModel from "../src/file-browser-model.ts";
 import * as folderModel from "../src/owned-folders-model.ts";
 import * as folderCopy from "../src/owned-folders-locales.ts";
 import * as mediaCopy from "../src/owned-mounted-media-locales.ts";
 import * as artifact from "../src/download-artifact.ts";
 import { click, flush, harness, set } from "./auth-static-harness.ts";
+
+for (const mode of ["ack", "lost", "scope", "finish"] as const) {
+  test("mounted folder upload: " + mode, async (t) => {
+    const stamp = "c".repeat(64);
+    setExpectedSession(stamp);
+    const file = new File([new Uint8Array(524289)], "fixture.bin");
+    const host = harness(async () => assert.fail(), undefined, {
+      imports: {
+        "./file-browser-model.ts": fileModel,
+        "./owned-folders-model.ts": folderModel,
+        "./owned-folders-locales.ts": folderCopy,
+        "./owned-mounted-media-locales.ts": mediaCopy,
+        "./download-artifact.ts": artifact,
+      },
+    });
+    const no = () => assert.fail();
+    const panel = host.mount("OwnedFoldersPane.vue", {
+      locale: "en",
+      scope: "owner",
+      canCreate: true,
+      list: async () => ({
+        version: 1,
+        generation: 1,
+        current: { id: "root", parent: "", name: "root", revision: 1 },
+        children: [],
+        items: [],
+      }),
+      upload: (
+        input: folderModel.FolderCreate,
+        f: File,
+        _: string,
+        signal: AbortSignal,
+        controls: FolderUploadControls,
+      ) => ownedFoldersUpload(input, f, stamp, signal, controls),
+      create: no,
+      move: no,
+      moveFile: no,
+      renameFolder: no,
+      renameFile: no,
+      download: no,
+    });
+    t.after(() => {
+      panel.app.unmount();
+      setExpectedSession("");
+    });
+    const wait = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    t.mock.method(globalThis, "fetch", async (_: string, init: RequestInit) => {
+      const { action, offset } = JSON.parse(
+        Buffer.from(
+          new Headers(init.headers).get("X-Happy-Folder-Resume")!,
+          "base64url",
+        ).toString(),
+      );
+      seen.push(action);
+      const reply = (n: number) =>
+        Response.json(
+          { id: "7".repeat(32), offset: n, size: file.size },
+          { status: action === "start" ? 201 : 200 },
+        );
+      if (action === "start") return reply(0);
+      if (action === "chunk" && offset === 0) return reply(524288);
+      if (action === "chunk" && mode === "finish") return reply(file.size);
+      if (action === "cancel") {
+        if (mode === "lost") throw new TypeError("lost cancel");
+        return reply(file.size);
+      }
+      entered.resolve();
+      await wait.promise;
+      if (action === "finish") throw new TypeError("lost finish");
+      return reply(file.size);
+    });
+    const node = (id: string) =>
+      host.nodes().find((n) => n.props.id === "owned-folder-" + id);
+    await click(host.id("owned-folders-toggle"));
+    node("upload-input")!.props.onChange({
+      target: { files: [file], value: "" },
+    });
+    await flush();
+    const uploading = click(node("upload")!);
+    await entered.promise;
+    panel.props.canCreate = false;
+    await flush();
+    try {
+      assert.equal(
+        node("upload-progress")?.props.value,
+        mode === "finish" ? file.size : 524288,
+      );
+      assert.equal(node("upload-progress")?.props.max, file.size);
+      if (mode === "finish") assert.equal(node("cancel-upload"), undefined);
+      else {
+        const button = node("cancel-upload")!;
+        await click(button);
+        assert.equal(node("cancel-upload"), undefined);
+        assert.deepEqual(seen, ["start", "chunk", "chunk"]);
+        if (mode === "scope") {
+          panel.props.scope = "other";
+          await flush();
+        }
+      }
+    } finally {
+      wait.resolve();
+      await uploading;
+    }
+    assert.deepEqual(seen, [
+      "start",
+      "chunk",
+      "chunk",
+      ...(mode === "scope" ? [] : [mode === "finish" ? "finish" : "cancel"]),
+    ]);
+    assert.equal(node("upload-progress"), undefined);
+    panel.props.canCreate = true;
+    await flush();
+    const copy = folderCopy.ownedFileCopy.en;
+    if (mode === "scope") assert.equal(node("upload-input"), undefined);
+    else {
+      assert.ok(
+        host
+          .nodes()
+          .some(
+            (n) =>
+              n.text ===
+              (mode === "ack" ? copy.uploadReleased : copy.uploadUnknown),
+          ),
+      );
+      assert.equal(node("upload-input")!.props.disabled, mode !== "ack");
+    }
+  });
+}
 
 test("ordinary owner uploads can require a rechecked separate file mount, without rebinding any path", async (t) => {
   const session = "a".repeat(64),

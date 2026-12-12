@@ -320,6 +320,11 @@ export const ownedFileCopy: Record<
     | "pickFile"
     | "upload"
     | "uploading"
+    | "uploadConfirmed"
+    | "cancelUpload"
+    | "uploadStopping"
+    | "uploadFinishing"
+    | "uploadReleased"
     | "uploaded"
     | "requireMount"
     | "mountObserved"
@@ -344,6 +349,11 @@ export const ownedFileCopy: Record<
     pickFile: "Choose a file (up to 16 MiB)",
     upload: "Upload to this folder",
     uploading: "Uploading…",
+    uploadConfirmed: "Server received",
+    cancelUpload: "Cancel upload",
+    uploadStopping: "Waiting for the current block before cancelling…",
+    uploadFinishing: "Saving the file…",
+    uploadReleased: "Upload cancelled. The server cleared the temporary data.",
     uploaded: "File uploaded.",
     requireMount:
       "Check for a separate file mount before each ordinary upload until this library closes",
@@ -374,6 +384,11 @@ export const ownedFileCopy: Record<
     pickFile: "选择文件（不超过 16 MiB）",
     upload: "上传到此目录",
     uploading: "正在上传…",
+    uploadConfirmed: "服务器已接收",
+    cancelUpload: "取消上传",
+    uploadStopping: "正在核对当前分块并取消上传…",
+    uploadFinishing: "正在保存文件…",
+    uploadReleased: "已取消上传，服务器已清除暂存数据。",
     uploaded: "文件已上传。",
     requireMount: "本次打开文件夹库期间，普通上传前必须核实独立文件挂载",
     mountObserved:
@@ -401,6 +416,11 @@ export const ownedFileCopy: Record<
     pickFile: "選擇檔案（不超過 16 MiB）",
     upload: "上傳到此目錄",
     uploading: "正在上傳…",
+    uploadConfirmed: "伺服器已接收",
+    cancelUpload: "取消上傳",
+    uploadStopping: "正在核對目前分塊並取消上傳…",
+    uploadFinishing: "正在儲存檔案…",
+    uploadReleased: "已取消上傳，伺服器已清除暫存資料。",
     uploaded: "檔案已上傳。",
     requireMount: "本次開啟資料夾庫期間，一般上傳前必須核實獨立檔案掛載",
     mountObserved:
@@ -428,6 +448,11 @@ export const ownedFileCopy: Record<
     pickFile: "擇檔（毋逾 16 MiB）",
     upload: "納檔於此目",
     uploading: "方納檔…",
+    uploadConfirmed: "主機已收",
+    cancelUpload: "止納",
+    uploadStopping: "方核此段，將止納…",
+    uploadFinishing: "方存檔…",
+    uploadReleased: "已止納，主機已清暫存之物。",
     uploaded: "檔已納。",
     requireMount: "此番啟庫，凡常檔入庫，先驗別掛",
     mountObserved: "前閱此目與應用之資各屬異檔系，未可謂二實盤。",
@@ -450,6 +475,12 @@ export const ownedFileCopy: Record<
     pickFile: "Choisir un fichier (16 Mio maximum)",
     upload: "Téléverser dans ce dossier",
     uploading: "Téléversement…",
+    uploadConfirmed: "Reçu par le serveur",
+    cancelUpload: "Annuler le téléversement",
+    uploadStopping: "Vérification du bloc en cours avant annulation…",
+    uploadFinishing: "Enregistrement du fichier…",
+    uploadReleased:
+      "Téléversement annulé. Le serveur a effacé les données temporaires.",
     uploaded: "Fichier téléversé.",
     requireMount:
       "Vérifier un montage distinct avant chaque envoi ordinaire jusqu’à la fermeture de la bibliothèque",
@@ -481,6 +512,12 @@ export const ownedFileCopy: Record<
     pickFile: "Elekti dosieron (ĝis 16 MiB)",
     upload: "Alŝuti al ĉi tiu dosierujo",
     uploading: "Alŝutado…",
+    uploadConfirmed: "Ricevita de la servilo",
+    cancelUpload: "Nuligi alŝuton",
+    uploadStopping: "Kontrolante la nunan blokon antaŭ nuligo…",
+    uploadFinishing: "Konservante la dosieron…",
+    uploadReleased:
+      "Alŝuto nuligita. La servilo forigis la provizorajn datumojn.",
     uploaded: "Dosiero alŝutita.",
     requireMount:
       "Kontroli apartan dosiermuntadon antaŭ ĉiu ordinara alŝuto ĝis fermo de la biblioteko",
