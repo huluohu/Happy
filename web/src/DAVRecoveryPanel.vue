@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, useId, watch } from "vue";
 import type { Locale } from "./preferences";
+import { fileSHA256 } from "./file-browser-model";
 import { fileMessages } from "./file-browser-locales";
 import { davRecoveryCopy } from "./files-dav-write-locales";
 import {
@@ -66,6 +67,65 @@ const links = new Map<string, ReturnType<typeof setTimeout>>();
 const allowed = computed(
   () => props.active && !props.blocked && !!props.session && !!props.owner,
 );
+const localPicker = ref<HTMLInputElement | null>(null);
+const localReading = ref(false);
+const localResult = ref<
+  | ""
+  | "localCopyChecking"
+  | "localCopyMatch"
+  | "localCopyMismatch"
+  | "localCopyUnavailable"
+>("");
+watch(
+  [preview, busy],
+  () => {
+    localResult.value = "";
+  },
+  { flush: "sync" },
+);
+async function verifyLocal(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  const reviewed = preview.value;
+  if (
+    input !== localPicker.value ||
+    !allowed.value ||
+    busy.value ||
+    localReading.value ||
+    !reviewed ||
+    reviewed.backupId !== key.value
+  )
+    return;
+  localResult.value = "";
+  if (!file) return;
+  // previewDAVRecovery admits only a bounded size and full SHA-256.
+  if (file.size !== reviewed.bytes) {
+    localResult.value = "localCopyMismatch";
+    return;
+  }
+  localReading.value = true;
+  localResult.value = "localCopyChecking";
+  const current = () =>
+    allowed.value &&
+    preview.value === reviewed &&
+    localResult.value === "localCopyChecking";
+  let bytes: Uint8Array | undefined;
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer());
+    if (!current()) return;
+    if (bytes.byteLength !== reviewed.bytes) throw Error("short local read");
+    const hash = await fileSHA256(bytes);
+    if (current())
+      localResult.value =
+        hash === reviewed.sha256 ? "localCopyMatch" : "localCopyMismatch";
+  } catch {
+    if (current()) localResult.value = "localCopyUnavailable";
+  } finally {
+    bytes?.fill(0);
+    localReading.value = false;
+  }
+}
 function clear(revoke = true) {
   clearVerification();
   pending?.abort();
@@ -366,6 +426,26 @@ async function verifyTarget() {
       >
         {{ labels.download }}
       </button>
+      <fieldset>
+        <legend>{{ common.localCopyAction }}</legend>
+        <label>
+          {{ common.localCopyChoose }}
+          <input
+            ref="localPicker"
+            type="file"
+            data-testid="dav-recovery-local"
+            :disabled="busy || localReading"
+            @change="verifyLocal"
+          />
+        </label>
+        <p
+          v-if="localResult"
+          role="status"
+          data-testid="dav-recovery-local-result"
+        >
+          {{ common[localResult] }}
+        </p>
+      </fieldset>
     </div>
     <div v-if="preview?.canRestore">
       <p>{{ labels.restoreHint }}</p>

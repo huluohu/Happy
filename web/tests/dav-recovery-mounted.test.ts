@@ -1,3 +1,5 @@
+import { fileMessages } from "../src/file-browser-locales.ts";
+import { setExpectedSession } from "../src/api.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { flush, harness } from "./auth-static-harness.ts";
@@ -209,4 +211,122 @@ test("dismissing a pending backup in the same render as unblocking never fills t
     .nodes()
     .find((row) => row.props["data-testid"] === "dav-recovery-preview");
   assert.equal(preview?.props.disabled, true);
+});
+
+test("a local WebDAV recovery check uses only the reviewed backup, not a restore or download", async (t) => {
+  const session = "a".repeat(64),
+    owner = "b".repeat(64),
+    id = "c".repeat(64);
+  setExpectedSession(session);
+  t.after(() => setExpectedSession(""));
+  const calls: string[] = [];
+  let bytes = 3;
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (path: string, options: RequestInit) => {
+      calls.push(path);
+      assert.equal(path, "/api/files/dav-source/write/recovery");
+      const input = JSON.parse(String(options.body));
+      assert.deepEqual(input, { backupId: id, download: false });
+      const body = JSON.stringify({
+        backupId: id,
+        sourceId: "dav-" + "f".repeat(32),
+        folder: [],
+        name: "report.txt",
+        bytes,
+        etag: '"r1"',
+        sha256:
+          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        canRestore: true,
+      });
+      return new Response(body, {
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+      });
+    },
+  );
+  const h = harness(async () => {
+    throw Error("unexpected request");
+  });
+  const m = h.mount("DAVRecoveryPanel.vue", {
+    active: true,
+    session,
+    owner,
+    locale: "en",
+    receipt: id,
+    blocked: false,
+  });
+  t.after(() => m.app.unmount());
+  const node = (name: string) =>
+    h.nodes().find((n) => n.props["data-testid"] === "dav-" + name);
+  const review = async () => {
+    await node("recovery-preview")!.props.onClick();
+    await flush();
+  };
+  const choose = async (file: unknown) => {
+    const picker = node("recovery-local");
+    assert.ok(picker);
+    Object.assign(picker, { value: "device-private.txt", files: [file] });
+    const pending = picker.props.onChange({ target: picker });
+    assert.equal(picker.value, "");
+    await pending;
+    await flush();
+  };
+  const result = () => node("recovery-local-result")?.text?.trim();
+  await review();
+  await choose(new File(["abc"], "device-private.txt"));
+  assert.equal(result(), fileMessages.en.localCopyMatch);
+  assert.ok(!h.nodes().some((n) => n.text?.includes("device-private.txt")));
+  assert.equal(node("restore-confirm")?.props.disabled, true);
+  await choose(new File(["abd"], "report.txt"));
+  assert.equal(result(), fileMessages.en.localCopyMismatch);
+  let reads = 0;
+  await choose({
+    size: 8388609,
+    arrayBuffer() {
+      reads++;
+      throw Error();
+    },
+  });
+  assert.equal(reads, 0);
+  assert.equal(result(), fileMessages.en.localCopyMismatch);
+  await choose({ size: 3, arrayBuffer: async () => new ArrayBuffer(2) });
+  assert.equal(result(), fileMessages.en.localCopyUnavailable);
+  assert.equal(calls.length, 1);
+  let finish!: (v: ArrayBuffer) => void;
+  const delayed = () =>
+    choose({
+      size: 3,
+      arrayBuffer: () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          finish = resolve;
+        }),
+    });
+  const data = Uint8Array.of(97, 98, 99);
+  const old = delayed();
+  await flush();
+  assert.equal(result(), fileMessages.en.localCopyChecking);
+  await review();
+  finish(data.buffer);
+  await old;
+  assert.ok(!node("recovery-local-result"));
+  assert.deepEqual([...data], [0, 0, 0]);
+  const stale = delayed();
+  m.props.owner = "d".repeat(64);
+  await flush();
+  finish(Uint8Array.of(97, 98, 99).buffer);
+  await stale;
+  assert.ok(!node("recovery-local"));
+  assert.equal(calls.length, 2);
+  m.props.owner = owner;
+  await flush();
+  node("recovery-id")!.props["onUpdate:modelValue"](id);
+  await flush();
+  bytes = 8388609;
+  await review();
+  assert.ok(!node("recovery-local"));
+  assert.equal(calls.length, 3);
 });
