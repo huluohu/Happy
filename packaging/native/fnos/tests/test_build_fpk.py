@@ -3,6 +3,7 @@ import hashlib
 import io
 import tarfile
 import json
+import os
 from pathlib import Path
 import runpy
 import tempfile
@@ -21,6 +22,95 @@ class BuildFPK(unittest.TestCase):
         self.addCleanup(self.project.doCleanups)
         self.record = {"sha256": fixture["sha"](self.project.elf)}
         self.source = {"sourceCommit": "1" * 40, "sourceTree": "2" * 40}
+
+    def release(self):
+        # Only Git/Go provenance is synthetic. Use production staging,
+        # readback, paths, cohort validation and filesystem publication.
+        root = self.project.root
+        packages = root/"bin/packages"
+        packages.mkdir(parents=True)
+        self.bundle = packages/"happy-native-v1-linux-amd64.tar.gz"
+        self.project.args[0].rename(self.bundle)
+        self.output = packages/"happy-fnos-v1-1.2.3"
+        self.args = ("v1", self.source["sourceCommit"], self.project.args[1], *self.project.args[3:7], root/"fnpack")
+        tools = HERE.parents[2]/"scripts"
+        native = runpy.run_path(str(tools/"native-packages.py"))
+        native.update(source_identity=lambda *_: self.source, verified_program=lambda *_: self.record)
+        self.cohort = runpy.run_path(str(tools/"verify-platform-cohort.py"))
+        scripts = {"native-packages.py":native, "verify-platform-cohort.py":self.cohort}
+        self.build = self.cmd["build"]
+        self.enterContext(patch.dict(self.build.__globals__, ROOT=root))
+        original = runpy.run_path
+        self.enterContext(patch.object(runpy, "run_path", side_effect=lambda path:
+            scripts.get(Path(path).name) or original(path)))
+
+    def pack_fixture(self, tool, staged):
+        # A local test archive, not the vendor executable.
+        with tarfile.open(staged/"app.tgz", "w:gz", format=tarfile.USTAR_FORMAT) as app:
+            for item in sorted((staged/"app").iterdir()):
+                app.add(item, arcname=item.name)
+        checksum = hashlib.md5((staged/"app.tgz").read_bytes(), usedforsecurity=False).hexdigest()
+        with (staged/"manifest").open("a") as out:
+            out.write("checksum="+checksum+"\n")
+        package = staged/"fixture.fpk"
+        items = sorted(staged.iterdir())
+        with tarfile.open(package, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
+            for item in items:
+                if item.name != "app":
+                    tar.add(item, arcname=item.name)
+        return package
+
+    def check_output(self, receipt):
+        row, = receipt["artifacts"]
+        self.assertEqual(Path(row["path"]), self.output/"Happy-1.2.3-x86-unsigned.fpk")
+        self.assertEqual({p.name for p in self.output.iterdir()},
+                         {"Happy.lock.json", "fnos.json", Path(row["path"]).name})
+        raw = (self.output/"fnos.json").read_bytes()
+        self.assertEqual(json.loads(raw),receipt)
+        linux = dict(platform="linux", architecture="amd64", path=str(self.bundle), sha256=self.args[2])
+        self.cohort["verify_fnos_receipt"](dict(receipt,artifacts=[linux,row]), fixture["sha"](raw))
+
+    def test_reject_then_retry_identical_inputs(self):
+        self.release()
+        with self.assertRaises(FileNotFoundError):
+            self.build(*self.args)
+        self.assertFalse(os.path.lexists(self.output))
+        with patch.dict(self.build.__globals__, pack=self.pack_fixture):
+            def failed_publish(stage, output):
+                self.assertEqual(len(list(stage.iterdir())), 3)
+                self.assertEqual(output, self.output)
+                raise OSError("publication failed")
+            with patch.dict(self.build.__globals__, publish=failed_publish):
+                with self.assertRaisesRegex(OSError,"publication failed"):
+                    self.build(*self.args)
+            self.assertFalse(os.path.lexists(self.output))
+            self.check_output(self.build(*self.args))
+
+    def test_empty_destination_race_never_replaces_a_directory(self):
+        self.release()
+        def race(*args):
+            self.output.mkdir()
+            self.original = self.output.stat().st_ino
+            return self.pack_fixture(*args)
+        with patch.dict(self.build.__globals__, pack=race), self.assertRaises(FileExistsError):
+            self.build(*self.args)
+        self.assertEqual(self.output.stat().st_ino, self.original)
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_concurrent_publisher_and_existing_output_untouched(self):
+        self.release()
+        def concurrent(*args):
+            self.assertFalse(os.path.lexists(self.output))
+            with patch.dict(self.build.__globals__, pack=self.pack_fixture):
+                self.winner = self.build(*self.args)
+            self.before = {p.name:p.stat().st_ino for p in self.output.iterdir()}
+            return self.pack_fixture(*args)
+        with patch.dict(self.build.__globals__, pack=concurrent), self.assertRaises(FileExistsError):
+            self.build(*self.args)
+        self.check_output(self.winner)
+        with self.assertRaises(FileExistsError):
+            self.build(*self.args)
+        self.assertEqual({p.name:p.stat().st_ino for p in self.output.iterdir()},self.before)
 
     def test_native_stage_is_bound_to_both_build_record_and_git_tree(self):
         lock = self.cmd["prepare"](self.source, self.record, *self.project.args)

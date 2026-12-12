@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build and read back a local unsigned x86 fnOS FPK from a clean native release."""
 import argparse
+import ctypes
 import hashlib
 import io
 import json
@@ -124,6 +125,16 @@ def verify(path, lock):
         return digest
 
 
+def publish(stage, output):
+    # Never replace a racing publisher, even if it created an empty directory.
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    at_fdcwd, no_replace = -100, 1
+    if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(output), no_replace):
+        raise OSError(ctypes.get_errno(), "fnOS output requires renameat2(RENAME_NOREPLACE)")
+
+
 def build(native_version, revision, sha256, version, icons, icon_sha256, large_icon_sha256, fnpack):
     native = runpy.run_path(str(ROOT / "scripts/native-packages.py"))
     cohort = runpy.run_path(str(ROOT / "scripts/verify-platform-cohort.py"))
@@ -132,11 +143,13 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
     need(source["sourceCommit"] == revision, "checkout must match requested full revision")
     packages = ROOT / "bin/packages"
     bundle = packages / native["archive_names"](native_version)[1][0]
-    need(packages.resolve(strict=True) == packages, "expected canonical native output directory")
+    need(packages.resolve(strict=True) == packages and not packages.stat().st_mode & 0o022,
+         "expected private canonical native output directory")
     product = native["verified_program"](ROOT, native_version, "amd64", "product", source)
     output = packages / f"happy-fnos-{native_version}-{version}"
-    output.mkdir(mode=0o700)
-    with tempfile.TemporaryDirectory(prefix=".fnpack-", dir=output) as temp:
+    if os.path.lexists(output):
+        raise FileExistsError("fnOS output already exists")
+    with tempfile.TemporaryDirectory(prefix=".fnpack-", dir=packages) as temp:
         stage = Path(temp) / "stage"
         lock = prepare(source, product, bundle, sha256, revision, version, icons,
                        icon_sha256, large_icon_sha256, stage)
@@ -148,18 +161,23 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
         need(native["source_identity"](ROOT) == source, "source changed during fnpack")
         row = dict(platform="fnos", architecture="amd64", path=str(built), sha256=digest)
         cohort["artifact"](row, revision, source["sourceTree"], product["sha256"], None)
-        path = output / f"Happy-{version}-x86-unsigned.fpk"
-        os.link(built, path, follow_symlinks=False)
+        pending = Path(temp) / "candidate"
+        pending.mkdir(mode=0o700)
+        path = pending / f"Happy-{version}-x86-unsigned.fpk"
+        built.rename(path)
         path.chmod(0o600)
-        row["path"] = str(path)
-        with (output / "Happy.lock.json").open("xb") as file:
-            file.write(lock_bytes)
-    result = dict(source=revision, tree=source["sourceTree"], binaries={"amd64": product["sha256"]},
-                  artifacts=[row], fnpackSHA256=FNPACK, lockSHA256=project["digest"](lock_bytes),
-                  nativeArchiveSHA256=sha256, version=version, signed=False)
-    with (output / "fnos.json").open("x", encoding="utf-8") as file:
-        json.dump(result, file, sort_keys=True, indent=2)
-        file.write("\n")
+        row["path"] = str(output / path.name)
+        result = dict(source=revision, tree=source["sourceTree"], binaries={"amd64": product["sha256"]},
+                      artifacts=[row], fnpackSHA256=FNPACK, lockSHA256=project["digest"](lock_bytes),
+                      nativeArchiveSHA256=sha256, version=version, signed=False)
+        receipt = (json.dumps(result, sort_keys=True, indent=2)+"\n").encode()
+        for sidecar, raw in ((pending/"Happy.lock.json", lock_bytes), (pending/"fnos.json", receipt)):
+            with sidecar.open("xb") as file:
+                os.fchmod(file.fileno(), 0o600)
+                file.write(raw)
+            need(sidecar.read_bytes() == raw, "fnOS sidecar readback differs")
+        need(cohort["sha"](path) == digest, "FPK changed before publication")
+        publish(pending, output)
     return result
 
 

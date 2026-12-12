@@ -32,7 +32,11 @@ Look in `bin/packages/happy-fnos-$NATIVE_VERSION-$HAPPY_VERSION/` for
 `Happy-$HAPPY_VERSION-x86-unsigned.fpk`, `Happy.lock.json` and `fnos.json`.
 The last file records the detached lock digest and the fnOS artifact row
 for a separately assembled release cohort. A missing receipt means the
-build is incomplete. The command never overwrites a previous directory.
+build is incomplete. Use a private `bin/packages` directory on a Linux
+filesystem and libc supporting `renameat2(RENAME_NOREPLACE)`. The builder
+publishes all three files together. If a build stops before publication,
+correct the cause and retry the same command. An existing destination,
+even an incomplete one from an older build, is never reused or deleted.
 Unsigned outputs are for local debugging only, not App Center releases.
 
 ## Stage only, without executing fnpack
