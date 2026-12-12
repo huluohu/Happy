@@ -4,6 +4,7 @@ import { cloudflareConfigText } from "./cloudflare-config-locales";
 import { grpcMessages } from "./grpc-locales";
 import { ordinaryTCP, tcpResourceEffective } from "./tcp-resource-model.ts";
 import HTTPTextReview from "./HTTPTextReview.vue";
+import { additionalSourceIPs } from "./service-network-model";
 import { isHTTPProxy, isHTTPTextAction } from "./service-http-model";
 import BackendPoolReview from "./BackendPoolReview.vue";
 import { redirectPathMode } from "./service-redirect-model";
@@ -26,6 +27,12 @@ const t = (key: keyof typeof messages.en) => messages[props.locale][key];
 function forwardingProtocol(spec: Spec) {
   if (ordinaryTCP(spec)) return "TCP";
   return spec.kind === "udp" ? "UDP" : null;
+}
+const addedSources = computed(() =>
+  additionalSourceIPs(props.plan.before, props.plan.after),
+);
+function webListener(s: Spec) {
+  return s.kind === "http" || s.kind === "static";
 }
 function transferSummary(p?: HTTPTransferPolicy) {
   return p
@@ -454,9 +461,71 @@ const staticIndexRows = computed(() =>
       >
         {{ t("corsExposeHint") }} {{ t("corsExposeRules") }}
       </p>
-      <p v-if="plan.after.network || plan.before?.network">
-        {{ t("networkRisk") }}
-      </p>
+      <template v-if="plan.after.network || plan.before?.network">
+        <dl
+          class="technical-wrap"
+          data-orb-avoid
+          v-if="forwardingProtocol(plan.after) || webListener(plan.after)"
+        >
+          <template
+            v-for="[phase, spec] in [
+              ['before', plan.before],
+              ['after', plan.after],
+            ] as const"
+            :key="phase"
+          >
+            <dt>{{ t(phase) }}</dt>
+            <dd :id="'review-network-' + phase">
+              <template
+                v-if="spec && (forwardingProtocol(spec) || webListener(spec))"
+              >
+                {{
+                  t(spec.enabled ? "ipdbHistoryEnabled" : "ipdbHistoryDisabled")
+                }}
+                ·
+                {{
+                  forwardingProtocol(spec) ??
+                  (spec.frontendProtocol === "https" ? "HTTPS" : "HTTP")
+                }}
+                <code>{{ spec.listen }}</code>
+                <template v-if="webListener(spec)">
+                  · Host:
+                  <code>{{
+                    spec.httpHost || spec.network?.httpAuthority || spec.listen
+                  }}</code>
+                </template>
+                <template v-if="spec.network">
+                  <div>
+                    {{ t("reviewSourceCIDRs") }}:
+                    <code>{{
+                      Array.isArray(spec.network.sourceCIDRs)
+                        ? spec.network.sourceCIDRs.join(", ")
+                        : t("unknown")
+                    }}</code>
+                  </div>
+                  <div v-if="spec.network.targetCIDR">
+                    {{ t("networkTarget") }}:
+                    <code>{{
+                      [spec.network.targetCIDR, spec.network.targetIPv6CIDR]
+                        .filter(Boolean)
+                        .join(", ")
+                    }}</code>
+                  </div>
+                </template>
+                <template v-else> · {{ t("networkLoopback") }}</template>
+              </template>
+              <template v-else>{{ t("none") }}</template>
+            </dd>
+          </template>
+        </dl>
+        <p v-if="addedSources" class="danger" data-orb-avoid>
+          {{ t("reviewAddedSources") }}:
+          <strong id="review-source-added">{{ addedSources }}</strong
+          >.
+          {{ t("reviewSourceLimits") }}
+        </p>
+        <p>{{ t("networkRisk") }}</p>
+      </template>
     </template>
     <template #diff>
       <div>

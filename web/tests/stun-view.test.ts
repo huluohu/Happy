@@ -3,6 +3,7 @@ import * as staticSitePolicy from "../src/static-site-policy.ts";
 import { grpcMessages } from "../src/grpc-locales.ts";
 import * as tcpResourceModel from "../src/tcp-resource-model.ts";
 import * as textModel from "../src/http-text-model.ts";
+import * as networkModel from "../src/service-network-model.ts";
 import * as httpModel from "../src/service-http-model.ts";
 import { harness, click, flush, set } from "./auth-static-harness.ts";
 import assert from "node:assert/strict";
@@ -67,6 +68,7 @@ function component(file: string) {
       if (name === "./HTTPTextReview.vue")
         return { default: component("HTTPTextReview.vue") };
       if (name === "./http-text-model") return textModel;
+      if (name === "./service-network-model") return networkModel;
       if (name === "./service-http-model") return httpModel;
       if (name === "./BackendPoolReview.vue")
         return { default: component("BackendPoolReview.vue") };

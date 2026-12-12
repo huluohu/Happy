@@ -3497,6 +3497,25 @@ const rows = {
     "Écoute et sources restent RFC1918 IPv4 explicites. HTTP amont : ensemble DNS approuvé ou IP littérale des familles choisies, avec CIDR IPv6 distinct. L’aperçu ne contacte pas la cible privée ; contrôle après approbation.",
     "Antaŭaŭskultado kaj fontoj restas eksplicita RFC1918 IPv4. HTTP-fontoj uzas aprobitan nomadresaron aŭ laŭvortan IP de elektitaj familioj, kun aparta IPv6-limo. Antaŭvido ne kontaktas privatajn celojn; kontrolo sekvas aprobon.",
   ],
+  reviewSourceCIDRs: [
+    "允许的来源网段", "允許的來源網段", "許入之源網", "Allowed source CIDRs", "CIDR sources autorisés", "Permesataj fontaj CIDR-oj",
+  ],
+  reviewAddedSources: [
+    "该规则在此监听端点新增允许的来源 IPv4 地址数",
+    "此規則在此監聽端點新增允許的來源 IPv4 位址數",
+    "此則於此聽端新增許入之源 IPv4 址數",
+    "Additional source IPv4 addresses allowed by this rule at this endpoint",
+    "Adresses IPv4 sources supplémentaires autorisées par cette règle sur cette écoute",
+    "Pliaj fontaj IPv4-adresoj permesataj de ĉi tiu regulo ĉe ĉi tiu aŭskultejo",
+  ],
+  reviewSourceLimits: [
+    "只计算配置中的地址，不代表设备数或公网可达性。请核对防火墙与端口映射。",
+    "只計算設定中的位址，不代表裝置數或公網可達性。請核對防火牆與連接埠對應。",
+    "惟計所設之址，非器數，亦非外網可達之證。宜核防火牆與埠映射。",
+    "This counts configured addresses, not devices or public reachability. Check firewall rules and port mappings.",
+    "Ce nombre concerne les adresses configurées, pas les appareils ni l’accès public. Vérifiez le pare-feu et les redirections de ports.",
+    "La nombro rilatas al agorditaj adresoj, ne al aparatoj aŭ publika atingeblo. Kontrolu la fajroŝirmilon kaj pordomapojn.",
+  ],
   networkRisk: [
     "来源限制依据实际连接 IP，不代表用户身份，也不能识别 NAT 前地址。私网可能扩大可访问范围；先停用服务，再预览并批准网络或目标变更。不会自动发布宿主机端口。",
     "來源限制依據實際連線 IP，不代表使用者身分，也不能識別 NAT 前位址。私網可能擴大可存取範圍；先停用服務，再預覽並核准網路或目標變更。不會自動發布主機連接埠。",

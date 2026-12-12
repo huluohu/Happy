@@ -75,6 +75,57 @@ function prefix(s: string): [number, number] | undefined {
   if (s === "127.0.0.1/32" || (privateIP(n) && privateIP(n + size - 1)))
     return [n, size];
 }
+// Display only. Each prefix is a half-open range of socket source IPs.
+// Count the union, not a sum: ranges can overlap or be split differently.
+function sourceSize(ranges: [number, number][]) {
+  let end = 0,
+    total = 0;
+  for (const [start, length] of ranges.slice().sort((a, b) => a[0] - b[0])) {
+    total += Math.max(0, start + length - Math.max(end, start));
+    end = Math.max(end, start + length);
+  }
+  return total;
+}
+function sourceRanges(s: Spec) {
+  const p = s.network;
+  if (
+    p?.mode !== "private-v1" ||
+    !Array.isArray(p.sourceCIDRs) ||
+    p.sourceCIDRs.length < 1 ||
+    p.sourceCIDRs.length > 8
+  )
+    return;
+  const ranges: [number, number][] = [];
+  for (const source of p.sourceCIDRs) {
+    const range = typeof source === "string" && prefix(source);
+    if (!range) return;
+    ranges.push(range);
+  }
+  return ranges;
+}
+export function additionalSourceIPs(before: Spec | null, after: Spec) {
+  if (
+    !after.enabled ||
+    !["tcp", "udp", "http", "static"].includes(after.kind ?? "tcp")
+  )
+    return;
+  const next = sourceRanges(after);
+  if (!next) return;
+  // Compare this rule only, not other rules sharing a socket. A new endpoint
+  // or a previously disabled rule has no prior active configuration there.
+  const listenerKind = (spec: Spec) =>
+    spec.kind === "static" ? "http" : (spec.kind ?? "tcp");
+  if (
+    !before?.enabled ||
+    !before.network ||
+    before.listen !== after.listen ||
+    listenerKind(before) !== listenerKind(after)
+  )
+    return sourceSize(next);
+  const prior = sourceRanges(before);
+  if (prior) return sourceSize([...prior, ...next]) - sourceSize(prior);
+}
+
 function endpoint(
   s: string,
   standardHTTP = false,

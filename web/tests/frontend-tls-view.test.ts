@@ -3,6 +3,7 @@ import { grpcMessages } from "../src/grpc-locales.ts";
 import * as tcpResourceModel from "../src/tcp-resource-model.ts";
 import { harness, flush, click, set } from "./auth-static-harness.ts";
 import * as textModel from "../src/http-text-model.ts";
+import * as networkModel from "../src/service-network-model.ts";
 import * as httpModel from "../src/service-http-model.ts";
 import * as staticSitePolicy from "../src/static-site-policy.ts";
 import assert from "node:assert/strict";
@@ -87,6 +88,7 @@ function component(file: string) {
       if (name === "./grpc-locales") return { grpcMessages };
       if (name === "./tcp-resource-model.ts") return tcpResourceModel;
       if (name === "./http-text-model") return textModel;
+      if (name === "./service-network-model") return networkModel;
       if (name === "./service-http-model") return httpModel;
       if (name === "./static-site-policy") return staticSitePolicy;
       if (name === "./backend-pool-model") return poolModel;
