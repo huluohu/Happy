@@ -117,25 +117,25 @@ class Cohort(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         proofs = {}
         for arch, cpu, machine in (("amd64", "x86_64", 62), ("arm64", "aarch64", 183)):
-            elf = b"\x7fELF\x02\x01"+bytes(12)+machine.to_bytes(2, "little")+b"product"
             row = dict(platform="qnap", architecture=arch, path=str(path), qdkFormat="native-fresh-v1")
             fixture.elf(machine)
             helper = (fixture.stage/"happy").read_bytes()
             fixture.elf(183 if machine == 62 else 62)
             wrong = (fixture.stage/"happy").read_bytes()
-            for case in ("valid", "actor", "wrong-helper", "bad-version", "missing-helper", "duplicate", "wrong-tree", "wrong-hash",
+            for case in ("valid", "actor", "same-program", "wrong-helper", "bad-version", "missing-helper", "duplicate", "wrong-tree", "wrong-hash",
                          "inert", "misrouted", "suffix", "manual-offset"):
                 with self.subTest(arch=arch, case=case):
+                    elf = helper if case == "same-program" else helper+b"product"
                     marker = dict(revision=SOURCE, tree="e"*40 if case == "wrong-tree" else TREE,
                                   sha256=h(elf))
                     contents = [("bin", None), ("share", None), ("share/happy", None),
                                 ("share/happy/THIRD_PARTY_NOTICES.md", b"fixture"),
                                 ("Happy.sh", b"fixture"), ("share/source.json", json.dumps(marker).encode()),
                                 ("bin/happy", elf+b"!" if case == "wrong-hash" else elf)]
-                    if case in ("actor", "missing-helper", "wrong-helper"):
+                    if case in ("actor", "same-program", "missing-helper", "wrong-helper"):
                         contents.append(("Happy-local-actor.sh", b"actor"))
-                    if case in ("actor", "wrong-helper"):
-                        contents.append(("bin/happy-qnap-owned-start", helper if case == "actor" else wrong))
+                    if case in ("actor", "same-program", "wrong-helper"):
+                        contents.append(("bin/happy-qnap-owned-start", wrong if case == "wrong-helper" else helper))
                     if case == "duplicate":
                         contents.append(("bin/happy", elf))
                     stream = io.BytesIO()

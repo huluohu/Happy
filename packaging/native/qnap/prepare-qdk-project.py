@@ -190,6 +190,7 @@ def approved_inputs(stage, r):
     validate_hooks(files["Happy.sh"],files["package_routines"])
     if r["format"] == ACTOR_FORMAT:
         validate_elf(files[ACTOR_HELPER],r["qdkArch"])
+        need(files[ACTOR_HELPER] != files["happy"], "local actor helper must be distinct from Happy")
         validate_hooks(files[ACTOR_HOOK],files["package_routines"])
         expected = read_regular(Path(__file__).parent/"Happy.sh",None,LIMITS["Happy.sh"])
         need(files[ACTOR_HOOK] == expected, "local actor hook differs from source")

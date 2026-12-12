@@ -254,6 +254,7 @@ def qdk_native(path, arch, rev, tree, wanted):
                 helper = stream.read()
             project["validate_elf"](helper, {"amd64":"x86_64", "arm64":"arm_64"}[arch])
             evidence["actorHelperSHA256"] = sha256(helper).hexdigest()
+            need(evidence["actorHelperSHA256"] != wanted, "local actor helper must be distinct from Happy")
             with select(tar, "./Happy-local-actor.sh", project["LIMITS"]["Happy.sh"]) as stream:
                 evidence["actorHookSHA256"] = file_digest(stream, "sha256").hexdigest()
     return evidence

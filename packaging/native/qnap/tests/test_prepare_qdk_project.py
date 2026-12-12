@@ -156,6 +156,9 @@ class ProjectFixture(unittest.TestCase):
         self.put("Happy-local-actor.sh",(TOOL.parent/"Happy.sh").read_bytes())
         names = REQUIRED | {helper,"Happy-local-actor.sh"}
         pins = {key:digest((self.stage/key).read_bytes()) for key in names}
+        self.refusal(self.pin(format="happy-qdk-project-local-actor-input-v1", files=pins),"distinct")
+        self.put(helper, (self.stage/"happy").read_bytes()+b"actor")
+        pins[helper] = digest((self.stage/helper).read_bytes())
         r = self.call(self.pin(format="happy-qdk-project-local-actor-input-v1", files=pins))
         self.assertEqual(r.returncode,0,r.stderr)
         proof=json.loads(r.stdout)
