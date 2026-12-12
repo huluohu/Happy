@@ -227,12 +227,79 @@
         });
         retry.dataset.baiduPresetRecheck="";
       }
-      async function paintPreset(retries=4, editReadback=null, manualRead=false) {
+      const supportedBaiduListing=(f,id)=>!Object.hasOwn(f,"mountedMedia")||
+        (id!=="root"&&f.mountedMedia==="mounted-media-v1");
+      // A read-only mount error authenticates neither the disk nor the saved
+      // target. Retire the row, then require a fresh explicit Use after recovery.
+      function offerBaiduMountCheck(previous,pick){
+        const box=schedulePanel.querySelector("[data-baidu-preset]");
+        if(!box||!box.isConnected)return;
+        const generation=++presetGeneration, grant=scheduleGrant;
+        preset=null;presetLoaded=false;
+        schedulePick++;
+        pick.replaceChildren();
+        box.replaceChildren();
+        add(box,"p",t("baiduPresetPaused")+" · "+previous.local.name+" ↔ "+previous.remote).dataset.baiduPresetPaused="";
+        const notice=add(box,"p",t("baiduPresetLocalReadOnly"));
+        notice.dataset.baiduPresetLocalReadOnly="";
+        notice.setAttribute("role","status");
+        const live=()=>box.isConnected&&generation===presetGeneration&&
+          grant===scheduleGrant&&scheduleConnected&&scheduleEnabled&&!localPairOnly&&baiduScheduleKnown&&
+          !scheduleActive&&!scheduleMutation&&!baiduEditFenced();
+        let busy=false;
+        const retry=button(box,t("baiduPresetLocalCheck"),async()=>{
+          if(!live()||!retry.isConnected||busy||document.hidden)return;
+          busy=true;
+          const selection=++schedulePick,page=pageGeneration;
+          pick.replaceChildren();
+          let message="baiduPresetLocalCheckFailed";
+          notice.textContent=t("checking");
+          const current=()=>live()&&selection===schedulePick&&page===pageGeneration&&retry.isConnected&&!document.hidden;
+          try{
+            const response=await fetch("/api/files/folders?parent="+previous.local.id,{...base,headers:{"X-Happy-Session":stamp}});
+            if(!current())return;
+            if(await readOnlyMount(response)){
+              if(current())message="baiduPresetLocalReadOnly";
+              return;
+            }
+            if(!current())return;
+            if(response.status!==200||response.redirected)return;
+            const f=await response.json(), entry=f?.current;
+            // Ordinary enrolled mounts and root listings omit mountedMedia.
+            // Missing is not a profile attestation: require a full reload and
+            // a fresh manual folder selection. Reject unknown profiles.
+            if(!current()||entry?.id!==previous.local.id||entry.name!==previous.local.name||entry.parent!==previous.local.parent||
+               !supportedBaiduListing(f,entry.id)||!Array.isArray(f.children)||
+               ![entry.revision,f.version,f.generation].every(n=>Number.isSafeInteger(n)&&n>0))return;
+            const job=await req(provider,route+"/status");
+            if(!current()||job.status!==200||job.redirected)return;
+            const state=await job.json();
+            if(!current()||state?.active!==false||!(state.presetLocked===false||state.presetLocked===undefined))return;
+            await paintPreset(0,null,true,{previous,needsReload:!Object.hasOwn(f,"mountedMedia")});
+          }catch{
+            // A missing observation cannot restore the saved launch control.
+          }finally{
+            busy=false;
+            if(retry.isConnected)notice.textContent=t(message);
+          }
+        });
+        retry.dataset.baiduPresetMountRecheck="";
+      }
+      async function readOnlyMount(response){
+        if(response.status!==503||response.redirected)return false;
+        try{return (await response.json())?.code==="files_storage_read_only";}
+        catch{return false;}
+      }
+      async function paintPreset(retries=4, editReadback=null, manualRead=false, recovered=null) {
         const box=schedulePanel.querySelector("[data-baidu-preset]");
         const readOnlyRestore=baiduPair&&!scheduleEnabled;
         if (!supportsPreset||!box||(baiduEditFenced()&&!editReadback&&!readOnlyRestore)) return;
         let wire;
-        const generation=++presetGeneration,page=pageGeneration,pick=schedulePick;
+        // A failed recovery stays on the same mount check, never a generic
+        // reload that skips the folder and idle-state observations.
+        if(!recovered)presetGeneration++;
+        const generation=presetGeneration,page=pageGeneration,pick=schedulePick;
+        const unavailable=()=>{if(!recovered)offerPresetRead(box,generation);};
         const current=()=>box.isConnected&&generation===presetGeneration;
         for(let attempt=0;attempt<=retries && box.isConnected && generation===presetGeneration;attempt++) {
           try {
@@ -248,7 +315,7 @@
         if(!current())return;
         if(baiduPair&&!editReadback&&!baiduEditFenced()){
           const valid=wire&&Object.keys(wire).length===1&&(wire.preset===null||validBaiduPreset(wire.preset));
-          if(!valid||page!==pageGeneration)return offerPresetRead(box,generation);
+          if(!valid||page!==pageGeneration)return unavailable();
           if(manualRead){
             // A local owner GET only. Do not adopt a replaced grant, even
             // if the current account happens to show the same folder path.
@@ -259,12 +326,15 @@
             }catch{ /* Leave the local retry available. */ }
             if(!current()||localPairOnly)return;
             if(page!==pageGeneration||pick!==schedulePick||scheduleMutation||baiduEditFenced()||!authority)
-              return offerPresetRead(box,generation);
-            if(authority.available!==true||authority.directory!==true||authority.connected!==scheduleConnected||
+              return unavailable();
+            if((recovered&&(!sameBaiduPreset(wire.preset,recovered.previous)||recovered.needsReload||
+               scheduleActive||!baiduScheduleKnown||document.hidden))||
+               authority.available!==true||authority.directory!==true||authority.connected!==scheduleConnected||
                authority.folder!==scheduleFolder||(authority.baiduScheduleUpload===true)!==scheduleEnabled||
                (scheduleConnected&&(authority.authorized!==true||typeof scheduleGrant!=="string"||
                  !/^[A-Za-z0-9_-]{43}$/.test(scheduleGrant)||authority.baiduDirectoryGrant!==scheduleGrant))){
               scheduleConnected=false;
+              box.replaceChildren();
               const choose=schedulePanel.querySelector("[data-schedule-choose]");
               if(choose)choose.hidden=true;
               const reload=button(box,t("baiduSetupReload"),async()=>{
@@ -621,6 +691,10 @@
         catch(e){if(reviewingSavedBaidu){localUnverified();return;}throw e;}
         if(reviewingSavedBaidu&&!savedReviewCurrent())return;
         if(!response.ok){
+          if(reviewingSavedBaidu&&await readOnlyMount(response)){
+            if(savedReviewCurrent()&&!scheduleMutation)offerBaiduMountCheck(prior,pick);
+            return;
+          }
           if(reviewingSavedBaidu&&[404,409,503].includes(response.status)){localUnverified();return;}
           throw Error();
         }
@@ -629,6 +703,7 @@
         catch(e){if(reviewingSavedBaidu){localUnverified();return;}throw e;}
         if(generation!==schedulePick||(edit&&!currentEdit())||(reviewingSavedBaidu&&!savedReviewCurrent()))return;
         if(f?.current?.id!==id||!Array.isArray(f.children)||
+           (reviewingSavedBaidu&&(response.status!==200||response.redirected||!supportedBaiduListing(f,id)))||
            ![f.current.revision,f.version,f.generation].every(Number.isSafeInteger)){
           if(reviewingSavedBaidu){localUnverified();return;}
           throw Error();

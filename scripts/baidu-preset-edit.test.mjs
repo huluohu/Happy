@@ -105,6 +105,7 @@ async function scenario(kind){
   let reviewID="c".repeat(43), begins=0;
   let awaiting=false, callbackReady=false, holdFinishStatus=false, releaseFinishStatus;
   const reopening=typeof kind==="object"?kind.reopen:null;
+  const mountReview=kind?.mountReview;
   const verification=typeof kind==="object"?kind.verify:null;
   const journalReceipt=typeof kind==="object"&&!reopening&&!verification?kind:null;
   const body=new Element("body"), root=new Element("main"), feedback=new Element("p");
@@ -150,6 +151,27 @@ async function scenario(kind){
         if(localProbe==="preset-changed")record={...updated,id:c};
         const listing=result({current,children:[],version:4,generation:1});
         if(localProbe==="retired")return new Promise(resolve=>{finishRead=()=>resolve(listing)});
+        return listing;
+      }
+      if(url.endsWith(d)&&mountReview){
+        if(folderReads===1||mountReview==="still"){
+          const error=result({code:mountReview==="unknown"?"files_storage_uncertain":"files_storage_read_only"},503);
+          if(mountReview==="redirected")error.redirected=true;
+          return error;
+        }
+        if(mountReview==="media")return result({code:"files_storage_unavailable"},503);
+        if(mountReview==="replaced")record={...updated,id:c};
+        if(mountReview==="account")grant=grantB;
+        if(mountReview==="expired")grant=null;
+        if(mountReview==="status-failed"&&folderReads===2)failStatus=true;
+        if(mountReview==="pair-failed"&&folderReads===2)presetReadIssue="unavailable";
+        if(mountReview==="busy")pairReceipt={active:false,presetLocked:true,state:"complete"};
+        const current={...child,revision:child.revision+1};
+        if(mountReview==="moved")current.parent="d-"+"2".repeat(32);
+        const listing=result({current,children:[],version:4,generation:1,
+          ...(mountReview==="ordinary"||mountReview==="changed-again"&&folderReads===2?{}:
+            {mountedMedia:["unrecognized","changed-again"].includes(mountReview)?"future-media":"mounted-media-v1"})});
+        if(mountReview==="late")return new Promise(resolve=>{finishRead=()=>resolve(listing)});
         return listing;
       }
       if(url.endsWith(d)&&reopening==="missing")return result({code:"files_not_found"},404);
@@ -1338,6 +1360,84 @@ async function scenario(kind){
     assert.match(currentSaved(),/new folder/,"a saved pair initially loads paused, without any report from before restart");
     assert.equal(button("start"),null);
     assert.equal(folderReads,0,"warmup never reads the original folder automatically");
+    if(mountReview){
+      const old=button("use");
+      const retry=()=>panel.querySelector("[data-baidu-preset-mount-recheck]");
+      await old.click();
+      await tick();
+      assert.equal(button("start"),null);
+      if(["unknown","redirected"].includes(mountReview)){
+        assert.equal(retry(),null);
+        assert.match(panel.querySelector("[data-baidu-preset-local-unverified]").textContent,/未启动/);
+        assert.deepEqual(traces.filter(([,m])=>m==="POST"),[]);
+        return;
+      }
+      assert.ok(retry(),"an exact read-only refusal needs an explicit local recheck");
+      assert.match(panel.querySelector("[data-baidu-preset-local-read-only]").textContent,/只读/);
+      assert.equal(button("use"),null);
+      const before=traces.length;
+      await old.listeners.click();
+      assert.equal(traces.length,before);
+      const check=retry();
+      const pending=check.click();
+      await check.listeners.click();
+      if(mountReview==="late"){
+        await tick();
+        pairReceipt={active:true,state:"waiting",rounds:1};
+        for(const refresh of intervals)await refresh();
+        finishRead();
+      }
+      await pending;
+      await tick();
+      assert.equal(folderReads,2);
+      assert.deepEqual(traces.filter(([,m])=>m==="POST"),[]);
+      assert.deepEqual(unexpected,[]);
+      assert.equal(button("start"),null,"a recheck never starts or confirms a sync");
+      if(mountReview==="recovered"){
+        for(const path of ["pair-preset","pair-schedule/status","status"])
+          assert.ok(traces.slice(before).some(([u,m])=>m==="GET"&&u==="/api/cloud-storage/baidu/"+path));
+        assert.ok(button("use")?.isConnected);
+        assert.equal(retry(),null);
+        await button("use").click();
+        assert.equal(folderReads,3);
+        assert.ok(button("start"));
+        assert.deepEqual(traces.filter(([,m])=>m==="POST"),[]);
+      }else{
+        assert.equal(button("use"),null);
+        const reload=panel.querySelector("[data-baidu-preset-reload]");
+        if(mountReview==="ordinary"||mountReview==="changed-again"){
+          assert.ok(reload,"ordinary enrollment omits mountedMedia; offer a fresh selection, not a mount attestation");
+          for(const path of ["pair-preset","pair-schedule/status","status"])
+            assert.ok(traces.slice(before).some(([u,m])=>m==="GET"&&u==="/api/cloud-storage/baidu/"+path));
+          await reload.click();
+          await tick();
+          assert.equal(button("start"),null);
+          assert.equal(folderReads,2);
+          assert.ok(button("use"));
+          await button("use").click();
+          assert.equal(folderReads,3);
+          assert.equal(!!button("start"),mountReview==="ordinary");
+          assert.deepEqual(traces.filter(([,m])=>m==="POST"),[]);
+          assert.deepEqual(unexpected,[]);
+        }
+        if(["media","unrecognized"].includes(mountReview)){
+          assert.equal(reload,null);
+          assert.ok(retry());
+        }
+        if(mountReview==="still")assert.ok(retry());
+        if(["status-failed","pair-failed"].includes(mountReview)){
+          assert.ok(retry(),"a failed authority read must not turn into a generic pair reload");
+          failStatus=false;
+          presetReadIssue="";
+          await retry().click();
+          assert.equal(folderReads,3);
+          assert.ok(button("use"));
+          assert.equal(button("start"),null);
+          assert.deepEqual(traces.filter(([,m])=>m==="POST"),[]);
+        }
+      }
+      return;
+    }
     const use=button("use").click();
     if(reopening==="stale"){
       await tick();
@@ -1813,3 +1913,6 @@ for(const outcome of ["retained","readonly","empty","busy","navigation","replace
 
 for(const mode of ["restore","loss","flap","retry","stale","changed"])
   test("Baidu cold storage recheck before consent: "+mode,()=>scenario("setup-cold-"+mode));
+
+for(const mountReview of ["recovered","still","ordinary","changed-again","unrecognized","media","moved","replaced","account","expired","status-failed","pair-failed","busy","late","unknown","redirected"])
+  test("Baidu saved pair rechecks exact read-only mount refusal without Start: "+mountReview,()=>scenario({reopen:"mount",mountReview}));
