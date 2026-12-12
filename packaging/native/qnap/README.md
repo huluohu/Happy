@@ -69,6 +69,35 @@ vendor amd64 Debian asset digest for tooling review, not a publisher signature
 or proof that a tool found on PATH came from that asset. It does not claim a
 built, signed, installable, or runtime-qualified QPKG.
 
+## Build one fresh-only native QPKG
+
+On a non-root Linux x86-64 build host with Python 3.11+, Debian
+`dpkg-deb`, Bash, GNU tar, gzip and coreutils, use the same approved
+input directory and independently pinned review as above. Supply the
+original QDK 2.5.4 amd64 Debian release file, not a PATH installation.
+Use a new absolute output path under a private, executable build directory.
+
+```sh
+python3 -IB packaging/native/qnap/build-qpkg.py \
+  --input "$ABSOLUTE_REVIEWED_INPUT" --review "$REVIEW_JSON" \
+  --review-sha256 "$APPROVED_REVIEW_SHA256" --qdk-arch "$QDK_ARCH" \
+  --qdk-deb "$QDK_AMD64_DEB" --output "$NEW_ABSOLUTE_QPKG"
+```
+
+Select `x86_64` or `arm_64` exactly as reviewed. This command prepares
+the project, verifies the Debian digest, extracts the required vendor
+tools privately without installing them, and uses QDK's pre-packed
+`QDK_DATA_FILE` input with the guarded `QDK_INSTALL_SCRIPT`. Both
+the ordinary and opt-in local actor rosters keep the reviewed vendor
+service script. The local actor is not automatically enrolled or launched.
+The build does not inherit user QDK settings or request signing.
+
+Before creating the output, the builder checks the embedded installer,
+routines, package configuration and complete compressed payload against
+the reviewed project. It does not execute package hooks or install the
+QPKG. This is an **unsigned fresh-install candidate**, not evidence of QTS
+acceptance, registration, process supervision or working upgrades.
+
 ## Persistent roots and removal
 
 QDK removes the installed package tree during uninstall. Keep immutable

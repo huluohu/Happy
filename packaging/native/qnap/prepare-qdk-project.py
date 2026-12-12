@@ -184,6 +184,19 @@ def write_project(project, qbuild_output, stage, files, r):
         raise
 
 
+def approved_inputs(stage, r):
+    files = inputs(stage,r)
+    validate_elf(files["happy"],r["qdkArch"])
+    validate_hooks(files["Happy.sh"],files["package_routines"])
+    if r["format"] == ACTOR_FORMAT:
+        validate_elf(files[ACTOR_HELPER],r["qdkArch"])
+        validate_hooks(files[ACTOR_HOOK],files["package_routines"])
+        expected = read_regular(Path(__file__).parent/"Happy.sh",None,LIMITS["Happy.sh"])
+        need(files[ACTOR_HOOK] == expected, "local actor hook differs from source")
+        need(files["Happy.sh"] != expected, "local actor hook is not a vendor lifecycle hook")
+    return files
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     p.add_argument("--input",required=True,type=Path)
@@ -194,15 +207,7 @@ def main():
     args = p.parse_args()
     try:
         r = review(args.review,args.review_sha256)
-        files = inputs(args.input,r)
-        validate_elf(files["happy"],r["qdkArch"])
-        validate_hooks(files["Happy.sh"],files["package_routines"])
-        if r["format"] == ACTOR_FORMAT:
-            validate_elf(files[ACTOR_HELPER],r["qdkArch"])
-            validate_hooks(files[ACTOR_HOOK],files["package_routines"])
-            expected = read_regular(Path(__file__).parent/"Happy.sh",None,LIMITS["Happy.sh"])
-            need(files[ACTOR_HOOK] == expected, "local actor hook differs from source")
-            need(files["Happy.sh"] != expected, "local actor hook is not a vendor lifecycle hook")
+        files = approved_inputs(args.input, r)
         output = write_project(args.output,args.qbuild_output,args.input,files,r)
     except (OSError,ValueError,RecursionError,subprocess.SubprocessError) as e:
         p.exit(1,f"QDK project refused: {e}\n")
