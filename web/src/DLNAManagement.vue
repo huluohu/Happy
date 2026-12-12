@@ -127,6 +127,9 @@ const sameFolderShare = computed(() => {
   const saved = loaded.value;
   const now = data.value?.services.find((s) => s.name === draft.name);
   if (!saved) return !now;
+  return samePolicy(now, saved);
+});
+function samePolicy(now: DLNAService | undefined, saved: DLNAService) {
   return (
     !!now &&
     now.name === saved.name &&
@@ -135,7 +138,7 @@ const sameFolderShare = computed(() => {
     now.enabled === saved.enabled &&
     now.runtime === saved.runtime
   );
-});
+}
 function matchesFolderMember(observed: DLNAFolderView, s: DraftSource) {
   return (
     s.folderId === observed.current.id &&
@@ -1485,6 +1488,18 @@ function removeSelection(id: string) {
     pickedFolder.value = null;
   }
 }
+// A stop or another policy update can finish while the draft-discard
+// question is open. Never load a superseded snapshot through that question.
+watch(
+  data,
+  (state) => {
+    const offered = replacement.value;
+    if (!offered || offered === "new") return;
+    const row = state?.services.find((s) => s.name === offered.name);
+    if (!samePolicy(row, offered)) replacement.value = null;
+  },
+  { flush: "sync" },
+);
 function replace(source: DLNAService | "new") {
   if (held.value || plan.value) return;
   if (formDirty.value) {
@@ -1653,7 +1668,7 @@ onUnmounted(() => {
         ><button
           id="dlna-replace"
           :disabled="held"
-          @click="applyReplacement(replacement!)"
+          @click="replacement && applyReplacement(replacement)"
         >
           {{ t("replaceDraft") }}
         </button>

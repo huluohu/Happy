@@ -2921,3 +2921,84 @@ test("DLNA refresh retires a loaded side folder without replacing the selected m
   assert.equal(x.review().folderScope.folderId, a.id);
   assert.ok(!x.calls.some((call) => call.path === "dlna/execute"));
 });
+
+test("a DLNA stop retires the pending load of a locked policy before editing and restarting", async (t) => {
+  const x = setup();
+  t.after(() => x.view.app.unmount());
+  const approve = async () => {
+    const button = x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(button);
+    await click(button);
+    await flush();
+  };
+  const writes = () => x.calls.filter((c) => c.path === "dlna/execute");
+  await fill(x);
+  await approve();
+  const saved = structuredClone(x.review());
+  x.setModule({
+    version: 1,
+    services: [
+      {
+        name: saved.name,
+        revision: 1,
+        enabled: true,
+        runtime: "restart_locked",
+        digest: "4".repeat(64),
+        config: saved.config,
+        selections: saved.selections,
+      },
+    ],
+  });
+  await click(x.host.id("dlna-refresh"));
+  await set(x.host.id("dlna-name"), "draft");
+  await click(x.host.id("dlna-load-media"));
+  assert.ok(x.host.id("dlna-replace"));
+  await click(x.host.id("dlna-refresh"));
+  const replace = x.host.id("dlna-replace").props.onClick;
+  await click(x.host.id("dlna-stop-media"));
+  assert.equal(x.review().operation, "dlna.stop");
+  await approve();
+  assert.equal(writes().length, 2);
+  assert.ok(
+    x.host
+      .nodes()
+      .some((n) => n.text?.includes(dlnaMessages.en.runtime_stopped)),
+  );
+  assert.equal(
+    x.host.nodes().some((n) => n.props.id === "dlna-replace"),
+    false,
+  );
+  await replace();
+  await flush();
+  assert.ok(!x.host.id("dlna-name").props.readonly);
+  await click(x.host.id("dlna-load-media"));
+  await click(x.host.id("dlna-replace"));
+  assert.ok(x.host.id("dlna-name").props.readonly);
+  const group = x.host.id("dlna-group-media");
+  assert.ok(
+    !x.host
+      .nodes()
+      .some(
+        (n) => n.type === "fieldset" && n.contains(group) && n.props.disabled,
+      ),
+  );
+  group.props["onUpdate:modelValue"](true);
+  await flush();
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(x.review().operation, "dlna.start");
+  assert.equal(x.review().name, "media");
+  assert.equal(x.review().config.GroupByMediaType, true);
+  assert.equal(writes().length, 2);
+  await approve();
+  assert.equal(writes().length, 3);
+  assert.ok(
+    x.host
+      .nodes()
+      .some((n) => n.text?.includes(dlnaMessages.en.runtime_listening)),
+  );
+});
