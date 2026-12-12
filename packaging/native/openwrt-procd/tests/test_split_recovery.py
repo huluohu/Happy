@@ -40,6 +40,34 @@ recovery_config "$APP" "$FILES"
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
 
+    def test_first_install_and_recovery_require_start_compatible_timeout(self):
+        source = SCRIPT.read_text()
+        prefix = source.split("valid_uuid()", 1)[0]
+        checks = source[source.index("for tool in "):source.index("[ -x /sbin/block ]")]
+        # The same-named tool may exist but lack the option used by happy.init.
+        stubs = r'''
+command() {
+    [ "$1" = -v ] || return 99
+    case "$2" in stat|timeout|uci|start-stop-daemon) return 0;; *) return 99;; esac
+}
+timeout() {
+    [ "$#" = 6 ] && [ "$*" = "-k 1 1 /bin/sh -c :" ] || return 99
+    return "$QA_RESULT"
+}
+check_mode=$QA_MODE
+'''
+        for mode in ("first-install", "split-recovery"):
+            for rc in (0, 1, 124, 127):
+                with self.subTest(mode=mode, rc=rc):
+                    got = subprocess.run(
+                        ["/bin/sh"], input=prefix + stubs + checks,
+                        capture_output=True, text=True, timeout=3,
+                        env={"QA_MODE": mode, "QA_RESULT": str(rc)})
+                    self.assertEqual((got.returncode, got.stdout), (int(rc != 0), ""), got.stderr)
+                    if rc:
+                        self.assertIn(mode + " check refused:", got.stderr)
+                        self.assertIn("coreutils-timeout", got.stderr)
+
     def test_proven_stock_architecture_gate_in_install_and_recovery_modes(self):
         source = SCRIPT.read_text()
         definitions, entry = source.split('if [ "${1:-}" = --verify-split-recovery ]; then', 1)

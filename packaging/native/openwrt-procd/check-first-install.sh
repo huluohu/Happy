@@ -1,5 +1,5 @@
 #!/bin/sh
-# Read-only checks for first installation or explicit recovery with two ext4 mounts.
+# Read-only.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
@@ -264,9 +264,10 @@ verify_stock_package_arch "$abi" || refuse 'cannot establish protected stock APK
 app=/mnt/happy-data; state=$app/state; files=/mnt/happy-user-files
 valid_uuid "$1" && valid_uuid "$2" || refuse 'two valid independently approved ext4 UUIDs are required'
 [ "$(printf '%s' "$1" | tr 'A-F' 'a-f')" != "$(printf '%s' "$2" | tr 'A-F' 'a-f')" ] || refuse 'data and user-files UUIDs must differ'
-for tool in stat timeout start-stop-daemon uci; do
+for tool in start-stop-daemon uci; do
 	command -v "$tool" >/dev/null || refuse "missing target tool $tool"
 done
+timeout -k 1 1 /bin/sh -c : >/dev/null 2>&1 || refuse 'working coreutils-timeout -k required'
 [ -x /sbin/block ] || refuse 'install the original target block-mount package'
 [ -f /usr/sbin/happy ] && [ ! -L /usr/sbin/happy ] && [ -x /usr/sbin/happy ] || refuse 'missing installed Happy binary'
 [ "$(stat -c '%u:%g:%a' /usr/sbin/happy)" = 0:0:755 ] || refuse 'invalid installed Happy binary ownership'
