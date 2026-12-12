@@ -151,3 +151,143 @@ for (const loss of ["hold", "owner replacement", "unmount", "natural expiry", "c
     }
   });
 }
+
+for (const mode of ["selected", "unrelated", "unknown", "issuer"] as const) {
+  test(
+    "site access draft and explicit device retirement: " + mode,
+    async (t) => {
+      const a = "a".repeat(64),
+        b = "b".repeat(64),
+        ca = "c".repeat(64);
+      const device = (id: string) => ({
+        id,
+        label: id === a ? "First" : "Second",
+        expires: "2099-01-01T00:00:00Z",
+        revoked: false,
+        ...(mode === "issuer" && id === a ? { ca } : {}),
+      });
+      const site = {
+        host: "files.test",
+        listen: "127.0.0.1:18443",
+        deviceIds: mode === "unrelated" ? [b] : [a, b],
+      };
+      const original = {
+        revision: 3,
+        devices: [device(a), device(b)],
+        sites: [site],
+        ...(mode === "issuer"
+          ? { ca: { fingerprint: ca, expires: "2099-12-01T00:00:00Z" } }
+          : {}),
+      };
+      const changed = {
+        revision: 4,
+        devices: [{ ...device(a), revoked: true }, device(b)],
+        sites: [site],
+      };
+      const writes: unknown[] = [];
+      let reads = 0;
+      const h = harness(async (path, body) => {
+        assert.equal(path, "http/tls/device-gate");
+        if (!body) {
+          if (++reads === 1) return original;
+          if (mode === "unknown" && reads === 2)
+            throw Error("refresh unavailable");
+          return changed;
+        }
+        writes.push(JSON.parse(JSON.stringify(body)));
+        if (body.action === "save-site")
+          return {
+            state: {
+              ...changed,
+              revision: 5,
+              sites: [{ ...site, deviceIds: [b] }],
+            },
+          };
+        if (mode === "unknown") throw Error("lost response");
+        return { state: changed };
+      });
+      const mounted = h.mount("FrontendDeviceGate.vue", {
+        active: true,
+        blocked: false,
+        authority: "owner",
+        locale: "en",
+      });
+      t.after(() => mounted.app.unmount());
+      await flush();
+      const byClass = (name: string) =>
+        h.nodes().find((n) => n.props.class === "frontend-device-" + name)!;
+      const edit = async () => {
+        await h
+          .nodes()
+          .find((n) => n.type === "button" && n.text === "Edit device access")!
+          .props.onClick();
+        await flush();
+      };
+      const field = () => h.id("frontend-device-host");
+      const allow = () => set(h.id("frontend-device-approve-protect"), true);
+      const save = async () => {
+        await h
+          .id("frontend-device-protect")
+          .parent!.props.onSubmit({ preventDefault() {} });
+        await flush();
+      };
+      await edit();
+      await allow();
+      assert.equal(field().value, site.host);
+      if (mode === "issuer") {
+        await h.id("frontend-device-ca-retire").props.onClick();
+        await flush();
+        await h.id("frontend-device-ca-retire-confirm").props.onClick();
+      } else {
+        await byClass("review-revoke").props.onClick();
+        await flush();
+        await byClass("confirm-revoke").props.onClick();
+      }
+      await flush();
+      assert.deepEqual(writes, [
+        mode === "issuer"
+          ? {
+              action: "retire-ca",
+              revision: 3,
+              confirm: true,
+              caFingerprint: ca,
+            }
+          : { action: "revoke", revision: 3, confirm: true, id: a },
+      ]);
+      if (mode === "unknown") {
+        assert.equal(field().value, site.host);
+        await allow();
+        await save();
+        assert.equal(writes.length, 1);
+        await h.id("frontend-device-refresh").props.onClick();
+        await flush();
+        await edit();
+        await allow();
+        await save();
+        assert.equal(writes.length, 1);
+        await h.id("frontend-device-refresh").props.onClick();
+        await flush();
+      }
+      if (mode !== "unrelated") {
+        assert.equal(field().value, "");
+        assert.equal(h.id("frontend-device-protect").props.disabled, true);
+        await save();
+        assert.equal(writes.length, 1);
+        await edit();
+      }
+      assert.equal(field().value, site.host);
+      assert.equal(h.id("frontend-device-site-device-1").value, b);
+      await allow();
+      await save();
+      assert.deepEqual(writes[1], {
+        action: "save-site",
+        revision: 4,
+        confirm: true,
+        ...site,
+        deviceIds: [b],
+      });
+      assert.equal(writes.length, 2);
+      assert.equal(reads, mode === "unknown" ? 3 : 1);
+    },
+  );
+}

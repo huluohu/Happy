@@ -61,6 +61,20 @@ const label=ref(""),password=ref(""),host=ref(""),listen=ref("");
 const confirmIssue=ref(false),confirmProtect=ref(false);
 const siteDevices=ref<string[]>([]), editing=ref("");
 const eligibleDevices=computed(()=>view.value?.devices.filter(d=>!d.revoked&&Date.parse(d.expires)>Date.now())??[]);
+const siteNeedsRefresh=ref(false);
+const refreshSiteCopy:Record<Locale,string>={
+  "zh-Hans":"设备状态尚未核实，请先刷新再编辑站点权限。",
+  "zh-Hant":"裝置狀態尚未核實，請先重新整理再編輯網站權限。",
+  "lzh-Hant":"器狀未明，請重載而後更站許。",
+  en:"Device status is unconfirmed. Refresh before editing site access.",
+  fr:"État des appareils non confirmé. Actualisez avant de modifier les accès au site.",
+  eo:"La stato de la aparatoj ne estas konfirmita. Refreŝigu antaŭ redakti la retejan aliron.",
+};
+function acceptDeviceChange(state:View) {
+  view.value=state;
+  // Never save an invisible, retired ID or silently replace it with a new one.
+  if(siteDevices.value.some(id=>!state.devices.some(device=>device.id===id&&!device.revoked))) editSite();
+}
 function editSite(site?:Site) {
   editing.value=site?.host??"";
   host.value=site?.host??"";
@@ -99,7 +113,7 @@ function requestCurrent(stamp:number) {
 function retire() {
   ++epoch;
   for(const revoke of downloads) revoke();
-  busy.value=false;view.value=null;label.value="";password.value="";issueUnlock.value="";issuer.value="";
+  busy.value=false;view.value=null;siteNeedsRefresh.value=false;label.value="";password.value="";issueUnlock.value="";issuer.value="";
   resetCAReview();chooseReview();editSite();confirmIssue.value=false;
   failed.value=false;caUnlockFailed.value=false;
 }
@@ -116,7 +130,7 @@ async function load() {
   busy.value=true;failed.value=false;caUnlockFailed.value=false;editSite();resetCAReview();issueUnlock.value="";
   try {
     const data=await api<View>(endpoint);
-    if(allowed()) view.value=data;
+    if(allowed()) {view.value=data;siteNeedsRefresh.value=false;}
   } catch(e){if(allowed()) problem(e);}
   finally{if(stamp===epoch) busy.value=false;}
 }
@@ -161,8 +175,8 @@ async function retireCA() {
   busy.value=true;failed.value=false;caUnlockFailed.value=false;chooseReview();issueUnlock.value="";issuer.value="";
   try{
     const result=await authenticationTransaction(()=>api<Response>(endpoint,body),allowed);
-    if(allowed()) view.value=result.state;
-  }catch(e){if(allowed())problem(e);}
+    if(allowed()) acceptDeviceChange(result.state);
+  }catch(e){if(allowed()){siteNeedsRefresh.value=true;problem(e);}}
   finally{if(stamp===epoch)busy.value=false;}
 }
 function download(contents:string) {
@@ -187,7 +201,7 @@ function download(contents:string) {
 async function mutate(action:"issue"|"save-site"|"clear-site"|"revoke"|"reissue"|"clear",id="") {
   const d=view.value;
   if(!d||!props.active||props.blocked||busy.value) return;
-  if(action==="issue"&&!confirmIssue.value||action==="save-site"&&(!confirmProtect.value||!editing.value&&!siteDevices.value.length)||
+  if(action==="issue"&&!confirmIssue.value||action==="save-site"&&(siteNeedsRefresh.value||!confirmProtect.value||!editing.value&&!siteDevices.value.length)||
      action==="revoke"&&review.value!==id||
      action==="reissue"&&(review.value!=="reissue:"+id||!approveReissue.value||reissuePassword.value.length<12)||
      action==="clear"&&review.value!=="clear") return;
@@ -212,13 +226,20 @@ async function mutate(action:"issue"|"save-site"|"clear-site"|"revoke"|"reissue"
   try{
     const result=await authenticationTransaction(()=>api<Response>(endpoint,body),allowed);
     if(!allowed()) return;
-    view.value=result.state;
+    if(action==="revoke"||action==="reissue") acceptDeviceChange(result.state);
+    else view.value=result.state;
     if(action==="save-site"||action==="clear-site") editSite();
     if((action==="issue"||action==="reissue")&&result.pfx){
       download(result.pfx);
       if(action==="issue") {label.value="";issuer.value="";}
     }
-  }catch(e){if(allowed())problem(e);}
+  }catch(e){
+    if(allowed()){
+      if((action==="revoke"||action==="reissue")&&!(e instanceof APIError&&e.code==="frontend_device_ca_unlock"))
+        siteNeedsRefresh.value=true;
+      problem(e);
+    }
+  }
   finally{if(stamp===epoch)busy.value=false;}
 }
 watch(()=>[props.active,props.blocked,props.authority],()=>{
@@ -232,7 +253,8 @@ onUnmounted(retire);
   <section v-if="active" id="frontend-devices" aria-labelledby="frontend-devices-heading">
     <h3 id="frontend-devices-heading">{{copy[0]}}</h3>
     <p>{{copy[14]}}</p>
-    <p v-if="failed" role="alert">{{copy[12]}}</p>
+    <p v-if="siteNeedsRefresh" role="alert">{{refreshSiteCopy[locale]}}</p>
+    <p v-else-if="failed" role="alert">{{copy[12]}}</p>
     <p v-if="caUnlockFailed" role="alert">{{caCopy[9]}}</p>
     <button type="button" id="frontend-device-refresh" :disabled="blocked||busy" @click="load">{{copy[15]}}</button>
     <template v-if="view">
@@ -330,7 +352,7 @@ onUnmounted(retire);
           <p v-if="editing&&!siteDevices.length">{{siteCopy[4]}}</p>
         </fieldset>
         <label><input id="frontend-device-approve-protect" v-model="confirmProtect" type="checkbox" />{{copy[13]}}</label>
-        <button id="frontend-device-protect" type="submit" :disabled="blocked||busy||!confirmProtect||!editing&&!siteDevices.length">{{editing?siteCopy[3]:copy[6]}}</button>
+        <button id="frontend-device-protect" type="submit" :disabled="blocked||busy||siteNeedsRefresh||!confirmProtect||!editing&&!siteDevices.length">{{editing?siteCopy[3]:copy[6]}}</button>
         <button v-if="editing" type="button" @click="editSite()">{{copy[16]}}</button>
       </form>
     </template>
