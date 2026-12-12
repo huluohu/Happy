@@ -367,7 +367,11 @@ export function decodeFTPStatus(v: unknown): FTPStatus | null {
             0,
             r.config.PassiveLast - r.config.PassiveFirst + 1,
           ))) ||
-      (r.phase === "initializing" && s.runtime !== "initialization_unknown")
+      // ExecuteFTP saves enabled intent before the first run creates the
+      // private resource. Only the subsequent ready row can be listening.
+      (r.phase === "initializing" &&
+        s.runtime !== "initialization_unknown" &&
+        !(r.enabled && s.runtime === "starting"))
     )
       return null;
     names.add(r.name);

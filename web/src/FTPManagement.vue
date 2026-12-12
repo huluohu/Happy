@@ -183,13 +183,19 @@ const editingHeld = computed(
   () =>
     held.value || loadedRetired.value || !!plan.value || policyReadOnly.value,
 );
+// A new-form draft can have the same name as a pending first launch.
+const initializing = computed(() =>
+  !!data.value?.services.some(
+    (s) => s.name === draft.name && s.phase === "initializing",
+  ),
+);
 const secretHeld = computed(
   () =>
     held.value ||
     loadedRetired.value ||
     !!plan.value ||
     live.value ||
-    loaded.value?.phase === "initializing" ||
+    initializing.value ||
     !secure(),
 );
 const portConflict = computed(() => ftpPortField(draft) === "portConflict");
@@ -805,7 +811,7 @@ async function preview(stop?: FTPService) {
       focusField("ftp-" + ftpField(draft));
       return;
     }
-    if (live.value || loaded.value?.phase === "initializing" || !stagesReady()) {
+    if (live.value || initializing.value || !stagesReady()) {
       if (notice.value !== "expired") error.value = "invalidCredentials";
       return;
     }
@@ -1125,6 +1131,7 @@ async function cancelReview() {
 }
 function replace(target: FTPService | "new") {
   if (held.value || plan.value) return;
+  if (target !== "new" && target.phase === "initializing") return;
   if (dirty.value) {
     replacement.value = target;
     focusField("ftp-keep");
@@ -1138,7 +1145,7 @@ function adopt(target: FTPService | "new") {
     target === "new"
       ? null
       : data.value?.services.find((row) => sameSavedBinding(row, target));
-  if (selected === undefined) {
+  if (selected === undefined || selected?.phase === "initializing") {
     replacement.value = null;
     return;
   }
@@ -1487,7 +1494,7 @@ onUnmounted(() => {
             !!plan ||
             live ||
             loadedRetired ||
-            loaded?.phase === 'initializing' ||
+            initializing ||
             !credentialStage ||
             !tlsStage
           "
@@ -1622,14 +1629,14 @@ onUnmounted(() => {
                   {{ t("restartLocked") }}
                 </p>
                 <p v-if="s.phase === 'initializing'">
-                  {{ t("initializationUnknown") }}
+                  {{ t(s.runtime === "starting" ? "pending" : "initializationUnknown") }}
                 </p>
               </td>
               <td>
                 <div class="actions">
                   <button
                     :id="'ftp-load-' + s.name"
-                    :disabled="held || !!plan"
+                    :disabled="held || !!plan || s.phase === 'initializing'"
                     @click="replace(s)"
                   >
                     {{ t("load") }}</button

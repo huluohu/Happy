@@ -1723,3 +1723,99 @@ test("FTPS exact Stop also expires inside the owner queue without creating evide
   assert.ok(!x.host.nodes().some((n) => n.props.id === "ftp-review"));
   assert.equal(x.host.id("ftp-stop-owned-ftps").props.disabled, false);
 });
+
+test("FTPS reads siblings while first resource initialization is starting; only a later read unlocks the ready row", async (t) => {
+  const saved = await savedFixture();
+  const live = {
+    ...saved,
+    enabled: true,
+    runtime: "listening",
+    address: saved.config.ControlListen,
+  };
+  const id = "ftp-" + "9".repeat(32);
+  const first = {
+    ...saved,
+    name: "new-share",
+    enabled: true,
+    revision: 2,
+    phase: "initializing",
+    runtime: "starting",
+    resourceId: id,
+    subjects: [{ username: "other", subjectId: "ftpsub-" + "8".repeat(32) }],
+    config: {
+      ...saved.config,
+      ServiceID: id,
+      ControlListen: "127.0.0.1:23237",
+    },
+  };
+  const status = (row: any) => ({
+    ...savedStatus(first),
+    services: [live, row],
+  });
+  const x = setup();
+  t.after(() => x.view.app.unmount());
+  await flush();
+  x.setModule(status(first));
+  await click(x.host.id("ftp-refresh"));
+  const hasText = (value: string) =>
+    x.host.nodes().some((n) => n.text === value);
+  assert.ok(
+    !hasText(ftpMessages.en.error),
+    "server starting row must not invalidate its sibling",
+  );
+  assert.ok(hasText(ftpMessages.en.pending));
+  assert.ok(!hasText(ftpMessages.en.initializationUnknown));
+  assert.equal(x.host.id("ftp-stop-owned-ftps").props.disabled, false);
+  assert.equal(x.host.id("ftp-load-owned-ftps").props.disabled, false);
+  const load = x.host.id("ftp-load-new-share");
+  const stop = x.host.id("ftp-stop-new-share");
+  assert.equal(load.props.disabled, true);
+  assert.equal(stop.props.disabled, true);
+  await click(load);
+  await click(stop);
+  assert.equal(x.host.id("ftp-name").value, "");
+  await set(x.host.id("ftp-name"), first.name);
+  assert.equal(
+    x.host.nodes().filter((n) => n.type === "fieldset")[1].props.disabled,
+    true,
+  );
+  await click(x.host.id("ftp-credentials"));
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "ftp-review"));
+  for (const change of [
+    { enabled: false },
+    { address: first.config.ControlListen },
+    { occupancy: { controlConnections: 0, passivePortsReserved: 0 } },
+    { runtime: "stopped" },
+    { runtime: "listening", address: first.config.ControlListen },
+  ]) {
+    assert.equal(decodeFTPStatus(status({ ...first, ...change })), null);
+  }
+  const unresolved = setup();
+  t.after(() => unresolved.view.app.unmount());
+  await flush();
+  unresolved.setModule(status({ ...first, runtime: "initialization_unknown" }));
+  await click(unresolved.host.id("ftp-refresh"));
+  assert.ok(
+    unresolved.host
+      .nodes()
+      .some((n) => n.text === ftpMessages.en.initializationUnknown),
+  );
+  assert.equal(unresolved.host.id("ftp-stop-new-share").props.disabled, true);
+  assert.equal(unresolved.host.id("ftp-load-new-share").props.disabled, true);
+  assert.ok(unresolved.calls.every((c) => c.path === "ftp/status"));
+  x.setModule(
+    status({
+      ...first,
+      phase: "ready",
+      runtime: "listening",
+      address: first.config.ControlListen,
+    }),
+  );
+  await click(x.host.id("ftp-refresh"));
+  assert.ok(!hasText(ftpMessages.en.initializationUnknown));
+  assert.ok(!hasText(ftpMessages.en.pending));
+  assert.equal(x.host.id("ftp-load-new-share").props.disabled, false);
+  assert.equal(x.host.id("ftp-stop-new-share").props.disabled, false);
+  assert.ok(x.calls.every((c) => c.path === "ftp/status"));
+  assert.ok(!x.events.some((e) => e.settled));
+});
