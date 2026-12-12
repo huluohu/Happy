@@ -24,6 +24,7 @@ let outstanding: NamedAuthority | undefined;
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { managementHeaders } from "./api";
 import type { Locale } from "./preferences";
+import type { FRPRetirementLink } from "./frp-dashboard";
 
 const props = defineProps<{ owner: string; session: string; locale: Locale }>();
 const route = "frp-peer/named-pair";
@@ -579,6 +580,27 @@ async function mutate(action: "start" | "retire", slot: NamedSlot) {
       receiptLine.value?.focus?.();
   }
 }
+
+const retirements = computed<FRPRetirementLink[]>(() => {
+  const entry = pair.value;
+  if (!entry || !canReview(entry) || busy.value || plan.value || unknown.value)
+    return [];
+  const s = readScope();
+  if (!s) return [];
+  return entry.services.map<FRPRetirementLink>((service) => ({
+    target: `frp-named-preview-${service.slot}`,
+    title: t.value[0]!,
+    port: entry.port,
+    service: service.host,
+    sibling: entry.services[other(service.slot)]!.host,
+    current: (owner, session) =>
+      owner === props.owner &&
+      session === props.session &&
+      valid(s) &&
+      pair.value === entry,
+  }));
+});
+defineExpose({ retirements });
 </script>
 
 <template>

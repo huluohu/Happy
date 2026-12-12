@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import FRPManagedSTCPSetup from "./FRPManagedSTCPSetup.vue";
 import { managementHeaders } from "./api";
 import type { Locale } from "./preferences";
+import type { FRPRetirementLink } from "./frp-dashboard";
 
 const props = defineProps<{ owner: string; session: string; locale: Locale }>();
 const route = "frp-peer/managed-stcp";
@@ -471,6 +472,34 @@ onUnmounted(() => {
   scope.abort();
   dismiss();
 });
+
+const retirements = computed<FRPRetirementLink[]>(() => {
+  const entry = state.value,
+    c = scope;
+  if (
+    !entry ||
+    action.value !== "retire" ||
+    busy.value ||
+    review.value ||
+    !valid(c)
+  )
+    return [];
+  return [
+    {
+      target: "stcp-review",
+      title: t.value[0]!,
+      port: entry.port,
+      service: entry.service,
+      sibling: entry.otherService,
+      current: (owner, session) =>
+        owner === props.owner &&
+        session === props.session &&
+        valid(c) &&
+        state.value === entry,
+    },
+  ];
+});
+defineExpose({ retirements });
 </script>
 <template>
   <FRPManagedSTCPSetup
