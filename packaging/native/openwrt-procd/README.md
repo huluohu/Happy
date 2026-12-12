@@ -88,6 +88,22 @@ sh "$TRUSTED_SPACE_CHECK" --resolve-offline-bound "$APPROVED_PRIOR_APK_Q1" "$APP
 模拟通过仍不代表安装成功。
 随后停止服务并冷备份，核对可信新旧版本再执行 APK 升级。复用原账号登录并核对旧配置，不重新初始化。
 
+## 升级或回滚前核对停服登记
+
+24.10 IPK 和 25.12 APK 不会替管理员停服。进入维护窗口后，先记录原开机设置，
+由管理员分别执行 `/etc/init.d/happy disable` 和 `/etc/init.d/happy stop`。
+前者仅取消开机登记，后者请求停止当前服务。替换程序或冷备份前，用可信脚本和
+**当前已安装旧包**中的 init 摘要复核：
+
+```sh
+sh ./check-boot-registration.sh --maintenance "$APPROVED_INSTALLED_INIT_SHA256"
+```
+
+脚本只读检查标准 Happy 开机链接已撤下，并间隔一秒两次查询 procd 的 Happy 登记。
+查询失败、仍有登记（即使显示已停）或检查期间重新注册时，不要更换软件包。
+没有登记不等于进程已经退出；仍须核实原进程结束、数据不再写入，再做冷备份。
+升级或恢复后先手动核对，再按原记录决定是否恢复开机启动。
+
 ## 固件维护前，单独保留 Happy 和两块盘
 
 不要把 OpenWrt 的“保留配置”当成 Happy 的完整备份。原厂 25.12.6 的默认

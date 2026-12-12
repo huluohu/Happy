@@ -7,7 +7,12 @@ export PATH LC_ALL
 umask 077
 
 refuse() { printf 'Happy boot registration check refused: %s\n' "$1" >&2; exit 1; }
-[ "$#" -eq 1 ] || refuse 'expected the approved init SHA-256 as the only argument'
+mode=boot
+if [ "${1:-}" = --maintenance ]; then
+    mode=maintenance
+    shift
+fi
+[ "$#" -eq 1 ] || refuse 'expected [--maintenance] APPROVED_INIT_SHA256'
 approved=$1
 case "$approved" in *[!0-9a-f]*) refuse 'invalid approved init SHA-256';; esac
 [ "${#approved}" -eq 64 ] || refuse 'invalid approved init SHA-256'
@@ -39,9 +44,10 @@ unique_happy_aliases() {
     [ -r "$rcdir" ] && [ -x "$rcdir" ] || return 1
     # Match rc.common's Happy alias family, including dangling aliases.
     for alias in "$rcdir"/[SK]??happy; do
-        [ "$alias" = "$start" ] || [ "$alias" = "$stop" ] || {
-            [ ! -e "$alias" ] && [ ! -L "$alias" ] || return 1
-        }
+        if [ "$mode" = boot ] && { [ "$alias" = "$start" ] || [ "$alias" = "$stop" ]; }; then
+            continue
+        fi
+        [ ! -e "$alias" ] && [ ! -L "$alias" ] || return 1
     done
 }
 
@@ -51,10 +57,18 @@ snapshot() {
     [ -f "$init" ] && [ ! -L "$init" ] || return 1
     r=$(stat -c "$fmt" "$init") || return 1
     case "$r" in 0:0:755:1:*|0:0:555:1:*) printf '%s\n' "$r";; *) return 1;; esac
-    exact_alias "$start" && exact_alias "$stop"
+    [ "$mode" = maintenance ] || { exact_alias "$start" && exact_alias "$stop"; }
 }
 
-before=$(snapshot) || refuse 'canonical init or exact S95/K10 aliases not protected'
+manager_clear() {
+    # Failure to query is not evidence of an absent service. Even a stopped
+    # but still registered instance is outside this maintenance profile.
+    local reply
+    reply=$(timeout -k 1 3 ubus call service list '{"name":"happy"}') || return 1
+    [ "$(printf '%s' "$reply" | tr -d ' \t\n\r')" = '{}' ]
+}
+
+before=$(snapshot) || refuse "check protected init and boot aliases for $mode mode"
 approved_target_stamp=$(printf '%s\n' "$before" | sed -n '4p')
 hash=$(
     opened=$(stat -Lc "$fmt" /proc/self/fd/3) || exit 1
@@ -65,6 +79,14 @@ hash=$(
     printf '%s\n' "${value%% *}"
 ) 3<"$init" || refuse 'cannot pin or hash canonical init'
 [ "$hash" = "$approved" ] || refuse 'canonical init differs from approved package'
+if [ "$mode" = maintenance ]; then
+    manager_clear && sleep 1 && manager_clear ||
+        refuse 'cannot confirm removal of the Happy procd registration; do not replace the package'
+fi
 after=$(snapshot) || refuse 'registration changed during observation'
 [ "$before" = "$after" ] || refuse 'registration changed during observation'
-printf '%s\n' 'Happy boot aliases match the approved init (registration only).'
+if [ "$mode" = maintenance ]; then
+    printf '%s\n' 'No standard Happy boot aliases or procd entry observed (registration only; process exit not verified).'
+else
+    printf '%s\n' 'Happy boot aliases match the approved init (registration only).'
+fi

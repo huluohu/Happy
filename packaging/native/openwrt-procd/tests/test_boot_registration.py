@@ -81,6 +81,63 @@ class BootRegistration(unittest.TestCase):
                     self.assertEqual(result.stdout, "")
                     self.assertIn("registration check refused", result.stderr)
 
+    def test_maintenance_requires_boot_and_runtime_unregistration(self):
+        for case in ("clear", "other", "start", "stop", "dangling", "wrong-init", "running",
+                     "registered-stopped", "unavailable", "timeout", "missing", "partial", "restarted", "relinked"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                local = root / "etc"
+                startup, targets = local / "rc.d", local / "init.d"
+                for directory in (local, startup, targets):
+                    directory.mkdir()
+                    directory.chmod(0o755)
+                target = targets / "happy"
+                target.write_bytes(b"#!/bin/sh\nexit 98\n")
+                target.chmod(0o755)
+                approved = hashlib.sha256(target.read_bytes()).hexdigest()
+                if case == "wrong-init":
+                    approved = "0"*64
+                if case in ("start", "stop", "dangling", "other"):
+                    name = {"start": "S95happy", "stop": "K10happy",
+                            "dangling": "S97happy", "other": "S95other"}[case]
+                    alias = {"other": "other", "dangling": "missing"}.get(case, "happy")
+                    (startup / name).symlink_to("../init.d/" + alias)
+                # Only the manager is stubbed; timeouts, hash and local files are real.
+                ubus = root / "ubus"
+                ubus.write_text(r"""#!/bin/sh
+[ "$#" = 4 ] && [ "$1 $2 $3" = "call service list" ] && [ "$4" = '{"name":"happy"}' ] || exit 88
+echo query >> "$TRACE"
+count=$(wc -l < "$TRACE")
+case "$TEST:$count" in
+    unavailable:*) echo '{}'; exit 1 ;;
+    timeout:*) echo '{}'; exec sleep 12 ;;
+    missing:*) exit 0 ;;
+    partial:*) echo '{'; exit 0 ;;
+    running:*|restarted:2) echo '{"happy":{"instances":{"instance1":{"running":true}}}}'; exit 0 ;;
+    registered-stopped:*) echo '{"happy":{"instances":{"instance1":{"running":false}}}}'; exit 0 ;;
+    relinked:2) ln -s ../init.d/happy "$ALIAS" ;;
+esac
+printf '{\n}\n'
+""")
+                ubus.chmod(0o755)
+                source = SCRIPT.read_text().replace("=/etc/", "=" + str(local) + "/").replace(
+                    "protected_dir /etc", "protected_dir " + str(local)).replace(
+                    "0:0:", f"{os.geteuid()}:{os.getegid()}:").replace(
+                    "PATH=/usr/sbin", f"PATH={root}:/usr/sbin")
+                trace = root / "calls"
+                result = subprocess.run(["/bin/sh", "-s", "--", "--maintenance", approved],
+                                        input=source, capture_output=True, timeout=6, text=True,
+                                        env={**os.environ, "TEST": case, "TRACE": str(trace),
+                                             "ALIAS": str(startup / "S95happy")})
+                if case in ("clear", "other"):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(trace.read_text().splitlines(), ["query", "query"])
+                    self.assertIn("registration only", result.stdout)
+                else:
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    if case in ("wrong-init", "start", "stop", "dangling"):
+                        self.assertFalse(trace.exists())
+
     @staticmethod
     def shape(paths):
         snapshots = {}
