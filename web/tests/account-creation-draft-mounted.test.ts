@@ -19,18 +19,26 @@ const job = {
 async function setup(
   t: test.TestContext,
   reply: unknown,
-  options: { disabled?: boolean; mismatch?: boolean } = {},
+  options: {
+    disabled?: boolean;
+    mismatch?: boolean;
+    selections?: string[];
+  } = {},
 ) {
+  let version = 3;
+  let delayed: Promise<void> | undefined;
   const calls: { path: string; body: unknown }[] = [];
   const tracked: string[] = [];
   const host = harness(async (path, body) => {
     calls.push({ path, body });
-    if (path === "account/credential-preview")
+    if (path === "account/credential-preview") {
+      const captured = version;
+      await delayed;
       return {
         id: planId,
         actor,
         operation: "identity.create",
-        version: 3,
+        version: captured,
         identityVersion: 4,
         passwordPolicy: fingerprint,
         digest,
@@ -60,6 +68,7 @@ async function setup(
           authVersion: 1,
         },
       };
+    }
     assert.equal(path, "account/credential-execute");
     return reply;
   });
@@ -74,7 +83,7 @@ async function setup(
       identityVersion: 4,
       writeBlocked: false,
       canManageAccounts: true,
-      services: [{ name: "owned-one" }],
+      services: (options.selections ?? ["owned-one"]).map((name) => ({ name })),
       jobs: [],
     },
     accounts: {
@@ -108,7 +117,10 @@ async function setup(
   };
   await flush();
   await set(host.id("credential-role"), "owner");
-  await set(host.id("credential-services"), ["owned-one"]);
+  await set(
+    host.id("credential-services"),
+    options.selections ?? ["owned-one"],
+  );
   if (options.disabled) await set(host.id("credential-create-disabled"), true);
   await prepare("first-owned-account");
   if (!options.mismatch) assert.ok(host.id("credential-review"));
@@ -121,7 +133,31 @@ async function setup(
   const observe = (jobs: unknown[]) => {
     view.props.state = { ...view.props.state, jobs };
   };
-  return { host, calls, tracked, confirm, observe, prepare };
+  const refreshServices = async (names: string[]) => {
+    view.props.state = {
+      ...view.props.state,
+      version: ++version,
+      services: names.map((name) => ({ name })),
+    };
+    await flush();
+  };
+  const pausePreview = () => {
+    let resume!: () => void;
+    delayed = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    return resume;
+  };
+  return {
+    host,
+    calls,
+    tracked,
+    confirm,
+    observe,
+    prepare,
+    refreshServices,
+    pausePreview,
+  };
 }
 
 test("successful creation resets next account to a blank scoped viewer draft", async (t) => {
@@ -224,4 +260,104 @@ test("creation refuses an enabled preview for a disabled draft", async (t) => {
     x.calls.map((c) => c.path),
     ["account/credential-preview"],
   );
+});
+
+for (const replacement of [false, true]) {
+  test(
+    "creation revisits a removed service without widening account access: " +
+      (replacement ? "same name returns" : "empty catalogue"),
+    async (t) => {
+      const x = await setup(t, job, { disabled: true });
+      await x.refreshServices([]);
+      if (replacement) await x.refreshServices(["owned-one"]);
+      await x.prepare("first-owned-account");
+      assert.equal(
+        x.calls.length,
+        1,
+        "no stale approval, even after the name reappears",
+      );
+      await click(x.host.id("credential-clear-removed"));
+      assert.equal(x.host.id("credential-role").value, "owner");
+      assert.equal(
+        x.host.id("credential-username").value,
+        "first-owned-account",
+      );
+      assert.equal(x.host.id("credential-current-password").value, "");
+      assert.equal(x.host.id("credential-new-password").value, "");
+      assert.equal(x.calls.length, 1, "clearing a stale choice is local");
+      await x.prepare("first-owned-account");
+      assert.ok(x.host.id("credential-review"));
+      assert.deepEqual(
+        x.calls.map((c) => c.path),
+        ["account/credential-preview", "account/credential-preview"],
+      );
+      const updated = x.calls[1].body as {
+        serviceNames: string[];
+        scoped: boolean;
+        disabled: boolean;
+      };
+      assert.equal(updated.scoped, true);
+      assert.equal(updated.disabled, true);
+      assert.deepEqual([...updated.serviceNames], []);
+    },
+  );
+}
+
+test("creation keeps a valid selection, requiring explicit reselection of a returned name", async (t) => {
+  const x = await setup(t, job, { selections: ["owned-one", "owned-two"] });
+  await x.refreshServices(["owned-two"]);
+  await x.refreshServices(["owned-one", "owned-two"]);
+  await click(x.host.id("credential-clear-removed"));
+  await x.prepare("first-owned-account");
+  const body = x.calls.at(-1)!.body as {
+    serviceNames: string[];
+    scoped: boolean;
+  };
+  assert.equal(body.scoped, true);
+  assert.deepEqual([...body.serviceNames], ["owned-two"]);
+  await x.refreshServices(["owned-two", "owned-one"]);
+  await set(x.host.id("credential-services"), ["owned-one", "owned-two"]);
+  await x.prepare("first-owned-account");
+  const explicit = x.calls.at(-1)!.body as { serviceNames: string[] };
+  assert.deepEqual([...explicit.serviceNames], ["owned-one", "owned-two"]);
+  assert.ok(x.host.id("credential-review"));
+  assert.equal(x.calls.length, 3);
+});
+
+test("a catalogue refresh never consumes an unresolved submitted creation", async (t) => {
+  const x = await setup(t, { ...job, digest: "0".repeat(64) });
+  await x.confirm();
+  await x.refreshServices([]);
+  assert.ok(x.host.id("credential-review"));
+  assert.deepEqual(x.tracked, [planId]);
+  x.observe([job]);
+  await flush();
+  assert.deepEqual(x.tracked, [planId, ""]);
+  assert.equal(x.host.id("credential-username").value, "");
+  assert.ok(
+    !x.host.nodes().some((n) => n.props.id === "credential-clear-removed"),
+  );
+  assert.equal(x.calls.length, 2);
+});
+
+test("late creation preview cannot revive a removed service review", async (t) => {
+  const x = await setup(t, job);
+  await x.refreshServices(["owned-one", "owned-two"]);
+  const resume = x.pausePreview();
+  const pending = x.prepare("first-owned-account");
+  for (let i = 0; i < 12 && x.calls.length < 2; i++) await flush();
+  assert.equal(x.calls.length, 2);
+  await x.refreshServices(["owned-two"]);
+  await x.refreshServices(["owned-one", "owned-two"]);
+  await click(x.host.id("credential-clear-removed"));
+  resume();
+  await pending;
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "credential-review"));
+  await click(x.host.id("credential-clear-removed"));
+  await set(x.host.id("credential-services"), ["owned-two"]);
+  await x.prepare("first-owned-account");
+  assert.ok(x.host.id("credential-review"));
+  const request = x.calls.at(-1)!.body as { serviceNames: string[] };
+  assert.deepEqual([...request.serviceNames], ["owned-two"]);
+  assert.deepEqual(x.tracked, []);
 });

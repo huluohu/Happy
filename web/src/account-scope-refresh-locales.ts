@@ -32,3 +32,35 @@ export const accountScopeRefreshCopy = {
     unchanged: "La alirrajtoj de la konto ne ŝanĝiĝis. Neniu revizio necesas.",
   },
 } satisfies Record<Locale, { rebased: string; unchanged: string }>;
+
+export const creationScopeCopy = {
+  "zh-Hans": {
+    changed:
+      "新账号选中的部分服务已从列表移除。清除失效选择后，请核对剩余服务。同名服务需要重新选择。",
+    clear: "清除失效选择",
+  },
+  "zh-Hant": {
+    changed:
+      "新帳戶選取的部分服務已從清單移除。清除失效選項後，請核對剩餘服務。同名服務需重新選取。",
+    clear: "清除失效選項",
+  },
+  "lzh-Hant": {
+    changed: "新戶所擇之役有已除者。去舊擇，復核所餘。同名者須重擇。",
+    clear: "去失效之擇",
+  },
+  en: {
+    changed:
+      "Some services selected for this new account were removed. Clear those selections and check the remaining services. Select any returning names again.",
+    clear: "Clear removed selections",
+  },
+  fr: {
+    changed:
+      "Des services sélectionnés pour ce nouveau compte ont été retirés. Effacez ces sélections et vérifiez les services restants. Sélectionnez de nouveau tout nom réapparu.",
+    clear: "Effacer les choix obsolètes",
+  },
+  eo: {
+    changed:
+      "Iuj servoj elektitaj por la nova konto estis forigitaj. Forviŝu tiujn elektojn kaj kontrolu la ceterajn servojn. Reelektu reaperintajn nomojn.",
+    clear: "Forviŝi malvalidajn elektojn",
+  },
+} satisfies Record<Locale, { changed: string; clear: string }>;

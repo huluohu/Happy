@@ -12,6 +12,7 @@ import {
 import type { AccountsState } from "./account-access-model";
 import ApprovalReview from "./ApprovalReview.vue";
 import { messages, type MessageKey } from "./locales";
+import { creationScopeCopy } from "./account-scope-refresh-locales";
 import type { Locale } from "./preferences";
 const props = defineProps<{
   locale: Locale;
@@ -45,6 +46,12 @@ const username = ref(""),
   plan = ref<CredentialPlan | null>(null),
   error = ref(""),
   notice = ref("");
+// A removed name can reappear in a later catalogue. Its old selection
+// is not a review of the replacement, even if the spelling matches.
+const removedServices = ref<string[]>([]);
+const recheckScope = computed(
+  () => props.mode === "create" && removedServices.value.length > 0,
+);
 const gate = new ProfileGate();
 let submitted: CredentialPlan | null = null;
 let alive = true,
@@ -102,6 +109,29 @@ function invalidate() {
   gate.invalidate();
   if (!uncertain.value && !submitted) plan.value = null;
 }
+watch(
+  () => props.state.services.map((service) => service.name),
+  (names) => {
+    const removed = serviceNames.value.filter((name) => !names.includes(name));
+    if (!removed.length) return;
+    removedServices.value = [
+      ...new Set([...removedServices.value, ...removed]),
+    ];
+    if (props.mode === "create") {
+      invalidate();
+      clearSecrets();
+    }
+  },
+);
+function clearRemovedServices() {
+  if (locked.value || !recheckScope.value) return;
+  serviceNames.value = serviceNames.value.filter(
+    (name) => !removedServices.value.includes(name),
+  );
+  removedServices.value = [];
+  clearSecrets();
+  invalidate();
+}
 function report(e: unknown) {
   error.value =
     e instanceof APIError
@@ -134,7 +164,13 @@ async function restoreFocus(f: ReturnType<typeof lease>, id: string) {
     document.getElementById(id)?.focus();
 }
 async function preview() {
-  if (held.value || plan.value || !props.accounts?.passwordPolicy) return;
+  if (
+    held.value ||
+    plan.value ||
+    recheckScope.value ||
+    !props.accounts?.passwordPolicy
+  )
+    return;
   error.value = notice.value = "";
   const metadata = draft();
   let payload: ReturnType<typeof credentialPayload>;
@@ -213,6 +249,7 @@ function resetCreationDraft() {
   scoped.value = true;
   createDisabled.value = false;
   serviceNames.value = [];
+  removedServices.value = [];
   clearSecrets();
 }
 function settle(result: "succeeded" | "failed", endsCurrent: boolean) {
@@ -452,15 +489,28 @@ onUnmounted(() => {
                 </label>
               </div>
               <div>
+                <div v-if="recheckScope" role="status">
+                  <p>{{ creationScopeCopy[locale].changed }}</p>
+                  <button
+                    type="button"
+                    id="credential-clear-removed"
+                    @click="clearRemovedServices"
+                  >
+                    {{ creationScopeCopy[locale].clear }}
+                  </button>
+                </div>
                 <label class="check"
-                  ><input v-model="scoped" type="checkbox" />{{
-                    t("credentialScoped")
-                  }}</label
-                ><label v-if="scoped" for="credential-services">{{
-                  t("accountAccessScope")
-                }}</label
+                  ><input
+                    v-model="scoped"
+                    :disabled="recheckScope"
+                    type="checkbox"
+                  />{{ t("credentialScoped") }}</label
+                ><label
+                  v-if="scoped && !recheckScope"
+                  for="credential-services"
+                  >{{ t("accountAccessScope") }}</label
                 ><select
-                  v-if="scoped"
+                  v-if="scoped && !recheckScope"
                   id="credential-services"
                   v-model="serviceNames"
                   multiple
@@ -519,7 +569,9 @@ onUnmounted(() => {
             ><input v-model="showPasswords" type="checkbox" />{{
               t("authShowPassword")
             }}</label
-          ><button class="primary">{{ t("preview") }}</button>
+          ><button class="primary" :disabled="recheckScope">
+            {{ t("preview") }}
+          </button>
         </fieldset>
       </form>
     </section>
