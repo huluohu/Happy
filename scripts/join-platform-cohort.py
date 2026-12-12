@@ -90,12 +90,54 @@ def qnap_rows(args, cohort):
     return rows
 
 
+def linux_build(version, commit, output):
+    root = native["ROOT"]
+    need(check["REV"].fullmatch(commit) and not output.is_relative_to(root),
+         "provide one full reviewed commit and an output outside this checkout")
+    need(not any(key in os.environ for key in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")),
+         "run from an ordinary clean checkout without Git path overrides")
+    native["package_request"](["--linux-only", version])
+    source = native["source_identity"](root)
+    need(source["sourceCommit"] == commit, "checkout differs from requested Linux build")
+    sums = root/"bin/packages"/native["checksum_name"](True)
+    rows = linux_rows(sums, version)
+    cohort = dict(source=commit, tree=source["sourceTree"], binaries={})
+    # scripts/go.sh pins the Go version. Allow metadata reads only with a
+    # preinstalled toolchain, not an implicit toolchain fetch or a rebuild.
+    offline = dict(GOPROXY="off", GONOPROXY="none", GOENV="off", GOFLAGS="", GOWORK="off", GOTELEMETRY="off")
+    saved = {k: os.environ.get(k) for k in offline}
+    try:
+        os.environ.update(offline)
+        for row in rows:
+            arch = row["architecture"]
+            inventory = check["linux_inventory"](Path(row["path"]), arch)
+            record = native["closed_json"](inventory)
+            need(check["sha"](inventory) == row["nativeInventorySHA256"], "Linux inventory changed")
+            for kind in ("product","helper"):
+                actual = native["verified_program"](root, version, arch, kind, source)
+                need(actual == record[kind], "native build differs from packaged inventory")
+                if kind == "product":
+                    cohort["binaries"][arch] = actual["sha256"]
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    return rows, cohort, source
+
+
 def join(args):
     out = args.output
     need(out.is_absolute() and out.parent.resolve(strict=True) == out.parent
          and not out.parent.stat().st_mode & 0o022, "private absolute destination required")
-    rows = linux_rows(args.native_checksums, args.version)
-    cohort = {}
+    commits = getattr(args, "from_linux_build", None)
+    if commits is not None:
+        need(len(commits) == 1 and args.native_checksums is None, "choose one reviewed Linux build")
+        rows, cohort, source = linux_build(args.version, commits[0], out)
+    else:
+        rows = linux_rows(args.native_checksums, args.version)
+        cohort = {}
     for platform in ("docker", "openwrt", "fnos"):
         path = getattr(args, platform)
         raw = read(path)
@@ -129,16 +171,22 @@ def join(args):
         candidate = Path(tmp)/"draft"
         candidate.write_bytes(data)
         candidate.chmod(0o600)
+        if commits is not None:
+            need(native["source_identity"](native["ROOT"]) == source, "source changed during cohort verification")
         os.link(candidate, out, follow_symlinks=False)
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
         epilog="Use canonical absolute paths and independently trusted APK tools. Review the draft and "
                "OpenWrt key separately before using verify-platform-cohort.py with an independent SHA-256.")
     parser.add_argument("--version", required=True, help="native Linux archive version")
-    for name, help_text in (("native-checksums","SHA256SUMS or SHA256SUMS.linux"),
-                            ("docker","docker-pair.json"),("openwrt","openwrt-pair.json"),
+    origin = parser.add_mutually_exclusive_group(required=True)
+    origin.add_argument("--native-checksums", type=Path, help="offline SHA256SUMS or SHA256SUMS.linux")
+    origin.add_argument("--from-linux-build", action="append", metavar="APPROVED_COMMIT",
+                        help="use this clean checkout's package.sh --linux-only VERSION outputs and installed "
+                             "Go metadata reader; supply the full independently reviewed commit, output outside checkout")
+    for name, help_text in (("docker","docker-pair.json"),("openwrt","openwrt-pair.json"),
                             ("fnos","fnos.json next to the FPK"),("apk-root","reviewed APK verifier root"),
                             ("output","new unapproved JSON file")):
         parser.add_argument("--"+name, type=Path, required=True, help=help_text)
@@ -148,8 +196,12 @@ if __name__ == "__main__":
         parser.add_argument("--"+name, type=Path, nargs=2,
             metavar=("PACKAGE","STDOUT_JSON"), help="capture build-reviewed.py or build-qpkg.py stdout")
     try:
-        join(parser.parse_args())
+        join(parser.parse_args(argv))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError,
             EOFError, tarfile.TarError, subprocess.SubprocessError) as error:
         parser.exit(1, "REFUSED: "+str(error)+"\n")
     print("Candidate written for independent review only. No release or runtime approval.")
+
+
+if __name__ == "__main__":
+    main()

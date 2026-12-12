@@ -3,6 +3,7 @@ import argparse
 from hashlib import sha256
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import tarfile
@@ -283,6 +284,118 @@ class Join(unittest.TestCase):
             path.write_bytes(original)
         self.join(self.a)
         self.assertEqual(len(json.loads(self.a.output.read_bytes())["artifacts"]),10)
+
+
+
+class FromLinuxBuild(unittest.TestCase):
+    """Real command line, records and Linux/SPK archives. Synthetic Git and Go metadata."""
+
+    def setUp(self):
+        fixture = Join()
+        fixture.native_products = {a: b"\x7fELF\x02\x01"+bytes(12)+m.to_bytes(2, "little")+bytes(44)
+                                   for a,m in (("amd64",62),("arm64",183))}
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.a = fixture.a
+        self.join = fixture.join
+        self.tool = self.join.__globals__
+        native = self.tool["native"]
+        self.root = self.a.output.parent/"checkout"
+        packages = self.root/"bin/packages"
+        packages.mkdir(parents=True)
+        self.sums = packages/"SHA256SUMS.linux"
+        self.a.native_checksums.rename(self.sums)
+        fixture.evidence.parent.rename(packages/"native-evidence")
+        self.enterContext(patch.dict(native, ROOT=self.root))
+        self.enterContext(patch.dict(native["verified_program"].__globals__, ROOT=self.root))
+        (self.root/".go-version").write_text("1.27.4\n")
+        self.git = {"status":"", "HEAD":"a"*40, "HEAD^{tree}":"b"*40, "show":"10"}
+        self.reads = []
+        records = {}
+        for arch, data in fixture.native_products.items():
+            name = f"happy-native-v1-linux-{arch}.tar.gz"
+            (self.a.output.parent/name).rename(packages/name)
+            evidence = packages/"native-evidence/happy-v1"
+            inventory = evidence/(arch+"-inventory.json")
+            doc = json.loads(inventory.read_bytes())
+            for kind, program in (("product", packages/f"happy-v1-linux-{arch}/happy"),
+                                  ("helper", self.root/f"bin/native-helper/happy-native-v1-linux-{arch}")):
+                program.parent.mkdir(parents=True, exist_ok=True)
+                program.write_bytes(data if kind == "product" else data+b"-helper")
+                record = evidence/f"{arch}-{kind}.json"
+                build = json.loads(record.read_bytes())
+                doc[kind]["path"] = build["path"] = build["command"][-2] = str(program)
+                record.write_text(json.dumps(build))
+                doc[kind]["verificationSHA256"] = digest(record.read_bytes())
+                records[str(program)] = build
+            inventory.write_text(json.dumps(doc))
+
+        def metadata(cmd, **kwargs):
+            self.assertEqual(kwargs["cwd"], self.root)
+            if cmd[0] == "git":
+                return self.git[cmd[-1] if cmd[2] == "rev-parse" else cmd[2]]
+            self.assertEqual(cmd[:4], ["sh", "scripts/go.sh", "version", "-m"])
+            self.assertEqual(os.environ.get("GOPROXY"), "off")
+            self.reads.append(cmd[-1])
+            record = records[cmd[-1]]
+            role = native["PROGRAM_PATHS"][record["kind"]]
+            return "file: go1.27.4\n\tpath\t"+role+"\n"+"".join(
+                f"\tbuild\t{k}={v}\n" for k,v in record["buildSettings"].items())
+
+        self.enterContext(patch.dict(native["verified_program"].__globals__, metadata_output=metadata))
+        self.args = ["--version","v1", "--from-linux-build", self.git["HEAD"]]
+        for key in ("docker", "openwrt", "fnos", "apk_root", "output",
+                    "dsm_amd64","dsm_arm64","qnap_amd64","qnap_arm64"):
+            value = getattr(self.a, key)
+            self.args += ["--"+key.replace("_","-"), *map(str, value if isinstance(value,list) else [value])]
+
+    def test_checked_out_dual_programs_drive_the_same_receipt(self):
+        with patch.dict(os.environ, GOPROXY="unchanged"), patch("sys.stdout", new=io.StringIO()):
+            self.tool["main"](self.args)
+            self.assertEqual(os.environ["GOPROXY"], "unchanged")
+        self.assertEqual(len(set(self.reads)), 4)
+        actual = self.a.output.read_bytes()
+        self.a.native_checksums = self.sums
+        self.a.output = self.a.output.with_name("offline")
+        self.join(self.a)
+        self.assertEqual(actual, self.a.output.read_bytes())
+
+    def refuse(self, argv):
+        with patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit) as refused:
+            self.tool["main"](argv)
+        self.assertNotEqual(refused.exception.code, 0)
+        self.assertFalse(self.a.output.exists())
+
+    def test_no_checkout_fallback_for_dirty_old_or_mixed_releases(self):
+        for key, value in (("status"," M source"), ("HEAD","c"*40), ("HEAD^{tree}","0"*40)):
+            with self.subTest(key=key), patch.dict(self.git, {key:value}):
+                self.refuse(self.args)
+        self.refuse(self.args+["--native-checksums",str(self.sums)])
+        self.refuse(self.args+["--from-linux-build",self.git["HEAD"]])
+        self.refuse(self.args[:3]+["a"*7]+self.args[4:])
+        self.assertEqual(self.reads, [])
+        (self.root/"bin/native-helper/happy-native-v1-linux-arm64").write_bytes(b"stale")
+        self.refuse(self.args)
+
+    def test_foreign_product_receipt_cannot_define_the_cohort(self):
+        doc = json.loads(self.a.docker.read_bytes())
+        doc["binaries"]["arm64"] = "0"*64
+        self.a.docker.write_text(json.dumps(doc))
+        self.refuse(self.args)
+        self.assertEqual(len(set(self.reads)), 4)
+
+    def test_source_change_after_archive_readback_blocks_output(self):
+        check = self.tool["check"]
+        verify = check["verify_candidate"]
+
+        def changed(*args):
+            result = verify(*args)
+            self.git["HEAD"] = "d"*40
+            return result
+
+        with patch.dict(check, verify_candidate=changed):
+            self.refuse(self.args)
+        self.assertEqual(self.git["HEAD"], "d"*40)
 
 
 if __name__ == "__main__":
