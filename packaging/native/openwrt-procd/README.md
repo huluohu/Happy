@@ -143,11 +143,22 @@ Happy 源显示 `Signature check passed.`；部分 opkg 即使某个源签名验
 
 ## 生成候选
 
-需要从当前已核验的 Happy 源码构建目标二进制（用项目指定的 Go 版本，CGO=0），
-将已批准二进制的 SHA-256 显式传给暂存器。例如：
+从同一干净的 Git 检出构建。安装项目 `.node-version` 指定的 Node/npm 和
+`.go-version` 指定的 Go，准备锁定依赖与可信缓存。在已存在的私有输出目录中
+生成指定架构的**未签名候选归档**：
 
 ```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOARM64=v8.0 go build -trimpath -o /private/happy-arm64 ./cmd/happy
+python3 packaging/native/openwrt-procd/build-from-source.py \
+  --target linux-amd64 --output /private/happy-openwrt-amd64.tar.gz
+python3 packaging/native/openwrt-procd/build-from-source.py \
+  --target linux-arm64 --output /private/happy-openwrt-arm64.tar.gz
+```
+
+两条命令在同一检出中顺序执行；如果并行，请各用一个独立的 Git worktree，
+避免同时更新该检出的前端依赖和构建目录。构建不会覆盖已有输出。
+已有独立核准的目标二进制时，可以直接使用原暂存入口：
+
+```sh
 python3 packaging/native/openwrt-procd/stage-openwrt.py \
   --binary /private/happy-arm64 --sha256 "$APPROVED_SHA256" \
   --target linux-arm64 --output /private/happy-openwrt-arm64.tar.gz
