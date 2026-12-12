@@ -41,6 +41,19 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotEqual(subprocess.run(self.args, capture_output=True).returncode, 0)
 
+    def test_minimum_supports_persistent_package_data(self):
+        index = self.args.index("--minimum-dsm") + 1
+        for value in ("7.0-40000", "7.0-40313"):
+            self.args[index] = value
+            proc = subprocess.run(self.args, capture_output=True)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn(b"7.0-40314", proc.stderr)
+            self.assertFalse(self.output.exists())
+        self.args[index] = "7.0-40314"
+        stage = self.prepare()
+        self.assertIn('os_min_ver="7.0-40314"', (stage/"INFO").read_text().splitlines())
+        self.assertEqual(json.loads((self.output/"review.json").read_bytes())["minimumDSM"], "7.0-40314")
+
     def test_wrong_target_or_hash(self):
         for old, new in (("geminilake", "rtd1619b"), (spk.sha(self.fixture.program), "0"*64)):
             proc = subprocess.run([new if v == old else v for v in self.args], capture_output=True)

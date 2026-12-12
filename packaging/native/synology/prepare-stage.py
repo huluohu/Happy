@@ -35,6 +35,10 @@ def prepare(args):
     need(SPK.META.identifiers("Happy", args.version, args.dsm_arch, args.minimum_dsm)
          and args.dsm_arch in SPK.META.PAYLOAD_MACHINE
          and all(SPK.valid(SPK.GIT, oid) for oid in (args.revision, args.tree)), "invalid source or DSM target")
+    # Every generated hook uses DSM's permanent var directory (SYNOPKG_PKGVAR).
+    # The generic SPK metadata parser also accepts stages with different hooks.
+    need(int(args.minimum_dsm.split("-")[1]) >= 40314,
+         "Happy package data requires DSM 7.0-40314 or later")
     need(args.output.is_absolute() and args.output.parent.resolve(strict=True) == args.output.parent
          and not args.output.parent.stat().st_mode & 0o022, "private absolute destination required")
     arch = next(k for k, v in SPK.MACHINES.items() if v == SPK.META.PAYLOAD_MACHINE[args.dsm_arch])

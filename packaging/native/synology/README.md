@@ -96,7 +96,11 @@ and [required lifecycle scripts](https://help.synology.com/developer-guide/synol
 Use a clean checkout with both native Linux products and build records
 already present. Supply the exact SDK target and minimum DSM version for
 each device, the two approved executable pins, both icons and a new private
-absolute output directory outside the checkout. The pinned Go toolchain
+absolute output directory outside the checkout. Both targets must specify
+DSM 7.0-40314 or later: the generated hooks use the
+[permanent package data directory](https://help.synology.com/developer-guide/integrate_dsm/fhs.html)
+(`SYNOPKG_PKGVAR`). Select the actual device and SDK minimum if higher.
+The pinned Go toolchain
 reads the product metadata without recompiling.
 
 ```sh

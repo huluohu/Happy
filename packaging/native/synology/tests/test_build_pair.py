@@ -106,6 +106,20 @@ class Pair(unittest.TestCase):
             setattr(args, arch, [review["dsmArch"], review["minimumDSM"], review["binarySHA256"]])
         return prepare, args
 
+    def test_pair_requires_persistent_data_support_on_each_architecture(self):
+        for arch in ("amd64", "arm64"):
+            prepare, args = self.prepare_inputs()
+            getattr(args, arch)[1] = "7.0-40313"
+            with self.assertRaisesRegex(ValueError, "7.0-40314"):
+                prepare.prepare(args)
+            self.assertFalse(args.output.exists())
+        prepare, args = self.prepare_inputs()
+        args.amd64[1] = "7.0-40314"
+        prepare.prepare(args)
+        for arch in ("amd64", "arm64"):
+            review = json.loads((args.output/arch/"review.json").read_bytes())
+            self.assertEqual(review["minimumDSM"], getattr(args, arch)[1])
+
     def test_prepared_pair_enters_existing_reviewed_assembler_without_editing(self):
         prepare, args = self.prepare_inputs()
         prepare.prepare(args)
