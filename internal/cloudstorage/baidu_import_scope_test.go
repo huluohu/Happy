@@ -133,3 +133,47 @@ func TestBaiduDownloadRechecksSelectedFolderAfterRead(t *testing.T) {
 		}
 	}
 }
+
+func TestBaiduDownloadDoesNotFollowSameNameReplacement(t *testing.T) {
+	const owner, body = "fixture-owner", "owned fixture"
+	original := Entry{ID: "42", Name: "sample.txt", Kind: KindBinary, Bytes: int64(len(body))}
+	replacement := original
+	replacement.ID = "43"
+
+	for _, tc := range []struct {
+		name                     string
+		selection, before, after Entry
+		wantLists, wantBodies    int
+		wantErr                  error
+	}{
+		{"replaced before reading", original, replacement, replacement, 1, 0, ErrScope},
+		{"replaced while reading", original, original, replacement, 2, 1, ErrScope},
+		{"explicit fresh selection", replacement, replacement, replacement, 2, 1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &baiduImportScopeFixture{selected: tc.before, after: Catalog{
+				Coverage: AuthorizedSubset, Entries: []Entry{tc.after},
+			}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c := &BrowserConnection{provider: "baidu", clock: time.Now,
+				lease: &browserLease{owner: owner, reader: f, expires: time.Now().Add(time.Minute), ctx: ctx, cancel: cancel}}
+
+			got, err := c.DownloadBaiduSelection(ctx, owner, tc.selection)
+			if !errors.Is(err, tc.wantErr) || f.lists != tc.wantLists || f.bodies != tc.wantBodies {
+				t.Fatalf("err=%v lists=%d bodies=%d", err, f.lists, f.bodies)
+			}
+			if tc.wantErr != nil {
+				if got.Entry != (Entry{}) || len(got.Data) != 0 || got.SHA256 != "" {
+					t.Fatal("old selection released an attachment")
+				}
+			} else if got.Entry != replacement || string(got.Data) != body ||
+				got.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(body))) {
+				t.Fatal("fresh selection did not return the replacement's exact bytes and digest")
+			}
+			if !c.Status(owner).Connected {
+				t.Fatal("a roster replacement retired unrelated consent")
+			}
+		})
+	}
+}
