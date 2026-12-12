@@ -138,6 +138,35 @@ and verification before starting. An interrupted archival, changed mount,
 missing grant or already replaced binary needs independent reconciliation;
 do not restore a record from an archive just to make a launch succeed.
 
+## Check retained storage after upgrading a configured installation
+
+Save the `archive` and `reviewSHA256` values from the revocation receipt
+**before** upgrading. Upgrade hooks refuse active or unfinished launch
+records, even if the process has stopped. The hooks alone do not verify
+a new payload or grant permission to start it.
+
+While the new installation is still stopped, use the new reviewed release
+lock and the old receipt. Keep the same manager grant and package actor.
+
+```sh
+/usr/bin/python3 -IB "$TRIM_APPDEST/libexec/installer-input-preflight.py" \
+    setup check-upgrade --files "$AUTHORIZED_FILES" \
+    --lock "$NEW_REVIEWED_LOCK" --lock-sha256 "$NEW_TRUSTED_LOCK_SHA256" \
+    --archive "$REVOKED_DIRECTORY_NAME" --prior-review-sha256 "$OLD_REVIEW_SHA256"
+```
+
+This read-only command verifies the new executable and checks the archived
+review against the retained application, configuration and user-files
+directories. The installation directory may have a new inode at the same
+path. Application data and user files must be on **distinct writable Linux
+mounts**. Separate directories on one mount do not qualify. This checks
+mount IDs, read-only flags and actor access without writing probe files;
+it does not establish distinct physical drives or test actual writes.
+The result must show `stopped: true`, `enabled: false` and
+`separateWritableMounts: true`. Only then review and approve the new
+configuration separately. This check is not for a first installation or
+an intentional move to a different data directory.
+
 ## Private inputs, never inside the FPK
 
 Use the manager's dedicated private directories (0700), with regular,

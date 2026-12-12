@@ -134,8 +134,50 @@ def archive_pair(directory, uid, gid, pins):
     return name
 
 
-def setup(action, files, lock, pin):
-    p.need(action in ("preview", "approve", "verify", "revoke"), "unknown setup command")
+def retained_storage(stack, edges, review, archive, prior_pin, uid, gid):
+    # Only a reviewed release target may have changed. The application,
+    # configuration and user-files directories must still be the same objects.
+    roots = review["roots"]
+    path = roots["etc"]["path"] + "/" + archive
+    folder = p.held_path(stack, p.components(path), uid, edges)
+    lifecycle["private_dir"](folder, uid, gid)
+    p.need(set(os.listdir(folder)) == {APPROVAL, REVIEW}, "incomplete revocation archive")
+    previous = lifecycle["approval"](folder, p, uid, gid)
+    p.need(previous["reviewSHA256"] == prior_pin, "different archived review")
+    raw = p.read_review(path + "/" + REVIEW, prior_pin, uid, gid, stack, edges)
+    prior = json.loads(raw, object_pairs_hook=p.unique)
+    p.need(isinstance(prior, dict) and isinstance(prior.get("roots"), dict),
+           "invalid archived review")
+    old_target = prior["roots"].get("target")
+    p.need(isinstance(old_target, dict) and set(old_target) == {"path", "dev", "ino"}
+           and old_target["path"] == roots["target"]["path"]
+           and all(type(old_target[k]) is int for k in ("dev", "ino")),
+           "different installation target")
+    p.need(raw == encode(dict(review, roots=dict(roots, target=old_target))),
+           "retained storage or package identity changed")
+
+    mounts = set()
+    for role in ("app", "files"):
+        location = roots[role]
+        fd = p.held_path(stack, p.components(location["path"]), uid, edges)
+        st = os.fstat(fd)
+        p.need((st.st_dev, st.st_ino) == (location["dev"], location["ino"]),
+               "retained directory changed")
+        p.need(not os.fstatvfs(fd).f_flag & os.ST_RDONLY and
+               os.access(".", os.W_OK | os.X_OK, dir_fd=fd, effective_ids=True),
+               "application and user files require writable mounts")
+        mounts.add(p.fd_mount_id(fd))
+    p.need(len(mounts) == 2, "application and user files require distinct writable mounts")
+
+
+def setup(action, files, lock, pin, archive=None, prior_pin=None):
+    p.need(action in ("preview", "approve", "verify", "revoke", "check-upgrade"), "unknown setup command")
+    if action == "check-upgrade":
+        p.need(isinstance(archive, str) and re.fullmatch("revoked-[a-f0-9]{32}", archive)
+               and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
+               "use --archive and --prior-review-sha256 from the retained revocation receipt")
+    else:
+        p.need(archive is None and prior_pin is None, "archive options are only for check-upgrade")
     draft = proposal(files, lock, pin)
     if action == "preview":
         return draft
@@ -155,13 +197,22 @@ def setup(action, files, lock, pin):
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (cfg["dev"], cfg["ino"]), "configuration root changed")
-        if action in ("approve", "revoke"):
+        if action in ("approve", "revoke", "check-upgrade"):
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
             lifecycle["lock_transition"](state)
             p.need(worker.confirmed_stopped(state), "a confirmed stopped package is required")
             p.unchanged(edges)
+            if action == "check-upgrade":
+                p.need(not {APPROVAL, REVIEW}.intersection(os.listdir(fd)),
+                       "current launch approval or review present")
+                retained_storage(stack, edges, review, archive, prior_pin, uid, gid)
+                p.need(proposal(files, lock, pin) == draft, "installed inputs changed")
+                p.need(worker.confirmed_stopped(state), "package status changed")
+                p.unchanged(edges)
+                return dict(draft, stopped=True, separateWritableMounts=True, archive=archive,
+                            priorReviewSHA256=prior_pin)
             if action == "revoke":
                 pins = {member: p.stamp(os.stat(member, dir_fd=fd, follow_symlinks=False))
                         for member in (APPROVAL, REVIEW)}
@@ -190,14 +241,18 @@ def setup(action, files, lock, pin):
 def cli(argv):
     parser = argparse.ArgumentParser(prog="installer-input-preflight.py setup",
                                      description=__doc__, allow_abbrev=False)
-    parser.add_argument("action", choices=("preview", "approve", "verify", "revoke"))
+    parser.add_argument("action", choices=("preview", "approve", "verify", "revoke", "check-upgrade"))
     for option, help_text in (("files", "explicit manager-authorized absolute user-files directory"),
                               ("lock", "absolute path to reviewed Happy.lock.json"),
                               ("lock-sha256", "independently approved release lock SHA-256")):
         parser.add_argument("--" + option, required=True, action=p.StoreOnce, help=help_text)
+    parser.add_argument("--archive", action=p.StoreOnce, help="retained revocation directory name")
+    parser.add_argument("--prior-review-sha256", action=p.StoreOnce,
+                        help="prior reviewSHA256 from the retained revocation receipt")
     args = parser.parse_args(argv)
     try:
-        result = setup(args.action, args.files, args.lock, args.lock_sha256)
+        result = setup(args.action, args.files, args.lock, args.lock_sha256,
+                       args.archive, args.prior_review_sha256)
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         parser.exit(1, f"fnOS setup refused: {exc}. Verify private records before retrying.\n")
     print(json.dumps(result, sort_keys=True, indent=2))

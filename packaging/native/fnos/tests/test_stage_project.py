@@ -269,6 +269,8 @@ class Project(unittest.TestCase):
             accept = lambda draft: True
             with patch.dict(setup.__globals__, confirm=accept):
                 setup("approve", *args)
+            self.assertEqual(main("upgrade_init"), 1)
+            self.assertEqual(main("upgrade_callback"), 1)
             original = {path.name: path.read_bytes() for path in cfg.iterdir()}
             sample = files / "untouched"
             sample.write_text("user content")
@@ -315,6 +317,10 @@ class Project(unittest.TestCase):
                 self.assertEqual(original, {path.name: path.read_bytes() for path in archive.iterdir()})
                 self.assertEqual(main("start"), 1)
                 self.assertEqual(main("uninstall_init"), 0)
+                self.assertEqual(main("upgrade_init"), 0)
+                self.assertEqual(main("upgrade_callback"), 0)
+                with self.assertRaisesRegex(ValueError, "distinct writable mounts"):
+                    setup("check-upgrade", *args, receipt["archive"], receipt["reviewSHA256"])
                 self.assertEqual(main("status"), 3)
                 with self.assertRaises(FileNotFoundError):
                     setup("revoke", *args)
@@ -326,6 +332,87 @@ class Project(unittest.TestCase):
                 self.assertEqual(original, {path.name: path.read_bytes() for path in archive.iterdir()})
                 self.assertEqual(sample.read_text(), "user content")
                 process.assert_not_called()
+
+    def test_stopped_upgrade_readback_with_two_owned_mounts(self):
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        lock = self.out / "Happy.lock.json"
+        digest = sha(lock.read_bytes())
+        app, cfg, files = (self.root / role for role in ("app", "config", "files"))
+        parent = os.environ.get("HAPPY_FNOS_TEST_FILES_PARENT")
+        if not parent:
+            self.skipTest("set HAPPY_FNOS_TEST_FILES_PARENT to a second owned test mount")
+        external = tempfile.TemporaryDirectory(dir=parent)
+        self.addCleanup(external.cleanup)
+        files = Path(external.name) / "files"
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
+        setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        args = (str(files), str(lock), digest)
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            accept = lambda draft: True
+            with patch.dict(setup.__globals__, confirm=accept):
+                setup("approve", *args)
+            with patch.dict(setup.__globals__, confirm=accept):
+                old = setup("revoke", *args)
+            self.assertEqual(main("upgrade_init"), 0)
+            # Install a different local fixture ELF and independently reviewed lock.
+            binary = target / "bin/happy"
+            content = binary.read_bytes() + b"fixture-2"
+            binary.unlink()
+            binary.write_bytes(content)
+            binary.chmod(0o755)
+            manifest = json.loads(lock.read_text())
+            manifest["version"] = "1.2.4"
+            manifest["members"]["app/bin/happy"].update(bytes=len(content), sha256=sha(content))
+            lock.write_text(json.dumps(manifest))
+            check = ("check-upgrade", str(files), str(lock), sha(lock.read_bytes()),
+                     old["archive"], old["reviewSHA256"])
+            self.assertEqual(main("upgrade_callback"), 0)
+            with self.assertRaises(ValueError):
+                setup("check-upgrade", *args, old["archive"], old["reviewSHA256"])
+            leftover = cfg / "launch-review.json"
+            leftover.touch()
+            self.assertEqual(main("upgrade_callback"), 1)
+            with self.assertRaises(ValueError):
+                setup(*check)
+            leftover.unlink()
+            response = setup(*check)
+            self.assertTrue(response["stopped"])
+            self.assertFalse(response["enabled"])
+            self.assertTrue(response["separateWritableMounts"])
+            self.assertEqual(response["payloadSHA256"], sha(content))
+            self.assertEqual(main("status"), 3)
+            self.assertEqual(main("start"), 1)
+            self.assertEqual(os.listdir(cfg), [old["archive"]])
+            with self.assertRaises(ValueError):
+                setup(*check[:-1], "0" * 64)
+            with self.assertRaises(ValueError):
+                setup(*check[:-2], "../" + old["archive"], old["reviewSHA256"])
+            with patch("os.fstatvfs") as fs:
+                fs.return_value.f_flag = os.ST_RDONLY
+                with self.assertRaises(ValueError):
+                    setup(*check)
+            pending = app / "happy-lifecycle/launch.pending"
+            pending.touch()
+            with self.assertRaises(ValueError):
+                setup(*check)
+            pending.unlink()
+            files.rename(files.parent / "previous")
+            files.mkdir(mode=0o700)
+            with self.assertRaisesRegex(ValueError, "retained"):
+                setup(*check)
+            process.assert_not_called()
 
     def test_manual_confirmation_is_bound_to_shown_draft_and_never_reads_piped_input(self):
         confirm = runpy.run_path(str(ROOT / "configure-launch.py"))["confirm"]

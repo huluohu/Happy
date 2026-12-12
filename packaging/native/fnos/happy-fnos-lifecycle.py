@@ -133,7 +133,17 @@ def main(action):
         if fresh:
             lifetime.record_stopped(state_dir)
         if action in hooks:
-            return 0 if lifetime.confirmed_stopped(state_dir) else 1
+            if not lifetime.confirmed_stopped(state_dir):
+                return 1
+            if action in ("upgrade_init", "upgrade_callback"):
+                # An upgrade must never inherit permission to start the old
+                # executable. Even a half-written review needs reconciliation.
+                conf = preflight.held_path(held, preflight.components(cfg), uid, edges)
+                private_dir(conf, uid, gid)
+                if {"launch-approval.json", "launch-review.json"}.intersection(os.listdir(conf)):
+                    return 1
+                preflight.unchanged(edges)
+            return 0
         if action != "start":
             return lifetime.lifetime_request(state_dir, action)
         conf = preflight.held_path(held, preflight.components(cfg), uid, edges)
