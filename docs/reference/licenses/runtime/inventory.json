@@ -248,7 +248,7 @@
     },
     "github.com/go-filesystems/smb": {
       "version": "v0.22.0",
-      "source": "checksum-verified Go module cache",
+      "source": "./third_party/smb (modified; UPSTREAM.md and UPSTREAM.patch retained)",
       "files": {
         "github.com__go-filesystems__smb@v0.22.0/LICENSE": "611c06936cab1a8df68e15e49a1d4a50e789c14ac3ca752eed557fd2a2c525be"
       }

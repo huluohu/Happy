@@ -28,10 +28,11 @@ with tempfile.TemporaryDirectory(prefix="happy-docker-core-") as tmp:
             source = fields[1].rstrip("/")
             assert "!" + source + "/" in ignore and "!" + source + "/**" in ignore, "Docker context excludes " + source
             shutil.copytree(root / source, stage / fields[2])
-    result = subprocess.run([os.environ.get("GO", "go"), "list", "-m", "github.com/fclairamb/ftpserverlib"], cwd=stage, capture_output=True, text=True)
+    result = subprocess.run([os.environ.get("GO", "go"), "list", "-mod=readonly", "-m", "github.com/fclairamb/ftpserverlib", "github.com/go-filesystems/smb"], cwd=stage, capture_output=True, text=True)
     print(result.stdout, end="")
     print(result.stderr, end="")
     assert result.returncode == 0, "Docker dependency stage cannot resolve local module"
+    assert "github.com/go-filesystems/smb v0.22.0 => ./third_party/smb" in result.stdout.splitlines(), "SMB pin missing"
     for path in replacements:
         assert (stage / path / "go.mod").is_file(), "local module missing before download: " + path
         subprocess.run([os.environ.get("GO", "go"), "mod", "edit", "-json"], cwd=stage / path, check=True, stdout=subprocess.DEVNULL)

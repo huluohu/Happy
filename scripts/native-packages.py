@@ -256,8 +256,13 @@ def linked_modules(program):
             previous = row[1]
             linked[previous] = row[2]
         elif row[0] == '=>':
-            require(previous == 'github.com/fclairamb/ftpserverlib' and
-                    row == ['=>', './third_party/ftpserverlib', '(devel)'], 'Unreviewed runtime module replacement')
+            reviewed = {
+                'github.com/fclairamb/ftpserverlib': './third_party/ftpserverlib',
+                'github.com/go-filesystems/smb': './third_party/smb',
+            }
+            require(previous in reviewed and
+                    (previous != 'github.com/go-filesystems/smb' or linked[previous] == 'v0.22.0') and
+                    row == ['=>', reviewed[previous], '(devel)'], 'Unreviewed runtime module replacement')
             previous = None
         else:
             previous = None

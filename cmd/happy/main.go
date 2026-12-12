@@ -1323,6 +1323,9 @@ func run() error {
 		if err = h.ConfigureNativeSMBStatus(share.Status); err != nil {
 			return err
 		}
+		if err = h.ConfigureNativeSMBRetirement(share.retireLocalAccount); err != nil {
+			return err
+		}
 	}
 
 	closeOwnerSTCP, stcpErr := configureOwnerSTCP(ctx, h, *data, managementTLS != nil && g.AuthenticationMode() == "local-account" && admission == nil && !identityRequested && !dockerContainerRequested && mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork))

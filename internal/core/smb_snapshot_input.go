@@ -69,7 +69,7 @@ func readSMBLocalCredential(credential string) (string, string, error) {
 	if _, e = wolExactObject(raw, fields, fields); e != nil {
 		return "", "", fail("smb_local_input_unavailable")
 	}
-	if json.Unmarshal(raw, &auth) != nil || !smbPreviewUser.MatchString(auth.Username) || auth.Username == "root" || auth.Username == "guest" || auth.Username == "nobody" || !smbLocalPassword.MatchString(auth.Password) {
+	if json.Unmarshal(raw, &auth) != nil || !ValidNativeSMBAccount(auth.Username) || !smbLocalPassword.MatchString(auth.Password) {
 		return "", "", fail("smb_local_input_unavailable")
 	}
 	return auth.Username, auth.Password, nil

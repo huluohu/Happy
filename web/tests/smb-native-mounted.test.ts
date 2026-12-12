@@ -561,19 +561,110 @@ test("definitive SMB status refusal clears the prior observation and recovery gu
         assert.ok(get("native-smb-last-observation"));
         assert.ok(get("native-smb-recovery"));
         await click();
-        assert.ok(get("native-smb-recovery"), "transient failures keep safe guidance");
+        assert.ok(
+          get("native-smb-recovery"),
+          "transient failures keep safe guidance",
+        );
         await click();
-        assert.ok(!get("native-smb-recovery"), "definitive refusal clears prior recovery guidance");
-        assert.ok(!get("native-smb-last-observation"), "definitive refusal clears prior timestamp");
+        assert.ok(
+          !get("native-smb-recovery"),
+          "definitive refusal clears prior recovery guidance",
+        );
+        assert.ok(
+          !get("native-smb-last-observation"),
+          "definitive refusal clears prior timestamp",
+        );
         assert.ok(!get("native-smb-revocation-impact"));
         assert.ok(host.nodes().some((n) => n.props.role === "alert"));
         assert.equal(calls, 3);
         await click();
-        assert.ok(get("native-smb-recovery"), "fresh authorized verification can show guidance again");
+        assert.ok(
+          get("native-smb-recovery"),
+          "fresh authorized verification can show guidance again",
+        );
         assert.equal(calls, 4);
       } finally {
         mounted.app.unmount();
       }
     });
+  }
+});
+
+test("SMB temporary retirement requires a fresh review, survives pending without retry, and forgets another owner's account", async () => {
+  const calls: unknown[] = [];
+  const host = harness(
+    async () => {
+      throw Error("ambient request");
+    },
+    undefined,
+    {
+      imports: {
+        "./smb-native-api": {
+          readNativeSMBStatus: async () => ({ enabled: true, listening: true }),
+          reviewNativeSMBRetirement: async (_who: unknown, account: string) => {
+            calls.push(["review", account]);
+            return "token";
+          },
+          executeNativeSMBRetirement: async (
+            _who: unknown,
+            account: string,
+            review: string,
+          ) => {
+            calls.push(["execute", account, review]);
+            return "pending";
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("SMBNativePanel.vue", {
+    active: true,
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    locale: "zh-Hans",
+  });
+  const row = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+  const click = async (id: string) => {
+    const n = row(id);
+    assert.ok(n, id);
+    await n.props.onClick();
+    await flush();
+  };
+  const type = async (name: string) => {
+    row("account")!.props.onInput({ target: { value: name } });
+    await flush();
+  };
+  try {
+    assert.equal(row("retire"), undefined);
+    await click("read");
+    await click("retire");
+    await type("alice");
+    await click("review");
+    assert.deepEqual(calls, [["review", "alice"]]);
+    assert.ok(row("confirm"));
+    await type("bob");
+    assert.equal(row("confirm"), undefined);
+    await click("review");
+    await click("confirm");
+    await flush();
+    assert.deepEqual(calls, [
+      ["review", "alice"],
+      ["review", "bob"],
+      ["execute", "bob", "token"],
+    ]);
+    assert.match(
+      host
+        .nodes()
+        .map((n) => n.text ?? "")
+        .join(" "),
+      /等待/,
+    );
+    mounted.props.session = "c".repeat(64);
+    await flush();
+    assert.equal(row("account"), undefined);
+    assert.equal(row("confirm"), undefined);
+  } finally {
+    mounted.app.unmount();
   }
 });

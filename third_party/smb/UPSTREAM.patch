@@ -1,0 +1,460 @@
+diff --git a/async.go b/async.go
+index 7f5c5565a..6f0207e98 100644
+--- a/async.go
++++ b/async.go
+@@ -66,0 +67,16 @@ func (c *conn) beginAsync(h header, file [16]byte) (*pendingOp, []byte) {
++// runAsync accounts for work past removal from waiting: in particular a
++// final protected response can still be in Write. The ordinary frame
++// barrier precedes retirement, so Go never races a first Wait on a session.
++func (c *conn) runAsync(op *pendingOp, f func()) {
++	c.mu.Lock()
++	sess := c.sessions[op.session]
++	c.mu.Unlock()
++	if sess == nil {
++		// A detached operation has no live recipient. Run its cleanup only.
++		op.stop()
++		f()
++		return
++	}
++	sess.workers.Go(f)
++}
++
+diff --git a/frame_reader.go b/frame_reader.go
+new file mode 100644
+index 000000000..53923824a
+--- /dev/null
++++ b/frame_reader.go
+@@ -0,0 +1,77 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++package smb
++
++import (
++	"io"
++	"net"
++	"time"
++)
++
++type socketFrame struct {
++	msg []byte
++	err error
++}
++
++// frameReader owns only socket reads. At most one byte is read before the
++// connection owner acquires the normal in-flight slot and grants the rest.
++type frameReader struct {
++	first chan error
++	grant chan struct{}
++	frame chan socketFrame
++	stop  chan struct{}
++	done  chan struct{}
++}
++
++func startFrameReader(conn net.Conn, record time.Duration) *frameReader {
++	r := &frameReader{
++		first: make(chan error), grant: make(chan struct{}), frame: make(chan socketFrame),
++		stop: make(chan struct{}), done: make(chan struct{}),
++	}
++	go r.run(conn, record)
++	return r
++}
++
++func (r *frameReader) run(conn net.Conn, record time.Duration) {
++	defer close(r.done)
++	pr := &prefixed{}
++	for {
++		var first [1]byte
++		_, err := io.ReadFull(conn, first[:])
++		select {
++		case r.first <- err:
++		case <-r.stop:
++			return
++		}
++		if err != nil {
++			return
++		}
++		select {
++		case <-r.grant:
++		case <-r.stop:
++			return
++		}
++		if record > 0 {
++			_ = conn.SetReadDeadline(time.Now().Add(record))
++		}
++		pr.reset(conn, first[0])
++		msg, err := readFrame(pr)
++		if record > 0 {
++			_ = conn.SetReadDeadline(time.Time{})
++		}
++		select {
++		case r.frame <- socketFrame{msg, err}:
++		case <-r.stop:
++			return
++		}
++		if err != nil {
++			return
++		}
++	}
++}
++
++func (r *frameReader) close(conn net.Conn) {
++	close(r.stop)
++	_ = conn.Close() // unblock a reader that is waiting for the next byte
++	<-r.done
++}
+diff --git a/local_retirement.go b/local_retirement.go
+new file mode 100644
+index 000000000..de2c907ce
+--- /dev/null
++++ b/local_retirement.go
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++package smb
++
++// localRetirement names one already-admitted local account. This mailbox is
++// internal: it does not authenticate an administrator or remove an account
++// from the login database, and enqueueing never means cleanup has finished.
++type localRetirement struct {
++	user   string
++	ticket *localTicket
++}
++
++// Record and ticket fields are guarded by Server.mu. A record never holds
++// a connection open. An owner disappearing without an acknowledgement
++// leaves the request pending rather than minting a false receipt.
++type retirementRecord struct{ remaining int }
++type localTicket struct {
++	record *retirementRecord
++	queued bool
++}
++
++func (c *conn) acknowledgeRetirement(r localRetirement) {
++	if r.ticket == nil {
++		return
++	}
++	c.srv.mu.Lock()
++	defer c.srv.mu.Unlock()
++	if c.retirementTickets[r.user] == r.ticket {
++		delete(c.retirementTickets, r.user)
++		r.ticket.record.remaining--
++	}
++}
++
++const maxLocalRetirementPending = 8
++
++func (c *conn) enqueueLocalRetirement(user string) bool {
++	return c.postLocalRetirement(localRetirement{user: user})
++}
++
++func (c *conn) postLocalRetirement(r localRetirement) bool {
++	if c == nil || c.srv == nil || c.srv.Kerberos != nil || c.srv.DisableNTLM || r.user == "" {
++		return false
++	}
++	select {
++	case c.localRetirements <- r:
++		return true
++	default:
++		return false
++	}
++}
++
++// drainLocalRetirements is called only by the connection reader, before it
++// submits another frame, after joining the already submitted ordinary frames.
++// The idle owner also consumes this mailbox independently of incoming frames.
++func (c *conn) drainLocalRetirements(waitFrames func()) {
++	var next localRetirement
++	select {
++	case next = <-c.localRetirements:
++	default:
++		return
++	}
++	c.applyLocalRetirements(next, waitFrames)
++}
++
++func (c *conn) applyLocalRetirements(next localRetirement, waitFrames func()) {
++	waitFrames()
++	for i := 0; ; i++ {
++		c.mu.Lock()
++		var ids []uint64
++		for id, sess := range c.sessions {
++			if sess.user == next.user {
++				ids = append(ids, id)
++			}
++		}
++		c.mu.Unlock()
++		for _, id := range ids {
++			sess := c.sessions[id]
++			c.endSession(id)
++			// No protocol response is owed for an administrative retirement.
++			// endSession joined this session's final protected writes.
++			sess.wipe()
++		}
++		c.acknowledgeRetirement(next)
++		if i+1 == maxLocalRetirementPending {
++			return
++		}
++		select {
++		case next = <-c.localRetirements:
++		default:
++			return
++		}
++	}
++}
+diff --git a/lock.go b/lock.go
+index 6cf589a0a..752451f2a 100644
+--- a/lock.go
++++ b/lock.go
+@@ -199 +199 @@ func (c *conn) waitForLocks(h header, of *openFile, elements []lockElement) []by
+-	go func() {
++	c.runAsync(op, func() {
+@@ -237 +237 @@ func (c *conn) waitForLocks(h header, of *openFile, elements []lockElement) []by
+-	}()
++	})
+diff --git a/notify.go b/notify.go
+index 357666836..490a39e37 100644
+--- a/notify.go
++++ b/notify.go
+@@ -142 +142 @@ func (c *conn) changeNotify(h header, body []byte) ([]byte, error) {
+-	go func() {
++	c.runAsync(op, func() {
+@@ -165 +165 @@ func (c *conn) changeNotify(h header, body []byte) ([]byte, error) {
+-	}()
++	})
+diff --git a/retire_local.go b/retire_local.go
+new file mode 100644
+index 000000000..7124ef42f
+--- /dev/null
++++ b/retire_local.go
+@@ -0,0 +1,77 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++package smb
++
++import (
++	"errors"
++	"net"
++)
++
++// LocalAccountRetirementState describes this server instance only.
++type LocalAccountRetirementState uint8
++
++const (
++	// LocalAccountRetirementPending means logins are fenced and connection
++	// owners were notified. Cleanup or earlier asynchronous replies may remain.
++	LocalAccountRetirementPending LocalAccountRetirementState = iota + 1
++	// LocalAccountRetirementRetryRequired means logins are fenced, but at
++	// least one connection mailbox could not accept the transition. A repeat
++	// call safely reschedules; it never reenables the account.
++	LocalAccountRetirementRetryRequired
++	// LocalAccountRetirementSettled is available on a repeat call only
++	// after all original connection owners confirmed local cleanup.
++	// It does not certify remote delivery, disk durability or future starts.
++	LocalAccountRetirementSettled
++)
++
++var (
++	ErrLocalRetirementUnavailable   = errors.New("smb: local account retirement unavailable")
++	ErrLocalRetirementNotRegistered = errors.New("smb: local account not registered")
++)
++
++// RetireLocalAccount accepts an exact registered local NTLM account from a
++// trusted administrator of this Server. It never authenticates the caller,
++// disconnects a transport, or persists a retirement across process restart.
++// The earliest result is pending, and is not a session settlement receipt.
++func (s *Server) RetireLocalAccount(user string) (LocalAccountRetirementState, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.closed {
++		return 0, net.ErrClosed
++	}
++	if s.Kerberos != nil || s.DisableNTLM || user == "" {
++		return 0, ErrLocalRetirementUnavailable
++	}
++	record, retired := s.retiredLocal[user]
++	if !retired {
++		if _, registered := s.users[user]; !registered {
++			return 0, ErrLocalRetirementNotRegistered
++		}
++		if s.retiredLocal == nil {
++			s.retiredLocal = make(map[string]*retirementRecord)
++		}
++		record = &retirementRecord{remaining: len(s.conns)}
++		s.retiredLocal[user] = record
++		delete(s.users, user)
++		for c := range s.conns {
++			if c.retirementTickets == nil {
++				c.retirementTickets = make(map[string]*localTicket)
++			}
++			c.retirementTickets[user] = &localTicket{record: record}
++		}
++	} else if record.remaining == 0 {
++		return LocalAccountRetirementSettled, nil
++	}
++	outcome := LocalAccountRetirementPending
++	for c := range s.conns {
++		ticket := c.retirementTickets[user]
++		if ticket == nil || ticket.queued {
++			continue
++		}
++		ticket.queued = c.postLocalRetirement(localRetirement{user: user, ticket: ticket})
++		if !ticket.queued {
++			outcome = LocalAccountRetirementRetryRequired
++		}
++	}
++	return outcome, nil
++}
+diff --git a/server.go b/server.go
+index e816c6428..882187631 100644
+--- a/server.go
++++ b/server.go
+@@ -10 +9,0 @@ import (
+-	"io"
+@@ -35,8 +34,9 @@ type Server struct {
+-	mu     sync.Mutex
+-	shares map[string]*share
+-	users  map[string]credential // user name (as sent) -> what proves them
+-	name   string
+-	guid   [16]byte
+-	lns    []net.Listener
+-	conns  map[*conn]struct{}
+-	closed bool
++	mu           sync.Mutex
++	shares       map[string]*share
++	users        map[string]credential // user name (as sent) -> what proves them
++	retiredLocal map[string]*retirementRecord
++	name         string
++	guid         [16]byte
++	lns          []net.Listener
++	conns        map[*conn]struct{}
++	closed       bool
+@@ -378,0 +379,3 @@ func (s *Server) credentialFor(user string) (credential, bool) {
++	if _, retired := s.retiredLocal[user]; retired {
++		return credential{}, false
++	}
+@@ -535,4 +538,6 @@ type conn struct {
+-	wmu       sync.Mutex // one writer at a time
+-	mu        sync.Mutex // guards waiting and nextAsync
+-	waiting   map[uint64]*pendingOp
+-	nextAsync uint64
++	wmu               sync.Mutex // one writer at a time
++	mu                sync.Mutex // guards waiting and nextAsync
++	waiting           map[uint64]*pendingOp
++	nextAsync         uint64
++	retirementTickets map[string]*localTicket // guarded by srv.mu
++	localRetirements  chan localRetirement    // writes enqueue only; connection reader owns cleanup
+@@ -548,5 +553,6 @@ func newConn(s *Server, nc net.Conn) *conn {
+-		sessions: map[uint64]*session{},
+-		trees:    map[uint32]*treeConn{},
+-		files:    map[[16]byte]*openFile{},
+-		searches: map[[16]byte]*search{},
+-		waiting:  map[uint64]*pendingOp{},
++		sessions:         map[uint64]*session{},
++		trees:            map[uint32]*treeConn{},
++		files:            map[[16]byte]*openFile{},
++		searches:         map[[16]byte]*search{},
++		waiting:          map[uint64]*pendingOp{},
++		localRetirements: make(chan localRetirement, maxLocalRetirementPending),
+@@ -557,0 +564,3 @@ type session struct {
++	// Registered by the ordinary request owner, joined only after that
++	// session can no longer submit work. Other sessions keep their workers.
++	workers    sync.WaitGroup
+@@ -625,2 +634,3 @@ func (c *conn) serve() {
+-	// Registered last so that it runs first: requests in flight are answered
+-	// (or fail on the closing stream) before the handles they use are closed.
++	reads := startFrameReader(c.nc, c.srv.recordTimeout())
++	defer reads.close(c.nc)
++	// Before releasing the socket reader or any owned state, join submitted frames.
+@@ -628 +637,0 @@ func (c *conn) serve() {
+-	pr := &prefixed{}
+@@ -633,5 +642,8 @@ func (c *conn) serve() {
+-		// Wait for the next frame to begin BEFORE taking a slot and a token: a
+-		// connection with nothing to say holds nothing of the server's budget.
+-		var first [1]byte
+-		if _, err := io.ReadFull(c.nc, first[:]); err != nil {
+-			return
++		select {
++		case retirement := <-c.localRetirements:
++			c.applyLocalRetirements(retirement, cn.Wait)
++			continue
++		case err := <-reads.first:
++			if err != nil {
++				return
++			}
+@@ -643,13 +655,5 @@ func (c *conn) serve() {
+-		// The slot and the token are held while the rest of the frame arrives,
+-		// so the time that takes is bounded: a client that sends half a frame
+-		// and stops must not hold the server's budget. The deadline is lifted
+-		// again afterwards, because waiting for the NEXT frame is not bounded.
+-		record := c.srv.recordTimeout()
+-		if record > 0 {
+-			_ = c.nc.SetReadDeadline(time.Now().Add(record))
+-		}
+-		pr.reset(c.nc, first[0])
+-		msg, err := readFrame(pr)
+-		if record > 0 {
+-			_ = c.nc.SetReadDeadline(time.Time{})
+-		}
++		// The reader cannot consume or allocate for the rest until the ordinary
++		// connection/pool budget is reserved by the state owner.
++		reads.grant <- struct{}{}
++		result := <-reads.frame
++		msg, err := result.msg, result.err
+@@ -659,0 +664 @@ func (c *conn) serve() {
++		c.drainLocalRetirements(cn.Wait)
+diff --git a/session.go b/session.go
+index a948c9b0c..9528a8206 100644
+--- a/session.go
++++ b/session.go
+@@ -210,0 +211,8 @@ func (c *conn) establishSession(h header, user string, key, fullKey, preauth []b
++	// Hold the retirement admission lock through session attachment. An auth
++	// exchange may have obtained its credential before the account was fenced.
++	c.srv.mu.Lock()
++	if _, retired := c.srv.retiredLocal[user]; retired {
++		c.srv.mu.Unlock()
++		sess.wipe()
++		return errorResponse(h, statusLogonFailure), nil
++	}
+@@ -213,0 +222 @@ func (c *conn) establishSession(h header, user string, key, fullKey, preauth []b
++	c.srv.mu.Unlock()
+@@ -268,11 +277,9 @@ func (c *conn) logoff(h header) []byte {
+-	sid := h.sessionID
+-	for _, of := range c.files {
+-		if of.session == sid {
+-			c.closeOpen(of)
+-		}
+-	}
+-	for id, t := range c.trees {
+-		if t.session == sid {
+-			delete(c.trees, id)
+-		}
+-	}
++	c.endSession(h.sessionID)
++	return simpleResponse(h, statusSuccess, 4)
++}
++
++// endSession releases resources belonging to one session. The serialized
++// connection dispatcher must own the connection state; this is not a callable
++// server-side administrative entry point. The reply owner must wipe keys only
++// after any last reply has been protected with them.
++func (c *conn) endSession(sid uint64) {
+@@ -286,0 +294 @@ func (c *conn) logoff(h header) []byte {
++	sess := c.sessions[sid]
+@@ -292,0 +301,15 @@ func (c *conn) logoff(h header) []byte {
++	// Join after cancellation, without holding either map lock. A lock
++	// waiter must not take a range after the handle has released its locks.
++	if sess != nil {
++		sess.workers.Wait()
++	}
++	for _, of := range c.files {
++		if of.session == sid {
++			c.closeOpen(of)
++		}
++	}
++	for id, t := range c.trees {
++		if t.session == sid {
++			delete(c.trees, id)
++		}
++	}
+@@ -299 +321,0 @@ func (c *conn) logoff(h header) []byte {
+-	return simpleResponse(h, statusSuccess, 4)

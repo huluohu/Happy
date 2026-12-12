@@ -1,9 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import type { Locale } from "./preferences";
-import { smbNativeCopy, smbNativeRecovery } from "./smb-native-locales";
+import {
+  smbNativeCopy,
+  smbNativeRecovery,
+  smbRetirementCopy,
+} from "./smb-native-locales";
 import { messages } from "./locales";
-import { readNativeSMBStatus, type NativeSMBStatus } from "./smb-native-api";
+import {
+  readNativeSMBStatus,
+  reviewNativeSMBRetirement,
+  executeNativeSMBRetirement,
+  type NativeSMBStatus,
+} from "./smb-native-api";
 
 const props = defineProps<{
   active: boolean;
@@ -60,6 +69,7 @@ function expireObservation() {
   expired.value = true;
 }
 function checkObservation() {
+  if (isHidden()) dismiss();
   if (isHidden() && inFlight) {
     const old = inFlight;
     inFlight = null;
@@ -71,6 +81,7 @@ function checkObservation() {
     expireObservation();
 }
 function reset() {
+  dismiss();
   inFlight?.abort();
   inFlight = null;
   clearObservation();
@@ -95,6 +106,7 @@ onUnmounted(() => {
 
 async function read() {
   if (!eligible.value || inFlight || isHidden()) return;
+  dismiss();
   const op = new AbortController();
   inFlight = op;
   pending.value = true;
@@ -142,6 +154,94 @@ async function read() {
     if (inFlight === op) {
       inFlight = null;
       pending.value = false;
+    }
+  }
+}
+const dialog = ref(false);
+const account = ref("");
+const review = ref("");
+const outcome = ref<"pending" | "retry" | "settled" | "unknown" | "">("");
+const running = ref(false);
+const retirementCopy = computed(() => smbRetirementCopy[props.locale]);
+const resultCopy = computed(() =>
+  outcome.value
+    ? retirementCopy.value[
+        ({ pending: 6, retry: 7, settled: 8, unknown: 9 } as const)[
+          outcome.value
+        ]
+      ]
+    : "",
+);
+let action: AbortController | null = null;
+let expiry: ReturnType<typeof setTimeout> | undefined;
+function clearReview() {
+  clearTimeout(expiry);
+  action?.abort();
+  action = null;
+  review.value = "";
+  outcome.value = "";
+  running.value = false;
+}
+function dismiss() {
+  clearReview();
+  account.value = "";
+  dialog.value = false;
+}
+function edit(event: Event) {
+  clearReview();
+  account.value = (event.target as HTMLInputElement).value;
+}
+async function act(confirm: boolean) {
+  if (
+    !eligible.value ||
+    !dialog.value ||
+    isHidden() ||
+    action ||
+    !account.value ||
+    confirm !== !!review.value
+  )
+    return;
+  const identity = { owner: props.owner, session: props.session };
+  const op = new AbortController();
+  action = op;
+  running.value = true;
+  outcome.value = "";
+  const currentAction = () =>
+    action === op && !op.signal.aborted && !isHidden() && eligible.value;
+  try {
+    if (!confirm) {
+      const token = await reviewNativeSMBRetirement(
+        identity,
+        account.value,
+        op.signal,
+      );
+      if (currentAction()) {
+        review.value = token;
+        expiry = setTimeout(() => {
+          review.value = "";
+        }, 55000);
+      }
+    } else {
+      const state = await executeNativeSMBRetirement(
+        identity,
+        account.value,
+        review.value,
+        op.signal,
+      );
+      if (currentAction()) {
+        outcome.value = state;
+        if (state === "settled") review.value = "";
+      }
+    }
+  } catch {
+    if (currentAction()) {
+      review.value = "";
+      outcome.value = "unknown";
+    }
+  } finally {
+    if (action === op) {
+      action = null;
+      running.value = false;
     }
   }
 }
@@ -213,5 +313,51 @@ async function read() {
         <p>{{ current.encryptionRequired ? copy[10] : copy[9] }}</p>
       </div>
     </template>
+    <button
+      v-if="current?.listening && !dialog"
+      type="button"
+      data-testid="native-smb-retire"
+      @click="dialog = true"
+    >
+      {{ retirementCopy[0] }}
+    </button>
+    <fieldset v-if="dialog">
+      <legend>{{ retirementCopy[0] }}</legend>
+      <p>{{ retirementCopy[1] }}</p>
+      <label
+        >{{ retirementCopy[2] }}
+        <input
+          data-testid="native-smb-account"
+          :value="account"
+          maxlength="32"
+          :disabled="running"
+          autocomplete="off"
+          spellcheck="false"
+          autocapitalize="none"
+          @input="edit"
+        />
+      </label>
+      <button
+        v-if="!review && outcome !== 'settled'"
+        type="button"
+        data-testid="native-smb-review"
+        :disabled="running || !account"
+        @click="act(false)"
+      >
+        {{ retirementCopy[3] }}
+      </button>
+      <button
+        v-if="review"
+        type="button"
+        data-testid="native-smb-confirm"
+        :disabled="running"
+        @click="act(true)"
+      >
+        {{ retirementCopy[4] }} · <bdi>{{ account }}</bdi>
+      </button>
+      <button type="button" @click="dismiss">{{ retirementCopy[5] }}</button>
+      <p v-if="running" role="status">{{ common.pending }}</p>
+      <p v-if="resultCopy" role="status">{{ resultCopy }}</p>
+    </fieldset>
   </section>
 </template>

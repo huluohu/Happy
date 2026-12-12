@@ -13,7 +13,7 @@ export type NativeSMBStatus = {
   writableWorkspace?: string;
   revocationAffectedAccounts?: number;
 };
-const route = "smb-local/status";
+
 const stamp = /^[a-f0-9]{64}$/;
 const unusable = () => Error("smb_native_unavailable");
 
@@ -145,10 +145,75 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
   };
 }
 
+type Authority = { owner: string; session: string };
 export async function readNativeSMBStatus(
-  identity: { owner: string; session: string },
+  identity: Authority,
   lifetime: AbortSignal,
 ): Promise<NativeSMBStatus> {
+  const { data } = await requestSMB(identity, lifetime, "smb-local/status");
+  return decodeNativeSMBStatus(data);
+}
+type State = "pending" | "retry" | "settled";
+export function decodeSMBRetirement(code: number, value: unknown): State {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).length !== 2
+  )
+    throw unusable();
+  const r = value as Record<string, unknown>;
+  if (r.untilRestart !== true) throw unusable();
+  if (code === 202 && (r.state === "pending" || r.state === "retry"))
+    return r.state;
+  if (code === 200 && r.state === "settled") return "settled";
+  throw unusable();
+}
+export async function reviewNativeSMBRetirement(
+  identity: Authority,
+  account: string,
+  lifetime: AbortSignal,
+) {
+  const { data } = await requestSMB(
+    identity,
+    lifetime,
+    "smb-local/retire/preview",
+    { account },
+  );
+  if (
+    !data ||
+    typeof data !== "object" ||
+    Object.keys(data).length !== 1 ||
+    !("review" in data) ||
+    typeof data.review !== "string" ||
+    !/^[0-9]{10}\.[a-f0-9]{64}$/.test(data.review)
+  )
+    throw unusable();
+  return data.review;
+}
+export async function executeNativeSMBRetirement(
+  identity: Authority,
+  account: string,
+  review: string,
+  lifetime: AbortSignal,
+) {
+  const { code, data } = await requestSMB(
+    identity,
+    lifetime,
+    "smb-local/retire/execute",
+    { account, review, confirmUntilRestart: true },
+  );
+  return decodeSMBRetirement(code, data);
+}
+async function requestSMB(
+  identity: Authority,
+  lifetime: AbortSignal,
+  route:
+    | "smb-local/status"
+    | "smb-local/retire/preview"
+    | "smb-local/retire/execute",
+  body?: Record<string, unknown>,
+) {
   const headers = managementHeaders(route);
   if (
     !stamp.test(identity.owner) ||
@@ -165,8 +230,13 @@ export async function readNativeSMBStatus(
   try {
     signal.throwIfAborted();
     const res = await fetch("/api/" + route, {
-      method: "GET",
-      headers: { ...headers, "X-Happy-Owner": identity.owner },
+      method: body ? "POST" : "GET",
+      body: body ? JSON.stringify(body) : undefined,
+      headers: {
+        ...headers,
+        ...(body ? { "Content-Type": "application/json" } : {}),
+        "X-Happy-Owner": identity.owner,
+      },
       cache: "no-store",
       credentials: "same-origin",
       redirect: "error",
@@ -178,7 +248,8 @@ export async function readNativeSMBStatus(
     if (res.status === 404) throw Error("smb_native_not_enabled");
     const raw = res.headers.get("Content-Length") ?? "";
     if (
-      res.status !== 200 ||
+      (res.status !== 200 &&
+        !(res.status === 202 && route === "smb-local/retire/execute")) ||
       res.headers.get("Content-Type") !== "application/json" ||
       !/^[1-9][0-9]{0,2}$/.test(raw) ||
       Number(raw) > 512 ||
@@ -203,12 +274,13 @@ export async function readNativeSMBStatus(
       reader.releaseLock();
     }
     if (used !== exact.length) throw unusable();
-    return decodeNativeSMBStatus(
-      parseFileJSON(
+    return {
+      code: res.status,
+      data: parseFileJSON(
         new TextDecoder("utf-8", { fatal: true }).decode(exact),
         512,
       ),
-    );
+    };
   } finally {
     stop.abort();
   }

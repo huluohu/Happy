@@ -53,3 +53,5 @@ replace happy.local/happy => ../..
 
 // Dependency-module replacements are not inherited from Happy.
 replace github.com/fclairamb/ftpserverlib => ../../third_party/ftpserverlib
+
+replace github.com/go-filesystems/smb v0.22.0 => ../../third_party/smb

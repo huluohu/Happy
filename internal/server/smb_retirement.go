@@ -1,0 +1,166 @@
+package server
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-filesystems/smb"
+	"happy.local/happy/internal/core"
+)
+
+const (
+	smbRetirePreview = "/api/smb-local/retire/preview"
+	smbRetireExecute = "/api/smb-local/retire/execute"
+)
+
+type nativeSMBControl struct {
+	retire func(string) (smb.LocalAccountRetirementState, error)
+	budget chan struct{}
+}
+
+// Configured once, before serving, only alongside a managed TLS listener.
+// Standalone SMB and status-only installations do not gain a write surface.
+func (s *Server) ConfigureNativeSMBRetirement(retire func(string) (smb.LocalAccountRetirementState, error)) error {
+	if !s.requireTLS || retire == nil || s.nativeSMBStatus == nil || s.smbControl != nil {
+		return errors.New("smb_native_profile_invalid")
+	}
+	s.smbControl = &nativeSMBControl{retire: retire, budget: make(chan struct{}, 2)}
+	return nil
+}
+
+func (s *Server) smbRetirementOwner(r *http.Request) (core.Principal, bool) {
+	p, ok := s.webdavManagementPrincipal(r)
+	return p, ok && p.Role == "owner" && !p.Scoped && writeCapability(p) && s.gateway.CheckMCPGrantOwner(p) == nil
+}
+
+// No account registry or credentials are returned. A review is scoped to a
+// single running management instance, enrolled owner, login and exact name.
+func (s *Server) smbReview(p core.Principal, account, expiry string) string {
+	mac := hmac.New(sha256.New, s.stampKey[:])
+	io.WriteString(mac, "smb-retire-until-restart-v1:"+s.ownerStamp(p)+":"+s.sessionStamp(p)+":"+account+":"+expiry)
+	return expiry + "." + hex.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
+	reject := func(code int) { fileServerProblem(w, code, "smb_retirement_unavailable") }
+	c := s.smbControl
+	if c == nil || !s.requireTLS || r.TLS == nil {
+		reject(404)
+		return
+	}
+	if r.Method != http.MethodPost {
+		reject(405)
+		return
+	}
+	if r.RequestURI != r.URL.Path || r.URL.RawPath != "" || r.URL.ForceQuery || r.URL.RawQuery != "" {
+		reject(400)
+		return
+	}
+	if site := r.Header.Values("Sec-Fetch-Site"); len(site) > 1 || len(site) == 1 && site[0] != "same-origin" && site[0] != "none" {
+		reject(403)
+		return
+	}
+	if _, ok := s.smbRetirementOwner(r); !ok {
+		reject(403)
+		return
+	}
+	if media := r.Header.Values("Content-Type"); len(media) != 1 || !fileInitializeMedia.MatchString(media[0]) || fileInitHeaderPresent(r.Header, "Content-Encoding") {
+		reject(415)
+		return
+	}
+	if r.ContentLength < 1 || r.ContentLength > 512 || len(r.TransferEncoding) != 0 || len(r.Trailer) != 0 || fileInitHeaderPresent(r.Header, "Trailer") || fileInitHeaderPresent(r.Header, "Range") || fileInitHeaderPresent(r.Header, "If-Range") {
+		reject(400)
+		return
+	}
+	select {
+	case c.budget <- struct{}{}:
+		defer func() { <-c.budget }()
+	default:
+		reject(429)
+		return
+	}
+	rc := http.NewResponseController(w)
+	bound := time.Now().Add(5 * time.Second)
+	if rc.SetReadDeadline(bound) != nil {
+		reject(503)
+		return
+	}
+	defer rc.SetReadDeadline(time.Time{})
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 513))
+	defer clear(raw)
+	if err != nil || int64(len(raw)) != r.ContentLength || len(r.Trailer) != 0 || r.Context().Err() != nil || !time.Now().Before(bound) {
+		reject(400)
+		return
+	}
+	p, ok := s.smbRetirementOwner(r)
+	if !ok {
+		reject(403)
+		return
+	}
+	if status := s.nativeSMBStatus(); !status.Enabled || !status.Listening {
+		reject(409)
+		return
+	}
+	now := time.Now().Unix()
+	if r.URL.Path == smbRetirePreview {
+		var input struct {
+			Account string `json:"account"`
+		}
+		if !decodeWebDAVControl(raw, &input) || !core.ValidNativeSMBAccount(input.Account) {
+			reject(400)
+			return
+		}
+		fileServerJSON(w, 200, map[string]string{"review": s.smbReview(p, input.Account, strconv.FormatInt(now+60, 10))})
+		return
+	}
+	var input struct {
+		Account             string `json:"account"`
+		Review              string `json:"review"`
+		ConfirmUntilRestart bool   `json:"confirmUntilRestart"`
+	}
+	if r.URL.Path != smbRetireExecute || !decodeWebDAVControl(raw, &input) || !input.ConfirmUntilRestart || !core.ValidNativeSMBAccount(input.Account) {
+		reject(400)
+		return
+	}
+	expiry, _, found := strings.Cut(input.Review, ".")
+	until, err := strconv.ParseInt(expiry, 10, 64)
+	if !found || err != nil || until <= now || until > now+60 || !hmac.Equal([]byte(input.Review), []byte(s.smbReview(p, input.Account, expiry))) {
+		reject(400)
+		return
+	}
+	if r.Context().Err() != nil {
+		reject(409)
+		return
+	}
+	state, err := c.retire(input.Account)
+	if err != nil {
+		slog.Warn("smb.account.retirement", "state", "unavailable")
+		reject(409)
+		return
+	}
+	code, word := 202, "pending"
+	switch state {
+	case smb.LocalAccountRetirementPending:
+	case smb.LocalAccountRetirementRetryRequired:
+		word = "retry"
+	case smb.LocalAccountRetirementSettled:
+		code, word = 200, "settled"
+	default:
+		reject(503)
+		return
+	}
+	// Never log account names, review material or credential paths.
+	slog.Info("smb.account.retirement", "state", word, "scope", "until-restart")
+	fileServerJSON(w, code, struct {
+		State        string `json:"state"`
+		UntilRestart bool   `json:"untilRestart"`
+	}{word, true})
+}

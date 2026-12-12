@@ -118,3 +118,20 @@ test("SMB keeps the snapshot read-only and exposes a separate workspace with the
   ])
     assert.throws(() => decodeNativeSMBStatus(value), /smb_native_unavailable/);
 });
+
+test("SMB retirement does not interpret pending, malformed or mismatched replies as settlement", async () => {
+  const { decodeSMBRetirement } = await import("../src/smb-native-api.ts");
+  for (const state of ["pending", "retry", "settled"]) {
+    const code = state === "settled" ? 200 : 202;
+    const result = { state, untilRestart: true };
+    assert.equal(decodeSMBRetirement(code, result), state);
+    for (const invalid of [
+      { ...result, untilRestart: false },
+      { ...result, account: "alice" },
+      { state: "complete" },
+    ]) {
+      assert.throws(() => decodeSMBRetirement(code, invalid));
+    }
+    assert.throws(() => decodeSMBRetirement(code === 200 ? 202 : 200, result));
+  }
+});

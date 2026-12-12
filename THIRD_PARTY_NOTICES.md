@@ -19,7 +19,7 @@ The concrete linux/amd64 candidate at source d3af10a links 35 third-party Go mod
 
 The FTP replacement is modified project source in third_party/ftpserverlib; its upstream revision, original hashes and patch are retained there. The bundled xterm 6.0.0 notice is retained in docs/terminal/xterm-LICENSE.txt and copied into the runtime image. Debian runtime components retain their image-provided notices; copied CA certificate material retains the source image's ca-certificates copyright. External optional operator-provided executables are not included in this application image.
 
-The native SMB service uses go-filesystems/smb v0.22.0; the linked library also brings quic-go v0.64.1. Happy still uses only its explicit TCP SMB listener; QUIC is not enabled by this change. Unmodified root notices follow, and the version/hash copies remain in the runtime inventory. The independent test clients are not linked in Happy.
+The native SMB service uses the modified go-filesystems/smb v0.22.0 server in third_party/smb (upstream hashes, BSD-3-Clause license and patch retained there); the linked library also brings quic-go v0.64.1. Happy still uses only its explicit TCP SMB listener; QUIC is not enabled by this change. Unmodified root notices follow, and the version/hash copies remain in the runtime inventory. The independent test clients are not linked in Happy.
 
 ### github.com/go-filesystems/smb v0.22.0
 

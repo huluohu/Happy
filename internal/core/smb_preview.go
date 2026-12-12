@@ -21,7 +21,7 @@ func PreviewSMBReadOnlyConfig(share, state, user string, port int) (string, erro
 	}
 	if !validPath(share) || !validPath(state) || share == state ||
 		strings.HasPrefix(share, state+"/") || strings.HasPrefix(state, share+"/") ||
-		!smbPreviewUser.MatchString(user) || user == "root" || user == "nobody" || user == "guest" ||
+		!ValidNativeSMBAccount(user) ||
 		port < 1024 || port > 65535 {
 		return bad()
 	}
@@ -86,4 +86,9 @@ func PreviewSMBReadOnlyConfig(share, state, user string, port int) (string, erro
     wide links = no
     valid users = %s
 `, port, state, state, state, state, state, state, state, state, share, user), nil
+}
+
+// ValidNativeSMBAccount is the exact local profile spelling, not a display name.
+func ValidNativeSMBAccount(user string) bool {
+	return smbPreviewUser.MatchString(user) && user != "root" && user != "nobody" && user != "guest"
 }
