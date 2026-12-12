@@ -106,7 +106,7 @@ export function cloudflareRecordName(value: string): boolean {
   }
   return true;
 }
-function content(type: string, value: string): boolean {
+export function validCloudflareContent(type: string, value: string): boolean {
   if (type === "A") {
     const xs = value.split(".");
     if (
@@ -156,7 +156,7 @@ export function decodeCloudflareDNSSpec(value: unknown): CloudflareDNSSpec {
     !/^[a-f0-9]{32}$/.test(c.zoneId as string) ||
     !/^[a-f0-9]{32}$/.test(c.recordId as string) ||
     !cloudflareRecordName(c.recordName as string) ||
-    !content(c.recordType as string, c.content as string)
+    !validCloudflareContent(c.recordType as string, c.content as string)
   )
     return bad();
   return structuredClone(s) as unknown as CloudflareDNSSpec;

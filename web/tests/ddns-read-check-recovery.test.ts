@@ -398,3 +398,70 @@ test("active DDNS status retires an obsolete review without granting cancellatio
     });
   }
 });
+
+test("DDNS withdraws prior addresses while refreshing and after failed status reads", async (t) => {
+  let reject: ((reason: Error) => void) | undefined;
+  let reads = 0;
+  const h = harness(async (path) => {
+    assert.equal(path, "ddns/read-check/status");
+    if (++reads === 1) return history;
+    return new Promise((_, fail) => { reject = fail; });
+  });
+  const m = h.mount("DDNSReadCheck.vue", {
+    ...review, name: review.service, enabled: true, blocked: false, locale: "en",
+    state: { version: 1, identityVersion: 1, canManageAccounts: true },
+  });
+  t.after(() => m.app.unmount());
+  const button = () => h.nodes().find((n) => n.type === "button" && n.text === status)!;
+  const visible = () => h.nodes().some((n) => n.text?.includes(history.address));
+  await flush();
+  await click(button());
+  assert.ok(visible());
+  void button().props.onClick();
+  await flush();
+  const during = visible();
+  reject!(new Error("status unavailable"));
+  await flush();
+  assert.deepEqual([during, visible()], [false, false]);
+  assert.equal(h.nodes().some((n) => n.text?.includes("Address and record matched")), false);
+  assert.equal(reads, 2);
+});
+
+test("DDNS reports only canonical A or AAAA comparisons consistent with the outcome", async (t) => {
+  for (const [type, value, other, wrong] of [
+    ["A", "192.0.2.10", "192.0.2.11", "2001:db8::1"],
+    ["AAAA", "2001:db8::1", "2001:db8::2", "192.0.2.10"],
+  ] as const) {
+    await t.test(type, async (t) => {
+      const current = { ...history, address: value, recordContent: value };
+      const changed = { ...current, state: "manual_review_required", recordContent: other };
+      let next = current;
+      const h = harness(async (path) => {
+        assert.equal(path, "ddns/read-check/status");
+        return next;
+      });
+      const m = h.mount("DDNSReadCheck.vue", {
+        ...review, name: review.service, recordType: type, enabled: true, blocked: false, locale: "en",
+        state: { version: 1, identityVersion: 1, canManageAccounts: true },
+      });
+      t.after(() => m.app.unmount());
+      await flush();
+      const read = async (v: typeof current) => {
+        next = v;
+        await click(h.nodes().find((n) => n.type === "button" && n.text === status)!);
+        return h.nodes().filter((n) => n.type === "code").map((n) => n.text);
+      };
+      assert.deepEqual(await read(current), [value, value]);
+      assert.deepEqual(await read(changed), [value, other]);
+      for (const invalid of [
+        { ...current, address: wrong, recordContent: wrong },
+        { ...changed, recordContent: wrong },
+        { ...current, recordContent: other },
+        { ...changed, recordContent: value },
+        { ...current, address: "dead", recordContent: "dead" },
+        { ...current, address: "::ffff:c000:201", recordContent: "::ffff:c000:201" },
+      ]) assert.deepEqual(await read(invalid), []);
+      assert.deepEqual(await read(current), [value, value]);
+    });
+  }
+});

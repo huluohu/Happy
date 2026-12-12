@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api, APIError, type State } from "./api";
 import type { Locale } from "./preferences";
+import { validCloudflareContent } from "./cloudflare-dns-model";
 
 const props = defineProps<{
   name: string;
@@ -278,7 +279,9 @@ function exactReview(v: Review): boolean {
 }
 function exactStatus(v: CheckStatus): boolean {
   const ip = (x: string) =>
-    typeof x === "string" && /^[0-9a-f:.]{2,45}$/i.test(x);
+    typeof x === "string" &&
+    x.length <= 45 &&
+    validCloudflareContent(props.recordType, x);
   return (
     v?.service === props.name &&
     Object.hasOwn(states, v.state) &&
@@ -289,6 +292,7 @@ function exactStatus(v: CheckStatus): boolean {
     (v.state === "matches" || v.state === "manual_review_required"
       ? ip(v.address) &&
         ip(v.recordContent) &&
+        (v.state === "matches") === (v.address === v.recordContent) &&
         iso(v.completedUTC) &&
         v.completedUTC >= v.dueUTC
       : v.address === "" &&
@@ -330,7 +334,12 @@ async function call(
   late.value = false;
   reviewDiscarded.value = false;
   reviewAlreadyScheduled.value = false;
-  if (action === "status") observedAfterEnable.value = false;
+  if (action === "status") {
+    // A failed refresh must not leave the previous address or cancel action
+    // visible. Keep any unresolved enable fenced until an exact receipt.
+    result.value = null;
+    observedAfterEnable.value = false;
+  }
   if (
     (action === "enable" || action === "discard-review") &&
     (!held || !exactReview(held))
