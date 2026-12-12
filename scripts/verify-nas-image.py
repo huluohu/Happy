@@ -53,7 +53,29 @@ LAYER_TYPES = {OCI + "layer.v1.tar", OCI + "layer.v1.tar+gzip",
                "application/vnd.docker.image.rootfs.diff.tar.gzip"}
 
 
-def verify_oci_view(members, regular, metadata, config_id, config_name, layers, arch, tags, revision):
+def distribution_tag(reference):
+    require(isinstance(reference, str) and 0 < len(reference) <= 256, "invalid Docker distribution tag")
+    repository, sep, tag = reference.rpartition(":")
+    require(sep and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag),
+            "invalid Docker distribution tag")
+    first, slash, rest = repository.partition("/")
+    if slash and (first in {"localhost", "docker.io", "index.docker.io"}
+                  or any(marker in first for marker in (".", ":", "["))):
+        registry, path = first, rest
+    else:
+        registry, path = "docker.io", repository
+    require(re.fullmatch(r"(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::[0-9]+)?", registry)
+            and all(re.fullmatch(r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*", part) for part in path.split("/")),
+            "invalid Docker distribution tag")
+    if registry in {"docker.io", "index.docker.io"}:
+        registry = "docker.io"
+        if "/" not in path:
+            path = "library/" + path
+    return registry + "/" + path + ":" + tag, tag
+
+
+def verify_oci_view(members, regular, metadata, config_id, config_name, layers, arch, tags, revision,
+                    *, distribution_tags=False):
     markers = {"oci-layout", "index.json"} & members.keys()
     if not markers:
         return  # Classic Docker save has no alternate image graph.
@@ -61,13 +83,31 @@ def verify_oci_view(members, regular, metadata, config_id, config_name, layers, 
     layout = json_object(metadata("oci-layout", "OCI layout"))
     require(isinstance(layout, dict) and layout.get("imageLayoutVersion") == "1.0.0",
             "unsupported OCI layout")
-    tag = tags[0] if tags else None
-    names = (tag, "docker.io/library/" + tag) if tag else ()
+    if distribution_tags:
+        require(tags is None or (isinstance(tags, list) and len(tags) <= 32), "invalid Docker RepoTags")
+        approved = {distribution_tag(value)[0] for value in tags or []}
+
+        def bound_tag(value):
+            canonical, tag = distribution_tag(value)
+            require(canonical in approved, "OCI tag disagrees with Docker RepoTags")
+            return canonical, tag
+    else:
+        tag = tags[0] if tags else None
+        names = (tag, "docker.io/library/" + tag) if tag else ()
 
     def annotations(row):
         values = row.get("annotations", {})
         require(isinstance(values, dict), "invalid OCI annotations")
         image_name = values.get("io.containerd.image.name")
+        if distribution_tags:
+            image = bound_tag(image_name) if "io.containerd.image.name" in values else None
+            if "org.opencontainers.image.ref.name" in values:
+                ref = values["org.opencontainers.image.ref.name"]
+                if image is None or ref != image[1]:
+                    named_ref = bound_tag(ref)
+                    require(image is None or named_ref == image, "OCI tag disagrees with Docker RepoTags")
+            return
+
         if "io.containerd.image.name" in values:
             require(image_name in names, "OCI tag disagrees with Docker RepoTags")
         if "org.opencontainers.image.ref.name" in values:
@@ -93,13 +133,17 @@ def verify_oci_view(members, regular, metadata, config_id, config_name, layers, 
             "invalid OCI index")
     annotations(index)
     choices = index.get("manifests")
-    require(isinstance(choices, list) and len(choices) == 1, "archive must contain exactly one OCI image")
+    require(isinstance(choices, list) and 0 < len(choices) <= (32 if distribution_tags else 1),
+            "archive must contain exactly one OCI image")
     selected = choices[0]
     child_name = descriptor(selected, MANIFEST_TYPES, "OCI manifest")
-    if "platform" in selected:
-        platform = selected["platform"]
-        require(isinstance(platform, dict) and platform.get("os") == "linux"
-                and platform.get("architecture") == arch, "OCI platform disagrees with Docker config")
+    for choice in choices:
+        require(descriptor(choice, MANIFEST_TYPES, "OCI manifest") == child_name
+                and choice["mediaType"] == selected["mediaType"], "OCI aliases resolve to different images")
+        if "platform" in choice:
+            platform = choice["platform"]
+            require(isinstance(platform, dict) and platform.get("os") == "linux"
+                    and platform.get("architecture") == arch, "OCI platform disagrees with Docker config")
     child_data = metadata(child_name, "OCI image manifest")
     require("sha256:" + hashlib.sha256(child_data).hexdigest() == selected["digest"],
             "OCI manifest does not match its descriptor digest")

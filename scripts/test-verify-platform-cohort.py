@@ -200,6 +200,94 @@ class Cohort(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "diff ID|layer count"):
                             verify(row, SOURCE, TREE, h(binary), None)
 
+    def test_docker_archive_oci_and_legacy_views_must_agree(self):
+        verify = runpy.run_path(str(TOOL))["artifact"]
+        def blob(data, kind):
+            return ("blobs/sha256/" + h(data),
+                    {"digest": "sha256:" + h(data), "mediaType": "application/vnd.oci.image." + kind,
+                     "size": len(data)})
+
+        for arch, machine in (("amd64", 62), ("arm64", 183)):
+            elf = b"\x7fELF\x02\x01" + bytes(12) + machine.to_bytes(2, "little") + b"owned"
+            out = io.BytesIO()
+            with tarfile.open(fileobj=out, mode="w") as layer:
+                item = tarfile.TarInfo("usr/local/bin/happy")
+                item.mode, item.size = 0o755, len(elf)
+                layer.addfile(item, io.BytesIO(elf))
+            payload = out.getvalue()
+            layer_path, layer_row = blob(payload, "layer.v1.tar")
+            out = io.BytesIO()
+            with tarfile.open(fileobj=out, mode="w") as layer:
+                item = tarfile.TarInfo("etc/owned-fixture")
+                item.size = 2
+                layer.addfile(item, io.BytesIO(b"ok"))
+            base = out.getvalue()
+            base_path, base_row = blob(base, "layer.v1.tar")
+            runtime = {"Labels": {"org.opencontainers.image.revision": SOURCE},
+                       "Entrypoint": ["/usr/local/bin/happy"],
+                       "Cmd": ["-data", "/var/lib/happy", "-listen", "127.0.0.1:16666",
+                               "-container-bind", "0.0.0.0:16666", "-password-policy",
+                               "/var/lib/happy/password-policy.json"],
+                       "User": "10001:10001", "WorkingDir": "/var/lib/happy", "StopSignal": "SIGTERM",
+                       "Healthcheck": {"Test": ["CMD", "/usr/local/bin/happy", "-healthcheck"]}}
+            cfg = {"architecture": arch, "os": "linux", "config": runtime,
+                   "rootfs": {"type": "layers", "diff_ids": ["sha256:" + h(base), "sha256:" + h(payload)]}}
+            data = json.dumps(cfg).encode()
+            cfg_path, cfg_row = blob(data, "config.v1+json")
+            other = json.dumps({**cfg, "comment": "different owned image metadata"}).encode()
+            other_path, other_row = blob(other, "config.v1+json")
+            legacy = json.dumps([{"Config": cfg_path, "RepoTags": ["happy:0.1.2", "registry.example:5443/team/happy:0.1.2"],
+                                  "Layers": [base_path, layer_path]}]).encode()
+
+            for case, mismatch in (("matches", None), ("two-aliases", None), ("wrong-platform", "OCI platform disagrees"),
+                                   ("wrong-config", "OCI config disagrees"), ("wrong-layer-order", "OCI layers disagree"),
+                                   ("wrong-tag", "OCI tag disagrees"), ("mismatched-alias", "OCI tag disagrees"),
+                                   ("alternate-alias", "OCI aliases resolve to different images"),
+                                   ("missing-peer", "incomplete OCI layout")):
+                with self.subTest(arch=arch, case=case):
+                    layers = [layer_row, base_row] if case == "wrong-layer-order" else [base_row, layer_row]
+                    child = json.dumps({"schemaVersion": 2, "layers": layers,
+                                        "config": other_row if case == "wrong-config" else cfg_row}).encode()
+                    child_path, child_row = blob(child, "manifest.v1+json")
+                    other_arch = "arm64" if arch == "amd64" else "amd64"
+                    child_row["platform"] = {"os": "linux", "architecture": other_arch if case == "wrong-platform" else arch}
+                    child_row["annotations"] = {
+                        "io.containerd.image.name": "docker.io/library/other:0.1.2" if case == "wrong-tag"
+                        else "docker.io/library/happy:0.1.2",
+                        "org.opencontainers.image.ref.name": "registry.example:5443/team/happy:0.1.2"
+                        if case == "mismatched-alias" else "0.1.2",
+                    }
+                    choices = [child_row]
+                    alternate = json.dumps({"schemaVersion": 2, "layers": [base_row, layer_row],
+                                            "config": other_row}).encode()
+                    alternate_path, alternate_row = blob(alternate, "manifest.v1+json")
+                    if case in {"two-aliases", "alternate-alias"}:
+                        choice = child_row if case == "two-aliases" else alternate_row
+                        choices.append({**choice, "annotations": {
+                            "io.containerd.image.name": "registry.example:5443/team/happy:0.1.2",
+                            "org.opencontainers.image.ref.name": "0.1.2",
+                        }})
+                    index = json.dumps({"schemaVersion": 2, "manifests": choices}).encode()
+                    with tarfile.open(self.archive, "w") as bundle:
+                        members = [("manifest.json", legacy), (cfg_path, data), (other_path, other),
+                                   (base_path, base), (layer_path, payload), (child_path, child),
+                                   ("oci-layout", b'{"imageLayoutVersion":"1.0.0"}')]
+                        if case == "alternate-alias":
+                            members.append((alternate_path, alternate))
+                        if case != "missing-peer":
+                            members.append(("index.json", index))
+                        for name, member in members:
+                            item = tarfile.TarInfo(name)
+                            item.size = len(member)
+                            bundle.addfile(item, io.BytesIO(member))
+                    row = {"platform": "docker", "architecture": arch, "path": str(self.archive),
+                           "sha256": h(self.archive.read_bytes())}
+                    if mismatch is None:
+                        self.assertEqual(verify(row, SOURCE, TREE, h(elf), None)["happySHA256"], h(elf))
+                    else:
+                        with self.assertRaisesRegex(ValueError, mismatch):
+                            verify(row, SOURCE, TREE, h(elf), None)
+
     def test_malformed_docker_manifest_and_empty_layers_refuse_without_traceback(self):
         self.r["artifacts"].insert(0, self.r["artifacts"].pop(2))
         for rows in ([None], [{"Config": "image.json", "Layers": []}],

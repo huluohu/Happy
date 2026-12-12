@@ -160,7 +160,7 @@ def verify_docker_startup(config):
          "Docker archive default health probe differs")
 
 
-def docker_layer_chain(archive, layers, config_name, cfg):
+def docker_layer_chain(archive, layers, config_name, config_bytes, cfg, *, tags, arch, revision):
     rootfs = cfg.get("rootfs")
     diffs = rootfs.get("diff_ids") if isinstance(rootfs, dict) else None
     need(isinstance(diffs, list) and rootfs.get("type") == "layers" and len(diffs) == len(layers)
@@ -172,19 +172,33 @@ def docker_layer_chain(archive, layers, config_name, cfg):
     members = {}
     for count, member in enumerate(archive, start=1):
         need(count <= 10000, "archive member count exceeds reviewed bound")
-        if member.name not in required:
-            continue
-        need(member.name not in members and member.isreg() and not member.issparse()
-             and member.size > 0, "invalid or duplicate Docker layer")
+        need(member.name not in members, "duplicate Docker archive member")
         members[member.name] = member
-    need(members.keys() == required and members[layers[-1]].size <= 128 << 20,
+
+    def regular(name, role):
+        member = members.get(name)
+        need(member is not None and member.isreg() and not member.issparse() and member.size > 0,
+             "missing or invalid " + role)
+        return member
+
+    def read_metadata(name, role):
+        member = regular(name, role)
+        need(member.size <= 1 << 20, "oversized " + role)
+        with archive.extractfile(member) as stream:
+            return stream.read(member.size)
+
+    need(required <= members.keys() and members[layers[-1]].size <= 128 << 20,
          "missing or oversized Docker layer")
 
-    # Reuse the owned Docker-save verifier's wire/hash/decompression bounds.
-    verify_layer = runpy.run_path(str(Path(__file__).with_name("verify-nas-image.py")))["verify_layer"]
+    # Docker save may carry two views. Verify the graph used by OCI
+    # consumers as well as the legacy manifest, reusing the shared verifier.
+    verifier = runpy.run_path(str(Path(__file__).with_name("verify-nas-image.py")))
+    if {"oci-layout", "index.json"} & members.keys():
+        verifier["verify_oci_view"](members, regular, read_metadata, "sha256:" + sha256(config_bytes).hexdigest(),
+                                    config_name, layers, arch, tags, revision, distribution_tags=True)
     total = 0
     for name, diff in zip(layers, diffs):
-        total = verify_layer(archive, members[name], diff, total)
+        total = verifier["verify_layer"](archive, regular(name, "Docker layer"), diff, total)
     return members[layers[-1]]
 
 
@@ -251,11 +265,14 @@ def artifact(row, rev, tree, wanted, apk_root):
                 need(name_ok(config) and isinstance(layers, list) and 0 < len(layers) <= 1024
                      and all(name_ok(name) for name in layers),
                      "invalid Docker manifest: missing or invalid Config/Layers")
-                cfg = metadata(outer, config)
+                with select(outer, config, 1 << 20) as stream:
+                    config_bytes = stream.read()
+                cfg = obj(config_bytes)
                 need((cfg["architecture"],cfg["os"],cfg["config"]["Labels"]["org.opencontainers.image.revision"])
                      == (arch,"linux",rev), "Docker archive source or architecture differs")
                 verify_docker_startup(cfg["config"])
-                top = docker_layer_chain(outer, layers, config, cfg)
+                top = docker_layer_chain(outer, layers, config, config_bytes, cfg,
+                                         tags=record.get("RepoTags"), arch=arch, revision=rev)
                 with outer.extractfile(top) as f, tarfile.open(fileobj=f) as tar:
                     binary(tar,"usr/local/bin/happy",arch,wanted,docker_executable=True)
             else:
