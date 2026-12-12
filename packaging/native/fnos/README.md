@@ -259,6 +259,17 @@ reconciliation. Never delete a registration to switch storage. Legacy
 app-only libraries and installations without a library require no external
 registration pin. These commands do not provision TLS or start a service.
 
+### Check a running worker once
+
+After a separately authorized start, use `setup_happy check-ready` in the
+same manager context as `setup_happy verify`. It checks the current approval
+and sends one private readiness request. The existing supervisor checks its
+child's loopback listener before and after the local HTTPS health probe.
+Only a successful observation reports `workerReportedReady: true`. It is
+not an owner login, independent proof of the running build, or continued
+availability. A failure means readiness is unconfirmed; no start, stop,
+repair or retry is performed. `cmd/main status` retains its process semantics.
+
 ## Disable future starts before changing a grant, upgrading or uninstalling
 
 Stop Happy with the package manager and check for confirmed stopped status.

@@ -17,7 +17,7 @@ worker = lifecycle["load"]("owned-worker")
 REVIEW = "launch-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories")
-ACTIONS = ("preview", "approve", "verify", "revoke", "finish-revoke", "check-upgrade", *DIRECTORY_ACTIONS)
+ACTIONS = ("preview", "approve", "verify", "check-ready", "revoke", "finish-revoke", "check-upgrade", *DIRECTORY_ACTIONS)
 
 
 def encode(value):
@@ -414,7 +414,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
     with ExitStack() as stack:
         edges = []
         draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in DIRECTORY_ACTIONS,
-                         verification=(stack, edges) if action in ("verify", "finish-revoke") else None)
+                         verification=(stack, edges) if action in ("verify", "check-ready", "finish-revoke") else None)
         if action == "preview":
             return draft
         if action == "approve":
@@ -478,7 +478,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             p.need(worker.confirmed_stopped(state), "package status changed")
             p.need(proposal(files, lock, pin) == draft, "folder registration or release changed")
             write_new(fd, APPROVAL, encode(approved))
-        if action == "verify":
+        if action in ("verify", "check-ready"):
             # Verification may run while the supervisor owns the lifecycle
             # lease. Observe both names without blocking a concurrent revoke.
             for name in (APPROVAL, REVIEW):
@@ -490,8 +490,34 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         # Use the same readers as cmd/main, not a separate looser parser.
         p.need(lifecycle["approval"](fd, p, uid, gid) == approved, "approval readback mismatch")
         p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
-        if action == "verify":
+        if action in ("verify", "check-ready"):
             p.unchanged(edges)
+        if action == "check-ready":
+            # Never take the supervisor's lock. Keep both the original
+            # private transition and the approved inputs under observation.
+            app = review["roots"]["app"]
+            root = app["path"] + "/happy-lifecycle"
+            app_fd = p.held_path(stack, p.components(app["path"]), uid, edges)
+            lifecycle["private_dir"](app_fd, uid, gid)
+            current = os.fstat(app_fd)
+            p.need((current.st_dev, current.st_ino) == (app["dev"], app["ino"]), "application root changed")
+            state = os.open("happy-lifecycle", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW |
+                            os.O_CLOEXEC, dir_fd=app_fd)
+            stack.callback(os.close, state)
+            lifecycle["private_dir"](state, uid, gid)
+            edges.append((app_fd, "happy-lifecycle", state, p.stamp(os.fstat(state))))
+            marker = b"happy-fnos-owned-worker-v1\n"
+            p.need(set(os.listdir(state)) == {"launch.pending", "worker.sock"},
+                   "no active launch to check")
+            p.need(p.read_review(root + "/launch.pending", hashlib.sha256(marker).hexdigest(),
+                                 uid, gid, stack, edges) == marker, "invalid launch record")
+            p.unchanged(edges)
+            # Same bounded, same-actor request used by launch_and_wait.
+            # A positive reply is a point-in-time report, not a login.
+            p.need(worker.lifetime_request(state, "ready") == 0, "worker readiness unconfirmed")
+            p.need(proposal(files, lock, pin) == draft, "approved inputs changed")
+            p.unchanged(edges)
+            return dict(draft, enabled=True, workerReportedReady=True)
     return dict(draft, enabled=True)
 
 
