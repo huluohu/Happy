@@ -56,6 +56,12 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
                 for arch in hosts}
     for arch, product in products.items():
         native.require(product["sha256"] == approved[arch], arch + " product differs from approved ELF digest")
+    # Go provenance alone does not establish a static OpenWrt load image.
+    # Check both targets before opening a signer. Each build checks its own
+    # tools and exact payload again, rather than reusing this earlier read.
+    for arch, host in hosts.items():
+        apk.packaging_tools(host)
+        apk.approved_payload(Path(products[arch]["path"]), approved[arch], "linux-" + arch)
     public = trusted_public(public_key, public_key_sha256)
     feed_inputs = (ipk_host, ipk_signing_key, ipk_public_key, ipk_public_key_sha256)
     ipk = None

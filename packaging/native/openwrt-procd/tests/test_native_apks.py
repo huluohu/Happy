@@ -35,6 +35,10 @@ class NativeAPKs(unittest.TestCase):
         metadata = {}
         self.records = {}
         for arch, machine in (("amd64", 62), ("arm64", 183)):
+            for name in ("bin/apk", "bin/fakeroot", "bin/faked", "lib/libfakeroot.so"):
+                tool = self.options[arch + "_host"] / name
+                tool.parent.mkdir(parents=True, exist_ok=True)
+                tool.touch(mode=0o700)
             program = self.root / ("bin/packages/happy-fixture-linux-" + arch) / "happy"
             program.parent.mkdir(parents=True)
             program.write_bytes(executable(machine))
@@ -52,6 +56,7 @@ class NativeAPKs(unittest.TestCase):
             self.records[arch] = p
             self.options[arch + "_sha256"] = record["sha256"]
         self.patch(pair.native.subprocess, "check_output", side_effect=lambda argv, **kw: metadata[argv[-1]])
+        self.real_build = pair.apk.build
         self.builder = self.patch(pair.apk, "build", side_effect=self.package)
 
     def patch(self, obj, name, **kwargs):
@@ -144,6 +149,63 @@ class NativeAPKs(unittest.TestCase):
         with self.assertRaises(ValueError):
             pair.build(**self.options)
         self.builder.assert_not_called()
+
+    def test_arm64_static_profile_refusal_precedes_either_signing_request(self):
+        # Native Go metadata and independent digest agree, but PT_INTERP
+        # is not an installable static OpenWrt product.
+        record = self.records["arm64"]
+        spec = json.loads(record.read_bytes())
+        program = Path(spec["path"])
+        program.write_bytes(executable(183, kind=3))
+        self.options["arm64_sha256"] = pair.native.digest(program)
+        record.write_text(json.dumps({**spec, "sha256": self.options["arm64_sha256"]}))
+        self.assert_no_signing_request()
+
+    def test_incomplete_second_host_precedes_either_signing_request(self):
+        for name in ("bin/apk", "bin/fakeroot", "bin/faked", "lib/libfakeroot.so"):
+            tool = self.options["arm64_host"] / name
+            with self.subTest(missing=name):
+                tool.unlink()
+                try:
+                    self.assert_no_signing_request()
+                finally:
+                    tool.touch(mode=0o700)
+
+    def assert_no_signing_request(self):
+        # Use the real staging path; intercept before any private input is opened.
+        self.builder.side_effect = self.real_build
+        with patch.object(pair.apk, "read_signing_key", side_effect=ValueError("signing attempted")) as key, \
+                patch.object(pair.subprocess, "run") as tool:
+            with self.assertRaises(ValueError):
+                pair.build(**self.options)
+            key.assert_not_called()
+            tool.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_second_build_still_checks_inputs_after_first_build(self):
+        program = Path(json.loads(self.records["arm64"].read_bytes())["path"])
+        tool = self.options["arm64_host"] / "bin/faked"
+        for changed, reason in ((program, "binary SHA-256"), (tool, "tools are incomplete")):
+            def late_change(*args):
+                if args[-1] == "linux-arm64":
+                    return self.real_build(*args)
+                digest = self.package(*args)
+                if changed == program:
+                    program.write_bytes(executable(183) + b"changed")
+                else:
+                    tool.unlink()
+                return digest
+
+            self.builder.side_effect = late_change
+            with self.subTest(changed=changed.name), patch.object(pair.apk, "read_signing_key") as key, \
+                    patch.object(pair.subprocess, "run") as child:
+                with self.assertRaisesRegex(ValueError, reason):
+                    pair.build(**self.options)
+                key.assert_not_called()
+                child.assert_not_called()
+                self.assertFalse(self.output.exists())
+            program.write_bytes(executable(183))
+            tool.touch(mode=0o700)
 
     def test_public_key_pin_and_scope_are_required_before_signing(self):
         with self.assertRaises(ValueError):

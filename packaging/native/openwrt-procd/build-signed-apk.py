@@ -70,7 +70,7 @@ def package_rows(payload, target, manifest_format):
     return rows
 
 
-def stage_payload(binary, approved, root, target="linux-amd64"):
+def approved_payload(binary, approved, target):
     if target not in APK_ARCH:
         raise ValueError("unsupported OpenWrt APK target")
     if not STAGE.SHA256.fullmatch(approved):
@@ -79,6 +79,11 @@ def stage_payload(binary, approved, root, target="linux-amd64"):
     if hashlib.sha256(payload).hexdigest() != approved:
         raise ValueError("binary SHA-256 does not match")
     STAGE.check_elf(payload, target)
+    return payload
+
+
+def stage_payload(binary, approved, root, target="linux-amd64"):
+    payload = approved_payload(binary, approved, target)
     rows = package_rows(payload, target, "happy-openwrt-25.12-apk-payload-v1")
     config = next(data for name, _, data in rows if name == "etc/config/happy")
     doc = "usr/share/doc/happy/"
@@ -333,11 +338,7 @@ def verify_signed_fd(package, signed, apk, tool_pin, keys, env, version, target,
     return digest, hashes
 
 
-def build(binary, approved, version, host, key, public_key, output, target="linux-amd64"):
-    if target not in APK_ARCH:
-        raise ValueError("unsupported OpenWrt APK target")
-    if not VERSION.fullmatch(version):
-        raise ValueError("version must be X.Y.Z-rN")
+def packaging_tools(host):
     if not TOOL_PATH.fullmatch(str(host)) or host.resolve(strict=True) != host:
         raise ValueError("use the canonical staging_dir/host of a verified OpenWrt 25.12 ImageBuilder")
     apk, fakeroot, faked = (host / "bin" / name for name in ("apk", "fakeroot", "faked"))
@@ -346,6 +347,15 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
         raise ValueError("verified OpenWrt host packaging tools are incomplete")
     if apk.resolve(strict=True) != apk or not stat.S_ISREG(apk.lstat().st_mode):
         raise ValueError("verified ImageBuilder APK program is not canonical")
+    return apk, fakeroot, faked, fakeroot_library
+
+
+def build(binary, approved, version, host, key, public_key, output, target="linux-amd64"):
+    if target not in APK_ARCH:
+        raise ValueError("unsupported OpenWrt APK target")
+    if not VERSION.fullmatch(version):
+        raise ValueError("version must be X.Y.Z-rN")
+    apk, fakeroot, faked, fakeroot_library = packaging_tools(host)
     tool_pin = inode_pin(apk.lstat())
     parent = output.parent
     if not output.is_absolute() or output.suffix != ".apk" or parent.resolve(strict=True) != parent:
