@@ -4251,9 +4251,11 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				ctrl("断开连接")
 				presetWrong.Store(false)
 				authorizeVerify()
-				js(`(()=>{const original=window.fetch.bind(window);window.ownedVerifyPayloads=[];
+				js(`(async()=>{const original=window.fetch.bind(window);window.ownedVerifyPayloads=[];
+					const {session}=await(await fetch("/api/account/me")).json();
+					const {baiduDirectoryGrant}=await(await fetch("/api/cloud-storage/baidu/status",{headers:{"X-Happy-Session":session.stamp}})).json();
 					window.fetch=(url,init)=>{if(url==="/api/cloud-storage/baidu/verify-file"){
-						const body=JSON.parse(init.body);window.ownedVerifyPayloads.push([Object.keys(body).sort().join(","),body.name,body.size,body.sha256]);
+						const body=JSON.parse(init.body);window.ownedVerifyPayloads.push([Object.keys(body).sort().join(","),body.name,body.size,body.sha256,/^[A-Za-z0-9_-]{43}$/.test(baiduDirectoryGrant)&&body.grant===baiduDirectoryGrant]);
 					}return original(url,init);};})()`)
 				for _, item := range []struct{ name, value, want string }{
 					{"baidu.txt", bBytes, "equal"},
@@ -4275,7 +4277,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				if verifyPages.Load() != 2 {
 					t.Fatal("changed roster witness did not reach the second listing", verifyPages.Load())
 				}
-				if js(`window.ownedVerifyPayloads.length===4&&window.ownedVerifyPayloads.every(x=>x[0]==="name,sha256,size"&&Number.isSafeInteger(x[2])&&/^[0-9a-f]{64}$/.test(x[3]))`) != true {
+				if js(`window.ownedVerifyPayloads.length===4&&window.ownedVerifyPayloads.every(x=>x[4]&&x[0]==="grant,name,sha256,size"&&Number.isSafeInteger(x[2])&&/^[0-9a-f]{64}$/.test(x[3]))`) != true {
 					t.Fatal("the verifier sent content or omitted the digest")
 				}
 				js(`(()=>{const original=window.fetch.bind(window);window.ownedBatchPayloads=[];

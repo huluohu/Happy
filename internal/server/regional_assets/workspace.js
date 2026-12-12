@@ -1936,6 +1936,31 @@
           const output=add(mount,"div");
           output.setAttribute("role","status");
           let selection=0, accountRefused=false;
+          // Standalone comparisons have no prior receipt. Pin the single file
+          // to this grant and bracket the batch's shared roster read with
+          // local status checks; the batch wire has no grant field.
+          const scope=expected?null:baiduManualFillScope;
+          const originalDirectory=async selected=>{
+            const live=()=>current()&&selected===selection&&picker.isConnected;
+            if(!live())return false;
+            try{
+              const reply=await req(provider,"status");
+              const state=reply.status===200&&!reply.redirected&&await reply.json();
+              if(scope&&scope===baiduManualFillScope&&state?.available===true&&state.authorized===true&&
+                 state.connected===true&&state.directory===true&&state.folder===scope.folder&&
+                 state.baiduDirectoryGrant===scope.grant)return live();
+            }catch{ /* A local status failure cannot establish the original directory. */ }
+            if(live()){
+              ++selection;
+              mount.replaceChildren();
+              add(mount,"p",t("baiduVerifyChanged")).setAttribute("role","status");
+              const reload=button(mount,t("baiduSetupReload"),()=>{
+                if(current()&&reload.isConnected)return paint();
+              });
+              reload.dataset.baiduVerifyReload="";
+            }
+            return false;
+          };
           const clearResult=()=>{delete output.dataset.baiduVerifyFileResult;output.replaceChildren()};
           picker.addEventListener("change",()=>{selection++;clearResult()});
           button(mount,t("baiduVerifyFileRun"),async()=>{
@@ -1958,8 +1983,9 @@
             }
             if(!current()||selected!==selection)return;
             if(expected&&!expected.scheduled&&digests[0].sha256!==expected.sha256){mismatch();return;}
+            if(!expected&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
             const isBatch=digests.length>1;
-            const payload=isBatch?{files:digests}:expected?{...digests[0],grant:expected.grant,...(expected.pairReceipt?{receiptRevision:expected.receiptRevision}:{})}:digests[0];
+            const payload=isBatch?{files:digests}:expected?{...digests[0],grant:expected.grant,...(expected.pairReceipt?{receiptRevision:expected.receiptRevision}:{})}:{...digests[0],grant:scope.grant};
             let response;
             try {
               response=await(await req(provider,isBatch?"verify-files":expected?.pairReceipt?"verify-pair-receipt":"verify-file",payload)).json();
@@ -1982,10 +2008,12 @@
                 return;
               }
               if(error.status!==412)throw error;
+              if(!expected&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
               add(output,"p",t("baiduVerifyAccountUnverified")).dataset.baiduVerifyAccountUnverified="";
               return;
             }
             if(!current()||selected!==selection)return;
+            if(!expected&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
             const results=isBatch?response.results:[response.result];
             const valid=Array.isArray(results)&&results.length===files.length;
             for(const [i,file] of files.entries()){
@@ -2056,7 +2084,9 @@
               },{name,grant:s.baiduDirectoryGrant,scheduled:true,pairReceipt:mode==="pair",receiptRevision});
             };
           }
-          button(actions,t("baiduVerifyFileOpen"),()=>{
+          const verifiedDirectory=baiduManualFillScope;
+          if(verifiedDirectory)button(actions,t("baiduVerifyFileOpen"),()=>{
+            if(verifiedDirectory!==baiduManualFillScope||!importPanel.isConnected)return;
             const page=pageGeneration, generation=++importLoad;
             const current=()=>page===pageGeneration&&generation===importLoad;
             importPanel.replaceChildren();

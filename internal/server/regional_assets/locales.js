@@ -191,6 +191,13 @@ translations["lzh-Hant"].push("未明所存之配。重讀之（清今所選，�
 translations.en.push("Saved pair not verified. Read again (clears the current pair selection without starting a task)");
 translations.fr.push("Paire enregistrée non vérifiée. Relire (efface la sélection sans démarrer de tâche)");
 translations.eo.push("Konservita paro ne kontrolita. Relegi (forigas la nunan elekton sen lanĉi taskon)");
+keys.push("baiduVerifyChanged");
+translations["zh-Hans"].push("无法确认原授权和目录，未显示核对结果。请重新加载，确认账号和目录后再选文件。");
+translations["zh-Hant"].push("無法確認原授權與資料夾，未顯示核對結果。請重新載入，確認帳號與資料夾後再選檔案。");
+translations["lzh-Hant"].push("原許與目未明，不示勘果。請重載，核戶與目，復擇其檔。");
+translations.en.push("The original authorization and folder could not be confirmed. Results are hidden. Reload, check the account and folder, then select the files again.");
+translations.fr.push("Autorisation ou dossier initial non confirmé. Résultats masqués. Rechargez, vérifiez le compte et le dossier, puis sélectionnez à nouveau les fichiers.");
+translations.eo.push("La origina rajtigo kaj dosierujo ne estas konfirmitaj. Rezultoj estas kaŝitaj. Reŝargu, kontrolu la konton kaj dosierujon, poste reelektu la dosierojn.");
 keys.push("baiduDeviceBatchReviewChanged");
 translations["zh-Hans"].push("无法核对原授权、目录或文件清单，未提交这批文件。请重新加载，确认账号和目录后重新选取文件。");
 translations["zh-Hant"].push("無法核對原授權、資料夾或檔案清單，未送出這批檔案。請重新載入，確認帳號和資料夾後重新選取檔案。");
