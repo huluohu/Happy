@@ -33,13 +33,14 @@ const emit = defineEmits<{ uploaded: [item: FileItem]; uncertain: [] }>();
 const copy = computed(() => mountedMediaCopy[props.locale]);
 const file = shallowRef<File | null>(null);
 const review = shallowRef<MountedMediaReview | null>(null);
+const cancelOnly = ref("");
 const phase = ref<"" | "hashing" | "writing" | "canceling">("");
 const message = ref<"" | "invalid" | "unavailable" | "unknown" | "expired">("");
 let active: AbortController | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 function clearTimer() {
-  if (timer) clearTimeout(timer);
+  if (timer !== undefined) clearTimeout(timer);
   timer = undefined;
 }
 function reset() {
@@ -49,7 +50,24 @@ function reset() {
   phase.value = "";
   file.value = null;
   review.value = null;
+  cancelOnly.value = "";
 }
+watch(
+  () => props.disabled,
+  (held) => {
+    // A dispatched write sets the parent busy itself. Never discard its
+    // receipt or stop control. Only withdraw not-yet-submitted selections.
+    if (!held || phase.value === "writing" || phase.value === "canceling") return;
+    if (review.value) {
+      // The server has one short-lived slot. Keep only the option to
+      // release that exact review, not the file, target or write authority.
+      cancelOnly.value = review.value.id;
+      review.value = null;
+      file.value = null;
+    } else if (file.value) reset();
+  },
+  { flush: "sync" },
+);
 watch(
   () => [
     props.scope,
@@ -69,7 +87,7 @@ function choose(event: Event) {
   const input = event.target as HTMLInputElement;
   const selected = input.files?.[0];
   input.value = "";
-  if (props.disabled || phase.value || review.value) return;
+  if (props.disabled || phase.value || review.value || cancelOnly.value) return;
   file.value = null;
   message.value = "";
   if (!selected) return;
@@ -82,7 +100,7 @@ function choose(event: Event) {
 
 async function preview() {
   const f = file.value;
-  if (!f || phase.value || props.disabled || review.value) return;
+  if (!f || phase.value || props.disabled || review.value || cancelOnly.value) return;
   const { current, version, generation } = props.view;
   const scope = props.scope;
   const work = new AbortController();
@@ -114,7 +132,11 @@ async function preview() {
       return;
     }
     review.value = planned;
+    const id = planned.id;
     timer = setTimeout(() => {
+      if (review.value?.id !== id && cancelOnly.value !== id) return;
+      timer = undefined;
+      cancelOnly.value = "";
       review.value = null;
       file.value = null;
       message.value = "expired";
@@ -155,15 +177,15 @@ async function write() {
 }
 
 async function discard() {
-  const plan = review.value;
-  if (!plan || phase.value) return;
+  const id = review.value?.id || cancelOnly.value;
+  if (!id || props.disabled || phase.value) return;
   const scope = props.scope;
   const work = new AbortController();
   active = work;
   clearTimer();
   phase.value = "canceling";
   try {
-    await props.cancel(plan.id, scope, work.signal);
+    await props.cancel(id, scope, work.signal);
   } catch {
     // A review alone cannot write and the server expires it.
   } finally {
@@ -187,12 +209,12 @@ function stop() {
       id="owned-media-file"
       type="file"
       accept=".wav,.mp4"
-      :disabled="disabled || !!phase || !!review"
+      :disabled="disabled || !!phase || !!review || !!cancelOnly"
       @change="choose"
     />
     <bdi v-if="file">{{ file.name }}</bdi>
     <button
-      v-if="!review"
+      v-if="!review && !cancelOnly"
       id="owned-media-preview"
       type="button"
       :disabled="!file || disabled || !!phase"
@@ -220,15 +242,17 @@ function stop() {
       >
         {{ copy.confirm }}
       </button>
-      <button
-        id="owned-media-cancel"
-        type="button"
-        :disabled="!!phase"
-        @click="discard"
-      >
-        {{ copy.cancel }}
-      </button>
     </div>
+    <p v-if="cancelOnly" role="status">{{ copy.cancelOnly }}</p>
+    <button
+      v-if="review || cancelOnly"
+      id="owned-media-cancel"
+      type="button"
+      :disabled="disabled || !!phase"
+      @click="discard"
+    >
+      {{ copy.cancel }}
+    </button>
     <button
       v-if="phase === 'writing'"
       id="owned-media-stop"
