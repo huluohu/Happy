@@ -14,7 +14,8 @@ class BootRegistration(unittest.TestCase):
     def test_exact_aliases_and_package_target_are_required(self):
         for case in ("exact", "missing-stop", "wrong-stop", "absolute-stop",
                      "newline-stop", "missing-start", "changed-target",
-                     "linked-target", "unsafe-parent", "unsafe-target"):
+                     "linked-target", "unsafe-parent", "unsafe-target", "extra-start",
+                     "extra-stop", "extra-dangling", "foreign-services"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
                 local = Path(temp) / "etc"
                 startup, targets = local / "rc.d", local / "init.d"
@@ -42,6 +43,16 @@ class BootRegistration(unittest.TestCase):
                     startup.chmod(0o775)
                 if case == "unsafe-target":
                     target.chmod(0o775)
+                extra = None
+                if case in ("extra-start", "extra-stop", "extra-dangling", "foreign-services"):
+                    name, link = {
+                        "extra-start": ("S94happy", "../init.d/happy"),
+                        "extra-stop": ("K11happy", "../init.d/happy"),
+                        "extra-dangling": ("S96happy", "../init.d/not-present"),
+                        "foreign-services": ("S94other", "../init.d/other"),
+                    }[case]
+                    extra = startup / name
+                    extra.symlink_to(link)
                 if case in ("wrong-stop", "absolute-stop", "newline-stop"):
                     # Both actual link nodes pass stock rc.common's enabled
                     # predicate even if the target is unrelated or missing.
@@ -56,11 +67,12 @@ class BootRegistration(unittest.TestCase):
                 source = source.replace("=/etc/", "=" + str(local) + "/").replace(
                     "protected_dir /etc", "protected_dir " + str(local)).replace(
                     "0:0:", f"{os.geteuid()}:{os.getegid()}:")
-                before = self.shape((local, startup, targets, start, stop, target))
+                observed = (local, startup, targets, start, stop, target) + ((extra,) if extra else ())
+                before = self.shape(observed)
                 result = subprocess.run(["/bin/sh", "-s", "--", digest], input=source, text=True,
                                         capture_output=True, timeout=3)
-                self.assertEqual(self.shape((local, startup, targets, start, stop, target)), before)
-                if case == "exact":
+                self.assertEqual(self.shape(observed), before)
+                if case in ("exact", "foreign-services"):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stderr, "")
                     self.assertIn("(registration only)", result.stdout)

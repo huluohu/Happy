@@ -34,8 +34,20 @@ exact_alias() {
     printf '%s\n' "$r"
 }
 
+unique_happy_aliases() {
+    local rcdir=${start%/*} alias
+    [ -r "$rcdir" ] && [ -x "$rcdir" ] || return 1
+    # Match rc.common's Happy alias family, including dangling aliases.
+    for alias in "$rcdir"/[SK]??happy; do
+        [ "$alias" = "$start" ] || [ "$alias" = "$stop" ] || {
+            [ ! -e "$alias" ] && [ ! -L "$alias" ] || return 1
+        }
+    done
+}
+
 snapshot() {
     protected_dir /etc && protected_dir /etc/rc.d && protected_dir /etc/init.d || return 1
+    unique_happy_aliases || return 1
     [ -f "$init" ] && [ ! -L "$init" ] || return 1
     r=$(stat -c "$fmt" "$init") || return 1
     case "$r" in 0:0:755:1:*|0:0:555:1:*) printf '%s\n' "$r";; *) return 1;; esac
