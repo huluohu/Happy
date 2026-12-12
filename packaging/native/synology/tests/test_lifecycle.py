@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import select
+import time
 import unittest
 import subprocess
 import sys
@@ -106,6 +107,13 @@ fi
     [ "$(cat "$2/password-policy.json")" = '{}' ] || exit 53
 printf '%s\\n' "$@" >"$2/worker-arguments"
 echo worker >>"$2/worker-started"
+if [ -f "$2/hold-lease" ]; then
+    # Only this fixture retains the inherited directory lease beyond worker exit.
+    (i=0; while [ -f "$2/hold-lease" ] && [ "$i" -lt 200 ]; do
+        /bin/sleep 0.05
+        i=$((i+1))
+    done) &
+fi
 exec /bin/sleep 40
 ''')
         self.worker.chmod(0o755)
@@ -322,6 +330,29 @@ exec /bin/sleep 40
             "            current = os.stat(name, dir_fd=directory, follow_symlinks=False)"))
         self.assertEqual(self.invoke("stop"), 4)
         self.assertTrue(os.path.samestat(before, path.lstat()))
+
+    def test_stop_waits_for_proof_of_lease_release(self):
+        self.install()
+        self.enroll()
+        hold = self.app/"hold-lease"
+        hold.touch()
+        self.addCleanup(self.invoke, "stop")
+        self.addCleanup(hold.unlink, missing_ok=True)
+        self.assertEqual(self.invoke("start"), 0)
+        stopped = self.invoke("stop")
+        self.assertFalse((self.app/"active").exists())
+        self.assertEqual(self.invoke("status"), 4)
+        self.assertEqual(self.invoke("preuninst"), 4)
+        self.assertEqual(stopped, 4)
+        self.assertEqual((self.app/"enable").read_text(), self.digest+"\n")
+        hold.unlink()
+        deadline = time.monotonic()+3
+        while self.invoke("status") == 4 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(self.invoke("status"), 3)
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual(self.invoke("preuninst"), 0)
+        self.assertEqual((self.app/"state.json").read_text(), "{}")
 
     def test_missing_marker_with_live_lease(self):
         self.install()

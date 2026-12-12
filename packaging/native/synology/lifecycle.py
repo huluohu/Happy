@@ -241,21 +241,28 @@ def retire_status_receipt(marker, callback_lock):
         os.close(directory)
 
 
-def service(app, action, callback_lock=None):
-    marker = app/"active"
-    require(not any(app.glob("stopped-*")))
-    active = os.path.lexists(marker)
+def stopped(app, expected):
     probe = os.open(app, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
+        require(os.path.samestat(expected, os.fstat(probe)))
         try:
             fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            idle = True
         except BlockingIOError:
-            require(active)
-        else:
-            require(not active)
-            return 3
+            idle = False
+        entries = os.listdir(probe)
+        require(not any(name.startswith("stopped-") for name in entries))
+        require(os.path.samestat(expected, app.lstat()) and ("active" in entries) != idle)
+        return idle
     finally:
         os.close(probe)
+
+
+def service(app, action, callback_lock=None):
+    marker = app/"active"
+    stamp = app.lstat()
+    if stopped(app, stamp):
+        return 3
     require(action != "check-stopped")
     folder(marker, {os.getuid()}, 0o700)
     if action == "stop" and callback_lock is not None and list(marker.iterdir()):
@@ -272,6 +279,9 @@ def service(app, action, callback_lock=None):
             if stop:
                 (result/command).unlink()
                 result.rmdir()
+                # The monitor reaped its own child, but a descendant may
+                # still hold the inherited lease. Never report a false stop.
+                require(stopped(app, stamp))
             else:
                 result.unlink()
             return 0
