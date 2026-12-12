@@ -1083,3 +1083,72 @@ test("STUN editing an IPv6 loopback timeout preserves the exact UDP profile unde
     });
   }
 });
+
+test("a queued STUN recheck must still be approved at dispatch, not merely at click", async (t) => {
+  for (const change of ["expired", "leave-return", "edited", "blocked", "observed", "unchanged"] as const) {
+    await t.test(change, async (t) => {
+      const wait = Promise.withResolvers<void>();
+      const calls: string[] = [], receipts: string[] = [];
+      const until = Date.parse("2099-01-01T00:00:00Z");
+      let now = until - 1000;
+      const host = harness(async (path) => {
+        calls.push(path);
+        if (path === "stun/probe-preview")
+          return {
+            version: 2, identityVersion: 1, id: job.planId, operation: job.operation,
+            before: config, after: config, expires: new Date(until).toISOString(),
+          };
+        if (path === "stun/probe-execute") return { ...job, service: config.name };
+        assert.fail(path);
+      }, async (action, current) => {
+        if (calls.length) await wait.promise;
+        if (current && !current()) throw Error("authentication_superseded");
+        return action();
+      }, {
+        components: ["./ConfigurationReview.vue"],
+        globals: { Date: class extends Date { static now() { return now; } } },
+      });
+      const mounted = host.mount("StunView.vue", {
+        locale: "en", active: true, blocked: false, recovery: null,
+        onReceipt: (id: string) => receipts.push(id),
+        state: {
+          version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
+          sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
+          services: [structuredClone(config)], jobs: [],
+        },
+      });
+      t.after(() => mounted.app.unmount());
+      await click(host.id("stun-probe-" + config.name));
+      const execute = host.nodes().find((n) => n.type === "button" && n.text?.trim() === messages.en.execute)!;
+      const pending = click(execute);
+      await flush();
+      assert.deepEqual(calls, ["stun/probe-preview"]);
+      assert.equal(receipts.at(-1), job.planId);
+      if (change === "expired") now = until;
+      if (change === "leave-return") {
+        mounted.props.active = false;
+        await flush();
+        mounted.props.active = true;
+      }
+      if (change === "edited") mounted.props.state.services[0].stun.timeoutMs = 2000;
+      if (change === "blocked") mounted.props.blocked = true;
+      if (change === "observed")
+        mounted.props.state.jobs = [{ ...job, service: config.name, status: "running", stun: undefined }];
+      await flush();
+      wait.resolve();
+      await pending;
+      await flush();
+      assert.deepEqual(calls, change === "unchanged"
+        ? ["stun/probe-preview", "stun/probe-execute"] : ["stun/probe-preview"]);
+      if (change === "observed") {
+        assert.equal(receipts.at(-1), job.planId, "an actual job still needs a receipt");
+        assert.ok(host.id("stun-receipt"));
+      } else {
+        assert.equal(receipts.at(-1), "");
+        mounted.props.blocked = false;
+        await flush();
+        assert.equal(host.id("stun-probe-" + config.name).props.disabled, false);
+      }
+    });
+  }
+});

@@ -361,7 +361,9 @@ async function execute() {
   }
   const { sessionStamp, ownerStamp, identityVersion } = props.state,
     l = lease(),
-    probe = approval.plan.operation === "stun.binding";
+    plan = approval.plan,
+    probe = plan.operation === "stun.binding",
+    queued = probe ? gate.begin(plan.version, identityVersion ?? 0) : null;
   const sameSubmission = () =>
     alive &&
     props.state.sessionStamp === sessionStamp &&
@@ -376,10 +378,38 @@ async function execute() {
   evidence();
   try {
     const j = await authenticationTransaction(
-      () => api<Job>(probe ? "stun/probe-execute" : "execute", payload),
+      async () => {
+        if (queued) {
+          // The owner-authentication lock may outlive the plan or its view.
+          // Only a never-dispatched request can be released by this check.
+          if (!sameSubmission() || approval.jobId) return;
+          const expires = Date.parse(plan.expires);
+          const expired = !Number.isFinite(expires) || Date.now() >= expires;
+          const matches = props.state.services.filter(
+            (row) => row.name === plan.after.name,
+          );
+          if (
+            expired ||
+            !props.active ||
+            !owner.value ||
+            props.blocked ||
+            props.state.writeBlocked ||
+            pending.value ||
+            !gate.accepts(queued, props.state.version, identityVersion ?? 0) ||
+            !plan.after.enabled ||
+            matches.length !== 1 ||
+            !sameRule(matches[0]!, plan.after)
+          ) {
+            clear();
+            error.value = expired ? "approval_expired" : "stunChanged";
+            return;
+          }
+        }
+        return api<Job>(probe ? "stun/probe-execute" : "execute", payload);
+      },
       sameSubmission,
     );
-    if (!sameSubmission()) return;
+    if (!j || !sameSubmission()) return;
     accept(j);
     emit("refresh");
   } catch (e) {
