@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Verify a reviewed native Docker pair and write a service-only override. No Docker calls."""
+"""Verify a reviewed native Docker pair before loading or write a service-only override. No Docker calls."""
 import argparse
+import json
 from hashlib import sha256
 import os
 from pathlib import Path
 import re
 import runpy
+import stat
 import tarfile
 import tempfile
 import zlib
@@ -17,10 +19,38 @@ need = check["need"]
 ARCHES = ("amd64", "arm64")
 
 
-def render(args):
+def inspect_file(path):
+    info = path.lstat()
+    need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "not a single regular file")
+    return pin["_identity"](info)
+
+
+def require_untagged(path):
+    # A Docker load must not replace a named local image. The cohort reader
+    # checks OCI aliases against RepoTags; also reject legacy repositories.
+    member_path = runpy.run_path(str(ROOT / "scripts/verify-nas-image.py"))["member_path"]
+    with tarfile.open(path, mode="r:") as archive:
+        names = set()
+        for item in archive:
+            need(len(names) < 10000, "too many Docker archive members")
+            name = member_path(item.name)
+            need(name not in names and (item.isdir() or (item.isreg() and not item.issparse())),
+                 "unexpected Docker save member")
+            names.add(name)
+        manifest, = check["metadata"](archive, "manifest.json")
+        need(manifest.get("RepoTags") in (None, []), "Docker save carries a tag")
+        if "repositories" in names:
+            need(check["metadata"](archive, "repositories") == {}, "legacy Docker tags")
+
+
+def verified_pair(args, *, before_load=False):
     receipt = args.pair
     need(receipt.name == "docker-pair.json" and receipt.is_absolute()
          and receipt.resolve(strict=True) == receipt and receipt.is_file(), "invalid receipt")
+    held = {}
+    if before_load:
+        for path in (receipt, *(receipt.with_name("happy-linux-" + arch + ".tar") for arch in ARCHES)):
+            held[path] = inspect_file(path)
     with receipt.open("rb") as stream:
         raw = stream.read((64 << 10) + 1)
     need(0 < len(raw) <= 64 << 10 and sha256(raw).hexdigest() == args.pair_sha256, "pair pin differs")
@@ -34,7 +64,7 @@ def render(args):
          and all(check["H"].fullmatch(value) for value in binaries.values())
          and len(set(binaries.values())) == 2 and type(rows) is list and len(rows) == 2
          and {r["architecture"] for r in rows} == set(ARCHES), "invalid architecture pair")
-    ids = {}
+    images = {}
     for row in rows:
         arch = row["architecture"]
         name = "happy-linux-" + arch + ".tar"
@@ -44,9 +74,17 @@ def render(args):
         local = dict(row, path=str(receipt.with_name(name)))
         proof = check["artifact"](local, args.revision, doc["tree"], binaries[arch], None,
                                   docker_source="https://github.com/" + args.repository)
-        ids[arch] = proof["imageID"]
-    need(args.image == ids[args.arch], "image ID differs from selected archive configuration")
-    return pin["service"](ids[args.arch], args.arch)
+        if before_load:
+            require_untagged(receipt.with_name(name))
+        images[arch] = dict(archive=name, archiveSHA256=row["sha256"], imageID=proof["imageID"])
+    need(all(inspect_file(path) == stamp for path, stamp in held.items()), "pair changed during inspection")
+    return images[args.arch]
+
+
+def render(args):
+    image = verified_pair(args)["imageID"]
+    need(args.image == image, "image ID differs from selected archive configuration")
+    return pin["service"](image, args.arch)
 
 
 def main():
@@ -56,10 +94,20 @@ def main():
     parser.add_argument("--revision", required=True, help="full release Git SHA")
     parser.add_argument("--repository", required=True, help="GitHub owner/repository")
     parser.add_argument("--arch", choices=ARCHES, required=True)
-    parser.add_argument("--image", required=True, help="full sha256:… config ID from local image inspect")
-    parser.add_argument("--output", type=Path, required=True, help="new absolute override YAML path")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--inspect-before-load", action="store_true",
+                      help="verify both untagged archives and print the selected archive and expected ID only")
+    mode.add_argument("--image", help="full sha256:… config ID from local image inspect")
+    parser.add_argument("--output", type=Path, help="new absolute override YAML path")
     args = parser.parse_args()
+    if args.inspect_before_load == (args.output is not None):
+        parser.error("--output is required with --image and forbidden with --inspect-before-load")
     try:
+        if args.inspect_before_load:
+            selected = verified_pair(args, before_load=True)
+            print(json.dumps(dict(status="archive-verified-not-loaded", architecture=args.arch,
+                                  revision=args.revision, **selected), sort_keys=True))
+            return
         target = args.output
         need(target.is_absolute() and target.parent.resolve(strict=True) == target.parent
              and not target.parent.stat().st_mode & 0o022 and not os.path.lexists(target), "unsafe output")
@@ -73,6 +121,8 @@ def main():
             os.link(stage, target, follow_symlinks=False)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, EOFError, RecursionError,
             tarfile.TarError, zlib.error):
+        if args.inspect_before_load:
+            parser.exit(1, "Refused: verify the approved pair, untagged archives, repository and revision.\n")
         parser.exit(1, "Refused: verify the approved pair, repository, revision, local image ID and new output.\n")
 
 

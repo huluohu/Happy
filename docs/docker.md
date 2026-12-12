@@ -187,6 +187,19 @@ python3 -B scripts/build-docker-native.py --version "$VERSION" \
 `docker-pair.json` 后才可作为一对使用。已有目录不会被覆盖。清单核对的是程序字节、架构及默认启动配置，
 不表示镜像已试运行或正式发布。
 
+### 加载前核对无标签归档
+
+在同一目录放好 `docker-pair.json` 和两份原名 tar，`PAIR_DIR` 用绝对路径。用独立核准的清单 SHA-256、完整提交号和目标架构（`amd64` 或 `arm64`）离线检查：
+
+```sh
+python3 -IB scripts/pin-docker-native.py --inspect-before-load \
+  --pair "$PAIR_DIR/docker-pair.json" --pair-sha256 "$APPROVED_PAIR_SHA256" \
+  --revision "$SOURCE_COMMIT" --repository huluohu/Happy --arch "$ARCH"
+```
+
+两份归档都通过后，输出所选的文件名 `archive`、摘要 `archiveSHA256` 和预期镜像 ID `imageID`。
+只在归档未变时加载对应文件，加载后核对实际 ID。这条命令不连接 Docker、不写覆盖文件，也不证明镜像已加载或可以运行。
+
 ### 用已加载的本地镜像启动，不构建、不拉取
 
 以下启动命令仅用于新部署。已登记双挂载请用[本地镜像升级](#已登记独立文件库的本地镜像升级)的双覆盖文件方式，不要直接执行 `up`。把已独立核准的

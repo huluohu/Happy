@@ -241,6 +241,67 @@ class NativeDistribution(unittest.TestCase):
                   self.assertRaises(ValueError)):
                 tool['write_context'](self.root, self.rev, 'amd64', self.products['amd64'], io.BytesIO())
 
+    def test_inspect_before_loading_untagged_pair(self):
+        pair, _ = self.export()
+        directory = self.root / "bin/packages/happy-docker-v1"
+        receipt = directory / "docker-pair.json"
+        original = hashlib.sha256(receipt.read_bytes()).hexdigest()
+        output = self.root / "not-created.yml"
+
+        def inspect(arch, *extra, pin=original, accept=False):
+            argv = [sys.executable, "-IB", str(ROOT / "scripts/pin-docker-native.py"),
+                    "--pair", str(receipt), "--pair-sha256", pin, "--repository", "example/happy",
+                    "--revision", self.rev, "--arch", arch, "--inspect-before-load", *extra]
+            result = subprocess.run(argv, capture_output=True, timeout=8)
+            self.assertFalse(output.exists())
+            if not accept:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+                self.assertNotIn(b"Traceback", result.stderr)
+                return
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        for arch in ("amd64", "arm64"):
+            path = directory / ("happy-linux-" + arch + ".tar")
+            with tarfile.open(path) as tar:
+                config = tar.extractfile("config.json").read()
+            expected = "sha256:" + hashlib.sha256(config).hexdigest()
+            self.assertEqual(inspect(arch, accept=True),
+                             dict(status="archive-verified-not-loaded", architecture=arch,
+                                  revision=self.rev, imageID=expected, archive=path.name,
+                                  archiveSHA256=hashlib.sha256(path.read_bytes()).hexdigest()))
+            inspect(arch, "--output", str(output))
+            inspect(arch, "--image", expected)
+        inspect("amd64", pin="c"*64)
+        arm = directory / "happy-linux-arm64.tar"
+        original_tar = arm.read_bytes()
+        arm.write_bytes(original_tar + b"changed")
+        inspect("amd64")
+        row = next(r for r in pair["artifacts"] if r["architecture"] == "arm64")
+        for change in ("cross", "tags", "legacy"):
+            with self.subTest(change=change):
+                if change == "cross":
+                    arm.write_bytes((directory / "happy-linux-amd64.tar").read_bytes())
+                else:
+                    with tarfile.open(fileobj=io.BytesIO(original_tar)) as src, tarfile.open(arm, "w") as dst:
+                        for entry in src:
+                            data = src.extractfile(entry).read()
+                            if entry.name == "manifest.json" and change == "tags":
+                                image, = json.loads(data)
+                                data = json.dumps([dict(image, RepoTags=["example/happy:latest"])]).encode()
+                            entry.size = len(data)
+                            dst.addfile(entry, io.BytesIO(data))
+                        if change == "legacy":
+                            entry = tarfile.TarInfo("repositories")
+                            data = b'{"example/happy":{"latest":"alias"}}'
+                            entry.size = len(data)
+                            dst.addfile(entry, io.BytesIO(data))
+                row["sha256"] = hashlib.sha256(arm.read_bytes()).hexdigest()
+                receipt.write_text(json.dumps(pair))
+                for selected in ("arm64", "amd64"):
+                    inspect(selected, pin=hashlib.sha256(receipt.read_bytes()).hexdigest())
+
     def test_loaded_image_override_preserves_project_and_mounts(self):
         pair, _ = self.export()
         directory = self.root / 'bin/packages/happy-docker-v1'
