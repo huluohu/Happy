@@ -167,9 +167,19 @@ new child on probe failure. An unhealthy status or repeated start does not
 replace or terminate a running child. Stop does not depend on TLS health. Only the monitor can stop its own child. A lost monitor,
 inconsistent lease, early exit or interrupted handshake needs investigation;
 do not remove the active marker to force restart. Stop before upgrading or
-uninstalling. The pre-hooks refuse a live or unknown worker and withdraw
-the launch grant before replacement. Re-enable only after verifying the new
-payload and retained state. The hooks do not migrate or delete owner data,
+uninstalling.
+
+Follow DSM's [script order](https://help.synology.com/developer-guide/synology_package/scripts.html)
+and [package phases](https://help.synology.com/developer-guide/synology_package/script_env_var.html).
+The pre-hooks check for a stopped worker without sending it commands or
+withdrawing the existing grant. If the upgrade is abandoned before removal,
+the old installation can still be started. The old package's `postuninst`
+withdraws its grant when removing the old payload. The new package refuses
+an upgrade if the retained application directory is missing or the old
+grant survives into `preinst`. Only a fresh install may create that directory.
+Automatic start requests during installation or upgrade are refused;
+re-enable only after verifying the new payload and retained state.
+The hooks do not migrate or delete owner data,
 back it up, implement schema rollback or control DSM's data-removal policy.
 Keep a separate verified backup. This profile does not establish Package
 Center compatibility, manager retention of the monitor, or device acceptance.

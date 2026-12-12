@@ -215,6 +215,7 @@ def service(app, action):
             return 3
     finally:
         os.close(probe)
+    require(action != "check-stopped")
     folder(marker, {os.getuid()}, 0o700)
     require(not list(marker.iterdir()))
     token = secrets.token_hex(16)
@@ -269,14 +270,27 @@ def main(hook, pin, args):
     var = Path(os.environ["SYNOPKG_PKGVAR"]).resolve()
     require(re.fullmatch(r"/volume[1-9][0-9]*/@appstore/Happy", str(target))
             and re.fullmatch(r"/volume[1-9][0-9]*/@appdata/Happy", str(var)))
-    require(hook == "start-stop-status" or not args)
+    phase = os.environ.get("SYNOPKG_PKG_STATUS", "")
+    if hook == "start-stop-status":
+        require(len(args) == 1 and args[0] in ("status", "start", "stop"))
+        if args[0] == "start":
+            # An automatic install/upgrade callback is not a new launch grant.
+            require(phase in ("START", ""))
+    else:
+        phases = {"preinst": ("INSTALL", "UPGRADE"), "postinst": ("INSTALL", "UPGRADE"),
+                  "preuninst": ("UNINSTALL", "UPGRADE"), "postuninst": ("UNINSTALL", "UPGRADE"),
+                  "preupgrade": ("UPGRADE",), "postupgrade": ("UPGRADE",)}
+        require(not args and phase in phases[hook])
     if hook in ("preinst", "postuninst") and not os.path.lexists(var):
+        require(phase != "UPGRADE")
         return 0  # No previous package data on fresh install or after removal.
     folder(var, {actor.pw_uid})
     app = var/"happy"
     lock = os.open(var, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if phase == "UPGRADE":
+            require(os.path.lexists(app))
         if hook == "postinst":
             product(target, pin).close()
             if not os.path.lexists(app):
@@ -285,7 +299,6 @@ def main(hook, pin, args):
             return 0
         folder(app, {actor.pw_uid}, 0o700)
         if hook == "start-stop-status":
-            require(len(args) == 1 and args[0] in ("status", "start", "stop"))
             action = args[0]
             status = service(app, action)
             if action == "stop":
@@ -307,17 +320,20 @@ def main(hook, pin, args):
                         service(app, "stop")
                     raise
             return 0
-        require(not args and service(app, "status") == 3)
-        if hook in ("preupgrade", "preuninst"):
+        # DSM pre-hooks are checks only. Never enqueue a status request
+        # against a live monitor; still test the lease if no marker exists.
+        require(service(app, "check-stopped") == 3)
+        if hook in ("preupgrade", "preuninst", "postuninst"):
             enable = app/"enable"
             if os.path.lexists(enable):
                 with regular(enable, {actor.pw_uid}, 0o600, 65):
-                    enable.unlink()
+                    if hook == "postuninst":
+                        enable.unlink()
         elif hook in ("postinst", "postupgrade"):
             product(target, pin).close()
             require(not os.path.lexists(app/"enable"))
         else:
-            require(hook in ("preinst", "postuninst"))
+            require(hook == "preinst" and not os.path.lexists(app/"enable"))
         return 0
     finally:
         os.close(lock)

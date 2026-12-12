@@ -97,9 +97,14 @@ exec /bin/sleep 40
         self.assertNotEqual(self.invoke("start"), 0)
         self.assertEqual(self.invoke("status"), 3)
 
-    def invoke(self, action):
+    def invoke(self, action, phase=None):
         cmd = [self.scripts/action] if action in spk.HOOKS else [self.scripts/"start-stop-status", action]
-        return subprocess.run(cmd, env=self.env, capture_output=True, timeout=10).returncode
+        if phase is None:
+            phase = {"preinst": "INSTALL", "postinst": "INSTALL", "preuninst": "UNINSTALL",
+                     "postuninst": "UNINSTALL", "preupgrade": "UPGRADE", "postupgrade": "UPGRADE",
+                     "start": "START", "stop": "STOP"}.get(action, "")
+        return subprocess.run(cmd, env=dict(self.env, SYNOPKG_PKG_STATUS=phase),
+                              capture_output=True, timeout=10).returncode
 
     def enroll(self):
         for name, value in (("state.json.identity-required", "happy-identity-required-v1\n"),
@@ -123,11 +128,49 @@ exec /bin/sleep 40
         self.assertEqual(self.invoke("stop"), 0)
         self.assertEqual(self.invoke("status"), 3)
         for hook in ("preupgrade", "preuninst", "postuninst", "preinst", "postinst", "postupgrade"):
-            self.assertEqual(self.invoke(hook), 0, hook)
+            self.assertEqual(self.invoke(hook, "UPGRADE"), 0, hook)
+            if hook in ("preupgrade", "preuninst"):
+                self.assertEqual((self.app/"enable").read_text(), self.digest+"\n")
         self.assertFalse((self.app/"enable").exists())
         self.assertNotEqual(self.invoke("start"), 0)
         self.assertEqual((self.app/"state.json").read_text(), "{}")
         self.assertEqual(sentinel.read_bytes(), b"original")
+
+    def test_aborted_upgrade_keeps_approved_owner_launch(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        grant = self.app/"enable"
+        before = grant.stat()
+        for hook in ("preupgrade", "preuninst"):
+            self.assertEqual(self.invoke(hook, "UPGRADE"), 0)
+            self.assertTrue(grant.exists())
+            self.assertTrue(os.path.samestat(before, grant.stat()))
+        for hook, phase in (("postuninst", "INSTALL"), ("preupgrade", "UNINSTALL"),
+                            ("preinst", "UNINSTALL"), ("postinst", ""),
+                            ("postupgrade", "INSTALL"), ("start", "UPGRADE")):
+            self.assertEqual(self.invoke(hook, phase), 4, (hook, phase))
+        self.assertEqual(self.invoke("start"), 0)
+        marker = self.app/"active"
+        stamp = marker.stat().st_mtime_ns
+        for hook in ("preupgrade", "preuninst", "preinst"):
+            self.assertEqual(self.invoke(hook, "UPGRADE"), 4)
+            self.assertEqual(marker.stat().st_mtime_ns, stamp)
+        self.assertEqual(self.invoke("stop", "UNINSTALL"), 0)
+        self.assertEqual(self.invoke("preuninst"), 0)
+        self.assertEqual(grant.read_text(), self.digest+"\n")
+        self.assertEqual(self.invoke("postuninst"), 0)
+        self.assertFalse(grant.exists())
+
+    def test_upgrade_never_replaces_missing_owner_root(self):
+        self.install()
+        self.enroll()
+        saved = self.var/"detached"
+        self.app.rename(saved)
+        for hook in ("preinst", "postinst", "postupgrade"):
+            self.assertEqual(self.invoke(hook, "UPGRADE"), 4)
+            self.assertFalse(self.app.exists())
+        self.assertEqual((saved/"enable").read_text(), self.digest+"\n")
 
     def test_drift_unknown_and_foreign_link(self):
         self.install()
