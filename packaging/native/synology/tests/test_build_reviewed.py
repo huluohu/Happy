@@ -52,6 +52,7 @@ class ReviewedBuild(unittest.TestCase):
         self.args.binary = None
 
         def run(argv, **kwargs):
+            self.assertIs(kwargs["stdout"], BUILD.sys.stderr)
             if argv[0] == "sh":
                 self.assertEqual(argv[-1], "./cmd/happy")
                 self.assertEqual(kwargs["env"]["GOARCH"], "amd64")

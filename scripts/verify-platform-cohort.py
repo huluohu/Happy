@@ -378,6 +378,22 @@ def verify_fnos_receipt(cohort, pin):
     need(builder["verify"](package, lock) == fpk["sha256"], "fnOS package differs from build receipt")
 
 
+def verify_candidate(c, apk_root):
+    fields = {"source","tree","binaries","artifacts"}
+    need(set(c) in (fields, fields | {"fnosReceiptSHA256"}) and REV.fullmatch(c["source"])
+         and REV.fullmatch(c["tree"]), "invalid source pins")
+    need(set(c["binaries"]) == {"amd64","arm64"} and all(H.fullmatch(x) for x in c["binaries"].values()),
+         "wrong native binary pins")
+    rows=c["artifacts"]
+    roles = {(r["platform"],r["architecture"]) for r in rows}
+    need(len(rows) == len(roles) and roles in (ROLES, ROLES | {("dsm","arm64")}),
+         "incomplete, duplicate, or unsupported platform cohort")
+    proof=[artifact(r,c["source"],c["tree"],c["binaries"][r["architecture"]],apk_root) for r in rows]
+    if "fnosReceiptSHA256" in c:
+        verify_fnos_receipt(c, c["fnosReceiptSHA256"])
+    return proof
+
+
 def main():
     p=argparse.ArgumentParser(
         description=__doc__, allow_abbrev=False,
@@ -402,18 +418,7 @@ def main():
         need(0 < len(raw) <= 64 << 10 and sha256(raw).hexdigest() == a.receipt_sha256,
              "detached trusted receipt differs")
         c=obj(raw)
-        fields = {"source","tree","binaries","artifacts"}
-        need(set(c) in (fields, fields | {"fnosReceiptSHA256"}) and REV.fullmatch(c["source"])
-             and REV.fullmatch(c["tree"]), "invalid source pins")
-        need(set(c["binaries"]) == {"amd64","arm64"} and all(H.fullmatch(x) for x in c["binaries"].values()),
-             "wrong native binary pins")
-        rows=c["artifacts"]
-        roles = {(r["platform"],r["architecture"]) for r in rows}
-        need(len(rows) == len(roles) and roles in (ROLES, ROLES | {("dsm","arm64")}),
-             "incomplete, duplicate, or unsupported platform cohort")
-        proof=[artifact(r,c["source"],c["tree"],c["binaries"][r["architecture"]],a.apk_root) for r in rows]
-        if "fnosReceiptSHA256" in c:
-            verify_fnos_receipt(c, c["fnosReceiptSHA256"])
+        proof=verify_candidate(c, a.apk_root)
         print(json.dumps({"status":"same-native-bytes-only","source":c["source"],"tree":c["tree"],"artifacts":proof,
                           "release":False,"runtimeVerified":False},sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, EOFError, tarfile.TarError, subprocess.SubprocessError) as e:

@@ -42,11 +42,11 @@ def build(args):
     with tempfile.TemporaryDirectory(prefix=".happy-dsm-", dir=out.parent) as tmp:
         binary = Path(tmp)/"happy"
         if args.binary is None:
-            subprocess.run(["npm", "ci", "--ignore-scripts"], cwd=ROOT/"web", check=True)
-            subprocess.run(["npm", "run", "build"], cwd=ROOT/"web", check=True)
+            subprocess.run(["npm", "ci", "--ignore-scripts"], cwd=ROOT/"web", stdout=sys.stderr, check=True)
+            subprocess.run(["npm", "run", "build"], cwd=ROOT/"web", stdout=sys.stderr, check=True)
             subprocess.run(["sh", "scripts/go.sh", "build", "-trimpath", "-buildvcs=true",
                             "-ldflags", "-s -w", "-o", str(binary), "./cmd/happy"],
-                           cwd=ROOT, env={**os.environ, **native.target_environment("linux", arch)}, check=True)
+                           cwd=ROOT, env={**os.environ, **native.target_environment("linux", arch)}, stdout=sys.stderr, check=True)
         else:
             binary.write_bytes(spk.regular_at(args.binary, None, 64 << 20, 0o755))
         binary.chmod(0o755)
