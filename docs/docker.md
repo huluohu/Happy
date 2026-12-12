@@ -71,9 +71,28 @@ HAPPY_STORAGE_DIR=/实际磁盘上的专用目录
 默认专用网络为 `172.30.92.0/24`，只有与现有网络冲突时才用 `HAPPY_STORAGE_SUBNET`
 显式选择另一段私有网段。管理端仍只发布到主机回环地址。
 
-使用上面的私有文件导入方式，把签给 `localhost` 的管理证书和私钥以 JSON
-（字段 `certificatePEM`、`privateKeyPEM`）存入数据卷的 `management-tls.json`，
-将对应可信 CA 保存为 `management-ca.pem`（两份均为 `0600`）。管理端入口为
+首次启用此模式时，构建镜像后先保持服务停止。将签给 `localhost` 的管理证书和私钥以 JSON
+（字段 `certificatePEM`、`privateKeyPEM`，最多 96 KiB）保存为 `management-tls.json`，
+将对应可信 CA 保存为 `management-ca.pem`（最多 1 MiB）。在主机的私有目录中准备两份文件，
+权限均为 `0600`。将下面的 `/your/private` 换成该目录，不要把私钥放入项目或用户文件盘：
+
+```sh
+(
+  set +x
+  receiver=$(cat docker/receive-private-file.sh) || exit 1
+  for name in management-tls.json management-ca.pem; do
+    file="/your/private/$name"
+    expected=$(sha256sum < "$file") || exit 1
+    docker compose run --rm --no-deps -T --entrypoint /bin/sh happy \
+      -c "$receiver" -- "$name" "${expected%% *}" < "$file" || exit 1
+  done
+)
+```
+
+每次从同一主机文件计算 SHA-256，容器核对收到的完整字节后才在应用数据卷中创建文件，
+不会覆盖旧文件。两份文件分别导入，不是成对原子操作；
+如有报错，保持停机，先核实已导入的文件，只单独补齐缺失项。成功导入不代表证书已通过验证。
+管理端入口为
 `https://localhost:16666`（或同一 `HAPPY_PORT`），先确保浏览器信任所选 CA。
 详细格式见[管理端 HTTPS](native-management-https.md)。
 
