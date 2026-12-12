@@ -795,3 +795,85 @@ test("running explicit TCP defaults remain equivalent to omitted wire defaults",
   assert.equal(x.calls.filter((c) => c.path === "execute").length, 0);
   x.v.app.unmount();
 });
+
+test("forwarding names the exact conflicting listener and can keep a copy disabled for review", async (t) => {
+  for (const listen of ["127.0.0.1:18080", "[::1]:18080"]) {
+    await t.test(listen, async (t) => {
+      const x = setup([service("before", { listen })]);
+      t.after(() => x.v.app.unmount());
+      await flush();
+      await click(x.h.id("service-copy-before"));
+      await set(x.h.id("name"), "copy");
+      await set(x.h.id("protocol"), "udp");
+      await set(x.h.id("service-enabled"), true);
+      await x.submit();
+      const mutations = () =>
+        x.calls.filter((c) => c.path === "preview" || c.path === "execute");
+      assert.deepEqual(mutations(), []);
+      assert.equal(x.h.focused, "listen");
+      assert.equal(
+        x.h.id("listen").props["aria-describedby"],
+        "forward-listen-conflict",
+      );
+      assert.equal(x.h.id("forward-listen-owner").text, "before");
+      await click(x.h.id("forward-keep-disabled"));
+      assert.deepEqual(mutations(), []);
+      assert.equal(x.h.id("listen").value, listen);
+      assert.equal((x.h.id("service-enabled") as any).checked, false);
+      assert.equal(x.current.services[0].enabled, true);
+      await x.submit();
+      assert.deepEqual(
+        mutations().map((c) => c.path),
+        ["preview"],
+      );
+      assert.equal(mutations()[0].body.enabled, false);
+      assert.equal(mutations()[0].body.name, "copy");
+      assert.equal(mutations()[0].body.kind, "udp");
+    });
+  }
+});
+
+test("an active forwarding edit cannot be stopped by conflict help; separate families may reuse a number", async (t) => {
+  const x = setup([
+    service("one"),
+    service("two", { listen: "[::1]:18080" }),
+    service("idle", { listen: "127.0.0.1:18080", enabled: false }),
+  ]);
+  t.after(() => x.v.app.unmount());
+  await flush();
+  await click(x.h.id("service-edit-two"));
+  await set(x.h.id("listen"), "127.0.0.1:18080");
+  await x.submit();
+  assert.ok(!x.calls.some((c) => c.path === "preview"));
+  assert.ok(!x.h.nodes().some((n) => n.props.id === "forward-keep-disabled"));
+  await set(x.h.id("listen"), "[::1]:18080");
+  await set(x.h.id("target"), "[::1]:19191");
+  await x.submit();
+  assert.equal(x.calls.find((c) => c.path === "preview")?.body.enabled, true);
+  assert.ok(!x.calls.some((c) => c.path === "execute"));
+});
+
+test("a disabled listener does not reserve the address, and only a verified stopped edit offers draft-only help", async (t) => {
+  for (const mode of ["inactive owner", "stopped", "unconfirmed"] as const) {
+    await t.test(mode, async (t) => {
+      const x = setup([
+        service("one", { enabled: mode !== "inactive owner" }),
+        service("two", { enabled: false }),
+      ]);
+      if (mode === "unconfirmed") x.current.runtime.two = "running";
+      t.after(() => x.v.app.unmount());
+      await flush();
+      await click(x.h.id("service-toggle-two"));
+      const helper = x.h
+        .nodes()
+        .find((n) => n.props.id === "forward-keep-disabled");
+      assert.equal(!!helper, mode === "stopped");
+      await x.submit();
+      assert.equal(
+        x.calls.some((c) => c.path === "preview"),
+        mode === "inactive owner",
+      );
+      assert.ok(!x.calls.some((c) => c.path === "execute"));
+    });
+  }
+});

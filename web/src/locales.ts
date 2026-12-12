@@ -6726,6 +6726,22 @@ const rows = {
     "La persistance est incertaine ; les écritures sont bloquées. Vérifiez la configuration et les tâches, puis redémarrez et contrôlez la reprise.",
     "Konservado estas necerta; skriboj estas blokitaj. Inspektu agordojn kaj taskojn, poste restartigu kaj kontrolu la reakiron.",
   ],
+  listen_conflict: [
+    "其他已启用的服务使用了相同的监听地址和端口。请选择其他地址或端口。",
+    "其他已啟用的服務使用了相同的監聽位址和連接埠。請選擇其他位址或連接埠。",
+    "已有啟用之服務聽於此址此埠，請另擇址或埠。",
+    "Another enabled service uses this listening address and port. Choose a different address or port.",
+    "Un autre service activé utilise cette adresse et ce port d’écoute. Choisissez une autre adresse ou un autre port.",
+    "Alia ŝaltita servo uzas ĉi tiun aŭskultan adreson kaj pordon. Elektu alian adreson aŭ pordon.",
+  ],
+  forwardKeepDisabled: [
+    "让这份草稿保持停用",
+    "讓這份草稿保持停用",
+    "此稿仍停用",
+    "Keep this draft disabled",
+    "Garder ce brouillon désactivé",
+    "Teni ĉi tiun malneton malŝaltita",
+  ],
   protocol_change_requires_new_port: [
     "切换协议需使用新监听端口，或先确认停用旧监听。",
     "切換協定須使用新監聽連接埠，或先確認停用舊監聽。",

@@ -1197,6 +1197,45 @@ const serviceNameTaken = computed(
     !editingName.value &&
     state.value.services.some((service) => service.name === form.name),
 );
+// Happy reserves an enabled forwarding address across TCP and UDP. Match
+// the complete configured endpoint, not just a port or an OS socket guess.
+const forwardingConflict = computed(() => {
+  if (
+    !form.enabled ||
+    (form.kind !== "tcp" && form.kind !== "udp" && form.kind !== undefined) ||
+    !form.listen ||
+    stateReadStatus.value !== "current"
+  )
+    return;
+  return state.value.services.find(
+    (row) =>
+      row.enabled &&
+      row.name !== editingName.value &&
+      row.listen === form.listen &&
+      !["wol", "ipdb", "certificate", "ddns", "stun"].includes(row.kind ?? "tcp"),
+  );
+});
+const canKeepForwardDisabled = computed(
+  () =>
+    !!forwardingConflict.value &&
+    !serviceNameTaken.value &&
+    (!editingName.value ||
+      (state.value.version === state.value.appliedVersion &&
+        serviceIntentSource(editingName.value)?.enabled === false &&
+        state.value.runtime[editingName.value] === "stopped")),
+);
+function keepForwardDisabled() {
+  if (
+    !canKeepForwardDisabled.value ||
+    !serviceEditorVisible.value ||
+    mutationHeld.value ||
+    networkLocked.value ||
+    backendDNSLocked.value
+  )
+    return;
+  form.enabled = false;
+  document.getElementById("service-enabled")?.focus();
+}
 const networkErrorField = computed(() =>
   network.enabled
     ? networkValidation(
@@ -5946,6 +5985,11 @@ async function preview(event?: Event) {
     nameInput.value?.focus();
     return;
   }
+  if (forwardingConflict.value) {
+    await nextTick();
+    document.getElementById("listen")?.focus();
+    return;
+  }
   if (
     httpService.value &&
     form.httpAuth &&
@@ -8672,12 +8716,37 @@ onUnmounted(() => {
                         ><input
                           id="listen"
                           v-model="form.listen"
-                          :aria-invalid="networkFieldInvalid('listen')"
-                          :aria-describedby="networkFieldDescription('listen')"
+                          :aria-invalid="
+                            networkFieldInvalid('listen') || !!forwardingConflict
+                          "
+                          :aria-describedby="
+                            networkFieldDescription('listen') ??
+                            (forwardingConflict ? 'forward-listen-conflict' : undefined)
+                          "
                           inputmode="url"
                           spellcheck="false"
                           required
                         />
+                        <template v-if="forwardingConflict">
+                          <p
+                            id="forward-listen-conflict"
+                            class="danger"
+                            role="status"
+                          >
+                            <code id="forward-listen-owner">{{
+                              forwardingConflict.name
+                            }}</code>
+                            · {{ t("listen_conflict") }}
+                          </p>
+                          <button
+                            v-if="canKeepForwardDisabled"
+                            id="forward-keep-disabled"
+                            type="button"
+                            @click="keepForwardDisabled"
+                          >
+                            {{ t("forwardKeepDisabled") }}
+                          </button>
+                        </template>
                       </div>
                       <div v-if="form.kind !== 'static' && !texting">
                         <label for="target">{{ t("target") }}</label
