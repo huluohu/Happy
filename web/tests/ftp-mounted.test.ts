@@ -127,6 +127,7 @@ function setup(options: any = {}) {
       const original = { ...module.services[0] };
       delete original.runtime;
       delete original.address;
+      delete original.occupancy;
       review = {
         ...review,
         id: "9".repeat(48),
@@ -1323,4 +1324,117 @@ test("FTPS highlights a passive port conflict before staging and accepts the ope
   } finally {
     x.view.app.unmount();
   }
+});
+
+async function guardedStop(t: test.TestContext, options: any = {}) {
+  const x = setup(options);
+  t.after(() => x.view.app.unmount());
+  const apply = () =>
+    click(
+      x.host
+        .nodes()
+        .find(
+          (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+        )!,
+    );
+  await fill(x);
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "ftp-stop-if-idle"));
+  await apply();
+  const record = x.review().record;
+  const row = {
+    ...record,
+    revision: 1,
+    phase: "ready",
+    enabled: true,
+    runtime: "listening",
+    address: record.config.ControlListen,
+    occupancy: { controlConnections: 0, passivePortsReserved: 0 },
+  };
+  x.setModule(savedStatus(row));
+  await click(x.host.id("ftp-refresh"));
+  await click(x.host.id("ftp-stop-owned-ftps"));
+  assert.ok(x.host.id("ftp-review"));
+  await set(x.host.id("ftp-stop-if-idle"), true);
+  return { x, apply, row };
+}
+
+test("FTPS idle guard samples again for each explicit Apply and never queues a delayed stop", async (t) => {
+  const { x, apply, row } = await guardedStop(t);
+  const after = x.calls.length;
+  for (const occupancy of [
+    { controlConnections: 1, passivePortsReserved: 0 },
+    { controlConnections: 0, passivePortsReserved: 1 },
+    null,
+  ]) {
+    const snapshot = { ...row, occupancy };
+    if (!occupancy) delete snapshot.occupancy;
+    x.setModule(savedStatus(snapshot));
+    await apply();
+    assert.ok(x.host.id("ftp-stop-idle-refused"));
+    assert.equal(x.events.filter((e) => e.settled).length, 1);
+    assert.ok(x.calls.slice(after).every((c) => c.path === "ftp/status"));
+  }
+  x.setModule(savedStatus(row));
+  await click(x.host.id("ftp-refresh"));
+  assert.ok(x.calls.slice(after).every((c) => c.path === "ftp/status"));
+  const next = x.calls.length;
+  await apply();
+  assert.deepEqual(
+    x.calls.slice(next, next + 3).map((c) => c.path),
+    ["ftp/status", "ftp/execute", "ftp/receipt"],
+  );
+  assert.equal(x.events.filter((e) => e.settled).length, 2);
+});
+
+test("FTPS idle guard refuses a quiet same-name replacement", async (t) => {
+  const { x, apply, row } = await guardedStop(t);
+  const after = x.calls.length;
+  const resourceId = "ftp-" + "8".repeat(32);
+  x.setModule(
+    savedStatus({
+      ...row,
+      resourceId,
+      config: { ...row.config, ServiceID: resourceId },
+    }),
+  );
+  await apply();
+  assert.ok(x.host.id("ftp-reselect-saved"));
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "ftp-review"));
+  assert.ok(x.calls.slice(after).every((c) => c.path === "ftp/status"));
+});
+
+test("FTPS idle guard refuses late replies after a hold", async (t) => {
+  let pause = false;
+  let unavailable = false;
+  let resolve!: (snapshot: any) => void;
+  const { x, apply, row } = await guardedStop(t, {
+    request: (path: string) => {
+      if (unavailable && path === "ftp/status") {
+        unavailable = false;
+        throw Error("read_failed");
+      }
+      if (pause && path === "ftp/status")
+        return new Promise((r) => {
+          resolve = r;
+        });
+    },
+  });
+  unavailable = true;
+  await apply();
+  assert.ok(x.host.id("ftp-stop-idle-refused"));
+  x.setModule(savedStatus(row));
+  pause = true;
+  const action = apply();
+  await flush();
+  assert.ok(resolve);
+  pause = false;
+  x.view.props.blocked = true;
+  await flush();
+  x.view.props.blocked = false;
+  await flush();
+  resolve(savedStatus(row));
+  await action;
+  await flush();
+  assert.equal(x.calls.filter((c) => c.path === "ftp/execute").length, 1);
+  assert.equal(x.events.filter((e) => e.settled).length, 1);
 });

@@ -121,6 +121,7 @@ function setup(t: test.TestContext, options: any = {}) {
       const original = { ...module.services[0] };
       delete original.runtime;
       delete original.address;
+      delete original.occupancy;
       review = {
         ...review,
         id: "9".repeat(48),
@@ -144,7 +145,10 @@ function setup(t: test.TestContext, options: any = {}) {
             enabled: review.operation === "ftp.start",
             runtime: review.operation === "ftp.start" ? "listening" : "stopped",
             ...(review.operation === "ftp.start"
-              ? { address: review.record.config.ControlListen }
+              ? {
+                  address: review.record.config.ControlListen,
+                  ...options.listener,
+                }
               : {}),
           },
         ],
@@ -348,4 +352,26 @@ test("actual installed ftp remains usable under explicit Cloudflared schema28", 
   await click(x.h.id("nav-ftp"));
   await flush();
   assert.ok(x.calls.some((c) => c.path === "ftp/status"));
+});
+
+test("actual App only submits a guarded FTPS stop after a fresh idle snapshot", async (t) => {
+  const occupancy = { controlConnections: 1, passivePortsReserved: 0 };
+  const x = setup(t, { listener: { occupancy } });
+  await fill(x);
+  await apply(x);
+  await click(x.h.id("ftp-refresh"));
+  await click(x.h.id("ftp-stop-owned-ftps"));
+  await set(x.h.id("ftp-stop-if-idle"), true);
+  await apply(x);
+  assert.ok(x.h.id("ftp-stop-idle-refused"));
+  assert.equal(x.calls.filter((c) => c.path === "ftp/execute").length, 1);
+  assert.equal(x.root().mutations.unknown, false);
+  occupancy.controlConnections = 0;
+  const start = x.calls.length;
+  await apply(x);
+  assert.deepEqual(
+    x.calls.slice(start, start + 3).map((c) => c.path),
+    ["ftp/status", "ftp/execute", "ftp/receipt"],
+  );
+  assert.equal(x.root().mutations.unknown, false);
 });

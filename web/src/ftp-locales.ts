@@ -71,6 +71,9 @@ const en = {
   review: "Exact approved resource, subjects, network, certificate and budgets",
   approve:
     "Only the explicit Apply action starts or stops this exact service. Review itself creates no listener/resource.",
+  stopIfIdle: "Recheck for idle before stopping",
+  idleHelp: "Stop only if the latest check reports no control connections or reserved passive ports. New clients can still connect after this check.",
+  idleRefused: "Stop not sent. The service is busy or the idle check was inconclusive. No automatic retry.",
   stopImpact:
     "Stop this exact service and its control/data transfers. Preserve private content and policy; no automatic restart.",
   initializationUnknown:
@@ -155,6 +158,9 @@ const translations: Record<
     failed: "精确原操作失败。请先读取当前状态，再准备新批准。",
     review: "精确批准的资源、主体、网络、证书与预算",
     approve: "仅下方明确应用才启动或停止此服务。审阅本身不创建监听或资源。",
+    stopIfIdle: "停止前复查空闲状态",
+    idleHelp: "只有复查时控制连接和被动端口占用均为零，才提交停止请求。复查后仍可能有新连接。",
+    idleRefused: "未发送停止请求。服务仍有占用或无法确认空闲，不会自动重试。",
     stopImpact:
       "仅停止此服务及其控制/数据传输，保留私有内容及策略，不自动重启。",
     initializationUnknown: "初次资源创建未确认，不可接管、重试或按名称重建。",
@@ -231,6 +237,9 @@ const translations: Record<
     failed: "精確原操作失敗。請先讀取目前狀態，再準備新批准。",
     review: "精確批准的資源、主體、網路、憑證與預算",
     approve: "僅下方明確套用才啟動或停止此服務，審閱本身不建立監聽或資源。",
+    stopIfIdle: "停止前複查閒置狀態",
+    idleHelp: "只有複查時控制連線和被動連接埠占用均為零，才送出停止要求。複查後仍可能有新連線。",
+    idleRefused: "未送出停止要求。服務仍有占用或無法確認閒置，不會自動重試。",
     stopImpact: "僅停止此服務及控制/資料傳輸，保留私有內容與政策，不自動重啟。",
     initializationUnknown: "初次資源建立未確認，不可接管、重試或按名稱重建。",
     restartLocked: "重啟後鎖定。請重輸業務密碼及匹配私鑰，再明確審閱並批准。",
@@ -304,6 +313,9 @@ const translations: Record<
     failed: "原事失敗，先讀現況再另審。",
     review: "精確資源、主體、網域、憑證與限額",
     approve: "惟下文明准方啟止此服務；審閱不建監聽或資源。",
+    stopIfIdle: "止前再驗其閒",
+    idleHelp: "再驗無控制連線、無被動埠占用，方請止之。驗畢猶可有新連線。",
+    idleRefused: "未請止。或尚有用，或未能知其閒，不自重試。",
     stopImpact: "惟止此服務及控制、資料傳輸；留私檔與策，不自重啟。",
     initializationUnknown: "初建未定，不可接管、重試或依名重建。",
     restartLocked: "重啟鎖閉，須重輸密碼與相配私鑰，再審再准。",
@@ -388,6 +400,9 @@ const translations: Record<
     review: "Ressource, identités, réseau, certificat et budgets exacts",
     approve:
       "Seule l’action Appliquer démarre ou arrête ce service exact. L’examen ne crée rien.",
+    stopIfIdle: "Vérifier l’inactivité avant l’arrêt",
+    idleHelp: "L’arrêt exige zéro connexion de contrôle et zéro port passif réservé lors de la vérification. Des clients peuvent encore se connecter ensuite.",
+    idleRefused: "Arrêt non demandé : service occupé ou inactivité non confirmée. Aucun nouvel essai automatique.",
     stopImpact:
       "Arrêter ce seul service et ses transferts. Contenu et politique conservés, sans redémarrage automatique.",
     initializationUnknown:
@@ -478,6 +493,9 @@ const translations: Record<
     review: "Precizaj rimedo, identecoj, reto, atestilo kaj buĝetoj",
     approve:
       "Nur la eksplicita Apliki startas aŭ haltigas ĉi tiun servon. Revizio kreas nenion.",
+    stopIfIdle: "Rekontroli senokupecon antaŭ halto",
+    idleHelp: "Petu halton nur se estas nek regkonektoj nek rezervitaj pasivaj pordoj. Novaj klientoj ankoraŭ povas konektiĝi post la kontrolo.",
+    idleRefused: "Halto ne petita. La servo estas okupata aŭ senokupeco ne konfirmiĝis. Neniu aŭtomata reprovo.",
     stopImpact:
       "Haltigi nur ĉi tiun servon kaj ĝiajn reg-/datumtransigojn. Enhavo kaj politiko restas, sen aŭtomata restartigo.",
     initializationUnknown:

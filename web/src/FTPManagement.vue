@@ -241,7 +241,11 @@ function clearStages() {
   stagedUsers = [];
   clearFile();
 }
+const stopIfIdle = ref(false);
+const idleRefused = ref(false);
 function clearPlan() {
+  stopIfIdle.value = false;
+  idleRefused.value = false;
   plan.value = null;
   key = "";
   previewContext = null;
@@ -821,6 +825,17 @@ function accept(r: FTPReceipt, raw: unknown) {
   emit("refresh");
   return true;
 }
+function idleSnapshot(raw: unknown, review: FTPReview) {
+  const status = decodeFTPStatus(raw);
+  const row = status?.services.find((s) => s.name === review.name);
+  return (
+    status?.version === review.version &&
+    row?.runtime === "listening" &&
+    JSON.stringify(publicRecord(row)) === JSON.stringify(review.record) &&
+    row.occupancy?.controlConnections === 0 &&
+    row.occupancy.passivePortsReserved === 0
+  );
+}
 async function execute() {
   const review = plan.value,
     origin = previewContext ? { ...previewContext } : null,
@@ -835,6 +850,8 @@ async function execute() {
     composing.value
   )
     return;
+  const guarded = review.operation === "ftp.stop" && stopIfIdle.value;
+  idleRefused.value = false;
   captureFocus(origin);
   busy.value = true;
   const controller = new AbortController();
@@ -849,6 +866,32 @@ async function execute() {
       async () => {
         if (!current(origin) || generation !== epoch)
           throw Error("ftp_cancelled");
+        if (guarded) {
+          // Sample inside the same owner transaction, after any queue wait.
+          // This is not a server-side lock against newly arriving clients.
+          const snapshot = await props.request(
+            "ftp/status",
+            undefined,
+            controller.signal,
+          );
+          if (
+            !current(origin) ||
+            generation !== epoch ||
+            controller.signal.aborted ||
+            plan.value !== review ||
+            !stopIfIdle.value ||
+            props.blocked ||
+            props.state.writeBlocked ||
+            evidence.value.length ||
+            recoveryInvalid.value ||
+            Date.parse(review.expires) <= Date.now()
+          )
+            return;
+          if (!idleSnapshot(snapshot, review)) {
+            idleRefused.value = true;
+            return;
+          }
+        }
         original = ftpReceipt(review, origin);
         evidence.value.push(original);
         clearPlan();
@@ -871,7 +914,10 @@ async function execute() {
       () => current(origin) && generation === epoch,
     );
   } catch (e) {
-    if (current(origin) && generation === epoch) report(e, origin);
+    if (current(origin) && generation === epoch) {
+      if (guarded && !submitted) idleRefused.value = true;
+      report(e, origin);
+    }
   } finally {
     if (pending === controller) pending = null;
     if (
@@ -1365,7 +1411,24 @@ onUnmounted(() => {
       ><template #impact
         ><p data-orb-avoid>
           {{ t(plan.operation === "ftp.stop" ? "stopImpact" : "approve") }}
-        </p></template
+        </p>
+        <template v-if="plan.operation === 'ftp.stop'">
+          <label for="ftp-stop-if-idle">
+            <input
+              id="ftp-stop-if-idle"
+              v-model="stopIfIdle"
+              type="checkbox"
+              :disabled="held"
+              aria-describedby="ftp-stop-idle-help"
+              @change="idleRefused = false"
+            />
+            {{ t("stopIfIdle") }}
+          </label>
+          <p id="ftp-stop-idle-help" class="muted">{{ t("idleHelp") }}</p>
+          <p v-if="idleRefused" id="ftp-stop-idle-refused" role="alert">
+            {{ t("idleRefused") }}
+          </p>
+        </template></template
       ><template #diff
         ><h3>{{ t("review") }}</h3>
         <pre class="technical-wrap">{{
