@@ -7,6 +7,7 @@ import { renewalGrantCopy } from "./frontend-renewal-grant-copy";
 
 const props = defineProps<{
   active: boolean;
+  authority: string;
   blocked: boolean;
   locale: Locale;
 }>();
@@ -155,6 +156,15 @@ const receiveLabels = {
     "Ĝisdatigas nur la du aprobitajn retejojn, ne la administran HTTPS. Ne necesas CA-konto aŭ DNS-sekreto.",
   ],
 } satisfies Record<Locale, string[]>;
+const notSubmittedCopy = {
+  "zh-Hans": "未提交保存。请重新核对续签范围。",
+  "zh-Hant": "未提交儲存。請重新查核續簽範圍。",
+  "lzh-Hant": "未呈儲存。請復核所續之域。",
+  en: "Save not submitted. Review the renewal scope again.",
+  fr: "Enregistrement non envoyé. Revérifiez le périmètre du renouvellement.",
+  eo: "Konservo ne sendita. Rekontrolu la amplekson de la renovigo.",
+} satisfies Record<Locale, string>;
+const notSubmitted = ref(false);
 const receiverMode = ref(false);
 const receivedCopy = computed(() => receiveLabels[props.locale]);
 const setup = ref<Setup>();
@@ -170,8 +180,14 @@ const renewalDays = ref<number | string>("");
 const grantCopy = computed(() => renewalGrantCopy[props.locale]);
 const file = ref<HTMLInputElement>();
 let epoch = 0;
+let pending: { install: boolean; sent: boolean; interrupted: boolean } | undefined;
 function forget() {
   ++epoch;
+  pending = undefined;
+  problem.value = false;
+  notSubmitted.value = false;
+  receiverMode.value = false;
+  listen.value = apex.value = child.value = subnet.value = "";
   busy.value = false;
   review.value = undefined;
   setup.value = undefined;
@@ -179,13 +195,28 @@ function forget() {
   renewalDays.value = "";
   if (file.value) file.value.value = "";
 }
+// An old control must not consume a later review, even after re-entering
+// the same page and obtaining a new challenge.
+function reviewedAction(action: "install" | "cancel") {
+  const shown = review.value;
+  return () => {
+    if (shown && shown === review.value) return run(action);
+  };
+}
 async function run(action?: "preview" | "install" | "cancel") {
-  if (!props.active || busy.value || (action && props.blocked)) return;
+  if (!props.active || !props.authority || busy.value || (action && props.blocked)) return;
   const checkingUnknown = !action && setup.value?.phase === "unknown";
   const stamp = ++epoch;
   busy.value = true;
-  problem.value = false;
-  const current = () => stamp === epoch && props.active;
+  if (setup.value) problem.value = false;
+  const authority = props.authority;
+  const request = { install: action === "install", sent: false, interrupted: false };
+  if (action) {
+    pending = request;
+    notSubmitted.value = false;
+  }
+  const attached = () => stamp === epoch && props.active && authority === props.authority;
+  const current = () => attached() && (!action || (!request.interrupted && !props.blocked));
   try {
     let body: Record<string, unknown> | undefined;
     if (action === "preview") {
@@ -206,8 +237,8 @@ async function run(action?: "preview" | "install" | "cancel") {
               ...(renewalDays.value && Number(renewalDays.value) ? { renewalDays: Number(renewalDays.value) } : {}),
             }),
       };
-      if (file.value) file.value.value = "";
       if (!current()) return;
+      if (file.value) file.value.value = "";
     } else if (action) {
       if (!review.value?.token) return;
       body = {
@@ -218,11 +249,15 @@ async function run(action?: "preview" | "install" | "cancel") {
       review.value = undefined;
     }
     const value = await authenticationTransaction(
-      () => api<Setup>(path, body),
+      () => {
+        request.sent = true;
+        return api<Setup>(path, body);
+      },
       current,
     );
     if (!current()) return;
-    setup.value = value;
+    problem.value = false;
+    setup.value = { phase: value.phase };
     review.value = value.review;
     if (value.phase === "configured" && (action === "install" || checkingUnknown)) {
       account.value = "";
@@ -230,38 +265,65 @@ async function run(action?: "preview" | "install" | "cancel") {
     }
   } catch (e) {
     if (!current()) return;
-    if (e instanceof APIError && e.code === "unauthorized")
+    if (e instanceof APIError && e.code === "unauthorized") {
       emit("unauthorized");
-    if (action === "install") setup.value = { phase: "unknown" };
+      return;
+    }
+    if (request.install) {
+      if (request.sent) setup.value = { phase: "unknown" };
+      else {
+        notSubmitted.value = true;
+        return;
+      }
+    }
     problem.value = true;
   } finally {
-    if (current()) busy.value = false;
+    if (attached()) {
+      busy.value = false;
+      pending = undefined;
+    }
   }
 }
 watch(
-  () => props.active,
-  (active) => {
-    if (active) void run();
-    else forget();
+  [() => props.active, () => props.authority],
+  ([active, authority]) => {
+    forget();
+    if (active && authority) void run();
   },
-  { immediate: true },
+  { immediate: true, flush: "sync" },
+);
+watch(
+  () => props.blocked,
+  (held) => {
+    if (!held) return;
+    review.value = undefined;
+    if (file.value) file.value.value = "";
+    if (!pending) return; // Read-only status requests remain valid during a hold.
+    pending.interrupted = true;
+    if (pending.install) {
+      if (pending.sent) setup.value = { phase: "unknown" };
+      else notSubmitted.value = true;
+    }
+  },
+  { flush: "sync" },
 );
 onUnmounted(forget);
 </script>
 
 <template>
   <section
-    v-if="setup?.phase === 'ready' || setup?.phase === 'unknown'"
+    v-if="active && ((!setup && problem) || setup?.phase === 'ready' || setup?.phase === 'unknown')"
     aria-labelledby="compose-pair-heading"
   >
     <h3 id="compose-pair-heading">{{ t[0] }}</h3>
-    <template v-if="setup.phase === 'unknown'">
-      <p role="status">{{ t[12] }}</p>
+    <template v-if="!setup || setup.phase === 'unknown'">
+      <p v-if="setup" role="status">{{ t[12] }}</p>
       <button id="compose-renewal-status-refresh" type="button" :disabled="busy || !active" @click="run()">
         {{ messages[locale].refresh }}
       </button>
     </template>
     <template v-else>
+      <p v-if="notSubmitted" role="status">{{ notSubmittedCopy[locale] }}</p>
       <p>{{ receiverMode ? receivedCopy[2] : t[1] }}</p>
       <form v-if="!review" @submit.prevent="run('preview')">
         <fieldset :disabled="blocked || busy">
@@ -337,10 +399,10 @@ onUnmounted(forget);
             <time :datetime="review.grantExpires">{{ new Date(review.grantExpires).toLocaleString() }}</time>
           </template>
         </p>
-        <button :disabled="blocked || busy" @click="run('install')">
+        <button :disabled="blocked || busy" :onClick="reviewedAction('install')">
           {{ t[9] }}
         </button>
-        <button :disabled="blocked || busy" @click="run('cancel')">
+        <button :disabled="blocked || busy" :onClick="reviewedAction('cancel')">
           {{ t[10] }}
         </button>
       </div>

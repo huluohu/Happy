@@ -1008,6 +1008,7 @@ onUnmounted(() => {
       :authority="operatorAuthority"
       @unauthorized="emit('unauthorized')" />
     <ComposePairRenewalSetup
+      :authority="state.sessionStamp && state.ownerStamp && state.identityVersion ? operatorAuthority : ''"
       :active="active"
       :blocked="held || !!approval.plan"
       :locale="locale"
