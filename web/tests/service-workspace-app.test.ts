@@ -877,3 +877,84 @@ test("a disabled listener does not reserve the address, and only a verified stop
     });
   }
 });
+
+test("private DNS proxy can stop and re-enable on the same port when only the CIDR base matches the listener", async (t) => {
+  const network = {
+    mode: "private-v1",
+    sourceCIDRs: ["10.0.1.0/24"],
+    targetCIDR: "10.0.0.4/30",
+  };
+  const backendDNS = { resolver: "127.0.0.1:53", addresses: ["10.0.0.6"] };
+  const proxy = service("one", {
+    kind: "http",
+    listen: "10.0.0.4:18080",
+    target: "origin.test:18080",
+    network,
+    backendDNS,
+  });
+  const x = setup([proxy], true, undefined, async (plan) => {
+    // Only the server supplies the reviewed endpoint, never the editor.
+    plan.after.backendDNS = structuredClone(backendDNS);
+    return plan;
+  });
+  t.after(() => x.v.app.unmount());
+  await flush();
+  const writes = () =>
+    x.calls.filter((c) => ["preview", "execute"].includes(c.path));
+  for (const enabled of [false, true]) {
+    x.calls.length = 0;
+    await click(x.h.id("service-toggle-one"));
+    assert.deepEqual(writes(), []);
+    await x.submit();
+    assert.deepEqual(
+      writes().map((c) => c.path),
+      ["preview"],
+    );
+    const draft = writes()[0]!.body;
+    assert.equal(draft.enabled, enabled);
+    assert.equal(draft.listen, proxy.listen);
+    assert.equal(draft.target, proxy.target);
+    assert.deepEqual(JSON.parse(JSON.stringify(draft.network)), network);
+    assert.deepEqual(draft.backendDNS, {
+      resolver: backendDNS.resolver,
+      addresses: [],
+    });
+    assert.equal(x.current.services[0].enabled, !enabled);
+    await click(x.button(m.execute));
+    assert.deepEqual(
+      writes().map((c) => c.path),
+      ["preview", "execute"],
+    );
+    assert.equal(x.current.services[0].enabled, enabled);
+    assert.deepEqual(x.current.services[0].backendDNS, backendDNS);
+  }
+});
+
+test("private DNS proxy cannot select the listener alone or use it as a literal upstream", async () => {
+  for (const dns of [true, false]) {
+    const x = setup([
+      service("one", {
+        kind: "http",
+        listen: "10.0.0.2:18080",
+        target: "origin.test:18080",
+        backendDNS: { resolver: "127.0.0.1:53", addresses: ["10.0.0.3"] },
+        network: {
+          mode: "private-v1",
+          sourceCIDRs: ["10.0.1.0/24"],
+          targetCIDR: "10.0.0.2/31",
+        },
+      }),
+    ]);
+
+    await flush();
+    await click(x.h.id("service-edit-one"));
+    if (dns) await set(x.h.id("network-target"), "10.0.0.2/32");
+    else {
+      await set(x.h.id("backend-dns-enabled"), false);
+      await set(x.h.id("target"), "10.0.0.2:18080");
+    }
+    await x.submit();
+    assert.ok(!x.calls.some((c) => ["preview", "execute"].includes(c.path)));
+    x.v.app.unmount();
+  }
+});

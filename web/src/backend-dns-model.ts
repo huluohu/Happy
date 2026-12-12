@@ -4,6 +4,7 @@ import type { Spec } from "./api.ts";
 import { domainASCII } from "./domain-name.ts";
 import {
   backendResolverValid,
+  backendTargetInCIDR,
   type NetworkDraft,
 } from "./service-network-model.ts";
 
@@ -57,11 +58,18 @@ export function backendDNSValidationTarget(
     v6 && network.enabled && !ipv6Prefix(range)
       ? "::1"
       : address || (v6 ? "::1" : "127.0.0.1");
-  return (
-    (host.includes(":") ? `[${host}]` : host) +
-    ":" +
-    (draft.target.split(":")[1] ?? "")
-  );
+  const port = draft.target.split(":")[1] ?? "";
+  const placeholder = (host.includes(":") ? `[${host}]` : host) + ":" + port;
+  // A private DNS name may resolve to a different host on this very port.
+  // Validate the *shape* against the next address of a multi-address IPv4
+  // prefix if its base is the listener. Keep /32 and literal checks intact;
+  // networkValidation still checks the canonical prefix and membership.
+  if (network.enabled && !v6 && placeholder === draft.listen) {
+    const next =
+      host.replace(/\d+$/, (last) => String(Number(last) + 1)) + ":" + port;
+    if (backendTargetInCIDR(next, range)) return next;
+  }
+  return placeholder;
 }
 export function backendDNSMessage(code: string) {
   switch (code) {
