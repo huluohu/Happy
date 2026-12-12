@@ -15,13 +15,16 @@ const en = {
   folderEligible: "Eligible media",
   folderExcluded: "Unsupported direct files",
   folderOverLimit:
-    "Over 16 files or 128 MiB. Choose a smaller folder; nothing is silently dropped.",
+    "Whole folder exceeds 16 files or 128 MiB. Choose a smaller folder or select individual files where supported.",
   folderChoose: "Select this folder",
   folderMembersHelp:
     "Select individual files from this folder. Clear a selection before changing its folder or revision.",
   folderMembersReview: "Only the selected files in this folder are included.",
+  folderClearFilter: "Clear folder filters",
+  folderBatchHelp:
+    "Filtering keeps previous selections. Add all visible files to the draft only if the total stays within 16 files and 128 MiB. Clear filters to select the whole folder.",
   sourceHelp:
-    "Choose up to 8 individual files or one enrolled folder. The File Browser limit is 16 MiB per file in either mode.",
+    "Select up to 8 private files (16 MiB each), or media in one enrolled folder. Mounted media can include larger files.",
   lanRisk:
     "LAN sharing exposes the approved device name, UUID and description URL to the selected SSDP group and serves approved media to the listed source CIDRs. IP ranges are not person authentication. Multicast membership can generate OS IGMP reports; TTL 2 may cross a router. No public targets, broadcast, arbitrary callbacks, DNS or redirects are allowed.",
   lifecycle:
@@ -177,13 +180,17 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderUp: "上一级",
     folderEligible: "可纳入的媒体",
     folderExcluded: "不支持的直属文件",
-    folderOverLimit: "超过 16 项或 128 MiB。请选较小的文件夹，不会自动截取。",
+    folderOverLimit:
+      "整个目录超过 16 项或 128 MiB。请选择更小的目录，或在支持时改选部分文件。",
     folderChoose: "选择此文件夹",
     folderMembersHelp:
       "可逐个选择此目录里的文件。要更换目录或版本，请先清除当前选择。",
     folderMembersReview: "此次只共享此目录中勾选的文件。",
+    folderClearFilter: "清除目录筛选",
+    folderBatchHelp:
+      "筛选不取消已选文件。只有合计不超过 16 项、128 MiB，才能一次将可见文件全部加入草稿。选择整个目录前请先清除筛选。",
     sourceHelp:
-      "可逐个选最多 8 个文件，或选一个已登记的自有文件夹。两种方式均受文件浏览器单文件 16 MiB 上限约束。",
+      "可选最多 8 个私有文件（每个不超过 16 MiB），或选择同一已登记目录内的媒体。已挂载媒体目录支持更大的文件。",
     lanRisk:
       "局域网分享会向选定 SSDP 组公开已批准的设备名称、UUID 和描述 URL，并仅向列明来源 CIDR 提供媒体。IP 范围不是人员身份认证。加入组播可能产生系统 IGMP 报告；TTL 2 可跨越一台路由器。禁止公网目标、广播、任意回调、DNS 和重定向。",
     lifecycle:
@@ -326,13 +333,17 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderUp: "上一層",
     folderEligible: "可納入的媒體",
     folderExcluded: "不支援的直屬檔案",
-    folderOverLimit: "超過 16 項或 128 MiB。請選較小的資料夾，不會自動截取。",
+    folderOverLimit:
+      "整個目錄超過 16 項或 128 MiB。請選擇較小的目錄，或在支援時改選部分檔案。",
     folderChoose: "選擇此資料夾",
     folderMembersHelp:
       "可逐個選擇此目錄裡的檔案。要更換目錄或版本，請先清除目前選擇。",
     folderMembersReview: "此次只共享此目錄中勾選的檔案。",
+    folderClearFilter: "清除目錄篩選",
+    folderBatchHelp:
+      "篩選不會取消已選檔案。只有合計不超過 16 項、128 MiB，才能一次將可見檔案全部加入草稿。選擇整個目錄前請先清除篩選。",
     sourceHelp:
-      "可逐一選擇最多 8 個檔案，或選擇一個已登記的自有資料夾。兩種方式均受檔案瀏覽器單檔 16 MiB 上限約束。",
+      "可選最多 8 個私有檔案（每個不超過 16 MiB），或選擇同一已登記目錄內的媒體。已掛載媒體目錄支援更大的檔案。",
     lanRisk:
       "區域網路分享會向選定 SSDP 群組公開已核准的裝置名稱、UUID 與描述 URL，並僅向列明來源 CIDR 提供媒體。IP 範圍不是人員身分驗證。加入多播可能產生系統 IGMP 報告；TTL 2 可跨越一台路由器。禁止公網目標、廣播、任意回呼、DNS 與重新導向。",
     lifecycle:
@@ -473,11 +484,16 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderUp: "上一目",
     folderEligible: "可入之檔",
     folderExcluded: "未支之直屬檔",
-    folderOverLimit: "逾十六件或 128 MiB。當擇小目，不自裁。",
+    folderOverLimit:
+      "全目逾十六件或 128 MiB。可擇小目，或於可分選處另擇數件。",
     folderChoose: "擇此目",
     folderMembersHelp: "可逐一擇此目之件。欲易其目或版，先清所擇。",
     folderMembersReview: "此回唯共所勾之件。",
-    sourceHelp: "可逐擇八檔，或擇一已登之自有藏目。兩法每檔皆限 16 MiB。",
+    folderClearFilter: "清目之篩",
+    folderBatchHelp:
+      "篩而不棄已選。合計不逾十六件、128 MiB，乃可盡納所見於稿中。欲取全目，先清其篩。",
+    sourceHelp:
+      "可選私檔至八，每檔至 16 MiB；或選已登一目之影音。已掛載之藏目可取較大之檔。",
     lanRisk:
       "區網共享將已許之裝置名、UUID、描述 URL 告於所選 SSDP 群組，惟向所列 CIDR 供媒體。IP 非人證。入多播或生系統 IGMP 報告；TTL 2 可越一路由器。公網、廣播、任意回呼、DNS、重新導向皆禁。",
     lifecycle:
@@ -612,14 +628,17 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderEligible: "Médias admissibles",
     folderExcluded: "Fichiers directs non compatibles",
     folderOverLimit:
-      "Plus de 16 fichiers ou 128 Mio. Choisissez un dossier plus petit ; aucun fichier n’est écarté silencieusement.",
+      "Le dossier dépasse 16 fichiers ou 128 Mio. Choisissez un dossier plus petit ou une sélection si possible.",
     folderChoose: "Sélectionner ce dossier",
     folderMembersHelp:
       "Sélectionnez les fichiers un par un. Effacez la sélection avant de changer de dossier ou de révision.",
     folderMembersReview:
       "Seuls les fichiers sélectionnés dans ce dossier seront partagés.",
+    folderClearFilter: "Effacer les filtres du dossier",
+    folderBatchHelp:
+      "Les choix précédents restent sélectionnés. Ajoutez tous les fichiers visibles au brouillon si le total reste dans la limite de 16 fichiers et 128 Mio. Effacez les filtres pour choisir le dossier entier.",
     sourceHelp:
-      "Sélectionnez jusqu’à 8 fichiers individuellement ou un dossier enregistré. Le gestionnaire limite chaque fichier à 16 Mio dans les deux cas.",
+      "Choisissez jusqu’à 8 fichiers privés de 16 Mio chacun ou les médias d’un dossier enregistré. Les dossiers multimédias montés acceptent des fichiers plus volumineux.",
     lanRisk:
       "Le partage LAN annonce le nom, l’UUID et l’URL de description approuvés au groupe SSDP sélectionné et sert les médias aux CIDR sources autorisés. Une adresse IP n’identifie pas une personne. L’adhésion multicast peut produire des rapports IGMP système ; TTL 2 peut franchir un routeur. Aucune cible publique, diffusion générale, adresse de rappel arbitraire, résolution DNS ou redirection.",
     lifecycle:
@@ -777,14 +796,17 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderEligible: "Elekteblaj aŭdvidaĵoj",
     folderExcluded: "Nesubtenataj rektaj dosieroj",
     folderOverLimit:
-      "Pli ol 16 dosieroj aŭ 128 MiB. Elektu pli malgrandan dosierujon; nenio estas kaŝe ellasita.",
+      "La dosierujo superas 16 dosierojn aŭ 128 MiB. Elektu pli malgrandan dosierujon aŭ kelkajn dosierojn se eble.",
     folderChoose: "Elekti ĉi tiun dosierujon",
     folderMembersHelp:
       "Elektu unuopajn dosierojn. Malplenigu la elekton antaŭ ol ŝanĝi dosierujon aŭ revizion.",
     folderMembersReview:
       "Nur la elektitaj dosieroj en ĉi tiu dosierujo estas kunhavigataj.",
+    folderClearFilter: "Forigi dosierujajn filtrilojn",
+    folderBatchHelp:
+      "La antaŭaj elektoj restas. Aldonu ĉiujn videblajn dosierojn al la malneto nur se la sumo ne superas 16 dosierojn kaj 128 MiB. Forigu filtrilojn por elekti la tutan dosierujon.",
     sourceHelp:
-      "Elektu ĝis ok apartajn dosierojn aŭ unu registritan dosierujon. Ambaŭ reĝimoj havas limon de 16 MiB por ĉiu dosiero.",
+      "Elektu ĝis ok privatajn dosierojn po maksimume 16 MiB aŭ aŭdvidaĵojn el unu registrita dosierujo. Muntitaj aŭdvidaj dosierujoj subtenas pli grandajn dosierojn.",
     lanRisk:
       "LAN-kundivido anoncas la aprobitajn aparatan nomon, UUID kaj priskriban URL al la elektita SSDP-grupo kaj liveras mediaĵojn nur al la listigitaj fontaj CIDR-oj. IP-gamo ne identigas personon. Multielsenda membreco povas kaŭzi sistemajn IGMP-raportojn; TTL 2 povas transiri unu enkursigilon. Publikaj celoj, dissendaj adresoj, arbitraj revokoj, DNS kaj alidirektoj estas malpermesitaj.",
     lifecycle:

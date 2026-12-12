@@ -974,7 +974,81 @@ async function cancel() {
     }
   }
 }
+const folderCategory = ref<"all" | DLNAMediaCategory>("all");
+const folderSearch = ref("");
+function clearFolderFilter() {
+  folderCategory.value = "all";
+  folderSearch.value = "";
+}
+const filteringFolder = computed(
+  () =>
+    folderView.value?.mountedMedia === "mounted-media-v1" &&
+    (folderCategory.value !== "all" || !!folderSearch.value),
+);
+const visibleMembers = computed(() => {
+  const needle = folderSearch.value
+    .slice(0, 128)
+    .trim()
+    .normalize("NFC")
+    .toLowerCase();
+  return (folderView.value?.items ?? []).filter(
+    (row) =>
+      (folderCategory.value === "all" ||
+        dlnaMediaCategory(row.name) === folderCategory.value) &&
+      row.name.normalize("NFC").toLowerCase().includes(needle),
+  );
+});
+const folderBatch = computed(() => {
+  const view = folderView.value;
+  const ids = new Set(draft.selected.map((s) => s.id));
+  const additions = visibleMembers.value.filter((row) => !ids.has(row.id));
+  const fits =
+    !!view &&
+    (!ids.size || (!!draft.folderScope && sourceCurrent.value)) &&
+    ids.size + additions.length <= DLNA_FOLDER_MAX &&
+    additions.every((item) => !folderMemberUnavailable(view, item)) &&
+    view.items.reduce(
+      (sum, row) => sum + (ids.has(row.id) ? row.bytes : 0),
+      0,
+    ) +
+      additions.reduce((sum, row) => sum + row.bytes, 0) <=
+      DLNA_FOLDER_MAX_BYTES;
+  return { view, additions, fits };
+});
+function addFolderBatch(batch: typeof folderBatch.value) {
+  const { view, additions, fits } = batch;
+  if (
+    !view ||
+    editingHeld.value ||
+    batch !== folderBatch.value ||
+    view !== folderView.value ||
+    !fits ||
+    !additions.length
+  )
+    return;
+  // Never change the share itself or implicitly select a whole folder.
+  draft.folderScope = {
+    mode: "exact-members",
+    folderId: view.current.id,
+    folderRevision: view.current.revision,
+  };
+  pickedFolder.value = dlnaCopy(view);
+  draft.selected = dlnaCopy([
+    ...draft.selected,
+    ...additions.map((item) => ({
+      ...draftSource(item),
+      folderId: view.current.id,
+    })),
+  ]);
+  if (draft.selected.length > Number(draft.maxItems))
+    draft.maxItems = String(draft.selected.length);
+}
+const addVisibleMembers = computed(() => {
+  const batch = folderBatch.value;
+  return () => addFolderBatch(batch);
+});
 function resetFolders() {
+  clearFolderFilter();
   ++folderRead;
   folderBrowseTarget = null;
   folderView.value = null;
@@ -987,6 +1061,7 @@ async function browseFolder(id: string) {
   const origin = { ...props.currentContext() };
   if (!current(origin)) return;
   const sequence = ++folderRead;
+  clearFolderFilter();
   folderBrowseTarget = id;
   folderLoading.value = true;
   folderError.value = false;
@@ -1016,6 +1091,7 @@ function chooseFolder() {
     editingHeld.value ||
     !view ||
     view.current.id === "root" ||
+    filteringFolder.value ||
     view.overLimit ||
     !view.items.length
   )
@@ -1058,7 +1134,11 @@ function folderMemberUnavailable(view: DLNAFolderView, item: FileItem) {
   );
 }
 function chooseFolderMember(view: DLNAFolderView, item: FileItem) {
-  if (folderMemberUnavailable(view, item)) return;
+  if (
+    !visibleMembers.value.includes(item) ||
+    folderMemberUnavailable(view, item)
+  )
+    return;
   if (draft.selected.some((s) => s.id === item.id)) {
     removeSelection(item.id);
     return;
@@ -1479,7 +1559,11 @@ onUnmounted(() => {
               <button
                 id="dlna-folder-select"
                 type="button"
-                :disabled="folderView.overLimit || !folderView.items.length"
+                :disabled="
+                  filteringFolder ||
+                  folderView.overLimit ||
+                  !folderView.items.length
+                "
                 @click="chooseFolder"
               >
                 {{ t("folderChoose") }}
@@ -1491,8 +1575,61 @@ onUnmounted(() => {
                 "
               >
                 <p>{{ t("folderMembersHelp") }}</p>
+                <div class="fields">
+                  <label for="dlna-folder-category">
+                    {{ t("mediaCategory") }}
+                    <select id="dlna-folder-category" v-model="folderCategory">
+                      <option value="all">{{ t("mediaAll") }}</option>
+                      <option value="audio">{{ t("mediaAudio") }}</option>
+                      <option value="video">{{ t("mediaVideo") }}</option>
+                      <option value="image">{{ t("mediaImage") }}</option>
+                    </select>
+                  </label>
+                  <label for="dlna-folder-search">
+                    {{ t("mediaSearch") }}
+                    <input
+                      id="dlna-folder-search"
+                      type="search"
+                      v-model="folderSearch"
+                      maxlength="128"
+                      autocomplete="off"
+                    />
+                  </label>
+                </div>
+                <p class="muted" id="dlna-folder-batch-help">
+                  {{ t("folderBatchHelp") }}
+                </p>
+                <div class="actions">
+                  <button
+                    id="dlna-folder-add-visible"
+                    type="button"
+                    aria-describedby="dlna-folder-batch-help"
+                    :disabled="
+                      editingHeld ||
+                      !folderBatch.fits ||
+                      !folderBatch.additions.length
+                    "
+                    v-on="{ click: addVisibleMembers }"
+                  >
+                    {{ t("selectVisible") }} ·
+                    {{ folderBatch.additions.length }}
+                  </button>
+                  <button
+                    v-if="filteringFolder"
+                    id="dlna-folder-clear-filter"
+                    type="button"
+                    @click="clearFolderFilter"
+                  >
+                    {{ t("folderClearFilter") }}
+                  </button>
+                </div>
+                <p v-if="!visibleMembers.length" role="status">
+                  {{
+                    t(folderSearch ? "mediaSearchNoMatches" : "mediaNoMatches")
+                  }}
+                </p>
                 <ul>
-                  <li v-for="item in folderView.items" :key="item.id">
+                  <li v-for="item in visibleMembers" :key="item.id">
                     <label>
                       <input
                         type="checkbox"

@@ -2181,3 +2181,217 @@ test("DLNA refresh retires a start review on a changed flat file without adoptin
   assert.equal(sent("dlna/cancel").length, 1);
   assert.equal(sent("dlna/execute").length, 0);
 });
+
+test("mounted DLNA folder filters add only the visible exact members within both budgets", async (t) => {
+  const folder = {
+    id: "d-" + "9".repeat(32),
+    parent: "root",
+    name: "Concert",
+    revision: 18,
+  };
+  const media = Array.from({ length: 17 }, (_, i) => ({
+    ...source,
+    id: "f-" + (i + 1).toString(16).padStart(32, "0"),
+    name:
+      i === 0
+        ? "Finale.jpg"
+        : i < 4
+          ? "Finale-" + i + ".wav"
+          : "Prelude-" + i + ".wav",
+    bytes: i > 0 && i < 6 ? 28 * 1024 * 1024 : 1024,
+  }));
+  const x = setup({
+    filesUnavailable: () => true,
+    previewItems: media,
+    folder: (id: string) => ({
+      version: 21,
+      generation: 21,
+      excluded: 0,
+      current:
+        id === "root"
+          ? { id, parent: "", name: "root", revision: 2 }
+          : { ...folder },
+      children: id === "root" ? [folder] : [],
+      items: id === "root" ? [] : media,
+      overLimit: id !== "root",
+      ...(id === "root" ? {} : { mountedMedia: "mounted-media-v1" }),
+    }),
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await set(x.host.id("dlna-name"), "concert");
+  await click(x.host.id("dlna-folder-root"));
+  await click(x.host.id("dlna-folder-open-" + folder.id));
+  const start = x.calls.length;
+  const add = () => x.host.id("dlna-folder-add-visible");
+  const member = (i: number) => x.host.id("dlna-folder-member-" + media[i].id);
+  const search = (value: string) => set(x.host.id("dlna-folder-search"), value);
+  assert.equal(add().props.disabled, true);
+  await click(add());
+  assert.equal(member(0).props.checked, false);
+  await set(x.host.id("dlna-folder-category"), "audio");
+  assert.equal(add().props.disabled, true, "16 tracks exceed the byte budget");
+  await search("finalE");
+  assert.equal(add().props.disabled, false);
+  assert.ok(
+    !x.host
+      .nodes()
+      .some((n) => n.props.id === "dlna-folder-member-" + media[0].id),
+  );
+  await click(add());
+  assert.equal(member(1).props.checked, true);
+  await search("prelude");
+  assert.equal(
+    add().props.disabled,
+    true,
+    "includes already chosen hidden bytes",
+  );
+  await search("prelude-6");
+  await click(add());
+  await search("");
+  assert.equal(member(6).props.checked, true);
+  assert.equal(member(4).props.checked, false);
+  assert.equal(
+    x.calls.length,
+    start,
+    "filtering and selecting only edit the draft",
+  );
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.deepEqual(x.review().folderScope, {
+    mode: "exact-members",
+    folderId: folder.id,
+    folderRevision: folder.revision,
+  });
+  assert.deepEqual(
+    x.review().selections.map((s: any) => s.fileId),
+    [1, 2, 3, 6].map((i) => media[i].id),
+  );
+  assert.ok(x.host.id("dlna-review"));
+  assert.ok(!x.calls.some((c) => c.path === "dlna/execute"));
+});
+
+test("mounted DLNA batch does not widen a filter to the whole folder or reuse another revision", async (t) => {
+  const folder = {
+    id: "d-" + "8".repeat(32),
+    parent: "root",
+    name: "Album",
+    revision: 3,
+  };
+  const media = [
+    source,
+    { ...source, id: "f-" + "7".repeat(32), name: "Other.wav" },
+  ];
+  const x = setup({
+    items: [],
+    previewItems: media,
+    folder: (id: string) => ({
+      version: 21,
+      generation: 21,
+      excluded: 0,
+      overLimit: false,
+      current:
+        id === "root"
+          ? { id, parent: "", name: "root", revision: 2 }
+          : { ...folder },
+      children: id === "root" ? [folder] : [],
+      items: id === "root" ? [] : media,
+      ...(id === "root" ? {} : { mountedMedia: "mounted-media-v1" }),
+    }),
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await set(x.host.id("dlna-name"), "album");
+  await click(x.host.id("dlna-folder-root"));
+  await click(x.host.id("dlna-folder-open-" + folder.id));
+  const all = () => x.host.id("dlna-folder-select");
+  const add = () => x.host.id("dlna-folder-add-visible");
+  assert.equal(all().props.disabled, false);
+  const staleAdd = add().props.onClick;
+  await set(x.host.id("dlna-folder-search"), "owned");
+  await staleAdd();
+  await flush();
+  assert.equal(
+    x.host.id("dlna-folder-member-" + source.id).props.checked,
+    false,
+  );
+
+  assert.equal(all().props.disabled, true);
+  await click(all());
+  await click(add());
+  assert.equal(
+    x.host.id("dlna-folder-member-" + source.id).props.checked,
+    true,
+  );
+  folder.revision++;
+  await click(x.host.id("dlna-refresh"));
+  await set(x.host.id("dlna-folder-search"), "other");
+  assert.equal(add().props.disabled, true);
+  await click(add());
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.ok(
+    !x.calls.some(
+      (c) => c.path === "dlna/preview" || c.path === "dlna/execute",
+    ),
+  );
+});
+
+test("DLNA preserves a hidden item instead of silently clipping a 17-file group", async (t) => {
+  const folder = {
+    id: "d-" + "7".repeat(32),
+    parent: "root",
+    name: "Music",
+    revision: 18,
+  };
+  const media = Array.from({ length: 17 }, (_, i) => ({
+    ...source,
+    id: "f-" + (i + 1).toString(16).padStart(32, "0"),
+    name: i ? "part-" + i + ".wav" : "intro.wav",
+  }));
+  const x = setup({
+    previewItems: media,
+    folder: (id: string) => ({
+      version: 19,
+      generation: 19,
+      excluded: 0,
+      overLimit: id !== "root",
+      current:
+        id === "root" ? { id, parent: "", name: "root", revision: 2 } : folder,
+      children: id === "root" ? [folder] : [],
+      items: id === "root" ? [] : media,
+      ...(id === "root" ? {} : { mountedMedia: "mounted-media-v1" }),
+    }),
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await set(x.host.id("dlna-name"), "music");
+  await click(x.host.id("dlna-folder-root"));
+  await click(x.host.id("dlna-folder-open-" + folder.id));
+  await click(x.host.id("dlna-folder-member-" + media[0].id));
+  await set(x.host.id("dlna-folder-search"), "part-");
+  const add = () => x.host.id("dlna-folder-add-visible");
+  assert.equal(add().props.disabled, true);
+  await click(add());
+  assert.equal(
+    x.host.id("dlna-folder-member-" + media[1].id).props.checked,
+    false,
+  );
+  await click(x.host.id("dlna-folder-clear"));
+  assert.equal(add().props.disabled, false);
+  await click(add());
+  await click(x.host.id("dlna-folder-clear-filter"));
+  assert.equal(
+    x.host.id("dlna-folder-member-" + media[0].id).props.checked,
+    false,
+  );
+  assert.equal(x.host.id("dlna-folder-member-" + media[1].id).props.checked, true);
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.ok(x.host.id("dlna-review"));
+  assert.deepEqual(
+    x.review().selections.map((s: any) => s.fileId),
+    media.slice(1).map((item) => item.id),
+  );
+  assert.ok(!x.calls.some((c) => c.path === "dlna/execute"));
+});
