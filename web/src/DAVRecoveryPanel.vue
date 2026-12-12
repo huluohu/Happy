@@ -38,9 +38,21 @@ const validTarget = computed(
       validDAVRecoveryCopyName(copyName.value, preview.value.name)),
 );
 const restoreDone = ref(false);
-const unresolved = ref(
-  new Map<string, { target: string; reviewed: DAVRecoveryPreview }>(),
-);
+type UnconfirmedRestore = { target: string; reviewed: DAVRecoveryPreview };
+const unresolved = ref(new Map<string, UnconfirmedRestore>());
+// A later delete receipt replaces the visible key, not this page's earlier
+// uncertain restores. Reopening only selects a record; it grants no read.
+function reopenRestore(record: UnconfirmedRestore) {
+  const id = record.reviewed.backupId;
+  if (
+    !allowed.value ||
+    pending ||
+    unresolved.value.get(id) !== record ||
+    key.value === id
+  )
+    return;
+  key.value = id;
+}
 const uncertain = computed(() => unresolved.value.get(key.value));
 const verifyAck = ref(false);
 const verified = ref<"match" | "different" | "unavailable" | "">("");
@@ -289,6 +301,29 @@ async function verifyTarget() {
   >
     <summary>{{ labels.title }}</summary>
     <p>{{ labels.hint }}</p>
+    <fieldset
+      class="pending-targets"
+      v-if="!busy && unresolved.size && (!uncertain || unresolved.size > 1)"
+    >
+      <legend>{{ labels.pendingTargets }}</legend>
+      <ul>
+        <li v-for="([id, record], index) in unresolved" :key="id">
+          <button
+            type="button"
+            :data-testid="'dav-restore-reopen-' + index"
+            :disabled="key === id"
+            @click="reopenRestore(record)"
+          >
+            <bdi class="technical-wrap">{{ record.reviewed.sourceId }}</bdi> /
+            <bdi class="technical-wrap">{{
+              [...record.reviewed.folder, record.target].join(" / ")
+            }}</bdi>
+            <br />
+            {{ labels.id }}: <code class="technical-wrap">{{ id }}</code>
+          </button>
+        </li>
+      </ul>
+    </fieldset>
     <label>
       {{ labels.id }}
       <input
@@ -421,6 +456,24 @@ async function verifyTarget() {
 </template>
 
 <style scoped>
+.pending-targets {
+  min-inline-size: 0;
+}
+.pending-targets ul {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+  list-style: none;
+  padding: 0;
+}
+.pending-targets button {
+  display: block;
+  inline-size: 100%;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .dav-restore-approval {
   display: flex;
   align-items: center;

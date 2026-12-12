@@ -287,3 +287,122 @@ test("a target read stops at the reviewed byte budget and requires exact EOF", a
       );
     });
 });
+
+test("a later backup ID cannot hide the original uncertain target or replay a restore", async (t) => {
+  const ids = [preview.backupId, "e".repeat(64)];
+  const calls: string[] = [];
+  const host = harness(
+    async () => assert.fail("no ambient request"),
+    undefined,
+    {
+      imports: {
+        "./files-dav-recovery-api": {
+          ...recovery,
+          previewDAVRecovery: async (
+            _who: unknown,
+            _signal: AbortSignal,
+            id: string,
+          ) => {
+            calls.push("preview:" + id);
+            return {
+              ...preview,
+              backupId: id,
+              folder: id === ids[0] ? ["old"] : ["new"],
+            };
+          },
+          restoreDAVRecovery: async (
+            _who: unknown,
+            _signal: AbortSignal,
+            review: typeof preview,
+            name: string,
+          ) => {
+            calls.push("write:" + review.backupId + ":" + name);
+            throw Error("dav_restore_unconfirmed");
+          },
+          verifyDAVRestoreTarget: async (
+            _who: unknown,
+            _signal: AbortSignal,
+            review: typeof preview,
+            name: string,
+          ) => {
+            calls.push(
+              "read:" + review.backupId + ":" + review.folder[0] + ":" + name,
+            );
+            return true;
+          },
+        },
+      },
+    },
+  );
+  const panel = host.mount("DAVRecoveryPanel.vue", {
+    active: true,
+    ...authority,
+    receipt: ids[0],
+    locale: "en",
+    blocked: false,
+  });
+  t.after(() => panel.app.unmount());
+  const node = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "dav-" + id);
+  const set = async (id: string, value: unknown) => {
+    node(id)!.props["onUpdate:modelValue"](value);
+    await flush();
+  };
+  const click = async (id: string) => {
+    const button = node(id);
+    assert.ok(button, id);
+    await button.props.onClick();
+    await flush();
+  };
+  for (const id of ids) {
+    panel.props.receipt = id;
+    await flush();
+    await click("recovery-preview");
+    await set("restore-copy-name", copy);
+    await set("restore-ack", true);
+    await click("restore-confirm");
+    assert.ok(node("restore-unknown"));
+  }
+  assert.equal(calls.length, 4);
+  const original = "restore-reopen-0";
+  const second = "restore-reopen-1";
+  assert.ok(node(original));
+  assert.equal(node(second)?.props.disabled, true);
+  await set("restore-verify-ack", true);
+  await click(original);
+  assert.equal(node("restore-verify")?.props.disabled, true);
+  await click("restore-verify");
+  assert.equal(
+    calls.length,
+    4,
+    "switching must not read, restore or reuse consent",
+  );
+  await set("restore-verify-ack", true);
+  await click("restore-verify");
+  assert.equal(calls.at(-1), "read:" + ids[0] + ":old:" + copy);
+  assert.ok(node("restore-verify-match"));
+  assert.ok(node("restore-unknown"));
+  await set("recovery-id", "");
+  assert.ok(!node("restore-verify-match"));
+  await click(second);
+  assert.equal(node("restore-verify")?.props.disabled, true);
+  await set("restore-verify-ack", true);
+  await click("restore-verify");
+  assert.equal(calls.at(-1), "read:" + ids[1] + ":new:" + copy);
+  const detached = node(original)!.props.onClick;
+  panel.props.blocked = true;
+  await flush();
+  assert.ok(!node(original));
+  panel.props.blocked = false;
+  await flush();
+  assert.ok(node(original));
+  panel.props.owner = "f".repeat(64);
+  await flush();
+  await detached();
+  await flush();
+  assert.ok(!node(original));
+  assert.ok(!node(second));
+  assert.ok(!node("restore-unknown"));
+  assert.equal(node("recovery-preview")?.props.disabled, true);
+  assert.equal(calls.length, 6);
+});
