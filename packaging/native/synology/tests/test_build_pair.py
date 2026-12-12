@@ -76,6 +76,54 @@ class Pair(unittest.TestCase):
         with self.assertRaises(ValueError):
             join["dsm_rows"](args,dict(doc,tree="f"*40))
 
+    def test_pair_never_exposes_first_spk_before_publishing_the_set(self):
+        output = self.args.output
+        link = pair.os.link
+
+        def observe(src, dst, **kwargs):
+            # A client restoring an older package into a visible but incomplete
+            # result must not be able to race the second SPK's publication.
+            first = output/"Happy-1.2-7-geminilake.spk"
+            if Path(dst).parent == output and first.exists() and not (output/"dsm-pair.json").exists():
+                first.unlink()
+                first.write_bytes(b"stale")
+            return link(src, dst, **kwargs)
+
+        with patch.object(pair.os, "link", side_effect=observe):
+            pair.build(self.args)
+        receipt = json.loads((output/"dsm-pair.json").read_bytes())
+        for row in receipt["artifacts"]:
+            self.assertEqual(fixture.sha(Path(row["path"]).read_bytes()), row["sha256"])
+
+    def test_pair_refuses_late_empty_destination(self):
+        output = self.args.output
+        encode = self.native.json_bytes
+
+        def competing_writer(doc):
+            output.mkdir(mode=0o700)
+            return encode(doc)
+
+        with patch.object(self.native, "json_bytes", side_effect=competing_writer):
+            with self.assertRaises(FileExistsError):
+                pair.build(self.args)
+        self.assertEqual(list(output.iterdir()), [])
+
+    def test_changed_first_package_does_not_publish_a_partial_result(self):
+        build = pair.builder.build
+        packages = []
+
+        def assemble(request):
+            pin = build(request)
+            packages.append(request.output)
+            if len(packages) == 2:
+                packages[0].write_bytes(b"stale")
+            return pin
+
+        with patch.object(pair.builder, "build", side_effect=assemble):
+            with self.assertRaisesRegex(ValueError, "changed before publication"):
+                pair.build(self.args)
+        self.assertFalse(self.args.output.exists())
+
     def test_pair_requires_matching_release_and_both_verified_products(self):
         path = Path(self.args.arm64[0])
         self.args.arm64[1] = "0"*64

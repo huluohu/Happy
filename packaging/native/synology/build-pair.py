@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Package both verified native Linux products as independently reviewed unsigned DSM SPKs."""
 import argparse
+import ctypes
 import importlib.util
 import json
 import os
@@ -16,6 +17,18 @@ builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
 check = runpy.run_path(str(builder.ROOT/"scripts/verify-platform-cohort.py"))
 need = builder.spk.need
+
+
+def publish(stage, output):
+    # On the Linux build host publish both architectures and their receipt
+    # together. Never replace a concurrent publisher, even an empty directory.
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    need(rename is not None, "DSM pair output requires renameat2(RENAME_NOREPLACE)")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    at_fdcwd, no_replace = -100, 1
+    if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(output), no_replace):
+        raise OSError(ctypes.get_errno(), "could not publish DSM pair without replacement")
 
 
 def build(args):
@@ -42,24 +55,24 @@ def build(args):
                                           icons=args.icons, binary=Path(product["path"]))
     rows = []
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".dsm-pair-") as tmp:
+        stage = Path(tmp)/"pair"
+        stage.mkdir(mode=0o700)
         for arch, request in inputs.items():
             name = f"Happy-{version}-{request.dsm_arch}.spk"
-            request.output = Path(tmp)/name
+            request.output = stage/name
             digest = builder.build(request)
             row = dict(platform="dsm", architecture=arch, path=str(request.output), sha256=digest)
             check["artifact"](row, revision, tree, hashes[arch], None)
             row["path"] = str(output/name)
             rows.append(row)
         need(native.source_identity() == source, "source changed during DSM build")
-        receipt = Path(tmp)/"dsm-pair.json"
+        receipt = stage/"dsm-pair.json"
         receipt.write_bytes(native.json_bytes(dict(source=revision, tree=tree, binaries=hashes, artifacts=rows)))
         receipt.chmod(0o600)
-        output.mkdir(mode=0o700)
         for row in rows:
-            dest = Path(row["path"])
-            os.link(Path(tmp)/dest.name, dest, follow_symlinks=False)
-            need(check["sha"](dest) == row["sha256"], "DSM package changed during publication")
-        os.link(receipt, output/receipt.name, follow_symlinks=False)
+            need(check["sha"](stage/Path(row["path"]).name) == row["sha256"],
+                 "DSM package changed before publication")
+        publish(stage, output)
 
 
 if __name__ == "__main__":
