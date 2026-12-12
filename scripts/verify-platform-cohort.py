@@ -194,7 +194,7 @@ def verify_apk_dump(dump, architecture, wanted):
          "OpenWrt Happy binary identity differs")
 
 
-def qdk_native(path, arch, rev, tree, wanted):
+def qdk_native(path, arch, rev, tree, wanted, *, paired=False):
     # The whole artifact is independently pinned. Derive the payload span
     # from qbuild's header, never a caller-selected offset into the wrapper.
     # This checks native bytes, not installer behavior or release approval.
@@ -215,6 +215,9 @@ def qdk_native(path, arch, rev, tree, wanted):
         control, data = (int(size) for _, size in sizes)
         need(0 < control <= 1 << 20 and control % 512 == 0 and 0 < data <= 140 << 20
              and header_size + control + data + 100 == path.stat().st_size, "invalid native QDK span")
+        if paired:
+            stream.seek(header_size)
+            wrapper = stream.read(control)
         stream.seek(header_size + control)
         inflater = zlib.decompressobj(31)
         try:
@@ -229,6 +232,19 @@ def qdk_native(path, arch, rev, tree, wanted):
         project = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/qnap/prepare-qdk-project.py"))
         need(re.fullmatch(project["VERSION"], version), "invalid native QPKG version")
         evidence = {"qpkgVersion": version}
+        if paired:
+            builder = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/qnap/build-qpkg.py"))
+            try:
+                controls = builder["read_controls"](wrapper)
+            except zlib.error as error:
+                raise ValueError("invalid native QDK control compression") from error
+            minimum = re.search(rb'^QTS_MINI_VERSION="([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})"$',
+                                controls["qpkg.cfg"], re.M)
+            need(minimum is not None and controls["qpkg.cfg"] == project["config_bytes"](
+                dict(version=version, minimumQTS=minimum[1].decode("ascii"))), "unexpected QDK configuration")
+            evidence.update(minimumQTS=minimum[1].decode("ascii"),
+                            routinesSHA256=sha256(controls["package_routines"]).hexdigest(),
+                            installerSHA256=sha256(controls["qinstall.sh"]).hexdigest())
     dirs = {"./bin", "./share", "./share/happy"}
     base = dirs | {"./bin/happy", "./Happy.sh", "./share/source.json", "./share/happy/THIRD_PARTY_NOTICES.md"}
     actor = {"./Happy-local-actor.sh", "./bin/happy-qnap-owned-start"}
@@ -249,6 +265,11 @@ def qdk_native(path, arch, rev, tree, wanted):
         need(metadata(tar, "./share/source.json") == {"revision": rev, "tree": tree, "sha256": wanted},
              "native QDK provenance differs")
         binary(tar, "./bin/happy", arch, wanted)
+        if paired:
+            for field, name, member in (("serviceSHA256","Happy.sh","./Happy.sh"),
+                                        ("noticesSHA256","THIRD_PARTY_NOTICES.md","./share/happy/THIRD_PARTY_NOTICES.md")):
+                with select(tar, member, project["LIMITS"][name]) as stream:
+                    evidence[field] = file_digest(stream, "sha256").hexdigest()
         if actor <= seen:
             with select(tar, "./bin/happy-qnap-owned-start", 64 << 20) as stream:
                 helper = stream.read()
@@ -265,9 +286,10 @@ def qdk_pair(proof):
     # must offer the same optional local actor and architecture-neutral hook.
     packages = [item for item in proof if item["platform"] == "qnap"]
     if any("qpkgVersion" in item for item in packages):
-        need(len(packages) == 2 and len({(item.get("qpkgVersion"), item.get("actorHookSHA256"))
-                                         for item in packages}) == 1,
-             "native QPKG pair differs in version or local actor profile")
+        shared = ("qpkgVersion","actorHookSHA256","minimumQTS","routinesSHA256",
+                  "installerSHA256","serviceSHA256","noticesSHA256")
+        need(len(packages) == 2 and len({tuple(item.get(k) for k in shared) for item in packages}) == 1,
+             "native QPKG pair differs in version, shared inputs or local actor profile")
 
 
 def qdk_held_shell(tar, arch, wanted):
@@ -353,13 +375,14 @@ def docker_layer_chain(archive, layers, config_name, config_bytes, cfg, *, tags,
 
 def artifact(row, rev, tree, wanted, apk_root):
     platform, arch = row["platform"], row["architecture"]
+    native_qnap = platform == "qnap" and row.get("qdkFormat") in ("native-fresh-v1","native-fresh-pair-v1")
     evidence = {}
     fields = {"platform", "architecture", "path", "sha256"}
     if platform == "linux" and "nativeInventorySHA256" in row:
         fields.add("nativeInventorySHA256")
     elif platform == "openwrt":
         fields |= {"key", "key_sha256"}
-    elif platform == "qnap" and row.get("qdkFormat") == "native-fresh-v1":
+    elif native_qnap:
         fields.add("qdkFormat")
     elif platform == "qnap":
         fields |= {"dataOffset", "dataBytes", "payloadSHA256"}
@@ -373,8 +396,8 @@ def artifact(row, rev, tree, wanted, apk_root):
          "artifact digest or size differs")
     if platform == "openwrt":
         apk(path, row, wanted, apk_root)
-    elif platform == "qnap" and row.get("qdkFormat") == "native-fresh-v1":
-        evidence = qdk_native(path, arch, rev, tree, wanted)
+    elif native_qnap:
+        evidence = qdk_native(path, arch, rev, tree, wanted, paired=row["qdkFormat"]=="native-fresh-pair-v1")
     elif platform == "qnap":
         offset, size = row["dataOffset"], row["dataBytes"]
         need(type(offset) is int and type(size) is int and 0 < offset < 64 << 10
@@ -504,6 +527,7 @@ def main():
         "nativeInventorySHA256 to bind native-evidence/happy-VERSION/ inventory and compile records. "
         "OpenWrt adds key/key_sha256 "
         "(one reviewed key in its directory). For build-qpkg.py outputs add only qdkFormat=native-fresh-v1; "
+        "for build-pair.py QPKGs preserve qdkFormat=native-fresh-pair-v1 on both rows. "
         "the QDK header selects the payload. Held QPKG adds dataOffset/dataBytes/payloadSHA256. "
         "The two-member held marker layout requires explicit qdkFormat=held-shell-v1; "
         "legacy HELD.json receipts omit it. Verify the source-to-binary mapping and receipt SHA independently. "

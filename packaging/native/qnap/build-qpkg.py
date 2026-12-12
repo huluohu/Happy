@@ -137,15 +137,24 @@ def verify(raw, data, guarded, roster, version):
          and raw[-60:-50].strip().isdigit()
          and raw[-40:] == b"Happy".ljust(20)+version.encode().ljust(10)+b"QNAPQPKG  ",
          "QPKG trailer differs")
-    with tarfile.open(fileobj=io.BytesIO(raw[start:end]), mode="r:") as outer:
+    controls = read_controls(raw[start:end])
+    expected = {"qpkg.cfg": roster["qpkg.cfg"], "package_routines": roster["package_routines"],
+                "qinstall.sh": qdk.digest(guarded)}
+    need({k:qdk.digest(v) for k,v in controls.items()} == expected,
+         "QPKG guarded installer or approved controls differ")
+
+
+def read_controls(wrapper):
+    need(0 < len(wrapper) <= 1 << 20, "invalid QPKG control size")
+    with tarfile.open(fileobj=io.BytesIO(wrapper), mode="r:") as outer:
         need(outer.getnames() == ["control.tar.gz"], "unexpected QPKG control wrapper")
         member = outer.getmembers()[0]
-        need(member.isreg() and not member.issparse() and member.size <= length, "invalid control archive")
+        need(member.isreg() and not member.issparse() and member.size <= len(wrapper), "invalid control archive")
         with outer.extractfile(member) as compressed, gzip.GzipFile(fileobj=compressed) as gz:
             control = gz.read((1 << 20)+1)
             need(len(control) <= 1 << 20, "oversized control archive")
-    expected = {"qpkg.cfg": roster["qpkg.cfg"], "package_routines": roster["package_routines"],
-                "qinstall.sh": qdk.digest(guarded)}
+    expected = {"qpkg.cfg", "package_routines", "qinstall.sh"}
+    controls = {}
     with tarfile.open(fileobj=io.BytesIO(control), mode="r:") as archive:
         seen = set()
         for entry in archive:
@@ -160,10 +169,11 @@ def verify(raw, data, guarded, roster, version):
             if name == "built_info":
                 need(re.fullmatch(rb"time = [0-9]{8}\n", content), "invalid QDK build date")
             else:
-                need(name in expected and qdk.digest(content) == expected[name]
-                     and entry.mode == (0o755 if name == "qinstall.sh" else 0o644),
+                need(name in expected and entry.mode == (0o755 if name == "qinstall.sh" else 0o644),
                      "QPKG guarded installer or approved controls differ")
+                controls[name] = content
         need(seen == {".", "built_info", *expected}, "incomplete QPKG controls")
+    return controls
 
 
 if __name__ == "__main__":

@@ -35,10 +35,10 @@ class Join(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
-        self.a = argparse.Namespace(version="v1",dsm_pair=None, output=root/"draft", apk_root=root,
+        self.a = argparse.Namespace(version="v1",dsm_pair=None,qnap_pair=None, output=root/"draft", apk_root=root,
                                     native_checksums=root/"SHA256SUMS.linux")
         source, tree = "a"*40, "b"*40
-        products = {a: b"\x7fELF\x02\x01"+bytes(12)+m.to_bytes(2, "little")+b"owned"
+        products = getattr(self, "native_products", None) or {a: b"\x7fELF\x02\x01"+bytes(12)+m.to_bytes(2, "little")+b"owned"
                     for a,m in (("amd64",62),("arm64",183))}
         records = []
         self.evidence = root/"native-evidence/happy-v1"
@@ -107,7 +107,8 @@ class Join(unittest.TestCase):
         self.qpkg_versions = {"amd64":"1.0","arm64":"1.0"}
         def read(row, *args):
             self.seen.append(row["platform"])
-            if row["platform"] in ("linux","dsm"):
+            if row["platform"] in ("linux","dsm") or (row["platform"] == "qnap" and self.a.qnap_pair
+                                                    and getattr(self, "native_products", None)):
                 return verify(row,*args)
             if row["platform"] == "qnap":
                 return dict(row, qpkgVersion=self.qpkg_versions[row["architecture"]])
@@ -183,6 +184,31 @@ class Join(unittest.TestCase):
             with self.subTest(file=file), self.assertRaisesRegex(ValueError, "native build evidence differs"):
                 self.check["verify_candidate"](cohort, self.a.apk_root)
             path.write_bytes(raw)
+
+    def test_pair_or_two_single_qpkgs_not_both(self):
+        root = self.a.output.parent
+        self.a.qnap_pair = root/"qnap-pair.json"
+        doc = json.loads(self.a.docker.read_bytes())
+        for row in doc["artifacts"]:
+            row.update(platform="qnap", qdkFormat="native-fresh-pair-v1",
+                       path=str(root/(row["architecture"]+".qpkg")))
+        self.a.qnap_pair.write_text(json.dumps(doc))
+        with self.assertRaises(ValueError):
+            self.join(self.a)
+        self.a.qnap_amd64 = self.a.qnap_arm64 = None
+        rows = doc["artifacts"]
+        for change in (dict(tree="d"*40), dict(binaries={}), dict(artifacts=rows[:1]*2),
+                       dict(artifacts=[rows[0],dict(rows[1],qdkFormat="held-shell-v1")]),
+                       dict(artifacts=[dict(r,qdkFormat="native-fresh-v1") for r in rows]),
+                       dict(signed=True)):
+            self.a.qnap_pair.write_text(json.dumps(dict(doc,**change)))
+            with self.assertRaises(ValueError):
+                self.join(self.a)
+            self.assertFalse(self.a.output.exists())
+        self.a.qnap_pair.write_text(json.dumps(doc))
+        self.join(self.a)
+        cohort = json.loads(self.a.output.read_bytes())
+        self.assertEqual([r for r in cohort["artifacts"] if r["platform"] == "qnap"],rows)
 
     def test_mixed_native_qpkg_versions_never_publish_a_draft(self):
         self.qpkg_versions["arm64"] = "1.1"

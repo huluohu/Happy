@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Build two independently reviewed unsigned fresh-only native QPKGs on Linux amd64."""
+import argparse
+import ctypes
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tarfile
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+prepare = runpy.run_path(str(HERE/"prepare-native-pair.py"))
+native = prepare["native"]
+builder = prepare["load"]("builder", HERE/"build-qpkg.py")
+qdk, need = builder.qdk, builder.need
+check = runpy.run_path(str(prepare["ROOT"]/"scripts/verify-platform-cohort.py"))
+
+
+def build(args):
+    output, reviews = args.output, args.review_dir
+    qdk.output_path(output)
+    need(reviews.is_absolute() and reviews.resolve(strict=True) == reviews and
+         not output.is_relative_to(reviews) and not output.is_relative_to(prepare["ROOT"]),
+         "separate absolute review and output directories required")
+    native.package_request([args.native_version])
+    source = native.source_identity()
+    revision, tree = source["sourceCommit"], source["sourceTree"]
+    common, inputs, hashes = None, {}, {}
+    for target, arch in prepare["TARGETS"].items():
+        base = reviews/target
+        request = argparse.Namespace(input=base/"input", review=base/"review.json",
+                                     review_sha256=getattr(args, target), qdk_arch=target, qdk_deb=args.qdk_deb)
+        review = qdk.review(request.review, request.review_sha256)
+        need((review["revision"],review["tree"],review["qdkArch"]) == (revision,tree,target),
+             "review source or architecture differs")
+        shared = {k:v for k,v in review["files"].items() if k not in ("happy",qdk.ACTOR_HELPER)}
+        profile = (review["version"],review["minimumQTS"],review["format"],shared)
+        need(common is None or common == profile, "package versions, profiles or shared files differ")
+        common = profile
+        product = native.verified_program(prepare["ROOT"], args.native_version, arch, "product", source)
+        need(product["sha256"] == review["files"]["happy"], "review differs from native product")
+        # Check both complete rosters before qbuild. The single-package builder
+        # repeats each approved snapshot check immediately before use.
+        qdk.approved_inputs(request.input, review)
+        inputs[arch] = request
+        hashes[arch] = product["sha256"]
+    need(native.source_identity() == source, "source changed before QDK build")
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    with tempfile.TemporaryDirectory(prefix=".qnap-pair-", dir=output.parent) as tmp:
+        stage = Path(tmp)/"pair"
+        stage.mkdir(mode=0o700)
+        rows, proof = [], []
+        for arch, request in inputs.items():
+            name = f"Happy_{common[0]}_{request.qdk_arch}.qpkg"
+            request.output = stage/name
+            pin = builder.build(request)
+            row = dict(platform="qnap", architecture=arch, qdkFormat="native-fresh-pair-v1",
+                       path=str(request.output), sha256=pin)
+            proof.append(check["artifact"](row, revision, tree, hashes[arch], None))
+            row["path"] = str(output/name)
+            rows.append(row)
+        check["qdk_pair"](proof)
+        need(native.source_identity() == source, "source changed during QDK build")
+        receipt = stage/"qnap-pair.json"
+        receipt.write_bytes(native.json_bytes(dict(source=revision, tree=tree, binaries=hashes, artifacts=rows)))
+        receipt.chmod(0o600)
+        for row in rows:
+            need(check["sha"](stage/Path(row["path"]).name) == row["sha256"], "package changed before publication")
+        # One publication; never replace a competing output, even an empty directory.
+        if rename(-100, os.fsencode(stage), -100, os.fsencode(output), 1) != 0:
+            raise OSError(ctypes.get_errno(), "QNAP pair requires renameat2(RENAME_NOREPLACE)")
+
+
+def parse(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--native-version", required=True)
+    for target in prepare["TARGETS"]:
+        parser.add_argument("--"+target+"-review-sha256", dest=target, required=True)
+    for name in ("review-dir","qdk-deb","output"):
+        parser.add_argument("--"+name, type=Path, required=True)
+    return parser.parse_args(argv)
+
+
+if __name__ == "__main__":
+    args = parse()
+    try:
+        build(args)
+        print("qnap_pair_sha256", check["sha"](args.output/"qnap-pair.json"))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, EOFError, RecursionError,
+            tarfile.TarError, subprocess.SubprocessError) as error:
+        raise SystemExit(f"QNAP pair refused: {error}") from None

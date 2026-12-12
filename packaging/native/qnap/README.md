@@ -95,6 +95,29 @@ Review `input/` and independently approve `review.json` under each of
 its **review** pin, not the ELF pin, with the corresponding QDK selector
 below. Preparation does not run qbuild, issue approval or sign a package.
 
+## Build both fresh-only QPKGs for one cohort
+
+On the same clean checkout and Linux build host described below, after
+independent review of **both** proposals, use a new private output path
+outside the review and checkout directories. Atomic publication requires
+Linux libc and filesystem support for `renameat2(RENAME_NOREPLACE)`.
+
+```sh
+python3 -IB packaging/native/qnap/build-pair.py \
+  --native-version "$NATIVE_VERSION" --review-dir "$REVIEW_DIR" \
+  --x86_64-review-sha256 "$APPROVED_X86_64_REVIEW_SHA256" \
+  --arm_64-review-sha256 "$APPROVED_ARM_64_REVIEW_SHA256" \
+  --qdk-deb "$QDK_AMD64_DEB" --output "$QNAP_OUTPUT"
+```
+
+Pass `--qnap-pair "$QNAP_OUTPUT/qnap-pair.json"` to
+`scripts/join-platform-cohort.py` instead of both single-package options.
+Both rows use `native-fresh-pair-v1`: join and detached verification
+compare the actual package version, minimum QTS, installer, routines,
+service script, notices and optional local actor hook across architectures.
+The pair is unsigned and fresh-only. A reviewed optional local actor is
+not a QTS service integration. Nothing is installed or started.
+
 ## Build one fresh-only native QPKG
 
 On a non-root Linux x86-64 build host with Python 3.11+, Debian

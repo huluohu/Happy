@@ -1,10 +1,13 @@
 """Synthetic Go records and helper compile; real QDK project generation only."""
 import argparse
 import importlib.util
+import io
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -67,6 +70,139 @@ class NativePair(unittest.TestCase):
             exe = self.root/"bin/packages"/f"happy-v1-linux-{arch}"/"happy"
             Path(cmd[cmd.index("-o")+1]).write_bytes(exe.read_bytes()+b"helper")
         self.compile = self.enterContext(patch.object(pair.subprocess,"check_call",side_effect=compile_helper))
+
+    def pair_request(self):
+        pair.prepare(self.args)
+        tool = runpy.run_path(str(HERE/"build-pair.py"))
+        self.enterContext(patch.dict(tool["prepare"], ROOT=self.root))
+        self.enterContext(patch.dict(tool["build"].__globals__, native=pair.native))
+        root = self.args.output
+        args = tool["parse"](["--native-version","v1","--review-dir",str(root),
+                             "--qdk-deb",str(self.f.root/"fixture.deb"),"--output",str(self.f.root/"qpkgs"),
+                             "--x86_64-review-sha256",fixture.digest((root/"x86_64/review.json").read_bytes()),
+                             "--arm_64-review-sha256",fixture.digest((root/"arm_64/review.json").read_bytes())])
+        return tool, args
+
+    def test_validate_both_before_vendor_build(self):
+        tool, args = self.pair_request()
+        build = self.enterContext(patch.object(tool["builder"], "build"))
+        path = self.args.output/"arm_64/review.json"
+        original = path.read_bytes()
+        for changes in (dict(revision="e"*40), dict(tree="a"*40), dict(version="2.0"),
+                        dict(minimumQTS="5.1.0"), dict(qdkArch="x86_64")):
+            path.write_text(json.dumps(dict(json.loads(original),**changes)))
+            with patch.object(args,"arm_64",fixture.digest(path.read_bytes())), self.assertRaises(ValueError):
+                tool["build"](args)
+        path.write_bytes(original)
+        with patch.object(args,"arm_64",args.x86_64), self.assertRaises(ValueError):
+            tool["build"](args)
+        (self.args.output/"arm_64/input/happy").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            tool["build"](args)
+        build.assert_not_called()
+        self.assertFalse(args.output.exists())
+
+    @staticmethod
+    def wrap_fixture(work, project, out, target):
+        # Replace only vendor packaging. Keep the actual project, compressed
+        # payload, control and QPKG readback and both cohort readers.
+        def archive(mode, entries):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream,mode=mode,format=tarfile.USTAR_FORMAT) as tar:
+                if "qinstall.sh" in entries:
+                    root = tarfile.TarInfo(".")
+                    root.type = tarfile.DIRTYPE
+                    tar.addfile(root)
+                for name,raw in entries.items():
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(raw)
+                    entry.mode = 0o755 if name == "qinstall.sh" else 0o644
+                    tar.addfile(entry,io.BytesIO(raw))
+            return stream.getvalue()
+        control = archive("w:gz", {"qpkg.cfg":(project/"qpkg.cfg").read_bytes(),
+                                  "package_routines":(project/"package_routines").read_bytes(),
+                                  "qinstall.sh":b"inert", "built_info":b"time = 20261212\n"})
+        outer = archive("w:", {"control.tar.gz":control})
+        data = (work/"data.tar.gz").read_bytes()
+        cpu = {"arm_64":"aarch64","x86_64":"x86_64"}[target]
+        header = (f'#!/bin/sh\n# expr match "$cpu_arch" "{cpu}"\nscript_len=1024\n'
+                  f'offset=$(/usr/bin/expr $script_len + {len(outer)})\n'
+                  f'offset=$(/usr/bin/expr $offset + {len(data)})\n# /bin/sh qinstall.sh inert\n')
+        footer = b" "*40+b"1234567890"+b" "*10+b"Happy".ljust(20)+b"1.0.0".ljust(10)+b"QNAPQPKG  "
+        out.mkdir()
+        (out/f"Happy_1.0.0_{target}.qpkg").write_bytes(header.encode().ljust(1016)+b"\nexit 1\n"+outer+data+footer)
+
+    def test_review_to_pair_to_join_with_fixture_vendor(self):
+        self.args.with_local_actor = True
+        tool, args = self.pair_request()
+        self.enterContext(patch.object(tool["builder"], "vendor", return_value=b"inert"))
+        def fail_second(work, project, out, target):
+            if target == "arm_64":
+                raise ValueError("second package")
+            self.wrap_fixture(work, project, out, target)
+        with patch.object(tool["builder"], "invoke", side_effect=fail_second), self.assertRaisesRegex(ValueError,"second package"):
+            tool["build"](args)
+        self.assertFalse(args.output.exists())
+        competitor = self.f.root/"concurrent"
+        def race(work, project, out, target):
+            if target == "arm_64":
+                competitor.mkdir()
+            self.wrap_fixture(work, project, out, target)
+        with patch.object(args, "output", competitor), patch.object(tool["builder"], "invoke", side_effect=race):
+            with self.assertRaises(FileExistsError):
+                tool["build"](args)
+        self.assertEqual(list(competitor.iterdir()), [])
+        with patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture):
+            tool["build"](args)
+        join = runpy.run_path(str(HERE.parents[2]/"scripts/test-join-platform-cohort.py"))["Join"]()
+        self.addCleanup(join.doCleanups)
+        join.native_products = {arch:(self.args.output/target/"input/happy").read_bytes()
+                                for target,arch in pair.TARGETS.items()}
+        join.setUp()
+        join.a.qnap_pair = args.output/"qnap-pair.json"
+        join.a.qnap_amd64 = join.a.qnap_arm64 = None
+        join.join(join.a)
+        candidate = json.loads(join.a.output.read_bytes())
+        self.assertEqual(len(candidate["artifacts"]),11)
+        receipt = json.loads(join.a.qnap_pair.read_bytes())
+        self.assertEqual([r for r in candidate["artifacts"] if r["platform"]=="qnap"],receipt["artifacts"])
+        # Rebuild arm64 with each independently valid alternate review.
+        # A fresh receipt that pins both real output files must still fail
+        # when those files did not come from one common release profile.
+        from copy import deepcopy
+        base = args.review_dir/"arm_64"
+        review = json.loads((base/"review.json").read_bytes())
+        for field in ("minimumQTS","Happy.sh","package_routines","THIRD_PARTY_NOTICES.md"):
+            alternate = deepcopy(review)
+            if field == "minimumQTS":
+                alternate[field] = "5.1.0"
+            else:
+                member = base/"input"/field
+                original = member.read_bytes()
+                member.write_bytes(original+b"\n# independent alternative\n")
+                alternate["files"][field] = fixture.digest(member.read_bytes())
+            proposal = base/"alternative.json"
+            proposal.write_text(json.dumps(alternate))
+            request = argparse.Namespace(input=base/"input",review=proposal,qdk_arch="arm_64",
+                review_sha256=fixture.digest(proposal.read_bytes()),qdk_deb=args.qdk_deb,
+                output=args.output/(field+".qpkg"))
+            mixed = deepcopy(receipt)
+            row = mixed["artifacts"][1]
+            with patch.object(tool["builder"], "invoke", side_effect=self.wrap_fixture):
+                row.update(path=str(request.output),sha256=tool["builder"].build(request))
+            tool["check"]["artifact"](row,mixed["source"],mixed["tree"],mixed["binaries"]["arm64"],None)
+            join.a.qnap_pair.write_text(json.dumps(mixed))
+            join.a.output = self.f.root/("mixed-"+field)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "QPKG pair"):
+                join.join(join.a)
+            if field != "minimumQTS":
+                member.write_bytes(original)
+        join.a.qnap_pair.write_text(json.dumps(receipt))
+        Path(receipt["artifacts"][1]["path"]).write_bytes(b"changed")
+        join.a.output = self.f.root/"bad"
+        with self.assertRaisesRegex(ValueError,"digest"):
+            join.join(join.a)
+        self.assertFalse(join.a.output.exists())
 
     def test_explicit_actor_and_default_enter_real_project_tool(self):
         for actor in (False, True):

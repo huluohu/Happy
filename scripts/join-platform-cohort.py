@@ -83,6 +83,23 @@ def dsm_rows(args, cohort):
     return rows
 
 
+def qnap_rows(args, cohort):
+    if not args.qnap_pair:
+        need(args.qnap_amd64 and args.qnap_arm64, "both QNAP packages or a pair required")
+        return [nas_row(getattr(args, "qnap_"+a), "qnap", a) for a in ARCHES]
+    need(not args.qnap_amd64 and not args.qnap_arm64, "choose one QNAP receipt source")
+    doc = check["obj"](read(args.qnap_pair))
+    need(set(doc) == {"source","tree","binaries","artifacts"}
+         and all(doc[k] == cohort[k] for k in ("source","tree","binaries")),
+         "QNAP pair differs from cohort")
+    rows = doc["artifacts"]
+    need(type(rows) is list and len(rows) == 2 and {r["architecture"] for r in rows} == set(ARCHES)
+         and all(r["platform"] == "qnap" and r["qdkFormat"] == "native-fresh-pair-v1"
+                 and Path(r["path"]).parent == args.qnap_pair.parent for r in rows),
+         "incorrect QNAP pair roles or package directory")
+    return rows
+
+
 def join(args):
     out = args.output
     need(out.is_absolute() and out.parent.resolve(strict=True) == out.parent
@@ -113,8 +130,7 @@ def join(args):
                  "OpenWrt pair must use one reviewed key")
         rows.extend(items)
     rows.extend(dsm_rows(args,cohort))
-    for arch in ARCHES:
-        rows.append(nas_row(getattr(args, "qnap_"+arch), "qnap", arch))
+    rows.extend(qnap_rows(args, cohort))
     cohort["artifacts"] = sorted(rows, key=lambda r:(r["platform"],r["architecture"]))
     check["verify_candidate"](cohort, args.apk_root)
     data = (json.dumps(cohort, sort_keys=True, indent=2)+"\n").encode()
@@ -137,8 +153,9 @@ if __name__ == "__main__":
                             ("output","new unapproved JSON file")):
         parser.add_argument("--"+name, type=Path, required=True, help=help_text)
     parser.add_argument("--dsm-pair", type=Path, help="dsm-pair.json instead of separate DSM rows")
+    parser.add_argument("--qnap-pair", type=Path, help="qnap-pair.json instead of separate QNAP rows")
     for name in ("dsm-amd64", "dsm-arm64", "qnap-amd64", "qnap-arm64"):
-        parser.add_argument("--"+name, type=Path, nargs=2, required=name.startswith("qnap-"),
+        parser.add_argument("--"+name, type=Path, nargs=2,
             metavar=("PACKAGE","STDOUT_JSON"), help="capture build-reviewed.py or build-qpkg.py stdout")
     try:
         join(parser.parse_args())

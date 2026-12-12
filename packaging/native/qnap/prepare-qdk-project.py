@@ -160,6 +160,12 @@ def output_path(path):
     need(not path.parent.stat().st_mode & 0o022, "unsafe output parent")
 
 
+def config_bytes(r):
+    return ('QPKG_NAME="Happy"\nQPKG_DISPLAY_NAME="Happy"\n'
+            f'QPKG_VER="{r["version"]}"\nQPKG_AUTHOR="Happy"\nQPKG_RC_NUM="101"\n'
+            f'QTS_MINI_VERSION="{r["minimumQTS"]}"\nQPKG_SERVICE_PROGRAM="Happy.sh"\n').encode()
+
+
 def write_project(project, qbuild_output, stage, files, r):
     output_path(project)
     output_path(qbuild_output)
@@ -167,9 +173,7 @@ def write_project(project, qbuild_output, stage, files, r):
     need(not any(a.is_relative_to(b) or b.is_relative_to(a) for i,a in enumerate(roots) for b in roots[i+1:]),
          "input, QDK project and future builds must be disjoint")
     selector = r["qdkArch"]
-    config = ('QPKG_NAME="Happy"\nQPKG_DISPLAY_NAME="Happy"\n'
-              f'QPKG_VER="{r["version"]}"\nQPKG_AUTHOR="Happy"\nQPKG_RC_NUM="101"\n'
-              f'QTS_MINI_VERSION="{r["minimumQTS"]}"\nQPKG_SERVICE_PROGRAM="Happy.sh"\n').encode()
+    config = config_bytes(r)
     marker = (json.dumps({"revision":r["revision"],"tree":r["tree"],"sha256":r["files"]["happy"]},sort_keys=True)+"\n").encode()
     roster = {"qpkg.cfg":(0o644,config),"package_routines":(0o644,files["package_routines"]),
               "shared/Happy.sh":(0o755,files["Happy.sh"]),
