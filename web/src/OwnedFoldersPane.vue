@@ -120,6 +120,19 @@ const copy = computed(() => ({
 }));
 const opened = ref(false),
   target = ref("root");
+const returnParent = ref("");
+const parentButton = ref<HTMLButtonElement>();
+function returnToParent(event: Event) {
+  if (
+    !parentButton.value ||
+    event.target !== parentButton.value ||
+    !returnParent.value ||
+    working.value ||
+    view.value
+  )
+    return;
+  return load(returnParent.value, true);
+}
 const view = ref<FolderView | null>(null),
   name = ref("");
 const working = ref<"read" | "write" | "">("");
@@ -542,6 +555,7 @@ function reset() {
   status.value = "";
   needsRead.value = false;
   target.value = "root";
+  returnParent.value = "";
   clearRename();
   trashItem.value = null;
   clearMove();
@@ -613,6 +627,19 @@ async function load(
 ) {
   const scope = props.scope;
   if (!scope || !opened.value || working.value) return;
+  // Remember only a direct parent proven by this owner's last listing.
+  // Refreshing a failed child may retry its read, never a mutation.
+  const previous = view.value;
+  const parent = saved
+    ? ""
+    : previous?.children.some(
+          (row) => row.id === id && row.parent === previous.current.id,
+        )
+      ? previous.current.id
+      : target.value === id
+        ? returnParent.value
+        : "";
+  returnParent.value = "";
   reviewing.value = false;
   mountedMoveReview.value = null;
   trashItem.value = null;
@@ -688,6 +715,8 @@ async function load(
   } catch (error) {
     if (current(run, scope)) {
       const problem = code(error);
+      if (problem === "files_not_found" || problem === "files_busy")
+        returnParent.value = parent;
       if (problem !== "files_busy") pendingMedia = null;
       status.value =
         problem === "files_storage_read_only"
@@ -1450,6 +1479,15 @@ async function prepareDownload(item: FileItem) {
       </details>
       <button type="button" :disabled="!!working" @click="load(target)">
         {{ copy.refresh }}
+      </button>
+      <button
+        v-if="returnParent && !view && !working"
+        id="owned-folder-return-parent"
+        ref="parentButton"
+        type="button"
+        @click="returnToParent"
+      >
+        {{ copy.up }}
       </button>
       <div v-if="picked" class="owned-folder-move">
         <p ref="moveSubject" tabindex="-1">

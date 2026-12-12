@@ -1,3 +1,4 @@
+import { APIError } from "../src/api.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { click, flush, harness, set } from "./auth-static-harness.ts";
@@ -156,4 +157,162 @@ for (const action of ["create", "move"]) {
       }
     });
   }
+}
+
+for (const mode of [
+  "move",
+  "abandon",
+  "version",
+  "generation",
+  "scope",
+  "retry",
+  "blocked",
+]) {
+  test(
+    "failed child navigation returns by an explicit parent read: " + mode,
+    async (t) => {
+      const host = harness(async () => assert.fail("unexpected transport"));
+      const root = { id: "root", parent: "", name: "root", revision: 2 };
+      const make = (n: number, name: string, parent: string) => ({
+        id: "d-" + String(n).repeat(32),
+        name,
+        parent,
+        revision: 1,
+      });
+      const parent = { ...make(1, "Parent", root.id), revision: 4 };
+      const source = make(2, "Source", parent.id);
+      const missing = make(3, "Missing", parent.id);
+      const other = make(4, "Other", parent.id);
+      const calls: string[] = [];
+      const forbidden = () => assert.fail("unexpected write");
+      let failed = false;
+      let moved = false;
+      const v = host.mount("OwnedFoldersPane.vue", {
+        locale: "en",
+        scope: "first",
+        canCreate: true,
+        list: async (id: string, scope: string) => {
+          calls.push(scope + ":" + id);
+          if (id === missing.id) {
+            failed = true;
+            throw new APIError(
+              mode === "blocked"
+                ? "files_forbidden"
+                : mode === "retry"
+                  ? "files_busy"
+                  : "files_not_found",
+            );
+          }
+          return folder.ownedFolderView(
+            {
+              version: moved || (failed && mode === "version") ? 6 : 5,
+              generation:
+                moved || (failed && ["version", "generation"].includes(mode))
+                  ? 7
+                  : 6,
+              current:
+                id === root.id
+                  ? root
+                  : id === parent.id
+                    ? parent
+                    : { ...other, revision: moved ? 2 : 1 },
+              children:
+                id === root.id
+                  ? [parent]
+                  : id === parent.id
+                    ? [source, missing, other]
+                    : moved
+                      ? [{ ...source, parent: other.id, revision: 2 }]
+                      : [],
+            },
+            id,
+          );
+        },
+        move: async (input: folder.FolderMove, name: string) => {
+          calls.push("move");
+          assert.equal(input.from, parent.id);
+          assert.equal(input.to, other.id);
+          assert.equal(input.folder, source.id);
+          moved = true;
+          return folder.ownedFolderMoved(
+            { ...source, parent: other.id, revision: 2 },
+            folder.ownedFolderMovePayload(input),
+            name,
+          );
+        },
+        create: forbidden,
+        moveFile: forbidden,
+        renameFolder: forbidden,
+        renameFile: forbidden,
+        upload: forbidden,
+        download: forbidden,
+      });
+      t.after(() => v.app.unmount());
+      const get = (id: string) =>
+        host.nodes().find((n) => n.props.id === "owned-folder-" + id);
+      const enter = async (name: string) =>
+        click(
+          host.nodes().find((n) => n.type === "bdi" && n.text === name)!
+            .parent!,
+        );
+      await click(host.id("owned-folders-toggle"));
+      await enter(parent.name);
+      if (mode !== "retry") await click(get("pick-" + source.id)!);
+      await enter(missing.name);
+      const trace = ["first:root", "first:" + parent.id, "first:" + missing.id];
+      assert.deepEqual(calls, trace);
+      if (mode === "blocked") {
+        assert.ok(!get("return-parent"));
+        return;
+      }
+      const back = get("return-parent");
+      assert.ok(back);
+      if (mode === "scope") {
+        v.props.scope = "second";
+        await flush();
+        await click(back);
+        assert.deepEqual(calls, trace);
+        assert.ok(!get("return-parent"));
+        return;
+      }
+      if (mode === "retry") {
+        await click(
+          host.nodes().find((n) => n.text === ownedFolderCopy.en.refresh)!,
+        );
+        trace.push("first:" + missing.id);
+      }
+      if (mode === "abandon")
+        await click(
+          host.nodes().find((n) => n.text === ownedMoveCopy.en.cancel)!,
+        );
+      await click(get("return-parent")!);
+      trace.push("first:" + parent.id);
+      assert.deepEqual(calls, trace);
+      assert.ok(!get("return-parent"));
+      if (mode !== "move") {
+        assert.ok(get("pick-" + source.id));
+        assert.ok(!get("review"));
+        return;
+      }
+      assert.ok(get("review")?.props.disabled);
+      await enter(other.name);
+      await click(get("review")!);
+      assert.ok(!moved);
+      await click(get("confirm")!);
+      assert.deepEqual(calls, [
+        ...trace,
+        "first:" + other.id,
+        "move",
+        "first:" + other.id,
+      ]);
+      assert.ok(
+        host
+          .nodes()
+          .some(
+            (n) =>
+              n.props.role === "status" && n.text === ownedMoveCopy.en.moved,
+          ),
+      );
+    },
+  );
 }
