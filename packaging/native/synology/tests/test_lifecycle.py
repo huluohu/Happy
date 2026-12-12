@@ -174,6 +174,74 @@ exec /bin/sleep 40
         self.assertEqual((self.app/"state.json").read_text(), "{}")
         self.assertEqual(sentinel.read_bytes(), b"original")
 
+    def test_removal_never_consumes_an_unrecognized_launch_grant(self):
+        self.install()
+        self.enroll()
+        grant = self.app/"enable"
+        for content in (b"private note", self.digest.encode(), b"0"*64+b"\n"):
+            for phase in ("UNINSTALL", "UPGRADE"):
+                for hook in ("preuninst", "postuninst"):
+                    with self.subTest(content=content, phase=phase, hook=hook):
+                        grant.write_bytes(content)
+                        grant.chmod(0o600)
+                        before = grant.stat()
+                        result = self.invoke(hook, phase)
+                        self.assertTrue(grant.exists())
+                        self.assertTrue(os.path.samestat(before, grant.stat()))
+                        self.assertEqual(grant.read_bytes(), content)
+                        self.assertEqual(result, 4)
+        self.assertEqual((self.app/"state.json").read_bytes(), b"{}")
+
+    def test_postuninst_refuses_grant_replaced_during_read(self):
+        self.install()
+        self.enroll()
+        grant = self.app/"enable"
+        replacement = self.app/"replacement"
+        replacement.write_bytes(b"keep this file")
+        replacement.chmod(0o600)
+        expected = replacement.stat()
+        # Inject a rename into the disposable callback just after it has
+        # read the original approved bytes, before checking the live name.
+        script = self.scripts/"postuninst"
+        line = "            data = grant.read(66)"
+        raw = script.read_text()
+        self.assertEqual(raw.count(line), 1)
+        script.write_text(raw.replace(line, line+'\n            (app/"replacement").replace(app/"enable")'))
+        self.assertEqual(self.invoke("postuninst"), 4)
+        self.assertTrue(os.path.samestat(expected, grant.stat()))
+        self.assertEqual(grant.read_bytes(), b"keep this file")
+
+    def test_only_outgoing_package_withdraws_its_grant_during_upgrade(self):
+        self.install()
+        self.enroll()
+        grant = self.app/"enable"
+        new_bytes = self.worker.read_bytes()+b"# next version\n"
+        new_pin = spk.sha(new_bytes)
+        for hook in ("preupgrade", "preinst", "postinst", "postupgrade", "start-stop-status"):
+            script = self.scripts/hook
+            script.write_text(script.read_text().replace(self.digest, new_pin))
+        grant.write_bytes(b"invalid")
+        self.assertEqual(self.invoke("preupgrade"), 4)
+        self.assertEqual(grant.read_bytes(), b"invalid")
+        grant.write_text(self.digest+"\n")
+        self.assertEqual(self.invoke("preupgrade"), 0)
+        self.assertEqual(self.invoke("preuninst", "UPGRADE"), 0)
+        self.assertEqual(grant.read_text(), self.digest+"\n")
+        grant.write_text(new_pin+"\n")
+        self.assertEqual(self.invoke("postuninst", "UPGRADE"), 4)
+        self.assertEqual(grant.read_text(), new_pin+"\n")
+        grant.write_text(self.digest+"\n")
+        self.assertEqual(self.invoke("postuninst", "UPGRADE"), 0)
+        self.assertFalse(grant.exists())
+        self.assertEqual(self.invoke("postuninst", "UPGRADE"), 0)
+        self.assertEqual(self.invoke("preinst", "UPGRADE"), 0)
+        self.worker.write_bytes(new_bytes)
+        for hook in ("postinst", "postupgrade"):
+            self.assertEqual(self.invoke(hook, "UPGRADE"), 0)
+        self.assertFalse(grant.exists())
+        self.assertEqual(self.invoke("status"), 3)
+        self.assertEqual((self.app/"state.json").read_bytes(), b"{}")
+
     def test_aborted_upgrade_keeps_approved_owner_launch(self):
         self.install()
         self.enroll()

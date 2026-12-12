@@ -321,6 +321,35 @@ def version_parts(text):
     return features + [0]*(3-len(features)), build
 
 
+def removal_grant(app, lock, hook, pin):
+    # DSM calls preupgrade from the incoming package. Only the outgoing
+    # package can identify which grant it is entitled to withdraw.
+    directory = os.open("happy", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=lock)
+    try:
+        require(os.path.samestat(os.fstat(directory), app.lstat()))
+        try:
+            seen = os.stat("enable", dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            if hook == "postuninst":
+                os.fsync(directory)  # Also finish a retry after an interrupted withdrawal.
+            return
+        with regular(app/"enable", {os.getuid()}, 0o600, 65) as grant:
+            require(os.path.samestat(seen, os.fstat(grant.fileno())))
+            data = grant.read(66)
+            if hook == "preupgrade":
+                require(re.fullmatch(rb"[0-9a-f]{64}\n", data))
+            else:
+                require(data == (pin+"\n").encode())
+            require(os.path.samestat(os.fstat(directory), app.lstat()))
+            current = os.stat("enable", dir_fd=directory, follow_symlinks=False)
+            require(os.path.samestat(seen, current) and current.st_ctime_ns == seen.st_ctime_ns)
+            if hook == "postuninst":
+                os.unlink("enable", dir_fd=directory)
+                os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def main(hook, pin, version, args):
     os.umask(0o077)
     actor = pwd.getpwnam("Happy")
@@ -395,11 +424,7 @@ def main(hook, pin, version, args):
         # against a live monitor; still test the lease if no marker exists.
         require(service(app, "check-stopped") == 3)
         if hook in ("preupgrade", "preuninst", "postuninst"):
-            enable = app/"enable"
-            if os.path.lexists(enable):
-                with regular(enable, {actor.pw_uid}, 0o600, 65):
-                    if hook == "postuninst":
-                        enable.unlink()
+            removal_grant(app, lock, hook, pin)
         elif hook in ("postinst", "postupgrade"):
             product(target, pin).close()
             require(not os.path.lexists(app/"enable"))
