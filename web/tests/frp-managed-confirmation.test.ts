@@ -31,6 +31,7 @@ type Role =
   | "relay-secondary"
   | "connector"
   | "visitor"
+  | "visitor-secondary"
   | "connector-secondary";
 type Node = {
   props: Record<string, unknown>;
@@ -1548,5 +1549,93 @@ test("managed relay start does not accept unrelated successful HTTP observations
         relay.app.unmount();
       }
     });
+  }
+});
+
+test("one service on a shared STCP port reviews and stops only its own local client slot", async (t) => {
+  for (const role of ["visitor", "connector"] as const) {
+    await t.test(role, async () => {
+      const posts: string[] = [];
+      const fetcher: typeof fetch = async (url, init) => {
+        const slot = String(url).split("/").at(-1)!;
+        const secondary = slot.endsWith("-secondary");
+        const local = secondary ? 18003 : 18002;
+        const stop = init?.method === "POST";
+        if (stop) {
+          posts.push(slot);
+          assert.deepEqual(JSON.parse(String(init.body)), {
+            action: "stop", revision: rev1, confirm: true,
+          });
+        }
+        return Response.json({
+          state: stop ? "stopped" : "running",
+          revision: stop ? rev2 : rev1,
+          ...(stop ? { stoppedFromRevision: rev1 } : {}),
+          relayIP: "127.0.0.1",
+          relayPort: 18001,
+          serviceName: secondary ? "media" : "files",
+          ...(role === "visitor" ? { visitorPort: local } : { targetPort: local }),
+        });
+      };
+      const a = mount(role, fetcher, "d".repeat(64));
+      const b = mount(`${role}-secondary`, fetcher, "d".repeat(64));
+      try {
+        await flush();
+        await a.click("stop");
+        const scope = readText(a.get("action-scope"));
+        assert.match(scope, /files/);
+        assert.match(scope, /127\.0\.0\.1:18001/);
+        assert.match(scope, /127\.0\.0\.1:18002/);
+        assert.doesNotMatch(scope, /media|18003/);
+        await a.click("confirm");
+        assert.deepEqual(posts, [role]);
+        assert.equal(a.get("state")?.props["data-state"], "stopped");
+        assert.equal(b.get("state")?.props["data-state"], "running");
+        assert.equal(a.get("outcome"), undefined);
+      } finally {
+        a.app.unmount();
+        b.app.unmount();
+      }
+    });
+  }
+});
+
+test("shared service changes invalidate the local client decision and cannot acknowledge it", async (t) => {
+  for (const [i, change] of [
+    { serviceName: "replacement" }, { targetPort: 18005 },
+    { relayIP: "127.0.0.2" }, { relayPort: 18006 },
+  ].entries()) {
+    for (const phase of ["read", "reply"]) {
+      await t.test(phase + " " + Object.keys(change)[0], async () => {
+        let reads = 0, posts = 0;
+        const panel = mount("connector-secondary", async (_url, init) => {
+          const stop = init?.method === "POST";
+          if (stop) posts++;
+          else reads++;
+          const replace = phase === "read" ? reads >= 2 : stop;
+          return Response.json({
+            state: stop ? "stopped" : "running",
+            revision: stop ? rev2 : rev1,
+            ...(stop ? { stoppedFromRevision: rev1 } : {}),
+            relayIP: "127.0.0.1", relayPort: 18001,
+            serviceName: "media", targetPort: 18002,
+            ...(replace ? change : {}),
+          });
+        }, (100 + i * 2 + Number(phase === "reply")).toString(16).repeat(32));
+        try {
+          await flush();
+          await panel.click("stop");
+          await panel.click("confirm");
+          assert.equal(posts, phase === "read" ? 0 : 1);
+          assert.equal(panel.get("confirm"), undefined);
+          if (phase === "reply") {
+            assert.equal(panel.get("outcome")?.props["data-action"], "stop");
+            assert.equal(reads, 3);
+          }
+        } finally {
+          panel.app.unmount();
+        }
+      });
+    }
   }
 });

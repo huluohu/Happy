@@ -794,16 +794,20 @@ watch(
 const failed = ref(false);
 const busy = ref(false);
 const pending = ref<Action>();
+// Client A and B can share the same relay port without using named TLS.
+// The role URL selects a worker; retain the reviewed service and local port too.
+const sameEndpoint = (before: View, after: View) =>
+  before.relayIP === after.relayIP &&
+  before.relayPort === after.relayPort &&
+  before.serviceName === after.serviceName &&
+  before.secondServiceName === after.secondServiceName &&
+  before.namedTLSHost === after.namedTLSHost &&
+  before.targetPort === after.targetPort &&
+  before.visitorPort === after.visitorPort;
 const sameDecision = (before: View, after: View) =>
   before.state === after.state &&
   before.revision === after.revision &&
-  before.namedTLSHost === after.namedTLSHost &&
-  (!before.namedTLSHost || (before.relayIP === after.relayIP && before.relayPort === after.relayPort)) &&
-  (!isRelay.value ||
-    (before.relayIP === after.relayIP &&
-      before.relayPort === after.relayPort &&
-      before.serviceName === after.serviceName &&
-      before.secondServiceName === after.secondServiceName));
+  sameEndpoint(before, after);
 function invalidateDecision() {
   pending.value = undefined;
   resetSecrets();
@@ -885,6 +889,7 @@ async function request(
   operation: AbortController,
   command?: { action: FRPOperatorAction; revision: string },
 ) {
+  const reviewed = view.value;
   const ongoing = ++sequence;
   const started = readClocks();
   const headers = managementHeaders(route.value);
@@ -937,6 +942,12 @@ async function request(
     !/^[a-f0-9]{32}$/.test(result.revision)
   )
     throw Error("frp_visitor_unavailable");
+  if (
+    !isRelay.value &&
+    (command?.action === "start" || command?.action === "stop") &&
+    (!reviewed || !sameEndpoint(reviewed, result))
+  )
+    throw Error("frp_client_scope_unconfirmed");
   // An admitted start advances the role revision and enters its own
   // starting lifecycle. A generic stopped snapshot cannot acknowledge it.
   if (
@@ -1546,10 +1557,22 @@ async function change(action: FRPOperatorAction) {
           {{ t[pending === "start" ? 11 : 12] }}? {{ t[0] }} ·
           <code>{{ view.relayIP }}:{{ view.relayPort }}</code>
         </p>
-        <p v-else-if="!isRelay && view.namedTLSHost && (pending === 'start' || pending === 'stop')"
-           :id="prefix + '-action-scope'">
-          {{ t[pending === "start" ? 11 : 12] }}? <code>{{ view.relayIP }}:{{ view.relayPort }}</code> ·
-          <code>{{ view.namedTLSHost }}</code>
+        <p
+          v-else-if="
+            !isRelay &&
+            (view.serviceName || view.namedTLSHost) &&
+            (pending === 'start' || pending === 'stop')
+          "
+          :id="prefix + '-action-scope'"
+        >
+          {{ t[pending === "start" ? 11 : 12] }}? {{ t[0] }} ·
+          <code>{{ view.relayIP }}:{{ view.relayPort }}</code>
+          <code v-if="view.namedTLSHost"> · {{ view.namedTLSHost }}</code>
+          <code v-if="view.serviceName"> · {{ view.serviceName }}</code>
+          <template v-if="isConnector ? view.targetPort : view.visitorPort">
+            · {{ t[4] }}
+            <code>127.0.0.1:{{ isConnector ? view.targetPort : view.visitorPort }}</code>
+          </template>
         </p>
         <p v-else>
           {{ t[pending === "start" ? 11 : pending === "stop" ? 12 : 13] }}?
