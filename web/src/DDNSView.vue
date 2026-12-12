@@ -56,6 +56,16 @@ const cloudflareConfigs = computed(() =>
     (s) => s.kind === "ddns" && Object.hasOwn(s, "cloudflareDNS"),
   ),
 );
+// The gateway has one console review and one timer, not one per row.
+// Consult live state even when two buttons fire before the next DOM update.
+const occupiedChecks = reactive(new Set<string>());
+function checkState(name: string, occupied: boolean) {
+  if (occupied) occupiedChecks.add(name);
+  else occupiedChecks.delete(name);
+}
+function otherCheck(name: string) {
+  return [...occupiedChecks].find((service) => service !== name);
+}
 const cloudflareText = computed(() => cloudflareDNSReadOnly[props.locale]);
 const historyService = ref(""),
   historyPage = ref(1);
@@ -387,6 +397,8 @@ onUnmounted(() => {
           <DDNSReadCheck
             v-if="s.cloudflareDNS"
             :name="s.name"
+            :other-check="otherCheck"
+            @check-state="checkState"
             :record-name="s.cloudflareDNS.recordName"
             :record-type="s.cloudflareDNS.recordType"
             :enabled="s.enabled"

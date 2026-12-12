@@ -235,3 +235,128 @@ test("a configuration revision cannot release a dispatched DDNS read-check revie
     "ddns/read-check/status", "ddns/read-check/status",
   ]);
 });
+
+test("DDNS rows share one review and timer without losing per-record status", async (t) => {
+  for (const release of [
+    "discard",
+    "cancel",
+    "removed",
+    "acknowledge",
+  ] as const) {
+    await t.test(release, async (t) => {
+      const v6 = {
+        ...cf,
+        name: "cf-aaaa",
+        cloudflareDNS: {
+          ...cf.cloudflareDNS,
+          recordId: "d".repeat(32),
+          recordType: "AAAA",
+          content: "2001:db8::1",
+        },
+      };
+      const calls: string[] = [];
+      const ready = Promise.withResolvers<void>();
+      const dueUTC = "2026-12-11T05:10:00.000000000Z";
+      const id = "c".repeat(48);
+      const h = harness(
+        async (path, body) => {
+          const action = path.split("/").at(-1);
+          calls.push(action + ":" + (body.name ?? body.id));
+          if (action === "prepare") {
+            if (body.name === cf.name) await ready.promise;
+            const row = body.name === cf.name ? cf : v6;
+            return {
+              id,
+              dueUTC,
+              service: row.name,
+              recordName: row.cloudflareDNS.recordName,
+              recordType: row.cloudflareDNS.recordType,
+            };
+          }
+          if (action === "discard-review")
+            return {
+              discarded: true,
+              service: body.name,
+              id: body.id,
+              dueUTC: body.dueUTC,
+            };
+          const idle = {
+            service: body.name,
+            state: "idle",
+            scheduleId: "",
+            dueUTC: "",
+            completedUTC: "",
+            address: "",
+            recordContent: "",
+          };
+          if (action === "status") return idle;
+          if (action === "enable") {
+            if (release === "acknowledge") throw Error("lost receipt");
+            return {
+              ...idle,
+              service: cf.name,
+              state: "scheduled_read_only",
+              dueUTC,
+              scheduleId: id,
+            };
+          }
+          if (action === "cancel") {
+            assert.equal(body.scheduleId, id);
+            assert.equal(body.name, cf.name);
+            return { ...idle, state: "cancelled_before_read", dueUTC };
+          }
+          assert.fail(path);
+        },
+        undefined,
+        { components: ["./DDNSReadCheck.vue"] },
+      );
+      const m = h.mount("DDNSView.vue", {
+        locale: "en",
+        blocked: false,
+        state: {
+          version: 4,
+          identityVersion: 2,
+          services: [cf, v6],
+          jobs: [],
+          writeBlocked: false,
+          canWrite: true,
+          canManageAccounts: true,
+        },
+      });
+      t.after(() => m.app.unmount());
+      await flush();
+      const button = (label: string, index = 0) =>
+        h.nodes().filter((n) => n.type === "button" && n.text === label)[
+          index
+        ]!;
+      const prep = "Schedule one read-only check";
+      const first = click(button(prep));
+      const second = click(button(prep, 1)); // even before Vue patches disabled
+      ready.resolve();
+      await Promise.all([first, second]);
+      assert.deepEqual(calls, ["prepare:cf-a"]);
+      assert.equal(button(prep, 1).props.disabled, true);
+      await click(button("Check status", 1));
+      assert.equal(button(prep, 1).props.disabled, true);
+      if (release === "discard") await click(button("Cancel"));
+      else if (release === "removed") {
+        m.props.state.services = [v6];
+        await flush();
+      } else {
+        await click(button("Confirm read-only check"));
+        assert.equal(button(prep, 1).props.disabled, true);
+        if (release === "cancel") await click(button("Cancel scheduled check"));
+        else {
+          await click(button("Check status"));
+          assert.equal(button(prep, 1).props.disabled, true);
+          await click(button("Acknowledge status without resending"));
+        }
+      }
+      const next = button(prep, release === "removed" ? 0 : 1);
+      assert.equal(next.props.disabled, false);
+      await click(next);
+      assert.equal(calls.at(-1), "prepare:cf-aaaa");
+      assert.equal(calls.filter((x) => x.startsWith("prepare:")).length, 2);
+    });
+  }
+});

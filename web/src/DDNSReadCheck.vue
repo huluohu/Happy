@@ -5,6 +5,7 @@ import type { Locale } from "./preferences";
 import { validCloudflareContent } from "./cloudflare-dns-model";
 
 const props = defineProps<{
+  otherCheck?: (name: string) => string | undefined;
   name: string;
   recordName: string;
   recordType: string;
@@ -13,6 +14,18 @@ const props = defineProps<{
   blocked: boolean;
   locale: Locale;
 }>();
+const emit = defineEmits<{
+  "check-state": [service: string, occupied: boolean];
+}>();
+const otherService = computed(() => props.otherCheck?.(props.name));
+const sharedSlotCopy: Record<Locale, string> = {
+  "zh-Hans": "一次只能安排一项检查，请先处理或查看这项检查的状态：",
+  "zh-Hant": "一次只能安排一項檢查，請先處理或查看這項檢查的狀態：",
+  "lzh-Hant": "一時惟可約一驗，請先處之或察其狀：",
+  en: "Only one check at a time. Finish or check the status of:",
+  fr: "Une seule vérification à la fois. Terminez ou consultez le statut de :",
+  eo: "Nur unu kontrolo samtempe. Finu aŭ kontrolu la staton de:",
+};
 type Review = {
   id: string;
   service: string;
@@ -193,6 +206,7 @@ const acknowledgeCopy: Record<Locale, string> = {
 const review = ref<Review | null>(null),
   result = ref<CheckStatus | null>(null),
   busy = ref(false),
+  reserving = ref(false),
   unknown = ref(false),
   unconfirmedEnable = ref<Review | null>(null),
   observedAfterEnable = ref(false),
@@ -218,6 +232,12 @@ function indicatesActiveCheck(state?: string) {
   return state === "scheduled_read_only" || state === "reading_read_only";
 }
 const activeCheck = computed(() => indicatesActiveCheck(result.value?.state));
+watch(
+  () =>
+    reserving.value || !!review.value || !!unconfirmedEnable.value || activeCheck.value,
+  (occupied) => emit("check-state", props.name, occupied),
+  { flush: "sync" },
+);
 let request: AbortController | null = null;
 function reset() {
   request?.abort();
@@ -231,6 +251,7 @@ function reset() {
   reviewDiscarded.value = false;
   reviewAlreadyScheduled.value = false;
   busy.value = false;
+  reserving.value = false;
 }
 watch(
   [
@@ -264,7 +285,10 @@ watch(
   },
   { flush: "sync" },
 );
-onBeforeUnmount(reset);
+onBeforeUnmount(() => {
+  reset();
+  emit("check-state", props.name, false);
+});
 function iso(s: string) {
   return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z$/.test(s);
 }
@@ -318,7 +342,8 @@ async function call(
   if (
     disabled.value ||
     !props.state.canManageAccounts ||
-    (action === "prepare" && (unknown.value || activeCheck.value || review.value))
+    (action === "prepare" &&
+      (unknown.value || activeCheck.value || review.value || otherService.value))
   )
     return;
   const held = review.value,
@@ -334,17 +359,20 @@ async function call(
   late.value = false;
   reviewDiscarded.value = false;
   reviewAlreadyScheduled.value = false;
+  if (
+    (action === "enable" || action === "discard-review") &&
+    (!held || !exactReview(held))
+  )
+    return;
+  // A plain status request does not occupy the shared slot. A refresh of a
+  // known timer keeps its reservation until the new status arrives.
+  reserving.value = action !== "status" || activeCheck.value;
   if (action === "status") {
     // A failed refresh must not leave the previous address or cancel action
     // visible. Keep any unresolved enable fenced until an exact receipt.
     result.value = null;
     observedAfterEnable.value = false;
   }
-  if (
-    (action === "enable" || action === "discard-review") &&
-    (!held || !exactReview(held))
-  )
-    return;
   if (action === "enable" || action === "discard-review") review.value = null;
   if (action === "enable" && held) unconfirmedEnable.value = held;
   const controller = new AbortController();
@@ -460,6 +488,7 @@ async function call(
     if (request === controller) {
       request = null;
       busy.value = false;
+      reserving.value = false;
     }
   }
 }
@@ -468,10 +497,16 @@ async function call(
 <template>
   <div v-if="state.canManageAccounts && enabled" class="ddns-read-check">
     <p>{{ text[3] }}</p>
+    <p
+      v-if="otherService && !review && !activeCheck && !unconfirmedEnable"
+      role="status"
+    >
+      {{ sharedSlotCopy[locale] }} <code>{{ otherService }}</code>
+    </p>
     <div class="row-actions">
       <button
         type="button"
-        :disabled="disabled || unknown || activeCheck || !!review"
+        :disabled="disabled || unknown || activeCheck || !!review || !!otherService"
         @click="call('prepare')"
       >
         {{ text[0] }}
