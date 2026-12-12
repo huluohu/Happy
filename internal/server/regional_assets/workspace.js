@@ -953,15 +953,68 @@
       add(content,"p",pairLabel);
       if (id!=="root") button(content,t("rootCompare"),()=>renderBaiduPair("root",remote,label,scope));
       for (const child of f.children) button(content,child.name,()=>renderBaiduPair(child.id,remote,label,scope)).dataset.pairFolder=child.id;
-      const draw=(result,receipt)=>{
+      // Manual pair steps are ordered exactly like runBaiduPair: after
+      // an unresolved operation only unattempted steps are possible.
+      const matchesReceipt=(draft,result)=>{
+        if(result?.local!==draft.local||result.remote!==draft.remote||typeof result.stopped!=="boolean"||
+            !Array.isArray(result.steps)||result.steps.length!==draft.steps.length)return false;
+        let uploaded=0, imported=0, kept=draft.kept, interrupted=false;
+        for(const [i,row] of result.steps.entries()){
+          const planned=draft.steps[i];
+          if(row?.name!==planned.name||row.direction!==planned.direction||
+             (interrupted&&row.state!=="not-started"))return false;
+          if(row.state==="verified"){
+            if(row.direction==="upload")uploaded++;
+            else imported++;
+          }else if(row.state==="kept")kept++;
+          else if(row.state==="unknown"||row.state==="not-started")interrupted=true;
+          else return false;
+        }
+        return (!interrupted||result.stopped)&&uploaded===result.uploaded&&imported===result.imported&&kept===result.kept;
+      };
+      const offerSnapshot=(line,name)=>{
+        // Only compare against the unique live item from the exact folder
+        // revision used in the preview. Never read replacement bytes by name.
+        if(response.status!==200||response.redirected||!Array.isArray(f.items))return;
+        const matches=f.items.filter(item=>item?.name===name);
+        const item=matches[0];
+        if(matches.length!==1||item.trashed!==false||!Number.isSafeInteger(item.bytes)||
+           item.bytes<1||item.bytes>16*1024*1024||typeof item.sha256!=="string"||!/^[a-f0-9]{64}$/.test(item.sha256))return;
+        const body=Object.freeze({name,size:item.bytes,sha256:item.sha256,grant:scope.grant});
+        add(line,"p",t("baiduStoppedFillSnapshotScope"));
+        const output=add(line,"p");
+        output.setAttribute("role","status");
+        const live=()=>current()&&output.isConnected;
+        const show=status=>{
+          if(!live())return;
+          output.dataset.baiduPairSnapshotResult=status;
+          output.textContent=t(status==="equal"?"baiduVerifyFileMatch":status==="closed"?"baiduManualRecoveryClosed":"baiduCompare-"+status);
+        };
+        const check=button(line,t("baiduVerifyFileRun")+" · "+name,async()=>{
+          if(!live()||!check.isConnected)return;
+          check.remove();
+          output.textContent=t("checking");
+          try{
+            if(!await leaseCurrent()||!live())return show("closed");
+            const reply=await req(provider,"verify-file",body);
+            const result=reply.status===200&&!reply.redirected&&(await reply.json())?.result;
+            if(!live()||!await leaseCurrent())return show("closed");
+            show(["equal","conflict","not-visible"].includes(result)?result:"unverified");
+          }catch(error){
+            show([401,403,404,410,412].includes(error.status)?"closed":"unverified");
+          }
+        });
+        check.dataset.baiduPairSnapshotCheck="";
+      };
+      const draw=(result,receipt,unconfirmed=false)=>{
         content.replaceChildren();
         add(content,"p",pairLabel);
-        const summary=add(content,"p",receipt ?
+        const summary=add(content,"p",unconfirmed?t("baiduPairCheck"):receipt ?
           t(result.stopped?"baiduPairStopped":"baiduPairComplete")+" · "+t(ref115?"reference115Upload":ali?"alipanUpload":"baiduPair-upload")+": "+result.uploaded+" · "+
           t("baiduPair-import")+": "+result.imported+" · "+t("baiduScheduleKept")+result.kept :
           t("baiduScheduleKept")+result.kept);
         summary.setAttribute("role","status");
-        summary.dataset.pairState=receipt?(result.stopped?"stopped":"complete"):"preview";
+        summary.dataset.pairState=unconfirmed?"unconfirmed":receipt?(result.stopped?"stopped":"complete"):"preview";
         const rows=add(content,"ul");
         for (const step of result.steps) {
           if(quark&&!step.direction){
@@ -971,6 +1024,7 @@
           const row=add(rows,"li",step.name+" · "+t(step.direction==="upload"&&ref115?"reference115Upload":step.direction==="upload"&&ali?"alipanUpload":"baiduPair-"+step.direction)+" · "+t("baiduPair-"+step.state));
           row.dataset.pairDirection=step.direction;
           row.dataset.pairResult=step.state;
+          if(baidu&&receipt&&step.direction==="upload"&&step.state==="unknown")offerSnapshot(row,step.name);
         }
       };
       // The manual review is lease-bound on the server, but a different tab
@@ -986,15 +1040,19 @@
         });
         reload.dataset.baiduPairReload="";
       };
-      const reviewCurrent=async(control)=>{
-        if(!current()||!control.isConnected)return false;
+      const leaseCurrent=async()=>{
         try{
           const response=await req(provider,"status");
           const s=response.status===200&&!response.redirected&&await response.json();
           if(s?.available===true&&s.authorized===true&&s.directory===true&&s.connected===true&&
              s.baiduUpload===true&&s.baiduScheduleUpload===true&&s.folder===remote&&s.baiduDirectoryGrant===scope.grant)
-            return current()&&control.isConnected;
+            return current();
         }catch{ /* No positive evidence of the reviewed lease. */ }
+        return false;
+      };
+      const reviewCurrent=async(control)=>{
+        if(!current()||!control.isConnected)return false;
+        if(await leaseCurrent()&&current()&&control.isConnected)return true;
         if(control.isConnected)discard();
         return false;
       };
@@ -1005,7 +1063,10 @@
         const draft=await reply.json();
         if (!current()) return;
         if(baidu){
-          if(draft?.local!==f.current.name||draft.remote!==remote)return discard();
+          if(draft?.local!==f.current.name||draft.remote!==remote||!Number.isSafeInteger(draft.kept)||draft.kept<0||
+             !Array.isArray(draft.steps)||draft.steps.length>12||new Set(draft.steps.map(row=>row?.name)).size!==draft.steps.length||
+             draft.steps.some(row=>typeof row?.name!=="string"||!row.name||row.state!=="planned"||
+               !["upload","import"].includes(row.direction)))return discard();
           if(!await reviewCurrent(preview)||!current()||!preview.isConnected)return;
         }
         if (!/^[A-Za-z0-9_-]{43}$/.test(draft.review)) throw Error();
@@ -1017,13 +1078,21 @@
             sent=true;
             if(baidu&&(!await reviewCurrent(confirm)||!current()||!confirm.isConnected))return;
             try {
-              const receipt=await(await req(provider,"pair/commit",{local,remote,review:draft.review,confirm:true,...(baidu?{grant:scope.grant}:{})})).json();
+              const reply=await req(provider,"pair/commit",{local,remote,review:draft.review,confirm:true,...(baidu?{grant:scope.grant}:{})});
+              const receipt=await reply.json();
               if (!current()) return;
+              if(baidu&&(reply.status!==200||reply.redirected||!matchesReceipt(draft,receipt)))throw Error();
               draw(receipt,true);
             } catch {
               if (!current()) return;
-              content.replaceChildren();
-              add(content,"p",t("baiduPairCheck")).setAttribute("role","status");
+              if(baidu){
+                // The review is consumed. Retain exactly what was approved,
+                // but infer neither completion nor which side wrote first.
+                draw({steps:draft.steps.map(step=>({...step,state:"unknown"}))},true,true);
+              }else{
+                content.replaceChildren();
+                add(content,"p",t("baiduPairCheck")).setAttribute("role","status");
+              }
             }
             button(content,t("baiduPairReopen"),()=>renderBaiduPair(id,remote,label,scope));
             button(content,t("cancelFill"),close);

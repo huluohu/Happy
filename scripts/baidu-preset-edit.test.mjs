@@ -87,6 +87,9 @@ async function scenario(kind){
   const custody=typeof kind==="string"&&kind.startsWith("setup-");
   const coldSetup=custody&&kind.startsWith("setup-cold-");
   let setupFolder="/approved", unknownCustody=false;
+  const recovery=closedPair&&kind.startsWith("manual-pair-recovery-")?kind.slice("manual-pair-recovery-".length):"";
+  const reviewedUpload={name:"local.txt",bytes:5,sha256:"a".repeat(64),trashed:false,revision:1};
+  const planned=[{name:"local.txt",direction:"upload",state:"planned"},{name:"remote.txt",direction:"import",state:"planned"}];
   const localJob=custody&&kind.startsWith("setup-job-");
   let job="d".repeat(64), completeStop;
   const manualOnly=kind==="setup-manual";
@@ -144,6 +147,10 @@ async function scenario(kind){
     if(init?.headers?.["X-Happy-Session"]!=="local-fixture")return reject("unexpected session");
     if(method==="GET"&&(url==="/api/files/folders?parent=root"||url==="/api/files/folders?parent="+d)){
       folderReads++;
+      if(recovery){
+        const items=recovery==="absent"?[]:recovery==="ambiguous"?[reviewedUpload,reviewedUpload]:[reviewedUpload];
+        return result({current:rootFolder,children:[child],items,version:3,generation:1});
+      }
       if(localProbe){
         assert.equal(url,"/api/files/folders?parent="+d);
         if(localProbe==="missing")return result({code:"files_not_found"},404);
@@ -203,6 +210,7 @@ async function scenario(kind){
       batch&&["batch/preview","batch/commit"].includes(route)||
       manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
       oneWay&&["fill/preview","fill/commit"].includes(route)||
+      recovery&&route==="verify-file"||
       closedPair&&["pair/preview","pair/commit"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
     case "disconnect":
@@ -286,14 +294,28 @@ async function scenario(kind){
       assert.equal(JSON.parse(init.body).grant,grantA);
       assert.equal(JSON.parse(init.body).confirm,false);
       if(kind==="manual-pair-during")grant=grantB;
-      return result({local:"root",remote:kind==="manual-pair-path"?"/other":"/approved",review:(++pairPreviews===1?"x":"y").repeat(43),steps:[{name:"local.txt",direction:"upload",state:"planned"}],kept:0});
+      return result({local:"root",remote:kind==="manual-pair-path"?"/other":"/approved",review:(++pairPreviews===1?"x":"y").repeat(43),steps:recovery?planned:planned.slice(0,1),kept:0});
     case "pair/commit":{
       assert.ok(closedPair);
       const payload=JSON.parse(init.body);
       assert.equal(payload.remote,"/approved");
       assert.equal(payload.grant,grantA);
       assert.equal(payload.confirm,true);
-      const response=result({stopped:false,uploaded:1,imported:0,kept:0,steps:[{name:"local.txt",direction:"upload",state:"verified"}]});
+      if(recovery){
+        assert.equal(payload.review,"x".repeat(43));
+        if(recovery==="lost")throw Error("commit reply lost");
+        const saved=recovery==="local";
+        const steps=[{...planned[0],state:saved?"verified":"unknown"},{...planned[1],state:saved?"unknown":"not-started"}];
+        const receipt={local:"root",remote:"/approved",stopped:true,uploaded:saved?1:0,imported:0,kept:0,steps};
+        if(recovery==="count")receipt.uploaded=1;
+        if(recovery==="wrong")receipt.remote="/unrelated";
+        if(recovery==="order")receipt.steps.reverse();
+        if(recovery==="completion")receipt.stopped=false;
+        const reply=result(receipt);
+        if(recovery==="redirect")reply.redirected=true;
+        return reply;
+      }
+      const response=result({local:"root",remote:"/approved",stopped:false,uploaded:1,imported:0,kept:0,steps:[{name:"local.txt",direction:"upload",state:"verified"}]});
       if(payload.review==="y".repeat(43))return new Promise(resolve=>{finishPairCommit=()=>resolve(response);});
       return response;
     }
@@ -318,6 +340,13 @@ async function scenario(kind){
       assert.deepEqual(new Uint8Array(init.body),originalBody);
       return new Promise((_,reject)=>{dropManualUpload=()=>reject(Error("owned fixture lost the commit reply"));});
     case "verify-file":
+      if(recovery){
+        assert.deepEqual(JSON.parse(init.body),{name:"local.txt",size:5,sha256:"a".repeat(64),grant:grantA});
+        if(recovery==="expired")return result({code:"baidu_recovery_grant_unverified"},412);
+        if(recovery==="late")return new Promise(resolve=>{finishRead=()=>resolve(result({result:"equal"}));});
+        if(recovery==="replaced")grant=grantB;
+        return result({result:recovery==="missing"?"not-visible":"equal"});
+      }
       if(orphan){
         const input=JSON.parse(init.body);
         const i=originals.findIndex(item=>item.name===input.name);
@@ -920,6 +949,49 @@ async function scenario(kind){
     const control=name=>pane.querySelector("[data-"+name+"]");
     const posts=()=>traces.filter(([,method])=>method==="POST").map(([url])=>url);
     await control("action=baidu-pair-open").click();
+    if(recovery){
+      await control("pair-preview").click();
+      const confirm=control("pair-confirm");
+      await confirm.click();
+      await confirm.listeners.click();
+      const lost=["lost","wrong","order","count","completion","redirect"].includes(recovery);
+      const state=lost?"unconfirmed":"stopped";
+      assert.ok(control("pair-state="+state),"retain reviewed rows, not an unsupported completion");
+      assert.equal(control("pair-confirm"),null);
+      const rows=pane.querySelectorAll("[data-pair-result]");
+      assert.deepEqual(rows.map(x=>[x.dataset.pairDirection,x.dataset.pairResult]),[
+        ["upload",recovery==="local"?"verified":"unknown"],["import",lost||recovery==="local"?"unknown":"not-started"]]);
+      const expected=["/api/cloud-storage/baidu/pair/preview","/api/cloud-storage/baidu/pair/commit"];
+      assert.deepEqual(posts(),expected);
+      const check=control("baidu-pair-snapshot-check");
+      if(["absent","ambiguous","local"].includes(recovery)){
+        assert.equal(check,null,"never offer an upload check on an import or uncertain snapshot");
+      }else{
+        assert.ok(check?.isConnected);
+        const run=check.click();
+        await tick();
+        if(recovery==="late"){
+          assert.equal(typeof finishRead,"function");
+          await control("action=baidu-pair-open").click();
+          finishRead();
+        }
+        await run;
+        await check.listeners.click();
+        assert.deepEqual(posts(),[...expected,"/api/cloud-storage/baidu/verify-file"]);
+        if(recovery==="late"){
+          assert.equal(control("baidu-pair-snapshot-result"),null);
+          assert.ok(control("pair-preview"));
+        }else{
+          const wanted=["expired","replaced"].includes(recovery)?"closed":recovery==="missing"?"not-visible":"equal";
+          assert.ok(control("baidu-pair-snapshot-result="+wanted));
+          assert.ok(control("pair-state="+state),"a comparison is not a successful prior commit");
+          assert.equal(button("start"),null);
+          assert.equal(folderReads,1,"use the reviewed snapshot, not a new local file");
+        }
+      }
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(kind!=="manual-pair-closed-confirm"){
       if(kind==="manual-pair-before")grant=grantB;
       const preview=control("pair-preview");
@@ -2122,3 +2194,6 @@ test("Baidu mounted pair stop retains prior totals and never auto-restarts",()=>
 
 for(const phase of ["idle","hashing","again"])
   test("Baidu newly observed media stop requires a new folder review: "+phase,()=>scenario("cold-media-stop-"+phase));
+
+for(const phase of ["lost","wrong","order","count","completion","redirect","unknown","local","absent","ambiguous","missing","expired","replaced","late"])
+  test("Baidu manual pair keeps reviewed operations without replay: "+phase,()=>scenario("manual-pair-recovery-"+phase));
