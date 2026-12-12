@@ -121,7 +121,8 @@ def check_loadable_entry(stream, header, size):
          and table_offset >= len(header) and table_offset <= size - item_size * count,
          "invalid ELF program header table")
     wanted = item_size * count
-    table = os.pread(stream.fileno(), wanted, table_offset)
+    table = (stream[table_offset:table_offset + wanted] if isinstance(stream, bytes)
+             else os.pread(stream.fileno(), wanted, table_offset))
     need(len(table) == wanted, "truncated ELF program header table")
     executable = False
     for segment, flags, offset, vaddr, _, file_size, memory_size, align in ELF_PROGRAM_HEADER.iter_unpack(table):

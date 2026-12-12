@@ -1,0 +1,21 @@
+#!/bin/sh
+# Package-only hooks. No hook launches Happy or deletes installed/user data.
+set -eu
+PATH=/usr/bin:/bin
+export PATH
+umask 077
+[ "${TRIM_APPNAME-}" = Happy ] && [ "${TRIM_USERNAME-}" = happy_fnos ] &&
+    [ "${TRIM_GROUPNAME-}" = happy_fnos ] && [ "$(id -un)" = happy_fnos ] &&
+    [ "$(id -gn)" = happy_fnos ] && [ "$(id -u)" != 0 ] && [ "$(id -g)" != 0 ] || exit 1
+case "${TRIM_APPDEST-}" in /*) ;; *) exit 1 ;; esac
+case "${0##*/}" in
+    install_init|uninstall_callback)
+        # Before files exist or after removal, there is no installed helper.
+        # Only validate the manager context. Do not provision or erase roots.
+        [ "$(id -u)" = "${TRIM_RUN_UID-}" ] && [ "$(id -g)" = "${TRIM_RUN_GID-}" ] || exit 1
+        ;;
+    install_callback|upgrade_init|upgrade_callback|config_init|config_callback|uninstall_init)
+        exec /usr/bin/python3 -IB "${TRIM_APPDEST}/libexec/happy-fnos-lifecycle.py" "${0##*/}"
+        ;;
+    *) exit 1 ;;
+esac

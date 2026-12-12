@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Make a fresh fnpack project + detached file lock from approved native inputs."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import stat
+import struct
+import tarfile
+
+HERE = Path(__file__).resolve().parent
+custody = runpy.run_path(str(HERE / "installer-input-preflight.py"))
+metadata = runpy.run_path(str(HERE / "render-project-metadata.py"))["metadata"]
+need, unique = custody["need"], custody["unique"]
+NOTICES = "licenses/runtime/"
+HOOKS = ("install_init", "install_callback", "upgrade_init", "upgrade_callback",
+         "uninstall_init", "uninstall_callback", "config_init", "config_callback")
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def reviewed(path, expected, limit):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        info = os.fstat(f.fileno())
+        need(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit, "invalid input file")
+        data = f.read(info.st_size + 1)
+        need(len(data) == info.st_size and digest(data) == expected, "input differs from release pin")
+        return data
+
+
+def project_native(archive, commit):
+    # Never extract the archive. Only the native Happy ELF and the reviewed
+    # runtime-notice inventory may cross the boundary into the FPK.
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        members = {}
+        for member in tar:
+            need(len(members) < 1024 and member.name not in members and member.isreg()
+                 and not member.issparse() and member.offset_data + member.size <= 256 << 20,
+                 "unexpected native archive layout")
+            members[member.name] = member
+
+        def read(name, cap):
+            item = members.get(name)
+            need(item is not None and 0 < item.size <= cap, "missing or invalid native member")
+            with tar.extractfile(item) as f:
+                data = f.read(cap + 1)
+            need(len(data) == item.size, "truncated native member")
+            return data
+
+        manifest = json.loads(read("manifest.json", 256 << 10), object_pairs_hook=unique)
+        need(manifest["format"] == "happy-native-linux-v1" and manifest["os"] == "linux"
+             and manifest["arch"] == "amd64" and manifest["cgoEnabled"] is False
+             and re.fullmatch("[a-f0-9]{40}", commit) and manifest["sourceCommit"] == commit
+             and re.fullmatch("[a-f0-9]{40}", manifest["sourceTree"]), "wrong native source or platform")
+        pins = unique([(row["path"], row) for row in manifest["files"]])
+        need(set(pins) == members.keys() - {"manifest.json"}, "native file roster differs")
+
+        def verified(name, limit, mode):
+            data = read(name, limit)
+            pin = pins[name]
+            need(pin["mode"] == members[name].mode == mode and pin["size"] == len(data)
+                 and pin["sha256"] == digest(data), "native member differs from manifest")
+            return data
+
+        elf = verified("happy", custody["ELF_MAX_BYTES"], 0o755)
+        need(len(elf) >= 64 and elf[:7] == b"\x7fELF\x02\x01\x01"
+             and struct.unpack_from("<HHI", elf, 16) in {(2, 62, 1), (3, 62, 1)}
+             and struct.unpack_from("<H", elf, 52)[0] == 64, "expected Linux amd64 executable")
+        custody["check_loadable_entry"](elf, elf[:64], len(elf))
+        inventory = verified(NOTICES + "inventory.json", 1 << 20, 0o644)
+        modules = json.loads(inventory, object_pairs_hook=unique)["modules"]
+        licenses = unique([(k, v) for mod in modules.values() for k, v in mod["files"].items()])
+        need(licenses and "inventory.json" not in licenses, "empty or ambiguous notice roster")
+        licenses["inventory.json"] = digest(inventory)
+        need({name for name in members if name.startswith(NOTICES)} == {NOTICES + n for n in licenses},
+             "notice roster differs")
+        result = {"app/bin/happy": (elf, 0o755)}
+        for name, expected in licenses.items():
+            custody["components"]("/" + name)
+            need("\\" not in name, "invalid notice name")
+            data = verified(NOTICES + name, 1 << 20, 0o644)
+            need(digest(data) == expected, "runtime notice differs from inventory")
+            result["app/share/happy/notices/" + name] = data, 0o644
+        return manifest["sourceTree"], result
+
+
+def stage(bundle, sha256, source, version, icons, icon_sha256, large_icon_sha256, output):
+    config = metadata(version)
+    tree, members = project_native(reviewed(bundle, sha256, 128 << 20), source)
+    members.update({name: (value.encode(), 0o644) for name, value in config.items()})
+    for name, size, pin in (("ICON.PNG", 80, icon_sha256), ("ICON_256.PNG", 256, large_icon_sha256)):
+        data = reviewed(icons / name, pin, 2 << 20)
+        need(data[:16] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" and data[16:24] == struct.pack(">II", size, size),
+             "unexpected icon format or size")
+        members[name] = data, 0o644
+    for name in ("happy-fnos-lifecycle.py", "owned-worker.py", "installer-input-preflight.py"):
+        members["app/libexec/" + name] = (HERE / name).read_bytes(), 0o644
+    members["cmd/main"] = (HERE / "cmd/main").read_bytes(), 0o755
+    for name in HOOKS:
+        members["cmd/" + name] = (HERE / "cmd/hook").read_bytes(), 0o755
+
+    # Only publish a lock after re-reading the complete closed project. No
+    # scaffold, approvals, target state, launch credentials or signing files.
+    output.mkdir(mode=0o700)
+    project = output / "Happy"
+    project.mkdir(mode=0o755)
+    (project / "wizard").mkdir(mode=0o755)
+    lock = {"format": "happy-fnos-project-v1", "sourceCommit": source, "sourceTree": tree,
+            "archiveSHA256": sha256, "version": version, "members": {}}
+    for name, (data, mode) in sorted(members.items()):
+        dest = project / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with dest.open("xb") as f:
+            f.write(data)
+            os.fchmod(f.fileno(), mode)
+    for dest in project.rglob("*"):
+        name = str(dest.relative_to(project))
+        info = dest.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            need(name == "wizard" or any(k.startswith(name + "/") for k in members), "extra directory")
+            dest.chmod(0o755)
+            continue
+        need(name in members and stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "extra project member")
+        data, mode = members[name]
+        need(stat.S_IMODE(info.st_mode) == mode, "project mode mismatch")
+        pin = digest(data)
+        reviewed(dest, pin, len(data))
+        lock["members"][name] = {"sha256": pin, "bytes": len(data), "mode": mode}
+    need(lock["members"].keys() == members.keys(), "missing project member")
+    with (output / "Happy.lock.json").open("x", encoding="utf-8") as f:
+        json.dump(lock, f, sort_keys=True, indent=2)
+        f.write("\n")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for option in ("bundle", "sha256", "source", "version", "icons", "icon-sha256", "large-icon-sha256", "output"):
+        parser.add_argument("--" + option, required=True,
+                            type=Path if option in ("bundle", "icons", "output") else str)
+    try:
+        stage(**vars(parser.parse_args()))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError, EOFError) as error:
+        parser.error(str(error))

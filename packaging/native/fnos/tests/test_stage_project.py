@@ -1,0 +1,190 @@
+"""Local fnOS source-project integration. No manager, signer or installer."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import stat
+import struct
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+elf_fixture = runpy.run_path(str(ROOT / "tests/test_installer_preflight_contract.py"))["elf_fixture"]
+sha = lambda data: hashlib.sha256(data).hexdigest()
+
+
+def png(n):
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress((b"\0" + b"abc" * n) * n)) + chunk(b"IEND", b""))
+
+
+class Project(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.out = self.root / "build"
+        self.elf = elf_fixture("good", "x86_64")
+        self.args = [self.root / "native.tar.gz", None, "1" * 40, "1.2.3", self.root,
+                     sha(png(80)), sha(png(256)), self.out]
+        for icon, n in (("ICON.PNG", 80), ("ICON_256.PNG", 256)):
+            (self.root / icon).write_bytes(png(n))
+        self.package()
+        self.stage = runpy.run_path(str(ROOT / "stage-project.py"))["stage"]
+
+    def package(self, name="module/LICENSE", raw=b"license", arch="amd64"):
+        inventory = {"modules": {"module": {"files": {name: sha(b"license")}}}}
+        rows = {"happy": self.elf, "licenses/runtime/" + name: raw,
+                "licenses/runtime/inventory.json": json.dumps(inventory).encode(),
+                "docs/fixture.md": b"not projected"}
+        manifest = {"format": "happy-native-linux-v1", "sourceCommit": "1" * 40, "sourceTree": "2" * 40,
+                    "arch": arch, "os": "linux", "cgoEnabled": False,
+                    "files": [{"path": p, "size": len(v), "sha256": sha(v),
+                               "mode": 0o755 if p == "happy" else 0o644} for p, v in rows.items()]}
+        rows["manifest.json"] = json.dumps(manifest).encode()
+        with tarfile.open(self.args[0], "w:gz") as tar:
+            for path, data in rows.items():
+                item = tarfile.TarInfo(path)
+                item.mode = 0o755 if path == "happy" else 0o644
+                item.size = len(data)
+                tar.addfile(item, io.BytesIO(data))
+        self.args[1] = sha(self.args[0].read_bytes())
+
+    def test_closed_project_and_installed_private_lifecycle(self):
+        self.stage(*self.args)
+        top = self.out / "Happy"
+        lock = json.loads((self.out / "Happy.lock.json").read_bytes())
+        self.assertEqual(lock["sourceCommit"], self.args[2])
+        self.assertEqual(lock["archiveSHA256"], self.args[1])
+        files = {str(p.relative_to(top)): p for p in top.rglob("*") if p.is_file()}
+        self.assertEqual(set(files), set(lock["members"]))
+        for name, path in files.items():
+            self.assertEqual(lock["members"][name], {"sha256": sha(path.read_bytes()),
+                                                       "mode": stat.S_IMODE(path.stat().st_mode),
+                                                       "bytes": path.stat().st_size})
+        self.assertEqual(files["app/bin/happy"].read_bytes(), self.elf)
+        self.assertEqual(files["app/share/happy/notices/module/LICENSE"].read_bytes(), b"license")
+        self.assertNotIn("docs/fixture.md", files)
+        self.assertFalse(any("approval" in p or "review" in p for p in files))
+        self.assertEqual(len(list((top / "cmd").iterdir())), 9)
+        for entry in (top / "cmd").iterdir():
+            self.assertEqual(stat.S_IMODE(entry.stat().st_mode), 0o755)
+            subprocess.run(["/bin/sh", "-n", str(entry)], check=True)
+        self.assertEqual(subprocess.run([str(files["cmd/main"]), "restart"]).returncode, 1)
+        with self.assertRaises(FileExistsError):
+            self.stage(*self.args)
+        app, cfg = self.root / "var", self.root / "etc"
+        app.mkdir(mode=0o700)
+        cfg.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(top / "app")}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        main = runpy.run_path(str(files["app/libexec/happy-fnos-lifecycle.py"]))["main"]
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, patch("grp.getgrgid") as group:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            self.assertEqual(main("install_callback"), 0)
+            self.assertEqual(main("status"), 3)
+            self.assertEqual(main("stop"), 0)
+            self.assertEqual(main("start"), 1)
+            self.assertEqual(list(cfg.iterdir()), [])
+            (app / "happy-lifecycle/launch.pending").touch()
+            self.assertEqual(main("status"), 1)
+            self.assertEqual(main("upgrade_init"), 1)
+            self.assertEqual(main("uninstall_init"), 1)
+            group.return_value.gr_name = "other"
+            with self.assertRaises(ValueError):
+                main("status")
+
+    def test_explicit_approval_routes_only_enrolled_state_to_fixed_launch(self):
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        roles = {"target": target}
+        for role in ("app", "etc", "files"):
+            roles[role] = self.root / role
+            roles[role].mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(roles["app"]),
+               "TRIM_PKGETC": str(roles["etc"]), "TRIM_APPDEST": str(target),
+               "TRIM_DATA_ACCESSIBLE_PATHS": str(roles["files"])}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
+        load = main.__globals__["load"]
+        modules = {name: load(name) for name in ("owned-worker", "installer-input-preflight")}
+        state = roles["app"] / "state"
+        cfg = roles["etc"]
+        review = {"format": "happy-fnos-installer-path-input-v1", "appname": "Happy",
+                  "uid": os.getuid(), "gid": os.getgid(),
+                  "roots": {k: {"path": str(p), "ino": p.stat().st_ino, "dev": p.stat().st_dev}
+                            for k, p in roles.items()}}
+        raw = json.dumps(review).encode()
+        approval = {"enabled": True, "reviewSHA256": sha(raw),
+                    "payloadSHA256": sha(self.elf), "payloadBytes": len(self.elf)}
+        row = {"schema": 36, "format": "enrolled", "services": 0, "enabledServices": 0, "unresolvedJobs": 0}
+        report = {"mode": "read-only", "source": row, "candidate": row, "enrolledFence": True,
+                  "pendingJournal": False, "disposition": "enrolled_backup_untrusted",
+                  "blockers": ["independent_authorization_required", "qualified_apply_unavailable",
+                               "candidate_identity_not_authority"], "grantIssued": False, "applyAvailable": False}
+
+        def write(path, data):
+            path.write_bytes(data)
+            path.chmod(0o600)
+
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch.dict(main.__globals__, load=modules.__getitem__), \
+                patch.object(modules["owned-worker"], "launch_and_wait", return_value=0) as launch, \
+                patch("subprocess.run") as probe:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            write(cfg / "launch-review.json", raw)
+            write(cfg / "launch-approval.json", json.dumps(approval).encode())
+            state.mkdir(mode=0o700)
+            (cfg / "happy").mkdir(mode=0o700)
+            write(cfg / "happy/password-policy.json", b"fixture")
+            for name in ("state.json", "management-ca.pem", "management-tls.json"):
+                write(state / name, b"fixture")
+            write(state / "state.json.identity-required", b"happy-identity-required-v1\n")
+            probe.return_value.returncode = 0
+            for bad in ({"enrolledFence": False}, {"pendingJournal": True}, {"grantIssued": True},
+                        {"candidate": dict(row, schema=37)}, {"source": dict(row, format="missing")}):
+                probe.return_value.stdout = json.dumps(dict(report, **bad)).encode()
+                self.assertEqual(main("start"), 1)
+                launch.assert_not_called()
+            probe.reset_mock()
+            probe.return_value.stdout = json.dumps(report).encode()
+            self.assertEqual(main("start"), 0)
+            launch.assert_called_once()
+            argv = launch.call_args.args[2]
+            self.assertEqual(argv[0], str(target / "bin/happy"))
+            self.assertIn("--data=" + str(state), argv)
+            self.assertIn("--management-trust-ca", argv)
+            self.assertIn("--listen=127.0.0.1:16666", argv)
+            self.assertEqual([c.args[0][1] for c in probe.call_args_list],
+                             ["management-tls-check", "password-policy-check", "--data=" + str(state)])
+            self.assertNotIn(str(roles["files"]), argv)
+
+    def test_wrong_source_bundle_icon_architecture_or_notice_fails_closed(self):
+        for idx in (1, 2, 5, 6):
+            args = self.args.copy()
+            args[idx] = "a" * len(args[idx])
+            with self.assertRaises(ValueError):
+                self.stage(*args)
+            self.assertFalse(self.out.exists())
+        for kwargs in ({"arch": "arm64"}, {"name": "../private"}, {"raw": b"altered"}):
+            self.package(**kwargs)
+            with self.assertRaises(ValueError):
+                self.stage(*self.args)
+            self.assertFalse(self.out.exists())
