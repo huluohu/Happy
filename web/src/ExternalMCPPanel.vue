@@ -379,6 +379,13 @@ async function preview(
     if (live(op)) {
       notice.value = code(error);
       if (retainExpiredConnection(notice.value)) return;
+      // Another owner view may have disconnected, or the operation may no
+      // longer be offered. Require a fresh check; this is not a revoke receipt.
+      if (notice.value === "mcp_external_not_available") {
+        clearOutput();
+        state.value = null;
+        return;
+      }
       if (
         notice.value === "mcp_external_review_required" ||
         notice.value === "mcp_external_unconfirmed"

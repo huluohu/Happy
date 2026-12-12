@@ -1942,3 +1942,141 @@ test("only manual MCP status refresh can restore resource actions after interrup
     });
   }
 });
+
+test("a second owner tab revokes access: a refused preview retires the old list until fresh explicit approval", async (t) => {
+  const endpoint = "https://localhost:19433/mcp";
+  const revocationEndpoint = "https://localhost:19433/revoke";
+  const context = {
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    configVersion: 11,
+    identityVersion: 12,
+  };
+  const connected = {
+    state: "connected",
+    endpoint,
+    resourceNames: true,
+    revocationEndpoint,
+  };
+  let status: Record<string, unknown> = connected;
+  const calls: string[] = [];
+  const api = {
+    readExternalMCP: async () => {
+      calls.push("status");
+      return { ...status };
+    },
+    previewExternalMCP: async (action: string, target: string) => {
+      calls.push("preview " + action);
+      if (status.state === "disconnected")
+        throw Error("mcp_external_not_available");
+      assert.equal(target, action === "revoke" ? revocationEndpoint : endpoint);
+      return {
+        id: calls.length.toString(16).padStart(48, "0"),
+        action,
+        target,
+        expires: "2030-01-01T00:00:00Z",
+      };
+    },
+    executeExternalMCP: async ({ action }: { action: string }) => {
+      calls.push("confirm " + action);
+      if (action === "revoke") {
+        status = { state: "disconnected" };
+        return { state: "provider_request_accepted" };
+      }
+      if (action === "authorize") {
+        assert.equal(status.state, "approval_required");
+        status = connected;
+        return { state: "authorized" };
+      }
+      assert.equal(action, "resources");
+      assert.equal(status.state, "connected");
+      return {
+        state: "resources_listed",
+        limited: false,
+        names: ["Project guide"],
+      };
+    },
+  };
+  function tab() {
+    const host = harness(
+      async () => {
+        throw Error("no ambient calls");
+      },
+      undefined,
+      { imports: { "./mcp-external-api": api } },
+    );
+    const m = host.mount("ExternalMCPPanel.vue", {
+      active: true,
+      blocked: false,
+      locale: "en",
+      context,
+      current: () => context,
+    });
+    t.after(() => m.app.unmount());
+    const button = (name: string) =>
+      host
+        .nodes()
+        .find((n) => n.props["data-testid"] === "external-mcp-" + name);
+    const click = async (id: string) => {
+      const b =
+        button(id) ??
+        host
+          .nodes()
+          .find((n) => n.type === "button" && n.text === id && !n.props.disabled);
+      assert.ok(b, id);
+      assert.ok(!b.props.disabled);
+      await b.props.onClick();
+      await flush();
+    };
+    return { button, click, host };
+  }
+  const reader = tab(),
+    owner = tab();
+  await reader.click("check");
+  await reader.click("resources");
+  await reader.click("List resource names");
+  const old = reader.button("resource-select");
+  assert.ok(old);
+  await owner.click("check");
+  await owner.click("revoke");
+  await owner.click("Request token revocation");
+  assert.ok(
+    owner.host.nodes().some((n) => n.text?.includes("provider accepted")),
+  );
+  assert.ok(!owner.button("resources"));
+  const before = calls.length;
+  await reader.click("resources");
+  assert.ok(!reader.button("resource-select"));
+  assert.ok(!reader.button("resources"));
+  assert.ok(
+    !reader.host.nodes().some((n) => n.text?.includes("Locally disconnected")),
+  );
+  await old.props.onClick();
+  await flush();
+  assert.deepEqual(calls.slice(before), ["preview resources"]);
+  await reader.click("check");
+  assert.ok(
+    reader.host.nodes().some((n) => n.text?.includes("Locally disconnected")),
+  );
+  status = { state: "approval_required", endpoint };
+  await reader.click("check");
+  assert.ok(!reader.button("resources"));
+  await reader.click("authorize");
+  assert.ok(!reader.button("resources"));
+  await reader.click("Authorize this provider");
+  assert.ok(!reader.button("resource-select"));
+  await reader.click("resources");
+  assert.ok(!reader.button("resource-select"));
+  await reader.click("List resource names");
+  assert.ok(reader.button("resource-select"));
+  assert.deepEqual(calls.slice(before), [
+    "preview resources",
+    "status",
+    "status",
+    "preview authorize",
+    "confirm authorize",
+    "status",
+    "preview resources",
+    "confirm resources",
+  ]);
+});
