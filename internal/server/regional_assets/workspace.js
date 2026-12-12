@@ -79,11 +79,12 @@
       document.removeEventListener("visibilitychange",observeVisibility);
     }
   }
-  const saveVerified = async (response, name, mime, stillCurrent) => {
+  const saveVerified = async (response, name, mime, stillCurrent, beforeSave=null) => {
     const bytes = await response.arrayBuffer();
     const sum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
       (n) => n.toString(16).padStart(2, "0")).join("");
     if (sum !== response.headers.get("X-Happy-SHA256")) throw Error();
+    if (beforeSave && !await beforeSave()) return;
     if (!stillCurrent()) return;
     const local = URL.createObjectURL(new Blob([bytes], {type: mime}));
     const link = document.createElement("a");
@@ -2563,6 +2564,40 @@
             for (const el of actions.querySelectorAll("[data-alipan-open],[data-alipan-check],[data-action=alipan-pair-open]")) el.hidden=isChild;
           }
           if (!snapshot.entries.length) add(rows, "li", t("empty"));
+          // The server pins a single read operation, not the connection
+          // displayed before a different tab reauthorized this session.
+          // Recheck locally before dispatch and after hashing, never retry.
+          let attachmentsClosed=false;
+          const attachmentCurrent=()=>generation===pageGeneration&&!attachmentsClosed;
+          const retireAttachments=expired=>{
+            if(!attachmentCurrent())return;
+            attachmentsClosed=true;
+            rows.replaceChildren();
+            exportPanel.replaceChildren();
+            // Keep any separate import results visible until explicit reload.
+            report(t(expired?"baiduBrowseGrantExpired":"baiduDownloadRebrowse"));
+            const reload=button(exportPanel,t("baiduSetupReload"),()=>{
+              if(generation===pageGeneration&&reload.isConnected)return paint();
+            });
+            reload.dataset.baiduAttachmentReload="";
+          };
+          const checkAttachment=provider==="baidu"?async()=>{
+            if(!attachmentCurrent())return false;
+            const revision=disconnectRevision(s);
+            if(revision&&s.available===true&&typeof s.folder==="string"&&s.folder){
+              try{
+                const reply=await req(provider,"status");
+                const now=reply.status===200&&!reply.redirected&&await reply.json();
+                if(now?.available===true&&disconnectRevision(now)===revision&&now.folder===s.folder&&
+                   (s.directory===true?now.directory===true&&typeof s.baiduDirectoryGrant==="string"&&
+                    /^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)&&s.baiduDirectoryGrant===now.baiduDirectoryGrant:
+                    [s,now].every(x=>(x.directory===undefined||x.directory===false)&&!Object.hasOwn(x,"baiduDirectoryGrant"))))
+                  return attachmentCurrent();
+              }catch{ /* No proof of the selected authorization. */ }
+            }
+            retireAttachments(false);
+            return false;
+          }:null;
           const selected = new Map();
           const checkboxes = [];
           let busy = false;
@@ -2611,9 +2646,12 @@
                   const selected = provider === "baidu"
                     ? {id: file.id, selected: {id: file.id, name: file.name, kind: file.kind, bytes: size}}
                     : {id: file.id};
+                  if(checkAttachment&&(!await checkAttachment()||!attachmentCurrent()))return;
                   const response = await req(provider, "download", selected);
-                  await saveVerified(response, file.name, "application/octet-stream", () => generation === pageGeneration);
+                  await saveVerified(response, file.name, "application/octet-stream", attachmentCurrent, checkAttachment);
                 } catch(e) {
+                  if (checkAttachment&&!attachmentCurrent())return;
+                  if (checkAttachment&&e?.status===410)return retireAttachments(true);
                   if (provider === "baidu" && e?.status === 409 && generation === pageGeneration)
                     report(t("baiduDownloadRebrowse"));
                   else await refError(e);
@@ -2648,10 +2686,12 @@
               busy = true;
               updateSelection();
               try {
+                if(checkAttachment&&(!await checkAttachment()||!attachmentCurrent()))return;
                 const response = await req(provider, "export", {selected: files});
-                await saveVerified(response, "Happy-" + provider + "-export.zip", "application/zip", () => generation === pageGeneration);
-              } catch {
-                if (generation === pageGeneration) report(t("exportFail"));
+                await saveVerified(response, "Happy-" + provider + "-export.zip", "application/zip", attachmentCurrent, checkAttachment);
+              } catch(e) {
+                if(checkAttachment&&e?.status===410)return retireAttachments(true);
+                if (attachmentCurrent()) report(t("exportFail"));
               } finally {
                 busy = false;
                 updateSelection();

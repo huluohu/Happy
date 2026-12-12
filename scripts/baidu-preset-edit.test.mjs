@@ -68,7 +68,9 @@ async function scenario(kind){
   let finishDisconnect, invalidGrant=false;
   const revisionA="1".repeat(64), revisionB="2".repeat(64);
   let connectionRevision=kind==="disconnect-legacy"?undefined:revisionA;
-  const plainBaidu=kind==="disconnect-readonly";
+  const handoff=typeof kind==="string"&&kind.startsWith("handoff-")?kind.slice(8):"";
+  const savedNames=[];
+  const plainBaidu=kind==="disconnect-readonly"||handoff.startsWith("plain-");
   const batch=typeof kind==="string"&&kind.startsWith("baidu-batch-");
   const entries=[{id:"71",name:"keep.txt",bytes:4,kind:"binary"},{id:"72",name:"remove.txt",bytes:6,kind:"binary"}];
   let finishBatch;
@@ -233,6 +235,7 @@ async function scenario(kind){
       coldConsent&&["begin","directory/finish","directory/cancel"].includes(route)||
       savedRestart&&["pair-preset/forget","pair-schedule/start"].includes(route)||
       orphan&&["device-batch/preview","device-batch/commit","verify-file"].includes(route)||
+      handoff&&["download","export"].includes(route)||
       batch&&["batch/preview","batch/commit"].includes(route)||
       manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
       fillLost&&route==="verify-file"||
@@ -276,7 +279,7 @@ async function scenario(kind){
       if(invalidGrant==="owner")return result({code:"cloud_storage_owner_required"},403);
       if(invalidGrant)return result({available:true,connected:true,authorized:true,directory:true,folder:"/approved"});
       if(plainBaidu)return result({available:true,connected:!!grant,authorized:!!grant,folder:setupFolder,baiduDisconnectRevision:connectionRevision});
-      const response=result({...(disconnecting&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
+      const response=result({...((disconnecting||handoff)&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
         ...(disconnecting&&awaiting?{awaiting:true,ready:false,baiduDirectoryReview:reviewID}:{}),
         available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
@@ -300,8 +303,22 @@ async function scenario(kind){
     }
     case "list":
       if(kind==="preset-read-navigation")return result({coverage:"authorized-subset",entries:[]});
-      if(!batch)return reject("unplanned browse");
+      if(!batch&&!handoff)return reject("unplanned browse");
       return result({coverage:"authorized-subset",entries});
+    case "download":
+    case "export":{
+      const body=JSON.parse(init.body);
+      assert.deepEqual(body,route==="download"?{id:entries[0].id,selected:entries[0]}:{selected:entries});
+      if(handoff.endsWith("-expired")){grant=null;return result({code:"cloud_storage_grant_expired"},410);}
+      const data=new TextEncoder().encode("keep");
+      const digest=createHash("sha256").update(data).digest("hex");
+      return {...result({}),headers:{get:key=>key==="X-Happy-SHA256"?digest:null},arrayBuffer:async()=>{
+        if(handoff.endsWith("-after"))connectionRevision=revisionB;
+        if(handoff.endsWith("-after-grant"))grant=grantB;
+        if(handoff.endsWith("-after-failure"))failStatus=true;
+        return data.buffer;
+      }};
+    }
     case "batch/preview":
     case "batch/commit":{
       const payload=JSON.parse(init.body);
@@ -580,8 +597,9 @@ async function scenario(kind){
       }
       return webcrypto.subtle.digest(alg,input);
     }}},TextEncoder,URL,Blob,
-    document:{getElementById:key=>key==="workspace"?root:feedback,createElement:t=>{
+    document:{body,getElementById:key=>key==="workspace"?root:feedback,createElement:t=>{
       const node=new Element(t);
+      if(handoff&&t==="a")node.click=()=>savedNames.push(node.download);
       node.focus=()=>{if(node.isConnected)env.document.activeElement=node;};
       return node;
     },activeElement:body,hidden:false,
@@ -592,7 +610,7 @@ async function scenario(kind){
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(journalReceipt||reopening||verification||coldConsent||manualUpload||oneWay||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
+  if(handoff||journalReceipt||reopening||verification||coldConsent||manualUpload||oneWay||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
@@ -642,6 +660,56 @@ async function scenario(kind){
     }
     assert.equal(record,initial);
     assert.deepEqual(traces.filter(([,method])=>method==="POST"),[]);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
+  if(handoff){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const all=node=>[node,...node.children.flatMap(all)];
+    const zip=handoff.includes("-export-");
+    const browse=()=>pane.querySelector("[data-action=baidu-browse]").click();
+    await browse();
+    if(zip)for(const box of all(pane).filter(n=>n.type==="checkbox")){
+      box.checked=true;box.listeners.change();
+    }
+    const original=zip?all(pane).find(n=>n.tag==="button"&&n.textContent===env.window.happyRegionalTranslate("export")+" (2)"):
+      pane.querySelector("[data-action=baidu-download]");
+    assert.ok(original);
+    if(handoff.endsWith("-before"))connectionRevision=revisionB;
+    if(handoff.endsWith("-before-grant"))grant=grantB;
+    if(handoff.endsWith("-before-move"))setupFolder="/else";
+    if(handoff.endsWith("-before-failure"))failStatus=true;
+    const post=()=>traces.filter(([,method])=>method==="POST").map(([url])=>url.split("/baidu/")[1]);
+    const offset=traces.length;
+    if(handoff.endsWith("-late")){
+      pauseDigest=1;
+      const reached=new Promise(resolve=>digestReached=resolve);
+      const pending=original.click();
+      await reached;
+      await browse();
+      digestGate();
+      await pending;
+    }else await original.click();
+    const happy=handoff.endsWith("-ok");
+    assert.deepEqual(savedNames,happy?[zip?"Happy-baidu-export.zip":"keep.txt"]:[]);
+    const expected=handoff.includes("-before")?[]:[zip?"export":"download"];
+    assert.deepEqual(post(),expected);
+    if(happy){
+      assert.deepEqual(traces.slice(offset).map(([url])=>url.split("/baidu/")[1]),["status",expected[0],"status"]);
+    }else if(handoff.endsWith("-late")){
+      assert.ok(pane.querySelector("[data-action=baidu-download]"));
+    }else{
+      assert.equal(original.isConnected,false);
+      const reload=pane.querySelector("[data-baidu-attachment-reload]");
+      assert.ok(reload);
+      if(handoff.endsWith("-expired"))assert.equal(feedback.textContent,env.window.happyRegionalTranslate("baiduBrowseGrantExpired"));
+      failStatus=false;
+      await reload.click();
+      await original.click();
+      assert.deepEqual(post(),expected);
+      assert.equal(traces.filter(([url])=>url.endsWith("/baidu/list")).length,1);
+      assert.deepEqual(savedNames,[]);
+    }
     assert.deepEqual(unexpected,[]);
     return;
   }
@@ -2712,3 +2780,10 @@ for (const mode of ["lost","source","destination","hash","truncated","wrong-orde
 
 for(const mode of ["unavailable","empty","active","retry","grant","late","absent"])
   test("Baidu mount recovery re-reads an idle saved pair and current authority before restoring actions: "+mode,()=>scenario("setup-restore-"+mode));
+
+for(const mode of ["plain","directory"])for(const action of ["download","export"]){
+  for(const state of ["ok","before","after","expired","late","before-failure","after-failure",
+    ...(mode==="directory"?["before-grant","after-grant","before-move"]:[])]){
+    test("Baidu attachment "+mode+" "+action+" "+state,()=>scenario("handoff-"+mode+"-"+action+"-"+state));
+  }
+}
