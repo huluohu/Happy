@@ -482,3 +482,64 @@ test("local file preflight reads only size and clears on refreshed or unauthoriz
   assert.equal(x.has(name), false);
   assert.equal(x.has("storage-preflight-result"), false);
 });
+
+test("capacity batch totals exact bytes without sending, retaining, or partially counting selections", async (t) => {
+  const x = setup(t);
+  const writable = sample("18446744073709551615");
+  writable.capacity = {
+    totalBytes: "18446744073709551615",
+    freeBytes: "9007199254741000",
+    availableBytes: "9007199254740992",
+    readOnly: false,
+  };
+  x.read(async () => writable);
+  await x.enter();
+  const calls = x.calls.length;
+  const id = "storage-preflight-result";
+  const pick = async (...sizes: number[]) => {
+    const chooser = x.h.id("storage-preflight-file");
+    assert.ok("multiple" in chooser.props && chooser.props.multiple !== false);
+    const input = {
+      files: sizes.map((size) => ({
+        size,
+        get name() {
+          return assert.fail("no file names");
+        },
+        get arrayBuffer() {
+          return assert.fail("no file contents");
+        },
+      })),
+      value: "original",
+    };
+    chooser.props.onChange({ currentTarget: input });
+    assert.equal(input.value, "");
+    await flush();
+  };
+  const copy = storageCapacityMessages["zh-Hans"];
+  await pick(Number.MAX_SAFE_INTEGER, 0, 1);
+  assert.ok(text(x.h.id(id)).includes(copy.preflightFits));
+  assert.equal(text(x.h.id("storage-selection-count")), "3");
+  assert.ok(!x.has("storage-capacity-shortfall"));
+  await pick(Number.MAX_SAFE_INTEGER, 2);
+  assert.ok(text(x.h.id(id)).includes(copy.preflightTooLarge));
+  assert.match(text(x.h.id(id)), /9,007,199,254,740,993/);
+  assert.equal(text(x.h.id("storage-capacity-shortfall")), "1 B");
+  for (const invalid of [-1, Number.NaN, 1.5, 2 ** 53]) {
+    await pick(2, invalid, 3);
+    assert.ok(!x.has(id));
+  }
+  await pick(0, 0);
+  assert.ok(text(x.h.id(id)).includes(copy.preflightFits));
+  await pick();
+  assert.ok(!x.has(id));
+  assert.equal(x.calls.length, calls);
+  await pick(1, 2);
+  x.root().publishState({ ...x.current, ownerStamp: "c".repeat(64) });
+  await flush();
+  assert.ok(!x.has(id));
+  x.read(async () => sample());
+  await x.refresh();
+  await pick(512, 1);
+  assert.ok(text(x.h.id(id)).includes(copy.preflightReadOnly));
+  assert.ok(!x.has("storage-capacity-shortfall"));
+});

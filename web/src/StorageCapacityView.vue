@@ -32,7 +32,7 @@ const gate = new SessionReadGate();
 let mounted = true;
 type Observed = Extract<StorageCapacityReport, { status: "observed" }>;
 const baseline = ref<Observed | null>(null);
-const preflightBytes = ref<bigint | null>(null);
+const selection = ref<{ count: number; bytes: bigint } | null>(null);
 const report = ref<StorageCapacityReport | null>(null),
   reading = ref(false),
   status = ref<
@@ -47,7 +47,7 @@ const allowed = computed(
     props.identityVersion >= 0,
 );
 function estimateFileCapacity(event: Event) {
-  preflightBytes.value = null;
+  selection.value = null;
   const input = event.currentTarget as HTMLInputElement;
   if (
     !mounted ||
@@ -58,26 +58,42 @@ function estimateFileCapacity(event: Event) {
     input.value = "";
     return;
   }
-  const size = input.files?.length === 1 ? input.files[0].size : undefined;
-  input.value = "";
-  if (typeof size === "number" && Number.isSafeInteger(size) && size >= 0)
-    preflightBytes.value = BigInt(size);
+  try {
+    const files = input.files;
+    if (!files?.length) return;
+    let bytes = 0n;
+    for (let i = 0; i < files.length; i++) {
+      const size = files[i].size;
+      if (!Number.isSafeInteger(size) || size < 0) return;
+      bytes += BigInt(size);
+    }
+    selection.value = { count: files.length, bytes };
+  } finally {
+    input.value = "";
+  }
 }
 const preflight = computed(() => {
-  const bytes = preflightBytes.value;
   const current = report.value;
   if (
     !allowed.value ||
     reading.value ||
-    bytes === null ||
+    !selection.value ||
     current?.status !== "observed"
   )
     return null;
+  const { bytes, count } = selection.value;
+  const format = new Intl.NumberFormat(formatLocale(props.locale));
+  const shortfall = bytes - BigInt(current.capacity.availableBytes);
   return {
-    bytes: new Intl.NumberFormat(formatLocale(props.locale)).format(bytes),
+    count: format.format(count),
+    bytes: format.format(bytes),
+    shortfall:
+      !current.capacity.readOnly && shortfall > 0n
+        ? format.format(shortfall)
+        : null,
     status: current.capacity.readOnly
       ? ("preflightReadOnly" as const)
-      : bytes <= BigInt(current.capacity.availableBytes)
+      : shortfall <= 0n
         ? ("preflightFits" as const)
         : ("preflightTooLarge" as const),
   };
@@ -139,7 +155,7 @@ async function refresh() {
     context.session === props.sessionStamp &&
     context.owner === props.ownerStamp &&
     context.identity === props.identityVersion;
-  preflightBytes.value = null;
+  selection.value = null;
   reading.value = true;
   status.value = "reading";
   await gate.run(
@@ -182,7 +198,7 @@ watch(
   () => {
     gate.invalidate();
     report.value = null;
-    preflightBytes.value = null;
+    selection.value = null;
     clearBaseline();
     reading.value = false;
     status.value = "unavailable";
@@ -194,7 +210,7 @@ onUnmounted(() => {
   mounted = false;
   gate.invalidate();
   report.value = null;
-  preflightBytes.value = null;
+  selection.value = null;
   clearBaseline();
   reading.value = false;
 });
@@ -308,14 +324,22 @@ const occupancy = computed(() =>
         <input
           id="storage-preflight-file"
           type="file"
+          multiple
           aria-describedby="storage-preflight-help"
           @change="estimateFileCapacity"
         />
         <p role="status" class="technical-wrap">
           <span v-if="preflight" id="storage-preflight-result">
-            {{ t("target") }} · {{ t("preflightSize") }}:
-            {{ preflight.bytes }} B ·
+            {{ t("target") }} · {{ t("preflightCount") }}:
+            <span id="storage-selection-count">{{ preflight.count }}</span> ·
+            {{ t("preflightSize") }}: {{ preflight.bytes }} B ·
             {{ t(preflight.status) }}
+            <template v-if="preflight.shortfall">
+              {{ t("preflightShortfall") }}:
+              <span id="storage-capacity-shortfall"
+                >{{ preflight.shortfall }} B</span
+              >
+            </template>
           </span>
         </p>
       </div>
