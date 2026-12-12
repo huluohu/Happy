@@ -71,7 +71,8 @@ async function scenario(kind){
   const manualUpload=kind==="manual-upload-uncertain"||manualReselect;
   let dropManualUpload;
   const retiredCancel=kind==="cold-app-retired-cancel";
-  const coldConsent=kind==="cold-app-consent"||detachedFinish||retiredCancel, consentPolls=[];
+  const savedRestart=kind==="cold-app-saved-restart";
+  const coldConsent=savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel, consentPolls=[];
   let reviewID="c".repeat(43), begins=0;
   let awaiting=false, callbackReady=false, holdFinishStatus=false, releaseFinishStatus;
   const reopening=typeof kind==="object"?kind.reopen:null;
@@ -124,6 +125,7 @@ async function scenario(kind){
     const route=url.slice(prefix.length);
     if(method!==((route==="pair-preset/save"||journalReceipt?.stopWhileReading&&route==="pair-schedule/stop"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
       coldConsent&&["begin","directory/finish","directory/cancel"].includes(route)||
+      savedRestart&&["pair-preset/forget","pair-schedule/start"].includes(route)||
       manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
       closedPair&&["pair/preview","pair/commit"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
@@ -215,8 +217,13 @@ async function scenario(kind){
       });
       return result({result:verification});
     }
+    case "pair-preset/forget":
+      assert.ok(savedRestart);
+      assert.deepEqual(JSON.parse(init.body),{id:a});
+      record=null;
+      return result({preset:null});
     case "pair-schedule/start":{
-      assert.ok(verification==="equal"&&permitStart,"receipt alone must not start a round");
+      assert.ok((verification==="equal"||savedRestart)&&permitStart,"receipt alone must not start a round");
       assert.deepEqual(JSON.parse(init.body),{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},presetId:a,reviewedGrant:reviewFingerprint(grant)});
       if(rejectedStart){
         const refusal=rejectedStart;
@@ -387,6 +394,7 @@ async function scenario(kind){
     assert.equal(button("use"),null,"cold state did not recover an old consent");
     assert.equal(button("start"),null);
     assert.deepEqual(postRoutes(),[]);
+    const oldForget=button("forget");
     await control("begin").click();
     await tick();
     let finish=control("finish");
@@ -450,10 +458,36 @@ async function scenario(kind){
     assert.equal(pane.querySelector("[data-baidu-preset-reconnect]"),null,"fresh authorization removes the reconnect hint");
     assert.ok(button("use"),"fresh exact consent enables a new deliberate saved-pair review");
     assert.equal(button("start"),null,"fresh consent does not pick or start a schedule");
+    if(savedRestart){
+      assert.equal(oldForget.isConnected,false);
+      await oldForget.listeners.click();
+      assert.equal(record,original,"a queued Forget from before consent must not erase the saved pair after reauthorization");
+      assert.ok(button("forget")?.isConnected);
+    }
     await button("use").click();
     assert.ok(button("start"),"only an explicit fresh saved-pair review offers Start");
     assert.equal(panel.querySelector("[data-schedule-receipt]").dataset.state,"idle");
     assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/directory/finish"]);
+    if(savedRestart){
+      permitStart=true;
+      const start=button("start");
+      await start.click();
+      await start.listeners.click();
+      assert.equal(panel.querySelector("[data-schedule-receipt]").dataset.state,"waiting");
+      assert.equal(button("use"),null);
+      assert.equal(button("forget"),null);
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/directory/finish",
+        "/api/cloud-storage/baidu/pair-schedule/start"],"explicit start reuses the original preset with the new reviewed grant exactly once");
+      pairReceipt=completedPair;
+      for(const refresh of intervals)await refresh();
+      await tick();
+      const currentForget=button("forget");
+      assert.ok(currentForget?.isConnected);
+      await currentForget.click();
+      assert.equal(record,null,"an explicit Forget on the new paused row still removes the pair");
+      assert.equal(button("use"),null);
+      assert.equal(postRoutes().filter(url=>url.endsWith("/pair-preset/forget")).length,1);
+    }
     assert.deepEqual(unexpected,[]);
     return;
   }
@@ -1051,3 +1085,5 @@ test("Baidu stale poll cannot release the status slot of the stop that replaced 
   initial:{...completedPair,state:"scanning",active:true,presetLocked:true},
   stopWhileReading:true,holdStoppedRead:true,after:{...completedPair,state:"stopped"},
 }));
+
+test("Baidu reauthorization retires the old Forget control and starts only the reviewed saved pair",()=>scenario("cold-app-saved-restart"));

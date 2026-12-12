@@ -204,16 +204,21 @@
         box.replaceChildren();
         if(!preset || (baiduPair&&scheduleEnabled&&(!baiduScheduleKnown||scheduleActive))) return observed;
         const p=preset;
-        add(box,"p",t("baiduPresetPaused")+" · "+p.local.name+" ↔ "+p.remote).dataset.baiduPresetPaused="";
+        const row=add(box,"p",t("baiduPresetPaused")+" · "+p.local.name+" ↔ "+p.remote);
+        row.dataset.baiduPresetPaused="";
+        // A fresh consent can display the very same saved ID on another row.
+        // Only controls from the currently visible review may act on it.
+        const currentBaiduPreset=()=>row.isConnected&&preset===p&&baiduScheduleKnown&&
+          !scheduleActive&&!scheduleMutation&&!baiduEditFenced();
         if(scheduleEnabled && scheduleConnected && (!requireSavedResume||!scheduleActive) && (!ali||!!scheduleSelection) && p.remote===scheduleFolder) {
           button(box,t("baiduPresetUse"),()=>{
-            if(baiduPair&&(!baiduScheduleKnown||scheduleActive||scheduleMutation||baiduEditFenced()||preset?.id!==p.id))return;
+            if(baiduPair&&!currentBaiduPreset())return;
             clearBaiduEdit();
             return chooseScheduleFolder(p.local.id,schedulePanel.querySelector("[data-schedule-target]"),p);
           }).dataset.baiduPresetUse="";
           if(baiduPair&&baiduScheduleKnown&&!scheduleActive){
             button(box,t("baiduPresetEditLocal"),()=>{
-              if(scheduleActive||scheduleMutation||baiduEditFenced()||preset?.id!==p.id)return;
+              if(!currentBaiduPreset())return;
               baiduEditing=true;
               return chooseScheduleFolder("root",schedulePanel.querySelector("[data-schedule-target]"),null,p);
             }).dataset.baiduPresetEdit="";
@@ -231,7 +236,7 @@
           return observed;
         }
         button(box,t("baiduPresetForget"),async()=>{
-          if(baiduPair&&(!baiduScheduleKnown||scheduleActive||scheduleMutation||baiduEditFenced()||preset?.id!==p.id))return;
+          if(baiduPair&&!currentBaiduPreset())return;
           await req(provider,"pair-preset/forget",{id:p.id}); schedulePick++;
           schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren(); await paintPreset();
         }).dataset.baiduPresetForget="";
