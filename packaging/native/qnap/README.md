@@ -158,6 +158,11 @@ a reason to create, adopt, or repermission a share. Leave both persistent
 roots untouched during routine package removal. A separate approved operation
 is required for any data deletion.
 
+The guarded QDK 2.5.4 uninstaller requires the service link to resolve to
+the executable Happy script in this package. A missing or mismatched hook,
+a failed stop, or a failed remove returns nonzero before package cleanup.
+Keep the package and both data roots intact while investigating the failure.
+
 The storage review value records that this layout is required. It is not
 evidence that a particular QTS/QuTS installation exposes the roots, that a
 hook preserves them, or that the vendor manager reports callback failure

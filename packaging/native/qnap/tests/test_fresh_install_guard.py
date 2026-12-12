@@ -69,6 +69,7 @@ class FreshGuard(unittest.TestCase):
         mock = (b"#!/bin/sh\ninit(){\n\t# vendor setup\n\tassign_arch\n\n\tif [ -f $SYS_QPKG_DIR/.list ]; then\n"
                 b"\t\ttouch BAD\n\tfi\n}\npre_install(){\n\ttouch BAD\n}\n")
         source=(QNAP/"fresh-install-guard.sh").read_bytes()
+        mock += b"cat <<-EOF\n" + gen.REMOVE_CALLBACKS + b"EOF\n"
         actual=gen.insert_guard(mock,source)
         self.assertIn(source,actual)
         self.assertLess(actual.index(b"happy_qdk_require_fresh_target",actual.index(b"\ninit(){")),
@@ -80,3 +81,94 @@ class FreshGuard(unittest.TestCase):
             gen.insert_guard(mock+mock,source)
         with self.assertRaisesRegex(ValueError,"vendor"):
             gen.patch_approved(mock,source)
+
+
+class RemovalGuard(unittest.TestCase):
+    # Only render the uninstaller's callback slice. There are no vendor
+    # executables, real removal routines, package registry or host services.
+    TEMPLATE = b"""#!/bin/sh
+init(){
+	assign_arch
+
+	if [ -f $SYS_QPKG_DIR/.list ]; then
+		:
+	fi
+}
+pre_install(){
+	:
+}
+cat <<-EOF
+#!/bin/sh
+if [ -x $SYS_INIT_DIR/$QPKG_SERVICE_PROGRAM ]; then
+	$SYS_INIT_DIR/$QPKG_SERVICE_PROGRAM stop
+	$SYS_INIT_DIR/$QPKG_SERVICE_PROGRAM remove
+	$CMD_SLEEP 5
+	$CMD_SYNC
+fi
+$PKG_PRE_REMOVE
+EOF
+"""
+
+    def test_generated_callbacks_gate_cleanup(self):
+        spec = importlib.util.spec_from_file_location("guard_gen", QNAP/"prepare-fresh-qinstall.py")
+        gen = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gen)
+        cooked = gen.insert_guard(self.TEMPLATE, (QNAP/"fresh-install-guard.sh").read_bytes())
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            installed, init = root/"Happy", root/"init"
+            installed.mkdir()
+            init.mkdir()
+            hook, alias = installed/"Happy.sh", init/"Happy.sh"
+            volume = root/"volume"
+            volume.symlink_to(root, target_is_directory=True)
+            env = dict(PATH="/usr/bin:/bin", SYS_INIT_DIR=str(init), SYS_QPKG_DIR=str(installed),
+                       QPKG_SERVICE_PROGRAM="Happy.sh", CMD_SLEEP=":", CMD_SYNC=":",
+                       PKG_PRE_REMOVE="echo cleanup")
+            script = subprocess.run(["/bin/sh"], input=cooked, env=env, capture_output=True,
+                                    check=True, timeout=3).stdout
+            hook.write_text('#!/bin/sh\n[ "$0" = "$EXPECTED_HOOK" ] || exit 87\necho "$1"\ncase "$1" in stop) exit "$STOP";; remove) exit "$REMOVE";; *) exit 98;; esac\n')
+            hook.chmod(0o755)
+            alias.symlink_to(hook)
+
+            def check(code, output, stop=0, remove=0):
+                result = subprocess.run(["/bin/sh"], input=script, env=dict(env, STOP=str(stop), REMOVE=str(remove), EXPECTED_HOOK=str(hook)),
+                                        capture_output=True, timeout=3)
+                self.assertEqual(result.returncode, code, result.stdout)
+                self.assertEqual(result.stdout.splitlines(), output)
+
+            with self.subTest("settled"):
+                check(0, [b"stop", b"remove", b"cleanup"])
+            with self.subTest("equivalent alias resolves to the installed script"):
+                alias.unlink()
+                alias.symlink_to(volume/"Happy"/"Happy.sh")
+                check(0, [b"stop", b"remove", b"cleanup"])
+                alias.unlink()
+                alias.symlink_to(hook)
+            with self.subTest("stop refused"):
+                check(7, [b"stop"], stop=7)
+            with self.subTest("remove refused"):
+                check(9, [b"stop", b"remove"], remove=9)
+            hook.chmod(0o644)
+            with self.subTest("not executable"):
+                check(1, [])
+            hook.chmod(0o755)
+            alias.unlink()
+            with self.subTest("missing"):
+                check(1, [])
+            alias.symlink_to(root/"missing")
+            with self.subTest("dangling"):
+                check(1, [])
+            alias.unlink()
+            unrelated = root/"unrelated"
+            unrelated.write_text("#!/bin/sh\necho unexpected\n")
+            unrelated.chmod(0o755)
+            alias.symlink_to(unrelated)
+            with self.subTest("wrong package"):
+                check(1, [])
+            alias.unlink()
+            alias.symlink_to(hook)
+            hook.unlink()
+            hook.symlink_to(unrelated)
+            with self.subTest("package script replaced by a link"):
+                check(1, [])

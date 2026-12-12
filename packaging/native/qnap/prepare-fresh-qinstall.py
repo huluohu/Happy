@@ -18,9 +18,36 @@ INIT = b"\ninit(){\n"
 BEFORE_LIST = b"\n\tassign_arch\n\n\tif [ -f $SYS_QPKG_DIR/.list ]; then\n"
 PRE_INSTALL = b"\npre_install(){\n"
 
+# QDK expands this here-document when it creates .uninstall.sh. Escape
+# command substitution and exit codes for the later service calls.
+REMOVE_CALLBACKS = b"""
+if [ -x $SYS_INIT_DIR/$QPKG_SERVICE_PROGRAM ]; then
+	$SYS_INIT_DIR/$QPKG_SERVICE_PROGRAM stop
+	$SYS_INIT_DIR/$QPKG_SERVICE_PROGRAM remove
+	$CMD_SLEEP 5
+	$CMD_SYNC
+fi
+"""
+CHECKED_CALLBACKS = rb"""
+(
+    happy_hook="$SYS_QPKG_DIR/$QPKG_SERVICE_PROGRAM"
+    happy_alias="$SYS_INIT_DIR/$QPKG_SERVICE_PROGRAM"
+    for action in stop remove; do
+        [ -L "\$happy_alias" ] && [ -f "\$happy_hook" ] &&
+            [ ! -L "\$happy_hook" ] && [ -x "\$happy_hook" ] || exit 1
+        target=\$(PATH=/bin:/usr/bin readlink -f "\$happy_alias") || exit 1
+        [ -n "\$target" ] && [ "\$target" = "\$happy_hook" ] || exit 1
+        "\$happy_hook" "\$action" || exit \$?
+    done
+) || exit \$?
+$CMD_SLEEP 5
+$CMD_SYNC
+"""
+
 
 def insert_guard(vendor, guard):
     pairs = (
+        (REMOVE_CALLBACKS, CHECKED_CALLBACKS),
         (INIT, b"\n" + guard.rstrip() + b"\n" + INIT
          + b"\tassign_base\n\thappy_qdk_require_fresh_target\n"),
         (BEFORE_LIST, b"\n\tassign_arch\n\n\thappy_qdk_require_fresh_target\n\tif [ -f $SYS_QPKG_DIR/.list ]; then\n"),
