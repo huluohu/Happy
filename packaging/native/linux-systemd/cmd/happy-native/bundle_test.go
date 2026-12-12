@@ -35,6 +35,12 @@ func cliInventory(t *testing.T) (native.BinaryInventory, string) {
 	in := native.BinaryInventory{Format: "happy-native-inventory-v1", Product: p, Helper: p, PayloadFiles: []native.InventoryFile{}, CompatibilityFiles: []native.InventoryFile{}, SourceDateEpoch: 1234567890, Predecessors: []native.Manifest{}}
 	for _, name := range []string{"happy.service.in", "README.md", "THIRD_PARTY_NOTICES.md", "docs/rollback.md", "docs/local-identity.md", "docs/password-policy.md", "licenses/test.txt", "core.cdx.json", "web.cdx.json"} {
 		data := []byte("synthetic " + name)
+		if name == "happy.service.in" {
+			data, e = os.ReadFile(filepath.Join("..", "..", "internal", "native", "assets", name))
+			if e != nil {
+				t.Fatal(e)
+			}
+		}
 		source := filepath.Join(dir, strings.ReplaceAll(name, "/", "-"))
 		if e := os.WriteFile(source, data, 0600); e != nil {
 			t.Fatal(e)
