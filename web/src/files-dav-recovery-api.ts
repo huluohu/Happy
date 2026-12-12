@@ -19,7 +19,33 @@ export type DAVRecoveryPreview = {
 };
 const route = "files/dav-source/write/recovery";
 const maxCopy = 8 * 1024 * 1024;
-const maxPreview = 8192;
+const maxRecord = 8192;
+// serveDAVRecovery replaces "version":1 with a 64-digit backupId,
+// bytes (at most 8388608), and canRestore (false is longer than true).
+const maxPreview = maxRecord + 101;
+function fitsRecoveryRecord(review: DAVRecoveryPreview, wireSize: number) {
+  const { backupId, sourceId, folder, name, etag, sha256, bytes, canRestore } =
+    review;
+  const version = 1;
+  const overhead =
+    JSON.stringify({ backupId, bytes, canRestore }).length -
+    JSON.stringify({ version }).length;
+  if (wireSize > maxRecord + overhead) return false;
+  // davRecoveryIdentity caps the UTF-8 json.Marshal record, not the HTTP
+  // response. Recheck even compact JSON whose HTML escapes were omitted.
+  const canonical = JSON.stringify({
+    version,
+    sourceId,
+    folder,
+    name,
+    etag,
+    sha256,
+  }).replace(
+    /[<>&\u2028\u2029]/g,
+    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
+  return new TextEncoder().encode(canonical).byteLength <= maxRecord;
+}
 export function validDAVBackupId(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 }
@@ -157,7 +183,11 @@ export async function previewDAVRecovery(
     throw Error("dav_recovery_invalid");
   }
   signal.throwIfAborted();
-  if (!validPreview(parsed, backupId)) throw Error("dav_recovery_invalid");
+  if (
+    !validPreview(parsed, backupId) ||
+    !fitsRecoveryRecord(parsed, bytes.byteLength)
+  )
+    throw Error("dav_recovery_invalid");
   return parsed;
 }
 
