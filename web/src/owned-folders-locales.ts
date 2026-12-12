@@ -323,7 +323,10 @@ export const ownedFileCopy: Record<
     | "uploaded"
     | "requireMount"
     | "mountObserved"
+    | "mountRoot"
     | "mountUnknown"
+    | "mountReadOnly"
+    | "mountUnavailable"
     | "mountUnverified"
     | "uploadUnknown"
     | "uploadInvalid"
@@ -346,8 +349,14 @@ export const ownedFileCopy: Record<
       "Check for a separate file mount before each ordinary upload until this library closes",
     mountObserved:
       "At last read this folder used a separate filesystem from app data. This does not verify separate physical disks.",
+    mountRoot:
+      "The library root cannot confirm a separate mount. Open a subfolder in a library enrolled for mounted media.",
     mountUnknown:
-      "This listing does not confirm a separate file mount. Open a subfolder enrolled for mounted media to check.",
+      "This subfolder did not report a separate mount. This does not mean files share the app volume.",
+    mountReadOnly:
+      "The configured mount is read-only. No file was sent. Check the original volume and its write access, then refresh.",
+    mountUnavailable:
+      "Folder storage is unavailable. No file was sent. Check the original storage and refresh instead of enrolling again.",
     mountUnverified:
       "Destination or mount could not be confirmed. No file was sent. Refresh the folder.",
     uploadUnknown:
@@ -369,8 +378,14 @@ export const ownedFileCopy: Record<
     requireMount: "本次打开文件夹库期间，普通上传前必须核实独立文件挂载",
     mountObserved:
       "上次读取时，此目录与应用数据位于不同文件系统，不能据此确认是两块物理盘。",
+    mountRoot:
+      "根目录不提供独立挂载信息。请进入已登记挂载媒体模式的文件夹库子目录核对。",
     mountUnknown:
-      "当前列表无法证明文件独立挂载。请打开已登记挂载媒体模式的子目录核对。",
+      "此子目录未返回独立挂载信息，不能据此认定文件与应用数据共用一个卷。",
+    mountReadOnly:
+      "配置的挂载点只读，未发送文件。请核对原存储卷和写入权限，再刷新目录。",
+    mountUnavailable:
+      "文件夹存储不可用，未发送文件。请检查原存储后刷新目录，不要重新登记。",
     mountUnverified: "无法核实目标目录或独立挂载。未发送文件，请刷新目录。",
     uploadUnknown: "无法确认上传结果。请先刷新并检查此目录。",
     uploadInvalid: "请选择名称有效且不超过 16 MiB 的文件。",
@@ -390,8 +405,14 @@ export const ownedFileCopy: Record<
     requireMount: "本次開啟資料夾庫期間，一般上傳前必須核實獨立檔案掛載",
     mountObserved:
       "上次讀取時，此目錄與應用程式資料位於不同檔案系統，無法據此確認為兩顆實體磁碟。",
+    mountRoot:
+      "根目錄不提供獨立掛載資訊。請進入已登記掛載媒體模式的資料夾庫子目錄核對。",
     mountUnknown:
-      "目前清單無法確認檔案獨立掛載。請開啟已登記掛載媒體模式的子目錄核對。",
+      "此子目錄未回傳獨立掛載資訊，不能據此認定檔案與應用程式資料共用同一個磁碟區。",
+    mountReadOnly:
+      "設定的掛載點唯讀，未傳送檔案。請核對原磁碟區和寫入權限，再重新整理目錄。",
+    mountUnavailable:
+      "資料夾儲存空間無法使用，未傳送檔案。請檢查原儲存位置後重新整理，不要重新登記。",
     mountUnverified: "無法核實目標目錄或獨立掛載。未傳送檔案，請重新整理目錄。",
     uploadUnknown: "無法確認上傳結果。請先重新整理並檢查此目錄。",
     uploadInvalid: "請選擇名稱有效且不超過 16 MiB 的檔案。",
@@ -410,7 +431,10 @@ export const ownedFileCopy: Record<
     uploaded: "檔已納。",
     requireMount: "此番啟庫，凡常檔入庫，先驗別掛",
     mountObserved: "前閱此目與應用之資各屬異檔系，未可謂二實盤。",
-    mountUnknown: "此覽未證別掛，請啟已登掛載媒體之子目核之。",
+    mountRoot: "根目不示別掛，請啟已登掛載媒體之子目核之。",
+    mountUnknown: "此子目未示別掛，未可斷其與應用之資同卷。",
+    mountReadOnly: "所設掛處唯讀，未送檔。請核原卷及書入之權，復覽之。",
+    mountUnavailable: "檔庫不可用，未送檔。請核原處而重覽，勿復登之。",
     mountUnverified: "未能驗所往之目或別掛，未送檔。請重覽。",
     uploadUnknown: "未能驗其已納。請重覽而核之。",
     uploadInvalid: "請擇名合式且不逾 16 MiB 之檔。",
@@ -431,8 +455,14 @@ export const ownedFileCopy: Record<
       "Vérifier un montage distinct avant chaque envoi ordinaire jusqu’à la fermeture de la bibliothèque",
     mountObserved:
       "Lors du dernier contrôle, ce dossier et les données de l’application utilisaient des systèmes de fichiers distincts, sans preuve de disques physiques distincts.",
+    mountRoot:
+      "La racine ne confirme pas le montage. Ouvrez un sous-dossier d’une bibliothèque enregistrée pour les médias montés.",
     mountUnknown:
-      "Cette liste ne confirme pas un montage distinct. Ouvrez un sous-dossier enregistré pour les médias montés.",
+      "Ce sous-dossier ne signale pas de montage distinct. Cela ne signifie pas que les fichiers partagent le volume de l’application.",
+    mountReadOnly:
+      "Le montage configuré est en lecture seule. Aucun fichier envoyé. Vérifiez le volume d’origine et les droits d’écriture, puis actualisez.",
+    mountUnavailable:
+      "Stockage indisponible. Aucun fichier envoyé. Vérifiez le stockage d’origine et actualisez sans réinscrire la bibliothèque.",
     mountUnverified:
       "Dossier ou montage non vérifié. Aucun fichier envoyé. Actualisez le dossier.",
     uploadUnknown:
@@ -456,8 +486,14 @@ export const ownedFileCopy: Record<
       "Kontroli apartan dosiermuntadon antaŭ ĉiu ordinara alŝuto ĝis fermo de la biblioteko",
     mountObserved:
       "Ĉe la lasta legado ĉi tiu dosierujo kaj la programdatumoj uzis apartajn dosiersistemojn. Tio ne pruvas apartajn fizikajn diskojn.",
+    mountRoot:
+      "La radiko ne montras apartan muntadon. Malfermu subdosierujon en biblioteko registrita por muntita datumportilo.",
     mountUnknown:
-      "Ĉi tiu listo ne konfirmas apartan muntadon. Malfermu subdosierujon registritan por muntitaj aŭdvidaĵoj.",
+      "Ĉi tiu subdosierujo ne raportis apartan muntadon. Tio ne signifas, ke la dosieroj kaj la programo uzas la saman volumon.",
+    mountReadOnly:
+      "La agordita muntejo estas nurlega. Neniu dosiero estis sendita. Kontrolu la originan volumon kaj la skribrajton, poste refreŝigu.",
+    mountUnavailable:
+      "La dosierujo ne estas disponebla. Neniu dosiero estis sendita. Kontrolu la originan konservejon kaj refreŝigu sen nova registrado.",
     mountUnverified:
       "Ne eblis kontroli la celon aŭ muntadon. Neniu dosiero estis sendita. Aktualigu la dosierujon.",
     uploadUnknown:

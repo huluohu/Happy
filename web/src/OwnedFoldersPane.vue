@@ -860,11 +860,11 @@ async function confirmUpload() {
   flight = run;
   let stored: FileItem | undefined;
   let checking = requireMount.value;
+  const epoch = placementEpoch;
   try {
     if (checking) {
       working.value = "read";
       status.value = "loading";
-      const epoch = placementEpoch;
       const next = await props.list(latest.current.id, scope, run.signal);
       if (!current(run, scope)) return;
       if (
@@ -897,11 +897,28 @@ async function confirmUpload() {
       run.signal,
     );
     if (!current(run, scope)) stored = undefined;
-  } catch {
+  } catch (error) {
     if (current(run, scope)) {
       needsRead.value = true;
       if (checking) view.value = null;
-      status.value = checking ? "mountUnverified" : "uploadUnknown";
+      // A failed list precedes dispatch. Never promise "not sent" once
+      // upload started, or use a stale authorization to explain storage.
+      const problem =
+        checking &&
+        epoch === placementEpoch &&
+        props.canCreate &&
+        error &&
+        typeof error === "object" &&
+        "code" in error
+          ? error.code
+          : "";
+      status.value = !checking
+        ? "uploadUnknown"
+        : problem === "files_storage_read_only"
+          ? "mountReadOnly"
+          : problem === "files_storage_unavailable"
+            ? "mountUnavailable"
+            : "mountUnverified";
     }
   } finally {
     if (flight === run) {
@@ -1657,7 +1674,13 @@ async function prepareDownload(item: FileItem) {
             {{ copy.requireMount }}
           </label>
           <p id="owned-folder-placement" class="caption">
-            {{ mountedTarget ? copy.mountObserved : copy.mountUnknown }}
+            {{
+              view.current.id === "root"
+                ? copy.mountRoot
+                : mountedTarget
+                  ? copy.mountObserved
+                  : copy.mountUnknown
+            }}
           </p>
         </div>
         <div class="owned-folder-create">

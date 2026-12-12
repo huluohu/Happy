@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ownedFoldersList, setExpectedSession } from "../src/api.ts";
+import { APIError, ownedFoldersList, setExpectedSession } from "../src/api.ts";
 import * as fileModel from "../src/file-browser-model.ts";
 import * as folderModel from "../src/owned-folders-model.ts";
 import * as folderCopy from "../src/owned-folders-locales.ts";
@@ -40,6 +40,8 @@ test("ordinary owner uploads can require a rechecked separate file mount, withou
     },
   );
   const writes: string[] = [];
+  let refusal = "";
+  let dispatchedFailure = false;
   let marked = false,
     reads = 0;
   let wait = false,
@@ -56,6 +58,12 @@ test("ordinary owner uploads can require a rechecked separate file mount, withou
         "/api/files/folders?parent=" + (root ? "root" : child.id),
       );
       if (!root) reads++;
+      if (refusal === "offline") throw new TypeError("network unavailable");
+      if (refusal)
+        return new Response(JSON.stringify({ code: refusal }), {
+          status: refusal === "files_forbidden" ? 403 : 503,
+          headers: { "Content-Type": "application/json" },
+        });
       if (wait)
         await new Promise<void>((r) => {
           release = r;
@@ -88,6 +96,7 @@ test("ordinary owner uploads can require a rechecked separate file mount, withou
       assert.equal(f, file);
       assert.equal(input.parent, child.id);
       assert.ok(marked);
+      if (dispatchedFailure) throw new APIError("files_storage_read_only");
       writes.push(input.parent);
       return item;
     },
@@ -125,6 +134,8 @@ test("ordinary owner uploads can require a rechecked separate file mount, withou
   assert.equal(node("upload")!.props.disabled, false);
   assert.ok(node("require-mount"));
   await set(node("require-mount")!, true);
+  const messages = folderCopy.ownedFileCopy.en;
+  assert.equal(node("placement")!.text, messages.mountRoot);
   assert.equal(node("upload-input")!.props.disabled, true);
   await select();
   await click(node("upload")!);
@@ -143,6 +154,7 @@ test("ordinary owner uploads can require a rechecked separate file mount, withou
     true,
     "ordinary is unknown, not proof",
   );
+  assert.equal(node("placement")!.text, messages.mountUnknown);
   marked = true;
   await refresh();
   assert.equal(node("upload-input")!.props.disabled, false);
@@ -158,6 +170,34 @@ test("ordinary owner uploads can require a rechecked separate file mount, withou
   await click(node("upload")!);
   assert.deepEqual(writes, [child.id]);
   assert.equal(reads, 6);
+  for (const [reason, expected] of [
+    ["files_storage_read_only", messages.mountReadOnly],
+    ["files_storage_unavailable", messages.mountUnavailable],
+    ["files_forbidden", messages.mountUnverified],
+    ["offline", messages.mountUnverified],
+  ] as const) {
+    assert.equal(node("placement")!.text, messages.mountObserved);
+    await select();
+    refusal = reason;
+    await click(node("upload")!);
+    assert.ok(
+      host.nodes().some((n) => n.text === expected),
+      reason,
+    );
+    assert.deepEqual(writes, [child.id]);
+    assert.ok(!node("upload-input"));
+    assert.ok(!node("local-setup"));
+    refusal = "";
+    await refresh();
+    assert.equal(node("upload")!.props.disabled, true);
+  }
+  dispatchedFailure = true;
+  await select();
+  await click(node("upload")!);
+  assert.ok(host.nodes().some((n) => n.text === messages.uploadUnknown));
+  assert.ok(!host.nodes().some((n) => n.text === messages.mountReadOnly));
+  dispatchedFailure = false;
+  await refresh();
   await select();
   wait = true;
   const held = click(node("upload")!);
@@ -192,4 +232,22 @@ test("ordinary owner uploads can require a rechecked separate file mount, withou
     false,
     "old preference is not inherited by another owner",
   );
+});
+
+test("all six locales distinguish root, no proof, read-only and unavailable storage", () => {
+  const entries = Object.values(folderCopy.ownedFileCopy);
+  assert.equal(entries.length, 6);
+  assert.match(folderCopy.ownedFileCopy.eo.mountRoot, /muntita datumportilo/);
+  for (const copy of entries) {
+    const labels = [
+      copy.mountRoot,
+      copy.mountUnknown,
+      copy.mountObserved,
+      copy.mountReadOnly,
+      copy.mountUnavailable,
+      copy.mountUnverified,
+    ];
+    assert.ok(labels.every((s) => s?.trim()));
+    assert.equal(new Set(labels).size, labels.length);
+  }
 });
