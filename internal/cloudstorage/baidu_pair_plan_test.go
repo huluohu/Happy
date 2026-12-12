@@ -2,6 +2,7 @@ package cloudstorage
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -34,8 +35,25 @@ func TestBaiduPairPlanPreservesNamesAndLocalTrash(t *testing.T) {
 	for _, name := range []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt"} {
 		local = append(local, baiduPairLocal{name, sum, 1, false})
 	}
-	if p, err := planBaiduPair(local, remote); err != ErrInvalid || len(p.upload)+len(p.imports) != 0 {
+	if p, err := planBaiduPair(local, remote); !errors.Is(err, ErrBaiduPairRoundLimit) || !errors.Is(err, ErrInvalid) || len(p.upload)+len(p.imports) != 0 {
 		t.Fatal("oversized plan should not partially select work")
+	}
+}
+
+func TestBaiduPairRoundLimitRejectsBothDirectionsAtomically(t *testing.T) {
+	local := []baiduPairLocal{{"local.txt", strings.Repeat("a", 64), 1, false}}
+	remote := Catalog{Coverage: AuthorizedSubset}
+	for _, name := range []string{"one.txt", "two.txt", "three.txt"} {
+		remote.Entries = append(remote.Entries, Entry{Name: name, Kind: KindBinary, Bytes: 16 << 20})
+	}
+	plan, err := planBaiduPair(local, remote)
+	if !errors.Is(err, ErrBaiduPairRoundLimit) || len(plan.upload) != 0 || len(plan.imports) != 0 {
+		t.Fatalf("over-limit download selected work: %+v %v", plan, err)
+	}
+	remote.Entries = remote.Entries[:2]
+	plan, err = planBaiduPair(local, remote)
+	if err != nil || len(plan.upload) != 1 || len(plan.imports) != 2 {
+		t.Fatalf("exact import limit did not admit both directions: %+v %v", plan, err)
 	}
 }
 

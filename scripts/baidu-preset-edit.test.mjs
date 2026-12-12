@@ -732,6 +732,12 @@ async function scenario(kind){
       const text=receipt().textContent;
       assert.ok(/本地/.test(text)&&/原始文件/.test(text)&&/(不要|请勿|勿).{0,4}(重传|重新上传)/.test(text)&&!/重新授权后|请重新授权|重试/.test(text),
         "BAIDU_LOCAL_RECORD_GUIDANCE_MISSING: "+text);
+    }else if(pairReceipt.state==="pair-round-limit"){
+      const text=receipt().textContent;
+      assert.match(text,/超过安全上限.*未开始传输.*不会自动分批/);
+      assert.doesNotMatch(text,/本轮完成|全部完成/);
+      assert.equal(receipt().dataset.uploaded,0);
+      assert.equal(receipt().dataset.imported,0);
     }else if(pairReceipt.state==="pair-stopped"){
       assert.match(receipt().textContent,/已停止。请核对两边的目录；已核对的写入不会撤回/);
       assert.doesNotMatch(receipt().textContent,/本轮完成/);
@@ -966,3 +972,5 @@ test("Baidu reselecting a single upload retires the pending old preview",()=>sce
 test("Baidu cancelling a reviewed manual pair retires its queued confirmation",()=>scenario("manual-pair-closed-confirm"));
 
 test("Baidu cold reauthorization ignores cancellation from the retired prior review",()=>scenario("cold-app-retired-cancel"));
+
+test("Baidu over-limit scheduled pair stops without transfers, false completion, or automatic batches",()=>scenario({initial:{...completedPair,state:"pair-round-limit",uploaded:0,imported:0,totalUploaded:0,totalImported:0}}));

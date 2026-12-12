@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +22,8 @@ import (
 )
 
 func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
+	const replayRootKey = "HAPPY_BAIDU_SETTLEMENT_REPLAY_ROOT"
+	const replayAccountKey = "HAPPY_BAIDU_SETTLEMENT_REPLAY_ACCOUNT"
 	const owner, app, folder, token = "owner", "approved-app", "/approved", "only-owned-fixture"
 	const lostName, original, changed = "lost.txt", "exact original", "wrong namesake"
 	const earlierName, earlier = "a-new.txt", "original independent next bytes"
@@ -44,17 +48,29 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 		{"protected remote-absent old name is not a pending upload", "", "", true, false, false, "", "protected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
+			root := os.Getenv(replayRootKey)
+			replay := root != ""
+			if replay && (tc.earlier != "copied" || !filepath.IsAbs(root) || os.Getenv(replayAccountKey) == "") {
+				t.Fatal("invalid child fixture descriptor")
 			}
+			if !replay {
+				var err error
+				root, err = filepath.EvalSymlinks(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			var err error
 			journal := filepath.Join(root, "journal")
-			if err := os.Mkdir(journal, 0700); err != nil {
-				t.Fatal(err)
-			}
+			remoteOutput := filepath.Join(root, "owned-created")
 			identity := strings.Repeat("f", 64)
-			if err := os.WriteFile(filepath.Join(journal, "baidu-journal.identity"), []byte(identity+"\n"), 0600); err != nil {
-				t.Fatal(err)
+			if !replay {
+				if err := os.Mkdir(journal, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(journal, "baidu-journal.identity"), []byte(identity+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			reopenFence := func() baiduUploadFence {
 				t.Helper()
@@ -71,11 +87,15 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 			accountUK := 761
 			var copiedFiles string
 			var earlierStaged, earlierCreated bool
+			var stagedProviderBytes []byte
 			var revokeAfterPrecreate func()
 			visible := ""
 			var dropAfterBody, droppedFromRoster bool
 			local := map[string]string{lostName: original}
 			transport := verifyGrantFixtureTransport(func(req *http.Request) (*http.Response, error) {
+				if replay && (req.Method != http.MethodGet || req.URL.Path == "/file/"+incomingName) {
+					t.Fatalf("cold repeat attempted another transfer: %s %s", req.Method, req.URL.Path)
+				}
 				q := req.URL.Query()
 				if q.Get("access_token") != token {
 					t.Fatalf("wrong synthetic grant at %q", req.URL.Path)
@@ -103,6 +123,11 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 							if !earlierStaged || earlierCreated || req.PostForm.Get("uploadid") != "owned-a-upload" {
 								t.Fatal("earlier owned creation lacked exact uploaded bytes")
 							}
+							if tc.earlier == "copied" {
+								if err := os.WriteFile(remoteOutput, stagedProviderBytes, 0600); err != nil {
+									t.Fatal(err)
+								}
+							}
 							earlierCreated = true
 							return deviceBatchResponse(fmt.Sprintf(`{"errno":0,"fs_id":78,"path":%q,"size":%d,"isdir":0}`, remote, len(earlier)))
 						}
@@ -124,6 +149,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 						if err != nil || string(data) != earlier {
 							t.Fatal("earlier owned bytes changed", err)
 						}
+						stagedProviderBytes = data
 						earlierStaged = true
 						return deviceBatchResponse(fmt.Sprintf(`{"errno":0,"md5":"%x"}`, md5.Sum(data)))
 					}
@@ -205,6 +231,11 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				t.Fatalf("unplanned synthetic provider endpoint %q", req.URL.Path)
 				return nil, ErrProvider
 			})
+			connection := func(f baiduUploadFence) *BrowserConnection {
+				return &BrowserConnection{provider: "baidu", folder: folder, clock: time.Now, baiduDirectoryApp: app,
+					baiduUpload:   &baiduBrowserUpload{app: app, fence: f},
+					openDirectory: func(context.Context, string) (*baiduDirectorySession, error) { panic("unexpected consent") }}
+			}
 			connect := func(f baiduUploadFence, grant string) (*BrowserConnection, func()) {
 				t.Helper()
 				reader, err := newBaiduApprovedCatalog("https://baidu-owned.invalid", folder, token, transport)
@@ -213,9 +244,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				}
 				ctx, cancel := context.WithCancel(context.Background())
 				t.Cleanup(cancel)
-				c := &BrowserConnection{provider: "baidu", folder: folder, clock: time.Now, baiduDirectoryApp: app,
-					baiduUpload:   &baiduBrowserUpload{app: app, fence: f},
-					openDirectory: func(context.Context, string) (*baiduDirectorySession, error) { panic("unexpected consent") }}
+				c := connection(f)
 				c.lease = &browserLease{owner: owner, reader: reader, ctx: ctx, cancel: cancel, expires: time.Now().Add(time.Minute), baiduDirectoryGrant: grant}
 				return c, cancel
 			}
@@ -270,6 +299,9 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 						return []byte(local[lostName]), nil
 					},
 					Save: func(_ context.Context, data Download) (string, error) {
+						if replay {
+							t.Fatal("cold repeat attempted another local save")
+						}
 						if data.Entry.Name != incomingName || string(data.Data) != incoming || local[incomingName] != "" {
 							t.Fatal("unexpected or repeated local import")
 						}
@@ -290,6 +322,52 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 						local[incomingName] = string(data.Data)
 						return "verified", nil
 					}}
+			}
+			if replay {
+				copiedFiles = filepath.Join(root, "cold-data")
+				for name, want := range map[string]string{lostName: original, earlierName: earlier, incomingName: incoming} {
+					body, err := os.ReadFile(filepath.Join(copiedFiles, name))
+					if err != nil || string(body) != want {
+						t.Fatalf("committed local fixture %s missing or changed: %v", name, err)
+					}
+					local[name] = string(body)
+				}
+				outbound, err := os.ReadFile(remoteOutput)
+				if err != nil || string(outbound) != earlier {
+					t.Fatal("committed provider fixture missing", err)
+				}
+				earlierCreated = true // Project only the independently reopened fixture bytes into the roster.
+				visible = tc.remote
+				fence := reopenFence()
+				empty := connection(fence)
+				if st := empty.Status(owner); !st.Available || !st.Directory || !st.BaiduScheduleUpload || st.Folder != folder ||
+					st.Connected || st.Authorized || st.BaiduUpload || st.BaiduGrantID != "" {
+					t.Fatal("cold configured profile unavailable or inherited authorization")
+				}
+				beforeBind := listCalls
+				if s, err := empty.BindBaiduScheduledUpload(owner, folder); !errors.Is(err, ErrScope) || s != nil || listCalls != beforeBind {
+					t.Fatal("cold configured profile did not refuse an absent grant")
+				}
+				childGrant := strings.Repeat("d", 43)
+				c, _ := connect(fence, childGrant)
+				if st := c.Status(owner); !st.Available || !st.Directory || !st.BaiduScheduleUpload || st.Folder != folder ||
+					!st.Connected || !st.Authorized || !st.BaiduUpload || st.BaiduGrantID != childGrant {
+					t.Fatal("fresh authorization did not open the same configured profile")
+				}
+				source, err := c.BindBaiduScheduledUpload(owner, folder)
+				if err == nil {
+					source, err = source.WithVerifiedPairAccount(os.Getenv(replayAccountKey))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := source.RunPair(ctx, work())
+				if err != nil || out.Stopped || out.Uploaded != 0 || out.Imported != 0 || listCalls == 0 ||
+					writes != 0 || earlierCalls != 0 || incomingBodies != 0 || saved != 0 {
+					t.Fatalf("post-commit cold process repeated transfer: %+v err=%v", out, err)
+				}
+				fmt.Println("BAIDU_COLD_REPEAT_NO_TRANSFER")
+				return
 			}
 			if tc.seedLost {
 				prior := reopenFence()
@@ -473,6 +551,67 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 					if err != nil || again.Stopped || again.Imported != 0 || again.Uploaded != 0 || earlierCalls != 3 ||
 						incomingBodies != 1 || saved != 1 {
 						t.Fatalf("new operator round replayed a cold transfer: %+v %v", again, err)
+					}
+					type entrySnapshot struct {
+						mode os.FileMode
+						data string
+					}
+					snapshot := func() map[string]entrySnapshot {
+						t.Helper()
+						entries := map[string]entrySnapshot{}
+						err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+							if err != nil {
+								return err
+							}
+							rel, err := filepath.Rel(root, path)
+							if err != nil {
+								return err
+							}
+							info, err := entry.Info()
+							if err != nil {
+								return err
+							}
+							item := entrySnapshot{mode: info.Mode()}
+							if !entry.IsDir() {
+								if !info.Mode().IsRegular() {
+									return fmt.Errorf("unexpected fixture entry type: %s", rel)
+								}
+								data, err := os.ReadFile(path)
+								if err != nil {
+									return err
+								}
+								item.data = string(data)
+							}
+							entries[rel] = item
+							return nil
+						})
+						if err != nil {
+							t.Fatal(err)
+						}
+						return entries
+					}
+					source.Revoke()
+					if source.Active() {
+						t.Fatal("parent source remained active before child launch")
+					}
+					if err := fence.(*baiduFileFence).root.Close(); err != nil {
+						t.Fatal(err)
+					}
+					before := snapshot()
+					binary, err := os.Executable()
+					if err != nil {
+						t.Fatal(err)
+					}
+					childCtx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+					defer stop()
+					command := exec.CommandContext(childCtx, binary, "-test.count=1",
+						"-test.run=^TestBaiduColdPairSettlementRequiresExactBytes$/^cold_local_copy_requires_fresh_matching_account_and_moves_each_direction_once$")
+					command.Env = []string{replayRootKey + "=" + root, replayAccountKey + "=" + savedAccount}
+					if log, err := command.CombinedOutput(); err != nil || !bytes.Contains(log, []byte("BAIDU_COLD_REPEAT_NO_TRANSFER")) {
+						t.Fatalf("post-commit restart failed: %v\n%s", err, log)
+					}
+					if command.ProcessState.Pid() == os.Getpid() || !maps.Equal(before, snapshot()) {
+						t.Fatal("post-commit process was not independent or changed committed bytes")
 					}
 					for name, want := range map[string]string{lostName: original, earlierName: earlier, incomingName: incoming} {
 						got, err := os.ReadFile(filepath.Join(copiedFiles, name))

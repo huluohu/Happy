@@ -1,9 +1,13 @@
 package cloudstorage
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 )
+
+// ErrBaiduPairRoundLimit means no part of the over-limit plan was started.
+var ErrBaiduPairRoundLimit = fmt.Errorf("%w: Baidu paired round exceeds its transfer limits", ErrInvalid)
 
 // baiduPairLocal describes custody-verified metadata only. A protected name
 // can be a trash record or child folder, but is never a source for a transfer.
@@ -50,8 +54,11 @@ func planBaiduPair(local []baiduPairLocal, remote Catalog) (baiduPairPlan, error
 		if lNames[key] != 1 || rNames[key] != 0 || f.protected {
 			continue
 		}
-		if !validBaiduUpload(f.name, f.sum, f.size) || len(out.upload) >= 4 || outBytes+f.size > BaiduUploadLimit {
+		if !validBaiduUpload(f.name, f.sum, f.size) {
 			return baiduPairPlan{}, ErrInvalid
+		}
+		if len(out.upload) >= 4 || outBytes+f.size > BaiduUploadLimit {
+			return baiduPairPlan{}, ErrBaiduPairRoundLimit
 		}
 		out.upload = append(out.upload, f)
 		outBytes += f.size
@@ -65,8 +72,11 @@ func planBaiduPair(local []baiduPairLocal, remote Catalog) (baiduPairPlan, error
 		if f.Kind != KindBinary {
 			continue
 		}
-		if f.Bytes < 0 || f.Bytes > 16<<20 || len(out.imports) >= 8 || inBytes+f.Bytes > 32<<20 {
+		if f.Bytes < 0 {
 			return baiduPairPlan{}, ErrInvalid
+		}
+		if f.Bytes > 16<<20 || len(out.imports) >= 8 || inBytes+f.Bytes > 32<<20 {
+			return baiduPairPlan{}, ErrBaiduPairRoundLimit
 		}
 		out.imports = append(out.imports, f)
 		inBytes += f.Bytes

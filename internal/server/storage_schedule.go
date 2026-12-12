@@ -651,6 +651,10 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob) 
 			set("pair-local-record-unverified", false, nil, &result)
 			return
 		}
+		if j.provider == baiduPairSchedule && errors.Is(e, cloudstorage.ErrBaiduPairRoundLimit) {
+			set("pair-round-limit", false, nil, &result)
+			return
+		}
 		if e != nil && storagePaired(j.provider) {
 			// Combined partial results are shown as such; nothing is replayed
 			// or repeated after a failed/uncertain step without a new start.
