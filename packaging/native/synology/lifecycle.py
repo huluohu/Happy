@@ -49,6 +49,7 @@ def product(target, pin):
 
 
 def private_inputs(app, pin):
+    stamps = []
     for name in ("state.json.identity-pending", "access-token"):
         require(not os.path.lexists(app/name))
     for name, limit, expected in (
@@ -62,6 +63,20 @@ def private_inputs(app, pin):
         with regular(app/name, {os.getuid()}, 0o600, limit) as stream:
             if expected is not None:
                 require(stream.read(limit+1) == expected)
+            st = os.fstat(stream.fileno())
+            stamps.append((st.st_dev, st.st_ino, st.st_ctime_ns, st.st_size))
+    return stamps
+
+
+def check_start_inputs(app, exe):
+    # Use the pinned Happy commands before creating the live worker marker.
+    # Invalid private inputs can then be repaired without guessing worker state.
+    fd = exe.fileno()
+    for args in (("management-tls-check", "--data="+str(app), "--listen=127.0.0.1:16666"),
+                 ("password-policy-check", "--file", str(app/"password-policy.json"))):
+        subprocess.run([f"/proc/self/fd/{fd}", *args], pass_fds=(fd,), check=True, timeout=3,
+                       cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, env={"LANG": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
 
 
 def check_media_mount(app, root):
@@ -350,11 +365,13 @@ def main(hook, pin, version, args):
             if action == "status" and status == 3:
                 return 3
             starting = status == 3
-            if starting:
-                private_inputs(app, pin)
             with product(target, pin) as exe:
                 if starting:
-                    launch(app, exe, lock, enrolled_media(app, target, exe))
+                    inputs = private_inputs(app, pin)
+                    check_start_inputs(app, exe)
+                    media = enrolled_media(app, target, exe)
+                    require(private_inputs(app, pin) == inputs)
+                    launch(app, exe, lock, media)
                 try:
                     ready(app, exe, starting)
                 except Exception:

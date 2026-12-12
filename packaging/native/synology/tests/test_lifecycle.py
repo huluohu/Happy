@@ -70,6 +70,19 @@ class Lifecycle(unittest.TestCase):
         self.app = self.var/"happy"
         self.worker = target/"bin"/"happy"
         self.worker.write_bytes(b'''#!/bin/sh
+if [ "$1" = "management-tls-check" ]; then
+    [ "$#" = 3 ] && [ "${2%%=*}" = "--data" ] && [ "$3" = "--listen=127.0.0.1:16666" ] || exit 51
+    app=${2#--data=}
+    if [ -f "$app/slow-check" ]; then exec /bin/sleep 8; fi
+    [ "$(cat "$app/management-tls.json")" = '{}' ] && [ "$(cat "$app/management-ca.pem")" = fixture ]
+    exit $?
+fi
+if [ "$1" = "password-policy-check" ]; then
+    [ "$#" = 3 ] && [ "$2" = "--file" ] && [ "${3##*/}" = password-policy.json ] || exit 52
+    [ "$(cat "$3")" = '{}' ] || exit 54
+    if [ -f "$3.swap" ]; then mv "$3.swap" "$3" || exit 55; fi
+    exit 0
+fi
 if [ "$1" = "-healthcheck" ]; then
     [ "$#" = 7 ] && [ "$2" = "-listen" ] && [ "$3" = "127.0.0.1:16666" ] || exit 41
     [ "$4" = "-management-origin" ] && [ "$5" = "https://127.0.0.1:16666" ] || exit 42
@@ -89,6 +102,8 @@ binding=json.loads(data[4:4+n])
 sys.exit(0 if data[4+n:]==binding["store"].encode() else 49)'
 fi
 [ "$1" = "-data" ] || exit 46
+[ "$(cat "$2/management-tls.json")" = '{}' ] && [ "$(cat "$2/management-ca.pem")" = fixture ] &&
+    [ "$(cat "$2/password-policy.json")" = '{}' ] || exit 53
 printf '%s\\n' "$@" >"$2/worker-arguments"
 echo worker >>"$2/worker-started"
 exec /bin/sleep 40
@@ -317,6 +332,48 @@ exec /bin/sleep 40
         for operation in ("start", "stop", "status", "preupgrade", "preuninst"):
             self.assertEqual(self.invoke(operation), 4)
         self.assertTrue((self.app/"enable").exists())
+
+    def test_stalled_certificate_check_never_owns_the_worker_marker(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        flag = self.app/"slow-check"
+        flag.touch()
+        self.assertEqual(self.invoke("start"), 4)
+        self.assertEqual(self.invoke("status"), 3)
+        self.assertFalse((self.app/"active").exists())
+        self.assertFalse((self.app/"worker-started").exists())
+        flag.unlink()
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("stop"), 0)
+
+    def test_invalid_start_inputs_can_be_corrected_without_removing_active_marker(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        for name in ("management-tls.json", "management-ca.pem", "password-policy.json"):
+            with self.subTest(name=name):
+                path = self.app/name
+                original = path.read_bytes()
+                path.write_bytes(b"invalid")
+                self.assertEqual(self.invoke("start"), 4)
+                self.assertFalse((self.app/"active").exists())
+                self.assertEqual(self.invoke("status"), 3)
+                self.assertFalse((self.app/"worker-started").exists())
+                self.assertEqual(path.read_bytes(), b"invalid")
+                path.write_bytes(original)
+        # An identical replacement during the last probe invalidates its review.
+        policy = self.app/"password-policy.json"
+        swapped = self.app/"password-policy.json.swap"
+        swapped.write_bytes(policy.read_bytes())
+        swapped.chmod(0o600)
+        before = swapped.lstat()
+        self.assertEqual(self.invoke("start"), 4)
+        self.assertTrue(os.path.samestat(before, policy.lstat()))
+        self.assertFalse((self.app/"active").exists())
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
 
     def test_early_worker_exit_never_accepted(self):
         self.install()
