@@ -6,7 +6,18 @@ type NamedOutcome = {
   host: string;
   durable?: true;
 };
-let outstanding: { actor: string; value?: NamedOutcome } | undefined;
+type NamedAuthority = {
+  actor: string;
+  value?: NamedOutcome;
+  retired?: {
+    slot: NamedSlot;
+    host: string;
+    otherHost: string;
+    port: number;
+    version: number;
+  };
+};
+let outstanding: NamedAuthority | undefined;
 </script>
 
 <script setup lang="ts">
@@ -323,8 +334,24 @@ async function observe(s: Scope) {
   const r = await request(s);
   const result = r.ok ? parsePair(await r.json()) : undefined;
   if (!valid(s)) return;
-  pair.value = result;
   if (result) seen.value = true;
+  // A durable retirement advances the ledger once. A contradictory read
+  // cannot authorize a restart, another preview or dismissal of uncertainty.
+  // The sibling's worker state and revision, however, can legitimately change.
+  const saved = outstanding?.actor === s.actor ? outstanding.retired : undefined;
+  if (
+    result &&
+    saved &&
+    (result.port !== saved.port ||
+      result.version !== saved.version ||
+      result.services[idx(saved.slot)]!.host !== saved.host ||
+      result.services[idx(saved.slot)]!.state !== "retired" ||
+      result.services[other(saved.slot)]!.host !== saved.otherHost)
+  ) {
+    pair.value = undefined;
+    return;
+  }
+  pair.value = result;
   return result;
 }
 async function refresh(manual = true) {
@@ -500,15 +527,25 @@ async function mutate(action: "start" | "retire", slot: NamedSlot) {
     if (!receiptCurrent || !v || v.slot !== slot) return;
     if (
       action === "retire" &&
-      v.status === "unconfirmed" &&
+      (v.status === "unconfirmed" || v.status === "retired") &&
       v.host === target.host &&
       v.durable === true &&
       outstanding?.actor === s.actor
     ) {
-      const partial: NamedOutcome = { ...used, durable: true };
-      outstanding.value = partial;
-      unknown.value = partial;
-      return;
+      outstanding.retired = {
+        slot,
+        host: target.host,
+        otherHost: current.services[other(slot)]!.host,
+        port: current.port,
+        version: current.version + 1,
+      };
+      pair.value = undefined;
+      if (v.status === "unconfirmed") {
+        const partial: NamedOutcome = { ...used, durable: true };
+        outstanding.value = partial;
+        unknown.value = partial;
+        return;
+      }
     }
     const kind =
       action === "start" && v.status === "start_requested"

@@ -475,3 +475,85 @@ test("named retirement explains the unavailable prerequisite without dispatching
     });
   }
 });
+
+test("named durable retirement fences conflicting reads without pinning the sibling worker", async (t) => {
+  for (const complete of [true, false]) {
+    await t.test(complete ? "confirmed A" : "recorded B", async () => {
+      const slot = complete ? "a" : "b";
+      const index = complete ? 0 : 1;
+      const sibling = 1 - index;
+      let v = fixture();
+      const host = v.services[index]!.host;
+      const otherHost = v.services[sibling]!.host;
+      const posts: string[] = [];
+      const h = mounted(async (_s, i) => {
+        if (i?.method !== "POST") return Response.json(v);
+        const d = JSON.parse(String(i.body));
+        posts.push(d.action);
+        if (d.action === "preview-retirement")
+          return Response.json({ ...preview, slot, host, otherHost });
+        if (d.action === "start")
+          return Response.json({ status: "start_requested", slot: d.slot });
+        v.services[index]!.state = "stopped";
+        return Response.json({
+          status: complete ? "retired" : "unconfirmed",
+          slot,
+          host,
+          durable: true,
+          drained: complete,
+          workerStopped: complete,
+          sameSiblingObserved: complete,
+        });
+      });
+      try {
+        await flush();
+        await h.click("preview-" + slot);
+        await h.click("confirm");
+        await h.click("refresh");
+        assert.match(h.read("receipt"), complete ? /Durably retired/ : /Retirement was saved/);
+        assert.equal(Boolean(h.get("start-" + slot)), false);
+        assert.equal(Boolean(h.get("ack")), false);
+        h.unmount();
+        h.remount();
+        await flush();
+        const consistent = () => {
+          const next = fixture();
+          next.version++;
+          next.services[index]!.state = "retired";
+          next.services[index]!.revision = "";
+          next.services[sibling]!.state = "stopped";
+          next.services[sibling]!.revision = "9".repeat(32);
+          return next;
+        };
+        for (const change of [
+          () => v.version--,
+          () => v.port++,
+          () => (v.services[index]!.host = "other.frp.test"),
+          () => (v.services[sibling]!.host = "other.frp.test"),
+          () => (v = fixture()),
+        ]) {
+          v = consistent();
+          change();
+          await h.click("refresh");
+          assert.match(h.read("pane"), /Current status is unavailable/);
+          assert.equal(Boolean(h.get("ack")), false);
+          assert.equal(Boolean(h.get("preview-" + slot)), false);
+        }
+        v = consistent();
+        await h.click("refresh");
+        if (!complete) await h.click("ack");
+        assert.deepEqual(posts, ["preview-retirement", "retire"]);
+        await h.click(complete ? "start-b" : "start-a");
+        assert.deepEqual(posts, ["preview-retirement", "retire", "start"]);
+        v = fixture();
+        await h.click("refresh");
+        assert.equal(Boolean(h.get("preview-" + slot)), false);
+        h.newScope();
+        await flush();
+        assert.ok(h.get("preview-" + slot));
+      } finally {
+        h.unmount();
+      }
+    });
+  }
+});
