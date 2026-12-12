@@ -167,6 +167,36 @@ python3 -B scripts/build-docker-native.py --version "$VERSION" \
 `docker-pair.json` 后才可作为一对使用。已有目录不会被覆盖。清单核对的是程序字节、架构及默认启动配置，
 不表示镜像已试运行或正式发布。
 
+### 用已加载的本地镜像启动，不构建、不拉取
+
+仅用于新部署，不替代现有单卷或双挂载升级流程。把已独立核准的
+`docker-pair.json` 和两份原名 tar 放在同一目录，`PAIR_DIR` 使用绝对路径。
+从可信发布记录取得清单 SHA-256 和完整提交号，选择 `amd64` 或 `arm64`。
+将 `LOADED_ID` 设为本地已加载镜像的完整 `sha256:…` ID，不用标签。
+
+在同版本项目目录运行，保持原项目名及单卷或双挂载的环境设置不变：
+
+```sh
+PIN="$PWD/docker-compose.local-release.yml"
+IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$LOADED_ID") &&
+test "$IMAGE_ID" = "$LOADED_ID" &&
+python3 -IB scripts/pin-docker-native.py --pair "$PAIR_DIR/docker-pair.json" \
+  --pair-sha256 "$APPROVED_PAIR_SHA256" --revision "$SOURCE_COMMIT" \
+  --repository huluohu/Happy --arch "$ARCH" --image "$IMAGE_ID" --output "$PIN" &&
+docker compose -p "$PROJECT" -f docker-compose.yml -f "$PIN" config
+```
+
+脚本离线核对两份归档、原生程序和来源，再比对选中架构的镜像配置摘要。
+它不加载镜像、不连接引擎、不覆盖已有文件。覆盖文件只移除构建、固定镜像和平台、
+禁止拉取。若命令失败请勿继续。确认 `happy` 没有 `build`、镜像 ID 正确、
+`pull_policy: never`，且项目名、卷和文件目录符合预期。双挂载首次启动前
+先按上文导入私有输入。所有初始化和日常命令都要沿用同一 `-p` 和两个 `-f`。
+完成准备后启动：
+
+```sh
+docker compose -p "$PROJECT" -f docker-compose.yml -f "$PIN" up -d --wait --no-build --pull never happy
+```
+
 ### 同时导出双架构 OCI 目录
 
 如需将两种架构交给支持 OCI Image Layout 的本地工具，在首次导出时改用下列命令。

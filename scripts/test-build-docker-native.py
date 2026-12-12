@@ -136,6 +136,51 @@ class NativeDistribution(unittest.TestCase):
             result = build('v1', self.rev, 'example/happy', oci_layout=oci)
         return result, calls
 
+    def test_loaded_image_override_preserves_project_and_mounts(self):
+        pair, _ = self.export()
+        directory = self.root / 'bin/packages/happy-docker-v1'
+        receipt = directory / 'docker-pair.json'
+        pin = hashlib.sha256(receipt.read_bytes()).hexdigest()
+        # A reviewed release can be copied, not renamed or mixed with other archives.
+        directory.rename(self.root / 'offline')
+        directory = self.root / 'offline'
+        output = self.root / 'pin.yml'
+
+        def cli(arch, image, *, approved=pin, revision=self.rev, repo='example/happy', accept=False, occupied=False):
+            command = [sys.executable, '-IB', str(ROOT / 'scripts/pin-docker-native.py'),
+                       '--pair', str(directory / 'docker-pair.json'), '--pair-sha256', approved,
+                       '--revision', revision, '--repository', repo, '--arch', arch,
+                       '--image', image, '--output', str(output)]
+            process = subprocess.run(command, capture_output=True)
+            if accept:
+                self.assertEqual(process.returncode, 0, process.stderr)
+            else:
+                self.assertNotEqual(process.returncode, 0)
+                if not occupied:
+                    self.assertFalse(output.exists())
+                self.assertNotIn(b'Traceback', process.stderr)
+
+        ids = {}
+        for arch in ('amd64','arm64'):
+            with tarfile.open(directory / ('happy-linux-' + arch + '.tar')) as tar:
+                ids[arch] = 'sha256:' + hashlib.sha256(tar.extractfile('config.json').read()).hexdigest()
+            cli(arch, ids[arch], accept=True)
+            self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(output.read_text(), 'services:\n  happy:\n    build: !reset null\n'
+                             f'    image: "{ids[arch]}"\n    pull_policy: never\n    platform: linux/{arch}\n')
+            output.write_bytes(b'keep')
+            cli(arch, ids[arch], occupied=True)
+            self.assertEqual(output.read_bytes(), b'keep')
+            output.unlink()
+        cli('amd64', ids['arm64'])
+        cli('amd64', 'example/happy:latest')
+        cli('amd64', ids['amd64'], approved='a'*64)
+        cli('amd64', ids['amd64'], revision='b'*40)
+        cli('amd64', ids['amd64'], repo='wrong/project')
+        arm = directory / 'happy-linux-arm64.tar'
+        arm.write_bytes(arm.read_bytes() + b'changed')
+        cli('amd64', ids['amd64'])
+
     def test_pair_export_uses_both_verified_inputs_and_checks_last_layer(self):
         result, calls = self.export()
         self.assertEqual(calls, ['amd64', 'arm64'])

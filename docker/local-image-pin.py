@@ -3,10 +3,15 @@ import os
 import stat
 
 
-def content(image, architecture, volume):
+def service(image, architecture):
     return (
         "services:\n  happy:\n    build: !reset null\n"
         f'    image: "{image}"\n    pull_policy: never\n    platform: linux/{architecture}\n'
+    ).encode("utf-8")
+
+
+def content(image, architecture, volume):
+    return service(image, architecture) + (
         f'volumes:\n  happy_data:\n    external: true\n    name: "{volume}"\n'
     ).encode("utf-8")
 

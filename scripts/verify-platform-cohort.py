@@ -373,7 +373,7 @@ def docker_layer_chain(archive, layers, config_name, config_bytes, cfg, *, tags,
     return members[layers[-1]]
 
 
-def artifact(row, rev, tree, wanted, apk_root):
+def artifact(row, rev, tree, wanted, apk_root, *, docker_source=None):
     platform, arch = row["platform"], row["architecture"]
     native_qnap = platform == "qnap" and row.get("qdkFormat") in ("native-fresh-v1","native-fresh-pair-v1")
     evidence = {}
@@ -450,6 +450,10 @@ def artifact(row, rev, tree, wanted, apk_root):
                 need((cfg["architecture"],cfg["os"],cfg["config"]["Labels"]["org.opencontainers.image.revision"])
                      == (arch,"linux",rev), "Docker archive source or architecture differs")
                 verify_docker_startup(cfg["config"])
+                if docker_source is not None:
+                    need(cfg["config"]["Labels"].get("org.opencontainers.image.source") == docker_source,
+                         "Docker repository label differs")
+                    evidence["imageID"] = "sha256:" + sha256(config_bytes).hexdigest()
                 top = docker_layer_chain(outer, layers, config, config_bytes, cfg,
                                          tags=record.get("RepoTags"), arch=arch, revision=rev)
                 with outer.extractfile(top) as f, tarfile.open(fileobj=f) as tar:
