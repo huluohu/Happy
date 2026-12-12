@@ -30,7 +30,12 @@ MACHINES = {"linux-amd64": 62, "linux-arm64": 183}
 SHA256 = re.compile(r"[a-f0-9]{64}")
 
 
-def read_input(path, limit):
+def input_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+            info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def read_input(path, limit, *, observed=None):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -42,6 +47,11 @@ def read_input(path, limit):
         if (len(content) != info.st_size or after.st_size != info.st_size
                 or after.st_mtime_ns != info.st_mtime_ns or after.st_ctime_ns != info.st_ctime_ns):
             raise ValueError("input changed during read")
+        if observed is not None:
+            pin = input_stamp(info)
+            if input_stamp(after) != pin:
+                raise ValueError("input changed during read")
+            observed.append((path, pin))
         return content
 
 
@@ -145,7 +155,8 @@ def verify_upgrade(archive, approved_archive, target, installed_binary, installe
     """Check copied, explicitly supplied artifacts. Never extract or write them."""
     if not SHA256.fullmatch(approved_archive):
         raise ValueError("invalid approved archive SHA-256")
-    packed = read_input(archive, MAX_ARCHIVE)
+    observed = []
+    packed = read_input(archive, MAX_ARCHIVE, observed=observed)
     if hashlib.sha256(packed).hexdigest() != approved_archive:
         raise ValueError("archive SHA-256 does not match the independently approved value")
 
@@ -192,16 +203,20 @@ def verify_upgrade(archive, approved_archive, target, installed_binary, installe
             or raw != manifest_bytes(upgrade_kind(old, init, helper), target, [("payload/happy", 0o755, payload)])):
         raise ValueError("upgrade manifest does not match package or expected target")
     check_elf(payload, target)
-    installed = read_input(installed_binary, MAX_BINARY)
+    installed = read_input(installed_binary, MAX_BINARY, observed=observed)
     if hashlib.sha256(installed).hexdigest() != old:
         raise ValueError("installed binary does not match the expected predecessor")
     check_elf(installed, target)
-    installed_init_bytes = read_input(installed_init, MAX_INIT)
+    installed_init_bytes = read_input(installed_init, MAX_INIT, observed=observed)
     if hashlib.sha256(installed_init_bytes).hexdigest() != init:
         raise ValueError("installed init script does not match the required version")
-    if hashlib.sha256(read_input(installed_split_reader, MAX_UCI_HELPER)).hexdigest() != helper:
+    if hashlib.sha256(read_input(installed_split_reader, MAX_UCI_HELPER, observed=observed)).hexdigest() != helper:
         raise ValueError("installed split reader does not match the required version")
     require_split_reader_pin(installed_init_bytes, helper)
+    # Each held input passed its own bounded read. A copied pathname may
+    # nonetheless have been replaced while the other inputs were checked.
+    if any(input_stamp(os.lstat(path)) != pin for path, pin in observed):
+        raise ValueError("upgrade input changed before verification completed")
     return {"archiveSha256": approved_archive, "target": target, "installedBinarySha256": old,
             "installedInitSha256": init, "installedSplitReaderSha256": helper, "replacementBinarySha256": new, "deviceQualification": "not-run"}
 

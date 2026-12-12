@@ -121,6 +121,23 @@ class UpgradeVerification(unittest.TestCase):
         with self.assertRaises(OSError):
             self.verify()
 
+    def test_verifier_refuses_replaced_input_even_if_the_bytes_match(self):
+        original = stage.require_split_reader_pin
+        for path in (self.archive, self.installed, self.init, self.reader):
+            with self.subTest(path=path):
+                replacement = path.with_suffix(".replacement")
+                replacement.write_bytes(path.read_bytes())
+
+                def replace_after_last_read(*args):
+                    original(*args)
+                    replacement.replace(path)
+
+                with mock.patch.object(stage, "require_split_reader_pin", side_effect=replace_after_last_read):
+                    with self.assertRaisesRegex(ValueError, "upgrade input changed"):
+                        self.verify()
+                self.assertFalse(replacement.exists())
+                self.assertEqual(self.verify()["deviceQualification"], "not-run")
+
     def test_rejects_first_install_archive_even_if_approved(self):
         self.archive.unlink()
         stage.build(self.candidate, digest(self.candidate.read_bytes()), "linux-amd64", self.archive)
