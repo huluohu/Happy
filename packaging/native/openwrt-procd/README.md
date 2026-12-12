@@ -246,11 +246,14 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
    两次确认使用不同的程序计划。资料核对完成后安全清理临时输入，保留应用状态和独立
    文件盘。按下文为应用盘配置 `storage=mounted` 和其 UUID，并把首装检查中已核准的
    文件盘 UUID 写入 `happy.main.user_files_uuid` 并提交 UCI。启动、健康和恢复检查不会把未提交、
-   临时移除或与持久设置不符的盘绑定当成旧单盘配置。再启用管理端 HTTPS；
+   临时移除或与持久设置不符的盘绑定当成旧单盘配置。双盘服务还要求现有文件夹库登记的路径
+   正好是 `/mnt/happy-user-files`；登记缺失、不安全或指向其他路径时，Happy 不会启动监听。
+   只有确认从未登记过，才按上面的停服务、本机登记步骤操作。恢复或情况不明时保留原盘及应用状态，
+   由管理员核对原登记；不要删除登记、另建库或改用单盘来绕过检查。再启用管理端 HTTPS；
    `start` 返回零不证明 procd 已注册，也不代表服务已监听。启动后，由获准管理员在设备上
    分别读取两次 `ubus call service list '{"name":"happy"}'` 的成功结果，保存为私有采集文件。
    可在 Linux 管理工作站用 [注册核对工具](verify-mounted-procd-registration.py)
-   `python3 verify-mounted-procd-registration.py --port "$APPROVED_PORT" "$FIRST_CAPTURE" "$SECOND_CAPTURE"`
+   `python3 verify-mounted-procd-registration.py --split --port "$APPROVED_PORT" "$FIRST_CAPTURE" "$SECOND_CAPTURE"`
    检查这份 mounted HTTPS 配置的注册元数据是否一致。该工具不连接设备，不证明本次启动
    成功，也不判断进程就绪。再运行 `/etc/init.d/happy health`，登录核对两块盘。
    **如需开机自启**，先完成这次手动验收，再由管理员运行 `/etc/init.d/happy enable`，

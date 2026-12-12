@@ -24,7 +24,7 @@ def scope(**extra):
 
 
 class ControllerReadback(unittest.TestCase):
-    def invoke(self, before, after, *, alias=False):
+    def invoke(self, before, after, *, alias=False, split=False):
         with tempfile.TemporaryDirectory() as td:
             first, last = Path(td) / "first", Path(td) / "last"
             first.write_text(before if isinstance(before, str) else json.dumps(before))
@@ -32,7 +32,8 @@ class ControllerReadback(unittest.TestCase):
                 last.symlink_to(first)
             else:
                 last.write_text(after if isinstance(after, str) else json.dumps(after))
-            return subprocess.run([sys.executable, str(CLI), "--port", "16666", str(first), str(last)],
+            flags = ["--split"] if split else []
+            return subprocess.run([sys.executable, str(CLI), "--port", "16666", *flags, str(first), str(last)],
                                   text=True, capture_output=True, check=False)
 
     def test_mounted_https_arguments_match_the_actual_packaged_init(self):
@@ -52,6 +53,17 @@ start_service
                                 text=True, capture_output=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ARGS)
+
+    def test_split_capture_requires_exact_expected_mount_argument(self):
+        split = scope(command=ARGS + ["--require-enrolled-media-root=/mnt/happy-user-files"])
+        result = self.invoke(split, split, split=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["readiness"], "not-verified")
+        for before, after, requested in ((split, split, False), (scope(), split, True),
+                                          (split, scope(), True)):
+            with self.subTest(split=requested):
+                refused = self.invoke(before, after, split=requested)
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""))
 
     def test_exact_registered_stopped_has_no_readiness_receipt(self):
         result = self.invoke(scope(), scope())

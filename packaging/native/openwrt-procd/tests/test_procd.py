@@ -226,6 +226,22 @@ class ProcdContract(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(result.stdout)
 
+    def test_files_mount_is_required_by_the_actual_daemon_only_for_split(self):
+        alternate = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        required = "--require-enrolled-media-root=/mnt/happy-user-files"
+        for transport in ("http", "https"):
+            for files_uuid in ("", alternate):
+                with self.subTest(transport=transport, uuid=files_uuid):
+                    result = invoke("1", "16666", storage="mounted", transport=transport,
+                                    files_uuid=files_uuid, action="stock_rc_start_shape")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    command, = [line.split("|") for line in result.stdout.splitlines()
+                                if line.startswith("parameter|command|")]
+                    self.assertEqual(command.count(required), int(bool(files_uuid)))
+        disabled = invoke("0", "16666", storage="mounted", files_uuid=alternate,
+                          action="stock_rc_start_shape")
+        self.assertEqual((disabled.returncode, disabled.stdout), (0, ""))
+
     def test_config_custody_precedes_uci_parse(self):
         result = invoke("0", "16666", config_custody="1")
         self.assertNotEqual(result.returncode, 0)

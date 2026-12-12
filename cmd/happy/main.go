@@ -518,6 +518,7 @@ func run() error {
 	managementTrustCA := flag.Bool("management-trust-ca", false, "verify the actual static loopback TLS profile against management-ca.pem in its private state before listening")
 	probe := flag.Bool("healthcheck", false, "probe local management readiness without opening state or creating credentials")
 	data := flag.String("data", "data", "private local state directory")
+	serviceMount := registerServiceFolderMount(flag.CommandLine)
 	deviceAuthorization := flag.Bool("device-authorization", false, "explicit own-account cross-device authorization; requires native HTTPS, Passkeys and enrolled identity")
 	passkeyOrigin := flag.String("passkey-origin", "", "explicit localhost development WebAuthn origin; empty disables Passkey")
 	passkeyRPID := flag.String("passkey-rp-id", "", "explicit WebAuthn RP ID; native development currently only localhost")
@@ -685,6 +686,9 @@ func run() error {
 			return checkManagementHealthAuthority(*listen, authority)
 		}
 		return checkManagementHealth(*listen)
+	}
+	if e := serviceMount.check(flag.CommandLine, *data); e != nil {
+		return e
 	}
 	if e := tlsRotation.validate(flag.CommandLine, *managementTLSReload, *managementTLSInput); e != nil {
 		return e

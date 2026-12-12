@@ -60,13 +60,15 @@ def exact_object(value, keys):
     return value
 
 
-def controller_instance(raw, port):
+def controller_instance(raw, port, *, split=False):
     listen = "127.0.0.1:" + port
     expected = ["/usr/sbin/happy", "--data", STATE, "--listen", listen,
                 "--password-policy", STATE + "/password-policy.json",
                 "--management-origin", "https://" + listen,
                 "--management-tls-input", STATE + "/management-tls.json",
                 "--management-trust-ca"]
+    if split:
+        expected.append("--require-enrolled-media-root=/mnt/happy-user-files")
     root = exact_object(json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
                                    parse_float=invalid, parse_constant=invalid), ("happy",))
     service = exact_object(root["happy"], ("instances",))
@@ -90,6 +92,7 @@ def main():
         description="Compare two separately acquired local OpenWrt 25.12.6 controller captures "
                     "for the mounted HTTPS Happy profile. No readiness or new-start proof.")
     args.add_argument("--port", required=True)
+    args.add_argument("--split", action="store_true", help="require the dual-mount service argument")
     args.add_argument("before", type=Path)
     args.add_argument("after", type=Path)
     options = args.parse_args()
@@ -98,8 +101,8 @@ def main():
             raise ValueError("invalid approved management port")
         before, a = read_capture(options.before)
         after, b = read_capture(options.after)
-        first = controller_instance(before, options.port)
-        second = controller_instance(after, options.port)
+        first = controller_instance(before, options.port, split=options.split)
+        second = controller_instance(after, options.port, split=options.split)
         if a == b or first != second:
             raise ValueError("controller observation is reused or changed")
     except (ValueError, OSError, RecursionError) as error:
