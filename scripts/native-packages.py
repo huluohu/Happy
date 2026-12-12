@@ -250,6 +250,23 @@ OPERATOR_GUIDES = ('docs/native-operator-guide.md', 'docs/mcp/external-managemen
                    'docs/cloud-storage/alipan-official-qualification.md')
 
 
+MCP_CHECKER = 'happy-mcp-read-check.py'
+
+
+def tracked_mcp_checker(commit='HEAD'):
+    # Read the reviewed source blob, not an independently editable helper
+    # in the product directory. Do not download missing objects.
+    require(commit == 'HEAD' or re.fullmatch(r'[0-9a-f]{40}', commit), 'Invalid MCP checker commit')
+    git = ['git', '--no-optional-locks', '--no-replace-objects']
+    env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
+    ref = commit + ':scripts/' + MCP_CHECKER
+    size = int(metadata_output(git + ['cat-file', '-s', ref], cwd=ROOT, env=env))
+    require(0 < size <= 64 << 10, 'Unsupported MCP checker size')
+    raw = metadata_output(git + ['cat-file', 'blob', ref], cwd=ROOT, env=env)
+    require(len(raw) == size, 'MCP checker source changed')
+    return raw
+
+
 def copy_operator_guides(directory):
     require(directory.is_dir() and not directory.is_symlink() and
             directory.resolve().parent == (ROOT / 'bin/packages').resolve(), 'Invalid package directory')
@@ -263,6 +280,12 @@ def copy_operator_guides(directory):
             staged = pathlib.Path(temporary) / 'guide.md'
             shutil.copyfile(source, staged)
             os.replace(staged, destination)
+    if directory.name.endswith(('-linux-amd64', '-linux-arm64')):
+        raw = tracked_mcp_checker()
+        # Explicit python3 invocation only. Never install this as a service.
+        with (directory / MCP_CHECKER).open('xb') as file:
+            file.write(raw)
+            os.fchmod(file.fileno(), 0o644)
 
 
 def linked_modules(program):
@@ -418,6 +441,10 @@ def inventory(root, version, arch, source):
     package = root / ('bin/packages/happy-' + version + '-linux-' + arch)
     files = [(name, package / name) for name in ['README.md', 'THIRD_PARTY_NOTICES.md', 'docs/rollback.md', 'docs/local-identity.md', 'docs/password-policy.md', 'core.cdx.json', 'web.cdx.json']]
     files += [(name, package / name) for name in OPERATOR_GUIDES]
+    checker = package / MCP_CHECKER
+    require(checker.is_file() and not checker.is_symlink() and checker.stat().st_nlink == 1
+            and stat.S_IMODE(checker.stat().st_mode) == 0o644, 'Invalid staged Linux MCP checker')
+    files.append((MCP_CHECKER, checker))
     files += [('licenses/' + p.name, p) for p in sorted((package / 'licenses').iterdir())]
     files += [('happy.service.in', ROOT / ADAPTER / 'internal/native/assets/happy.service.in')]
     files += [(name, ROOT / name) for name in NATIVE_OFFLINE_HELP]
@@ -426,6 +453,10 @@ def inventory(root, version, arch, source):
     payload = [{'path': name, 'sourcePath': str(path.resolve()), 'sha256': digest(path), 'size': path.stat().st_size, 'mode': 0o644} for name, path in files]
     template, = (item for item in payload if item['path'] == 'happy.service.in')
     require_tracked_native_unit_template(ROOT, source, template)
+    checked, = (item for item in payload if item['path'] == MCP_CHECKER)
+    raw = tracked_mcp_checker(source['sourceCommit'])
+    require(checked['size'] == len(raw) and checked['sha256'] == hashlib.sha256(raw).hexdigest(),
+            'Linux MCP checker differs from exact source commit')
     payload.extend(native_runtime_notices(root, source, product, helper))
     require(len({item['path'] for item in payload}) == len(payload), 'Duplicate native payload path')
     payload.sort(key=lambda item: item['path'])

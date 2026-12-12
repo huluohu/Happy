@@ -135,6 +135,14 @@ def verify_legacy(path, candidate_checksum=None):
         for name in build.OPERATOR_GUIDES:
             require(name in hashes, 'Missing operator guide: ' + name)
             require(hashes[name] == build.digest(build.ROOT / name), 'Stale operator guide: ' + name)
+        if path.name.endswith(('-linux-amd64.tar.gz', '-linux-arm64.tar.gz')):
+            name = build.MCP_CHECKER
+            raw = build.tracked_mcp_checker()
+            require(name in files and files[name].mode == 0o644 and files[name].size == len(raw)
+                    and not files[name].issparse() and hashes[name] == hashlib.sha256(raw).hexdigest(),
+                    'Missing or stale Linux MCP checker')
+        else:
+            require(build.MCP_CHECKER not in files, 'Unexpected Linux MCP checker')
         return hashes
 
 
@@ -195,6 +203,15 @@ def verify_native(root, version, arch, source, legacy_hashes, candidate_checksum
             require(sum(entry['path'] == 'happy.service.in' for entry in manifest['files']) <= 1,
                     'Native unit template manifest row duplicated')
             verify_native_unit_readback(archive, members, records, expected_inventory)
+            name = build.MCP_CHECKER
+            checker_bytes = build.tracked_mcp_checker(source['sourceCommit'])
+            checker = [member for member in members if member.name == name]
+            expected = dict(path=name, mode=0o644, size=len(checker_bytes), sha256=hashlib.sha256(checker_bytes).hexdigest())
+            require(len(checker) == 1 and not checker[0].issparse() and checker[0].mode == expected['mode']
+                    and checker[0].size == len(checker_bytes) and records.get(name) == expected
+                    and sum(entry['path'] == name for entry in manifest['files']) == 1
+                    and archive.extractfile(checker[0]).read(len(checker_bytes) + 1) == checker_bytes,
+                    'Native MCP checker differs from exact source commit')
             notices = {name: {k: entry[k] for k in ('path', 'sha256', 'size', 'mode')} for name, entry in runtime.items()}
             found = {m.name: m for m in members if m.name.startswith(build.RUNTIME_NOTICE_PREFIX)}
             indexed = {name: record for name, record in records.items() if name.startswith(build.RUNTIME_NOTICE_PREFIX)}

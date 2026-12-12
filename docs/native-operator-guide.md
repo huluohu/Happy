@@ -43,7 +43,7 @@ chmod 600 "$DATA/password-policy.json"
 
 这条路径只适用于 Linux 原生版的本机 IPv4 回环 HTTP 管理实例，不适用于管理 HTTPS、Docker 或远程入口。以管理员身份打开 MCP 面板，预览并确认**一个**服务别名。把一次性凭证原样保存为新建的本人独占 `0600` 文件；不要把令牌放在命令参数、环境变量或聊天中。
 
-从可信的同版本源码中，将 `scripts/happy-mcp-read-check.py` 放到可信 `happy` 可执行文件旁。用本机 Python 3 运行，替换凭证文件路径和已审核的别名：
+请在已核对校验值的 Linux 便携包解压目录中，用本机 Python 3 运行随包提供的检查器。它与 `happy` 位于同一目录，不会自动运行。替换凭证文件路径和已审核的别名：
 
 ```sh
 python3 ./happy-mcp-read-check.py \

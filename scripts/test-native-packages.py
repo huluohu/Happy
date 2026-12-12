@@ -46,6 +46,8 @@ def make_legacy(root, web=None, guide_replacement=None):
         prefix = archive_name.removesuffix('.tar.gz')
         members = {'happy':b'compile fixture only','README.md':b'readme','THIRD_PARTY_NOTICES.md':b'notices','core.cdx.json':json.dumps(core).encode(),'web.cdx.json':web}
         members.update({'docs/'+name:b'doc' for name in ['rollback.md','local-identity.md','password-policy.md']})
+        if archive_name.endswith(('-linux-amd64.tar.gz', '-linux-arm64.tar.gz')):
+            members['happy-mcp-read-check.py'] = (REPO / 'scripts/happy-mcp-read-check.py').read_bytes()
         for name in OPERATOR_GUIDES:
             if guide_replacement is not False:
                 members[name] = ((REPO / name).read_bytes() if not guide_replacement
@@ -264,6 +266,9 @@ def owned_package(helper_dependencies=None):
             path = package / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'owned unrelated fixture\n')
+        checker = (REPO / 'scripts/happy-mcp-read-check.py').read_bytes()
+        (package / 'happy-mcp-read-check.py').write_bytes(checker)
+        (package / 'happy-mcp-read-check.py').chmod(0o644)
         # This test substitutes compiler evidence and metadata, not the
         # inventory builder or source/archive notice verification.
         products = {}
@@ -290,6 +295,11 @@ def owned_package(helper_dependencies=None):
                 commit = NOTICE_SOURCE['sourceCommit']
                 if command == ['rev-parse', commit + '^{tree}'] and kwargs['cwd'] == build.ROOT:
                     return (NOTICE_SOURCE['sourceTree'] + '\n').encode()
+                if command[-1] == commit + ':scripts/happy-mcp-read-check.py' and kwargs['cwd'] == build.ROOT:
+                    if command[:-1] == ['cat-file', '-s']:
+                        return f'{len(checker)}\n'.encode()
+                    if command[:-1] == ['cat-file', 'blob']:
+                        return checker
                 refs = {
                     commit + ':' + RETAINED + '/inventory.json': (root, raw_index),
                     commit + ':' + UNIT_TEMPLATE: (build.ROOT, tracked_template),
@@ -345,6 +355,44 @@ class NativeOfflineHelp(unittest.TestCase):
                         target = posixpath.normpath(posixpath.join(posixpath.dirname(name), link.split('#', 1)[0]))
                         self.assertFalse(target.startswith(('/', '../')), (name, link))
                         self.assertIn(target, entries, (name, link))
+
+
+class NativeMCPChecker(unittest.TestCase):
+    def test_stage_linux_only_and_reject_replaced_script(self):
+        name = 'happy-mcp-read-check.py'
+        raw = (REPO / 'scripts' / name).read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            for rel in OPERATOR_GUIDES:
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO / rel, dst)
+            # Use the actual source blob for this private stage; no product execution.
+            self.assertEqual(build.tracked_mcp_checker(), raw)
+            with patch.object(build, 'ROOT', root), patch.object(build, 'tracked_mcp_checker', return_value=raw):
+                for package in LEGACY:
+                    directory = root / 'bin/packages' / package.removesuffix('.tar.gz')
+                    directory.mkdir(parents=True)
+                    build.copy_operator_guides(directory)
+                    if '-linux-' in package:
+                        self.assertEqual((directory / name).read_bytes(), raw)
+                        self.assertEqual((directory / name).stat().st_mode & 0o7777, 0o644)
+                    else:
+                        self.assertFalse((directory / name).exists())
+        with owned_package() as (root, _, package):
+            (package / name).write_bytes(raw + b'# changed')
+            with self.assertRaisesRegex(ValueError, 'MCP checker differs'):
+                build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+
+    def test_portable_member_matches_tracked_checker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            packages = make_legacy(pathlib.Path(tmp))
+            for package in LEGACY:
+                hashes = verify.verify_legacy(packages / package)
+                self.assertEqual('happy-mcp-read-check.py' in hashes, '-linux-' in package)
+            with patch.object(build, 'tracked_mcp_checker', return_value=b'changed'):
+                with self.assertRaisesRegex(ValueError, 'Linux MCP checker'):
+                    verify.verify_legacy(packages / LEGACY[0])
 
 
 class NativeUnitTemplate(unittest.TestCase):
@@ -485,6 +533,9 @@ class NativeRuntimeNotices(unittest.TestCase):
         help_member = 'docs/platform-installation-matrix.md'
         unit_member = 'happy.service.in'
         scenarios = (
+            ('happy-mcp-read-check.py', 'member', 'Native MCP checker differs'),
+            ('happy-mcp-read-check.py', 'changed-member', 'Native MCP checker differs'),
+            ('happy-mcp-read-check.py', 'duplicate-manifest-row', 'Native MCP checker differs'),
             (unit_member, 'member', 'Native unit template member missing'),
             (unit_member, 'member-and-manifest', 'Native unit template member missing'),
             (unit_member, 'changed-member', 'Native unit template bytes or metadata differ'),
@@ -692,6 +743,8 @@ class NativeFixtureTests(unittest.TestCase):
                     output = directory / relative
                     output.parent.mkdir(parents=True,exist_ok=True)
                     output.write_bytes(archive.extractfile(member).read())
+                    if relative == 'happy-mcp-read-check.py':
+                        output.chmod(0o644)
             for kind in ['product','helper']:
                 binary = directory / 'happy' if kind == 'product' else cls.root / ('bin/native-helper/happy-native-' + VERSION + '-linux-' + arch)
                 binary.parent.mkdir(parents=True,exist_ok=True)

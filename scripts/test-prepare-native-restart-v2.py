@@ -20,7 +20,7 @@ class SingleTarget(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.compiled = []
         self.fault = ""
-        for path in (*entry["DOCS"], *build.OPERATOR_GUIDES, *build.NATIVE_OFFLINE_HELP,
+        for path in ("scripts/happy-mcp-read-check.py", *entry["DOCS"], *build.OPERATOR_GUIDES, *build.NATIVE_OFFLINE_HELP,
                      build.ADAPTER + "/internal/native/assets/happy.service.in",
                      "web/public/brand/licenses/font.txt", "web/node_modules/vue/LICENSE",
                      "web/public/licenses/ip2region-MIT.md", "docs/reference/licenses/go-x-a-LICENSE.md"):
@@ -49,7 +49,7 @@ class SingleTarget(unittest.TestCase):
                 if cmd[3] == "rev-parse":
                     return ("b" * 40 + "\n").encode()
                 raw = (self.root / cmd[-1].split(":", 1)[1]).read_bytes()
-                return str(len(raw)).encode() + b"\n" if cmd[3] == "cat-file" else raw
+                return str(len(raw)).encode() + b"\n" if cmd[3:5] == ["cat-file", "-s"] else raw
             return {"status": " M docs/foo" if self.fault == "dirty" else "",
                     "rev-parse": ("b" * 40 if cmd[-1] == "HEAD^{tree}" else
                                   "a" * 40 if self.fault == "drift" and self.compiled else commit),
@@ -95,6 +95,9 @@ class SingleTarget(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in evidence.iterdir()),
                          [arch + "-" + kind + ".json" for kind in ("helper", "inventory", "product")])
         inventory = build.closed_json(evidence / (arch + "-inventory.json"))
+        checker, = (f for f in inventory["payloadFiles"] if f["path"] == "happy-mcp-read-check.py")
+        self.assertEqual(checker["mode"], 0o644)
+        self.assertEqual(checker["sha256"], build.digest(self.root / "scripts/happy-mcp-read-check.py"))
         for kind in ("product", "helper"):
             self.assertEqual(result[kind + "SHA256"], inventory[kind]["sha256"])
 
