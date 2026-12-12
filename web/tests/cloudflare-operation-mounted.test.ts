@@ -120,6 +120,10 @@ test("unknown tuple survives component remount in owner RAM without another exec
     .nodes()
     .find((n) => n.type === "button" && n.text === "Confirm one DNS PATCH")!;
   await click(confirm);
+  await click(h.id("cf-operation-load"));
+  assert.ok(h.id("cf-operation-recover"));
+  assert.equal(receipts, 0);
+  assert.equal(executions, 1);
   first.app.unmount();
   const second = h.mount("CloudflareOperation.vue", props);
   t.after(() => second.app.unmount());
@@ -330,3 +334,92 @@ test("fresh panel discovers original unknown only after load and checks without 
   assert.match(outcome?.text ?? "", /historical.*unconfirmed/i);
   assert.ok(h.nodes().every((n) => n.props.id !== "cf-operation-recover"));
 });
+
+for (const outcome of ["unavailable", "unconfirmed", "available", "navigated"]) {
+  test("descriptor refresh retires the previous unsubmitted review: " + outcome, async (t) => {
+    t.mock.method(Date, "now", () => Date.parse(fixture.review.observedAt));
+    const context = {
+      session: "a".repeat(64),
+      owner: "b".repeat(64),
+      identityVersion: fixture.review.identityVersion,
+      configVersion: fixture.review.version,
+    };
+    const available = {
+      available: true,
+      provider: "cloudflare-v1",
+      maxConcurrent: 2,
+      credentials: [{ ref: fixture.review.credentialRef, zoneId: fixture.review.zoneId }],
+    };
+    let resume!: () => void;
+    const wait = new Promise<void>((resolve) => { resume = resolve; });
+    const actions: string[] = [], cancelled: string[] = [];
+    const h = harness(async () => {});
+    const m = h.mount("CloudflareOperation.vue", {
+      active: true,
+      locale: "en",
+      services: fixture.state.services,
+      context,
+      current: () => context,
+      liveActive: () => true,
+      blocked: false,
+      request: async (action: string) => {
+        actions.push(action);
+        if (action === "preview") return fixture.review;
+        if (action !== "descriptor") throw Error(action);
+        if (actions.length === 1) return available;
+        await wait;
+        if (outcome === "unconfirmed") throw Error("status unavailable");
+        return outcome !== "unavailable"
+          ? available
+          : { ...available, available: false, credentials: [] };
+      },
+      cancelReview: async (id: string) => { cancelled.push(id); },
+    });
+    t.after(() => m.app.unmount());
+    await flush();
+    const load = h.id("cf-operation-load");
+    await click(load);
+    await set(h.id("cf-operation-service"), fixture.review.service);
+    await set(h.id("cf-operation-consent"), true);
+    const form = h.id("cf-operation-preview").parent!;
+    await form.props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.ok(h.id("cf-operation-review"));
+    const pending = load.props.onClick();
+    const duplicate = load.props.onClick();
+    await flush();
+    const during = h.nodes().some((n) => n.props.id === "cf-operation-review");
+    if (outcome === "available")
+      await form.props.onSubmit({ preventDefault() {} });
+    if (outcome === "navigated") {
+      m.props.active = false;
+      await flush();
+      m.props.active = true;
+      await flush();
+    }
+    resume();
+    await Promise.all([pending, duplicate]);
+    await flush();
+    assert.deepEqual(actions, ["descriptor", "preview", "descriptor"]);
+    assert.equal(during, false);
+    assert.deepEqual(cancelled, [fixture.review.id]);
+    assert.equal(
+      h.nodes().some((n) => n.text?.includes("Provider unavailable.")),
+      outcome === "unavailable",
+    );
+    assert.equal(
+      h.nodes().some((n) => n.text?.includes("Request failed or context changed.")),
+      outcome === "unconfirmed",
+    );
+    if (outcome === "navigated")
+      await set(h.id("cf-operation-service"), fixture.review.service);
+    assert.ok(h.nodes().every((n) => n.props.id !== "cf-operation-review"));
+    assert.equal(h.id("cf-operation-preview").props.disabled, true);
+    assert.equal((h.id("cf-operation-consent") as { checked?: boolean }).checked, false);
+    await set(h.id("cf-operation-consent"), true);
+    await form.props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.deepEqual(actions.slice(3), outcome === "available" ? ["preview"] : []);
+    assert.equal(h.nodes().some((n) => n.props.id === "cf-operation-review"), outcome === "available");
+  });
+}

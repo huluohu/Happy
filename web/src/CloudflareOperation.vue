@@ -133,6 +133,7 @@ async function load() {
   if (
     !c ||
     !props.active ||
+    !props.liveActive() ||
     props.blocked ||
     loading.value ||
     historyBusy.value ||
@@ -141,6 +142,11 @@ async function load() {
     return;
   const e = generation;
   loading.value = true;
+  // Refresh cannot reuse the previous descriptor, consent or unsubmitted review.
+  // A dispatched flow still owns its original receipt, even if this read fails.
+  capability.value = null;
+  consent.value = false;
+  if (controller.review) controller.retire();
   loadError.value = false;
   historyObservation.value = null;
   historyError.value = false;
@@ -151,6 +157,7 @@ async function load() {
       e === generation &&
       props.active &&
       props.liveActive() &&
+      !props.blocked &&
       JSON.stringify(c) === JSON.stringify(props.current())
     )
       capability.value = decodeCloudflareCapability(v);
@@ -208,6 +215,7 @@ async function prepare(event?: Event) {
     (Object.keys(props.recovery ?? {}).length >= 64 &&
       !props.recovery?.[props.context?.owner ?? ""]) ||
     composing.value ||
+    loading.value ||
     historyBusy.value ||
     (event as Event & { isComposing?: boolean })?.isComposing ||
     !available.value ||
@@ -364,7 +372,7 @@ onBeforeUnmount(() => {
           id="cf-operation-consent"
           v-model="consent"
           type="checkbox"
-          :disabled="model.pending || !!model.flow || blocked"
+          :disabled="loading || model.pending || !!model.flow || blocked"
         />{{ text.consent }}</label
       >
       <button
