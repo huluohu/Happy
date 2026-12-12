@@ -11,6 +11,9 @@ const en = {
   previewRefreshAgain:
     "Refreshing discarded the pending review. Select the files again if needed, then choose Review again.",
   folderKeepMembers: "Keep selected files at this folder revision",
+  folderDropStale: "Remove listed files from draft",
+  folderStaleHelp:
+    "These selections changed or are no longer available. Keep only unchanged selections, then review the new folder revision. This does not delete files or include replacements.",
   folderRenewalHelp:
     "The folder changed, but your selected files did not. Only the draft folder revision will change. No new files will be added. Review again before sharing.",
   folderReloadShare:
@@ -186,6 +189,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     previewRefreshAgain:
       "刷新使本次待确认的审核失效。如有需要，请重新选择文件，再点一次审核。",
     folderKeepMembers: "保留已选文件，更新目录版本",
+    folderDropStale: "从草稿移除所列文件",
+    folderStaleHelp:
+      "下列文件已变更或不可用。仅保留未变的选项，再核对目录新版本。不会删除文件，也不会选入替代文件。",
     folderRenewalHelp:
       "目录已变化，但已选文件未变。只更新草稿中的目录版本，不加入新文件。共享前仍需重新审阅。",
     folderReloadShare:
@@ -348,6 +354,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     previewRefreshAgain:
       "重新整理使這次待確認的審閱失效。如有需要，請重新選擇檔案，再審閱一次。",
     folderKeepMembers: "保留已選檔案，更新目錄版本",
+    folderDropStale: "從草稿移除所列項目",
+    folderStaleHelp:
+      "下列檔案已變更或無法使用。只保留未變的項目，再核對目錄新版本。不會刪除檔案或選取替代檔案。",
     folderRenewalHelp:
       "目錄已變更，但已選檔案未變。只更新草稿中的目錄版本，不加入新檔案。共享前仍須重新審閱。",
     folderReloadShare:
@@ -508,6 +517,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderUnavailable: "自有藏目不可讀。",
     previewRefreshAgain: "重讀既行，待審之議遂廢；若需，復擇其檔而再審之。",
     folderKeepMembers: "存所選，更新目版",
+    folderDropStale: "自草稿除所列諸項",
+    folderStaleHelp:
+      "下列檔既易或不可取。僅留未易者，再核目錄新版。不刪原檔，不納新檔。",
     folderRenewalHelp:
       "目已易，所選之檔未變。惟改稿中目版，不添新檔。欲共之，須復審。",
     folderReloadShare:
@@ -659,6 +671,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     previewRefreshAgain:
       "L’actualisation a annulé la révision en attente. Si nécessaire, resélectionnez les fichiers, puis relancez la révision.",
     folderKeepMembers: "Conserver la sélection et actualiser la révision du dossier",
+    folderDropStale: "Retirer du brouillon les fichiers indiqués",
+    folderStaleHelp:
+      "Ces fichiers ont changé ou sont indisponibles. Gardez uniquement les sélections inchangées, puis vérifiez la nouvelle version du dossier. Aucun fichier ne sera supprimé ni remplacé.",
     folderRenewalHelp:
       "Le dossier a changé, mais pas les fichiers choisis. Seule la révision du dossier est mise à jour dans le brouillon, sans ajout de fichiers. Une nouvelle vérification est requise avant le partage.",
     folderReloadShare:
@@ -836,6 +851,9 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     previewRefreshAgain:
       "La refreŝigo nuligis la atendatan revizion. Se necese, reelektu la dosierojn kaj denove elektu revizii.",
     folderKeepMembers: "Konservi la elekton kaj ĝisdatigi la revizion de la dosierujo",
+    folderDropStale: "Forigi la listigitajn erojn el la malneto",
+    folderStaleHelp:
+      "Tiuj dosieroj ŝanĝiĝis aŭ ne plu disponeblas. Konservu nur senŝanĝajn elektojn, poste kontrolu la novan version de la dosierujo. Neniu dosiero estos forigita aŭ anstataŭigita.",
     folderRenewalHelp:
       "La dosierujo ŝanĝiĝis, sed ne la elektitaj dosieroj. Nur la dosieruja revizio en la malneto ŝanĝiĝos, sen aldono de dosieroj. Reviziu denove antaŭ kunhavigo.",
     folderReloadShare:

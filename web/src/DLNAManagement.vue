@@ -136,21 +136,22 @@ const sameFolderShare = computed(() => {
     now.runtime === saved.runtime
   );
 });
-function sameFolderMembers(observed: DLNAFolderView) {
-  const id = observed.current.id;
-  return draft.selected.every(
-    (s) =>
-      s.folderId === id &&
-      observed.items.some(
-        (i) =>
-          i.id === s.id &&
-          !i.trashed &&
-          i.revision === s.revision &&
-          i.sha256 === s.sha256 &&
-          i.name === s.title &&
-          dlnaGuessMIME(i.name) === s.mime,
-      ),
+function matchesFolderMember(observed: DLNAFolderView, s: DraftSource) {
+  return (
+    s.folderId === observed.current.id &&
+    observed.items.some(
+      (i) =>
+        i.id === s.id &&
+        !i.trashed &&
+        i.revision === s.revision &&
+        i.sha256 === s.sha256 &&
+        i.name === s.title &&
+        dlnaGuessMIME(i.name) === s.mime,
+    )
   );
+}
+function sameFolderMembers(observed: DLNAFolderView) {
+  return draft.selected.every((s) => matchesFolderMember(observed, s));
 }
 const sourceCurrent = computed(() => {
   const id = folderSelected.value;
@@ -403,7 +404,7 @@ const policyReadOnly = computed(() => !!loaded.value?.enabled);
 const editingHeld = computed(
   () => held.value || !!plan.value || policyReadOnly.value,
 );
-const folderRenewal = computed(() => {
+const folderComparison = computed(() => {
   const scope = draft.folderScope;
   const view = pickedFolder.value;
   if (
@@ -417,19 +418,41 @@ const folderRenewal = computed(() => {
     view.current.revision <= scope.folderRevision ||
     !draft.selected.length ||
     draft.selected.length > DLNA_FOLDER_MAX ||
-    !sameFolderMembers(view)
+    draft.selected.some((s) => s.folderId !== scope.folderId)
   )
     return null;
-  const selected = new Set(draft.selected.map((s) => s.id));
+  const kept = draft.selected.filter((s) => matchesFolderMember(view, s));
+  const selected = new Set(kept.map((s) => s.id));
   if (
-    selected.size !== draft.selected.length ||
+    !kept.length ||
+    new Set(draft.selected.map((s) => s.id)).size !== draft.selected.length ||
     view.items.reduce(
       (sum, row) => sum + (selected.has(row.id) ? row.bytes : 0),
       0,
     ) > DLNA_FOLDER_MAX_BYTES
   )
     return null;
-  return { view, scope };
+  const stale = draft.selected.filter((s) => !selected.has(s.id));
+  return { view, scope, kept, stale };
+});
+const folderRenewal = computed(() =>
+  folderComparison.value?.stale.length === 0 ? folderComparison.value : null,
+);
+const dropStaleMembers = computed(() => {
+  const offered = folderComparison.value;
+  const origin = { ...props.currentContext() };
+  return () => {
+    if (
+      !offered?.stale.length ||
+      offered !== folderComparison.value ||
+      !current(origin) ||
+      props.currentContext().blocked ||
+      editingHeld.value
+    )
+      return;
+    // Do not advance the folder revision. The retained members still need review.
+    draft.selected = offered.kept;
+  };
 });
 const keepFolderMembers = computed(() => {
   const offered = folderRenewal.value;
@@ -1701,7 +1724,29 @@ onUnmounted(() => {
           </button>
           <p v-if="folderLoading" role="status">{{ t("reading") }}</p>
           <p v-if="folderError" role="alert">{{ t("folderUnavailable") }}</p>
-          <div v-if="folderRenewal">
+          <div v-if="folderComparison?.stale.length">
+            <p id="dlna-folder-stale-help">{{ t("folderStaleHelp") }}</p>
+            <ul>
+              <li
+                v-for="item in folderComparison.stale"
+                :id="'dlna-folder-stale-' + item.id"
+                :key="item.id"
+                class="technical-wrap"
+              >
+                <bdi>{{ item.title }}</bdi> · {{ item.id }} ·
+                {{ t("sourceRevision") }} {{ item.revision }}
+              </li>
+            </ul>
+            <button
+              id="dlna-folder-drop-stale"
+              type="button"
+              aria-describedby="dlna-folder-stale-help"
+              v-on="{ click: dropStaleMembers }"
+            >
+              {{ t("folderDropStale") }} ({{ folderComparison.stale.length }})
+            </button>
+          </div>
+          <div v-else-if="folderRenewal">
             <p id="dlna-folder-renewal" role="status">
               <bdi>{{ folderRenewal.view.current.name }}</bdi> ·
               {{ t("sourceRevision") }}

@@ -2647,3 +2647,79 @@ test("DLNA checks a running share's folder without loading its policy or changin
   assert.equal(x.host.id("dlna-name").value, "unsaved");
   assert.ok(!x.calls.some((c) => /preview|execute|cancel/.test(c.path)));
 });
+
+test("DLNA can repair a stale exact-member draft without adopting replacements or clearing unchanged files", async (t) => {
+  const folder = {
+    id: "d-" + "7".repeat(32),
+    name: "Album",
+    parent: "root",
+    revision: 6,
+  };
+  const gone = { ...source, id: "f-" + "2".repeat(32), name: "gone.wav" };
+  const changed = { ...source, id: "f-" + "3".repeat(32), name: "changed.wav" };
+  const extra = { ...source, id: "f-" + "4".repeat(32), name: "gone.wav" };
+  let rows = [source, gone, changed];
+  let mounted = true;
+  const x = setup({
+    filesUnavailable: () => true,
+    previewItems: rows,
+    folder: (id: string) => ({
+      version: 18,
+      generation: 18,
+      overLimit: false,
+      excluded: 0,
+      current:
+        id === "root"
+          ? { id, parent: "", name: "root", revision: 2 }
+          : { ...folder },
+      items: id === "root" ? [] : rows,
+      children: id === "root" ? [folder] : [],
+      ...(id !== "root" && mounted ? { mountedMedia: "mounted-media-v1" } : {}),
+    }),
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await set(x.host.id("dlna-name"), "album");
+  await click(x.host.id("dlna-folder-root"));
+  await click(x.host.id("dlna-folder-open-" + folder.id));
+  for (const item of rows)
+    await click(x.host.id("dlna-folder-member-" + item.id));
+  const refresh = () => click(x.host.id("dlna-refresh"));
+  const drop = () =>
+    x.host.nodes().find((n) => n.props.id === "dlna-folder-drop-stale");
+  const keep = () =>
+    x.host.nodes().find((n) => n.props.id === "dlna-folder-keep-members");
+  rows = [extra, source, { ...changed, revision: 2, sha256: "9".repeat(64) }];
+  folder.revision++;
+  await refresh();
+  const stale = x.host.id("dlna-folder-drop-stale").props.onClick;
+  assert.ok(!keep());
+  assert.ok(x.host.id("dlna-folder-stale-" + gone.id));
+  assert.ok(x.host.id("dlna-folder-stale-" + changed.id));
+  mounted = false;
+  await refresh();
+  assert.ok(!drop());
+  mounted = true;
+  rows = [extra];
+  await refresh();
+  assert.ok(!drop(), "no unchanged selection");
+  rows = [extra, source, { ...changed, revision: 2, sha256: "9".repeat(64) }];
+  folder.revision++;
+  await refresh();
+  await stale();
+  await flush();
+  assert.ok(drop());
+  const count = x.calls.length;
+  await click(x.host.id("dlna-folder-drop-stale"));
+  assert.equal(x.host.id("dlna-prepare").props.disabled, true);
+  await click(x.host.id("dlna-folder-keep-members"));
+  assert.equal(x.calls.length, count);
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.deepEqual(
+    x.review().selections.map((s: any) => s.fileId),
+    [source.id],
+  );
+  assert.equal(x.review().folderScope.folderRevision, folder.revision);
+  assert.ok(!x.calls.some((c) => c.path === "dlna/execute"));
+});
