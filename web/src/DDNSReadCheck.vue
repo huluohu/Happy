@@ -203,7 +203,16 @@ const acknowledgeCopy: Record<Locale, string> = {
   fr: "Confirmer la lecture sans renvoyer",
   eo: "Agnoski la staton sen resendo",
 };
+const expiredCopy: Record<Locale, string> = {
+  "zh-Hans": "审阅已过期，请重新安排只读检查。",
+  "zh-Hant": "審閱已逾期，請重新安排唯讀檢查。",
+  "lzh-Hant": "審閱逾期，請復約唯讀之驗。",
+  en: "Review expired. Schedule a new read-only check.",
+  fr: "Examen expiré. Planifiez une nouvelle vérification en lecture seule.",
+  eo: "La revizio eksvalidiĝis. Planu novan nurlegan kontrolon.",
+};
 const review = ref<Review | null>(null),
+  reviewExpired = ref(false),
   result = ref<CheckStatus | null>(null),
   busy = ref(false),
   reserving = ref(false),
@@ -238,11 +247,34 @@ watch(
   (occupied) => emit("check-state", props.name, occupied),
   { flush: "sync" },
 );
+// The gateway allows one minute for approval. dueUTC is the future
+// lookup, not the approval deadline. Start conservatively before dispatch
+// and recheck on click even if the page suspended its timer.
+function approvalWindow() {
+  const wall = Date.now(), mono = performance.now();
+  return () => {
+    const a = Date.now() - wall, b = performance.now() - mono;
+    return a >= 0 && b >= 0 ? 60_000 - Math.max(a, b) : 0;
+  };
+}
+let remaining: (() => number) | undefined;
+let timer: ReturnType<typeof setTimeout> | undefined;
+function clearReview() {
+  if (timer !== undefined) clearTimeout(timer);
+  timer = undefined;
+  remaining = undefined;
+  review.value = null;
+}
+function expireReview() {
+  clearReview();
+  reviewExpired.value = true;
+}
 let request: AbortController | null = null;
 function reset() {
   request?.abort();
   request = null;
-  review.value = null;
+  clearReview();
+  reviewExpired.value = false;
   result.value = null;
   unknown.value = false;
   unconfirmedEnable.value = null;
@@ -269,6 +301,7 @@ watch(
 watch(
   [
     () => props.state.version,
+    () => props.state.appliedVersion,
     () => props.blocked,
     () => props.state.writeBlocked,
     () => props.state.canManageAccounts,
@@ -359,11 +392,10 @@ async function call(
   late.value = false;
   reviewDiscarded.value = false;
   reviewAlreadyScheduled.value = false;
-  if (
-    (action === "enable" || action === "discard-review") &&
-    (!held || !exactReview(held))
-  )
-    return;
+  if (action === "enable" || action === "discard-review") {
+    if (!held || !exactReview(held)) return;
+    if (!remaining || remaining() <= 0) return expireReview();
+  }
   // A plain status request does not occupy the shared slot. A refresh of a
   // known timer keeps its reservation until the new status arrives.
   reserving.value = action !== "status" || activeCheck.value;
@@ -373,13 +405,15 @@ async function call(
     result.value = null;
     observedAfterEnable.value = false;
   }
-  if (action === "enable" || action === "discard-review") review.value = null;
+  if (action === "enable" || action === "discard-review") clearReview();
   if (action === "enable" && held) unconfirmedEnable.value = held;
   const controller = new AbortController();
   request = controller;
   busy.value = true;
   try {
     if (action === "prepare") {
+      reviewExpired.value = false;
+      const windowLeft = approvalWindow();
       const next = await api<Review>(
         "ddns/read-check/prepare",
         { name: props.name },
@@ -387,6 +421,12 @@ async function call(
       );
       if (request !== controller) return;
       if (!exactReview(next)) throw new Error("invalid review");
+      const delay = windowLeft();
+      if (delay <= 0) return expireReview();
+      remaining = windowLeft;
+      timer = setTimeout(() => {
+        if (remaining === windowLeft) expireReview();
+      }, Math.ceil(delay));
       review.value = next;
     } else if (action === "discard-review" && held) {
       const receipt = await api<DiscardReceipt>(
@@ -435,8 +475,10 @@ async function call(
       result.value = next;
       // The single console review has already been consumed or superseded
       // when this service has an active check, even if its cancel ID is private.
-      if (action === "status" && indicatesActiveCheck(next.state))
-        review.value = null;
+      if (action === "status" && indicatesActiveCheck(next.state)) {
+        clearReview();
+        reviewExpired.value = false;
+      }
       const attempted = unconfirmedEnable.value;
       if (
         action === "status" &&
@@ -568,6 +610,7 @@ async function call(
         </dd>
       </div>
     </dl>
+    <p v-if="reviewExpired" role="status">{{ expiredCopy[locale] }}</p>
     <p v-if="reviewDiscarded" role="status">{{ text[19] }}</p>
     <p v-if="reviewAlreadyScheduled" role="alert">{{ text[20] }}</p>
     <p v-if="late" role="alert">{{ text[17] }}</p>

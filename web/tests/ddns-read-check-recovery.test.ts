@@ -465,3 +465,82 @@ test("DDNS reports only canonical A or AAAA comparisons consistent with the outc
     });
   }
 });
+
+test("a DDNS review cannot outlive its one-minute confirmation window or applied configuration", async (t) => {
+  for (const fault of ["expiry", "throttled", "suspended", "late prepare", "applied", "in flight"]) {
+    await t.test(fault, async (t) => {
+      const calls: string[] = [];
+      const slots: boolean[] = [];
+      let mono = 0, wall = 0, delay = 0;
+      let expire: (() => void) | undefined;
+      let finish: (() => void) | undefined;
+      const h = harness(async (path) => {
+        calls.push(path);
+        if (path.endsWith("/prepare")) {
+          mono = wall = fault === "late prepare" ? 60000 : 700;
+          return review;
+        }
+        if (path.endsWith("/enable")) {
+          if (fault === "in flight") await new Promise<void>((done) => { finish = done; });
+          return scheduled;
+        }
+        assert.fail("unexpected request: " + path);
+      }, undefined, { globals: {
+        performance: { now: () => mono },
+        Date: { now: () => wall },
+        setTimeout: (fn: () => void, ms: number) => {
+          expire = fn;
+          delay = ms;
+          return 1;
+        },
+        clearTimeout: () => { expire = undefined; },
+      } });
+      const m = h.mount("DDNSReadCheck.vue", {
+        ...review, name: review.service, enabled: true, blocked: false, locale: "en",
+        state: { version: 2, appliedVersion: 1, identityVersion: 1, canManageAccounts: true },
+        onCheckState: (name: string, occupied: boolean) => {
+          assert.equal(name, review.service);
+          slots.push(occupied);
+        },
+      });
+      t.after(() => m.app.unmount());
+      const button = (label: string) => h.nodes().find((x) => x.type === "button" && x.text === label);
+      await flush();
+      await click(button(prepare)!);
+      if (fault === "expiry") {
+        assert.equal(delay, 59300);
+        mono = wall = 60000;
+        expire!();
+      } else if (fault === "applied") {
+        m.props.state = { ...m.props.state, appliedVersion: 2 };
+      } else if (fault === "in flight") {
+        const oldTimer = expire;
+        mono = wall = 59999;
+        button(confirm)!.props.onClick();
+        await flush();
+        assert.ok(finish);
+        assert.equal(expire, undefined);
+        mono = wall = 60000;
+        oldTimer?.();
+        finish();
+        await flush();
+        assert.ok(button("Cancel scheduled check"));
+        assert.equal(slots.at(-1), true);
+        assert.deepEqual(calls, ["ddns/read-check/prepare", "ddns/read-check/enable"]);
+        return;
+      } else if (fault !== "late prepare") {
+        if (fault === "throttled") mono = 60000;
+        else wall = 60000;
+        await click(button(confirm)!);
+      }
+      await flush();
+      assert.deepEqual(calls, ["ddns/read-check/prepare"]);
+      assert.equal(Boolean(button(confirm)), false);
+      assert.equal(button(prepare)?.props.disabled, false);
+      assert.equal(slots.at(-1), false);
+      assert.equal(expire, undefined);
+      if (fault !== "applied")
+        assert.ok(h.nodes().some((x) => x.text?.includes("Review expired")));
+    });
+  }
+});
