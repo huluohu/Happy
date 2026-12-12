@@ -3228,3 +3228,135 @@ test("DLNA cannot dispatch a queued preview after a same-version permission roun
   assert.equal(x.calls.filter((c) => c.path === "dlna/preview").length, 1);
   assert.ok(x.host.id("dlna-review"));
 });
+
+test("a stopped whole-folder DLNA share can explicitly keep its original files instead of sharing new neighbors", async (t) => {
+  const album = {
+    id: "d-" + "6".repeat(32),
+    parent: "root",
+    name: "Album",
+    revision: 3,
+  };
+  const second = { ...source, id: "f-" + "2".repeat(32), name: "second.wav" };
+  const extra = { ...source, id: "f-" + "3".repeat(32), name: "private.wav" };
+  let rows = [source, second],
+    mounted = true;
+  const x = setup({
+    filesUnavailable: () => true,
+    previewItems: [source, second, extra],
+    folder: (id: string) => ({
+      version: 22,
+      generation: 22,
+      excluded: 0,
+      overLimit: false,
+      current:
+        id === "root"
+          ? { id, parent: "", name: "root", revision: 2 }
+          : { ...album },
+      children: id === "root" ? [album] : [],
+      items: id === "root" ? [] : rows,
+      ...(mounted && id !== "root" ? { mountedMedia: "mounted-media-v1" } : {}),
+    }),
+  });
+  t.after(() => x.view.app.unmount());
+  const press = (id: string) => click(x.host.id("dlna-" + id));
+  const submit = async () => {
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+  };
+  const offer = () =>
+    x.host.nodes().find((n) => n.props.id === "dlna-pin-original-members");
+  const apply = async () => {
+    const button = x.host
+      .nodes()
+      .find(
+        (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+      );
+    assert.ok(button);
+    await click(button);
+    await flush();
+  };
+  await flush();
+  await set(x.host.id("dlna-name"), "album");
+  await press("folder-root");
+  await press("folder-open-" + album.id);
+  await press("folder-select");
+  await submit();
+  assert.equal(x.review().folderScope, undefined);
+  const original = structuredClone(x.review().selections);
+  await apply();
+  await press("refresh");
+  await press("stop-album");
+  await apply();
+  await press("refresh");
+  await press("load-album");
+  if (x.host.nodes().some((n) => n.props.id === "dlna-replace"))
+    await press("replace");
+  await press("refresh");
+  assert.ok(!offer());
+  album.revision++;
+  rows = [extra, second, source];
+  await press("refresh");
+  assert.equal(x.host.id("dlna-prepare").props.disabled, true);
+  const offered = offer();
+  assert.ok(offered);
+  const stale = offered.props.onClick;
+  for (const next of [
+    [extra, source],
+    [extra, source, { ...second, sha256: "7".repeat(64) }],
+    [extra, { ...source, revision: 2 }, second],
+    [extra, { ...source, name: "renamed.wav" }, second],
+  ]) {
+    rows = next;
+    album.revision++;
+    await press("refresh");
+    assert.ok(!offer());
+    assert.equal(x.host.id("dlna-prepare").props.disabled, true);
+  }
+  rows = [extra, second, source];
+  mounted = false;
+  await press("refresh");
+  assert.ok(!offer());
+  mounted = true;
+  album.revision++;
+  await press("refresh");
+  assert.ok(offer());
+  stale();
+  await flush();
+  assert.equal(x.host.id("dlna-prepare").props.disabled, true);
+  const priorHold = offer()!.props.onClick;
+  x.view.props.blocked = true;
+  await flush();
+  assert.ok(!offer());
+  x.view.props.blocked = false;
+  await flush();
+  assert.ok(offer());
+  priorHold();
+  await flush();
+  assert.ok(offer());
+  assert.equal(x.host.id("dlna-prepare").props.disabled, true);
+  for (const locale of locales) {
+    x.view.props.locale = locale;
+    await flush();
+    assert.equal(offer()?.text?.trim(), dlnaMessages[locale].folderPinOriginal);
+  }
+  x.view.props.locale = "en";
+  await flush();
+  const count = x.calls.length;
+  await press("pin-original-members");
+  assert.equal(x.calls.length, count);
+  assert.ok(!offer());
+  assert.ok(!x.host.id("dlna-prepare").props.disabled);
+  await submit();
+  assert.deepEqual(x.review().selections, original);
+  assert.deepEqual(x.review().folderScope, {
+    mode: "exact-members",
+    folderId: album.id,
+    folderRevision: album.revision,
+  });
+  assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 2);
+  await apply();
+  await press("refresh");
+  assert.equal(x.calls.filter((c) => c.path === "dlna/execute").length, 3);
+  assert.ok(x.host.id("dlna-stop-album"));
+  assert.ok(!offer());
+});

@@ -428,6 +428,62 @@ const policyReadOnly = computed(() => !!loaded.value?.enabled);
 const editingHeld = computed(
   () => held.value || !!plan.value || policyReadOnly.value,
 );
+// A whole-folder policy has no saved folder revision. Only an explicit
+// draft change can bind its unchanged members to the current mounted folder.
+const originalRoster = computed(() => {
+  const saved = loaded.value;
+  const view = pickedFolder.value;
+  if (
+    editingHeld.value ||
+    folderLoading.value ||
+    !saved ||
+    saved.runtime !== "stopped" ||
+    saved.folderScope ||
+    draft.folderScope ||
+    !sameFolderShare.value ||
+    !view ||
+    view.mountedMedia !== "mounted-media-v1" ||
+    !draft.selected.length ||
+    view.items.length <= draft.selected.length ||
+    !sameFolderMembers(view)
+  )
+    return null;
+  const now = data.value?.services.find((row) => row.name === saved.name);
+  const roster = JSON.stringify(draft.selected);
+  if (
+    !now ||
+    now.folderScope ||
+    roster !== JSON.stringify(dlnaForm(saved).selected) ||
+    roster !== JSON.stringify(dlnaForm(now).selected)
+  )
+    return null;
+  const ids = new Set(draft.selected.map((s) => s.id));
+  const bytes = view.items.reduce(
+    (n, item) => n + (ids.has(item.id) ? item.bytes : 0),
+    0,
+  );
+  return bytes <= DLNA_FOLDER_MAX_BYTES
+    ? { current: view.current, count: view.items.length }
+    : null;
+});
+const pinOriginalMembers = computed(() => {
+  const offered = originalRoster.value;
+  const origin = { ...props.currentContext() };
+  return () => {
+    if (
+      !offered ||
+      offered !== originalRoster.value ||
+      !current(origin) ||
+      props.currentContext().blocked
+    )
+      return;
+    draft.folderScope = {
+      mode: "exact-members",
+      folderId: offered.current.id,
+      folderRevision: offered.current.revision,
+    };
+  };
+});
 const folderComparison = computed(() => {
   const scope = draft.folderScope;
   const view = pickedFolder.value;
@@ -1772,7 +1828,23 @@ onUnmounted(() => {
           </button>
           <p v-if="folderLoading" role="status">{{ t("reading") }}</p>
           <p v-if="folderError" role="alert">{{ t("folderUnavailable") }}</p>
-          <div v-if="folderComparison?.stale.length">
+          <div v-if="originalRoster">
+            <p id="dlna-pin-original-help">
+              <bdi>{{ originalRoster.current.name }}</bdi> ·
+              {{ t("sourceRevision") }} {{ originalRoster.current.revision }} ·
+              {{ t("selected") }}: {{ draft.selected.length }} /
+              {{ originalRoster.count }}. {{ t("folderMembersReview") }}
+            </p>
+            <button
+              id="dlna-pin-original-members"
+              type="button"
+              aria-describedby="dlna-pin-original-help"
+              v-on="{ click: pinOriginalMembers }"
+            >
+              {{ t("folderPinOriginal") }}
+            </button>
+          </div>
+          <div v-else-if="folderComparison?.stale.length">
             <p id="dlna-folder-stale-help">{{ t("folderStaleHelp") }}</p>
             <ul>
               <li

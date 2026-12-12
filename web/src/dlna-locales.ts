@@ -10,6 +10,7 @@ const en = {
   folderUnavailable: "Could not read the owned folder.",
   previewRefreshAgain:
     "Refreshing discarded the pending review. Select the files again if needed, then choose Review again.",
+  folderPinOriginal: "Switch to selected files only and keep the original list",
   folderKeepMembers: "Keep selected files at this folder revision",
   folderDropStale: "Remove listed files from draft",
   folderStaleHelp:
@@ -188,6 +189,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderUnavailable: "无法读取自有文件夹。",
     previewRefreshAgain:
       "刷新使本次待确认的审核失效。如有需要，请重新选择文件，再点一次审核。",
+    folderPinOriginal: "改为指定成员，仅保留原有文件",
     folderKeepMembers: "保留已选文件，更新目录版本",
     folderDropStale: "从草稿移除所列文件",
     folderStaleHelp:
@@ -353,6 +355,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderUnavailable: "無法讀取自有資料夾。",
     previewRefreshAgain:
       "重新整理使這次待確認的審閱失效。如有需要，請重新選擇檔案，再審閱一次。",
+    folderPinOriginal: "改為指定成員，僅保留原有檔案",
     folderKeepMembers: "保留已選檔案，更新目錄版本",
     folderDropStale: "從草稿移除所列項目",
     folderStaleHelp:
@@ -516,6 +519,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderClear: "去所擇之目",
     folderUnavailable: "自有藏目不可讀。",
     previewRefreshAgain: "重讀既行，待審之議遂廢；若需，復擇其檔而再審之。",
+    folderPinOriginal: "改為擇檔，惟留原件",
     folderKeepMembers: "存所選，更新目版",
     folderDropStale: "自草稿除所列諸項",
     folderStaleHelp:
@@ -670,6 +674,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderUnavailable: "Impossible de lire le dossier personnel.",
     previewRefreshAgain:
       "L’actualisation a annulé la révision en attente. Si nécessaire, resélectionnez les fichiers, puis relancez la révision.",
+    folderPinOriginal: "Passer à une sélection limitée aux fichiers d’origine",
     folderKeepMembers: "Conserver la sélection et actualiser la révision du dossier",
     folderDropStale: "Retirer du brouillon les fichiers indiqués",
     folderStaleHelp:
@@ -850,6 +855,7 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderUnavailable: "Ne eblis legi la posedatan dosierujon.",
     previewRefreshAgain:
       "La refreŝigo nuligis la atendatan revizion. Se necese, reelektu la dosierojn kaj denove elektu revizii.",
+    folderPinOriginal: "Elekti nur la originajn dosierojn",
     folderKeepMembers: "Konservi la elekton kaj ĝisdatigi la revizion de la dosierujo",
     folderDropStale: "Forigi la listigitajn erojn el la malneto",
     folderStaleHelp:
