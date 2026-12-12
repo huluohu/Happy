@@ -9,6 +9,7 @@ import {
 import {
   compareServiceConfigReports,
   type ServiceConfigComparison,
+  type ServiceConfigComparisonRow,
 } from "./service-config-compare";
 import type { Locale } from "./preferences";
 import { BlobArtifact } from "./download-artifact";
@@ -36,6 +37,8 @@ const busy = ref(false),
   error = ref<ServiceConfigExportMessage | null>(null),
   url = ref("");
 const download = new BlobArtifact();
+const generateButton = ref<HTMLButtonElement>();
+const clearButton = ref<HTMLButtonElement>();
 const fileInput = ref<HTMLInputElement | null>(null);
 const comparison = shallowRef<ServiceConfigComparison | null>(null);
 const localBusy = ref(false),
@@ -313,6 +316,20 @@ async function generate() {
     }
   }
 }
+function clearReport(event: MouseEvent) {
+  if (
+    !clearButton.value ||
+    event.target !== clearButton.value ||
+    !artifact.value ||
+    !props.active ||
+    artifactContext !== props.context ||
+    artifactContext !== props.currentContext()
+  )
+    return;
+  const restoreFocus = document.activeElement === clearButton.value;
+  reset();
+  if (restoreFocus) generateButton.value?.focus({ preventScroll: true });
+}
 function downloadClick(event: MouseEvent) {
   if (
     !artifact.value ||
@@ -342,6 +359,7 @@ function downloadClick(event: MouseEvent) {
     <div class="actions">
       <button
         id="service-config-export-generate"
+        ref="generateButton"
         type="button"
         :aria-busy="busy"
         :disabled="!allowed || busy"
@@ -366,6 +384,16 @@ function downloadClick(event: MouseEvent) {
         @click="downloadClick"
         >{{ t("download") }}</a
       >
+      <button
+        v-if="artifact && url"
+        :key="url"
+        id="service-config-export-clear"
+        ref="clearButton"
+        type="button"
+        @click="clearReport"
+      >
+        {{ t("clearReport") }}
+      </button>
     </div>
     <p v-if="names.length > 128" class="feedback">{{ t("limit") }}</p>
     <p v-if="busy" role="status">{{ t("pending") }}</p>
@@ -418,7 +446,9 @@ function downloadClick(event: MouseEvent) {
             <template v-for="status in statuses" :key="status"
               >{{ t(statusKey(status)) }}:
               {{
-                comparison.rows.filter((row) => row.status === status).length
+                comparison.rows.filter(
+                  (row: ServiceConfigComparisonRow) => row.status === status,
+                ).length
               }}.
             </template>
           </p>
@@ -459,7 +489,7 @@ function downloadClick(event: MouseEvent) {
           </label>
           <input
             :id="`service-config-saved-${slot === 0 ? 'first' : 'second'}`"
-            :ref="(element) => bindSavedInput(slot, element)"
+            :ref="(element: unknown) => bindSavedInput(slot, element)"
             type="file"
             accept=".json,application/json"
             aria-describedby="service-config-saved-help"
@@ -496,8 +526,9 @@ function downloadClick(event: MouseEvent) {
           <template v-for="status in statuses" :key="status"
             >{{ t(savedStatusKey(status)) }}:
             {{
-              savedDifference.rows.filter((row) => row.status === status)
-                .length
+              savedDifference.rows.filter(
+                (row: ServiceConfigComparisonRow) => row.status === status,
+              ).length
             }}.
           </template>
         </p>

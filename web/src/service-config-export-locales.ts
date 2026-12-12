@@ -217,6 +217,14 @@ const rows = {
     "Annuler la génération",
     "Nuligi generadon",
   ],
+  clearReport: [
+    "从本页清除生成的报告",
+    "從本頁清除產生的報告",
+    "撤本頁所製之報",
+    "Clear the generated report from this page",
+    "Retirer le rapport généré de cette page",
+    "Forigi la generitan raporton de ĉi tiu paĝo",
+  ],
   pending: [
     "正在生成；8 秒后本页会停止等待。",
     "正在產生；8 秒後此頁停止等候。",

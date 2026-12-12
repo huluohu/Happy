@@ -330,6 +330,7 @@ test("six locales keep scope/review/non-backup disclosure and empty matching sta
       "help",
       "review",
       "exclusions",
+      "clearReport",
       "preview",
     ] as const)
       assert.ok(
@@ -596,4 +597,69 @@ test("an explicit secondary endpoint search exports the whole matching proxy in 
   await set(h.id("services-query"), endpoint);
   assert.ok(h.id("service-config-export-generate").props.disabled);
   assert.equal(h.calls.length, 1);
+});
+
+test("clear the generated report and its active comparison, not independent saved reports or a later export", async (t) => {
+  const h = setup(t);
+  await h.login();
+  await set(h.id("services-query"), "match");
+  await h.generate();
+  const has = (id: string) => h.nodes().some((n) => n.props.id === id);
+  const before = h.calls.length;
+  const clear = h.id("service-config-export-clear");
+  const select = (input: N, file: unknown) => {
+    (input as any).files = [file];
+    return input.props.onChange({ target: input });
+  };
+  const local = new File([h.created[0]!], "local.json");
+  for (const slot of ["first", "second"])
+    await select(h.id("service-config-saved-" + slot), local);
+  await flush();
+  assert.equal(h.id("service-config-saved-compare").props.disabled, false);
+  let stopped = 0;
+  const pending = select(h.id("service-config-compare-file"), {
+    size: 32,
+    stream: () =>
+      new ReadableStream({
+        cancel() {
+          stopped++;
+        },
+      }),
+  });
+  await flush();
+  assert.ok(has("service-config-compare-pending"));
+  clear.focus();
+  await click(clear);
+  await pending;
+  await flush();
+  assert.equal(stopped, 1);
+  assert.deepEqual(h.revoked, ["blob:synthetic-1"]);
+  assert.ok(
+    clear.getRootNode().activeElement ===
+      h.id("service-config-export-generate"),
+  );
+  for (const id of [
+    "export-clear",
+    "export-preview",
+    "export-download",
+    "compare-file",
+    "compare-results",
+    "compare-error",
+  ])
+    assert.equal(has("service-config-" + id), false);
+  assert.equal(h.s.serviceFilters.query, "match");
+  await click(h.id("service-config-saved-compare"));
+  assert.ok(has("service-config-saved-results"));
+  assert.equal(h.calls.length, before);
+  await h.generate();
+  await click(clear);
+  assert.equal(
+    h.id("service-config-export-download").props.href,
+    "blob:synthetic-2",
+  );
+  assert.deepEqual(h.revoked, ["blob:synthetic-1"]);
+  await click(h.id("service-config-export-clear"));
+  assert.deepEqual(h.revoked, ["blob:synthetic-1", "blob:synthetic-2"]);
+  assert.ok(has("service-config-saved-results"));
+  assert.equal(h.calls.length, before + 1);
 });
