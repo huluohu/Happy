@@ -227,6 +227,15 @@ function equal(a: unknown, b: unknown): boolean {
     )
   );
 }
+export function sameWOLConfiguration(actual: unknown, expected: unknown): boolean {
+  return (
+    validSpec(actual) &&
+    validSpec(expected) &&
+    actual.name === expected.name &&
+    actual.enabled === expected.enabled &&
+    equal(actual.wol, expected.wol)
+  );
+}
 export interface WOLReadContext {
   planId: string;
   service: string;

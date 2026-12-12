@@ -198,6 +198,14 @@ const rows = {
     "Enregistrer ou activer ne transmet rien, ne liste pas les interfaces et n’autorise aucun paquet ultérieur. Le nom est immuable. Une interface hors ligne peut être enregistrée.",
     "Konservi aŭ ŝalti ne sendas, ne listigas interfacojn kaj ne aprobas postan paketon. Nomoj estas neŝanĝeblaj. Senretaj interfacdetaloj povas esti konservitaj.",
   ],
+  wolNameTaken: [
+    "名称已占用。请换个名称，或在已有设备上点“编辑”。",
+    "名稱已使用。請換個名稱，或在既有裝置上點「編輯」。",
+    "此名已用。請易名，或改舊器。",
+    "Name in use. Choose another name or edit the existing device.",
+    "Nom déjà utilisé. Choisissez un autre nom ou modifiez l’appareil existant.",
+    "Nomo jam uzata. Elektu alian nomon aŭ redaktu la ekzistantan aparaton.",
+  ],
   wolNew: [
     "新建设备",
     "新增裝置",

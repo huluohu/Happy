@@ -215,7 +215,7 @@ if (exists) {
   test("passive save has no interface request and uses generic preview", async () => {
     const { h, calls } = setup((path, body) =>
       path === "preview"
-        ? { ...plan(), operation: undefined, wol: undefined, after: body }
+        ? { ...plan(), operation: "wol.configure", wol: undefined, after: body }
         : undefined,
     );
     await h.id("wol-edit-synthetic").props.onClick();
@@ -585,11 +585,11 @@ if (exists) {
       async () => {
         const { h, calls } = setup((path, body) =>
           path === "preview"
-            ? { ...plan(), operation: undefined, wol: undefined, after: body }
+            ? { ...plan(), operation: "wol.configure", wol: undefined, after: body }
             : path === "execute"
               ? {
                   ...job("succeeded"),
-                  operation: undefined,
+                  operation: "wol.configure",
                   version: 4,
                   wol: undefined,
                 }
@@ -1065,7 +1065,7 @@ test("separate history inspection keeps pending distinct without altering the un
 test("WoL view filters devices and edits or clears a persistent group without sending a packet", async () => {
   const { h, v, calls } = setup((path, body) =>
     path === "preview"
-      ? { ...plan(), operation: undefined, wol: undefined, after: body }
+      ? { ...plan(), operation: "wol.configure", wol: undefined, before: plain, after: body }
       : undefined,
   );
   const grouped = { ...plan().after, wol: { ...config, group: "家庭实验室" } };
@@ -1096,6 +1096,7 @@ test("WoL view filters devices and edits or clears a persistent group without se
     ["preview"],
   );
   assert.equal(calls[0]!.body.wol.group, "书房");
+  assert.ok(h.id("wol-review"));
 });
 
 test("failed history receipt read cannot create a new unresolved send", async () => {
@@ -1249,4 +1250,108 @@ test("submitted WoL receipt names the originally reviewed device group after a s
   assert.match(evidence, /Owner Lab/);
   assert.doesNotMatch(evidence, /Renamed Group/);
   assert.deepEqual(calls.map((c) => c.path), ["wol/send-preview", "wol/send-execute"]);
+});
+
+test("new WoL device cannot silently edit a name hidden by the group filter", async () => {
+  const { h, v, calls } = setup((path, body) =>
+    path === "preview"
+      ? {
+          ...plan(),
+          operation: "wol.configure",
+          wol: undefined,
+          before: null,
+          after: body,
+        }
+      : undefined,
+  );
+  v.props.state.services = [
+    { ...plan().after, wol: { ...config, group: "office" } },
+    { ...plan().after, name: "other", wol: { ...config, group: "home" } },
+  ];
+  await flush();
+  h.id("wol-group-filter").props["onUpdate:modelValue"]("home");
+  await flush();
+  assert.ok(!h.nodes().some((n) => n.props.id === "wol-edit-synthetic"));
+  const submit = async () => {
+    await h
+      .nodes()
+      .find((n) => n.type === "form")!
+      .props.onSubmit({ preventDefault() {} });
+    await flush();
+  };
+  for (const [k, value] of Object.entries({
+    ...config,
+    name: "synthetic",
+    mac: "02:11:22:33:44:66",
+  }))
+    h.id("wol-" + k).props["onUpdate:modelValue"](value);
+  await submit();
+  assert.equal(calls.length, 0);
+  assert.equal(h.id("wol-field-error").text, messages.en.wolNameTaken);
+  h.id("wol-name").props["onUpdate:modelValue"]("fresh");
+  await submit();
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["preview"],
+  );
+  assert.equal(calls[0]!.body.name, "fresh");
+  assert.equal(calls[0]!.body.wol.mac, "02:11:22:33:44:66");
+  assert.ok(h.id("wol-review"));
+});
+
+test("WoL edit refuses a review that became a new configuration", async () => {
+  const { h, calls } = setup((path, body) =>
+    path === "preview"
+      ? {
+          ...plan(),
+          operation: "wol.configure",
+          wol: undefined,
+          before: null,
+          after: body,
+        }
+      : undefined,
+  );
+  await h.id("wol-edit-synthetic").props.onClick();
+  await flush();
+  await h
+    .nodes()
+    .find((n) => n.type === "form")!
+    .props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["preview"],
+  );
+  assert.ok(!h.nodes().some((n) => n.props.id === "wol-review"));
+  assert.ok(h.nodes().some((n) => n.text === messages.en.config_conflict));
+});
+
+test("WoL save only accepts the requested configuration for this owner revision", async () => {
+  for (const change of [
+    { operation: "wol.send" },
+    { identityVersion: 3 },
+    { after: { ...plan().after, wol: { ...config, group: "other" } } },
+  ]) {
+    const { h, calls } = setup((path, body) =>
+      path === "preview"
+        ? {
+            ...plan(),
+            operation: "wol.configure",
+            wol: undefined,
+            after: body,
+            ...change,
+          }
+        : undefined,
+    );
+    await h.id("wol-edit-synthetic").props.onClick();
+    await flush();
+    await h
+      .nodes()
+      .find((n) => n.type === "form")!
+      .props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.deepEqual(calls.map((c) => c.path), ["preview"]);
+    assert.ok(!h.nodes().some((n) => n.props.id === "wol-review"));
+    assert.ok(h.nodes().some((n) => n.text === messages.en.wol_receipt_invalid));
+  }
 });

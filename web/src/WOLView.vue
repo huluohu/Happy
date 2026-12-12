@@ -15,6 +15,7 @@ import {
   wolDraft,
   wolPayload,
   wolField,
+  sameWOLConfiguration,
   wolReadContext,
   wolReceipt,
   wolDiscover,
@@ -167,7 +168,13 @@ const held = computed(
     reading.value ||
     unresolved.value,
 );
-const field = computed(() => (tried.value ? wolField(draft) : null));
+// Preview is an upsert. The group filter must never hide a name collision.
+const nameTaken = computed(
+  () => !selected.value && props.state.services.some((s) => s.name === draft.name),
+);
+const field = computed(() =>
+  tried.value ? (nameTaken.value ? "name" : wolField(draft)) : null,
+);
 const displayError = computed(() =>
   t(
     error.value in messages.en
@@ -329,7 +336,7 @@ async function prepare(s?: Spec, send = false) {
     return;
   if (!s && !send) {
     tried.value = true;
-    if (wolField(draft)) {
+    if (field.value) {
       await nextTick();
       document.getElementById("wol-" + field.value)?.focus();
       return;
@@ -368,8 +375,22 @@ async function prepare(s?: Spec, send = false) {
       result.value = null;
       ack.value = null;
     } else {
-      if (p.after.kind !== "wol" || p.wol)
+      const requested = s ?? wolPayload(draft);
+      const editing = s?.name ?? selected.value;
+      const saved = props.state.services.find((row) => row.name === requested.name);
+      if (
+        p.wol ||
+        p.operation !== "wol.configure" ||
+        p.identityVersion !== props.state.identityVersion ||
+        !sameWOLConfiguration(p.after, requested)
+      )
         throw new APIError("wol_receipt_invalid");
+      if (
+        editing
+          ? editing !== requested.name || !sameWOLConfiguration(p.before, saved)
+          : saved || p.before !== null
+      )
+        throw new APIError("config_conflict");
       approval.clear();
       result.value = null;
       configPlan.value = p;
@@ -963,7 +984,7 @@ onUnmounted(() => {
             class="danger"
             :role="field ? 'alert' : undefined"
           >
-            {{ field ? t("wol_invalid") : "" }}
+            {{ field ? t(nameTaken ? "wolNameTaken" : "wol_invalid") : "" }}
           </p>
           <button id="wol-preview" class="primary" type="submit">
             {{ busy ? t("pending") : t("preview") }}
