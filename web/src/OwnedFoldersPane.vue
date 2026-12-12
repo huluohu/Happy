@@ -198,6 +198,24 @@ async function cancelRename() {
   if (opened.value) heading.value?.focus({ preventScroll: true });
 }
 const uploadFile = shallowRef<File | null>(null);
+// This is a per-open preflight, not an enrollment or server policy.
+// The root and legacy catalogs do not attest placement.
+const requireMount = ref(false);
+let placementEpoch = 0;
+const mountedTarget = computed(
+  () =>
+    view.value?.current.id !== "root" &&
+    view.value?.mountedMedia === "mounted-media-v1",
+);
+const mountBlocked = computed(() => requireMount.value && !mountedTarget.value);
+watch(
+  requireMount,
+  () => {
+    placementEpoch++;
+    uploadFile.value = null;
+  },
+  { flush: "sync" },
+);
 const artifact = new BlobArtifact();
 const save = ref<{ url: string; name: string } | null>(null);
 const mountedSaveLifetime = 60_000;
@@ -235,6 +253,7 @@ function selectFile(event: Event) {
   if (
     !opened.value ||
     !view.value ||
+    mountBlocked.value ||
     working.value ||
     needsRead.value ||
     picked.value ||
@@ -346,6 +365,7 @@ let flight: AbortController | null = null;
 const cancelFolderDownload = shallowRef<(() => Promise<void>) | null>(null);
 
 function reset() {
+  requireMount.value = false;
   flight?.abort();
   flight = null;
   cancelFolderDownload.value = null;
@@ -372,6 +392,10 @@ watch(
   () => props.canCreate,
   (allowed) => {
     if (!allowed && !working.value) trashItem.value = null;
+    if (!allowed && requireMount.value) {
+      placementEpoch++;
+      uploadFile.value = null;
+    }
   },
   { flush: "sync" },
 );
@@ -657,6 +681,7 @@ async function confirmUpload() {
     scope = props.scope;
   if (
     !pickedFile ||
+    mountBlocked.value ||
     !latest ||
     !scope ||
     !opened.value ||
@@ -671,10 +696,32 @@ async function confirmUpload() {
   uploadFile.value = null;
   const run = new AbortController();
   flight = run;
-  working.value = "write";
-  status.value = "uploading";
   let stored: FileItem | undefined;
+  let checking = requireMount.value;
   try {
+    if (checking) {
+      working.value = "read";
+      status.value = "loading";
+      const epoch = placementEpoch;
+      const next = await props.list(latest.current.id, scope, run.signal);
+      if (!current(run, scope)) return;
+      if (
+        !props.canCreate ||
+        !requireMount.value ||
+        epoch !== placementEpoch ||
+        next.mountedMedia !== "mounted-media-v1" ||
+        next.current.id !== latest.current.id ||
+        next.current.revision !== latest.current.revision ||
+        next.current.name !== latest.current.name ||
+        next.current.parent !== latest.current.parent ||
+        next.version !== latest.version ||
+        next.generation !== latest.generation
+      )
+        throw Error("files_storage_unverified");
+      checking = false;
+    }
+    working.value = "write";
+    status.value = "uploading";
     stored = await props.upload(
       {
         parent: latest.current.id,
@@ -691,7 +738,8 @@ async function confirmUpload() {
   } catch {
     if (current(run, scope)) {
       needsRead.value = true;
-      status.value = "uploadUnknown";
+      if (checking) view.value = null;
+      status.value = checking ? "mountUnverified" : "uploadUnknown";
     }
   } finally {
     if (flight === run) {
@@ -1360,13 +1408,34 @@ async function prepareDownload(item: FileItem) {
           @click="savePrepared"
           >{{ copy.saveFile }}: <bdi>{{ save.name }}</bdi></a
         >
+        <div class="owned-folder-placement">
+          <label>
+            <input
+              id="owned-folder-require-mount"
+              type="checkbox"
+              v-model="requireMount"
+              :disabled="!!working || !canCreate"
+              aria-describedby="owned-folder-placement"
+            />
+            {{ copy.requireMount }}
+          </label>
+          <p id="owned-folder-placement" class="caption">
+            {{ mountedTarget ? copy.mountObserved : copy.mountUnknown }}
+          </p>
+        </div>
         <div class="owned-folder-create">
           <label for="owned-folder-upload-input">{{ copy.pickFile }}</label>
           <input
             id="owned-folder-upload-input"
             type="file"
             :disabled="
-              !!working || needsRead || !!picked || !!renameItem || !canCreate
+              mountBlocked ||
+              !!working ||
+              needsRead ||
+              !!picked ||
+              !!renameItem ||
+              !!trashItem ||
+              !canCreate
             "
             @change="selectFile"
           />
@@ -1376,6 +1445,8 @@ async function prepareDownload(item: FileItem) {
             type="button"
             :disabled="
               !uploadFile ||
+              mountBlocked ||
+              !!trashItem ||
               !!working ||
               needsRead ||
               !!picked ||
@@ -1450,6 +1521,19 @@ async function prepareDownload(item: FileItem) {
 }
 .owned-folder-content {
   margin-block-start: 0.75rem;
+}
+.owned-folder-placement label {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-block-size: 44px;
+}
+.owned-folder-placement input[type="checkbox"] {
+  flex: 0 0 20px;
+  inline-size: 20px;
+  min-block-size: 20px;
+  padding: 0;
+  margin: 0;
 }
 .owned-folder-list {
   display: grid;

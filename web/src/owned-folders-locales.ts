@@ -321,6 +321,10 @@ export const ownedFileCopy: Record<
     | "upload"
     | "uploading"
     | "uploaded"
+    | "requireMount"
+    | "mountObserved"
+    | "mountUnknown"
+    | "mountUnverified"
     | "uploadUnknown"
     | "uploadInvalid"
     | "download"
@@ -338,6 +342,14 @@ export const ownedFileCopy: Record<
     upload: "Upload to this folder",
     uploading: "Uploading…",
     uploaded: "File uploaded.",
+    requireMount:
+      "Check for a separate file mount before each ordinary upload until this library closes",
+    mountObserved:
+      "At last read this folder used a separate filesystem from app data. This does not verify separate physical disks.",
+    mountUnknown:
+      "This listing does not confirm a separate file mount. Open a subfolder enrolled for mounted media to check.",
+    mountUnverified:
+      "Destination or mount could not be confirmed. No file was sent. Refresh the folder.",
     uploadUnknown:
       "Upload not confirmed. Refresh and check the folder before trying again.",
     uploadInvalid: "Choose a file with a valid name, up to 16 MiB.",
@@ -354,6 +366,12 @@ export const ownedFileCopy: Record<
     upload: "上传到此目录",
     uploading: "正在上传…",
     uploaded: "文件已上传。",
+    requireMount: "本次打开文件夹库期间，普通上传前必须核实独立文件挂载",
+    mountObserved:
+      "上次读取时，此目录与应用数据位于不同文件系统，不能据此确认是两块物理盘。",
+    mountUnknown:
+      "当前列表无法证明文件独立挂载。请打开已登记挂载媒体模式的子目录核对。",
+    mountUnverified: "无法核实目标目录或独立挂载。未发送文件，请刷新目录。",
     uploadUnknown: "无法确认上传结果。请先刷新并检查此目录。",
     uploadInvalid: "请选择名称有效且不超过 16 MiB 的文件。",
     download: "下载",
@@ -369,6 +387,12 @@ export const ownedFileCopy: Record<
     upload: "上傳到此目錄",
     uploading: "正在上傳…",
     uploaded: "檔案已上傳。",
+    requireMount: "本次開啟資料夾庫期間，一般上傳前必須核實獨立檔案掛載",
+    mountObserved:
+      "上次讀取時，此目錄與應用程式資料位於不同檔案系統，無法據此確認為兩顆實體磁碟。",
+    mountUnknown:
+      "目前清單無法確認檔案獨立掛載。請開啟已登記掛載媒體模式的子目錄核對。",
+    mountUnverified: "無法核實目標目錄或獨立掛載。未傳送檔案，請重新整理目錄。",
     uploadUnknown: "無法確認上傳結果。請先重新整理並檢查此目錄。",
     uploadInvalid: "請選擇名稱有效且不超過 16 MiB 的檔案。",
     download: "下載",
@@ -384,6 +408,10 @@ export const ownedFileCopy: Record<
     upload: "納檔於此目",
     uploading: "方納檔…",
     uploaded: "檔已納。",
+    requireMount: "此番啟庫，凡常檔入庫，先驗別掛",
+    mountObserved: "前閱此目與應用之資各屬異檔系，未可謂二實盤。",
+    mountUnknown: "此覽未證別掛，請啟已登掛載媒體之子目核之。",
+    mountUnverified: "未能驗所往之目或別掛，未送檔。請重覽。",
     uploadUnknown: "未能驗其已納。請重覽而核之。",
     uploadInvalid: "請擇名合式且不逾 16 MiB 之檔。",
     download: "取檔",
@@ -399,6 +427,14 @@ export const ownedFileCopy: Record<
     upload: "Téléverser dans ce dossier",
     uploading: "Téléversement…",
     uploaded: "Fichier téléversé.",
+    requireMount:
+      "Vérifier un montage distinct avant chaque envoi ordinaire jusqu’à la fermeture de la bibliothèque",
+    mountObserved:
+      "Lors du dernier contrôle, ce dossier et les données de l’application utilisaient des systèmes de fichiers distincts, sans preuve de disques physiques distincts.",
+    mountUnknown:
+      "Cette liste ne confirme pas un montage distinct. Ouvrez un sous-dossier enregistré pour les médias montés.",
+    mountUnverified:
+      "Dossier ou montage non vérifié. Aucun fichier envoyé. Actualisez le dossier.",
     uploadUnknown:
       "Téléversement non confirmé. Actualisez et vérifiez le dossier avant de réessayer.",
     uploadInvalid:
@@ -416,6 +452,14 @@ export const ownedFileCopy: Record<
     upload: "Alŝuti al ĉi tiu dosierujo",
     uploading: "Alŝutado…",
     uploaded: "Dosiero alŝutita.",
+    requireMount:
+      "Kontroli apartan dosiermuntadon antaŭ ĉiu ordinara alŝuto ĝis fermo de la biblioteko",
+    mountObserved:
+      "Ĉe la lasta legado ĉi tiu dosierujo kaj la programdatumoj uzis apartajn dosiersistemojn. Tio ne pruvas apartajn fizikajn diskojn.",
+    mountUnknown:
+      "Ĉi tiu listo ne konfirmas apartan muntadon. Malfermu subdosierujon registritan por muntitaj aŭdvidaĵoj.",
+    mountUnverified:
+      "Ne eblis kontroli la celon aŭ muntadon. Neniu dosiero estis sendita. Aktualigu la dosierujon.",
     uploadUnknown:
       "Alŝuto ne konfirmita. Refreŝigu kaj kontrolu la dosierujon antaŭ reprovo.",
     uploadInvalid: "Elektu dosieron kun valida nomo, ĝis 16 MiB.",
