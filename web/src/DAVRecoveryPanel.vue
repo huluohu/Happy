@@ -7,6 +7,7 @@ import {
   downloadDAVRecovery,
   previewDAVRecovery,
   restoreDAVRecovery,
+  verifyDAVRestoreTarget,
   validDAVBackupId,
   validDAVRecoveryCopyName,
   type DAVRecoveryPreview,
@@ -37,7 +38,16 @@ const validTarget = computed(
       validDAVRecoveryCopyName(copyName.value, preview.value.name)),
 );
 const restoreDone = ref(false);
-const unresolved = ref(new Map<string, string>());
+const unresolved = ref(
+  new Map<string, { target: string; reviewed: DAVRecoveryPreview }>(),
+);
+const uncertain = computed(() => unresolved.value.get(key.value));
+const verifyAck = ref(false);
+const verified = ref<"match" | "different" | "unavailable" | "">("");
+function clearVerification() {
+  verifyAck.value = false;
+  verified.value = "";
+}
 let pending: AbortController | null = null;
 let deferredReceipt: string | undefined;
 const links = new Map<string, ReturnType<typeof setTimeout>>();
@@ -45,6 +55,7 @@ const allowed = computed(
   () => props.active && !props.blocked && !!props.session && !!props.owner,
 );
 function clear(revoke = true) {
+  clearVerification();
   pending?.abort();
   pending = null;
   busy.value = false;
@@ -119,6 +130,7 @@ async function act(download: boolean) {
   const reviewed = preview.value;
   if (download && reviewed?.backupId !== id) return;
   if (!download) {
+    clearVerification();
     preview.value = null;
     copyName.value = "";
     restoreAck.value = restoreDone.value = false;
@@ -195,7 +207,7 @@ async function confirmRestore() {
   failure.value = "";
   handedOff.value = false;
   const named = copyName.value || undefined;
-  unresolved.value.set(id, named ?? reviewed.name);
+  unresolved.value.set(id, { target: named ?? reviewed.name, reviewed });
   const live = () =>
     pending === request &&
     !request.signal.aborted &&
@@ -220,6 +232,45 @@ async function confirmRestore() {
       unresolved.value.delete(id);
       failure.value = error.message;
     }
+  } finally {
+    if (pending === request) {
+      pending = null;
+      busy.value = false;
+    }
+  }
+}
+
+async function verifyTarget() {
+  const record = uncertain.value;
+  if (
+    !allowed.value ||
+    pending ||
+    !verifyAck.value ||
+    !record ||
+    record.reviewed.backupId !== key.value
+  )
+    return;
+  const request = new AbortController();
+  pending = request;
+  busy.value = true;
+  clearVerification();
+  failure.value = "";
+  handedOff.value = false;
+  const live = () =>
+    pending === request &&
+    !request.signal.aborted &&
+    allowed.value &&
+    uncertain.value === record;
+  try {
+    const same = await verifyDAVRestoreTarget(
+      { session: props.session, owner: props.owner },
+      request.signal,
+      record.reviewed,
+      record.target,
+    );
+    if (live()) verified.value = same ? "match" : "different";
+  } catch {
+    if (live()) verified.value = "unavailable";
   } finally {
     if (pending === request) {
       pending = null;
@@ -297,7 +348,9 @@ async function confirmRestore() {
           :aria-describedby="validTarget ? undefined : copyNameError"
         />
       </label>
-      <p v-if="!validTarget" :id="copyNameError" role="alert">{{ labels.copyInvalid }}</p>
+      <p v-if="!validTarget" :id="copyNameError" role="alert">
+        {{ labels.copyInvalid }}
+      </p>
       <label class="dav-restore-approval">
         <input
           v-model="restoreAck"
@@ -328,14 +381,39 @@ async function confirmRestore() {
     <p v-if="restoreDone" role="status" data-testid="dav-restore-done">
       {{ labels.restoreDone }}
     </p>
-    <p
-      v-if="!busy && unresolved.has(key)"
-      role="alert"
-      data-testid="dav-restore-unknown"
-    >
-      {{ labels.restoreUnknown }}
-      <bdi class="technical-wrap">{{ unresolved.get(key) }}</bdi>
-    </p>
+    <div v-if="uncertain">
+      <p v-if="!busy" role="alert" data-testid="dav-restore-unknown">
+        {{ labels.restoreUnknown }}
+        <bdi class="technical-wrap">{{ uncertain.reviewed.sourceId }}</bdi> /
+        <bdi class="technical-wrap">{{
+          [...uncertain.reviewed.folder, uncertain.target].join(" / ")
+        }}</bdi>
+      </p>
+      <label class="dav-restore-approval">
+        <input
+          type="checkbox"
+          v-model="verifyAck"
+          :disabled="busy"
+          data-testid="dav-restore-verify-ack"
+        />
+        <span>{{ labels.verifyAck }}</span>
+      </label>
+      <button
+        type="button"
+        data-testid="dav-restore-verify"
+        :disabled="busy || !verifyAck"
+        @click="verifyTarget"
+      >
+        {{ labels.verify }}
+      </button>
+      <p
+        v-if="verified"
+        role="status"
+        :data-testid="'dav-restore-verify-' + verified"
+      >
+        {{ labels[verified] }}
+      </p>
+    </div>
     <p v-if="busy" role="status">{{ common.pending }}</p>
     <p v-if="handedOff" role="status">{{ common.handedOff }}</p>
     <p v-if="failure" role="alert">{{ errorText() }}</p>

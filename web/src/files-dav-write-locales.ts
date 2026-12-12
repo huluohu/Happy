@@ -365,6 +365,11 @@ export const davRecoveryCopy: Record<
     restoreDone: string;
     restoreRejected: string;
     restoreUnknown: string;
+    verifyAck: string;
+    verify: string;
+    match: string;
+    different: string;
+    unavailable: string;
     copyName: string;
     copyInvalid: string;
     copyAck: string;
@@ -388,6 +393,11 @@ export const davRecoveryCopy: Record<
     restoreAck: "我确认将此副本恢复到预览的原位置",
     restoreDone: "已恢复并重新读取核对。备份仍保留。",
     restoreRejected: "恢复被拒绝。目标可能已有同名文件，或来源配置已变更。",
+    verifyAck: "我同意只读获取上述远端文件，核对长度和 SHA-256，不重新写入。",
+    verify: "核对远端内容",
+    match: "核对时内容与备份一致，不能据此确认上次恢复成功。",
+    different: "核对时内容与备份不同。未修改文件。",
+    unavailable: "无法核实目标内容，请检查来源和读取权限。",
     restoreUnknown: "恢复结果未确认。请先检查下列远端目标，不要重复提交。",
   },
   "zh-Hant": {
@@ -407,6 +417,11 @@ export const davRecoveryCopy: Record<
     restoreAck: "我確認將此副本復原至預覽的原位置",
     restoreDone: "已復原並重新讀取核對。副本仍保留。",
     restoreRejected: "復原已拒絕。目標可能已有同名檔案，或來源設定已變更。",
+    verifyAck: "我同意唯讀取得上述遠端檔案，核對長度及 SHA-256，不重新寫入。",
+    verify: "核對遠端內容",
+    match: "核對時內容與備份相符，不能據此確認上次復原成功。",
+    different: "核對時內容與備份不同，未修改檔案。",
+    unavailable: "無法核實目標內容，請檢查來源與讀取權限。",
     restoreUnknown: "復原結果未確認。請先檢查下列遠端目標，不要重複送出。",
   },
   "lzh-Hant": {
@@ -425,6 +440,11 @@ export const davRecoveryCopy: Record<
     restoreAck: "吾確認復此副本於所閱原所",
     restoreDone: "已復原並取讀驗之，副本尚存。",
     restoreRejected: "復原未許，或目標有同名檔，或來源已易。",
+    verifyAck: "允唯讀取前述遠檔，驗長度與 SHA-256，不復書。",
+    verify: "核遠檔",
+    match: "核時與備本合，非前次復原已成之證。",
+    different: "核時與備本異，檔未改。",
+    unavailable: "未能驗之，請察來源及讀權。",
     restoreUnknown: "復原成否未明，先閱下列遠端之所，勿遽重送。",
   },
   en: {
@@ -448,6 +468,15 @@ export const davRecoveryCopy: Record<
       "Restored and verified by reading back the file. The backup was kept.",
     restoreRejected:
       "Restoration was refused. A file may already exist there or the source may have changed.",
+    verifyAck:
+      "I agree to read the remote file above to check its size and SHA-256, without writing it again.",
+    verify: "Compare remote file",
+    match:
+      "The content matched the backup at check time. This does not confirm the earlier restore.",
+    different:
+      "The content differed from the backup at check time. No file was changed.",
+    unavailable:
+      "Unable to compare the file. Check the source and read permissions.",
     restoreUnknown:
       "Restoration was not confirmed. Check the remote target shown here before trying again.",
   },
@@ -471,6 +500,15 @@ export const davRecoveryCopy: Record<
       "Fichier restauré et vérifié par relecture. La copie est conservée.",
     restoreRejected:
       "Restauration refusée. Le chemin est peut-être occupé ou la source a changé.",
+    verifyAck:
+      "J’autorise la lecture du fichier distant ci-dessus pour vérifier sa taille et son SHA-256, sans réécriture.",
+    verify: "Comparer le fichier distant",
+    match:
+      "Le contenu correspondait à la sauvegarde lors du contrôle. Cela ne confirme pas la restauration précédente.",
+    different:
+      "Le contenu différait de la sauvegarde lors du contrôle. Aucun fichier modifié.",
+    unavailable:
+      "Comparaison impossible. Vérifiez la source et les droits de lecture.",
     restoreUnknown:
       "Restauration non confirmée. Vérifiez la cible distante affichée avant toute nouvelle tentative.",
   },
@@ -493,6 +531,15 @@ export const davRecoveryCopy: Record<
     restoreDone: "Restarigita kaj rekontrolita per legado. La kopio restas.",
     restoreRejected:
       "Restarigo rifuzita. La loko eble jam estas okupita aŭ la fonto ŝanĝiĝis.",
+    verifyAck:
+      "Mi konsentas nur legi la supran foran dosieron por kontroli ĝiajn grandon kaj SHA-256, sen reskribo.",
+    verify: "Kompari la foran dosieron",
+    match:
+      "La enhavo kongruis kun la sekurkopio dum kontrolo. Tio ne konfirmas la antaŭan restarigon.",
+    different:
+      "La enhavo diferencis de la sekurkopio dum kontrolo. Neniu dosiero ŝanĝiĝis.",
+    unavailable:
+      "Ne eblis kompari la dosieron. Kontrolu la fonton kaj la legopermesojn.",
     restoreUnknown:
       "Restarigo ne konfirmiĝis. Kontrolu la montritan foran celon antaŭ nova provo.",
   },

@@ -1,6 +1,10 @@
 import { managementHeaders } from "./api.ts";
 import { parseFileJSON } from "./file-browser-model.ts";
-import { davFolderSegment, strongDAVTag } from "./files-dav-api.ts";
+import {
+  davFolderSegment,
+  readDAVRestoreTarget,
+  strongDAVTag,
+} from "./files-dav-api.ts";
 
 type Authority = { session: string; owner: string };
 export type DAVRecoveryPreview = {
@@ -187,7 +191,8 @@ export function validDAVRecoveryCopyName(name: string, original: string) {
     !name.endsWith(".") &&
     !/[\uFFFD\p{Cf}\p{Cs}]/u.test(name) &&
     name === name.normalize("NFC") &&
-    recoveryCopyNameFold(name) !== recoveryCopyNameFold(original.normalize("NFC"))
+    recoveryCopyNameFold(name) !==
+      recoveryCopyNameFold(original.normalize("NFC"))
   );
 }
 
@@ -280,4 +285,50 @@ export async function restoreDAVRecovery(
   } finally {
     local.abort();
   }
+}
+
+// A matching file proves its contents at read time, never the outcome of
+// an earlier write. The old ETag belongs to the deleted object, not its copy.
+export async function verifyDAVRestoreTarget(
+  authority: Authority,
+  signal: AbortSignal,
+  review: DAVRecoveryPreview,
+  target: string,
+) {
+  if (
+    !validPreview(review, review.backupId) ||
+    review.canRestore !== true ||
+    (target !== review.name && !validDAVRecoveryCopyName(target, review.name))
+  )
+    throw Error("dav_recovery_invalid");
+  const { backupId, sourceId, name, etag, sha256, bytes } = review;
+  const folder = [...review.folder];
+  const fresh = await previewDAVRecovery(authority, signal, backupId);
+  if (
+    fresh.sourceId !== sourceId ||
+    fresh.name !== name ||
+    fresh.etag !== etag ||
+    fresh.sha256 !== sha256 ||
+    fresh.bytes !== bytes ||
+    fresh.folder.length !== folder.length ||
+    fresh.folder.some((part, i) => folder[i] !== part)
+  )
+    throw Error("dav_recovery_invalid");
+  signal.throwIfAborted();
+  const file = await readDAVRestoreTarget(
+    target,
+    authority.session,
+    signal,
+    folder,
+    sourceId,
+    bytes,
+  );
+  signal.throwIfAborted();
+  const digest = await crypto.subtle.digest("SHA-256", file);
+  signal.throwIfAborted();
+  return (
+    Array.from(new Uint8Array(digest), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("") === sha256
+  );
 }

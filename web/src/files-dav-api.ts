@@ -39,7 +39,12 @@ type DAVRead =
   | { kind: "list"; observe?: (id: string | undefined) => void }
   | { kind: "quota" }
   | { kind: "snapshot"; tree?: true }
-  | { kind: "download"; name: string; ifMatch?: string };
+  | {
+      kind: "download";
+      name: string;
+      ifMatch?: string;
+      expectedBytes?: number;
+    };
 
 async function read(
   session: string,
@@ -56,6 +61,8 @@ async function read(
   const snapshot = kind === "snapshot";
   const name = request.kind === "download" ? request.name : undefined;
   const ifMatch = request.kind === "download" ? request.ifMatch : undefined;
+  const expectedBytes =
+    request.kind === "download" ? request.expectedBytes : undefined;
   const caller = managementHeaders(route);
   if (kind === "list") caller["X-Happy-DAV-Validators"] = "strong-etag";
   if (ifMatch !== undefined && (name === undefined || !strongDAVTag(ifMatch)))
@@ -136,6 +143,7 @@ async function read(
       !/^(?:0|[1-9][0-9]*)$/.test(length) ||
       !Number.isSafeInteger(size) ||
       size > limit ||
+      (expectedBytes !== undefined && size !== expectedBytes) ||
       (snapshot && size < 22) ||
       !r.body ||
       r.headers.get("Content-Type") !==
@@ -144,23 +152,31 @@ async function read(
           : name === undefined
             ? "application/json"
             : "application/octet-stream")
-    )
+    ) {
+      // Do not lock or drain a body that cannot match the reviewed size.
+      void r.body?.cancel().catch(() => {});
       throw Error("files_invalid");
+    }
     const exact = new Uint8Array(size);
     const reader = r.body.getReader();
-    let offset = 0;
+    let offset = 0,
+      eof = false;
     try {
       for (;;) {
         const chunk = await reader.read();
         signal.throwIfAborted();
-        if (chunk.done) break;
+        if (chunk.done) {
+          eof = true;
+          break;
+        }
         if (!chunk.value.byteLength || chunk.value.byteLength > size - offset)
           throw Error("files_invalid");
         exact.set(chunk.value, offset);
         offset += chunk.value.byteLength;
       }
     } finally {
-      if (offset !== size) void reader.cancel().catch(() => {});
+      // A valid prefix followed by extra bytes is not a complete file.
+      if (!eof) void reader.cancel().catch(() => {});
       reader.releaseLock();
     }
     if (offset !== size) throw Error("files_invalid");
@@ -223,6 +239,30 @@ export async function listFilesDAV(
       directory: v.directory,
       ...("etag" in v ? { etag: v.etag } : {}),
     };
+  });
+}
+
+// Keep the existing strict source and Content-Length checks. Recovery
+// verification reads the exact byte budget directly, without a Blob copy.
+export async function readDAVRestoreTarget(
+  name: string,
+  session: string,
+  signal: AbortSignal,
+  folder: readonly string[],
+  source: string,
+  expectedBytes: number,
+) {
+  if (
+    !source ||
+    !Number.isSafeInteger(expectedBytes) ||
+    expectedBytes < 0 ||
+    expectedBytes > fileLimit
+  )
+    throw Error("files_invalid");
+  return read(session, signal, folder, source, {
+    kind: "download",
+    name,
+    expectedBytes,
   });
 }
 
