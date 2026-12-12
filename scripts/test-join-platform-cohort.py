@@ -77,10 +77,14 @@ class Join(unittest.TestCase):
         # Other producers have dedicated binary fixtures in test-verify-platform-cohort.
         verify = self.check["artifact"]
         self.seen = []
+        self.qpkg_versions = {"amd64":"1.0","arm64":"1.0"}
         def read(row, *args):
             self.seen.append(row["platform"])
             if row["platform"] in ("linux","dsm"):
                 return verify(row,*args)
+            if row["platform"] == "qnap":
+                return dict(row, qpkgVersion=self.qpkg_versions[row["architecture"]])
+            return row
         override = patch.dict(self.check["verify_candidate"].__globals__,
                               artifact=read, verify_fnos_receipt=lambda c,p: self.assertEqual(
                                   p, digest(self.a.fnos.read_bytes())))
@@ -99,6 +103,12 @@ class Join(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.join(self.a)
         self.assertEqual(data,self.a.output.read_bytes())
+
+    def test_mixed_native_qpkg_versions_never_publish_a_draft(self):
+        self.qpkg_versions["arm64"] = "1.1"
+        with self.assertRaisesRegex(ValueError, "QPKG pair"):
+            self.join(self.a)
+        self.assertFalse(self.a.output.exists())
 
     def test_spk_info_must_agree_even_with_exact_elf_and_new_outer_digest(self):
         package, receipt = self.a.dsm_arm64

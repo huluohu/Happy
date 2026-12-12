@@ -112,10 +112,18 @@ class Cohort(unittest.TestCase):
     def test_qnap_native_fresh_receipt_uses_real_layout_and_native_pins(self):
         verify = runpy.run_path(str(TOOL))["artifact"]
         path = self.root/"native.qpkg"
+        fixture = runpy.run_path(str(TOOL.parent.parent / "packaging/native/qnap/tests/test_prepare_qdk_project.py"))["ProjectFixture"]()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        proofs = {}
         for arch, cpu, machine in (("amd64", "x86_64", 62), ("arm64", "aarch64", 183)):
             elf = b"\x7fELF\x02\x01"+bytes(12)+machine.to_bytes(2, "little")+b"product"
             row = dict(platform="qnap", architecture=arch, path=str(path), qdkFormat="native-fresh-v1")
-            for case in ("valid", "actor", "missing-helper", "duplicate", "wrong-tree", "wrong-hash",
+            fixture.elf(machine)
+            helper = (fixture.stage/"happy").read_bytes()
+            fixture.elf(183 if machine == 62 else 62)
+            wrong = (fixture.stage/"happy").read_bytes()
+            for case in ("valid", "actor", "wrong-helper", "bad-version", "missing-helper", "duplicate", "wrong-tree", "wrong-hash",
                          "inert", "misrouted", "suffix", "manual-offset"):
                 with self.subTest(arch=arch, case=case):
                     marker = dict(revision=SOURCE, tree="e"*40 if case == "wrong-tree" else TREE,
@@ -124,10 +132,10 @@ class Cohort(unittest.TestCase):
                                 ("share/happy/THIRD_PARTY_NOTICES.md", b"fixture"),
                                 ("Happy.sh", b"fixture"), ("share/source.json", json.dumps(marker).encode()),
                                 ("bin/happy", elf+b"!" if case == "wrong-hash" else elf)]
-                    if case in ("actor", "missing-helper"):
+                    if case in ("actor", "missing-helper", "wrong-helper"):
                         contents.append(("Happy-local-actor.sh", b"actor"))
-                    if case == "actor":
-                        contents.append(("bin/happy-qnap-owned-start", elf+b"helper"))
+                    if case in ("actor", "wrong-helper"):
+                        contents.append(("bin/happy-qnap-owned-start", helper if case == "actor" else wrong))
                     if case == "duplicate":
                         contents.append(("bin/happy", elf))
                     stream = io.BytesIO()
@@ -150,16 +158,33 @@ class Cohort(unittest.TestCase):
                     if case == "misrouted":
                         header = header.replace(cpu, "wrong")
                     footer = b" "*40+b"1234567890"+b" "*10+b"Happy".ljust(20)+b"1.0".ljust(10)+b"QNAPQPKG  "
+                    if case == "bad-version":
+                        footer = footer.replace(b"1.0", b"1..")
                     path.write_bytes(header.encode().ljust(1016)+b"\nexit 1\n"+bytes(10240)+data+footer
                                      + (b"!" if case == "suffix" else b""))
                     receipt = dict(row, sha256=h(path.read_bytes()))
                     if case == "manual-offset":
                         receipt["dataOffset"] = 11264
                     if case in ("valid", "actor"):
-                        self.assertEqual(verify(receipt, SOURCE, TREE, h(elf), None)["happySHA256"], h(elf))
+                        proof = verify(receipt, SOURCE, TREE, h(elf), None)
+                        self.assertEqual(proof["happySHA256"], h(elf))
+                        self.assertEqual(proof["qpkgVersion"], "1.0")
+                        if case == "actor":
+                            self.assertEqual(proof["actorHelperSHA256"], h(helper))
+                            self.assertEqual(proof["actorHookSHA256"], h(b"actor"))
+                        proofs[arch, case] = proof
                     else:
                         with self.assertRaises(ValueError):
                             verify(receipt, SOURCE, TREE, h(elf), None)
+
+        pair = runpy.run_path(str(TOOL))["qdk_pair"]
+        a, b = proofs["amd64", "actor"], proofs["arm64", "actor"]
+        pair([a,b])
+        pair([proofs["arm64","valid"],proofs["amd64","valid"]])
+        for mismatch in (dict(b, qpkgVersion="1.1"), dict(b, actorHookSHA256="0"*64),
+                         proofs["arm64","valid"], {"platform":"qnap","architecture":"arm64"}):
+            with self.assertRaisesRegex(ValueError, "QPKG pair"):
+                pair([a,mismatch])
 
     def test_qnap_explicit_held_shell_layout(self):
         verify = runpy.run_path(str(TOOL))["artifact"]

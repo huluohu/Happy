@@ -150,8 +150,13 @@ def qdk_native(path, arch, rev, tree, wanted):
         except zlib.error as error:
             raise ValueError("invalid QDK compression") from error
         need(inflater.eof and not inflater.unused_data and len(raw) <= 132 << 20, "unexpected QDK payload end")
-        need(re.fullmatch(rb" {40}[ 0-9]{10} {10}Happy {15}[0-9][0-9. ]{9}QNAPQPKG  ", stream.read(101)),
+        footer = stream.read(101)
+        need(re.fullmatch(rb" {40}[ 0-9]{10} {10}Happy {15}[0-9][0-9. ]{9}QNAPQPKG  ", footer),
              "invalid native QDK footer")
+        version = footer[80:90].rstrip(b" ").decode("ascii")
+        project = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/qnap/prepare-qdk-project.py"))
+        need(re.fullmatch(project["VERSION"], version), "invalid native QPKG version")
+        evidence = {"qpkgVersion": version}
     dirs = {"./bin", "./share", "./share/happy"}
     base = dirs | {"./bin/happy", "./Happy.sh", "./share/source.json", "./share/happy/THIRD_PARTY_NOTICES.md"}
     actor = {"./Happy-local-actor.sh", "./bin/happy-qnap-owned-start"}
@@ -172,6 +177,24 @@ def qdk_native(path, arch, rev, tree, wanted):
         need(metadata(tar, "./share/source.json") == {"revision": rev, "tree": tree, "sha256": wanted},
              "native QDK provenance differs")
         binary(tar, "./bin/happy", arch, wanted)
+        if actor <= seen:
+            with select(tar, "./bin/happy-qnap-owned-start", 64 << 20) as stream:
+                helper = stream.read()
+            project["validate_elf"](helper, {"amd64":"x86_64", "arm64":"arm_64"}[arch])
+            evidence["actorHelperSHA256"] = sha256(helper).hexdigest()
+            with select(tar, "./Happy-local-actor.sh", project["LIMITS"]["Happy.sh"]) as stream:
+                evidence["actorHookSHA256"] = file_digest(stream, "sha256").hexdigest()
+    return evidence
+
+
+def qdk_pair(proof):
+    # Native packages may have different machine code, but the same release
+    # must offer the same optional local actor and architecture-neutral hook.
+    packages = [item for item in proof if item["platform"] == "qnap"]
+    if any("qpkgVersion" in item for item in packages):
+        need(len(packages) == 2 and len({(item.get("qpkgVersion"), item.get("actorHookSHA256"))
+                                         for item in packages}) == 1,
+             "native QPKG pair differs in version or local actor profile")
 
 
 def qdk_held_shell(tar, arch, wanted):
@@ -257,6 +280,7 @@ def docker_layer_chain(archive, layers, config_name, config_bytes, cfg, *, tags,
 
 def artifact(row, rev, tree, wanted, apk_root):
     platform, arch = row["platform"], row["architecture"]
+    evidence = {}
     fields = {"platform", "architecture", "path", "sha256"}
     if platform == "openwrt":
         fields |= {"key", "key_sha256"}
@@ -275,7 +299,7 @@ def artifact(row, rev, tree, wanted, apk_root):
     if platform == "openwrt":
         apk(path, row, wanted, apk_root)
     elif platform == "qnap" and row.get("qdkFormat") == "native-fresh-v1":
-        qdk_native(path, arch, rev, tree, wanted)
+        evidence = qdk_native(path, arch, rev, tree, wanted)
     elif platform == "qnap":
         offset, size = row["dataOffset"], row["dataBytes"]
         need(type(offset) is int and type(size) is int and 0 < offset < 64 << 10
@@ -341,7 +365,7 @@ def artifact(row, rev, tree, wanted, apk_root):
                              "DSM payload provenance differs")
                     binary(tar,"bin/happy",arch,wanted)
     need(sha(path) == pinned, "artifact changed during verification")
-    return {"platform":platform,"architecture":arch,"artifactSHA256":pinned,"happySHA256":wanted}
+    return {"platform":platform,"architecture":arch,"artifactSHA256":pinned,"happySHA256":wanted,**evidence}
 
 
 def verify_fnos_receipt(cohort, pin):
@@ -389,6 +413,7 @@ def verify_candidate(c, apk_root):
     need(len(rows) == len(roles) and roles in (ROLES, ROLES | {("dsm","arm64")}),
          "incomplete, duplicate, or unsupported platform cohort")
     proof=[artifact(r,c["source"],c["tree"],c["binaries"][r["architecture"]],apk_root) for r in rows]
+    qdk_pair(proof)
     if "fnosReceiptSHA256" in c:
         verify_fnos_receipt(c, c["fnosReceiptSHA256"])
     return proof
