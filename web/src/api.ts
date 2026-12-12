@@ -912,6 +912,7 @@ type FolderResumeReceipt = {
 };
 
 export type MountedMediaReview = {
+  requestedAt: { wall: number; mono: number };
   id: string;
   expires: string;
   proposal: { upload: FolderCreate; bytes: number; sha256: string };
@@ -1026,6 +1027,8 @@ export async function previewMountedMedia(
   const sha256 = await fileSHA256(new Uint8Array(await file.arrayBuffer()));
   if (signal.aborted) throw new APIError("connection_unknown");
   const proposal = { upload, bytes: file.size, sha256 };
+  // Local only: after hashing, before dispatch. Never send these clocks.
+  const requestedAt = { wall: Date.now(), mono: performance.now() };
   const raw = mediaExact(
     await mountedMediaRequest(
       "preview",
@@ -1053,6 +1056,7 @@ export async function previewMountedMedia(
   return {
     id: raw.id,
     expires: raw.expires,
+    requestedAt,
     proposal,
     destination: ownedMountedMediaDestination(raw.destination, upload),
   };

@@ -29,7 +29,7 @@ test("a placement hold cannot revive a mounted media upload approval", async (t)
           signal = abort;
           if (phase === "hashing") await wait.promise;
           return {
-            id, destination: folder, expires: new Date(Date.now() + 60000).toISOString(),
+            id, requestedAt: { wall: Date.now(), mono: performance.now() }, destination: folder, expires: new Date(Date.now() + 60000).toISOString(),
             proposal: { upload, bytes: file.size, sha256: "e".repeat(64) },
           };
         },
@@ -197,6 +197,7 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
             calls.push("preview");
             return {
               id,
+              requestedAt: { wall: Date.now(), mono: performance.now() },
               destination: folder,
               expires: new Date(Date.now() + 60000).toISOString(),
               proposal: { upload, bytes: file.size, sha256: "e".repeat(64) },
@@ -280,6 +281,67 @@ test("manual refresh compares only a lost mounted upload's original catalog tran
         calls.slice(4),
         Array(mode === "retry" ? 2 : 1).fill("list:" + folder.id + ":owner-a"),
       );
+    });
+  }
+});
+
+test("mounted review deadline uses elapsed request time even if the tab timer has not run", async (t) => {
+  for (const mode of ["wall", "monotonic", "slow-response", "clock-skew", "live"]) {
+    await t.test(mode, async (t) => {
+      let wall = Date.parse("2026-12-14T09:00:00Z"), mono = 123;
+      let delay = 0;
+      const calls: string[] = [];
+      const h = harness(async () => assert.fail("unexpected network"), undefined, {
+        globals: {
+          Date: class extends Date { static now() { return wall; } },
+          performance: { now: () => mono },
+          setTimeout: (_fn: () => void, ms: number) => { delay = ms; return 1; },
+          clearTimeout: () => { delay = 0; },
+        },
+      });
+      const view = h.mount("OwnedMountedMediaIntake.vue", {
+        locale: "en", scope: "owner-a", disabled: false,
+        view: { current: folder, version: 4, generation: 6, mountedMedia: "mounted-media-v1" },
+        preview: async (upload: unknown) => {
+          calls.push("preview");
+          // Hash time does not consume an unissued review.
+          wall += 90_000;
+          mono += 90_000;
+          const requestedAt = { wall, mono };
+          const expires = new Date(wall + (mode === "clock-skew" ? -3_600_000 : 75_000)).toISOString();
+          mono += mode === "slow-response" ? 75_000 : 5_000;
+          return { id, requestedAt, destination: folder, expires,
+            proposal: { upload, bytes: file.size, sha256: "e".repeat(64) } };
+        },
+        write: async () => { calls.push("write"); return { name: file.name }; },
+        cancel: async () => calls.push("cancel"),
+        onUploaded: () => calls.push("uploaded"),
+        onUncertain: () => calls.push("uncertain"),
+      });
+      t.after(() => view.app.unmount());
+      const has = (key: string) => h.nodes().some((n) => n.props.id === "owned-media-" + key);
+      h.id("owned-media-file").props.onChange({ target: { files: [file], value: "" } });
+      await flush();
+      await click(h.id("owned-media-preview"));
+      if (mode !== "slow-response") {
+        const confirm = h.id("owned-media-confirm").props.onClick;
+        wall += mode === "wall" ? 75_000 : -1_000;
+        mono += mode === "monotonic" ? 70_000 : 69_999;
+        const originalDelay = delay;
+        await confirm();
+        await confirm();
+        await flush();
+        assert.deepEqual(calls, mode === "live" || mode === "clock-skew"
+          ? ["preview", "write", "uploaded"] : ["preview"]);
+        assert.equal(originalDelay, 70_000);
+      }
+      if (mode !== "live" && mode !== "clock-skew") {
+        assert.deepEqual(calls, ["preview"]);
+        assert.ok(h.nodes().some((n) => n.text === "Review expired. Choose the file again."));
+      }
+      assert.ok(!has("confirm") && !has("cancel"));
+      assert.equal(h.id("owned-media-preview").props.disabled, true);
+      assert.equal(delay, 0);
     });
   }
 });

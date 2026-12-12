@@ -94,6 +94,13 @@ test("mounted intake submits bounded review, the same raw File once, and separat
     setExpectedSession("");
   });
   const selected = new File([new Uint8Array(file.bytes)], file.name);
+  const read = selected.arrayBuffer.bind(selected);
+  let readAt = 0, sentAt = 0, sentWall = 0;
+  selected.arrayBuffer = async () => {
+    const bytes = await read();
+    readAt = performance.now();
+    return bytes;
+  };
   const upload = {
     parent: folder,
     parentRevision: view.current.revision,
@@ -124,8 +131,11 @@ test("mounted intake submits bounded review, the same raw File once, and separat
     assert.equal(path, "/api/files/folders/media-intake/" + action);
     seen.push(action!);
     if (action === "preview") {
+      sentAt = performance.now();
+      sentWall = Date.now();
       assert.equal(headers.get("Content-Type"), "application/json");
       const proposal = JSON.parse(init!.body as string);
+      assert.deepEqual(Object.keys(proposal).sort(), ["bytes", "sha256", "upload"]);
       assert.deepEqual(proposal.upload, upload);
       assert.equal(proposal.bytes, selected.size);
       digest = proposal.sha256;
@@ -150,6 +160,8 @@ test("mounted intake submits bounded review, the same raw File once, and separat
   };
   const review = await previewMountedMedia(upload, selected, stamp, signal);
   assert.deepEqual(seen, ["preview"]);
+  assert.ok(readAt > 0 && review.requestedAt.mono >= readAt);
+  assert.ok(review.requestedAt.mono <= sentAt && review.requestedAt.wall <= sentWall);
   await cancelMountedMedia(review.id, stamp, signal);
   const next = await previewMountedMedia(upload, selected, stamp, signal);
   assert.deepEqual(await writeMountedMedia(next, selected, stamp, signal), {

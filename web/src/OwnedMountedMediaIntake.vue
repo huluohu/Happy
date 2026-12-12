@@ -98,6 +98,23 @@ function choose(event: Event) {
   file.value = selected;
 }
 
+// Match mountedMediaReviewLifetime. The host enforces the actual expiry;
+// use elapsed time, not the difference between two machines’ wall clocks.
+function remainingReviewTime(plan: MountedMediaReview) {
+  const elapsed = Math.max(
+    Date.now() - plan.requestedAt.wall,
+    performance.now() - plan.requestedAt.mono,
+  );
+  return Number.isFinite(elapsed) && elapsed >= 0 ? 75_000 - elapsed : 0;
+}
+function expireReview() {
+  clearTimer();
+  cancelOnly.value = "";
+  review.value = null;
+  file.value = null;
+  message.value = "expired";
+}
+
 async function preview() {
   const f = file.value;
   if (!f || phase.value || props.disabled || review.value || cancelOnly.value) return;
@@ -121,26 +138,17 @@ async function preview() {
       work.signal,
     );
     if (active !== work || work.signal.aborted) return;
-    // Expiry is server-enforced; the display uses the earlier of local clock
-    // observation and the full server lifetime and never dispatches stale UI.
-    const remaining = Math.max(
-      0,
-      Math.min(75_000, Date.parse(planned.expires) - Date.now()),
-    );
-    if (remaining === 0) {
-      message.value = "expired";
+    const remaining = remainingReviewTime(planned);
+    if (remaining <= 0) {
+      expireReview();
       return;
     }
     review.value = planned;
     const id = planned.id;
     timer = setTimeout(() => {
       if (review.value?.id !== id && cancelOnly.value !== id) return;
-      timer = undefined;
-      cancelOnly.value = "";
-      review.value = null;
-      file.value = null;
-      message.value = "expired";
-    }, remaining);
+      expireReview();
+    }, Math.ceil(remaining));
   } catch {
     if (active === work) message.value = "unavailable";
   } finally {
@@ -155,6 +163,11 @@ async function write() {
   const f = file.value,
     plan = review.value;
   if (!f || !plan || props.disabled || phase.value) return;
+  // A suspended tab can deliver a click before its expired timer callback.
+  if (remainingReviewTime(plan) <= 0) {
+    expireReview();
+    return;
+  }
   const scope = props.scope;
   const work = new AbortController();
   active = work;
