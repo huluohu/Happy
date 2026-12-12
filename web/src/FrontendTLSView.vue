@@ -98,6 +98,7 @@ type Material = {
   certificate: string;
   version: number;
   expires: string;
+  elapsed: boolean;
 };
 const materials = reactive(new Map<string, Material>());
 const sni = ref(false),
@@ -150,24 +151,68 @@ const held = computed(
     !status.value?.canManage ||
     props.state.canManageAccounts !== true,
 );
+// An expired replacement is still an explicit operator choice. An omitted
+// materialId would ask the server to reuse the old binding instead.
+const stageCopy: Record<Locale, [string, string]> = {
+  "zh-Hans": ["暂存已到期，请重新选择文件并暂存。", "沿用当前配对"],
+  "zh-Hant": ["暫存已到期，請重新選取檔案並暫存。", "沿用目前配對"],
+  "lzh-Hant": ["暫藏已逾期，請重擇檔而暫藏。", "仍用原配"],
+  en: ["Staging expired. Choose the file and stage it again.", "Reuse current pairing"],
+  fr: ["Préparation expirée. Sélectionnez et préparez à nouveau le fichier.", "Conserver la paire actuelle"],
+  eo: ["La provizora paro eksvalidiĝis. Reelektu kaj preparu la dosieron.", "Reuzi la nunan paron"],
+};
+const reviewLimit = ref<number>();
+let reviewedMaterials: Material[] = [];
+function checkExpiry() {
+  const now = Date.now();
+  for (const m of materials.values()) {
+    if (Date.parse(m.expires) <= now) {
+      m.elapsed = true;
+      if (m.certificate === certificate.value && notice.value === "frontendTLSStaged")
+        notice.value = null;
+    }
+  }
+  if (approval.plan && !approval.unknown && reviewLimit.value !== undefined && now >= reviewLimit.value)
+    clearApproval();
+}
+watch(
+  () => [...materials.values()].filter((m) => !m.elapsed),
+  (pending, _, cleanup) => {
+    if (!pending.length) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const wake = () => {
+      const left = Math.min(...pending.map((m) => Date.parse(m.expires))) - Date.now();
+      if (left <= 0) checkExpiry();
+      else timer = setTimeout(wake, Math.min(left, 2147483647));
+    };
+    wake();
+    cleanup(() => clearTimeout(timer));
+  },
+);
 function stageFor(name: string) {
   const value = materials.get(name);
-  return value &&
-    value.version === props.state.version &&
-    Date.parse(value.expires) > Date.now()
-    ? value
-    : null;
+  return value && !value.elapsed && value.version === props.state.version &&
+    Date.parse(value.expires) > Date.now() ? value : null;
+}
+function currentBinding(name: string) {
+  const item = bound.value;
+  if (!item?.materialAvailable) return;
+  return (item.certificates ?? [item]).find((c) => c.certificate === name);
 }
 function available(name: string) {
-  return (
-    !!stageFor(name) ||
-    !!(
-      bound.value?.materialAvailable &&
-      (
-        bound.value.certificates ?? [{ certificate: bound.value.certificate }]
-      ).some((c) => c.certificate === name)
-    )
+  return materials.has(name) ? !!stageFor(name) : !!currentBinding(name);
+}
+function canReuse(name: string) {
+  const fingerprint = currentBinding(name)?.fingerprint;
+  return !!fingerprint && /^[a-f0-9]{64}$/.test(fingerprint) && certificates.value.some(
+    (c) => c.name === name && c.certificateSHA256 === fingerprint,
   );
+}
+function reuse(name: string) {
+  if (held.value || approval.plan || !materials.get(name)?.elapsed || !canReuse(name)) return;
+  materials.delete(name);
+  clearFile();
+  error.value = "";
 }
 function fillSNI() {
   const rows = bound.value?.certificates;
@@ -210,9 +255,12 @@ const errorText = computed(() =>
       : "frontendTLSFailed",
   ),
 );
-function request<T>(path: string, body?: unknown) {
+function request<T>(path: string, body?: unknown, beforeSend?: () => void) {
   return authenticationTransaction(
-    () => api<T>("http/tls" + (path ? "/" + path : ""), body),
+    () => {
+      beforeSend?.();
+      return api<T>("http/tls" + (path ? "/" + path : ""), body);
+    },
     () => alive && props.active,
   );
 }
@@ -457,6 +505,7 @@ function clearFile() {
   if (file.value) file.value.value = "";
 }
 function clearStage() {
+  if (notice.value === "frontendTLSStaged") notice.value = null;
   materials.clear();
   clearFile();
 }
@@ -588,8 +637,10 @@ async function stage() {
       certificate: cert,
       version,
       expires: result.expires,
+      elapsed: false,
     });
     notice.value = "frontendTLSStaged";
+    checkExpiry();
   } catch (e) {
     if (alive && gate.accepts(epoch)) report(e);
   } finally {
@@ -607,6 +658,7 @@ async function preview(enabled = true) {
   if (held.value || approval.plan) return;
   error.value = "";
   notice.value = null;
+  checkExpiry();
   let httpHosts: string[] = [],
     redirectHosts: string[] = [];
   if (enabled && mixed.value) {
@@ -647,9 +699,6 @@ async function preview(enabled = true) {
     version: props.state.version,
     enabled,
     lock: !enabled && lock.value,
-    ...(enabled && stageFor(certificate.value)
-      ? { materialId: stageFor(certificate.value)!.id }
-      : {}),
   };
   if (enabled && sni.value) {
     try {
@@ -657,12 +706,7 @@ async function preview(enabled = true) {
         sniRows.value,
         props.state.services,
         listen.value,
-      ).map((c) => ({
-        ...c,
-        ...(stageFor(c.certificate)
-          ? { materialId: stageFor(c.certificate)!.id }
-          : {}),
-      }));
+      );
       d.certificate = "";
       delete d.materialId;
     } catch {
@@ -695,7 +739,27 @@ async function preview(enabled = true) {
     file.value?.focus();
     return;
   }
+  const replacements: Material[] = [];
+  if (enabled) {
+    for (const row of d.certificates ?? [d]) {
+      const m = materials.get(row.certificate);
+      if (!m) continue;
+      row.materialId = m.id;
+      replacements.push(m);
+    }
+  }
+  const limit = replacements.length
+    ? Math.min(...replacements.map((m) => Date.parse(m.expires)))
+    : undefined;
   const epoch = gate.begin();
+  const requireFresh = () => {
+    if (!gate.accepts(epoch) || props.blocked || props.state.writeBlocked)
+      throw new Error("config_conflict");
+    if (replacements.some((m) => stageFor(m.certificate) !== m)) {
+      checkExpiry();
+      throw new Error("frontendTLSMaterialNeeded");
+    }
+  };
   busy.value = true;
   try {
     const p = await request<FrontendTLSPlan>(
@@ -705,9 +769,13 @@ async function preview(enabled = true) {
         redirectHosts: redirectHostText.value,
         certificates: sniRows.value.map((row) => row.hosts),
       }),
+      requireFresh,
     );
     if (!alive || !props.active || !gate.accepts(epoch)) return;
+    requireFresh();
     approval.review(p, crypto.randomUUID(), d);
+    reviewLimit.value = limit;
+    reviewedMaterials = replacements;
     await nextTick();
     document.getElementById("frontend-tls-review")?.focus();
   } catch (e) {
@@ -718,6 +786,8 @@ async function preview(enabled = true) {
 }
 function clearApproval() {
   approval.clear();
+  reviewedMaterials = [];
+  reviewLimit.value = undefined;
   emit("recovery", null);
   emit("receipt", "");
 }
@@ -810,6 +880,8 @@ function accept(j: Job) {
 }
 async function execute() {
   if (held.value || !approval.plan || approval.unknown) return;
+  checkExpiry();
+  if (!approval.plan) return;
   let payload;
   try {
     payload = approval.execution();
@@ -826,7 +898,13 @@ async function execute() {
   busy.value = true;
   error.value = "";
   try {
-    const j = await request<Job>("execute", payload);
+    const j = await request<Job>("execute", payload, () => {
+      if (reviewedMaterials.some((m) => stageFor(m.certificate) !== m)) {
+        clearApproval(); // Still inside the queue; nothing has been sent.
+        checkExpiry();
+        throw new Error("frontendTLSMaterialNeeded");
+      }
+    });
     if (!alive) return;
     if (!accept(j)) {
       if (
@@ -965,7 +1043,7 @@ watch(
     clearFile();
     if (!active) {
       pairReview.value = undefined;
-      materials.clear();
+      clearStage();
       if (!approval.unknown) approval.clear();
     } else void read();
   },
@@ -1313,6 +1391,12 @@ onUnmounted(() => {
           </p>
         </details>
         <p class="technical-wrap">{{ group?.services.join(" · ") }}</p>
+        <p v-if="materials.get(certificate)?.elapsed && !approval.plan"
+           id="frontend-tls-expired" role="alert">
+          {{ stageCopy[locale][0] }}
+          <button v-if="canReuse(certificate)" type="button" id="frontend-tls-reuse"
+            @click="reuse(certificate)">{{ stageCopy[locale][1] }}</button>
+        </p>
         <p id="frontend-tls-file-help" class="muted">
           {{ t("frontendTLSFileInvalid") }}
         </p>
@@ -1499,7 +1583,8 @@ onUnmounted(() => {
       :locale="locale"
       :busy="busy || held"
       :uncertain="approval.unknown"
-      :expires="approval.plan.expires"
+      :expires="reviewLimit === undefined || approval.unknown ? approval.plan.expires :
+        new Date(Math.min(Date.parse(approval.plan.expires), reviewLimit)).toISOString()"
       :version="approval.plan.version"
       :identity-version="state.identityVersion"
       @cancel="cancel"
