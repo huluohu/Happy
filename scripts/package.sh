@@ -23,7 +23,7 @@ if [ "$linux_only" = no ]; then
 else
   # Downstream builders require canonical output without group/other writes.
   # Check each component before descending; never chmod an existing path.
-  python3 -IB - <<'PY'
+  python3 -IB - "$version" <<'PY'
 import os
 import stat
 import sys
@@ -36,12 +36,19 @@ def check(name, parent, expected):
         raise ValueError("directory changed or unsafe")
 
 @contextmanager
-def directory(name, parent=None):
+def directory(name, parent=None, *, create=True):
+    if create:
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent)
+        except FileExistsError:
+            pass
     try:
-        os.mkdir(name, 0o700, dir_fd=parent)
-    except FileExistsError:
-        pass
-    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    except FileNotFoundError:
+        if create:
+            raise
+        yield None
+        return
     try:
         held = os.fstat(fd)
         check(name, parent, held)
@@ -51,8 +58,17 @@ def directory(name, parent=None):
         os.close(fd)
 
 try:
-    with directory("bin") as base, directory("packages", base):
-        pass
+    with directory("bin") as base, directory("packages", base) as packages:
+        # tar packs the entire product directory. Never mix leftovers from a
+        # failed run into either Linux archive or clean them up on the user's behalf.
+        for arch in ("amd64", "arm64"):
+            name = f"happy-{sys.argv[1]}-linux-{arch}"
+            try:
+                with directory(name, packages, create=False) as stage:
+                    if stage is not None and os.listdir(stage):
+                        raise ValueError("nonempty product stage")
+            except (OSError, ValueError):
+                sys.exit(f"Unsafe or nonempty bin/packages/{name}. Use a fresh VERSION or clean private checkout.")
 except (OSError, ValueError):
     sys.exit("Unsafe or inaccessible bin/ or bin/packages/. Use a clean private checkout "
              "with owned directories, owner rwx, no symlinks or group/other writes.")

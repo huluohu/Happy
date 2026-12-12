@@ -87,6 +87,53 @@ class PackageOutputPreflight(unittest.TestCase):
         self.assertTrue(self.marker.is_file())
         self.assertEqual(self.sums.read_bytes(), b"previous candidate manifest\n")
 
+    def test_linux_only_refuses_stale_product_stages_before_either_build(self):
+        other = self.root / "unrelated"
+        other.mkdir()
+        old = self.packages / "SHA256SUMS.linux"
+        old.write_bytes(b"previous Linux manifest")
+        for arch in ("amd64", "arm64"):
+            for kind in ("stale", "link", "broken", "file", "writable"):
+                version = f"{kind}-{arch}"
+                stage = self.packages / f"happy-{version}-linux-{arch}"
+                with self.subTest(stage=stage.name):
+                    if kind == "stale":
+                        stage.mkdir()
+                        (stage / "obsolete.conf").write_bytes(b"previous candidate")
+                    elif kind in ("link", "broken"):
+                        stage.symlink_to(other if kind == "link" else other / "missing")
+                    elif kind == "file":
+                        stage.write_bytes(b"previous file")
+                    else:
+                        stage.mkdir()
+                        stage.chmod(0o770)
+                    before = set(self.packages.iterdir())
+                    result = self.invoke("--linux-only", version)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(stage.name, result.stderr)
+                    self.assertIn("fresh VERSION", result.stderr)
+                    self.assertFalse(self.marker.exists())
+                    self.assertEqual(old.read_bytes(), b"previous Linux manifest")
+                    self.assertEqual(set(self.packages.iterdir()), before)
+                    self.assertEqual(list(other.iterdir()), [])
+                    if kind == "stale":
+                        self.assertEqual((stage / "obsolete.conf").read_bytes(), b"previous candidate")
+                    elif kind == "writable":
+                        self.assertEqual(stage.stat().st_mode & 0o777, 0o770)
+                    elif kind == "file":
+                        self.assertEqual(stage.read_bytes(), b"previous file")
+                    else:
+                        self.assertTrue(stage.is_symlink())
+
+    def test_linux_only_allows_clean_owned_empty_stages_and_unrelated_products(self):
+        for name in LINUX[:2]:
+            (self.packages / name.removesuffix(".tar.gz")).mkdir(mode=0o700)
+        for name in ("happy-older-linux-amd64", "happy-fixture-darwin-arm64"):
+            (self.packages / name).mkdir()
+            (self.packages / name / "old").touch()
+        self.assertEqual(self.invoke("--linux-only", "fixture").returncode, 17)
+        self.assertTrue(self.marker.exists())
+
     def test_linux_only_rejects_unsafe_existing_directories_without_changing_them(self):
         for path in (self.packages, self.packages.parent):
             for mode in (0o770, 0o707, 0o500):
@@ -130,7 +177,7 @@ def swap(event, args):
 sys.addaudithook(swap)
 exec(sys.stdin.read())
 """)
-        (self.tools / "python3").write_text(self.wrapper.replace('"$@"', '-IB race.py')
+        (self.tools / "python3").write_text(self.wrapper.replace('"$@"', '-IB race.py "$3"')
                                            + ': > "$MARKER"\nexit 17\n')
         result = self.invoke("--linux-only", "fixture")
         self.assertTrue((self.root / "bin").is_symlink())
@@ -154,18 +201,19 @@ exec(sys.stdin.read())
         for flag, targets in (([], TARGETS[:4]), (["--linux-only"], TARGETS[:2])):
             with self.subTest(flag=flag):
                 self.marker.write_text("")
-                result = self.invoke(*flag, "fixture")
+                version = "fresh" if flag else "fixture"
+                result = self.invoke(*flag, version)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 lines = self.marker.read_text().splitlines()
                 expected = []
                 for name in targets:
-                    directory = name.removesuffix(".tar.gz")
+                    directory = name.removesuffix(".tar.gz").replace("fixture", version)
                     system, arch = directory.rsplit("-", 2)[1:]
-                    expected.append(f"scripts/native-packages.py product fixture bin/packages/{directory}/happy {system} {arch}")
+                    expected.append(f"scripts/native-packages.py product {version} bin/packages/{directory}/happy {system} {arch}")
                 self.assertEqual([line for line in lines if " product " in line], expected)
                 self.assertEqual(lines[-2:], [
-                    "scripts/native-packages.py native fixture",
-                    " ".join(["scripts/native-packages.py", "checksums", *flag, "fixture"]),
+                    f"scripts/native-packages.py native {version}",
+                    " ".join(["scripts/native-packages.py", "checksums", *flag, version]),
                 ])
 
     def test_mode_is_explicit_and_closed_before_build_or_verification(self):
