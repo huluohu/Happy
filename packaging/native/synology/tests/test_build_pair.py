@@ -204,6 +204,73 @@ class Pair(unittest.TestCase):
             review = json.loads((args.output/arch/"review.json").read_bytes())
             self.assertEqual(review["minimumDSM"], getattr(args, arch)[1])
 
+    def test_preparation_rejects_two_valid_but_inconsistent_icon_sets(self):
+        prepare, args = self.prepare_inputs()
+        stage = prepare.builder.stage.prepare
+        compress = fixture.zlib.compress
+        with patch.object(fixture.zlib, "compress", lambda data: compress(data, 1)):
+            alternate = fixture.image(64)
+        icon = args.icons/"PACKAGE_ICON.PNG"
+        self.assertNotEqual(icon.read_bytes(), alternate)
+
+        def rotate(request):
+            stage(request)
+            if request.output.name == "amd64":
+                icon.write_bytes(alternate)
+
+        with patch.object(prepare.builder.stage, "prepare", side_effect=rotate):
+            with self.assertRaisesRegex(ValueError, "icon"):
+                prepare.prepare(args)
+        self.assertFalse(args.output.exists())
+
+    def test_preparation_rechecks_both_stages_and_proposals_before_publication(self):
+        prepare, args = self.prepare_inputs()
+        stage = prepare.builder.stage.prepare
+        for name in ("stage/scripts/preinst", "review.json"):
+            args.output = self.f.base/("for-review-"+Path(name).name)
+            def damage(request):
+                stage(request)
+                if request.output.name == "arm64":
+                    (request.output.parent/"amd64"/name).write_bytes(b"changed")
+
+            with self.subTest(name=name), patch.object(prepare.builder.stage, "prepare", side_effect=damage):
+                with self.assertRaises(ValueError):
+                    prepare.prepare(args)
+                self.assertFalse(args.output.exists())
+
+    def test_preparation_never_merges_into_an_empty_competing_destination(self):
+        prepare, args = self.prepare_inputs()
+        stage = prepare.builder.stage.prepare
+        existing = []
+
+        def compete(request):
+            stage(request)
+            if request.output.name == "arm64":
+                args.output.mkdir()
+                existing.append(args.output.stat().st_ino)
+
+        with patch.object(prepare.builder.stage, "prepare", side_effect=compete):
+            with self.assertRaises(FileExistsError):
+                prepare.prepare(args)
+        self.assertEqual(existing, [args.output.stat().st_ino])
+        self.assertEqual(list(args.output.iterdir()), [])
+
+    def test_publication_failure_leaves_no_one_architecture_directory(self):
+        prepare, args = self.prepare_inputs()
+        rename = Path.rename
+
+        def fail_second(path, dest):
+            if dest == args.output/"arm64":
+                raise OSError("second publication failed")
+            return rename(path, dest)
+
+        with patch.object(Path, "rename", fail_second), patch("ctypes.CDLL") as libc:
+            libc.return_value.renameat2.return_value = -1
+            with self.assertRaises(OSError):
+                prepare.prepare(args)
+        self.assertFalse(args.output.exists())
+        self.assertFalse(list(args.output.parent.glob(".happy-dsm-review-*")))
+
     def test_prepared_pair_enters_existing_reviewed_assembler_without_editing(self):
         prepare, args = self.prepare_inputs()
         prepare.prepare(args)
