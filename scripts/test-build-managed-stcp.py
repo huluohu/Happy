@@ -120,10 +120,7 @@ class Review(unittest.TestCase):
             self.run_review(['--certificate-pins', ','.join(pins)])
 
     def test_approval_must_match_both_pins_without_printing_private_content(self):
-        body = {'Version': 1, 'Helper':list(bytes.fromhex(self.files[self.helper.name])),
-                'Token': 'PRIVATE_FIXTURE', 'Key': 'PRIVATE_FIXTURE',
-                'Owner': [1]*32, 'Boot': [2]*32, 'Installation': [3]*32, 'Manifest': [4]*32,
-                'Port': 18443, 'Cert': 'fixture', 'CA': 'fixture', 'Routes': [], 'Retire': {}}
+        body = self.client_fixture()
         self.approval.write_text(json.dumps(body))
         self.approval.chmod(0o600)
         digest = sha(self.approval.read_bytes())
@@ -165,6 +162,48 @@ class Review(unittest.TestCase):
         self.approval.chmod(0o600)
         return ['--profile', str(self.profile), '--approved-sha256', sha(self.approval.read_bytes()),
                 '--client-plan', ','.join(self.certs[2:])]
+
+    def test_activation_requires_a_bound_pair_and_actual_retirement_target(self):
+        body = self.client_fixture()
+        for changed in [
+                {'Routes': [], 'Retire': {}}, {'Routes': body['Routes'][:1]},
+                {'Routes': body['Routes'][::-1]}, {'Manifest': [4]*32},
+                {'Boot': [0]*32}, {'Owner': [True]*32}, {'Port': 65536},
+                {'Retire': {**body['Retire'], 'Service': [9]*32}},
+                {'Retire': {**body['Retire'], 'Request': [0]*32}},
+                {'Retire': {**body['Retire'], 'Version': 1 << 64}}]:
+            with self.subTest(field=next(iter(changed))):
+                self.run_review(self.plan_args({**body, **changed})[:-2])
+
+    def test_activation_preserves_manual_v1_roster_without_projecting_client_plan(self):
+        body = self.client_fixture()
+        rows = body['Routes']
+        rows[0].update(Name='本机文件', Route=[72]*32, Service=[73]*32)
+        body['Retire'].update(Version=2, Service=rows[0]['Service'])
+
+        def seal():
+            raw = b''.join(bytes(r[k]) for r in rows for k in ('Route', 'Service', 'Leaf'))
+            roster = hashlib.sha256(b'happy:frp:ordinary-authority-roster:v1\x00' + raw).digest()
+            names = b''.join(len(n).to_bytes(2, 'big') + n for n in
+                             (r['Name'].encode('utf-8') for r in rows))
+            body['Manifest'] = list(hashlib.sha256(
+                b'happy:frp:ordinary-helper-manifest:v1\x00' + roster + names).digest())
+            return self.plan_args(body)
+
+        args = seal()
+        self.assertEqual(self.run_review(args[:-2], True),
+                         {'argument': '--frp-managed-stcp-sha256=' + args[3]})
+        self.run_review(args)
+        for key in ('Route', 'Service', 'Name', 'Leaf'):
+            with self.subTest(field=key):
+                old, rows[1][key] = rows[1][key], rows[0][key]
+                self.run_review(seal()[:-2])
+                rows[1][key] = old
+        seal()
+        body['Routes'] = [{k.lower(): v for k, v in row.items()} for row in rows]
+        args = self.plan_args(body)
+        self.run_review(args[:-2], True)
+        self.run_review(args)
 
     def test_read_only_client_plan_keeps_original_order_when_target_is_b(self):
         body = self.client_fixture()

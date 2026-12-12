@@ -162,52 +162,79 @@ def checked_bundle(bundle, arch, pin):
         return files
 
 
-def client_plan(approved, leaf_pins):
-    # Only project a v1 Happy preparation. The retirement target may be B;
-    # never infer the certificate order from the target/other display.
+def reviewed_routes(approved, leaf_pins):
+    # Activation accepts the native v1 roster, including manual names and opaque
+    # IDs. Only a client plan needs the stricter prepare() derivation and pins.
     def field(raw):
         if not isinstance(raw, list) or len(raw) != 32 or any(type(b) is not int for b in raw) or not any(raw):
             raise ValueError
         return bytes(raw)
 
-    leaves = [reviewed_pin(pin) for pin in leaf_pins.split(',')]
-    rows, retire, port = approved['Routes'], approved['Retire'], approved['Port']
-    if (len(leaves) != 2 or leaves[0] == leaves[1] or type(port) is not int or not 1024 <= port <= 65535 or
-            not isinstance(rows, list) or len(rows) != 2 or not isinstance(retire, dict) or
-            set(retire) != {'Service', 'Request', 'Version'} or type(retire['Version']) is not int or
-            retire['Version'] != 1):
+    def record(raw, keys):
+        if not isinstance(raw, dict) or len(raw) != len(keys):
+            raise ValueError
+        if set(raw) == set(keys):
+            return raw
+        # Native decoding matches struct keys case-insensitively. Do not
+        # broaden the existing client-plan input format for manual profiles.
+        keyed = {k.lower(): v for k, v in raw.items()}
+        if leaf_pins is not None or set(keyed) != {k.lower() for k in keys}:
+            raise ValueError
+        return {k: keyed[k.lower()] for k in keys}
+
+    rows, port = approved['Routes'], approved['Port']
+    retire = record(approved['Retire'], ('Service', 'Request', 'Version'))
+    if (type(port) is not int or not 1024 <= port <= 65535 or
+            not isinstance(rows, list) or len(rows) != 2 or type(retire['Version']) is not int or
+            not 0 < retire['Version'] < 1 << 64):
         raise ValueError
+    field(approved['Owner'])
+    field(approved['Boot'])
     field(retire['Request'])
     target = field(retire['Service'])
     installation = field(approved['Installation'])
-    # Mirror render(), ordinaryAuthorityRoutesSeal and ordinaryHelperManifest.seal.
+    leaves = None
+    if leaf_pins is not None:
+        leaves = [reviewed_pin(pin) for pin in leaf_pins.split(',')]
+        if len(leaves) != 2 or retire['Version'] != 1:
+            raise ValueError
+    # Mirror ordinaryAuthorityRoutesSeal and ordinaryHelperManifest.seal.
     roster = hashlib.sha256(b'happy:frp:ordinary-authority-roster:v1\x00')
     names = bytearray()
     clients = []
-    for i, row in enumerate(rows):
-        if not isinstance(row, dict) or set(row) != {'Name', 'Route', 'Service', 'Leaf'}:
-            raise ValueError
+    services = set()
+    seen = (set(), set(), services, set())
+    for i, raw in enumerate(rows):
+        row = record(raw, ('Name', 'Route', 'Service', 'Leaf'))
         name = row['Name']
-        if (not isinstance(name, str) or not re.fullmatch('[a-z][a-z0-9-]{0,31}', name) or
-                name in ('happy-peer-stcp', 'happy-peer-xtcp', 'happy-peer-access') or
-                (i and name == rows[0]['Name'])):
+        if not isinstance(name, str) or not 0 < len(name.encode('utf-8')) <= 128:
             raise ValueError
         route, service, leaf = (field(row[k]) for k in ('Route', 'Service', 'Leaf'))
-        if (route != hashlib.sha256(installation + bytes([1, i])).digest() or
+        for column, value in zip(seen, (name, route, service, leaf)):
+            if value in column:
+                raise ValueError
+            column.add(value)
+        roster.update(route + service + leaf)
+        encoded = name.encode('utf-8')
+        names.extend(len(encoded).to_bytes(2, 'big'))
+        names.extend(encoded)
+        if leaves is None:
+            continue
+        if (not re.fullmatch('[a-z][a-z0-9-]{0,31}', name) or
+                name in ('happy-peer-stcp', 'happy-peer-xtcp', 'happy-peer-access') or
+                route != hashlib.sha256(installation + bytes([1, i])).digest() or
                 service != hashlib.sha256(installation + bytes([2, i])).digest() or leaf.hex() != leaves[i]):
             raise ValueError
-        roster.update(route + service + leaf)
-        names.extend(len(name).to_bytes(2, 'big'))
-        names.extend(name.encode('ascii'))
         suffix = '-secondary' if i else ''
         clients.append({'slot': 'ab'[i], 'roles': ['connector' + suffix, 'visitor' + suffix],
                         'serviceName': name, 'certificateSHA256': leaves[i], 'retirementTarget': service == target})
     prefix = b'happy:frp:ordinary-helper-manifest:v1\x00'
-    if (sum(c['retirementTarget'] for c in clients) != 1 or
+    if (target not in services or
             hashlib.sha256(prefix + roster.digest() + names).digest() != field(approved['Manifest'])):
         raise ValueError
-    return {'format': 'happy-managed-stcp-client-plan-v1', 'relayIP': '127.0.0.1', 'relayPort': port,
-            'namedTLSHost': '', 'clients': clients}
+    if leaves is not None:
+        return {'format': 'happy-managed-stcp-client-plan-v1', 'relayIP': '127.0.0.1', 'relayPort': port,
+                'namedTLSHost': '', 'clients': clients}
 
 
 def review(argv):
@@ -240,8 +267,7 @@ def review(argv):
             reviewed_pin(args.approved_sha256)
             with reviewed_directory(args.profile, private=True) as fd:
                 approved = check_file(fd, 'approved.json', args.approved_sha256, args.arch)
-            # Only check compatibility with the operator-reviewed config.
-            # Happy still checks the full roster/manifest, owner and ledger.
+            # Runtime still verifies the owner, credentials and ledger.
             helper = approved.get('Helper')
             if (set(approved) != {'Version', 'Owner', 'Boot', 'Installation', 'Manifest', 'Helper',
                                   'Port', 'Token', 'Cert', 'Key', 'CA', 'Routes', 'Retire'} or
@@ -249,8 +275,9 @@ def review(argv):
                     not isinstance(helper, list) or len(helper) != 32 or
                     any(type(b) is not int for b in helper) or bytes(helper).hex() != files[HELPER]):
                 raise ValueError
+            plan = reviewed_routes(approved, args.client_plan)
             if args.client_plan is not None:
-                print(json.dumps(client_plan(approved, args.client_plan), sort_keys=True))
+                print(json.dumps(plan, sort_keys=True))
                 return
             argument = '--frp-managed-stcp-sha256=' + args.approved_sha256
     except (ValueError, OSError, RuntimeError, OverflowError):
