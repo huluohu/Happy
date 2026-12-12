@@ -17,6 +17,7 @@ function setup(
     canWrite?: boolean;
     lose?: boolean;
     tcp?: boolean;
+    web?: boolean;
     running?: boolean;
     stateFailure?: () => boolean;
   } = {},
@@ -52,6 +53,19 @@ function setup(
       ? { "owned-idle": options.running ? "listening" : "stopped" }
       : { "native-udp": "stopped" },
   };
+  if (options.web) {
+    current.services.push({
+      name: "web-one",
+      kind: "http",
+      enabled: true,
+      listen: "127.0.0.1:18080",
+      target: "127.0.0.1:19080",
+      httpHost: "owner.example.test:18080",
+      httpPathPrefix: "/files",
+      httpStripPrefix: true,
+    });
+    current.runtime["web-one"] = "listening";
+  }
   const calls: { path: string; body: any }[] = [];
   let reviewed: any;
   let requests = 0;
@@ -70,7 +84,12 @@ function setup(
           ...(options.tcp && requests > 1 ? { id: "f".repeat(48) } : {}),
           // Actual Go Spec marshal omits zero/false websocket fields present in
           // the editor request; use the captured native response, not a JS echo.
-          before: structuredClone(current.services[0]),
+          before: structuredClone(
+            current.services.find((s: any) => s.name === body.name),
+          ),
+          ...(body.kind === "http"
+            ? { httpDomainMode: "canonical", digest: "c".repeat(64) }
+            : {}),
           version: current.version,
           after: options.tcp
             ? structuredClone(body)
@@ -92,7 +111,9 @@ function setup(
           status: "succeeded",
           at: "2026-11-18T10:00:00Z",
         };
-        current.services = [reviewed.after];
+        current.services = current.services.map((s: any) =>
+          s.name === reviewed.after.name ? reviewed.after : s,
+        );
         current.version = current.appliedVersion = job.version;
         // Simulate a lost response with the exact job not yet available in readback.
         // A matching job would correctly settle the root receipt, not stay unknown.
@@ -469,6 +490,56 @@ function idleConfirm(x: ReturnType<typeof setup>) {
     );
   assert.ok(node);
   return node;
+}
+for (const lose of [false, true]) {
+  test(
+    "changing assistant workspace after TCP approval, unknown=" + lose,
+    async (t) => {
+      const x = setup(t, undefined, { tcp: true, web: true, lose });
+      await flush();
+      await idleCommand(x, 123);
+      await click(idleConfirm(x));
+      await flush();
+      const count = (path: string) =>
+        x.calls.filter((c) => c.path === path).length;
+      assert.equal(count("execute"), 1);
+      assert.equal(x.root().tab.value, "forwarding");
+      const proxy = structuredClone(x.current.services[1]);
+      if (lose) {
+        x.root().query.value = "Disable service web-one";
+        await x.root().ask();
+        await flush();
+        assert.equal(x.root().uncertainPlan.value, captured.id);
+        assert.equal(count("preview"), 1);
+        assert.equal(count("cancel"), 0);
+        assert.equal(count("execute"), 1);
+        return;
+      }
+      assert.ok(x.h.id("assistant-service-audit"));
+      await set(x.h.id("assistant-service-name"), "web-one");
+      await click(x.h.id("assistant-service-disable-command"));
+      assert.equal(x.root().query.value, "Disable service web-one");
+      await x.root().ask();
+      await flush();
+      assert.equal(x.root().tab.value, "web");
+      assert.equal(count("preview"), 2);
+      assert.equal(count("execute"), 1);
+      assert.equal(count("cancel"), 0);
+      assert.deepEqual(x.current.services[1], proxy);
+      assert.equal(x.root().plan.value.id, "f".repeat(48));
+      await click(idleConfirm(x));
+      await flush();
+      assert.equal(count("execute"), 2);
+      assert.deepEqual(
+        x.calls.filter((c) => c.path === "execute").map((c) => c.body.planId),
+        [captured.id, "f".repeat(48)],
+      );
+      assert.deepEqual(x.current.services[1], { ...proxy, enabled: false });
+      assert.equal(x.current.services[0].tcpIdleSeconds, 123);
+      await click(x.h.id("assistant-service-audit"));
+      assert.equal(x.root().jobHistoryCriteria.idPrefix, "e".repeat(48));
+    },
+  );
 }
 test("a stopped owner's TCP idle setting changes only the approved timeout and inverse needs exact durable evidence and fresh approval", async (t) => {
   const x = setup(t, undefined, { tcp: true });

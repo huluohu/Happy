@@ -6593,6 +6593,22 @@ function applyServiceEditor(intent: ServiceEditorIntent) {
   serviceDraftSnapshot.value =
     intent.mode === "historical" ? (intent.snapshotVersion ?? null) : null;
   if (source) serviceSelection[intent.route] = source.name;
+  // The synchronous tab watcher retires a conversation AND its pending
+  // command. On an explicit cross-workspace handoff, detach only the old
+  // settled context first. Never carry a live approval or receipt across.
+  if (
+    intent.launcher === "assistant-command" &&
+    assistantServicePending.value &&
+    assistantService.value &&
+    tab.value !== intent.route &&
+    !plan.value &&
+    !rootReceipt.value &&
+    !uncertainPlan.value &&
+    !executingReceipt.value
+  ) {
+    assistantService.value.retired = true;
+    assistantService.value = null;
+  }
   tab.value = intent.route;
   if (
     intent.launcher === "assistant-command" &&
