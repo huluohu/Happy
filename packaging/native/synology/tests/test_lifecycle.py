@@ -577,3 +577,87 @@ exec /bin/sleep 40
         self.assertEqual((root/name).read_bytes(), b"user data")
         self.assertEqual(manifest.read_bytes(), before)
         self.assertEqual(index.read_bytes(), b"fs-"+b"a"*32)
+
+    def interrupted_stop(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        self.assertEqual(self.invoke("start"), 0)
+        script = self.scripts/"start-stop-status"
+        original = script.read_text()
+        # Interrupt only the disposable caller before consuming the monitor's reply.
+        script.write_text(original.replace("            if stop:\n",
+                                           "            if stop:\n                os._exit(45)\n"))
+        try:
+            self.assertEqual(self.invoke("stop"), 45)
+        finally:
+            script.write_text(original)
+        result, = self.app.glob("stopped-*")
+        self.assertFalse((self.app/"active").exists())
+        return result
+
+    def test_stop_retry_archives_only_a_reaped_reply_and_preserves_settings(self):
+        result = self.interrupted_stop()
+        before = result.stat()
+        evidence = {p.name:p.read_bytes() for p in result.iterdir()}
+        saved = {p.name:p.read_bytes() for p in self.app.iterdir() if p != result}
+        target = self.app/(".retained-"+result.name)
+        for op in ("status", "start", "preupgrade", "preuninst"):
+            self.assertEqual(self.invoke(op), 4)
+        for phase in ("UPGRADE", "UNINSTALL", "START"):
+            self.assertEqual(self.invoke("stop", phase), 4)
+        for directory in (self.var, self.app):
+            fd = os.open(directory, os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.assertEqual(self.invoke("stop"), 4)
+            finally:
+                os.close(fd)
+        target.mkdir(mode=0o700)
+        competing = target.stat()
+        self.assertEqual(self.invoke("stop"), 4)
+        self.assertTrue(os.path.samestat(competing, target.stat()))
+        target.rmdir()
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertTrue(os.path.samestat(before, target.stat()))
+        self.assertEqual({p.name:p.read_bytes() for p in target.iterdir()}, evidence)
+        self.assertEqual(self.invoke("status"), 3)
+        self.assertEqual(self.invoke("preupgrade"), 0)
+        self.assertEqual({p.name:p.read_bytes() for p in self.app.iterdir() if p != target}, saved)
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual(self.invoke("status"), 3)
+        self.assertEqual({p.name:p.read_bytes() for p in target.iterdir()}, evidence)
+
+    def test_stop_retry_preserves_unproven_or_ambiguous_replies(self):
+        result = self.interrupted_stop()
+        proof = result/"reaped-v1"
+        saved = proof.read_bytes()
+        def refused():
+            before = result.stat()
+            self.assertEqual(self.invoke("stop"), 4)
+            self.assertTrue(os.path.samestat(before, result.stat()))
+            self.assertFalse((self.app/(".retained-"+result.name)).exists())
+        for folder in (self.app/"active", self.app/("stopped-"+"f"*32), result/"extra"):
+            folder.mkdir(mode=0o700)
+            refused()
+            folder.rmdir()
+        proof.write_bytes(b"")
+        refused()
+        proof.write_bytes(b"unexpected")
+        refused()
+        proof.write_bytes(saved)
+        proof.chmod(0o644)
+        refused()
+        proof.chmod(0o600)
+        original = self.base/"proof"
+        proof.rename(original)
+        refused()  # old-format empty request has no monitor proof
+        proof.symlink_to(original)
+        refused()
+        self.assertTrue(proof.is_symlink())
+        proof.unlink()
+        proof.write_bytes(saved)
+        proof.chmod(0o600)
+        refused()  # copied proof does not identify this inode
+        self.assertEqual(original.read_bytes(), saved)

@@ -189,6 +189,9 @@ def supervise(app, exe, notify, lock, media):
             else:
                 worker.terminate()
                 require(worker.wait(timeout=12) in (0, -15))
+                # Publish proof only after this monitor reaped its own worker.
+                with (marker/"reaped-v1").open("xb") as proof:
+                    proof.write(stop_record(app, marker, request.name)[0])
                 os.close(lease)
                 marker.rename(app/("stopped-"+request.name[5:]))
                 return
@@ -241,7 +244,48 @@ def retire_status_receipt(marker, callback_lock):
         os.close(directory)
 
 
-def stopped(app, expected):
+def stop_record(app, receipt, command):
+    folder(receipt, {os.getuid()}, 0o700)
+    require(set(os.listdir(receipt)) == {command, "reaped-v1"})
+    stamps = [path.lstat() for path in (app, receipt, receipt/command, receipt/"reaped-v1")]
+    for info in stamps[2:]:
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1)
+    require(stamps[2].st_size == 0)
+    ids = " ".join(f"{s.st_dev}:{s.st_ino}" for s in stamps)
+    return f"reaped-v1 {command} {ids}\n".encode("ascii"), [s.st_ctime_ns for s in stamps]
+
+
+def verify_reaped(app, receipt, command):
+    expected = stop_record(app, receipt, command)
+    with regular(receipt/"reaped-v1", {os.getuid()}, 0o600, 512) as proof:
+        require(proof.read(513) == expected[0] and stop_record(app, receipt, command) == expected)
+
+
+def retain_reaped(app, probe, callback_lock, name):
+    # Only a retry of stop, while holding both the callback and worker locks.
+    # Never infer a successful wait from a legacy empty request or a directory.
+    import ctypes
+    require(os.path.samestat(os.fstat(callback_lock), app.parent.lstat()))
+    fcntl.flock(callback_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    require(re.fullmatch(r"stopped-[0-9a-f]{32}", name))
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    require(rename is not None)
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    require(os.path.samestat(os.fstat(probe), app.lstat()))
+    receipt = app/name
+    original = receipt.lstat()
+    verify_reaped(app, receipt, "stop-"+name[8:])
+    current = os.stat(name, dir_fd=probe, follow_symlinks=False)
+    require(os.path.samestat(original, current) and original.st_ctime_ns == current.st_ctime_ns)
+    target = ".retained-"+name
+    require(rename(probe, os.fsencode(name), probe, os.fsencode(target), 1) == 0)
+    os.fsync(probe)
+    require(os.path.samestat(original, os.stat(target, dir_fd=probe, follow_symlinks=False)))
+
+
+def stopped(app, expected, retry_lock=None):
     probe = os.open(app, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         require(os.path.samestat(expected, os.fstat(probe)))
@@ -251,17 +295,22 @@ def stopped(app, expected):
         except BlockingIOError:
             idle = False
         entries = os.listdir(probe)
-        require(not any(name.startswith("stopped-") for name in entries))
+        pending = [name for name in entries if name.startswith("stopped-")]
+        if pending:
+            require(retry_lock is not None and idle and "active" not in entries and len(pending) == 1)
+            retain_reaped(app, probe, retry_lock, pending[0])
+            entries = os.listdir(probe)
+            require(not any(name.startswith("stopped-") for name in entries))
         require(os.path.samestat(expected, app.lstat()) and ("active" in entries) != idle)
         return idle
     finally:
         os.close(probe)
 
 
-def service(app, action, callback_lock=None):
+def service(app, action, callback_lock=None, *, retry_stop=False):
     marker = app/"active"
     stamp = app.lstat()
-    if stopped(app, stamp):
+    if stopped(app, stamp, callback_lock if action == "stop" and retry_stop else None):
         return 3
     require(action != "check-stopped")
     folder(marker, {os.getuid()}, 0o700)
@@ -277,6 +326,8 @@ def service(app, action, callback_lock=None):
     while time.monotonic() < deadline:
         if os.path.lexists(result):
             if stop:
+                verify_reaped(app, result, command)
+                (result/"reaped-v1").unlink()
                 (result/command).unlink()
                 result.rmdir()
                 # The monitor reaped its own child, but a descendant may
@@ -398,7 +449,7 @@ def main(hook, pin, version, args):
         folder(app, {actor.pw_uid}, 0o700)
         if hook == "start-stop-status":
             action = args[0]
-            status = service(app, action, lock)
+            status = service(app, action, lock, retry_stop=phase in ("STOP", ""))
             if action == "stop":
                 return 0
             if action == "status" and status == 3:
