@@ -810,3 +810,147 @@ test("STUN setup distinguishes new, copied and explicitly selected routes", asyn
     });
   }
 });
+
+test("expired STUN submissions allow a fresh review only after a definite rejection", async (t) => {
+  class Rejection extends Error {
+    constructor(publicCode: string) {
+      super(publicCode);
+      this.code = publicCode;
+    }
+    code: string;
+  }
+  for (const action of ["probe", "config"] as const) {
+    for (const failure of [
+      "approval_expired",
+      "local-expiry",
+      "approval_consumed",
+      "connection_unknown",
+      "outcome_unknown",
+      "different-owner",
+      "different-session",
+      "observed-job",
+    ] as const) {
+      await t.test(action + ":" + failure, async (t) => {
+        const probe = action === "probe";
+        const calls: string[] = [];
+        const receipts: string[] = [];
+        const response = Promise.withResolvers<void>();
+        let previews = 0;
+        const host = harness(
+          async (path, body) => {
+            calls.push(path);
+            if (path === (probe ? "stun/probe-preview" : "preview"))
+              return {
+                version: 2,
+                identityVersion: 1,
+                id: "review-" + ++previews,
+                actor: "owner",
+                digest: "d".repeat(64),
+                before: config,
+                after: probe ? config : body,
+                expires:
+                  failure === "local-expiry"
+                    ? "2020-01-01T00:00:00Z"
+                    : "2099-01-01T00:00:00Z",
+                ...(probe ? { operation: "stun.binding" } : {}),
+                cancelled: false,
+              };
+            if (path === (probe ? "stun/probe-execute" : "execute")) {
+              assert.equal(body.planId, "review-1");
+              await response.promise;
+              throw new Rejection(
+                failure.startsWith("different-") || failure === "observed-job"
+                  ? "approval_expired"
+                  : failure,
+              );
+            }
+            assert.fail(path);
+          },
+          undefined,
+          {
+            components: ["./ConfigurationReview.vue"],
+            globals: { Error },
+            api: { APIError: Rejection },
+          },
+        );
+        const mounted = host.mount("StunView.vue", {
+          locale: "en",
+          active: true,
+          blocked: false,
+          recovery: null,
+          onReceipt: (id: string) => receipts.push(id),
+          state: {
+            version: 2,
+            identityVersion: 1,
+            canWrite: true,
+            writeBlocked: false,
+            sessionStamp: "a".repeat(64),
+            ownerStamp: "b".repeat(64),
+            services: [structuredClone(config)],
+            jobs: [],
+          },
+        });
+        t.after(() => mounted.app.unmount());
+        const button = (label: string) =>
+          host
+            .nodes()
+            .find((n) => n.type === "button" && n.text?.trim() === label)!;
+        if (!probe) {
+          await click(button(messages.en.stunEdit));
+          await set(host.id("stun-enabled"), false);
+        }
+        const preview = async () => {
+          if (probe) await click(host.id("stun-probe-" + config.name));
+          else {
+            await host
+              .nodes()
+              .find((n) => n.type === "form")!
+              .props.onSubmit({ preventDefault() {} });
+            await flush();
+          }
+        };
+        await preview();
+        await click(button(messages.en.execute));
+        if (failure === "different-owner")
+          mounted.props.state.ownerStamp = "c".repeat(64);
+        if (failure === "different-session")
+          mounted.props.state.sessionStamp = "c".repeat(64);
+        if (failure === "observed-job")
+          mounted.props.state.jobs = [
+            {
+              id: "seen",
+              planId: "review-1",
+              service: config.name,
+              status: "running",
+              ...(probe ? { operation: "stun.binding" } : {}),
+            },
+          ];
+        await flush();
+        response.resolve();
+        await flush();
+        const expired =
+          failure === "approval_expired" || failure === "local-expiry";
+        if (expired) {
+          assert.equal(
+            host.id("stun-error").text,
+            messages.en.approval_expired,
+          );
+          assert.equal(receipts.at(-1), "");
+          assert.equal(
+            host.nodes().some((n) => n.props.id === "stun-receipt"),
+            false,
+          );
+        } else {
+          assert.equal(receipts.at(-1), "review-1");
+          assert.ok(host.id("stun-receipt"));
+        }
+        await preview();
+        assert.equal(previews, expired ? 2 : 1);
+        assert.equal(
+          calls.filter((path) => path.endsWith("execute")).length,
+          failure === "local-expiry" ? 0 : 1,
+        );
+      });
+    }
+  }
+});

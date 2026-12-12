@@ -329,38 +329,54 @@ function accept(j: Job) {
 }
 async function execute() {
   if (held.value || !approval.plan) return;
-  let payload;
+  let payload: ReturnType<StunApproval["execution"]>;
   try {
     payload = approval.execution();
   } catch (e) {
     report(e);
-    if (error.value === "plan_expired") clear();
+    if (error.value === "plan_expired") {
+      error.value = "approval_expired";
+      clear();
+    }
     return;
   }
-  const identity = props.state.identityVersion,
+  const { sessionStamp, ownerStamp, identityVersion } = props.state,
     l = lease(),
     probe = approval.plan.operation === "stun.binding";
+  const sameSubmission = () =>
+    alive &&
+    props.state.sessionStamp === sessionStamp &&
+    props.state.ownerStamp === ownerStamp &&
+    props.state.identityVersion === identityVersion &&
+    approval.submitted &&
+    approval.plan?.id === payload.planId &&
+    approval.key === payload.key;
   busy.value = true;
   error.value = "";
   approval.submitted = true;
   evidence();
   try {
-    const j = await request<Job>(
-      probe ? "stun/probe-execute" : "execute",
-      payload,
+    const j = await authenticationTransaction(
+      () => api<Job>(probe ? "stun/probe-execute" : "execute", payload),
+      sameSubmission,
     );
-    if (!alive || identity !== props.state.identityVersion) return;
+    if (!sameSubmission()) return;
     accept(j);
     emit("refresh");
   } catch (e) {
-    if (!alive || identity !== props.state.identityVersion) return;
+    if (!sameSubmission()) return;
     const code = e instanceof APIError ? e.code : "";
+    // Both native execution routes reject an expired approval before
+    // creating a job. Never release an already observed receipt or infer
+    // expiry from a lost response, consumed approval or elapsed time.
+    if (code === "approval_expired" && approval.jobId) return;
     if (
       [
         "forbidden",
         "unauthorized",
         "approval_binding",
         "plan_expired",
+        "approval_expired",
         "plan_missing",
         "config_conflict",
         "invalid_key",
