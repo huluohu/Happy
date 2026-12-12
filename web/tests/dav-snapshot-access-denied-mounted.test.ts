@@ -3,6 +3,7 @@ import test from "node:test";
 import { flush, harness } from "./auth-static-harness.ts";
 
 import { setExpectedSession } from "../src/api.ts";
+import * as writeAPI from "../src/files-dav-write-api.ts";
 import * as davAPI from "../src/files-dav-api.ts";
 
 test("known WebDAV listing is withdrawn when folder ZIP credentials are refused", async (t) => {
@@ -100,4 +101,145 @@ test("known WebDAV listing is withdrawn when folder ZIP credentials are refused"
   assert.ok(control("dav-folder-export"));
   assert.equal(handoffs, 0);
   assert.equal(network.mock.callCount(), 3);
+});
+
+test("WebDAV definitive denial withdraws the listing and unsubmitted write reviews", async (t) => {
+  const session = "c".repeat(64);
+  const owner = "d".repeat(64);
+  const source = "dav-" + "a".repeat(32);
+  const name = "previous.txt";
+  const base = "/api/files/dav-source";
+  const calls: string[] = [];
+  let refusal = 422;
+  let release: ((response: Response) => void) | undefined;
+  const json = (body: unknown) => {
+    const raw = JSON.stringify(body);
+    return new Response(raw, {
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": String(new TextEncoder().encode(raw).length),
+        "X-Happy-DAV-Source": source,
+      },
+    });
+  };
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const path = url.slice(base.length);
+    calls.push(init.method + " " + (path || "/"));
+    assert.equal(new Headers(init.headers).get("X-Happy-Session"), session);
+    if (url === base) return json([{ name, directory: false, etag: '"v1"' }]);
+    if (path === "/write") {
+      assert.equal(new Headers(init.headers).get("X-Happy-Owner"), owner);
+      return json({ sourceId: source });
+    }
+    if (path === "/quota" && refusal === 0)
+      return new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    return new Response(null, { status: refusal });
+  });
+  setExpectedSession(session);
+  const host = harness(
+    async () => assert.fail("unexpected transport"),
+    undefined,
+    {
+      imports: {
+        "./files-dav-api": davAPI,
+        "./files-dav-write-api": writeAPI,
+      },
+    },
+  );
+  const view = host.mount("FileBrowserDAVPane.vue", {
+    active: true,
+    authorized: true,
+    session,
+    owner,
+    locale: "en",
+  });
+  t.after(() => {
+    view.app.unmount();
+    setExpectedSession("");
+  });
+  const row = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "dav-" + id);
+  const click = async (id: string) => {
+    const item = row(id);
+    assert.ok(item && !item.props.disabled, id);
+    await item.props.onClick();
+    await flush();
+  };
+  const visible = () => host.nodes().some((n) => n.text === name);
+  for (const [action, status, endpoint] of [
+    ["files-quota", 424, "/quota"],
+    ["files-quota", 403, "/quota"],
+    ["folder-export", 403, "/snapshot"],
+    ["download", 424, "/download"],
+    ["download", 403, "/download"],
+  ] as const) {
+    calls.length = 0;
+    await click("files-refresh");
+    assert.ok(visible());
+    await click("mkdir-open");
+    row("mkdir-name")!.props["onUpdate:modelValue"]("reviewed");
+    await flush();
+    const old = row("mkdir-confirm")!;
+    assert.ok(!old.props.disabled);
+    refusal = 422;
+    await click("files-quota");
+    assert.ok(
+      visible() && row("mkdir-confirm"),
+      "quota not reported is not denial",
+    );
+    refusal = status;
+    if (action === "download") {
+      const file = host
+        .nodes()
+        .find(
+          (n) =>
+            n.type === "button" && n.props["aria-label"]?.endsWith(": " + name),
+        );
+      assert.ok(file);
+      await file.props.onClick();
+      await flush();
+    } else await click(action);
+    assert.ok(!visible(), action + " must withdraw file names");
+    assert.ok(!row("folder-export") && !row("tree-export"));
+    assert.ok(!row("mkdir-confirm"));
+    assert.ok(host.nodes().some((n) => n.props.role === "alert"));
+    await old.props.onClick();
+    await flush();
+    assert.deepEqual(calls, [
+      "GET /",
+      "GET /write",
+      "POST /quota",
+      "POST " + endpoint,
+    ]);
+  }
+  await click("files-refresh");
+  refusal = 0;
+  const late = row("files-quota")!.props.onClick();
+  assert.ok(release);
+  view.props.authorized = false;
+  await flush();
+  view.props.authorized = true;
+  await flush();
+  await click("files-refresh");
+  await click("mkdir-open");
+  release(new Response(null, { status: 403 }));
+  await late;
+  await flush();
+  assert.ok(
+    visible() && row("mkdir-confirm"),
+    "a retired request cannot clear the new view",
+  );
+
+  // A dispatched write without a receipt must not be offered again.
+  row("mkdir-name")!.props["onUpdate:modelValue"]("uncertain");
+  await flush();
+  refusal = 503;
+  await click("mkdir-confirm");
+  assert.ok(!row("mkdir-open"));
+  refusal = 424;
+  await click("files-quota");
+  assert.ok(!visible() && !row("mkdir-open"));
+  assert.deepEqual(calls.slice(-2), ["POST /write/mkdir", "POST /quota"]);
 });

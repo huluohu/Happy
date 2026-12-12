@@ -381,6 +381,21 @@ async function refresh(to: string[] = folder.value) {
     finish(request);
   }
 }
+// Only a current read may retire this view. Do not discard receipts or
+// warnings for writes that might already have reached the server.
+function withdrawDeniedView(code: string) {
+  if (code !== "files_forbidden" && code !== "dav_source_access_denied")
+    return false;
+  entries.value = null;
+  listedSource.value = undefined;
+  quota.value = null;
+  handedOff.value = false;
+  if (mkdirID.value) clearMkdir();
+  if (uploadTarget.value) clearUpload();
+  if (renamePlan.value) clearRename();
+  if (deletePlan.value) clearDelete();
+  return true;
+}
 async function checkQuota() {
   const request = begin("quota");
   if (!request) return;
@@ -398,7 +413,10 @@ async function checkQuota() {
     if (live(request)) {
       const code = errorCode(error);
       if (code === "dav_source_changed") setSource(null);
-      else quotaError.value = code;
+      else {
+        withdrawDeniedView(code);
+        quotaError.value = code;
+      }
     }
   } finally {
     finish(request);
@@ -920,10 +938,7 @@ async function exportFolder(tree = false) {
     if (code === "dav_source_changed") setSource(null);
     else {
       downloadError.value = code;
-      if (code === "dav_source_access_denied") {
-        entries.value = null;
-        listedSource.value = undefined;
-      }
+      withdrawDeniedView(code);
     }
   } finally {
     finish(request);
@@ -957,10 +972,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
         return;
       }
       downloadError.value = code;
-      if (
-        code === "dav_source_access_denied" ||
-        code === "dav_source_revision_changed"
-      ) {
+      if (withdrawDeniedView(code) || code === "dav_source_revision_changed") {
         const restoreFocus = opener && document.activeElement === opener;
         entries.value = null;
         if (restoreFocus)
