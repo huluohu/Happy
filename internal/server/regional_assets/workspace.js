@@ -950,10 +950,20 @@
       });
       confirm.dataset.action=provider+"-import-confirm";
     };
+    // An unsent Baidu batch belongs to the exact file selection it previewed.
+    // Once sent, preserve its receipt even if the user selects the next files.
+    let pendingBaiduBatch=null;
     const renderCloudBatch = async (folder, lineage, selected, listed) => {
       if (!/^(root|d-[a-f0-9]{32})$/.test(folder) || listed !== pageGeneration) return;
       const generation = ++importLoad;
+      if(provider==="baidu")pendingBaiduBatch=generation;
       const current = () => generation === importLoad && listed === pageGeneration;
+      const reviewing = panel => current() && panel.isConnected && (provider!=="baidu" || pendingBaiduBatch===generation);
+      const cancel = panel => {
+        if(!reviewing(panel))return;
+        importLoad++;
+        importPanel.replaceChildren();
+      };
       importPanel.replaceChildren();
       add(importPanel,"p",t("checking"));
       const res = await fetch("/api/files/folders?parent="+folder,{...base,headers:{"X-Happy-Session":stamp}});
@@ -970,8 +980,8 @@
       add(importPanel,"p",folderPath.join(" / "));
       const choices=add(importPanel,"div");
       choices.className="actions";
-      if(folder!=="root")button(choices,t("rootCompare"),()=>renderCloudBatch("root",[],selected,listed));
-      for(const child of dir.children) button(choices,child.name,()=>renderCloudBatch(child.id,folderPath,selected,listed));
+      if(folder!=="root")button(choices,t("rootCompare"),()=>reviewing(choices)&&renderCloudBatch("root",[],selected,listed));
+      for(const child of dir.children) button(choices,child.name,()=>reviewing(choices)&&renderCloudBatch(child.id,folderPath,selected,listed));
       const table=(payload,title)=>{
         if (!Array.isArray(payload.rows) || payload.rows.length!==selected.length) throw Error();
         importPanel.replaceChildren();
@@ -984,18 +994,19 @@
           item.dataset.batchStatus=row.status;
         });
       };
-      button(choices,t("cancelFill"),()=>{importLoad++;importPanel.replaceChildren()});
+      button(choices,t("cancelFill"),()=>cancel(choices));
       button(choices,t("batchPreview"),async()=>{
-        if (!current())return;
+        if (!reviewing(choices))return;
         const preview=await(await req(provider,"batch/preview",{selected,destination,confirm:false})).json();
-        if(!current())return;
+        if(!reviewing(choices))return;
         table(preview,t("batchPreview"));
         add(importPanel,"p",t("batchBoundary"));
         const controls=add(importPanel,"div");
         controls.className="actions";
         if(preview.rows.some(r=>r.status==="available")){
           button(controls,t("batchCommit"),async()=>{
-            if (!current())return;
+            if (!reviewing(controls))return;
+            if(provider==="baidu")pendingBaiduBatch=null;
             controls.replaceChildren();
             add(importPanel,"p",t("checking"));
             try{
@@ -1007,7 +1018,7 @@
             }catch{if(current()) {importPanel.replaceChildren();add(importPanel,"p",t("importCheck"));}}
           });
         }
-        button(controls,t("cancelFill"),()=>{importLoad++;importPanel.replaceChildren()});
+        button(controls,t("cancelFill"),()=>cancel(controls));
       });
     };
     let setupRequest = 0, baiduConsentNotice = "";
@@ -1853,6 +1864,12 @@
                 add(label, "span", file.name);
                 checkboxes.push(checkbox);
                 checkbox.addEventListener("change", () => {
+                  if (provider==="baidu" && (generation!==pageGeneration || !checkbox.isConnected)) return;
+                  if (provider==="baidu" && pendingBaiduBatch===importLoad) {
+                    pendingBaiduBatch=null;
+                    importLoad++;
+                    importPanel.replaceChildren();
+                  }
                   if (checkbox.checked) selected.set(file.id, {...file, bytes: size});
                   else selected.delete(file.id);
                   updateSelection();

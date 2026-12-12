@@ -63,6 +63,10 @@ const reviewFingerprint=grant=>createHash("sha256").update("happy:baidu:saved-pa
 const savedReviewFingerprint=grant=>createHash("sha256").update("happy:baidu:pair-preset-save:v1\x00").update(createHash("sha256").update(grant).digest()).digest("hex");
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
+  const batch=typeof kind==="string"&&kind.startsWith("baidu-batch-");
+  const entries=[{id:"71",name:"keep.txt",bytes:4,kind:"binary"},{id:"72",name:"remove.txt",bytes:6,kind:"binary"}];
+  let finishBatch;
+  const commits=[];
   const firstSave=kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
   const detachedFinish=kind==="cold-app-detached-finish";
   const closedPair=kind==="manual-pair-closed-confirm";
@@ -126,6 +130,7 @@ async function scenario(kind){
     if(method!==((route==="pair-preset/save"||journalReceipt?.stopWhileReading&&route==="pair-schedule/stop"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
       coldConsent&&["begin","directory/finish","directory/cancel"].includes(route)||
       savedRestart&&["pair-preset/forget","pair-schedule/start"].includes(route)||
+      batch&&["batch/preview","batch/commit"].includes(route)||
       manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
       closedPair&&["pair/preview","pair/commit"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
@@ -139,6 +144,23 @@ async function scenario(kind){
         return new Promise(resolve=>{releaseFinishStatus=()=>resolve(response);});
       }
       return response;
+    }
+    case "list":
+      if(!batch)return reject("unplanned browse");
+      return result({coverage:"authorized-subset",entries});
+    case "batch/preview":
+    case "batch/commit":{
+      const payload=JSON.parse(init.body);
+      const committing=route==="batch/commit";
+      assert.equal(payload.confirm,committing);
+      assert.deepEqual(payload.destination,{parent:"root",parentRevision:1,version:3,generation:1});
+      if(committing)commits.push(payload.selected);
+      const reply=result({destination:"root",rows:payload.selected.map(({name,bytes})=>({
+        name,bytes,status:committing?"stored":"available",
+      }))});
+      if(!finishBatch&&(committing||kind==="baidu-batch-delayed"))
+        return new Promise(resolve=>{finishBatch=()=>resolve(reply);});
+      return reply;
     }
     case "pair/preview":
       assert.ok(closedPair);
@@ -287,11 +309,59 @@ async function scenario(kind){
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(journalReceipt||reopening||verification||coldConsent||manualUpload||closedPair)vm.runInNewContext(localeSource,env,vmOptions);
+  if(journalReceipt||reopening||verification||coldConsent||manualUpload||closedPair||batch)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(batch){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const all=node=>[node,...node.children.flatMap(all)];
+    const control=key=>all(pane).find(x=>x.tag==="button"&&x.textContent.startsWith(env.window.happyRegionalTranslate(key)));
+    await pane.querySelector("[data-action=baidu-browse]").click();
+    const checks=all(pane).filter(x=>x.type==="checkbox");
+    assert.equal(checks.length,2);
+    const select=(n,value)=>{checks[n].checked=value;checks[n].listeners.change();};
+    select(0,true);
+    select(1,true);
+    await control("batchOpen").click();
+    const preview=control("batchPreview").click();
+    if(kind==="baidu-batch-delayed"){
+      select(1,false);
+      finishBatch();
+      await preview;
+      assert.equal(!!control("batchCommit"),false,"late preview must not authorize a removed file");
+      assert.deepEqual(commits,[]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    await preview;
+    const old=control("batchCommit");
+    assert.ok(old);
+    if(kind==="baidu-batch-change"){
+      select(1,false);
+      const stale=old.listeners.click();
+      assert.deepEqual(commits,[],"a file unchecked after preview must never be submitted");
+      await stale;
+      assert.equal(old.isConnected,false);
+      await control("batchOpen").click();
+      await control("batchPreview").click();
+    }
+    const commit=control("batchCommit");
+    const pending=commit.click();
+    const duplicate=commit.listeners.click();
+    const expected=kind==="baidu-batch-change"?entries.slice(0,1):entries;
+    assert.deepEqual(commits,[expected],"one reviewed batch must dispatch exactly once");
+    await duplicate;
+    select(0,false);
+    finishBatch();
+    await pending;
+    assert.equal(pane.querySelectorAll("[data-batch-status=stored]").length,expected.length,"retain the receipt for work already sent");
+    await commit.listeners.click();
+    assert.equal(commits.length,1);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(closedPair){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const control=name=>pane.querySelector("[data-"+name+"]");
@@ -1087,3 +1157,7 @@ test("Baidu stale poll cannot release the status slot of the stop that replaced 
 }));
 
 test("Baidu reauthorization retires the old Forget control and starts only the reviewed saved pair",()=>scenario("cold-app-saved-restart"));
+
+test("Baidu batch selection changes retire the preview before any import",()=>scenario("baidu-batch-change"));
+test("Baidu batch selection changes discard a late preview",()=>scenario("baidu-batch-delayed"));
+test("Baidu batch import consumes the confirmation once and keeps its in-flight receipt",()=>scenario("baidu-batch-double"));
