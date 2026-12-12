@@ -24,6 +24,7 @@ import {
   davUploadCopy,
   davRenameCopy,
   davMoveCopy,
+  davChooseChildCopy,
   davDeleteCopy,
 } from "./files-dav-write-locales";
 import DAVRegistrationPanel from "./DAVRegistrationPanel.vue";
@@ -632,8 +633,7 @@ function mayRename(entry: DAVFile) {
     davFolderSegment(entry.name)
   );
 }
-const renameDestination = computed(() => {
-  const path = renameDestinationPath.value;
+function parseDestination(path: string) {
   if (path === "") return folder.value;
   if (path === "/") return [];
   if (!path.startsWith("/") || path.length > 2048) return null;
@@ -649,6 +649,33 @@ const renameDestination = computed(() => {
     )
     ? segments
     : null;
+}
+const renameDestination = computed(() =>
+  parseDestination(renameDestinationPath.value),
+);
+const childDestinations = computed(() => {
+  const plan = renamePlan.value;
+  if (!plan || listedSource.value !== plan.sourceId || !mayRename(plan.entry))
+    return null;
+  const paths = (entries.value ?? [])
+    .filter((entry) => entry.directory && canOpen(entry))
+    .map((entry) => pathWithFile(folder.value, entry.name))
+    .filter((path) => parseDestination(path) !== null);
+  if (!paths.length) return null;
+  return {
+    paths,
+    choose(event: Event) {
+      const path = (event.target as HTMLSelectElement).value;
+      if (
+        renamePlan.value === plan &&
+        listedSource.value === plan.sourceId &&
+        phase.value === "idle" &&
+        mayRename(plan.entry) &&
+        paths.includes(path)
+      )
+        renameDestinationPath.value = path;
+    },
+  };
 });
 const renamingAcrossFolders = computed(
   () =>
@@ -699,7 +726,10 @@ async function openRename(entry: DAVFile) {
       req.signal,
     );
     if (!live(req) || !mayRename(entry) || !entry.etag) return;
-    if (source.value && source.value !== sourceId) {
+    if (
+      (source.value && source.value !== sourceId) ||
+      (listedSource.value && listedSource.value !== sourceId)
+    ) {
       renameError.value = "dav_source_revision_changed";
       return;
     }
@@ -745,7 +775,7 @@ async function confirmRename() {
   try {
     await renameDAVFile({ session, owner }, req.signal, {
       sourceId: plan.sourceId,
-      viewedSource: viewedSource ?? undefined,
+      viewedSource: listedSource.value ?? viewedSource ?? undefined,
       folder: target,
       from: plan.entry.name,
       to,
@@ -1195,6 +1225,29 @@ async function download(entry: DAVFile, event?: MouseEvent) {
           autocomplete="off"
           data-testid="dav-rename-name"
         />
+      </label>
+      <label v-if="childDestinations">
+        {{ davChooseChildCopy[locale] }}
+        <select
+          aria-describedby="dav-rename-destination-help"
+          data-testid="dav-rename-child"
+          :disabled="phase !== 'idle'"
+          :value="
+            childDestinations.paths.includes(renameDestinationPath)
+              ? renameDestinationPath
+              : ''
+          "
+          :onChange="childDestinations.choose"
+        >
+          <option value="" disabled>…</option>
+          <option
+            v-for="path in childDestinations.paths"
+            :key="path"
+            :value="path"
+          >
+            {{ path }}
+          </option>
+        </select>
       </label>
       <label>
         {{ moveLabels[1] }}

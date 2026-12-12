@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { setExpectedSession } from "../src/api.ts";
+import * as davAPI from "../src/files-dav-api.ts";
+import * as writeAPI from "../src/files-dav-write-api.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { flush, harness } from "./auth-static-harness.ts";
@@ -183,3 +187,170 @@ for (const confirmed of [true, false]) {
     },
   );
 }
+
+test("WebDAV offers exact listed child folders without leaving the file or dispatching a move", async (t) => {
+  const sourceId = "dav-" + "c".repeat(32),
+    owner = "b".repeat(64),
+    session = "a".repeat(64);
+  const from = "报告.txt",
+    ifMatch = '"v1"',
+    child = "年度 资料",
+    parent = "档案";
+  let writer = sourceId,
+    listing = sourceId,
+    stale = false;
+  const calls: string[] = [];
+  const mutations: unknown[] = [];
+  const raw = Uint8Array.of(7, 8, 9);
+  const sha256 = createHash("sha256").update(raw).digest("hex");
+  function reply(v: unknown) {
+    const body = JSON.stringify(v);
+    return new Response(body, {
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": String(Buffer.byteLength(body)),
+        ...(listing ? { "X-Happy-DAV-Source": listing } : {}),
+      },
+    });
+  }
+  t.mock.method(globalThis, "fetch", async (url: string, opts: RequestInit) => {
+    const headers = new Headers(opts.headers);
+    assert.equal(headers.get("X-Happy-Session"), session);
+    calls.push(opts.method + " " + url);
+    if (url === "/api/files/dav-source")
+      return reply([{ name: parent, directory: true }]);
+    if (url === "/api/files/dav-source/browse") {
+      assert.deepEqual(JSON.parse(String(opts.body)), { folder: [parent] });
+      return reply([
+        { name: from, directory: false, etag: ifMatch },
+        { name: child, directory: true },
+        { name: "应略过.", directory: true },
+      ]);
+    }
+    if (url === "/api/files/dav-source/download") {
+      assert.equal(headers.get("X-Happy-DAV-Source"), sourceId);
+      assert.deepEqual(JSON.parse(String(opts.body)), {
+        folder: [parent],
+        name: from,
+        ifMatch,
+      });
+      return new Response(raw, {
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": "3",
+          ETag: stale ? '"v2"' : ifMatch,
+          "X-Happy-DAV-Source": sourceId,
+        },
+      });
+    }
+    assert.equal(url, "/api/files/dav-source/write/rename");
+    assert.equal(headers.get("X-Happy-Owner"), owner);
+    if (opts.method === "GET") return reply({ sourceId: writer });
+    mutations.push(JSON.parse(String(opts.body)));
+    return reply({ renamed: true, sha256 });
+  });
+  setExpectedSession(session);
+  t.after(() => setExpectedSession(""));
+  const h = harness(
+    async () => {
+      throw Error("unexpected transport");
+    },
+    undefined,
+    {
+      imports: { "./files-dav-api": davAPI, "./files-dav-write-api": writeAPI },
+    },
+  );
+  const v = h.mount("FileBrowserDAVPane.vue", {
+    active: true,
+    authorized: true,
+    session,
+    owner,
+    locale: "zh-Hans",
+  });
+  t.after(() => v.app.unmount());
+  const node = (id: string) =>
+    h.nodes().find((n) => n.props["data-testid"] === "dav-" + id);
+  const press = async (id: string) => {
+    assert.ok(node(id));
+    await node(id)!.props.onClick();
+    await flush();
+  };
+  const choose = async () => {
+    const picker = node("rename-child");
+    assert.ok(picker);
+    assert.equal(
+      picker.props["aria-describedby"],
+      "dav-rename-destination-help",
+    );
+    assert.ok(
+      h
+        .nodes()
+        .some(
+          (n) =>
+            n.type === "label" &&
+            n.children.some((c) => c.text?.includes("选取已列出的子目录")),
+        ),
+    );
+    assert.deepEqual(
+      picker.children
+        .filter((n) => n.type === "option" && n.props.value)
+        .map((n) => n.props.value),
+      ["/" + parent + "/" + child],
+    );
+    const n = calls.length;
+    picker.props.onChange({ target: { value: "/" + parent + "/" + child } });
+    await flush();
+    assert.equal(calls.length, n);
+    assert.equal(node("rename-destination")!.value, "/" + parent + "/" + child);
+    assert.equal(
+      node("rename-preview")!.children.find((n) => n.type === "bdi")?.text,
+      "/" + parent + "/" + child + "/" + from,
+    );
+    return picker.props.onChange;
+  };
+  await press("files-refresh");
+  await press("folder-open");
+  await press("rename-open");
+  const late = await choose();
+  assert.equal(mutations.length, 0);
+  await press("rename-confirm");
+  assert.deepEqual(mutations, [
+    {
+      sourceId,
+      folder: [parent],
+      from,
+      to: from,
+      destinationFolder: [parent, child],
+      ifMatch,
+      sha256,
+      confirm: true,
+    },
+  ]);
+  assert.ok(node("rename-done"));
+  await press("rename-open");
+  late({ target: { value: "/" + parent + "/" + child } });
+  await flush();
+  assert.equal(node("rename-destination")!.value, "");
+  await choose();
+  stale = true;
+  await press("rename-confirm");
+  assert.equal(calls.at(-1), "POST /api/files/dav-source/download");
+  assert.equal(mutations.length, 1);
+  writer = "dav-" + "e".repeat(32);
+  await press("files-refresh");
+  await press("rename-open");
+  assert.ok(!node("rename-child"));
+  assert.ok(!node("rename-confirm"));
+  listing = "";
+  await press("files-refresh");
+  await press("rename-open");
+  assert.ok(!node("rename-child"));
+  listing = writer;
+  await press("files-refresh");
+  await press("rename-open");
+  assert.ok(node("rename-child"));
+  v.props.owner = "f".repeat(64);
+  await flush();
+  assert.ok(!node("rename-child"));
+  assert.equal(mutations.length, 1);
+});

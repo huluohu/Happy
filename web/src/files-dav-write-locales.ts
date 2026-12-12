@@ -208,6 +208,15 @@ export const davRenameCopy: Record<
   ],
 };
 
+export const davChooseChildCopy: Record<Locale, string> = {
+  "zh-Hans": "选取已列出的子目录",
+  "zh-Hant": "選取已列出的子目錄",
+  "lzh-Hant": "擇所列子目",
+  en: "Choose a listed subfolder",
+  fr: "Choisir un sous-dossier de la liste",
+  eo: "Elektu listigitan subdosierujon",
+};
+
 export const davMoveCopy: Record<
   Locale,
   readonly [string, string, string, string, string, string, string]
