@@ -586,9 +586,57 @@ test("compare two saved reports without generating or transmitting a current art
     x.id("service-config-saved-compare").props.disabled,
     "decoded documents released after diff",
   );
+  const originalPrepare = x.id("service-config-saved-prepare");
+  await click(originalPrepare);
+  assert.equal(x.created.length, 1);
+  assert.equal(x.created[0].type, "application/json");
+  assert.deepEqual(JSON.parse(await x.created[0].text()), {
+    format: "happy-service-field-diff",
+    formatVersion: 1,
+    restorable: false,
+    rows: [
+      { row: 1, status: "second-only", fields: [] },
+      { row: 2, status: "changed", fields: ["target"] },
+      { row: 3, status: "first-only", fields: [] },
+    ],
+  });
+  const originalDownload = x.id("service-config-saved-download");
+  assert.equal(originalDownload.props.href, "blob:synthetic-1");
+  assert.equal(originalDownload.props.download, "happy-service-field-diff.json");
+  let stopped = false;
+  const useOriginal = () =>
+    originalDownload.props.onClick({
+      target: originalDownload,
+      preventDefault() {
+        stopped = true;
+      },
+    });
+  useOriginal();
+  assert.equal(stopped, false);
+  await upload("first", after);
+  assert.deepEqual(x.revoked, ["blob:synthetic-1"]);
+  assert.ok(!has(x, "service-config-saved-download"));
+  await upload("second", before);
+  await click(x.id("service-config-saved-compare"));
+  await click(originalPrepare);
+  assert.equal(x.created.length, 1);
+  await click(x.id("service-config-saved-prepare"));
+  assert.equal(x.created.length, 2);
+  useOriginal();
+  assert.equal(stopped, true);
+  assert.equal(
+    x.id("service-config-saved-download").props.href,
+    "blob:synthetic-2",
+  );
+  assert.equal(x.calls.length, requests);
   x.s.state.value = { ...x.s.state.value, ownerStamp: "c".repeat(64) };
+  const link = x.id("service-config-saved-download");
+  stopped = false;
+  link.props.onClick({ target: link, preventDefault() { stopped = true; } });
+  assert.ok(stopped);
   await flush();
   assert.ok(!has(x, "service-config-saved-results"));
+  assert.deepEqual(x.revoked, ["blob:synthetic-1", "blob:synthetic-2"]);
 });
 
 test("saved comparison cancels both in-flight private reads on scope loss", async (t) => {

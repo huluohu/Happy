@@ -1,5 +1,29 @@
 import type { Locale } from "./preferences";
 const rows = {
+  savedPrepare: [
+    "生成差异 JSON（仅行号、状态和字段名，不可恢复配置）",
+    "產生差異 JSON（僅列號、狀態和欄位名稱，無法還原設定）",
+    "作異同 JSON（惟列行次、狀、欄名，不可復原）",
+    "Prepare comparison JSON (row numbers, status and field names only; not a backup)",
+    "Préparer le JSON des différences (numéros de ligne, états et noms des champs uniquement ; restauration impossible)",
+    "Prepari komparan JSON (nur vicnumeroj, statoj kaj kampnomoj; ne restarigebla)",
+  ],
+  savedDownload: [
+    "下载差异 JSON",
+    "下載差異 JSON",
+    "取異同 JSON",
+    "Download comparison JSON",
+    "Télécharger le JSON des différences",
+    "Elŝuti komparan JSON",
+  ],
+  savedFileError: [
+    "无法在本机生成差异文件，请重试。",
+    "無法在本機產生差異檔案，請重試。",
+    "本機作檔未成，請再試。",
+    "Could not prepare the local comparison file. Try again.",
+    "Impossible de générer le fichier de comparaison local. Réessayez.",
+    "Ne eblis prepari la lokan komparan dosieron. Reprovu.",
+  ],
   savedTitle: [
     "对比两份已保存的报告",
     "比較兩份已儲存的報告",

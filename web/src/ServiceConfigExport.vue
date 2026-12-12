@@ -64,6 +64,82 @@ const savedReports = shallowRef<
 const savedBusy = ref([false, false]);
 const savedErrors = ref([false, false]);
 const savedDifference = shallowRef<ServiceConfigComparison | null>(null);
+const differenceArtifact = new BlobArtifact();
+const differenceUrl = ref("");
+const differenceError = ref(false);
+const prepareButton = ref<HTMLButtonElement>();
+const differenceLink = ref<HTMLAnchorElement>();
+function discardDifferenceFile() {
+  differenceArtifact.clear();
+  differenceUrl.value = "";
+  differenceError.value = false;
+}
+watch(savedDifference, discardDifferenceFile, { flush: "sync" });
+onUnmounted(discardDifferenceFile);
+
+function prepareDifferenceFile(event: MouseEvent) {
+  const result = savedDifference.value;
+  if (
+    !result ||
+    !prepareButton.value ||
+    event.target !== prepareButton.value ||
+    differenceUrl.value ||
+    !props.active ||
+    props.currentContext() !== props.context
+  )
+    return;
+  // Only the positions shown below and the decoded schema's top-level keys.
+  // The original service names, file metadata and values stay out of the file.
+  const summary = {
+    format: "happy-service-field-diff",
+    formatVersion: 1,
+    restorable: false,
+    rows: result.rows.map(({ status, fields }, index) => ({
+      row: index + 1,
+      status:
+        status === "current-only"
+          ? "first-only"
+          : status === "local-only"
+            ? "second-only"
+            : status,
+      fields,
+    })),
+  };
+  differenceError.value = false;
+  try {
+    differenceArtifact.replace(
+      new Blob([JSON.stringify(summary, null, 2) + "\n"], {
+        type: "application/json",
+      }),
+    );
+    if (
+      result !== savedDifference.value ||
+      !props.active ||
+      props.currentContext() !== props.context
+    ) {
+      discardDifferenceFile();
+      return;
+    }
+    differenceUrl.value = differenceArtifact.url;
+  } catch {
+    discardDifferenceFile();
+    differenceError.value = true;
+  }
+}
+function checkDifferenceLink(event: MouseEvent) {
+  if (!props.active || props.currentContext() !== props.context) {
+    event.preventDefault();
+    clearSaved();
+    return;
+  }
+  if (
+    !differenceLink.value ||
+    event.target !== differenceLink.value ||
+    !differenceUrl.value ||
+    !savedDifference.value
+  )
+    event.preventDefault();
+}
 const savedControllers: [AbortController | null, AbortController | null] = [
   null,
   null,
@@ -532,7 +608,29 @@ function downloadClick(event: MouseEvent) {
             }}.
           </template>
         </p>
-        <ul>
+        <div class="actions">
+          <button
+            v-if="!differenceUrl"
+            id="service-config-saved-prepare"
+            ref="prepareButton"
+            type="button"
+            @click="prepareDifferenceFile"
+          >
+            {{ t("savedPrepare") }}
+          </button>
+          <a
+            v-else
+            id="service-config-saved-download"
+            ref="differenceLink"
+            class="download-link"
+            :href="differenceUrl"
+            download="happy-service-field-diff.json"
+            @click="checkDifferenceLink"
+            >{{ t("savedDownload") }}</a
+          >
+          <p v-if="differenceError" role="alert">{{ t("savedFileError") }}</p>
+        </div>
+        <ol>
           <li
             v-for="row in savedDifference.rows"
             :key="row.name"
@@ -544,7 +642,7 @@ function downloadClick(event: MouseEvent) {
               ; {{ t("compareFields") }}: {{ row.fields.join(", ") }}
             </template>
           </li>
-        </ul>
+        </ol>
       </div>
     </details>
   </section>
