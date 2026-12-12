@@ -901,10 +901,12 @@
     let paintRequest = 0;
     let folderLoad = 0;
     let pageGeneration = 0;
-    const renderBaiduPair = async (id, remote, label=remote) => {
+    const renderBaiduPair = async (id, remote, label=remote, scope=null) => {
+      const baidu=provider==="baidu";
+      if(baidu&&(!scope||scope!==baiduManualFillScope||scope.folder!==remote))return;
       if (!/^(root|d-[a-f0-9]{32})$/.test(id)) throw Error();
       const generation = ++folderLoad;
-      const current = () => generation === folderLoad;
+      const current = () => generation === folderLoad&&(!baidu||scope===baiduManualFillScope);
       fill.replaceChildren();
       add(fill,"h3",t(quark?"quarkOwnedPair":ref115?"reference115Pair":ali?"alipanPair":"baiduPair"));
       add(fill,"p",t(quark?"quarkOwnedPairScope":"baiduPairBoundary"));
@@ -921,8 +923,8 @@
       const close=()=>{folderLoad++;fill.replaceChildren()};
       content.replaceChildren();
       add(content,"p",pairLabel);
-      if (id!=="root") button(content,t("rootCompare"),()=>renderBaiduPair("root",remote,label));
-      for (const child of f.children) button(content,child.name,()=>renderBaiduPair(child.id,remote,label)).dataset.pairFolder=child.id;
+      if (id!=="root") button(content,t("rootCompare"),()=>renderBaiduPair("root",remote,label,scope));
+      for (const child of f.children) button(content,child.name,()=>renderBaiduPair(child.id,remote,label,scope)).dataset.pairFolder=child.id;
       const draw=(result,receipt)=>{
         content.replaceChildren();
         add(content,"p",pairLabel);
@@ -943,9 +945,41 @@
           row.dataset.pairResult=step.state;
         }
       };
-      button(content,t("baiduPairPreview"),async()=>{
-        const draft=await(await req(provider,"pair/preview",{local,remote,confirm:false})).json();
+      // The manual review is lease-bound on the server, but a different tab
+      // can replace that lease before the preview even begins. Never carry
+      // the operator's original selection into a new account at the same path.
+      const discard=()=>{
+        if(!current())return;
+        const retired=++folderLoad;
+        content.replaceChildren();
+        add(content,"p",t("baiduPairReviewChanged")).setAttribute("role","status");
+        const reload=button(content,t("baiduSetupReload"),()=>{
+          if(retired===folderLoad&&reload.isConnected)return paint();
+        });
+        reload.dataset.baiduPairReload="";
+      };
+      const reviewCurrent=async(control)=>{
+        if(!current()||!control.isConnected)return false;
+        try{
+          const response=await req(provider,"status");
+          const s=response.status===200&&!response.redirected&&await response.json();
+          if(s?.available===true&&s.authorized===true&&s.directory===true&&s.connected===true&&
+             s.baiduUpload===true&&s.baiduScheduleUpload===true&&s.folder===remote&&s.baiduDirectoryGrant===scope.grant)
+            return current()&&control.isConnected;
+        }catch{ /* No positive evidence of the reviewed lease. */ }
+        if(control.isConnected)discard();
+        return false;
+      };
+      const preview=button(content,t("baiduPairPreview"),async()=>{
+        if(baidu&&(!await reviewCurrent(preview)||!current()||!preview.isConnected))return;
+        const reply=await req(provider,"pair/preview",{local,remote,confirm:false});
+        if(baidu&&(reply.status!==200||reply.redirected))return discard();
+        const draft=await reply.json();
         if (!current()) return;
+        if(baidu){
+          if(draft?.local!==f.current.name||draft.remote!==remote)return discard();
+          if(!await reviewCurrent(preview)||!current()||!preview.isConnected)return;
+        }
         if (!/^[A-Za-z0-9_-]{43}$/.test(draft.review)) throw Error();
         draw(draft,false);
         if(quark?draft.steps.some(step=>step.direction):draft.steps.length){
@@ -953,6 +987,7 @@
           const confirm=button(content,t("baiduPairConfirm"),async()=>{
             if(provider==="baidu"&&(!current()||!confirm.isConnected||sent))return;
             sent=true;
+            if(baidu&&(!await reviewCurrent(confirm)||!current()||!confirm.isConnected))return;
             try {
               const receipt=await(await req(provider,"pair/commit",{local,remote,review:draft.review,confirm:true})).json();
               if (!current()) return;
@@ -962,13 +997,14 @@
               content.replaceChildren();
               add(content,"p",t("baiduPairCheck")).setAttribute("role","status");
             }
-            button(content,t("baiduPairReopen"),()=>renderBaiduPair(id,remote,label));
+            button(content,t("baiduPairReopen"),()=>renderBaiduPair(id,remote,label,scope));
             button(content,t("cancelFill"),close);
           });
           confirm.dataset.pairConfirm="";
         }
         button(content,t("cancelFill"),close);
-      }).dataset.pairPreview="";
+      });
+      preview.dataset.pairPreview="";
       button(content,t("cancelFill"),close);
     };
     const renderDropboxFill = async (folder) => {
@@ -1823,7 +1859,8 @@
         }
         if (provider === "baidu" && s.baiduUpload) {
           if(s.directory&&s.baiduScheduleUpload) {
-            button(actions,t("baiduPair"),()=>renderBaiduPair("root",s.folder)).dataset.action="baidu-pair-open";
+            const scope=baiduManualFillScope;
+            if(scope)button(actions,t("baiduPair"),()=>renderBaiduPair("root",s.folder,s.folder,scope)).dataset.action="baidu-pair-open";
             button(actions,t("baiduFill"),()=>renderBaiduCompare("root",true)).dataset.action="baidu-fill-open";
             button(actions,t("baiduDeviceBatchOpen"),()=>{
               const page=pageGeneration, generation=++importLoad;

@@ -78,7 +78,7 @@ async function scenario(kind){
   let presetReadIssue=kind==="preset-read-busy"?"busy":coldRead?"unavailable":"";
   const firstSave=kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
   const detachedFinish=kind==="cold-app-detached-finish";
-  const closedPair=kind==="manual-pair-closed-confirm";
+  const closedPair=typeof kind==="string"&&kind.startsWith("manual-pair-");
   let pairPreviews=0, finishPairCommit;
   const custody=typeof kind==="string"&&kind.startsWith("setup-");
   const coldSetup=custody&&kind.startsWith("setup-cold-");
@@ -258,7 +258,8 @@ async function scenario(kind){
     case "pair/preview":
       assert.ok(closedPair);
       assert.equal(JSON.parse(init.body).confirm,false);
-      return result({review:(++pairPreviews===1?"x":"y").repeat(43),steps:[{name:"local.txt",direction:"upload",state:"planned"}],kept:0});
+      if(kind==="manual-pair-during")grant=grantB;
+      return result({local:"root",remote:kind==="manual-pair-path"?"/other":"/approved",review:(++pairPreviews===1?"x":"y").repeat(43),steps:[{name:"local.txt",direction:"upload",state:"planned"}],kept:0});
     case "pair/commit":{
       assert.ok(closedPair);
       const payload=JSON.parse(init.body);
@@ -810,6 +811,42 @@ async function scenario(kind){
     const control=name=>pane.querySelector("[data-"+name+"]");
     const posts=()=>traces.filter(([,method])=>method==="POST").map(([url])=>url);
     await control("action=baidu-pair-open").click();
+    if(kind!=="manual-pair-closed-confirm"){
+      if(kind==="manual-pair-before")grant=grantB;
+      const preview=control("pair-preview");
+      await preview.click();
+      const confirm=control("pair-confirm");
+      if(kind.startsWith("manual-pair-confirm-")){
+        assert.ok(confirm);
+        if(kind==="manual-pair-confirm-replaced")grant=grantB;
+        if(kind==="manual-pair-confirm-unavailable")failStatus=true;
+        if(kind==="manual-pair-confirm-late")holdFinishStatus=true;
+        const pending=confirm.click();
+        if(holdFinishStatus||releaseFinishStatus){
+          assert.equal(typeof releaseFinishStatus,"function");
+          await confirm.parent.children.find(n=>n.textContent===env.window.happyRegionalTranslate("cancelFill")).click();
+          releaseFinishStatus();
+        }
+        await pending;
+        await confirm.listeners.click();
+      }
+      assert.equal(control("pair-confirm"),null,"no stale manual confirmation");
+      await preview.listeners.click();
+      const expected=kind==="manual-pair-before"?[]:["/api/cloud-storage/baidu/pair/preview"];
+      assert.deepEqual(posts(),expected,"neither displaced preview nor stale commit can be sent");
+      if(kind!=="manual-pair-confirm-late"){
+        const reload=control("baidu-pair-reload");
+        assert.ok(reload);
+        failStatus=false;
+        await reload.click();
+        await tick();
+        assert.deepEqual(posts(),expected,"reload never replays or authorizes");
+        assert.equal(control("pair-confirm"),null);
+        assert.ok(control("action=baidu-pair-open"));
+      }
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     await control("pair-preview").click();
     const stale=control("pair-confirm");
     const cancel=stale.parent.children.find(n=>n.textContent===env.window.happyRegionalTranslate("cancelFill"));
@@ -823,6 +860,7 @@ async function scenario(kind){
     await control("pair-preview").click();
     const current=control("pair-confirm");
     const committed=current.click();
+    await tick();
     assert.equal(typeof finishPairCommit,"function");
     const second=current.listeners.click();
     assert.equal(posts().filter(path=>path.endsWith("/commit")).length,1);
@@ -1854,6 +1892,9 @@ test("Baidu single upload does not repeat an in-flight or detached uncertain con
 
 test("Baidu reselecting a single upload retires the pending old preview",()=>scenario("manual-upload-reselect"));
 
+for(const phase of ["before","during","path","confirm-replaced","confirm-unavailable","confirm-late"]){
+  test("Baidu immediate pair discards an unverified authorization: "+phase,()=>scenario("manual-pair-"+phase));
+}
 test("Baidu cancelling a reviewed manual pair retires its queued confirmation",()=>scenario("manual-pair-closed-confirm"));
 
 test("Baidu cold reauthorization ignores cancellation from the retired prior review",()=>scenario("cold-app-retired-cancel"));

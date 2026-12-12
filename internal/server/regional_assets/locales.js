@@ -184,6 +184,13 @@ translations["lzh-Hant"].push("未明所存之配。重讀之（清今所選，�
 translations.en.push("Saved pair not verified. Read again (clears the current pair selection without starting a task)");
 translations.fr.push("Paire enregistrée non vérifiée. Relire (efface la sélection sans démarrer de tâche)");
 translations.eo.push("Konservita paro ne kontrolita. Relegi (forigas la nunan elekton sen lanĉi taskon)");
+keys.push("baiduPairReviewChanged");
+translations["zh-Hans"].push("无法确认原授权和目录，本次未提交补齐。请重新加载，核对账号和目录后再预览。");
+translations["zh-Hant"].push("無法確認原授權和目錄，本次未送出補齊。請重新載入，核對帳號和目錄後再預覽。");
+translations["lzh-Hant"].push("原授權及目錄未明，未行補齊。請重載，核其戶與目而後預覽。");
+translations.en.push("Could not verify the original authorization and folders. No fill was submitted. Reload and check the account and folders before previewing again.");
+translations.fr.push("Autorisation et dossiers d’origine non vérifiés. Aucun transfert demandé. Actualisez et vérifiez le compte et les dossiers avant un nouvel aperçu.");
+translations.eo.push("Ne eblis kontroli la originajn rajtigon kaj dosierujojn. Neniu plenigo petita. Reŝargu kaj kontrolu la konton kaj dosierujojn antaŭ nova antaŭrigardo.");
 keys.push("baiduSetupReload");
 translations["zh-Hans"].push("重新加载可用操作（清除本页预览和临时回执）");
 translations["zh-Hant"].push("重新載入可用操作（清除此頁預覽與暫存回執）");
