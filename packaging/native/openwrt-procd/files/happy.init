@@ -354,6 +354,20 @@ happy_service_context() {
 	esac
 }
 
+happy_https_plan() {
+	happy_https_preflight "$data" "127.0.0.1:$port" >/dev/null 2>&1 || { echo 'Happy: HTTPS certificate, key or CA failed verification' >&2; return 1; }
+	if ! (
+		set -- "$port" "$data" "${mount_uuid-}" "$files_uuid" "$app_mount" "$files_mount" "$storage"
+		happy_service_context && [ "$enabled" = 1 ] &&
+			[ "$storage:$management_transport" = "$7:https" ] &&
+			[ "$port:$data:${mount_uuid-}:$files_uuid" = "$1:$2:$3:$4" ] &&
+			[ "$app_mount" = "$5" ] && [ "$files_mount" = "$6" ]
+	); then
+		echo "Happy: $storage HTTPS $1 plan changed during preflight" >&2
+		return 1
+	fi
+}
+
 health() {
 	local enabled port storage data mount_uuid management_transport files_uuid app_mount files_mount
 	happy_service_context && [ "$enabled" = 1 ] || return 1
@@ -362,10 +376,7 @@ health() {
 		return 1
 	}
 	if [ "$management_transport" = https ]; then
-		happy_https_preflight "$data" "127.0.0.1:$port" >/dev/null 2>&1 || {
-			echo 'Happy: HTTPS certificate, key or CA failed verification' >&2
-			return 1
-		}
+		happy_https_plan health || return 1
 		happy_probe --healthcheck --listen "127.0.0.1:$port" --management-origin "https://127.0.0.1:$port" --management-ca "$data/management-ca.pem" || return 1
 	else
 		happy_probe --healthcheck --listen "127.0.0.1:$port" || return 1
@@ -401,17 +412,7 @@ start_service() {
 		return 1
 	}
 	if [ "$management_transport" = https ]; then
-		happy_https_preflight "$data" "127.0.0.1:$port" >/dev/null 2>&1 || { echo 'Happy: HTTPS certificate, key or CA failed verification' >&2; return 1; }
-		if ! (
-			set -- "$port" "$data" "${mount_uuid-}" "$files_uuid" "$app_mount" "$files_mount" "$storage"
-			happy_service_context && [ "$enabled" = 1 ] &&
-				[ "$storage:$management_transport" = "$7:https" ] &&
-				[ "$port:$data:${mount_uuid-}:$files_uuid" = "$1:$2:$3:$4" ] &&
-				[ "$app_mount" = "$5" ] && [ "$files_mount" = "$6" ]
-		); then
-			echo "Happy: $storage HTTPS start plan changed during preflight" >&2
-			return 1
-		fi
+		happy_https_plan start || return 1
 	fi
 	set -- /usr/sbin/happy --data "$data" --listen "127.0.0.1:$port" --password-policy "$data/password-policy.json"
 	if [ "$management_transport" = https ]; then

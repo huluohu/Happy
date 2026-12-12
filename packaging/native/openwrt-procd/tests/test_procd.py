@@ -95,6 +95,7 @@ timeout() {
     case "$TEST_HEALTH_MODE" in
         delayed) [ "$checks" -gt 1 ] || return 124;;
         timeout) return 124;;
+        health-drift) TEST_PLAN_DRIFT=disabled;;
         empty) TEST_MANAGER_STATE='active with no instances';;
     esac
     (health)
@@ -526,6 +527,25 @@ service_started
         bad = invoke("1", "17007", transport="https", tls="1", action="health")
         self.assertNotEqual(bad.returncode, 0)
         self.assertEqual(bad.stdout, "")
+
+    def test_https_health_refuses_drift_during_preflight_before_probe(self):
+        for storage, files, extra in (
+            ("overlay", "", ("storage",)),
+            ("mounted", "31cc1034-7667-4a23-81e6-cd8fbbd36510",
+             ("app-unavailable", "files-unavailable", "app-remounted", "files-remounted")),
+        ):
+            opts = dict(storage=storage, files_uuid=files, transport="https")
+            for drift in ("port", "disabled", "transport", "recovery", *extra):
+                with self.subTest(storage=storage, drift=drift):
+                    got = invoke("1", "17007", action="health", plan_drift=drift, **opts)
+                    self.assertEqual((got.returncode, got.stdout), (1, ""))
+                    self.assertIn("HTTPS health plan changed during preflight", got.stderr)
+            with self.subTest(storage=storage, action="start"):
+                got = invoke("1", "17007", action="stock_rc_start_shape",
+                             health_mode="health-drift", expected_checks=2, **opts)
+                self.assertEqual(got.returncode, 1, got.stderr)
+                self.assertEqual(got.stdout.splitlines().count("open"), 1)
+                self.assertIn("readiness not confirmed", got.stderr)
 
     def test_unfinished_identity_blocks_start_and_health(self):
         for action in ("stock_rc_start_shape", "health"):
