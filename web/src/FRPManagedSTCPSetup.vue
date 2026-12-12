@@ -20,9 +20,11 @@ const copy: Record<Locale, readonly string[]> = {
     "核对并保存",
     "返回修改",
     "配置已生成，未启用。重启时移除准备参数，保留私有目录并使用下列摘要参数。",
-    "未确认保存结果。先重新打开本页核对，不会自动重试。",
+    "保存结果未确认。可只读核对本次保存回执，不会重发保存请求。",
     "本机证书或配置不符合要求，请重新核对。",
     "仅允许撤销",
+    "核对保存回执",
+    "尚未查到与本次审核完全一致的回执。未重发保存请求。",
   ],
   "zh-Hant": [
     "準備受管 STCP",
@@ -34,9 +36,11 @@ const copy: Record<Locale, readonly string[]> = {
     "確認並儲存",
     "返回修改",
     "設定已產生，尚未啟用。重新啟動時移除準備參數，保留私有目錄並使用下方摘要參數。",
-    "尚未確認儲存結果。請重新開啟本頁核對，不會自動重試。",
+    "儲存結果未確認。可唯讀核對本次回執，不會重送儲存請求。",
     "請重新核對本機憑證及設定。",
     "只允許撤銷",
+    "核對儲存回執",
+    "尚未查到與本次審核完全相符的回執。未重送儲存請求。",
   ],
   "lzh-Hant": [
     "備受管 STCP",
@@ -48,9 +52,11 @@ const copy: Record<Locale, readonly string[]> = {
     "審定而存",
     "返改",
     "簿已成，未啟。重啟時去備簿之參，留私目，加下列參。",
-    "存否未決。請重閱，不復發令。",
+    "存否未決。可閱此回執，不復發令。",
     "請復核憑書與所設。",
     "惟允撤",
+    "核存簿回執",
+    "未得合於所審之回執，未再發令。",
   ],
   en: [
     "Prepare managed STCP",
@@ -62,9 +68,11 @@ const copy: Record<Locale, readonly string[]> = {
     "Confirm and save",
     "Edit",
     "Configuration saved, not enabled. On restart remove the preparation flag, keep the private directory and use this digest flag.",
-    "Save unconfirmed. Reopen this page to check. No automatic retry.",
+    "Save unconfirmed. Check the original receipt without resending the save.",
     "Check the local certificate files and settings.",
     "Only eligible for retirement",
+    "Check save receipt",
+    "No matching receipt confirmed. The save was not resubmitted.",
   ],
   fr: [
     "Préparer STCP géré",
@@ -76,9 +84,11 @@ const copy: Record<Locale, readonly string[]> = {
     "Confirmer et enregistrer",
     "Modifier",
     "Configuration enregistrée, inactive. Au redémarrage, retirez l’option de préparation, gardez le dossier privé et utilisez cette option.",
-    "Enregistrement incertain. Rouvrez la page pour vérifier. Aucun renvoi automatique.",
+    "Enregistrement incertain. Vérifiez le reçu sans renvoyer la demande.",
     "Vérifiez les certificats locaux et les réglages.",
     "Seul retrait autorisé",
+    "Vérifier le reçu",
+    "Aucun reçu correspondant confirmé. La demande n’a pas été renvoyée.",
   ],
   eo: [
     "Prepari administratan STCP",
@@ -90,9 +100,11 @@ const copy: Record<Locale, readonly string[]> = {
     "Konfirmi kaj konservi",
     "Redakti",
     "Agordo konservita, ne aktiva. Ĉe restarto anstataŭigu la preparan opcion per la jena, konservante la privatan dosierujon.",
-    "Konservo necerta. Remalfermu la paĝon por kontroli. Neniu aŭtomata reprovo.",
+    "Konservo necerta. Kontrolu la kvitancon sen resendi la peton.",
     "Kontrolu la lokajn atestilojn kaj agordojn.",
     "Nur revokebla servo",
+    "Kontroli kvitancon",
+    "Neniu kongrua kvitanco konfirmita. La peto ne estis resendita.",
   ],
 };
 const t = computed(() => copy[props.locale]);
@@ -105,9 +117,13 @@ const review = ref<{
   digest: string;
   manifest: string;
   token: string;
+  wire: string;
   at: number;
   mono: number;
 }>();
+// Keep no replay token after an uncertain save. The server retains the
+// published receipt only for this preparation process and owner session.
+const pending = ref<{ wire: string; digest: string }>();
 const busy = ref(false),
   notice = ref<number>(),
   digest = ref(props.saved);
@@ -139,8 +155,12 @@ function edit() {
   clearTimeout(expiry);
   review.value = undefined;
 }
+const owner = props.owner,
+  session = props.session;
 function current() {
   return (
+    owner === props.owner &&
+    session === props.session &&
     !controller.signal.aborted &&
     document.visibilityState !== "hidden" &&
     managementHeaders(route)["X-Happy-Session"] === props.session
@@ -151,6 +171,43 @@ function elapsed(at: number, mono: number) {
     b = performance.now() - mono;
   return a < 0 || b < 0 ? Infinity : Math.max(a, b);
 }
+async function checkReceipt() {
+  const expected = pending.value;
+  if (!expected || !current() || busy.value || digest.value) return;
+  busy.value = true;
+  const signal = AbortSignal.any([
+    controller.signal,
+    AbortSignal.timeout(10000),
+  ]);
+  try {
+    const r = await fetch("/api/" + route, {
+      method: "GET",
+      redirect: "error",
+      cache: "no-store",
+      credentials: "same-origin",
+      signal,
+      headers: { ...managementHeaders(route), "X-Happy-Owner": owner },
+    });
+    // The canonical STCPPrepareResult contains only ASCII names, pins and
+    // numbers. Require the exact original receipt, not merely "prepared".
+    if (
+      r.status !== 200 ||
+      r.headers.get("Content-Type") !== "application/json" ||
+      r.headers.get("Content-Length") !== String(expected.wire.length) ||
+      (await r.text()) !== expected.wire ||
+      signal.aborted
+    )
+      throw Error();
+    if (!current() || pending.value !== expected) return;
+    digest.value = expected.digest;
+    pending.value = undefined;
+    notice.value = undefined;
+  } catch {
+    if (current()) notice.value = 13;
+  } finally {
+    busy.value = false;
+  }
+}
 async function submit(confirm: boolean) {
   const old = review.value;
   if (
@@ -159,7 +216,7 @@ async function submit(confirm: boolean) {
     !ready.value ||
     !!old !== confirm ||
     digest.value ||
-    notice.value === 9
+    pending.value
   )
     return;
   if (old && elapsed(old.at, old.mono) >= 55000) {
@@ -173,6 +230,21 @@ async function submit(confirm: boolean) {
     port: Number(port.value),
     target: target.value,
   };
+  const receipt = (manifest: string, digest: string) =>
+    JSON.stringify({
+      status: "prepared",
+      first: q.first,
+      second: q.second,
+      target: q.target,
+      port: q.port,
+      pins: props.pins,
+      manifest,
+      digest,
+    });
+  if (old && old.wire !== receipt(old.manifest, old.digest)) {
+    edit();
+    return;
+  }
   const at = Date.now(),
     mono = performance.now();
   busy.value = true;
@@ -229,6 +301,7 @@ async function submit(confirm: boolean) {
         digest: x.digest,
         manifest: x.manifest,
         token: x.preview,
+        wire: receipt(x.manifest, x.digest),
         at,
         mono,
       };
@@ -237,6 +310,7 @@ async function submit(confirm: boolean) {
   } catch {
     if (current()) {
       edit();
+      if (old) pending.value = { digest: old.digest, wire: old.wire };
       notice.value = confirm ? 9 : 10;
     }
   } finally {
@@ -267,7 +341,7 @@ onUnmounted(() => {
           </dd>
         </div>
       </dl>
-      <fieldset :disabled="!!review || busy || notice === 9">
+      <fieldset :disabled="!!review || busy || !!pending">
         <label
           >A · a.crt · {{ t[2]
           }}<input
@@ -321,7 +395,16 @@ onUnmounted(() => {
         >
       </p>
       <p v-if="notice" role="status">{{ t[notice] }}</p>
-      <template v-if="review">
+      <button
+        v-if="pending"
+        id="stcp-prepare-check"
+        type="button"
+        :disabled="busy"
+        @click="checkReceipt"
+      >
+        {{ t[12] }}
+      </button>
+      <template v-else-if="review">
         <p>
           Manifest SHA-256: <code>{{ review.manifest }}</code>
         </p>
@@ -343,7 +426,7 @@ onUnmounted(() => {
       </template>
       <button
         id="stcp-prepare-review"
-        v-else-if="notice !== 9"
+        v-else
         type="button"
         :disabled="busy || !ready"
         @click="submit(false)"

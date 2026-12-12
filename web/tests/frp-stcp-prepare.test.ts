@@ -4,7 +4,12 @@ import { click, flush, harness, set } from "./auth-static-harness.ts";
 const pins = ["1", "2", "3", "4", "5"].map((s) => s.repeat(64));
 const owner = "a".repeat(64),
   session = "b".repeat(64);
-function fixture(t: TestContext, wrongTarget = false) {
+function fixture(
+  t: TestContext,
+  wrongTarget = false,
+  recover?: () => Promise<Response>,
+) {
+  const reads: RequestInit[] = [];
   const calls: Record<string, unknown>[] = [];
   const h = harness(
     async () => {
@@ -23,13 +28,17 @@ function fixture(t: TestContext, wrongTarget = false) {
             (r.headers as Record<string, string>)["X-Happy-Owner"],
             owner,
           );
-          if (r.method === "GET")
+          if (r.method === "GET") {
+            reads.push(r);
+            if (recover && reads.length > 1) return recover();
             return {
               ok: true,
               json: async () => ({ status: "prepare", pins }),
             };
+          }
           const q = JSON.parse(String(r.body));
           calls.push(q);
+          if (recover && q.confirm) throw Error("lost reply");
           const view = {
             pins,
             first: q.first,
@@ -66,7 +75,7 @@ function fixture(t: TestContext, wrongTarget = false) {
     await click(h.id("stcp-choose-b"));
     await click(h.id("stcp-prepare-review"));
   };
-  return { h, calls, fill, exists };
+  return { h, calls, fill, exists, reads };
 }
 test("prepare B requires review of both mappings and never enrolls or starts", async (t) => {
   const { h, calls, fill, exists } = fixture(t);
@@ -107,4 +116,101 @@ test("backgrounding destroys pending preparation", async (t) => {
   await flush();
   assert.equal(f.exists("stcp-prepare-confirm"), false);
   assert.equal(f.calls.length, 1);
+});
+
+function receipt(changes: Record<string, unknown> = {}) {
+  const raw = JSON.stringify({
+    status: "prepared",
+    first: "alpha",
+    second: "beta",
+    target: "b",
+    port: 18443,
+    pins,
+    manifest: "d".repeat(64),
+    digest: "c".repeat(64),
+    ...changes,
+  });
+  return new Response(raw, {
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Length": String(raw.length),
+    },
+  });
+}
+test("lost preparation receipt is checked in place by a bodyless GET, never by replaying save", async (t) => {
+  let changes: Record<string, unknown> = {};
+  const f = fixture(t, false, async () => receipt(changes));
+  await f.fill();
+  await click(f.h.id("stcp-prepare-confirm"));
+  assert.equal(f.reads.length, 1);
+  assert.equal(f.exists("stcp-prepare-confirm"), false);
+  assert.equal(f.exists("stcp-prepare-review"), false);
+  for (changes of [
+    { status: "prepare" },
+    { first: "delta" },
+    { second: "zeta" },
+    { target: "a" },
+    { port: 18543 },
+    { pins: [...pins].reverse() },
+    { manifest: "e".repeat(64) },
+    { digest: "f".repeat(64) },
+    { preview: "N".repeat(26) },
+  ]) {
+    await click(f.h.id("stcp-prepare-check"));
+    assert.equal(f.exists("stcp-prepare-digest"), false);
+    assert.equal(f.exists("stcp-prepare-confirm"), false);
+    assert.equal(f.exists("stcp-prepare-review"), false);
+  }
+  changes = {};
+  await click(f.h.id("stcp-prepare-check"));
+  assert.match(
+    f.h.id("stcp-prepare-digest").text ?? "",
+    /--frp-managed-stcp-sha256=c{64}/,
+  );
+  assert.equal(f.exists("stcp-prepare-check"), false);
+  assert.equal(f.calls.length, 2);
+  for (const r of f.reads.slice(1)) {
+    assert.equal(r.body, undefined);
+    assert.equal(r.cache, "no-store");
+    assert.equal(r.redirect, "error");
+    assert.equal(r.credentials, "same-origin");
+    assert.equal(
+      (r.headers as Record<string, string>)["X-Happy-Session"],
+      session,
+    );
+  }
+});
+test("late recovery after hiding the setup cannot restore its digest", async (t) => {
+  let resolve!: (r: Response) => void;
+  const f = fixture(
+    t,
+    false,
+    () =>
+      new Promise<Response>((r) => {
+        resolve = r;
+      }),
+  );
+  await f.fill();
+  await click(f.h.id("stcp-prepare-confirm"));
+  const checking = click(f.h.id("stcp-prepare-check"));
+  await flush();
+  assert.ok(f.h.id("stcp-prepare-check").props.disabled);
+  await click(f.h.id("stcp-prepare-check"));
+  assert.equal(f.reads.length, 2);
+  f.h.setVisibility("hidden");
+  await flush();
+  resolve(receipt());
+  await checking;
+  assert.equal(f.exists("stcp-prepare-digest"), false);
+  assert.equal(f.calls.length, 2);
+});
+
+test("a changed mapping invalidates confirmation before it can be sent", async (t) => {
+  const f = fixture(t);
+  await f.fill();
+  await set(f.h.id("stcp-first"), "delta");
+  await click(f.h.id("stcp-prepare-confirm"));
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.exists("stcp-prepare-confirm"), false);
+  assert.equal(f.exists("stcp-prepare-digest"), false);
 });
