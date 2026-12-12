@@ -45,9 +45,24 @@ $CMD_SYNC
 """
 
 
+# QDK expands the reviewed fragment in this same here-document. Start
+# with a successful no-op for empty or comment-only hooks. Preserve shell
+# scope and check the final status at removal time, not generation time.
+PRE_REMOVE = b"\n$PKG_PRE_REMOVE\n"
+CHECKED_PRE_REMOVE = rb"""
+:
+$PKG_PRE_REMOVE
+case \$? in
+    0) ;;
+    *) exit \$? ;;
+esac
+"""
+
+
 def insert_guard(vendor, guard):
     pairs = (
         (REMOVE_CALLBACKS, CHECKED_CALLBACKS),
+        (PRE_REMOVE, CHECKED_PRE_REMOVE),
         (INIT, b"\n" + guard.rstrip() + b"\n" + INIT
          + b"\tassign_base\n\thappy_qdk_require_fresh_target\n"),
         (BEFORE_LIST, b"\n\tassign_arch\n\n\thappy_qdk_require_fresh_target\n\tif [ -f $SYS_QPKG_DIR/.list ]; then\n"),

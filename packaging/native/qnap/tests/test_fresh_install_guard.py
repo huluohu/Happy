@@ -96,7 +96,7 @@ class FreshGuard(unittest.TestCase):
         mock = (b"#!/bin/sh\ninit(){\n\t# vendor setup\n\tassign_arch\n\n\tif [ -f $SYS_QPKG_DIR/.list ]; then\n"
                 b"\t\ttouch BAD\n\tfi\n}\npre_install(){\n\ttouch BAD\n}\n")
         source=(QNAP/"fresh-install-guard.sh").read_bytes()
-        mock += b"cat <<-EOF\n" + gen.REMOVE_CALLBACKS + b"EOF\n"
+        mock += b"cat <<-EOF\n" + gen.REMOVE_CALLBACKS + b"$PKG_PRE_REMOVE\nEOF\n"
         actual=gen.insert_guard(mock,source)
         self.assertIn(source,actual)
         self.assertLess(actual.index(b"happy_qdk_require_fresh_target",actual.index(b"\ninit(){")),
@@ -113,7 +113,7 @@ class FreshGuard(unittest.TestCase):
 class RemovalGuard(unittest.TestCase):
     # Only render the uninstaller's callback slice. There are no vendor
     # executables, real removal routines, package registry or host services.
-    TEMPLATE = b"""#!/bin/sh
+    TEMPLATE = rb"""#!/bin/sh
 init(){
 	assign_arch
 
@@ -133,6 +133,7 @@ if [ -x $SYS_INIT_DIR/$QPKG_SERVICE_PROGRAM ]; then
 	$CMD_SYNC
 fi
 $PKG_PRE_REMOVE
+echo "\${cleanup_marker:-cleanup}"
 EOF
 """
 
@@ -150,15 +151,14 @@ EOF
             volume = root/"volume"
             volume.symlink_to(root, target_is_directory=True)
             env = dict(PATH="/usr/bin:/bin", SYS_INIT_DIR=str(init), SYS_QPKG_DIR=str(installed),
-                       QPKG_SERVICE_PROGRAM="Happy.sh", CMD_SLEEP=":", CMD_SYNC=":",
-                       PKG_PRE_REMOVE="echo cleanup")
-            script = subprocess.run(["/bin/sh"], input=cooked, env=env, capture_output=True,
-                                    check=True, timeout=3).stdout
+                       QPKG_SERVICE_PROGRAM="Happy.sh", CMD_SLEEP=":", CMD_SYNC=":")
             hook.write_text('#!/bin/sh\n[ "$0" = "$EXPECTED_HOOK" ] || exit 87\necho "$1"\ncase "$1" in stop) exit "$STOP";; remove) exit "$REMOVE";; *) exit 98;; esac\n')
             hook.chmod(0o755)
             alias.symlink_to(hook)
 
-            def check(code, output, stop=0, remove=0):
+            def check(code, output, stop=0, remove=0, routine=""):
+                script = subprocess.run(["/bin/sh"], input=cooked, env=dict(env, PKG_PRE_REMOVE=routine),
+                                        capture_output=True, check=True, timeout=3).stdout
                 result = subprocess.run(["/bin/sh"], input=script, env=dict(env, STOP=str(stop), REMOVE=str(remove), EXPECTED_HOOK=str(hook)),
                                         capture_output=True, timeout=3)
                 self.assertEqual(result.returncode, code, result.stdout)
@@ -166,6 +166,13 @@ EOF
 
             with self.subTest("settled"):
                 check(0, [b"stop", b"remove", b"cleanup"])
+            for routine, code, lines in (
+                    ("false", 1, []),
+                    ("{\n echo pre; (exit 23)\n}", 23, [b"pre"]),
+                    ("# no package-specific cleanup", 0, [b"cleanup"]),
+                    ("{\n echo pre; cleanup_marker=continued\n}", 0, [b"pre", b"continued"])):
+                with self.subTest(routine=routine):
+                    check(code, [b"stop", b"remove", *lines], routine=routine)
             with self.subTest("equivalent alias resolves to the installed script"):
                 alias.unlink()
                 alias.symlink_to(volume/"Happy"/"Happy.sh")
