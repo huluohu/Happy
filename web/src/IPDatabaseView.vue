@@ -80,7 +80,32 @@ const query = reactive({
   compare: false,
   addresses: "",
 });
-const priorityDraft = reactive<Record<string, number>>({});
+const priorityDraft = reactive<Record<string, number>>(Object.create(null));
+function selectedPriority(s: Spec) {
+  return priorityDraft[s.name] ?? s.ipdbPriority ?? 0;
+}
+function priorityOwner(s: Spec) {
+  const priority = selectedPriority(s);
+  // Only committed, enabled databases compete within the same address family.
+  if (!priority) return;
+  return databases.value.find(
+    (row) =>
+      row.enabled &&
+      row.name !== s.name &&
+      row.database?.family === s.database?.family &&
+      row.ipdbPriority === priority,
+  )?.name;
+}
+function previewActivation(s: Spec) {
+  const priority = selectedPriority(s);
+  if (s.enabled || priority === (s.ipdbPriority ?? 0) || priorityOwner(s))
+    return;
+  return prepare(
+    { ...s, enabled: true, ipdbPriority: priority },
+    false,
+    "ipdb-enable-order-preview-" + s.name,
+  );
+}
 const restoreDraft = reactive({ name: "", version: "" });
 const history = computed(() => ipdbHistory(props.state, restoreDraft.name));
 const previewEpoch = new IPDBPreviewGate();
@@ -782,7 +807,7 @@ onUnmounted(() => {
                 }}</label>
                 <select
                   :id="'ipdb-priority-' + s.name"
-                  :value="priorityDraft[s.name] ?? s.ipdbPriority ?? 0"
+                  :value="selectedPriority(s)"
                   :disabled="
                     blocked ||
                     busy ||
@@ -799,6 +824,13 @@ onUnmounted(() => {
                   <option :value="0">{{ t("ipdbUnordered") }}</option>
                   <option v-for="n in 4" :key="n" :value="n">{{ n }}</option>
                 </select>
+                <small
+                  v-if="!s.enabled && priorityOwner(s)"
+                  :id="'ipdb-order-conflict-' + s.name"
+                  role="status"
+                >
+                  {{ t("ipdbSlotTaken") }}: {{ priorityOwner(s) }}
+                </small>
               </td>
               <td class="inventory-actions">
                 <button
@@ -814,8 +846,7 @@ onUnmounted(() => {
                     prepare(
                       {
                         ...s,
-                        ipdbPriority:
-                          priorityDraft[s.name] ?? s.ipdbPriority ?? 0,
+                        ipdbPriority: selectedPriority(s),
                       },
                       false,
                       'ipdb-order-preview-' + s.name,
@@ -842,6 +873,32 @@ onUnmounted(() => {
                   "
                 >
                   {{ s.enabled ? t("ipdbDisable") : t("ipdbEnable") }}
+                  <template
+                    v-if="
+                      !s.enabled &&
+                      selectedPriority(s) !== (s.ipdbPriority ?? 0)
+                    "
+                  >
+                    · {{ s.ipdbPriority || t("ipdbUnordered") }}
+                  </template>
+                </button>
+                <button
+                  v-if="
+                    !s.enabled && selectedPriority(s) !== (s.ipdbPriority ?? 0)
+                  "
+                  :id="'ipdb-enable-order-preview-' + s.name"
+                  :disabled="
+                    blocked ||
+                    busy ||
+                    !!uncertain ||
+                    state.writeBlocked ||
+                    state.canWrite !== true ||
+                    !!priorityOwner(s)
+                  "
+                  @click="previewActivation(s)"
+                >
+                  {{ t("ipdbEnableOrder") }} ·
+                  {{ selectedPriority(s) || t("ipdbUnordered") }}
                 </button>
               </td>
             </tr>

@@ -5863,6 +5863,22 @@ const rows = {
     "0 · Recherche individuelle",
     "0 · Nur individua serĉo",
   ],
+  ipdbEnableOrder: [
+    "预览按所选顺位启用",
+    "預覽按所選順位啟用",
+    "覽依所選之序啟庫",
+    "Preview enable with selected priority",
+    "Prévisualiser l’activation à la priorité choisie",
+    "Antaŭvidi aktivigon laŭ la elektita prioritato",
+  ],
+  ipdbSlotTaken: [
+    "该顺位已由以下库启用",
+    "此順位已由下列資料庫啟用",
+    "此序已有啟庫",
+    "Priority in use by",
+    "Priorité utilisée par",
+    "Prioritaton uzas",
+  ],
   ipdbOrderPreview: [
     "预览顺位变更",
     "預覽順位變更",
