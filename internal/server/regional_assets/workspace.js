@@ -320,23 +320,32 @@
       }
 
       async function showScheduledImport() {
-        if(!scheduleEnabled||scheduleStatusRead||scheduleMutation||document.hidden)return;
+        if(!scheduleEnabled||scheduleStatusRead||scheduleMutation||document.hidden||(baiduPair&&pendingLocalStop))return;
         // A Baidu pair mutation retires the pending read. Its late response
         // must neither restore old controls nor release a newer read's slot.
         const read={}, generation=pageGeneration, pendingEdit=baiduEditReceipt;
         scheduleStatusRead=read;
-        const currentRead=()=>scheduleStatusRead===read&&generation===pageGeneration;
+        const localStopEpoch=localStops;
+        const currentRead=()=>scheduleStatusRead===read&&generation===pageGeneration&&(!baiduPair||localStopEpoch===localStops);
         try {
           let result;
           try{
             result=await(await req(provider,route+"/status")).json();
           }catch(error){
-            // A live pair can lose its journal between two ordinary polls.
-            // Fetch the memory-only view once; never replay a stop here.
-            if(baiduPair&&scheduleActive&&currentRead()&&error.status===404&&!localPairOnly){
+            // The mount can disappear before the first poll or after an idle
+            // view. Neither proves the absence of a worker in this session.
+            if(baiduPair&&currentRead()&&error.status===404&&!localPairOnly){
               localPairOnly=true;
-              const old=schedulePanel.querySelector("[data-schedule-stop]");
-              if(old)old.hidden=true;
+              baiduScheduleKnown=false;
+              baiduEditing=false;
+              schedulePick++;
+              schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+              schedulePanel.querySelector("[data-baidu-preset]")?.replaceChildren();
+              clearBaiduScheduleCheck();
+              for(const selector of ["[data-schedule-stop]","[data-schedule-choose]"]){
+                const old=schedulePanel.querySelector(selector);
+                if(old)old.hidden=true;
+              }
               if(!localPair.children.length)await readLocalPair(setupRequest);
             }
             throw error;
@@ -493,7 +502,7 @@
           clearBaiduEdit();
           return chooseScheduleFolder("root",pick);
         });
-        choose.dataset.scheduleChoose="";choose.hidden=!scheduleConnected||requireSavedResume||baiduEditFenced();
+        choose.dataset.scheduleChoose="";choose.hidden=!scheduleConnected||requireSavedResume||baiduEditFenced()||baiduPair;
         if(ali&&pair) choose.textContent=t("baiduScheduleChoose")+" · "+scheduleFolder;
         const stop=button(schedulePanel,t(pair?"baiduPairScheduleStop":outbound?"baiduUploadScheduleStop":"baiduScheduleStop"),async()=>{
           if(baiduPair&&(!stop.isConnected||scheduleMutation||!scheduleActive||localPairOnly))return;
@@ -506,7 +515,7 @@
         queueMicrotask(()=>showScheduledImport().catch(()=>{}));
       }
       async function chooseScheduleFolder(id,pick,prior=null,edit=null,denied=false) {
-        if(baiduPair&&(scheduleMutation||baiduEditFenced()))return;
+        if(baiduPair&&(!baiduScheduleKnown||scheduleActive||scheduleMutation||baiduEditFenced()))return;
         if(!/^(root|d-[a-f0-9]{32})$/.test(id)||!scheduleConnected||scheduleSelection===null)throw Error();
         const generation=++schedulePick, editPage=pageGeneration, editGrant=scheduleGrant;
         const currentEdit=()=>generation===schedulePick&&editPage===pageGeneration&&editGrant===scheduleGrant&&
@@ -1098,7 +1107,7 @@
     let setupRequest = 0, baiduConsentNotice = "";
     let displayedBaiduUpload=null, reloadBaiduActions=null;
     const localPair=setupArea?add(setupArea,"div"):null;
-    let pendingLocalStop=false;
+    let pendingLocalStop=false, localStops=0;
     const readLocalPair=async ticket=>{
       if(pendingLocalStop)return;
       const current=()=>ticket===setupRequest&&localPair.isConnected;
@@ -1117,6 +1126,7 @@
         const stop=button(localPair,t("baiduPairScheduleStop"),async()=>{
           if(!current()||!stop.isConnected||pendingLocalStop)return;
           pendingLocalStop=true;
+          localStops++;
           stop.remove();
           summary.textContent=t("checking");
           let drained=false;
@@ -1135,7 +1145,9 @@
       }
     };
     const paintBaiduSetup = async (explicit=false) => {
-      if (!setup) return;
+      // The local stop owns this receipt until its response settles. A
+      // manual recheck must not retire it or present a second stop.
+      if (!setup || (explicit&&pendingLocalStop)) return;
       const ticket = ++setupRequest;
       localPair.replaceChildren();
       reloadBaiduActions?.remove();

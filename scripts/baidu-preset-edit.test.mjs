@@ -81,7 +81,9 @@ async function scenario(kind){
   let job="d".repeat(64), completeStop;
   const manualOnly=kind==="setup-manual";
   const liveLoss=kind==="setup-job-live";
-  let ready=liveLoss||kind==="setup-loss", failStatus=false;
+  const initialLoss=kind==="setup-job-initial";
+  const staleIdle=kind==="setup-job-idle";
+  let ready=initialLoss||staleIdle||liveLoss||kind==="setup-loss", failStatus=false;
   const manualReselect=kind==="manual-upload-reselect";
   const manualUpload=kind==="manual-upload-uncertain"||manualReselect;
   let dropManualUpload;
@@ -290,6 +292,8 @@ async function scenario(kind){
       pairReceipt=journalReceipt.after;
       return result({stopped:true});
     case "pair-schedule/status":{
+      if(initialLoss&&job)ready=false;
+      if((initialLoss||staleIdle)&&!ready)return result({code:"cloud_storage_unavailable"},404);
       if(liveLoss)return ready?result({active:true,state:"waiting",rounds:1,totalUploaded:3,totalImported:2}):result({code:"cloud_storage_unavailable"},404);
       const response=result(pairReceipt??{active:false,state:readOnly?"auth-failed":"idle"});
       if(holdPairRefresh){
@@ -412,24 +416,72 @@ async function scenario(kind){
         for(const fn of intervals)await fn();
         assert.equal(traces.filter(([path])=>path.endsWith("/pair-schedule/local-status")).length,1);
       }
+      if(initialLoss||staleIdle){
+        const choose=panel.querySelector("[data-schedule-choose]");
+        if(staleIdle){
+          assert.equal(choose.hidden,false);
+          await choose.click();
+          assert.ok(panel.querySelector("[data-schedule-start]"));
+          ready=false;
+          for(const fn of intervals)await fn();
+        }
+        assert.ok(stop(),"a missing mount must not hide an already running job");
+        assert.equal(choose.hidden,true);
+        const reads=folderReads;
+        await choose.listeners.click();
+        assert.equal(folderReads,reads);
+        assert.equal(panel.querySelector("[data-schedule-start]"),null);
+        for(const fn of intervals)await fn();
+        assert.equal(traces.filter(([path])=>path.endsWith("/pair-schedule/local-status")).length,1);
+      }
       const old=stop();
       assert.ok(old,"owner can reach an existing job without upload storage");
       assert.match(view().textContent,/3.*2/);
-      assert.equal(!!panel.querySelector("[data-schedule-choose]")?.hidden,liveLoss);
+      assert.equal(!!panel.querySelector("[data-schedule-choose]")?.hidden,liveLoss||initialLoss||staleIdle);
       job="e".repeat(64);
       await refresh.click();
       await old.listeners.click();
       assert.deepEqual(posts(),[]);
+      let oldPoll;
+      if(staleIdle){
+        ready=true;
+        holdPairRefresh=true;
+        oldPoll=Promise.all(intervals.map(fn=>fn()));
+        assert.equal(typeof releasePairRefresh,"function");
+      }
       const current=stop();
       const pending=current.click();
       await current.listeners.click();
       assert.deepEqual(posts(),["/api/cloud-storage/baidu/pair-schedule/local-stop"]);
       assert.equal(stop(),null);
+      if(kind==="setup-job-refresh"){
+        await refresh.click();
+        assert.ok(view(),"refresh must not lose an in-flight local stop");
+        assert.equal(stop(),null);
+      }
+      if(initialLoss||staleIdle){
+        ready=true;
+        for(const fn of intervals)await fn();
+        assert.ok(view(),"the returned mount must not hide a pending stop");
+        assert.equal(panel.querySelector("[data-schedule-choose]").hidden,true);
+      }
       completeStop();
       await pending;
+      if(staleIdle){
+        releasePairRefresh();
+        await oldPoll;
+      }
       assert.equal(view().dataset.baiduLocalPairState,job?"unconfirmed":"drained");
       await current.listeners.click();
       assert.equal(posts().length,1);
+      if(initialLoss||staleIdle){
+        for(const fn of intervals)await fn();
+        assert.equal(view(),null);
+        assert.equal(panel.querySelector("[data-schedule-choose]").hidden,false);
+        assert.equal(posts().length,1);
+        assert.deepEqual(unexpected,[]);
+        return;
+      }
       await refresh.click();
       assert.equal(!!stop(),!!job);
       assert.equal(view().dataset.baiduLocalPairState,job?"waiting":"check-remote");
@@ -1461,7 +1513,7 @@ for(const localProbe of ["available","readonly","missing","remounted","readonly-
 for(const change of ["sync","manual","loss","flap","retry"])
   test("Baidu setup reload uses current session capabilities after custody change: "+change,()=>scenario("setup-"+change));
 
-for(const mode of ["drained","replaced","live"])
+for(const mode of ["drained","replaced","live","initial","idle","refresh"])
   test("Baidu lost custody allows only an explicit generation-bound local stop: "+mode,()=>scenario("setup-job-"+mode));
 
 for(const mode of ["fresh","replaced","hidden","media","unknown","expired","interrupted"])
