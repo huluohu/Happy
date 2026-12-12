@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import { api, APIError, authenticationTransaction } from "./api";
+import { messages } from "./locales";
 import { receiverCopy } from "./managed-tls-receiver-copy";
 import type { Locale } from "./preferences";
 
@@ -162,6 +163,7 @@ const copy = computed(() => labels[props.locale]);
 const status = ref<Sender>();
 const busy = ref(false);
 const failed = ref(false);
+const denied = ref(false);
 const review = ref<Reply>();
 const invitation = ref("");
 const ca = ref("");
@@ -177,11 +179,29 @@ function deactivate() {
   ++epoch;
   busy.value = false;
   failed.value = false;
+  denied.value = false;
+  status.value = undefined;
   clean();
 }
-async function perform(
-  action?: "generate" | "rotate" | "export" | "preview" | "pair",
-) {
+type SenderAction = "generate" | "rotate" | "export" | "preview" | "pair";
+// A new read may legitimately give the same revision. An old control
+// must never take on that reading or consume a replacement review.
+function control(action?: SenderAction) {
+  const stamp = epoch;
+  const shown = status.value;
+  const plan = review.value;
+  return (event: Event) => {
+    event.preventDefault();
+    if (
+      stamp === epoch &&
+      shown === status.value &&
+      plan === review.value &&
+      !denied.value
+    )
+      return perform(action);
+  };
+}
+async function perform(action?: SenderAction) {
   if (busy.value || !props.active || props.blocked) return;
   const old = status.value;
   if ((action && !old) || (action === "pair" && !review.value?.review)) return;
@@ -193,7 +213,6 @@ async function perform(
     stamp === epoch &&
     props.decisionRevision === decision;
   busy.value = true;
-  failed.value = false;
   const payload = action
     ? {
         action,
@@ -234,12 +253,17 @@ async function perform(
       if (current()) {
         clean();
         status.value = v;
+        failed.value = false;
       }
     }
   } catch (e) {
     if (current()) {
       clean();
-      failed.value = true;
+      status.value = undefined;
+      denied.value =
+        e instanceof APIError &&
+        (e.code === "unauthorized" || e.code === "forbidden");
+      failed.value = !denied.value;
       if (e instanceof APIError && e.code === "unauthorized")
         emit("unauthorized");
     }
@@ -253,46 +277,51 @@ watch(
     deactivate();
     if (props.active && !props.blocked) void perform();
   },
-  { immediate: true },
+  { immediate: true, flush: "sync" },
 );
 onUnmounted(deactivate);
 </script>
 <template>
   <section
-    v-if="active && status && status.phase !== 'unsupported'"
+    v-if="
+      active &&
+      !blocked &&
+      (failed || denied || (status && status.phase !== 'unsupported'))
+    "
     id="tls-managed-sender"
     aria-labelledby="tls-managed-sender-heading"
   >
     <h3 id="tls-managed-sender-heading">{{ copy[0] }}</h3>
-    <p v-if="failed || status.phase === 'unavailable'" role="alert">
+    <p v-if="denied" role="alert">{{ messages[locale].forbidden }}</p>
+    <p v-else-if="failed || status?.phase === 'unavailable'" role="alert">
       {{ common.error }}
     </p>
     <button
-      v-if="status.phase === 'idle'"
+      v-if="status?.phase === 'idle'"
       id="tls-sender-generate"
       type="button"
       :disabled="blocked || busy"
-      @click="perform('generate')"
+      :onClick="control('generate')"
     >
       {{ copy[1] }}
     </button>
-    <p v-if="status.phase === 'paired'">{{ replacementCopy[0] }}</p>
-    <p v-if="status.phase === 'replace' || status.phase === 'replace-ready'">
+    <p v-if="status?.phase === 'paired'">{{ replacementCopy[0] }}</p>
+    <p v-if="status?.phase === 'replace' || status?.phase === 'replace-ready'">
       {{ replacementCopy[1] }}
     </p>
     <template
       v-if="
-        status.phase === 'ready' ||
-        status.phase === 'replace' ||
-        status.phase === 'replace-ready'
+        status?.phase === 'ready' ||
+        status?.phase === 'replace' ||
+        status?.phase === 'replace-ready'
       "
     >
       <button
-        v-if="status.phase === 'replace'"
+        v-if="status?.phase === 'replace'"
         id="tls-sender-rotate"
         type="button"
         :disabled="blocked || busy"
-        @click="perform('rotate')"
+        :onClick="control('rotate')"
       >
         {{ replacementCopy[2] }}
       </button>
@@ -300,7 +329,7 @@ onUnmounted(deactivate);
         id="tls-sender-export"
         type="button"
         :disabled="blocked || busy"
-        @click="perform('export')"
+        :onClick="control('export')"
       >
         {{ copy[2] }}
       </button>
@@ -340,15 +369,15 @@ onUnmounted(deactivate);
           type="button"
           :disabled="blocked || busy"
           aria-describedby="tls-sender-review"
-          @click="perform('pair')"
+          :onClick="control('pair')"
         >
-          {{ status.phase === "ready" ? copy[4] : replacementCopy[3] }}
+          {{ status?.phase === "ready" ? copy[4] : replacementCopy[3] }}
         </button>
         <button type="button" :disabled="busy" @click="clean">
           {{ common.cancel }}
         </button>
       </template>
-      <form v-else @submit.prevent="perform('preview')">
+      <form v-else :onSubmit="control('preview')">
         <label
           >{{ common.invitation
           }}<textarea
@@ -370,11 +399,17 @@ onUnmounted(deactivate);
         </button>
       </form>
     </template>
-    <p v-if="status.phase === 'paired'" id="tls-sender-paired" role="status">
+    <p v-if="status?.phase === 'paired'" id="tls-sender-paired" role="status">
       {{ copy[6] }}
     </p>
-    <button type="button" :disabled="blocked || busy" @click="perform()">
-      {{ common.refresh }}
+    <button
+      v-if="!denied"
+      id="tls-sender-refresh"
+      type="button"
+      :disabled="blocked || busy"
+      :onClick="control()"
+    >
+      {{ messages[locale].refresh }}
     </button>
   </section>
 </template>
