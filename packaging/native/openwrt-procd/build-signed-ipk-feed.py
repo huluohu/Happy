@@ -181,7 +181,9 @@ def verify_split_reader_member(package, index):
     return verified_payload(package, index)["usr/sbin/happy"][2]
 
 
-def verify(feed, host, pub, public_digest, *, retained=None):
+def verify(feed, host, pub, public_digest, *, retained=None, restore_to=None):
+    if restore_to is not None and retained is None:
+        raise ValueError("approved original required")
     usign = host_usign(host)
     observed = []
     if retained is not None:
@@ -233,7 +235,71 @@ def verify(feed, host, pub, public_digest, *, retained=None):
                        target=TARGET)
     if any(STAGE.input_stamp(path.lstat()) != stamp for path, stamp in observed):
         raise ValueError("IPK verification material changed during readback")
+    if restore_to is not None:
+        if feed in restore_to.parents or host in restore_to.parents:
+            raise ValueError("use an output area outside the source feed and ImageBuilder")
+        restore_feed(restore_to, {filename: package, "Packages.gz": compressed, "Packages.sig": signed},
+                     receipt, observed, host, pub, public_digest)
     return receipt
+
+
+def restore_feed(output, artifacts, receipt, observed, host, pub, public_digest):
+    """Reassemble the three original opkg files; never replace an existing directory."""
+    import ctypes
+
+    parent = output.parent
+    if (sys.platform != "linux" or not output.is_absolute() or output.name in ("", ".", "..")
+            or parent.resolve(strict=True) != parent or os.path.lexists(output)):
+        raise ValueError("expected a new absolute feed path on Linux")
+    info = parent.stat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError("private output parent required")
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise ValueError("atomic no-replace rename unavailable")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    with tempfile.TemporaryDirectory(prefix=".happy-opkg-", dir=parent) as scratch:
+        staged = Path(scratch) / "feed"
+        staged.mkdir(mode=0o700)
+        pins = list(observed)
+        for name, data in artifacts.items():
+            path = staged / name
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as entry:
+                entry.write(data)
+                entry.flush()
+                os.fsync(fd)
+                file_info = os.fstat(fd)
+                if stat.S_IMODE(file_info.st_mode) != 0o600 or file_info.st_nlink != 1:
+                    raise ValueError("unexpected staged file")
+                pins.append((path, STAGE.input_stamp(file_info)))
+        if stat.S_IMODE(staged.lstat().st_mode) != 0o700 or {p.name for p in staged.iterdir()} != set(artifacts):
+            raise ValueError("unexpected staged directory")
+        pins.append((staged, STAGE.input_stamp(staged.lstat())))
+        checked = verify(staged, host, pub, public_digest)
+        if checked != {key: receipt[key] for key in
+                       ("package", "packageSha256", "operatorPublicKeySha256", "binarySha256")}:
+            raise ValueError("restored feed does not match the approved original")
+        directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open(staged, directory)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        fd = os.open(parent, directory)
+        try:
+            if (not os.path.samestat(info, os.fstat(fd))
+                    or stat.S_IMODE(os.fstat(fd).st_mode) != 0o700
+                    or any(STAGE.input_stamp(path.lstat()) != stamp for path, stamp in pins)):
+                raise ValueError("source or restored feed changed")
+            # Both names are relative to the same verified parent; RENAME_NOREPLACE.
+            if rename(fd, os.fsencode(staged.relative_to(parent)), fd, os.fsencode(output.name), 1):
+                raise OSError(ctypes.get_errno(), "cannot publish restored feed")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def build(binary, approved, version, host, key, pub, output):
@@ -299,27 +365,42 @@ def build(binary, approved, version, host, key, pub, output):
     return digests[filename]
 
 
-def verify_main(argv, *, retained=False):
+def verify_main(argv, *, retained=False, restore=False):
     parser = argparse.ArgumentParser(
-        description="Verify a copied Happy IPK feed without installing or accessing a network.",
+        description=("Restore original signed index, signature and approved IPK into a new private "
+                     "Linux feed directory. No signing, installation, key import or device access."
+                     if restore else "Verify a copied Happy IPK feed without installing or accessing a network."),
         allow_abbrev=False)
+    single = {"action": "append"} if restore else {}
+    if restore:
+        parser.add_argument("--output", type=Path, required=True, **single,
+                            help="New absolute directory under a private 0700 parent; no overwrite.")
     if retained:
-        parser.add_argument("--ipk", type=Path, required=True)
+        parser.add_argument("--ipk", type=Path, required=True, **single)
         for name in ("ipk-sha256", "binary-sha256", "version"):
-            parser.add_argument("--" + name, required=True)
+            parser.add_argument("--" + name, required=True, **single)
     for name in ("feed", "imagebuilder-host", "public-key"):
-        parser.add_argument("--" + name, required=True, type=Path)
-    parser.add_argument("--public-key-sha256", required=True)
+        parser.add_argument("--" + name, required=True, type=Path, **single)
+    parser.add_argument("--public-key-sha256", required=True, **single)
     opts = parser.parse_args(argv)
+    if restore:
+        for name, values in vars(opts).items():
+            if len(values) != 1:
+                parser.error("each approval and path is required exactly once")
+            setattr(opts, name, values[0])
     try:
         result = verify(opts.feed, opts.imagebuilder_host, opts.public_key, opts.public_key_sha256,
-                        retained=opts if retained else None)
+                        retained=opts if retained else None, restore_to=opts.output if restore else None)
     except (OSError, ValueError, EOFError, zlib.error, subprocess.SubprocessError) as error:
+        if restore:
+            parser.exit(1, f"Restoration refused or unconfirmed ({type(error).__name__}); verify output separately.\n")
         parser.exit(1, f"OpenWrt IPK feed verification refused ({type(error).__name__}).\n")
     print(json.dumps(result, sort_keys=True))
 
 
 def main():
+    if sys.argv[1:2] == ["--restore-retained-feed"]:
+        return verify_main(sys.argv[2:], retained=True, restore=True)
     if sys.argv[1:2] == ["--verify-retained-ipk"]:
         return verify_main(sys.argv[2:], retained=True)
     if sys.argv[1:2] == ["--verify"]:

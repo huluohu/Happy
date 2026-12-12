@@ -15,7 +15,7 @@ from test_signed_ipk import ipk, executable
 
 
 class RetainedIPK(unittest.TestCase):
-    def check(self, fault=None):
+    def check(self, fault=None, restore=False):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             feed = root / "archive"
@@ -43,11 +43,30 @@ class RetainedIPK(unittest.TestCase):
             retained.chmod(0o400)
             approved = digest(raw)
 
+            output = root / "restored"
+            if fault == "occupied":
+                output.mkdir()
+            if fault == "in-feed":
+                feed.chmod(0o700)
+                output = feed / "restored"
+            if fault == "public-parent":
+                root.chmod(0o755)
+            if fault == "alias":
+                output.symlink_to(feed)
+
             def usign(argv, **kw):
                 self.assertEqual(argv[0:2], [str(tool), "-V"])
                 self.assertEqual(Path(argv[argv.index("-m") + 1]).read_bytes(), index)
                 self.assertEqual(Path(argv[argv.index("-p") + 1]).read_bytes(), public.read_bytes())
                 self.assertEqual(Path(argv[argv.index("-x") + 1]).read_bytes(), b"test signature")
+                if restore and run.call_count == 2:
+                    self.assertFalse(output.exists())
+                    if fault == "raced":
+                        output.mkdir()
+                    if fault == "late-material":
+                        retained.rename(root / "moved.ipk")
+                    if fault == "readback":
+                        raise subprocess.CalledProcessError(1, argv)
                 if fault == "signature":
                     raise subprocess.CalledProcessError(1, argv)
                 if fault == "replaced-index":
@@ -60,6 +79,11 @@ class RetainedIPK(unittest.TestCase):
                     "--ipk", str(retained), "--ipk-sha256", "0" * 64 if fault == "package" else approved,
                     "--version", "1.0.0-r4" if fault == "version" else version,
                     "--binary-sha256", "0" * 64 if fault == "native" else native]
+            if restore:
+                argv[1] = "--restore-retained-feed"
+                argv.extend(("--output", str(output)))
+                if fault == "repeat":
+                    argv.append("--version=" + version)
             out = io.StringIO()
             with patch.object(sys, "argv", argv), patch.object(ipk.subprocess, "run", side_effect=usign) as run, \
                  patch.object(ipk.APK, "read_signing_key", side_effect=AssertionError("no signing")), \
@@ -67,11 +91,32 @@ class RetainedIPK(unittest.TestCase):
                 if fault:
                     with self.assertRaises(SystemExit) as error:
                         ipk.main()
-                    self.assertEqual(error.exception.code, 1)
+                    self.assertEqual(error.exception.code, 2 if fault == 'repeat' else 1)
                     self.assertEqual(out.getvalue(), "")
+                    if restore:
+                        if fault in ("occupied", "raced"):
+                            self.assertEqual(list(output.iterdir()), [])
+                        elif fault == "alias":
+                            self.assertTrue(output.is_symlink())
+                        else:
+                            self.assertFalse(output.exists())
                     return
                 ipk.main()
-                run.assert_called_once()
+                self.assertEqual(run.call_count, 2 if restore else 1)
+                if restore:
+                    expected = {"Packages.gz": (feed / "Packages.gz").read_bytes(),
+                                "Packages.sig": b"test signature", ipk.index_selection(index)[0]: raw}
+                    self.assertEqual({p.name: p.read_bytes() for p in output.iterdir()}, expected)
+                    self.assertEqual(output.stat().st_mode & 0o777, 0o700)
+                    for path in output.iterdir():
+                        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                        self.assertEqual(path.stat().st_nlink, 1)
+                    replay = io.StringIO()
+                    with patch.object(sys, "argv", [argv[0], "--verify", "--feed", str(output), *argv[4:10]]), \
+                         contextlib.redirect_stdout(replay):
+                        ipk.main()
+                    self.assertEqual(json.loads(replay.getvalue())["packageSha256"], approved)
+                    self.assertEqual(run.call_count, 3)
             receipt = json.loads(out.getvalue())
             self.assertEqual(receipt["package"], "happy_1.0.0-r3_x86_64.ipk")
             self.assertEqual(receipt["packageSha256"], approved)
@@ -81,6 +126,16 @@ class RetainedIPK(unittest.TestCase):
             self.assertNotIn("localFileQ1", receipt)
             self.assertEqual(retained.stat().st_mode & 0o777, 0o400)
             self.assertEqual(sorted(p.name for p in feed.iterdir()), ["Packages.gz", "Packages.sig"])
+
+    def test_reassemble_for_normal_opkg_feed_verification(self):
+        self.check(restore=True)
+
+    def test_no_feed_on_refusal_or_output_conflict(self):
+        for fault in ("key", "version", "signature", "package", "native", "different-copy",
+                      "replaced-index", "occupied", "alias", "raced", "readback", "late-material",
+                      "in-feed", "public-parent", "repeat"):
+            with self.subTest(fault=fault):
+                self.check(fault, restore=True)
 
     def test_exact_copy_with_separate_signed_index(self):
         self.check()
