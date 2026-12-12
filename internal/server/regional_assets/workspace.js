@@ -518,6 +518,16 @@
           }
           const info=schedulePanel.querySelector("[data-schedule-receipt]");
           if(info) {
+            // A different tab can start and stop a pair between two inactive
+            // polls. Retire even a pending digest on new media-stop evidence.
+            // An unchanged receipt must leave a fresh explicit review usable;
+            // the window is a change signal, never a mount or job identity.
+            if(baiduPair&&result.state==="pair-media-unavailable"&&
+                (info.dataset.state!==result.state||info.dataset.windowEnds!==result.windowEnds)){
+              baiduEditing=false;
+              schedulePick++;
+              schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+            }
             info.dataset.state=result.state;
             info.dataset.rounds=result.rounds;
             info.dataset.copied=result.copied;

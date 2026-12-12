@@ -100,7 +100,8 @@ async function scenario(kind){
   const retiredCancel=kind==="cold-app-retired-cancel";
   const forgetting=typeof kind==="string"&&kind.startsWith("cold-forget-");
   let releaseForget;
-  const savedRestart=kind==="cold-app-saved-restart"||forgetting;
+  const mediaStop=typeof kind==="string"&&kind.startsWith("cold-media-stop-");
+  const savedRestart=kind==="cold-app-saved-restart"||forgetting||mediaStop;
   const localProbe=kind?.localProbe;
   const inbound=typeof kind==="string"&&kind.startsWith("cold-inbound-");
   const inboundRequests=[];
@@ -1219,6 +1220,47 @@ async function scenario(kind){
     if(savedRestart){
       permitStart=true;
       const start=button("start");
+      if(mediaStop){
+        const basePosts=postRoutes();
+        const poll=async()=>{for(const refresh of intervals)await refresh();await tick();};
+        let hashing;
+        if(kind==="cold-media-stop-hashing"){
+          pauseDigest=1;
+          const gate=new Promise(resolve=>{digestReached=resolve;});
+          hashing=start.click();
+          await Promise.race([gate,hashing]);
+          assert.equal(typeof digestGate,"function");
+        }
+        // Another page ran and stopped the same owner's pair between idle polls.
+        pairReceipt={...completedPair,state:"pair-media-unavailable",windowEnds:"2026-12-13T10:00:00Z"};
+        await poll();
+        if(hashing){digestGate();await hashing;}
+        await start.listeners.click();
+        assert.deepEqual(postRoutes(),basePosts,"a newly observed media stop retires the old launch review");
+        assert.equal(start.isConnected,false);
+        assert.equal(button("start"),null);
+        const reads=folderReads;
+        await button("use").click();
+        assert.equal(folderReads,reads+1);
+        const fresh=button("start");
+        assert.ok(fresh?.isConnected);
+        await poll();
+        assert.equal(button("start"),fresh,"same receipt cannot repeatedly clear a new folder review");
+        if(kind==="cold-media-stop-again"){
+          pairReceipt={...pairReceipt,windowEnds:"2026-12-13T10:01:00Z"};
+          await poll();
+          await fresh.listeners.click();
+          assert.equal(fresh.isConnected,false);
+          assert.deepEqual(postRoutes(),basePosts);
+          await button("use").click();
+          assert.equal(folderReads,reads+2);
+        }
+        await button("start").click();
+        assert.deepEqual(postRoutes(),[...basePosts,"/api/cloud-storage/baidu/pair-schedule/start"]);
+        assert.equal(panel.querySelector("[data-schedule-receipt]").dataset.state,"waiting");
+        assert.deepEqual(unexpected,[]);
+        return;
+      }
       if(forgetting){
         const forget=button("forget");
         let hashing;
@@ -2077,3 +2119,6 @@ for(const mode of ["before","during","renamed","path","confirm-change","confirm-
 
 test("Baidu saved pair retires its confirmation when the mount identity cannot be verified",()=>scenario({verify:"equal",rejectedStart:"mount-proof"}));
 test("Baidu mounted pair stop retains prior totals and never auto-restarts",()=>scenario({initial:{...completedPair,state:"pair-media-unavailable",uploaded:0,imported:0,totalUploaded:2,totalImported:1}}));
+
+for(const phase of ["idle","hashing","again"])
+  test("Baidu newly observed media stop requires a new folder review: "+phase,()=>scenario("cold-media-stop-"+phase));
