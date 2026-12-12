@@ -139,3 +139,17 @@ check(parked, parked, refused, true, "plan", "17007:http");
 check(disabled, disabled, legacy, true, "plan");
 check(main, main, refused, true, "plan");
 console.log(cases + " mocked typed UCI cases passed (not native ucode)");
+if (process.argv[2] === "--prepared") {
+    const staged = { ...main };
+    for (const line of fs.readFileSync(0, "utf8").trimEnd().split("\n")) {
+        const field = /^set happy\.main\.([a-z_]+)=([a-z0-9-]+)$/.exec(line);
+        assert.ok(field);
+        staged[field[1]] = field[2];
+    }
+    assert.deepEqual(staged, parked);
+    check(staged, staged, admitted, true, "plan", "17007:https");
+    check(staged, staged, refused, true, "1", "17007:https");
+    check(overlay, staged, refused, true, "plan", "17007:https");
+    check(staged, staged, refused, true, "plan", "17008:https");
+    console.log("Prepared split plan checked (mock UCI)");
+}
