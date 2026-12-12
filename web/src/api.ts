@@ -572,7 +572,7 @@ function managementErrorCode(
     ],
   };
   const certificateCompare: Record<number, readonly string[]> = {
-    400: ["invalid_input"],
+    400: ["invalid_input", "certificate_hostname", "certificate_unavailable"],
     401: ["unauthorized"],
     403: ["forbidden", "origin_denied"],
     404: ["certificate_unavailable", "not_found"],
@@ -2544,20 +2544,23 @@ export interface CertificateInventoryReport {
   report: CertificateReport;
 }
 
-/** Named read-only local inventory inspection for an explicit comparison. */
+/** Read a saved local certificate. The optional hostname is checked against its SANs, never used as a URL. */
 export function readComparedCertificate(
   name: string,
   session: string,
   signal: AbortSignal,
+  hostname = "",
 ): Promise<unknown> {
   if (
     !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(name) ||
     !/^[a-f0-9]{64}$/.test(session)
   )
     return Promise.reject(new APIError("certificate_unavailable"));
+  if (typeof hostname !== "string" || hostname.length > 253)
+    return Promise.reject(new APIError("certificate_hostname"));
   return ordinaryJSON(
     "certificates/read",
-    { name, hostname: "" },
+    { name, hostname },
     signal,
     undefined,
     {

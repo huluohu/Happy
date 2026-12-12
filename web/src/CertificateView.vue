@@ -7,6 +7,8 @@ import {
   type Spec,
   type Plan,
   type Job,
+  authenticationTransaction,
+  readComparedCertificate,
   type CertificateInventoryReport,
   type CertificateReport as CertificateReportData,
   exportCertificate,
@@ -28,6 +30,7 @@ import {
   certificateFileInput,
   type CertificateFormat,
 } from "./certificate-input";
+import { compareCertificateRef, pairedCertificateRow } from "./certificate-compare-model";
 import CertificateReport from "./CertificateReport.vue";
 import CertificateCompare from "./CertificateCompare.vue";
 const props = defineProps<{
@@ -83,6 +86,14 @@ const draft = reactive({
   }),
   file = ref<File | null>(null),
   selection = reactive({ name: "", hostname: "", version: "" });
+watch(
+  [() => props.state.ownerStamp, () => props.state.sessionStamp, () => props.state.identityVersion],
+  () => {
+    selection.name = "";
+    selection.hostname = "";
+  },
+  { flush: "sync" },
+);
 const history = computed(() => certificateHistory(props.state, selection.name));
 const busy = ref(false),
   reading = ref(false),
@@ -177,20 +188,36 @@ watch(
   },
   { flush: "sync" },
 );
+const selectedRow = computed(() => {
+  const rows = certificates.value.filter((s) => s.name === selection.name);
+  return rows.length === 1 ? rows[0] : undefined;
+});
+const inspectionScope = computed(() => {
+  const { sessionStamp, ownerStamp, identityVersion, version, writeBlocked } = props.state;
+  if (!props.active || props.blocked || writeBlocked || props.readStatus !== "current" ||
+      !/^[a-f0-9]{64}$/.test(sessionStamp ?? "") || !/^[a-f0-9]{64}$/.test(ownerStamp ?? "")) return "";
+  return JSON.stringify([sessionStamp, ownerStamp, identityVersion, version]);
+});
+let inventoryAbort: AbortController | undefined;
 watch([draft, file, () => selection.version], invalidatePreview, { deep: true });
 watch(
   [
     () => selection.name,
     () => selection.hostname,
+    inspectionScope,
+    () => selectedRow.value && JSON.stringify(compareCertificateRef(selectedRow.value)),
     file,
     () => draft.hostname,
     () => draft.format,
   ],
   () => {
+    inventoryAbort?.abort();
+    inventoryAbort = undefined;
     readGate.invalidate();
     result.value = null;
     reading.value = false;
   },
+  { flush: "sync" },
 );
 watch([() => props.state.version, () => props.state.identityVersion], () => {
   clearExport();
@@ -374,33 +401,61 @@ async function inspectFile() {
     if (alive && readGate.accepts(request)) reading.value = false;
   }
 }
+function inspectRow(row: Spec) {
+  const scope = inspectionScope.value;
+  return () => {
+    if (!scope || inspectionScope.value !== scope || reading.value || busy.value ||
+        plan.value || uncertain.value || !visibleCertificates.value.includes(row)) return;
+    selection.name = row.name;
+    selection.hostname = "";
+    return inspect();
+  };
+}
 async function inspect() {
-  if (reading.value) return;
-  if (!selection.name) {
+  if (reading.value || !inspectionScope.value) return;
+  const row = selectedRow.value;
+  if (!row || !compareCertificateRef(row)) {
     error.value = "certificate_unavailable";
     await nextTick();
     document.getElementById("certificate-selection")?.focus();
     return;
   }
   const request = readGate.begin();
+  const session = props.state.sessionStamp!, version = props.state.version;
+  const hostname = selection.hostname;
+  const controller = new AbortController();
+  inventoryAbort = controller;
+  const current = () => alive && readGate.accepts(request) && !controller.signal.aborted;
   reading.value = true;
   error.value = "";
   result.value = null;
   try {
-    const response = await api<CertificateInventoryReport>(
-      "certificates/read",
-      { name: selection.name, hostname: selection.hostname },
+    const response = await authenticationTransaction(
+      () => readComparedCertificate(row.name, session, controller.signal, hostname),
+      current,
     );
-    if (alive && readGate.accepts(request)) {
-      if (response.version !== props.state.version) {
-        error.value = "config_conflict";
-        emit("refresh");
-      } else result.value = { source: "inventory", ...response };
+    if (!current()) return;
+    const inspected = response as CertificateInventoryReport;
+    if (!pairedCertificateRow(row, version, response) ||
+        (hostname ? !["matched", "mismatch"].includes(inspected.report.hostnameStatus)
+          : inspected.report.hostnameStatus !== "not_checked")) {
+      error.value = "config_conflict";
+      emit("refresh");
+      return;
     }
+    result.value = {
+      source: "inventory", name: row.name, enabled: row.enabled, version,
+      report: inspected.report,
+    };
+    await nextTick();
+    if (current()) document.getElementById("certificate-inspection-result")?.focus();
   } catch (e) {
-    if (alive && readGate.accepts(request)) report(e);
+    if (current()) report(e);
   } finally {
-    if (alive && readGate.accepts(request)) reading.value = false;
+    if (current()) {
+      inventoryAbort = undefined;
+      reading.value = false;
+    }
   }
 }
 function selectFile(event: Event) {
@@ -470,6 +525,7 @@ function downloadClick(event: MouseEvent) {
 }
 onUnmounted(() => {
   alive = false;
+  inventoryAbort?.abort();
   clearExport();
   previewGate.invalidate();
   readGate.invalidate();
@@ -590,6 +646,14 @@ onUnmounted(() => {
                     t(s.enabled ? "certificateDisable" : "certificateEnable")
                   }}
                   · {{ s.name }}
+                </button>
+                <button
+                  :id="'certificate-inspect-' + s.name"
+                  type="button"
+                  :disabled="!inspectionScope || reading || busy || !!plan || !!uncertain"
+                  :onClick="inspectRow(s)"
+                >
+                  {{ t("certificateInspect") }} · {{ s.name }}
                 </button>
               </td>
             </tr>
@@ -743,7 +807,7 @@ onUnmounted(() => {
           }}</span></label
         >
         <div class="actions">
-          <button :disabled="reading || !certificates.length">
+          <button :disabled="!inspectionScope || reading || !certificates.length">
             {{ t("certificateInspect") }}
           </button>
         </div>

@@ -108,3 +108,117 @@ test("switching certificate aliases cannot reuse a historical restore selection 
   await click(preview());
   assert.deepEqual(calls, [["certificates/restore-preview", { name: b.name, version: 3 }]]);
 });
+
+function reader(t: test.TestContext) {
+  const row = (name: string, byte: string) => ({
+    name, kind: "certificate", enabled: true, certificateSHA256: byte.repeat(64),
+  });
+  const a = row("edge", "a"), b = row("backup", "b");
+  const response = (selected = a) => ({
+    name: selected.name, enabled: selected.enabled, version: 5,
+    report: {
+      sha256: selected.certificateSHA256,
+      renewalWindow: { status: "due", startsAt: "2026-12-12T00:00:00Z" },
+      hostnameStatus: "not_checked", chainStatus: "incomplete", currentlyValid: true,
+      certificates: [{
+        sha256: "e".repeat(64), dnsNames: ["edge.invalid"], ipAddresses: [],
+        notBefore: "2026-11-01T00:00:00Z", notAfter: "2027-01-01T00:00:00Z", timeStatus: "valid",
+      }],
+    },
+  });
+  const calls: string[][] = [];
+  let answer: () => unknown = response;
+  let refresh = 0;
+  const read = async (name: string, session: string, _signal: AbortSignal, hostname: string) => {
+    calls.push([name, session, hostname]);
+    return answer();
+  };
+  const h = harness(async (path) => { throw Error("unexpected " + path); }, undefined, {
+    components: ["./CertificateReport.vue"], api: { readComparedCertificate: read },
+  });
+  const view = h.mount("CertificateView.vue", {
+    active: true, blocked: false, locale: "en", readStatus: "current",
+    state: {
+      version: 5, identityVersion: 1, ownerStamp: "c".repeat(64), sessionStamp: "d".repeat(64),
+      services: [a, b], canWrite: false, writeBlocked: false, jobs: [], snapshots: [],
+    },
+    onRefresh: () => refresh++,
+  });
+  t.after(() => view.app.unmount());
+  const displayed = () => h.nodes().some((n) => n.props["data-testid"] === "certificate-renewal-window");
+  const inspect = () => click(h.id("certificate-inspect-edge"));
+  return { h, view, a, b, response, calls, displayed, inspect, setAnswer: (fn: () => unknown) => answer = fn,
+    refresh: () => refresh };
+}
+
+test("single inventory inspection reads only the selected row and verifies same-revision renewal metadata", async (t) => {
+  const r = reader(t);
+  await flush();
+  assert.deepEqual(r.calls, []);
+  await r.inspect();
+  assert.equal(r.displayed(), true);
+  assert.deepEqual(r.calls, [["edge", "d".repeat(64), ""]]);
+  await set(r.h.id("certificate-hostname"), "edge.invalid");
+  assert.equal(r.displayed(), false);
+  r.setAnswer(() => ({ ...r.response(), report: { ...r.response().report, hostnameStatus: "matched" } }));
+  const form = r.h.id("certificate-selection").parent!.parent!;
+  await form.props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.deepEqual(r.calls[1], ["edge", "d".repeat(64), "edge.invalid"]);
+  assert.equal(r.displayed(), true);
+  for (const mismatch of [
+    { ...r.response(), report: { ...r.response().report, hostnameStatus: "matched" } },
+    { ...r.response(), name: r.b.name },
+    { ...r.response(), enabled: false },
+    { ...r.response(), version: 4 },
+    { ...r.response(), report: r.response(r.b).report },
+  ]) {
+    r.setAnswer(() => mismatch);
+    await r.inspect();
+    assert.equal(r.displayed(), false);
+  }
+  assert.equal(r.refresh(), 5);
+});
+
+for (const change of ["alias", "owner", "hold", "same-version swap", "delete", "not current", "session", "hostname", "disabled", "inactive"] as const) {
+  test("remove displayed and suppress late certificate inspection on " + change, async (t) => {
+    const r = reader(t);
+    await flush();
+    const update = async () => {
+      const props = r.view.props;
+      if (change === "alias") await set(r.h.id("certificate-selection"), r.b.name);
+      if (change === "hostname") await set(r.h.id("certificate-hostname"), "other.invalid");
+      if (change === "inactive") props.active = false;
+      if (change === "disabled") props.state.services = [{ ...r.a, enabled: false }, r.b];
+      if (change === "hold") props.blocked = true;
+      if (change === "owner") props.state.ownerStamp = "f".repeat(64);
+      if (change === "session") props.state.sessionStamp = "f".repeat(64);
+      if (change === "not current") props.readStatus = "stale";
+      if (change === "delete") props.state.services = [r.b];
+      if (change === "same-version swap")
+        props.state.services = [{ ...r.a, certificateSHA256: "f".repeat(64) }, r.b];
+      await flush();
+    };
+    await r.inspect();
+    assert.equal(r.displayed(), true);
+    await update();
+    assert.equal(r.displayed(), false);
+    r.view.props.state = { ...r.view.props.state, ownerStamp: "c".repeat(64), sessionStamp: "d".repeat(64),
+      services: [r.a, r.b] };
+    r.view.props.active = true;
+    r.view.props.blocked = false;
+    r.view.props.readStatus = "current";
+    await flush();
+    let resolve!: (x: unknown) => void;
+    r.setAnswer(() => new Promise((done) => { resolve = done; }));
+    const pending = r.inspect();
+    await flush();
+    assert.equal(typeof resolve, "function");
+    await update();
+    resolve(r.response());
+    await pending;
+    assert.equal(r.displayed(), false);
+    assert.equal(r.refresh(), 0);
+    assert.equal(r.calls.length, 2);
+  });
+}
