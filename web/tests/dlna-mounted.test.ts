@@ -2723,3 +2723,128 @@ test("DLNA can repair a stale exact-member draft without adopting replacements o
   assert.equal(x.review().folderScope.folderRevision, folder.revision);
   assert.ok(!x.calls.some((c) => c.path === "dlna/execute"));
 });
+
+for (const kind of ["stop", "start"] as const) {
+  test(
+    "DLNA can review " + kind + " again after an interrupted preview",
+    async (t) => {
+      let hold = false;
+      const gate = Promise.withResolvers<void>();
+      const x = setup({
+        transaction: async (
+          action: () => Promise<unknown>,
+          current: () => boolean,
+        ) => {
+          if (!current()) throw Error("superseded");
+          const answer = await action();
+          if (hold) {
+            hold = false;
+            await gate.promise;
+          }
+          return answer;
+        },
+      });
+      t.after(() => x.view.app.unmount());
+      const begin = () =>
+        kind === "start"
+          ? x.host.id("dlna-form").props.onSubmit({ preventDefault() {} })
+          : click(x.host.id("dlna-stop-media"));
+      if (kind === "stop") {
+        await fill(x);
+        const apply = x.host
+          .nodes()
+          .find(
+            (n) =>
+              n.type === "button" && n.text?.trim() === messages.en.execute,
+          );
+        assert.ok(apply);
+        await click(apply);
+        await flush();
+      } else {
+        await flush();
+        await set(x.host.id("dlna-name"), "media");
+        await click(x.host.id("dlna-select-" + source.id));
+      }
+      const start = x.calls.length;
+      const preview = kind === "start" ? "dlna/preview" : "dlna/stop-preview";
+      hold = true;
+      const pending = begin();
+      await flush();
+      assert.equal(x.calls.at(-1).path, preview);
+      if (kind === "start") {
+        x.context.active = false;
+        x.view.props.active = false;
+      } else {
+        x.context.current = false;
+        x.view.props.readStatus = "reading";
+      }
+      await flush();
+      x.context.active = true;
+      x.view.props.active = true;
+      x.context.current = true;
+      x.view.props.readStatus = "current";
+      await flush();
+      gate.resolve();
+      await pending;
+      await flush();
+      assert.ok(!x.host.nodes().some((n) => n.props.id === "dlna-review"));
+      assert.equal(x.host.id("dlna-refresh").props.disabled, false);
+      assert.equal(
+        x.host.id(kind === "start" ? "dlna-prepare" : "dlna-stop-media").props
+          .disabled,
+        false,
+      );
+      await begin();
+      await flush();
+      assert.ok(x.host.id("dlna-review"));
+      assert.deepEqual(
+        x.calls
+          .slice(start)
+          .map((c) => c.path)
+          .filter((p) => /preview|execute|receipt|cancel/.test(p)),
+        [preview, preview],
+      );
+    },
+  );
+}
+
+test("DLNA a late review cannot unlock the new preview or migrate to another owner", async (t) => {
+  const old = Promise.withResolvers<void>();
+  const fresh = Promise.withResolvers<void>();
+  let sequence = 0;
+  const x = setup({
+    beforePreviewReply: () => (++sequence === 1 ? old.promise : fresh.promise),
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await set(x.host.id("dlna-name"), "media");
+  await click(x.host.id("dlna-select-" + source.id));
+  const begin = () =>
+    x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  const first = begin();
+  await flush();
+  x.context.active = false;
+  x.view.props.active = false;
+  await flush();
+  x.context.active = true;
+  x.view.props.active = true;
+  await flush();
+  assert.equal(x.host.id("dlna-prepare").props.disabled, false);
+  const second = begin();
+  await flush();
+  assert.equal(sequence, 2);
+  old.resolve();
+  await first;
+  await flush();
+  assert.equal(x.host.id("dlna-refresh").props.disabled, true);
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "dlna-review"));
+  x.context.owner = "9".repeat(64);
+  x.view.props.state = { ...x.state, ownerStamp: x.context.owner };
+  await flush();
+  fresh.resolve();
+  await second;
+  await flush();
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "dlna-review"));
+  assert.ok(!x.events.some((e) => e.receipts?.length || e.settled));
+  assert.ok(!x.calls.some((c) => /execute|receipt|cancel/.test(c.path)));
+});

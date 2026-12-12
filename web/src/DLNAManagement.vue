@@ -228,7 +228,11 @@ let readController: AbortController | null = null,
   expiry: ReturnType<typeof setTimeout> | undefined,
   poll: ReturnType<typeof setTimeout> | undefined,
   polls = 0;
-let pendingStart: { epoch: number; origin: DLNAContext } | null = null;
+let pendingPreview: {
+  epoch: number;
+  origin: DLNAContext;
+  start: boolean;
+} | null = null;
 const interruptedStart = ref<DLNAContext | null>(null);
 let focusLease: {
   origin: DLNAContext;
@@ -575,6 +579,12 @@ function retire(review: DLNAReview | null, origin: DLNAContext | null) {
 function invalidate(retireRemote = true) {
   const old = plan.value,
     origin = previewContext;
+  // A superseded preview cannot release its own busy flag in finally.
+  // Release only its latch, never an execution or a receipt check.
+  if (pendingPreview?.epoch === generation) {
+    pendingPreview = null;
+    busy.value = false;
+  }
   generation++;
   clearPlan();
   if (retireRemote) retire(old, origin);
@@ -598,22 +608,17 @@ watch(
     const interrupted =
       previous === "current" &&
       status === "reading" &&
-      pendingStart?.epoch === generation &&
+      pendingPreview?.start &&
+      pendingPreview.epoch === generation &&
       !plan.value &&
       !receipt.value &&
-      sameReviewScope(pendingStart.origin)
-        ? pendingStart.origin
+      sameReviewScope(pendingPreview.origin)
+        ? pendingPreview.origin
         : null;
     if (interruptedStart.value && !sameReviewScope(interruptedStart.value))
       interruptedStart.value = null;
     invalidate();
-    if (interrupted) {
-      // Retire only this pending preview's busy latch. Do not restore the
-      // review, selection, receipt or confirmation key.
-      pendingStart = null;
-      interruptedStart.value = interrupted;
-      busy.value = false;
-    }
+    if (interrupted) interruptedStart.value = interrupted;
     readGate.invalidate();
     readGeneration++;
     readController?.abort();
@@ -995,7 +1000,7 @@ async function prepare(stop?: DLNAService) {
   invalidate();
   const ticket = gate.begin(origin.version, origin.identity),
     epoch = ++generation;
-  if (!stop) pendingStart = { epoch, origin };
+  pendingPreview = { epoch, origin, start: !stop };
   busy.value = true;
   publish();
   try {
@@ -1068,7 +1073,7 @@ async function prepare(stop?: DLNAService) {
         emit("unauthorized");
     }
   } finally {
-    if (pendingStart?.epoch === epoch) pendingStart = null;
+    if (pendingPreview?.epoch === epoch) pendingPreview = null;
     if (sameOwner() && epoch === generation) {
       busy.value = false;
       publish();
