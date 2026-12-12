@@ -196,7 +196,8 @@ class UpgradePinnedStorage(unittest.TestCase):
         for case in ("preview", "apply", "standard", "missing", "swapped", "same-image",
                      "wrong-source", "source-tag", "wrong-arch", "target-tag", "build", "pull",
                      "media", "volume", "late-pin", "late-source", "backup", "wrong-created",
-                     "restarted", "finish-drift", "late-network", "late-engine", "late-backup", "created-cmd"):
+                     "restarted", "finish-drift", "late-network", "late-engine", "late-backup", "created-cmd",
+                     "inverted-ns", "bad-stamp"):
             with self.subTest(case=case):
                 self.exercise(case)
 
@@ -247,8 +248,16 @@ class UpgradePinnedStorage(unittest.TestCase):
                 if case == "late-source" and rendered:
                     ref = new
                 changed = "verified" in changes and current == source
-                started = "restarted" if changed and case == "restarted" else "started"
-                finished = "again" if changed and case == "finish-drift" else "finished"
+                started = "2026-12-11T00:10:00.123456789Z"
+                finished = "2026-12-11T00:10:00.123456790Z"
+                if changed and case == "restarted":
+                    started = finished
+                if changed and case == "finish-drift":
+                    finished = "2026-12-11T00:11:00Z"
+                if case == "inverted-ns":
+                    finished = "2026-12-11T00:10:00.123456788Z"
+                if case == "bad-stamp":
+                    finished = "2026-02-30T00:11:00Z"
                 return json.dumps([{"Id": current, "Image": image, "Mounts": [app, media],
                     "State": {"Status": status, "Running": status == "running", "Restarting": False,
                               "StartedAt": t.ZERO_STARTED if status == "created" else started,
@@ -366,11 +375,16 @@ class UpgradePinnedStorage(unittest.TestCase):
                 self.assertEqual(result["status"], "storage_upgrade_healthy")
                 self.assertEqual(changes, ["stop", "backup", "verified"] + (["tag"] if standard else []) + ["create", "start"])
                 intent = save.call_args_list[0].args[2]
+                self.assertEqual(intent["sourceFinishedAt"], "2026-12-11T00:10:00.123456790Z")
                 self.assertEqual((intent["originalImage"], intent["image"], intent["app"], intent["media"]),
                                  (old, new, app, media))
             else:
                 with self.assertRaises(ValueError):
                     t.upgrade(args, execute=execute)
+                if case in ("inverted-ns", "bad-stamp"):
+                    self.assertEqual(changes, ["stop"])
+                    save.assert_not_called()
+                    return
                 prior = ["stop", "backup", "verified"]
                 if case in ("late-network", "late-engine"):
                     self.assertEqual(changes, prior + ["create", "pending"])
@@ -481,7 +495,7 @@ class UpgradeBackupRefusal(unittest.TestCase):
         project, port, subnet = "test", "16971", "172.30.92.0/24"
         app = {"Name": "test_happy_data", "Source": "/fixture/app"}
         media = {"Source": "/fixture/media"}
-        state = {"Status": "running", "StartedAt": "original-start", "FinishedAt": "",
+        state = {"Status": "running", "StartedAt": "2026-12-11T00:10:00Z", "FinishedAt": "",
                  "Health": {"Status": "healthy"}}
         mutations = []
         fail_metadata = False
@@ -554,7 +568,7 @@ class UpgradeBackupRefusal(unittest.TestCase):
             if argv[:2] == ["container", "stop"]:
                 self.assertEqual(argv, ["container", "stop", "--time", "15", cid])
                 mutations.append(("stop", argv[-1]))
-                state.update(Status="exited", FinishedAt="original-stop")
+                state.update(Status="exited", FinishedAt="2026-12-11T00:11:00Z")
                 return b""
             if argv[:2] == ["container", "start"]:
                 mutations.append(("start", argv[-1]))
@@ -622,6 +636,131 @@ class UpgradeBackupRefusal(unittest.TestCase):
         self.assertEqual(mutations, expected)
         self.assertEqual("storage_upgrade_refused_source_resumed" in output.getvalue(), should_resume)
 
+
+
+class RecoverySourceBeforePending(unittest.TestCase):
+    def test_missing_target_record_is_never_permission_to_resume(self):
+        for case in ("same", "tag", "legacy", "missing-intent", "bad-pair", "bad-id", "truncated-pending",
+                     "late-pending", "changed-intent", "old-image", "late-tag", "new-epoch",
+                     "new-stop", "running", "wrong-mount", "wrong-volume", "replaced", "peer",
+                     "engine", "unavailable", "bad-time", "stale-pending", "nanoseconds", "whole",
+                     "reverse-ns", "reverse-whole", "fraction-width", "offset", "too-long", "bad-date"):
+            with self.subTest(case=case):
+                self.check_source(case)
+
+    def check_source(self, case):
+        t = upgrade_tool
+        source, peer, digest = "1"*64, "2"*64, "3"*64
+        old, new = "sha256:"+"4"*64, "sha256:"+"5"*64
+        start, finish = "2026-12-11T00:10:00Z", "2026-12-11T00:11:00.001Z"
+        app = {"Name": "demo_happy_data", "Source": "/fixture/app", "Type": "volume",
+               "Driver": "local", "Destination": t.STATE, "RW": True}
+        media = {"Source": "/fixture/media", "Type": "bind", "Destination": t.MEDIA,
+                 "Propagation": "rprivate", "RW": True}
+        origin = "https://localhost:16666"
+        receipt = Path("/fixture/happy-storage-upgrade.abcdefgh")
+        plan = {"version": 1, "originalImage": old, "image": new, "manifestSHA256": digest,
+                "project": "demo", "engine": "demo-engine", "pair": "happy-pair.abcdefgh",
+                "source": source, "sourceStartedAt": start, "sourceFinishedAt": finish,
+                "app": app, "media": media, "origin": origin, "storageIdentity": [11, 12]}
+        if case in ("nanoseconds", "reverse-ns"):
+            start, finish = "2026-12-11T00:10:00.999999998Z", "2026-12-11T00:10:00.999999999Z"
+        if case in ("whole", "reverse-whole"):
+            finish = "2026-12-11T00:11:00Z"
+        if case in ("reverse-ns", "reverse-whole"):
+            start, finish = finish, start
+        if case == "fraction-width":
+            start, finish = "2026-12-11T00:10:00.9Z", "2026-12-11T00:10:00.900000001Z"
+        if case == "offset":
+            finish = "2026-12-11T00:11:00+00:00"
+        if case == "too-long":
+            finish = "2026-12-11T00:11:00.1234567890Z"
+        if case == "bad-date":
+            finish = "2026-02-30T00:11:00Z"
+        plan.update(sourceStartedAt=start, sourceFinishedAt=finish)
+        if case == "legacy":
+            del plan["sourceFinishedAt"]
+        if case == "bad-time":
+            plan["sourceStartedAt"] = start = "2026-+"
+        if case == "bad-id":
+            plan["source"] = "wrong"
+        reads = []
+
+        def read(path, limit):
+            self.assertEqual(path.parent, receipt)
+            if path.name == "intent.json":
+                if case == "missing-intent":
+                    raise FileNotFoundError
+                if case == "changed-intent" and reads:
+                    return json.dumps(dict(plan, source=peer)).encode()
+                return json.dumps(plan).encode()
+            self.assertEqual(path.name, "start-pending.json")
+            if case == "stale-pending":
+                return json.dumps({"version": 1, "phase": "start_pending", "target": peer, "manifestSHA256": "0"*64}).encode()
+            if case == "truncated-pending" or (case == "late-pending" and reads):
+                return b"{"
+            raise FileNotFoundError
+
+        def execute(argv, env, timeout):
+            if argv[:3] == ["docker", "context", "inspect"]:
+                return b'"unix:///var/run/docker.sock"'
+            self.assertEqual(argv[:3], ["docker", "--host", "unix:///var/run/docker.sock"])
+            op, late = argv[3:], bool(reads)
+            if op == ["info", "--format", "{{.ID}}"]:
+                return b"other-engine" if late and case == "engine" else b"demo-engine"
+            if op == ["container", "ls", "-aq", "--no-trunc"]:
+                if case == "unavailable":
+                    raise subprocess.TimeoutExpired(argv, 15)
+                if case == "replaced":
+                    return peer.encode()
+                return (source + ("\n" + peer if case == "peer" else "")).encode()
+            if op[:3] == ["container", "inspect", "--format"] and op[-1] == peer:
+                return json.dumps([peer, "demo", "happy", []]).encode()
+            if op == ["volume", "inspect", app["Name"]]:
+                return json.dumps([{"Name": app["Name"], "Mountpoint": app["Source"], "Driver": "local",
+                                    "Scope": "local", "Options": {"device":"other"} if case == "wrong-volume" else None}]).encode()
+            self.assertEqual(op, ["container", "inspect", source])
+            reads.append(source)
+            cfg = {"Image": "demo-happy:latest" if case == "tag" or (late and case == "late-tag") else old,
+                   "Labels": {"com.docker.compose.project": "demo", "com.docker.compose.service": "happy",
+                              "com.docker.compose.oneoff": "False"},
+                   "User": t.UID, "Entrypoint": ["/usr/local/bin/happy"],
+                   "Cmd": ["-data", t.STATE, "-listen", "127.0.0.1:16666", "-container-bind", "0.0.0.0:16666",
+                           "-management-origin", origin, "-management-tls-input", t.STATE + "/management-tls.json",
+                           "-container-management-network", "172.30.92.0/24"],
+                   "Healthcheck": {"Test": ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen",
+                        "127.0.0.1:16666", "-management-origin", origin, "-management-ca", t.STATE + "/management-ca.pem"]}}
+            state = {"Status": "exited", "Pid": 0, "Running": case == "running", "Restarting": False,
+                     "Dead": False, "Paused": False, "OOMKilled": False, "Error": "", "ExitCode": 0,
+                     "StartedAt": finish if late and case == "new-epoch" else start,
+                     "FinishedAt": start if late and case == "new-stop" else finish}
+            host = {"Privileged": False, "ReadonlyRootfs": True,
+                    "PortBindings": {"16666/tcp": [{"HostIp": "127.0.0.1", "HostPort": "16666"}]}}
+            return json.dumps([{"Id": source, "Image": new if case == "old-image" else old,
+                                "Config": cfg, "State": state, "HostConfig": host,
+                                "Mounts": [app, dict(media, Source="/other") if case == "wrong-mount" else media]}]).encode()
+
+        with (patch.object(t.PAIR, "private_parent", side_effect=Path),
+              patch.object(t.PAIR, "small_file", side_effect=read),
+              patch.object(t.PAIR, "validate_pair", side_effect=ValueError if case == "bad-pair" else None),
+              patch.object(t, "host_identity", return_value=(11, 12)),
+              patch.dict(os.environ, {"DOCKER_HOST": "", "DOCKER_CONTEXT": ""})):
+            if case in ("missing-intent", "bad-pair", "bad-id"):
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    t.inspect_recovery(str(receipt), execute=execute)
+                self.assertFalse(reads)
+                return
+            result = t.inspect_recovery(str(receipt), execute=execute)
+            self.assertEqual(result["status"], "storage_recovery_state_unknown")
+            self.assertNotIn("container", result)
+            if case in ("same", "tag", "nanoseconds", "whole", "fraction-width"):
+                self.assertEqual(result["sourceObservation"], {"container": source, "status": "exited_same_epoch"})
+                self.assertEqual(reads, [source, source])
+            else:
+                self.assertNotIn("sourceObservation", result)
+            if case in ("legacy", "truncated-pending", "stale-pending", "bad-time",
+                        "reverse-ns", "reverse-whole", "offset", "too-long", "bad-date"):
+                self.assertFalse(reads)
 
 
 class UpgradeRecoveryReceipt(unittest.TestCase):

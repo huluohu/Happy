@@ -2,6 +2,7 @@
 """Upgrade an enrolled two-mount, local Linux Happy Compose installation."""
 import argparse
 from contextlib import contextmanager
+from datetime import datetime
 import fcntl
 import importlib.util
 import ipaddress
@@ -232,6 +233,66 @@ def recovery_pristine(obj):
             and state.get("FinishedAt") == ZERO_STARTED)
 
 
+def verify_application_volume(call, app):
+    volume = singular(call("volume", "inspect", app["Name"]))
+    # Standard Compose creates a plain local data volume. Local driver
+    # options can redirect its backing store despite a matching mountpoint.
+    need(isinstance(volume, dict) and volume.get("Name") == app["Name"]
+         and volume.get("Driver") == volume.get("Scope") == "local"
+         and volume.get("Mountpoint") == app["Source"]
+         and "Options" in volume and volume["Options"] in (None, {}),
+         "application_volume_changed")
+
+
+def engine_timestamp(stamp):
+    # Parse whole seconds only: datetime cannot preserve Docker's nanoseconds.
+    shape = r"20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z"
+    need(isinstance(stamp, str) and re.fullmatch(shape, stamp), "source_epoch_unavailable")
+    whole, _, fraction = stamp[:-1].partition(".")
+    return datetime.fromisoformat(whole), fraction.ljust(9, "0")
+
+
+def check_stop_epoch(start, finish):
+    need(engine_timestamp(start) <= engine_timestamp(finish), "source_epoch_unavailable")
+
+
+def observe_stopped_source(plan, location, execute):
+    """An absent pending record says nothing about a replacement or the safety of retrying."""
+    source, app, media = plan["source"], plan["app"], plan["media"]
+    start, finish = plan["sourceStartedAt"], plan["sourceFinishedAt"]
+    check_stop_epoch(start, finish)
+    docker, env = docker_connection(execute)
+
+    def call(*argv):
+        return execute(docker + list(argv), env, 15)
+
+    def observe():
+        need(engine_identity(call) == plan["engine"], "different_docker_engine")
+        obj = singular(call("container", "inspect", source))
+        project, port, _, av, mv = topology(obj, source, "exited")
+        reference = obj["Config"]["Image"]
+        state = obj["State"]
+        need(project == plan["project"] and "https://localhost:" + port == plan["origin"]
+             and obj["Image"] == plan["originalImage"]
+             and reference in (obj["Image"], project + "-happy", project + "-happy:latest")
+             and state["StartedAt"] == start and state["FinishedAt"] == finish
+             and all(state.get(k) is False for k in ("Dead", "Paused", "OOMKilled", "Running", "Restarting"))
+             and type(state["Pid"]) is int and type(state["ExitCode"]) is int
+             and state.get("Error") == "" and av == app and mv == media
+             and list(host_identity(mv["Source"])) == plan["storageIdentity"], "source_observation_changed")
+        verify_application_volume(call, av)
+        return reference, recovery_peer_snapshot(call, source, project, av, mv)
+
+    need(observe() == observe(), "source_observation_changed")
+    try:
+        PAIR.small_file(location / "start-pending.json", RECEIPT_LIMIT)
+    except FileNotFoundError:
+        need(PAIR.read_json(PAIR.small_file(location / "intent.json", RECEIPT_LIMIT)) == plan,
+             "recovery_observation_changed")
+        return {"container": source, "status": "exited_same_epoch"}
+    raise ValueError("recovery_observation_changed")
+
+
 def inspect_recovery(path, *, execute=run):
     """Reconcile without starting, stopping, retagging or changing any mount."""
     location = PAIR.private_parent(path)
@@ -248,7 +309,13 @@ def inspect_recovery(path, *, execute=run):
     result = {"status": "storage_recovery_state_unknown", "path": pair,
               "manifestSHA256": plan["manifestSHA256"], "originalImage": plan["originalImage"]}
     try:
-        pending = PAIR.read_json(PAIR.small_file(location / "start-pending.json", RECEIPT_LIMIT))
+        try:
+            pending_bytes = PAIR.small_file(location / "start-pending.json", RECEIPT_LIMIT)
+        except FileNotFoundError:
+            if "sourceFinishedAt" in plan:
+                result["sourceObservation"] = observe_stopped_source(plan, location, execute)
+            return result
+        pending = PAIR.read_json(pending_bytes)
         target = pending["target"]
         need(pending["version"] == 1 and pending["phase"] == "start_pending"
              and PAIR.IDS.fullmatch(target) and target != plan["source"]
@@ -364,14 +431,7 @@ def upgrade(args, *, execute=run):
 
     host_stamp = host_identity(media_path)
     def verify_app_volume():
-        volume = singular(call("volume", "inspect", app["Name"]))
-        # Standard Compose creates a plain local data volume. Local driver
-        # options can redirect its backing store despite a matching mountpoint.
-        need(isinstance(volume, dict) and volume.get("Name") == app["Name"]
-             and volume.get("Driver") == volume.get("Scope") == "local"
-             and volume.get("Mountpoint") == app["Source"]
-             and "Options" in volume and volume["Options"] in (None, {}),
-             "application_volume_changed")
+        verify_application_volume(call, app)
 
     verify_app_volume()
 
@@ -478,9 +538,11 @@ def upgrade(args, *, execute=run):
         if pinned:
             need(images_match(), "pinned_deployment_changed")
             compose_for(old_image)
+        engine_timestamp(started)
         call("container", "stop", "--time", "15", source)
         stopped = check(source, old_image, "exited")["State"]
         need(stopped["StartedAt"] == started, "source_restarted")
+        check_stop_epoch(started, stopped["FinishedAt"])
 
         archive_capture_started = False
 
@@ -521,6 +583,7 @@ def upgrade(args, *, execute=run):
             raise
         location = PAIR.make_private(parent, "happy-storage-upgrade.")
         plan = {"version": 1, "engine": engine, "project": project, "source": source, "sourceStartedAt": started,
+                "sourceFinishedAt": stopped["FinishedAt"],
                 "originalImage": old_image, "image": image, "app": app, "media": media,
                 "storageIdentity": list(host_stamp), "origin": "https://localhost:" + port,
                 "pair": pair.name, "manifestSHA256": digest}

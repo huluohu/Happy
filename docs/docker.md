@@ -159,6 +159,11 @@ python3 docker/upgrade-storage-local.py --source-container "$SOURCE_ID" \
 
 若已输出恢复记录，可用 `python3 docker/upgrade-storage-local.py --inspect-recovery <记录目录>`
 核对备份和实际容器状态。此命令只查看，不会启动、停止或修改容器。
+记录目录取自 `storage_upgrade_backup_verified` 输出的 `receipt`，不是存放两份归档的 `path`。
+若缺少目标启动记录，目标状态仍是 `storage_recovery_state_unknown`。新记录如另有
+`sourceObservation.status=exited_same_epoch`，表示两次检查都观察到 `sourceObservation.container`
+所指的原容器仍为同一次正常停机，挂载与记录相符。旧记录缺少停机时间时不会推断。
+这不证明其他容器从未启动、数据未变或可以重试、回滚。
 即使核对结果显示目标尚未启动，这也不是直接覆盖原数据目录的许可。若新容器已启动过，
 或无法确认它有没有启动，不要在原数据目录上直接换回旧镜像。请用该记录绑定的成对备份，
 把旧版恢复到新数据卷和新文件目录，核对能登录且规则、文件都在，再决定是否切回。
