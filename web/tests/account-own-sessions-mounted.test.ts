@@ -40,6 +40,7 @@ async function setup(
   canManageAccounts = true,
   pendingOwn?: Promise<ReturnType<typeof sessions>>,
   failTarget = false,
+  list?: () => unknown,
 ) {
   const calls: string[] = [];
   const h = harness(async (path, body) => {
@@ -50,7 +51,7 @@ async function setup(
     );
     calls.push(path);
     if (path === "account/list")
-      return { accounts: [owner, other], identityVersion: 7 };
+      return list ? list() : { accounts: [owner, other], identityVersion: 7 };
     if (path === "account/sessions")
       return calls.length > 1 && pendingOwn ? pendingOwn : sessions(owner);
     if (failTarget && path.startsWith("account/sessions?"))
@@ -183,6 +184,7 @@ async function dispatchUncertainSessionRevoke(
   const calls: { path: string; body?: unknown }[] = [];
   const events: string[] = [];
   let readJobs: TestJob[] = [];
+  let listVersion = 7;
   let resolveCancel: (() => void) | undefined;
   const now = Date.now();
   const current = {
@@ -205,7 +207,7 @@ async function dispatchUncertainSessionRevoke(
     async (path, body) => {
       calls.push({ path, body });
       if (path === "account/list")
-        return { accounts: [owner, other], identityVersion: 7 };
+        return { accounts: [owner, other], identityVersion: listVersion };
       if (
         path === "account/sessions" ||
         path === "account/sessions?accountId=" + owner.id
@@ -363,7 +365,8 @@ async function dispatchUncertainSessionRevoke(
     if (!earlyReceipt) assert.deepEqual(events, ["receipt:" + planId]);
   }
   const writes = () => calls.filter(({ body }) => body !== undefined);
-  const refresh = async (rows: TestJob[]) => {
+  const refresh = async (rows: TestJob[], version = 7) => {
+    listVersion = version;
     readJobs = rows;
     const button = h
       .nodes()
@@ -549,4 +552,71 @@ test("cancelled session revocation cannot execute after an ambiguous cancel", as
       );
     });
   }
+});
+
+test("a managed target needs a matching account list", async (t) => {
+  const valid = { accounts: [owner, other], identityVersion: 7 };
+  for (const [name, value] of [
+    ["missing response", null],
+    ["duplicate", { ...valid, accounts: [other, other] }],
+    ["older", { ...valid, identityVersion: 6 }],
+    ["newer", { ...valid, identityVersion: 8 }],
+    ["missing target", { ...valid, accounts: [owner] }],
+    ["role", { ...valid, accounts: [owner, { ...other, role: "owner" }] }],
+    ["label", { ...valid, accounts: [owner, { ...other, displayName: "New" }] }],
+  ] as const) {
+    await t.test(name, async (t) => {
+      let reply: unknown = valid;
+      const x = await setup(t, true, undefined, false, () => reply);
+      const old = x.h.id("sessions-target").props.onChange;
+      reply = value;
+      await selectOther(x.h);
+      assert.equal(visible(x.h, "sessions-error"), true);
+      assert.equal(visible(x.h, "sessions-choice-" + "2".repeat(48)), false);
+      assert.equal(x.h.id("sessions-mode").props.disabled, true);
+      assert.equal(x.h.id("sessions-target").props.disabled, true);
+      await old({ target: { value: other.id } });
+      await flush();
+      assert.equal(x.calls.length, 4);
+      reply = valid;
+      await click(x.h.id("sessions-refresh"));
+      assert.equal(visible(x.h, "sessions-error"), false);
+      assert.equal(visible(x.h, "sessions-choice-" + "2".repeat(48)), true);
+      assert.equal(x.h.id("sessions-mode").props.disabled, false);
+      assert.equal(x.calls.length, 6);
+    });
+  }
+});
+
+test("a late list cannot replace the current self view after a role change", async (t) => {
+  let finish!: (raw: unknown) => void;
+  const pending = new Promise((resolve) => { finish = resolve; });
+  const valid = { accounts: [owner, other], identityVersion: 7 };
+  let wait = false;
+  const x = await setup(t, true, undefined, false, () => wait ? pending : valid);
+  wait = true;
+  await selectOther(x.h);
+  x.v.props.state = { ...x.v.props.state, canManageAccounts: false };
+  await flush();
+  finish(valid);
+  await flush();
+  assert.equal(visible(x.h, "sessions-target"), false);
+  assert.equal(visible(x.h, "sessions-choice-" + "2".repeat(48)), false);
+  assert.equal(visible(x.h, "sessions-choice-" + "1".repeat(48)), true);
+  assert.equal(x.calls.at(-1), "account/sessions");
+});
+
+test("a stale list neither clears an unknown result nor hides the exact receipt", async (t) => {
+  const x = await dispatchUncertainSessionRevoke(t, other);
+  await x.refresh([], 6);
+  assert.deepEqual(x.events, ["receipt:" + x.planId]);
+  assert.equal(visible(x.h, "sessions-review"), true);
+  assert.equal(visible(x.h, "sessions-choice-" + "2".repeat(48)), false);
+  await x.refresh([x.receipt("failed")], 6);
+  assert.deepEqual(x.events, ["receipt:" + x.planId, "receipt:"]);
+  assert.equal(visible(x.h, "sessions-review"), false);
+  assert.equal(x.h.id("sessions-mode").props.disabled, true);
+  await x.refresh([]);
+  assert.equal(x.h.id("sessions-mode").props.disabled, false);
+  assert.equal(x.writes().length, 2);
 });

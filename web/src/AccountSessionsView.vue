@@ -217,14 +217,16 @@ async function read() {
   password.value = "";
   showPassword.value = false;
   data.value = null;
+  options.value = [];
   sessionID.value = "";
   error.value = "";
+  const managed = props.state.canManageAccounts === true;
   try {
     const [raw, accounts] = await Promise.all([
       api<unknown>(
         "account/sessions" + (id ? "?accountId=" + encodeURIComponent(id) : ""),
       ),
-      props.state.canManageAccounts
+      managed
         ? api<unknown>("account/list")
         : Promise.resolve(null),
     ]);
@@ -236,12 +238,26 @@ async function read() {
       ? sessionRevokeOutcome(uncertainApproval, value.jobs)
       : "unknown";
     if (result !== "unknown" && settle(result, uncertainEndsCurrent)) return;
+    // Exact receipts above remain authoritative, but the two reads must
+    // agree before either the selector or the editable subject is shown.
+    if (value.identityVersion !== props.state.identityVersion) {
+      emit("refresh");
+      if (managed) throw new Error("account_access_failed");
+    }
+    const list = managed ? parseAccountsState(accounts) : null;
+    if (list) {
+      const row = list.accounts.find((a) => a.id === value.account.id);
+      // Both projections are normalized by parseManagedAccount.
+      if (
+        list.identityVersion !== value.identityVersion ||
+        !row ||
+        JSON.stringify(row) !== JSON.stringify(value.account)
+      )
+        throw new Error("account_access_failed");
+    }
     if (!ownID.value) ownID.value = value.account.id;
+    options.value = list?.accounts ?? [value.account];
     data.value = value;
-    options.value = accounts
-      ? parseAccountsState(accounts).accounts
-      : [value.account];
-    if (value.identityVersion !== props.state.identityVersion) emit("refresh");
   } catch (e) {
     if (alive && readGate.accepts(request)) report(e);
   } finally {
@@ -260,7 +276,8 @@ function changeAccountTarget(id: string) {
   void read();
 }
 function choose(event: Event) {
-  changeAccountTarget((event.target as HTMLSelectElement).value);
+  const id = (event.target as HTMLSelectElement).value;
+  if (options.value.some((a) => a.id === id)) changeAccountTarget(id);
 }
 async function returnToOwn(event: MouseEvent) {
   if (!canReturnToOwn.value || selectHeld.value) return;
@@ -628,7 +645,7 @@ onUnmounted(() => {
         v-if="state.canManageAccounts"
         id="sessions-target"
         :value="target()"
-        :disabled="selectHeld"
+        :disabled="selectHeld || !options.length"
         @change="choose"
       >
         <option v-for="a in options" :key="a.id" :value="a.id">
