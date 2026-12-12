@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Prepare one unsigned-build QDK 2.5.4 project, without invoking the vendor tools."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import struct
+import subprocess
+
+FORMAT = "happy-qdk-project-input-v1"
+STORAGE = "application-state-and-user-files-outside-package-root"
+LIMITS = {"happy": 64 << 20, "Happy.sh": 65536, "package_routines": 65536, "THIRD_PARTY_NOTICES.md": 1 << 20}
+MACHINES = {"x86_64": 62, "arm_64": 183}
+HASH = r"[a-f0-9]{64}"
+GIT = r"[a-f0-9]{40}"
+VERSION = r"[0-9]+(?:\.[0-9]+){1,3}"
+PATH = r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*"
+PHDR = struct.Struct("<IIQQQQQQ")
+QDK_ASSET_SHA256 = "b6c0b95b61c11e24b9b50d76a647a7d420fdd5d31d36176e411ab8d604ff55d3"
+
+
+def need(ok, label):
+    if not ok:
+        raise ValueError(label)
+
+
+def match(pattern, value):
+    return type(value) is str and re.fullmatch(pattern, value) is not None
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def stamp(s):
+    return s.st_dev, s.st_ino, s.st_mode, s.st_nlink, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    need(len(obj) == len(pairs), "duplicate review key")
+    return obj
+
+
+def read_regular(name, directory, limit):
+    handle = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+    try:
+        st = os.fstat(handle)
+        need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and not st.st_mode & 0o022
+             and 0 < st.st_size <= limit, "unsafe input member")
+        held = stamp(st)
+        with os.fdopen(os.open(f"/proc/self/fd/{handle}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
+            need(stamp(os.fstat(f.fileno())) == held, "changed input member")
+            raw = f.read(st.st_size + 1)
+            need(len(raw) == st.st_size and stamp(os.fstat(f.fileno()))
+                 == stamp(os.stat(name, dir_fd=directory, follow_symlinks=False)) == held, "changed input member")
+        return raw
+    finally:
+        os.close(handle)
+
+
+def review(path, pin):
+    need(match(HASH, pin), "invalid independent review digest")
+    raw = read_regular(path, None, 65536)
+    need(digest(raw) == pin, "review does not match independent digest")
+    r = json.loads(raw, object_pairs_hook=unique)
+    need(type(r) is dict and set(r) == {
+        "format", "revision", "tree", "qdkArch", "version", "minimumQTS", "storage", "files"
+    } and r["format"] == FORMAT and match(GIT, r["revision"]) and match(GIT, r["tree"]), "invalid review profile")
+    need(type(r["qdkArch"]) is str and r["qdkArch"] in MACHINES, "invalid QDK architecture")
+    need(match(VERSION, r["version"]) and len(r["version"]) <= 10, "invalid QDK version")
+    need(match(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", r["minimumQTS"]), "invalid minimum QTS version")
+    need(r["storage"] == STORAGE, "invalid reviewed storage separation")
+    need(type(r["files"]) is dict and set(r["files"]) == LIMITS.keys()
+         and all(match(HASH, value) for value in r["files"].values()), "invalid reviewed input roster")
+    return r
+
+
+def inputs(path, r):
+    need(path.is_absolute() and path.resolve(strict=True) == path, "input must be a canonical absolute directory")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        before = os.fstat(fd)
+        need(not before.st_mode & 0o022 and set(os.listdir(fd)) == LIMITS.keys(), "wrong input directory or roster")
+        files = {key:read_regular(key,fd,limit) for key,limit in LIMITS.items()}
+        need(stamp(before) == stamp(os.fstat(fd)) == stamp(path.lstat()), "input directory changed")
+        need(all(digest(raw) == r["files"][key] for key,raw in files.items()), "input differs from approved bytes")
+        return files
+    finally:
+        os.close(fd)
+
+
+def validate_elf(raw, selector):
+    reason = "Happy must be the exact architecture's static, loadable ELF"
+    need(len(raw) >= 64 and raw[:7] == b"\x7fELF\x02\x01\x01"
+         and struct.unpack_from("<HHI",raw,16) == (2,MACHINES[selector],1),reason)
+    entry, table = struct.unpack_from("<QQ",raw,24)
+    length,size,count = struct.unpack_from("<HHH",raw,52)
+    need(length == 64 and size == PHDR.size and 1 <= count <= 128
+         and 64 <= table <= len(raw) - count*size, reason)
+    covered = False
+    for kind, flags, offset, virtual, _, available, memory, align in PHDR.iter_unpack(raw[table:table+count*size]):
+        need(kind not in (2,3), reason)  # No dynamic linker or interpreter.
+        if kind != 1:
+            continue
+        need(available <= memory and offset <= len(raw)-available and virtual <= (1 << 64)-memory
+             and (not available or offset % 4096 == virtual % 4096)
+             and (align in (0,1) or align & (align-1) == 0 and offset % align == virtual % align), reason)
+        covered |= bool(flags & 1 and virtual <= entry < virtual+available)
+    need(covered, reason)
+
+
+def validate_hooks(service, routines):
+    need(service.startswith(b"#!/bin/sh\n") and b"\0" not in service+routines, "invalid lifecycle hook")
+    body = [line.strip() for line in service.splitlines()[1:]
+            if line.strip() and not line.lstrip().startswith(b"#")]
+    need(body and not all(line in (b":", b"true", b"exit 0") for line in body), "unconditional-success service placeholder")
+    for raw in (service,routines):
+        result = subprocess.run(["/bin/sh","-n"], input=raw, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env={"PATH":"/usr/bin:/bin","LC_ALL":"C"}, timeout=4)
+        need(result.returncode == 0, "invalid lifecycle shell syntax")
+    for name in (b"pkg_pre_install",b"pkg_post_install"):
+        need(re.search(rb"(?m)^[ \t]*"+name+rb"[ \t]*\(\)[ \t]*(?:\n[ \t]*)?\{",routines) is not None,
+             "missing reviewed install routine")
+    need(re.search(rb"(?m)^[ \t]*PKG_PRE_REMOVE=",routines) is not None, "missing reviewed pre-remove routine")
+
+
+def output_path(path):
+    # Legacy QDK includes shell call sites that do not quote all paths.
+    need(match(PATH,str(path)) and path.parent.resolve(strict=True) == path.parent
+         and path.name not in (".","..") and not path.exists() and not path.is_symlink(),
+         "output must be a new canonical QDK-safe path")
+    need(not path.parent.stat().st_mode & 0o022, "unsafe output parent")
+
+
+def write_project(project, qbuild_output, stage, files, r):
+    output_path(project)
+    output_path(qbuild_output)
+    roots = (project,qbuild_output,stage)
+    need(not any(a.is_relative_to(b) or b.is_relative_to(a) for i,a in enumerate(roots) for b in roots[i+1:]),
+         "input, QDK project and future builds must be disjoint")
+    selector = r["qdkArch"]
+    config = ('QPKG_NAME="Happy"\nQPKG_DISPLAY_NAME="Happy"\n'
+              f'QPKG_VER="{r["version"]}"\nQPKG_AUTHOR="Happy"\nQPKG_RC_NUM="101"\n'
+              f'QTS_MINI_VERSION="{r["minimumQTS"]}"\nQPKG_SERVICE_PROGRAM="Happy.sh"\n').encode()
+    marker = (json.dumps({"revision":r["revision"],"tree":r["tree"],"sha256":r["files"]["happy"]},sort_keys=True)+"\n").encode()
+    roster = {"qpkg.cfg":(0o644,config),"package_routines":(0o644,files["package_routines"]),
+              "shared/Happy.sh":(0o755,files["Happy.sh"]),
+              "shared/share/happy/THIRD_PARTY_NOTICES.md":(0o644,files["THIRD_PARTY_NOTICES.md"]),
+              f"{selector}/bin/happy":(0o755,files["happy"]),f"{selector}/share/source.json":(0o644,marker)}
+    project.mkdir(mode=0o700)  # Exclusive: failure never removes an existing tree.
+    try:
+        for name,(mode,raw) in sorted(roster.items()):
+            item = project/name
+            item.parent.mkdir(parents=True,exist_ok=True)
+            with item.open("xb") as f:
+                f.write(raw)
+                os.fchmod(f.fileno(),mode)
+        output = {}
+        for name,(mode,raw) in roster.items():
+            item = project/name
+            with item.open("rb") as f:
+                output[name] = hashlib.file_digest(f, "sha256").hexdigest()
+                need(stat.S_IMODE(os.fstat(f.fileno()).st_mode) == mode and output[name] == digest(raw),
+                     "staged project readback differs")
+        return output
+    except BaseException:
+        shutil.rmtree(project)  # Only the newly created, private output.
+        raise
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
+    p.add_argument("--input",required=True,type=Path)
+    p.add_argument("--review",required=True)
+    p.add_argument("--review-sha256",required=True)
+    p.add_argument("--output",required=True,type=Path)
+    p.add_argument("--qbuild-output",required=True,type=Path)
+    args = p.parse_args()
+    try:
+        r = review(args.review,args.review_sha256)
+        files = inputs(args.input,r)
+        validate_elf(files["happy"],r["qdkArch"])
+        validate_hooks(files["Happy.sh"],files["package_routines"])
+        output = write_project(args.output,args.qbuild_output,args.input,files,r)
+    except (OSError,ValueError,RecursionError,subprocess.SubprocessError) as e:
+        p.exit(1,f"QDK project refused: {e}\n")
+    print(json.dumps({"status":"qdk-project-prepared-and-read-back","qdkVersion":"2.5.4",
+                      "expectedVendorAmd64DebSHA256":QDK_ASSET_SHA256,
+                      "qbuildArgv":["qbuild","--root",str(args.output),"--build-arch",r["qdkArch"],
+                                    "--build-dir",str(args.qbuild_output)],
+                      "files":output,"qbuildExecuted":False,"packageBuilt":False,
+                      "signed":False,"installationVerified":False,"runtimeVerified":False,
+                      "storage":r["storage"]},sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
