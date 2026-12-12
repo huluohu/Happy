@@ -39,13 +39,63 @@ def approval(directory, preflight, uid, gid):
         if len(raw) > 4096 or preflight.stamp(st) != preflight.stamp(os.fstat(f.fileno())):
             raise ValueError("launch approval changed")
     v = json.loads(raw, object_pairs_hook=preflight.unique)
-    if (not isinstance(v, dict) or set(v) != {"enabled", "reviewSHA256", "payloadSHA256", "payloadBytes"}
+    required = {"enabled", "reviewSHA256", "payloadSHA256", "payloadBytes"}
+    if (not isinstance(v, dict) or set(v) not in (required, required | {"mediaRegistrationSHA256"})
         or v["enabled"] is not True or type(v["payloadBytes"]) is not int or
         not 64 <= v["payloadBytes"] <= preflight.ELF_MAX_BYTES
         or any(not isinstance(v[k], str) or not re.fullmatch("[a-f0-9]{64}", v[k])
-               for k in ("reviewSHA256", "payloadSHA256"))):
+               for k in set(v) - {"enabled", "payloadBytes"})):
         raise ValueError("launch not explicitly approved")
     return v
+
+
+def media_registration(held, edges, preflight, review, uid, gid):
+    """Bind external folders to the precise reviewed grant, not an observed mount."""
+    app, files = (review["roots"][role] for role in ("app", "files"))
+    data = preflight.components(app["path"]) + ("state",)
+    name = "file-folders-enrolled-v1.json"
+    try:
+        state = preflight.held_path(held, data, uid, edges)
+    except FileNotFoundError:
+        return None
+    private_dir(state, uid, gid)
+    if name not in os.listdir(state):
+        return None
+    fd = preflight.held_path(held, data + (name,), uid, edges, regular=True)
+    st = os.fstat(fd)
+    preflight.need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 < st.st_size <= 4096
+                   and (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (uid, gid, 0o600),
+                   "invalid private folder registration")
+    with open(f"/proc/self/fd/{fd}", "rb") as f:
+        raw = f.read(4097)
+    entry = json.loads(raw, object_pairs_hook=preflight.unique)
+    preflight.need(isinstance(entry, dict) and len(raw) == st.st_size
+                   and all(isinstance(v, str) for v in entry.values())
+                   and re.fullmatch("fs-[a-f0-9]{32}", entry.get("store", ""))
+                   and all(re.fullmatch("[a-f0-9]{64}", entry.get(k, "")) for k in ("owner", "epoch")),
+                   "invalid folder registration")
+    keys = ["store", "owner", "epoch"]
+    if "largeMediaProfile" in entry:
+        preflight.need(entry["largeMediaProfile"] == "mounted-media-v1" and "mediaRoot" in entry,
+                       "unknown folder media profile")
+        keys.append("largeMediaProfile")
+    if "mediaRoot" in entry:
+        keys.append("mediaRoot")
+    canonical = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
+    for char in "<>&\u2028\u2029":
+        canonical = canonical.replace(char, "\\u%04x" % ord(char))
+    preflight.need(list(entry) == keys and canonical.encode() == raw, "noncanonical folder registration")
+    if "mediaRoot" not in entry:
+        return None
+    preflight.need(entry["mediaRoot"] == files["path"], "registered folder differs from selected grant")
+    media = preflight.held_path(held, preflight.components(files["path"]), uid, edges)
+    location = os.fstat(media)
+    preflight.need((location.st_dev, location.st_ino) == (files["dev"], files["ino"])
+                   and location.st_dev != os.fstat(state).st_dev
+                   and not os.fstatvfs(media).f_flag & os.ST_RDONLY
+                   and os.access(".", os.W_OK | os.X_OK, dir_fd=media, effective_ids=True),
+                   "expected an independent writable registered file store")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def verify_package_labels(env, uid, gid):
@@ -201,6 +251,14 @@ def main(action):
                  "--password-policy=" + cfg + "/happy/password-policy.json",
                  "--management-origin=" + ORIGIN,
                  "--management-tls-input=" + state + "/management-tls.json", "--management-trust-ca"]
+        raw = preflight.read_review(cfg + "/launch-review.json", pin["reviewSHA256"], uid, gid,
+                                    held, edges)
+        review = json.loads(raw, object_pairs_hook=preflight.unique)
+        registration = media_registration(held, edges, preflight, review, uid, gid)
+        preflight.need(registration == pin.get("mediaRegistrationSHA256"),
+                       "folder registration changed; review the original grant")
+        if registration:
+            start.append("--require-enrolled-media-root=" + review["roots"]["files"]["path"])
         tls = [binary, "management-tls-check", "--data=" + state, "--listen=" + LISTEN]
         health = [binary, "--healthcheck", "--listen=" + LISTEN,
                   "--management-origin=" + ORIGIN, "--management-ca=" + state + "/management-ca.pem"]

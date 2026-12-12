@@ -108,12 +108,22 @@ class Project(unittest.TestCase):
             with self.assertRaises(ValueError):
                 main("status")
 
+    def test_approved_external_folder_registration_is_required_on_every_start(self):
+        parent = os.environ.get("HAPPY_FNOS_TEST_FILES_PARENT")
+        if not parent:
+            self.skipTest("set HAPPY_FNOS_TEST_FILES_PARENT to a second owned test mount")
+        with tempfile.TemporaryDirectory(dir=parent) as external:
+            self.check_launch(Path(external))
+
     def test_explicit_approval_routes_only_enrolled_state_to_fixed_launch(self):
+        self.check_launch(None)
+
+    def check_launch(self, external):
         self.stage(*self.args)
         target = self.out / "Happy/app"
         roles = {"target": target}
         for role in ("app", "etc", "files"):
-            roles[role] = self.root / role
+            roles[role] = (external if external and role == "files" else self.root) / role
             roles[role].mkdir(mode=0o700)
         env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(roles["app"]),
                "TRIM_PKGETC": str(roles["etc"]), "TRIM_APPDEST": str(target),
@@ -130,7 +140,8 @@ class Project(unittest.TestCase):
                   "uid": os.getuid(), "gid": os.getgid(),
                   "roots": {k: {"path": str(p), "ino": p.stat().st_ino, "dev": p.stat().st_dev}
                             for k, p in roles.items()}}
-        raw = json.dumps(review).encode()
+        configure = runpy.run_path(str(target / "libexec/configure-launch.py"))
+        raw = configure["encode"](review)
         approval = {"enabled": True, "reviewSHA256": sha(raw),
                     "payloadSHA256": sha(self.elf), "payloadBytes": len(self.elf)}
         row = {"schema": 36, "format": "enrolled", "services": 0, "enabledServices": 0, "unresolvedJobs": 0}
@@ -175,7 +186,43 @@ class Project(unittest.TestCase):
             self.assertIn("--listen=127.0.0.1:16666", argv)
             self.assertEqual([c.args[0][1] for c in probe.call_args_list],
                              ["management-tls-check", "password-policy-check", "--data=" + str(state)])
-            self.assertNotIn(str(roles["files"]), argv)
+            self.assertFalse(any(arg.startswith("--require-enrolled-media-root=") for arg in argv))
+            if not external:
+                return
+            launch.reset_mock()
+            setup = configure["setup"]
+            lock = self.out / "Happy.lock.json"
+            args = (str(roles["files"]), str(lock), sha(lock.read_bytes()))
+            registration = state / "file-folders-enrolled-v1.json"
+            binding = {"store":"fs-" + "a" * 32, "owner":"a" * 64, "epoch":"b" * 64,
+                       "largeMediaProfile":"mounted-media-v1", "mediaRoot":str(roles["files"])}
+            data = json.dumps(binding, separators=(",", ":")).encode()
+            write(registration, data)
+            # A previously app-only approval does not grant a newly enrolled store.
+            with self.assertRaises(ValueError):
+                main("start")
+            launch.assert_not_called()
+            with patch.dict(setup.__globals__, confirm=lambda _: True):
+                setup("revoke", *args)
+                approved = setup("approve", *args)
+                self.assertEqual(approved["mediaRegistrationSHA256"], sha(data))
+                self.assertEqual(approved, setup("verify", *args))
+            self.assertEqual(main("start"), 0)
+            self.assertEqual(launch.call_args.args[2][-1], "--require-enrolled-media-root=" + args[0])
+            launch.reset_mock()
+            for altered in (data + b" ", data.replace(b"b" * 64, b"c" * 64),
+                            data.replace(b"/files", b"/another")):
+                write(registration, altered)
+                with self.assertRaises(ValueError):
+                    main("start")
+                with self.assertRaises(ValueError):
+                    setup("verify", *args)
+            registration.unlink()
+            with self.assertRaises(ValueError):
+                main("start")
+            launch.assert_not_called()
+            with patch.dict(setup.__globals__, confirm=lambda _: True):
+                self.assertFalse(setup("revoke", *args)["enabled"])
 
     def test_private_setup_requires_explicit_grant_release_pin_and_fresh_confirmation(self):
         self.stage(*self.args)

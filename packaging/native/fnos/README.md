@@ -106,7 +106,8 @@ setup_happy preview
 Preview displays the proposed UID/GID, directory paths and filesystem
 identities, version, native source and executable pins. It never writes
 records. The disabled proposal is **not** a reading of current approval.
-After checking those details, run `setup_happy approve` with the package
+For a **new installation only**, complete the manual steps below before
+approving the launch. After checking those details, run `setup_happy approve` with the package
 stopped. It shows the exact proposal again and requires typing its approval
 phrase on the controlling terminal. Press Enter to cancel. No unattended
 option exists. The command rechecks the inputs, creates the two private
@@ -119,6 +120,47 @@ or service health. If an interruption leaves only the exact reviewed file,
 repeat the interactive review. If an existing approval or changed review
 blocks setup, reconcile those records separately; never grant access by
 simply selecting a newly detected mount.
+
+## First owner and separate folder library
+
+Use a controlling terminal **as the existing package actor**, with Happy
+stopped and no active launch approval. These are native commands, not
+installer callbacks. If no approved terminal is available to that actor,
+do not run them as root or emulate the package identity. First verify
+`setup_happy preview`, prepare the private state directory and follow
+[local first enrollment](../../../docs/local-identity.md) and the
+[policy check](../../../docs/password-policy.md). Supply only private
+input file paths, never credentials, in these arguments.
+
+```sh
+happy="$TRIM_APPDEST/bin/happy"
+state="$TRIM_PKGVAR/state"
+policy="$TRIM_PKGETC/happy/password-policy.json"
+"$happy" password-policy-check --file "$policy"
+"$happy" --data="$state" --identity-action=initialize \
+    --identity-input="$PRIVATE_IDENTITY_INPUT" --password-policy="$policy"
+```
+
+Confirm only the displayed first-owner plan. Never initialize an existing
+or uncertain installation. For a **new** [separate library](../../../docs/files/owned-folders.md)
+use a different private input file and an independently authorized, mounted
+file store on a different filesystem from app state. Confirm its separate
+plan on the terminal. Do not repeat enrollment for an existing library.
+
+```sh
+"$happy" folders-enroll --data="$state" --owner-input="$PRIVATE_FOLDER_OWNER_INPUT" \
+    --media-root="$AUTHORIZED_FILES" --media-profile=mounted-media-v1
+setup_happy preview
+```
+
+Check the new `mediaRegistrationSHA256` before approval. For an external
+library, setup binds the private registration to the reviewed directory.
+Start rechecks both and passes that exact path to Happy as
+`--require-enrolled-media-root`. A new external enrollment under an old
+approval, a changed registration or a missing pinned registration requires
+reconciliation. Never delete a registration to switch storage. Legacy
+app-only libraries and installations without a library require no external
+registration pin. These commands do not provision TLS or start a service.
 
 ## Disable future starts before changing a grant or upgrading
 
@@ -191,7 +233,9 @@ installed release. No packaged example enables launch.
 * `$TRIM_PKGETC/launch-approval.json`: exact fields `enabled` (only Boolean
   true opts in), `reviewSHA256` (SHA-256 of the exact review bytes),
   `payloadSHA256` and integer `payloadBytes` from the reviewed
-  `app/bin/happy` lock entry. Use lowercase hex digests. A changed payload
+  `app/bin/happy` lock entry. External folder libraries additionally require
+  `mediaRegistrationSHA256`, the SHA-256 of Happy's exact private registration.
+  Use lowercase hex digests. A changed payload
   or directory identity requires a fresh review. Withdrawing approval
   blocks the next launch; use `stop` to end an active instance.
 

@@ -46,7 +46,7 @@ def release(lock, pin, uid):
     return data["version"], data["sourceCommit"], product["sha256"], product["bytes"]
 
 
-def proposal(files, lock, pin):
+def proposal(files, lock, pin, *, revoking=False):
     env = os.environ
     uid, gid = p.actor()
     lifecycle["verify_package_labels"](env, uid, gid)
@@ -66,10 +66,14 @@ def proposal(files, lock, pin):
         raw = encode(review)
         review_pin = hashlib.sha256(raw).hexdigest()
         p.check_preview(raw, env, (digest, size, "x86_64"))
+        registration = None if revoking else lifecycle["media_registration"](stack, edges, p, review, uid, gid)
         p.unchanged(edges)
-    return {"enabled": False, "version": version, "sourceCommit": commit,
-            "lockSHA256": pin, "review": review, "reviewSHA256": review_pin,
-            "payloadSHA256": digest, "payloadBytes": size}
+    result = {"enabled": False, "version": version, "sourceCommit": commit,
+              "lockSHA256": pin, "review": review, "reviewSHA256": review_pin,
+              "payloadSHA256": digest, "payloadBytes": size}
+    if registration:
+        result["mediaRegistrationSHA256"] = registration
+    return result
 
 
 def confirm(draft):
@@ -134,7 +138,7 @@ def archive_pair(directory, uid, gid, pins):
     return name
 
 
-def retained_storage(stack, edges, review, archive, prior_pin, uid, gid):
+def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registration):
     # Only a reviewed release target may have changed. The application,
     # configuration and user-files directories must still be the same objects.
     roots = review["roots"]
@@ -144,6 +148,7 @@ def retained_storage(stack, edges, review, archive, prior_pin, uid, gid):
     p.need(set(os.listdir(folder)) == {APPROVAL, REVIEW}, "incomplete revocation archive")
     previous = lifecycle["approval"](folder, p, uid, gid)
     p.need(previous["reviewSHA256"] == prior_pin, "different archived review")
+    p.need(previous.get("mediaRegistrationSHA256") == registration, "retained folder registration changed")
     raw = p.read_review(path + "/" + REVIEW, prior_pin, uid, gid, stack, edges)
     prior = json.loads(raw, object_pairs_hook=p.unique)
     p.need(isinstance(prior, dict) and isinstance(prior.get("roots"), dict),
@@ -178,7 +183,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None):
                "use --archive and --prior-review-sha256 from the retained revocation receipt")
     else:
         p.need(archive is None and prior_pin is None, "archive options are only for check-upgrade")
-    draft = proposal(files, lock, pin)
+    draft = proposal(files, lock, pin, revoking=action == "revoke")
     if action == "preview":
         return draft
     if action == "approve":
@@ -190,6 +195,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None):
     cfg = review["roots"]["etc"]
     approved = {k: draft[k] for k in ("reviewSHA256", "payloadSHA256", "payloadBytes")}
     approved["enabled"] = True
+    if "mediaRegistrationSHA256" in draft:
+        approved["mediaRegistrationSHA256"] = draft["mediaRegistrationSHA256"]
     payload = (approved["payloadSHA256"], approved["payloadBytes"], "x86_64")
     with ExitStack() as stack:
         edges = []
@@ -207,7 +214,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None):
             if action == "check-upgrade":
                 p.need(not {APPROVAL, REVIEW}.intersection(os.listdir(fd)),
                        "current launch approval or review present")
-                retained_storage(stack, edges, review, archive, prior_pin, uid, gid)
+                retained_storage(stack, edges, review, archive, prior_pin, uid, gid,
+                                 draft.get("mediaRegistrationSHA256"))
                 p.need(proposal(files, lock, pin) == draft, "installed inputs changed")
                 p.need(worker.confirmed_stopped(state), "package status changed")
                 p.unchanged(edges)
@@ -216,10 +224,13 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None):
             if action == "revoke":
                 pins = {member: p.stamp(os.stat(member, dir_fd=fd, follow_symlinks=False))
                         for member in (APPROVAL, REVIEW)}
-                p.need(lifecycle["approval"](fd, p, uid, gid) == approved, "approval differs from review")
+                old = lifecycle["approval"](fd, p, uid, gid)
+                media_pin = old.pop("mediaRegistrationSHA256", None)
+                p.need(old == approved, "approval differs from review")
                 p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
-                p.need(confirm(dict(draft, action="revoke", enabled=True)), "revocation cancelled")
-                p.need(proposal(files, lock, pin) == draft, "reviewed inputs changed; review again")
+                p.need(confirm(dict(draft, action="revoke", enabled=True, mediaRegistrationSHA256=media_pin)),
+                       "revocation cancelled")
+                p.need(proposal(files, lock, pin, revoking=True) == draft, "reviewed inputs changed; review again")
                 p.unchanged(edges)
                 p.need(worker.confirmed_stopped(state), "package status changed")
                 return dict(draft, archive=archive_pair(fd, uid, gid, pins))
@@ -231,6 +242,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None):
             # review still matches every approved byte and live directory.
             p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
             p.need(worker.confirmed_stopped(state), "package status changed")
+            p.need(proposal(files, lock, pin) == draft, "folder registration or release changed")
             write_new(fd, APPROVAL, encode(approved))
         # Use the same readers as cmd/main, not a separate looser parser.
         p.need(lifecycle["approval"](fd, p, uid, gid) == approved, "approval readback mismatch")
