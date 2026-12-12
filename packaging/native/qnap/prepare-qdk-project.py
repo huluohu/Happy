@@ -193,7 +193,7 @@ def main():
                       "expectedVendorAmd64DebSHA256":QDK_ASSET_SHA256,
                       "qbuildArgv":["qbuild","--root",str(args.output),"--build-arch",r["qdkArch"],
                                     "--build-dir",str(args.qbuild_output)],
-                      "files":output,"qbuildExecuted":False,"packageBuilt":False,
+                      "files":output,"freshGuardRequired":True,"qbuildExecuted":False,"packageBuilt":False,
                       "signed":False,"installationVerified":False,"runtimeVerified":False,
                       "storage":r["storage"]},sort_keys=True))
 

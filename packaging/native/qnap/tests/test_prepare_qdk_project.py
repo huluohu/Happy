@@ -82,6 +82,7 @@ class ProjectFixture(unittest.TestCase):
                 result=self.call(self.pin(selector),project=project)
                 self.assertEqual(result.returncode,0,result.stderr)
                 proof=json.loads(result.stdout)
+                self.assertIs(proof["freshGuardRequired"],True)
                 self.assertFalse(proof["qbuildExecuted"])
                 self.assertFalse(proof["packageBuilt"])
                 self.assertFalse(proof["installationVerified"])

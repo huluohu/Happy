@@ -39,16 +39,31 @@ Use independent absolute directories for the input, new project and future
 build. No spaces or shell punctuation in QDK output paths. The generator
 creates `qpkg.cfg`, `package_routines`, `shared/`, and exactly one platform
 payload subtree. It reads back all files and prints their SHA-256 values
-and the reviewed `qbuildArgv`, but **does not run qbuild**. On a reviewed
-isolated Linux build host with the independently verified [QDK 2.5.4 toolset
-and dependencies](https://github.com/qnap-dev/QDK/releases/tag/v2.5.4), use:
+and the vendor argument vector, but **does not run qbuild**. Do not run the
+argument vector with the unguarded vendor installer.
+
+QDK 2.5.4 can replace the install-tree `.list` before it loads
+`package_routines`; checking only `pkg_pre_install` is too late. First
+generate Happy's fresh-only installer source from the exact vendor
+`/usr/share/QDK/scripts/qinstall.sh` supplied by the reviewed [QDK 2.5.4
+amd64 toolset](https://github.com/qnap-dev/QDK/releases/tag/v2.5.4). The output
+must be a new absolute path named `qinstall.sh`, outside the project.
 
 ```sh
+python3 -IB packaging/native/qnap/prepare-fresh-qinstall.py \
+  --vendor-installer "$REVIEWED_VENDOR_QINSTALL" --output "$NEW_GUARDED_QINSTALL"
+```
+
+After verifying the prepared script's digest, on a separately reviewed
+isolated Linux build host with the verified QDK dependencies use:
+
+```sh
+QDK_INSTALL_SCRIPT="$NEW_GUARDED_QINSTALL" \
 qbuild --root "$NEW_ABSOLUTE_QDK_PROJECT" --build-arch "$QDK_ARCH" \
   --build-dir "$NEW_ABSOLUTE_BUILD_DIRECTORY"
 ```
 
-Use a clean build environment without inherited `QDK_*` overrides. Review the
+Use a clean build environment without any other inherited `QDK_*` overrides. Review the
 resulting QPKG non-executably before use. The project receipt pins the expected
 vendor amd64 Debian asset digest for tooling review, not a publisher signature
 or proof that a tool found on PATH came from that asset. It does not claim a
@@ -69,3 +84,20 @@ The storage review value records that this layout is required. It is not
 evidence that a particular QTS/QuTS installation exposes the roots, that a
 hook preserves them, or that the vendor manager reports callback failure
 accurately. Qualify those behaviors separately.
+
+## Fresh-install refusal
+
+The guard refuses if the selected package path already exists (including a
+dangling link), the package is listed in QTS's registry, or the installer
+cannot establish a usable package directory and readable registry. This
+applies even if the existing package lives on a different volume. It leaves
+both persistent roots untouched and does not start, stop, or remove a service.
+There is no in-place upgrade path with this guard.
+
+This check runs inside the generated `qinstall.sh`, before its
+package-tree mutations. It does not lock the QTS manager or establish
+package identity across concurrent installs. The outer vendor wrapper may
+normalize the inner exit status; do not interpret the wrapper's exit code as
+proof of registration or of refusal. Device and manager behavior remain
+unverified. In any package readback, independently verify the exact guarded
+installer bytes; a project-preparation receipt alone is not sufficient.
