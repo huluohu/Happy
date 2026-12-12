@@ -147,3 +147,24 @@ python3 -B scripts/build-docker-native.py --version "$VERSION" \
 其中的 `happy-linux-amd64.tar` 和 `happy-linux-arm64.tar` 仅在两者都核对通过并生成
 `docker-pair.json` 后才可作为一对使用。已有目录不会被覆盖。清单核对的是程序字节、架构及默认启动配置，
 不表示镜像已试运行或正式发布。
+
+### 同时导出双架构 OCI 目录
+
+如需将两种架构交给支持 OCI Image Layout 的本地工具，在首次导出时改用下列命令。
+原生输入也可来自同一提交的 `sh scripts/package.sh --linux-only "$VERSION"`。
+仅此选项要求 Linux 主机、Python ctypes，以及支持 `renameat2(RENAME_NOREPLACE)`
+的 libc、内核和输出文件系统。不支持时拒绝导出，不降级为可能覆盖已有目录的普通重命名。
+
+```sh
+python3 -B scripts/build-docker-native.py --version "$VERSION" \
+  --revision "$(git rev-parse HEAD)" --repository huluohu/Happy --oci-layout
+```
+
+该模式使用同一次构建的两份 Docker 归档，不额外编译或推送。输出目录中除了原有归档与
+`docker-pair.json`，还会出现 `oci/` 和 `oci-receipt.json`。将整个 `oci/` 目录交给支持
+该格式的工具，不要把 `index.json` 当成 `docker load` 的输入。索引按 Linux amd64、arm64
+列出两个镜像，保留各自的配置与原始层字节；内容相同的层只存一次。请为归档和 OCI 副本
+预留空间。两种架构均核对后才发布目录，不能复用已占用的输出目录。
+
+收据中的 `indexDigest` 是本地 `oci/index.json` 的 SHA-256，不是签名、单架构镜像 ID
+或远程仓库已发布的凭据。导出不带运行中的应用配置或用户文件，不会改动 Compose 挂载。

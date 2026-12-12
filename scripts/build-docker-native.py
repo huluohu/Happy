@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Export two local Docker archives using the Linux programs produced by package.sh."""
 import argparse
+import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -49,7 +53,123 @@ def verify_pair_member(row, source):
                 'Docker repository label differs from the requested source')
 
 
-def build(version, revision, repository):
+OCI = 'application/vnd.oci.image.'
+
+
+def encoded(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
+
+
+def verify_layout(layout, index_bytes, inventory):
+    # Inventory and index are the expected bytes/sizes from the pinned pair,
+    # not reconstructed from potentially incomplete files in the new layout.
+    require((layout / 'oci-layout').read_bytes() == encoded({'imageLayoutVersion': '1.0.0'})
+            and (layout / 'index.json').read_bytes() == index_bytes, 'OCI layout metadata changed')
+    blobs = layout / 'blobs/sha256'
+    require({p.name for p in blobs.iterdir()} == set(inventory), 'OCI blob set differs')
+    seen = set()
+
+    def checked(desc):
+        digest = desc['digest'].removeprefix('sha256:')
+        size = desc['size']
+        require(desc['digest'] == 'sha256:' + digest and inventory.get(digest) == size,
+                'OCI descriptor differs from distribution input')
+        path = blobs / digest
+        if digest not in seen:
+            require(path.stat().st_size == size and COHORT['sha'](path) == digest, 'OCI blob differs')
+            seen.add(digest)
+        return path
+
+    for desc in COHORT['obj'](index_bytes)['manifests']:
+        manifest = COHORT['obj'](checked(desc).read_bytes())
+        config = COHORT['obj'](checked(manifest['config']).read_bytes())
+        require(desc['platform'] == dict(architecture=config['architecture'], os=config['os'])
+                and len(manifest['layers']) == len(config['rootfs']['diff_ids']), 'OCI platform or layers differ')
+        for layer in manifest['layers']:
+            checked(layer)
+    require(seen == set(inventory), 'unreferenced OCI blob')
+
+
+def write_layout(output, rows, source, products, repository):
+    layout = output / 'oci'
+    blobs = layout / 'blobs/sha256'
+    blobs.mkdir(parents=True)
+    inventory = {}
+
+    def blob(stream, kind):
+        digest = hashlib.sha256()
+        size = 0
+        with tempfile.NamedTemporaryFile(dir=output) as temp:
+            while chunk := stream.read(1 << 20):
+                if kind == 'layer.v1.tar' and not size and chunk.startswith(b'\x1f\x8b'):
+                    kind += '+gzip'
+                size += len(chunk)
+                digest.update(chunk)
+                temp.write(chunk)
+            temp.flush()
+            name = digest.hexdigest()
+            if name not in inventory:
+                os.link(temp.name, blobs / name)
+                inventory[name] = size
+            require(inventory[name] == size, 'inconsistent duplicate OCI blob')
+        return dict(mediaType=OCI + kind, size=size, digest='sha256:' + name)
+
+    manifests = []
+    require(tuple(row['architecture'] for row in rows) == PLANNER['ARCHES'], 'incomplete native pair')
+    for row in rows:
+        arch = row['architecture']
+        # Preserve config bytes (including image ID, health check and diff IDs)
+        # and each exact layer wire representation in Docker manifest order.
+        with Path(row['path']).open('rb') as stream:
+            require(hashlib.file_digest(stream, 'sha256').hexdigest() == row['sha256'], 'Docker input changed')
+            stream.seek(0)
+            with tarfile.open(fileobj=stream, mode='r:*') as archive:
+                image, = COHORT['metadata'](archive, 'manifest.json')
+                with COHORT['select'](archive, image['Config'], 1 << 20) as config:
+                    config_desc = blob(config, 'config.v1+json')
+                layers = []
+                for name in image['Layers']:
+                    with COHORT['select'](archive, name, 384 << 20) as layer:
+                        layers.append(blob(layer, 'layer.v1.tar'))
+            stream.seek(0)
+            require(hashlib.file_digest(stream, 'sha256').hexdigest() == row['sha256'], 'Docker input changed')
+        manifest = dict(schemaVersion=2, mediaType=OCI + 'manifest.v1+json', config=config_desc, layers=layers)
+        desc = blob(io.BytesIO(encoded(manifest)), 'manifest.v1+json')
+        manifests.append(dict(desc, platform=dict(os='linux', architecture=arch)))
+    index = encoded(dict(schemaVersion=2, mediaType=OCI + 'index.v1+json', manifests=manifests))
+    (layout / 'oci-layout').write_bytes(encoded({'imageLayoutVersion': '1.0.0'}))
+    (layout / 'index.json').write_bytes(index)
+    verify_layout(layout, index, inventory)
+    result = dict(source=source['sourceCommit'], tree=source['sourceTree'], repository=repository,
+                  binaries={a: p['sha256'] for a, p in products.items()},
+                  archives={r['architecture']: r['sha256'] for r in rows},
+                  indexDigest='sha256:' + hashlib.sha256(index).hexdigest(), indexSize=len(index),
+                  manifests=manifests)
+    (output / 'oci-receipt.json').write_bytes(encoded(result) + b'\n')
+
+
+def exclusive_publisher():
+    # Optional Linux path only. An existence check followed by rename(2)
+    # can replace even a concurrent writer's empty destination.
+    require(sys.platform == 'linux', 'OCI export requires Linux renameat2(RENAME_NOREPLACE)')
+    try:
+        import ctypes
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except (ImportError, AttributeError, OSError):
+        raise ValueError('OCI export requires libc renameat2; no unsafe fallback') from None
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+
+    def publish(stage, output):
+        at_fdcwd, no_replace = -100, 1
+        if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(output), no_replace) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, 'OCI renameat2(RENAME_NOREPLACE) failed: ' + os.strerror(error))
+
+    return publish
+
+
+def build(version, revision, repository, *, oci_layout=False):
     source = NATIVE['source_identity'](ROOT)
     require(source['sourceCommit'] == revision, 'checkout must match the requested revision')
     plan = PLANNER['plan'](ROOT, revision, repository)
@@ -57,6 +177,18 @@ def build(version, revision, repository):
     products = {arch: NATIVE['verified_program'](ROOT, version, arch, 'product', source)
                 for arch in PLANNER['ARCHES']}
     output = ROOT / 'bin/packages' / ('happy-docker-' + version)
+    if oci_layout:
+        require(not output.exists() and not output.is_symlink(), 'output already exists')
+        publish = exclusive_publisher()
+        with tempfile.TemporaryDirectory(dir=output.parent, prefix='.happy-oci-') as private:
+            stage = Path(private) / 'pair'
+            result = export_pair(stage, revision, source, products, plan, publish=output)
+            publish(stage, output)
+            return result
+    return export_pair(output, revision, source, products, plan)
+
+
+def export_pair(output, revision, source, products, plan, *, publish=None):
     output.mkdir(mode=0o700)
     rows = []
     for arch, product in products.items():
@@ -72,6 +204,12 @@ def build(version, revision, repository):
     require(NATIVE['source_identity'](ROOT) == source, 'source changed during distribution build')
     for row in rows:
         verify_pair_member(row, plan['source'])
+    if publish is not None:
+        write_layout(output, rows, source, products, plan['source'])
+        require(NATIVE['source_identity'](ROOT) == source, 'source changed during OCI export')
+        for row in rows:
+            verify_pair_member(row, plan['source'])
+            row['path'] = str(publish / Path(row['path']).name)
     result = dict(source=revision, tree=source['sourceTree'], artifacts=rows,
                   binaries={arch: p['sha256'] for arch, p in products.items()})
     with (output / 'docker-pair.json').open('x') as receipt:
@@ -84,8 +222,10 @@ if __name__ == '__main__':
     p.add_argument('--version', required=True)
     p.add_argument('--revision', required=True)
     p.add_argument('--repository', required=True)
+    p.add_argument('--oci-layout', action='store_true',
+                   help='also stage one local multi-platform OCI image layout without pushing or loading')
     args = p.parse_args()
     try:
-        print(json.dumps(build(args.version, args.revision, args.repository), sort_keys=True))
+        print(json.dumps(build(args.version, args.revision, args.repository, oci_layout=args.oci_layout), sort_keys=True))
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, EOFError, subprocess.SubprocessError, tarfile.TarError) as e:
         p.exit(1, f'Native Docker export failed: {e}\n')

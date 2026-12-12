@@ -1,10 +1,12 @@
 """Local Git and Buildx boundary fixtures. No Docker daemon, download or product execution."""
+import gzip
 import hashlib
 import io
 import json
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -12,6 +14,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / 'scripts/build-docker-native.py'
+linux_oci = unittest.skipUnless(sys.platform == 'linux', 'OCI staging requires Linux renameat2')
 
 
 class NativeDistribution(unittest.TestCase):
@@ -69,10 +72,19 @@ class NativeDistribution(unittest.TestCase):
                 self.assertIn('type=docker,dest=-', argv)
                 self.assertFalse({'--load', '--push'} & set(argv))
 
-    def export(self, source='https://github.com/example/happy', *, replace_amd64=False):
+    def export(self, source='https://github.com/example/happy', *, replace_amd64=False, oci=False,
+               damage=None, wrong_arch=False):
         tool = runpy.run_path(str(TOOL))
         build = tool['build']
         build.__globals__['ROOT'] = self.root
+        if damage:
+            original = build.__globals__['verify_layout']
+
+            def tampered(layout, *args):
+                damage(layout)
+                original(layout, *args)
+
+            build.__globals__['verify_layout'] = tampered
         run = subprocess.run
         calls = []
 
@@ -103,8 +115,17 @@ class NativeDistribution(unittest.TestCase):
                 'Cmd': ['-data', '/var/lib/happy', '-listen', '127.0.0.1:16666', '-container-bind',
                         '0.0.0.0:16666', '-password-policy', '/var/lib/happy/password-policy.json'],
             }, rootfs=dict(type='layers', diff_ids=['sha256:' + hashlib.sha256(top.getvalue()).hexdigest()]))
-            tar(kwargs['stdout'], {'manifest.json': b'[{"Config":"config.json","Layers":["top.tar"]}]',
-                                   'config.json': json.dumps(config).encode(), 'top.tar': top.getvalue()})
+            layers = {'top.tar': top.getvalue()}
+            if oci:
+                base = io.BytesIO()
+                tar(base, {'etc/os-release': b'local test input'})
+                layers = {'base.tar.gz': gzip.compress(base.getvalue(), mtime=0), **layers}
+                config['rootfs']['diff_ids'].insert(0, 'sha256:' + hashlib.sha256(base.getvalue()).hexdigest())
+                if wrong_arch and arch == 'arm64':
+                    config['architecture'] = 'amd64'
+            manifest = [dict(Config='config.json', Layers=list(layers))]
+            tar(kwargs['stdout'], {'manifest.json': json.dumps(manifest).encode(),
+                                   'config.json': json.dumps(config).encode(), **layers})
 
         def product(root, version, arch, kind, source):
             self.assertEqual((root, version, kind, source['sourceCommit']), (self.root, 'v1', 'product', self.rev))
@@ -112,7 +133,7 @@ class NativeDistribution(unittest.TestCase):
             return self.products[arch]
 
         with patch.dict(tool['NATIVE'], verified_program=product), patch.object(subprocess, 'run', builder):
-            result = build('v1', self.rev, 'example/happy')
+            result = build('v1', self.rev, 'example/happy', oci_layout=oci)
         return result, calls
 
     def test_pair_export_uses_both_verified_inputs_and_checks_last_layer(self):
@@ -120,6 +141,124 @@ class NativeDistribution(unittest.TestCase):
         self.assertEqual(calls, ['amd64', 'arm64'])
         self.assertEqual(result['binaries'], {a: row['sha256'] for a, row in self.products.items()})
         self.assertEqual(json.loads((self.root / 'bin/packages/happy-docker-v1/docker-pair.json').read_text()), result)
+        self.assertFalse((self.root / 'bin/packages/happy-docker-v1/oci').exists())
+
+    @linux_oci
+    def test_dual_platform_layout_preserves_config_and_layer_bytes(self):
+        pair, calls = self.export(oci=True)
+        self.assertEqual(calls, ['amd64', 'arm64'])
+        out = self.root / 'bin/packages/happy-docker-v1'
+        self.assertEqual(json.loads((out / 'docker-pair.json').read_bytes()), pair)
+        layout = out / 'oci'
+        self.assertEqual(json.loads((layout / 'oci-layout').read_bytes()), {'imageLayoutVersion': '1.0.0'})
+        index = (layout / 'index.json').read_bytes()
+        receipt = json.loads((out / 'oci-receipt.json').read_bytes())
+        self.assertEqual(receipt['indexDigest'], 'sha256:' + hashlib.sha256(index).hexdigest())
+        self.assertEqual(receipt['binaries'], pair['binaries'])
+        descriptors = json.loads(index)['manifests']
+        self.assertEqual(len(descriptors), 2)
+        blobs = layout / 'blobs/sha256'
+        self.assertEqual(len(list(blobs.iterdir())), 7)
+
+        def read(desc, kind):
+            data = (blobs / desc['digest'].split(':')[1]).read_bytes()
+            self.assertEqual(desc['digest'], 'sha256:' + hashlib.sha256(data).hexdigest())
+            self.assertEqual(desc['size'], len(data))
+            self.assertEqual(desc['mediaType'], 'application/vnd.oci.image.' + kind)
+            return data
+
+        shared = set()
+        for row, desc in zip(pair['artifacts'], descriptors):
+            self.assertEqual(desc['platform'], dict(os='linux', architecture=row['architecture']))
+            image = json.loads(read(desc, 'manifest.v1+json'))
+            shared.add(image['layers'][0]['digest'])
+            with tarfile.open(row['path']) as archive:
+                self.assertEqual(read(image['config'], 'config.v1+json'), archive.extractfile('config.json').read())
+                for layer, name, kind in zip(image['layers'], ('base.tar.gz', 'top.tar'),
+                                             ('layer.v1.tar+gzip', 'layer.v1.tar')):
+                    self.assertEqual(read(layer, kind), archive.extractfile(name).read())
+        self.assertEqual(len(shared), 1)
+
+    @linux_oci
+    def test_oci_failure_does_not_publish_either_platform(self):
+        def missing(layout):
+            next((layout / 'blobs/sha256').iterdir()).unlink()
+
+        def wrong_bytes(layout):
+            path = next((layout / 'blobs/sha256').iterdir())
+            path.write_bytes(b'!' * path.stat().st_size)
+
+        def changed_size(layout):
+            path = layout / 'index.json'
+            index = json.loads(path.read_bytes())
+            index['manifests'][1]['size'] += 1
+            path.write_text(json.dumps(index))
+
+        for options in (dict(damage=missing), dict(damage=wrong_bytes), dict(damage=changed_size), dict(wrong_arch=True),
+                        dict(source='https://github.com/example/other')):
+            with self.subTest(options=options), self.assertRaises((ValueError, OSError)):
+                self.export(oci=True, **options)
+            self.assertFalse((self.root / 'bin/packages/happy-docker-v1').exists())
+
+    @linux_oci
+    def test_oci_does_not_replace_a_concurrent_destination(self):
+        out = self.root / 'bin/packages/happy-docker-v1'
+
+        def competing_writer(layout):
+            out.mkdir()
+            (out / 'keep').write_bytes(b'original')
+
+        with self.assertRaises(FileExistsError):
+            self.export(oci=True, damage=competing_writer)
+        self.assertEqual(list(out.iterdir()), [out / 'keep'])
+        self.assertEqual((out / 'keep').read_bytes(), b'original')
+
+    @linux_oci
+    def test_oci_does_not_replace_an_empty_concurrent_directory(self):
+        out = self.root / 'bin/packages/happy-docker-v1'
+        identities = []
+
+        def competing_writer(layout):
+            out.mkdir()
+            identities.append(out.stat().st_ino)
+
+        with self.assertRaises(FileExistsError):
+            self.export(oci=True, damage=competing_writer)
+        self.assertEqual([out.stat().st_ino], identities)
+        self.assertEqual(list(out.iterdir()), [])
+
+    @linux_oci
+    def test_oci_failed_publish_never_reserves_an_empty_name(self):
+        out = self.root / 'bin/packages/happy-docker-v1'
+        with patch('ctypes.CDLL') as libc:
+            def refused(*args):
+                self.assertFalse(out.exists())
+                return -1
+
+            libc.return_value.renameat2.side_effect = refused
+            with patch('ctypes.get_errno', return_value=22), self.assertRaises(OSError):
+                self.export(oci=True)
+            libc.return_value.renameat2.assert_called_once()
+        self.assertFalse(out.exists())
+        self.assertFalse(list(out.parent.glob('.happy-oci-*')))
+
+    def test_oci_unavailable_rename_refuses_without_fallback(self):
+        out = self.root / 'bin/packages/happy-docker-v1'
+        with patch('ctypes.CDLL', return_value=object()), patch.object(sys, 'platform', 'linux'), \
+                self.assertRaisesRegex(ValueError, 'renameat2'):
+            self.export(oci=True)
+        self.assertFalse(out.exists())
+
+    def test_non_linux_refuses_oci_but_keeps_classic_pair(self):
+        out = self.root / 'bin/packages/happy-docker-v1'
+        with patch.object(sys, 'platform', 'darwin'):
+            with self.assertRaisesRegex(ValueError, 'requires Linux renameat2'):
+                self.export(oci=True)
+            self.assertFalse(out.exists())
+            pair, calls = self.export()
+        self.assertEqual(calls, ['amd64', 'arm64'])
+        self.assertEqual(json.loads((out / 'docker-pair.json').read_bytes()), pair)
+        self.assertFalse((out / 'oci').exists())
 
     def test_missing_image_source_refuses_pair(self):
         with self.assertRaisesRegex(ValueError, 'repository'):
