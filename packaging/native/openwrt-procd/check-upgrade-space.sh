@@ -351,6 +351,20 @@ check_package_mount() {
 		esac
 	fi
 }
+# A preserved /etc file can leave a pending merge at the APK conflict
+# destination. Never treat an unreadable directory as evidence of absence.
+check_pending_merges() {
+	local path dir entries
+	for path in /etc/config/happy.apk-new /etc/init.d/happy.apk-new; do
+		dir=${path%/*}
+		[ -d "$dir" ] && [ ! -L "$dir" ] && [ -x "$dir" ] &&
+			entries="$(ls -1 "$dir")" ||
+			refuse "cannot verify absence of $path; keep Happy running"
+		printf '%s\n' "$entries" | awk '$0 == "happy.apk-new" { exit 1 }' &&
+			[ ! -L "$path" ] && [ ! -e "$path" ] ||
+			refuse "preserve and review $path before upgrading; keep Happy running"
+	done
+}
 check_package_destinations() {
 	local device dir helper_parent helper_dir
 	device="$(stat -Lc '%F:%d' /usr/sbin)" || refuse 'cannot identify the package filesystem'
@@ -384,6 +398,7 @@ check_package_destinations() {
 			refuse 'package paths are not on one supported firmware filesystem'
 	fi
 	check_package_mount "$helper_dir" 0 openwrt-split-uci.uc
+	check_pending_merges
 }
 check_package_destinations
 read_package_capacity() {
@@ -480,13 +495,16 @@ if [ "$resolve_offline" -eq 1 ]; then
 	if [ -n "$prior_checksum" ]; then
 		final="$(snapshot_package_state)" && [ "$before" = "$final" ] ||
 			refuse 'installed APK state changed before the offline plan receipt; keep Happy running'
+		check_pending_merges
 		printf 'Happy APK offline plan verified and bound to the independently approved prior package: %s -> %s; no package operation applied\n' "$installed_version" "$candidate_version"
 	else
+		check_pending_merges
 		printf 'Happy APK offline plan verified: %s -> %s; prior package not independently bound; no package operation applied\n' "$installed_version" "$candidate_version"
 	fi
 else
 	recheck_installed_config
 	recheck_stock_release
 	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
+	check_pending_merges
 fi
 printf 'Happy APK space-only check passed: %s\n' "$report"

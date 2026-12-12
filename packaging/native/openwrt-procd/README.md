@@ -83,6 +83,7 @@ sh "$TRUSTED_SPACE_CHECK" "$APPROVED_APK_PATH" "$APPROVED_APK_SHA256"
 必须确认新包版本严格高于已装版本；同版、降级或无法确认版本时，保持旧服务运行。
 空间检查只接纳上述 OpenWrt 25.12.6 的 x86-64 和 ARM64 固件标识与一致的内核、软件包架构。
 固件标识本身不是固件签名证明，仍应由管理员核对固件来源。
+若提示 `/etc/config/happy.apk-new` 或 `/etc/init.d/happy.apk-new`，保持原服务运行，先保全并对照上次批准的软件包核对遗留冲突；不要直接覆盖或删除。
 检查通过不会停止服务、安装或修改配置，也不是升级保证。
 
 使用 apk-tools 3.0.5 的持久化 OpenWrt 安装，且已准备好受信的本地 APK 索引时，

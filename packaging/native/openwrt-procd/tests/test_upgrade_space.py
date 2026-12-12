@@ -29,6 +29,9 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.installed_db.write_text("C:Q167dpK29gm1eWn1TR2/37lRJZRqc=\nP:happy\nV:1.0.0-r0\nA:x86_64\n\n")
         self.config = self.root / "installed-happy"
         self.config.write_text("owned installed UCI fixture")
+        self.sidecars = [self.root / name / "happy.apk-new" for name in ("config", "init.d")]
+        for path in self.sidecars:
+            path.parent.mkdir()
         self.mountinfo = self.root / "mountinfo"
         self.mountinfo.write_text("15 0 0:1 / / rw,relatime - overlay overlay rw\n")
         self.late_capacity = self.root / "capacity-after-solver"
@@ -107,6 +110,9 @@ case "$1" in
   -fLc)
     echo capacity >> "$QA_LOG"
     : > "$QA_AFTER_CAPACITY"
+    if [ -n "${QA_CONFLICT_AFTER_CAPACITY:-}" ]; then
+      printf '%s' retained > "$QA_CONFLICT_AFTER_CAPACITY"
+    fi
     if [ -n "${QA_LATE_PRIOR_DB:-}" ] && grep -Fxq add "$QA_LOG"; then
       cp -- "$QA_LATE_PRIOR_DB" "$QA_STOCK_DB.late"
       mv -- "$QA_STOCK_DB.late" "$QA_STOCK_DB"
@@ -171,6 +177,9 @@ EOF
       changed_config)
         printf "%s" "new fixture same-size UCI!" > "$QA_INSTALLED_CONFIG_PATH"
         echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
+      changed_sidecar)
+        printf '%s' retained > "$QA_LATE_SIDECAR"
+        echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
       changed_sidecar_mount)
         printf '%s\n' "16 15 0:1 /other $QA_LATE_SIDECAR ro - overlay overlay rw" >> "$QA_MOUNTINFO"
         echo '(1/1) Upgrading happy (1.0.0-r0 -> 1.0.1-r0)' ;;
@@ -208,6 +217,8 @@ esac
         source = source.replace("/proc/self/mountinfo", str(self.mountinfo))
         source = source.replace("config_path=/etc/config/happy",
                                 f"config_path='{self.config}'")
+        for path in self.sidecars:
+            source = source.replace(f"/etc/{path.parent.name}/happy.apk-new", str(path))
         source = source.replace("/etc/apk/world", str(self.world))
         source = source.replace("/etc/apk/arch", str(self.arch_config))
         source = source.replace("/etc/openwrt_release", str(self.release_file))
@@ -585,6 +596,57 @@ esac
                 self.assertEqual(result.stdout, "")
                 for forbidden in ("capacity", "add", "stop"):
                     self.assertNotIn(forbidden, self.log.read_text().splitlines())
+
+    def test_unresolved_apk_new_preserved_before_upgrade(self):
+        for path in self.sidecars:
+            for kind in ("file", "directory", "link", "dangling", "missing parent"):
+                with self.subTest(path=path, kind=kind):
+                    if kind == "file":
+                        path.write_text("retained")
+                    elif kind == "directory":
+                        path.mkdir()
+                    elif kind == "missing parent":
+                        path.parent.rmdir()
+                    else:
+                        path.symlink_to(self.config if kind == "link" else self.root / "missing")
+                    self.log.write_text("")
+                    result = self.invoke(resolve_offline=True, QA_SPACE="100000")
+                    if kind == "directory":
+                        path.rmdir()
+                    elif kind == "missing parent":
+                        path.parent.mkdir()
+                    else:
+                        if kind == "file":
+                            self.assertEqual(path.read_text(), "retained")
+                        else:
+                            self.assertTrue(path.is_symlink())
+                        path.unlink()
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("happy.apk-new", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertNotIn("add", self.log.read_text().splitlines())
+
+    def test_late_apk_new_prevents_bound_plan_receipt(self):
+        for path in self.sidecars:
+            with self.subTest(path=path):
+                result = self.invoke(prior_checksum="Q167dpK29gm1eWn1TR2/37lRJZRqc=",
+                                     QA_SPACE="100000", QA_SOLVER="changed_sidecar",
+                                     QA_LATE_SIDECAR=str(path))
+                self.assertEqual(path.read_text(), "retained")
+                path.unlink()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("happy.apk-new", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_late_apk_new_prevents_space_only_receipt(self):
+        for path in self.sidecars:
+            with self.subTest(path=path):
+                result = self.invoke(QA_SPACE="100000", QA_CONFLICT_AFTER_CAPACITY=str(path))
+                self.assertEqual(path.read_text(), "retained")
+                path.unlink()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("happy.apk-new", result.stderr)
+                self.assertEqual(result.stdout, "")
 
     def test_protected_apk_conflict_sidecar_cannot_hide_an_explicit_mount(self):
         for path in ("/etc/config/happy.apk-new", "/etc/init.d/happy.apk-new"):
