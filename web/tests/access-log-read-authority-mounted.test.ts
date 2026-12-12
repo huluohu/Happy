@@ -208,3 +208,117 @@ test("a queued page cursor and filters from the previous owner do not cross the 
   assert.match(x.text(), /fresh-unfiltered-row/);
   assert.doesNotMatch(x.text(), /first-filtered-row|older-row/);
 });
+
+function reviewedPolicy(read: () => Promise<AccessStatus>) {
+  const actions: string[] = [];
+  let initial = true;
+  const host = harness(async (path, body) => {
+    actions.push(path);
+    if (path === "access-log/query") return query;
+    if (path === "access-log/policy") {
+      if (!initial) return read();
+      initial = false;
+      return policy(24);
+    }
+    if (path === "access-log/preview")
+      return {
+        id: "review", version: 4, configVersion: 2,
+        before: policy(24).policy, after: body.policy, expires: "2099-01-01T00:00:00Z",
+      };
+    if (path === "access-log/execute") throw Error("connection_unknown");
+    throw Error("unexpected action");
+  });
+  const view = host.mount("AccessLogView.vue", {
+    locale: "en", active: true, blocked: false, recovery: null,
+    state: {
+      version: 2, identityVersion: 1, sessionStamp: "a".repeat(64),
+      ownerStamp: "b".repeat(64), canManageAccessLog: true, writeBlocked: false,
+    },
+  });
+  const button = (text: string) =>
+    host.nodes().find((n) => n.type === "button" && n.text === text)!;
+  const preview = async () => {
+    await flush();
+    await set(host.id("access-hours"), 12);
+    await host.id("access-preview").parent!.parent!.props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.ok(host.id("access-review"));
+    return button(messages.en.execute);
+  };
+  const refresh = () => button(messages.en.refresh).props.onClick();
+  const reviewing = () => host.nodes().some((n) => n.props.id === "access-review");
+  return { host, view, preview, refresh, reviewing, actions };
+}
+
+for (const change of ["version", "policy", "blocked", "failure", "expired", "counters"]) {
+  test("retention policy reload with a pending review: " + change, async (t) => {
+    const x = reviewedPolicy(async () => {
+      if (change === "failure") throw Error("connection_unknown");
+      const next = policy(change === "policy" ? 48 : 24);
+      if (change === "version") next.version++;
+      if (change === "blocked") next.status = "blocked";
+      next.retained++;
+      return next;
+    });
+    t.after(() => x.view.app.unmount());
+    const old = await x.preview();
+    if (change === "expired")
+      t.mock.method(Date, "now", () => Date.parse("2099-01-01T00:00:00Z"));
+    await x.refresh();
+    await flush();
+    if (change === "counters") {
+      assert.equal(x.reviewing(), true);
+      assert.equal(old.props.disabled, false);
+      assert.equal(Number(x.host.id("access-hours").value), 12);
+    } else {
+      assert.equal(x.reviewing(), false);
+      await old.props.onClick();
+      await flush();
+      assert.equal(
+        x.host.id("access-preview").parent!.props.disabled,
+        change === "blocked" || change === "failure",
+      );
+    }
+    assert.equal(x.actions.filter((p) => p === "access-log/preview").length, 1);
+    assert.equal(x.actions.includes("access-log/execute"), false);
+    assert.equal(x.actions.includes("access-log/cancel"), false);
+  });
+}
+
+test("a changed retention read cannot erase a dispatched operation awaiting its receipt", async (t) => {
+  const x = reviewedPolicy(async () => ({ ...policy(48), version: 5 }));
+  t.after(() => x.view.app.unmount());
+  const execute = await x.preview();
+  await execute.props.onClick();
+  await flush();
+  assert.ok(x.host.id("access-receipt"));
+  await x.refresh();
+  await flush();
+  assert.ok(x.host.id("access-receipt"));
+  assert.equal(x.reviewing(), true);
+  assert.equal(x.actions.filter((p) => p === "access-log/execute").length, 1);
+  assert.equal(x.actions.includes("access-log/receipt"), false);
+});
+
+test("a late retention refresh cannot retire a new owner's review", async (t) => {
+  let release!: (value: AccessStatus) => void;
+  const pending = new Promise<AccessStatus>((resolve) => { release = resolve; });
+  let first = true;
+  const x = reviewedPolicy(async () => {
+    if (!first) return policy(24);
+    first = false;
+    return pending;
+  });
+  t.after(() => x.view.app.unmount());
+  await x.preview();
+  const old = x.refresh();
+  await flush();
+  x.view.props.state = { ...x.view.props.state, ownerStamp: "c".repeat(64) };
+  await x.preview();
+  release({ ...policy(48), version: 5 });
+  await old;
+  await flush();
+  assert.equal(x.reviewing(), true);
+  assert.equal(Number(x.host.id("access-hours").value), 12);
+  assert.equal(x.actions.includes("access-log/execute"), false);
+});

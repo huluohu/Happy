@@ -152,6 +152,11 @@ async function restore(
 async function readPolicy() {
   if (!owner.value || !props.active) return;
   const epoch = gate.begin();
+  // This read may retire only the unsubmitted review it started with.
+  // Execution and receipt recovery own their evidence across policy refreshes.
+  const review = !busy.value && !approval.unknown ? approval.plan : null;
+  const ownsReview = () =>
+    !!review && approval.plan === review && !busy.value && !approval.unknown;
   const current = () =>
     alive && props.active && owner.value && gate.accepts(epoch);
   status.value = null;
@@ -160,9 +165,26 @@ async function readPolicy() {
     const v = await request<AccessStatus>("policy", undefined, current);
     if (!current()) return;
     status.value = v;
-    if (!approval.plan) Object.assign(policy, v.policy);
+    if (review && ownsReview()) {
+      const changed =
+        v.version !== review.version ||
+        props.state.version !== review.configVersion ||
+        v.policy.enabled !== review.before.enabled ||
+        v.policy.retentionHours !== review.before.retentionHours ||
+        v.policy.maxEntries !== review.before.maxEntries;
+      const expired = Date.parse(review.expires) <= Date.now();
+      if (v.status !== "ready" || changed || expired) {
+        approval.clear();
+        if (v.status === "ready")
+          error.value = changed ? "config_conflict" : "plan_expired";
+      }
+    } else if (!approval.plan) Object.assign(policy, v.policy);
   } catch (e) {
-    if (current()) report(e);
+    if (current()) {
+      if (ownsReview()) approval.clear();
+      status.value = null;
+      report(e);
+    }
   } finally {
     if (alive && gate.accepts(epoch)) reading.value = false;
   }
