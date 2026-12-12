@@ -112,6 +112,7 @@ const historyRows = computed(() => {
 const locked = computed(
   () =>
     c.locked ||
+    c.needsCatalogReload ||
     !!c.renameDraft ||
     !!c.plan ||
     !!c.initPlan ||
@@ -913,7 +914,7 @@ defineExpose({ c, name, query, requestDiscard });
       >
         {{ t("refresh") }}
       </button>
-      <p v-if="!items.length && !c.pending" role="status">
+      <p v-if="c.snapshot && !items.length && !c.pending" role="status">
         {{
           appliedQuery
             ? t("noMatches")

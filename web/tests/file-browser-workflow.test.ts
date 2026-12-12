@@ -2124,3 +2124,118 @@ test("mounted download cancellation wins interruption and never takes newly move
     h.unmount();
   }
 });
+
+test("loss of local file management retires the prior catalog until the same store is read again", async (t) => {
+  const previous = historySnapshot();
+  let reply: () => unknown = () => previous;
+  const h = setup(() => reply());
+  t.after(h.unmount);
+  await awaitHistoryLoad(h, previous);
+  await flush();
+  const row = () =>
+    h.nodes().find((n) => n.props.id === "file-download-" + p().after.id);
+  const history = () =>
+    h.nodes().find((n) => n.props.id === "file-history-filter");
+  const old = row();
+  assert.ok(old && history());
+  const draft = new File(["x"], "draft.txt");
+  h.vm.c.select(draft, draft.name);
+  h.props.canManage = false;
+  await flush();
+  assert.ok(h.text().includes(fileMessages.en.forbidden));
+  assert.ok(!row() && !history());
+  assert.ok(!h.text().includes(p().after.name));
+  assert.ok(!h.text().includes(fileMessages.en.empty));
+  assert.equal(h.vm.c.selected, draft);
+  reply = () => {
+    throw Error("offline");
+  };
+  h.props.canManage = true;
+  await flush();
+  assert.ok(!row() && !history());
+  assert.ok(h.text().includes(fileMessages.en.offline));
+  let downloads = 0;
+  h.props.transport.download = async () => {
+    downloads++;
+    throw Error("offline");
+  };
+  await old.props.onClick();
+  assert.equal(downloads, 0);
+  assert.ok(h.id("file-picker").parent!.parent!.props.disabled);
+  await h.vm.c.stage();
+  const other = { ...snapshot(), storeId: "fs-" + "9".repeat(32) };
+  assert.notEqual(other.storeId, previous.storeId);
+  reply = () => other;
+  await h.id("file-refresh").props.onClick();
+  await flush();
+  assert.equal(h.vm.c.error, "files_conflict");
+  assert.ok(!row() && !history());
+  reply = () => previous;
+  await h.id("file-refresh").props.onClick();
+  await awaitHistoryLoad(h, previous);
+  await flush();
+  assert.ok(row() && history());
+  assert.equal(h.vm.c.selected, draft);
+  assert.deepEqual(
+    h.calls.map((c) => c.path),
+    Array(4).fill("/api/files"),
+  );
+});
+
+test("withdrawn local file access keeps the original unknown publication for explicit readback", async (t) => {
+  const verified = historySnapshot();
+  let connected = true;
+  let checked = false;
+  const h = setup((path) => {
+    if (path === "/api/files/preview") return p();
+    if (path === "/api/files/execute") throw Error("lost");
+    if (path === "/api/files/receipt") {
+      checked = true;
+      return verified.receipts[0];
+    }
+    if (!connected) throw Error("offline");
+    return checked ? verified : snapshot();
+  });
+  t.after(h.unmount);
+  await flush();
+  const c = h.vm.c;
+  c.select(new File([], p().after.name), p().after.name);
+  c.stageRecord = {
+    id: p().stageId,
+    name: p().after.name,
+    bytes: 0,
+    sha256: p().after.sha256,
+    status: "ready",
+    expiresAt: p().expiresAt,
+  };
+  await c.previewPublish();
+  await c.approve();
+  assert.ok(c.unknown && c.recovery);
+  const evidence = JSON.stringify(c.recovery);
+  h.props.canManage = false;
+  await flush();
+  assert.equal(c.snapshot, null);
+  assert.ok(h.id("file-check").props.disabled);
+  connected = false;
+  h.props.canManage = true;
+  await flush();
+  assert.equal(JSON.stringify(c.recovery), evidence);
+  assert.ok(c.unknown);
+  assert.ok(!h.id("file-check").props.disabled);
+  connected = true;
+  await h.id("file-check").props.onClick();
+  await awaitHistoryLoad(h, verified);
+  assert.equal(c.recovery, null);
+  assert.equal(c.unknown, false);
+  assert.deepEqual(
+    h.calls.map((call) => call.path),
+    [
+      "/api/files",
+      "/api/files/preview",
+      "/api/files/execute",
+      "/api/files",
+      "/api/files/receipt",
+      "/api/files",
+    ],
+  );
+});

@@ -803,6 +803,11 @@ interface FileRequestContext {
 }
 export class FileBrowserController {
   snapshot: FileSnapshot | null = null;
+  private withdrawnStore: Pick<FileSnapshot, "storeId" | "blocked"> | null =
+    null;
+  get needsCatalogReload() {
+    return this.withdrawnStore !== null;
+  }
   stageRecord: FileStage | null = null;
   plan: FilePlan | null = null;
   renameDraft: { item: FileItem; name: string } | null = null;
@@ -918,6 +923,7 @@ export class FileBrowserController {
       !this.canManage ||
       this.externallyBlocked ||
       !!this.snapshot?.blocked ||
+      !!this.withdrawnStore?.blocked ||
       this.pending ||
       this.unknown ||
       this.awaiting
@@ -940,6 +946,13 @@ export class FileBrowserController {
     this.canManage = canManage;
     this.initialized = initialized;
     this.externallyBlocked = blocked;
+    if (!canManage && this.snapshot) {
+      // Withdraw catalog and history, not the operator's unsent draft or
+      // pending receipt. Keep the store binding and any existing write fence.
+      const { storeId, blocked } = this.snapshot;
+      this.withdrawnStore = { storeId, blocked };
+      this.snapshot = null;
+    }
     if (lost) this.invalidate(false);
     this.publish();
   }
@@ -1121,9 +1134,11 @@ export class FileBrowserController {
         op.signal,
       );
       if (!this.live(op)) return;
-      if (this.snapshot && this.snapshot.storeId !== s.storeId)
+      const expected = this.snapshot ?? this.withdrawnStore;
+      if (expected && expected.storeId !== s.storeId)
         throw Error("files_conflict");
       this.snapshot = s;
+      this.withdrawnStore = null;
       this.phase = "idle";
     } catch (e) {
       if (this.live(op)) this.error = fileError(e);
@@ -1135,6 +1150,7 @@ export class FileBrowserController {
     if (
       this.locked ||
       !this.initialized ||
+      this.needsCatalogReload ||
       !this.selected ||
       this.renameDraft ||
       this.stageRecord ||
@@ -1943,6 +1959,7 @@ export class FileBrowserController {
       this.selected = null;
       this.name = "";
       this.snapshot = null;
+      this.withdrawnStore = null;
       this.error = this.notice = "";
     }
     this.publish();
