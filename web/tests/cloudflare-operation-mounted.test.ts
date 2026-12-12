@@ -423,3 +423,65 @@ for (const outcome of ["unavailable", "unconfirmed", "available", "navigated"]) 
     assert.equal(h.nodes().some((n) => n.props.id === "cf-operation-review"), outcome === "available");
   });
 }
+
+for (const mismatch of ["ref", "zone"]) {
+  test("a loaded descriptor explains the selected configuration mismatch: " + mismatch, async (t) => {
+    const context = {
+      session: "a".repeat(64),
+      owner: "b".repeat(64),
+      identityVersion: fixture.review.identityVersion,
+      configVersion: fixture.review.version,
+    };
+    const ref = fixture.review.credentialRef, zoneId = fixture.review.zoneId;
+    const otherZone = (zoneId[0] === "a" ? "b" : "a").repeat(32);
+    const actions: string[] = [];
+    const h = harness(async () => {});
+    const m = h.mount("CloudflareOperation.vue", {
+      active: true,
+      locale: "en",
+      services: fixture.state.services,
+      context,
+      current: () => context,
+      liveActive: () => true,
+      blocked: false,
+      request: async (action: string) => {
+        actions.push(action);
+        if (action !== "descriptor" || actions.length > 1) throw Error("no status");
+        return {
+          available: true,
+          provider: "cloudflare-v1",
+          maxConcurrent: 2,
+          credentials: [
+            { ref: "unrelated-reference", zoneId },
+            ...(mismatch === "zone" ? [{ ref, zoneId: otherZone }] : []),
+          ],
+        };
+      },
+      cancelReview: async () => {},
+    });
+    t.after(() => m.app.unmount());
+    await flush();
+    const diagnostic = () =>
+      h.nodes().find((n) => n.props.id === "cf-operation-binding")?.text;
+    await set(h.id("cf-operation-service"), fixture.review.service);
+    assert.equal(diagnostic(), undefined);
+    await click(h.id("cf-operation-load"));
+    assert.match(diagnostic() ?? "", mismatch === "zone" ? /Zone ID/ : /Credential reference/);
+    const translations = new Set<string>();
+    for (const locale of ["en", "zh-Hans", "zh-Hant", "lzh-Hant", "fr", "eo"]) {
+      m.props.locale = locale;
+      await flush();
+      const hint = diagnostic();
+      assert.ok(hint);
+      assert.ok(!hint.includes("unrelated-reference") && !hint.includes(otherZone));
+      translations.add(hint);
+    }
+    assert.equal(translations.size, 6);
+    await set(h.id("cf-operation-consent"), true);
+    assert.equal(h.id("cf-operation-preview").props.disabled, true);
+    await h.id("cf-operation-preview").parent!.props.onSubmit({ preventDefault() {} });
+    await click(h.id("cf-operation-load"));
+    assert.equal(diagnostic(), undefined);
+    assert.deepEqual(actions, ["descriptor", "descriptor"]);
+  });
+}

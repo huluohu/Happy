@@ -116,17 +116,21 @@ const choices = computed(() =>
 const selected = computed(() =>
   choices.value.find((s) => s.name === name.value),
 );
-const available = computed(
-  () =>
-    !!selected.value &&
-    capability.value?.available === true &&
-    isCloudflareDNSSpec(selected.value) &&
-    capability.value.credentials.some(
-      (c) =>
-        c.ref === selected.value!.cloudflareDNS!.credentialRef &&
-        c.zoneId === selected.value!.cloudflareDNS!.zoneId,
-    ),
-);
+const binding = computed<
+  "missingReference" | "wrongZone" | "matched" | null
+>(() => {
+  const service = selected.value,
+    descriptor = capability.value;
+  if (!descriptor?.available || !service || !isCloudflareDNSSpec(service))
+    return null;
+  const config = service.cloudflareDNS!;
+  const entry = descriptor.credentials.find(
+    (c) => c.ref === config.credentialRef,
+  );
+  if (!entry) return "missingReference";
+  return entry.zoneId === config.zoneId ? "matched" : "wrongZone";
+});
+const available = computed(() => binding.value === "matched");
 let generation = 0;
 async function load() {
   const c = props.current();
@@ -367,6 +371,13 @@ onBeforeUnmount(() => {
           </option>
         </select></label
       >
+      <p
+        v-if="active && context && !blocked && !model.flow && binding && binding !== 'matched'"
+        id="cf-operation-binding"
+        role="status"
+      >
+        {{ labels[binding] }}
+      </p>
       <label class="check"
         ><input
           id="cf-operation-consent"

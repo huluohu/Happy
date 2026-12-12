@@ -149,6 +149,8 @@ export const cloudflareOperationLabels: Record<
   {
     empty: string;
     permission: string;
+    missingReference: string;
+    wrongZone: string;
     provider: string;
     reference: string;
     observedWhen: string;
@@ -163,6 +165,10 @@ export const cloudflareOperationLabels: Record<
       "Create and enable a Cloudflare configuration first. Saving it does not update DNS.",
     permission:
       "An active full-owner session and current writable state are required.",
+    missingReference:
+      "The server did not list this credential reference. Check Credential reference in Edit configuration.",
+    wrongZone:
+      "The selected reference is listed for a different zone. Check Zone ID and Credential reference in Edit configuration.",
     provider: "Provider / origin",
     reference: "Credential reference / zone / record",
     observedWhen: "Observed at",
@@ -175,6 +181,10 @@ export const cloudflareOperationLabels: Record<
   "zh-Hans": {
     empty: "请先创建并启用 Cloudflare 配置。保存配置不会更新 DNS。",
     permission: "需要有效的完整所有者会话及当前可写状态。",
+    missingReference:
+      "服务器返回的列表里没有这个凭据引用。请在“编辑配置”中核对“凭据引用”。",
+    wrongZone:
+      "这个凭据引用对应其他区域。请在“编辑配置”中核对“区域 ID”和“凭据引用”。",
     provider: "提供方 / 来源",
     reference: "凭据引用 / 区域 / 记录",
     observedWhen: "观察时间",
@@ -186,6 +196,10 @@ export const cloudflareOperationLabels: Record<
   "zh-Hant": {
     empty: "請先建立並啟用 Cloudflare 設定。儲存設定不會更新 DNS。",
     permission: "需要有效的完整擁有者會話及目前可寫狀態。",
+    missingReference:
+      "伺服器回傳的清單中沒有此憑據參照。請在「編輯設定」中核對「憑據參照」。",
+    wrongZone:
+      "此憑據參照對應其他區域。請在「編輯設定」中核對「區域 ID」和「憑據參照」。",
     provider: "提供方 / 來源",
     reference: "憑據參照 / 區域 / 記錄",
     observedWhen: "觀察時間",
@@ -197,6 +211,10 @@ export const cloudflareOperationLabels: Record<
   "lzh-Hant": {
     empty: "先建而啟 Cloudflare 設定。存之不更 DNS。",
     permission: "須有效之完整所有者會話及今可寫狀態。",
+    missingReference:
+      "所報之錄無此憑據名。請於「編輯設定」核「憑據名」。",
+    wrongZone:
+      "此憑據名所屬之區異。請於「編輯設定」核「區域 ID」及「憑據名」。",
     provider: "供應 / 來源",
     reference: "憑據之名 / 區 / 記錄",
     observedWhen: "觀察之時",
@@ -210,6 +228,10 @@ export const cloudflareOperationLabels: Record<
       "Créez et activez une configuration Cloudflare. L’enregistrer ne modifie pas le DNS.",
     permission:
       "Une session active de propriétaire complet et un état actuel modifiable sont requis.",
+    missingReference:
+      "Cette référence est absente de la liste du serveur. Vérifiez la référence d’identifiant dans « Modifier la configuration ».",
+    wrongZone:
+      "Cette référence correspond à une autre zone. Vérifiez l’ID de zone et la référence d’identifiant dans « Modifier la configuration ».",
     provider: "Fournisseur / origine",
     reference: "Référence / zone / enregistrement",
     observedWhen: "Date d’observation",
@@ -224,6 +246,10 @@ export const cloudflareOperationLabels: Record<
       "Unue kreu kaj aktivigu Cloudflare-agordon. Konservado ne ĝisdatigas DNS.",
     permission:
       "Aktiva plena-posedanta seanco kaj nuna skribebla stato estas postulataj.",
+    missingReference:
+      "La servilo ne listigis ĉi tiun referencon. Kontrolu la legitimilreferencon en « Redakti agordon ».",
+    wrongZone:
+      "La referenco rilatas al alia zono. Kontrolu la zonan ID kaj la legitimilreferencon en « Redakti agordon ».",
     provider: "Provizanto / origino",
     reference: "Atestila referenco / zono / rikordo",
     observedWhen: "Observita je",
