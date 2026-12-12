@@ -29,21 +29,7 @@ func upgradeRegistrationIdentity(c Custody, lease io.Closer, inv TreeInventory) 
 	}
 	// Upgrade already proved the manager stopped. Recheck only the same
 	// operation custody and held state lease around this bounded read.
-	check := func() error {
-		state := owned.state
-		if state == nil || lease != state || state.custody != owned || state.closed || state.lock == nil || state.file == nil {
-			return errUpgradeUserMediaUnavailable
-		}
-		if err := owned.guard(); err != nil {
-			return errors.Join(errUpgradeUserMediaUnavailable, err)
-		}
-		lock, err := owned.fs.Stat(path.Join(owned.paths.Data, "state.json.lock"))
-		if err != nil || lock != state.identity {
-			return errUpgradeUserMediaUnavailable
-		}
-		return nil
-	}
-	if err := check(); err != nil {
+	if err := checkRegistrationLease(owned, lease); err != nil {
 		return ObjectIdentity{}, err
 	}
 	var expected TreeEntry
@@ -58,40 +44,66 @@ func upgradeRegistrationIdentity(c Custody, lease io.Closer, inv TreeInventory) 
 	if expected.Name == "" {
 		if errors.Is(err, os.ErrNotExist) {
 			if _, again := owned.fs.Stat(name); errors.Is(again, os.ErrNotExist) {
-				return ObjectIdentity{}, check()
+				return ObjectIdentity{}, checkRegistrationLease(owned, lease)
 			}
 		}
 		return ObjectIdentity{}, errUpgradeUserMediaUnverified
 	}
-	if err != nil || before.Size <= 0 || before.Size > 4096 ||
-		validateObject(before, owned.owner.UID, owned.owner.GID, 0600, "file", owned.state.identity.Device, false) != nil {
-		return ObjectIdentity{}, errUpgradeUserMediaUnverified
-	}
-	file, opened, err := owned.fs.Open(name)
 	if err != nil {
 		return ObjectIdentity{}, errUpgradeUserMediaUnverified
 	}
-	if opened != before {
-		_ = file.Close()
-		return ObjectIdentity{}, errUpgradeUserMediaUnverified
+	raw, err := readPinnedRegistration(owned, name, before)
+	if err != nil {
+		return ObjectIdentity{}, err
 	}
-	raw, err := io.ReadAll(io.LimitReader(file, 4097))
 	defer clear(raw)
-	closeErr := file.Close()
-	after, statErr := owned.fs.Stat(name)
-	if err != nil || closeErr != nil || statErr != nil || before != after || int64(len(raw)) != before.Size {
-		return ObjectIdentity{}, errUpgradeUserMediaUnverified
-	}
 	got := TreeEntry{Name: upgradeFolderRegistration, Kind: before.Kind, Mode: before.Mode,
 		UID: before.UID, GID: before.GID, Device: before.Device, Inode: before.Inode,
 		Size: before.Size, SHA256: digest(raw)}
 	if got != expected {
 		return ObjectIdentity{}, errUpgradeUserMediaUnverified
 	}
-	if err := check(); err != nil {
+	if err := checkRegistrationLease(owned, lease); err != nil {
 		return ObjectIdentity{}, err
 	}
 	return before, nil
+}
+
+func readPinnedRegistration(owned *ownedCustody, name string, before ObjectIdentity) ([]byte, error) {
+	if before.Size <= 0 || before.Size > 4096 ||
+		validateObject(before, owned.owner.UID, owned.owner.GID, 0600, "file", owned.state.identity.Device, false) != nil {
+		return nil, errUpgradeUserMediaUnverified
+	}
+	file, opened, err := owned.fs.Open(name)
+	if err != nil {
+		return nil, errUpgradeUserMediaUnverified
+	}
+	if opened != before {
+		_ = file.Close()
+		return nil, errUpgradeUserMediaUnverified
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 4097))
+	closeErr := file.Close()
+	after, statErr := owned.fs.Stat(name)
+	if err != nil || closeErr != nil || statErr != nil || before != after || int64(len(raw)) != before.Size {
+		clear(raw)
+		return nil, errUpgradeUserMediaUnverified
+	}
+	return raw, nil
+}
+func checkRegistrationLease(owned *ownedCustody, lease io.Closer) error {
+	state := owned.state
+	if state == nil || lease != state || state.custody != owned || state.closed || state.lock == nil || state.file == nil {
+		return errUpgradeUserMediaUnavailable
+	}
+	if err := owned.guard(); err != nil {
+		return errors.Join(errUpgradeUserMediaUnavailable, err)
+	}
+	lock, err := owned.fs.Stat(path.Join(owned.paths.Data, "state.json.lock"))
+	if err != nil || lock != state.identity {
+		return errUpgradeUserMediaUnavailable
+	}
+	return nil
 }
 
 type upgradeFolderRecord struct {

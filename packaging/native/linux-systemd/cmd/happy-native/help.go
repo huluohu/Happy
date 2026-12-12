@@ -38,6 +38,7 @@ var usage = []struct{ name, args, detail string }{
 	{"diagnose", "", "Read controller observations without changing service state."},
 	{"reconcile", "--transaction ID", "Read the transaction and available settlement actions."},
 	{"settle", "--transaction ID --action ACTION", "Choose only an allowed action: finish-install, finish-uninstall, restore-old-selection, complete-ready, stop-selected, start-selected or leave-stopped.\nOnly finish-install accepts [--bundle FILE --bundle-sha256 SHA256]."},
+	{"check-enrolled-media", "", "Verify the enrolled external folder store of an already stopped installation. Read-only observation, not a disk UUID check or boot guarantee."},
 	{"backup-app", "", "Back up application data only when stopped and boot-disabled. Mounted user files are excluded."},
 	{"service-check", "", "Read-only admission check for the configured service account."},
 	{"bundle", "--inventory FILE --release-id ID --release-sequence N --out FILE", "Build and verify an archive without installing it. Output must not exist."},

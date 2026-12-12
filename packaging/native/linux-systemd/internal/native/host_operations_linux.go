@@ -583,6 +583,13 @@ func (h *linuxHost) InspectUpgradeUserMediaAsService(ctx context.Context, r Rele
 	if err != nil || registration == "" {
 		return "", err
 	}
+	return h.inspectPinnedMedia(ctx, r, owner, registration)
+}
+
+func (h *linuxHost) inspectPinnedMedia(ctx context.Context, r Release, owner Owner, registration string) (string, error) {
+	if !hashPattern.MatchString(registration) {
+		return "", errUpgradeUserMediaUnavailable
+	}
 	// An older target that does not recognize this command cannot grant a
 	// managed upgrade of an externally enrolled folder store.
 	raw, err := h.inspectProductAsService(ctx, r, owner, []string{upgradeUserMediaCommand, "--data", ProductionPaths().Data, "--registration-sha256", registration}, 256)
