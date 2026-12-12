@@ -412,10 +412,7 @@ async function previewConfiguration() {
     focus(invalidField.value || "webdav-resource", c);
     return;
   }
-  if (source.value?.enabled && draft.enabled) {
-    error.value = true;
-    return;
-  }
+  if (source.value?.enabled && draft.enabled) return;
   let spec: WebDAVSpec;
   try {
     spec = source.value?.enabled
@@ -997,7 +994,11 @@ onUnmounted(() => {
               />{{ t("enabled") }}</label
             >
             <p class="caption" data-orb-avoid>{{ t("tlsHelp") }}</p>
+            <p v-if="source?.enabled" class="caption" data-orb-avoid>
+              {{ t("configImpact") }}
+            </p>
             <BusinessAuthEditor
+              v-else-if="selectionCurrent"
               ref="credentials"
               :webdav-resources="resources"
               v-model="authPolicy"
@@ -1018,7 +1019,12 @@ onUnmounted(() => {
               "
               @invalidate="invalidateCredentialReview"
               @unauthorized="emit('unauthorized', context())"
-            /><button id="webdav-config-preview" type="submit">
+            />
+            <button
+              id="webdav-config-preview"
+              type="submit"
+              :disabled="!!source?.enabled && draft.enabled"
+            >
               {{ t("preview") }}
             </button>
           </fieldset>

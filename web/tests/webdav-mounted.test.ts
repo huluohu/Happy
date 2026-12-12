@@ -746,12 +746,14 @@ test("WebDAV stop cannot target another retained resource and a blocked read ret
     },
   };
   let blocked = false;
+  let stopReady = false;
+  const planID = () => (stopReady ? "d" : "8").repeat(48);
   x.respond(async (path, body) => {
     if (path === "webdav/resources")
       return [{ ...resource, blocked }, retained];
     if (path === "preview")
       return {
-        id: "8".repeat(48),
+        id: planID(),
         actor: "9".repeat(64),
         digest: "a".repeat(64),
         version: 1,
@@ -764,14 +766,14 @@ test("WebDAV stop cannot target another retained resource and a blocked read ret
     if (path === "cancel") return { cancelled: true };
     if (path === "execute")
       return {
-        id: "b".repeat(48),
-        planId: "8".repeat(48),
+        id: (stopReady ? "e" : "b").repeat(48),
+        planId: planID(),
         digest: "a".repeat(64),
         service: resource.service,
         actor: "actor-" + "7".repeat(24),
         version: 2,
-        status: "failed",
-        code: "webdav_resource_unavailable",
+        status: stopReady ? "succeeded" : "failed",
+        code: stopReady ? "" : "webdav_resource_unavailable",
         at: new Date().toISOString(),
       };
     throw Error(path);
@@ -788,7 +790,16 @@ test("WebDAV stop cannot target another retained resource and a blocked read ret
   assert.equal(select(retained).props.disabled, true);
   const stop = async () => {
     await click(select(resource));
+    const hasField = (id: string) =>
+      x.host.nodes().some((n) => n.props.id === id);
+    assert.ok(!hasField("business-auth-username"));
+    assert.ok(!hasField("business-auth-password"));
+    assert.ok(x.host.id("webdav-config-preview").props.disabled);
+    await submit(x.host, "webdav-config-preview");
+    assert.ok(!hasField("webdav-error"));
+    assert.ok(!x.calls.some((c) => c.path.startsWith("http/auth/")));
     await set(x.host.id("webdav-enabled"), false);
+    assert.ok(!x.host.id("webdav-config-preview").props.disabled);
     await submit(x.host, "webdav-config-preview");
   };
   await stop();
@@ -817,6 +828,18 @@ test("WebDAV stop cannot target another retained resource and a blocked read ret
   await click(confirmation(x.host));
   assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
   assert.ok(x.host.id("webdav-operation-failed"));
+  assert.ok(
+    !x.host.nodes().some((n) => n.props.id === "business-auth-password"),
+  );
+  stopReady = true;
+  await stop();
+  assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
+  await click(confirmation(x.host));
+  assert.equal(x.calls.filter((c) => c.path === "execute").length, 2);
+  assert.deepEqual(x.recoveries.at(-1), []);
+  assert.ok(
+    !x.host.nodes().some((n) => n.props.id === "business-auth-password"),
+  );
   x.view.props.state = {
     ...state,
     version: 2,
@@ -825,6 +848,20 @@ test("WebDAV stop cannot target another retained resource and a blocked read ret
   await flush();
   await click(select(retained));
   assert.ok(label(x.host.id("webdav-resource")).includes(retained.resourceID));
+  await set(x.host.id("webdav-enabled"), true);
+  assert.ok(x.host.id("business-auth-username"));
+  assert.ok(x.host.id("business-auth-password"));
+  assert.deepEqual(
+    x.host
+      .id("business-auth-mode")
+      .children.filter((n) => n.type === "option")
+      .map((n) => n.props.value),
+    ["basic"],
+  );
+  assert.ok(
+    !x.host.nodes().some((n) => n.props.id === "business-auth-excluded"),
+  );
+  assert.ok(!x.calls.some((c) => c.path.startsWith("http/auth/")));
 });
 
 for (const change of ["blocked", "inactive", "stale", "version", "owner", "write hold"] as const) {
