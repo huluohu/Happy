@@ -266,6 +266,7 @@ function retainExpiredConnection(error: string) {
     state.value?.state !== "connected"
   )
     return false;
+  clearOutput();
   state.value = { ...state.value, accessExpired: true };
   notice.value = "";
   return true;
@@ -321,6 +322,13 @@ async function preview(
       ? state.value?.revocationEndpoint
       : state.value?.endpoint;
   if (held.value || !target || !allowsAssistantAction(action)) return;
+  // A queued click may outlive the action buttons after local expiry.
+  if (
+    state.value?.accessExpired &&
+    action !== "disconnect" &&
+    action !== "revoke"
+  )
+    return;
   // A removed listing can still have a queued selection handler.
   if (
     action === "resource-preview" &&

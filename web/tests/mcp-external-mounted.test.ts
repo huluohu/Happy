@@ -444,7 +444,21 @@ test("an MCP management hold fences an approved resource body even after release
 test("an MCP management hold clears an already displayed approved body", () =>
   exerciseApprovedMCPResourceRead("shown"),
 );
-async function exerciseApprovedMCPResourceRead(interruptWithHold: false | "late" | "shown") {
+test("explicit MCP expiry during a fresh preview clears the resource list and retires its controls", () =>
+  exerciseApprovedMCPResourceRead(false, "listing"),
+);
+test("explicit MCP expiry after a two-step assistant read clears the displayed resource body", () =>
+  exerciseApprovedMCPResourceRead(false, "body"),
+);
+test("a late MCP expiry from the previous session cannot clear a freshly approved list", () =>
+  exerciseApprovedMCPResourceRead(false, "previous"),
+);
+async function exerciseApprovedMCPResourceRead(
+  interruptWithHold: false | "late" | "shown",
+  expireOn?: "listing" | "body" | "previous",
+) {
+  let expired = false;
+  let releaseExpiry: (() => void) | undefined;
   const endpoint = "https://localhost:19433/mcp";
   const resource = "项目指南";
   const resourceURI = "fixture://owned/text";
@@ -477,6 +491,7 @@ async function exerciseApprovedMCPResourceRead(interruptWithHold: false | "late"
             state: "connected",
             endpoint,
             resourceNames: true,
+            revocationEndpoint: "https://localhost:19433/revoke",
           }),
           previewExternalMCP: async (
             action: string,
@@ -488,6 +503,13 @@ async function exerciseApprovedMCPResourceRead(interruptWithHold: false | "late"
             name?: string,
           ) => {
             seen.push("preview " + action);
+            if (expired) {
+              if (expireOn === "previous")
+                await new Promise<void>((resolve) => {
+                  releaseExpiry = resolve;
+                });
+              throw Error("mcp_external_access_expired");
+            }
             if (action === "resource-preview") assert.equal(name, resource);
             return {
               id: "a".repeat(48),
@@ -530,6 +552,7 @@ async function exerciseApprovedMCPResourceRead(interruptWithHold: false | "late"
   let identity = context;
   const mounted = host.mount("ExternalMCPPanel.vue", {
     active: true,
+    assistantMode: expireOn === "body" ? "resource" : null,
     blocked: false,
     locale: "en",
     context,
@@ -550,6 +573,62 @@ async function exerciseApprovedMCPResourceRead(interruptWithHold: false | "late"
     await approval(label)();
     await flush();
   };
+  const expireAccess = async () => {
+    expired = true;
+    const count = seen.length;
+    const list = button("external-mcp-resources");
+    assert.ok(list);
+    const select = button("external-mcp-resource-select");
+    const pending = list.props.onClick();
+    if (expireOn === "previous") {
+      await flush();
+      assert.ok(releaseExpiry);
+      expired = false;
+      identity = { ...context, session: "c".repeat(64) };
+      mounted.props.context = identity;
+      await flush();
+      assert.ok(!button("external-mcp-resource-select"));
+      await button("external-mcp-check")?.props.onClick();
+      await flush();
+      await button("external-mcp-resources")?.props.onClick();
+      await flush();
+      await approve("List resource names");
+      assert.ok(button("external-mcp-resource-select"));
+      releaseExpiry();
+      await pending;
+      await flush();
+      assert.ok(button("external-mcp-resource-select"));
+      assert.ok(button("external-mcp-resources"));
+      assert.deepEqual(seen.slice(count), [
+        "preview resources",
+        "preview resources",
+        "execute resources",
+      ]);
+      return;
+    }
+    await pending;
+    await flush();
+    assert.ok(
+      host
+        .nodes()
+        .some((n) => n.props.role === "status" && n.text?.includes("expired")),
+    );
+    assert.ok(
+      !host.nodes().some((n) => n.text === literal || n.text === resource),
+    );
+    assert.ok(!button("external-mcp-clear-output"));
+    assert.ok(!button("external-mcp-resources"));
+    assert.ok(!button("external-mcp-resource-select"));
+    if (expireOn === "listing") {
+      assert.ok(select);
+      assert.ok(button("external-mcp-disconnect"));
+      assert.ok(button("external-mcp-revoke"));
+      await select.props.onClick();
+    }
+    await list.props.onClick();
+    await flush();
+    assert.deepEqual(seen.slice(count), ["preview resources"]);
+  };
   try {
     assert.deepEqual(seen, []);
     await button("external-mcp-check")?.props.onClick();
@@ -559,6 +638,8 @@ async function exerciseApprovedMCPResourceRead(interruptWithHold: false | "late"
     await approve("List resource names");
     const entry = button("external-mcp-resource-select");
     assert.ok(entry);
+    if (expireOn === "listing" || expireOn === "previous")
+      return await expireAccess();
     await entry.props.onClick();
     await flush();
     assert.deepEqual(seen, [
@@ -635,6 +716,7 @@ async function exerciseApprovedMCPResourceRead(interruptWithHold: false | "late"
       interruptWithHold !== "late",
       "a reply must belong to the same uninterrupted owner review view",
     );
+    if (expireOn === "body") return await expireAccess();
     if (interruptWithHold === "shown") {
       mounted.props.blocked = true;
       await flush();
