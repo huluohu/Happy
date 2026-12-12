@@ -33,6 +33,44 @@ const status = ref<DAVCatalog | null>(null);
 const review = ref<DAVCatalogReview | null>(null);
 const wait = ref(false);
 const uncertain = ref(false);
+// A lost reply is never a receipt. Keep only the reviewed public catalog
+// snapshot in this owner view, not the registration form or its CA PEM.
+let holdEpoch = 0;
+const lost = ref<{ plan: DAVCatalogReview; before: DAVCatalog } | null>(null);
+const observation = computed(() => {
+  const pending = lost.value,
+    current = status.value;
+  if (
+    !pending ||
+    !current?.editable ||
+    !active.value ||
+    props.blocked ||
+    wait.value
+  )
+    return null;
+  return {
+    operation: pending.plan.operation,
+    collection: pending.plan.source.collection,
+    matches: matchesDAVCatalogResult(pending.plan, pending.before, current),
+  };
+});
+function canRecheck(error: string) {
+  return (
+    error !== "files_forbidden" &&
+    error !== "dav_registry_not_enabled" &&
+    !props.blocked
+  );
+}
+watch(
+  () => props.blocked,
+  (blocked) => {
+    if (blocked) {
+      holdEpoch++;
+      lost.value = null;
+    }
+  },
+  { flush: "sync" },
+);
 const notice = ref("");
 const address = ref("");
 const caPEM = ref("");
@@ -48,6 +86,7 @@ function reset() {
   pending?.abort();
   pending = null;
   clearEdit();
+  lost.value = null;
   status.value = review.value = null;
   wait.value = uncertain.value = false;
   notice.value = "";
@@ -110,12 +149,15 @@ async function check() {
   try {
     const current = await loadDAVCatalog(authority(), op.signal);
     if (!live(op)) return;
+    if (!current.editable || props.blocked) lost.value = null;
     status.value = current;
     uncertain.value = false;
     emit("source", current.active);
   } catch (error) {
     if (live(op)) {
       notice.value = code(error);
+      if (!canRecheck(notice.value)) lost.value = null;
+      uncertain.value = !!lost.value;
       status.value = null;
     }
   } finally {
@@ -136,6 +178,7 @@ async function preview(draft: DAVCatalogDraft, event?: Event) {
       op.signal,
     );
     if (live(op) && !props.blocked) {
+      lost.value = null;
       review.value = plan;
       void nextTick(() => {
         if (
@@ -147,7 +190,14 @@ async function preview(draft: DAVCatalogDraft, event?: Event) {
       });
     }
   } catch (error) {
-    if (live(op)) notice.value = code(error);
+    if (live(op)) {
+      notice.value = code(error);
+      if (!canRecheck(notice.value)) {
+        lost.value = null;
+        status.value = null;
+        clearEdit();
+      }
+    }
   } finally {
     finish(op);
   }
@@ -184,6 +234,7 @@ async function approve() {
   if (!plan || !current || props.blocked || uncertain.value) return;
   const op = start();
   if (!op) return;
+  const epoch = holdEpoch;
   if (plan.operation === "select") emit("source", null);
   try {
     const next = await commitDAVCatalog(plan.id, authority(), op.signal);
@@ -196,6 +247,11 @@ async function approve() {
   } catch (error) {
     if (live(op)) {
       notice.value = code(error);
+      clearEdit();
+      lost.value =
+        epoch === holdEpoch && canRecheck(notice.value)
+          ? { plan, before: current }
+          : null;
       uncertain.value = true;
       status.value = null;
     }
@@ -253,6 +309,16 @@ async function cancel() {
     <p v-if="wait" role="status">{{ common.pending }}</p>
     <p v-if="uncertain" role="alert">{{ copy[12] }}</p>
     <p v-else-if="notice" role="alert">{{ text(notice) }}</p>
+    <p
+      v-if="observation"
+      data-testid="dav-catalog-readback"
+      :data-result="observation.matches ? 'matches' : 'different'"
+      role="status"
+    >
+      {{ labels[observation.operation] }}:
+      <bdi class="technical-wrap">{{ observation.collection }}</bdi>
+      · {{ observation.matches ? copy[16] : copy[17] }}
+    </p>
     <p v-if="status && status.sources.length === 0" role="status">
       {{ copy[10] }}
     </p>

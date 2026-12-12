@@ -17,6 +17,8 @@ type Copy = readonly [
   changed: string,
   invalid: string,
   unavailable: string,
+  observedMatch: string,
+  observedDifference: string,
 ];
 
 export const davCatalogCopy: Record<Locale, Copy> = {
@@ -37,6 +39,8 @@ export const davCatalogCopy: Record<Locale, Copy> = {
     "当前来源已改变。请重新查看来源，再刷新文件。",
     "请检查集合地址、可信 CA 和地址范围。",
     "无法读取或修改来源，请重新查看来源状态。",
+    "当前登记和版本与预期一致。原请求结果仍未确认。",
+    "当前登记或版本与预期不符。原请求结果仍未确认。",
   ],
   "zh-Hant": [
     "已登記的 WebDAV 來源",
@@ -55,6 +59,8 @@ export const davCatalogCopy: Record<Locale, Copy> = {
     "目前來源已變更。請重新查看來源後再整理檔案。",
     "請檢查集合位址、信任的 CA 和位址範圍。",
     "無法讀取或修改來源，請重新查看來源狀態。",
+    "目前登記與版本符合預期。原請求的結果仍未確認。",
+    "目前登記或版本與預期不符。原請求的結果仍未確認。",
   ],
   "lzh-Hant": [
     "已錄 WebDAV 之源",
@@ -73,6 +79,8 @@ export const davCatalogCopy: Record<Locale, Copy> = {
     "今源已易。請先察其源，後重閱檔。",
     "請核集合之址、所信 CA 與址域。",
     "未能察改其源，請復察之。",
+    "今錄及版次皆合所期。前請之果仍未明。",
+    "今錄或版次異於所期。前請之果仍未明。",
   ],
   en: [
     "Registered WebDAV sources",
@@ -91,6 +99,8 @@ export const davCatalogCopy: Record<Locale, Copy> = {
     "The active source changed. Check sources before refreshing files.",
     "Check the collection address, trusted CA, and address range.",
     "Could not read or update the sources. Check their current state.",
+    "The current catalog and revision match the expected change. The original request is still unconfirmed.",
+    "The current catalog or revision differs from the expected change. The original request is still unconfirmed.",
   ],
   fr: [
     "Sources WebDAV enregistrées",
@@ -109,6 +119,8 @@ export const davCatalogCopy: Record<Locale, Copy> = {
     "La source active a changé. Vérifiez les sources avant d’actualiser les fichiers.",
     "Vérifiez l’adresse de la collection, l’autorité de confiance et la plage réseau.",
     "Lecture ou mise à jour impossible. Vérifiez l’état actuel des sources.",
+    "Le registre et sa version correspondent à la modification prévue. La demande initiale reste non confirmée.",
+    "Le registre ou sa version diffère du résultat prévu. La demande initiale reste non confirmée.",
   ],
   eo: [
     "Registritaj WebDAV-fontoj",
@@ -127,5 +139,7 @@ export const davCatalogCopy: Record<Locale, Copy> = {
     "La aktiva fonto ŝanĝiĝis. Kontrolu fontojn antaŭ ol reŝargi dosierojn.",
     "Kontrolu la kolektan adreson, fidatan CA kaj adresintervalon.",
     "Ne eblis legi aŭ ĝisdatigi fontojn. Kontrolu la aktualan staton.",
+    "La nuna registro kaj versio kongruas kun la atendata ŝanĝo. La origina peto restas nekonfirmita.",
+    "La nuna registro aŭ versio ne kongruas kun la atendata ŝanĝo. La origina peto restas nekonfirmita.",
   ],
 };
