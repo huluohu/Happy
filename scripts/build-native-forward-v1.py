@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Build one ABI1 forward candidate; never install, run the programs or change host state.
+
+Use a clean full checkout after regular Linux packaging and verification. Supply
+independently reviewed SHA-256 pins for the old manifest.json, new retained
+<arch>-inventory.json and canonical native-forward-v1 evidence. --traces holds
+the reviewed <sha256>.log files (up to 1 MiB each). These files become archive
+members: use only public, release-approved records. Do not include secrets.
+The sequence must be exactly the prior sequence plus one. The output is under
+bin/native-forward/, separate from default archives. No ABI2 or rollback.
+"""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import tempfile
+
+spec = importlib.util.spec_from_file_location("native", Path(__file__).with_name("native-packages.py"))
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
+build.PRIVATE_METADATA = True
+require = build.require
+PROFILE = "happy-060bf561-v1"
+CASES = ("enrolled-roundtrip", "retained-snapshots", "schema-rejection-13-15",
+         "identity-marker-pending", "sidefiles-preserved", "feature-semantics",
+         "cold-start-write", "restart-unresolved-history")
+
+
+def pinned(path, pin, limit):
+    require(build.HASH.fullmatch(pin) and path.is_absolute() and path.resolve() == path,
+            "Expected a reviewed pin and canonical absolute path")
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as f:
+        before = os.fstat(f.fileno())
+        require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= limit and before.st_nlink == 1,
+                "Expected one bounded regular input")
+        raw = f.read(limit + 1)
+        for after in (os.fstat(f.fileno()), path.lstat()):
+            require(os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns
+                    and before.st_size == after.st_size == len(raw), "Reviewed input changed")
+    require(hashlib.sha256(raw).hexdigest() == pin, "Reviewed hash mismatch")
+    return raw
+
+
+def bind(args, source, old, inventory, proof):
+    arch = args.arch
+    ceiling = old["stateWriteCeiling"]
+    require(old["format"] == "happy-native-linux-v1" and type(old["adapterABI"]) is int and old["adapterABI"] == 1
+            and old["cliProfile"] == PROFILE and old["os"] == "linux" and old["arch"] == arch
+            and ceiling in (17, 18, 19) and old["stateReadSchemas"] == [*range(1, 13), *range(16, ceiling+1)]
+            and type(old["releaseSequence"]) is int and 0 < old["releaseSequence"] < (1 << 53)-1
+            and args.sequence == old["releaseSequence"] + 1, "Expected an ABI1 predecessor and next sequence")
+    old_commit = old["sourceCommit"]
+    require(re.fullmatch("[a-f0-9]{40}", old_commit) and old_commit != args.source, "Distinct releases required")
+    git = ["git", "--no-optional-locks", "--no-replace-objects"]
+    opts = dict(cwd=build.ROOT, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, text=True)
+    require(build.metadata_output(git + ["rev-parse", old_commit + "^{tree}"], **opts).strip() == old["sourceTree"],
+            "Predecessor tree differs")
+    build.metadata_output(git + ["merge-base", "--is-ancestor", old_commit, args.source], **opts)
+    old_hash, = (f["sha256"] for f in old["files"] if f["path"] == "happy")
+    new_hash = inventory["product"]["sha256"]
+    require(build.HASH.fullmatch(old_hash) and build.HASH.fullmatch(new_hash) and old_hash != new_hash,
+            "Distinct products required")
+    for name, identity, digest in (("old", old, old_hash), ("new", source, new_hash)):
+        require(proof[name] == dict(sourceCommit=identity["sourceCommit"], sourceTree=identity["sourceTree"],
+                                    binarySHA256=digest, cliProfile=PROFILE), "Evidence identity differs")
+    cases = proof["cases"]
+    require(proof["format"] == "happy-forward-evidence-v1" and proof["verdict"] == "pass"
+            and proof["fixtureSuite"] == "native-forward-v1" and proof["executionKind"] == "actual-binaries"
+            and proof["arch"] == proof["execution"]["arch"] == arch
+            and proof["os"] == proof["execution"]["os"] == "linux"
+            and sorted(case["name"] for case in cases) == sorted(CASES)
+            and all(case["result"] == "pass" and build.HASH.fullmatch(case["traceSHA256"]) for case in cases),
+            "Expected the complete reviewed suite")
+    return f"compatibility/{old_hash}/{new_hash}.json"
+
+
+def assemble(args, source, inventory, release, dest):
+    # The existing build CLI validates both manifests, canonical evidence and
+    # traces, then independently VerifyBundle-checks the actual archive.
+    path = dest.with_name("inventory.json")
+    path.write_bytes(build.json_bytes(inventory))
+    cmd = ["sh", "scripts/go.sh", "run", "./" + build.ADAPTER + "/cmd/happy-native", "bundle",
+           "--inventory", str(path), "--release-id", release, "--release-sequence", str(args.sequence),
+           "--out", str(dest)]
+    result = subprocess.run(cmd, cwd=build.ROOT, capture_output=True, check=True)
+    receipt = build.parse_closed_json(result.stdout)
+    require(receipt["operation"] == "bundle" and receipt["status"] == "built" and receipt["code"] == ""
+            and build.HASH.fullmatch(receipt["manifestSHA256"]) and receipt["archiveSHA256"] == build.digest(dest)
+            and build.source_identity() == source, "Bundle receipt or source differs")
+    return dict(status="abi1-forward-candidate", architecture=args.arch, source=args.source, releaseId=release,
+                releaseSequence=args.sequence, manifestSHA256=receipt["manifestSHA256"],
+                archiveSHA256=receipt["archiveSHA256"], runtimeVerified=False, upgradeAuthorized=False)
+
+
+class Once(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error("duplicate " + option_string)
+        setattr(namespace, self.dest, value)
+
+
+def cli(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("version")
+    parser.add_argument("arch", choices=("amd64", "arm64"))
+    parser.add_argument("--source", action=Once, required=True, help="reviewed full Git commit of the new build")
+    parser.add_argument("--sequence", type=int, action=Once, required=True)
+    for name in ("manifest", "evidence", "traces"):
+        parser.add_argument("--" + name, action=Once, required=True, type=Path)
+    for name in ("manifest", "evidence", "inventory"):
+        parser.add_argument("--" + name + "-sha256", action=Once, required=True)
+    args = parser.parse_args(argv)
+    build.package_request([args.version])
+    source = build.source_identity()
+    require(source["sourceCommit"] == args.source, "Wrong reviewed release")
+    root = build.ROOT
+    retained = build.evidence_dir(root, args.version) / (args.arch + "-inventory.json")
+    original = build.parse_closed_json(pinned(retained, args.inventory_sha256, 16 << 20))
+    inventory = build.inventory(root, args.version, args.arch, source)
+    require(inventory["format"] == "happy-native-inventory-v1" and not inventory["predecessors"]
+            and not inventory["compatibilityFiles"] and build.json_bytes(original) == build.json_bytes(inventory), "Native inventory differs")
+    old = build.parse_closed_json(pinned(args.manifest, args.manifest_sha256, 256 << 10))
+    raw = pinned(args.evidence, args.evidence_sha256, 128 << 10)
+    proof = build.parse_closed_json(raw)
+    evidence_path = bind(args, source, old, inventory, proof)
+    # Bind every release member, but not checkout paths or build-record
+    # hashes (those records include absolute paths). Evidence pins its logs.
+    fields = ("sha256", "sourceCommit", "sourceTree", "goVersion", "os", "arch", "isa", "cgoEnabled")
+    programs = [[inventory[role][key] for key in fields] for role in ("product", "helper")]
+    files = sorted((f["path"], f["sha256"], f["size"], f["mode"]) for f in inventory["payloadFiles"])
+    identity = (PROFILE, args.source, source["sourceTree"], inventory["sourceDateEpoch"],
+                args.arch, args.sequence, args.manifest_sha256, args.evidence_sha256, programs, files)
+    release = "forward-v1-" + hashlib.sha256(build.json_bytes(identity)).hexdigest()[:48]
+    require(old["releaseId"] != release, "Release ID reused")
+    directory = root / "bin/native-forward"
+    require(directory.resolve() == directory, "Expected a private output directory")
+    directory.mkdir(mode=0o700, exist_ok=True)
+    st = directory.lstat()
+    require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) == 0o700,
+            "Expected a private output directory")
+    output = directory / f"happy-{release}-linux-{args.arch}.tar.gz"
+    require(not output.exists() and not output.is_symlink(), "Occupied output")
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        files = []
+
+        def stage(name, data):
+            file = Path(tmp) / str(len(files))
+            file.write_bytes(data)
+            files.append(dict(path=name, sourcePath=str(file), sha256=hashlib.sha256(data).hexdigest(),
+                              size=len(data), mode=0o644))
+
+        stage(evidence_path, raw)
+        for pin in sorted({case["traceSHA256"] for case in proof["cases"]}):
+            stage("compatibility/traces/" + pin + ".log", pinned(args.traces / (pin + ".log"), pin, 1 << 20))
+        prepared = dict(inventory, compatibilityFiles=files, predecessors=[old])
+        built = Path(tmp) / output.name
+        receipt = assemble(args, source, prepared, release, built)
+        require(os.path.samestat(st, directory.lstat()) and directory.resolve() == directory, "Output moved")
+        build.publish_native_bundle(built, output)
+        return dict(receipt, archive=output.name)
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(cli(), sort_keys=True))
+    except (ValueError, OSError, KeyError, TypeError, RecursionError, RuntimeError, subprocess.CalledProcessError):
+        raise SystemExit("Forward build refused: check reviewed inputs, source, output and native validation") from None
