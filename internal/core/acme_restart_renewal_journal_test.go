@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -431,7 +432,7 @@ func testNativeResumedACMEProof(t *testing.T, mode string) {
 		"predecessor": map[string]string{"vault": f.path, "master": f.master, "installation": f.o.Owner.Installation},
 		"renewal":     map[string]string{"vault": p, "master": master, "installation": "next-owner-ledger"},
 	}
-	writeManifest := func() {
+	writeManifest := func(t *testing.T) {
 		t.Helper()
 		buf, err := json.Marshal(manifest)
 		if err != nil {
@@ -458,7 +459,7 @@ func testNativeResumedACMEProof(t *testing.T, mode string) {
 			t.Fatal(err)
 		}
 	}
-	writeManifest()
+	writeManifest(t)
 	privateInput, e := readLocalPrivateInput(path, nativeACMERecoveryLimit)
 	if e != nil {
 		t.Fatal("fixture private input", e)
@@ -472,7 +473,10 @@ func testNativeResumedACMEProof(t *testing.T, mode string) {
 		t.Fatal("native watcher did not pin the v2 manifest", e)
 	}
 	activated := 0
-	activate := func(previous string, proof acmeissuer.VerifiedRenewal) (bool, error) {
+	activate := func(previous string, proof acmeissuer.VerifiedRenewal, allowed func() bool) (bool, error) {
+		if !allowed() {
+			t.Fatal("current manifest refused")
+		}
 		activated++
 		cert, ok := proof.ReplacementFor(previous)
 		if !ok || previous != f.result.Fingerprint || cert.Fingerprint != done.Fingerprint || !bytes.Equal(cert.Chain[0], der) {
@@ -492,6 +496,158 @@ func testNativeResumedACMEProof(t *testing.T, mode string) {
 	tlsPath := filepath.Join(approvalDir, "management-tls.json")
 	if e = os.WriteFile(tlsPath, tlsInput, 0600); e != nil {
 		t.Fatal(e)
+	}
+	t.Run("pinned-first-recheck-is-terminal", func(t *testing.T) {
+		watch, err := PinNativeACMERenewalWatch(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, valid := decodeNativeResumedACMERecovery(privateInput, time.Now())
+		if !valid {
+			t.Fatal("missing reviewed plan")
+		}
+		called := false
+		never := func(string, acmeissuer.VerifiedRenewal, func() bool) (bool, error) {
+			called = true
+			return false, nil
+		}
+		cancelled, stop := context.WithCancel(ctx)
+		stop()
+		if changed, err := withNativeResumedRenewalProof(cancelled, path, watch.digest, watch, plan, never); changed || err == nil || errors.Is(err, ErrNativeACMEApprovalChanged) || watch.stopped.Load() {
+			t.Fatal("cancelled check consumed the policy")
+		}
+		// The bytes have been parsed, but the first independent read by
+		// the sealed-outcome authority observes a replacement.
+		defer func() { manifest["expiresAt"] = expires; writeManifest(t) }()
+		manifest["expiresAt"] = expires.Add(-time.Minute)
+		writeManifest(t)
+		if changed, err := withNativeResumedRenewalProof(ctx, path, watch.digest, watch, plan, never); changed || !errors.Is(err, ErrNativeACMEApprovalChanged) {
+			t.Fatal("initial denial could be retried", err)
+		}
+		manifest["expiresAt"] = expires
+		writeManifest(t)
+		if changed, err := withNativeRenewalProof(ctx, path, "owned.test", watch, never); changed || !errors.Is(err, ErrNativeACMEApprovalChanged) || called {
+			t.Fatal("restoring the old bytes rearmed a stopped watcher")
+		}
+	})
+	t.Run("withdrawn-during-publication", func(t *testing.T) {
+		m, err := LoadReloadableManagementTLS(tlsPath, "https://owned.test:18443")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Close()
+		watch, err := PinNativeACMERenewalWatch(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		withdrawn := false
+		defer func() { manifest["expiresAt"] = expires; writeManifest(t) }()
+		publish := func(previous string, proof acmeissuer.VerifiedRenewal, allowed func() bool) (bool, error) {
+			return m.activateSealedNativeRecovery(previous, proof, func() bool {
+				entries, err := os.ReadDir(approvalDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, entry := range entries {
+					if strings.HasPrefix(entry.Name(), ".tls-deploy-") {
+						withdrawn = true
+						manifest["expiresAt"] = expires.Add(-time.Minute)
+						writeManifest(t)
+						break
+					}
+				}
+				return allowed()
+			})
+		}
+		changed, err := withNativeRenewalProof(ctx, path, "owned.test", watch, publish)
+		if changed || !withdrawn || !errors.Is(err, ErrNativeACMEApprovalChanged) {
+			t.Fatal("late withdrawal ignored", changed, withdrawn, err)
+		}
+		disk, err := os.ReadFile(tlsPath)
+		defer clear(disk)
+		if err != nil || !bytes.Equal(disk, tlsInput) || hex.EncodeToString(m.leaf[:]) != f.result.Fingerprint {
+			t.Fatal("old disk or live leaf changed")
+		}
+	})
+	for _, phase := range []string{"activate", "idempotent"} {
+		t.Run("newer-deploy-before-"+phase, func(t *testing.T) {
+			const origin = "https://owned.test:18443"
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			active := filepath.Join(dir, "active.json")
+			write := func(name string, data []byte) {
+				t.Helper()
+				if err := os.WriteFile(name, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			candidate := func(name string, raw []byte) string {
+				t.Helper()
+				chain := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})...)
+				buf, err := json.Marshal(map[string]string{"certificatePEM": string(chain), "privateKeyPEM": string(privatePEM)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer clear(buf)
+				file := filepath.Join(dir, name)
+				write(file, buf)
+				return file
+			}
+			later := *leaf
+			later.SerialNumber = big.NewInt(4)
+			later.NotAfter = leaf.NotAfter.Add(20 * time.Minute)
+			newer, err := x509.CreateCertificate(rand.Reader, &later, ca, leaf.PublicKey, caKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, c := candidate("successor.json", der), candidate("later.json", newer)
+			write(active, tlsInput)
+			install := func(file, old, want string) {
+				t.Helper()
+				if got, err := StageManagementTLS(origin, active, file, old); err != nil || got != want {
+					t.Fatal("owned deployment failed", err)
+				}
+			}
+			if phase == "idempotent" {
+				install(b, f.result.Fingerprint, done.Fingerprint)
+			}
+			m, err := LoadReloadableManagementTLS(active, origin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			if phase == "activate" {
+				install(b, f.result.Fingerprint, done.Fingerprint)
+			}
+			originalID, originalLeaf, originalDigest := m.id, m.leaf, m.last
+			checked, competed := false, false
+			publish := func(previous string, proof acmeissuer.VerifiedRenewal, allowed func() bool) (bool, error) {
+				return m.activateSealedNativeRecovery(previous, proof, func() bool {
+					if !allowed() {
+						return false
+					}
+					// The approved successor B is already on disk. A legitimate
+					// second deploy installs C during the final authority gate.
+					if checked && !competed {
+						install(c, done.Fingerprint, certificateHash(newer))
+						competed = true
+					}
+					checked = true
+					return true
+				})
+			}
+			changed, err := withNativeRenewalProof(ctx, path, "owned.test", pinned, publish)
+			if changed || err == nil || errors.Is(err, ErrNativeACMEApprovalChanged) || !competed || m.id != originalID || m.leaf != originalLeaf || m.last != originalDigest {
+				t.Fatal("stale activation or false convergence", changed, competed, err)
+			}
+			// No disk rollback; only an independent operator reload can
+			// select the already-installed C in this fixture.
+			if changed, err := m.Reload(); !changed || err != nil || m.leaf != sha256.Sum256(newer) {
+				t.Fatal("newer disk deployment lost", err)
+			}
+		})
 	}
 	assertV2ManagementTLS := func() {
 		l, e := net.Listen("tcp4", "127.0.0.1:0")
@@ -540,7 +696,7 @@ func testNativeResumedACMEProof(t *testing.T, mode string) {
 		assertPackagedResumedACME(t, binary, path, tlsInput, ca, der)
 	}
 	manifest["expiresAt"] = expires.Add(-time.Minute)
-	writeManifest()
+	writeManifest(t)
 	if ok, e := withNativeRenewalProof(ctx, path, "owned.test", pinned, activate); ok || !errors.Is(e, ErrNativeACMEApprovalChanged) || activated != 1 {
 		t.Fatal("changed manifest remained approved", e, activated)
 	}

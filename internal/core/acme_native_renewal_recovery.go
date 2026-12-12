@@ -10,6 +10,7 @@ import (
 	"errors"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"time"
 
 	"happy.local/happy/internal/acmeissuer"
@@ -94,6 +95,7 @@ type NativeACMERenewalWatch struct {
 	path    string
 	digest  [32]byte
 	expires time.Time
+	stopped atomic.Bool
 }
 
 func PinNativeACMERenewalWatch(path string) (*NativeACMERenewalWatch, error) {
@@ -137,7 +139,7 @@ func (w *NativeACMERenewalWatch) Try(ctx context.Context, tls *ManagementTLS) (b
 	if w == nil || tls == nil || tls.source == "" {
 		return false, ErrNativeACMEApprovalChanged
 	}
-	return withNativeRenewalProof(ctx, w.path, tls.host, w, tls.ActivateVerifiedRenewal)
+	return withNativeRenewalProof(ctx, w.path, tls.host, w, tls.activateSealedNativeRecovery)
 }
 
 type nativeACMERecoveryApproval struct {
@@ -145,11 +147,30 @@ type nativeACMERecoveryApproval struct {
 	binding [32]byte
 	intent  []byte
 	expires time.Time
+	watch   *NativeACMERenewalWatch
+}
+
+func (a nativeACMERecoveryApproval) revoked() error {
+	if a.watch != nil {
+		a.watch.stopped.Store(true)
+		return ErrNativeACMEApprovalChanged
+	}
+	return acmeissuer.ErrDenied
+}
+
+func (a nativeACMERecoveryApproval) denied() (bool, error) {
+	if a.watch != nil && a.watch.stopped.Load() {
+		return false, ErrNativeACMEApprovalChanged
+	}
+	return false, fail("acme_native_recovery_denied")
 }
 
 func (a nativeACMERecoveryApproval) Check(ctx context.Context, got acmeissuer.Intent) error {
-	if ctx == nil || ctx.Err() != nil || !time.Now().Before(a.expires) {
+	if ctx == nil || ctx.Err() != nil {
 		return acmeissuer.ErrDenied
+	}
+	if (a.watch != nil && a.watch.stopped.Load()) || !time.Now().Before(a.expires) {
+		return a.revoked()
 	}
 	canonical, e := json.Marshal(got)
 	if e != nil || !bytes.Equal(canonical, a.intent) {
@@ -157,8 +178,11 @@ func (a nativeACMERecoveryApproval) Check(ctx context.Context, got acmeissuer.In
 	}
 	raw, e := readLocalPrivateInput(a.path, nativeACMERecoveryLimit)
 	defer clear(raw)
-	if e != nil || sha256.Sum256(raw) != a.binding || ctx.Err() != nil || !time.Now().Before(a.expires) {
+	if ctx.Err() != nil {
 		return acmeissuer.ErrDenied
+	}
+	if e != nil || sha256.Sum256(raw) != a.binding || !time.Now().Before(a.expires) || (a.watch != nil && a.watch.stopped.Load()) {
+		return a.revoked()
 	}
 	return nil
 }
@@ -170,7 +194,7 @@ func RestoreNativeManagementRenewal(ctx context.Context, manifestPath string, tl
 	if tls == nil || tls.source == "" {
 		return false, fail("acme_native_recovery_denied")
 	}
-	return withNativeRenewalProof(ctx, manifestPath, tls.host, nil, tls.ActivateVerifiedRenewal)
+	return withNativeRenewalProof(ctx, manifestPath, tls.host, nil, tls.activateSealedNativeRecovery)
 }
 
 // LoadNativeManagementTLSWithRecovery never initializes a listener with an
@@ -190,17 +214,28 @@ func loadNativeManagementTLSWithRecovery(ctx context.Context, path, origin, mani
 	}
 	m, startupErr = LoadReloadableManagementTLS(path, origin)
 	if startupErr == nil {
-		applied, recoveryErr = withNativeRenewalProof(ctx, manifest, m.host, pinned, m.ActivateVerifiedRenewal)
+		applied, recoveryErr = withNativeRenewalProof(ctx, manifest, m.host, pinned, m.activateSealedNativeRecovery)
 		return
 	}
+	// A failed normal open is not an approval to overwrite a later input.
+	raw, readErr := readLocalPrivateInput(path, 96<<10)
+	pin := sha256.Sum256(raw)
+	clear(raw)
+	if readErr != nil {
+		return nil, false, fail("acme_native_recovery_denied"), startupErr
+	}
 	var next string
-	applied, recoveryErr = withNativeRenewalProof(ctx, manifest, u.Hostname(), pinned, func(previous string, proof acmeissuer.VerifiedRenewal) (bool, error) {
+	var stillApproved func() bool
+	applied, recoveryErr = withNativeRenewalProof(ctx, manifest, u.Hostname(), pinned, func(previous string, proof acmeissuer.VerifiedRenewal, allowed func() bool) (bool, error) {
 		result, ok := proof.ReplacementFor(previous)
 		if !ok {
 			return false, fail("acme_native_recovery_denied")
 		}
 		next = result.Fingerprint
-		return stageVerifiedColdManagementRenewal(origin, path, previous, proof)
+		stillApproved = allowed
+		return stageAuthorizedColdManagementRenewal(origin, path, previous, proof, func(current [32]byte) bool {
+			return current == pin && allowed()
+		})
 	})
 	if recoveryErr != nil {
 		return nil, false, recoveryErr, startupErr
@@ -209,14 +244,41 @@ func loadNativeManagementTLSWithRecovery(ctx context.Context, path, origin, mani
 	if startupErr != nil {
 		return nil, false, recoveryErr, startupErr
 	}
-	if hex.EncodeToString(m.leaf[:]) != next {
+	release := pinSealedManagementSource(path, m.last, stillApproved)
+	if release == nil || hex.EncodeToString(m.leaf[:]) != next {
+		if release != nil {
+			release()
+		}
 		m.Close()
+		if pinned != nil && pinned.stopped.Load() {
+			return nil, false, ErrNativeACMEApprovalChanged, ErrNativeACMEApprovalChanged
+		}
 		return nil, false, nil, fail("acme_native_recovery_leaf")
 	}
+	release()
 	return
 }
 
-func withNativeRenewalProof(ctx context.Context, manifestPath, host string, pinned *NativeACMERenewalWatch, activate func(string, acmeissuer.VerifiedRenewal) (bool, error)) (bool, error) {
+// A sealed order proves issuance. Publication still requires this exact
+// manifest to be current after the TLS temporary file has been synced.
+type nativeRecoveryActivation func(string, acmeissuer.VerifiedRenewal, func() bool) (bool, error)
+
+func activateNativeProof(ctx context.Context, approval nativeACMERecoveryApproval, intent acmeissuer.Intent, proof acmeissuer.VerifiedRenewal, activate nativeRecoveryActivation) (bool, error) {
+	revoked := false
+	allowed := func() bool {
+		if !revoked && approval.Check(ctx, intent) != nil {
+			revoked = true
+		}
+		return !revoked
+	}
+	changed, err := activate(intent.PreviousFingerprint, proof, allowed)
+	if revoked {
+		return approval.denied()
+	}
+	return changed, err
+}
+
+func withNativeRenewalProof(ctx context.Context, manifestPath, host string, pinned *NativeACMERenewalWatch, activate nativeRecoveryActivation) (bool, error) {
 	denied := func() (bool, error) { return false, fail("acme_native_recovery_denied") }
 	if runtime.GOOS != "linux" || !filepath.IsAbs(manifestPath) || filepath.Clean(manifestPath) != manifestPath ||
 		ctx == nil || ctx.Err() != nil || host == "" {
@@ -226,7 +288,11 @@ func withNativeRenewalProof(ctx context.Context, manifestPath, host string, pinn
 	defer clear(raw)
 	now := time.Now()
 	fingerprint := sha256.Sum256(raw)
-	if pinned != nil && (e != nil || fingerprint != pinned.digest || !now.Before(pinned.expires)) {
+	if ctx.Err() != nil {
+		return denied()
+	}
+	if pinned != nil && (pinned.stopped.Load() || e != nil || fingerprint != pinned.digest || !now.Before(pinned.expires)) {
+		pinned.stopped.Store(true)
 		return false, ErrNativeACMEApprovalChanged
 	}
 	if e != nil {
@@ -237,7 +303,7 @@ func withNativeRenewalProof(ctx context.Context, manifestPath, host string, pinn
 		if !ok || p.Intent.Names[0] != host {
 			return denied()
 		}
-		return withNativeResumedRenewalProof(ctx, manifestPath, fingerprint, pinned != nil, p, activate)
+		return withNativeResumedRenewalProof(ctx, manifestPath, fingerprint, pinned, p, activate)
 	}
 	var p NativeACMERenewalRecovery
 	if !acmeRecoveryCanonical(raw, &p) || p.Version != 1 || !p.ExpiresAt.After(now) || p.ExpiresAt.After(now.Add(24*time.Hour)) ||
@@ -257,9 +323,9 @@ func withNativeRenewalProof(ctx context.Context, manifestPath, host string, pinn
 	if e != nil {
 		return denied()
 	}
-	approval := nativeACMERecoveryApproval{path: manifestPath, binding: fingerprint, intent: intent, expires: p.ExpiresAt}
+	approval := nativeACMERecoveryApproval{path: manifestPath, binding: fingerprint, intent: intent, expires: p.ExpiresAt, watch: pinned}
 	if approval.Check(ctx, p.Intent) != nil {
-		return denied()
+		return approval.denied()
 	}
 	vault, e := OpenACMEVault(p.Vault, p.Master, p.Binding)
 	if e != nil {
@@ -276,26 +342,23 @@ func withNativeRenewalProof(ctx context.Context, manifestPath, host string, pinn
 	}
 	receipt, e := acmeissuer.RestoreVerifiedRenewal(ctx, journal, approval, p.Intent, roots)
 	if approval.Check(ctx, p.Intent) != nil {
-		if pinned != nil && ctx.Err() == nil {
-			return false, ErrNativeACMEApprovalChanged
-		}
-		return denied()
+		return approval.denied()
 	}
 	if e != nil {
 		return denied()
 	}
-	return activate(p.Intent.PreviousFingerprint, receipt)
+	return activateNativeProof(ctx, approval, p.Intent, receipt, activate)
 }
 
-func withNativeResumedRenewalProof(ctx context.Context, path string, manifestSHA [32]byte, pinned bool, p NativeResumedACMERenewalRecovery, activate func(string, acmeissuer.VerifiedRenewal) (bool, error)) (bool, error) {
+func withNativeResumedRenewalProof(ctx context.Context, path string, manifestSHA [32]byte, pinned *NativeACMERenewalWatch, p NativeResumedACMERenewalRecovery, activate nativeRecoveryActivation) (bool, error) {
 	denied := func() (bool, error) { return false, fail("acme_native_recovery_denied") }
 	intent, err := json.Marshal(p.Intent)
 	if err != nil {
 		return denied()
 	}
-	approval := nativeACMERecoveryApproval{path: path, binding: manifestSHA, intent: intent, expires: p.ExpiresAt}
+	approval := nativeACMERecoveryApproval{path: path, binding: manifestSHA, intent: intent, expires: p.ExpiresAt, watch: pinned}
 	if approval.Check(ctx, p.Intent) != nil {
-		return denied()
+		return approval.denied()
 	}
 	prior, store, closeStores, err := openNativeResumedRenewalStores(ctx, p)
 	if err != nil {
@@ -304,15 +367,12 @@ func withNativeResumedRenewalProof(ctx context.Context, path string, manifestSHA
 	defer closeStores()
 	proof, err := restoreNativeResumedACMEProof(ctx, prior, store, p.Intent.Names[0], p.Approval, approval)
 	if approval.Check(ctx, p.Intent) != nil {
-		if pinned && ctx.Err() == nil {
-			return false, ErrNativeACMEApprovalChanged
-		}
-		return denied()
+		return approval.denied()
 	}
 	if err != nil {
 		return denied()
 	}
-	return activate(p.Intent.PreviousFingerprint, proof)
+	return activateNativeProof(ctx, approval, p.Intent, proof, activate)
 }
 
 // Opens only already-enrolled stores. The second store is read-only even if

@@ -309,3 +309,33 @@ func stageAuthorizedColdManagementRenewal(origin, path, previous string, proof a
 	}
 	return stageConfirmedManagementResult(origin, path, previous, result, true, allowed)
 }
+
+// pinSealedManagementSource closes the gap between a sealed outcome being
+// staged and going live. Serialize with the same directory lock as the deploy
+// hook, re-read the exact bytes, then hold the lock through activation.
+// A newer deployment always wins on disk; never repair it from memory.
+func pinSealedManagementSource(path string, digest [32]byte, approved func() bool) func() {
+	if approved == nil || !approved() {
+		return nil
+	}
+	root, err := openLocalPrivateInputRoot(filepath.Dir(path))
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	dir, err := root.Open(".")
+	if err != nil {
+		return nil
+	}
+	if unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil || !approved() {
+		dir.Close()
+		return nil
+	}
+	raw, err := localRead(root, filepath.Base(path), 96<<10)
+	defer clear(raw)
+	if err != nil || raw == nil || sha256.Sum256(raw) != digest {
+		dir.Close()
+		return nil
+	}
+	return func() { _ = dir.Close() }
+}

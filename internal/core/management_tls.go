@@ -214,6 +214,19 @@ func (m *ManagementTLS) ActivateVerifiedRenewal(previous string, proof acmeissue
 }
 
 func (m *ManagementTLS) activateVerifiedRenewal(previous string, proof acmeissuer.VerifiedRenewal, allowed func() bool) (bool, error) {
+	return m.publishVerifiedRenewal(previous, proof, allowed, nil)
+}
+
+// A separate read-only recovery authority never signs an order. Unlike a
+// fresh issuance it may observe the successor already installed on disk.
+func (m *ManagementTLS) activateSealedNativeRecovery(previous string, proof acmeissuer.VerifiedRenewal, current func() bool) (bool, error) {
+	if current == nil {
+		return false, fail("management_tls_rotation_authority")
+	}
+	return m.publishVerifiedRenewal(previous, proof, nil, current)
+}
+
+func (m *ManagementTLS) publishVerifiedRenewal(previous string, proof acmeissuer.VerifiedRenewal, allowed, recovery func() bool) (bool, error) {
 	if m == nil || m.source == "" || m.approvedLeaf != nil {
 		return false, fail("management_tls_rotation_unavailable")
 	}
@@ -235,6 +248,23 @@ func (m *ManagementTLS) activateVerifiedRenewal(previous string, proof acmeissue
 	if m.leaf != [32]byte(old) && m.leaf != expected {
 		return false, fail("management_tls_rotation_predecessor")
 	}
+	if recovery != nil {
+		if !recovery() {
+			return false, fail("management_tls_rotation_authority")
+		}
+		// A second startup or another approved hook may already have
+		// installed this result. Do not restage or accept a third leaf.
+		raw, err := readLocalPrivateInput(m.source, 96<<10)
+		if err != nil {
+			return false, fail("management_tls_reload_unavailable")
+		}
+		same := sha256.Sum256(raw) == m.last
+		clear(raw)
+		if !same || m.leaf == expected {
+			return m.reloadLockedApproved(&expected, recovery)
+		}
+		allowed = recovery
+	}
 	if allowed != nil {
 		pin := m.last
 		if m.leaf != [32]byte(old) || !allowed() {
@@ -249,7 +279,7 @@ func (m *ManagementTLS) activateVerifiedRenewal(previous string, proof acmeissue
 	} else if _, err := stageVerifiedManagementRenewal(m.origin, m.source, previous, proof); err != nil {
 		return false, err
 	}
-	return m.reloadLocked(&expected)
+	return m.reloadLockedApproved(&expected, recovery)
 }
 
 func (m *ManagementTLS) reload(expected *[32]byte) (bool, error) {
@@ -259,6 +289,10 @@ func (m *ManagementTLS) reload(expected *[32]byte) (bool, error) {
 }
 
 func (m *ManagementTLS) reloadLocked(expected *[32]byte) (bool, error) {
+	return m.reloadLockedApproved(expected, nil)
+}
+
+func (m *ManagementTLS) reloadLockedApproved(expected *[32]byte, recovery func() bool) (bool, error) {
 	m.mu.RLock()
 	closed := m.closed
 	m.mu.RUnlock()
@@ -282,7 +316,17 @@ func (m *ManagementTLS) reloadLocked(expected *[32]byte) (bool, error) {
 	if expected != nil && sha256.Sum256(chain[0].Raw) != *expected {
 		return false, fail("management_tls_rotation_leaf")
 	}
+	if recovery != nil && (expected == nil || (m.leaf == *expected && digest != m.last)) {
+		return false, fail("management_tls_rotation_authority")
+	}
 	if digest == m.last {
+		if recovery != nil {
+			release := pinSealedManagementSource(m.source, digest, recovery)
+			if release == nil {
+				return false, fail("management_tls_rotation_authority")
+			}
+			defer release()
+		}
 		return false, nil
 	}
 	now := time.Now()
@@ -303,6 +347,16 @@ func (m *ManagementTLS) reloadLocked(expected *[32]byte) (bool, error) {
 	material, e := m.provider.stage(next, cert, key, now)
 	if e != nil {
 		return false, fail("management_tls_reload_material")
+	}
+	// Keep filesystem checks off the handshake lock. reloadMu serializes
+	// both publication and Close throughout this operation.
+	if recovery != nil {
+		release := pinSealedManagementSource(m.source, digest, recovery)
+		if release == nil {
+			_ = m.provider.lock(material.ID)
+			return false, fail("management_tls_rotation_authority")
+		}
+		defer release()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

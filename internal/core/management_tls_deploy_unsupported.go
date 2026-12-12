@@ -31,3 +31,5 @@ func stageRecoveredManagementCertificate(_, _, _ string, _ acmeissuer.Result, _ 
 func stageAuthorizedColdManagementRenewal(_, _, _ string, _ acmeissuer.VerifiedRenewal, _ func([32]byte) bool) (bool, error) {
 	return false, fail("tls_deploy_linux_only")
 }
+
+func pinSealedManagementSource(_ string, _ [32]byte, _ func() bool) func() { return nil }
