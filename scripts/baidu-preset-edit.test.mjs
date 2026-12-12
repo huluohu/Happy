@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import {Blob,File} from "node:buffer";
 import {createHash,webcrypto} from "node:crypto";
 import test from "node:test";
 import vm from "node:vm";
@@ -67,6 +68,10 @@ async function scenario(kind){
   const entries=[{id:"71",name:"keep.txt",bytes:4,kind:"binary"},{id:"72",name:"remove.txt",bytes:6,kind:"binary"}];
   let finishBatch;
   const commits=[];
+  const orphan=kind==="orphan-lost"||kind==="orphan-mismatch";
+  let acceptedBatch=false;
+  const originals=orphan?["first","other"].map((data,i)=>({name:"part"+i+".txt",size:data.length,
+    sha256:createHash("sha256").update(data).digest("hex")})):[];
   const firstSave=kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
   const detachedFinish=kind==="cold-app-detached-finish";
   const closedPair=kind==="manual-pair-closed-confirm";
@@ -130,13 +135,14 @@ async function scenario(kind){
     if(method!==((route==="pair-preset/save"||journalReceipt?.stopWhileReading&&route==="pair-schedule/stop"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
       coldConsent&&["begin","directory/finish","directory/cancel"].includes(route)||
       savedRestart&&["pair-preset/forget","pair-schedule/start"].includes(route)||
+      orphan&&["device-batch/preview","device-batch/commit","verify-file"].includes(route)||
       batch&&["batch/preview","batch/commit"].includes(route)||
       manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
       closedPair&&["pair/preview","pair/commit"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
     case "setup/status":return result({mode:"managed-sync",settingsEditable:false});
     case "status":{
-      const response=result({available:true,connected:!readOnly&&!!grant,directory:true,folder:"/approved",baiduScheduleUpload:!readOnly,baiduDirectoryGrant:grant,baiduUpload:manualUpload||closedPair,
+      const response=result({available:true,connected:!readOnly&&!!grant,directory:true,folder:"/approved",baiduScheduleUpload:!readOnly,baiduDirectoryGrant:grant,baiduUpload:manualUpload||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
       if(holdFinishStatus){
@@ -175,6 +181,16 @@ async function scenario(kind){
       if(payload.review==="y".repeat(43))return new Promise(resolve=>{finishPairCommit=()=>resolve(response);});
       return response;
     }
+    case "device-batch/preview":
+      assert.deepEqual(JSON.parse(init.body),{items:originals});
+      return result({folder:"/approved",review:"r".repeat(43),items:originals});
+    case "device-batch/commit":
+      assert.equal(init.headers["X-Happy-Upload-Review"],"r".repeat(43));
+      assert.equal(await init.body.text(),"firstother");
+      acceptedBatch=true;
+      if(kind==="orphan-lost")throw Error("owned fixture lost the batch receipt");
+      return result({rows:[{name:originals[0].name,status:"stored",id:"91",sha256:originals[0].sha256},
+        {name:"different.txt",status:"not-attempted"}]});
     case "upload/preview":
       assert.ok(manualUpload);
       if(!manualReselect)assert.deepEqual(JSON.parse(init.body),{name:"original.txt",size:originalBody.length,
@@ -186,6 +202,13 @@ async function scenario(kind){
       assert.deepEqual(new Uint8Array(init.body),originalBody);
       return new Promise((_,reject)=>{dropManualUpload=()=>reject(Error("owned fixture lost the commit reply"));});
     case "verify-file":
+      if(orphan){
+        const input=JSON.parse(init.body);
+        const i=originals.findIndex(item=>item.name===input.name);
+        assert.ok(i>=0);
+        assert.deepEqual(input,{...originals[i],grant:grantA});
+        return i===0?result({result:"equal"}):result({code:"baidu_recovery_grant_unverified"},412);
+      }
       assert.ok(manualUpload);
       assert.deepEqual(JSON.parse(init.body),{name:"original.txt",size:originalBody.length,
         sha256:createHash("sha256").update(originalBody).digest("hex"),grant:grantA});
@@ -296,7 +319,7 @@ async function scenario(kind){
         await new Promise(resolve=>{digestGate=resolve;digestReached();});
       }
       return webcrypto.subtle.digest(alg,input);
-    }}},TextEncoder,URL,
+    }}},TextEncoder,URL,Blob,
     document:{getElementById:key=>key==="workspace"?root:feedback,createElement:t=>{
       const node=new Element(t);
       node.focus=()=>{if(node.isConnected)env.document.activeElement=node;};
@@ -309,11 +332,50 @@ async function scenario(kind){
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(journalReceipt||reopening||verification||coldConsent||manualUpload||closedPair||batch)vm.runInNewContext(localeSource,env,vmOptions);
+  if(journalReceipt||reopening||verification||coldConsent||manualUpload||closedPair||batch||orphan)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(orphan){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const action=key=>pane.querySelector("[data-action=baidu-device-batch-"+key+"]");
+    const posts=()=>traces.filter(([,m])=>m==="POST").map(([url])=>url.split("/baidu/")[1]);
+    const files=["first","other"].map((bytes,i)=>new File([bytes],originals[i].name));
+    await action("open").click();
+    pane.querySelector("[data-baidu-device-batch-files]").files=files;
+    await action("preview").click();
+    const confirm=action("confirm");
+    await confirm.click();
+    await confirm.listeners.click();
+    assert.equal(acceptedBatch,true,"the upload reached the transport with the original bytes and review");
+    assert.deepEqual(posts(),["device-batch/preview","device-batch/commit"]);
+    const rows=pane.querySelectorAll("[data-baidu-device-batch-status]");
+    assert.deepEqual(rows.map(row=>row.dataset.baiduDeviceBatchStatus),["unknown","unknown"],
+      "a lost or mismatched reply must preserve all reviewed items without claiming a write");
+    for(const [i,row] of rows.entries()){
+      assert.ok(row.textContent.includes(originals[i].name));
+      assert.ok(row.children.some(n=>n.textContent?.includes(originals[i].sha256)));
+      await row.querySelector("[data-baidu-device-batch-recovery]").click();
+      const input=row.querySelector("[data-baidu-verify-file-input]");
+      const verify=row.querySelector("[data-baidu-verify-file-run]");
+      input.files=[new File(["wrong"],originals[i].name)];
+      await verify.click();
+      assert.ok(row.querySelector("[data-baidu-manual-recovery-mismatch]"));
+      assert.equal(posts().length,2+i,"same name and length but different bytes stay local");
+      input.files=[files[i]];
+      await verify.click();
+      if(i===0)assert.ok(row.querySelector("[data-baidu-verify-file-result=equal]"));
+      else{
+        assert.equal(row.querySelector("[data-baidu-verify-file-run]"),null);
+        await verify.listeners.click();
+      }
+      assert.equal(row.dataset.baiduDeviceBatchStatus,"unknown","matching content is not upload proof");
+    }
+    assert.deepEqual(posts(),["device-batch/preview","device-batch/commit","verify-file","verify-file"]);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(batch){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const all=node=>[node,...node.children.flatMap(all)];
@@ -1161,3 +1223,6 @@ test("Baidu reauthorization retires the old Forget control and starts only the r
 test("Baidu batch selection changes retire the preview before any import",()=>scenario("baidu-batch-change"));
 test("Baidu batch selection changes discard a late preview",()=>scenario("baidu-batch-delayed"));
 test("Baidu batch import consumes the confirmation once and keeps its in-flight receipt",()=>scenario("baidu-batch-double"));
+
+test("Baidu lost batch acknowledgement retains each original for explicit read-only reconciliation",()=>scenario("orphan-lost"));
+test("Baidu mismatched batch receipt cannot claim partial success or replay an upload",()=>scenario("orphan-mismatch"));

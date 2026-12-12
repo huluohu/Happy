@@ -1339,7 +1339,7 @@
           const clearResult=()=>{delete output.dataset.baiduVerifyFileResult;output.replaceChildren()};
           picker.addEventListener("change",()=>{selection++;clearResult()});
           button(mount,t("baiduVerifyFileRun"),async()=>{
-            if(accountRefused)return;
+            if(accountRefused||!picker.isConnected||!current())return;
             const selected=++selection;
             clearResult();
             const files=Array.from(picker.files||[]);
@@ -1399,6 +1399,20 @@
               }
             }
           }).dataset.baiduVerifyFileRun="";
+        };
+        const offerOriginalCheck=(parent,current,original,action)=>{
+          if(!s.directory||!s.connected||typeof original.grant!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(original.grant))return;
+          const recover=button(parent,t("baiduVerifyFileOpen"),()=>{
+            if(!current()||!recover.isConnected)return;
+            recover.remove();
+            const readOnly=add(parent,"section");
+            add(readOnly,"p",t("baiduManualRecoveryScope"));
+            mountBaiduVerifier(readOnly,()=>current()&&readOnly.isConnected,()=>{
+              readOnly.replaceChildren();
+              add(readOnly,"p",t("baiduManualRecoveryClosed"));
+            },original);
+          });
+          recover.dataset[action]="";
         };
         if (provider === "baidu" && s.directory) {
           if(typeof s.baiduDirectoryGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)){
@@ -1468,11 +1482,23 @@
               add(importPanel,"p",t("baiduDeviceBatchLimit"));
               let selection=0;
               picker.addEventListener("change",()=>{selection++});
-              const showReceipt=(receipt,expired=false)=>{
+              const showReceipt=(receipt,expired=false,unconfirmed=[])=>{
                 importPanel.replaceChildren();
                 const heading=add(importPanel,"h3",t("baiduDeviceBatchReceipt"));
                 heading.setAttribute("aria-live","polite");
-                if(!receipt){add(importPanel,"p",t("baiduUploadUnknown"));return}
+                if(!receipt){
+                  // No trustworthy receipt: don't infer where the server stopped.
+                  // Reconcile against the reviewed metadata, never replay the body.
+                  add(importPanel,"p",t("folder")+s.folder);
+                  const list=add(importPanel,"ul");
+                  for(const original of unconfirmed){
+                    const row=add(list,"li",original.name+" · "+t("baiduUploadUnknown"));
+                    row.dataset.baiduDeviceBatchStatus="unknown";
+                    add(row,"p",original.size+" B · SHA-256 "+original.sha256);
+                    offerOriginalCheck(row,current,{...original,grant:s.baiduDirectoryGrant},"baiduDeviceBatchRecovery");
+                  }
+                  return;
+                }
                 const statusLabel={stored:"baiduUploadStored",conflict:"fill-conflict","prior-reservation":"baiduUploadReserved",unknown:"baiduUploadUnknown","not-attempted":"baiduDeviceBatchNotAttempted"};
                 const list=add(importPanel,"ul");
                 for(const row of receipt.rows){
@@ -1559,7 +1585,7 @@
                         (row.status==="stored"?typeof row.id==="string"&&row.id.length>0&&row.sha256===items[i].sha256:
                           !Object.hasOwn(row,"id")&&!Object.hasOwn(row,"sha256"))))throw Error();
                   } catch {
-                    if(current())showReceipt(null);
+                    if(current())showReceipt(null,false,items);
                     return;
                   }
                   if(!current())return;
@@ -1608,18 +1634,7 @@
                 add(importPanel,"p",t(message));
                 add(importPanel,"p",original.name+" → "+s.folder);
                 add(importPanel,"p","SHA-256 "+original.sha256);
-                if(!s.directory||typeof original.grant!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(original.grant))return;
-                const recover=button(importPanel,t("baiduVerifyFileOpen"),()=>{
-                  if(!current()||!recover.isConnected)return;
-                  recover.remove();
-                  const readOnly=add(importPanel,"section");
-                  add(readOnly,"p",t("baiduManualRecoveryScope"));
-                  mountBaiduVerifier(readOnly,()=>current()&&readOnly.isConnected,()=>{
-                    readOnly.replaceChildren();
-                    add(readOnly,"p",t("baiduManualRecoveryClosed"));
-                  },original);
-                });
-                recover.dataset.baiduManualRecovery="";
+                offerOriginalCheck(importPanel,current,original,"baiduManualRecovery");
               };
               let dispatched=false;
               const confirm=button(importPanel,t("baiduUploadConfirm"),async()=>{
