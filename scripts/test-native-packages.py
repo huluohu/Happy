@@ -188,6 +188,27 @@ class PackageContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'role'):
             build.verify_go_provenance(clean, [helper, helper], source, 'helper')
 
+    def test_native_provenance_excludes_optional_cohort_tags(self):
+        source = {'sourceCommit': 'a' * 40}
+        clean = {'vcs':'git', 'vcs.modified':'false', 'vcs.revision':source['sourceCommit'], '-trimpath':'true'}
+        for kind, path in build.PROGRAM_PATHS.items():
+            build.verify_go_provenance(clean, [path], source, kind)
+            for tags in ('happy_managed_stcp_owner', 'happy_managed_stcp_helper', 'custom,other'):
+                with self.subTest(kind=kind, tags=tags), self.assertRaisesRegex(ValueError, 'build tags'):
+                    build.verify_go_provenance({**clean, '-tags':tags}, [path], source, kind)
+
+    def test_plain_tag_override_stops_before_native_compile(self):
+        with patch.object(build, 'source_identity', return_value={}), \
+                patch.object(build.subprocess, 'run', side_effect=AssertionError('compiler boundary')) as run:
+            for flags in ('-p=1 -tags=happy_managed_stcp_owner', '--tags=custom'):
+                with patch.dict(os.environ, {'GOFLAGS':flags}), self.assertRaisesRegex(ValueError, 'build tags'):
+                    build.build_program(pathlib.Path('happy'), 'linux', 'amd64', 'product', VERSION)
+            run.assert_not_called()
+            with patch.dict(os.environ, {'GOFLAGS':'-p=1 -mod=readonly'}), \
+                    self.assertRaisesRegex(AssertionError, 'compiler boundary'):
+                build.build_program(pathlib.Path('happy'), 'linux', 'amd64', 'product', VERSION)
+            self.assertEqual(run.call_args.kwargs['env']['GOFLAGS'], '-p=1 -mod=readonly')
+
     def test_packaged_guides_match_current_operator_contract(self):
         self.assertEqual(build.OPERATOR_GUIDES, OPERATOR_GUIDES)
 

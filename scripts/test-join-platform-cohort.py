@@ -164,6 +164,18 @@ class Join(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.check["artifact"](receipt, "a"*40,"b"*40, original["files"][0]["sha256"],None)
 
+    def test_tagged_owner_cannot_join_ordinary_native_inventory(self):
+        evidence = self.evidence/"arm64-product.json"
+        inv = self.evidence/"arm64-inventory.json"
+        record, inventory = json.loads(evidence.read_bytes()), json.loads(inv.read_bytes())
+        record["buildSettings"]["-tags"] = "happy_managed_stcp_owner"
+        evidence.write_text(json.dumps(record))
+        inventory["product"]["verificationSHA256"] = digest(evidence.read_bytes())
+        inv.write_text(json.dumps(inventory))
+        with self.assertRaisesRegex(ValueError, "build tags"):
+            self.join(self.a)
+        self.assertFalse(self.a.output.exists())
+
     def test_no_join_with_stale_helper_even_when_inventory_is_rehashed(self):
         evidence = self.evidence/"arm64-helper.json"
         inv = self.evidence/"arm64-inventory.json"

@@ -121,6 +121,7 @@ def linux_programs(outer, doc, row, wanted):
         item = inventory[kind]
         build = pinned(path.with_name(arch+"-"+kind+".json"), item["verificationSHA256"])
         settings = build["buildSettings"]
+        native["verify_native_build_tags"](settings)
         package = "./"+native["PROGRAM_PATHS"][kind].split("/",2)[2]
         command = build["command"]
         need(isinstance(command, list) and len(command) == 10 and all(isinstance(arg,str) and arg for arg in command)

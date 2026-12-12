@@ -164,7 +164,15 @@ PROGRAM_PATHS = {
 }
 
 
+def verify_native_build_tags(settings):
+    # A tagged owner has the same main package and Git identity as happy.
+    # The opt-in owner/helper pair has its own builder and manifest.
+    require(isinstance(settings, dict) and '-tags' not in settings,
+            'Ordinary native releases must not use custom build tags')
+
+
 def verify_go_provenance(settings, paths, source, kind):
+    verify_native_build_tags(settings)
     require(kind in PROGRAM_PATHS and paths == [PROGRAM_PATHS[kind]], 'Actual binary role differs')
     require(settings.get('vcs') == 'git' and settings.get('vcs.modified') == 'false' and
             settings.get('vcs.revision') == source['sourceCommit'], 'Missing or mismatched clean Git provenance')
@@ -186,6 +194,12 @@ def record_path(root, version, arch, kind):
 
 
 def build_program(program, system, arch, kind, version):
+    # Early diagnostic only for simple unquoted overrides. Leave other flags
+    # to Go; the actual binary settings below are authoritative in all cases.
+    flags = os.environ.get('GOFLAGS', '')
+    if '"' not in flags and "'" not in flags:
+        require(not any(re.fullmatch(r'--?tags=.+', flag) for flag in flags.split()),
+                'Ordinary native releases must not use custom build tags')
     before = source_identity()
     require((system, arch) in TARGETS and kind in ['product', 'helper'], 'Unsupported build target')
     package = './cmd/happy' if kind == 'product' else './' + ADAPTER + '/cmd/happy-native'
