@@ -1025,7 +1025,15 @@ async function prepareDownload(item: FileItem) {
         <summary>{{ copy.localSetupTitle }}</summary>
         <p>{{ copy.localSetupRecover }}</p>
         <p>{{ copy.localSetupFirst }}</p>
-        <code
+        <p>{{ copy.localSetupOpenWrt }}</p>
+        <code id="owned-folder-local-setup-openwrt"
+          >start-stop-daemon -S -c happy:happy -x /usr/sbin/happy --
+          folders-enroll --data=/mnt/happy-data/state --owner-input=OWNER_INPUT
+          --media-root=/mnt/happy-user-files
+          --media-profile=mounted-media-v1</code
+        >
+        <p>{{ copy.localSetupOtherLinux }}</p>
+        <code id="owned-folder-local-setup-linux"
           >happy folders-enroll --data APP_DATA --owner-input OWNER_INPUT
           --media-root USER_FILES_MOUNT</code
         >

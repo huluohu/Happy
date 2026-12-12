@@ -28,6 +28,10 @@ const en = {
     "If this instance previously had a folder library or you are unsure, do not enroll. Keep the existing files and registration. Check the original writable volume; when it is available again, refresh here.",
   localSetupFirst:
     "Only if you know this instance has never been enrolled: on a native Linux installation with management HTTPS, stop Happy before setup. Use the local terminal as Happy’s existing OS user. The input is a private file for the existing Happy owner (file mode 0600, directory mode 0700). Never put a password in the browser, command, or log for this setup.",
+  localSetupOpenWrt:
+    "OpenWrt with two separate disks: verify that the original writable app and user-files mounts match the approved UUIDs. Use only this command. It creates an empty library without importing files already on the disk. The ordinary command below cannot be upgraded in place to this profile.",
+  localSetupOtherLinux:
+    "Other native Linux installations: use the ordinary command below.",
   localSetupReview:
     "Replace the placeholders with existing absolute paths. Review the separate writable mount and confirm the exact plan ID. This creates an empty library, not a migration. Resume the existing HTTPS startup and open Files again.",
   unavailable:
@@ -61,6 +65,9 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "如果这台实例以前有文件夹库，或你不确定，请勿重新登记。保留原文件与登记记录，核对原卷是否可写；恢复后在此刷新。",
     localSetupFirst:
       "仅在确认此实例从未登记文件夹库时使用：Linux 原生实例须已配置管理 HTTPS。设置前停止 Happy，在本机终端使用其原有系统运行用户。为现有 Happy 所有者准备私有输入文件（文件权限 0600，目录权限 0700），不要把密码放进网页、命令或日志。",
+    localSetupOpenWrt:
+      "OpenWrt 双盘安装：先核对原应用盘和原文件盘已挂载、可写，且 UUID 与批准记录一致。只用下面这条命令。它只建空库，不导入盘上已有的文件；再下方的普通命令创建的库不能原地切换到此模式。",
+    localSetupOtherLinux: "其他 Linux 原生安装：使用下面的普通命令。",
     localSetupReview:
       "用现有绝对路径替换占位符。核对独立可写挂载点，再确认准确的计划 ID。此操作创建空库，不迁移文件。按原 HTTPS 配置启动后，重新进入「文件」。",
     unavailable: "文件夹库不可用。请确认此实例已启用文件夹库。",
@@ -91,6 +98,9 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "若此執行個體曾有資料夾庫，或你不確定，請勿重新登記。保留原檔案與登記記錄，核對原磁碟區是否可寫入；恢復後在此重新整理。",
     localSetupFirst:
       "僅在確認此執行個體從未登記資料夾庫時使用：Linux 原生執行個體須已設定管理 HTTPS。設定前停止 Happy，在本機終端機使用其原有系統執行帳號。為現有 Happy 擁有者準備私有輸入檔（檔案權限 0600，目錄權限 0700），請勿把密碼放進網頁、命令或記錄。",
+    localSetupOpenWrt:
+      "OpenWrt 雙碟安裝：先核對原應用磁碟與原檔案磁碟已掛載、可寫入，且 UUID 與核准記錄一致。只用下面這條指令。它只建立空庫，不匯入磁碟上已有的檔案；再下方的一般指令建立的庫不能就地切換至此模式。",
+    localSetupOtherLinux: "其他 Linux 原生安裝：使用下面的一般指令。",
     localSetupReview:
       "以現有絕對路徑替換佔位符。核對獨立可寫入的掛載點，再確認確切的計畫 ID。此操作建立空庫，不遷移檔案。依原 HTTPS 設定啟動後，重新開啟「檔案」。",
     unavailable: "資料夾庫無法使用。請確認此執行個體已啟用資料夾庫。",
@@ -120,6 +130,9 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "素有目庫，或未能確知，毋復登記。留舊檔與登記，驗原卷可寫；復後於此重覽。",
     localSetupFirst:
       "惟確知此例從未登記始可為：Linux 原生之例須已具 HTTPS 管理。先停大喜，以其原有系統帳於本機終端施行。為原有主人備私檔，檔權 0600，所在目權 0700。密語毋入網頁、命令、日誌。",
+    localSetupOpenWrt:
+      "OpenWrt 分置雙卷者，先驗原應用卷與原檔卷皆已掛且可寫，UUID 合於所准。惟用此令，止立空庫，不納卷中舊檔；若用下列常令立庫，則不可就地改從此式。",
+    localSetupOtherLinux: "其餘 Linux 原生之裝，依下列常令。",
     localSetupReview:
       "以實存之絕對路徑代其符。驗別卷可寫，核其計畫 ID。是立空庫，非移舊檔。依舊 HTTPS 之法啟行，再啟「檔案」。",
     unavailable: "此目庫不可用，請查其已啟否。",
@@ -153,6 +166,10 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "Si cette instance possédait déjà une bibliothèque ou si vous avez un doute, ne lancez pas d’inscription. Conservez les fichiers et l’inscription existants. Vérifiez le volume d’origine, puis actualisez ici une fois l’accès en écriture rétabli.",
     localSetupFirst:
       "Uniquement si vous savez que cette instance n’a jamais été inscrite : sur une installation Linux native déjà configurée en HTTPS pour la gestion, arrêtez Happy. Utilisez le terminal local avec le compte système habituel de Happy. Préparez un fichier privé pour le propriétaire Happy existant (fichier 0600, dossier 0700). Ne saisissez pas le mot de passe dans le navigateur, la commande ou les journaux.",
+    localSetupOpenWrt:
+      "OpenWrt avec deux disques distincts : vérifiez que les volumes d’origine, montés en écriture, correspondent aux UUID approuvés. Utilisez uniquement cette commande. Elle crée une bibliothèque vide sans importer les fichiers du disque. La commande ordinaire ci-dessous ne permet pas de passer ensuite à ce profil sur la même bibliothèque.",
+    localSetupOtherLinux:
+      "Autres installations Linux natives : utilisez la commande ordinaire ci-dessous.",
     localSetupReview:
       "Remplacez les paramètres fictifs par des chemins absolus existants. Vérifiez le point de montage séparé accessible en écriture, puis confirmez l’identifiant exact du plan. Cela crée une bibliothèque vide, sans migration. Redémarrez avec la configuration HTTPS existante, puis rouvrez Fichiers.",
     unavailable:
@@ -186,6 +203,10 @@ export const ownedFolderCopy: Record<Locale, typeof en> = {
       "Se ĉi tiu instanco jam havis kolekton aŭ se vi ne certas, ne registru ĝin denove. Konservu la ekzistantajn dosierojn kaj registron. Kontrolu la originalan skribeblan volumon; kiam ĝi denove disponeblas, refreŝigu ĉi tie.",
     localSetupFirst:
       "Nur se vi certe scias, ke ĉi tiu instanco neniam estis registrita: ĉe denaska Linux-instalo jam agordita por HTTPS-administrado, haltigu Happy. Uzu la lokan terminalon kun la ekzistanta sistema konto de Happy. Preparu privatan enigdosieron por la ekzistanta posedanto de Happy (dosiero 0600, dosierujo 0700). Ne metu la pasvorton en la retumilon, komandon aŭ protokolon.",
+    localSetupOpenWrt:
+      "OpenWrt kun du apartaj diskoj: kontrolu, ke la originalaj skribeblaj aplika kaj dosiera volumoj estas muntitaj kaj kongruas kun la aprobitaj UUID-oj. Uzu nur ĉi tiun komandon. Ĝi kreas malplenan bibliotekon sen importi jamajn dosierojn. Biblioteko kreita per la ordinara komando sube ne povas esti ŝanĝita surloke al ĉi tiu profilo.",
+    localSetupOtherLinux:
+      "Aliaj denaskaj Linuksaj instalaĵoj: uzu la ordinaran komandon sube.",
     localSetupReview:
       "Anstataŭigu la lokokupilojn per ekzistantaj absolutaj vojoj. Kontrolu la apartan skribeblan muntlokon kaj konfirmu la precizan planan identigilon. Tio kreas malplenan kolekton, sen migrado. Restartigu kun la ekzistanta HTTPS-agordo kaj remalfermu Dosierojn.",
     unavailable:

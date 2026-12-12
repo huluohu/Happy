@@ -152,6 +152,23 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
     visible(),
     /happy folders-enroll --data APP_DATA --owner-input OWNER_INPUT --media-root USER_FILES_MOUNT/i,
   );
+  const command = (id: string) => {
+    const element = host.nodes().find((n) => n.props.id === id);
+    assert.equal(element?.type, "code");
+    return (element.text ?? "").replace(/\s+/g, " ").trim();
+  };
+  assert.equal(
+    command("owned-folder-local-setup-openwrt"),
+    "start-stop-daemon -S -c happy:happy -x /usr/sbin/happy -- folders-enroll --data=/mnt/happy-data/state --owner-input=OWNER_INPUT --media-root=/mnt/happy-user-files --media-profile=mounted-media-v1",
+  );
+  assert.equal(
+    command("owned-folder-local-setup-linux"),
+    "happy folders-enroll --data APP_DATA --owner-input OWNER_INPUT --media-root USER_FILES_MOUNT",
+  );
+  assert.match(
+    folderCopy.ownedFolderCopy.en.localSetupOpenWrt,
+    /approved UUIDs.*without importing.*cannot be upgraded in place/i,
+  );
   for (const [locale, copy] of Object.entries(folderCopy.ownedFolderCopy)) {
     mount.props.locale = locale;
     await flush();
@@ -159,6 +176,8 @@ test("owner folder library distinguishes mount refusals and does not retry or sh
     assert.ok(visible().includes(copy.localSetupRecover), locale);
     assert.ok(visible().includes(copy.localSetupFirst), locale);
     assert.ok(visible().includes(copy.localSetupReview), locale);
+    assert.ok(visible().includes(copy.localSetupOpenWrt), locale);
+    assert.ok(visible().includes(copy.localSetupOtherLinux), locale);
   }
   mount.props.locale = "en";
   await flush();
