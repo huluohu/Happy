@@ -77,7 +77,7 @@ async function scenario(kind){
   let payloadSeen;
   const batchAuth=typeof kind==="string"&&kind.startsWith("device-grant-")?kind.slice("device-grant-".length):"";
   let redirectStatus=false, batchWritable=true;
-  const orphan=!!batchAuth||kind==="orphan-lost"||kind==="orphan-mismatch";
+  const orphan=kind==="orphan-swapped"||!!batchAuth||kind==="orphan-lost"||kind==="orphan-mismatch";
   let acceptedBatch=false;
   const originals=orphan||direct?["first","other"].map((data,i)=>({name:"part"+i+".txt",size:data.length,
     sha256:createHash("sha256").update(data).digest("hex")})):[];
@@ -111,7 +111,8 @@ async function scenario(kind){
   if(restored==="unavailable")presetReadIssue="unavailable";
   let ready=kind==="setup-cold-loss"||initialLoss||staleIdle||liveLoss||kind==="setup-loss", failStatus=false;
   const manualReselect=kind==="manual-upload-reselect";
-  const manualUpload=kind==="manual-upload-uncertain"||manualReselect;
+  const prior=typeof kind==="string"&&kind.startsWith("manual-prior-")?kind.slice("manual-prior-".length):"";
+  const manualUpload=!!prior||kind==="manual-upload-uncertain"||manualReselect;
   let dropManualUpload;
   const retiredCancel=kind==="cold-app-retired-cancel";
   const forgetting=typeof kind==="string"&&kind.startsWith("cold-forget-");
@@ -389,7 +390,7 @@ async function scenario(kind){
       acceptedBatch=true;
       if(batchAuth)return result({stopped:false,grantExpired:false,rows:originals.map((item,i)=>({
         name:item.name,status:"stored",sha256:item.sha256,id:String(91+i)}))});
-      if(kind==="orphan-lost")throw Error("owned fixture lost the batch receipt");
+      if(kind==="orphan-lost"||kind==="orphan-swapped")throw Error("owned fixture lost the batch receipt");
       return result({rows:[{name:originals[0].name,status:"stored",id:"91",sha256:originals[0].sha256},
         {name:"different.txt",status:"not-attempted"}]});
     case "upload/preview":
@@ -432,11 +433,19 @@ async function scenario(kind){
         const i=originals.findIndex(item=>item.name===input.name);
         assert.ok(i>=0);
         assert.deepEqual(input,{...originals[i],grant:grantA});
+        if(kind==="orphan-swapped")grant=grantB;
         return i===0?result({result:"equal"}):result({code:"baidu_recovery_grant_unverified"},412);
       }
       assert.ok(manualUpload);
       assert.deepEqual(JSON.parse(init.body),{name:"original.txt",size:originalBody.length,
         sha256:createHash("sha256").update(originalBody).digest("hex"),grant:grantA});
+      if(prior){
+        if(prior==="after")grant=grantB;
+        if(prior==="unavailable")failStatus=true;
+        if(prior==="moved")setupFolder="/new";
+        if(prior==="late")holdFinishStatus=true;
+        return result({result:"equal"});
+      }
       return result({code:"cloud_storage_grant_expired"},410);
     case "begin":
       assert.ok(coldConsent&&!grant&&!awaiting);
@@ -1125,6 +1134,14 @@ async function scenario(kind){
       assert.equal(posts().length,2+i,"same name and length but different bytes stay local");
       input.files=[files[i]];
       await verify.click();
+      if(kind==="orphan-swapped"){
+        assert.equal(row.querySelector("[data-baidu-verify-file-result]"),null);
+        assert.equal(row.querySelector("[data-baidu-verify-file-run]"),null);
+        assert.ok(row.children.some(n=>n.textContent?.includes(originals[i].sha256)));
+        assert.equal(row.dataset.baiduDeviceBatchStatus,"unknown");
+        await verify.listeners.click();
+        continue;
+      }
       if(i===0)assert.ok(row.querySelector("[data-baidu-verify-file-result=equal]"));
       else{
         assert.equal(row.querySelector("[data-baidu-verify-file-run]"),null);
@@ -1132,7 +1149,7 @@ async function scenario(kind){
       }
       assert.equal(row.dataset.baiduDeviceBatchStatus,"unknown","matching content is not upload proof");
     }
-    assert.deepEqual(posts(),["device-batch/preview","device-batch/commit","verify-file","verify-file"]);
+    assert.deepEqual(posts(),["device-batch/preview","device-batch/commit","verify-file",...(kind==="orphan-swapped"?[]:["verify-file"])]);
     assert.deepEqual(unexpected,[]);
     return;
   }
@@ -1447,6 +1464,38 @@ async function scenario(kind){
     await pane.querySelector("[data-baidu-manual-recovery]").click();
     const compare= pane.querySelector("[data-baidu-verify-file-input]");
     compare.files=input.files;
+    if(prior){
+      if(prior==="before")grant=grantB;
+      if(prior==="folder")setupFolder="/new";
+      if(prior==="offline")failStatus=true;
+      const blocked=["before","folder","offline"].includes(prior);
+      const run=pane.querySelector("[data-baidu-verify-file-run]");
+      const from=traces.length;
+      const done=run.click();
+      if(prior==="late"){
+        for(let i=0;i<20&&!releaseFinishStatus;i++)await tick();
+        assert.equal(typeof releaseFinishStatus,"function");
+        compare.listeners.change();
+        releaseFinishStatus();
+      }
+      await done;
+      const observed=()=>traces.slice(from).map(([path,method])=>[path.split("/baidu/")[1],method]);
+      const expected=[["status","GET"],...(blocked?[]:[["verify-file","POST"],["status","GET"]])];
+      assert.deepEqual(observed(),expected);
+      const verdict=pane.querySelector("[data-baidu-verify-file-result]");
+      if(prior==="current")assert.equal(verdict.dataset.baiduVerifyFileResult,"equal");
+      else{
+        assert.equal(verdict,null);
+        if(prior!=="late"){
+          assert.equal(run.isConnected,false);
+          await run.listeners.click();
+        }
+      }
+      assert.ok(container.children.some(n=>n.textContent?.includes(createHash("sha256").update(originalBody).digest("hex"))));
+      assert.deepEqual(observed(),expected);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     await pane.querySelector("[data-baidu-verify-file-run]").click();
     assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/upload/preview","/api/cloud-storage/baidu/upload/commit",
       "/api/cloud-storage/baidu/verify-file"],"an explicit expired-grant comparison may only send a read-only request");
@@ -2558,6 +2607,10 @@ test("Baidu first Save with an unrelated 200 receipt does not borrow visible pau
 test("Baidu cold exact receipt: an unchanged refresh keeps one in-flight original comparison",()=>scenario({verify:"equal",refreshWhileVerifying:true}));
 
 test("Baidu cold consent refuses a detached Finish while checking status",()=>scenario("cold-app-detached-finish"));
+
+for(const phase of ["before","folder","offline","after","moved","unavailable","late","current"])
+  test("Baidu lost single upload checks the original directory before and after verification: "+phase,()=>scenario("manual-prior-"+phase));
+test("Baidu stale batch check discards the first result and sends no second digest after reauthorization",()=>scenario("orphan-swapped"));
 
 test("Baidu single upload does not repeat an in-flight or detached uncertain confirmation",()=>scenario("manual-upload-uncertain"));
 

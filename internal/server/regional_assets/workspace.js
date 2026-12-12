@@ -1974,22 +1974,27 @@
           const output=add(mount,"div");
           output.setAttribute("role","status");
           let selection=0, accountRefused=false;
-          // Standalone comparisons have no prior receipt. Pin the single file
-          // to this grant and bracket the batch's shared roster read with
-          // local status checks; the batch wire has no grant field.
-          const scope=expected?null:baiduManualFillScope;
+          // Ordinary comparisons and lost manual writes must still refer to
+          // this exact authorization when a digest is sent and when its result
+          // is shown. Scheduled receipts have their own job-bound checks.
+          const checkDirectory=!expected?.scheduled;
+          const scope=baiduManualFillScope;
           const originalDirectory=async selected=>{
             const live=()=>current()&&selected===selection&&picker.isConnected;
             if(!live())return false;
             try{
               const reply=await req(provider,"status");
               const state=reply.status===200&&!reply.redirected&&await reply.json();
-              if(scope&&scope===baiduManualFillScope&&state?.available===true&&state.authorized===true&&
+              if(scope&&(!expected||expected.grant===scope.grant)&&scope===baiduManualFillScope&&state?.available===true&&state.authorized===true&&
                  state.connected===true&&state.directory===true&&state.folder===scope.folder&&
                  state.baiduDirectoryGrant===scope.grant)return live();
             }catch{ /* A local status failure cannot establish the original directory. */ }
             if(live()){
               ++selection;
+              if(expected){
+                await onExpired();
+                return false;
+              }
               mount.replaceChildren();
               add(mount,"p",t("baiduVerifyChanged")).setAttribute("role","status");
               const reload=button(mount,t("baiduSetupReload"),()=>{
@@ -2021,7 +2026,7 @@
             }
             if(!current()||selected!==selection)return;
             if(expected&&!expected.scheduled&&digests[0].sha256!==expected.sha256){mismatch();return;}
-            if(!expected&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
+            if(checkDirectory&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
             const isBatch=digests.length>1;
             const payload=isBatch?{files:digests}:expected?{...digests[0],grant:expected.grant,...(expected.pairReceipt?{receiptRevision:expected.receiptRevision}:{})}:{...digests[0],grant:scope.grant};
             let response;
@@ -2046,12 +2051,12 @@
                 return;
               }
               if(error.status!==412)throw error;
-              if(!expected&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
+              if(checkDirectory&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
               add(output,"p",t("baiduVerifyAccountUnverified")).dataset.baiduVerifyAccountUnverified="";
               return;
             }
             if(!current()||selected!==selection)return;
-            if(!expected&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
+            if(checkDirectory&&(!await originalDirectory(selected)||!current()||selected!==selection))return;
             const results=isBatch?response.results:[response.result];
             const valid=Array.isArray(results)&&results.length===files.length;
             for(const [i,file] of files.entries()){
