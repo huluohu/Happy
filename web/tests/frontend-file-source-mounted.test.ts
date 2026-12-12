@@ -1,0 +1,361 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { click, flush, harness, set } from "./auth-static-harness.ts";
+
+const slot = (host: string, automatic = true) => ({
+  host,
+  hosts: [host],
+  fileSource: host.split(".")[0],
+  automatic,
+});
+function item() {
+  return {
+    listen: "127.0.0.1:18443",
+    certificate: "site",
+    fingerprint: "1".repeat(64),
+    revision: 4,
+    hosts: ["one.test", "two.test"],
+    enabled: true,
+    status: "active",
+    materialAvailable: true,
+    fileSlots: [slot("one.test"), slot("two.test")],
+  };
+}
+const props = { version: 9, active: true, blocked: false, locale: "en" };
+const options = { globals: { isSecureContext: true } };
+const review = {
+  token: "d".repeat(48),
+  listen: "127.0.0.1:18443",
+  host: "two.test",
+  hosts: ["two.test"],
+  directory: "/owned/certificate-sources/two",
+  previousLeaf: "a".repeat(64),
+  nextLeaf: "b".repeat(64),
+  trustAnchor: "c".repeat(64),
+};
+const submit = async (h: ReturnType<typeof harness>, id: string) => {
+  await h.id(id).parent!.props.onSubmit({ preventDefault() {} });
+  await flush();
+};
+
+for (const change of ["hold", "new policy", "SNI change", "inactive"]) {
+  test("queued install loses the original approval on " + change, async (t) => {
+    let queued = false,
+      release: (() => void) | undefined,
+      refreshes = 0;
+    const calls: string[] = [];
+    const h = harness(
+      async (path, body) => {
+        assert.equal(path, "http/tls/file-source");
+        calls.push(body.action);
+        assert.equal(body.host, "two.test");
+        return { review };
+      },
+      async (action, current) => {
+        if (queued)
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        return current?.() === false ? undefined : action();
+      },
+      options,
+    );
+    const v = h.mount("FrontendFileSource.vue", {
+      ...props,
+      item: item(),
+      onChanged: () => refreshes++,
+    });
+    t.after(() => v.app.unmount());
+    await flush();
+    await set(h.id("frontend-file-source-host"), "two.test");
+    await submit(h, "frontend-file-source-preview");
+    queued = true;
+    const waiting = submit(h, "frontend-file-source-confirm");
+    await flush();
+    assert.ok(release);
+    if (change === "new policy") v.props.version = 10;
+    else if (change === "hold") v.props.blocked = true;
+    else if (change === "inactive") v.props.active = false;
+    else await set(h.id("frontend-file-source-host"), "one.test");
+    await flush();
+    v.props.blocked = false;
+    v.props.active = true;
+    await flush();
+    release();
+    await waiting;
+    assert.deepEqual(calls, ["preview"]);
+    assert.equal(refreshes, 0);
+    assert.ok(h.id("frontend-file-source-preview"));
+    assert.ok(
+      !h.nodes().some((n) => n.props.id === "frontend-file-source-review"),
+    );
+  });
+}
+
+for (const action of ["disable-auto", "install"]) {
+  test(
+    "lost " +
+      action +
+      " requires fresh TLS inventory, never a repeated command",
+    async (t) => {
+      let reads = 0,
+        refreshes = 0;
+      const calls: string[] = [];
+      const h = harness(
+        async (path, body) => {
+          if (!body) {
+            assert.equal(path, "http/tls");
+            if (++reads === 1) throw Error("offline");
+            return {
+              mode: "short-term-sealed-memory",
+              version: 9,
+              canManage: true,
+              items: [item()],
+            };
+          }
+          calls.push(body.action);
+          assert.equal(path, "http/tls/file-source");
+          assert.equal(body.host, "two.test");
+          assert.equal(body.source, "two");
+          if (body.action === "preview") return { review };
+          assert.equal(body.action, action);
+          assert.equal(body.confirm, true);
+          if (action === "install") assert.equal(body.review, review.token);
+          throw Error("lost reply");
+        },
+        undefined,
+        options,
+      );
+      const v = h.mount("FrontendFileSource.vue", {
+        ...props,
+        item: item(),
+        onChanged: () => refreshes++,
+      });
+      t.after(() => v.app.unmount());
+      await flush();
+      const has = (id: string) => h.nodes().some((n) => n.props.id === id);
+      await set(h.id("frontend-file-source-host"), "two.test");
+      if (action === "install") await submit(h, "frontend-file-source-preview");
+      const old = h.id("frontend-file-source-disable-auto");
+      if (action === "install") await submit(h, "frontend-file-source-confirm");
+      else await click(old);
+      assert.equal(refreshes, 1);
+      assert.ok(!has("frontend-file-source-disable-auto"));
+      assert.ok(!has("frontend-file-source-auto-state"));
+      assert.ok(!has("frontend-file-source-review"));
+      await click(old);
+      await click(h.id("frontend-file-source-refresh"));
+      assert.ok(!has("frontend-file-source-preview"));
+      await click(h.id("frontend-file-source-refresh"));
+      assert.ok(has("frontend-file-source-preview"));
+      await click(old);
+      assert.equal(reads, 2);
+      assert.deepEqual(
+        calls,
+        action === "install" ? ["preview", "install"] : ["disable-auto"],
+      );
+    },
+  );
+}
+test("real TLS page reads changed state and selected SNI after an uncertain write", async (t) => {
+  const writes: string[] = [];
+  let version = 9;
+  const h = harness(
+    async (path, body) => {
+      if (path === "http/tls") {
+        const row = item();
+        row.fileSlots[1] = slot("two.test", version === 9);
+        return {
+          mode: "short-term-sealed-memory",
+          version,
+          canManage: true,
+          privateKeyMaxBytes: 4096,
+          items: [row],
+        };
+      }
+      assert.equal(path, "http/tls/file-source");
+      writes.push(body.action);
+      assert.equal(body.host, "two.test");
+      version = 10;
+      throw Error("offline");
+    },
+    undefined,
+    { ...options, components: ["./FrontendFileSource.vue"] },
+  );
+  const v = h.mount("FrontendTLSView.vue", {
+    state: {
+      version,
+      identityVersion: 4,
+      sessionStamp: "session",
+      ownerStamp: "owner",
+      canManageAccounts: true,
+      writeBlocked: false,
+      jobs: [],
+      services: [],
+    },
+    locale: "en",
+    active: true,
+    blocked: false,
+    recovery: null,
+    onRefresh: () => {
+      v.props.state = { ...v.props.state, version };
+    },
+  });
+  t.after(() => v.app.unmount());
+  await flush();
+  await set(h.id("frontend-file-source-host"), "two.test");
+  await click(h.id("frontend-file-source-disable-auto"));
+  await flush();
+  assert.equal(v.props.state.version, 10);
+  assert.ok(
+    !h.nodes().some((n) => n.props.id === "frontend-file-source-disable-auto"),
+  );
+  assert.ok(h.id("frontend-file-source-preview"));
+  await set(h.id("frontend-file-source-host"), "one.test");
+  assert.ok(h.id("frontend-file-source-disable-auto"));
+  assert.deepEqual(writes, ["disable-auto"]);
+});
+
+test("a held in-flight operation never exposes the cached grant after release or a conflicting GET", async (t) => {
+  const original = item();
+  let release: (() => void) | undefined,
+    reads = 0,
+    writes = 0;
+  const h = harness(
+    async (path, body) => {
+      if (body) {
+        assert.equal(path, "http/tls/file-source");
+        writes++;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        throw Error("offline");
+      }
+      assert.equal(path, "http/tls");
+      const row = item();
+      if (++reads === 1) row.fileSlots[0] = slot("one.test", false);
+      return {
+        mode: "short-term-sealed-memory",
+        version: 9,
+        canManage: true,
+        items: [
+          {
+            fileSlots: row.fileSlots,
+            ...Object.fromEntries(
+              Object.entries(row).filter(([k]) => k !== "fileSlots"),
+            ),
+          },
+        ],
+      };
+    },
+    undefined,
+    options,
+  );
+  const v = h.mount("FrontendFileSource.vue", { ...props, item: original });
+  t.after(() => v.app.unmount());
+  await flush();
+  const pending = click(h.id("frontend-file-source-disable-auto"));
+  await flush();
+  assert.ok(release);
+  v.props.blocked = true;
+  await flush();
+  release();
+  await pending;
+  v.props.blocked = false;
+  await flush();
+  const has = () =>
+    h.nodes().some((n) => n.props.id === "frontend-file-source-disable-auto");
+  assert.ok(!has());
+  await click(h.id("frontend-file-source-refresh"));
+  assert.ok(!has());
+  await click(h.id("frontend-file-source-refresh"));
+  assert.ok(has());
+  assert.equal(writes, 1);
+});
+
+test("explicit rejection preserves an editable form, not an invented replacement", async (t) => {
+  class APIError extends Error {
+    code = "frontend_tls_material_invalid";
+  }
+  let writes = 0,
+    refreshes = 0;
+  const h = harness(
+    async () => {
+      throw Error("wrong route");
+    },
+    undefined,
+    {
+      ...options,
+      imports: {
+        "./api": {
+          APIError,
+          authenticationTransaction: (work: () => unknown) => work(),
+          api: async (_path: string, body: { action: string }) => {
+            if (body.action === "preview") return { review };
+            writes++;
+            throw new APIError();
+          },
+        },
+      },
+    },
+  );
+  const v = h.mount("FrontendFileSource.vue", {
+    ...props,
+    item: item(),
+    onChanged: () => refreshes++,
+  });
+  t.after(() => v.app.unmount());
+  await flush();
+  await set(h.id("frontend-file-source-host"), "two.test");
+  await submit(h, "frontend-file-source-preview");
+  await submit(h, "frontend-file-source-confirm");
+  assert.ok(h.id("frontend-file-source-preview"));
+  assert.match(
+    h.id("frontend-file-source-error").text ?? "",
+    /did not pass validation/,
+  );
+  assert.equal(writes, 1);
+  assert.equal(refreshes, 0);
+});
+test("switching listeners cannot clear an outstanding read or retarget a prior control", async (t) => {
+  const source = {
+    ...item(),
+    fileSlots: undefined,
+    manualEligible: true,
+    fileSource: "main",
+    fileAutomatic: true,
+  };
+  const other = { ...source, listen: "127.0.0.1:18444", fileSource: "other" };
+  let finish: (() => void) | undefined;
+  const writes: string[] = [];
+  const h = harness(
+    async (_path, body) => {
+      writes.push(body.source);
+      assert.equal(body.host, undefined);
+      if (writes.length > 1) throw Error("old control reused");
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      throw Error("offline");
+    },
+    undefined,
+    options,
+  );
+  const v = h.mount("FrontendFileSource.vue", { ...props, item: source });
+  t.after(() => v.app.unmount());
+  await flush();
+  const old = h.id("frontend-file-source-disable-auto");
+  const pending = click(old);
+  await flush();
+  assert.ok(finish);
+  v.props.item = other;
+  await flush();
+  finish();
+  await pending;
+  assert.ok(h.id("frontend-file-source-disable-auto"));
+  await click(old);
+  v.props.item = source;
+  await flush();
+  assert.ok(h.id("frontend-file-source-refresh"));
+  assert.deepEqual(writes, ["main"]);
+});
