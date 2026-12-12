@@ -21,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("happy_pair", ROOT / "docker/cold-storage-pair.py")
 PAIR = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PAIR)
+PIN_SPEC = importlib.util.spec_from_file_location("happy_pin", ROOT / "docker/local-image-pin.py")
+PIN = importlib.util.module_from_spec(PIN_SPEC)
+PIN_SPEC.loader.exec_module(PIN)
 PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]{0,58}")
 MODE = "happy-storage-template"
 STATE, MEDIA, UID = PAIR.STATE, PAIR.MEDIA, PAIR.UID
@@ -313,7 +316,13 @@ def upgrade(args, *, execute=run):
     compose = ["compose", "--project-directory", str(ROOT), "-p", project, "-f", str(ROOT / "docker-compose.yml")]
     tag = project + "-happy:latest"
     old_image = old["Image"]
-    need(old["Config"]["Image"] in (tag, tag.removesuffix(":latest")), "not_a_standard_compose_source")
+    source_pin, target_pin = getattr(args, "source_pin", None), getattr(args, "target_pin", None)
+    pinned = source_pin is not None or target_pin is not None
+    if pinned:
+        need(source_pin and target_pin and source_pin != target_pin, "both_distinct_pins_required")
+        need(old["Config"]["Image"] == old_image, "expected_immutable_source")
+    else:
+        need(old["Config"]["Image"] in (tag, tag.removesuffix(":latest")), "not_a_standard_compose_source")
 
     def image_info(ref):
         img = singular(call("image", "inspect", ref))
@@ -323,9 +332,36 @@ def upgrade(args, *, execute=run):
         return img["Id"], img["Architecture"]
 
     old_info = image_info(old_image)
-    need(image_info(tag) == old_info, "project_image_tag_changed")
+    need(old_info[0] == old_image, "source_image_changed")
+    if not pinned:
+        need(image_info(tag) == old_info, "project_image_tag_changed")
     image, arch = image_info(args.image)
     need(image == args.image and image != old_image and arch == old_info[1], "unexpected_replacement_image")
+    # Keep both operator files intact. Never translate an ID pin to a project tag.
+    pins = {}
+
+    def snapshot(path):
+        need(path.is_absolute() and path.parent.resolve(strict=True) == path.parent
+             and not path.parent.stat().st_mode & 0o022
+             and not any(overlap(path, Path(m["Source"])) for m in (app, media)), "unsafe_image_pin")
+        return PIN.snapshot(path)
+
+    if pinned:
+        for iid, path in ((old_image, source_pin), (image, target_pin)):
+            saved = snapshot(path)
+            need(saved is not None and saved[1] == PIN.service(iid, arch), "unexpected_image_pin")
+            pins[iid] = (path, saved)
+
+    def compose_for(iid):
+        if not pinned:
+            return compose
+        for path, saved in pins.values():
+            need(snapshot(path) == saved, "image_pin_changed")
+        return compose + ["-f", str(pins[iid][0])]
+
+    def images_match():
+        return image_info(old_image) == old_info and image_info(image) == (image, arch)
+
     host_stamp = host_identity(media_path)
     def verify_app_volume():
         volume = singular(call("volume", "inspect", app["Name"]))
@@ -349,8 +385,8 @@ def upgrade(args, *, execute=run):
              "management_network_changed")
         return network["Id"]
 
-    def selected():
-        cid = call(*compose, "ps", "--all", "--quiet", "happy").decode().strip()
+    def selected(iid):
+        cid = call(*compose_for(iid), "ps", "--all", "--quiet", "happy").decode().strip()
         need(PAIR.IDS.fullmatch(cid), "expected_one_project_service")
         return cid
 
@@ -366,10 +402,22 @@ def upgrade(args, *, execute=run):
         need(media_root == host_stamp and host_identity(media_path) == host_stamp,
              "running_bind_differs_from_host_directory")
 
-    def rendered():
-        model = PAIR.read_json(call(*compose, "config", "--format", "json"))
+    def render(iid):
+        model = PAIR.read_json(call(*compose_for(iid), "config", "--format", "json"))
         validate_render(model, project, port, subnet, media_path, old["Config"]["Cmd"], old["Config"]["Healthcheck"]["Test"])
+        if pinned:
+            svc = model["services"]["happy"]
+            need("build" not in svc and svc["image"] == iid and svc["platform"] == "linux/" + arch
+                 and svc["pull_policy"] == "never", "unexpected_pinned_render")
         return model
+
+    def rendered():
+        target_model = render(image)
+        if pinned:
+            source_model = render(old_image)
+            source_model["services"]["happy"]["image"] = image
+            need(source_model == target_model and images_match(), "pinned_deployment_changed")
+        return target_model
 
     def exclusive(cid):
         ids = call("container", "ls", "-aq", "--no-trunc").decode().splitlines()
@@ -389,7 +437,9 @@ def upgrade(args, *, execute=run):
     def check(cid, image_id, status, *, require_healthy=True):
         live = inspect(cid)
         need(live["Image"] == image_id and topology(live, cid, status, require_healthy=require_healthy) == expected
-             and host_identity(media_path) == host_stamp and selected() == cid, "deployment_changed")
+             and host_identity(media_path) == host_stamp
+             and (not pinned or (live["Config"]["Image"] == image_id and live["Config"]["Cmd"] == old["Config"]["Cmd"]))
+             and selected(image_id) == cid, "deployment_changed")
         if status == "running":
             verify_live_bind(cid)
         return live
@@ -419,12 +469,15 @@ def upgrade(args, *, execute=run):
 
         def unchanged():
             need(model == rendered() and verify_network() == network and engine_identity(call) == engine
-                 and image_info(tag) == old_info, "upgrade_preflight_changed")
+                 and (pinned or image_info(tag) == old_info), "upgrade_preflight_changed")
             verify_app_volume()
 
         unchanged()
         need(check(source, old_image, "running")["State"]["StartedAt"] == started, "source_restarted")
         exclusive(source)
+        if pinned:
+            need(images_match(), "pinned_deployment_changed")
+            compose_for(old_image)
         call("container", "stop", "--time", "15", source)
         stopped = check(source, old_image, "exited")["State"]
         need(stopped["StartedAt"] == started, "source_restarted")
@@ -475,24 +528,39 @@ def upgrade(args, *, execute=run):
         PAIR.sync_dir(parent)
         print(json.dumps({"status": "storage_upgrade_backup_verified", "path": str(pair), "receipt": str(location),
                           "manifestSHA256": digest, "originalImage": old_image}), flush=True)
-        check(source, old_image, "exited")
-        exclusive(source)
-        unchanged()
-        call("image", "tag", image, tag)
-        need(image_info(tag) == (image, arch), "project_image_tag_changed")
-        call(*compose, "create", "--no-build", "--pull", "never", "--force-recreate", "happy", timeout=75)
-        target = selected()
+        if pinned:
+            PAIR.validate_pair(str(pair), digest)
+            # A restart followed by a clean exit may leave the same container
+            # and mounts but a newer generation than the cold backup.
+            unchanged()
+            exclusive(source)
+            now = check(source, old_image, "exited")["State"]
+            need(started and stopped["FinishedAt"] and now["StartedAt"] == started
+                 and now["FinishedAt"] == stopped["FinishedAt"], "source_epoch_changed")
+        else:
+            check(source, old_image, "exited")
+            exclusive(source)
+            unchanged()
+            call("image", "tag", image, tag)
+            need(image_info(tag) == (image, arch), "project_image_tag_changed")
+        call(*compose_for(image), "create", "--no-build", "--pull", "never", "--force-recreate", "happy", timeout=75)
+        target = selected(image)
         need(target != source, "replacement_not_created")
         new = check(target, image, "created")["State"]
         need(new["StartedAt"] == ZERO_STARTED and new["Pid"] == 0, "replacement_already_started")
         exclusive(target)
-        need(model == rendered() and verify_network() == network and image_info(tag) == (image, arch), "upgrade_preflight_changed")
+        need(model == rendered() and verify_network() == network
+             and (pinned or image_info(tag) == (image, arch)), "upgrade_preflight_changed")
         save_record(location, "start-pending.json",
                     {"version": 1, "phase": "start_pending", "target": target, "manifestSHA256": digest})
         new = check(target, image, "created")["State"]
         need(new["StartedAt"] == ZERO_STARTED and new["Pid"] == 0, "replacement_already_started")
         exclusive(target)
         verify_app_volume()
+        if pinned:
+            need(images_match() and engine_identity(call) == engine and verify_network() == network,
+                 "pinned_deployment_changed")
+            compose_for(image)
         call("container", "start", target, timeout=60)
         wait_healthy(target, image, network)
         return {"status": "storage_upgrade_healthy", "project": project, "port": port, "container": target}
@@ -503,6 +571,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=PREVIEW_SCOPE, allow_abbrev=False)
     parser.add_argument("--source-container")
     parser.add_argument("--image", help="Exact replacement image ID already in this local Docker engine")
+    parser.add_argument("--source-pin", type=Path, help="Original absolute pin-docker-native.py override")
+    parser.add_argument("--target-pin", type=Path, help="Separate approved override for the replacement image")
     parser.add_argument("--private-parent", help="Existing private directory for the matched backup pair")
     parser.add_argument("--apply", action="store_true", help="Stop, back up, and recreate after preflight")
     parser.add_argument("--resume-on-backup-refusal", action="store_true",
@@ -511,8 +581,11 @@ def main():
                         help="Read-only inspection of a saved upgrade and its matching cold pair")
     args = parser.parse_args()
     if args.inspect_recovery:
-        if args.source_container or args.image or args.private_parent or args.apply or args.resume_on_backup_refusal:
+        if (args.source_container or args.image or args.private_parent or args.apply or args.resume_on_backup_refusal
+                or args.source_pin or args.target_pin):
             parser.error("--inspect-recovery cannot be combined with upgrade options")
+    elif bool(args.source_pin) != bool(args.target_pin):
+        parser.error("--source-pin and --target-pin are required together")
     elif not all((args.source_container, args.image, args.private_parent)) or args.resume_on_backup_refusal and not args.apply:
         parser.error("source, image and private parent required; resumption requires --apply")
     try:

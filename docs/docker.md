@@ -124,13 +124,28 @@ python3 docker/upgrade-storage-local.py --source-container <原容器完整ID> \
   --image sha256:<新镜像完整ID> --private-parent <备份目录绝对路径>
 ```
 
+**预构建镜像双挂载**：如果首次安装使用下文的 `pin-docker-native.py`，保留原来的
+`SOURCE_PIN`。用另行核准的新版清单、提交号和同架构镜像 ID，按下文步骤生成另一个
+`TARGET_PIN`，只核对配置，不执行 `up`。两个文件都用绝对路径，放在两处挂载之外，
+不要覆盖或改写。用原来的两个 `-f` 查原实例，再运行：
+
+```sh
+python3 docker/upgrade-storage-local.py --source-container "$SOURCE_ID" \
+  --image "$NEW_IMAGE_ID" --private-parent "$PRIVATE_BACKUP_DIR" \
+  --source-pin "$SOURCE_PIN" --target-pin "$TARGET_PIN"
+```
+
+该模式只接受两份标准覆盖文件和已加载的完整镜像 ID，不改任何标签。成功升级后，日常命令
+改用 `-f docker-compose.yml -f "$TARGET_PIN"`，保留旧镜像、旧覆盖文件和备份。
+脚本只比对本地覆盖文件、镜像与部署，不代替两版发行清单的独立核验。
+
 不加 `--apply` 只核对部署结构，不会停止原容器或备份。即使输出 `storage_upgrade_ready`，
 也未验证新镜像能否读取原配置或文件库。不要只凭这个输出加 `--apply`。先在独立的应用数据卷和
 用户文件目录中验证这两个确切版本之间的成对恢复和兼容性；没有验证结果时，保留原容器运行。
 
 预检只信任原容器和实际挂载，不读取当前目录的 `.env`；
 与当前实例冲突的 `HAPPY_*` 部署变量会被拒绝。实际升级时，`--apply` 会停止原容器、验证成对备份
-并更新项目镜像。请先停止会写入任一挂载的其他容器，并暂停宿主机或 NAS 上写入这两处目录的同步、复制
+并用新镜像重建服务。请先停止会写入任一挂载的其他容器，并暂停宿主机或 NAS 上写入这两处目录的同步、复制
 和定时任务，直到验收结束。停止 Happy 不会停止外部写入；两处数据是依次归档的。
 项目名、HTTPS 地址和两处数据目录保持不变。
 操作期间不要同时修改镜像标签、目录挂载或执行其他 Compose 命令。结束后用原管理员登录，
@@ -169,7 +184,7 @@ python3 -B scripts/build-docker-native.py --version "$VERSION" \
 
 ### 用已加载的本地镜像启动，不构建、不拉取
 
-仅用于新部署，不替代现有单卷或双挂载升级流程。把已独立核准的
+以下启动命令仅用于新部署。已登记双挂载请用[本地镜像升级](#已登记独立文件库的本地镜像升级)的双覆盖文件方式，不要直接执行 `up`。把已独立核准的
 `docker-pair.json` 和两份原名 tar 放在同一目录，`PAIR_DIR` 使用绝对路径。
 从可信发布记录取得清单 SHA-256 和完整提交号，选择 `amd64` 或 `arm64`。
 将 `LOADED_ID` 设为本地已加载镜像的完整 `sha256:…` ID，不用标签。

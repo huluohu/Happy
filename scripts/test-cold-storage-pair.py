@@ -191,6 +191,195 @@ class PairedBackupInventory(unittest.TestCase):
                 self.assertEqual(list(dest.iterdir()), [])
 
 
+class UpgradePinnedStorage(unittest.TestCase):
+    def test_pinned_pair_and_standard_tag(self):
+        for case in ("preview", "apply", "standard", "missing", "swapped", "same-image",
+                     "wrong-source", "source-tag", "wrong-arch", "target-tag", "build", "pull",
+                     "media", "volume", "late-pin", "late-source", "backup", "wrong-created",
+                     "restarted", "finish-drift", "late-network", "late-engine", "late-backup", "created-cmd"):
+            with self.subTest(case=case):
+                self.exercise(case)
+
+    def exercise(self, case):
+        t = upgrade_tool
+        old, new = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+        source, target = "3" * 64, "4" * 64
+        project, port, subnet = "test", "16971", "172.30.92.0/24"
+        network = project + "_happy_storage_management"
+        base = Path(__file__).resolve().parent
+        before, after = base / "before.yml", base / "after.yml"
+        pins = {before: old, after: new}
+        standard = case == "standard"
+        tag = "test-happy:latest"
+        app = {"Name": "test_happy_data", "Source": "/fixture/app", "Type": "volume",
+               "Driver": "local", "Destination": t.STATE, "RW": True}
+        media = {"Source": "/fixture/media", "Type": "bind", "Destination": t.MEDIA,
+                 "Propagation": "rprivate", "RW": True}
+        origin = "https://localhost:" + port
+        cmd = ["-data", t.STATE, "-listen", "127.0.0.1:" + port, "-container-bind", "0.0.0.0:" + port,
+               "-management-origin", origin, "-management-tls-input", t.STATE + "/management-tls.json",
+               "-container-management-network", subnet]
+        health = ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", "127.0.0.1:" + port,
+                  "-management-origin", origin, "-management-ca", t.STATE + "/management-ca.pem"]
+        ports = {port + "/tcp": [{"HostIp": "127.0.0.1", "HostPort": port}]}
+        current, status, tagged = source, "running", old
+        changes, rendered = [], []
+
+        def snapshot(path):
+            image = pins[path]
+            if case == "swapped":
+                image = new if path == before else old
+            if case == "wrong-source" and path == before:
+                image = new
+            stamp = 2 if case == "late-pin" and rendered else 1
+            return stamp, t.PIN.service(image, "amd64")
+
+        def execute(argv, env, timeout):
+            nonlocal current, status, tagged
+            self.assertEqual(argv[0], "docker")
+            op = argv[1:]
+            if op[:2] == ["container", "inspect"]:
+                self.assertEqual(op[2:], [current])
+                image = old if current == source else new
+                ref = image
+                if standard or case == "source-tag" or (case == "wrong-created" and current == target):
+                    ref = tag
+                if case == "late-source" and rendered:
+                    ref = new
+                changed = "verified" in changes and current == source
+                started = "restarted" if changed and case == "restarted" else "started"
+                finished = "again" if changed and case == "finish-drift" else "finished"
+                return json.dumps([{"Id": current, "Image": image, "Mounts": [app, media],
+                    "State": {"Status": status, "Running": status == "running", "Restarting": False,
+                              "StartedAt": t.ZERO_STARTED if status == "created" else started,
+                              "FinishedAt": finished, "ExitCode": 0, "Pid": 0, "Health": {"Status": "healthy"}},
+                    "Config": {"Image": ref, "User": t.UID, "Entrypoint": ["/usr/local/bin/happy"],
+                               "Labels": {"com.docker.compose.project": project, "com.docker.compose.service": "happy",
+                                          "com.docker.compose.oneoff": "False"},
+                               "Cmd": cmd + (["unexpected"] if current == target and case == "created-cmd" else []), "Healthcheck": {"Test": health}},
+                    "HostConfig": {"Privileged": False, "ReadonlyRootfs": True, "PortBindings": ports},
+                    "NetworkSettings": {"Networks": {network: {}}, "Ports": ports}}]).encode()
+            if op[:2] == ["image", "inspect"]:
+                self.assertIn(op[2], (old, new, tag) if standard else (old, new))
+                arch = "arm64" if case == "wrong-arch" and op[2] == new else "amd64"
+                return json.dumps([{"Id": tagged if op[2] == tag else op[2], "Os": "linux", "Architecture": arch,
+                                    "Config": {"User": t.UID, "Entrypoint": ["/usr/local/bin/happy"]}}]).encode()
+            if op[:2] == ["volume", "inspect"]:
+                return json.dumps([{"Name": app["Name"], "Driver": "local", "Scope": "local",
+                                    "Mountpoint": app["Source"], "Options": None}]).encode()
+            if op[:2] == ["network", "inspect"]:
+                net_id = "other" if case == "late-network" and "pending" in changes else "network"
+                return json.dumps([{"Id": net_id, "Driver": "bridge",
+                                    "Labels": {"com.docker.compose.project": project,
+                                               "com.docker.compose.network": "happy_storage_management"},
+                                    "IPAM": {"Config": [{"Subnet": subnet}]}}]).encode()
+            if op[0] == "compose":
+                self.assertEqual(op.count("-f"), 1 if standard else 2)
+                desired = None if standard else pins[Path(op[op.index("-f", op.index("-f") + 1) + 1])]
+                if op[-3:] == ["config", "--format", "json"]:
+                    rendered.append(desired)
+                    service = {"user": t.UID, "read_only": True, "command": cmd, "healthcheck": {"test": health},
+                               "networks": {"happy_storage_management": {}}, "ports": [{"host_ip": "127.0.0.1", "target": int(port),
+                                                                        "published": port, "protocol": "tcp"}],
+                               "volumes": [{"type": "volume", "source": "happy_data", "target": t.STATE},
+                                           {"type": "bind", "source": media["Source"], "target": t.MEDIA, "bind": {}}]}
+                    if desired:
+                        service.update(image=desired, pull_policy="never", platform="linux/amd64")
+                    if desired == new:
+                        if case == "media":
+                            service["volumes"][1]["source"] = "/fixture/wrong"
+                        if case == "volume":
+                            service["volumes"][0]["source"] = "wrong"
+                        if case == "build":
+                            service["build"] = {"context": "."}
+                        if case == "pull":
+                            service["pull_policy"] = "always"
+                        if case == "target-tag":
+                            service["image"] = tag
+                    return json.dumps({"name": project, "services": {"happy": service},
+                                       "volumes": {"happy_data": {"name": app["Name"]}},
+                                       "networks": {"happy_storage_management": {"name": network,
+                                           "ipam": {"config": [{"subnet": subnet}]}}}}).encode()
+                if op[-4:] == ["ps", "--all", "--quiet", "happy"]:
+                    self.assertTrue(standard or desired == (old if current == source else new))
+                    return current.encode()
+                if op[-6:] == ["create", "--no-build", "--pull", "never", "--force-recreate", "happy"]:
+                    self.assertTrue(standard or desired == new)
+                    changes.append("create")
+                    current, status = target, "created"
+                    return b""
+            if op == ["container", "ls", "-aq", "--no-trunc"]:
+                return current.encode()
+            if op == ["container", "exec", current, "/usr/bin/stat", "-c", "%d:%i", "--", t.STATE, t.MEDIA]:
+                return b"10:21\n10:20\n"
+            if op == ["container", "stop", "--time", "15", source]:
+                changes.append("stop")
+                status = "exited"
+                return b""
+            if op == ["image", "tag", new, tag] and standard:
+                changes.append("tag")
+                tagged = new
+                return b""
+            if op == ["container", "start", target]:
+                changes.append("start")
+                status = "running"
+                return b""
+            self.fail(op)
+
+        def backup(cid, *args, **kwargs):
+            self.assertEqual((cid, status), (source, "exited"))
+            changes.append("backup")
+            return Path("/fixture/backup/happy-pair.12345678"), "5" * 64
+
+        def validate(path, digest):
+            self.assertEqual((path, digest), ("/fixture/backup/happy-pair.12345678", "5" * 64))
+            if "verified" in changes:
+                if case == "late-backup":
+                    raise ValueError("changed pair")
+                return
+            changes.append("verified")
+            if case == "backup":
+                raise ValueError("bad pair")
+
+        def save_record(path, name, payload):
+            if name == "start-pending.json" and case in ("late-network", "late-engine"):
+                changes.append("pending")
+
+        def engine(_):
+            return "other" if case == "late-engine" and "pending" in changes else "engine"
+
+        args = SimpleNamespace(source_container=source, image=old if case == "same-image" else new,
+                               source_pin=None if standard else before, target_pin=None if standard or case == "missing" else after,
+                               private_parent="/fixture/backup", apply=case != "preview", resume_on_backup_refusal=False)
+        with (patch.object(t, "docker_connection", return_value=(["docker"], {})),
+              patch.object(t.PAIR, "private_parent", side_effect=Path), patch.object(t, "ambient_matches"),
+              patch.object(t, "host_identity", return_value=(10, 20)), patch.object(t, "engine_identity", side_effect=engine),
+              patch.object(t, "storage_lock", return_value=nullcontext()), patch.object(t.PIN, "snapshot", side_effect=snapshot),
+              patch.object(t.PAIR, "backup", side_effect=backup), patch.object(t.PAIR, "validate_pair", side_effect=validate),
+              patch.object(t.PAIR, "make_private", return_value=Path("/fixture/backup/receipt")),
+              patch.object(t.PAIR, "sync_dir"), patch.object(t, "save_record", side_effect=save_record) as save, redirect_stdout(io.StringIO())):
+            if case in ("apply", "preview", "standard"):
+                result = t.upgrade(args, execute=execute)
+                if case == "preview":
+                    self.assertEqual((result["status"], set(rendered), changes), ("storage_upgrade_ready", {old, new}, []))
+                    return
+                self.assertEqual(result["status"], "storage_upgrade_healthy")
+                self.assertEqual(changes, ["stop", "backup", "verified"] + (["tag"] if standard else []) + ["create", "start"])
+                intent = save.call_args_list[0].args[2]
+                self.assertEqual((intent["originalImage"], intent["image"], intent["app"], intent["media"]),
+                                 (old, new, app, media))
+            else:
+                with self.assertRaises(ValueError):
+                    t.upgrade(args, execute=execute)
+                prior = ["stop", "backup", "verified"]
+                if case in ("late-network", "late-engine"):
+                    self.assertEqual(changes, prior + ["create", "pending"])
+                elif case in ("wrong-created", "created-cmd"):
+                    self.assertEqual(changes, prior + ["create"])
+                else:
+                    self.assertEqual(changes, prior if case in ("backup", "late-backup", "restarted", "finish-drift") else [])
+
+
 class UpgradeManagementPorts(unittest.TestCase):
     def test_declared_unpublished_image_port_is_not_a_binding(self):
         t = upgrade_tool
