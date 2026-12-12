@@ -121,7 +121,7 @@ function reader(t: test.TestContext) {
       renewalWindow: { status: "due", startsAt: "2026-12-12T00:00:00Z" },
       hostnameStatus: "not_checked", chainStatus: "incomplete", currentlyValid: true,
       certificates: [{
-        sha256: "e".repeat(64), dnsNames: ["edge.invalid"], ipAddresses: [],
+        isCA: false, sha256: "e".repeat(64), dnsNames: ["edge.invalid"], ipAddresses: [],
         notBefore: "2026-11-01T00:00:00Z", notAfter: "2027-01-01T00:00:00Z", timeStatus: "valid",
       }],
     },
@@ -220,5 +220,82 @@ for (const change of ["alias", "owner", "hold", "same-version swap", "delete", "
     assert.equal(r.displayed(), false);
     assert.equal(r.refresh(), 0);
     assert.equal(r.calls.length, 2);
+  });
+}
+
+test("compare only the inspected first DER leaf with a complete tls-confirm line, entirely offline", async (t) => {
+  const r = reader(t);
+  r.view.props.state.services = [r.a];
+  const response = r.response(), first = response.report.certificates[0];
+  response.report.certificates.push({ ...first, isCA: true, sha256: "f".repeat(64) });
+  r.setAnswer(() => response);
+  await flush();
+  await r.inspect();
+  const field = r.h.id("certificate-leaf-paste");
+  const paste = field.props.onPaste;
+  const output = () => r.h.nodes().find(n => n.props.id === "certificate-leaf-comparison");
+  const line = "live-leaf-confirmed " + first.sha256;
+  for (const [value, expected] of [
+    [line + "\n", "match"], [line + "\r\n", "match"], [line, "match"],
+    ["live-leaf-confirmed " + response.report.sha256, "different"],
+    ["live-leaf-confirmed " + response.report.certificates[1].sha256, "different"],
+    ["staged-not-confirmed " + first.sha256, "invalid"], [first.sha256, "invalid"],
+    [line + "\n" + line, "invalid"], [line + "\n\n", "invalid"], [" " + line, "invalid"],
+    [line + "0", "invalid"], [line.toUpperCase(), "invalid"], ["", "invalid"],
+  ]) {
+    let prevented = false;
+    paste({ preventDefault() { prevented = true; }, clipboardData: { getData: () => value } });
+    await flush();
+    assert.ok(prevented);
+    assert.equal(output()?.props["data-result"], expected);
+  }
+  paste({ preventDefault() {}, clipboardData: { getData: () => line } });
+  await flush();
+  for (const locale of localeKeys) {
+    r.view.props.locale = locale;
+    await flush();
+    assert.ok(output()?.text);
+  }
+  const target = { value: "edit" };
+  field.props.onInput({ target });
+  await flush();
+  assert.equal(target.value, "");
+  assert.equal(output(), undefined);
+  paste({ preventDefault() {}, clipboardData: { getData: () => line } });
+  await flush();
+  await click(r.h.id("certificate-leaf-clear"));
+  assert.equal(output(), undefined);
+  await r.inspect();
+  paste({ preventDefault() {}, clipboardData: { getData: () => line } });
+  await flush();
+  assert.equal(output(), undefined, "a detached paste cannot attach to a fresh inspection");
+  first.isCA = true;
+  await r.inspect();
+  assert.equal(r.h.nodes().some(n => n.props.id === "certificate-leaf-paste"), false);
+  assert.equal(r.calls.length, 3, "only deliberate inventory inspections read anything");
+});
+
+for (const cause of ["owner", "version", "session", "alias", "paused", "inactive"] as const) {
+  test("drop pasted leaf comparison on " + cause, async (t) => {
+    const r = reader(t);
+    await flush();
+    await r.inspect();
+    const paste = r.h.id("certificate-leaf-paste").props.onPaste;
+    const event = { preventDefault() {}, clipboardData: { getData: () => "live-leaf-confirmed " + "e".repeat(64) } };
+    paste(event);
+    await flush();
+    assert.equal(r.h.id("certificate-leaf-comparison").props["data-result"], "match");
+    const p = r.view.props;
+    if (cause === "owner") p.state.ownerStamp = "f".repeat(64);
+    if (cause === "session") p.state.sessionStamp = "f".repeat(64);
+    if (cause === "version") p.state.version++;
+    if (cause === "alias") await set(r.h.id("certificate-selection"), r.b.name);
+    if (cause === "paused") p.blocked = true;
+    if (cause === "inactive") p.active = false;
+    await flush();
+    paste(event);
+    await flush();
+    assert.equal(r.h.nodes().some(n => n.props.id === "certificate-leaf-comparison"), false);
+    assert.equal(r.calls.length, 1);
   });
 }

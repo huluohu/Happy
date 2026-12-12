@@ -86,3 +86,55 @@ export const certificateCompareCopy: Record<Locale, Copy> = {
     "Malsamaj bajtoj en la konservitaj pakaĵoj",
   ],
 };
+
+type LeafCopy = {
+  prompt: string;
+  hint: string;
+  match: string;
+  different: string;
+  invalid: string;
+};
+export const leafReceiptCopy: Record<Locale, LeafCopy> = {
+  "zh-Hans": {
+    prompt: "粘贴本机 tls-confirm 的完整成功回执",
+    hint: "只在此页比较首张叶证书的 DER 指纹。回执仅记录当时的连接，不验证文字来源或当前部署。不要粘贴私钥。",
+    match: "回执指纹与这张叶证书一致。",
+    different: "回执指纹与这张叶证书不同。",
+    invalid: "请只粘贴一行 live-leaf-confirmed 和完整小写 SHA-256。",
+  },
+  "zh-Hant": {
+    prompt: "貼上本機 tls-confirm 的完整成功回執",
+    hint: "只在此頁比對第一張葉憑證的 DER 指紋。回執僅記錄當時的連線，不驗證文字來源或目前部署。請勿貼上私鑰。",
+    match: "回執指紋與這張葉憑證相同。",
+    different: "回執指紋與這張葉憑證不同。",
+    invalid: "請只貼上一行 live-leaf-confirmed 和完整小寫 SHA-256。",
+  },
+  "lzh-Hant": {
+    prompt: "請貼本機 tls-confirm 成功之全牒",
+    hint: "惟於此比首張葉證之 DER 指紋。牒記彼時之連，不驗其源，亦不證今之所用。勿貼私鑰。",
+    match: "牒中指紋與此葉證同。",
+    different: "牒中指紋與此葉證異。",
+    invalid: "請貼一行 live-leaf-confirmed 及小寫 SHA-256 全文。",
+  },
+  en: {
+    prompt: "Paste the complete success line from local tls-confirm",
+    hint: "This page compares the first leaf’s DER fingerprint locally. The line refers to a past connection. Its source and the current deployment are not verified. Never paste a private key.",
+    match: "The pasted fingerprint matches this leaf.",
+    different: "The pasted fingerprint differs from this leaf.",
+    invalid: "Paste one live-leaf-confirmed line with the full lowercase SHA-256.",
+  },
+  fr: {
+    prompt: "Collez la ligne de succès complète de tls-confirm local",
+    hint: "Comparaison locale de l’empreinte DER du premier certificat feuille. La ligne concerne une connexion passée. Ni sa source ni le déploiement actuel ne sont vérifiés. Ne collez jamais de clé privée.",
+    match: "L’empreinte collée correspond à ce certificat feuille.",
+    different: "L’empreinte collée diffère de celle de ce certificat feuille.",
+    invalid: "Collez une ligne live-leaf-confirmed avec le SHA-256 complet en minuscules.",
+  },
+  eo: {
+    prompt: "Algluu la tutan sukceslinion de la loka tls-confirm",
+    hint: "Loka komparo de la DER-fingrospuro de la unua fina atestilo. La linio rilatas al antaŭa konekto. Nek ĝia fonto nek la nuna deplojo estas kontrolataj. Neniam algluu privatan ŝlosilon.",
+    match: "La algluita fingrospuro kongruas kun tiu de ĉi tiu fina atestilo.",
+    different: "La algluita fingrospuro malsamas al tiu de ĉi tiu fina atestilo.",
+    invalid: "Algluu unu linion live-leaf-confirmed kun la plena minuskla SHA-256.",
+  },
+};

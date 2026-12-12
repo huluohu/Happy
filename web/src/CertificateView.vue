@@ -31,6 +31,7 @@ import {
   type CertificateFormat,
 } from "./certificate-input";
 import { compareCertificateRef, pairedCertificateRow } from "./certificate-compare-model";
+import { certificateCompareCopy, leafReceiptCopy } from "./certificate-compare-locales";
 import CertificateReport from "./CertificateReport.vue";
 import CertificateCompare from "./CertificateCompare.vue";
 const props = defineProps<{
@@ -198,6 +199,30 @@ const inspectionScope = computed(() => {
       !/^[a-f0-9]{64}$/.test(sessionStamp ?? "") || !/^[a-f0-9]{64}$/.test(ownerStamp ?? "")) return "";
   return JSON.stringify([sessionStamp, ownerStamp, identityVersion, version]);
 });
+const leafCopy = computed(() => leafReceiptCopy[props.locale]);
+const leafResult = ref<"match" | "different" | "invalid" | "">("");
+const leafFingerprint = computed(() => {
+  const inspected = result.value;
+  if (!inspectionScope.value || inspected?.source !== "inventory") return "";
+  const first = inspected.report.certificates[0];
+  return first?.isCA === false ? first.sha256 : "";
+});
+watch(result, () => { leafResult.value = ""; }, { flush: "sync" });
+const compareLeafReceipt = computed(() => {
+  const snapshot = result.value, fingerprint = leafFingerprint.value;
+  return (event: ClipboardEvent) => {
+    event.preventDefault();
+    if (!alive || !fingerprint || snapshot !== result.value || fingerprint !== leafFingerprint.value) return;
+    // Do not put clipboard text in the DOM, reactive state or a request.
+    const line = event.clipboardData?.getData("text/plain") ?? "";
+    const match = /^live-leaf-confirmed ([a-f0-9]{64})(?:\r?\n)?$/.exec(line);
+    leafResult.value = !match ? "invalid" : match[1] === fingerprint ? "match" : "different";
+  };
+});
+function clearLeafInput(event: Event) {
+  (event.target as HTMLTextAreaElement).value = "";
+  leafResult.value = "";
+}
 let inventoryAbort: AbortController | undefined;
 watch([draft, file, () => selection.version], invalidatePreview, { deep: true });
 watch(
@@ -828,6 +853,28 @@ onUnmounted(() => {
           {{ t(result.enabled ? "certificateStored" : "certificateDisabled") }}
         </p>
         <p v-else class="caption">{{ t("certificateFileOnly") }}</p>
+        <div v-if="leafFingerprint" class="fields">
+          <label for="certificate-leaf-paste">{{ leafCopy.prompt }}</label>
+          <p id="certificate-leaf-hint" class="caption">{{ leafCopy.hint }}</p>
+          <code class="break-value">DER SHA-256 {{ leafFingerprint }}</code>
+          <textarea
+            id="certificate-leaf-paste"
+            rows="1"
+            placeholder="live-leaf-confirmed …"
+            aria-describedby="certificate-leaf-hint"
+            autocomplete="off"
+            spellcheck="false"
+            :onPaste="compareLeafReceipt"
+            @drop.prevent="leafResult = ''"
+            @input="clearLeafInput"
+          />
+          <p v-if="leafResult" id="certificate-leaf-comparison" role="status" :data-result="leafResult">
+            {{ leafCopy[leafResult] }}
+          </p>
+          <button v-if="leafResult" id="certificate-leaf-clear" type="button" @click="leafResult = ''">
+            {{ certificateCompareCopy[locale][4] }}
+          </button>
+        </div>
         <CertificateReport :report="result.report" :locale="locale" />
       </div>
     </section>
