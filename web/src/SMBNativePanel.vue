@@ -407,6 +407,9 @@ async function act(mode: "review" | "confirm" | "receipt") {
     <fieldset v-if="dialog">
       <legend>{{ retirementCopy[0] }}</legend>
       <p>{{ retirementCopy[1] }}</p>
+      <p id="native-smb-shared-impact" class="caption">
+        {{ recovery.sharedConnection }}
+      </p>
       <label
         >{{ retirementCopy[2] }}
         <input
@@ -433,6 +436,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
         v-if="review"
         type="button"
         data-testid="native-smb-confirm"
+        aria-describedby="native-smb-shared-impact"
         :disabled="running"
         v-on="{ click: confirmReviewed }"
       >
@@ -448,7 +452,11 @@ async function act(mode: "review" | "confirm" | "receipt") {
       </button>
       <button type="button" @click="dismiss">{{ retirementCopy[5] }}</button>
       <p v-if="running" role="status">{{ common.pending }}</p>
-      <p v-if="resultCopy" role="status">
+      <p
+        v-if="resultCopy"
+        role="status"
+        aria-describedby="native-smb-shared-impact"
+      >
         <bdi>{{ account }}</bdi> · {{ resultCopy }}
       </p>
       <div v-if="targets.size">

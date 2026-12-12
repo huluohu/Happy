@@ -97,6 +97,7 @@ type RecoveryCopy = {
   impact: string;
   title: string;
   consequence: string;
+  sharedConnection: string;
   revise: string;
   checkBefore: string;
   checkAfter: string;
@@ -110,8 +111,10 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     title: "安全恢复 SMB",
     impact:
       "凭据变更或无法读取，SMB 已停止。此监听器上配置的 {count} 个账号均暂时无法连接。",
+    sharedConnection:
+      "只清退所选账号。若多个账号共用一条加密连接，其他账号可能也要重新连接。回执只说明所选账号的处理结果。",
     consequence:
-      "临时断开只针对所选账号。若宿主机上正在使用的凭据发生变化或无法读取，整个 SMB 监听器会停止，所有共享都会断开。放回原凭据也不会自动恢复。",
+      "若宿主机上正在使用的凭据发生变化或无法读取，整个 SMB 监听器会停止，所有共享都会断开。放回原凭据也不会自动恢复。",
     revise:
       "若因撤销账号而停服，请在宿主机的私有启动配置中删掉该账号的凭据引用，不要恢复已撤销的凭据。",
     checkBefore: "在宿主机运行 ",
@@ -126,8 +129,10 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     title: "安全恢復 SMB",
     impact:
       "憑證變更或無法讀取，SMB 已停止。此接聽器上設定的 {count} 個帳號均暫時無法連線。",
+    sharedConnection:
+      "僅清退所選帳號。若多個帳號共用同一條加密連線，其他帳號可能也要重新連線。回執僅說明所選帳號的處理結果。",
     consequence:
-      "暫時中斷只針對所選帳號。若主機使用中的憑證變更或無法讀取，整個 SMB 接聽器會停止，所有共用都會中斷。放回原憑證也不會自動恢復。",
+      "若主機使用中的憑證變更或無法讀取，整個 SMB 接聽器會停止，所有共用都會中斷。放回原憑證也不會自動恢復。",
     revise:
       "若因撤銷帳號而停用，請從主機的私有啟動設定移除該帳號的憑證參照，不要恢復已撤銷的憑證。",
     checkBefore: "在主機執行 ",
@@ -141,8 +146,10 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
   "lzh-Hant": {
     title: "安復 SMB",
     impact: "憑據有異或不可讀，SMB 遂止。此聽候所置之 {count} 號，皆暫不得連。",
+    sharedConnection:
+      "所退者惟所選之戶。諸戶若共用一加密連線，餘戶或須重連。回執惟載所選之戶之事。",
     consequence:
-      "暫斷惟及所選之戶。主機所用憑據有異或不可讀，則 SMB 之聽候止，諸共用皆斷。還其舊憑，亦不自復。",
+      "主機所用憑據有異或不可讀，則 SMB 之聽候止，諸共用皆斷。還其舊憑，亦不自復。",
     revise: "若因撤號而止，當於主機私置之啟動設定去其憑據之引，勿還已撤之憑。",
     checkBefore: "於主機行 ",
     checkAfter: " 以驗新置，此舉不啟其役。",
@@ -155,8 +162,10 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     title: "Recover SMB safely",
     impact:
       "SMB stopped because a credential changed or became unreadable. The {count} configured accounts on this listener cannot connect.",
+    sharedConnection:
+      "This request targets only the selected account. Other accounts sharing the same encrypted connection may need to reconnect. The receipt covers only the selected account.",
     consequence:
-      "Temporary disconnection targets one account. Changing a credential in use or making it unreadable on the host disconnects every share on this listener. Restoring the credential does not restart SMB.",
+      "Changing a credential in use or making it unreadable on the host disconnects every share on this listener. Restoring the credential does not restart SMB.",
     revise:
       "If this shutdown followed a revocation, remove that account’s credential reference from the private startup profile on the host. Do not restore the revoked credential.",
     checkBefore: "Run ",
@@ -173,8 +182,10 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     title: "Rétablir SMB en toute sécurité",
     impact:
       "SMB s’est arrêté après la modification d’un identifiant ou l’impossibilité de le lire. Les {count} comptes configurés sur ce service ne peuvent pas se connecter.",
+    sharedConnection:
+      "Cette demande ne vise que le compte sélectionné. Les autres comptes utilisant la même connexion chiffrée devront peut-être se reconnecter. Le reçu concerne uniquement le compte sélectionné.",
     consequence:
-      "La déconnexion temporaire cible un compte. Si un identifiant utilisé sur l’hôte change ou devient illisible, tous les partages de ce service SMB sont déconnectés. Le rétablir ne relance pas le service.",
+      "Si un identifiant utilisé sur l’hôte change ou devient illisible, tous les partages de ce service SMB sont déconnectés. Le rétablir ne relance pas le service.",
     revise:
       "Si l’arrêt suit une révocation, retirez du profil de démarrage privé sur l’hôte la référence aux identifiants de ce compte. Ne rétablissez pas les identifiants révoqués.",
     checkBefore: "Exécutez ",
@@ -191,8 +202,10 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     title: "Sekure restarigi SMB",
     impact:
       "SMB ĉesis, ĉar akreditaĵo ŝanĝiĝis aŭ ne plu legeblis. La {count} agorditaj kontoj de ĉi tiu aŭskultilo ne povas konektiĝi.",
+    sharedConnection:
+      "Ĉi tiu peto celas nur la elektitan konton. Aliaj kontoj uzantaj la saman ĉifritan konekton eble devos rekonektiĝi. La kvitanco rilatas nur al la elektita konto.",
     consequence:
-      "Provizora malkonekto koncernas unu konton. Se uzata akreditaĵo ĉe la gastiganto ŝanĝiĝas aŭ fariĝas nelegebla, ĉiuj kunhavigoj de ĉi tiu aŭskultilo malkonektiĝas. Remeto de la akreditaĵo ne rekomencas SMB.",
+      "Se uzata akreditaĵo ĉe la gastiganto ŝanĝiĝas aŭ fariĝas nelegebla, ĉiuj kunhavigoj de ĉi tiu aŭskultilo malkonektiĝas. Remeto de la akreditaĵo ne rekomencas SMB.",
     revise:
       "Se la ĉesigo sekvis revokon, forigu la referencon al la akreditaĵo de tiu konto el la privata startprofilo ĉe la gastiganto. Ne restarigu la revokitan akreditaĵon.",
     checkBefore: "Rulu ",

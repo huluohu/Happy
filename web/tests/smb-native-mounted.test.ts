@@ -956,3 +956,100 @@ test("SMB keeps account-specific receipt access while switching targets in a sin
   assert.equal(row("account")!.props.value, "");
   assert.equal(calls.length, 6);
 });
+
+test("SMB explains shared encrypted transport before confirmation and after lost or settled receipts", async (t) => {
+  let expire!: () => void;
+  const calls: string[] = [];
+  const host = harness(
+    async () => {
+      throw Error("unexpected request");
+    },
+    undefined,
+    {
+      globals: {
+        setTimeout(fn: () => void, ms: number) {
+          if (ms <= 3000) expire = fn;
+          return 1;
+        },
+        clearTimeout() {},
+      },
+      imports: {
+        "./smb-native-api": {
+          readNativeSMBStatus: async () => ({
+            enabled: true,
+            listening: true,
+            encryptionRequired: true,
+            share: "team",
+            address: "192.168.1.2:14445",
+          }),
+          reviewNativeSMBRetirement: async () => {
+            calls.push("review");
+            return "fresh-review";
+          },
+          executeNativeSMBRetirement: async (
+            _who: unknown,
+            name: string,
+            token: string,
+          ) => {
+            calls.push(name + ":" + token);
+            throw Error("lost receipt");
+          },
+          readNativeSMBRetirement: async () => {
+            calls.push("receipt");
+            return "settled";
+          },
+        },
+      },
+    },
+  );
+  const view = host.mount("SMBNativePanel.vue", {
+    active: true,
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    locale: "en",
+  });
+  t.after(() => view.app.unmount());
+  const row = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+  const click = async (id: string) => {
+    await row(id)!.props.onClick();
+    await flush();
+  };
+  await click("read");
+  await click("retire");
+  row("account")!.props.onInput({ target: { value: "alice" } });
+  await flush();
+  await click("review");
+  expire();
+  await flush();
+  assert.ok(row("expired"));
+  const id = "native-smb-shared-impact";
+  const impact = () => host.id(id).text ?? "";
+  for (const [locale, phrase] of [
+    ["zh-Hans", "加密连接"],
+    ["zh-Hant", "加密連線"],
+    ["lzh-Hant", "加密連線"],
+    ["fr", "connexion chiffrée"],
+    ["eo", "ĉifritan konekton"],
+    ["en", "encrypted connection"],
+  ] as const) {
+    view.props.locale = locale;
+    await flush();
+    assert.equal(row("confirm")!.props["aria-describedby"], id);
+    assert.ok(impact().includes(phrase));
+  }
+  assert.deepEqual(calls, ["review"]);
+  await click("confirm");
+  const content = () =>
+    host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  assert.match(content(), /No verified result/);
+  assert.match(impact(), /may need to reconnect/);
+  assert.ok(!row("confirm") && !row("review"));
+  await click("receipt");
+  assert.match(content(), /all sessions for this account had ended/);
+  assert.match(impact(), /receipt covers only the selected account/);
+  assert.deepEqual(calls, ["review", "alice:fresh-review", "receipt"]);
+});
