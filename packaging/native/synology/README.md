@@ -94,10 +94,23 @@ and [required lifecycle scripts](https://help.synology.com/developer-guide/synol
 ## Package the verified Linux product pair
 
 Use a clean checkout with both native Linux products and build records
-already present. Prepare and approve one DSM review per architecture for
-the same DSM package version, using the exact SDK target for each device.
-No web or Go compilation is repeated; the pinned Go toolchain reads the
-product metadata.
+already present. Supply the exact SDK target and minimum DSM version for
+each device, the two approved executable pins, both icons and a new private
+absolute output directory outside the checkout. The pinned Go toolchain
+reads the product metadata without recompiling.
+
+```sh
+python3 -IB packaging/native/synology/prepare-pair.py \
+  --native-version "$NATIVE_VERSION" --version "$PACKAGE_VERSION" --icons "$ICON_DIR" \
+  --amd64 "$AMD64_DSM_ARCH" "$AMD64_DSM_MINIMUM" "$APPROVED_AMD64_ELF_SHA256" \
+  --arm64 "$ARM64_DSM_ARCH" "$ARM64_DSM_MINIMUM" "$APPROVED_ARM64_ELF_SHA256" \
+  --output "$REVIEW_DIR"
+```
+
+Review both `stage/` directories, including callbacks, and independently
+approve each `review.json`. The ELF pins are not review approvals.
+Use `$REVIEW_DIR/amd64/review.json` as `AMD64_REVIEW` and
+`$REVIEW_DIR/arm64/review.json` as `ARM64_REVIEW`.
 
 ```sh
 python3 -IB packaging/native/synology/build-pair.py \

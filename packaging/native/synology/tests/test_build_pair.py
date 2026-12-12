@@ -92,3 +92,55 @@ class Pair(unittest.TestCase):
         with self.assertRaises(ValueError):
             pair.build(self.args)
         self.assertFalse(self.args.output.exists())
+
+    def prepare_inputs(self):
+        spec = importlib.util.spec_from_file_location("prepare", HERE/"prepare-pair.py")
+        prepare = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(prepare)
+        # Same local metadata fixture as the real reviewed pair builder.
+        prepare.builder = pair.builder
+        args = argparse.Namespace(native_version="v1", version="1.2-7",
+                                  icons=self.f.stage, output=self.f.base/"for-review")
+        for arch in ("amd64", "arm64"):
+            review = json.loads(Path(getattr(self.args, arch)[0]).read_bytes())
+            setattr(args, arch, [review["dsmArch"], review["minimumDSM"], review["binarySHA256"]])
+        return prepare, args
+
+    def test_prepared_pair_enters_existing_reviewed_assembler_without_editing(self):
+        prepare, args = self.prepare_inputs()
+        prepare.prepare(args)
+        for arch in ("amd64", "arm64"):
+            original, independent_pin = getattr(self.args, arch)
+            output = args.output/arch
+            proposed = output/"review.json"
+            self.assertEqual(proposed.read_bytes(), Path(original).read_bytes())
+            reviewed = pair.builder.spk.review_input(proposed, independent_pin)
+            pair.builder.spk.read_stage(output/"stage", reviewed)
+            setattr(self.args, arch, [str(proposed), independent_pin])
+        self.assertFalse(any(args.output.rglob("*.spk")))
+        self.assertFalse(self.args.output.exists())
+        with self.assertRaises((ValueError, FileExistsError)):
+            prepare.prepare(args)
+        pair.build(self.args)
+        receipt = json.loads((self.args.output/"dsm-pair.json").read_bytes())
+        self.assertEqual([r["architecture"] for r in receipt["artifacts"]], ["amd64", "arm64"])
+        self.assertEqual(len(list(self.args.output.glob("*.spk"))), 2)
+
+    def test_preparation_refuses_crossed_target_pin_source_or_stale_product(self):
+        prepare, args = self.prepare_inputs()
+        for index, bad in [(0,"geminilake"), (1,"6.0-1"), (2,args.amd64[2])]:
+            original = args.arm64[index]
+            args.arm64[index] = bad
+            with self.assertRaises(ValueError):
+                prepare.prepare(args)
+            self.assertFalse(args.output.exists())
+            args.arm64[index] = original
+        with patch.object(self.native, "source_identity", side_effect=[
+                self.native.source_identity(), dict(self.native.source_identity(), sourceTree="f"*40)]):
+            with self.assertRaises(ValueError):
+                prepare.prepare(args)
+        self.assertFalse(args.output.exists())
+        (self.root/"bin/packages/happy-v1-linux-arm64/happy").write_bytes(b"stale")
+        with self.assertRaises(ValueError):
+            prepare.prepare(args)
+        self.assertFalse(args.output.exists())
