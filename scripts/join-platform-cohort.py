@@ -55,6 +55,33 @@ def nas_row(pair, platform, arch):
     return row
 
 
+def dsm_rows(args, cohort):
+    if args.dsm_pair:
+        need(not args.dsm_amd64 and not args.dsm_arm64, "choose one DSM receipt source")
+        doc = check["obj"](read(args.dsm_pair))
+        need(set(doc) == {"source","tree","binaries","artifacts"}
+             and all(doc[k] == cohort[k] for k in ("source","tree","binaries")),
+             "DSM pair differs from cohort")
+        rows = doc["artifacts"]
+        need(len(rows) == 2 and {(r["platform"],r["architecture"]) for r in rows}
+             == {("dsm",a) for a in ARCHES}, "incorrect DSM pair roles")
+    else:
+        need(args.dsm_amd64, "DSM amd64 or pair required")
+        rows = [nas_row(getattr(args,"dsm_"+a), "dsm", a) for a in ARCHES if getattr(args,"dsm_"+a)]
+    meta = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/synology/build-input-preflight.py"))
+    versions = set()
+    for row in rows:
+        path = Path(row["path"])
+        need(path.stat().st_size <= 384 << 20 and check["sha"](path) == row["sha256"], "DSM digest differs")
+        with tarfile.open(path, "r:") as archive, check["select"](archive,"INFO",meta["MAX_INPUT"]) as stream:
+            info = meta["decode_info"](stream.read())
+        need(info["package"] == "Happy" and meta["PAYLOAD_MACHINE"].get(info["arch"])
+             == {"amd64":62,"arm64":183}[row["architecture"]], "DSM INFO target differs")
+        versions.add(info["version"])
+    need(len(versions) == 1, "DSM package versions differ")
+    return rows
+
+
 def join(args):
     out = args.output
     need(out.is_absolute() and out.parent.resolve(strict=True) == out.parent
@@ -84,11 +111,9 @@ def join(args):
             need(len({(r["key"], r["key_sha256"]) for r in items}) == 1,
                  "OpenWrt pair must use one reviewed key")
         rows.extend(items)
-    for platform in ("dsm","qnap"):
-        for arch in ARCHES:
-            pair = getattr(args, platform+"_"+arch)
-            if pair:
-                rows.append(nas_row(pair, platform, arch))
+    rows.extend(dsm_rows(args,cohort))
+    for arch in ARCHES:
+        rows.append(nas_row(getattr(args, "qnap_"+arch), "qnap", arch))
     cohort["artifacts"] = sorted(rows, key=lambda r:(r["platform"],r["architecture"]))
     check["verify_candidate"](cohort, args.apk_root)
     data = (json.dumps(cohort, sort_keys=True, indent=2)+"\n").encode()
@@ -110,8 +135,9 @@ if __name__ == "__main__":
                             ("fnos","fnos.json next to the FPK"),("apk-root","reviewed APK verifier root"),
                             ("output","new unapproved JSON file")):
         parser.add_argument("--"+name, type=Path, required=True, help=help_text)
+    parser.add_argument("--dsm-pair", type=Path, help="dsm-pair.json instead of separate DSM rows")
     for name in ("dsm-amd64", "dsm-arm64", "qnap-amd64", "qnap-arm64"):
-        parser.add_argument("--"+name, type=Path, nargs=2, required=name!="dsm-arm64",
+        parser.add_argument("--"+name, type=Path, nargs=2, required=name.startswith("qnap-"),
             metavar=("PACKAGE","STDOUT_JSON"), help="capture build-reviewed.py or build-qpkg.py stdout")
     try:
         join(parser.parse_args())

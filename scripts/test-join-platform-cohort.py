@@ -15,9 +15,9 @@ def digest(raw):
     return sha256(raw).hexdigest()
 
 
-def archive(files):
+def archive(files, mode="w:gz"):
     output = io.BytesIO()
-    with tarfile.open(fileobj=output, mode="w:gz") as tar:
+    with tarfile.open(fileobj=output, mode=mode) as tar:
         for name, data in files.items():
             entry = tarfile.TarInfo(name)
             entry.size = len(data)
@@ -33,7 +33,7 @@ class Join(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
-        self.a = argparse.Namespace(version="v1", output=root/"draft", apk_root=root,
+        self.a = argparse.Namespace(version="v1",dsm_pair=None, output=root/"draft", apk_root=root,
                                     native_checksums=root/"SHA256SUMS.linux")
         source, tree = "a"*40, "b"*40
         products = {a: b"\x7fELF\x02\x01"+bytes(12)+m.to_bytes(2, "little")+b"owned"
@@ -48,7 +48,10 @@ class Join(unittest.TestCase):
             marker = dict(revision=source, tree=tree, sha256=digest(data))
             package = archive({"share/source.json":json.dumps(marker).encode(), "bin/happy":data})
             spk = root/(arch+".spk")
-            spk.write_bytes(archive({"package.tgz":package}))
+            target = {"amd64":"geminilake", "arm64":"rtd1619b"}[arch]
+            info = (f'package="Happy"\narch="{target}"\nversion="1.2-7"\nos_min_ver="7.2-72806"\n'
+                    'maintainer="Happy Team"\ndescription="Happy fixture"\n').encode()
+            spk.write_bytes(archive({"package.tgz":package,"INFO":info}, mode="w:"))
             dsm = root/(arch+".spk.json")
             dsm.write_text(json.dumps(dict(status="unsigned-spk-assembled-and-read-back", signed=False,
                 sha256=digest(spk.read_bytes()), runtimeVerified=False, installationVerified=False,
@@ -96,6 +99,18 @@ class Join(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.join(self.a)
         self.assertEqual(data,self.a.output.read_bytes())
+
+    def test_spk_info_must_agree_even_with_exact_elf_and_new_outer_digest(self):
+        package, receipt = self.a.dsm_arm64
+        original = package.read_bytes()
+        for old, new in ((b"1.2-7",b"1.2-8"), (b'arch="rtd1619b"', b'arch="x86_64"  ')):
+            raw = original.replace(old,new)
+            self.assertNotEqual(raw,original)
+            package.write_bytes(raw)
+            receipt.write_text(json.dumps(dict(json.loads(receipt.read_bytes()),sha256=digest(raw))))
+            with self.assertRaises(ValueError):
+                self.join(self.a)
+            self.assertFalse(self.a.output.exists())
 
     def test_missing_optional_arm_and_mixed_inputs(self):
         self.a.dsm_arm64 = None

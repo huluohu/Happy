@@ -91,6 +91,30 @@ or implement the vendor lifecycle.
 See Synology's [SPK structure](https://help.synology.com/developer-guide/synology_package/introduction.html)
 and [required lifecycle scripts](https://help.synology.com/developer-guide/synology_package/scripts.html).
 
+## Package the verified Linux product pair
+
+Use a clean checkout with both native Linux products and build records
+already present. Prepare and approve one DSM review per architecture for
+the same DSM package version, using the exact SDK target for each device.
+No web or Go compilation is repeated; the pinned Go toolchain reads the
+product metadata.
+
+```sh
+python3 -IB packaging/native/synology/build-pair.py \
+  --native-version "$NATIVE_VERSION" --icons "$ICON_DIR" \
+  --amd64 "$AMD64_REVIEW" "$APPROVED_AMD64_REVIEW_SHA256" \
+  --arm64 "$ARM64_REVIEW" "$APPROVED_ARM64_REVIEW_SHA256" \
+  --output "$NEW_PRIVATE_DIRECTORY"
+```
+
+The output directory must be new, absolute and outside the checkout. Use
+only the two unsigned SPKs recorded in the final `dsm-pair.json`. If the
+receipt is absent, the pair is incomplete. For the six-platform draft,
+pass `--dsm-pair "$NEW_PRIVATE_DIRECTORY/dsm-pair.json"` to
+`scripts/join-platform-cohort.py` instead of the separate DSM arguments.
+It checks the package versions and the INFO targets against the ELF
+architectures. This is not a signature or permission to install.
+
 ## Recover an exact retained SPK without rebuilding Happy
 
 If the stage or compiler is no longer available, use a previously retained

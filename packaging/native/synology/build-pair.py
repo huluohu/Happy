@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Package both verified native Linux products as independently reviewed unsigned DSM SPKs."""
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tarfile
+import tempfile
+import zlib
+
+SPEC = importlib.util.spec_from_file_location("reviewed", Path(__file__).with_name("build-reviewed.py"))
+builder = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(builder)
+check = runpy.run_path(str(builder.ROOT/"scripts/verify-platform-cohort.py"))
+need = builder.spk.need
+
+
+def build(args):
+    native = builder.native
+    output = args.output
+    need(output.is_absolute() and not os.path.lexists(output)
+         and output.parent.resolve(strict=True) == output.parent and not output.parent.stat().st_mode & 0o022
+         and not output.is_relative_to(builder.ROOT), "new private output outside checkout required")
+    source = native.source_identity()
+    revision, tree = source["sourceCommit"], source["sourceTree"]
+    inputs, hashes = {}, {}
+    version = None
+    for arch in ("amd64", "arm64"):
+        path, pin = getattr(args, arch)
+        review = builder.spk.review_input(path, pin)
+        need(review["elfArch"] == arch and (review["revision"],review["tree"]) == (revision,tree),
+             "review source or architecture differs")
+        need(version is None or version == review["version"], "DSM package versions differ")
+        version = review["version"]
+        product = native.verified_program(builder.ROOT, args.native_version, arch, "product", source)
+        need(product["sha256"] == review["binarySHA256"], "native product differs from approved review")
+        hashes[arch] = product["sha256"]
+        inputs[arch] = argparse.Namespace(review=Path(path), review_sha256=pin, dsm_arch=review["dsmArch"],
+                                          icons=args.icons, binary=Path(product["path"]))
+    rows = []
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".dsm-pair-") as tmp:
+        for arch, request in inputs.items():
+            name = f"Happy-{version}-{request.dsm_arch}.spk"
+            request.output = Path(tmp)/name
+            digest = builder.build(request)
+            row = dict(platform="dsm", architecture=arch, path=str(request.output), sha256=digest)
+            check["artifact"](row, revision, tree, hashes[arch], None)
+            row["path"] = str(output/name)
+            rows.append(row)
+        need(native.source_identity() == source, "source changed during DSM build")
+        receipt = Path(tmp)/"dsm-pair.json"
+        receipt.write_bytes(native.json_bytes(dict(source=revision, tree=tree, binaries=hashes, artifacts=rows)))
+        receipt.chmod(0o600)
+        output.mkdir(mode=0o700)
+        for row in rows:
+            dest = Path(row["path"])
+            os.link(Path(tmp)/dest.name, dest, follow_symlinks=False)
+            need(check["sha"](dest) == row["sha256"], "DSM package changed during publication")
+        os.link(receipt, output/receipt.name, follow_symlinks=False)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--native-version", required=True)
+    for arch in ("amd64","arm64"):
+        parser.add_argument("--"+arch, nargs=2, required=True, metavar=("REVIEW_JSON","APPROVED_SHA256"))
+    for name in ("icons","output"):
+        parser.add_argument("--"+name, type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        build(args)
+        print("dsm_pair_sha256", check["sha"](args.output/"dsm-pair.json"))
+    except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError, RecursionError,
+            zlib.error, subprocess.SubprocessError) as error:
+        parser.exit(1, f"DSM pair refused: {error}\n")

@@ -1,0 +1,94 @@
+"""Two genuine local SPK assemblies, synthetic Go products and metadata."""
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import runpy
+import unittest
+from unittest.mock import patch
+
+import test_build_spk as fixture
+
+HERE = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("pair", HERE/"build-pair.py")
+pair = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(pair)
+join = runpy.run_path(str(HERE.parents[2]/"scripts/join-platform-cohort.py"))
+
+
+class Pair(unittest.TestCase):
+    def setUp(self):
+        self.f = fixture.BuildSPK()
+        self.f.setUp()
+        self.addCleanup(self.f.doCleanups)
+        self.root = self.f.base/"checkout"
+        self.args = argparse.Namespace(native_version="v1", icons=self.f.stage, output=self.f.base/"pair")
+        self.native = pair.builder.native
+        source = dict(sourceCommit=fixture.REV, sourceTree=fixture.TREE, sourceDateEpoch=100)
+        self.enterContext(patch.object(pair.builder, "ROOT", self.root))
+        self.enterContext(patch.object(self.native, "source_identity", return_value=source))
+        compiler = "go"+(HERE.parents[2]/".go-version").read_text().strip()
+
+        def metadata(argv, **kwargs):
+            self.assertEqual(argv[:4], ["sh", "scripts/go.sh", "version", "-m"])
+            arch = "amd64" if Path(argv[-1]).read_bytes()[18] == 62 else "arm64"
+            isa = "GOAMD64=v1" if arch == "amd64" else "GOARM64=v8.0"
+            return (f"happy: {compiler}\n\tpath\thappy.local/happy/cmd/happy\n"
+                    f"\tbuild\tGOOS=linux\n\tbuild\tGOARCH={arch}\n\tbuild\t{isa}\n"
+                    "\tbuild\tCGO_ENABLED=0\n\tbuild\tvcs=git\n\tbuild\tvcs.modified=false\n"
+                    f"\tbuild\tvcs.revision={fixture.REV}\n")
+        self.enterContext(patch.object(pair.builder.subprocess, "check_output", side_effect=metadata))
+        for arch, platform, machine in (("amd64","geminilake",62), ("arm64","rtd1619b",183)):
+            self.f.payload(machine)
+            exe = self.root/"bin/packages"/("happy-v1-linux-"+arch)/"happy"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(self.f.program)
+            exe.chmod(0o755)
+            record = self.native.record_path(self.root,"v1",arch,"product")
+            record.parent.mkdir(parents=True,exist_ok=True)
+            _, settings = self.native.build_metadata(exe,"linux",arch,source,"product")
+            record.write_text(json.dumps(dict(format="happy-native-build-verification-v1",kind="product",
+                scope="compile-and-metadata-only", **source, path=str(exe), sha256=self.native.digest(exe),
+                size=exe.stat().st_size, goVersion=compiler, buildSettings=settings, command=["fixture"],
+                environment=self.native.target_environment("linux",arch), exit=0)))
+            review = self.f.base/arch/"review.json"
+            pair.builder.stage.prepare(argparse.Namespace(binary=exe,binary_sha256=self.native.digest(exe),
+                icons=self.f.stage,version="1.2-7",minimum_dsm="7.2-72806",dsm_arch=platform,
+                revision=fixture.REV,tree=fixture.TREE,output=review.parent))
+            setattr(self.args, arch, [str(review),self.native.digest(review)])
+
+    def test_pair_reads_back_and_joins(self):
+        pair.build(self.args)
+        receipt = self.args.output/"dsm-pair.json"
+        doc = json.loads(receipt.read_bytes())
+        self.assertEqual(len(doc["artifacts"]),2)
+        args = argparse.Namespace(dsm_pair=receipt,dsm_amd64=None,dsm_arm64=None)
+        rows = join["dsm_rows"](args,doc)
+        for row in rows:
+            pin = doc["binaries"][row["architecture"]]
+            self.assertEqual(join["check"]["artifact"](row,fixture.REV,fixture.TREE,pin,None)["happySHA256"],pin)
+        with self.assertRaises((ValueError, FileExistsError)):
+            pair.build(self.args)
+        args.dsm_amd64 = ["other","receipt"]
+        with self.assertRaises(ValueError):
+            join["dsm_rows"](args,doc)
+        args.dsm_amd64 = None
+        with self.assertRaises(ValueError):
+            join["dsm_rows"](args,dict(doc,tree="f"*40))
+
+    def test_pair_requires_matching_release_and_both_verified_products(self):
+        path = Path(self.args.arm64[0])
+        self.args.arm64[1] = "0"*64
+        with self.assertRaises(ValueError):
+            pair.build(self.args)
+        raw = path.read_bytes()
+        path.write_text(json.dumps(dict(json.loads(raw),version="1.2-8")))
+        self.args.arm64[1] = self.native.digest(path)
+        with self.assertRaisesRegex(ValueError,"version"):
+            pair.build(self.args)
+        path.write_bytes(raw)
+        self.args.arm64[1] = self.native.digest(path)
+        self.native.record_path(self.root,"v1","arm64","product").write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            pair.build(self.args)
+        self.assertFalse(self.args.output.exists())
