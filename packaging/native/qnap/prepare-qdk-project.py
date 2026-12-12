@@ -87,19 +87,34 @@ def review(path, pin):
     return r
 
 
-def inputs(path, r):
+def directory_inputs(path, limits):
+    initial = stamp(path.lstat())
     need(path.is_absolute() and path.resolve(strict=True) == path, "input must be a canonical absolute directory")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         before = os.fstat(fd)
-        limits = member_limits(r["format"])
+        need(stamp(before) == initial, "input directory changed")
         need(not before.st_mode & 0o022 and set(os.listdir(fd)) == limits.keys(), "wrong input directory or roster")
+
+        def members():
+            return {name:stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) for name in limits}
+
+        # An in-place edit of an earlier member may leave the directory
+        # timestamp untouched. Keep both checks around the entire read.
+        held = members()
         files = {key:read_regular(key,fd,limit) for key,limit in limits.items()}
-        need(stamp(before) == stamp(os.fstat(fd)) == stamp(path.lstat()), "input directory changed")
-        need(all(digest(raw) == r["files"][key] for key,raw in files.items()), "input differs from approved bytes")
+        need(held == members(), "input member changed during snapshot")
+        need(initial == stamp(os.fstat(fd)) == stamp(path.lstat())
+             and path.resolve(strict=True) == path, "input directory changed")
         return files
     finally:
         os.close(fd)
+
+
+def inputs(path, r):
+    files = directory_inputs(path, member_limits(r["format"]))
+    need(all(digest(raw) == r["files"][key] for key,raw in files.items()), "input differs from approved bytes")
+    return files
 
 
 def validate_elf(raw, selector):

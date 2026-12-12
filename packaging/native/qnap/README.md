@@ -69,6 +69,32 @@ vendor amd64 Debian asset digest for tooling review, not a publisher signature
 or proof that a tool found on PATH came from that asset. It does not claim a
 built, signed, installable, or runtime-qualified QPKG.
 
+## Prepare both native targets for separate review
+
+From a clean checkout containing both verified Linux products and their
+build records, use a non-root Linux account and a private directory with
+exactly the reviewed vendor `Happy.sh`, `package_routines` and
+`THIRD_PARTY_NOTICES.md` covering both targets. Use a new, absolute,
+QDK-safe output directory outside the checkout.
+
+```sh
+python3 -IB packaging/native/qnap/prepare-native-pair.py \
+  --native-version "$NATIVE_VERSION" --version "$QPKG_VERSION" \
+  --minimum-qts "$MINIMUM_QTS" --vendor-dir "$VENDOR_FILES" \
+  --x86_64-sha256 "$APPROVED_AMD64_ELF_SHA256" \
+  --arm_64-sha256 "$APPROVED_ARM64_ELF_SHA256" --output "$REVIEW_DIR"
+```
+
+Only add `--with-local-actor` for the separate foreground launcher below.
+This needs the pinned Go toolchain and cached dependencies of the
+`owned-start` module. Include its notices. The option never switches the
+vendor service, supplies a package user or grants access to a folder.
+
+Review `input/` and independently approve `review.json` under each of
+`$REVIEW_DIR/x86_64` and `$REVIEW_DIR/arm_64`. Use each matching pair and
+its **review** pin, not the ELF pin, with the corresponding QDK selector
+below. Preparation does not run qbuild, issue approval or sign a package.
+
 ## Build one fresh-only native QPKG
 
 On a non-root Linux x86-64 build host with Python 3.11+, Debian
