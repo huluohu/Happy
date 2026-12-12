@@ -1,6 +1,41 @@
 # Happy native package for fnOS (x86-64)
 
-## Build the source project
+## One-command unsigned FPK build
+
+Use the same clean checkout and the existing Linux amd64 build record,
+program and native archive produced by `scripts/package.sh`. No second Go
+build is needed. Set `NATIVE_VERSION` to that command's version argument,
+`SOURCE_COMMIT` to its full Git revision and `BUNDLE_SHA256` to the reviewed
+digest of `bin/packages/happy-native-$NATIVE_VERSION-linux-amd64.tar.gz`.
+`HAPPY_VERSION` is the separate numeric fnOS version, for example `1.2.3`.
+Supply the reviewed PNGs described below and an already-executable official
+Linux amd64 fnpack 1.3.4 at a canonical absolute path. The required SHA-256 is
+`f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269`.
+Verify the tool independently before running it; the command does not
+download it, grant permissions, sign a package or install anything.
+
+```sh
+python3 -IB packaging/native/fnos/build-fpk.py \
+  --native-version "$NATIVE_VERSION" --revision "$SOURCE_COMMIT" \
+  --sha256 "$BUNDLE_SHA256" --version "$HAPPY_VERSION" \
+  --icons "$ICONS" --icon-sha256 "$ICON_SHA256" \
+  --large-icon-sha256 "$ICON_256_SHA256" --fnpack "$FNPACK"
+```
+
+The builder verifies the original product's build evidence, matches the
+bundle to the Git commit, tree and binary digest, stages the project, and
+runs the pinned tool with `--nosign`. It reads back the outer controls and
+nested payload against the lock, checks the vendor checksum and reuses the
+platform-cohort binary check. The checksum is not a signature.
+
+Look in `bin/packages/happy-fnos-$NATIVE_VERSION-$HAPPY_VERSION/` for
+`Happy-$HAPPY_VERSION-x86-unsigned.fpk`, `Happy.lock.json` and `fnos.json`.
+The last file records the detached lock digest and the fnOS artifact row
+for a separately assembled release cohort. A missing receipt means the
+build is incomplete. The command never overwrites a previous directory.
+Unsigned outputs are for local debugging only, not App Center releases.
+
+## Stage only, without executing fnpack
 
 Start with a reviewed Happy Linux amd64 native bundle, **not** a container
 image. Use the SHA-256 of the entire native archive, its full source commit,
@@ -24,11 +59,6 @@ records these values and the native source commit, tree and archive digest.
 Require a completed lock, review it against the approved inputs, and keep it
 outside the project. Discard incomplete output; never pack it or overlay a
 stock template. The lock records build inputs and is not a signature.
-
-With an independently reviewed official fnpack tool, the local debugging
-command is `fnpack build --directory "$BUILD/Happy" --nosign`. Unsigned
-output is not an App Center release. Staging does not execute fnpack, sign
-the project, install it, or start any application.
 
 ## Installed commands
 

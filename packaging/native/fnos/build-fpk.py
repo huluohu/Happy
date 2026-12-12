@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Build and read back a local unsigned x86 fnOS FPK from a clean native release."""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import runpy
+import stat
+import subprocess
+import tarfile
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+project = runpy.run_path(str(HERE / "stage-project.py"))
+need = project["need"]
+FNPACK = "f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269"
+LIMIT = 128 << 20
+
+
+def match(lock, source, product):
+    need(lock["sourceCommit"] == source["sourceCommit"] and lock["sourceTree"] == source["sourceTree"],
+         "native archive and clean source revision/tree differ")
+    need(lock["members"]["app/bin/happy"]["sha256"] == product["sha256"],
+         "native archive does not contain the verified Linux product")
+
+
+def prepare(source, product, bundle, sha256, revision, version, icons, small, large, output):
+    project["stage"](bundle, sha256, revision, version, icons, small, large, output)
+    lock = json.loads((output / "Happy.lock.json").read_bytes(), object_pairs_hook=project["unique"])
+    match(lock, source, product)
+    return lock
+
+
+def pack(tool, directory):
+    need(tool.is_absolute() and tool == tool.resolve(strict=True), "expected canonical fnpack path")
+    with os.fdopen(os.open(tool, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
+        st = os.fstat(f.fileno())
+        need(stat.S_ISREG(st.st_mode) and 0 < st.st_size <= 16 << 20 and not st.st_mode & 0o7022
+             and os.access(tool, os.X_OK), "supply an already executable, independently approved fnpack")
+        need(hashlib.file_digest(f, "sha256").hexdigest() == FNPACK, "expected pinned fnpack 1.3.4 linux-amd64")
+        fd = f.fileno()
+        # Hold the reviewed executable. Do not add execute bits, download,
+        # import certificates or read the operator's default signing profile.
+        subprocess.run([f"/proc/self/fd/{fd}", "build", "--directory", str(directory), "--nosign"],
+                       pass_fds=(fd,), cwd=directory, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, timeout=180, check=True, umask=0o022,
+                       env={"PATH": "/usr/bin:/bin", "LANG": "C", "HOME": str(directory.parent),
+                            "TMPDIR": str(directory.parent)})
+        stamp = project["custody"]["stamp"]
+        need(stamp(os.fstat(fd)) == stamp(st) == stamp(tool.lstat()), "fnpack changed during execution")
+    outputs = list(directory.glob("*.fpk"))
+    need(len(outputs) == 1, "expected exactly one local fnpack output")
+    return outputs[0]
+
+
+def manifest(raw, version, checksum):
+    expected = dict(line.split("=", 1) for line in project["metadata"](version)["manifest"].splitlines())
+    expected["checksum"] = checksum
+    fields = []
+    for line in raw.decode("utf-8").splitlines():
+        key, sep, value = line.partition("=")
+        need(sep and key.strip(), "invalid generated manifest")
+        fields.append((key.strip(), value.strip()))
+    need(project["unique"](fields) == expected, "generated manifest or app checksum differs")
+
+
+def check_members(archive, pins, special, extra_dirs=()):
+    dirs = set(extra_dirs)
+    for path in pins:
+        dirs.update(str(parent) for parent in PurePosixPath(path).parents if str(parent) != ".")
+    known = set(pins) | set(special) | dirs
+    seen, result = set(), {}
+    for item in archive:
+        name = item.name
+        need(name in known and name not in seen and not item.pax_headers and
+             item.offset_data + item.size <= LIMIT, "unexpected, duplicate or oversized FPK member")
+        seen.add(name)
+        if name in dirs:
+            need(item.isdir() and item.mode in (0o700, 0o755) and not item.size, "invalid FPK directory")
+            continue
+        need(item.isreg() and not item.issparse() and item.size > 0, "expected regular FPK member")
+        with archive.extractfile(item) as member:
+            if name in special:
+                need(item.size <= special[name] and item.mode in (0o600, 0o644), "unsafe FPK control")
+                result[name] = member.read()
+            else:
+                pin = pins[name]
+                need(item.mode == pin["mode"] and item.size == pin["bytes"]
+                     and hashlib.file_digest(member, "sha256").hexdigest() == pin["sha256"],
+                     "packed member differs from the reviewed project: " + name)
+    need(seen == known, "incomplete FPK member roster")
+    return result
+
+
+def verify(path, lock):
+    members = lock["members"]
+    top = {k: v for k, v in members.items() if k != "manifest" and not k.startswith("app/")}
+    app = {k[4:]: v for k, v in members.items() if k.startswith("app/")}
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
+        st = os.fstat(f.fileno())
+        need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 < st.st_size <= LIMIT, "invalid FPK output")
+        with tarfile.open(fileobj=f, mode="r:gz") as outer:
+            controls = check_members(outer, top, {"manifest": 64 << 10, "app.tgz": 64 << 20}, ("wizard",))
+        checksum = hashlib.md5(controls["app.tgz"], usedforsecurity=False).hexdigest()
+        manifest(controls["manifest"], lock["version"], checksum)
+        with tarfile.open(fileobj=io.BytesIO(controls["app.tgz"]), mode="r:gz") as inner:
+            # Some stock layouts also carry the two metadata files inside
+            # app.tgz. Never accept a partial or divergent second copy.
+            for index, item in enumerate(inner):
+                need(index <= len(app) * 4 + 16 and item.offset_data + item.size <= LIMIT,
+                     "oversized fnOS application archive")
+                if item.name == "config" or item.name.startswith("config/"):
+                    app.update({name: top[name] for name in ("config/privilege", "config/resource")})
+                    break
+            check_members(inner, app, {})
+        f.seek(0)
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+        stamp = project["custody"]["stamp"]
+        need(stamp(os.fstat(f.fileno())) == stamp(st) == stamp(path.lstat()), "FPK changed during readback")
+        return digest
+
+
+def build(native_version, revision, sha256, version, icons, icon_sha256, large_icon_sha256, fnpack):
+    native = runpy.run_path(str(ROOT / "scripts/native-packages.py"))
+    cohort = runpy.run_path(str(ROOT / "scripts/verify-platform-cohort.py"))
+    project["metadata"](version)
+    source = native["source_identity"](ROOT)
+    need(source["sourceCommit"] == revision, "checkout must match requested full revision")
+    packages = ROOT / "bin/packages"
+    bundle = packages / native["archive_names"](native_version)[1][0]
+    need(packages.resolve(strict=True) == packages, "expected canonical native output directory")
+    product = native["verified_program"](ROOT, native_version, "amd64", "product", source)
+    output = packages / f"happy-fnos-{native_version}-{version}"
+    output.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(prefix=".fnpack-", dir=output) as temp:
+        stage = Path(temp) / "stage"
+        lock = prepare(source, product, bundle, sha256, revision, version, icons,
+                       icon_sha256, large_icon_sha256, stage)
+        lock_bytes = (stage / "Happy.lock.json").read_bytes()
+        need(native["source_identity"](ROOT) == source, "source changed before fnpack")
+        built = pack(fnpack, stage / "Happy")
+        digest = verify(built, lock)
+        need((stage / "Happy.lock.json").read_bytes() == lock_bytes, "project lock changed")
+        need(native["source_identity"](ROOT) == source, "source changed during fnpack")
+        row = dict(platform="fnos", architecture="amd64", path=str(built), sha256=digest)
+        cohort["artifact"](row, revision, source["sourceTree"], product["sha256"], None)
+        path = output / f"Happy-{version}-x86-unsigned.fpk"
+        os.link(built, path, follow_symlinks=False)
+        path.chmod(0o600)
+        row["path"] = str(path)
+        with (output / "Happy.lock.json").open("xb") as file:
+            file.write(lock_bytes)
+    result = dict(source=revision, tree=source["sourceTree"], binaries={"amd64": product["sha256"]},
+                  artifacts=[row], fnpackSHA256=FNPACK, lockSHA256=project["digest"](lock_bytes),
+                  nativeArchiveSHA256=sha256, version=version, signed=False)
+    with (output / "fnos.json").open("x", encoding="utf-8") as file:
+        json.dump(result, file, sort_keys=True, indent=2)
+        file.write("\n")
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for key in ("native-version", "revision", "sha256", "version", "icons", "icon-sha256",
+                "large-icon-sha256", "fnpack"):
+        parser.add_argument("--" + key, required=True, action=project["custody"]["StoreOnce"],
+                            type=Path if key in ("icons", "fnpack") else str)
+    try:
+        print(json.dumps(build(**vars(parser.parse_args())), sort_keys=True))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError, EOFError,
+            subprocess.SubprocessError) as error:
+        parser.exit(1, f"fnOS build failed: {error}\n")
