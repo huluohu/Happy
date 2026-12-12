@@ -91,6 +91,27 @@ or implement the vendor lifecycle.
 See Synology's [SPK structure](https://help.synology.com/developer-guide/synology_package/introduction.html)
 and [required lifecycle scripts](https://help.synology.com/developer-guide/synology_package/scripts.html).
 
+## Rebuild an approved package in one command
+
+From the exact clean, reviewed source checkout, use the previously reviewed
+JSON from the stage generator below, without editing it. Supply its
+**independently approved** SHA-256, not a digest computed during this run.
+Keep review material and the new private output outside the checkout.
+
+```sh
+python3 -IB packaging/native/synology/build-reviewed.py \
+  --review "$REVIEW_JSON" --review-sha256 "$APPROVED_REVIEW_SHA256" \
+  --dsm-arch "$DSM_ARCH" --icons "$ICON_DIR" --output "$NEW_ABSOLUTE_SPK"
+```
+
+This rebuilds the web assets and native Linux Go product. Add
+`--binary "$HAPPY_ELF"` to reuse the approved executable and skip both
+compilations. Both paths check the pinned Go toolchain, product role, target,
+clean Git revision, executable digest and full approved roster before
+assembly. A changed script, icon, compiler output or archive fails the build;
+prepare a new review separately rather than overriding the pin. The output
+is unsigned. Run concurrent source builds in separate clean worktrees.
+
 ## Generate a native, manually enabled DSM 7 stage
 
 This optional profile requires a **dedicated non-root Happy package user**,

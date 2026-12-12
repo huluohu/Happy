@@ -1,0 +1,87 @@
+"""Offline build orchestration: synthetic ELF and Go metadata, no device."""
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import test_build_spk as spk
+
+HERE = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("reviewed", HERE/"build-reviewed.py")
+BUILD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(BUILD)
+
+
+class ReviewedBuild(unittest.TestCase):
+    def setUp(self):
+        fixture = spk.BuildSPK()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        base = fixture.base
+        self.exe = base/"happy"
+        self.exe.write_bytes(fixture.program)
+        self.exe.chmod(0o755)
+        self.args = argparse.Namespace(binary=self.exe, icons=fixture.stage, output=base/"Happy.spk",
+                                       review=base/"previous"/"review.json", dsm_arch="geminilake")
+        BUILD.stage.prepare(argparse.Namespace(
+            binary=self.exe, binary_sha256=spk.sha(fixture.program), icons=fixture.stage,
+            version="0.1.2-7", minimum_dsm="7.2-72806", dsm_arch="geminilake",
+            revision=spk.REV, tree=spk.TREE, output=self.args.review.parent))
+        self.args.review_sha256 = spk.sha(self.args.review.read_bytes())
+        identity = patch.object(BUILD.native, "source_identity",
+                                return_value=dict(sourceCommit=spk.REV, sourceTree=spk.TREE))
+        self.identity = identity.start()
+        self.addCleanup(identity.stop)
+        version = "go"+(BUILD.ROOT/".go-version").read_text().strip()
+        output = (f"happy: {version}\n\tpath\thappy.local/happy/cmd/happy\n"
+                  "\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n\tbuild\tGOAMD64=v1\n"
+                  "\tbuild\tCGO_ENABLED=0\n\tbuild\tvcs=git\n\tbuild\tvcs.modified=false\n"
+                  f"\tbuild\tvcs.revision={spk.REV}\n")
+        metadata = patch.object(BUILD.subprocess, "check_output", return_value=output)
+        self.metadata = metadata.start()
+        self.addCleanup(metadata.stop)
+
+    def test_direct_and_rebuild_outputs_match(self):
+        first = BUILD.build(self.args)
+        self.assertEqual(first, spk.sha(self.args.output.read_bytes()))
+        with self.assertRaises((ValueError, FileExistsError)):
+            BUILD.build(self.args)
+        self.args.output = self.args.output.with_name("rebuilt.spk")
+        self.args.binary = None
+
+        def run(argv, **kwargs):
+            if argv[0] == "sh":
+                self.assertEqual(argv[-1], "./cmd/happy")
+                self.assertEqual(kwargs["env"]["GOARCH"], "amd64")
+                exe = Path(argv[argv.index("-o")+1])
+                exe.write_bytes(self.exe.read_bytes())
+                exe.chmod(0o755)
+
+        with patch.object(BUILD.subprocess, "run", side_effect=run) as calls:
+            self.assertEqual(BUILD.build(self.args), first)
+            self.assertEqual(calls.call_count, 3)
+
+    def test_independent_pin_target_and_product_required(self):
+        with patch.object(self.args, "review_sha256", "0"*64), self.assertRaises(ValueError):
+            BUILD.build(self.args)
+        with patch.object(self.args, "dsm_arch", "x86_64"), self.assertRaises(ValueError):
+            BUILD.build(self.args)
+        self.metadata.assert_not_called()
+        self.metadata.return_value = self.metadata.return_value.replace("cmd/happy", "cmd/other")
+        with self.assertRaises(ValueError):
+            BUILD.build(self.args)
+        self.assertFalse(self.args.output.exists())
+
+    def test_reviewed_hook_or_source_drift_prevents_output(self):
+        raw = json.loads(self.args.review.read_bytes())
+        raw["files"]["scripts/postinst"] = "0"*64
+        self.args.review.write_text(json.dumps(raw))
+        self.args.review_sha256 = spk.sha(self.args.review.read_bytes())
+        with self.assertRaises(ValueError):
+            BUILD.build(self.args)
+        self.identity.return_value = dict(sourceCommit=spk.REV, sourceTree="c"*40)
+        with self.assertRaises(ValueError):
+            BUILD.build(self.args)
+        self.assertFalse(self.args.output.exists())
