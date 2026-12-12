@@ -32,6 +32,24 @@ ARM64 参考平台（OpenWrt `armsr/armv8`）使用 `--target linux-arm64`、ARM
 不要使用 `--allow-untrusted`。离线端需提前准备同固件、同架构的可信依赖；外置盘模式另外需要 `block-mount`。
 建议构建时去掉调试符号，例如用 Go 的 `-ldflags "-s -w"`。新安装默认关闭，安装前置条件见下文。24.10/IPK 与其他 CPU 不是这一包的范围。
 
+### 复用 Linux 原生产物构建两种架构的 APK
+
+若已用 `sh scripts/package.sh --linux-only "$NATIVE_VERSION"` 构建同一干净提交的两个 Linux 程序，
+无需另编 Happy。为两种架构分别指定已验证的 ImageBuilder；私钥不要放在公钥目录。
+公钥目录只能有这一个 `.pem` 或 `.pub` 信任文件。使用独立核对的提交号和公钥摘要：
+
+```sh
+python3 -B packaging/native/openwrt-procd/build-native-apks.py \
+  --native-version "$NATIVE_VERSION" --revision "$APPROVED_COMMIT" --version 1.0.0-r0 \
+  --amd64-host /private/x86/staging_dir/host --arm64-host /private/arm/staging_dir/host \
+  --signing-key /private/signing/happy.pem --public-key /private/trust/operator.pem \
+  --public-key-sha256 "$APPROVED_PUBLIC_SHA256" --output /private/output/openwrt-pair
+```
+
+输出目录须不存在，父目录权限为 0700。工具先核对两份 Linux 构建记录，再逐个签名、验签、
+回读，最后生成 `openwrt-pair.json`。这是多平台核对所需的两条 APK 记录，不含 24.10 IPK；
+其中的产物和公钥路径为本机绝对路径，不要将回执当作可公开分发的安装包或实机验收证明。
+
 升级已有 APK 安装前，把新版包存为系统管理员拥有且其他用户不可修改的常规文件。包及其各级目录不可经由符号链接，所有上级目录须由 root 控制且组用户及其他用户均不可写。
 从可信源取得 [空间检查脚本](check-upgrade-space.sh)，复制到目标。先用独立批准的包 SHA-256 做只读空间检查，**通过后再停止服务**：
 
