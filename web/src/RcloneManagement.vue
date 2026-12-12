@@ -154,9 +154,24 @@ const history = computed(() =>
         return [];
       }
     })
-    .slice()
-    .reverse()
-    .slice(0, 20),
+    .reverse(),
+);
+const historySize = 20;
+const historyOffset = ref(0);
+const historyRows = computed(() =>
+  history.value.slice(historyOffset.value, historyOffset.value + historySize),
+);
+function moveHistory(pages: number) {
+  const last = Math.max(0, Math.ceil(history.value.length / historySize) - 1);
+  historyOffset.value = Math.max(
+    0,
+    Math.min(historyOffset.value + pages * historySize, last * historySize),
+  );
+}
+watch(
+  () => history.value.length,
+  () => moveHistory(0),
+  { flush: "sync" },
 );
 const number = (n: number) =>
   new Intl.NumberFormat(formatLocale(props.locale)).format(n);
@@ -795,7 +810,14 @@ async function cancelJob() {
   }
 }
 function inspect(j: RcloneJob) {
-  if (!readable.value || busy.value || reading.value || review.value) return;
+  if (
+    !readable.value ||
+    busy.value ||
+    reading.value ||
+    review.value ||
+    !historyRows.value.includes(j)
+  )
+    return;
   recovery.value =
     records.value.find(
       (r) =>
@@ -1161,8 +1183,32 @@ onUnmounted(() => {
     <section aria-labelledby="rclone-history">
       <h3 id="rclone-history">{{ t("history") }}</h3>
       <p v-if="!history.length">{{ t("noHistory") }}</p>
-      <ul v-else class="rclone-history">
-        <li v-for="j in history" :key="j.id">
+      <div v-if="history.length > historySize" class="actions">
+        <button
+          id="rclone-newer"
+          type="button"
+          :disabled="historyOffset === 0"
+          @click="moveHistory(-1)"
+        >
+          {{ t("newer") }}
+        </button>
+        <span id="rclone-range" role="status"
+          >{{ number(historyOffset + 1) }}–{{
+            number(historyOffset + historyRows.length)
+          }}
+          / {{ number(history.length) }}</span
+        >
+        <button
+          id="rclone-older"
+          type="button"
+          :disabled="historyOffset + historySize >= history.length"
+          @click="moveHistory(1)"
+        >
+          {{ t("older") }}
+        </button>
+      </div>
+      <ul v-if="history.length" class="rclone-history">
+        <li v-for="j in historyRows" :key="j.id">
           <span class="rclone-wrap"
             >{{ j.rclone.source.name }} · {{ t(j.status) }} ·
             {{ date(j.at) }}</span

@@ -707,3 +707,78 @@ test("a retired receipt cannot settle a copy after its stop", async (t) => {
   assert.equal(x.calls.filter((c) => c.action === "cancel").length, 1);
   assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
 });
+
+test("older retained copies page locally and only an exact receipt enables download", async (t) => {
+  const plan = await fixture();
+  const jobs = Array.from({ length: 41 }, (_, index) => ({
+    ...receipt(plan),
+    id: (index + 1).toString(16).padStart(48, "0"),
+    planId: (index + 100).toString(16).padStart(48, "0"),
+  }));
+  const other = receipt(plan);
+  other.rclone.source.id = "f-" + "9".repeat(32);
+  other.rclone.source.name = "outside.txt";
+  const x = setup(t, {
+    jobs: [null, other, ...jobs],
+    download: async () => new Blob(),
+  });
+  const rows = () => x.h.nodes().filter((node) => node.type === "li");
+  const button = () =>
+    rows()[0]!.children.find((node) => node.type === "button")!;
+  const older = () => x.h.id("rclone-older");
+  const newer = () => x.h.id("rclone-newer");
+  const range = () => text(x.h.id("rclone-range"));
+  await until(() => rows().length === 20);
+  const initial = x.calls.length;
+  for (const locale of locales) {
+    x.v.props.locale = locale;
+    await flush();
+    assert.ok(text(newer()).trim());
+    assert.ok(text(older()).trim());
+    assert.notEqual(text(newer()), text(older()));
+  }
+  x.v.props.locale = "en";
+  await flush();
+  assert.equal(newer().props.disabled, true);
+  await click(newer());
+  assert.equal(range(), "1–20 / 41");
+  await click(older());
+  assert.equal(range(), "21–40 / 41");
+  await click(older());
+  assert.equal(range(), "41–41 / 41");
+  assert.equal(rows().length, 1);
+  assert.equal(older().props.disabled, true);
+  await click(older());
+  assert.equal(range(), "41–41 / 41");
+  assert.ok(!text(rows()[0]!).includes("outside.txt"));
+  assert.equal(x.has("rclone-download"), false);
+  const stale = button();
+  await click(newer());
+  await click(stale);
+  assert.equal(range(), "21–40 / 41");
+  await click(older());
+  assert.equal(x.calls.length, initial);
+  const read = Promise.withResolvers<unknown>();
+  x.respond(async () => read.promise);
+  await click(button());
+  await until(() => x.calls.length > initial);
+  assert.equal(x.calls.at(-1)?.action, "receipt");
+  assert.equal(x.calls.at(-1)?.body.jobId, jobs[0]!.id);
+  assert.equal(x.has("rclone-download"), false);
+  read.resolve(jobs[0]!);
+  await until(() => x.has("rclone-download"));
+  assert.equal(x.calls.length, initial + 1);
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+  x.v.props.jobs = jobs.slice(0, 22);
+  await flush();
+  assert.equal(range(), "21–22 / 22");
+  assert.equal(rows().length, 2);
+  x.v.props.jobs = jobs.slice(0, 20);
+  await flush();
+  assert.equal(x.has("rclone-older"), false);
+  assert.equal(rows().length, 20);
+  x.v.props.jobs = jobs;
+  await flush();
+  assert.equal(range(), "1–20 / 41");
+  assert.equal(x.calls.length, initial + 1);
+});
