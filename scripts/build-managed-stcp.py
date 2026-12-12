@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -142,14 +143,64 @@ def check_file(directory, name, pin, arch):
         return parsed
 
 
+def client_plan(approved, leaf_pins):
+    # Only project a v1 Happy preparation. The retirement target may be B;
+    # never infer the certificate order from the target/other display.
+    def field(raw):
+        if not isinstance(raw, list) or len(raw) != 32 or any(type(b) is not int for b in raw) or not any(raw):
+            raise ValueError
+        return bytes(raw)
+
+    leaves = [reviewed_pin(pin) for pin in leaf_pins.split(',')]
+    rows, retire, port = approved['Routes'], approved['Retire'], approved['Port']
+    if (len(leaves) != 2 or leaves[0] == leaves[1] or type(port) is not int or not 1024 <= port <= 65535 or
+            not isinstance(rows, list) or len(rows) != 2 or not isinstance(retire, dict) or
+            set(retire) != {'Service', 'Request', 'Version'} or type(retire['Version']) is not int or
+            retire['Version'] != 1):
+        raise ValueError
+    field(retire['Request'])
+    target = field(retire['Service'])
+    installation = field(approved['Installation'])
+    # Mirror render(), ordinaryAuthorityRoutesSeal and ordinaryHelperManifest.seal.
+    roster = hashlib.sha256(b'happy:frp:ordinary-authority-roster:v1\x00')
+    names = bytearray()
+    clients = []
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict) or set(row) != {'Name', 'Route', 'Service', 'Leaf'}:
+            raise ValueError
+        name = row['Name']
+        if (not isinstance(name, str) or not re.fullmatch('[a-z][a-z0-9-]{0,31}', name) or
+                name in ('happy-peer-stcp', 'happy-peer-xtcp', 'happy-peer-access') or
+                (i and name == rows[0]['Name'])):
+            raise ValueError
+        route, service, leaf = (field(row[k]) for k in ('Route', 'Service', 'Leaf'))
+        if (route != hashlib.sha256(installation + bytes([1, i])).digest() or
+                service != hashlib.sha256(installation + bytes([2, i])).digest() or leaf.hex() != leaves[i]):
+            raise ValueError
+        roster.update(route + service + leaf)
+        names.extend(len(name).to_bytes(2, 'big'))
+        names.extend(name.encode('ascii'))
+        suffix = '-secondary' if i else ''
+        clients.append({'slot': 'ab'[i], 'roles': ['connector' + suffix, 'visitor' + suffix],
+                        'serviceName': name, 'certificateSHA256': leaves[i], 'retirementTarget': service == target})
+    prefix = b'happy:frp:ordinary-helper-manifest:v1\x00'
+    if (sum(c['retirementTarget'] for c in clients) != 1 or
+            hashlib.sha256(prefix + roster.digest() + names).digest() != field(approved['Manifest'])):
+        raise ValueError
+    return {'format': 'happy-managed-stcp-client-plan-v1', 'relayIP': '127.0.0.1', 'relayPort': port,
+            'namedTLSHost': '', 'clients': clients}
+
+
 def review(argv):
     parser = argparse.ArgumentParser(
         prog='build-managed-stcp.py review', allow_abbrev=False,
-        description='Check reviewed local pins; print one argument, never start Happy.')
+        description='Check local pins; print one argument or a client plan. Never start Happy.')
     parser.add_argument('--arch', choices=('amd64', 'arm64'), required=True)
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--bundle-sha256', required=True, help='trusted SHA-256 of managed-stcp.json')
     parser.add_argument('--profile', type=Path, help='private directory containing the reviewed approved.json')
+    parser.add_argument('--client-plan', metavar='A_SHA,B_SHA',
+                        help='with approved SHA only: show client roles instead of a startup argument')
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--certificate-pins', help='approved DER SHA-256 values: CA,server,A,B')
     mode.add_argument('--approved-sha256', help='approved.json SHA-256 from the owner review')
@@ -171,7 +222,7 @@ def review(argv):
                 check_file(fd, name, files[name], args.arch)
         if args.certificate_pins is not None:
             pins = [files[HELPER], *(reviewed_pin(p) for p in args.certificate_pins.split(','))]
-            if args.profile is not None or len(pins) != 5 or len(set(pins)) != 5:
+            if args.client_plan is not None or args.profile is not None or len(pins) != 5 or len(set(pins)) != 5:
                 raise ValueError
             argument = '--frp-managed-stcp-prepare-pins=' + ','.join(pins)
         else:
@@ -189,6 +240,9 @@ def review(argv):
                     not isinstance(helper, list) or len(helper) != 32 or
                     any(type(b) is not int for b in helper) or bytes(helper).hex() != files[HELPER]):
                 raise ValueError
+            if args.client_plan is not None:
+                print(json.dumps(client_plan(approved, args.client_plan), sort_keys=True))
+                return
             argument = '--frp-managed-stcp-sha256=' + args.approved_sha256
     except (ValueError, OSError, RuntimeError, OverflowError):
         parser.error('local managed STCP review failed; no argument generated')

@@ -20,7 +20,7 @@
 
 这不是上面的 TCP 配置。请使用同一份源码生成的 Linux 专用主程序和辅助程序。
 普通版、外置 FRP 和 Compose 均不会自动开启此功能。以下命令在项目根目录执行；
-审核命令只输出一个 JSON 参数，不启动程序，也不写入配置。
+审核命令输出一个启动参数或一份客户端配置对照表，不启动程序，也不写入配置。
 
 ### 1. 准备同版本前端和双程序
 
@@ -98,7 +98,20 @@ python3 scripts/build-managed-stcp.py review --bundle /opt/happy-kit-amd64 \
 
 ### 4. 对应两组本机客户端
 
-使用上面的可选客户端时，登录后在 FRP 的两个连接器和两个访客中分别设置 A、B。
+使用上面的可选客户端时，先按准备时独立审核过的 A、B 客户端证书指纹核对服务顺序。
+即使选择撤销 B，也不要交换两组证书：
+
+```sh
+python3 scripts/build-managed-stcp.py review --bundle /opt/happy-kit-amd64 \
+  --arch amd64 --bundle-sha256 "$BUNDLE_SHA" \
+  --profile "$PROFILE" --approved-sha256 "$APPROVED_SHA" \
+  --client-plan "$A_SHA,$B_SHA"
+```
+
+此模式只输出本机端口与两组建议配置，不输出启动参数、令牌或私钥。
+`retirementTarget` 表示允许撤销的目标，不是当前撤销状态。登录后按 `roles`
+在 FRP 的两个连接器和两个访客中分别设置 A、B；带 `-secondary` 的是第二组。
+对照表不读取现有客户端设置，也不能证明客户端已安装或可用。
 每组两端使用相同的已批准服务名、该组客户端证书及配套私钥、该组独有的访客密钥；
 访客密钥使用 64 位小写十六进制随机值，不能与中继令牌相同。两组均使用同一受审 CA、
 中继令牌及 `127.0.0.1` 上已批准的监听端口，不填共享入口 TLS 名称。分别指定连接器

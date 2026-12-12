@@ -133,6 +133,65 @@ class Review(unittest.TestCase):
         self.run_review(args)
         self.run_review([*args[:-1], sha(self.approval.read_bytes())])
 
+    def client_fixture(self):
+        installation = bytes([3]*32)
+        rows = []
+        roster = hashlib.sha256(b'happy:frp:ordinary-authority-roster:v1\x00')
+        for index, name in enumerate(('files', 'media')):
+            route, service = [hashlib.sha256(installation + bytes([kind,index])).digest() for kind in (1,2)]
+            leaf = bytes.fromhex(self.certs[2+index])
+            roster.update(route + service + leaf)
+            rows.append(dict(Name=name, Route=list(route), Service=list(service), Leaf=list(leaf)))
+        names = b'\x00\x05files\x00\x05media'
+        manifest = hashlib.sha256(b'happy:frp:ordinary-helper-manifest:v1\x00' + roster.digest() + names).digest()
+        return dict(Version=1, Helper=list(bytes.fromhex(self.files[self.helper.name])),
+                    Owner=[1]*32, Boot=[2]*32, Installation=list(installation), Manifest=list(manifest),
+                    Port=18443, Cert='PRIVATE_FIXTURE', CA='PRIVATE_FIXTURE',
+                    Token='PRIVATE_FIXTURE', Key='PRIVATE_FIXTURE', Routes=rows,
+                    Retire=dict(Service=rows[1]['Service'], Request=[7]*32, Version=1))
+
+    def plan_args(self, body):
+        self.approval.write_text(json.dumps(body))
+        self.approval.chmod(0o600)
+        return ['--profile', str(self.profile), '--approved-sha256', sha(self.approval.read_bytes()),
+                '--client-plan', ','.join(self.certs[2:])]
+
+    def test_read_only_client_plan_keeps_original_order_when_target_is_b(self):
+        body = self.client_fixture()
+        for index in (1,0):
+            body['Retire']['Service'] = body['Routes'][index]['Service']
+            args = self.plan_args(body)
+            before = self.approval.read_bytes()
+            self.assertEqual(self.run_review(args, True), {
+                'format':'happy-managed-stcp-client-plan-v1', 'relayIP':'127.0.0.1',
+                'relayPort':18443, 'namedTLSHost':'', 'clients':[
+                    {'slot':'a','roles':['connector','visitor'],'serviceName':'files',
+                     'certificateSHA256':self.certs[2],'retirementTarget':index == 0},
+                    {'slot':'b','roles':['connector-secondary','visitor-secondary'],'serviceName':'media',
+                     'certificateSHA256':self.certs[3],'retirementTarget':index == 1}]})
+            self.assertEqual(self.approval.read_bytes(), before)
+            self.assertEqual(list(self.profile.iterdir()),[self.approval])
+
+    def test_client_plan_refuses_changed_scope_or_unbound_roles(self):
+        body = self.client_fixture()
+        args = self.plan_args(body)
+        self.run_review([*self.prepare, *args[-2:]])
+        self.run_review([*args[:-1], ','.join(reversed(self.certs[2:]))])
+        self.run_review([*args[:-1], self.certs[2]])
+        self.run_review([*args, *args[-2:]])
+        self.run_review([*args[:3], 'a'*64, *args[-2:]])
+        for field, replacement in [('Port',True),('Port',1023),('Manifest',[2]*32),
+                                   ('Installation',[2]*32),('Retire',{}),('Routes',None),
+                                   ('Routes',list(reversed(body['Routes'])))]:
+            self.run_review(self.plan_args({**body, field:replacement}))
+        for field, replacement in [('Name','PRIVATE_FIXTURE'), ('Name','wrong'),('Name','files'),
+                                   ('Leaf',[False]*32),('Route',[7]*32),('Service',[8]*32)]:
+            altered = self.client_fixture()
+            altered['Routes'][1][field] = replacement
+            self.run_review(self.plan_args(altered))
+        body['Retire']['Service'] = [9]*32
+        self.run_review(self.plan_args(body))
+
     def test_review_rejects_wrong_release_even_if_bundle_file_digest_matches(self):
         for field in ('sourceSHA256', 'patchSHA256', 'frp'):
             self.refresh()
