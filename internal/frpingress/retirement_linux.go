@@ -114,7 +114,11 @@ func checkedRetirementFile(root *os.Root, path string, flag int) (*os.File, erro
 	return f, nil
 }
 func openRetirementLock(root *os.Root, flag int) (*os.File, error) {
-	f, e := checkedRetirementFile(root, retirementLock, flag)
+	return openRetirementLockAt(root, retirementLock, flag)
+}
+
+func openRetirementLockAt(root *os.Root, path string, flag int) (*os.File, error) {
+	f, e := checkedRetirementFile(root, path, flag)
 	if e != nil {
 		return nil, e
 	}
@@ -171,7 +175,12 @@ func writeRecord(f *os.File, r record) error {
 		f.Close()
 		return e
 	}
-	if _, e = f.Write(raw); e == nil {
+	return writeRetirementBytes(f, raw)
+}
+
+func writeRetirementBytes(f *os.File, raw []byte) error {
+	_, e := f.Write(raw)
+	if e == nil {
 		e = f.Sync()
 	}
 	return errors.Join(e, f.Close())
@@ -236,21 +245,32 @@ func Open(ctx context.Context, root *os.Root, p PairBinding, h NamedHooks) (*Ret
 	return c, nil
 }
 func (c *RetirementController) publish(r record) (bool, error) {
-	dir, e := c.root.Open(".")
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return false, err
+	}
+	return publishRetirementBytes(c.root, retirementFile, ".frp-named-retirement-", raw, nil)
+}
+
+func publishRetirementBytes(root *os.Root, destination, prefix string, raw []byte, current func() bool) (bool, error) {
+	dir, e := root.Open(".")
 	if e != nil {
 		return false, e
 	}
 	defer dir.Close()
-	name := ".frp-named-retirement-" + rand.Text()
-	f, e := checkedRetirementFile(c.root, name, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
+	name := prefix + rand.Text()
+	f, e := checkedRetirementFile(root, name, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
 	if e != nil {
 		return false, e
 	}
-	defer c.root.Remove(name)
-	if e = writeRecord(f, r); e != nil {
+	defer root.Remove(name)
+	if e = writeRetirementBytes(f, raw); e != nil {
 		return false, e
 	}
-	if e = c.root.Rename(name, retirementFile); e != nil {
+	if current != nil && !current() {
+		return false, ErrRetirementUnconfirmed
+	}
+	if e = root.Rename(name, destination); e != nil {
 		return true, e
 	}
 	return true, dir.Sync()
