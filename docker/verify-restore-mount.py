@@ -82,6 +82,28 @@ def verify_split_mount_metadata(record, volume, storage_path):
     return docker_path(app.get("Source")), docker_path(storage_path)
 
 
+def local_volume_identity(name, mountpoint):
+    # A local driver can bind another path behind an ordinary-looking
+    # Mountpoint. Never emit the option values, which may contain secrets.
+    projection = ('[{{json .Name}},{{json .Driver}},{{json .Scope}},{{json .Mountpoint}},'
+                  '{{if .Options}}true{{else}}false{{end}},{{json .CreatedAt}}]')
+    proc = subprocess.run(
+        ["docker", "volume", "inspect", "--format", projection, name],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
+    )
+    if len(proc.stdout) > 8192:
+        raise ValueError
+    fields = json.loads(proc.stdout)
+    if not isinstance(fields, list) or len(fields) != 6:
+        raise ValueError
+    actual, driver, scope, path, configured, created = fields
+    if (actual != name or driver != "local" or scope != "local" or path != mountpoint
+            or configured is not False or not isinstance(created, str)
+            or not created.strip() or not created.isprintable()):
+        raise ValueError
+    return created
+
+
 def await_healthy(probe, *, limit=45):
     """Poll the exact caller-validated container without relying on Compose wait flags."""
     if not 0 < limit <= 45:
@@ -133,6 +155,12 @@ def verify(args):
             for right in origins[index+1:]:
                 if posixpath.commonpath((left, right)) in (left, right):
                     raise ValueError
+
+        def volumes():
+            return (local_volume_identity(args.source_volume, origins[0]),
+                    local_volume_identity(args.restore_volume, origins[2]))
+
+        before = volumes()
     else:
         verify_mount(original, args.source_volume)
         verify_mount(restored, args.restore_volume)
@@ -151,6 +179,8 @@ def verify(args):
     # For either mount layout, refuse observable changes while collecting
     # the two records. This is not a lock or a claim of physical independence.
     if original != inspect(args.source_container) or restored != inspect(args.restore_container):
+        raise ValueError
+    if split and before != volumes():
         raise ValueError
     return split
 

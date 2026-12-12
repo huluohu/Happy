@@ -47,6 +47,35 @@ class MountGuard(unittest.TestCase):
 import json, os, sys
 from pathlib import Path
 args=sys.argv[1:]
+if args[0]=='volume':
+    assert args[:3]==['volume','inspect','--format'] and len(args)==5
+    assert args[3]==('[{{json .Name}},{{json .Driver}},{{json .Scope}},{{json .Mountpoint}},'
+                     '{{if .Options}}true{{else}}false{{end}},{{json .CreatedAt}}]')
+    root=Path(os.environ['FIXTURE'])
+    name=args[4]
+    fresh=name.startswith('happy-restore-')
+    assert name==('happy-restore-'+'e'*32 if fresh else 'source_happy_data')
+    flaw=os.environ['FIXTURE_FLAW']
+    marker=root/('volume-'+name)
+    second=marker.exists()
+    marker.touch()
+    options=None if fresh else {}
+    if (fresh and flaw=='restore-bind') or (not fresh and flaw=='source-bind'):
+        options={'type':'none','device':'/owned/old-app','o':'bind'}
+    if not fresh and second and flaw=='source-late-options':
+        options={'type':'ext4','device':'/dev/synthetic'}
+    row=[name,'local','local','/owned/fresh-app' if fresh else '/owned/old-app',
+         bool(options),'2026-01-01T00:00:00Z']
+    if fresh:
+        if flaw=='volume-name': row[0]='wrong'
+        if flaw=='volume-driver': row[1]='other'
+        if flaw=='volume-scope': row[2]='global'
+        if flaw=='volume-path': row[3]='/owned/old-app'
+        if flaw=='volume-options-unknown': row[4]=None
+        if flaw=='volume-time': row[5]=' '
+        if flaw=='volume-changed' and second: row[5]='2026-01-02T00:00:00Z'
+    print(json.dumps(row))
+    sys.exit(0)
 assert args[:3]==['container','inspect','--format'] and len(args)==5
 assert '.Config.Env' not in args[3]
 # Docker 28 may omit the Health key entirely for a created container.
@@ -179,6 +208,17 @@ print(json.dumps(record))
                 result=self.invoke(unsafe,phase='healthy',split=True)
                 self.assertEqual(result.returncode,1,result.stderr)
                 self.assertEqual(result.stdout,'')
+
+    def test_split_requires_stable_plain_local_volume_identity(self):
+        for phase in ('created', 'healthy'):
+            for flaw in ('restore-bind', 'source-bind', 'source-late-options', 'volume-name',
+                         'volume-driver', 'volume-scope', 'volume-path', 'volume-options-unknown',
+                         'volume-time', 'volume-changed'):
+                with self.subTest(phase=phase, flaw=flaw):
+                    result = self.invoke(flaw, phase=phase, split=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, '')
+                    self.assertEqual(result.stderr.strip(), 'restore_mount_refused')
 
     def test_single_volume_refuses_metadata_drift_before_reporting_success(self):
         for phase in ('created', 'healthy'):
