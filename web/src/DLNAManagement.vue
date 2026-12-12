@@ -121,6 +121,36 @@ const sourceItems = computed(() =>
       : []
     : items.value,
 );
+// A refresh can replace a stored share without changing its name or files.
+const sameFolderShare = computed(() => {
+  const saved = loaded.value;
+  const now = data.value?.services.find((s) => s.name === draft.name);
+  if (!saved) return !now;
+  return (
+    !!now &&
+    now.name === saved.name &&
+    now.revision === saved.revision &&
+    now.digest === saved.digest &&
+    now.enabled === saved.enabled &&
+    now.runtime === saved.runtime
+  );
+});
+function sameFolderMembers(observed: DLNAFolderView) {
+  const id = observed.current.id;
+  return draft.selected.every(
+    (s) =>
+      s.folderId === id &&
+      observed.items.some(
+        (i) =>
+          i.id === s.id &&
+          !i.trashed &&
+          i.revision === s.revision &&
+          i.sha256 === s.sha256 &&
+          i.name === s.title &&
+          dlnaGuessMIME(i.name) === s.mime,
+      ),
+  );
+}
 const sourceCurrent = computed(() => {
   const id = folderSelected.value;
   if (!id) return catalogCurrent.value;
@@ -133,24 +163,13 @@ const sourceCurrent = computed(() => {
     !!observed &&
     observed.current.id === id &&
     (scope
-      ? observed.mountedMedia === "mounted-media-v1" &&
+      ? sameFolderShare.value &&
+        observed.mountedMedia === "mounted-media-v1" &&
         scope.folderId === id &&
         scope.folderRevision === observed.current.revision
       : !observed.overLimit &&
         observed.items.length === draft.selected.length) &&
-    draft.selected.every(
-      (s) =>
-        s.folderId === id &&
-        observed.items.some(
-          (i) =>
-            i.id === s.id &&
-            !i.trashed &&
-            i.revision === s.revision &&
-            i.sha256 === s.sha256 &&
-            i.name === s.title &&
-            dlnaGuessMIME(i.name) === s.mime,
-        ),
-    )
+    sameFolderMembers(observed)
   );
 });
 const category = ref<"all" | DLNAMediaCategory>("all");
@@ -270,6 +289,52 @@ const policyReadOnly = computed(() => !!loaded.value?.enabled);
 const editingHeld = computed(
   () => held.value || !!plan.value || policyReadOnly.value,
 );
+const folderRenewal = computed(() => {
+  const scope = draft.folderScope;
+  const view = pickedFolder.value;
+  if (
+    editingHeld.value ||
+    !data.value ||
+    !sameFolderShare.value ||
+    !scope ||
+    !view ||
+    view.mountedMedia !== "mounted-media-v1" ||
+    view.current.id !== scope.folderId ||
+    view.current.revision <= scope.folderRevision ||
+    !draft.selected.length ||
+    draft.selected.length > DLNA_FOLDER_MAX ||
+    !sameFolderMembers(view)
+  )
+    return null;
+  const selected = new Set(draft.selected.map((s) => s.id));
+  if (
+    selected.size !== draft.selected.length ||
+    view.items.reduce(
+      (sum, row) => sum + (selected.has(row.id) ? row.bytes : 0),
+      0,
+    ) > DLNA_FOLDER_MAX_BYTES
+  )
+    return null;
+  return { view, scope };
+});
+const keepFolderMembers = computed(() => {
+  const offered = folderRenewal.value;
+  const origin = { ...props.currentContext() };
+  return () => {
+    if (
+      !offered ||
+      offered !== folderRenewal.value ||
+      !current(origin) ||
+      props.currentContext().blocked ||
+      editingHeld.value
+    )
+      return;
+    draft.folderScope = {
+      ...offered.scope,
+      folderRevision: offered.view.current.revision,
+    };
+  };
+});
 const field = computed(() =>
   tried.value
     ? dlnaField(draft, sourceItems.value, props.canConfigureLAN)
@@ -1522,7 +1587,31 @@ onUnmounted(() => {
           </button>
           <p v-if="folderLoading" role="status">{{ t("reading") }}</p>
           <p v-if="folderError" role="alert">{{ t("folderUnavailable") }}</p>
-          <p v-if="folderSelected && !sourceCurrent" role="status">
+          <div v-if="folderRenewal">
+            <p id="dlna-folder-renewal" role="status">
+              <bdi>{{ folderRenewal.view.current.name }}</bdi> ·
+              {{ t("sourceRevision") }}
+              {{ folderRenewal.scope.folderRevision }} →
+              {{ folderRenewal.view.current.revision }} · {{ t("selected") }}:
+              {{ draft.selected.length }}.
+              {{ t("folderRenewalHelp") }}
+            </p>
+            <button
+              id="dlna-folder-keep-members"
+              type="button"
+              aria-describedby="dlna-folder-renewal"
+              v-on="{ click: keepFolderMembers }"
+            >
+              {{ t("folderKeepMembers") }}
+            </button>
+          </div>
+          <p
+            v-else-if="draft.folderScope && readCurrent && !sameFolderShare"
+            role="alert"
+          >
+            {{ t("folderReloadShare") }}
+          </p>
+          <p v-else-if="folderSelected && !sourceCurrent" role="status">
             {{ t("folderReselect") }}
           </p>
           <template v-if="folderView">

@@ -10,6 +10,11 @@ const en = {
   folderUnavailable: "Could not read the owned folder.",
   previewRefreshAgain:
     "Refreshing discarded the pending review. Select the files again if needed, then choose Review again.",
+  folderKeepMembers: "Keep selected files at this folder revision",
+  folderRenewalHelp:
+    "The folder changed, but your selected files did not. Only the draft folder revision will change. No new files will be added. Review again before sharing.",
+  folderReloadShare:
+    "The saved share no longer matches this draft. Load the current configuration or choose a new share name.",
   folderReselect: "Open and select this folder again to review the share.",
   folderUp: "Parent folder",
   folderEligible: "Eligible media",
@@ -176,6 +181,11 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderUnavailable: "无法读取自有文件夹。",
     previewRefreshAgain:
       "刷新使本次待确认的审核失效。如有需要，请重新选择文件，再点一次审核。",
+    folderKeepMembers: "保留已选文件，更新目录版本",
+    folderRenewalHelp:
+      "目录已变化，但已选文件未变。只更新草稿中的目录版本，不加入新文件。共享前仍需重新审阅。",
+    folderReloadShare:
+      "已保存的共享与草稿不再对应。请加载当前配置，或另建不同名称的共享。",
     folderReselect: "重新打开并选择此文件夹，才能审阅共享。",
     folderUp: "上一级",
     folderEligible: "可纳入的媒体",
@@ -329,6 +339,11 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderUnavailable: "無法讀取自有資料夾。",
     previewRefreshAgain:
       "重新整理使這次待確認的審閱失效。如有需要，請重新選擇檔案，再審閱一次。",
+    folderKeepMembers: "保留已選檔案，更新目錄版本",
+    folderRenewalHelp:
+      "目錄已變更，但已選檔案未變。只更新草稿中的目錄版本，不加入新檔案。共享前仍須重新審閱。",
+    folderReloadShare:
+      "已儲存的共享與草稿不再相符。請載入目前設定，或另建不同名稱的共享。",
     folderReselect: "請重新開啟並選擇此資料夾。",
     folderUp: "上一層",
     folderEligible: "可納入的媒體",
@@ -480,6 +495,11 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderClear: "去所擇之目",
     folderUnavailable: "自有藏目不可讀。",
     previewRefreshAgain: "重讀既行，待審之議遂廢；若需，復擇其檔而再審之。",
+    folderKeepMembers: "存所選，更新目版",
+    folderRenewalHelp:
+      "目已易，所選之檔未變。惟改稿中目版，不添新檔。欲共之，須復審。",
+    folderReloadShare:
+      "所存與稿不合。請重載今策，或別名新建。",
     folderReselect: "重啟而擇此目，乃可審共用。",
     folderUp: "上一目",
     folderEligible: "可入之檔",
@@ -622,6 +642,11 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderUnavailable: "Impossible de lire le dossier personnel.",
     previewRefreshAgain:
       "L’actualisation a annulé la révision en attente. Si nécessaire, resélectionnez les fichiers, puis relancez la révision.",
+    folderKeepMembers: "Conserver la sélection et actualiser la révision du dossier",
+    folderRenewalHelp:
+      "Le dossier a changé, mais pas les fichiers choisis. Seule la révision du dossier est mise à jour dans le brouillon, sans ajout de fichiers. Une nouvelle vérification est requise avant le partage.",
+    folderReloadShare:
+      "Le partage enregistré ne correspond plus au brouillon. Chargez la configuration actuelle ou créez un partage sous un autre nom.",
     folderReselect:
       "Rouvrez et sélectionnez ce dossier pour examiner le partage.",
     folderUp: "Dossier parent",
@@ -790,6 +815,11 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     folderUnavailable: "Ne eblis legi la posedatan dosierujon.",
     previewRefreshAgain:
       "La refreŝigo nuligis la atendatan revizion. Se necese, reelektu la dosierojn kaj denove elektu revizii.",
+    folderKeepMembers: "Konservi la elekton kaj ĝisdatigi la revizion de la dosierujo",
+    folderRenewalHelp:
+      "La dosierujo ŝanĝiĝis, sed ne la elektitaj dosieroj. Nur la dosieruja revizio en la malneto ŝanĝiĝos, sen aldono de dosieroj. Reviziu denove antaŭ kunhavigo.",
+    folderReloadShare:
+      "La konservita kundivido ne plu respondas al la malneto. Ŝargu la nunan agordon aŭ kreu kundividon kun alia nomo.",
     folderReselect:
       "Remalfermu kaj elektu ĉi tiun dosierujon por kontroli la kunhavigon.",
     folderUp: "Gepatra dosierujo",

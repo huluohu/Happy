@@ -2395,3 +2395,133 @@ test("DLNA preserves a hidden item instead of silently clipping a 17-file group"
   );
   assert.ok(!x.calls.some((c) => c.path === "dlna/execute"));
 });
+
+test("DLNA lets the owner advance only the folder revision while keeping exact saved members", async (t) => {
+  const other = { ...source, id: "f-" + "2".repeat(32), name: "second.wav" };
+  const extra = { ...source, id: "f-" + "3".repeat(32), name: "new.wav" };
+  const folder = {
+    id: "d-" + "7".repeat(32),
+    name: "Album",
+    parent: "root",
+    revision: 5,
+  };
+  let rows = [source, other];
+  let mounted = true;
+  const options = {
+    filesUnavailable: () => true,
+    previewItems: [source, other, extra],
+    folder: (id: string) => ({
+      version: 18,
+      generation: 18,
+      overLimit: false,
+      excluded: 0,
+      current:
+        id === "root"
+          ? { id, parent: "", name: "root", revision: 2 }
+          : { ...folder },
+      items: id === "root" ? [] : rows,
+      children: id === "root" ? [folder] : [],
+      ...(id !== "root" && mounted ? { mountedMedia: "mounted-media-v1" } : {}),
+    }),
+  };
+  const original = setup(options);
+  t.after(() => original.view.app.unmount());
+  await flush();
+  await set(original.host.id("dlna-name"), "album");
+  await click(original.host.id("dlna-folder-root"));
+  await click(original.host.id("dlna-folder-open-" + folder.id));
+  for (const item of [other, source])
+    await click(original.host.id("dlna-folder-member-" + item.id));
+  await original.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  const review = original.review();
+  const saved = {
+    name: "album",
+    revision: 1,
+    enabled: false,
+    runtime: "stopped",
+    digest: "4".repeat(64),
+    config: review.config,
+    selections: review.selections,
+    folderScope: review.folderScope,
+  };
+  const x = setup(options);
+  t.after(() => x.view.app.unmount());
+  const refresh = () => click(x.host.id("dlna-refresh"));
+  const offer = () =>
+    x.host.nodes().find((n) => n.props.id === "dlna-folder-keep-members");
+  const submit = async () => {
+    await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+    await flush();
+  };
+  x.setModule({ version: 1, services: [saved] });
+  await flush();
+  await refresh();
+  await click(x.host.id("dlna-load-album"));
+  await refresh();
+  assert.equal(offer(), undefined);
+  rows = [extra, source, other];
+  folder.revision++;
+  await refresh();
+  const first = x.host.id("dlna-folder-keep-members").props.onClick;
+  assert.equal(x.host.id("dlna-prepare").props.disabled, true);
+  await submit();
+  assert.equal(x.review(), undefined);
+  for (const changed of [
+    [extra, other],
+    [extra, other, { ...source, revision: 2 }],
+    [extra, other, { ...source, sha256: "6".repeat(64) }],
+    [extra, other, { ...source, name: "renamed.wav" }],
+  ]) {
+    rows = changed;
+    await refresh();
+    assert.equal(offer(), undefined);
+  }
+  rows = [extra, source, other];
+  mounted = false;
+  await refresh();
+  assert.equal(offer(), undefined);
+  mounted = true;
+  folder.revision++;
+  await refresh();
+  await first();
+  await flush();
+  assert.equal(x.host.id("dlna-prepare").props.disabled, true);
+  const count = x.calls.length;
+  await click(x.host.id("dlna-folder-keep-members"));
+  assert.equal(x.calls.length, count, "only the local draft changed");
+  assert.equal(offer(), undefined);
+  assert.equal(x.host.id("dlna-prepare").props.disabled, false);
+  await submit();
+  assert.deepEqual(x.review().selections, saved.selections);
+  assert.deepEqual(x.review().folderScope, {
+    ...saved.folderScope,
+    folderRevision: folder.revision,
+  });
+  assert.ok(x.host.id("dlna-review"));
+  assert.ok(!x.calls.some((c) => c.path === "dlna/execute"));
+  x.setModule({
+    version: 2,
+    services: [{ ...saved, revision: 2, digest: "6".repeat(64) }],
+  });
+  await refresh();
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "dlna-review"));
+  assert.equal(x.host.id("dlna-prepare").props.disabled, true);
+  folder.revision++;
+  await refresh();
+  assert.equal(offer(), undefined);
+  const locked = setup(options);
+  t.after(() => locked.view.app.unmount());
+  locked.setModule({
+    version: 2,
+    services: [{ ...saved, enabled: true, runtime: "restart_locked" }],
+  });
+  await flush();
+  await click(locked.host.id("dlna-refresh"));
+  await click(locked.host.id("dlna-load-album"));
+  await click(locked.host.id("dlna-refresh"));
+  assert.ok(
+    !locked.host.nodes().some((n) => n.props.id === "dlna-folder-keep-members"),
+  );
+  assert.equal(locked.host.id("dlna-prepare").props.disabled, true);
+});
