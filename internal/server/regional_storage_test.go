@@ -144,8 +144,12 @@ func TestRegionalStorageHTTPRequiresHTTPSOwnerAndExactSession(t *testing.T) {
 			t.Fatalf("list returned wrong bounded error: %d %s", w.Code, w.Body.String())
 		}
 	}
-	if w = call("POST", endpoint+"disconnect", "{}", owner, stamp); w.Code != 200 || f.disconnects != 1 {
-		t.Fatal("disconnect", w.Code)
+	// This fixture implements only session cleanup, never a reviewed disconnect.
+	// Neither an old client nor a profile lacking revision support may fall back.
+	for _, body := range []string{"{}", `{"revision":""}`, `{"revision":"` + strings.Repeat("a", 64) + `"}`} {
+		if w = call("POST", endpoint+"disconnect", body, owner, stamp); w.Code != 409 || !strings.Contains(w.Body.String(), "baidu_disconnect_review_required") || f.disconnects != 0 {
+			t.Fatal("legacy disconnect reached session cleanup", w.Code)
+		}
 	}
 	delete(s.regionalStorage, "baidu")
 	const setup = endpoint + "setup/status"

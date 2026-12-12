@@ -170,6 +170,13 @@ translations["lzh-Hant"].push("復核今之授權及諸務（不復請解繫）"
 translations.en.push("Recheck access and tasks without disconnecting again");
 translations.fr.push("Revérifier les accès et les tâches sans renvoyer la déconnexion");
 translations.eo.push("Rekontroli rajtigojn kaj taskojn sen denova malkonektopeto");
+keys.push("baiduDisconnectNoChange","baiduDisconnectPendingStop");
+translations["zh-Hans"].push("无法确认你选中的连接。本次未解绑，请核对当前授权。","已解除你选中的连接，但尚未确认任务退出。已发出的请求仍可能完成，请核对任务状态。");
+translations["zh-Hant"].push("無法確認你選取的連線。本次未解除綁定，請核對目前授權。","已解除你選取的連線，但尚未確認工作結束。已送出的請求仍可能完成，請核對工作狀態。");
+translations["lzh-Hant"].push("所選之繫未可驗，今未解之。請核現授。","所選之繫已解，務止與否未明。既發之請猶可成，請核之。");
+translations.en.push("The selected connection could not be verified. Nothing was disconnected by this request. Review current access.","The selected connection was revoked. Task shutdown is unconfirmed. Check task status; requests already sent may still complete.");
+translations.fr.push("Impossible de vérifier la connexion sélectionnée. Cette demande n’a rien déconnecté. Vérifiez les accès actuels.","La connexion sélectionnée a été révoquée. Vérifiez l’arrêt des tâches : les requêtes envoyées peuvent encore aboutir.");
+translations.eo.push("La elektita konekto ne estis kontrolebla. Ĉi tiu peto nenion malkonektis. Kontrolu la nunan rajtigon.","La elektita konekto estis nuligita. Kontrolu la ĉesigon de taskoj. Jam senditaj petoj ankoraŭ povas plenumiĝi.");
 keys.push("baiduDisconnectUnconfirmed");
 translations["zh-Hans"].push("未能确认解绑和停机结果。请核对当前授权与任务状态，已发出的请求仍可能完成。");
 translations["zh-Hant"].push("未能確認解除綁定與停機結果。請核對目前授權與任務狀態，已送出的請求仍可能完成。");

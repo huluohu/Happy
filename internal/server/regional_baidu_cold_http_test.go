@@ -208,6 +208,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 		}
 		c.refresh(t)
 	}
+	var retiredDisconnect string
 	authorizeAndRead := func(c *deviceHTTPSClient, callback, retiredReview string) string {
 		t.Helper()
 		w := c.call(t, base+"begin", struct{}{})
@@ -233,6 +234,15 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 		var review cloudstorage.BrowserStatus
 		if status.status != 200 || json.Unmarshal(status.body, &review) != nil || review.BaiduReviewID == "" {
 			t.Fatal("native callback did not queue consent review", status.status)
+		}
+		if review.BaiduDisconnectRevision != "" {
+			t.Fatal("unconnected review acquired a disconnect revision")
+		}
+		if retiredDisconnect != "" {
+			w = c.call(t, base+"disconnect", map[string]string{"revision": retiredDisconnect})
+			if w.status != 409 || !strings.Contains(string(w.body), "baidu_disconnect_review_required") {
+				t.Fatal("old disconnect affected a new pending confirmation", w.status)
+			}
 		}
 		if retiredReview != "" {
 			if review.BaiduReviewID == retiredReview {
@@ -290,9 +300,18 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 		}
 		return status.BaiduGrantID
 	}
+	revisionOf := func(c *deviceHTTPSClient) string {
+		t.Helper()
+		var status cloudstorage.BrowserStatus
+		if w := c.call(t, base+"status", nil); w.status != 200 || json.Unmarshal(w.body, &status) != nil || !status.Connected || len(status.BaiduDisconnectRevision) != 64 {
+			t.Fatal("missing live disconnect revision", w.status)
+		}
+		return status.BaiduDisconnectRevision
+	}
 	originalGrant := grantOf(original)
+	retiredDisconnect = revisionOf(original)
 	if disconnect {
-		if w := original.call(t, base+"disconnect", struct{}{}); w.status != 200 {
+		if w := original.call(t, base+"disconnect", map[string]string{"revision": retiredDisconnect}); w.status != 200 {
 			t.Fatal("could not disconnect original provider", w.status)
 		}
 	}
@@ -318,7 +337,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 	if e1 != nil || e2 != nil || e3 != nil || os.SameFile(originalInfo, coldInfo) || sha256.Sum256(coldBytes) != sha256.Sum256(originalBytes) {
 		t.Fatal("cold gateway state is not an exact independent file")
 	}
-	for _, unexpected := range []string{appSecret, secretPath, token(1), originalGrant, retiredReview, oldAuth} {
+	for _, unexpected := range []string{appSecret, secretPath, token(1), originalGrant, retiredReview, retiredDisconnect, oldAuth} {
 		if unexpected == "" || strings.Contains(string(coldBytes), unexpected) {
 			t.Fatal("persistent application JSON contains private Baidu or owner material")
 		}
@@ -336,7 +355,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 	login(cold)
 	before := [3]int32{exchanges.Load(), lists.Load(), bodies.Load()}
 	var coldStatus cloudstorage.BrowserStatus
-	if w := cold.call(t, base+"status", nil); w.status != 200 || json.Unmarshal(w.body, &coldStatus) != nil || coldStatus.Connected || coldStatus.BaiduReviewID != "" || coldStatus.BaiduGrantID != "" {
+	if w := cold.call(t, base+"status", nil); w.status != 200 || json.Unmarshal(w.body, &coldStatus) != nil || coldStatus.Connected || coldStatus.BaiduReviewID != "" || coldStatus.BaiduGrantID != "" || coldStatus.BaiduDisconnectRevision != "" {
 		t.Fatal("copied gateway revived old provider consent", w.status)
 	}
 	if w := cold.call(t, base+"download", map[string]string{"id": "42"}); w.status == 200 {
@@ -346,6 +365,16 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 		t.Fatal("cold gateway contacted provider before fresh consent")
 	}
 	authorizeAndRead(cold, callback, retiredReview)
+	currentDisconnect := revisionOf(cold)
+	if currentDisconnect == retiredDisconnect {
+		t.Fatal("cold restart restored a disconnect selector")
+	}
+	for _, revision := range []string{"", retiredDisconnect, retiredReview} {
+		w := cold.call(t, base+"disconnect", map[string]string{"revision": revision})
+		if w.status != 409 || !strings.Contains(string(w.body), "baidu_disconnect_review_required") || revisionOf(cold) != currentDisconnect {
+			t.Fatal("an old disconnect affected the cold owner's new connection", w.status)
+		}
+	}
 	if grantOf(cold) == originalGrant {
 		t.Fatal("cold replacement reused the original application grant")
 	}
@@ -467,7 +496,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 	if err != nil || len(journalFiles) != 1 || journalFiles[0].Name() != filepath.Base(marker) {
 		t.Fatal("missing media started a provider reservation", err)
 	}
-	if w := cold.call(t, base+"disconnect", struct{}{}); w.status != 200 {
+	if w := cold.call(t, base+"disconnect", map[string]string{"revision": currentDisconnect}); w.status != 200 {
 		t.Fatal("could not disconnect owned cold provider", w.status)
 	}
 	if exchanges.Load() != 2 || bodies.Load() != 4 || denied.Load() != 0 {

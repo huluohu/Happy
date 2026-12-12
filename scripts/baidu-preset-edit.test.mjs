@@ -66,6 +66,9 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
   const disconnecting=typeof kind==="string"&&kind.startsWith("disconnect-");
   let finishDisconnect, invalidGrant=false;
+  const revisionA="1".repeat(64), revisionB="2".repeat(64);
+  let connectionRevision=kind==="disconnect-legacy"?undefined:revisionA;
+  const plainBaidu=kind==="disconnect-readonly";
   const batch=typeof kind==="string"&&kind.startsWith("baidu-batch-");
   const entries=[{id:"71",name:"keep.txt",bytes:4,kind:"binary"},{id:"72",name:"remove.txt",bytes:6,kind:"binary"}];
   let finishBatch;
@@ -202,11 +205,16 @@ async function scenario(kind){
       closedPair&&["pair/preview","pair/commit"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
     case "disconnect":
-      assert.deepEqual(JSON.parse(init.body),{});
+      assert.deepEqual(JSON.parse(init.body),{revision:revisionA});
       return new Promise((resolve,reject)=>{finishDisconnect=()=>{
-        grant=kind==="disconnect-replaced"?grantB:null;
-        if(kind==="disconnect-busy")resolve(result({code:"cloud_storage_busy"},409));
-        else if(kind==="disconnect-ack")resolve(result({disconnected:true}));
+        grant=["disconnect-replaced","disconnect-stale","disconnect-ack-then-new"].includes(kind)?grantB:null;
+        connectionRevision=grant?revisionB:undefined;
+        if(kind==="disconnect-pending")awaiting=true;
+        if(kind==="disconnect-stale"||kind==="disconnect-pending")return resolve(result({code:"baidu_disconnect_review_required"},409));
+        if(kind==="disconnect-old-busy")return resolve(result({code:"cloud_storage_busy"},409));
+        if(kind==="disconnect-redirected")return resolve({...result({code:"baidu_disconnect_draining"},409),redirected:true});
+        if(kind==="disconnect-busy")resolve(result({code:"baidu_disconnect_draining"},409));
+        else if(["disconnect-ack","disconnect-readonly","disconnect-ack-then-new"].includes(kind))resolve(result({disconnected:true}));
         else reject(Error("lost reply"));
       };});
     case "pair-schedule/local-status":
@@ -230,7 +238,10 @@ async function scenario(kind){
       if(failStatus)return result({code:"unavailable"},503);
       if(invalidGrant==="owner")return result({code:"cloud_storage_owner_required"},403);
       if(invalidGrant)return result({available:true,connected:true,authorized:true,directory:true,folder:"/approved"});
-      const response=result({available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
+      if(plainBaidu)return result({available:true,connected:!!grant,authorized:!!grant,folder:setupFolder,baiduDisconnectRevision:connectionRevision});
+      const response=result({...(disconnecting&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
+        ...(disconnecting&&awaiting?{awaiting:true,ready:false,baiduDirectoryReview:reviewID}:{}),
+        available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
       if(holdFinishStatus){
@@ -456,7 +467,7 @@ async function scenario(kind){
       addEventListener:(event,fn)=>{if(event==="visibilitychange")visibilityListeners.add(fn);},
       removeEventListener:(event,fn)=>{if(event==="visibilitychange")visibilityListeners.delete(fn);},
       documentElement:{lang:""}, querySelector:()=>null, querySelectorAll:()=>[]},
-    window:{setInterval:fn=>intervals.push(fn),clearTimeout,setTimeout:coldConsent?fn=>consentPolls.push(fn):setTimeout},
+    window:{setInterval:fn=>intervals.push(fn),clearTimeout,setTimeout:coldConsent||disconnecting?fn=>consentPolls.push(fn):setTimeout},
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
@@ -469,11 +480,37 @@ async function scenario(kind){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const disconnect=()=>pane.querySelector("[data-baidu-directory-disconnect]");
     const retry=()=>pane.querySelector("[data-baidu-disconnect-recheck]");
+    if(plainBaidu){
+      const old=pane.querySelector("[data-baidu-read-disconnect]");
+      assert.ok(old);
+      const before=traces.length;
+      const pending=old.click();
+      await old.listeners.click();
+      finishDisconnect();
+      await pending;
+      assert.equal(feedback.textContent,"disconnected");
+      assert.deepEqual(traces.slice(before).filter(([,method])=>method==="POST"),[["/api/cloud-storage/baidu/disconnect","POST"]]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     const old=disconnect();
+    if(kind==="disconnect-legacy"){
+      const before=traces.length;
+      await old.click();
+      assert.ok(retry());
+      assert.equal(button("use"),null);
+      connectionRevision=revisionB;
+      await retry().click();
+      await tick();
+      assert.ok(disconnect());
+      assert.deepEqual(traces.slice(before).filter(([,m])=>m==="POST"),[]);
+      return;
+    }
     await button("use").click();
     const start=button("start");
     assert.ok(start?.isConnected);
     const before=traces.length;
+    if(kind==="disconnect-stale")connectionRevision=revisionB;
     const pending=old.click();
     assert.equal(start.isConnected,false);
     assert.equal(disconnect(),null);
@@ -515,8 +552,10 @@ async function scenario(kind){
     assert.equal(button("start"),null);
     assert.equal(!!button("use"),!!grant);
     assert.equal(!!disconnect(),!!grant);
-    assert.equal(!!pane.querySelector("[data-baidu-directory-begin]"),!grant);
-    assert.equal(feedback.textContent,kind==="disconnect-ack"?"disconnected":"baiduDisconnectUnconfirmed");
+    assert.equal(!!pane.querySelector("[data-baidu-directory-begin]"),!grant&&!awaiting);
+    assert.equal(feedback.textContent,kind==="disconnect-ack"?"disconnected":
+      kind==="disconnect-busy"?"baiduDisconnectPendingStop":
+      ["disconnect-stale","disconnect-pending"].includes(kind)?"baiduDisconnectNoChange":"baiduDisconnectUnconfirmed");
     await start.listeners.click();
     await old.listeners.click();
     assert.deepEqual(traces.slice(before).filter(([,method])=>method==="POST"),[["/api/cloud-storage/baidu/disconnect","POST"]]);
@@ -2014,7 +2053,7 @@ for(const mode of ["drained","replaced","live","initial","idle","refresh"])
 for(const mode of ["fresh","replaced","hidden","media","unknown","expired","interrupted"])
   test("Baidu inbound Start binds only the reviewed cold directory grant: "+mode,()=>scenario("cold-inbound-"+mode));
 
-for(const outcome of ["busy","lost","ack","replaced"])
+for(const outcome of ["busy","old-busy","redirected","lost","ack","replaced","stale","pending","ack-then-new","legacy","readonly"])
   test("Baidu disconnect retires old starts and recovers only from current owner status: "+outcome,()=>scenario("disconnect-"+outcome));
 
 for(const outcome of ["retained","readonly","empty","busy","navigation","replaced"])

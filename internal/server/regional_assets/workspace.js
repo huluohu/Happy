@@ -39,6 +39,15 @@
           failure.localFolderReadOnly=code==="files_storage_read_only";
         } catch { /* Keep an unrecognized reply uncertain. */ }
       }
+      if(provider==="baidu"&&action==="disconnect"&&r.status===409&&!r.redirected){
+        try{
+          const reply=await r.json();
+          if(reply&&Object.keys(reply).length===1){
+            if(reply.code==="baidu_disconnect_review_required")failure.disconnectNotice="baiduDisconnectNoChange";
+            if(reply.code==="baidu_disconnect_draining")failure.disconnectNotice="baiduDisconnectPendingStop";
+          }
+        }catch{ /* Never infer a revocation from a generic conflict. */ }
+      }
       if(provider==="baidu"&&action==="verify-pair-receipt"&&r.status===412&&!r.redirected){
         try { failure.pairAccountUnverified=(await r.json())?.code==="baidu_recovery_account_unverified"; } catch { /* Keep the normal stale-receipt path. */ }
       }
@@ -1444,6 +1453,9 @@
       fill.replaceChildren();
     };
     let baiduDisconnect=null;
+    const disconnectRevision=s=>s?.connected===true&&s.authorized===true&&!s.awaiting&&
+      typeof s.baiduDisconnectRevision==="string"&&/^[0-9a-f]{64}$/.test(s.baiduDisconnectRevision)?
+      s.baiduDisconnectRevision:null;
     const paint = async (cold=null) => {
       if(baiduDisconnect?.pending)return;
       const paintID = ali || setup ? ++paintRequest : 0;
@@ -1465,11 +1477,12 @@
           // The owner-authenticated status is the only way to recover. A
           // busy stop can follow revocation; neither the POST nor a custody
           // probe identifies the current connection.
-          if(response.redirected||response.status!==200||s?.available!==true||s.directory!==true||
-             typeof s.connected!=="boolean"||typeof s.folder!=="string"||!s.folder||
-             (s.connected?(s.authorized!==true||s.awaiting||typeof s.baiduDirectoryGrant!=="string"||
-               !/^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)):s.baiduDirectoryGrant||s.authorized))throw Error();
-          report(baiduDisconnect.acknowledged&&!s.connected?t("disconnected").replace("{name}",label):t("baiduDisconnectUnconfirmed"));
+          if(response.redirected||response.status!==200||s?.available!==true||
+             (s.directory===true)!==baiduDisconnect.directory||typeof s.connected!=="boolean"||
+             typeof s.folder!=="string"||!s.folder||
+             (s.connected?(!disconnectRevision(s)||s.directory&&(typeof s.baiduDirectoryGrant!=="string"||
+               !/^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant))):s.baiduDirectoryGrant||s.authorized||s.baiduDisconnectRevision))throw Error();
+          report(baiduDisconnect.acknowledged&&!s.connected&&!s.awaiting?t("disconnected").replace("{name}",label):t(baiduDisconnect.notice));
           baiduDisconnect=null;
         }
         if (ali) {
@@ -2382,10 +2395,13 @@
         };
         button(actions,t("browse"),()=>browse()).dataset.action=provider+"-browse";
         const disconnect=button(actions, t("disconnect"), async () => {
-          if(provider==="baidu"&&s.directory){
+          if(provider==="baidu"){
             if(!disconnect.isConnected||baiduDisconnect)return;
             if(pendingLocalStop){report(t("checking"));return;}
-            baiduDisconnect={pending:true,acknowledged:false};
+            // Never acquire a later revision to act on an earlier click.
+            const revision=disconnectRevision(s);
+            baiduDisconnect={pending:true,acknowledged:false,directory:s.directory===true,
+              notice:revision?"baiduDisconnectUnconfirmed":"baiduDisconnectNoChange"};
             // Invalidate the old page, outstanding reads and all three
             // schedule pickers before the first await, not after a reply.
             paintRequest++;
@@ -2399,10 +2415,15 @@
             clearOutboundRecoveryNotice();
             scheduleView({});uploadScheduleView({});pairScheduleView({});
             context.textContent=t("checking");
-            try{
-              const response=await req(provider,"disconnect",{});
-              baiduDisconnect.acknowledged=response.status===200&&!response.redirected&&(await response.json())?.disconnected===true;
-            }catch{ /* A lost response is not proof of a stopped worker. */ }
+            if(revision){
+              try{
+                const response=await req(provider,"disconnect",{revision});
+                baiduDisconnect.acknowledged=response.status===200&&!response.redirected&&(await response.json())?.disconnected===true;
+              }catch(error){
+                // RPC loss or old server conflict codes cannot prove revocation.
+                if(error?.disconnectNotice)baiduDisconnect.notice=error.disconnectNotice;
+              }
+            }
             baiduDisconnect.pending=false;
             await paint();
             return;
@@ -2412,7 +2433,10 @@
           await paint();
           report(t("disconnected").replace("{name}",label));
         });
-        if(provider==="baidu"&&s.directory)disconnect.dataset.baiduDirectoryDisconnect="";
+        if(provider==="baidu"){
+          if(s.directory)disconnect.dataset.baiduDirectoryDisconnect="";
+          else disconnect.dataset.baiduReadDisconnect="";
+        }
       } catch {
         if(paintID!==paintRequest)return;
         if(cold){
@@ -2421,7 +2445,7 @@
         }
         if(baiduDisconnect){
           actions.replaceChildren();
-          context.textContent=t("baiduDisconnectUnconfirmed");
+          context.textContent=t(baiduDisconnect.notice);
           report(context.textContent);
           const retry=button(actions,t("baiduDisconnectRecheck"),async()=>{
             if(!retry.isConnected||!baiduDisconnect)return;

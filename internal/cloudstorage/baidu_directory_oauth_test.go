@@ -220,3 +220,55 @@ func TestBaiduDirectoryReviewRejectsAnotherOwnerAndBusyExchange(t *testing.T) {
 		t.Fatal("the current owner did not retire the exact pending review")
 	}
 }
+
+func TestBaiduReadDisconnectOnlyCurrentConnection(t *testing.T) {
+	const owner = "fixture-owner"
+	var exchanges int
+	tr := baiduDirectoryFixtureTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "openapi.baidu.com" || r.URL.Path != "/oauth/2.0/token" {
+			return nil, ErrProvider
+		}
+		exchanges++
+		body := `{"access_token":"fixture-read","scope":"basic,netdisk","expires_in":3600}`
+		return &http.Response{StatusCode: 200, ContentLength: int64(len(body)), Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	c, err := NewBaiduBrowser("fixture-baidu", "fixture-secret", "https://localhost:16666"+baiduCallback, "/approved", tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Disconnect(owner)
+	connect := func(previous string) string {
+		t.Helper()
+		start, err := c.Begin(owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Status(owner).BaiduDisconnectRevision != "" || c.DisconnectBaiduReviewed(owner, previous) {
+			t.Fatal("a pending connection is not a disconnect target")
+		}
+		u, err := url.Parse(start.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Complete(t.Context(), owner, u.Query().Get("state"), "fixture-owned"); err != nil {
+			t.Fatal(err)
+		}
+		s := c.Status(owner)
+		if !s.Connected || s.Directory || s.BaiduGrantID != "" || len(s.BaiduDisconnectRevision) != 64 ||
+			s.BaiduDisconnectRevision == previous || c.Status("other-session").BaiduDisconnectRevision != "" {
+			t.Fatal("read-only connection revision was not owner-local")
+		}
+		return s.BaiduDisconnectRevision
+	}
+	first := connect("")
+	second := connect(first)
+	live := c.lease.ctx
+	if c.DisconnectBaiduReviewed(owner, first) || c.DisconnectBaiduReviewed("other-session", second) ||
+		c.DisconnectBaiduReviewed(owner, "") || c.Status(owner).BaiduDisconnectRevision != second || live.Err() != nil {
+		t.Fatal("old connection approval reached a new lease")
+	}
+	if !c.DisconnectBaiduReviewed(owner, second) || live.Err() == nil || c.Status(owner).Connected ||
+		c.DisconnectBaiduReviewed(owner, second) || exchanges != 2 {
+		t.Fatal("disconnect did not retire exactly one owned connection")
+	}
+}

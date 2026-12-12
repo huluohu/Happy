@@ -491,6 +491,13 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 		}
+		// Disconnect may have revoked this lease after the earlier Active
+		// check but before the worker acquired the single admission slot.
+		if isBaiduSchedule(provider) && source.Context().Err() != nil {
+			s.storageScheduleMu.Unlock()
+			problem(w, 409, "cloud_storage_disconnected")
+			return
+		}
 		ends := time.Now().Add(storageScheduleLifetime)
 		if bounded, ok := source.(interface{ Deadline() time.Time }); ok && bounded.Deadline().Before(ends) {
 			ends = bounded.Deadline()
@@ -545,6 +552,41 @@ func (s *Server) DrainStorageSchedules(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func isBaiduSchedule(provider string) bool {
+	return provider == "baidu" || provider == baiduUploadSchedule || provider == baiduPairSchedule
+}
+
+// Only a successful compare-and-revoke may reach worker cancellation.
+// A fresh lease may already own the slot when the provider returns.
+func (s *Server) disconnectBaiduSchedule(ctx context.Context, p core.Principal, disconnect func() bool) (revoked, drained bool) {
+	var before <-chan struct{}
+	s.storageScheduleMu.Lock()
+	if j := s.storageSchedule; sameBaiduScheduleOwner(j, p) && isBaiduSchedule(j.provider) {
+		before = j.done
+	}
+	s.storageScheduleMu.Unlock()
+
+	if ctx.Err() != nil || !disconnect() {
+		return false, false
+	}
+
+	s.storageScheduleMu.Lock()
+	j := s.storageSchedule
+	if !sameBaiduScheduleOwner(j, p) || !isBaiduSchedule(j.provider) {
+		s.storageScheduleMu.Unlock()
+		return true, true
+	}
+	run := baiduDrainRun{done: j.done, cancel: j.cancel}
+	source := j.source
+	s.storageScheduleMu.Unlock()
+	if source != nil {
+		run.lease = source.Context()
+	}
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return true, drainBaiduRun(wait, before, run)
 }
 
 func (s *Server) stopStorageSchedule(ctx context.Context, session, provider string) bool {

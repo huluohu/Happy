@@ -2,7 +2,9 @@ package cloudstorage
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"sync"
@@ -18,6 +20,10 @@ type BrowserStart struct {
 }
 
 type BrowserStatus struct {
+	// This opaque selector is not a credential. It identifies only one
+	// already connected Baidu lease in this management session.
+	BaiduDisconnectRevision string `json:"baiduDisconnectRevision,omitempty"`
+
 	Official115Device   bool     `json:"official115Device,omitempty"`
 	QuarkOwnedWrite     bool     `json:"quarkOwnedWrite,omitempty"`
 	AlipanQR            bool     `json:"alipanQR,omitempty"`
@@ -72,6 +78,8 @@ type BrowserConnection struct {
 }
 
 type browserLease struct {
+	baiduDisconnectRevision string
+
 	owned115PairBinding    string
 	owner                  string
 	alipanPending          *alipanQRPending
@@ -212,6 +220,9 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 		s.Connected = l.reader != nil
 		if s.Connected {
 			s.BaiduGrantID = l.baiduDirectoryGrant
+			if c.provider == "baidu" && owner != "" {
+				s.BaiduDisconnectRevision = l.baiduDisconnectRevision
+			}
 		}
 		if c.alipanQR != nil && s.Connected {
 			s.AlipanGrantMillis = max(1, l.expires.Sub(now).Milliseconds())
@@ -243,6 +254,28 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 	}
 	return s
 }
+func newBaiduDisconnectRevision() string {
+	var raw [32]byte
+	rand.Read(raw[:])
+	return hex.EncodeToString(raw[:])
+}
+
+// DisconnectBaiduReviewed retires only the connected lease the current
+// owner reviewed. A pending directory confirmation has a separate cancel path.
+func (c *BrowserConnection) DisconnectBaiduReviewed(owner, revision string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	l := c.lease
+	if c.provider != "baidu" || owner == "" || len(revision) != 64 || !l.owned(owner) ||
+		l.reader == nil || l.directoryPending != nil || l.directoryBusy ||
+		l.ctx.Err() != nil || !c.clock().Before(l.expires) ||
+		subtle.ConstantTimeCompare([]byte(l.baiduDisconnectRevision), []byte(revision)) != 1 {
+		return false
+	}
+	c.clear()
+	return true
+}
+
 func (c *BrowserConnection) Disconnect(owner string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -301,6 +334,9 @@ func (c *BrowserConnection) Complete(ctx context.Context, owner, state, code str
 		return ErrScope
 	}
 	l.reader = reader
+	if c.provider == "baidu" && reader != nil {
+		l.baiduDisconnectRevision = newBaiduDisconnectRevision()
+	}
 	l.owned115PairBinding = grant.owned115PairBinding
 	l.dropRead = dGrant
 	if c.picker != nil {

@@ -20,12 +20,16 @@ type baiduPairLocalView struct {
 	TotalImported int    `json:"totalImported"`
 }
 
+func sameBaiduScheduleOwner(j *storageScheduleJob, p core.Principal) bool {
+	return j != nil && p.Session != "" && j.owner.Session == p.Session &&
+		j.owner.Actor == p.Actor && j.owner.IdentityEpoch == p.IdentityEpoch && j.owner.AuthVersion == p.AuthVersion &&
+		j.owner.Role == p.Role && j.owner.Scoped == p.Scoped && maps.Equal(j.owner.ServiceNames, p.ServiceNames)
+}
+
 // Caller holds storageScheduleMu. The revision is generated once per start;
 // the derived selector identifies that worker, not the preset or directory.
 func localBaiduPairView(j *storageScheduleJob, p core.Principal) baiduPairLocalView {
-	if j == nil || j.provider != baiduPairSchedule || p.Session == "" || j.owner.Session != p.Session ||
-		j.owner.Actor != p.Actor || j.owner.IdentityEpoch != p.IdentityEpoch || j.owner.AuthVersion != p.AuthVersion ||
-		j.owner.Role != p.Role || j.owner.Scoped != p.Scoped || !maps.Equal(j.owner.ServiceNames, p.ServiceNames) ||
+	if !sameBaiduScheduleOwner(j, p) || j.provider != baiduPairSchedule ||
 		j.done == nil || j.cancel == nil || len(j.baiduPairReceiptRevision) != 48 {
 		return baiduPairLocalView{}
 	}

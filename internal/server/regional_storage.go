@@ -486,6 +486,34 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			write(w, 200, c.Status(p.Session))
 		}
 	case "begin", "disconnect":
+		if provider == "baidu" && action == "disconnect" {
+			var in struct {
+				Revision string `json:"revision"`
+			}
+			if !decodeFrontendTLS(w, r, &in) {
+				return
+			}
+			if status := s.runningBuildAuthority(r, p); status != 200 {
+				problem(w, status, "cloud_storage_owner_required")
+				return
+			}
+			profile, ok := c.(interface{ DisconnectBaiduReviewed(string, string) bool })
+			if !ok || len(in.Revision) != 64 || r.Context().Err() != nil {
+				problem(w, 409, "baidu_disconnect_review_required")
+				return
+			}
+			revoked, drained := s.disconnectBaiduSchedule(r.Context(), p, func() bool {
+				return profile.DisconnectBaiduReviewed(p.Session, in.Revision)
+			})
+			if !revoked {
+				problem(w, 409, "baidu_disconnect_review_required")
+			} else if !drained {
+				problem(w, 409, "baidu_disconnect_draining")
+			} else {
+				write(w, 200, map[string]bool{"disconnected": true})
+			}
+			return
+		}
 		var in struct{}
 		if !decodeFrontendTLS(w, r, &in) {
 			return
@@ -505,10 +533,6 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if provider == cloudstorage.Reference115Provider && !s.stopStorageSchedule(r.Context(), p.Session, reference115PairSchedule) {
-				problem(w, 409, "cloud_storage_busy")
-				return
-			}
-			if provider == "baidu" && (!s.stopStorageSchedule(r.Context(), p.Session, "baidu") || !s.stopStorageSchedule(r.Context(), p.Session, baiduUploadSchedule) || !s.stopStorageSchedule(r.Context(), p.Session, baiduPairSchedule)) {
 				problem(w, 409, "cloud_storage_busy")
 				return
 			}
