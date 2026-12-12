@@ -387,7 +387,20 @@ export function webdavField(d: WebDAVDraft): keyof WebDAVDraft | null {
   if (!resourceID(d.resourceID)) return "resourceID";
   if (!port(d.listen)) return "listen";
   if (!authority(d.httpHost, d.listen)) return "httpHost";
-  if (!mount(d.httpPathPrefix)) return "httpPathPrefix";
+  // Match the gateway's concrete HTTP host and ASCII mount limits before
+  // BusinessAuthEditor consumes the credentials for a new preview.
+  const host = d.httpHost.slice(0, d.httpHost.indexOf(":"));
+  const labels = host.split(".");
+  if (
+    host.length > 253 ||
+    labels.length < 2 ||
+    host.endsWith(".localhost") ||
+    (labels.length === 4 &&
+      labels.every((s) => /^(0|[1-9]\d{0,2})$/.test(s) && Number(s) <= 255))
+  )
+    return "httpHost";
+  if (!mount(d.httpPathPrefix) || d.httpPathPrefix.length > 256)
+    return "httpPathPrefix";
   if (
     !/^[1-9]\d{0,9}$/.test(d.maxRequestBytes) ||
     !integer(Number(d.maxRequestBytes), 1, 1073741824)

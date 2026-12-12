@@ -4,6 +4,7 @@ import {
   decodeWebDAVSpec,
   webdavPayload,
   webdavDraft,
+  webdavField,
   parseWebDAVResources,
   parseWebDAVInitPlan,
   parseWebDAVReaderAliases,
@@ -311,4 +312,42 @@ test("WebDAV recovery is closed bounded detached and refuses duplicate or contra
     [e, { ...e, digest: "f".repeat(64) }],
   ])
     assert.throws(() => parseWebDAVRecovery(value));
+});
+
+test("WebDAV rejects invalid HTTP endpoints before staging credentials", () => {
+  const draft = { ...webdavDraft(spec as never), enabled: true };
+  const suffix = ":23001";
+  const domain = [
+    "a".repeat(63),
+    "b".repeat(63),
+    "c".repeat(63),
+    "d".repeat(61),
+  ].join(".");
+  for (const host of [
+    "nas",
+    "dav.localhost",
+    "127.0.0.1",
+    "192.168.1.25",
+    domain + "x",
+  ]) {
+    const bad = { ...draft, httpHost: host + suffix };
+    assert.equal(webdavField(bad), "httpHost", host);
+    assert.throws(() => webdavPayload(bad, resource as never));
+  }
+  for (const host of ["nas.lan", "nas-2.home.arpa", "xn--bcher-kva.test"]) {
+    assert.equal(webdavField({ ...draft, httpHost: host + suffix }), null);
+  }
+  const good = {
+    ...draft,
+    httpHost: domain + suffix,
+    httpPathPrefix: "/" + "a".repeat(255),
+  };
+  assert.equal(webdavField(good), null);
+  assert.equal(
+    webdavPayload(good, resource as never).httpPathPrefix,
+    good.httpPathPrefix,
+  );
+  const long = { ...good, httpPathPrefix: good.httpPathPrefix + "a" };
+  assert.equal(webdavField(long), "httpPathPrefix");
+  assert.throws(() => webdavPayload(long, resource as never));
 });
