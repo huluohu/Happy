@@ -1216,12 +1216,37 @@
     };
     if (setupArea)
       button(setupArea,t("baiduSetupRefresh"),()=>paintBaiduSetup(true)).dataset.baiduSetupRefresh="";
+    const clearCurrentView=()=>{
+      actions.replaceChildren();
+      alipanLocation?.replaceChildren();
+      rows.replaceChildren();
+      exportPanel.replaceChildren();
+      pageGeneration++;
+      importLoad++;
+      importPanel.replaceChildren();
+      folderLoad++;
+      fill.replaceChildren();
+    };
+    let baiduDisconnect=null;
     const paint = async () => {
+      if(baiduDisconnect?.pending)return;
       const paintID = ali || setup ? ++paintRequest : 0;
       if (setup) void paintBaiduSetup();
       try {
-        const s = await (await req(provider, "status")).json();
+        const response=await req(provider,"status");
+        const s=await response.json();
         if (paintID!==paintRequest) return;
+        if(baiduDisconnect){
+          // The owner-authenticated status is the only way to recover. A
+          // busy stop can follow revocation; neither the POST nor a custody
+          // probe identifies the current connection.
+          if(response.redirected||response.status!==200||s?.available!==true||s.directory!==true||
+             typeof s.connected!=="boolean"||typeof s.folder!=="string"||!s.folder||
+             (s.connected?(s.authorized!==true||s.awaiting||typeof s.baiduDirectoryGrant!=="string"||
+               !/^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)):s.baiduDirectoryGrant||s.authorized))throw Error();
+          report(baiduDisconnect.acknowledged&&!s.connected?t("disconnected").replace("{name}",label):t("baiduDisconnectUnconfirmed"));
+          baiduDisconnect=null;
+        }
         if (ali) {
           window.clearTimeout(alipanExpiryTimer);
           // Refresh only the local status when the proven QR grant ends.
@@ -1232,15 +1257,7 @@
             },s.alipanGrantMillis+75);
           }
         }
-        actions.replaceChildren();
-        alipanLocation?.replaceChildren();
-        rows.replaceChildren();
-        exportPanel.replaceChildren();
-        pageGeneration++;
-        importLoad++;
-        importPanel.replaceChildren();
-        folderLoad++;
-        fill.replaceChildren();
+        clearCurrentView();
         context.textContent = s.available ? (s.folder ? t("folder") + s.folder : t("wait")) : t("off");
         if(provider==="alipan-reference"||openAli||open115||ref115||quark){pane.hidden=!s.available;}
         if(provider==="baidu"){
@@ -2129,6 +2146,31 @@
         };
         button(actions,t("browse"),()=>browse()).dataset.action=provider+"-browse";
         const disconnect=button(actions, t("disconnect"), async () => {
+          if(provider==="baidu"&&s.directory){
+            if(!disconnect.isConnected||baiduDisconnect)return;
+            if(pendingLocalStop){report(t("checking"));return;}
+            baiduDisconnect={pending:true,acknowledged:false};
+            // Invalidate the old page, outstanding reads and all three
+            // schedule pickers before the first await, not after a reply.
+            paintRequest++;
+            setupRequest++;
+            clearCurrentView();
+            reloadBaiduActions?.remove();
+            displayedBaiduUpload=null;
+            openBaiduScheduleCheck=null;
+            baiduManualFillScope=null;
+            localPair.replaceChildren();
+            clearOutboundRecoveryNotice();
+            scheduleView({});uploadScheduleView({});pairScheduleView({});
+            context.textContent=t("checking");
+            try{
+              const response=await req(provider,"disconnect",{});
+              baiduDisconnect.acknowledged=response.status===200&&!response.redirected&&(await response.json())?.disconnected===true;
+            }catch{ /* A lost response is not proof of a stopped worker. */ }
+            baiduDisconnect.pending=false;
+            await paint();
+            return;
+          }
           pageGeneration++;
           await req(provider, "disconnect", {});
           await paint();
@@ -2136,7 +2178,18 @@
         });
         if(provider==="baidu"&&s.directory)disconnect.dataset.baiduDirectoryDisconnect="";
       } catch {
-        if (paintID===paintRequest) context.textContent = t("owner");
+        if(paintID!==paintRequest)return;
+        if(baiduDisconnect){
+          actions.replaceChildren();
+          context.textContent=t("baiduDisconnectUnconfirmed");
+          report(context.textContent);
+          const retry=button(actions,t("baiduDisconnectRecheck"),async()=>{
+            if(!retry.isConnected||!baiduDisconnect)return;
+            retry.remove();
+            await paint();
+          });
+          retry.dataset.baiduDisconnectRecheck="";
+        }else context.textContent = t("owner");
       }
     };
     await paint();
