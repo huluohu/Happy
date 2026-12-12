@@ -1,6 +1,7 @@
 """Embedded by prepare-stage.py into each DSM callback. Linux, Python >=3.9."""
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import pwd
@@ -63,7 +64,70 @@ def private_inputs(app, pin):
                 require(stream.read(limit+1) == expected)
 
 
-def supervise(app, exe, notify, lock):
+def check_media_mount(app, root):
+    # Refuse the bare directory left behind by a detached mount. This
+    # admission snapshot is not a substitute for Happy's per-I/O pin.
+    folder(root, {os.getuid()}, 0o700)
+    require(root.stat().st_dev != app.stat().st_dev and root.is_mount()
+            and not os.statvfs(root).f_flag & os.ST_RDONLY)
+    mount = os.fsencode(root).replace(b" ", b"\\040")
+    found = False
+    with open("/proc/self/mountinfo", "rb") as mounts:
+        for line in mounts:
+            fields = line.rstrip(b"\n").split(b" ")
+            require(not fields[4].startswith(mount+b"/"))
+            if fields[4] == mount:
+                require(not found and fields[-3] not in (b"tmpfs", b"ramfs", b"devtmpfs", b"proc", b"sysfs"))
+                found = True
+    require(found)
+
+
+def enrolled_media(app, target, exe):
+    manifest = app/"file-folders-enrolled-v1.json"
+    try:
+        manifest.lstat()
+    except FileNotFoundError:
+        return []
+    with regular(manifest, {os.getuid()}, 0o600, 4096) as stream:
+        raw = stream.read(4097)
+    registration = json.loads(raw)
+    binding = {key: registration[key] for key in ("store", "owner", "epoch")}
+    require(re.fullmatch("fs-[0-9a-f]{32}", binding["store"])
+            and all(re.fullmatch("[0-9a-f]{64}", binding[key]) for key in ("owner", "epoch")))
+    if "largeMediaProfile" in registration:
+        require(registration["largeMediaProfile"] == "mounted-media-v1" and "mediaRoot" in registration)
+        binding["largeMediaProfile"] = "mounted-media-v1"
+    encoded = json.dumps(binding, separators=(",", ":")).encode()
+    if "mediaRoot" not in registration:
+        require(raw == encoded)
+        return []  # Existing single-volume enrollment.
+    path = registration["mediaRoot"]
+    require(list(registration) == [*binding, "mediaRoot"] and type(path) is str and path.startswith("/")
+            and path != "/" and not any(c in path for c in "\\\n\r\t"))
+    # Go's encoding/json escapes HTML-sensitive characters and line separators.
+    canonical = json.dumps(registration, ensure_ascii=False, separators=(",", ":"))
+    for char in "<>&\u2028\u2029":
+        canonical = canonical.replace(char, "\\u%04x" % ord(char))
+    require(canonical.encode() == raw)
+    root = Path(path)
+    require(str(root.resolve(strict=True)) == path)
+    for private in (app.parent, target):
+        require(root != private and root not in private.parents and private not in root.parents)
+    check_media_mount(app, root)
+    store = root/"private-files-v1"
+    folder(store, {os.getuid()}, 0o700)
+    with regular(store/"index.json", {os.getuid()}, 0o600, 2 << 20) as index:
+        if "largeMediaProfile" in binding:
+            data = len(encoded).to_bytes(4, "big")+encoded+index.read((2 << 20)+1)
+            fd = exe.fileno()
+            subprocess.run([f"/proc/self/fd/{fd}", "folders-cold-catalog-check"],
+                           input=data, check=True, timeout=5, pass_fds=(fd,), cwd="/",
+                           env={"LANG": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"},
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return ["--require-enrolled-media-root="+path]
+
+
+def supervise(app, exe, notify, lock, media):
     # The monitor alone retains the direct child. No callback signals a
     # recorded PID. Losing the monitor leaves the active marker indeterminate.
     os.setsid()
@@ -87,7 +151,7 @@ def supervise(app, exe, notify, lock):
         [f"/proc/self/fd/{fd}", "-data", str(app), "-listen", "127.0.0.1:16666",
          "-password-policy", str(app/"password-policy.json"),
          "-management-origin", "https://127.0.0.1:16666",
-         "-management-tls-input", str(app/"management-tls.json"), "-management-trust-ca"],
+         "-management-tls-input", str(app/"management-tls.json"), "-management-trust-ca", *media],
         pass_fds=(fd, lease), env={"LANG": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
     try:
         time.sleep(0.4)
@@ -119,13 +183,13 @@ def supervise(app, exe, notify, lock):
             worker.wait(timeout=12)
 
 
-def launch(app, exe, lock):
+def launch(app, exe, lock, media):
     (app/"active").mkdir(mode=0o700)
     reader, writer = os.pipe()
     if os.fork() == 0:
         os.close(reader)
         try:
-            supervise(app, exe, writer, lock)
+            supervise(app, exe, writer, lock, media)
         except BaseException:
             os._exit(4)
         os._exit(0)
@@ -233,7 +297,7 @@ def main(hook, pin, args):
                 private_inputs(app, pin)
             with product(target, pin) as exe:
                 if starting:
-                    launch(app, exe, lock)
+                    launch(app, exe, lock, enrolled_media(app, target, exe))
                 try:
                     ready(app, exe, starting)
                 except Exception:

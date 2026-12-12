@@ -124,8 +124,18 @@ profile there as the package user before enabling. Only after reviewing
 the deployment, place the approved executable SHA-256 plus a single newline
 in `happy/enable` (package-owned, 0600). The service uses HTTPS on
 `127.0.0.1:16666`. The hooks neither provision nor authorize a user share;
-keep user files outside the package target and application data. This profile
-does not enable a file service or attach external storage.
+keep user files outside the package target and application data.
+
+After the owner has explicitly enrolled an independent library with Happy
+(`folders-enroll` with `-media-root` and `-media-profile mounted-media-v1`),
+the next start reads Happy's private registration and passes its exact path
+as `--require-enrolled-media-root`. The mount must already exist, be writable
+and package-private, and use a different filesystem from app data. The
+launcher checks the registered mounted-media-v1 catalog with the reviewed
+binary before starting. A missing disk or invalid catalog refuses launch
+instead of creating a local replacement. Existing app-only registrations
+and installations without folder enrollment need no extra mount. The
+launcher neither mounts nor imports, moves or deletes user files.
 
 The service callback accepts `start`, `status` and `stop`. Status 0 requires
 both a live retained child and the reviewed Happy binary's HTTPS

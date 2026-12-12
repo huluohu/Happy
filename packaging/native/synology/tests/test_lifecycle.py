@@ -1,5 +1,6 @@
 """Owned ordinary Linux process and synthetic SPK fixtures, never DSM."""
 import fcntl
+import json
 import os
 import unittest
 import subprocess
@@ -65,7 +66,16 @@ if [ "$1" = "-healthcheck" ]; then
     [ "$(cat "$7")" = fixture ] && [ ! -e "$app/unhealthy" ] || exit 45
     exit 0
 fi
+if [ "$1" = "folders-cold-catalog-check" ]; then
+    exec /usr/bin/python3 -IBS -c '
+import json,sys
+data=sys.stdin.buffer.read()
+n=int.from_bytes(data[:4], "big")
+binding=json.loads(data[4:4+n])
+sys.exit(0 if data[4+n:]==binding["store"].encode() else 49)'
+fi
 [ "$1" = "-data" ] || exit 46
+printf '%s\\n' "$@" >"$2/worker-arguments"
 echo worker >>"$2/worker-started"
 exec /bin/sleep 40
 ''')
@@ -183,3 +193,60 @@ exec /bin/sleep 40
         self.assertEqual(self.invoke("start"), 4)
         self.assertTrue((self.app/"probe-log").is_file())
         self.assertEqual(self.invoke("status"), 3)
+
+    def registration(self, root=None):
+        obj = dict(store="fs-"+"a"*32, owner="b"*64, epoch="c"*64)
+        if root is not None:
+            obj.update(largeMediaProfile="mounted-media-v1", mediaRoot=str(root))
+        path = self.app/"file-folders-enrolled-v1.json"
+        path.write_text(json.dumps(obj, separators=(",", ":")))
+        path.chmod(0o600)
+        return path
+
+    def test_preserve_legacy_and_reject_missing_or_local_disk(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        self.registration()
+        self.assertEqual(self.invoke("start"), 0)
+        self.assertNotIn("media-root", (self.app/"worker-arguments").read_text())
+        self.assertEqual(self.invoke("stop"), 0)
+        root = self.base/"user disk"
+        manifest = self.registration(root)
+        self.assertEqual(self.invoke("start"), 4)
+        self.assertFalse(root.exists())
+        root.mkdir(mode=0o700)
+        self.assertEqual(self.invoke("start"), 4)
+        self.assertFalse(list(root.iterdir()))
+        manifest.write_text('{"mediaRoot":"ambiguous","mediaRoot":""}')
+        self.assertEqual(self.invoke("start"), 4)
+
+    def test_mounted_catalog_and_exact_launch_argument(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        root = self.base/"user disk"
+        root.mkdir(mode=0o700)
+        manifest = self.registration(root)
+        before = manifest.read_bytes()
+        store = root/"private-files-v1"
+        store.mkdir(mode=0o700)
+        index = store/"index.json"
+        index.write_bytes(b"fs-"+b"a"*32)
+        index.chmod(0o600)
+        self.assertEqual(self.invoke("start"), 4)  # Even a complete local copy is not a mount.
+        index.write_bytes(b"wrong-store")
+        index.chmod(0o600)
+        script = self.scripts/"start-stop-status"
+        # Only the disposable copy substitutes the fixture's mount observation.
+        script.write_text(script.read_text().replace("    check_media_mount(app, root)\n",
+                                                    "    assert root.name == 'user disk'\n"))
+        self.assertEqual(self.invoke("start"), 4)
+        self.assertFalse((self.app/"worker-started").exists())
+        index.write_bytes(b"fs-"+b"a"*32)
+        self.assertEqual(self.invoke("start"), 0)
+        args = (self.app/"worker-arguments").read_text().splitlines()
+        self.assertEqual(args[-1], "--require-enrolled-media-root="+str(root))
+        self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual(index.read_bytes(), b"fs-"+b"a"*32)
