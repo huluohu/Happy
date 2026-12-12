@@ -5,7 +5,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { compileScript, parse } from "@vue/compiler-sfc";
 import ts from "typescript";
-import { createRenderer, h, nextTick, type Component } from "vue";
+import { createRenderer, h, nextTick, ref, type Component } from "vue";
 import { messages } from "../src/locales.ts";
 import { frpPeerCopy } from "../src/frp-peer-locales.ts";
 import * as frpOutcomes from "../src/frp-operator-outcome.ts";
@@ -38,6 +38,7 @@ type Node = {
   children: Node[];
   parent?: Node;
   text?: string;
+  value?: unknown;
   addEventListener(): void;
   removeEventListener(): void;
   getRootNode(): { activeElement: null };
@@ -109,13 +110,14 @@ function mount(
         n.parent.children = n.parent.children.filter((x) => x !== n);
     },
   });
+  const currentActor = ref(actor);
   const root = node();
   const app = renderer.createApp({
     render: () =>
       h(exports.default as Component, {
         role,
         session,
-        owner: actor,
+        owner: currentActor.value,
         locale: "en",
         onStatus,
       }),
@@ -129,6 +131,7 @@ function mount(
   const get = (suffix: string) => find(root, prefix + "-" + suffix);
   return {
     app,
+    currentActor,
     get,
     async click(suffix: string) {
       const target = get(suffix);
@@ -1747,6 +1750,152 @@ test("shared relay polls cannot renew the operator's manual outcome review after
         assert.deepEqual(calls, ["GET", "GET", "POST", "GET", "GET", "GET", "GET", "GET", "GET"]);
       } finally {
         m.app.unmount();
+      }
+    });
+  }
+});
+
+test("clearing a saved visitor never pre-fills its old route into a new profile", async () => {
+  const writes: unknown[] = [];
+  const ui = mount("visitor-secondary", async (_, init) => {
+    if (init?.method === "POST") {
+      writes.push(JSON.parse(String(init.body)));
+      return Response.json({ state: "unconfigured", revision: rev2 });
+    }
+    return Response.json({
+      state: "stopped", revision: rev1, relayIP: "127.0.0.1", relayPort: 19321,
+      visitorPort: 19000, serviceName: "photos", namedTLSHost: "photos.test",
+      probeSHA256: "f".repeat(64),
+    });
+  }, "ac".repeat(32));
+  try {
+    await flush();
+    await ui.click("edit");
+    assert.equal(ui.get("service")?.value, "photos");
+    const cancel = ui.get("save")?.parent?.children.find(
+      (n) => n.props.type === "button" && n.props.onClick,
+    );
+    assert.ok(cancel);
+    (cancel.props.onClick as () => void)();
+    await flush();
+    await ui.click("clear");
+    await ui.click("confirm");
+    assert.deepEqual(writes, [{ action: "clear", revision: rev1, confirm: true }]);
+    assert.ok(!ui.get("outcome"));
+    for (const id of ["relay", "service", "named-tls-host", "probe-sha256"])
+      assert.equal(ui.get(id)?.value, "", id);
+    assert.equal(Number(ui.get("relay-port")?.value), 17442);
+    assert.equal(Number(ui.get("local-port")?.value), 17447);
+    assert.equal(ui.get("save")?.props.disabled, true);
+  } finally { ui.app.unmount(); }
+});
+
+test("same-role refresh keeps a new connector draft but a new account gets only its role defaults", async () => {
+  const timers = captureTimers();
+  const ui = mount("connector-secondary", async (_, init) => {
+    assert.equal(init?.method, "GET");
+    return Response.json({ state: "unconfigured", revision: rev1 });
+  }, "bd".repeat(32), performance, undefined, timers.timers);
+  try {
+    await flush();
+    for (const [id, value] of Object.entries({
+      relay: "127.0.0.1", "relay-port": 19421, "local-port": 19100, service: "files",
+    })) {
+      const field = ui.get(id);
+      assert.ok(field);
+      field.value = value;
+      (field.props["onUpdate:modelValue"] as (v: unknown) => void)(value);
+      (field.props.onInput as () => void)();
+    }
+    await flush();
+    timers.expire(1400);
+    await flush();
+    assert.equal(ui.get("service")?.value, "files");
+    assert.equal(Number(ui.get("relay-port")?.value), 19421);
+    ui.currentActor.value = "ce".repeat(32);
+    await flush();
+    assert.equal(ui.get("relay")?.value, "");
+    assert.equal(ui.get("service")?.value, "");
+    assert.equal(Number(ui.get("relay-port")?.value), 17442);
+    assert.equal(Number(ui.get("local-port")?.value), 17446);
+    assert.equal(ui.get("save")?.props.disabled, true);
+  } finally { ui.app.unmount(); }
+});
+
+test("a clear reply that still carries the old profile requires manual readback and never replays", async () => {
+  let writes = 0;
+  const old = { state: "stopped", revision: rev1, relayIP: "127.0.0.1", relayPort: 19000, targetPort: 19001 };
+  const ui = mount("connector", async (_, init) => {
+    if (init?.method === "POST") {
+      writes++;
+      return Response.json({ ...old, revision: rev2 });
+    }
+    return Response.json(old);
+  }, "de".repeat(32));
+  try {
+    await flush();
+    await ui.click("clear");
+    await ui.click("confirm");
+    assert.equal(ui.get("outcome")?.props["data-action"], "clear");
+    await ui.click("retry-state");
+    await ui.click("review-outcome");
+    assert.ok(ui.get("edit"));
+    await ui.click("edit");
+    assert.equal(Number(ui.get("local-port")?.value), 19001);
+    assert.equal(writes, 1);
+  } finally { ui.app.unmount(); }
+});
+
+test("clearing a replacement relay preserves a prior revoked slot only on a fresh empty receipt", async (t) => {
+  const revoked = { state: "revoked", revision: rev2, bindAddresses: ["127.0.0.1"] };
+  const cases = [
+    ["primary", "relay", revoked, true],
+    ["secondary", "relay-secondary", revoked, true],
+    ["unchanged revision", "relay", { ...revoked, revision: rev1 }, false],
+    ["retained address", "relay", { ...revoked, relayIP: "127.0.0.1" }, false],
+    ["retained service", "relay-secondary", { ...revoked, serviceName: "files" }, false],
+    ["present empty endpoint", "relay", { ...revoked, relayPort: 0 }, false],
+    ["stop receipt", "relay", { ...revoked, stoppedFromRevision: rev1 }, false],
+    ["visitor is not a relay", "visitor", { state: "revoked", revision: rev2 }, false],
+  ] as const;
+  for (const [index, [name, role, receipt, accepted]] of cases.entries()) {
+    await t.test(name, async () => {
+      let writes = 0;
+      const actor = (3600 + index).toString(16).padStart(64, "0");
+      const ui = mount(role, async (_, init) => {
+        if (init?.method === "POST") {
+          writes++;
+          assert.deepEqual(JSON.parse(String(init.body)), {
+            action: "clear", revision: rev1, confirm: true,
+          });
+          return Response.json(receipt);
+        }
+        return Response.json({
+          state: "stopped", revision: rev1, relayIP: "127.0.0.1", relayPort: 19050,
+          ...(role === "visitor" ? { visitorPort: 19051 } : { bindAddresses: ["127.0.0.1"] }),
+        });
+      }, actor);
+      try {
+        await flush();
+        await ui.click("clear");
+        await ui.click("confirm");
+        assert.equal(writes, 1);
+        if (accepted) {
+          assert.ok(!ui.get("outcome"));
+          assert.equal(ui.get("state")?.props["data-state"], "revoked");
+          assert.ok(!ui.get("start"));
+          assert.equal(frpOutstanding(actor, session).size, 0);
+          await ui.click("edit");
+          assert.equal(ui.get("relay")?.value, "");
+          assert.equal(Number(ui.get("relay-port")?.value), role === "relay" ? 17441 : 17442);
+        } else {
+          assert.equal(ui.get("outcome")?.props["data-action"], "clear");
+          assert.equal(frpOutstanding(actor, session).get(role), "clear");
+          assert.ok(!ui.get("start"));
+        }
+      } finally {
+        ui.app.unmount();
+        frpOutstanding(actor, session).delete(role);
       }
     });
   }

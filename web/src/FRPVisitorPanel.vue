@@ -876,6 +876,29 @@ function resetSecrets() {
   visitorSecret.value = "";
   secondServiceSecret.value = "";
 }
+// A retired relay slot keeps its ledger marker after a replacement profile
+// is removed. Its current bind candidates are not a saved listener.
+function clearedRole(v: View) {
+  return (
+    (v.state === "unconfigured" || (isRelay.value && v.state === "revoked")) &&
+    Object.keys(v).every(
+      (key) => key === "state" || key === "revision" ||
+        (isRelay.value && key === "bindAddresses" && Array.isArray(v.bindAddresses)),
+    )
+  );
+}
+function resetProfileDraft() {
+  relayIP.value = "";
+  relayPort.value = defaultRelayPort.value;
+  visitorPort.value = defaultLocalPort.value;
+  probeSHA256.value = "";
+  namedTLSHost.value = "";
+  editing.value = false;
+  shared.value = false;
+  serviceName.value = "";
+  secondServiceName.value = "";
+  resetSecrets();
+}
 function reset() {
   life?.abort();
   life = undefined;
@@ -888,18 +911,12 @@ function reset() {
   awaitingFirstObservation.value = true;
   view.value = undefined;
   setReadiness();
-  probeSHA256.value = "";
-  namedTLSHost.value = "";
   pending.value = undefined;
   failed.value = false;
   statusFailed.value = false;
   busy.value = false;
   unavailable.value = false;
-  editing.value = false;
-  shared.value = false;
-  serviceName.value = "";
-  secondServiceName.value = "";
-  resetSecrets();
+  resetProfileDraft();
 }
 async function request(
   operation: AbortController,
@@ -958,6 +975,13 @@ async function request(
     !/^[a-f0-9]{32}$/.test(result.revision)
   )
     throw Error("frp_visitor_unavailable");
+  if (result.state === "unconfigured" && !clearedRole(result))
+    throw Error("frp_client_scope_unconfirmed");
+  if (
+    command?.action === "clear" &&
+    (!clearedRole(result) || result.revision === command.revision)
+  )
+    throw Error("frp_clear_receipt_unconfirmed");
   // Start and stop retain the saved profile. A shared relay receipt must
   // keep the ordered pair and listener, not just the lifecycle revision.
   if (command?.action === "start" || command?.action === "stop") {
@@ -992,6 +1016,12 @@ async function request(
   )
     throw Error("frp_stop_receipt_unconfirmed");
   if (view.value && !sameDecision(view.value, result)) invalidateDecision();
+  if (
+    !outcome.value &&
+    clearedRole(result) &&
+    (command?.action === "clear" || (reviewed && !clearedRole(reviewed)))
+  )
+    resetProfileDraft();
   if (reviewedView.value && !sameDecision(reviewedView.value, result))
     clearManualReview();
   unavailable.value = false;
@@ -1114,6 +1144,8 @@ function acknowledgeOutcome() {
     !sameDecision(view.value, reviewedView.value)
   )
     return;
+  if (outcome.value === "clear" && clearedRole(view.value))
+    resetProfileDraft();
   outstanding?.delete(role.value);
   outcome.value = undefined;
   clearManualReview();
