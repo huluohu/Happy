@@ -150,7 +150,13 @@ stock_upgrade_arch() (
 )
 arch="$(stock_upgrade_arch "$compiled_arch")" || refuse 'unsupported firmware target or APK architecture'
 recheck_stock_release() {
-	[ "$(stock_upgrade_arch "$compiled_arch")" = "$arch" ] ||
+	local current_compiled
+	# The final capacity sample can outlive both the initial check and the
+	# solver. Re-read both architecture sources, not just the release file.
+	current_compiled="$(apk_local --print-arch)" &&
+		[ "$current_compiled" = "$compiled_arch" ] && verify_package_arch ||
+		refuse 'APK architecture unavailable or changed during inspection; keep Happy running'
+	[ "$(stock_upgrade_arch "$current_compiled")" = "$arch" ] ||
 		refuse 'firmware classification changed during inspection; keep Happy running'
 }
 verify_package_arch() {
@@ -500,8 +506,8 @@ if [ "$resolve_offline" -eq 1 ]; then
 	check_package_destinations
 	report="$(read_package_capacity)" || exit 1
 	recheck_installed_config
-	recheck_stock_release
 	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
+	recheck_stock_release
 	if [ -n "$prior_checksum" ]; then
 		final="$(snapshot_package_state)" && [ "$before" = "$final" ] ||
 			refuse 'installed APK state changed before the offline plan receipt; keep Happy running'
@@ -513,8 +519,8 @@ if [ "$resolve_offline" -eq 1 ]; then
 	fi
 else
 	recheck_installed_config
-	recheck_stock_release
 	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
+	recheck_stock_release
 	check_pending_merges
 fi
 printf 'Happy APK space-only check passed: %s\n' "$report"

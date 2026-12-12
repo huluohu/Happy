@@ -110,6 +110,10 @@ case "$1" in
   -fLc)
     echo capacity >> "$QA_LOG"
     : > "$QA_AFTER_CAPACITY"
+    if [ "${QA_ARCH_CHANGE:-}" = configured ] &&
+       { [ "$QA_ARCH_WHEN" = space-only ] || grep -Fxq add "$QA_LOG"; }; then
+      echo aarch64_generic > "$QA_STOCK_ARCH"
+    fi
     if [ -n "${QA_CONFLICT_AFTER_CAPACITY:-}" ]; then
       printf '%s' retained > "$QA_CONFLICT_AFTER_CAPACITY"
     fi
@@ -127,7 +131,16 @@ esac
 """)
         self.tool("apk", """
 while [ "${1#--}" != "$1" ]; do
-  if [ "$1" = --print-arch ]; then echo "${QA_COMPILED_ARCH:-x86_64}"; exit; fi
+  if [ "$1" = --print-arch ]; then
+    if [ -e "$QA_AFTER_CAPACITY" ] &&
+       { [ "${QA_ARCH_WHEN:-}" = space-only ] || grep -Fxq add "$QA_LOG"; }; then
+      case "${QA_ARCH_CHANGE:-}" in
+        compiled) echo aarch64; exit 0 ;;
+        unavailable) exit 1 ;;
+      esac
+    fi
+    echo "${QA_COMPILED_ARCH:-x86_64}"; exit
+  fi
   if [ "$1" = --version ]; then echo "apk-tools 3.0.5, compiled for x86_64."; exit; fi
   shift
 done
@@ -414,6 +427,20 @@ esac
         self.assertEqual(self.invoke(QA_SPACE="100000").returncode, 1)
         original.unlink()
         self.assertEqual(self.invoke(QA_SPACE="100000").returncode, 1)
+
+    def test_late_architecture_change_withdraws_every_receipt(self):
+        for mode in ({}, {"resolve_offline": True}, {"prior_checksum": "Q167dpK29gm1eWn1TR2/37lRJZRqc="}):
+            point = "after-solver" if mode else "space-only"
+            for fault in ("configured", "compiled", "unavailable"):
+                with self.subTest(mode=mode, fault=fault):
+                    self.arch_config.write_text("x86_64\n")
+                    self.after_capacity.unlink(missing_ok=True)
+                    self.log.write_text("")
+                    result = self.invoke(**mode, QA_SPACE="100000", QA_ARCH_WHEN=point, QA_ARCH_CHANGE=fault)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("APK architecture", result.stderr)
+                    self.assertEqual(self.log.read_text().splitlines().count("add"), int(bool(mode)))
 
     def test_bound_offline_plan_refuses_architecture_changed_by_solver(self):
         r = self.invoke(prior_checksum="Q167dpK29gm1eWn1TR2/37lRJZRqc=",
