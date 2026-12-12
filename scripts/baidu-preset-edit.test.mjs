@@ -378,6 +378,7 @@ async function scenario(kind){
     const control=name=>pane.querySelector("[data-baidu-directory-"+name+"]");
     const postRoutes=()=>traces.filter(([,m])=>m==="POST").map(([url])=>url);
     assert.match(button("paused").textContent,/重启不运行/);
+    assert.match(pane.querySelector("[data-baidu-preset-reconnect]")?.textContent??"",/原百度账号.*重新授权原目录.*手动确认启动同步/);
     assert.equal(button("use"),null,"cold state did not recover an old consent");
     assert.equal(button("start"),null);
     assert.deepEqual(postRoutes(),[]);
@@ -441,6 +442,7 @@ async function scenario(kind){
     await finish.click();
     await tick();
     assert.equal(grant,grantB);
+    assert.equal(pane.querySelector("[data-baidu-preset-reconnect]"),null,"fresh authorization removes the reconnect hint");
     assert.ok(button("use"),"fresh exact consent enables a new deliberate saved-pair review");
     assert.equal(button("start"),null,"fresh consent does not pick or start a schedule");
     await button("use").click();
@@ -749,6 +751,7 @@ async function scenario(kind){
   }
   if(firstSave){
     assert.equal(button("paused"),null);
+    assert.equal(panel.querySelector("[data-baidu-preset-reconnect]"),null,"empty state does not need reconnection");
     await button("choose").click();
     await panel.querySelector("[data-baidu-preset-save]").click();
     await tick();
@@ -833,6 +836,7 @@ async function scenario(kind){
   case "readonly":
     assert.match(button("paused").textContent,/new folder/);
     assert.ok(panel.querySelector("[data-baidu-preset-read-only]"));
+    assert.equal(panel.querySelector("[data-baidu-preset-reconnect]"),null,"read-only restore uses its own guidance");
     for(const action of ["edit", "editSave", "use", "forget", "choose", "start"])assert.equal(button(action),null);
     assert.notEqual(feedback.textContent,"baiduPresetSaved");
     await first.listeners.click(); // Detached stale handler cannot write.

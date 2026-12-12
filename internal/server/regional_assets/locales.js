@@ -408,6 +408,13 @@ translations["lzh-Hant"].push("未得可驗之存據，不可確言其配已存�
 translations.en.push("The save receipt could not be verified. Whether the pair was saved is unconfirmed. Sync was not started.");
 translations.fr.push("Le reçu n’a pas pu être vérifié. L’enregistrement de la paire n’est pas confirmé. La synchronisation n’a pas démarré.");
 translations.eo.push("La kvitanco ne povis esti kontrolita. Ne estas konfirmite ĉu la paro estis konservita. Sinkronigo ne estis startigita.");
+keys.push("baiduPresetReconnect");
+translations["zh-Hans"].push("要继续此配对，请先用原百度账号重新授权原目录，再手动确认启动同步。");
+translations["zh-Hant"].push("若要繼續此配對，請先以原百度帳號重新授權原資料夾，再手動確認啟動同步。");
+translations["lzh-Hant"].push("欲續此配，請以百度原戶復許原目，再親確認而啟。");
+translations.en.push("To resume this pair, use the original Baidu account to reauthorize the original folder, then confirm that you want to start syncing.");
+translations.fr.push("Pour reprendre cette synchronisation, autorisez à nouveau le dossier d’origine avec le compte Baidu d’origine, puis confirmez le démarrage.");
+translations.eo.push("Por rekomenci sinkronigon, permesu denove la originan dosierujon per la origina Baidu-konto, poste konfirmu la ekigon.");
 keys.push("baiduPresetReadOnly");
 translations["zh-Hans"].push("当前为只读恢复。只显示上次保存的配对，不会启动同步或修改配对。");
 translations["zh-Hant"].push("目前為唯讀復原。只顯示上次儲存的配對，不會啟動同步或修改配對。");

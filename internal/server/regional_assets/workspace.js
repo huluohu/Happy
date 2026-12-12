@@ -221,6 +221,11 @@
         } else if(ali&&scheduleEnabled&&!scheduleActive) {
           add(box,"p",t("alipanPresetFind"));
         }
+        if(baiduPair&&scheduleEnabled&&!scheduleConnected){
+          const note=add(box,"p",t("baiduPresetReconnect"));
+          note.dataset.baiduPresetReconnect="";
+          note.setAttribute("role","status");
+        }
         if(provider==="baidu"&&!scheduleEnabled){
           add(box,"p",t("baiduPresetReadOnly")).dataset.baiduPresetReadOnly="";
           return observed;
