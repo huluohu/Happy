@@ -35,6 +35,29 @@ happy acme-renewal-preflight --policy /absolute/private/predecessor.json
 这只确认提供的证书，不证明管理监听器实际上正在提供它。`due` 不代表已签发、已提交续签
 或已切换正在服务的证书；自动申请签发仍需要独立的授权、事务记录和真实签发验收。
 
+### 只有已封存旧证书的公开链时（可选）
+
+若手头只有这次已封存签发的**公开** PEM 链，可先离线拆出上面 `certificate` 所需的
+一张叶证书。需已有可信的 Python `cryptography`（支持 UTC 有效期及直接签发关系核验）。
+仅输入公开证书链，不要传入管理 TLS 配置、私钥或保险库。主机名须与原批准一致，
+`$OLD_LEAF_SHA256` 须是独立审核的原叶证书 DER 指纹，不是来源摘要，也不能从待核文件现算。
+
+```sh
+(
+  set -euC
+  umask 077
+  mkdir -- "${LEAF_DIR:?}"
+  python3 -I -B scripts/acme-public-leaf.py --host server.example \
+    --expect-leaf-sha256 "${OLD_LEAF_SHA256:?}" \
+    < "${PUBLIC_CHAIN:?}" > "$LEAF_DIR/old-leaf.pem"
+)
+```
+
+`$LEAF_DIR` 是当前服务用户控制的新私有绝对目录。仅当命令成功后使用输出。
+工具要求叶证书当前有效、仅含对应 DNS 名，且指纹匹配；如带上级证书，须从叶到签发者
+依次排列。它不证明根可信、已封存、在线部署或已续签。仍须用原批准策略与
+`happy acme-renewal-preflight` 核对。未完成订单恢复得到的候选不能代替原签发记录。
+
 ### 核对正在服务的旧证书（可选）
 
 ```sh
