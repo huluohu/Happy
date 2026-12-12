@@ -299,3 +299,130 @@ for (const cause of ["owner", "version", "session", "alias", "paused", "inactive
     assert.equal(r.calls.length, 1);
   });
 }
+
+function pendingFile(t: test.TestContext, queue = false) {
+  const calls: [string, unknown][] = [];
+  let finish!: (bytes: ArrayBuffer) => void, resume!: () => void;
+  let release!: () => void;
+  const h = harness(async (path, body) => {
+    calls.push([path, JSON.parse(JSON.stringify(body))]);
+    if (path === "certificates/preview") {
+      await new Promise<void>(done => { release = done; });
+      return { id: "fixture", version: 3, expires: "2030-01-01T00:00:00Z",
+        after: { name: body.name, enabled: true, kind: "certificate", certificateSHA256: "b".repeat(64) } };
+    }
+    return { sha256: "b".repeat(64), certificates: [], currentlyValid: true,
+      hostnameStatus: "not_checked", chainStatus: "incomplete" };
+  }, async (send, current) => {
+    if (queue) await new Promise<void>((resolve) => { resume = resolve; });
+    if (!current || current()) return send();
+  });
+  const view = h.mount("CertificateView.vue", {
+    active: true, blocked: false, locale: "en", readStatus: "current",
+    state: { services: [], snapshots: [], jobs: [], version: 3, identityVersion: 4,
+      ownerStamp: "c".repeat(64), sessionStamp: "d".repeat(64), canWrite: true, writeBlocked: false },
+  });
+  t.after(() => view.app.unmount());
+  const pick = (name: string) => h.id("certificate-file").props.onChange({
+    target: { files: [{ name, size: 3, arrayBuffer: () =>
+      new Promise<ArrayBuffer>((resolve) => { finish = resolve; }) }] },
+  });
+  const inspect = () => {
+    const button = h.nodes().find(n => n.type === "button" && n.text === messages.en.certificateInspectFile);
+    assert.ok(button);
+    return click(button);
+  };
+  const preview = () => h.id("certificate-file").parent!.parent!.props.onSubmit({ preventDefault() {} });
+  return { h, view, pick, inspect, preview, calls,
+    finish: () => finish(new Uint8Array([65, 66, 67]).buffer),
+    resume: () => resume(), release: () => release(),
+    shown: () => h.nodes().some(n => n.props.id === "certificate-inspection-result") };
+}
+
+for (const change of ["file", "hostname", "format", "inactive", "blocked", "owner", "session", "stale"]) {
+  test("file certificate check never sends a superseded read: " + change, async t => {
+    const r = pendingFile(t);
+    r.pick("old.pem");
+    await flush();
+    const pending = r.inspect();
+    await flush();
+    if (change === "file") r.pick("new.pem");
+    if (change === "hostname") await set(r.h.id("certificate-file-hostname"), "other.invalid");
+    if (change === "format") await set(r.h.id("certificate-format"), "der");
+    if (change === "inactive") r.view.props.active = false;
+    if (change === "blocked") r.view.props.blocked = true;
+    if (change === "owner") r.view.props.state.ownerStamp = "e".repeat(64);
+    if (change === "session") r.view.props.state.sessionStamp = "f".repeat(64);
+    if (change === "stale") r.view.props.readStatus = "stale";
+    await flush();
+    r.finish();
+    await pending;
+    assert.deepEqual(r.calls, []);
+    assert.equal(r.shown(), false);
+  });
+}
+
+for (const flow of ["inspect", "preview"] as const) {
+  test("queued public certificate " + flow + " cannot follow a change of owner", async t => {
+    const r = pendingFile(t, true);
+    await set(r.h.id("certificate-name"), "owned");
+    r.pick("old.pem");
+    await flush();
+    const pending = r[flow]();
+    await flush();
+    r.finish();
+    await flush();
+    assert.deepEqual(r.calls, []);
+    r.view.props.state.ownerStamp = "e".repeat(64);
+    await flush();
+    r.resume();
+    await pending;
+    assert.deepEqual(r.calls, []);
+    assert.equal(r.shown(), false);
+    await r.inspect();
+    assert.deepEqual(r.calls, []);
+  });
+}
+
+test("public file inspection uses the selected DER and hostname once", async t => {
+  const r = pendingFile(t);
+  await set(r.h.id("certificate-format"), "der");
+  await set(r.h.id("certificate-file-hostname"), "edge.invalid");
+  r.pick("owned.der");
+  await flush();
+  const pending = r.inspect();
+  await flush();
+  r.finish();
+  await pending;
+  assert.deepEqual(r.calls, [["certificates/inspect", { der: "QUJD", hostname: "edge.invalid" }]]);
+  assert.equal(r.shown(), true);
+});
+
+for (const update of ["none", "owner", "inactive", "write permission"]) {
+  test("public file preview respects parent pending echo and late " + update, async t => {
+    const r = pendingFile(t, true);
+    r.view.props.onMutationState = (pending: boolean) => { r.view.props.blocked = pending; };
+    await set(r.h.id("certificate-name"), "owned");
+    r.pick("owned.pem");
+    await flush();
+    const pending = r.preview();
+    await flush();
+    r.finish();
+    await flush();
+    assert.equal(r.view.props.blocked, false);
+    r.resume();
+    await flush();
+    assert.equal(r.view.props.blocked, true);
+    assert.deepEqual(r.calls, [["certificates/preview", { name: "owned", pem: "ABC", enabled: true }]]);
+    if (update === "owner") r.view.props.state.ownerStamp = "e".repeat(64);
+    if (update === "inactive") r.view.props.active = false;
+    if (update === "write permission") r.view.props.state.canWrite = false;
+    await flush();
+    r.release();
+    await pending;
+    await flush();
+    assert.equal(r.view.props.blocked, false);
+    assert.equal(r.h.nodes().some(n => n.props.id === "certificate-review"), update === "none");
+    assert.equal(r.calls.length, 1);
+  });
+}

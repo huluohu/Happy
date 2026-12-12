@@ -86,12 +86,20 @@ const draft = reactive({
     format: "pem" as CertificateFormat,
   }),
   file = ref<File | null>(null),
+  fileInput = ref<HTMLInputElement>(),
+  filePhase = ref<"idle" | "reading" | "sent">("idle"),
   selection = reactive({ name: "", hostname: "", version: "" });
 watch(
   [() => props.state.ownerStamp, () => props.state.sessionStamp, () => props.state.identityVersion],
   () => {
     selection.name = "";
     selection.hostname = "";
+    file.value = null;
+    if (fileInput.value) fileInput.value.value = "";
+    draft.name = draft.hostname = "";
+    draft.format = "pem";
+    tried.value = fileTried.value = false;
+    invalidatePreview();
   },
   { flush: "sync" },
 );
@@ -172,8 +180,10 @@ function report(e: unknown) {
   if (error.value === "unauthorized") emit("unauthorized");
 }
 watch(
-  [busy, uncertain, plan],
-  () => emit("mutation-state", busy.value, !!uncertain.value, !!plan.value),
+  [busy, filePhase, uncertain, plan],
+  // App reflects a pending mutation back as blocked. Local file reading
+  // and waiting for the auth lock are not yet a dispatched operation.
+  () => emit("mutation-state", busy.value && filePhase.value !== "reading", !!uncertain.value, !!plan.value),
   { immediate: true },
 );
 function invalidatePreview() {
@@ -224,7 +234,18 @@ function clearLeafInput(event: Event) {
   leafResult.value = "";
 }
 let inventoryAbort: AbortController | undefined;
-watch([draft, file, () => selection.version], invalidatePreview, { deep: true });
+watch([draft, file, () => selection.version], invalidatePreview, { deep: true, flush: "sync" });
+watch(
+  [() => props.active, () => props.readStatus, () => props.state.writeBlocked,
+    () => props.state.canWrite, () => props.state.version],
+  () => { if (filePhase.value !== "idle") previewGate.invalidate(); },
+  { flush: "sync" },
+);
+watch(
+  () => props.blocked,
+  () => { if (filePhase.value === "reading") previewGate.invalidate(); },
+  { flush: "sync" },
+);
 watch(
   [
     () => selection.name,
@@ -267,6 +288,7 @@ watch(
 );
 async function prepare(spec?: Spec, restore = false) {
   if (
+    (!spec && !restore && (!inspectionScope.value || reading.value)) ||
     (restore && !selection.version) ||
     props.blocked ||
     busy.value ||
@@ -294,6 +316,9 @@ async function prepare(spec?: Spec, restore = false) {
     }
   }
   const request = previewGate.begin(props.state.version);
+  const current = () => alive && previewGate.accepts(request, props.state.version);
+  const canSend = () => current() && !!inspectionScope.value && props.state.canWrite === true;
+  if (!spec && !restore) filePhase.value = "reading";
   busy.value = true;
   try {
     if (
@@ -301,28 +326,29 @@ async function prepare(spec?: Spec, restore = false) {
       !history.value.some((h) => String(h.version) === selection.version)
     )
       throw new APIError("certificate_history_missing");
-    const prepared = restore
-      ? await api<Plan>("certificates/restore-preview", {
-          name: selection.name,
-          version: Number(selection.version),
-        })
-      : await api<Plan>(
-          "certificates/preview",
-          spec
-            ? {
-                name: spec.name,
-                pem: spec.certificatePEM,
-                enabled: spec.enabled,
-              }
-            : {
-                name: draft.name,
-                ...(await certificateFileInput(file.value!, draft.format)),
-                enabled: true,
-              },
-        );
+    let prepared: Plan;
+    if (restore) {
+      prepared = await api<Plan>("certificates/restore-preview", {
+        name: selection.name,
+        version: Number(selection.version),
+      });
+    } else if (spec) {
+      prepared = await api<Plan>("certificates/preview", {
+        name: spec.name,
+        pem: spec.certificatePEM,
+        enabled: spec.enabled,
+      });
+    } else {
+      const name = draft.name;
+      const input = await certificateFileInput(file.value!, draft.format);
+      if (!canSend()) return;
+      prepared = await authenticationTransaction(() => {
+        filePhase.value = "sent";
+        return api<Plan>("certificates/preview", { name, ...input, enabled: true });
+      }, canSend);
+    }
     if (
-      !alive ||
-      !previewGate.accepts(request, props.state.version) ||
+      !current() ||
       prepared.version !== props.state.version
     )
       return;
@@ -331,9 +357,12 @@ async function prepare(spec?: Spec, restore = false) {
     await nextTick();
     document.getElementById("certificate-review")?.focus();
   } catch (e) {
-    if (alive && previewGate.accepts(request, props.state.version)) report(e);
+    if (current()) report(e);
   } finally {
-    if (alive) busy.value = false;
+    if (alive) {
+      filePhase.value = "idle";
+      busy.value = false;
+    }
   }
 }
 async function execute() {
@@ -393,7 +422,7 @@ async function cancel() {
   }
 }
 async function inspectFile() {
-  if (reading.value || busy.value) return;
+  if (!inspectionScope.value || reading.value || busy.value) return;
   fileTried.value = true;
   if (!validFile.value) {
     error.value = "certificate_limit";
@@ -407,11 +436,15 @@ async function inspectFile() {
   error.value = "";
   result.value = null;
   try {
-    const response = await api<CertificateReportData>("certificates/inspect", {
-      ...(await certificateFileInput(selected, draft.format)),
-      hostname: draft.hostname,
-    });
-    if (alive && readGate.accepts(request)) {
+    const hostname = draft.hostname;
+    const current = () => alive && !!inspectionScope.value && readGate.accepts(request);
+    const input = await certificateFileInput(selected, draft.format);
+    if (!current()) return;
+    const response = await authenticationTransaction(
+      () => api<CertificateReportData>("certificates/inspect", { ...input, hostname }),
+      current,
+    );
+    if (current()) {
       result.value = {
         source: "file",
         filename: selected.name,
@@ -747,6 +780,7 @@ onUnmounted(() => {
           >{{ t("certificateFile")
           }}<input
             id="certificate-file"
+            ref="fileInput"
             type="file"
             accept=".pem,.crt,.cer,.der"
             :disabled="busy"
@@ -772,7 +806,7 @@ onUnmounted(() => {
         <div class="actions">
           <button
             type="button"
-            :disabled="reading || busy"
+            :disabled="!inspectionScope || reading || busy"
             @click="inspectFile"
           >
             {{ t("certificateInspectFile") }}
@@ -780,7 +814,7 @@ onUnmounted(() => {
           <button
             class="primary"
             :disabled="
-              blocked ||
+              !inspectionScope ||
               busy ||
               reading ||
               !!uncertain ||
