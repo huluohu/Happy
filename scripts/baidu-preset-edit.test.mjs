@@ -108,7 +108,9 @@ async function scenario(kind){
   const forgetting=typeof kind==="string"&&kind.startsWith("cold-forget-");
   let releaseForget;
   const mediaStop=typeof kind==="string"&&kind.startsWith("cold-media-stop-");
-  const savedRestart=kind==="cold-app-saved-restart"||forgetting||mediaStop;
+  const terminal=typeof kind==="string"&&kind.startsWith("terminal-window-")?kind.slice("terminal-window-".length):"";
+  let serverTime="Sun, 13 Dec 2026 09:58:00 GMT", redirectRead=false;
+  const savedRestart=!!terminal||kind==="cold-app-saved-restart"||forgetting||mediaStop;
   const localProbe=kind?.localProbe;
   const inbound=typeof kind==="string"&&kind.startsWith("cold-inbound-");
   const inboundRequests=[];
@@ -138,7 +140,7 @@ async function scenario(kind){
   };
   const originalBody = new TextEncoder().encode("owned original bytes for read-only Baidu test");
   let record=firstSave?null:(reopening||localProbe||pickerMode==="saved")?updated:original, lost, readbackBlocked=false;
-  let readOnly=localProbe==="readonly"||kind==="preset-read-readonly", grant=coldConsent||coldSetup?null:grantA, folderReads=0;
+  let readOnly=localProbe==="readonly"||kind==="preset-read-readonly", grant=terminal?grantA:coldConsent||coldSetup?null:grantA, folderReads=0;
   const result=(wire,status=200)=>({ok:status===200,status,json:async()=>structuredClone(wire)});
   const fetch=async(url,init)=>{
     const method=init?.method??"GET";
@@ -267,6 +269,12 @@ async function scenario(kind){
         available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
+      if(terminal){
+        const exact=await response.json();
+        exact.baiduUpload=!!grant;
+        response.json=async()=>structuredClone(exact);
+        response.redirected=redirectRead;
+      }
       if(batchAuth){
         response.redirected=redirectStatus;
         if(!batchWritable)return result({connected:true,authorized:true,available:true,directory:true,
@@ -421,6 +429,7 @@ async function scenario(kind){
       if((initialLoss||staleIdle)&&!ready)return result({code:"cloud_storage_unavailable"},404);
       if(liveLoss)return ready?result({active:true,state:"waiting",rounds:1,totalUploaded:3,totalImported:2}):result({code:"cloud_storage_unavailable"},404);
       const response=result(pairReceipt??{active:false,state:readOnly?"auth-failed":"idle"});
+      if(terminal)response.headers={get:name=>name.toLowerCase()==="date"?serverTime:null};
       if(holdPairRefresh){
         holdPairRefresh=false;
         return new Promise(resolve=>{releasePairRefresh=()=>resolve(response);});
@@ -1279,6 +1288,112 @@ async function scenario(kind){
     }
     assert.equal(folderReads,1);
     for(const id of ["use","start"])assert.equal(button(id),null);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
+  if(terminal){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const control=name=>pane.querySelector("[data-baidu-directory-"+name+"]");
+    const posts=()=>traces.filter(([,method])=>method==="POST").map(([url])=>url.split("/baidu/")[1]);
+    const reads=()=>traces.filter(([url])=>url==="/api/cloud-storage/baidu/status").length;
+    const poll=async()=>{for(const refresh of intervals)await refresh();await tick();};
+    const receipt=()=>panel.querySelector("[data-schedule-receipt]");
+    const totals=()=>{
+      assert.equal(receipt().dataset.totalUploaded,3);
+      assert.equal(receipt().dataset.totalImported,2);
+      assert.match(receipt().textContent,/累计上传 3，导入 2/);
+      assert.match(button("paused").textContent,/root.*approved/);
+    };
+    // The last full round can finish before the lease deadline. The saved
+    // pair and receipt then stay unchanged when the consent later expires.
+    pairReceipt={...completedPair,windowEnds:"2026-12-13T10:00:00Z",rounds:4,totalUploaded:3,totalImported:2};
+    await poll();
+    totals();
+    const before=reads();
+    await poll();
+    assert.equal(reads(),before);
+    await button("use").click();
+    const stale=button("start");
+    assert.ok(stale);
+    serverTime="Sun, 13 Dec 2026 10:00:01 GMT";
+    if(terminal==="stopped")pairReceipt.state="stopped";
+    if(terminal==="late")holdFinishStatus=true;
+    else if(terminal==="replaced")grant=grantB;
+    else if(terminal==="unknown")failStatus=true;
+    else if(terminal!=="current")grant=null;
+    if(terminal==="redirect")redirectRead=true;
+    const pending=poll();
+    if(terminal==="late"){
+      await tick();
+      assert.equal(typeof releaseFinishStatus,"function");
+      permitStart=true;
+      await stale.click();
+      releaseFinishStatus();
+      await pending;
+      assert.deepEqual(posts(),["pair-schedule/start"]);
+      assert.equal(receipt().dataset.state,"waiting");
+      assert.equal(button("start"),null);
+      assert.equal(control("begin"),null);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    await pending;
+    assert.ok(reads()>before,"window completion needs an owner status read, not a timer-based expiry assumption");
+    totals();
+    const count=reads();
+    await poll();await poll();
+    assert.equal(reads(),count,"an unchanged terminal window cannot force endless status reads");
+    totals();
+    if(terminal==="current"){
+      assert.equal(button("start"),stale,"a current grant remains usable even after an old job window");
+      assert.equal(control("begin"),null);
+      assert.deepEqual(posts(),[]);
+      return;
+    }
+    assert.equal(stale.isConnected,false);
+    await stale.listeners.click();
+    assert.equal(!!button("start"),false);
+    assert.equal(!!button("use"),false);
+    assert.deepEqual(posts(),[]);
+    if(["unknown","redirect","replaced"].includes(terminal)){
+      assert.equal(control("begin"),null,"an unavailable or changed grant is not proof of disconnection");
+      const reload=panel.querySelector("[data-baidu-preset-reload]");
+      assert.ok(reload);
+      failStatus=false;redirectRead=false;
+      await reload.click();await tick();
+      totals();
+      assert.equal(!!control("begin"),!grant);
+      assert.equal(!!button("use"),!!grant);
+      assert.equal(button("start"),null);
+      assert.deepEqual(posts(),[]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    assert.ok(control("begin"));
+    await control("begin").click();await tick();
+    callbackReady=true;
+    await consentPolls.shift()();
+    assert.deepEqual(posts(),["begin"]);
+    await control("finish").click();await tick();
+    totals();
+    assert.equal(grant,grantB);
+    assert.equal(button("start"),null);
+    assert.deepEqual(posts(),["begin","directory/finish"]);
+    await button("use").click();
+    assert.equal(folderReads,2);
+    permitStart=true;
+    if(terminal==="wrong-account")rejectedStart="wrong-account";
+    const fresh=button("start");
+    await fresh.click();
+    await fresh.listeners.click();
+    await poll();
+    assert.deepEqual(posts(),["begin","directory/finish","pair-schedule/start"]);
+    if(terminal==="wrong-account"){
+      totals();
+      assert.equal(receipt().dataset.state,"complete");
+      assert.match(panel.querySelector("[data-baidu-saved-start-notice]").textContent,/这次启动未获准.*账号和原目录/);
+    }else assert.equal(receipt().dataset.state,"waiting");
+    assert.equal(button("start"),null);
     assert.deepEqual(unexpected,[]);
     return;
   }
@@ -2335,3 +2450,6 @@ for(const picker of ["first","edit","saved"])
 
 for(const phase of ["before","hash","during","redirect-review","refused-review","replaced","expired","failed","folder","redirect-status","blocked","late","current"])
   test("Baidu device batch binds file selection to the current directory grant: "+phase,()=>scenario("device-grant-"+phase));
+
+for(const phase of ["complete","stopped","current","replaced","unknown","redirect","wrong-account","late"])
+  test("Baidu terminal pair rechecks the original owner at the job deadline: "+phase,()=>scenario("terminal-window-"+phase));

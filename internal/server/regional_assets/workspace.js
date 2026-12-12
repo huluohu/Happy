@@ -480,6 +480,59 @@
         }
       }
 
+      // The last normal round may finish before the directory grant runs
+      // out. The job then stays "complete" even after the owner loses access.
+      // Read local authority once on termination and once across the deadline;
+      // a clock only schedules that observation, never decides authorization.
+      let checkedWindow=null;
+      async function checkTerminalWindow(result,serverTime,currentRead){
+        if(!scheduleConnected||scheduleActive||scheduleMutation||baiduEditFenced()||baiduDisconnect||
+           result.active!==false||!["complete","stopped"].includes(result.state)||
+           typeof result.windowEnds!=="string"||!scheduleGrant)return;
+        const end=Date.parse(result.windowEnds);
+        if(!Number.isFinite(end))return;
+        const now=Date.parse(serverTime);
+        const due=(Number.isFinite(now)?now:Date.now())>=end;
+        if(checkedWindow?.end===end&&(checkedWindow.due||!due))return;
+        const grant=scheduleGrant, folder=scheduleFolder, view=paintRequest;
+        let state;
+        try{
+          const reply=await req(provider,"status");
+          if(reply.status===200&&!reply.redirected)state=await reply.json();
+        }catch{ /* A failed observation cannot attest to the original grant. */ }
+        if(!currentRead()||baiduDisconnect||view!==paintRequest||grant!==scheduleGrant||folder!==scheduleFolder||
+           !schedulePanel.isConnected||scheduleActive||scheduleMutation||baiduEditFenced())return;
+        checkedWindow={end,due};
+        const same=state?.available===true&&state.directory===true&&state.folder===folder&&state.baiduScheduleUpload===true;
+        if(same&&state.connected===true&&state.authorized===true&&state.baiduUpload===true&&
+           typeof grant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(grant)&&state.baiduDirectoryGrant===grant)return;
+        scheduleConnected=false;
+        baiduEditing=false;
+        schedulePick++;
+        presetGeneration++;
+        schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren();
+        const choose=schedulePanel.querySelector("[data-schedule-choose]");
+        if(choose)choose.hidden=true;
+        if(same&&state.connected===false&&!state.authorized&&!state.awaiting&&!state.baiduDirectoryGrant&&!state.baiduDirectoryReview){
+          // Use this exact disconnected owner read. Do not race a new
+          // explicit authorization by starting a second status request.
+          scheduleStatusRead=null;
+          await paint(null,state);
+          return;
+        }
+        // Keep the original counters and pairing visible. Only an explicit
+        // reload may replace this view after an ambiguous or changed grant.
+        const box=schedulePanel.querySelector("[data-baidu-preset]");
+        if(!box)return;
+        box.replaceChildren();
+        if(preset)add(box,"p",t("baiduPresetPaused")+" · "+preset.local.name+" ↔ "+preset.remote).dataset.baiduPresetPaused="";
+        add(box,"p",t("baiduSetupUnavailable")).setAttribute("role","status");
+        const reload=button(box,t("baiduSetupReload"),()=>{
+          if(reload.isConnected&&!scheduleMutation&&!baiduEditFenced())return paint();
+        });
+        reload.dataset.baiduPresetReload="";
+      }
+
       async function showScheduledImport() {
         if(!scheduleEnabled||scheduleStatusRead||scheduleMutation||document.hidden||(baiduPair&&pendingLocalStop))return;
         // A Baidu pair mutation retires the pending read. Its late response
@@ -489,9 +542,10 @@
         const localStopEpoch=localStops;
         const currentRead=()=>scheduleStatusRead===read&&generation===pageGeneration&&(!baiduPair||localStopEpoch===localStops);
         try {
-          let result;
+          let result, statusReply;
           try{
-            result=await(await req(provider,route+"/status")).json();
+            statusReply=await req(provider,route+"/status");
+            result=await statusReply.json();
           }catch(error){
             // The mount can disappear before the first poll or after an idle
             // view. Neither proves the absence of a worker in this session.
@@ -625,6 +679,11 @@
           const stop=schedulePanel.querySelector("[data-schedule-stop]");
           if(start)start.hidden=scheduleActive||!scheduleConnected||baiduEditFenced()||(requireSavedResume&&(!presetLoaded||!!preset));
           if(stop)stop.hidden=!scheduleActive;
+          if(baiduPair&&statusReply.status===200&&!statusReply.redirected&&
+             (result.state==="complete"||result.state==="stopped")){
+            await checkTerminalWindow(result,statusReply.headers?.get("Date"),currentRead);
+            return;
+          }
           const mayHaveLostBaiduGrant=provider==="baidu"&&(outbound||pair)&&result.state==="check-remote";
           if((result.state==="auth-failed"||mayHaveLostBaiduGrant)&&scheduleConnected) {
             const authority=await(await req(provider,"status")).json();
@@ -642,6 +701,7 @@
         localPairOnly=false;
         if(baiduPair)showSavedStartNotice();
         preset=null;presetLoaded=false;scheduleActive=false;
+        checkedWindow=null;
         baiduScheduleKnown=false;baiduEditing=false;
         scheduleConnected=!!state.connected;
         scheduleFolder=state.folder;
@@ -1557,13 +1617,13 @@
     const disconnectRevision=s=>s?.connected===true&&s.authorized===true&&!s.awaiting&&
       typeof s.baiduDisconnectRevision==="string"&&/^[0-9a-f]{64}$/.test(s.baiduDisconnectRevision)?
       s.baiduDisconnectRevision:null;
-    const paint = async (cold=null) => {
+    const paint = async (cold=null,disconnectedStatus=null) => {
       if(baiduDisconnect?.pending)return;
       const paintID = ali || setup ? ++paintRequest : 0;
       if (setup&&!cold) void paintBaiduSetup();
       try {
-        const response=await req(provider,"status");
-        const s=await response.json();
+        const response=disconnectedStatus?null:await req(provider,"status");
+        const s=disconnectedStatus||await response.json();
         if (paintID!==paintRequest) return;
         if(cold){
           if(cold.ticket!==setupRequest||cold.previous!==displayedColdPair||pendingLocalStop)return;
