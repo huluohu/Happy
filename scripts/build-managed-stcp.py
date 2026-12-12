@@ -205,21 +205,30 @@ def main():
     mode.add_argument('--check-inputs', action='store_true')
     mode.add_argument('--output', type=Path)
     args = parser.parse_args()
+    try:
+        build_pair(args.frp_zip, args.arch, args.output, check_inputs=args.check_inputs)
+    except ValueError as error:
+        parser.error(str(error))
+
+
+def build_pair(archive, arch, output, *, check_inputs=False, stamp_owner=False):
     env = dict(os.environ, GOENV='off', GOWORK='off', GOFLAGS='', GOTOOLCHAIN='local',
-               GOOS='linux', GOARCH=args.arch, CGO_ENABLED='0', GOPROXY='off',
+               GOOS='linux', GOARCH=arch, CGO_ENABLED='0', GOPROXY='off',
                GOTELEMETRY='off')
+    if stamp_owner:
+        env.update(GOAMD64='v1', GOARM64='v8.0')
     if subprocess.check_output(['go', 'env', 'GOVERSION'], env=env).strip() != b'go1.27.4':
-        parser.error('requires Go 1.27.4')
-    dest = args.output.absolute() if args.output else None
+        raise ValueError('requires Go 1.27.4')
+    dest = output.absolute() if output else None
     if dest and (dest.exists() or dest.is_symlink() or not dest.parent.is_dir()):
-        parser.error('output must be a fresh directory under an existing directory')
+        raise ValueError('output must be a fresh directory under an existing directory')
     with tempfile.TemporaryDirectory(dir=dest.parent if dest else None) as tmp:
-        src, vendor = stage(args.frp_zip, Path(tmp))
+        src, vendor = stage(archive, Path(tmp))
         helper = './cmd/happy-frp-managed-helper'
         tag = '-tags=happy_managed_stcp_helper'
         subprocess.run(['go', 'list', '-buildvcs=false', '-mod=readonly', '-deps', tag, helper],
                        env=env, cwd=src, stdout=subprocess.DEVNULL, check=True)
-        if args.check_inputs:
+        if check_inputs:
             print('managed helper dependencies resolved; no binary built')
             return
         bundle = Path(tmp) / 'bundle'
@@ -227,11 +236,13 @@ def main():
         for cwd, tags, target, name in (
                 (src, tag, helper, 'happy-frp-managed-helper'),
                 (ROOT, '-tags=happy_managed_stcp_owner', './cmd/happy', 'happy')):
-            subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
+            # The helper is a temporary patched projection, not a Git checkout.
+            vcs = '-buildvcs=true' if stamp_owner and name == 'happy' else '-buildvcs=false'
+            subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', vcs,
                             tags, '-o', str(bundle / name), target], cwd=cwd, env=env, check=True)
             (bundle / name).chmod(0o755)
         shutil.copyfile(vendor / 'LICENSE', bundle / 'FRP-LICENSE')
-        manifest = {'linux': args.arch, 'frp': VERSION, 'sourceSHA256': ZIP,
+        manifest = {'linux': arch, 'frp': VERSION, 'sourceSHA256': ZIP,
                     'patchSHA256': PATCH, 'files': {p.name: digest(p) for p in bundle.iterdir()}}
         (bundle / 'managed-stcp.json').write_text(json.dumps(manifest, sort_keys=True) + '\n')
         bundle.rename(dest)

@@ -1,0 +1,181 @@
+"""Build an unsigned, separate Linux STCP owner/helper cohort from one clean checkout.
+
+Run in a fresh checkout with local dependencies, no web/dist and an output path
+outside the checkout. No package installation or changes to default releases.
+The amd64/ and arm64/ folders are separate review inputs. Their respective
+managed-stcp.json digests are listed in cohort.json for independent review.
+This report is not a signature, approval or permission to run the programs.
+"""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+build_pair = runpy.run_path(str(ROOT / 'scripts/build-managed-stcp.py'))['build_pair']
+sbom = runpy.run_path(str(ROOT / 'scripts/web_build_sbom.py'))
+ARCHES = ('amd64', 'arm64')
+
+
+def need(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def source(expected):
+    def git(*args):
+        return subprocess.check_output(['git', '--no-optional-locks', *args], cwd=ROOT)
+    need(not git('status', '--porcelain', '--untracked-files=normal'), 'clean checkout required')
+    commit, tree = git('rev-parse', 'HEAD', 'HEAD^{tree}').decode('ascii').splitlines()
+    need(re.fullmatch('[0-9a-f]{40}', commit) and expected == commit and
+         re.fullmatch('[0-9a-f]{40}', tree), 'reviewed commit required')
+    return tree
+
+
+def digest(path):
+    need(not path.is_symlink() and path.is_file(), 'expected a regular build output')
+    h = sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def web_digest(dist):
+    need(dist.is_dir() and not dist.is_symlink() and (dist / 'index.html').is_file(),
+         'missing frontend build')
+    files = {}
+    for path in sorted(dist.rglob('*')):
+        need(not path.is_symlink(), 'linked frontend output')
+        if not path.is_dir():
+            files[path.relative_to(dist).as_posix()] = digest(path)
+    need(any(name.endswith('.js') for name in files), 'missing frontend scripts')
+    return sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def inspect(program, arch, commit):
+    env = dict(os.environ, GOENV='off', GOFLAGS='', GOWORK='off', GOTOOLCHAIN='local',
+               GOTELEMETRY='off', GOPROXY='off')
+    info = json.loads(subprocess.check_output(
+        ['go', 'version', '-m', '-json', str(program)], cwd=ROOT, env=env))
+    owner = program.name == 'happy'
+    need(info.get('GoVersion') == 'go1.27.4' and
+         info.get('Path') == 'happy.local/happy/cmd/' + program.name, 'wrong binary role or compiler')
+    rows = info.get('Settings', [])
+    settings = {row['Key']: row.get('Value') for row in rows}
+    expected = {'GOOS': 'linux', 'GOARCH': arch, 'CGO_ENABLED': '0', '-trimpath': 'true',
+                '-tags': 'happy_managed_stcp_' + ('owner' if owner else 'helper')}
+    expected.update({'GOAMD64': 'v1'} if arch == 'amd64' else {'GOARM64': 'v8.0'})
+    if owner:
+        expected.update({'vcs': 'git', 'vcs.revision': commit, 'vcs.modified': 'false'})
+    need(len(settings) == len(rows) and expected.items() <= settings.items(),
+         'unverified build settings or source revision')
+
+
+def bundle_pin(path, arch):
+    manifest = path / 'managed-stcp.json'
+    record = json.loads(manifest.read_bytes())
+    names = ('happy', 'happy-frp-managed-helper', 'FRP-LICENSE')
+    need(record.get('linux') == arch and
+         record.get('files') == {name: digest(path / name) for name in names},
+         'bundle changed during build')
+    return digest(manifest)
+
+
+def installed(web, lock):
+    # Use the release gate for root/direct dependencies. Also verify transitive
+    # manifests present on this platform, not the hidden npm installation lock.
+    sbom['checked_install'](web, lock)
+    packages = sbom['read_json'](lock)['packages']
+    present = set()
+
+    def visit(modules):
+        need(modules.is_dir() and not modules.is_symlink(), 'invalid node_modules tree')
+        for entry in modules.iterdir():
+            if entry.name.startswith('.'):
+                continue
+            need(entry.is_dir() and not entry.is_symlink(), 'invalid installed package')
+            for folder in entry.iterdir() if entry.name.startswith('@') else [entry]:
+                key = folder.relative_to(web).as_posix()
+                manifest = folder / 'package.json'
+                need(key in packages and manifest.is_file() and manifest.resolve() == manifest,
+                     'unlocked or linked frontend package: ' + key)
+                row = sbom['read_json'](manifest.read_bytes())
+                need(row.get('name') == key.split('node_modules/')[-1]
+                     and row.get('version') == packages[key]['version'],
+                     'Installed frontend package differs from lock: ' + key)
+                present.add(key)
+                nested = folder / 'node_modules'
+                if nested.exists() or nested.is_symlink():
+                    visit(nested)
+
+    modules = web / 'node_modules'
+    visit(modules)
+    need(all(not key or key in present or row.get('optional') is True
+             for key, row in packages.items()), 'missing required frontend lock entry')
+    vite = modules / 'vite' / packages['node_modules/vite']['bin']['vite']
+    need(vite.is_file() and vite.resolve() == vite and
+         (modules / '.bin/vite').resolve() == vite, 'wrong installed vite entrypoint')
+
+
+def frontend(web):
+    lockfile = web / 'package-lock.json'
+    lock = lockfile.read_bytes()
+    installed(web, lock)
+    node = (ROOT / '.node-version').read_text(encoding='ascii').strip()
+    npm = sbom['PINNED_NPM']
+    need(re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+', node) and
+         subprocess.check_output(['node', '--version'], cwd=web).strip() == ('v'+node).encode(),
+         'unexpected node version')
+    need(subprocess.check_output(['npm', '--offline', '--version'], cwd=web).strip() == npm.encode(),
+         'unexpected npm version')
+    subprocess.run(['npm', '--offline', 'run', 'build'], cwd=web, check=True)
+    need(lockfile.read_bytes() == lock, 'frontend lock changed during build')
+    installed(web, lock)
+    return {'node': node, 'npm': npm, 'lockSHA256': sha256(lock).hexdigest()}
+
+
+def assemble(archive, commit, dest):
+    dest = dest.absolute()
+    need(dest.parent.resolve(strict=True) == dest.parent and not dest.is_relative_to(ROOT)
+         and not dest.exists() and not dest.is_symlink(), 'fresh output outside checkout required')
+    tree = source(commit)
+    dist = ROOT / 'web/dist'
+    need(not dist.exists() and not dist.is_symlink(), 'use a fresh checkout without web/dist')
+    inputs = frontend(ROOT / 'web')
+    web = web_digest(dist)
+    pins = {}
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        stage = Path(tmp) / 'cohort'
+        stage.mkdir()
+        for arch in ARCHES:
+            need(source(commit) == tree and web_digest(dist) == web, 'build inputs changed')
+            bundle = stage / arch
+            build_pair(archive, arch, bundle, stamp_owner=True)
+            for name in ('happy', 'happy-frp-managed-helper'):
+                inspect(bundle / name, arch, commit)
+            pins[arch] = bundle_pin(bundle, arch)
+        need(source(commit) == tree and web_digest(dist) == web, 'build inputs changed')
+        need(pins == {arch: bundle_pin(stage / arch, arch) for arch in ARCHES}, 'bundle drift')
+        report = {'format': 'happy-managed-stcp-cohort-v1', 'sourceCommit': commit,
+                  'sourceTree': tree, 'frontend': inputs, 'webSHA256': web, 'bundles': pins}
+        (stage / 'cohort.json').write_text(json.dumps(report, sort_keys=True) + '\n')
+        need(not dest.exists() and not dest.is_symlink(), 'output no longer fresh')
+        stage.rename(dest)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--frp-zip', type=Path, required=True)
+    parser.add_argument('--source-commit', required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        assemble(args.frp_zip, args.source_commit, args.output)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as e:
+        parser.error(str(e))
