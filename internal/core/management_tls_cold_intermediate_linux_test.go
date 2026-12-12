@@ -59,7 +59,7 @@ func TestColdSealedRenewalPastIntermediateExpiry(t *testing.T) {
 	rootKey, oldKey, nextKey, leafKey, otherKey := key(), key(), key(), key(), key()
 	root := makeCert(1, "Owned root", true, start, now.Add(240*time.Hour), rootKey, nil, rootKey)
 	oldCA := makeCert(2, "Expired intermediate", true, start, now.Add(-time.Hour), oldKey, root, rootKey)
-	nextCA := makeCert(3, "New intermediate", true, start, now.Add(120*time.Hour), nextKey, root, rootKey)
+	nextCA := makeCert(3, "New intermediate", true, start, now.Add(72*time.Hour), nextKey, root, rootKey)
 	active := makeCert(4, "Old leaf", false, start, now.Add(24*time.Hour), leafKey, oldCA, oldKey)
 	next := makeCert(5, "Successor leaf", false, start, now.Add(96*time.Hour), leafKey, nextCA, nextKey)
 	future := makeCert(6, "Future old leaf", false, now.Add(time.Hour), now.Add(24*time.Hour), leafKey, oldCA, oldKey)
@@ -81,7 +81,7 @@ func TestColdSealedRenewalPastIntermediateExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clear(rawKey)
-	check := func(name string, prior []*x509.Certificate, result acmeissuer.Result, allowExpired, allowed, want bool) {
+	check := func(name string, prior []*x509.Certificate, result acmeissuer.Result, allowExpired, allowed, want bool, publication ...time.Time) {
 		t.Run(name, func(t *testing.T) {
 			var chain bytes.Buffer
 			for _, c := range prior {
@@ -99,9 +99,19 @@ func TestColdSealedRenewalPastIntermediateExpiry(t *testing.T) {
 			if err := os.WriteFile(path, before, 0600); err != nil {
 				t.Fatal(err)
 			}
+			// Advance the clock after approval, not during initial chain checks.
+			at := now
 			changed, err := stageConfirmedManagementResultWithClock(origin, path, fingerprint(prior[0]), result,
-				allowExpired, ordinaryTLSPublication, func(actual [32]byte) bool { return allowed && actual == sha256.Sum256(before) },
-				func() time.Time { return now })
+				allowExpired, ordinaryTLSPublication, func(actual [32]byte) bool {
+					if len(publication) != 0 {
+						at = publication[0]
+					}
+					return allowed && actual == sha256.Sum256(before)
+				},
+				func() time.Time { return at })
+			if len(publication) != 0 && !want && (err == nil || err.Error() != "tls_deploy_renewal_window_changed") {
+				t.Fatalf("expected final publication time refusal, got %v", err)
+			}
 			after, readErr := os.ReadFile(path)
 			defer clear(after)
 			if readErr != nil {
@@ -128,6 +138,10 @@ func TestColdSealedRenewalPastIntermediateExpiry(t *testing.T) {
 	predecessor := []*x509.Certificate{active, oldCA, root}
 	valid := receipt(next, nextCA, root)
 	check("cold owns sealed successor", predecessor, valid, true, true, true)
+	check("last instant before successor issuer expiry", predecessor, valid, true, true, true, nextCA.NotAfter.Add(-time.Nanosecond))
+	check("successor issuer expires during approval", predecessor, valid, true, true, false, nextCA.NotAfter)
+	check("rollback before predecessor due and issuer expiry", predecessor, valid, true, true, false, oldCA.NotAfter.Add(-time.Second))
+	check("rollback to exact predecessor issuer expiry", predecessor, valid, true, true, true, oldCA.NotAfter)
 	check("not cold", predecessor, valid, false, true, false)
 	check("missing issuance receipt", predecessor, acmeissuer.Result{}, true, true, false)
 	check("lost approval", predecessor, valid, true, false, false)

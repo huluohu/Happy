@@ -177,7 +177,8 @@ func stageManagementTLSWithClock(origin, path, candidate, expected, approved str
 			at = cert.NotAfter
 		}
 	}
-	expired := allowExpired && issuedChain != nil && approved != "" && !now.Before(at)
+	cold := allowExpired && issuedChain != nil && approved != ""
+	expired := cold && !now.Before(at)
 	if e != nil && expired {
 		// In this proof-only cold path, the leaf or a required issuer
 		// can have expired. Verify the whole old chain at its last
@@ -269,15 +270,20 @@ func stageManagementTLSWithClock(origin, path, candidate, expected, approved str
 	if stillApproved != nil && !stillApproved(sha256.Sum256(active)) {
 		return "", fail("tls_deploy_renewal_approval_changed")
 	}
-	// Only management's live authorized renewal has this final time gate.
-	// Manual publication, site handoff and sealed cold recovery keep their
-	// existing contracts, including handoff's external durable replay floor.
-	if mode == managementLivePublication {
+	// Recheck after the final approval and file sync. Only sealed cold
+	// recovery can replace an expired predecessor. A clock rollback may
+	// have made that chain live again, in which case it must still be due.
+	// Manual publication and site handoff keep their separate contracts.
+	if mode == managementLivePublication || cold {
 		publishAt := clock()
-		window := observedCertificateRenewalWindow(current[0], publishAt)
-		if window == nil || window.Status != "due" || !publishAt.Before(expiry) ||
-			!publishAt.Before(nextExpiry) {
+		if !publishAt.Before(nextExpiry) {
 			return "", fail("tls_deploy_renewal_window_changed")
+		}
+		if !cold || publishAt.Before(expiry) {
+			window := observedCertificateRenewalWindow(current[0], publishAt)
+			if window == nil || window.Status != "due" || !publishAt.Before(expiry) {
+				return "", fail("tls_deploy_renewal_window_changed")
+			}
 		}
 		for _, chain := range [][]*x509.Certificate{current, next} {
 			for _, cert := range chain {
