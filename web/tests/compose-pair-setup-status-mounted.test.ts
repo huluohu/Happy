@@ -211,3 +211,102 @@ test("TLS page renews setup authority and drops the old private CA review on acc
   assert.ok(!h.nodes().some((n) => n.text?.includes("new.test") || n.props.id === "compose-pair-heading"));
   assert.deepEqual(actions, ["read", "preview", "read", "preview"]);
 });
+
+for (const scenario of ["issuer", "receiver", "queued", "late timer", "sent"] as const) {
+  test("renewal setup has a bounded local review without replay: " + scenario, async (t) => {
+    let elapsed = 0, configured = 0, queued = false;
+    let wake: (() => void) | undefined, release: (() => void) | undefined;
+    const wait = () => new Promise<void>((resolve) => { release = resolve; });
+    const actions: string[] = [];
+    const receiver = scenario === "receiver";
+    const preview = receiver ? "preview-receiver" : "preview";
+    const start = Date.UTC(2026, 11, 12, 14);
+    const h = harness(async (path, body) => {
+      assert.equal(path, "http/tls/compose-pair-setup");
+      if (!body) return { phase: "ready" };
+      actions.push(body.action);
+      if (body.action === preview) return { phase: "ready", review: {
+        token: String(actions.length).repeat(48), listen: "127.0.0.1:18443", hosts: ["owned.test","edge.owned.test"],
+        leafSHA256: "a".repeat(64), directory: receiver ? "" : "https://issuer.test/acme",
+        expires: new Date(start + elapsed + 180000).toISOString(),
+      } };
+      assert.equal(body.action, "install");
+      assert.equal(body.token, String(actions.length - 1).repeat(48));
+      assert.equal(body.confirm, true);
+      if (scenario === "sent") await wait();
+      return { phase: "configured" };
+    }, async (action, current) => {
+      if (queued) {
+        queued = false;
+        await wait();
+      }
+      if (current?.() === false) throw Error("authentication_superseded");
+      return action();
+    }, { globals: {
+      performance: { now: () => elapsed },
+      // The client is hours ahead or behind. Server timestamps are not local deadlines.
+      Date: class extends Date {
+        static now() { return start + (receiver ? -1 : 1) * 3600000 + elapsed; }
+      },
+      setTimeout(callback: () => void, delay: number) {
+        assert.equal(delay, 180000);
+        wake = callback;
+        return 1;
+      },
+      clearTimeout() { wake = undefined; },
+    } });
+    const view = h.mount("ComposePairRenewalSetup.vue", {
+      active: true, blocked: false, locale: "en", authority: "owner", onConfigured: () => configured++,
+    });
+    t.after(() => view.app.unmount());
+    await flush();
+    const confirm = () => h.nodes().find((n) => n.type === "button" && n.text?.trim() === "Confirm and save");
+    const file = () => h.nodes().find((n) => n.props.type === "file");
+    const submit = async () => {
+      assert.ok(file());
+      Object.assign(file()!, { files: [{ size: 2, text: async () => "{}" }] });
+      await h.nodes().find((n) => n.type === "form")!.props.onSubmit({ preventDefault() {} });
+      await flush();
+    };
+    if (receiver) {
+      const checkbox = h.nodes().find((n) => n.props.type === "checkbox")!;
+      checkbox.props["onUpdate:modelValue"](true);
+      await flush();
+    }
+    await submit();
+    const old = confirm();
+    assert.ok(old);
+    assert.deepEqual(actions, [preview]);
+    if (scenario === "queued" || scenario === "sent") {
+      queued = scenario === "queued";
+      const result = click(old);
+      await flush();
+      assert.ok(release);
+      elapsed = 180000;
+      release();
+      await result;
+      if (scenario === "sent") {
+        assert.equal(configured, 1);
+        assert.deepEqual(actions, [preview, "install"]);
+        return;
+      }
+    } else {
+      elapsed = 180000;
+      if (scenario === "late timer") await click(old);
+      else wake?.();
+    }
+    await flush();
+    assert.deepEqual(actions, [preview]);
+    assert.equal(configured, 0);
+    assert.ok(!confirm());
+    const field = file();
+    assert.ok(field && !("files" in field));
+    assert.ok(h.nodes().some((n) => n.text?.includes("Save not submitted")));
+    await submit();
+    await click(old);
+    assert.deepEqual(actions, [preview, preview]);
+    await click(confirm()!);
+    assert.equal(configured, 1);
+    assert.deepEqual(actions, [preview, preview, "install"]);
+  });
+}

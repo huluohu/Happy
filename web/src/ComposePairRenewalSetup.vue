@@ -168,7 +168,34 @@ const notSubmitted = ref(false);
 const receiverMode = ref(false);
 const receivedCopy = computed(() => receiveLabels[props.locale]);
 const setup = ref<Setup>();
-const review = ref<Review>();
+// Both server previews last three minutes. Bound the local review from
+// dispatch, including transit and any later wait for the authentication
+// lock. Browser and server clocks need not agree; only the server decides
+// whether the submitted token and its bound scope are still valid.
+type ReviewWindow = { wall: number; mono: number };
+const review = ref<Review & ReviewWindow>();
+function remaining(shown: Review & ReviewWindow) {
+  const wall = Date.now() - shown.wall;
+  const mono = performance.now() - shown.mono;
+  if (wall < 0 || mono < 0 || !Number.isFinite(Date.parse(shown.expires))) return 0;
+  return 180_000 - Math.max(wall, mono);
+}
+watch(review, (shown, _, cleanup) => {
+  if (!shown) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const check = () => {
+    if (review.value !== shown) return;
+    const delay = remaining(shown);
+    if (delay > 0) {
+      timer = setTimeout(check, Math.ceil(delay));
+      return;
+    }
+    review.value = undefined;
+    notSubmitted.value = true;
+  };
+  check();
+  cleanup(() => clearTimeout(timer));
+});
 const busy = ref(false);
 const problem = ref(false);
 const listen = ref("");
@@ -217,8 +244,10 @@ async function run(action?: "preview" | "install" | "cancel") {
   }
   const attached = () => stamp === epoch && props.active && authority === props.authority;
   const current = () => attached() && (!action || (!request.interrupted && !props.blocked));
+  const shown = action === "install" || action === "cancel" ? review.value : undefined;
   try {
     let body: Record<string, unknown> | undefined;
+    const started: ReviewWindow = { wall: 0, mono: 0 };
     if (action === "preview") {
       const source = file.value?.files?.[0];
       if (!source || !source.size || source.size > 48 * 1024)
@@ -240,25 +269,35 @@ async function run(action?: "preview" | "install" | "cancel") {
       if (!current()) return;
       if (file.value) file.value.value = "";
     } else if (action) {
-      if (!review.value?.token) return;
+      if (!shown?.token) return;
       body = {
         action,
-        token: review.value.token,
+        token: shown.token,
         ...(action === "install" ? { confirm: true } : {}),
       };
       review.value = undefined;
     }
+    const dispatchable = () => current() && (!shown || remaining(shown) > 0);
     const value = await authenticationTransaction(
       () => {
+        if (!dispatchable()) throw new Error("review_not_current");
+        if (action === "preview") {
+          started.wall = Date.now();
+          started.mono = performance.now();
+        }
         request.sent = true;
         return api<Setup>(path, body);
       },
-      current,
+      dispatchable,
     );
     if (!current()) return;
+    if (!request.sent) {
+      if (request.install) notSubmitted.value = true;
+      return;
+    }
     problem.value = false;
     setup.value = { phase: value.phase };
-    review.value = value.review;
+    review.value = action === "preview" && value.review ? { ...value.review, ...started } : undefined;
     if (value.phase === "configured" && (action === "install" || checkingUnknown)) {
       account.value = "";
       emit("configured");
@@ -269,6 +308,7 @@ async function run(action?: "preview" | "install" | "cancel") {
       emit("unauthorized");
       return;
     }
+    if (action === "cancel" && !request.sent && shown && remaining(shown) <= 0) return;
     if (request.install) {
       if (request.sent) setup.value = { phase: "unknown" };
       else {
