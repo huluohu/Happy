@@ -23,6 +23,8 @@ const copy: Record<Locale, readonly string[]> = {
     "结果未确认。请刷新状态，操作不会自动重发。",
     "监听已结束。",
     "保留撤销记录并恢复监听",
+    "批准的撤销目标",
+    "不在撤销范围内",
   ],
   "zh-Hant": [
     "本機受管 STCP",
@@ -40,6 +42,8 @@ const copy: Record<Locale, readonly string[]> = {
     "結果未確認。請重新整理狀態，不會自動重送。",
     "監聽已結束。",
     "保留撤銷記錄並恢復監聽",
+    "已核准的撤銷目標",
+    "不在撤銷範圍內",
   ],
   "lzh-Hant": [
     "本機所管 STCP",
@@ -57,6 +61,8 @@ const copy: Record<Locale, readonly string[]> = {
     "未能確知。請重閱，不復發令。",
     "聽已止。",
     "存撤役之記而復聽",
+    "所准撤之役",
+    "不在撤列",
   ],
   en: [
     "Local managed STCP",
@@ -74,6 +80,8 @@ const copy: Record<Locale, readonly string[]> = {
     "Outcome unconfirmed. Refresh the status. No request will be repeated automatically.",
     "Listener stopped.",
     "Resume listener with retirement preserved",
+    "Approved retirement target",
+    "Outside the retirement scope",
   ],
   fr: [
     "STCP local géré",
@@ -91,6 +99,8 @@ const copy: Record<Locale, readonly string[]> = {
     "Résultat non confirmé. Actualisez l’état. Aucun renvoi automatique.",
     "Écoute terminée.",
     "Reprendre l’écoute en conservant le retrait",
+    "Service dont le retrait est approuvé",
+    "Hors du périmètre du retrait",
   ],
   eo: [
     "Loka administrata STCP",
@@ -108,10 +118,19 @@ const copy: Record<Locale, readonly string[]> = {
     "Rezulto nekonfirmita. Relegu la staton. Neniu aŭtomata resendo.",
     "Aŭskultado ĉesis.",
     "Reaŭskulti konservante la revokon",
+    "Aprobita celo de revoko",
+    "Ekster la amplekso de la revoko",
   ],
 };
 const t = computed(() => copy[props.locale]);
-type State = { service: string; port: number; version: number; status: string };
+type State = {
+  service: string;
+  otherService: string;
+  digest: string;
+  port: number;
+  version: number;
+  status: string;
+};
 type Action = "enroll" | "start" | "retire";
 const state = ref<State>();
 const setup = ref<{ pins: string[]; saved?: string }>();
@@ -171,11 +190,27 @@ function shape(s: State) {
     typeof s.service === "string" &&
     s.service.length > 0 &&
     s.service.length <= 128 &&
+    typeof s.otherService === "string" &&
+    s.otherService.length > 0 &&
+    s.otherService.length <= 128 &&
+    s.otherService !== s.service &&
+    typeof s.digest === "string" &&
+    /^[a-f0-9]{64}$/.test(s.digest) &&
+    s.digest !== "0".repeat(64) &&
     Number.isInteger(s.port) &&
     s.port >= 1024 &&
     s.port <= 65535 &&
     Number.isSafeInteger(s.version) &&
     s.version > 0
+  );
+}
+function sameScope(result: State, before: State) {
+  return (
+    shape(result) &&
+    result.service === before.service &&
+    result.otherService === before.otherService &&
+    result.port === before.port &&
+    result.digest === before.digest
   );
 }
 function fresh(plan: NonNullable<typeof review.value>) {
@@ -283,10 +318,8 @@ async function send(kind: "read" | "review" | "confirm") {
                 : undefined;
     } else if (kind === "review") {
       if (
-        !shape(result) ||
+        !sameScope(result, before!) ||
         result.status !== "preview" ||
-        result.service !== before!.service ||
-        result.port !== before!.port ||
         result.version !== before!.version ||
         typeof result.preview !== "string" ||
         !/^[A-Za-z0-9_-]{20,64}$/.test(result.preview)
@@ -308,13 +341,16 @@ async function send(kind: "read" | "review" | "confirm") {
             : "retired";
       if (
         result.status !== expected ||
-        (selected === "retire" &&
-          (result.service !== before!.service ||
-            result.version !== before!.version + 1))
+        !sameScope(result, before!) ||
+        result.version !== before!.version + (selected === "retire" ? 1 : 0)
       )
         throw Error();
       const resumed = before!.status === "resume";
-      state.value = { ...before!, status: resumed ? "recorded" : expected };
+      state.value = {
+        ...before!,
+        version: result.version,
+        status: resumed ? "recorded" : expected,
+      };
       message.value = resumed
         ? 10
         : selected === "retire"
@@ -366,7 +402,24 @@ onUnmounted(() => {
     <h2 id="stcp-heading">{{ t[0] }}</h2>
     <p>{{ t[1] }}</p>
     <p>
-      <bdi>{{ state.service }}</bdi> · <code>127.0.0.1:{{ state.port }}</code>
+      <code>127.0.0.1:{{ state.port }}</code>
+    </p>
+    <dl class="fields">
+      <div>
+        <dt>{{ t[15] }}</dt>
+        <dd>
+          <bdi id="stcp-target">{{ state.service }}</bdi>
+        </dd>
+      </div>
+      <div>
+        <dt>{{ t[16] }}</dt>
+        <dd>
+          <bdi id="stcp-other">{{ state.otherService }}</bdi>
+        </dd>
+      </div>
+    </dl>
+    <p>
+      approved.json SHA-256: <code id="stcp-digest">{{ state.digest }}</code>
     </p>
     <p v-if="message !== undefined" id="stcp-result" role="status">
       {{ t[message] }}
@@ -410,3 +463,11 @@ onUnmounted(() => {
     </div>
   </section>
 </template>
+
+<style scoped>
+bdi,
+code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+</style>

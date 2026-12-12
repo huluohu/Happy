@@ -23,7 +23,7 @@ type ManagedSTCPOwner struct {
 	ctx                        context.Context
 	approval                   OwnerManagedFRPApproval
 	profile                    ordinaryProfile
-	target                     string
+	target, other              string
 	targetID                   ordinaryService
 	port                       int
 	version                    uint64
@@ -37,11 +37,13 @@ type ManagedSTCPOwner struct {
 }
 
 type ManagedSTCPResult struct {
-	Status  string `json:"status"`
-	Preview string `json:"preview,omitempty"`
-	Service string `json:"service,omitempty"`
-	Version uint64 `json:"version,omitempty"`
-	Port    int    `json:"port,omitempty"`
+	Status       string `json:"status"`
+	Preview      string `json:"preview,omitempty"`
+	Service      string `json:"service,omitempty"`
+	OtherService string `json:"otherService,omitempty"`
+	Digest       string `json:"digest,omitempty"`
+	Version      uint64 `json:"version,omitempty"`
+	Port         int    `json:"port,omitempty"`
 }
 
 func OpenManagedSTCPOwner(ctx context.Context, directory, digest string) (*ManagedSTCPOwner, error) {
@@ -108,10 +110,12 @@ func OpenManagedSTCPOwner(ctx context.Context, directory, digest string) (*Manag
 		if r.Service == b.Retire.Service {
 			m.target = r.Name
 			m.targetID = ordinaryService(r.Service)
+		} else {
+			m.other = r.Name
 		}
 	}
 	seal, e := manifest.seal()
-	if e != nil || seal != b.Manifest || m.target == "" {
+	if e != nil || seal != b.Manifest || m.target == "" || m.other == "" {
 		return nil, bad
 	}
 	m.port, m.version, m.request = b.Port, b.Retire.Version, b.Retire.Request
@@ -173,7 +177,8 @@ func (m *ManagedSTCPOwner) Control(ctx context.Context, actor, epoch, session, a
 		}
 		m.reviewedState = v.Status
 		m.session, m.action, m.challenge, m.expires = session, action, rand.Text(), time.Now().Add(time.Minute)
-		return ManagedSTCPResult{Status: "preview", Preview: m.challenge, Service: m.target, Version: v.Version, Port: m.port}
+		v.Status, v.Preview = "preview", m.challenge
+		return v
 	}
 	if m.reviewedState != v.Status || preview == "" || m.challenge != preview || m.session != session || m.action != action || !time.Now().Before(m.expires) {
 		return bad
@@ -195,7 +200,8 @@ func (m *ManagedSTCPOwner) Control(ctx context.Context, actor, epoch, session, a
 		if initOrdinary(root, m.profile) != nil {
 			return bad
 		}
-		return ManagedSTCPResult{Status: "enrolled"}
+		v.Status = "enrolled"
+		return v
 	case "start":
 		root, e := managedHelperRoot(int(m.approval.Policy.Fd()))
 		if e != nil {
@@ -235,13 +241,15 @@ func (m *ManagedSTCPOwner) Control(ctx context.Context, actor, epoch, session, a
 				}
 			}
 		}()
-		return ManagedSTCPResult{Status: "bound"}
+		v.Status = "bound"
+		return v
 	case "retire":
 		m.used = true
 		if m.run.ConfirmRetirement(ctx, m.request, true) != nil || !live() {
 			return ManagedSTCPResult{Status: "unconfirmed"}
 		}
-		return ManagedSTCPResult{Status: "retired", Service: m.target, Version: m.version + 1}
+		v.Status, v.Version = "retired", m.version+1
+		return v
 	}
 	return bad
 }
@@ -259,7 +267,12 @@ func (m *ManagedSTCPOwner) View(ctx context.Context, actor, epoch, session strin
 }
 func (m *ManagedSTCPOwner) viewLocked(session string) ManagedSTCPResult {
 	bad := ManagedSTCPResult{Status: "refused"}
-	v := ManagedSTCPResult{Service: m.target, Port: m.port, Version: m.version}
+	// Scope is fixed by the reviewed bootstrap, never inferred from live
+	// proxy names. It does not attest to either service's reachability.
+	v := ManagedSTCPResult{
+		Service: m.target, OtherService: m.other, Port: m.port, Version: m.version,
+		Digest: hex.EncodeToString(m.approval.Digest[:]),
+	}
 	if m.run != nil {
 		if m.session != session {
 			return bad

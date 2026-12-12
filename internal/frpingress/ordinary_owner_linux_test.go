@@ -5,6 +5,7 @@ package frpingress
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"testing"
 	"time"
@@ -20,15 +21,23 @@ func TestManagedSTCPOwnerRequiresSeparateCurrentApproval(t *testing.T) {
 	}
 	ctx := context.Background()
 	owner := sha256.Sum256([]byte("happy:frp:owner:v1\x00alice\x00epoch"))
-	m := &ManagedSTCPOwner{ctx: ctx, approval: OwnerManagedFRPApproval{Policy: dir}, target: "A", port: 18001, version: 1,
+	digest := sha256.Sum256([]byte("reviewed local configuration"))
+	m := &ManagedSTCPOwner{ctx: ctx, approval: OwnerManagedFRPApproval{Policy: dir, Digest: digest}, target: "A", other: "B", port: 18001, version: 1,
 		profile: ordinaryProfile{owner: owner, helper: [32]byte{1}, manifest: [32]byte{2}, services: []ordinaryService{{1}, {2}}}}
 	defer m.Close()
 	live := true
 	call := func(session, action, preview string, confirm bool) ManagedSTCPResult {
 		return m.Control(ctx, "alice", "epoch", session, action, preview, confirm, func() bool { return live })
 	}
+	v := m.View(ctx, "alice", "epoch", "s", func() bool { return live })
+	if v.Status != "new" || v.Service != "A" || v.OtherService != "B" || v.Digest != hex.EncodeToString(digest[:]) {
+		t.Fatal("missing reviewed pair")
+	}
+	if refused := m.View(ctx, "alice", "other", "s", func() bool { return live }); refused != (ManagedSTCPResult{Status: "refused"}) {
+		t.Fatal("scope disclosed without current owner")
+	}
 	p := call("s", "enroll", "", false)
-	if p.Status != "preview" || p.Preview == "" || p.Service != "A" || p.Port != 18001 {
+	if p.Status != "preview" || p.Preview == "" || p.Service != v.Service || p.OtherService != v.OtherService || p.Digest != v.Digest || p.Port != 18001 {
 		t.Fatal(p)
 	}
 	if call("other", "enroll", p.Preview, true).Status != "refused" || call("s", "start", p.Preview, true).Status != "refused" || call("s", "retire", p.Preview, true).Status != "refused" {
@@ -44,7 +53,9 @@ func TestManagedSTCPOwnerRequiresSeparateCurrentApproval(t *testing.T) {
 		t.Fatal("approval expired")
 	}
 	p = call("s", "enroll", "", false)
-	if call("s", "enroll", p.Preview, true).Status != "enrolled" || call("s", "enroll", p.Preview, true).Status != "refused" {
+	enrolled := call("s", "enroll", p.Preview, true)
+	if enrolled.Status != "enrolled" || enrolled.OtherService != v.OtherService || enrolled.Digest != v.Digest ||
+		call("s", "enroll", p.Preview, true).Status != "refused" {
 		t.Fatal("approval must be one-shot")
 	}
 	root, err := managedHelperRoot(int(dir.Fd()))

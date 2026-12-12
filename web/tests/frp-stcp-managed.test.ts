@@ -4,7 +4,13 @@ import { click, flush, harness } from "./auth-static-harness.ts";
 
 const owner = "a".repeat(64),
   session = "b".repeat(64);
-const approved = { service: "service-A", version: 1, port: 18443 };
+const approved = {
+  service: "service-A",
+  otherService: "service-B",
+  digest: "d".repeat(64),
+  version: 1,
+  port: 18443,
+};
 const token = "P".repeat(26);
 
 function setup(
@@ -12,6 +18,9 @@ function setup(
   status: string,
   origin = "https://127.0.0.1:8443",
   service = approved.service,
+  override: Partial<
+    Record<"GET" | "preview" | "receipt", Record<string, unknown>>
+  > = {},
 ) {
   const calls: RequestInit[] = [];
   const h = harness(
@@ -39,7 +48,12 @@ function setup(
               : body.confirm
                 ? { ...approved, status: "retired", version: 2 }
                 : { ...approved, status: "preview", preview: token, service };
-          return { ok: true, json: async () => value };
+          const phase =
+            r.method === "GET" ? "GET" : body.confirm ? "receipt" : "preview";
+          return {
+            ok: true,
+            json: async () => ({ ...value, ...override[phase] }),
+          };
         },
       },
     },
@@ -121,4 +135,75 @@ for (const [status, action] of [
       assert.equal(calls.length, 2);
     } else assert.equal(calls.length, 1);
   });
+}
+
+test("owner can compare the approved pair and exact config after restart, without contacting either proxy", async (t) => {
+  const { h, calls, props } = setup(t, "resume");
+  const { locales } = await import("../src/preferences.ts");
+  for (const locale of locales) {
+    props.locale = locale;
+    await flush();
+    assert.equal(h.id("stcp-target").text, approved.service);
+    assert.equal(h.id("stcp-other").text, approved.otherService);
+    assert.equal(h.id("stcp-digest").text, approved.digest);
+  }
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.method, "GET");
+});
+for (const [phase, change] of [
+  ["GET", { otherService: approved.service }],
+  ["GET", { digest: null }],
+  ["preview", { otherService: "another-service" }],
+  ["preview", { digest: "e".repeat(64) }],
+  ["receipt", { otherService: "another-service" }],
+  ["receipt", { digest: "e".repeat(64) }],
+] as const) {
+  test(
+    phase +
+      ": no confirmation or success with a changed " +
+      Object.keys(change)[0],
+    async (t) => {
+      const { h, calls, has } = setup(t, "bound", undefined, undefined, {
+        [phase]: change,
+      });
+      await flush();
+      if (phase !== "GET") await click(h.id("stcp-review"));
+      if (phase === "receipt") await click(h.id("stcp-confirm"));
+      assert.equal(has("stcp-confirm"), false);
+      assert.equal(has("stcp-review"), false);
+      if (phase !== "GET")
+        assert.match(h.id("stcp-result").text ?? "", /unconfirmed/i);
+      assert.equal(
+        calls.length,
+        phase === "GET" ? 1 : phase === "preview" ? 2 : 3,
+      );
+    },
+  );
+}
+
+for (const [status, receipt, version, more] of [
+  ["new", "enrolled", 1, true],
+  ["enrolled", "bound", 1, true],
+  ["resume", "bound", 2, false],
+] as const) {
+  test(
+    status + ": an exact review and receipt preserve the pair scope",
+    async (t) => {
+      const { h, calls, has } = setup(t, status, undefined, undefined, {
+        GET: { version },
+        preview: { version },
+        receipt: { status: receipt, version },
+      });
+      await flush();
+      await click(h.id("stcp-review"));
+      await click(h.id("stcp-confirm"));
+      assert.equal(calls.length, 3);
+      assert.equal(has("stcp-review"), more);
+      assert.equal(h.id("stcp-target").text, approved.service);
+      assert.equal(h.id("stcp-other").text, approved.otherService);
+      assert.equal(h.id("stcp-digest").text, approved.digest);
+      if (status === "resume")
+        assert.match(h.id("stcp-result").text ?? "", /recorded/i);
+    },
+  );
 }
