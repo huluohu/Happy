@@ -63,7 +63,7 @@ const resources = ref<WebDAVResource[]>([]),
   terminal = ref<WebDAVJob | null>(null),
   error = ref(false),
   invalidField = ref(""),
-  notice = ref<"saved" | "cancelled" | "">(""),
+  notice = ref<"saved" | "operationFailed" | "cancelled" | "">(""),
   initService = ref(""),
   initUsers = ref(""),
   initReaders = ref(""),
@@ -155,16 +155,47 @@ const selected = computed(() =>
 const configs = computed(() =>
   props.state.services.filter((s) => s.kind === "webdav"),
 );
+// A retained resource may share the service name, but is not its stop target.
+function otherEnabledResource(r: WebDAVResource) {
+  const existing = configs.value.find((s) => s.name === r.service);
+  return existing?.enabled && existing.webdav?.resourceID !== r.resourceID;
+}
+const selectedPlan = ref("");
+const selectionCurrent = computed(() => {
+  const r = selected.value;
+  if (
+    !r ||
+    r.blocked ||
+    r.planID !== selectedPlan.value ||
+    r.service !== draft.name ||
+    otherEnabledResource(r)
+  )
+    return false;
+  const existing = props.state.services.find((s) => s.name === r.service);
+  return existing
+    ? JSON.stringify(decodeWebDAVSpec(existing)) === JSON.stringify(source.value)
+    : !source.value;
+});
+// A later healthy read is not a renewal of an interrupted approval.
+watch(
+  selectionCurrent,
+  (valid) => {
+    if (!valid) selectedPlan.value = "";
+  },
+  { flush: "sync" },
+);
 const staleReview = computed(
   () =>
     !!approval.value &&
-    (approval.value.plan.version !== props.state.version ||
+    ((approval.value.kind === "configuration" && !selectionCurrent.value) ||
+      approval.value.plan.version !== props.state.version ||
       !sameWebDAVContext(approval.value.context, context())),
 );
 const editorContext = computed(() =>
   JSON.stringify([context(), props.state.version, draft]),
 );
 const editorCurrent = () =>
+  selectionCurrent.value &&
   transportCurrent(context()) &&
   !props.blocked &&
   props.readStatus === "current";
@@ -215,7 +246,7 @@ function jobTerminal(e: WebDAVReceipt, jobs: unknown[]) {
   terminal.value = { ...job };
   emit("settled", { ...e }, job);
   publish();
-  notice.value = "saved";
+  notice.value = job.status === "failed" ? "operationFailed" : "saved";
   return true;
 }
 async function loadResources() {
@@ -312,7 +343,14 @@ async function previewInitialization() {
   }
 }
 function selectResource(r: WebDAVResource) {
-  if (locked.value || !transportCurrent(context()) || r.blocked) return;
+  if (
+    locked.value ||
+    !transportCurrent(context()) ||
+    !resources.value.includes(r) ||
+    r.blocked ||
+    otherEnabledResource(r)
+  )
+    return;
   const existing = props.state.services.find((s) => s.name === r.service);
   const decoded = existing ? decodeWebDAVSpec(existing) : null;
   if (existing && !decoded) {
@@ -324,6 +362,7 @@ function selectResource(r: WebDAVResource) {
     name: r.service,
     resourceID: r.resourceID,
   });
+  selectedPlan.value = r.planID;
   credentials.value?.reset();
   error.value = false;
   invalidField.value = "";
@@ -335,7 +374,7 @@ async function previewConfiguration() {
   if (!transportCurrent(c)) return;
   const f = webdavField(draft);
   invalidField.value = f ? "webdav-" + f : "";
-  if (f || !selected.value) {
+  if (f || !selected.value || !selectionCurrent.value) {
     error.value = true;
     focus(invalidField.value || "webdav-resource", c);
     return;
@@ -372,7 +411,7 @@ async function previewConfiguration() {
     } else
       value = await authenticationTransaction(
         () => api<unknown>("preview", spec),
-        () => writeCurrent(c),
+        () => writeCurrent(c) && selectionCurrent.value,
       );
     if (value === null) return;
     const plan = parseWebDAVConfigurationPlan(
@@ -383,6 +422,7 @@ async function previewConfiguration() {
       c.identityVersion,
     );
     if (seq !== generation || !canPublish(c, version)) return;
+    if (!selectionCurrent.value) return;
     approval.value = { kind: "configuration", plan, context: c };
     key = crypto.randomUUID();
     focus("webdav-review", c);
@@ -709,7 +749,15 @@ onUnmounted(() => {
         >
           {{ invalidField ? t("invalid") : t("failed") }}
         </p>
-        <p role="status" aria-live="polite">
+        <p
+          v-if="notice === 'operationFailed'"
+          id="webdav-operation-failed"
+          class="danger"
+          role="alert"
+        >
+          {{ t(notice) }} · {{ terminal?.service }} · {{ terminal?.code }}
+        </p>
+        <p v-else role="status" aria-live="polite">
           {{ busy || reading ? common("pending") : notice ? t(notice) : "" }}
         </p>
         <section
@@ -768,10 +816,13 @@ onUnmounted(() => {
             </dl>
             <p>{{ t("limits") }}</p>
           </details>
+          <p v-if="otherEnabledResource(r)" class="caption">
+            {{ t("retainedResource") }}
+          </p>
           <button
             :id="'webdav-select-' + r.resourceID"
             type="button"
-            :disabled="locked || r.blocked"
+            :disabled="locked || r.blocked || otherEnabledResource(r)"
             @click="selectResource(r)"
           >
             {{ t("select") }}
@@ -821,7 +872,8 @@ onUnmounted(() => {
           </fieldset>
         </form>
         <form v-if="selected" novalidate @submit.prevent="previewConfiguration">
-          <fieldset :disabled="locked">
+          <p v-if="!selectionCurrent" role="alert">{{ t("selectAgain") }}</p>
+          <fieldset :disabled="locked || !selectionCurrent">
             <legend>{{ t("configure") }}</legend>
             <p id="webdav-resource" class="technical-wrap">
               {{ selected.service }} · {{ selected.resourceID }}

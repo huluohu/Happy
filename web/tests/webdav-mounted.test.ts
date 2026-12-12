@@ -723,3 +723,106 @@ test("WebDAV rechecks the credential review after waiting for the account lock",
   assert.equal(calls.filter((x) => x.path === "execute").length, 0);
   assert.equal(calls.filter((x) => x.path === "http/auth/stage").length, 1);
 });
+
+test("WebDAV stop cannot target another retained resource and a blocked read retires the approval until reselected", async (t) => {
+  const x = await setup();
+  t.after(() => x.view.app.unmount());
+  const retained = { ...resource, resourceID: "dav-" + "9".repeat(32) };
+  const active = {
+    kind: "webdav",
+    name: resource.service,
+    enabled: true,
+    listen: "127.0.0.1:23001",
+    httpHost: "dav.test:23001",
+    frontendProtocol: "https",
+    httpPathPrefix: "/dav",
+    target: "",
+    httpAuth: { mode: "basic", version: "rebuild-v1" },
+    webdav: {
+      resourceID: resource.resourceID,
+      version: "private-dav-v1",
+      maxRequestBytes: 67108864,
+      requestTimeoutSeconds: 120,
+    },
+  };
+  let blocked = false;
+  x.respond(async (path, body) => {
+    if (path === "webdav/resources")
+      return [{ ...resource, blocked }, retained];
+    if (path === "preview")
+      return {
+        id: "8".repeat(48),
+        actor: "9".repeat(64),
+        digest: "a".repeat(64),
+        version: 1,
+        identityVersion: 4,
+        before: active,
+        after: body,
+        expires: new Date(Date.now() + 60000).toISOString(),
+        cancelled: false,
+      };
+    if (path === "cancel") return { cancelled: true };
+    if (path === "execute")
+      return {
+        id: "b".repeat(48),
+        planId: "8".repeat(48),
+        digest: "a".repeat(64),
+        service: resource.service,
+        actor: "actor-" + "7".repeat(24),
+        version: 2,
+        status: "failed",
+        code: "webdav_resource_unavailable",
+        at: new Date().toISOString(),
+      };
+    throw Error(path);
+  });
+  x.view.props.state = { ...state, version: 1, services: [active] };
+  await flush();
+  const select = (r: typeof resource) =>
+    x.host.id("webdav-select-" + r.resourceID);
+  await click(select(retained));
+  assert.ok(
+    !x.host.nodes().some((n) => n.props.id === "webdav-config-preview"),
+    "retained row must not edit the active service",
+  );
+  assert.equal(select(retained).props.disabled, true);
+  const stop = async () => {
+    await click(select(resource));
+    await set(x.host.id("webdav-enabled"), false);
+    await submit(x.host, "webdav-config-preview");
+  };
+  await stop();
+  assert.deepEqual(x.calls.find((c) => c.path === "preview")?.body, {
+    ...active,
+    enabled: false,
+  });
+  const old = confirmation(x.host);
+  blocked = true;
+  await click(x.host.id("webdav-refresh"));
+  blocked = false;
+  await click(x.host.id("webdav-refresh"));
+  await click(old);
+  assert.equal(x.calls.filter((c) => c.path === "execute").length, 0);
+  const cancel = x.host
+    .nodes()
+    .find(
+      (n) =>
+        n.type === "button" &&
+        !n.props.disabled &&
+        label(n).trim() === messages.en.cancel,
+    );
+  assert.ok(cancel);
+  await click(cancel);
+  await stop();
+  await click(confirmation(x.host));
+  assert.equal(x.calls.filter((c) => c.path === "execute").length, 1);
+  assert.ok(x.host.id("webdav-operation-failed"));
+  x.view.props.state = {
+    ...state,
+    version: 2,
+    services: [{ ...active, enabled: false }],
+  };
+  await flush();
+  await click(select(retained));
+  assert.ok(label(x.host.id("webdav-resource")).includes(retained.resourceID));
+});

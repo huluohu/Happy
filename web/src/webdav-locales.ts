@@ -23,6 +23,11 @@ const en = {
   confirmRetirements: "I confirm these account removals.",
   initializePreview: "Review resource initialization",
   configure: "Configure HTTPS WebDAV service",
+  retainedResource:
+    "Another resource is enabled for this service. Select that resource to review a stop before switching.",
+  selectAgain:
+    "The binding changed or became unavailable. Select the current resource again.",
+  operationFailed: "The original receipt confirms that the change failed",
   select: "Use resource",
   resource: "Resource identity",
   listen: "Loopback listener",
@@ -86,6 +91,10 @@ const zh: Row = {
   confirmRetirements: "我确认撤销上述权限。",
   initializePreview: "审阅资源初始化",
   configure: "配置 HTTPS WebDAV 服务",
+  retainedResource:
+    "本服务已启用其他资源。请先选择正在使用的资源，审阅并停用服务后再切换。",
+  selectAgain: "资源绑定已变更或不可用。请重新选择当前资源。",
+  operationFailed: "原始回执确认变更失败",
   select: "使用资源",
   resource: "资源标识",
   listen: "回环监听地址",
@@ -145,6 +154,10 @@ const zht: Row = {
   confirmRetirements: "我確認撤銷上述權限。",
   initializePreview: "檢視資源初始化",
   configure: "設定 HTTPS WebDAV 服務",
+  retainedResource:
+    "本服務已啟用其他資源。請先選取使用中的資源，審閱並停用服務再切換。",
+  selectAgain: "資源綁定已變更或無法使用。請重新選取目前資源。",
+  operationFailed: "原始收據確認變更失敗",
   select: "使用資源",
   resource: "資源識別碼",
   listen: "回環監聽位址",
@@ -202,6 +215,11 @@ const fr: Row = {
   confirmRetirements: "Je confirme ces révocations.",
   initializePreview: "Examiner l’initialisation",
   configure: "Configurer le service HTTPS WebDAV",
+  retainedResource:
+    "Ce service utilise une autre ressource. Sélectionnez-la pour examiner et approuver son arrêt avant de changer de ressource.",
+  selectAgain:
+    "La liaison a changé ou est indisponible. Resélectionnez la ressource actuelle.",
+  operationFailed: "Le reçu original confirme que la modification a échoué",
   select: "Utiliser la ressource",
   resource: "Identifiant de ressource",
   listen: "Écoute en boucle locale",
@@ -263,6 +281,11 @@ const eo: Row = {
   confirmRetirements: "Mi konfirmas ĉi tiujn revokojn.",
   initializePreview: "Revizii pravalorizon",
   configure: "Agordi HTTPS WebDAV-servon",
+  retainedResource:
+    "Alia rimedo estas aktiva por ĉi tiu servo. Elektu ĝin por revizii kaj aprobi ĝian haltigon antaŭ la ŝanĝo.",
+  selectAgain:
+    "La ligo ŝanĝiĝis aŭ ne disponeblas. Reelektu la aktualan rimedon.",
+  operationFailed: "La originala kvitanco konfirmas malsukceson de la ŝanĝo",
   select: "Uzi rimedon",
   resource: "Rimeda identigilo",
   listen: "Bukla aŭskultadreso",
@@ -310,6 +333,9 @@ export const webdavMessages: Record<Locale, Row> = {
   "zh-Hant": zht,
   "lzh-Hant": {
     ...zht,
+    retainedResource: "此役用他資。先擇所用，審而停之，乃可更易。",
+    selectAgain: "所繫已易或不可用，請重擇其資。",
+    operationFailed: "據原收據，此變未成",
     readerLabel: "唯讀之帳（可闕）",
     readerHelp:
       "每行書 讀帳=寫帳。讀帳止得覽取所指之檔，須於 HTTPS 服務另設密語。",
