@@ -32,7 +32,18 @@ ARG TARGETOS
 ARG TARGETARCH
 ARG HAPPY_NATIVE_SHA256
 COPY --chmod=0755 docker/happy-native/$TARGETARCH/happy /out/happy
-RUN test "$TARGETOS" = linux && printf '%s  /out/happy\n' "$HAPPY_NATIVE_SHA256" | sha256sum -c -
+# Check the actual ELF64 header without executing a foreign-architecture binary.
+# od emits individual bytes; ELF e_type and e_machine begin at offsets 16 and 18.
+RUN set -eu; \
+    test "$TARGETOS" = linux; \
+    test "${#HAPPY_NATIVE_SHA256}" -eq 64; \
+    case "$HAPPY_NATIVE_SHA256" in *[!0-9a-f]*) exit 1 ;; esac; \
+    printf '%s  /out/happy\n' "$HAPPY_NATIVE_SHA256" | sha256sum -c -; \
+    set -- $(od -An -v -tu1 -N64 /out/happy); \
+    test "$#" -eq 64; \
+    test "$1:$2:$3:$4:$5:$6:$7" = 127:69:76:70:2:1:1; \
+    case "${17}:${18}" in 2:0|3:0) ;; *) exit 1 ;; esac; \
+    case "$TARGETARCH:${19}:${20}" in amd64:62:0|arm64:183:0) ;; *) exit 1 ;; esac
 COPY web/public/licenses/Vue-MIT.txt /out/Vue-MIT.txt
 
 FROM ${HAPPY_PRODUCT_STAGE} AS core

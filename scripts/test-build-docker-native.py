@@ -31,6 +31,45 @@ class NativeDistribution(unittest.TestCase):
             self.assertIn('!docker/happy-native/' + arch + '/happy',
                           (ROOT / '.dockerignore').read_text().splitlines())
 
+    @unittest.skipUnless(sys.platform == 'linux', 'the native stage runs on Linux')
+    def test_native_run_rejects_cross_architecture_even_with_its_real_hash(self):
+        # Exercise the recipe itself, independently of the Python exporter.
+        # Only remap its fixed input path. Do not execute any fixture binary.
+        recipe = (ROOT / 'Dockerfile').read_text().replace('\\\n', ' ')
+        stage = recipe.split('FROM toolchain AS native-product\n')[1].split('FROM ', 1)[0]
+        commands = [line[4:] for line in stage.splitlines() if line.startswith('RUN ')]
+        self.assertEqual(len(commands), 1)
+        command = commands[0].replace('/out/happy', './happy')
+        target = self.root / 'happy'
+
+        def check(data, arch, accepted, system='linux', digest=None):
+            target.write_bytes(data)
+            env = {'PATH': '/usr/bin:/bin', 'TARGETOS': system, 'TARGETARCH': arch,
+                   'HAPPY_NATIVE_SHA256': digest if digest is not None else hashlib.sha256(data).hexdigest()}
+            result = subprocess.run(['/bin/sh', '-c', command], cwd=self.root, env=env,
+                                    capture_output=True, timeout=5)
+            self.assertEqual(result.returncode == 0, accepted, (arch, result.stderr))
+            self.assertEqual(target.read_bytes(), data)
+
+        for arch, machine, other in (('amd64', 62, 'arm64'), ('arm64', 183, 'amd64')):
+            header = bytearray(64)
+            header[:7] = b'\x7fELF\x02\x01\x01'
+            header[16:20] = bytes([2, 0, machine, 0])
+            with self.subTest(arch=arch, case='direct native input'):
+                check(header, arch, True)
+                check(header, other, False)
+            with self.subTest(arch=arch, case='format and digest'):
+                check(header, arch, False, system='darwin')
+                check(header, arch, False, digest='0' * 64)
+                check(header, 'unsupported', False)
+                check(header[:20], arch, False)
+                for index, value in ((0, 0), (4, 1), (5, 2), (6, 0), (16, 1), (19, 1)):
+                    changed = header.copy()
+                    changed[index] = value
+                    check(changed, arch, False)
+                header[16] = 3  # Position-independent executable.
+                check(header, arch, True)
+
     def setUp(self):
         holder = tempfile.TemporaryDirectory()
         self.addCleanup(holder.cleanup)
