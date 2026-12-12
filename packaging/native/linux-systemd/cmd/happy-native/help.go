@@ -31,6 +31,7 @@ var usage = []struct{ name, args, detail string }{
 	{"preflight", "--operation install --bundle FILE --bundle-sha256 SHA256 --service-user NAME [--reuse-retained ID]\n       happy-native preflight --operation upgrade --bundle FILE --bundle-sha256 SHA256", "Check eligibility without installing. Upgrade uses the installed owner."},
 	{"install", "--bundle FILE --bundle-sha256 SHA256 --service-user NAME [--reuse-retained ID]", "Install stopped using an existing dedicated nonroot account."},
 	{"start", "[--enable-at-boot]", "Start the selected release. Omitting the flag preserves existing boot intent."},
+	{"disable-at-boot", "", "Disable automatic startup only for an already stopped managed service. Never stops the service."},
 	{"stop", "", "Stop the service without changing boot enablement."},
 	{"upgrade", "--bundle FILE --bundle-sha256 SHA256", "Use only a verified, supported forward relationship. ABI2 is fresh-install only."},
 	{"uninstall", "", "Remove the managed installation and retain application data."},

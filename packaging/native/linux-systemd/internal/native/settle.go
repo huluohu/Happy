@@ -191,15 +191,28 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 		}
 		return completedOutcome("settle", tx, tx.DesiredBoot), nil
 	}
+	return settleStopped(ctx, h, c, ob, tx, req.Action, out, nil)
+}
+
+// Both settlement and explicit boot disablement hold operation custody and,
+// for LeaveStopped, the existing state lock until the terminal record is durable.
+func settleStopped(ctx context.Context, h ControllerHost, c Custody, ob transactionObservation, tx Transaction, action SettlementAction, out Outcome, guard func(HostSnapshot, string) error) (result Outcome, err error) {
+	var e error
+	var lease io.Closer
 	if e = setGate(c, &tx, ob.ownership.InstallID, ob.snapshot.BootID, "blocked"); e != nil {
 		return out, e
+	}
+	if guard != nil {
+		if e = guard(ob.snapshot, "enabled"); e != nil {
+			return out, e
+		}
 	}
 	if ob.snapshot.Unit.UnitFileState == "enabled" {
 		if _, e = h.Manager(ctx, ManagerDisable); e != nil {
 			return out, e
 		}
 	}
-	if req.Action == StopSelected {
+	if action == StopSelected {
 		current, e := h.Observe(ctx)
 		if e != nil {
 			return out, uncertainOutcome(e)
@@ -228,8 +241,13 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 	if stopped.Unit.UnitFileState != "disabled" {
 		return out, errors.New("boot_disable_unconfirmed")
 	}
+	if guard != nil {
+		if e = guard(stopped, "disabled"); e != nil {
+			return out, uncertainOutcome(e)
+		}
+	}
 	status := "stopped_same_release"
-	if req.Action == LeaveStopped {
+	if action == LeaveStopped {
 		if e = setGate(c, &tx, ob.ownership.InstallID, stopped.BootID, "selected"); e != nil {
 			return out, e
 		}
@@ -240,7 +258,7 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 	if e = finishTransaction(c, &tx, status); e != nil {
 		return out, e
 	}
-	return completedOutcome("settle", tx, false), nil
+	return completedOutcome(out.Operation, tx, false), nil
 }
 func restoreOldSelection(ctx context.Context, h ControllerHost, c Custody, ob transactionObservation, out Outcome) (result Outcome, err error) {
 	tx := ob.tx

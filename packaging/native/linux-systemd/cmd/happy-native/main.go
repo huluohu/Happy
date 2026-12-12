@@ -61,7 +61,7 @@ func parseCommand(args []string) (command, error) {
 		f.StringVar(&c.ReleaseID, "release-id", "", "")
 		f.Uint64Var(&c.ReleaseSequence, "release-sequence", 0, "")
 		f.StringVar(&c.Out, "out", "", "")
-	case "stop", "uninstall", "diagnose", "service-check", "backup-app":
+	case "stop", "disable-at-boot", "uninstall", "diagnose", "service-check", "backup-app":
 	default:
 		return c, bad
 	}
@@ -215,6 +215,12 @@ func run(args []string, out io.Writer) int {
 		result, e = native.Start(ctx, h, c.EnableAtBoot)
 	case "stop":
 		result, e = native.Stop(ctx, h)
+	case "disable-at-boot":
+		report, err := native.DisableAtBoot(ctx, h)
+		if writeErr := json.NewEncoder(out).Encode(report); writeErr != nil {
+			return 5
+		}
+		return commandExitCode(report.Outcome, err)
 	case "upgrade":
 		result, e = native.Upgrade(ctx, h, verified)
 	case "reconcile":
