@@ -186,7 +186,55 @@ func TestBaiduComposeSyncRequiresOriginalPinsAndStableWriteAccount(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		native.lease = &browserLease{owner: "owner", ctx: ctx, cancel: cancel, reader: nativeReader, expires: time.Now().Add(time.Minute)}
+		liveGrant := strings.Repeat("a", 42) + "A"
+		native.lease = &browserLease{owner: "owner", ctx: ctx, cancel: cancel, reader: nativeReader, expires: time.Now().Add(time.Minute), baiduDirectoryGrant: liveGrant}
+		t.Run("manual preview and commit pin the viewed lease before consuming a review", func(t *testing.T) {
+			defer func() { rosterCalls = 0 }()
+			pair := func(grant, review string) (BaiduPairView, error) {
+				input := work
+				input.ExpectedGrant = grant
+				return native.BaiduPair(ctx, "owner", folder, review, input)
+			}
+			live := native.lease
+			oldGrant := strings.Repeat("A", 43)
+			oldCtx, retire := context.WithCancel(ctx)
+			defer retire()
+			native.lease = &browserLease{owner: "owner", ctx: oldCtx, cancel: retire, reader: nativeReader, expires: time.Now().Add(time.Minute), baiduDirectoryGrant: oldGrant}
+			oldDraft, err := pair(oldGrant, "")
+			if err != nil || len(oldDraft.Review) != 43 || rosterCalls != 2 {
+				t.Fatal("initial owner preview failed")
+			}
+			native.Disconnect("owner")
+			native.lease = live
+			rosterCalls = 0
+			if _, err := pair(liveGrant, oldDraft.Review); !errors.Is(err, ErrScope) || rosterCalls != 0 {
+				t.Fatal("old nonce survived a same-owner replacement")
+			}
+			draft, err := pair(liveGrant, "")
+			if err != nil || len(draft.Review) != 43 || rosterCalls != 2 {
+				t.Fatal("current owner could not preview the namesake")
+			}
+			for _, old := range []string{oldGrant, liveGrant[:42], liveGrant + " "} {
+				for _, review := range []string{"", draft.Review} {
+					if _, err := pair(old, review); !errors.Is(err, ErrScope) || rosterCalls != 2 {
+						t.Fatal("wrong grant reached even a roster read")
+					}
+				}
+			}
+			if got, err := pair(liveGrant, draft.Review); err != nil || got.Kept != 1 || got.Imported != 0 || got.Uploaded != 0 || rosterCalls != 4 {
+				t.Fatal("wrong grant burned the current owner's review or namesake")
+			}
+			if _, err := pair(liveGrant, draft.Review); !errors.Is(err, ErrScope) || rosterCalls != 4 {
+				t.Fatal("single-use review was replayed")
+			}
+			legacy, err := pair("", "")
+			if err != nil || len(legacy.Review) != 43 {
+				t.Fatal("legacy omitted grant no longer permits an explicit preview")
+			}
+			if got, err := pair("", legacy.Review); err != nil || got.Kept != 1 || rosterCalls != 8 {
+				t.Fatal("legacy review did not follow normal admission")
+			}
+		})
 		source, err := native.BindBaiduScheduledUpload("owner", folder)
 		if err != nil {
 			t.Fatal(err)

@@ -43,6 +43,9 @@ type baiduPairReview struct {
 }
 
 type BaiduPairWork struct {
+	// ExpectedGrant is the manual caller's directory review ID. An omitted
+	// pin keeps the old wire contract; the single-use review still applies.
+	ExpectedGrant  string
 	Local, Binding string
 	Roster         []BaiduPairLocal
 	Active         func() bool
@@ -91,8 +94,15 @@ func (s *BaiduScheduledSource) pair(ctx context.Context, nonce string, in BaiduP
 	var old *baiduPairReview
 	if !scheduled {
 		c.mu.Lock()
+		// Check the actual lease under the same lock that consumes its nonce.
+		// A stale preview must not erase a fresh review on the replacement.
+		if c.lease != s.lease || (in.ExpectedGrant != "" && (len(in.ExpectedGrant) != 43 ||
+			subtle.ConstantTimeCompare([]byte(in.ExpectedGrant), []byte(s.lease.baiduDirectoryGrant)) != 1)) {
+			c.mu.Unlock()
+			return out, ErrScope
+		}
 		old = s.lease.baiduPairReview
-		if c.lease != s.lease || (nonce != "" && (old == nil || !c.clock().Before(old.expires) || subtle.ConstantTimeCompare([]byte(nonce), []byte(old.id)) != 1)) {
+		if nonce != "" && (old == nil || !c.clock().Before(old.expires) || subtle.ConstantTimeCompare([]byte(nonce), []byte(old.id)) != 1) {
 			c.mu.Unlock()
 			return out, ErrScope
 		}

@@ -37,7 +37,11 @@ func (s *Server) regionalBaiduPair(w http.ResponseWriter, r *http.Request, p cor
 		problem(w, 404, "cloud_storage_unavailable")
 		return
 	}
-	s.regionalDirectoryPair(w, r, p, st, commit, false, source.BaiduPair)
+	in, ok := decodeDirectoryPair(w, r, true)
+	if !ok {
+		return
+	}
+	s.serveDirectoryPair(w, r, p, st, commit, false, source.BaiduPair, in)
 }
 
 func (s *Server) regionalReference115Pair(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider, commit bool) {
@@ -64,17 +68,40 @@ func (s *Server) regionalAlipanPair(w http.ResponseWriter, r *http.Request, p co
 	}
 	s.regionalDirectoryPair(w, r, p, st, commit, true, up.AlipanPair)
 }
-func (s *Server) regionalDirectoryPair(w http.ResponseWriter, r *http.Request, p core.Principal, st cloudstorage.BrowserStatus, commit, allowSelection bool,
-	action func(context.Context, string, string, string, cloudstorage.BaiduPairWork) (cloudstorage.BaiduPairView, error)) {
-	var in struct {
-		Local   cloudBatchTarget `json:"local"`
-		Remote  string           `json:"remote"`
-		Review  string           `json:"review,omitempty"`
-		Confirm bool             `json:"confirm"`
-	}
+
+type directoryPairInput struct {
+	Local   cloudBatchTarget `json:"local"`
+	Remote  string           `json:"remote"`
+	Review  string           `json:"review,omitempty"`
+	Confirm bool             `json:"confirm"`
+	Grant   *string          `json:"grant,omitempty"`
+}
+
+func decodeDirectoryPair(w http.ResponseWriter, r *http.Request, baidu bool) (directoryPairInput, bool) {
+	var in directoryPairInput
 	if !decodeFrontendTLS(w, r, &in) {
+		return directoryPairInput{}, false
+	}
+	// Only omission preserves legacy admission. Null, empty, duplicate and
+	// non-Baidu grant fields must never silently become an unpinned request.
+	if in.Grant != nil && (!baidu || len(*in.Grant) != 43) {
+		problem(w, 400, "invalid_input")
+		return directoryPairInput{}, false
+	}
+	return in, true
+}
+
+type directoryPairAction func(context.Context, string, string, string, cloudstorage.BaiduPairWork) (cloudstorage.BaiduPairView, error)
+
+func (s *Server) regionalDirectoryPair(w http.ResponseWriter, r *http.Request, p core.Principal, st cloudstorage.BrowserStatus, commit, allowSelection bool, action directoryPairAction) {
+	in, ok := decodeDirectoryPair(w, r, false)
+	if !ok {
 		return
 	}
+	s.serveDirectoryPair(w, r, p, st, commit, allowSelection, action, in)
+}
+
+func (s *Server) serveDirectoryPair(w http.ResponseWriter, r *http.Request, p core.Principal, st cloudstorage.BrowserStatus, commit, allowSelection bool, action directoryPairAction, in directoryPairInput) {
 	if in.Confirm != commit || !folderIDWire.MatchString(in.Local.Parent) || in.Local.Revision == 0 || (!allowSelection && in.Remote != st.Folder) ||
 		(commit && len(in.Review) != 43) || (!commit && in.Review != "") {
 		problem(w, 400, "invalid_input")
@@ -90,6 +117,9 @@ func (s *Server) regionalDirectoryPair(w http.ResponseWriter, r *http.Request, p
 	if e != nil {
 		s.regionalAfterProvider(w, r, p, e)
 		return
+	}
+	if in.Grant != nil {
+		work.ExpectedGrant = *in.Grant
 	}
 	result, e := action(ctx, p.Session, in.Remote, in.Review, work)
 	if result.Stopped && commit {

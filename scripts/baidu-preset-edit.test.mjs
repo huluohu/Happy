@@ -271,6 +271,7 @@ async function scenario(kind){
     }
     case "pair/preview":
       assert.ok(closedPair);
+      assert.equal(JSON.parse(init.body).grant,grantA);
       assert.equal(JSON.parse(init.body).confirm,false);
       if(kind==="manual-pair-during")grant=grantB;
       return result({local:"root",remote:kind==="manual-pair-path"?"/other":"/approved",review:(++pairPreviews===1?"x":"y").repeat(43),steps:[{name:"local.txt",direction:"upload",state:"planned"}],kept:0});
@@ -278,6 +279,7 @@ async function scenario(kind){
       assert.ok(closedPair);
       const payload=JSON.parse(init.body);
       assert.equal(payload.remote,"/approved");
+      assert.equal(payload.grant,grantA);
       assert.equal(payload.confirm,true);
       const response=result({stopped:false,uploaded:1,imported:0,kept:0,steps:[{name:"local.txt",direction:"upload",state:"verified"}]});
       if(payload.review==="y".repeat(43))return new Promise(resolve=>{finishPairCommit=()=>resolve(response);});

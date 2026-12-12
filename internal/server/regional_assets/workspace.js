@@ -972,7 +972,7 @@
       };
       const preview=button(content,t("baiduPairPreview"),async()=>{
         if(baidu&&(!await reviewCurrent(preview)||!current()||!preview.isConnected))return;
-        const reply=await req(provider,"pair/preview",{local,remote,confirm:false});
+        const reply=await req(provider,"pair/preview",{local,remote,confirm:false,...(baidu?{grant:scope.grant}:{})});
         if(baidu&&(reply.status!==200||reply.redirected))return discard();
         const draft=await reply.json();
         if (!current()) return;
@@ -989,7 +989,7 @@
             sent=true;
             if(baidu&&(!await reviewCurrent(confirm)||!current()||!confirm.isConnected))return;
             try {
-              const receipt=await(await req(provider,"pair/commit",{local,remote,review:draft.review,confirm:true})).json();
+              const receipt=await(await req(provider,"pair/commit",{local,remote,review:draft.review,confirm:true,...(baidu?{grant:scope.grant}:{})})).json();
               if (!current()) return;
               draw(receipt,true);
             } catch {
