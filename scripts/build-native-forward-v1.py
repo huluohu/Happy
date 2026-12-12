@@ -8,8 +8,14 @@ the reviewed <sha256>.log files (up to 1 MiB each). These files become archive
 members: use only public, release-approved records. Do not include secrets.
 The sequence must be exactly the prior sequence plus one. The output is under
 bin/native-forward/, separate from default archives. No ABI2 or rollback.
+
+To verify an existing candidate, repeat the same command with the independently
+approved --verify-archive-sha256 SHA256. This requires the original clean build
+inputs and Go toolchain. It reassembles a temporary bundle and compares its
+verified digest; it never publishes, replaces or runs the candidate.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -98,6 +104,46 @@ def assemble(args, source, inventory, release, dest):
                 archiveSHA256=receipt["archiveSHA256"], runtimeVerified=False, upgradeAuthorized=False)
 
 
+@contextmanager
+def forward_target(path, pin):
+    if pin is None:
+        require(not path.exists() and not path.is_symlink(), "Occupied output")
+        yield
+        return
+
+    require(build.HASH.fullmatch(pin), "Expected a reviewed forward archive hash")
+    named = path.lstat()
+    require(stat.S_ISREG(named.st_mode) and named.st_uid == os.geteuid()
+            and named.st_nlink == 1 and 0 < named.st_size <= 1 << 30,
+            "Expected one bounded forward archive")
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb", buffering=0) as file:
+        def check_identity():
+            for st in (os.fstat(file.fileno()), path.lstat()):
+                require(os.path.samestat(named, st) and named.st_size == st.st_size
+                        and named.st_ctime_ns == st.st_ctime_ns and named.st_mtime_ns == st.st_mtime_ns
+                        and named.st_mode == st.st_mode and st.st_nlink == 1, "Forward archive changed")
+
+        def verify():
+            check_identity()
+            file.seek(0)
+            remaining = named.st_size
+            h = hashlib.sha256()
+            while remaining:
+                chunk = file.read(min(remaining, 1 << 20))
+                require(chunk, "Incomplete forward archive")
+                h.update(chunk)
+                remaining -= len(chunk)
+            check_identity()
+            require(h.hexdigest() == pin, "Forward archive hash differs")
+
+        # Hold the same file across assembly. Even an identical replacement is
+        # not an observation of the original reviewed candidate.
+        verify()
+        yield
+        verify()
+
+
 class Once(argparse.Action):
     def __call__(self, parser, namespace, value, option_string=None):
         if getattr(namespace, self.dest, None) is not None:
@@ -115,14 +161,19 @@ def cli(argv=None):
         parser.add_argument("--" + name, action=Once, required=True, type=Path)
     for name in ("manifest", "evidence", "inventory"):
         parser.add_argument("--" + name + "-sha256", action=Once, required=True)
+    parser.add_argument("--verify-archive-sha256", action=Once,
+                        help="reassemble and compare an existing pinned candidate without publishing")
     args = parser.parse_args(argv)
+    verify = args.verify_archive_sha256 is not None
     build.package_request([args.version])
     source = build.source_identity()
     require(source["sourceCommit"] == args.source, "Wrong reviewed release")
     root = build.ROOT
     retained = build.evidence_dir(root, args.version) / (args.arch + "-inventory.json")
     original = build.parse_closed_json(pinned(retained, args.inventory_sha256, 16 << 20))
-    inventory = build.inventory(root, args.version, args.arch, source)
+    # Verification derives the expected name from the pinned inventory. Do
+    # not even inspect Go metadata until all supplied pins have been checked.
+    inventory = original if verify else build.inventory(root, args.version, args.arch, source)
     require(inventory["format"] == "happy-native-inventory-v1" and not inventory["predecessors"]
             and not inventory["compatibilityFiles"] and build.json_bytes(original) == build.json_bytes(inventory), "Native inventory differs")
     old = build.parse_closed_json(pinned(args.manifest, args.manifest_sha256, 256 << 10))
@@ -140,13 +191,13 @@ def cli(argv=None):
     require(old["releaseId"] != release, "Release ID reused")
     directory = root / "bin/native-forward"
     require(directory.resolve() == directory, "Expected a private output directory")
-    directory.mkdir(mode=0o700, exist_ok=True)
+    if not verify:
+        directory.mkdir(mode=0o700, exist_ok=True)
     st = directory.lstat()
     require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) == 0o700,
             "Expected a private output directory")
     output = directory / f"happy-{release}-linux-{args.arch}.tar.gz"
-    require(not output.exists() and not output.is_symlink(), "Occupied output")
-    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+    with forward_target(output, args.verify_archive_sha256), tempfile.TemporaryDirectory(dir=directory) as tmp:
         files = []
 
         def stage(name, data):
@@ -158,10 +209,17 @@ def cli(argv=None):
         stage(evidence_path, raw)
         for pin in sorted({case["traceSHA256"] for case in proof["cases"]}):
             stage("compatibility/traces/" + pin + ".log", pinned(args.traces / (pin + ".log"), pin, 1 << 20))
+        if verify:
+            inventory = build.inventory(root, args.version, args.arch, source)
+            require(build.json_bytes(original) == build.json_bytes(inventory), "Native inventory differs")
         prepared = dict(inventory, compatibilityFiles=files, predecessors=[old])
         built = Path(tmp) / output.name
         receipt = assemble(args, source, prepared, release, built)
         require(os.path.samestat(st, directory.lstat()) and directory.resolve() == directory, "Output moved")
+        if verify:
+            require(receipt["archiveSHA256"] == args.verify_archive_sha256,
+                    "Verified rebuild differs from reviewed forward archive")
+            return dict(receipt, status="abi1-forward-reproduced", archive=output.name)
         build.publish_native_bundle(built, output)
         return dict(receipt, archive=output.name)
 

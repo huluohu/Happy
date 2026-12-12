@@ -129,6 +129,78 @@ class Forward(unittest.TestCase):
         self.called = 0
         self.reject()
 
+    def test_verify_requires_existing_candidate_before_go(self):
+        with patch.object(build, "inventory", side_effect=AssertionError("premature metadata")):
+            with self.assertRaises(OSError):
+                cli(self.opts + ["--verify-archive-sha256", "1"*64])
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.called, 0)
+
+    def test_reproduce_no_republication_or_implicit_approval(self):
+        result = cli(self.opts)
+        archive = self.output / result["archive"]
+        before = archive.stat()
+        args = self.opts + ["--verify-archive-sha256", result["archiveSHA256"]]
+        with patch.object(build, "publish_native_bundle", side_effect=AssertionError("republished")):
+            checked = cli(args)
+        self.assertEqual(checked, dict(result, status="abi1-forward-reproduced"))
+        self.assertFalse(checked["runtimeVerified"] or checked["upgradeAuthorized"])
+        self.assertEqual(self.called, 2)
+        self.assertEqual(list(self.output.iterdir()), [archive])
+        self.assertEqual(before.st_ino, archive.stat().st_ino)
+        self.assertEqual(before.st_ctime_ns, archive.stat().st_ctime_ns)
+        self.assertEqual(archive.read_bytes(), b"test fixture")
+
+    def test_verify_checks_pins_and_identity_before_rebuild(self):
+        result = cli(self.opts)
+        archive = self.output / result["archive"]
+        args = self.opts + ["--verify-archive-sha256", result["archiveSHA256"]]
+        with patch.object(build, "inventory", side_effect=AssertionError("premature metadata")):
+            for pin in ("", "not-a-pin", "0"*64):
+                with self.assertRaises(ValueError):
+                    cli(args[:-1] + [pin])
+            with self.assertRaises(SystemExit):
+                cli(args + args[-2:])
+            trace = next(self.log.iterdir())
+            original = trace.read_bytes()
+            trace.write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                cli(args)
+            trace.write_bytes(original)
+            copy = self.root / "elsewhere"
+            archive.rename(copy)
+            archive.symlink_to(copy)
+            with self.assertRaises(ValueError):
+                cli(args)
+            self.assertTrue(archive.is_symlink())
+            self.assertEqual(copy.read_bytes(), b"test fixture")
+        self.assertEqual(self.called, 1)
+
+    def test_verify_rejects_different_rebuild_or_replaced_target(self):
+        result = cli(self.opts)
+        archive = self.output / result["archive"]
+        args = self.opts + ["--verify-archive-sha256", result["archiveSHA256"]]
+        for failure in ("different", "replaced", "failed"):
+            def command(cmd, **kw):
+                proc = self.command(cmd, **kw)
+                if failure == "different":
+                    Path(cmd[-1]).write_bytes(b"different verified output")
+                    receipt = json.loads(proc.stdout)
+                    receipt["archiveSHA256"] = digest(b"different verified output")
+                    proc.stdout = json.dumps(receipt).encode()
+                elif failure == "replaced":
+                    copy = self.root / "other"
+                    copy.write_bytes(archive.read_bytes())
+                    copy.replace(archive)
+                else:
+                    raise build.subprocess.CalledProcessError(2, "bundle")
+                return proc
+            with self.subTest(failure=failure), patch.object(build.subprocess, "run", command):
+                with self.assertRaises((ValueError, build.subprocess.CalledProcessError)):
+                    cli(args)
+                self.assertEqual(list(self.output.iterdir()), [archive])
+                self.assertEqual(archive.read_bytes(), b"test fixture")
+
     def test_release_binds_reviewed_payload_not_build_location(self):
         previous = cli(self.opts)
         changed = self.inventory["payloadFiles"][0]
