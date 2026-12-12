@@ -39,12 +39,13 @@ const props = defineProps<{
   request: typeof localAIRequest;
   current: () => LocalAIContext | null;
   liveActive: () => boolean;
+  suggestionBlocked?: boolean;
+  handoffSuggestion?: (intent: ServiceIntent, context: LocalAIContext) => boolean;
 }>();
 const emit = defineEmits<{
   pending: [boolean];
   ready: [boolean];
   unauthorized: [];
-  suggest: [intent: ServiceIntent, context: LocalAIContext];
 }>();
 const t = computed(() => localAIText[props.locale]);
 const suggestionText = computed(() => localAISuggestionText[props.locale]);
@@ -114,14 +115,17 @@ function reviewSuggestionFromAnswer() {
   if (
     !f ||
     !next ||
+    props.suggestionBlocked ||
+    pending.value ||
     !valid(f.context, epoch) ||
     f.suggestionUsed ||
     Date.parse(f.status?.expires ?? "") <= Date.now()
   )
     return;
+  // A blocked or stale editor handoff must not spend the local answer.
+  if (!props.handoffSuggestion?.(next, { ...f.context })) return;
   f.suggestionUsed = true;
   publish(f);
-  emit("suggest", next, { ...f.context });
 }
 const ready = computed(
   () =>
@@ -688,7 +692,7 @@ defineExpose({ prepare, invalidateDraft });
         v-if="suggestion"
         id="local-ai-review-service-suggestion"
         type="button"
-        :disabled="!!pending"
+        :disabled="!!pending || suggestionBlocked || !handoffSuggestion"
         @click="reviewSuggestionFromAnswer"
       >
         {{ suggestionText[1] }}: <bdi>{{ suggestion.name }}</bdi>

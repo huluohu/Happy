@@ -7181,7 +7181,7 @@ function reviewAssistantServiceReversal() {
 function reviewLocalAIStopSuggestion(
   intent: ServiceIntent,
   context: LocalAIContext,
-) {
+): boolean {
   const live = localAICurrent();
   if (
     !live ||
@@ -7195,17 +7195,17 @@ function reviewLocalAIStopSuggestion(
     live.configVersion !== context.configVersion ||
     live.identityVersion !== context.identityVersion
   )
-    return;
-  requestAssistantService(intent);
+    return false;
+  return requestAssistantService(intent);
 }
 function requestAssistantService(
   intent: AssistantServiceMutation,
   reversal = false,
-) {
+): boolean {
   assistantServiceNotice.value = "";
   if (mutationHeld.value || stateReadStatus.value !== "current") {
     assistantServiceNotice.value = "serviceUnavailable";
-    return;
+    return false;
   }
   const resolved = assistantResolveService(intent, reversal);
   if (resolved.kind !== "change") {
@@ -7215,9 +7215,9 @@ function requestAssistantService(
           ? "tcpIdleUnchanged"
           : "serviceUnchanged"
         : "serviceUnavailable";
-    return;
+    return false;
   }
-  assistantServicePending.value = {
+  const handoff: AssistantServiceContext = {
     intent,
     before: resolved.before,
     version: state.value.version,
@@ -7226,13 +7226,23 @@ function requestAssistantService(
     planId: "",
     proxyRestore: reversal && resolved.before.kind === "http",
   };
+  assistantServicePending.value = handoff;
   requestServiceEditor(
     intent.kind === "service.set-tcp-idle" ? "edit" : "enabled",
     intent.name,
     intent.kind === "service.set-enabled" ? intent.enabled : undefined,
     "assistant-command",
   );
-  if (serviceReplacement.value) assistantServiceNotice.value = "serviceDraft";
+  if (assistantService.value === handoff) return true;
+  if (assistantServicePending.value === handoff) {
+    if (serviceReplacement.value?.launcher === "assistant-command") {
+      assistantServiceNotice.value = "serviceDraft";
+      return true;
+    }
+    assistantServicePending.value = null;
+  }
+  assistantServiceNotice.value = "serviceUnavailable";
+  return false;
 }
 function openAssistantBulkStop() {
   const context = localAICurrent();
@@ -11381,7 +11391,8 @@ onUnmounted(() => {
           :live-active="localAILiveActive"
           @pending="localAIPending = $event"
           @ready="localAIReady = $event"
-          @suggest="reviewLocalAIStopSuggestion"
+          :suggestion-blocked="mutationHeld || stateReadStatus !== 'current'"
+          :handoff-suggestion="reviewLocalAIStopSuggestion"
           @unauthorized="onError(new APIError('unauthorized'))"
         />
         <CloudAIConsent
