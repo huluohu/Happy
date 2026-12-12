@@ -17,7 +17,7 @@ for test_input in ('internal/core/service_bulk_stop.go', 'internal/server/oidc_c
     assert f"COPY {test_input} /build/{test_input}" in frontend, "frontend test input absent: " + test_input
 replacements = re.findall(r"=>\s+(\./[^\s]+)", (root / "go.mod").read_text())
 assert replacements, "expected local replacement regression fixture"
-core = dockerfile.split(" AS core\n", 1)[1].split("RUN go mod download", 1)[0]
+core = dockerfile.split(" AS source-product\n", 1)[1].split("RUN go mod download", 1)[0]
 with tempfile.TemporaryDirectory(prefix="happy-docker-core-") as tmp:
     stage = Path(tmp)
     for name in ("go.mod", "go.sum"):

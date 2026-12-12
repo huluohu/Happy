@@ -1,3 +1,4 @@
+ARG HAPPY_PRODUCT_STAGE=source-product
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS frontend
 WORKDIR /build/web
 COPY web/package.json web/package-lock.json ./
@@ -7,9 +8,11 @@ COPY internal/core/service_bulk_stop.go /build/internal/core/service_bulk_stop.g
 COPY internal/server/oidc_callback_page.go /build/internal/server/oidc_callback_page.go
 RUN npm run lint && npm run typecheck && npm run test:product && npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS core
+FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS toolchain
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /build
+
+FROM toolchain AS source-product
 COPY go.mod go.sum ./
 COPY third_party/ third_party/
 RUN go mod download && go mod verify
@@ -19,10 +22,24 @@ COPY web/embed.go web/embed.go
 COPY --from=frontend /build/web/dist web/dist
 ARG TARGETOS
 ARG TARGETARCH
+RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/happy ./cmd/happy
+COPY --from=frontend /build/web/node_modules/vue/LICENSE /out/Vue-MIT.txt
+
+# A native release supplies exactly one product from the same clean Git tree.
+# An absent or wrong-architecture input must never fall back to recompiling.
+FROM toolchain AS native-product
+ARG TARGETOS
+ARG TARGETARCH
+ARG HAPPY_NATIVE_SHA256
+COPY --chmod=0755 docker/happy-native/$TARGETARCH/happy /out/happy
+RUN test "$TARGETOS" = linux && printf '%s  /out/happy\n' "$HAPPY_NATIVE_SHA256" | sha256sum -c -
+COPY web/public/licenses/Vue-MIT.txt /out/Vue-MIT.txt
+
+FROM ${HAPPY_PRODUCT_STAGE} AS core
+ARG TARGETARCH
 ARG TARGETVARIANT
 COPY docker/install-pinned-frp.sh /build/install-pinned-frp.sh
 RUN sh /build/install-pinned-frp.sh "$TARGETARCH" "$TARGETVARIANT" /out/frp
-RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/happy ./cmd/happy
 RUN mkdir -p /out/runtime/happy /out/runtime/happy-storage \
     && chmod 0700 /out/runtime/happy /out/runtime/happy-storage \
     && chown 10001:10001 /out/runtime/happy /out/runtime/happy-storage
@@ -38,7 +55,7 @@ COPY web/public/brand/licenses/ /usr/share/doc/happy/licenses/brand/
 COPY docs/reference/licenses/ /usr/share/doc/happy/licenses/go/
 COPY docs/terminal/xterm-LICENSE.txt /usr/share/doc/happy/licenses/xterm-MIT.txt
 COPY web/public/licenses/ip2region-MIT.md /usr/share/doc/happy/licenses/ip2region-MIT.md
-COPY --from=frontend /build/web/node_modules/vue/LICENSE /usr/share/doc/happy/licenses/Vue-MIT.txt
+COPY --from=core /out/Vue-MIT.txt /usr/share/doc/happy/licenses/Vue-MIT.txt
 # The platform cohort verifier checks Happy in the final filesystem layer.
 COPY --from=core /out/happy /usr/local/bin/happy
 USER 10001:10001

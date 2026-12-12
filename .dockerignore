@@ -22,6 +22,8 @@
 !.github/workflows/**
 
 !docker/install-pinned-frp.sh
+!docker/happy-native/amd64/happy
+!docker/happy-native/arm64/happy
 !docker/ingress/Dockerfile
 !docker/ingress/haproxy.cfg
 !docker/ingress/HAProxy-GPL.md

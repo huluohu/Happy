@@ -130,3 +130,20 @@ python3 docker/upgrade-storage-local.py --source-container <原容器完整ID> \
 把旧版恢复到新数据卷和新文件目录，核对能登录且规则、文件都在，再决定是否切回。
 回退只恢复升级前的备份，不会带回升级后的新文件或设置改动。切回前先单独保全这些变更，
 不要直接覆盖旧版恢复目录。
+
+## 按同一版本的 Linux 原生程序分发 Docker 镜像
+
+普通 `docker compose build` 从源码编译。若需让镜像里的 Happy 与 Linux 发行包逐字一致，
+请在**干净的同一份 Git 检出**中完成 `sh scripts/package.sh "$VERSION"` 后，保留
+`bin/packages` 下的原生程序和构建记录。使用已配置的 Buildx，在仓库根目录运行：
+
+```sh
+python3 -B scripts/build-docker-native.py --version "$VERSION" \
+  --revision "$(git rev-parse HEAD)" --repository huluohu/Happy
+```
+
+此入口分别将 Linux amd64、arm64 的原生程序封入对应的镜像，不重编 Happy，不加载镜像或推送仓库。
+构建仍需取得固定版本的基础镜像和 FRP。输出目录为 `bin/packages/happy-docker-$VERSION/`，
+其中的 `happy-linux-amd64.tar` 和 `happy-linux-arm64.tar` 仅在两者都核对通过并生成
+`docker-pair.json` 后才可作为一对使用。已有目录不会被覆盖。清单核对的是程序字节、架构及默认启动配置，
+不表示镜像已试运行或正式发布。
