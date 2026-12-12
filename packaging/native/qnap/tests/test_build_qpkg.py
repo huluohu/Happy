@@ -44,6 +44,113 @@ class Build(unittest.TestCase):
             builder.build(self.args)
         self.assertFalse(self.args.output.exists())
 
+    def test_prepared_project_rejects_changed_or_unknown_members_before_qdk(self):
+        f = self.f
+        result = f.call(self.args.review_sha256)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.args.input = None
+        self.args.prepared_project = f.project
+        with patch.object(builder, "vendor") as vendor:
+            for name in ("qpkg.cfg","x86_64/share/source.json","shared/Happy.sh","package_routines",
+                         "x86_64/bin/happy","shared/share/happy/THIRD_PARTY_NOTICES.md"):
+                item = f.project/name
+                raw = item.read_bytes()
+                item.write_bytes(raw+b"changed")
+                with self.subTest(path=name), self.assertRaises(ValueError):
+                    builder.build(self.args)
+                item.write_bytes(raw)
+            for name in ("unexpected", "shared/share/extra", "arm_64"):
+                extra = f.project/name
+                extra.mkdir()
+                with self.subTest(extra=name), self.assertRaises(ValueError):
+                    builder.build(self.args)
+                extra.rmdir()
+            item = f.project/"shared/Happy.sh"
+            item.chmod(0o644)
+            with self.assertRaises(ValueError):
+                builder.build(self.args)
+            item.unlink()
+            item.symlink_to(f.stage/"Happy.sh")
+            with self.assertRaises((ValueError, OSError)):
+                builder.build(self.args)
+            vendor.assert_not_called()
+        self.assertFalse(self.args.output.exists())
+
+    def test_project_swapped_between_member_reads_is_not_rebuilt(self):
+        f = self.f
+        self.assertEqual(f.call(self.args.review_sha256).returncode, 0)
+        self.args.input = None
+        self.args.prepared_project = f.project
+        read = builder.qdk.read_regular
+        saved = f.root/"saved"
+
+        def change(name, directory, limit):
+            data = read(name, directory, limit)
+            if name == "package_routines":
+                f.project.rename(saved)
+                f.project.mkdir()
+            return data
+
+        with patch.object(builder.qdk, "read_regular", side_effect=change), patch.object(builder, "vendor") as qdk:
+            with self.assertRaisesRegex(ValueError, "project changed"):
+                builder.build(self.args)
+            qdk.assert_not_called()
+        self.assertEqual(list(f.project.iterdir()), [])
+        self.assertTrue((saved/"package_routines").is_file())
+        self.assertFalse(self.args.output.exists())
+
+    def test_prepared_project_rebuilds_from_pinned_members_only(self):
+        f = self.f
+        self.assertEqual(f.call(self.args.review_sha256).returncode, 0)
+        self.args.input = None
+        self.args.prepared_project = f.project
+        f.stage.rename(f.root/"offline")
+        with self.assertRaisesRegex(ValueError, "QDK 2.5.4"):
+            builder.build(self.args)
+        self.assertFalse(self.args.output.exists())
+        self.assertFalse(list(f.root.glob(".happy-qdk-*")))
+
+    def test_official_rebuild_after_original_flat_input_is_offline(self):
+        import json
+        import os
+        import subprocess
+        import sys
+        deb = os.environ.get("HAPPY_QDK_TEST_DEB")
+        if not deb:
+            self.skipTest("set HAPPY_QDK_TEST_DEB to the pinned local QDK 2.5.4 asset")
+        for arch, machine in (("x86_64", 62), ("arm_64", 183)):
+            f = self.f
+            f.elf(machine)
+            pin = f.pin(arch)
+            if arch == "arm_64":
+                f.put("Happy-local-actor.sh", (HERE/"Happy.sh").read_bytes())
+                f.put("happy-qnap-owned-start", (f.stage/"happy").read_bytes()+b"actor")
+                files = {p.name: fixture.digest(p.read_bytes()) for p in f.stage.iterdir()}
+                pin = f.pin(arch, format=builder.qdk.ACTOR_FORMAT, files=files)
+            project = f.root/arch
+            result = f.call(pin, project=project)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = json.loads(result.stdout)["files"]
+            offline = f.root/"offline"
+            f.stage.rename(offline)
+            output = f.root/(arch+".qpkg")
+            command = [sys.executable, "-IB", str(HERE/"build-qpkg.py"), "--prepared-project", str(project),
+                       "--review", str(f.review), "--review-sha256", pin, "--qdk-arch", arch,
+                       "--qdk-deb", deb, "--output", str(output)]
+            for extra in (["--input",str(offline)], ["--review-sha256","0"*64]):
+                refused = subprocess.run(command+extra, capture_output=True, timeout=5)
+                self.assertEqual(refused.returncode, 2, refused.stderr)
+                self.assertFalse(output.exists())
+            built = subprocess.run(command, capture_output=True, timeout=30)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            proof = json.loads(built.stdout)
+            self.assertEqual(proof["sha256"], fixture.digest(output.read_bytes()))
+            self.assertEqual(proof["qdkArch"], arch)
+            self.assertFalse(proof["signed"] or proof["installed"] or proof["runtimeVerified"])
+            self.assertEqual({str(p.relative_to(project)):fixture.digest(p.read_bytes())
+                              for p in project.rglob("*") if p.is_file()}, expected)
+            offline.rename(f.stage)
+
     def test_official_vendor_both_targets_and_tamper(self):
         import io
         import os

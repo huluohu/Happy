@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build an unsigned fresh-only Happy QPKG with pinned QDK 2.5.4 on Linux amd64."""
 import argparse
+from contextlib import ExitStack
 import gzip
 import importlib.util
 import hashlib
@@ -9,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -87,18 +89,71 @@ def invoke(work, project, out, arch):
     need(result.returncode == 0 and not result.stderr.strip(), "vendor qbuild failed or reported diagnostics")
 
 
+def recover_inputs(project, review, stage):
+    """Copy only fixed, approved members to the flat input format. Never source the project."""
+    arch = review["qdkArch"]
+    paths = {"qpkg.cfg": None, "package_routines": "package_routines",
+             f"{arch}/share/source.json": None, f"{arch}/bin/happy": "happy",
+             "shared/Happy.sh": "Happy.sh", "shared/share/happy/THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"}
+    if review["format"] == qdk.ACTOR_FORMAT:
+        paths[f"shared/{qdk.ACTOR_HOOK}"] = qdk.ACTOR_HOOK
+        paths[f"{arch}/bin/{qdk.ACTOR_HELPER}"] = qdk.ACTOR_HELPER
+    limits = qdk.member_limits(review["format"])
+    programs = {"happy", "Happy.sh", qdk.ACTOR_HOOK, qdk.ACTOR_HELPER}
+    need(project.is_absolute() and project.resolve(strict=True) == project, "noncanonical QDK project")
+    stage.mkdir(mode=0o700)
+    pins = {}
+    with ExitStack() as stack:
+        held = {}
+        def visit(name, parent, prefix):
+            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+            stack.callback(os.close, fd)
+            st = os.fstat(fd)
+            children = {key[len(prefix):].split("/")[0] for key in paths if key.startswith(prefix)}
+            need(not st.st_mode & 0o022 and set(os.listdir(fd)) == children, "unexpected QDK directory or roster")
+            held[parent, name] = qdk.stamp(st)
+            for leaf in sorted(children):
+                key = prefix+leaf
+                if key not in paths:
+                    visit(leaf, fd, key+"/")
+                    continue
+                role = paths[key]
+                info = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+                held[fd, leaf] = qdk.stamp(info)
+                need(stat.S_IMODE(info.st_mode) == (0o755 if role in programs else 0o644), "project mode differs")
+                raw = qdk.read_regular(leaf, fd, limits[role] if role else 65536)
+                pins[key] = qdk.digest(raw)
+                if role:
+                    need(pins[key] == review["files"][role], "project differs from reviewed input")
+                    with (stage/role).open("xb") as out:
+                        out.write(raw)
+                        os.fchmod(out.fileno(), 0o600)
+                del raw
+        visit(project, None, "")
+        need(project.resolve(strict=True) == project and all(
+            qdk.stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) == snapshot
+            for (fd, name), snapshot in held.items()), "project changed during read")
+    return pins
+
+
 def build(args):
     qdk.output_path(args.output)
-    need(args.output.suffix == ".qpkg" and not args.output.is_relative_to(args.input), "invalid QPKG path")
+    prepared = getattr(args, "prepared_project", None)
+    need((prepared is None) != (args.input is None), "choose one QDK project or flat input")
+    need(args.output.suffix == ".qpkg" and not args.output.is_relative_to(prepared or args.input), "invalid QPKG path")
     review = qdk.review(args.review, args.review_sha256)
     need(review["qdkArch"] == args.qdk_arch, "target differs from review")
-    files = qdk.approved_inputs(args.input, review)
     with tempfile.TemporaryDirectory(prefix=".happy-qdk-", dir=args.output.parent) as tmp:
         work = Path(tmp)
-        guarded = vendor(args.qdk_deb, work)
+        stage = args.input if prepared is None else work/"input"
+        expected = None if prepared is None else recover_inputs(prepared, review, stage)
+        files = qdk.approved_inputs(stage, review)
         project, out = work/"project", work/"build"
-        roster = qdk.write_project(project, out, args.input, files, review)
+        roster = qdk.write_project(project, out, stage, files, review)
         del files
+        # Always regenerate the configuration and source marker in private.
+        need(expected is None or expected == roster, "prepared controls differ from reviewed project")
+        guarded = vendor(args.qdk_deb, work)
         pack_data(project, roster, args.qdk_arch, work/"data.tar.gz")
         data = qdk.read_regular(work/"data.tar.gz", None, 140 << 20)
         invoke(work, project, out, args.qdk_arch)
@@ -205,12 +260,22 @@ def read_controls(wrapper):
     return controls
 
 
+class StoreOnce(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(option_string+" must not be repeated")
+        setattr(namespace, self.dest, value)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for option in ("input", "review", "qdk-deb", "output"):
-        parser.add_argument("--"+option, type=Path, required=True)
-    parser.add_argument("--review-sha256", required=True)
-    parser.add_argument("--qdk-arch", required=True, choices=sorted(qdk.MACHINES))
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--input", type=Path, action=StoreOnce, help="reviewed flat input directory")
+    inputs.add_argument("--prepared-project", type=Path, action=StoreOnce, help="prepare-qdk-project.py output")
+    for option in ("review", "qdk-deb", "output"):
+        parser.add_argument("--"+option, type=Path, required=True, action=StoreOnce)
+    parser.add_argument("--review-sha256", required=True, action=StoreOnce)
+    parser.add_argument("--qdk-arch", required=True, choices=sorted(qdk.MACHINES), action=StoreOnce)
     args = parser.parse_args()
     try:
         digest = build(args)

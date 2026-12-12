@@ -133,6 +133,24 @@ python3 -IB packaging/native/qnap/build-qpkg.py \
   --qdk-deb "$QDK_AMD64_DEB" --output "$NEW_ABSOLUTE_QPKG"
 ```
 
+If the flat input directory is offline, use the intact project directory
+written by `prepare-qdk-project.py` instead. Keep the original independent
+review and its approved digest. Use a different output directory outside
+the project.
+
+```sh
+python3 -IB packaging/native/qnap/build-qpkg.py \
+  --prepared-project "$NEW_ABSOLUTE_QDK_PROJECT" --review "$REVIEW_JSON" \
+  --review-sha256 "$APPROVED_REVIEW_SHA256" --qdk-arch "$QDK_ARCH" \
+  --qdk-deb "$QDK_AMD64_DEB" --output "$NEW_ABSOLUTE_QPKG"
+```
+
+Do not combine `--input` with `--prepared-project`. The builder reads only
+the reviewed layout and reconstructs the project privately, including
+`qpkg.cfg` and the source marker, before calling QDK. It does not run the
+archived project's hooks. Preserve the original modes and do not add build
+outputs to the archived directory.
+
 Select `x86_64` or `arm_64` exactly as reviewed. This command prepares
 the project, verifies the Debian digest, extracts the required vendor
 tools privately without installing them, and uses QDK's pre-packed
