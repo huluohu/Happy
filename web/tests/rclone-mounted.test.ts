@@ -609,3 +609,101 @@ test("an unused expired copy review unlocks a fresh preview without submitting o
     0,
   );
 });
+
+for (const stop of ["acknowledged", "lost"]) {
+  test(`stopping a copy during progress permits an exact later read: ${stop}`, async (t) => {
+    const plan = await fixture();
+    const jobId = "4".repeat(48);
+    const original = { ...recoveryFromReview(plan, "b".repeat(64)), jobId };
+    const old = Promise.withResolvers<unknown>();
+    const fresh = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const x = setup(t, { recoveries: [original] });
+    x.respond(async (action) => {
+      if (action === "capability") return structuredClone(capability);
+      if (action === "receipt")
+        return ++reads === 1 ? receipt(plan, "running") : fresh.promise;
+      if (action === "progress") return old.promise;
+      if (action === "cancel" && stop === "acknowledged")
+        return { cancelled: true };
+      throw Error("reply unavailable");
+    });
+    const read = () => x.h.id("rclone-result");
+    await until(() => x.has("rclone-result") && !read().props.disabled);
+    const first = click(read());
+    await until(() => x.calls.some((c) => c.action === "progress"));
+    const poll = x.calls.find((c) => c.action === "progress")!;
+    await click(x.h.id("rclone-cancel-job"));
+    assert.equal(read().props.disabled, false);
+    assert.equal(poll.signal?.aborted, true);
+    if (stop === "lost") {
+      assert.equal(x.has("rclone-cancel-job"), false);
+      assert.match(text(x.h.id("rclone-job-status")), /unknown/);
+    }
+    assert.equal(x.settled.length, 0);
+    assert.equal(x.events.at(-1)?.[0]?.jobId, jobId);
+    const second = click(read());
+    await until(() => reads === 2);
+    old.reject(Error("late read"));
+    await first;
+    assert.equal(read().props.disabled, true);
+    assert.equal(x.settled.length, 0);
+    fresh.resolve(receipt(plan, "unknown"));
+    await second;
+    await flush();
+    assert.equal(read().props.disabled, false);
+    assert.match(text(x.h.id("rclone-job-status")), /unknown/);
+    assert.equal(x.events.at(-1)?.[0]?.jobId, jobId);
+    assert.equal(x.settled.length, 0);
+    assert.deepEqual(
+      x.calls.filter((c) => c.action === "cancel").map((c) => c.body),
+      [{ jobId }],
+    );
+    assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+  });
+}
+
+test("a retired receipt cannot settle a copy after its stop", async (t) => {
+  const plan = await fixture();
+  const jobId = "4".repeat(48);
+  const original = { ...recoveryFromReview(plan, "b".repeat(64)), jobId };
+  const stale = Promise.withResolvers<unknown>();
+  const x = setup(t, { recoveries: [original] });
+  let reads = 0;
+  x.respond(async (action) => {
+    if (action === "capability") return structuredClone(capability);
+    if (action === "receipt") {
+      reads++;
+      if (reads === 2) return stale.promise;
+      return receipt(plan, reads === 1 ? "running" : "unknown");
+    }
+    if (action === "progress")
+      return {
+        jobId,
+        status: "running",
+        bytes: 1,
+        transfers: 0,
+        checks: 0,
+        errors: 0,
+        events: 0,
+      };
+    if (action === "cancel") return { cancelled: true };
+    throw Error("unexpected request");
+  });
+  const read = () => x.h.id("rclone-result");
+  await until(() => x.has("rclone-result") && !read().props.disabled);
+  await click(read());
+  const active = click(read());
+  await until(() => reads === 2);
+  await click(x.h.id("rclone-cancel-job"));
+  stale.resolve(receipt(plan, "succeeded"));
+  await active;
+  assert.equal(x.settled.length, 0);
+  assert.equal(read().props.disabled, false);
+  await click(read());
+  await flush();
+  assert.equal(x.settled.length, 0);
+  assert.equal(x.events.at(-1)?.[0]?.jobId, jobId);
+  assert.equal(x.calls.filter((c) => c.action === "cancel").length, 1);
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 0);
+});

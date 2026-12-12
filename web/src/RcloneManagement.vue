@@ -761,9 +761,18 @@ async function cancelJob() {
     epoch = ++generation,
     c = context();
   busy.value = true;
+  // The new epoch retires any receipt, progress or catalog read. Its
+  // finally block can no longer release the UI, even if it returns late.
+  if (reading.value) {
+    const prior = aborter;
+    aborter = undefined;
+    reading.value = false;
+    prior?.abort();
+  }
   try {
+    if (!current(epoch, c) || recovery.value?.jobId !== id) return;
     const raw = await props.request("cancel", { jobId: id });
-    if (!current(epoch, c)) return;
+    if (!current(epoch, c) || recovery.value?.jobId !== id) return;
     if (
       !raw ||
       typeof raw !== "object" ||
@@ -775,7 +784,12 @@ async function cancelJob() {
     notice.value = "cancelRequested";
     schedule();
   } catch (e) {
-    if (current(epoch, c)) report(e, "readFailed", c);
+    if (current(epoch, c) && recovery.value?.jobId === id) {
+      uncertain.value = true;
+      notice.value = null;
+      if (timer) clearTimeout(timer);
+      report(e, "readFailed", c);
+    }
   } finally {
     if (current(epoch, c)) busy.value = false;
   }
