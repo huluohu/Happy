@@ -711,3 +711,33 @@ export const ownedDirectoryRenameCopy: Record<
       "Alinomado ne konfirmita. Refreŝigu kaj kontrolu la dosierujon antaŭ reprovo.",
   },
 };
+
+export const ownedSavedCopy: Record<
+  Locale,
+  { help: string; mismatch: string }
+> = {
+  en: {
+    help: "Choose your saved copy to check its size and SHA-256 against this download. The check stays on this device and does not reread the server.",
+    mismatch: "The selected copy differs from this download.",
+  },
+  "zh-Hans": {
+    help: "选择已保存的副本，核对大小和 SHA-256 是否与本次下载一致。只在本机核对，不上传副本，也不重新读取服务器文件。",
+    mismatch: "所选副本与本次下载不一致。",
+  },
+  "zh-Hant": {
+    help: "選取已儲存的副本，比對大小與 SHA-256 是否與這次下載一致。只在本機比對，不上傳副本，也不重新讀取伺服器檔案。",
+    mismatch: "所選副本與這次下載不一致。",
+  },
+  "lzh-Hant": {
+    help: "請擇已存副本，與此次所取之檔比其大小及 SHA-256。惟於本機核之，既不上傳，亦不重讀遠檔。",
+    mismatch: "所擇副本與此次所取之檔不合。",
+  },
+  fr: {
+    help: "Choisissez la copie enregistrée pour comparer sa taille et son SHA-256 à ce téléchargement. Tout reste sur cet appareil, sans nouvel accès au serveur.",
+    mismatch: "La copie choisie diffère de ce téléchargement.",
+  },
+  eo: {
+    help: "Elektu la konservitan kopion por kompari ĝian grandon kaj SHA-256 kun ĉi tiu elŝuto. La kontrolo okazas nur sur ĉi tiu aparato, sen relego de la servilo.",
+    mismatch: "La elektita kopio diferencas de ĉi tiu elŝuto.",
+  },
+};

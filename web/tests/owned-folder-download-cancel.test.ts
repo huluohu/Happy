@@ -7,6 +7,7 @@ import {
   ownedFoldersList,
   setExpectedSession,
 } from "../src/api.ts";
+import { fileMessages } from "../src/file-browser-locales.ts";
 import * as fileModel from "../src/file-browser-model.ts";
 import * as folderModel from "../src/owned-folders-model.ts";
 import * as folderCopy from "../src/owned-folders-locales.ts";
@@ -14,8 +15,9 @@ import * as mediaCopy from "../src/owned-mounted-media-locales.ts";
 import * as artifact from "../src/download-artifact.ts";
 import { click, flush, harness } from "./auth-static-harness.ts";
 
-for (const larger of [false, true]) {
-  test(`cancel an enrolled ${larger ? "mounted media" : "ordinary"} download in place without affecting its successor`, async (t) => {
+for (const profile of ["ordinary", "mounted ordinary", "mounted media"]) {
+  const larger = profile === "mounted media";
+  test(`cancel an enrolled ${profile} download in place without affecting its successor`, async (t) => {
     const session = "1".repeat(64);
     const child = {
       id: "d-" + "2".repeat(32),
@@ -73,7 +75,9 @@ for (const larger of [false, true]) {
                 : child,
               children: root ? [child] : [],
               items: root ? [] : [item],
-              ...(!root && larger ? { mountedMedia: "mounted-media-v1" } : {}),
+              ...(!root && profile !== "ordinary"
+                ? { mountedMedia: "mounted-media-v1" }
+                : {}),
             }),
             { headers: { "Content-Type": "application/json" } },
           );
@@ -219,6 +223,65 @@ for (const larger of [false, true]) {
         .digest("hex"),
       item.sha256,
     );
+    const verify = "owned-folder-verify-copy";
+    const result = () => node("owned-folder-copy-result")?.text;
+    if (larger) {
+      assert.equal(node(verify), undefined);
+    } else {
+      const picker = button(verify);
+      const choose = async (file: unknown) => {
+        Object.assign(picker, { files: [file], value: "private.bin" });
+        await picker.props.onChange({ target: picker });
+        assert.equal(picker.value, "");
+        await flush();
+      };
+      await choose(new File([saved], "renamed.txt"));
+      assert.equal(result(), fileMessages.en.localCopyMatch);
+      let reads = 0;
+      await choose({
+        size: item.bytes + 1,
+        arrayBuffer() {
+          reads++;
+        },
+      });
+      assert.equal(reads, 0, "do not read a different-sized file");
+      assert.equal(result(), folderCopy.ownedSavedCopy.en.mismatch);
+      await choose(new File(["wrong"], item.name));
+      assert.equal(result(), folderCopy.ownedSavedCopy.en.mismatch);
+      await choose({
+        size: item.bytes,
+        arrayBuffer() {
+          throw Error("gone");
+        },
+      });
+      assert.equal(result(), fileMessages.en.localCopyUnavailable);
+      let release!: (buffer: ArrayBuffer) => void;
+      const delayed = choose({
+        size: item.bytes,
+        arrayBuffer: () =>
+          new Promise<ArrayBuffer>((r) => {
+            release = r;
+          }),
+      });
+      await flush();
+      assert.equal(result(), fileMessages.en.localCopyChecking);
+      mount.props.canCreate = false;
+      await flush();
+      mount.props.canCreate = true;
+      await flush();
+      const buffer = bytes.slice().buffer;
+      release(buffer);
+      await delayed;
+      assert.equal(result(), undefined);
+      assert.ok(new Uint8Array(buffer).every((b) => b === 0));
+      await choose({
+        size: item.bytes,
+        arrayBuffer() {
+          reads++;
+        },
+      });
+      assert.equal(reads, 0, "a stale picker cannot read another copy");
+    }
     assert.equal(calls.length, 4);
   });
 }

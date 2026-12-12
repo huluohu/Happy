@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from "vue";
 import type { Locale } from "./preferences.ts";
-import { validFileName, type FileItem } from "./file-browser-model.ts";
+import { fileMessages } from "./file-browser-locales.ts";
+import {
+  fileSHA256,
+  validFileName,
+  type FileItem,
+} from "./file-browser-model.ts";
 import { BlobArtifact } from "./download-artifact.ts";
 import type { MountedMediaReview } from "./api.ts";
 import OwnedMountedMediaIntake from "./OwnedMountedMediaIntake.vue";
@@ -28,6 +33,7 @@ import {
   ownedRenameCopy,
   ownedDirectoryRenameCopy,
   ownedTrashCopy,
+  ownedSavedCopy,
 } from "./owned-folders-locales.ts";
 
 const props = defineProps<{
@@ -217,7 +223,73 @@ watch(
   { flush: "sync" },
 );
 const artifact = new BlobArtifact();
-const save = ref<{ url: string; name: string } | null>(null);
+const save = shallowRef<{
+  url: string;
+  name: string;
+  bytes: number;
+  sha256: string;
+} | null>(null);
+const copyPicker = ref<HTMLInputElement>();
+const copyChecking = ref(false);
+const copyResult = ref<
+  | "localCopyMatch"
+  | "mismatch"
+  | "localCopyUnavailable"
+  | "localCopyChecking"
+  | ""
+>("");
+const copySource = computed(() =>
+  props.scope &&
+  props.canCreate &&
+  !working.value &&
+  !needsRead.value &&
+  save.value &&
+  save.value.bytes <= MAX_FOLDER_UPLOAD_BYTES
+    ? save.value
+    : null,
+);
+let copyEpoch = 0;
+watch(
+  copySource,
+  () => {
+    copyEpoch++;
+    copyResult.value = "";
+    if (copyPicker.value) copyPicker.value.value = "";
+  },
+  { flush: "sync" },
+);
+async function verifySavedCopy(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  const source = copySource.value;
+  if (input !== copyPicker.value || !source || copyChecking.value) return;
+  copyResult.value = "";
+  if (!file) return;
+  if (file.size !== source.bytes) {
+    copyResult.value = "mismatch";
+    return;
+  }
+  const epoch = copyEpoch;
+  const live = () => epoch === copyEpoch && source === copySource.value;
+  copyChecking.value = true;
+  copyResult.value = "localCopyChecking";
+  let bytes: Uint8Array | undefined;
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer());
+    if (!live()) return;
+    if (bytes.byteLength !== source.bytes) throw Error("incomplete local read");
+    const digest = await fileSHA256(bytes);
+    if (live())
+      copyResult.value =
+        digest === source.sha256 ? "localCopyMatch" : "mismatch";
+  } catch {
+    if (live()) copyResult.value = "localCopyUnavailable";
+  } finally {
+    bytes?.fill(0);
+    copyChecking.value = false;
+  }
+}
 const mountedSaveLifetime = 60_000;
 let mountedSaveTimer: ReturnType<typeof setTimeout> | undefined;
 let mountedSaveDeadline: { wall: number; monotonic: number } | undefined;
@@ -1001,7 +1073,12 @@ async function prepareDownload(item: FileItem) {
     );
     if (!current(run, scope)) return;
     artifact.replace(verified);
-    save.value = { url: artifact.url, name: item.name };
+    save.value = {
+      url: artifact.url,
+      name: item.name,
+      bytes: item.bytes,
+      sha256: item.sha256,
+    };
     if (larger) {
       mountedSaveDeadline = {
         wall: Date.now() + mountedSaveLifetime,
@@ -1408,6 +1485,31 @@ async function prepareDownload(item: FileItem) {
           @click="savePrepared"
           >{{ copy.saveFile }}: <bdi>{{ save.name }}</bdi></a
         >
+        <details v-if="copySource" :key="copySource.url">
+          <summary>
+            {{ fileMessages[locale].localCopyAction }}:
+            <bdi>{{ copySource.name }}</bdi>
+          </summary>
+          <p id="owned-folder-copy-help">{{ ownedSavedCopy[locale].help }}</p>
+          <label for="owned-folder-verify-copy">{{
+            fileMessages[locale].localCopyChoose
+          }}</label>
+          <input
+            id="owned-folder-verify-copy"
+            ref="copyPicker"
+            type="file"
+            aria-describedby="owned-folder-copy-help"
+            :disabled="copyChecking"
+            @change="verifySavedCopy"
+          />
+          <p v-if="copyResult" id="owned-folder-copy-result" role="status">
+            {{
+              copyResult === "mismatch"
+                ? ownedSavedCopy[locale].mismatch
+                : fileMessages[locale][copyResult]
+            }}
+          </p>
+        </details>
         <div class="owned-folder-placement">
           <label>
             <input

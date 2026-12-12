@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { proxyRefs } from "vue";
 import { harness, flush, click, set } from "./auth-static-harness.ts";
 import { MutationRegistry } from "../src/mutation-registry.ts";
+import { fileMessages } from "../src/file-browser-locales.ts";
 import { FileBrowserController } from "../src/file-browser-model.ts";
 import { messages } from "../src/locales.ts";
 import { locales, themes } from "../src/preferences.ts";
@@ -1645,7 +1646,18 @@ test("mounted Files uploads into the selected folder and prepares only verified 
   await click(h.id("owned-folder-download-" + item.id));
   assert.equal(downloads, 2);
   assert.equal(h.id("owned-folder-save").props.download, file.name);
+  const picker = h.id("owned-folder-verify-copy");
+  Object.assign(picker, { files: [file], value: "local" });
+  await picker.props.onChange({ target: picker });
+  await flush();
+  assert.equal(
+    h.id("owned-folder-copy-result").text,
+    fileMessages["zh-Hans"].localCopyMatch,
+  );
+  assert.equal(downloads, 2);
+  assert.equal(writes, 1);
   await click(h.button("上一级"));
+  assert.ok(!h.nodes().some((n) => n.props.id === "owned-folder-copy-result"));
   assert.ok(!h.nodes().some((n) => n.props.id === "owned-folder-save"));
 });
 
