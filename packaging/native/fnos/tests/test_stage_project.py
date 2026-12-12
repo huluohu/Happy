@@ -100,6 +100,8 @@ class Project(unittest.TestCase):
             self.assertEqual(main("stop"), 0)
             self.assertEqual(main("start"), 1)
             self.assertEqual(list(cfg.iterdir()), [])
+            self.assertEqual(main("uninstall_init"), 0)
+            self.assertEqual(list(cfg.iterdir()), [])
             (app / "happy-lifecycle/launch.pending").touch()
             self.assertEqual(main("status"), 1)
             self.assertEqual(main("upgrade_init"), 1)
@@ -628,6 +630,15 @@ class Project(unittest.TestCase):
             self.assertEqual(main("upgrade_init"), 1)
             self.assertEqual(main("upgrade_callback"), 1)
             original = {path.name: path.read_bytes() for path in cfg.iterdir()}
+            # A stopped worker does not revoke permission for future starts.
+            self.assertEqual(main("stop"), 0)
+            self.assertEqual(main("status"), 3)
+            with self.subTest(approved=True):
+                self.assertEqual(main("uninstall_init"), 1)
+            for hook in ("upgrade_init", "upgrade_callback", "uninstall_init"):
+                for alias in (app, app / "happy-lifecycle"):
+                    with self.subTest(hook=hook, alias=alias.name), patch.dict(os.environ, TRIM_PKGETC=str(alias)):
+                        self.assertEqual(main(hook), 1)
             self.assertEqual(main("install_callback"), 1)
             self.assertEqual(original, {path.name: path.read_bytes() for path in cfg.iterdir()})
             sample = files / "untouched"
@@ -684,6 +695,27 @@ class Project(unittest.TestCase):
                 self.assertEqual(main("uninstall_init"), 0)
                 self.assertEqual(main("upgrade_init"), 0)
                 self.assertEqual(main("upgrade_callback"), 0)
+                for record in original:
+                    pending = cfg / record
+                    pending.write_bytes(original[record])
+                    pending.chmod(0o600)
+                    with self.subTest(unfinished=record):
+                        self.assertEqual(main("uninstall_init"), 1)
+                        self.assertEqual(pending.read_bytes(), original[record])
+                    pending.unlink()
+                self.assertEqual(main("uninstall_init"), 0)
+                self.assertEqual(sample.read_text(), "user content")
+                # A stopped observation must remain true while the hook checks
+                # the absence of launch records, even on an interrupted setup.
+                entries = os.listdir
+                def interrupted(fd):
+                    names = entries(fd)
+                    if isinstance(fd, int) and os.path.samestat(os.fstat(fd), cfg.stat()):
+                        (state / "launch.pending").touch()
+                    return names
+                with patch("os.listdir", side_effect=interrupted):
+                    self.assertEqual(main("uninstall_init"), 1)
+                (state / "launch.pending").unlink()
                 with self.assertRaisesRegex(ValueError, "distinct writable mounts"):
                     setup("check-upgrade", *args, receipt["archive"], receipt["reviewSHA256"])
                 self.assertEqual(main("status"), 3)

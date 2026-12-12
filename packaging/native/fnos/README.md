@@ -239,7 +239,7 @@ reconciliation. Never delete a registration to switch storage. Legacy
 app-only libraries and installations without a library require no external
 registration pin. These commands do not provision TLS or start a service.
 
-## Disable future starts before changing a grant or upgrading
+## Disable future starts before changing a grant, upgrading or uninstalling
 
 Stop Happy with the package manager and check for confirmed stopped status.
 While the current release, its reviewed lock and its storage grant **still
@@ -247,6 +247,13 @@ match**, run `setup_happy verify` followed by `setup_happy revoke` using the
 same values as above. Review the displayed current configuration and type
 the separate `REVOKE Happy …` phrase at the terminal. This does not stop a
 running service, issue new grants or delete user data.
+
+Before uninstalling, revoke the current launch approval while the package
+and its storage grant are still available. The pre-removal hook refuses
+either active or incomplete launch records. An installation that has never
+been approved needs no new grant. If only one record remains, keep Happy
+stopped and reconcile the interrupted setup or revocation first. The hook
+does not select the package manager's data-retention options.
 
 The command moves the active approval and review, in that order, into a
 new private `revoked-…` directory under `TRIM_PKGETC` and reports its name.
