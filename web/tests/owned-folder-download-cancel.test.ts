@@ -173,6 +173,48 @@ for (const profile of ["ordinary", "mounted ordinary", "mounted media"]) {
     const download = "owned-folder-download-" + item.id;
     const cancel = "owned-folder-cancel-download";
     const save = "owned-folder-save";
+    const compare = "owned-folder-compare-" + item.id;
+    if (larger) assert.equal(node(compare), undefined);
+    else {
+      await click(button(compare));
+      const picker = button("owned-folder-verify-copy");
+      const result = () => node("owned-folder-copy-result")?.text;
+      assert.equal(
+        button("owned-folder-copy-help").text,
+        fileMessages.en.localCopyHelp,
+      );
+      assert.equal(button("owned-folder-copy-sha").text, item.sha256);
+      const chooseLocal = async (file: unknown) => {
+        Object.assign(picker, { files: [file], value: "local.txt" });
+        await picker.props.onChange({ target: picker });
+        await flush();
+        assert.equal(picker.value, "");
+      };
+      await chooseLocal(new File([bytes], "another.txt"));
+      assert.equal(result(), fileMessages.en.localCopyMatch);
+      await chooseLocal(new File(["wrong"], item.name));
+      assert.equal(result(), fileMessages.en.localCopyMismatch);
+      assert.equal(node(save), undefined);
+      assert.equal(button("owned-folder-upload").props.disabled, true);
+      assert.equal(calls.length, 2, "only the two folder listings");
+      let release!: (buffer: ArrayBuffer) => void;
+      const late = chooseLocal({
+        size: item.bytes,
+        arrayBuffer: () =>
+          new Promise<ArrayBuffer>((resolve) => {
+            release = resolve;
+          }),
+      });
+      await flush();
+      assert.equal(result(), fileMessages.en.localCopyChecking);
+      await click(button("owned-folder-end-compare"));
+      const buffer = bytes.slice().buffer;
+      release(buffer);
+      await late;
+      assert.equal(result(), undefined);
+      assert.ok(new Uint8Array(buffer).every((n) => n === 0));
+      assert.equal(calls.length, 2);
+    }
     void button(download).props.onClick();
     await flush();
     assert.equal(reads, 1);
@@ -228,6 +270,20 @@ for (const profile of ["ordinary", "mounted ordinary", "mounted media"]) {
     if (larger) {
       assert.equal(node(verify), undefined);
     } else {
+      const original = button(verify);
+      await click(button(compare));
+      assert.notEqual(button(verify), original);
+      assert.equal(button(save).props.href, url);
+      assert.equal(
+        button("owned-folder-copy-help").text,
+        fileMessages.en.localCopyHelp,
+      );
+      await click(button("owned-folder-end-compare"));
+      assert.equal(
+        button("owned-folder-copy-help").text,
+        folderCopy.ownedSavedCopy.en.help,
+      );
+      assert.equal(button(save).props.href, url);
       const picker = button(verify);
       const choose = async (file: unknown) => {
         Object.assign(picker, { files: [file], value: "private.bin" });

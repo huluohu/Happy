@@ -267,6 +267,7 @@ const save = shallowRef<{
   bytes: number;
   sha256: string;
 } | null>(null);
+const copyPanel = ref<HTMLDetailsElement>();
 const copyPicker = ref<HTMLInputElement>();
 const copyChecking = ref(false);
 const copyResult = ref<
@@ -276,16 +277,20 @@ const copyResult = ref<
   | "localCopyChecking"
   | ""
 >("");
-const copySource = computed(() =>
-  props.scope &&
-  props.canCreate &&
-  !working.value &&
-  !needsRead.value &&
-  save.value &&
-  save.value.bytes <= MAX_FOLDER_UPLOAD_BYTES
-    ? save.value
-    : null,
-);
+// A catalog comparison and a downloaded-copy check are distinct. Never
+// replace the prepared download or adopt a different row by name.
+const catalogCopy = shallowRef<FileItem | null>(null);
+const copySource = computed(() => {
+  const source = catalogCopy.value ?? save.value;
+  return props.scope &&
+    props.canCreate &&
+    !working.value &&
+    !needsRead.value &&
+    source &&
+    source.bytes <= MAX_FOLDER_UPLOAD_BYTES
+    ? source
+    : null;
+});
 let copyEpoch = 0;
 watch(
   copySource,
@@ -385,6 +390,48 @@ type MoveChoice =
   | { kind: "folder"; row: Folder }
   | { kind: "file"; row: FileItem };
 const picked = ref<(MoveChoice & { from: FolderView }) | null>(null);
+const canCompare = computed(
+  () =>
+    !!props.scope &&
+    props.canCreate &&
+    opened.value &&
+    !!view.value &&
+    !working.value &&
+    !needsRead.value &&
+    !picked.value &&
+    !renameItem.value &&
+    !trashItem.value,
+);
+watch(
+  [view, canCompare],
+  () => {
+    catalogCopy.value = null;
+  },
+  { flush: "sync" },
+);
+async function compareCatalogCopy(row: FileItem) {
+  if (
+    !canCompare.value ||
+    row.trashed ||
+    row.bytes > MAX_FOLDER_UPLOAD_BYTES ||
+    !view.value?.items.includes(row)
+  )
+    return;
+  catalogCopy.value = row;
+  await nextTick();
+  if (catalogCopy.value === row && copyPanel.value) {
+    copyPanel.value.open = true;
+    copyPicker.value?.focus();
+  }
+}
+async function endComparison() {
+  const row = catalogCopy.value;
+  if (!row) return;
+  catalogCopy.value = null;
+  await nextTick();
+  if (!catalogCopy.value && canCompare.value && view.value?.items.includes(row))
+    document.getElementById("owned-folder-compare-" + row.id)?.focus();
+}
 const reviewing = ref(false);
 const mountedMoveExpired = ref(false);
 const mountedMoveReview = shallowRef<{
@@ -1354,6 +1401,17 @@ async function prepareDownload(item: FileItem) {
               {{ copy.download }}
             </button>
             <button
+              v-if="file.bytes <= MAX_FOLDER_UPLOAD_BYTES && canCompare"
+              :id="'owned-folder-compare-' + file.id"
+              type="button"
+              :aria-label="
+                fileMessages[locale].localCopyAction + ': ' + file.name
+              "
+              @click="compareCatalogCopy(file)"
+            >
+              {{ fileMessages[locale].localCopyAction }}
+            </button>
+            <button
               v-if="
                 !picked &&
                 (file.bytes <= MAX_FOLDER_UPLOAD_BYTES ||
@@ -1536,12 +1594,28 @@ async function prepareDownload(item: FileItem) {
           @click="savePrepared"
           >{{ copy.saveFile }}: <bdi>{{ save.name }}</bdi></a
         >
-        <details v-if="copySource" :key="copySource.url">
+        <details
+          v-if="copySource"
+          ref="copyPanel"
+          :key="catalogCopy?.id ?? save?.url"
+          :open="!!catalogCopy"
+        >
           <summary>
             {{ fileMessages[locale].localCopyAction }}:
             <bdi>{{ copySource.name }}</bdi>
           </summary>
-          <p id="owned-folder-copy-help">{{ ownedSavedCopy[locale].help }}</p>
+          <p id="owned-folder-copy-help">
+            {{
+              catalogCopy
+                ? fileMessages[locale].localCopyHelp
+                : ownedSavedCopy[locale].help
+            }}
+          </p>
+          <p v-if="catalogCopy" class="technical-wrap">
+            {{ fileMessages[locale].revision }}: {{ catalogCopy.revision }} ·
+            {{ catalogCopy.bytes }} B · SHA-256:
+            <code id="owned-folder-copy-sha">{{ catalogCopy.sha256 }}</code>
+          </p>
           <label for="owned-folder-verify-copy">{{
             fileMessages[locale].localCopyChoose
           }}</label>
@@ -1556,10 +1630,20 @@ async function prepareDownload(item: FileItem) {
           <p v-if="copyResult" id="owned-folder-copy-result" role="status">
             {{
               copyResult === "mismatch"
-                ? ownedSavedCopy[locale].mismatch
+                ? catalogCopy
+                  ? fileMessages[locale].localCopyMismatch
+                  : ownedSavedCopy[locale].mismatch
                 : fileMessages[locale][copyResult]
             }}
           </p>
+          <button
+            v-if="catalogCopy"
+            id="owned-folder-end-compare"
+            type="button"
+            @click="endComparison"
+          >
+            {{ copy.cancel }}
+          </button>
         </details>
         <div class="owned-folder-placement">
           <label>
