@@ -25,9 +25,14 @@ def write_context(root, revision, arch, product, context):
                     '--prefix=', revision], cwd=root, stdout=context, check=True)
     context.seek(0)
     with tarfile.open(fileobj=context, mode='r:') as archive:
-        extra = [m for m in archive if m.name.startswith('docker/happy-native/')]
-        require(len(extra) == 1, 'unexpected native payload in context')
-        COHORT['binary'](archive, prefix + 'happy', arch, product['sha256'])
+        # The source plan checked a different Git archive. Check the exact
+        # stream going to Buildx, including any intervening attribute changes.
+        native = prefix + 'happy'
+        entries = PLANNER['tracked'](root, revision)
+        require(not any(path.startswith('docker/happy-native/') for path in entries),
+                'unexpected native payload in context')
+        COHORT['binary'](archive, native, arch, product['sha256'])
+        PLANNER['inspect_entries'](archive, entries, native=native)
     context.seek(0)
 
 

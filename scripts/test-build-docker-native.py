@@ -73,7 +73,7 @@ class NativeDistribution(unittest.TestCase):
                 self.assertFalse({'--load', '--push'} & set(argv))
 
     def export(self, source='https://github.com/example/happy', *, replace_amd64=False, oci=False,
-               damage=None, wrong_arch=False, scratch_on_output=False):
+               damage=None, wrong_arch=False, scratch_on_output=False, omit_on_arm=False):
         tool = runpy.run_path(str(TOOL))
         build = tool['build']
         build.__globals__['ROOT'] = self.root
@@ -104,7 +104,17 @@ class NativeDistribution(unittest.TestCase):
                 (self.root/'bin/packages/happy-docker-v1/happy-linux-amd64.tar').write_bytes(b'changed')
             self.assertIn('org.opencontainers.image.source=https://github.com/example/happy', argv)
             with tarfile.open(fileobj=kwargs['stdin']) as context:
+                if omit_on_arm and arch == 'arm64':
+                    self.assertNotIn('.dockerignore', context.getnames())
+                    self.fail('Buildx received a context missing .dockerignore')
                 happy = context.extractfile('docker/happy-native/' + arch + '/happy').read()
+                self.assertEqual(context.extractfile('Dockerfile').read(), (self.root / 'Dockerfile').read_bytes())
+                self.assertEqual(context.extractfile('.dockerignore').read(), (self.root / '.dockerignore').read_bytes())
+            if omit_on_arm:
+                # Simulate an export attribute change after planning and the first build.
+                info = self.root / '.git/info'
+                info.mkdir(exist_ok=True)
+                (info / 'attributes').write_text('.dockerignore export-ignore\n')
             top = io.BytesIO()
             tar(top, {'usr/local/bin/happy': happy})
             config = dict(architecture=arch, os='linux', config={
@@ -151,6 +161,46 @@ class NativeDistribution(unittest.TestCase):
               patch.object(tempfile, 'TemporaryFile', context_file)):
             result = build('v1', self.rev, 'example/happy', oci_layout=oci)
         return result, calls
+
+    def test_recheck_actual_second_context_before_buildx(self):
+        with self.assertRaisesRegex(ValueError, 'archive omitted tracked source'):
+            self.export(omit_on_arm=True)
+        self.assertTrue((self.root / '.git/info/attributes').is_file())
+        output = self.root / 'bin/packages/happy-docker-v1'
+        for name in ('happy-linux-arm64.tar', 'docker-pair.json'):
+            self.assertFalse((output / name).exists())
+
+    def test_actual_context_binds_git_bytes_modes_and_single_native_member(self):
+        tool = runpy.run_path(str(TOOL))
+        run = subprocess.run
+        for change in ('content', 'mode', 'link', 'extra', 'duplicate', 'other-arch'):
+            def altered(argv, **kwargs):
+                if 'archive' not in argv:
+                    return run(argv, **kwargs)
+                out = kwargs['stdout']
+                result = run(argv, **dict(kwargs, stdout=subprocess.PIPE))
+                with (tarfile.open(fileobj=io.BytesIO(result.stdout)) as src,
+                      tarfile.open(fileobj=out, mode='w') as dst):
+                    for member in src:
+                        stream = src.extractfile(member) if member.isreg() else None
+                        if member.name == 'Dockerfile':
+                            if change == 'content':
+                                stream = io.BytesIO(b'x' * member.size)
+                            elif change == 'mode':
+                                member.mode ^= 0o111
+                            elif change == 'link':
+                                member.type, member.linkname, member.size = tarfile.SYMTYPE, '.gitignore', 0
+                                stream = None
+                            elif change == 'duplicate':
+                                dst.addfile(member, src.extractfile(member))
+                        dst.addfile(member, stream)
+                    if change in ('extra', 'other-arch'):
+                        dst.addfile(tarfile.TarInfo('extra' if change == 'extra' else 'docker/happy-native/arm64/happy'))
+                return result
+
+            with (self.subTest(change=change), patch.object(subprocess, 'run', altered),
+                  self.assertRaises(ValueError)):
+                tool['write_context'](self.root, self.rev, 'amd64', self.products['amd64'], io.BytesIO())
 
     def test_loaded_image_override_preserves_project_and_mounts(self):
         pair, _ = self.export()

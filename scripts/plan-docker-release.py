@@ -49,42 +49,54 @@ class HashingReader:
         return data
 
 
-def inspect_archive(checkout, archive_argv, entries):
+def inspect_entries(archive, entries, *, native=None):
     seen = set()
+    seen_dirs = set()
+    directories = {str(d) for path in entries for d in Path(path).parents if d != Path('.')}
     dockerfile_hash = hashlib.sha256()
+    for member in archive:
+        name = member.name
+        if member.isdir():
+            require(name in directories and name not in seen_dirs, 'archive contains an unexpected directory')
+            seen_dirs.add(name)
+            continue
+        if native is not None and name == native:
+            # The caller separately verifies uniqueness, ELF architecture and the full SHA-256.
+            continue
+        require(member.isreg() and not member.issparse() and name in entries and name not in seen,
+                'archive contains an unexpected or duplicate entry')
+        mode, object_id = entries[name]
+        require(member.mode & 0o7777 == mode, 'archive changed tracked file mode')
+        blob = hashlib.sha1(b'blob ' + str(member.size).encode() + b'\0',
+                             usedforsecurity=False)
+        with archive.extractfile(member) as file:
+            first = True
+            while data := file.read(65536):
+                if first:
+                    require(data.split(b'\n', 1)[0].rstrip(b'\r') != LFS_POINTER,
+                            'source archive contains an unresolved Git LFS pointer')
+                    first = False
+                blob.update(data)
+                if name == 'Dockerfile':
+                    dockerfile_hash.update(data)
+        require(blob.hexdigest() == object_id, 'archive transformed a tracked Git blob')
+        seen.add(name)
+    require(seen == set(entries), 'archive omitted tracked source; check Git attributes')
+    return dockerfile_hash.hexdigest()
+
+
+def inspect_archive(checkout, archive_argv, entries):
     process = subprocess.Popen(archive_argv, cwd=checkout, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL)
     try:
         with process.stdout:
             reader = HashingReader(process.stdout)
             with tarfile.open(fileobj=reader, mode='r|') as archive:
-                for member in archive:
-                    if member.isdir():
-                        continue
-                    name = member.name
-                    require(member.isreg() and name in entries and name not in seen,
-                            'archive contains an unexpected or duplicate entry')
-                    mode, object_id = entries[name]
-                    require(member.mode & 0o777 == mode, 'archive changed tracked file mode')
-                    blob = hashlib.sha1(b'blob ' + str(member.size).encode() + b'\0',
-                                         usedforsecurity=False)
-                    with archive.extractfile(member) as file:
-                        first = True
-                        while data := file.read(65536):
-                            if first:
-                                require(data.split(b'\n', 1)[0].rstrip(b'\r') != LFS_POINTER,
-                                        'source archive contains an unresolved Git LFS pointer')
-                                first = False
-                            blob.update(data)
-                            if name == 'Dockerfile':
-                                dockerfile_hash.update(data)
-                    require(blob.hexdigest() == object_id, 'archive transformed a tracked Git blob')
-                    seen.add(name)
+                dockerfile = inspect_entries(archive, entries)
             while reader.read(65536):
                 pass
         require(process.wait(timeout=5) == 0, 'Git did not finish writing the source archive')
-        require(seen == set(entries), 'archive omitted tracked source; check Git attributes')
-        return dockerfile_hash.hexdigest(), reader.digest.hexdigest()
+        return dockerfile, reader.digest.hexdigest()
     finally:
         if process.poll() is None:
             process.kill()
