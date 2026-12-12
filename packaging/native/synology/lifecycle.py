@@ -200,7 +200,33 @@ def launch(app, exe, lock, media):
         os.close(reader)
 
 
-def service(app, action):
+def retire_status_receipt(marker, callback_lock):
+    # Every callback holds the same package lock until it consumes its reply.
+    # The monitor never modifies a running-* receipt after publishing it.
+    require(os.path.samestat(os.fstat(callback_lock), marker.parent.parent.lstat()))
+    fcntl.flock(callback_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    directory = os.open(marker, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        name, = os.listdir(directory)
+        require(re.fullmatch(r"running-[0-9a-f]{32}", name))
+        observed = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        require(stat.S_ISREG(observed.st_mode) and observed.st_uid == os.getuid()
+                and stat.S_IMODE(observed.st_mode) == 0o600
+                and observed.st_nlink == 1 and observed.st_size == 0)
+        held = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory)
+        try:
+            require(os.path.samestat(os.fstat(directory), marker.lstat()) and os.listdir(directory) == [name]
+                    and os.path.samestat(observed, os.fstat(held)))
+            current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            require(os.path.samestat(observed, current) and observed.st_ctime_ns == current.st_ctime_ns)
+            os.unlink(name, dir_fd=directory)
+        finally:
+            os.close(held)
+    finally:
+        os.close(directory)
+
+
+def service(app, action, callback_lock=None):
     marker = app/"active"
     require(not any(app.glob("stopped-*")))
     active = os.path.lexists(marker)
@@ -217,6 +243,8 @@ def service(app, action):
         os.close(probe)
     require(action != "check-stopped")
     folder(marker, {os.getuid()}, 0o700)
+    if action == "stop" and callback_lock is not None and list(marker.iterdir()):
+        retire_status_receipt(marker, callback_lock)
     require(not list(marker.iterdir()))
     token = secrets.token_hex(16)
     stop = action == "stop"
@@ -316,7 +344,7 @@ def main(hook, pin, version, args):
         folder(app, {actor.pw_uid}, 0o700)
         if hook == "start-stop-status":
             action = args[0]
-            status = service(app, action)
+            status = service(app, action, lock)
             if action == "stop":
                 return 0
             if action == "status" and status == 3:

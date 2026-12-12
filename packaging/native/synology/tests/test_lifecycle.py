@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import select
 import unittest
 import subprocess
 import sys
@@ -215,6 +216,98 @@ exec /bin/sleep 40
         self.app.symlink_to(self.var/"other")
         self.assertEqual(self.invoke("status"), 4)
 
+    def test_stop_after_interrupted_status_requires_exclusive_callback_lock(self):
+        self.install()
+        self.enroll()
+        self.addCleanup(self.invoke, "stop")
+        self.assertEqual(self.invoke("start"), 0)
+        script = self.scripts/"start-stop-status"
+        original = script.read_text()
+        # Pause only the disposable status caller after the monitor answered.
+        gate = self.base/"test-gate"
+        hold = self.enterContext(gate.open("wb"))
+        fcntl.flock(hold, fcntl.LOCK_EX)
+        script.write_text(original.replace("                result.unlink()",
+            "                print('received', flush=True)\n"
+            "                fcntl.flock(os.open(os.environ['TEST_GATE'], os.O_RDONLY), fcntl.LOCK_EX)\n"
+            "                os._exit(45)"))
+        with subprocess.Popen([script, "status"], env=dict(self.env, TEST_GATE=str(gate)),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as caller:
+            try:
+                self.assertTrue(select.select([caller.stdout], [], [], 4)[0])
+                self.assertEqual(caller.stdout.readline(), b"received\n")
+                script.write_text(original)
+                receipt, = (self.app/"active").iterdir()
+                self.assertRegex(receipt.name, r"^running-[0-9a-f]{32}$")
+                observed = receipt.lstat()
+                self.assertEqual(self.invoke("stop"), 4)
+                self.assertTrue(os.path.samestat(observed, receipt.lstat()))
+            finally:
+                fcntl.flock(hold, fcntl.LOCK_UN)
+                caller.communicate(timeout=4)
+        self.assertEqual(caller.returncode, 45)
+        try:
+            for op in ("status", "start", "preupgrade", "preuninst"):
+                self.assertEqual(self.invoke(op), 4)
+                self.assertTrue(os.path.samestat(observed, receipt.lstat()))
+            self.assertEqual(self.invoke("stop"), 0)
+            self.assertEqual(self.invoke("status"), 3)
+            self.assertEqual(self.invoke("preupgrade"), 0)
+            self.assertEqual((self.app/"worker-started").read_text(), "worker\n")
+        finally:
+            if receipt.exists() and os.path.samestat(observed, receipt.lstat()):
+                receipt.unlink()  # Test cleanup if the regression still blocks stop.
+
+    def test_stop_never_reclaims_unknown_or_nonprivate_markers(self):
+        self.install()
+        self.enroll()
+        marker = self.app/"active"
+        marker.mkdir(mode=0o700)
+        fd = os.open(self.app, os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        sentinel = self.base/"user-file"
+        sentinel.write_bytes(b"original")
+        for name in ("status-"+"a"*32, "stop-"+"a"*32, "running-short"):
+            path = marker/name
+            path.touch(mode=0o600)
+            self.assertEqual(self.invoke("stop"), 4)
+            path.unlink()
+        path = marker/("running-"+"a"*32)
+        path.symlink_to(sentinel)
+        self.assertEqual(self.invoke("stop"), 4)
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(sentinel.read_bytes(), b"original")
+        path.unlink()
+        path.touch(mode=0o600)
+        path.write_bytes(b"not a receipt")
+        self.assertEqual(self.invoke("stop"), 4)
+        self.assertEqual(path.read_bytes(), b"not a receipt")
+        path.write_bytes(b"")
+        path.chmod(0o644)
+        self.assertEqual(self.invoke("stop"), 4)
+        path.chmod(0o600)
+        other = marker/("running-"+"b"*32)
+        other.touch(mode=0o600)
+        self.assertEqual(self.invoke("stop"), 4)
+        self.assertTrue(path.exists())
+        other.unlink()
+        os.link(path, self.base/"duplicate")
+        self.assertEqual(self.invoke("stop"), 4)
+        self.assertEqual(path.stat().st_nlink, 2)
+        self.assertEqual(list(marker.iterdir()), [path])
+        (self.base/"duplicate").unlink()
+        replacement = self.app/"replacement"
+        replacement.touch(mode=0o600)
+        before = replacement.lstat()
+        script = self.scripts/"start-stop-status"
+        script.write_text(script.read_text().replace(
+            "            current = os.stat(name, dir_fd=directory, follow_symlinks=False)",
+            '            (marker.parent/"replacement").replace(marker/name)\n'
+            "            current = os.stat(name, dir_fd=directory, follow_symlinks=False)"))
+        self.assertEqual(self.invoke("stop"), 4)
+        self.assertTrue(os.path.samestat(before, path.lstat()))
+
     def test_missing_marker_with_live_lease(self):
         self.install()
         self.enroll()
@@ -320,6 +413,11 @@ exec /bin/sleep 40
         self.assertEqual(self.invoke("start"), 0)
         args = (self.app/"worker-arguments").read_text().splitlines()
         self.assertEqual(args[-1], "--require-enrolled-media-root="+str(root))
+        # An outstanding status reply is private to the monitor, never the media.
+        name = "running-"+"b"*32
+        (self.app/"active"/name).touch(mode=0o600)
+        (root/name).write_bytes(b"user data")
         self.assertEqual(self.invoke("stop"), 0)
+        self.assertEqual((root/name).read_bytes(), b"user data")
         self.assertEqual(manifest.read_bytes(), before)
         self.assertEqual(index.read_bytes(), b"fs-"+b"a"*32)
