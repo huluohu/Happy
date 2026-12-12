@@ -250,6 +250,10 @@ happy_identity_transition_clear() {
 
 happy_probe() { /usr/sbin/happy "$@"; }
 
+status_service() {
+	_procd_status happy "${1:-instance1}"
+}
+
 happy_managed_instance_running() {
 	# A service with no instances can be active; name the instance.
 	local state

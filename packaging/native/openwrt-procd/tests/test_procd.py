@@ -123,6 +123,50 @@ shift
 
 
 class ProcdContract(unittest.TestCase):
+    def test_default_status_requires_the_named_instance(self):
+        # OpenWrt v24.10.8 and v25.12.6 package/base-files/files/etc/rc.common:168-174.
+        # Only the dispatcher is stock; fixture responses replace procd, never ubus.
+        shell = r"""
+. "$1"
+shift
+initscript=/etc/init.d/happy
+basescript=
+status() {
+    if eval "type status_service" 2>/dev/null >/dev/null; then
+        status_service "$@"
+    else
+        _procd_status "$(basename ${basescript:-$initscript})" "$1"
+    fi
+}
+_procd_status() {
+    [ "$1" = happy ] && [ "$#" -eq 2 ] || return 90
+    [ "$TEST_STATE" != inactive ] || { echo inactive; return 3; }
+    if [ -z "$2" ] && [ "$TEST_STATE" = empty ]; then
+        echo "active with no instances"; return 0
+    fi
+    if [ "${2:-instance1}" != instance1 ] || [ "$TEST_STATE" = empty ]; then
+        echo "unknown instance $2"; return 4
+    fi
+    [ "$TEST_STATE" != stopped ] || { echo "not running"; return 5; }
+    echo running
+}
+status "$@"
+"""
+        for state, args, code, message in (
+            ("empty", (), 4, "unknown instance instance1"),
+            ("inactive", (), 3, "inactive"),
+            ("stopped", (), 5, "not running"),
+            ("running", (), 0, "running"),
+            ("running", ("instance1",), 0, "running"),
+            ("running", ("other",), 4, "unknown instance other"),
+        ):
+            with self.subTest(state=state, args=args):
+                result = subprocess.run(["sh", "-c", shell, "fixture", str(SCRIPT), *args],
+                                        env={"PATH": "/usr/bin:/bin", "TEST_STATE": state},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stdout)
+                self.assertEqual(result.stdout.strip(), message)
+
     def test_enabled_start_waits_for_named_instance_and_loopback_without_restarting(self):
         for transport in ("http", "https"):
             for mode, managed, status, count in (
