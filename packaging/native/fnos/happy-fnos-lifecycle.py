@@ -13,6 +13,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 
 LISTEN = "127.0.0.1:16666"
 ORIGIN = "https://" + LISTEN
@@ -234,6 +235,41 @@ def install_stopped(held, preflight, lifetime, edges, app_fd, app, cfg, uid, gid
                 os.rmdir(leaf, dir_fd=app_fd)
 
 
+def terminal_result(action, code, held, lifetime, preflight, edges, app_fd, state_dir, uid, gid):
+    if (action, code) not in (("stop", 0), ("status", 3)):
+        return code
+    # A pidfd exit or IPC reply alone does not release the start lock.
+    # Acquire it only after IPC, so the live supervisor can finish first.
+    deadline = time.monotonic() + 2
+    try:
+        while True:
+            try:
+                lock_transition(state_dir)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    return 1
+                time.sleep(0.02)
+        private_dir(state_dir, uid, gid)
+        edges.append((app_fd, "happy-lifecycle", state_dir, preflight.stamp(os.fstat(state_dir))))
+        marker = os.open("worker.stopped", os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=state_dir)
+        held.callback(os.close, marker)
+        edges.append((state_dir, "worker.stopped", marker, preflight.stamp(os.fstat(marker))))
+        preflight.unchanged(edges)
+        if not lifetime.confirmed_stopped(state_dir):
+            return 1
+        if action == "stop":
+            # The supervisor could have exited between unlinking the pending
+            # journal and syncing the directory. Do not report that as durable.
+            os.fsync(state_dir)
+        if not lifetime.confirmed_stopped(state_dir):
+            return 1
+        preflight.unchanged(edges)
+        return code
+    except (OSError, ValueError):
+        return 1
+
+
 def main(action):
     hooks = ("install_callback", "upgrade_init", "upgrade_callback",
              "config_init", "config_callback", "uninstall_init")
@@ -282,7 +318,8 @@ def main(action):
             preflight.unchanged(edges)
             return 0
         if action != "start":
-            return lifetime.lifetime_request(state_dir, action)
+            code = lifetime.lifetime_request(state_dir, action)
+            return terminal_result(action, code, held, lifetime, preflight, edges, app_fd, state_dir, uid, gid)
         conf = preflight.held_path(held, preflight.components(cfg), uid, edges)
         private_dir(conf, uid, gid)
         if not lifetime.confirmed_stopped(state_dir):

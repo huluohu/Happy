@@ -17,6 +17,88 @@ run_lifetime = MODULE["run_lifetime"]
 lifetime_request = MODULE["lifetime_request"]
 
 
+class TerminalReceiptTest(unittest.TestCase):
+    def test_manager_requires_durable_released_stop(self):
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="happy-fnos-terminal-") as app:
+            state = Path(app) / "happy-lifecycle"
+            state.mkdir(mode=0o700)
+            directory = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                MODULE["record_stopped"](directory)
+            finally:
+                os.close(directory)
+            self.exercise_terminal(app)
+
+    def exercise_terminal(self, app):
+        import fcntl
+        main = runpy.run_path(str(Path(__file__).resolve().parents[1] / "happy-fnos-lifecycle.py"))["main"]
+        ns = main.__globals__
+        preflight = ns["load"]("installer-input-preflight")
+        lifetime = ns["load"]("owned-worker")
+        modules = {"installer-input-preflight": preflight, "owned-worker": lifetime}
+        state = Path(app) / "happy-lifecycle"
+        original = (state / "worker.stopped").stat()
+        confirmed = lifetime.confirmed_stopped
+        env = {"TRIM_PKGVAR": str(app), "TRIM_PKGETC": app + "-cfg", "TRIM_APPDEST": app + "-dest"}
+        peer = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for action, code in (("stop", 0), ("status", 3)):
+                for case in ("busy", "unconfirmed", "released", "changed", "sync-failure"):
+                    if action == "status" and case == "sync-failure":
+                        continue
+                    with self.subTest(action=action, case=case):
+                        fcntl.flock(peer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        # Simulate only the live IPC reply and its prior running
+                        # observation. The lock and stopped marker are real.
+                        def reply(directory, verb):
+                            self.assertEqual(verb, action)
+                            self.assertTrue(os.path.samestat(os.fstat(directory), os.fstat(peer)))
+                            if case not in ("busy", "released"):
+                                fcntl.flock(peer, fcntl.LOCK_UN)
+                            return code
+
+                        def wait(_):
+                            if case == "released":
+                                fcntl.flock(peer, fcntl.LOCK_UN)
+
+                        checks = []
+                        def stopped(directory):
+                            checks.append(directory)
+                            return len(checks) > 1 and case != "unconfirmed" and confirmed(directory)
+
+                        def changed(edges):
+                            if case == "changed":
+                                raise ValueError("changed installation")
+                            return unchanged(edges)
+
+                        unchanged = preflight.unchanged
+                        with patch.dict(os.environ, env, clear=True), \
+                                patch.dict(ns, load=modules.__getitem__, verify_package_labels=lambda *_: None), \
+                                patch.object(lifetime, "lifetime_request", side_effect=reply) as ipc, \
+                                patch.object(lifetime, "confirmed_stopped", side_effect=stopped), \
+                                patch.object(preflight, "unchanged", side_effect=changed), \
+                                patch("time.monotonic", side_effect=[0, 0.1, 3]), patch("time.sleep", side_effect=wait), \
+                                patch("os.fsync", wraps=os.fsync) as sync:
+                            if case == "sync-failure":
+                                sync.side_effect = OSError("sync failed")
+                            self.assertEqual(main(action), code if case == "released" else 1)
+                            ipc.assert_called_once()
+                            if case == "released" and action == "stop":
+                                sync.assert_called_once_with(checks[-1])
+                            if action == "status":
+                                sync.assert_not_called()
+                        if case == "busy":
+                            fcntl.flock(peer, fcntl.LOCK_UN)
+                        self.assertTrue(confirmed(peer))
+                        self.assertTrue(os.path.samestat(original, (state / "worker.stopped").stat()))
+                        # A subsequent manager command can immediately lock.
+                        fcntl.flock(peer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(peer, fcntl.LOCK_UN)
+        finally:
+            os.close(peer)
+
+
 class OwnedWorkerTest(unittest.TestCase):
     def test_named_lifetime_retains_custody_across_independent_clients(self):
         import tempfile
