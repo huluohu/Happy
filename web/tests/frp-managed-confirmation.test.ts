@@ -892,6 +892,7 @@ test("a shared relay stop reviews both named services without revoking access", 
           state: "stopped",
           revision: rev2,
           stoppedFromRevision: rev1,
+          relayIP: "127.0.0.1", relayPort: 18100,
           serviceName: "camera",
           secondServiceName: "files",
         });
@@ -899,6 +900,7 @@ test("a shared relay stop reviews both named services without revoking access", 
       return Response.json({
         state: "running",
         revision: rev1,
+        relayIP: "127.0.0.1", relayPort: 18100,
         serviceName: "camera",
         secondServiceName: "files",
       });
@@ -1631,6 +1633,61 @@ test("shared service changes invalidate the local client decision and cannot ack
           if (phase === "reply") {
             assert.equal(panel.get("outcome")?.props["data-action"], "stop");
             assert.equal(reads, 3);
+          }
+        } finally {
+          panel.app.unmount();
+        }
+      });
+    }
+  }
+});
+
+test("shared relay receipts must refer to both reviewed services and their listener", async (t) => {
+  for (const action of ["start", "stop"] as const) {
+    for (const [index, [label, change]] of ([
+      ["exact", {}],
+      ["other listener", { relayIP: "127.0.0.2" }],
+      ["other port", { relayPort: 18101 }],
+      ["other first", { serviceName: "archive" }],
+      ["missing second", { secondServiceName: undefined }],
+      ["other second", { secondServiceName: "archive" }],
+      ["swapped", { serviceName: "media", secondServiceName: "files" }],
+    ] as const).entries()) {
+      await t.test(action + " " + label, async () => {
+        const methods: string[] = [];
+        const scope = {
+          relayIP: "127.0.0.1", relayPort: 18100,
+          serviceName: "files", secondServiceName: "media",
+        };
+        const panel = mount("relay-secondary", async (url, init) => {
+          assert.equal(url, "/api/frp-peer/relay-secondary");
+          methods.push(init!.method!);
+          if (init!.method === "POST") {
+            assert.deepEqual(JSON.parse(String(init!.body)), { action, revision: rev1, confirm: true });
+            return Response.json({
+              ...scope, ...change, revision: rev2,
+              ...(action === "stop"
+                ? { state: "stopped", stoppedFromRevision: rev1 }
+                : { state: "starting" }),
+            });
+          }
+          return Response.json({ ...scope, revision: rev1, state: action === "stop" ? "running" : "stopped" });
+        }, (150 + index + (action === "stop" ? 10 : 0)).toString(16).repeat(32));
+        try {
+          await flush();
+          await panel.click(action);
+          await panel.click("confirm");
+          if (label === "exact") {
+            assert.equal(panel.get("outcome"), undefined);
+            assert.equal(panel.get("state")?.props["data-state"], action === "stop" ? "stopped" : "starting");
+            assert.deepEqual(methods, ["GET", "GET", "POST"]);
+          } else {
+            assert.equal(panel.get("outcome")?.props["data-action"], action);
+            assert.equal(panel.get("review-outcome")?.props.disabled, true);
+            await panel.click("retry-state");
+            await panel.click("review-outcome");
+            assert.equal(panel.get("outcome"), undefined);
+            assert.deepEqual(methods, ["GET", "GET", "POST", "GET", "GET"]);
           }
         } finally {
           panel.app.unmount();

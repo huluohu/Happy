@@ -942,12 +942,22 @@ async function request(
     !/^[a-f0-9]{32}$/.test(result.revision)
   )
     throw Error("frp_visitor_unavailable");
-  if (
-    !isRelay.value &&
-    (command?.action === "start" || command?.action === "stop") &&
-    (!reviewed || !sameEndpoint(reviewed, result))
-  )
-    throw Error("frp_client_scope_unconfirmed");
+  // Start and stop retain the saved profile. A shared relay receipt must
+  // keep the ordered pair and listener, not just the lifecycle revision.
+  if (command?.action === "start" || command?.action === "stop") {
+    if (!reviewed || !sameEndpoint(reviewed, result))
+      throw Error("frp_client_scope_unconfirmed");
+    if (
+      isRelay.value &&
+      (reviewed.serviceName || reviewed.secondServiceName) &&
+      (!reviewed.serviceName ||
+        !reviewed.secondServiceName ||
+        reviewed.serviceName === reviewed.secondServiceName ||
+        !reviewed.relayIP ||
+        !reviewed.relayPort)
+    )
+      throw Error("frp_relay_scope_unconfirmed");
+  }
   // An admitted start advances the role revision and enters its own
   // starting lifecycle. A generic stopped snapshot cannot acknowledge it.
   if (
