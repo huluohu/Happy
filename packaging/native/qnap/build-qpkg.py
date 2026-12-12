@@ -117,6 +117,34 @@ def build(args):
         return digest
 
 
+# QDK 2.5.4 unsigned Happy wrapper, including the executable arch_ok
+# predicate and its call before find_base, extraction and qinstall.sh.
+# Keep the target-specific CPU and every command pinned, not just a match
+# for a string that could occur inside a comment or an unused function.
+HEADER_SHA256 = {
+    "x86_64": "352ae1dd7e006f38760b9dea628296e23ec2ba2998ae731ef4a0274f4f7d7a1b",
+    "arm_64": "7e560675cf3e471995bf7f6c760b9858478e0b8e1dc2cdb028b4f72fa11cb2fb",
+}
+
+
+def verify_header(header, roster, version, control_size, data_size):
+    targets = [arch for arch in HEADER_SHA256 if arch+"/bin/happy" in roster]
+    need(len(targets) == 1 and b"\0" not in header, "invalid QPKG target or header")
+    fields = (
+        f'"Happy" "{version}"\n',
+        f'\nscript_len={len(header)}\n',
+        f'\noffset=$(/usr/bin/expr $script_len + {control_size})\n',
+        f' count={(data_size+1023)//1024} of=',
+        f' f.seek({data_size});',
+        f'\noffset=$(/usr/bin/expr $offset + {data_size})\n',
+    )
+    for index, field in enumerate(fields):
+        exact = field.encode("ascii")
+        need(header.count(exact) == 1, "QPKG header field differs")
+        header = header.replace(exact, bytes((0, index, 0)))
+    need(qdk.digest(header) == HEADER_SHA256[targets[0]], "QPKG header or target CPU differs")
+
+
 def verify(raw, data, guarded, roster, version):
     # The outer shell is not executed. Read back the two sections at the
     # same byte offsets advertised by the QDK 2.5.4 self-extracting header.
@@ -137,6 +165,7 @@ def verify(raw, data, guarded, roster, version):
          and raw[-60:-50].strip().isdigit()
          and raw[-40:] == b"Happy".ljust(20)+version.encode().ljust(10)+b"QNAPQPKG  ",
          "QPKG trailer differs")
+    verify_header(raw[:start], roster, version, length, size)
     controls = read_controls(raw[start:end])
     expected = {"qpkg.cfg": roster["qpkg.cfg"], "package_routines": roster["package_routines"],
                 "qinstall.sh": qdk.digest(guarded)}

@@ -84,3 +84,24 @@ class Build(unittest.TestCase):
                     verify(raw, data, guarded+b"changed", roster, version)
                 with self.assertRaisesRegex(ValueError, "payload"):
                     verify(raw, b"x"+data[1:], guarded, roster, version)
+                self.assert_target_header(raw, data, guarded, roster, version, target)
+
+    def assert_target_header(self, raw, data, guarded, roster, version, target):
+        # Exercise the generated outer script as bytes only. A changed CPU
+        # also changes script_len; keep the control and data offsets valid.
+        import re
+        size = int(re.search(rb"\nscript_len=([0-9]+)\n", raw)[1])
+        header = raw[:size]
+        cpu, other = (b"x86_64", b"aarch64") if target == "x86_64" else (b"aarch64", b"x86_64")
+        gate = b"arch_ok || wrong_arch"
+        for kind, changed in (
+            ("wrong CPU", header.replace(cpu, other)),
+            ("commented", header.replace(gate, b"#"+gate[1:])),
+            ("missing", header.replace(gate, b" "*len(gate))),
+            ("late", header.replace(gate+b"\nfind_base", b"find_base\n"+gate)),
+            ("wrong entry", header.replace(b"( cd $_EXTRACT_DIR && /bin/sh qinstall.sh ", b"# cd $_EXTRACT_DIR && /bin/sh qinstall.sh ")),
+        ):
+            self.assertNotEqual(header, changed)
+            changed = changed.replace(f"script_len={size}".encode(), f"script_len={len(changed)}".encode())
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "QPKG header"):
+                builder.verify(changed+raw[size:], data, guarded, roster, version)

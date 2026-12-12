@@ -124,6 +124,24 @@ class NativePair(unittest.TestCase):
         self.assertFalse(args.output.exists())
 
     @staticmethod
+    def fixture_header(cpu, control_size, data_size):
+        # No vendor scripts: an inert prefix and the pinned variable fields.
+        header = (f'#!/bin/sh\n# "Happy" "1.0.0"\n# expr match "$cpu_arch" "{cpu}"\n'
+                  'script_len=000\n# fixture\n'
+                  f'offset=$(/usr/bin/expr $script_len + {control_size})\n'
+                  f'# count={(data_size+1023)//1024} of=fixture f.seek({data_size});\n'
+                  f'offset=$(/usr/bin/expr $offset + {data_size})\n# /bin/sh qinstall.sh inert\n')
+        header += 'exit 1\n'
+        return header.replace('script_len=000', f'script_len={len(header)}').encode()
+
+    def test_inert_header_cannot_be_a_vendor_cpu_gate(self):
+        builder = pair.load("builder", HERE/"build-qpkg.py")
+        for target, cpu in (("x86_64", "x86_64"), ("arm_64", "aarch64")):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "QPKG header"):
+                builder.verify_header(self.fixture_header(cpu, 20480, 4100),
+                                      {target+"/bin/happy": "pin"}, "1.0.0", 20480, 4100)
+
+    @staticmethod
     def wrap_fixture(work, project, out, target):
         # Replace only vendor packaging. Keep the actual project, compressed
         # payload, control and QPKG readback and both cohort readers.
@@ -146,17 +164,21 @@ class NativePair(unittest.TestCase):
         outer = archive("w:", {"control.tar.gz":control})
         data = (work/"data.tar.gz").read_bytes()
         cpu = {"arm_64":"aarch64","x86_64":"x86_64"}[target]
-        header = (f'#!/bin/sh\n# expr match "$cpu_arch" "{cpu}"\nscript_len=1024\n'
-                  f'offset=$(/usr/bin/expr $script_len + {len(outer)})\n'
-                  f'offset=$(/usr/bin/expr $offset + {len(data)})\n# /bin/sh qinstall.sh inert\n')
+        header = NativePair.fixture_header(cpu, len(outer), len(data))
         footer = b" "*40+b"1234567890"+b" "*10+b"Happy".ljust(20)+b"1.0.0".ljust(10)+b"QNAPQPKG  "
         out.mkdir()
-        (out/f"Happy_1.0.0_{target}.qpkg").write_bytes(header.encode().ljust(1016)+b"\nexit 1\n"+outer+data+footer)
+        (out/f"Happy_1.0.0_{target}.qpkg").write_bytes(header+outer+data+footer)
 
     def test_review_to_pair_to_join_with_fixture_vendor(self):
         self.args.with_local_actor = True
         tool, args = self.pair_request()
         self.enterContext(patch.object(tool["builder"], "vendor", return_value=b"inert"))
+        # The mocked packer emits only the fixture template. Do not relax
+        # the production QDK pin, even for this vendor-free test.
+        self.enterContext(patch.object(tool["builder"], "HEADER_SHA256", {
+            "x86_64": "e31b6572c19ec89b68817bb52549a192ca1bccce31a67c1a363a9c35c0e9da75",
+            "arm_64": "0b88c0cf4d1a936721aefa5e2a9e0fe569b59530faed9d99e2c20bd05c39418e",
+        }))
         def fail_second(work, project, out, target):
             if target == "arm_64":
                 raise ValueError("second package")
