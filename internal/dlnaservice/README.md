@@ -84,10 +84,17 @@ must preserve the stronger immutable version/identity contract above.
   only for nonempty categories. Search on a container stays within its category;
   root search spans the whole approved manifest. File IDs, stream endpoints, byte
   fingerprint and access scope are unchanged; the catalog update ID changes.
-- Search capabilities are exactly `dc:title,upnp:class`: `= != < <= > >=`, contains,
-  doesNotContain, derivedfrom and exists, with quoted escaping, case-insensitive
-  comparison, parentheses and AND-before-OR precedence. Invalid/unsupported
-  criteria return 708; unsupported sort 709; missing object/container 701/710.
+- Search and sort capabilities are `dc:title,upnp:class,res@size`. Happy's
+  supported subset keeps title and class comparisons case-insensitive and
+  lexical even for numeric-looking text. They support relational comparisons,
+  contains, doesNotContain, derivedfrom and exists.
+- `res@size` uses the approved snapshot's byte count. Use `exists true` or
+  `exists false`, or `= != < <= > >=` with a quoted decimal integer (ASCII
+  digits with one optional leading `+` or `-`). Size does not fall back to
+  string matching: other operands and string operators return 708. Missing
+  container sizes sort last and match only `res@size exists false`, not zero
+  or inequality. Parentheses and AND-before-OR precedence apply. Unsupported
+  sort returns 709; missing object/container 701/710.
 - ConnectionManager: GetProtocolInfo reflects actual offered MIME types;
   GetCurrentConnectionIDs returns standard implicit connection 0;
   GetCurrentConnectionInfo returns accurate limited out-of-band information,

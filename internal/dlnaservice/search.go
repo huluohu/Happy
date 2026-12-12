@@ -1,7 +1,9 @@
 package dlnaservice
 
 import (
+	"cmp"
 	"errors"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -138,17 +140,23 @@ func (p *searchParser) term() (predicate, error) {
 	}
 	prop, op, value := p.tokens[p.pos], p.tokens[p.pos+1], p.tokens[p.pos+2]
 	p.pos += 3
-	if prop.quoted || op.quoted || (prop.value != "dc:title" && prop.value != "upnp:class") {
+	if prop.quoted || op.quoted || (prop.value != "dc:title" && prop.value != "upnp:class" && prop.value != "res@size") {
 		return nil, errors.New("property")
 	}
 	if op.value == "exists" {
 		if value.quoted || (value.value != "true" && value.value != "false") {
 			return nil, errors.New("exists")
 		}
-		return func(catalogEntry) bool { return value.value == "true" }, nil
+		return func(r catalogEntry) bool {
+			present := prop.value != "res@size" || !r.container
+			return present == (value.value == "true")
+		}, nil
 	}
 	if !value.quoted {
 		return nil, errors.New("value")
+	}
+	if prop.value == "res@size" {
+		return sizePredicate(op.value, value.value)
 	}
 	switch op.value {
 	case "=", "!=", "<", "<=", ">", ">=", "contains", "doesNotContain", "derivedfrom":
@@ -181,6 +189,60 @@ func (p *searchParser) term() (predicate, error) {
 			return !strings.Contains(v, target)
 		case "derivedfrom":
 			return v == target || strings.HasPrefix(v, target+".")
+		}
+		return false
+	}, nil
+}
+
+// Only size is numeric in this search subset. Validate the entire operand
+// before ParseInt: a long overflowing prefix must not hide invalid suffixes.
+func sizePredicate(op, value string) (predicate, error) {
+	switch op {
+	case "=", "!=", "<", "<=", ">", ">=":
+	default:
+		return nil, errors.New("size operator")
+	}
+	digits := value
+	if len(digits) > 0 && (digits[0] == '+' || digits[0] == '-') {
+		digits = digits[1:]
+	}
+	if digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return nil, errors.New("size value")
+	}
+	limit, err := strconv.ParseInt(value, 10, 64)
+	// All snapshot sizes are nonnegative int64s. A larger positive
+	// threshold exceeds every item, and a negative overflow is below all.
+	outside := 0
+	if err != nil {
+		if !errors.Is(err, strconv.ErrRange) {
+			return nil, errors.New("size value")
+		}
+		outside = -1
+		if value[0] == '-' {
+			outside = 1
+		}
+	}
+	return func(row catalogEntry) bool {
+		if row.container {
+			return false
+		}
+		order := outside
+		if order == 0 {
+			order = cmp.Compare(row.resource.Size, limit)
+		}
+		switch op {
+		case "=":
+			return order == 0
+		case "!=":
+			return order != 0
+		case "<":
+			return order < 0
+		case "<=":
+			return order <= 0
+		case ">":
+			return order > 0
+		case ">=":
+			return order >= 0
 		}
 		return false
 	}, nil

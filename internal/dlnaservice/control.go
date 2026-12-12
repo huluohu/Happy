@@ -165,12 +165,15 @@ func (s *Service) control(w http.ResponseWriter, r *http.Request, connection boo
 	w.Header().Set("Content-Type", "text/xml; charset=utf-8")
 	_, _ = io.WriteString(w, b.String())
 }
+
+const catalogCapabilities = "dc:title,upnp:class,res@size"
+
 func (s *Service) perform(action string, a map[string]string) (map[string]string, int) {
 	switch action {
 	case "GetSearchCapabilities":
-		return map[string]string{"SearchCaps": "dc:title,upnp:class"}, 0
+		return map[string]string{"SearchCaps": catalogCapabilities}, 0
 	case "GetSortCapabilities":
-		return map[string]string{"SortCaps": "dc:title,upnp:class"}, 0
+		return map[string]string{"SortCaps": catalogCapabilities}, 0
 	case "GetSystemUpdateID":
 		return map[string]string{"Id": fmt.Sprint(s.idx.updateID)}, 0
 	case "GetProtocolInfo":
@@ -357,18 +360,32 @@ func sorter(criteria string) (func(catalogEntry, catalogEntry) bool, error) {
 		return nil, nil
 	}
 	keys := strings.Split(criteria, ",")
-	if len(keys) > 2 {
+	if len(keys) > 3 {
 		return nil, errors.New("sort")
 	}
 	seen := map[string]bool{}
 	for _, k := range keys {
-		if len(k) < 2 || (k[0] != '+' && k[0] != '-') || (k[1:] != "dc:title" && k[1:] != "upnp:class") || seen[k[1:]] {
+		if len(k) < 2 || (k[0] != '+' && k[0] != '-') || (k[1:] != "dc:title" && k[1:] != "upnp:class" && k[1:] != "res@size") || seen[k[1:]] {
 			return nil, errors.New("sort")
 		}
 		seen[k[1:]] = true
 	}
 	return func(a, b catalogEntry) bool {
 		for _, k := range keys {
+			if k[1:] == "res@size" {
+				// Containers do not have a resource. Keep missing values
+				// after actual items, distinct from a zero-byte item.
+				if a.container != b.container {
+					return !a.container
+				}
+				if a.container || a.resource.Size == b.resource.Size {
+					continue
+				}
+				if k[0] == '-' {
+					return a.resource.Size > b.resource.Size
+				}
+				return a.resource.Size < b.resource.Size
+			}
 			av, bv := a.title, b.title
 			if k[1:] == "upnp:class" {
 				av, bv = a.class, b.class
