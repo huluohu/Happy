@@ -46,6 +46,13 @@ RUN set -eu; \
     case "$TARGETARCH:${19}:${20}" in amd64:62:0|arm64:183:0) ;; *) exit 1 ;; esac
 COPY web/public/licenses/Vue-MIT.txt /out/Vue-MIT.txt
 
+# Only the optional native distribution carries this target's pinned FRP archive.
+# /build is the toolchain working directory; the archive stays out of the final image.
+FROM native-product AS native-frp-product
+ARG TARGETARCH
+COPY docker/happy-native/$TARGETARCH/frp.tar.gz /build/frp.tar.gz
+ENV HAPPY_FRP_INPUT=local
+
 FROM ${HAPPY_PRODUCT_STAGE} AS core
 ARG TARGETARCH
 ARG TARGETVARIANT

@@ -24,6 +24,8 @@
 !docker/install-pinned-frp.sh
 !docker/happy-native/amd64/happy
 !docker/happy-native/arm64/happy
+!docker/happy-native/amd64/frp.tar.gz
+!docker/happy-native/arm64/frp.tar.gz
 !docker/ingress/Dockerfile
 !docker/ingress/haproxy.cfg
 !docker/ingress/HAProxy-GPL.md

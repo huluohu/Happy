@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import stat
 import subprocess
 import sys
 import tarfile
@@ -19,11 +20,39 @@ COHORT = runpy.run_path(str(ROOT / 'scripts/verify-platform-cohort.py'))
 require = PLANNER['require']
 
 
-def write_context(root, revision, arch, product, context):
+def reviewed_frp(directory):
+    # Use the reviewed native pins, not a user-supplied checksum. Read both
+    # before invoking Buildx, then send only immutable bytes, never a host path.
+    frp = runpy.run_path(str(Path(__file__).with_name('frp-native-supplement.py')))
+    require(directory.is_absolute() and directory.resolve(strict=True) == directory,
+            'expected an absolute FRP directory without symlinks')
+    archives = {}
+    for arch in PLANNER['ARCHES']:
+        path = directory / ('frp_' + frp['VERSION'] + '_linux_' + arch + '.tar.gz')
+        st = path.lstat()
+        require(stat.S_ISREG(st.st_mode) and not st.st_mode & 0o222,
+                'expected a read-only regular FRP archive')
+        raw = frp['read_archive'](path)
+        after = path.lstat()
+        require(os.path.samestat(st, after) and st.st_ctime_ns == after.st_ctime_ns
+                and st.st_size == len(raw), 'FRP input changed')
+        frp['checked_members'](arch, raw)
+        archives[arch] = raw
+    return archives
+
+
+def write_context(root, revision, arch, product, context, *, frp=None):
     prefix = 'docker/happy-native/' + arch + '/'
     subprocess.run([*PLANNER['ARCHIVE'], '--prefix=' + prefix, '--add-file=' + product['path'],
                     '--prefix=', revision], cwd=root, stdout=context, check=True)
     context.seek(0)
+    extra = prefix + 'frp.tar.gz'
+    if frp is not None:
+        with tarfile.open(fileobj=context, mode='a:') as archive:
+            entry = tarfile.TarInfo(extra)
+            entry.size, entry.mode = len(frp), 0o400
+            archive.addfile(entry, io.BytesIO(frp))
+        context.seek(0)
     with tarfile.open(fileobj=context, mode='r:') as archive:
         # The source plan checked a different Git archive. Check the exact
         # stream going to Buildx, including any intervening attribute changes.
@@ -32,15 +61,26 @@ def write_context(root, revision, arch, product, context):
         require(not any(path.startswith('docker/happy-native/') for path in entries),
                 'unexpected native payload in context')
         COHORT['binary'](archive, native, arch, product['sha256'])
+        if frp is not None:
+            with COHORT['select'](archive, extra, len(frp)) as member:
+                require(member.read() == frp, 'FRP build context differs')
+            # Include the authenticated extra in the normal context audit
+            # so mode, name, uniqueness and every tracked blob remain checked.
+            obj = hashlib.sha1(b'blob ' + str(len(frp)).encode() + b'\x00',
+                               usedforsecurity=False)
+            obj.update(frp)
+            entries[extra] = (0o400, obj.hexdigest())
         PLANNER['inspect_entries'](archive, entries, native=native)
     context.seek(0)
 
 
-def build_argv(revision, source, arch, product):
+def build_argv(revision, source, arch, product, *, bundled=False):
+    stage = 'native-frp-product' if bundled else 'native-product'
+    network = ['--network', 'none'] if bundled else []
     return ['docker', 'buildx', 'build', '--file', 'Dockerfile', '--platform', 'linux/' + arch,
             '--label', 'org.opencontainers.image.revision=' + revision,
             '--label', 'org.opencontainers.image.source=' + source,
-            '--build-arg', 'HAPPY_PRODUCT_STAGE=native-product',
+            *network, '--build-arg', 'HAPPY_PRODUCT_STAGE=' + stage,
             '--build-arg', 'HAPPY_NATIVE_SHA256=' + product['sha256'],
             '--output', 'type=docker,dest=-', '-']
 
@@ -174,26 +214,27 @@ def exclusive_publisher():
     return publish
 
 
-def build(version, revision, repository, *, oci_layout=False):
+def build(version, revision, repository, *, oci_layout=False, frp_archives=None):
     source = NATIVE['source_identity'](ROOT)
     require(source['sourceCommit'] == revision, 'checkout must match the requested revision')
     plan = PLANNER['plan'](ROOT, revision, repository)
     # Validate BOTH build records, ELF machines, Go targets and VCS stamps before invoking Buildx.
     products = {arch: NATIVE['verified_program'](ROOT, version, arch, 'product', source)
                 for arch in PLANNER['ARCHES']}
+    archives = reviewed_frp(frp_archives) if frp_archives is not None else None
     output = ROOT / 'bin/packages' / ('happy-docker-' + version)
     if oci_layout:
         require(not output.exists() and not output.is_symlink(), 'output already exists')
         publish = exclusive_publisher()
         with tempfile.TemporaryDirectory(dir=output.parent, prefix='.happy-oci-') as private:
             stage = Path(private) / 'pair'
-            result = export_pair(stage, revision, source, products, plan, publish=output)
+            result = export_pair(stage, revision, source, products, plan, publish=output, archives=archives)
             publish(stage, output)
             return result
-    return export_pair(output, revision, source, products, plan)
+    return export_pair(output, revision, source, products, plan, archives=archives)
 
 
-def export_pair(output, revision, source, products, plan, *, publish=None):
+def export_pair(output, revision, source, products, plan, *, publish=None, archives=None):
     output.mkdir(mode=0o700)
     rows = []
     for arch, product in products.items():
@@ -201,9 +242,10 @@ def export_pair(output, revision, source, products, plan, *, publish=None):
         # The ELF and immutable source archive can be much larger than a
         # system tmpfs. Keep the anonymous context on the private output volume.
         with tempfile.TemporaryFile(dir=output) as context:
-            write_context(ROOT, revision, arch, product, context)
+            write_context(ROOT, revision, arch, product, context,
+                          frp=archives[arch] if archives is not None else None)
             with path.open('xb') as dest:
-                subprocess.run(build_argv(revision, plan['source'], arch, product),
+                subprocess.run(build_argv(revision, plan['source'], arch, product, bundled=archives is not None),
                                cwd=ROOT, stdin=context, stdout=dest, check=True)
         row = dict(platform='docker', architecture=arch, path=str(path), sha256=COHORT['sha'](path))
         COHORT['artifact'](row, revision, source['sourceTree'], product['sha256'], None)
@@ -231,8 +273,15 @@ if __name__ == '__main__':
     p.add_argument('--repository', required=True)
     p.add_argument('--oci-layout', action='store_true',
                    help='also stage one local multi-platform OCI image layout without pushing or loading')
+    p.add_argument('--frp-archives', type=Path, action='append', metavar='DIR',
+                   help='absolute directory of read-only official frp_0.72.0_linux_{amd64,arm64}.tar.gz; '
+                        'disable network for RUN steps only, not pinned base image resolution')
     args = p.parse_args()
+    if args.frp_archives is not None and len(args.frp_archives) != 1:
+        p.error('supply --frp-archives only once')
     try:
-        print(json.dumps(build(args.version, args.revision, args.repository, oci_layout=args.oci_layout), sort_keys=True))
+        pair = build(args.version, args.revision, args.repository, oci_layout=args.oci_layout,
+                     frp_archives=args.frp_archives[0] if args.frp_archives else None)
+        print(json.dumps(pair, sort_keys=True))
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, EOFError, subprocess.SubprocessError, tarfile.TarError) as e:
         p.exit(1, f'Native Docker export failed: {e}\n')

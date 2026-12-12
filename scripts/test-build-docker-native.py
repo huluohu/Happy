@@ -112,7 +112,7 @@ class NativeDistribution(unittest.TestCase):
                 self.assertFalse({'--load', '--push'} & set(argv))
 
     def export(self, source='https://github.com/example/happy', *, replace_amd64=False, oci=False,
-               damage=None, wrong_arch=False, scratch_on_output=False, omit_on_arm=False):
+               damage=None, wrong_arch=False, scratch_on_output=False, omit_on_arm=False, frp_dir=None, bundled=None):
         tool = runpy.run_path(str(TOOL))
         build = tool['build']
         build.__globals__['ROOT'] = self.root
@@ -143,6 +143,16 @@ class NativeDistribution(unittest.TestCase):
                 (self.root/'bin/packages/happy-docker-v1/happy-linux-amd64.tar').write_bytes(b'changed')
             self.assertIn('org.opencontainers.image.source=https://github.com/example/happy', argv)
             with tarfile.open(fileobj=kwargs['stdin']) as context:
+                frp = [p for p in context.getnames() if p.endswith('/frp.tar.gz')]
+                if bundled is None:
+                    self.assertFalse(frp)
+                    self.assertNotIn('--network', argv)
+                else:
+                    self.assertEqual(frp, ['docker/happy-native/' + arch + '/frp.tar.gz'])
+                    self.assertEqual(context.extractfile(frp[0]).read(), bundled[arch])
+                    self.assertIn('HAPPY_PRODUCT_STAGE=native-frp-product', argv)
+                    self.assertEqual(argv[argv.index('--network') + 1], 'none')
+                    self.assertNotIn(str(frp_dir), ' '.join(argv))
                 if omit_on_arm and arch == 'arm64':
                     self.assertNotIn('.dockerignore', context.getnames())
                     self.fail('Buildx received a context missing .dockerignore')
@@ -198,8 +208,100 @@ class NativeDistribution(unittest.TestCase):
         with (patch.dict(tool['NATIVE'], verified_program=product),
               patch.object(subprocess, 'run', builder),
               patch.object(tempfile, 'TemporaryFile', context_file)):
-            result = build('v1', self.rev, 'example/happy', oci_layout=oci)
+            result = build('v1', self.rev, 'example/happy', oci_layout=oci, frp_archives=frp_dir)
         return result, calls
+
+    def test_explicit_frp_pair_is_checked_before_buildx_and_separated(self):
+        folder = self.root / 'bin/frp'
+        folder.mkdir()
+        pins = runpy.run_path(str(ROOT / 'scripts/frp-native-supplement.py'))
+        expected = {a: ('local fixture ' + a).encode() for a in self.products}
+
+        def archive(arch):
+            return folder / ('frp_' + pins['VERSION'] + '_linux_' + arch + '.tar.gz')
+
+        def put(arch, data):
+            path = archive(arch)
+            path.unlink(missing_ok=True)
+            path.write_bytes(data)
+            path.chmod(0o400)
+
+        def refused():
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                self.export(frp_dir=folder)
+            self.assertFalse((self.root / 'bin/packages/happy-docker-v1').exists())
+
+        put('amd64', expected['amd64'])
+        # Real upstream pin rejects a stand-in, even if it is read-only.
+        refused()
+        # Replace only the release authenticator for tiny synthetic inputs.
+        original = runpy.run_path
+
+        def controlled(path, *args, **kwargs):
+            result = original(path, *args, **kwargs)
+            if Path(path).name == 'frp-native-supplement.py':
+                def checked(arch, raw):
+                    if expected[arch] != raw:
+                        raise ValueError('fixture digest')
+                result['checked_members'] = checked
+            return result
+
+        with patch.object(runpy, 'run_path', controlled):
+            refused()
+            archive('arm64').symlink_to(archive('amd64'))
+            refused()
+            put('arm64', expected['amd64'])
+            refused()
+            put('arm64', expected['arm64'] + b'changed')
+            refused()
+            put('arm64', expected['arm64'])
+            archive('arm64').chmod(0o600)
+            refused()
+            archive('arm64').chmod(0o400)
+            _, calls = self.export(frp_dir=folder, bundled=expected)
+            self.assertEqual(calls, ['amd64', 'arm64'])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux Docker build stage')
+    def test_local_frp_shell_authenticates_and_never_downloads(self):
+        recipe = (ROOT / 'Dockerfile').read_text()
+        stage = recipe.split('FROM native-product AS native-frp-product\n')[1].split('FROM ', 1)[0]
+        self.assertIn('COPY docker/happy-native/$TARGETARCH/frp.tar.gz /build/frp.tar.gz', stage)
+        self.assertIn('ENV HAPPY_FRP_INPUT=local', stage)
+        helper = (ROOT / 'docker/install-pinned-frp.sh').read_text()
+        pins = runpy.run_path(str(ROOT / 'scripts/frp-native-supplement.py'))
+        path = self.root / 'frp.tar.gz'
+        for arch in ('amd64', 'arm64'):
+            self.assertIn('!docker/happy-native/' + arch + '/frp.tar.gz',
+                          (ROOT / '.dockerignore').read_text().splitlines())
+            payload = {'frpc': b'fixture client', 'frps': b'fixture server', 'LICENSE': b'fixture notice'}
+            with tarfile.open(path, mode='w:gz') as tar:
+                for name, data in payload.items():
+                    member = tarfile.TarInfo('frp_' + pins['VERSION'] + '_linux_' + arch + '/' + name)
+                    member.size = len(data)
+                    tar.addfile(member, io.BytesIO(data))
+            raw = path.read_bytes()
+            pin = pins['PINS'][arch][0]
+            self.assertIn(pin, helper)
+            # Exercise the installer, substituting only this synthetic archive's digest.
+            command = 'curl() { echo unexpected-download >&2; exit 90; }\n' + helper.replace(
+                pin, hashlib.sha256(raw).hexdigest())
+            dest = self.root / arch
+            for supplied in (None, raw + b'changed', raw):
+                path.unlink(missing_ok=True)
+                if supplied is not None:
+                    path.write_bytes(supplied)
+                result = subprocess.run(['/bin/sh', '-c', command, 'sh', arch, '', str(dest)],
+                                        cwd=self.root, capture_output=True, timeout=5,
+                                        env={'PATH': '/usr/bin:/bin', 'HAPPY_FRP_INPUT': 'local',
+                                             'TMPDIR': str(self.root)})
+                self.assertNotIn(b'unexpected-download', result.stderr)
+                self.assertEqual(result.returncode == 0, supplied == raw, result.stderr)
+                for name in ('frpc', 'frps'):
+                    installed = dest / 'usr/local/libexec/happy' / name
+                    if supplied == raw:
+                        self.assertEqual(installed.read_bytes(), payload[name])
+                    else:
+                        self.assertFalse(installed.exists())
 
     def test_recheck_actual_second_context_before_buildx(self):
         with self.assertRaisesRegex(ValueError, 'archive omitted tracked source'):
