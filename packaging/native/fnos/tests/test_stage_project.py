@@ -313,6 +313,47 @@ class Project(unittest.TestCase):
                 write(state / name, b"fixture")
             write(state / "state.json.identity-required", b"happy-identity-required-v1\n")
             probe.return_value.returncode = 0
+            # Changing only the mount ID models a bind mount of the same
+            # inode. Ordinary metadata and all reviewed roots still match.
+            preflight = modules["installer-input-preflight"]
+            mount_id = preflight.fd_mount_id
+            probe.return_value.stdout = json.dumps(report).encode()
+            for member, reason in ((state, "owner-state"), (cfg / "happy", "password-policy"),
+                                   (state / "state.json.identity-required", "owner-state"),
+                                   (state / "state.json", "owner-state"),
+                                   (state / "management-tls.json", "management-tls"),
+                                   (state / "management-ca.pem", "management-tls"),
+                                   (cfg / "happy/password-policy.json", "password-policy")):
+                def nested(fd):
+                    return b"other-mount" if os.path.samestat(os.fstat(fd), member.stat()) else mount_id(fd)
+
+                with self.subTest(mount=member.name), patch.object(preflight, "fd_mount_id", nested), \
+                        patch("sys.stderr", new_callable=io.StringIO) as stream:
+                    self.assertEqual(main("start"), 1)
+                    self.assertEqual(stream.getvalue(), "Happy start refused: " + reason + ".\n")
+                probe.assert_not_called()
+                launch.assert_not_called()
+
+            # The named file may be overmounted after its initial descriptor
+            # was checked. The old descriptor still belongs to the right mount.
+            policy = cfg / "happy/password-policy.json"
+            before = set()
+
+            def late_mount(fd):
+                if os.path.samestat(os.fstat(fd), policy.stat()):
+                    if probe.call_count == 0:
+                        before.add(fd)
+                    elif fd not in before:
+                        return b"other-mount"
+                return mount_id(fd)
+
+            with patch.object(preflight, "fd_mount_id", late_mount):
+                with self.assertRaisesRegex(ValueError, "private input mount"):
+                    main("start")
+            self.assertEqual(probe.call_count, 3)
+            probe.reset_mock()
+            launch.assert_not_called()
+
             # Show which private setup step failed, never the underlying
             # command, path, certificate, input, or native error text.
             for member, reason in ((state / "management-ca.pem", "management-tls"),
@@ -362,6 +403,14 @@ class Project(unittest.TestCase):
                        "largeMediaProfile":"mounted-media-v1", "mediaRoot":str(roles["files"])}
             data = json.dumps(binding, separators=(",", ":")).encode()
             write(registration, data)
+
+            def nested_registration(fd):
+                return b"other-mount" if os.path.samestat(os.fstat(fd), registration.stat()) else mount_id(fd)
+
+            with patch.object(preflight, "fd_mount_id", nested_registration):
+                with self.assertRaisesRegex(ValueError, "private input mount"):
+                    main("start")
+            launch.assert_not_called()
             # A previously app-only approval does not grant a newly enrolled store.
             with self.assertRaises(ValueError):
                 main("start")

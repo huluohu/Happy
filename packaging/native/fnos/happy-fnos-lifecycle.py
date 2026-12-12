@@ -50,7 +50,28 @@ def approval(directory, preflight, uid, gid):
     return v
 
 
-def media_registration(held, edges, preflight, review, uid, gid):
+def private_mount(preflight, edge, inputs=None):
+    # A bind of the same inode has the same device and stat identity. A
+    # private child must remain on its own approved role's mount instead.
+    parent, name, child, _ = edge
+    preflight.need(preflight.fd_mount_id(parent) == preflight.fd_mount_id(child),
+                   "private input mount changed")
+    if inputs is not None:
+        inputs.append((parent, name, child))
+
+
+def recheck_mounts(preflight, inputs):
+    for parent, name, child in inputs:
+        current = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+        try:
+            preflight.need(os.path.samestat(os.fstat(current), os.fstat(child)) and
+                           preflight.fd_mount_id(parent) == preflight.fd_mount_id(current),
+                           "private input mount changed")
+        finally:
+            os.close(current)
+
+
+def media_registration(held, edges, preflight, review, uid, gid, *, inputs=None):
     """Bind external folders to the precise reviewed grant, not an observed mount."""
     app, files = (review["roots"][role] for role in ("app", "files"))
     data = preflight.components(app["path"]) + ("state",)
@@ -60,9 +81,15 @@ def media_registration(held, edges, preflight, review, uid, gid):
     except FileNotFoundError:
         return None
     private_dir(state, uid, gid)
+    private_mount(preflight, edges[-1], inputs)
+    parent = os.fstat(edges[-1][0])
+    preflight.need((parent.st_dev, parent.st_ino) == (app["dev"], app["ino"]), "application root changed")
     if name not in os.listdir(state):
         return None
     fd = preflight.held_path(held, data + (name,), uid, edges, regular=True)
+    private_mount(preflight, edges[-2], inputs)
+    private_mount(preflight, edges[-1], inputs)
+    preflight.need(os.path.samestat(os.fstat(state), os.fstat(edges[-1][0])), "state directory changed")
     st = os.fstat(fd)
     preflight.need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 < st.st_size <= 4096
                    and (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (uid, gid, 0o600),
@@ -358,11 +385,14 @@ def main(action):
             print(f"Happy start refused: {step}.", file=sys.stderr)
             return 1
 
+        inputs = []
+
         def private_inputs(parent, name, members):
             directory = os.open(name, flags, dir_fd=parent)
             held.callback(os.close, directory)
             private_dir(directory, uid, gid)
             edges.append((parent, name, directory, preflight.stamp(os.fstat(directory))))
+            private_mount(preflight, edges[-1], inputs)
             require_files(directory, members)
             return directory
 
@@ -375,6 +405,7 @@ def main(action):
                         or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, 0o600)):
                     raise ValueError("unsafe private input")
                 edges.append((directory, member, f, preflight.stamp(st)))
+                private_mount(preflight, edges[-1], inputs)
 
         try:
             data_fd = private_inputs(app_fd, "state", ("state.json.identity-required", "state.json"))
@@ -397,7 +428,7 @@ def main(action):
         raw = preflight.read_review(cfg + "/launch-review.json", pin["reviewSHA256"], uid, gid,
                                     held, edges)
         review = json.loads(raw, object_pairs_hook=preflight.unique)
-        registration = media_registration(held, edges, preflight, review, uid, gid)
+        registration = media_registration(held, edges, preflight, review, uid, gid, inputs=inputs)
         preflight.need(registration == pin.get("mediaRegistrationSHA256"),
                        "folder registration changed; review the original grant")
         if registration:
@@ -431,6 +462,7 @@ def main(action):
         if approval(conf, preflight, uid, gid) != pin or preflight.stamp(os.fstat(exe)) != preflight.stamp(initial):
             return 1
         preflight.unchanged(edges)
+        recheck_mounts(preflight, inputs)
         return lifetime.launch_and_wait(state_dir, exe, start, lambda: probe(health))
 
 
