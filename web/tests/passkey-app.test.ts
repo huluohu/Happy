@@ -349,3 +349,35 @@ test("actual installed passkey remains usable under explicit Cloudflared schema2
   await flush();
   assert.ok(x.calls.some((c) => c.path === "passkey/devices"));
 });
+
+test("lost passkey reply can find a later original job without repeating the change", async (t) => {
+  const x = setup(t, {
+    viewer: true,
+    execute: () => {
+      throw Error("lost");
+    },
+  });
+  await prepare(x);
+  await apply(x);
+  await flush();
+  const button = "passkey-find-original";
+  const read = "passkey-read-" + golden.plan.id;
+  assert.equal(x.h.id(read).props.disabled, true);
+  const before = x.calls.length;
+  x.state.jobs = [copy(golden.job), copy(golden.job)];
+  await click(x.h.id(button));
+  await flush();
+  assert.equal(x.h.id(read).props.disabled, true);
+  assert.equal(x.root().mutations.unknown, true);
+  x.state.jobs = [copy(golden.job)];
+  await click(x.h.id(button));
+  await flush();
+  assert.deepEqual(x.calls.slice(before).map((c) => c.path), ["state", "state"]);
+  assert.equal(x.h.id(read).props.disabled, false);
+  assert.equal(x.root().mutations.unknown, true);
+  await click(x.h.id(read));
+  await flush();
+  assert.equal(x.root().mutations.unknown, false);
+  assert.equal(x.calls.filter((c) => c.path === "passkey/execute").length, 1);
+  assert.equal(x.calls.filter((c) => c.path === "passkey/receipt").length, 1);
+});

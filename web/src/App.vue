@@ -11111,6 +11111,7 @@ onUnmounted(() => {
             :locale="prefs.locale"
             :jobs="state.jobs"
             :recoveries="passkeyRecoveries"
+            :state-reading="stateReadStatus === 'reading'"
             :request="passkeyAdapter"
             v-on="passkeyEvents()"
           />

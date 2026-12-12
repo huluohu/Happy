@@ -38,6 +38,7 @@ const props = defineProps<{
   identityVersion: number;
   locale: Locale;
   jobs: unknown[];
+  stateReading?: boolean;
   recoveries: PasskeyRecovery[];
   request: PasskeyTransport;
   browser?: PasskeyBrowserAdapter;
@@ -589,6 +590,24 @@ async function execute() {
     }
   }
 }
+const missingJob = computed(() =>
+  own.value.some((e) => !e.jobId || ambiguous.value.has(passkeyRecoveryKey(e))),
+);
+const canFindOriginal = computed(
+  () =>
+    readable.value &&
+    missingJob.value &&
+    !invalidEvidence.value &&
+    !props.stateReading &&
+    !busy.value &&
+    !reading.value &&
+    !review.value,
+);
+function findOriginal() {
+  // Public history may only identify the job. Do not replay a key change
+  // or treat even a unique public history result as the fresh receipt.
+  if (alive && canFindOriginal.value) emit("refresh");
+}
 async function readReceipt(e: PasskeyRecovery) {
   const key = passkeyRecoveryKey(e);
   if (
@@ -957,6 +976,15 @@ onUnmounted(() => {
       <p :class="busy ? 'caption' : 'danger'">
         {{ busy ? t("submitting") : t("unknownHelp") }}
       </p>
+      <button
+        v-if="missingJob"
+        id="passkey-find-original"
+        type="button"
+        :disabled="!canFindOriginal"
+        @click="findOriginal"
+      >
+        {{ stateReading ? t("loading") : t("findOriginal") }}
+      </button>
       <ul>
         <li v-for="(e, index) in own" :key="passkeyRecoveryKey(e)">
           <strong>{{ e.label }}</strong> ·
