@@ -65,7 +65,7 @@ const status = ref<DockerStatus | null>(null),
   review = ref<DockerReview | null>(null),
   selected = ref(""),
   busy = ref(false),
-  error = ref(false),
+  error = ref<"invalid" | "failed" | null>(null),
   invalidRecovery = ref(false),
   checkedDurable = ref(""),
   evidence = ref<DockerEvidence[]>([]),
@@ -170,7 +170,7 @@ function invalidate() {
   review.value = null;
   reviewContext.value = null;
   selected.value = "";
-  error.value = false;
+  error.value = null;
 }
 watch(
   () => {
@@ -218,7 +218,7 @@ function start() {
   controller?.abort();
   controller = new AbortController();
   busy.value = true;
-  error.value = false;
+  error.value = null;
   return {
     c: snapshot(),
     n: ++epoch,
@@ -277,7 +277,7 @@ async function refresh() {
     if (current(a)) {
       // Keep the last known durable receipt visible, but never reuse a
       // stale observation or approval after the operator's status read failed.
-      error.value = true;
+      error.value = "failed";
     }
   } finally {
     finish(a);
@@ -316,7 +316,7 @@ async function inspect() {
     resourceError.value = false;
   } catch {
     if (current(a)) {
-      error.value = true;
+      error.value = "failed";
       observed.value = null;
       resources.value = null;
       resourceError.value = false;
@@ -374,7 +374,13 @@ async function preview() {
       ),
     );
     if (!current(a)) return;
+    // Preview observes the target again. A matching container ID alone
+    // does not mean it is still the instance the operator inspected.
     if (
+      observed.value !== before ||
+      selected.value !== before.target ||
+      r.before.stateSHA256 !== before.stateSHA256 ||
+      r.before.status !== before.status ||
       r.operation !== operation ||
       r.target !== before.target ||
       r.version !== version ||
@@ -393,7 +399,14 @@ async function preview() {
     if (current(a) && document.activeElement === a.focus)
       document.getElementById("docker-review")?.focus();
   } catch {
-    if (current(a)) error.value = true;
+    if (current(a)) {
+      observed.value = null;
+      resources.value = null;
+      resourceError.value = false;
+      review.value = null;
+      reviewContext.value = null;
+      error.value = "invalid";
+    }
   } finally {
     finish(a);
   }
@@ -428,7 +441,7 @@ async function checkDurableReceipt(original: DockerReceipt) {
       throw Error("docker_receipt_unresolved");
     checkedDurable.value = original.job.id;
   } catch {
-    if (current(a)) error.value = true;
+    if (current(a)) error.value = "failed";
   } finally {
     finish(a);
   }
@@ -469,7 +482,7 @@ async function receipt(e: DockerEvidence) {
     status.value = null;
     emit("refresh");
   } catch {
-    if (current(a)) error.value = true;
+    if (current(a)) error.value = "failed";
   } finally {
     finish(a);
   }
@@ -516,7 +529,7 @@ async function execute() {
     evidence.value = mergeDockerRecovery(evidence.value, [original]);
     publish();
   } catch {
-    if (current(a)) error.value = true;
+    if (current(a)) error.value = "failed";
   } finally {
     body.key = "";
     finish(a);
@@ -550,7 +563,7 @@ async function cancel() {
         targetInput.value?.focus();
     }
   } catch {
-    if (current(a)) error.value = true;
+    if (current(a)) error.value = "failed";
   } finally {
     finish(a);
   }
@@ -572,7 +585,7 @@ onUnmounted(() => {
       role="alert"
       class="danger"
     >
-      {{ t("failed") }}
+      {{ t(error ?? "failed") }}
     </p>
     <div class="actions">
       <button :disabled="busy || !active || !canManage" @click="refresh">

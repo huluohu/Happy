@@ -744,7 +744,7 @@ test("Docker resource reads are explicit and hidden when the inspected state no 
 });
 
 test("Docker permits pinned observations while exact mutation receipt remains unresolved", async (t) => {
-  const running = { ...golden.snapshot, running: true, status: "running" };
+  const running = golden.stopReview.before;
   const x = setup({
     receiptFail: true,
     inspectReply: running,
@@ -1077,3 +1077,62 @@ test("cancelling an explicit Docker status refresh does not restore a stale obse
     ["status", "inspect", "status", "status", "inspect"],
   );
 });
+
+for (const op of ["start", "stop"] as const) {
+  test(
+    "Docker " +
+      op +
+      " requires the inspected generation even for the same container and state label",
+    async (t) => {
+      const accepted = golden[op + "Review"];
+      const options = {
+        statusReply: { ...golden.configured, version: accepted.version },
+        inspectReply: { ...accepted.before, stateSHA256: "7".repeat(64) },
+        previewReply: accepted,
+        executeReply: golden[op + "Execute"],
+        receiptReply: golden[op + "Receipt"],
+      };
+      const x = setup(options);
+      t.after(() => x.view.app.unmount());
+      await prepare(x);
+      assert.ok(!x.host.nodes().some((n) => n.props.id === "docker-review"));
+      assert.ok(
+        !x.host.nodes().some((n) => n.props.id === "docker-observation"),
+      );
+      assert.equal(x.host.id("docker-preview").props.disabled, true);
+      await x.host.id("docker-preview").props.onClick();
+      await flush();
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["status", "inspect", "preview"],
+      );
+      assert.equal(x.dispatched, false);
+      assert.equal(x.events.length, 0);
+      options.inspectReply = {
+        ...accepted.before,
+        observedAt: "2026-11-26T12:34:56Z",
+      };
+      await prepare(x);
+      assert.ok(x.host.id("docker-review"));
+      assert.equal(x.dispatched, false);
+      await execute(x);
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        [
+          "status",
+          "inspect",
+          "preview",
+          "inspect",
+          "preview",
+          "execute",
+          "receipt",
+        ],
+      );
+      assert.equal(x.settled.length, 1);
+      assert.deepEqual(
+        JSON.parse(JSON.stringify(x.settled[0][1])),
+        options.receiptReply,
+      );
+    },
+  );
+}
