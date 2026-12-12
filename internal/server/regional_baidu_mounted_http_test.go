@@ -1,0 +1,438 @@
+//go:build linux || darwin
+
+package server
+
+import (
+	"context"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"happy.local/happy/internal/core"
+	fb "happy.local/happy/internal/filebrowser"
+)
+
+const baiduOwnedPairOutName = "local-出站.txt"
+const baiduOwnedPairOut = "local retained exact bytes 本地\n"
+
+type baiduOwnedPairProvider struct {
+	folder, inboundName, inbound                                      string
+	mu                                                                sync.Mutex
+	precreated, sent, stored                                          bool
+	uinfo, roster, inboundBodies, precreate, part, create, staleToken atomic.Int32
+	operations                                                        atomic.Int32
+}
+
+func newBaiduOwnedPairProvider(folder, name, body string) *baiduOwnedPairProvider {
+	return &baiduOwnedPairProvider{folder: folder, inboundName: name, inbound: body}
+}
+
+func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Response, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	q, endpoint := r.URL.Query(), r.URL.Host+r.URL.Path
+	if r.Header.Get("Authorization") != "" {
+		return nil, false
+	}
+	outPath := p.folder + "/" + baiduOwnedPairOutName
+	inPath := p.folder + "/" + p.inboundName
+	response := ""
+	switch endpoint {
+	case "pan.baidu.com/rest/2.0/xpan/nas":
+		if r.Method != "GET" || q.Get("method") != "uinfo" {
+			return nil, false
+		}
+		p.uinfo.Add(1)
+		if gen == 2 {
+			response = `{"errno":0,"uk":72}`
+		} else {
+			response = `{"errno":0,"uk":71}`
+		}
+	case "pan.baidu.com/rest/2.0/xpan/file":
+		if r.Method == "GET" && q.Get("method") == "list" && q.Get("dir") == p.folder {
+			p.roster.Add(1)
+			response = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":42,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, inPath, p.inboundName, len(p.inbound))
+			if p.stored {
+				response += fmt.Sprintf(`,{"fs_id":75,"path":%q,"server_filename":%q,"isdir":0,"size":%d}`, outPath, baiduOwnedPairOutName, len(baiduOwnedPairOut))
+			}
+			response += "]}"
+			break
+		}
+		// Only generation 3 (fresh original account) may change fixture data.
+		if gen != 3 || r.Method != "POST" || r.ParseForm() != nil ||
+			r.PostForm.Get("path") != outPath || r.PostForm.Get("rtype") != "0" ||
+			r.PostForm.Get("size") != strconv.Itoa(len(baiduOwnedPairOut)) ||
+			r.PostForm.Get("block_list") != fmt.Sprintf(`["%x"]`, md5.Sum([]byte(baiduOwnedPairOut))) {
+			return nil, false
+		}
+		switch q.Get("method") {
+		case "precreate":
+			p.precreate.Add(1)
+			if p.precreated || p.stored {
+				return nil, false
+			}
+			p.precreated = true
+			response = `{"errno":0,"return_type":1,"uploadid":"mounted-owned","block_list":[0]}`
+		case "create":
+			p.create.Add(1)
+			if !p.precreated || !p.sent || p.stored || r.PostForm.Get("uploadid") != "mounted-owned" {
+				return nil, false
+			}
+			p.stored = true
+			response = fmt.Sprintf(`{"errno":0,"fs_id":75,"path":%q,"size":%d,"isdir":0}`, outPath, len(baiduOwnedPairOut))
+		default:
+			return nil, false
+		}
+	case "pan.baidu.com/rest/2.0/xpan/multimedia":
+		if r.Method != "GET" || q.Get("method") != "filemetas" {
+			return nil, false
+		}
+		id, path, name, body, link := 42, inPath, p.inboundName, p.inbound, "https://d.pcs.baidu.com/file/owned"
+		if q.Get("fsids") == "[75]" && p.stored {
+			id, path, name, body, link = 75, outPath, baiduOwnedPairOutName, baiduOwnedPairOut, "https://d.pcs.baidu.com/file/mounted-out"
+		} else if q.Get("fsids") != "[42]" {
+			return nil, false
+		}
+		response = fmt.Sprintf(`{"errno":0,"list":[{"fs_id":%d,"path":%q,"filename":%q,"isdir":0,"size":%d,"md5":"%x","dlink":%q}]}`, id, path, name, len(body), md5.Sum([]byte(body)), link)
+	case "d.pcs.baidu.com/rest/2.0/pcs/superfile2":
+		p.part.Add(1)
+		if gen != 3 || r.Method != "POST" || !p.precreated || p.sent || p.stored ||
+			q.Get("path") != outPath || q.Get("uploadid") != "mounted-owned" ||
+			q.Get("method") != "upload" || q.Get("partseq") != "0" || q.Get("type") != "tmpfile" {
+			return nil, false
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			return nil, false
+		}
+		data, err := io.ReadAll(io.LimitReader(file, 1024))
+		_ = file.Close()
+		if err != nil || string(data) != baiduOwnedPairOut {
+			return nil, false
+		}
+		p.sent = true
+		response = fmt.Sprintf(`{"errno":0,"md5":"%x"}`, md5.Sum(data))
+	case "d.pcs.baidu.com/file/owned":
+		if r.Method != "GET" {
+			return nil, false
+		}
+		p.inboundBodies.Add(1)
+		response = p.inbound
+	case "d.pcs.baidu.com/file/mounted-out":
+		if r.Method != "GET" || !p.stored || gen != 3 {
+			return nil, false
+		}
+		response = baiduOwnedPairOut
+	default:
+		return nil, false
+	}
+	return &http.Response{StatusCode: 200, ContentLength: int64(len(response)), Body: io.NopCloser(strings.NewReader(response))}, true
+}
+
+func (p *baiduOwnedPairProvider) writes() [3]int32 {
+	return [3]int32{p.precreate.Load(), p.part.Load(), p.create.Load()}
+}
+
+func enrollBaiduOwnedAppLibrary(t *testing.T, app, user, password string) {
+	t.Helper()
+	// TempDir itself follows the process umask. The owner input needs
+	// a private parent outside the state that will be archived.
+	private := filepath.Join(t.TempDir(), "owner-input")
+	if err := os.Mkdir(private, 0700); err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(private, "owner-input.json")
+	raw, err := json.Marshal(map[string]string{"username": user, "password": password})
+	if err != nil || os.WriteFile(input, raw, 0600) != nil {
+		t.Fatal("prepare app library owner input")
+	}
+	local, err := core.OpenLocalIdentity(app, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	if err := local.EnrollOwnedFolders(t.Context(), input, func(plan core.LocalFolderEnrollmentPlan) bool {
+		return plan.Operation == "files.folders.enroll" && plan.MediaRoot == "" && plan.MediaProfile == ""
+	}); err != nil {
+		t.Fatalf("app library enrollment: %v", err)
+	}
+}
+
+func enrollBaiduOwnedMountedMedia(t *testing.T, app, root, user, password string) {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil || real != root {
+		t.Fatal("supplied owned mount must be canonical")
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatal("supplied owned mount must be empty")
+	}
+	input := filepath.Join(filepath.Dir(app), "mounted-owner-input.json")
+	raw, err := json.Marshal(map[string]string{"username": user, "password": password})
+	if err != nil || os.WriteFile(input, raw, 0600) != nil {
+		t.Fatal("prepare owner input")
+	}
+	local, err := core.OpenLocalIdentity(app, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	// A normal empty app-directory sibling is not a mount and cannot be adopted.
+	decoy := filepath.Join(filepath.Dir(app), "not-a-mount")
+	if err := os.Mkdir(decoy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	bad := local.EnrollOwnedFoldersWithMountedMedia(t.Context(), input, decoy, func(core.LocalFolderEnrollmentPlan) bool {
+		t.Fatal("non-mount reached operator approval")
+		return false
+	})
+	if bad == nil {
+		t.Fatal("false mount was accepted")
+	}
+	if err := os.Remove(decoy); err != nil {
+		t.Fatal(err)
+	}
+	if err = local.EnrollOwnedFoldersWithMountedMedia(t.Context(), input, root, func(plan core.LocalFolderEnrollmentPlan) bool {
+		return plan.MediaRoot == root && plan.MediaProfile == fb.MountedFolderMediaProfile
+	}); err != nil {
+		t.Fatalf("real approved mounted media enrollment: %v", err)
+	}
+	if err := os.Remove(input); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type baiduOwnedHTTPPair struct {
+	saved core.BaiduPairPreset
+	root  os.FileInfo
+}
+
+func listBaiduOwnedPairFolder(t *testing.T, c *deviceHTTPSClient, id, root string) fb.FolderListing {
+	t.Helper()
+	got := c.call(t, "/api/files/folders?parent="+id, nil)
+	var list fb.FolderListing
+	expected := ""
+	if id != "root" && root != "" {
+		expected = fb.MountedFolderMediaProfile
+	}
+	if got.status != http.StatusOK || json.Unmarshal(got.body, &list) != nil || list.Current.ID != id || list.MountedMedia != expected {
+		t.Fatal("exact pair folder unavailable", got.status)
+	}
+	return list
+}
+func baiduHTTPPairTarget(l fb.FolderListing) cloudBatchTarget {
+	return cloudBatchTarget{Parent: l.Current.ID, Revision: l.Current.Revision, Version: l.Version, Generation: l.Generation}
+}
+func baiduHTTPPairReview(domain, grant string) string {
+	fingerprint := sha256.Sum256([]byte(grant))
+	proof := sha256.New()
+	_, _ = io.WriteString(proof, domain)
+	_, _ = proof.Write(fingerprint[:])
+	return hex.EncodeToString(proof.Sum(nil))
+}
+func saveOriginalBaiduHTTPPair(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairProvider, root string) baiduOwnedHTTPPair {
+	t.Helper()
+	from := listBaiduOwnedPairFolder(t, c, "root", root)
+	created := c.call(t, "/api/files/folders/create", fb.FolderCreateRequest{Parent: "root", ParentRevision: from.Current.Revision, Name: "定向-Owned pair", Version: from.Version, Generation: from.Generation})
+	var f fb.FolderRecord
+	if created.status != 201 || json.Unmarshal(created.body, &f) != nil || f.Parent != "root" || f.ID == "root" {
+		t.Fatal("cannot create pair folder", created.status)
+	}
+	l := listBaiduOwnedPairFolder(t, c, f.ID, root)
+	wire, err := json.Marshal(fb.FolderUploadRequest{Parent: f.ID, ParentRevision: l.Current.Revision, Name: baiduOwnedPairOutName, Version: l.Version, Generation: l.Generation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, c.origin+"/api/files/folders/upload", strings.NewReader(baiduOwnedPairOut))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", c.origin)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("X-Happy-Session", c.stamp)
+	req.Header.Set("X-Happy-Folder-Upload", base64.RawURLEncoding.EncodeToString(wire))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	res, err := c.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 201 {
+		t.Fatal("local pair seed refused", res.StatusCode)
+	}
+	var st struct {
+		Grant string `json:"baiduDirectoryGrant"`
+	}
+	w := c.call(t, "/api/cloud-storage/baidu/status", nil)
+	if w.status != 200 || json.Unmarshal(w.body, &st) != nil || len(st.Grant) != 43 {
+		t.Fatal("no original grant")
+	}
+	l = listBaiduOwnedPairFolder(t, c, f.ID, root)
+	response := c.call(t, "/api/cloud-storage/baidu/pair-preset/save", map[string]any{
+		"id": "", "local": baiduHTTPPairTarget(l), "reviewedGrant": baiduHTTPPairReview(baiduPresetSaveReviewDomain, st.Grant),
+	})
+	var saved struct {
+		Preset core.BaiduPairPreset `json:"preset"`
+	}
+	if response.status != 200 || json.Unmarshal(response.body, &saved) != nil || saved.Preset.ID == "" || saved.Preset.Local.ID != f.ID || saved.Preset.Remote != p.folder || p.writes() != ([3]int32{}) {
+		t.Fatal("could not save untouched exact pair", response.status)
+	}
+	if root == "" {
+		return baiduOwnedHTTPPair{saved: saved.Preset}
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return baiduOwnedHTTPPair{saved.Preset, info}
+}
+
+func testBaiduColdPairFinish(t *testing.T, c *deviceHTTPSClient, p *baiduOwnedPairProvider, original baiduOwnedHTTPPair, root, oldGrant string, authorize func(string) string, grant, revision func() string, retired string, exchanges, denied func() int32) {
+	t.Helper()
+	const base = "/api/cloud-storage/baidu/"
+	w := c.call(t, base+"pair-preset", nil)
+	var record struct {
+		Preset core.BaiduPairPreset `json:"preset"`
+	}
+	if w.status != 200 || json.Unmarshal(w.body, &record) != nil || record.Preset != original.saved {
+		t.Fatal("cold app lost or rebound the original pair", w.status)
+	}
+	if root != "" {
+		info, err := os.Stat(root)
+		if err != nil || original.root == nil || !os.SameFile(info, original.root) {
+			t.Fatal("exact original mounted root was not retained")
+		}
+	} else if original.root != nil {
+		t.Fatal("a mounted pair changed to an app-local library")
+	}
+	l := listBaiduOwnedPairFolder(t, c, record.Preset.Local.ID, root)
+	if l.Current.ID != record.Preset.Local.ID || l.Current.Name != record.Preset.Local.Name || l.Current.Parent != record.Preset.Local.Parent {
+		t.Fatal("cold app chose a different pair folder")
+	}
+	start := map[string]any{"remoteFolder": p.folder, "localSource": baiduHTTPPairTarget(l), "presetId": record.Preset.ID, "confirm": true,
+		"reviewedGrant": baiduHTTPPairReview("happy:baidu:saved-pair-start:v1\x00", oldGrant)}
+	// There is no post-consent baseline reset. Before the fresh Start the
+	// only data-plane operations permitted are the original save's identity
+	// lookup and the single rejected account lookup. Count OAuth separately.
+	identityOnly := func(phase string, issued, lookups int32) {
+		t.Helper()
+		if exchanges() != issued || p.operations.Load() != lookups || p.uinfo.Load() != lookups ||
+			p.roster.Load() != 0 || p.inboundBodies.Load() != 0 || denied() != 0 ||
+			p.staleToken.Load() != 0 || p.writes() != ([3]int32{}) {
+			t.Fatalf("%s: unexpected provider traffic (exchanges=%d operations=%d identity=%d denied=%d)",
+				phase, exchanges(), p.operations.Load(), p.uinfo.Load(), denied())
+		}
+	}
+	refuse := func(code string) {
+		t.Helper()
+		r := c.call(t, base+"pair-schedule/start", start)
+		var failure struct {
+			Code string `json:"code"`
+		}
+		if r.status != http.StatusConflict || json.Unmarshal(r.body, &failure) != nil || failure.Code != code {
+			t.Fatal("expected exact pair start refusal", code, r.status)
+		}
+	}
+	identityOnly("cold gateway before consent", 1, 1)
+	refuse("cloud_storage_disconnected")
+	identityOnly("retired authorization", 1, 1)
+	wrongReview := authorize(retired)
+	wrongRevision, wrongGrant := revision(), grant()
+	if wrongGrant == oldGrant {
+		t.Fatal("missing independently issued wrong-account grant")
+	}
+	identityOnly("wrong-account consent", 2, 1)
+	refuse("baidu_preset_unavailable")
+	identityOnly("old proof on wrong account", 2, 1)
+	start["reviewedGrant"] = baiduHTTPPairReview("happy:baidu:saved-pair-start:v1\x00", wrongGrant)
+	refuse("baidu_preset_unavailable")
+	identityOnly("wrong account rejected", 2, 2)
+	if r := c.call(t, base+"disconnect", map[string]string{"revision": wrongRevision}); r.status != 200 {
+		t.Fatal("disconnect wrong consent", r.status)
+	}
+	authorize(wrongReview)
+	restoredRevision, restoredGrant := revision(), grant()
+	if restoredGrant == oldGrant || restoredGrant == wrongGrant || restoredRevision == wrongRevision {
+		t.Fatal("missing fresh original account consent")
+	}
+	if r := c.call(t, base+"disconnect", map[string]string{"revision": wrongRevision}); r.status != 409 ||
+		!strings.Contains(string(r.body), "baidu_disconnect_review_required") || revision() != restoredRevision || grant() != restoredGrant {
+		t.Fatal("late wrong-account disconnect affected restored consent", r.status)
+	}
+	refuse("baidu_preset_unavailable")
+	identityOnly("wrong-account proof on restored account", 3, 2)
+	again := listBaiduOwnedPairFolder(t, c, l.Current.ID, root)
+	if baiduHTTPPairTarget(again) != baiduHTTPPairTarget(l) || len(again.Items) != 1 ||
+		again.Items[0].Name != baiduOwnedPairOutName || again.Items[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(baiduOwnedPairOut))) {
+		t.Fatal("refused starts changed the original local target or contents")
+	}
+	start["localSource"] = baiduHTTPPairTarget(again)
+	start["reviewedGrant"] = baiduHTTPPairReview("happy:baidu:saved-pair-start:v1\x00", restoredGrant)
+	if r := c.call(t, base+"pair-schedule/start", start); r.status != 200 {
+		t.Fatal("original pair Start refused", r.status, string(r.body))
+	}
+	var st storageScheduleStatus
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	timer := time.NewTicker(20 * time.Millisecond)
+	defer timer.Stop()
+poll:
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("scheduled pair did not reach its no-op round: %+v", st)
+		case <-timer.C:
+			r := c.call(t, base+"pair-schedule/status", nil)
+			if r.status != 200 || json.Unmarshal(r.body, &st) != nil {
+				t.Fatal("pair status unavailable", r.status)
+			}
+			if st.Rounds >= 2 && st.State == "complete" {
+				break poll
+			}
+			if !st.Active {
+				t.Fatalf("pair stopped early: %+v", st)
+			}
+		}
+	}
+	if st.State != "complete" || st.TotalUploaded != 1 || st.TotalImported != 1 || st.Uploaded != 0 || st.Imported != 0 ||
+		exchanges() != 3 || p.inboundBodies.Load() != 1 || p.writes() != ([3]int32{1, 1, 1}) || p.staleToken.Load() != 0 || denied() != 0 {
+		t.Fatalf("unexpected pair transfer, replay or credential use: %+v", st)
+	}
+	if r := c.call(t, base+"pair-schedule/stop", struct{}{}); r.status != 200 {
+		t.Fatal("pair stop failed", r.status)
+	}
+	l = listBaiduOwnedPairFolder(t, c, l.Current.ID, root)
+	expected := map[string]string{p.inboundName: p.inbound, baiduOwnedPairOutName: baiduOwnedPairOut}
+	if len(l.Items) != len(expected) {
+		t.Fatal("cold pair changed item count", len(l.Items))
+	}
+	for _, item := range l.Items {
+		body, ok := expected[item.Name]
+		sha := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+		if !ok || item.SHA256 != sha {
+			t.Fatal("exact retained/imported pair bytes missing", item.Name)
+		}
+		delete(expected, item.Name)
+		r := c.call(t, "/api/files/folders/download", map[string]any{"parent": l.Current.ID, "fileId": item.ID, "revision": item.Revision, "sha256": sha})
+		if r.status != 200 || string(r.body) != body {
+			t.Fatal("exact pair TLS download failed", r.status)
+		}
+	}
+	if r := c.call(t, base+"disconnect", map[string]string{"revision": restoredRevision}); r.status != 200 {
+		t.Fatal("disconnect final owned grant", r.status)
+	}
+}

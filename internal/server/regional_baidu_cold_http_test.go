@@ -33,16 +33,45 @@ func (f baiduColdHTTPTransport) RoundTrip(r *http.Request) (*http.Response, erro
 // This runs the management and native callback endpoints on real owned
 // loopback sockets; the configured provider transport is entirely synthetic.
 func TestBaiduOwnedColdHTTPRequiresFreshDirectoryGrant(t *testing.T) {
-	t.Run("explicit provider disconnect", func(t *testing.T) { testBaiduOwnedColdHTTPFreshGrant(t, true) })
-	t.Run("native shutdown with active consent", func(t *testing.T) { testBaiduOwnedColdHTTPFreshGrant(t, false) })
+	t.Run("explicit provider disconnect", func(t *testing.T) { testBaiduOwnedColdHTTPFreshGrant(t, true, nil) })
+	t.Run("native shutdown with active consent", func(t *testing.T) { testBaiduOwnedColdHTTPFreshGrant(t, false, nil) })
 }
 
-func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
+// The original app-local library is copied with its application snapshot.
+// Its successful recovery is NOT an independent-media result.
+func TestBaiduOwnedColdHTTPAppLibraryPair(t *testing.T) {
+	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true})
+}
+
+type baiduColdLibrary struct {
+	appLocal bool
+	mount    string
+}
+
+func TestBaiduOwnedColdHTTPMountedPair(t *testing.T) {
+	if os.Getenv("HAPPY_TEST_BAIDU_NATIVE_MOUNT_APPROVED") != "1" {
+		t.Skip("requires a separately approved, empty, real owned writable media mount")
+	}
+	path := os.Getenv("HAPPY_TEST_BAIDU_NATIVE_MOUNT")
+	if !filepath.IsAbs(path) {
+		t.Fatal("explicit absolute mount path required")
+	}
+	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{mount: path})
+}
+
+func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *baiduColdLibrary) {
 	t.Helper()
 	const user, password = "fixture-owner", "synthetic enrolled server fixture"
 	const appID, appSecret = "ownedBaidu", "synthetic-ext-private-baidu-app-key"
 	const base, folder, payload = "/api/cloud-storage/baidu/", "/approved", "owned exact UTF-8 文件\n"
 	var exchanges, lists, metas, bodies, denied atomic.Int32
+	var pairProvider *baiduOwnedPairProvider
+	if library != nil {
+		if library.appLocal == (library.mount != "") {
+			t.Fatal("choose exactly one library fixture")
+		}
+		pairProvider = newBaiduOwnedPairProvider(folder, "明细.txt", payload)
+	}
 	var renamed, renameAfterBody atomic.Bool
 	var callbacks atomic.Value
 	token := func(generation int32) string { return fmt.Sprintf("fixture-token-%d", generation) }
@@ -51,6 +80,18 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 		refuse := func() (*http.Response, error) {
 			denied.Add(1)
 			return nil, cloudstorage.ErrScope
+		}
+		if pairProvider != nil && endpoint != "pan.baidu.com/xpan/oauth/get" {
+			// Count every attempted operation, including denied and metadata-only reads.
+			pairProvider.operations.Add(1)
+			if q.Get("access_token") != token(exchanges.Load()) {
+				pairProvider.staleToken.Add(1)
+				return refuse()
+			}
+			if response, handled := pairProvider.handle(r, exchanges.Load()); handled {
+				return response, nil
+			}
+			return refuse()
 		}
 		if r.Method != http.MethodGet {
 			return refuse()
@@ -116,8 +157,16 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 		t.Fatal(err)
 	}
 
-	// Provision journal custody outside both application snapshots; no user
-	// storage is enrolled in this fixture so the pair cannot start writing.
+	if pairProvider != nil {
+		if library.appLocal {
+			enrollBaiduOwnedAppLibrary(t, originalState, user, password)
+		} else {
+			enrollBaiduOwnedMountedMedia(t, originalState, library.mount, user, password)
+		}
+	}
+
+	// Keep the actual upload journal outside both application snapshots and
+	// outside any separately enrolled user-files mount.
 	journalParent, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal("resolve private journal parent", err)
@@ -191,6 +240,9 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 		if err = g.ConfigureRegionalBaiduUpload(profile.ClientID, profile.Secret, profile.Folder, profile.Callback, profile.UploadJournal, profile.JournalIdentity, profile.JournalFingerprint, transport); err != nil {
 			t.Fatal(err)
 		}
+		if pairProvider != nil {
+			g.storageScheduleInterval = 350 * time.Millisecond
+		}
 		h.Config.Handler = g
 		h.StartTLS()
 		client := h.Client()
@@ -209,7 +261,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 		c.refresh(t)
 	}
 	var retiredDisconnect string
-	authorizeAndRead := func(c *deviceHTTPSClient, callback, retiredReview string) string {
+	authorizeFixture := func(c *deviceHTTPSClient, callback, retiredReview string) string {
 		t.Helper()
 		w := c.call(t, base+"begin", struct{}{})
 		var begin cloudstorage.BrowserStart
@@ -265,6 +317,11 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 		if w.status != 200 {
 			t.Fatal("fresh owner consent was not accepted", w.status)
 		}
+		if pairProvider != nil {
+			// Consent is not an instruction to browse. Preserve the ordinary
+			// read controls below only in the standalone download fixture.
+			return review.BaiduReviewID
+		}
 		w = c.call(t, base+"list", nil)
 		var catalog cloudstorage.Catalog
 		if w.status != 200 || json.Unmarshal(w.body, &catalog) != nil || len(catalog.Entries) != 1 || catalog.Entries[0].Name != "明细.txt" {
@@ -286,7 +343,14 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 	if err := held.Close(); err != nil {
 		t.Fatal(err)
 	}
-	retiredReview := authorizeAndRead(original, callback, "")
+	retiredReview := authorizeFixture(original, callback, "")
+	var pair baiduOwnedHTTPPair
+	if pairProvider != nil {
+		if pairProvider.operations.Load() != 0 || denied.Load() != 0 {
+			t.Fatal("initial consent touched provider data")
+		}
+		pair = saveOriginalBaiduHTTPPair(t, original, pairProvider, library.mount)
+	}
 	oldAuth := original.cookie(t)
 	oldStamp := original.stamp
 	if oldAuth == "" {
@@ -364,7 +428,18 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool) {
 	if before != ([3]int32{exchanges.Load(), lists.Load(), bodies.Load()}) {
 		t.Fatal("cold gateway contacted provider before fresh consent")
 	}
-	authorizeAndRead(cold, callback, retiredReview)
+	if pairProvider != nil {
+		testBaiduColdPairFinish(t, cold, pairProvider, pair, library.mount, originalGrant, func(retired string) string {
+			return authorizeFixture(cold, callback, retired)
+		}, func() string { return grantOf(cold) }, func() string { return revisionOf(cold) }, retiredReview, func() int32 { return exchanges.Load() }, func() int32 { return denied.Load() })
+		checkPrivateFile(secretPath, []byte(appSecret+"\n"))
+		last, err := os.ReadFile(originalState)
+		if err != nil || sha256.Sum256(last) != sha256.Sum256(originalBytes) {
+			t.Fatal("pair replay changed original app-state snapshot")
+		}
+		return
+	}
+	authorizeFixture(cold, callback, retiredReview)
 	currentDisconnect := revisionOf(cold)
 	if currentDisconnect == retiredDisconnect {
 		t.Fatal("cold restart restored a disconnect selector")
