@@ -59,21 +59,19 @@ func (s *Server) RetireLocalAccount(user string) (LocalAccountRetirementState, e
 			}
 			c.retirementTickets[user] = &localTicket{record: record}
 		}
-	} else if record.remaining == 0 {
-		return LocalAccountRetirementSettled, nil
+		// A first call always returns a submission, not a settlement.
+		if record.remaining == 0 {
+			return LocalAccountRetirementPending, nil
+		}
 	}
-	outcome := LocalAccountRetirementPending
 	for c := range s.conns {
 		ticket := c.retirementTickets[user]
-		if ticket == nil || ticket.queued {
+		if ticket == nil || ticket.record != record || ticket.queued {
 			continue
 		}
 		ticket.queued = c.postLocalRetirement(localRetirement{user: user, ticket: ticket})
-		if !ticket.queued {
-			outcome = LocalAccountRetirementRetryRequired
-		}
 	}
-	return outcome, nil
+	return s.localRetirementProgressLocked(user, record)
 }
 
 // LocalAccountRetirementStatus observes a previously requested retirement.
@@ -86,13 +84,30 @@ func (s *Server) LocalAccountRetirementStatus(user string) (LocalAccountRetireme
 	if s.closed || record == nil || s.Kerberos != nil || s.DisableNTLM {
 		return 0, ErrLocalRetirementUnavailable
 	}
+	return s.localRetirementProgressLocked(user, record)
+}
+
+// Caller holds s.mu. A released owner can no longer acknowledge its
+// outstanding ticket. Never infer cleanup from disconnection, or let a
+// later connection stand in for the missing owner. Keep a live owner's
+// retry actionable even when a different owner's receipt was lost.
+func (s *Server) localRetirementProgressLocked(user string, record *retirementRecord) (LocalAccountRetirementState, error) {
 	if record.remaining == 0 {
 		return LocalAccountRetirementSettled, nil
 	}
+	outstanding := 0
 	for c := range s.conns {
-		if ticket := c.retirementTickets[user]; ticket != nil && ticket.record == record && !ticket.queued {
+		ticket := c.retirementTickets[user]
+		if ticket == nil || ticket.record != record {
+			continue
+		}
+		if !ticket.queued {
 			return LocalAccountRetirementRetryRequired, nil
 		}
+		outstanding++
+	}
+	if outstanding != record.remaining {
+		return 0, ErrLocalRetirementUnavailable
 	}
 	return LocalAccountRetirementPending, nil
 }
