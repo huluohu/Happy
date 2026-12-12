@@ -198,6 +198,27 @@ Happy 源显示 `Signature check passed.`；部分 opkg 即使某个源签名验
 `/etc/config/happy` 作为配置文件由 opkg 保护，并保留独立状态目录；升级不可直接覆盖
 现场配置、删除卷或重新登记。24.10 的候选只针对 x86-64，不涵盖 ARM、旧 32 位或第三方固件。
 
+### 升级或恢复前，核对单独留存的旧 IPK
+
+若原始 IPK 已另存或改名，无需把它放回源目录。在 Linux 工作站准备本工具生成的原始单包源
+`Packages.gz` 和 `Packages.sig`，以及与旧包安装文件、许可清单相符的源码。指定独立确认的旧版本、
+旧 IPK 整包、旧原生程序和发布公钥摘要：
+
+```sh
+python3 -B packaging/native/openwrt-procd/build-signed-ipk-feed.py --verify-retained-ipk \
+  --feed "$ORIGINAL_INDEX_DIRECTORY" --ipk "$RETAINED_OLD_IPK" \
+  --version "$OLD_PACKAGE_VERSION" --ipk-sha256 "$APPROVED_OLD_IPK_SHA256" \
+  --binary-sha256 "$APPROVED_OLD_BINARY_SHA256" \
+  --imagebuilder-host "$VERIFIED_24_10_IMAGEBUILDER_HOST" \
+  --public-key "$OPERATOR_PUBLIC_KEY" --public-key-sha256 "$APPROVED_KEY_SHA256"
+```
+
+工具先用 `usign` 验证解压后的索引，再核对指定的旧包，不会回退到源目录中的其他副本。
+输出的 `signedIndexSha256` 是已验签的**未压缩索引**摘要；`initSha256` 是该 IPK 中启动脚本的摘要。
+独立核实设备确实安装了这一包后，才能将后者用作前文的 `APPROVED_INSTALLED_INIT_SHA256`。
+此命令不查询设备、不推断 opkg 实际选包、不安装或回滚，也不生成 APK 专用的 Q1。
+缺少原签名索引、原件或审批依据时，不能只凭包名或版本号替代。
+
 ## 生成候选
 
 从同一干净的 Git 检出构建。安装项目 `.node-version` 指定的 Node/npm 和
