@@ -637,15 +637,17 @@ async function load(
           ))
     ) {
       status.value =
-        saved === "fileMoved"
-          ? "moveUnknown"
-          : saved === "renamed"
-            ? "renameUnknown"
-            : saved === "folderRenamed"
-              ? "folderRenameUnknown"
-              : saved === "trashed" || saved === "restored"
-                ? "trashUnknown"
-                : "uploadUnknown";
+        saved === "created"
+          ? "unknown"
+          : saved === "fileMoved" || saved === "moved"
+            ? "moveUnknown"
+            : saved === "renamed"
+              ? "renameUnknown"
+              : saved === "folderRenamed"
+                ? "folderRenameUnknown"
+                : saved === "trashed" || saved === "restored"
+                  ? "trashUnknown"
+                  : "uploadUnknown";
       needsRead.value = true;
     }
     if (!saved) reconcileTrash(next);
@@ -715,9 +717,9 @@ async function submit() {
   flight = run;
   working.value = "write";
   status.value = "creating";
-  let created = false;
+  let created: Folder | undefined;
   try {
-    await props.create(
+    const receipt = await props.create(
       {
         parent: latest.current.id,
         parentRevision: latest.current.revision,
@@ -730,7 +732,7 @@ async function submit() {
     );
     if (current(run, scope)) {
       name.value = "";
-      created = true;
+      created = receipt;
     }
   } catch (error) {
     if (current(run, scope)) {
@@ -748,7 +750,7 @@ async function submit() {
     }
   }
   if (created && scope === props.scope && opened.value)
-    await load(latest.current.id, false, "created");
+    await load(latest.current.id, false, "created", created);
 }
 async function confirmMove() {
   const choice = picked.value,
@@ -786,6 +788,7 @@ async function confirmMove() {
   status.value = choice.kind === "folder" ? "moving" : "fileMoving";
   let saved = false;
   let movedFile: FileItem | undefined;
+  let movedFolder: Folder | undefined;
   try {
     const common = {
       from: choice.from.current.id,
@@ -808,7 +811,7 @@ async function confirmMove() {
         large ? { from: choice.from, to: destination } : undefined,
       );
     } else {
-      await props.move(
+      movedFolder = await props.move(
         {
           ...common,
           folder: choice.row.id,
@@ -841,7 +844,7 @@ async function confirmMove() {
       destination.current.id,
       true,
       movedFile ? "fileMoved" : "moved",
-      movedFile,
+      movedFile ?? movedFolder,
     );
 }
 async function confirmUpload() {
