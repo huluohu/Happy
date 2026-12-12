@@ -4416,6 +4416,14 @@ const rows = {
     "Périmètre des services",
     "Serva amplekso",
   ],
+  credentialCreateDisabled: [
+    "创建时停用账号，手动启用后才能登录",
+    "建立時停用帳號，手動啟用後才能登入",
+    "立帳先停，俟手啟乃可登入",
+    "Create disabled. Sign-in requires manual activation.",
+    "Créer un compte désactivé. Activez-le pour autoriser la connexion.",
+    "Krei malaktivan konton. Aktivigu ĝin por permesi ensaluton.",
+  ],
   credentialScoped: [
     "仅限所选服务",
     "僅限所選服務",

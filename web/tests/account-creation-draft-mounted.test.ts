@@ -16,7 +16,11 @@ const job = {
   status: "succeeded",
 };
 
-async function setup(t: test.TestContext, reply: unknown) {
+async function setup(
+  t: test.TestContext,
+  reply: unknown,
+  options: { disabled?: boolean; mismatch?: boolean } = {},
+) {
   const calls: { path: string; body: unknown }[] = [];
   const tracked: string[] = [];
   const host = harness(async (path, body) => {
@@ -50,7 +54,7 @@ async function setup(t: test.TestContext, reply: unknown) {
           role: body.role,
           scoped: body.scoped,
           serviceNames: body.serviceNames,
-          disabled: false,
+          disabled: options.mismatch ? !body.disabled : body.disabled,
           deleted: false,
           revision: 1,
           authVersion: 1,
@@ -105,8 +109,9 @@ async function setup(t: test.TestContext, reply: unknown) {
   await flush();
   await set(host.id("credential-role"), "owner");
   await set(host.id("credential-services"), ["owned-one"]);
+  if (options.disabled) await set(host.id("credential-create-disabled"), true);
   await prepare("first-owned-account");
-  assert.ok(host.id("credential-review"));
+  if (!options.mismatch) assert.ok(host.id("credential-review"));
   const confirm = () =>
     click(
       host
@@ -183,5 +188,40 @@ test("a terminal failed creation leaves the reviewed metadata available for corr
   assert.equal(
     x.calls.filter((c) => c.path === "account/credential-execute").length,
     1,
+  );
+});
+
+test("creation can keep a scoped account disabled until a separate access review", async (t) => {
+  const x = await setup(t, job, { disabled: true });
+  assert.deepEqual(
+    x.calls.map((c) => c.path),
+    ["account/credential-preview"],
+  );
+  const initial = x.calls[0].body as {
+    disabled: boolean;
+    serviceNames: string[];
+  };
+  assert.equal(initial.disabled, true);
+  assert.deepEqual([...initial.serviceNames], ["owned-one"]);
+  assert.ok(
+    x.host.nodes().some((n) => n.text?.includes(messages.en.accountDisabled)),
+  );
+  await x.confirm();
+  await flush();
+  await x.prepare("second-owned-account");
+  const next = x.calls.at(-1)!.body as { disabled: boolean; role: string };
+  assert.equal(next.disabled, false);
+  assert.equal(next.role, "viewer");
+});
+
+test("creation refuses an enabled preview for a disabled draft", async (t) => {
+  const x = await setup(t, job, { disabled: true, mismatch: true });
+  assert.equal(
+    x.host.nodes().some((n) => n.props.id === "credential-review"),
+    false,
+  );
+  assert.deepEqual(
+    x.calls.map((c) => c.path),
+    ["account/credential-preview"],
   );
 });

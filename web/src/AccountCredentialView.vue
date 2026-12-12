@@ -38,6 +38,7 @@ const username = ref(""),
   displayName = ref(""),
   role = ref<"owner" | "viewer">("viewer"),
   scoped = ref(true),
+  createDisabled = ref(false),
   serviceNames = ref<string[]>([]),
   currentPassword = ref(""),
   newPassword = ref(""),
@@ -87,7 +88,7 @@ function draft(): CredentialDraft {
         role: role.value,
         scoped: scoped.value,
         serviceNames: scoped.value ? [...serviceNames.value] : [],
-        disabled: false,
+        disabled: createDisabled.value,
       };
 }
 const draftKey = () =>
@@ -215,6 +216,7 @@ function resetCreationDraft() {
   username.value = displayName.value = "";
   role.value = "viewer";
   scoped.value = true;
+  createDisabled.value = false;
   serviceNames.value = [];
   clearSecrets();
 }
@@ -336,9 +338,13 @@ watch(
   },
   { flush: "sync" },
 );
-watch([username, displayName, role, scoped, serviceNames], invalidate, {
-  deep: true,
-});
+watch(
+  [username, displayName, role, scoped, serviceNames, createDisabled],
+  invalidate,
+  {
+    deep: true,
+  },
+);
 watch(
   [
     () => props.state.version,
@@ -445,6 +451,14 @@ onUnmounted(() => {
                   <option value="viewer">{{ t("accountViewer") }}</option>
                   <option value="owner">{{ t("accountOwner") }}</option>
                 </select>
+                <label class="check">
+                  <input
+                    id="credential-create-disabled"
+                    v-model="createDisabled"
+                    type="checkbox"
+                  />
+                  {{ t("credentialCreateDisabled") }}
+                </label>
               </div>
               <div>
                 <label class="check"
