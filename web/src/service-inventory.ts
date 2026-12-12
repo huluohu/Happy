@@ -1,8 +1,10 @@
+import { isHTTPProxy } from "./service-http-model.ts";
 import type { Spec } from "./api.ts";
 import { visibleControlDisclosure } from "./http-text-model.ts";
 import { pageSlice } from "./navigation-model.ts";
 export interface ServiceInventoryFilter {
   query: string;
+  includeSecondary?: boolean;
   kind: "all" | "tcp" | "udp" | "http" | "static";
   enabled: "all" | "enabled" | "disabled";
 }
@@ -26,7 +28,15 @@ export function matchingServices(
           service.site,
           service.httpHost,
           service.httpPathPrefix,
-        ].some((value) => value?.toLowerCase().includes(query)))
+        ].some((value) => value?.toLowerCase().includes(query)) ||
+        (filter.includeSecondary === true &&
+          isHTTPProxy(service) &&
+          Array.isArray(service.backendPool?.targets) &&
+          service.backendPool.targets.some(
+            (member) =>
+              typeof member?.target === "string" &&
+              member.target.toLowerCase().includes(query),
+          )))
     );
   });
 }

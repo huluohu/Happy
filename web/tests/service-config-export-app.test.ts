@@ -521,3 +521,79 @@ test("every pending root ownership transition aborts transport and rejects a lat
       assert.equal(h.created.length, 0, label);
     });
 });
+
+test("an explicit secondary endpoint search exports the whole matching proxy in saved order", async (t) => {
+  const h = setup(t);
+  const endpoint = "edge.test:19092";
+  const pool = {
+    mode: "priority",
+    healthPath: "/ready",
+    intervalSeconds: 5,
+    timeoutMillis: 200,
+    targets: [
+      { target: "127.0.0.1:19091", tlsServerName: "one.test" },
+      {
+        target: endpoint,
+        backendDNS: {
+          resolver: "127.0.0.1:19053",
+          addresses: ["127.0.0.1"],
+          family: "dual",
+          preferIPv6: true,
+        },
+      },
+    ],
+  };
+  const proxy = {
+    ...service("pool", "http", false),
+    listen: "127.0.0.1:18080",
+    target: "127.0.0.1:19090",
+    upstreamScheme: "https",
+    tlsServerName: "primary.test",
+    httpTransfer: {
+      version: "bounded-v1",
+      totalSeconds: 120,
+      uploadSeconds: 80,
+      responseHeaderSeconds: 12,
+    },
+    httpResponseHeaders: [{ name: "X-Owner", value: "public-never-search" }],
+    backendPool: pool,
+  };
+  h.current.services.push(proxy);
+  await h.login();
+  await click(h.id("nav-web"));
+  await set(h.id("services-query"), endpoint.toUpperCase());
+  assert.ok(h.id("service-config-export-generate").props.disabled);
+  h.calls.length = 0;
+  await set(h.id("services-search-secondary"), true);
+  assert.equal(h.id("service-config-export-generate").props.disabled, false);
+  assert.ok(h.id("service-inspect-pool"));
+  assert.deepEqual(h.calls, []);
+  await h.generate();
+  assert.deepEqual(
+    h.calls.map((c) => c.path),
+    ["/api/services/export"],
+  );
+  assert.deepEqual(h.calls[0].body, { version: 7, names: ["pool"] });
+  const output = JSON.parse(await h.created[0]!.text());
+  assert.equal(output.restorable, false);
+  for (const key of [
+    "target",
+    "tlsServerName",
+    "httpTransfer",
+    "httpResponseHeaders",
+    "backendPool",
+  ] as const)
+    assert.deepEqual(output.services[0][key], proxy[key]);
+  await set(h.id("services-search-secondary"), false);
+  assert.deepEqual(h.revoked, ["blob:synthetic-1"]);
+  assert.ok(h.id("service-config-export-generate").props.disabled);
+  await set(h.id("services-search-secondary"), true);
+  for (const hidden of ["one.test", "public-never-search", "19053", "/ready"]) {
+    await set(h.id("services-query"), hidden);
+    assert.ok(h.id("service-config-export-generate").props.disabled, hidden);
+  }
+  await click(h.id("services-query-clear"));
+  await set(h.id("services-query"), endpoint);
+  assert.ok(h.id("service-config-export-generate").props.disabled);
+  assert.equal(h.calls.length, 1);
+});

@@ -1039,6 +1039,25 @@ const serviceFilters = reactive<ServiceInventoryFilter>({
   kind: "all",
   enabled: "all",
 });
+// Expanding a report filter is explicit and lasts only for this web search.
+watch(
+  [
+    tab,
+    () => serviceFilters.query.trim(),
+    () => serviceFilters.kind,
+    sessionViewKey,
+  ],
+  ([route, query, kind, session], [, , , previousSession]) => {
+    if (
+      route !== "web" ||
+      !query ||
+      kind === "static" ||
+      session !== previousSession
+    )
+      serviceFilters.includeSecondary = false;
+  },
+  { flush: "sync" },
+);
 const servicePage = ref(1);
 const serviceSearchInput = ref<HTMLInputElement>();
 const inventory = computed(() =>
@@ -8008,6 +8027,21 @@ onUnmounted(() => {
                         {{ t("servicesClearSearch") }}
                       </button>
                     </div>
+                    <label
+                      v-if="
+                        tab === 'web' &&
+                        serviceFilters.kind !== 'static' &&
+                        serviceFilters.query.trim()
+                      "
+                      class="check"
+                    >
+                      <input
+                        id="services-search-secondary"
+                        v-model="serviceFilters.includeSecondary"
+                        type="checkbox"
+                      />
+                      {{ t("servicesSearchSecondary") }}
+                    </label>
                   </div>
                   <div>
                     <label for="services-kind">{{ t("protocol") }}</label>

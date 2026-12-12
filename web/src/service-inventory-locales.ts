@@ -15,6 +15,14 @@ export const serviceInventoryRows = {
     "Filtrer les noms ou les adresses",
     "Filtri nomojn aŭ adresojn",
   ],
+  servicesSearchSecondary: [
+    "也搜索备用节点地址（导出整条匹配的规则）",
+    "也搜尋備用節點位址（匯出整條符合的規則）",
+    "兼查副節點址，合者全則匯出",
+    "Include secondary addresses. Export includes each matching rule in full.",
+    "Inclure les adresses secondaires. Chaque règle trouvée est exportée en entier.",
+    "Inkluzivi adresojn de kromaj serviloj. Ĉiu kongrua regulo estas eksportata tute.",
+  ],
   servicesClearSearch: [
     "清除服务搜索",
     "清除服務搜尋",
