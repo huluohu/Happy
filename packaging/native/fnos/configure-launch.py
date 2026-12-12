@@ -1,4 +1,4 @@
-"""Prepare, explicitly approve, or verify an installed fnOS launch configuration."""
+"""Prepare, explicitly approve, revoke, or verify an installed fnOS launch configuration."""
 
 import argparse
 from contextlib import ExitStack
@@ -74,13 +74,16 @@ def proposal(files, lock, pin):
 
 def confirm(draft):
     # Never accept a piped yes, an environment variable or a silent default.
-    code = "APPROVE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+    revoke = draft.get("action") == "revoke"
+    verb = "REVOKE" if revoke else "APPROVE"
+    code = verb + " Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+    question = ("Disable future starts and archive this approval and review?" if revoke else
+                "Enable this exact configuration for future starts? Happy will not start now.")
     with open("/dev/tty", "r+b", buffering=0) as tty:
         p.need(tty.isatty(), "interactive review required")
         prompt = (json.dumps(draft, sort_keys=True, indent=2) +
                   "\nVerify the installed release, actor and storage grant independently.\n"
-                  "Enable this exact configuration for future starts? Happy will not start now.\n"
-                  "Type " + code + " to approve, or press Enter to cancel: ").encode("ascii")
+                  + question + "\nType " + code + " to confirm, or press Enter to cancel: ").encode("ascii")
         p.need(tty.write(prompt) == len(prompt), "incomplete review display")
         return tty.readline(128) == (code + "\n").encode("ascii")
 
@@ -103,8 +106,36 @@ def write_new(directory, name, data):
     os.fsync(directory)
 
 
+def archive_pair(directory, uid, gid, pins):
+    # No replacement, deletion of data, or fallback to an older approval.
+    # Link the approval first: even a crash leaving two links disables start.
+    name = "revoked-" + secrets.token_hex(16)
+    os.mkdir(name, 0o700, dir_fd=directory)
+    archive = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                      dir_fd=directory)
+    try:
+        lifecycle["private_dir"](archive, uid, gid)
+        os.fsync(directory)
+        for member in (APPROVAL, REVIEW):
+            before = os.stat(member, dir_fd=directory, follow_symlinks=False)
+            p.need(p.stamp(before) == pins[member], "configuration record changed")
+            os.link(member, member, src_dir_fd=directory, dst_dir_fd=archive, follow_symlinks=False)
+            linked = os.stat(member, dir_fd=archive, follow_symlinks=False)
+            p.need(os.path.samestat(before, linked) and linked.st_nlink == 2,
+                   "unexpected archive link")
+            os.fsync(archive)
+            p.need(os.path.samestat(linked, os.stat(member, dir_fd=directory, follow_symlinks=False)),
+                   "configuration record changed during archival")
+            os.unlink(member, dir_fd=directory)
+            os.fsync(directory)
+        p.need(not {APPROVAL, REVIEW}.intersection(os.listdir(directory)), "approval still present")
+    finally:
+        os.close(archive)
+    return name
+
+
 def setup(action, files, lock, pin):
-    p.need(action in ("preview", "approve", "verify"), "unknown setup command")
+    p.need(action in ("preview", "approve", "verify", "revoke"), "unknown setup command")
     draft = proposal(files, lock, pin)
     if action == "preview":
         return draft
@@ -124,12 +155,23 @@ def setup(action, files, lock, pin):
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (cfg["dev"], cfg["ino"]), "configuration root changed")
-        if action == "approve":
+        if action in ("approve", "revoke"):
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
+            lifecycle["lock_transition"](state)
             p.need(worker.confirmed_stopped(state), "a confirmed stopped package is required")
             p.unchanged(edges)
+            if action == "revoke":
+                pins = {member: p.stamp(os.stat(member, dir_fd=fd, follow_symlinks=False))
+                        for member in (APPROVAL, REVIEW)}
+                p.need(lifecycle["approval"](fd, p, uid, gid) == approved, "approval differs from review")
+                p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
+                p.need(confirm(dict(draft, action="revoke", enabled=True)), "revocation cancelled")
+                p.need(proposal(files, lock, pin) == draft, "reviewed inputs changed; review again")
+                p.unchanged(edges)
+                p.need(worker.confirmed_stopped(state), "package status changed")
+                return dict(draft, archive=archive_pair(fd, uid, gid, pins))
             existing = os.listdir(fd)
             p.need(APPROVAL not in existing, "existing approval will not be replaced")
             if REVIEW not in existing:
@@ -148,7 +190,7 @@ def setup(action, files, lock, pin):
 def cli(argv):
     parser = argparse.ArgumentParser(prog="installer-input-preflight.py setup",
                                      description=__doc__, allow_abbrev=False)
-    parser.add_argument("action", choices=("preview", "approve", "verify"))
+    parser.add_argument("action", choices=("preview", "approve", "verify", "revoke"))
     for option, help_text in (("files", "explicit manager-authorized absolute user-files directory"),
                               ("lock", "absolute path to reviewed Happy.lock.json"),
                               ("lock-sha256", "independently approved release lock SHA-256")):

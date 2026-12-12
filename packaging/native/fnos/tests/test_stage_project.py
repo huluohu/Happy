@@ -1,4 +1,5 @@
 """Local fnOS source-project integration. No manager, signer or installer."""
+import fcntl
 import hashlib
 import io
 import json
@@ -244,6 +245,88 @@ class Project(unittest.TestCase):
             self.assertEqual(list(files.iterdir()), [])
             self.assertEqual(main("status"), 3)
 
+    def test_revoke_archives_only_the_reviewed_pair_and_allows_new_grant(self):
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        lock = self.out / "Happy.lock.json"
+        digest = sha(lock.read_bytes())
+        app, cfg, files = (self.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
+        setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        args = (str(files), str(lock), digest)
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            accept = lambda draft: True
+            with patch.dict(setup.__globals__, confirm=accept):
+                setup("approve", *args)
+            original = {path.name: path.read_bytes() for path in cfg.iterdir()}
+            sample = files / "untouched"
+            sample.write_text("user content")
+            state = app / "happy-lifecycle"
+            with patch.dict(setup.__globals__, confirm=lambda _: False):
+                with self.assertRaisesRegex(ValueError, "cancelled"):
+                    setup("revoke", *args)
+            with patch.dict(setup.__globals__, confirm=accept):
+                fd = os.open(state, os.O_DIRECTORY)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    with self.assertRaises(BlockingIOError):
+                        setup("revoke", *args)
+                    for cmd in ("start", "uninstall_init", "config_init", "upgrade_init"):
+                        self.assertEqual(main(cmd), 1)
+                    self.assertEqual(main("status"), 1)
+                    self.assertEqual(main("stop"), 1)
+                finally:
+                    os.close(fd)
+                (state / "launch.pending").touch()
+                with self.assertRaises(ValueError):
+                    setup("revoke", *args)
+                (state / "launch.pending").unlink()
+                with self.assertRaises(ValueError):
+                    setup("revoke", args[0], args[1], "0" * 64)
+                self.assertEqual(original, {path.name: path.read_bytes() for path in cfg.iterdir()})
+                def replace_review(_):
+                    review = cfg / "launch-review.json"
+                    fresh = cfg / "another"
+                    fresh.write_bytes(review.read_bytes())
+                    fresh.chmod(0o600)
+                    fresh.replace(review)
+                    return True
+
+                with patch.dict(setup.__globals__, confirm=replace_review):
+                    with self.assertRaises(ValueError):
+                        setup("revoke", *args)
+                self.assertEqual(original, {path.name: path.read_bytes() for path in cfg.iterdir()})
+                receipt = setup("revoke", *args)
+                self.assertFalse(receipt["enabled"])
+                archive = cfg / receipt["archive"]
+                self.assertEqual(list(cfg.iterdir()), [archive])
+                self.assertEqual(stat.S_IMODE(archive.stat().st_mode), 0o700)
+                self.assertEqual(original, {path.name: path.read_bytes() for path in archive.iterdir()})
+                self.assertEqual(main("start"), 1)
+                self.assertEqual(main("uninstall_init"), 0)
+                self.assertEqual(main("status"), 3)
+                with self.assertRaises(FileNotFoundError):
+                    setup("revoke", *args)
+                replacement = self.root / "replacement"
+                replacement.mkdir(mode=0o700)
+                with patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS=str(replacement)):
+                    new = setup("approve", str(replacement), *args[1:])
+                    self.assertEqual(new["review"]["roots"]["files"]["path"], str(replacement))
+                self.assertEqual(original, {path.name: path.read_bytes() for path in archive.iterdir()})
+                self.assertEqual(sample.read_text(), "user content")
+                process.assert_not_called()
+
     def test_manual_confirmation_is_bound_to_shown_draft_and_never_reads_piped_input(self):
         confirm = runpy.run_path(str(ROOT / "configure-launch.py"))["confirm"]
         draft = {"enabled": False, "review": {"files": "chosen directory"}}
@@ -260,6 +343,11 @@ class Project(unittest.TestCase):
                 tty.readline.return_value = answer
                 self.assertEqual(confirm(draft), answer == phrase)
             self.assertFalse(confirm(dict(draft, version="changed")))
+            revoke = dict(draft, action="revoke")
+            self.assertFalse(confirm(revoke))
+            tty.readline.return_value = b"REVOKE Happy " + sha(confirm.__globals__["encode"](revoke))[:10].encode() + b"\n"
+            self.assertTrue(confirm(revoke))
+            self.assertIn(b"Disable", tty.write.call_args[0][0])
             opened.assert_called_with("/dev/tty", "r+b", buffering=0)
 
     def test_installed_setup_cli_requires_an_explicit_location(self):

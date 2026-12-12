@@ -1,6 +1,7 @@
 """fnOS cmd/main backend. Existing explicitly approved package state only."""
 
 from contextlib import ExitStack
+import fcntl
 import grp
 import pwd
 import hashlib
@@ -64,6 +65,12 @@ def private_dir(fd, uid, gid):
         raise ValueError("unsafe private package directory")
 
 
+def lock_transition(state_dir):
+    # Starts, setup writes and manager hooks share one lock. The forked
+    # supervisor retains the start descriptor. Live IPC must not lock it.
+    fcntl.flock(state_dir, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def enrolled(raw, preflight):
     if not raw or len(raw) > 8192:
         return False
@@ -116,6 +123,13 @@ def main(action):
         state_dir = os.open("happy-lifecycle", flags, dir_fd=app_fd)
         held.callback(os.close, state_dir)
         private_dir(state_dir, uid, gid)
+        # A concurrent start may hold the lock before writing its journal.
+        # Do not acknowledge an idle stop/status during that interval.
+        if action in hooks or action == "start" or lifetime.confirmed_stopped(state_dir):
+            try:
+                lock_transition(state_dir)
+            except BlockingIOError:
+                return 1
         if fresh:
             lifetime.record_stopped(state_dir)
         if action in hooks:

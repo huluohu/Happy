@@ -120,6 +120,24 @@ repeat the interactive review. If an existing approval or changed review
 blocks setup, reconcile those records separately; never grant access by
 simply selecting a newly detected mount.
 
+## Disable future starts before changing a grant or upgrading
+
+Stop Happy with the package manager and check for confirmed stopped status.
+While the current release, its reviewed lock and its storage grant **still
+match**, run `setup_happy verify` followed by `setup_happy revoke` using the
+same values as above. Review the displayed current configuration and type
+the separate `REVOKE Happy …` phrase at the terminal. This does not stop a
+running service, issue new grants or delete user data.
+
+The command moves the active approval and review, in that order, into a
+new private `revoked-…` directory under `TRIM_PKGETC` and reports its name.
+Starts remain disabled. Keep this directory for manual reconciliation;
+the launcher does not search it for older approvals. After changing the
+release or storage, review the new inputs and repeat preview, approval
+and verification before starting. An interrupted archival, changed mount,
+missing grant or already replaced binary needs independent reconciliation;
+do not restore a record from an archive just to make a launch succeed.
+
 ## Private inputs, never inside the FPK
 
 Use the manager's dedicated private directories (0700), with regular,
