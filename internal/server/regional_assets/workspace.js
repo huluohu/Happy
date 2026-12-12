@@ -2011,10 +2011,37 @@
             const scope=baiduManualFillScope;
             if(scope)button(actions,t("baiduPair"),()=>renderBaiduPair("root",s.folder,s.folder,scope)).dataset.action="baidu-pair-open";
             if(scope)button(actions,t("baiduFill"),()=>renderBaiduCompare("root",true,scope)).dataset.action="baidu-fill-open";
-            button(actions,t("baiduDeviceBatchOpen"),()=>{
+            if(scope)button(actions,t("baiduDeviceBatchOpen"),()=>{
+              if(scope!==baiduManualFillScope||!importPanel.isConnected)return;
               const page=pageGeneration, generation=++importLoad;
-              const current=()=>page===pageGeneration&&generation===importLoad;
+              const current=()=>page===pageGeneration&&generation===importLoad&&
+                scope===baiduManualFillScope&&importPanel.isConnected;
               importPanel.replaceChildren();
+              // The server's single-use ticket belongs to the lease that
+              // prepared it. Do not silently get a ticket for another lease
+              // after file selection, even at the same directory path.
+              const retire=()=>{
+                if(!current())return;
+                const retired=++importLoad;
+                importPanel.replaceChildren();
+                add(importPanel,"p",t("baiduDeviceBatchReviewChanged")).setAttribute("role","status");
+                const reload=button(importPanel,t("baiduSetupReload"),()=>{
+                  if(retired===importLoad&&page===pageGeneration&&reload.isConnected)return paint();
+                });
+                reload.dataset.baiduDeviceBatchReload="";
+              };
+              const verifyGrant=async live=>{
+                if(!live())return false;
+                try{
+                  const reply=await req(provider,"status");
+                  const status=reply.status===200&&!reply.redirected&&await reply.json();
+                  if(status?.available===true&&status.authorized===true&&status.connected===true&&
+                     status.directory===true&&status.baiduUpload===true&&status.baiduScheduleUpload===true&&
+                     status.folder===scope.folder&&status.baiduDirectoryGrant===scope.grant)return live();
+                }catch{ /* No positive local observation; never retry a batch. */ }
+                if(live())retire();
+                return false;
+              };
               const label=add(importPanel,"label",t("baiduDeviceBatchFiles"));
               const picker=add(label,"input");
               picker.type="file";
@@ -2067,36 +2094,45 @@
                 if(pageGeneration===page+1&&importLoad===generation+1)showReceipt(receipt,true);
               };
               button(importPanel,t("baiduUploadReview"),async()=>{
-                const selected=selection, files=Array.from(picker.files||[]);
+                if(!current()||!picker.isConnected)return;
+                const selected=++selection, files=Array.from(picker.files||[]);
                 const stillSelected=()=>current()&&selected===selection;
+                const picking=()=>stillSelected()&&picker.isConnected;
+                if(!picking())return;
                 if(!files.length||files.length>4||files.some(file=>file.size<1||file.size>16*1024*1024)||
                   files.reduce((total,file)=>total+file.size,0)>32*1024*1024){
                   report(t("baiduDeviceBatchLimit"));return;
                 }
+                if(!await verifyGrant(picking)||!picking())return;
                 const items=[];
                 for(const file of files){
-                  if(!stillSelected())return;
+                  if(!picking())return;
                   const bytes=new Uint8Array(await file.arrayBuffer());
                   try {
                     const sha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
                     items.push({name:file.name,size:file.size,sha256});
                   } finally {bytes.fill(0)}
                 }
-                if(!stillSelected())return;
+                if(!await verifyGrant(picking)||!picking())return;
                 let prepared;
-                try {prepared=await(await req(provider,"device-batch/preview",{items})).json();}
-                catch(error){
-                  if(!stillSelected())return;
+                try {
+                  const reply=await req(provider,"device-batch/preview",{items});
+                  if(!picking())return;
+                  if(reply.status!==200||reply.redirected)return retire();
+                  prepared=await reply.json();
+                }catch(error){
+                  if(!picking())return;
                   if(error.status===410)await refreshExpired({rows:[],grantExpired:true});
-                  else report(t("fail"));
+                  else retire();
                   return;
                 }
-                if(!stillSelected())return;
-                if(!prepared||!(/^[A-Za-z0-9_-]{43}$/).test(prepared.review)||prepared.folder!==s.folder||
+                if(!picking())return;
+                if(!prepared||typeof prepared.review!=="string"||!(/^[A-Za-z0-9_-]{43}$/).test(prepared.review)||prepared.folder!==scope.folder||
                   !Array.isArray(prepared.items)||prepared.items.length!==items.length||
                   !prepared.items.every((item,i)=>item&&item.name===items[i].name&&item.size===items[i].size&&item.sha256===items[i].sha256)){
-                  report(t("fail"));return;
+                  return retire();
                 }
+                if(!await verifyGrant(picking)||!picking())return;
                 importPanel.replaceChildren();
                 add(importPanel,"h3",t("review"));
                 add(importPanel,"p",t("folder")+prepared.folder);
@@ -2108,6 +2144,8 @@
                 button(importPanel,t("baiduDeviceBatchConfirm"),async()=>{
                   if(!stillSelected()||dispatched)return;
                   dispatched=true;
+                  const reviewing=()=>stillSelected()&&cancel.isConnected;
+                  if(!await verifyGrant(reviewing)||!reviewing())return;
                   cancel.disabled=true;
                   let result;
                   try{

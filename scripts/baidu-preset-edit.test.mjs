@@ -73,7 +73,9 @@ async function scenario(kind){
   const entries=[{id:"71",name:"keep.txt",bytes:4,kind:"binary"},{id:"72",name:"remove.txt",bytes:6,kind:"binary"}];
   let finishBatch;
   const commits=[];
-  const orphan=kind==="orphan-lost"||kind==="orphan-mismatch";
+  const batchAuth=typeof kind==="string"&&kind.startsWith("device-grant-")?kind.slice("device-grant-".length):"";
+  let redirectStatus=false, batchWritable=true;
+  const orphan=!!batchAuth||kind==="orphan-lost"||kind==="orphan-mismatch";
   let acceptedBatch=false;
   const originals=orphan?["first","other"].map((data,i)=>({name:"part"+i+".txt",size:data.length,
     sha256:createHash("sha256").update(data).digest("hex")})):[];
@@ -265,6 +267,11 @@ async function scenario(kind){
         available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
+      if(batchAuth){
+        response.redirected=redirectStatus;
+        if(!batchWritable)return result({connected:true,authorized:true,available:true,directory:true,
+          folder:setupFolder,baiduDirectoryGrant:grant,baiduUpload:true,baiduScheduleUpload:false});
+      }
       if(holdFinishStatus){
         holdFinishStatus=false;
         return new Promise(resolve=>{releaseFinishStatus=()=>resolve(response);});
@@ -331,13 +338,20 @@ async function scenario(kind){
       if(payload.review==="y".repeat(43))return new Promise(resolve=>{finishPairCommit=()=>resolve(response);});
       return response;
     }
-    case "device-batch/preview":
+    case "device-batch/preview":{
       assert.deepEqual(JSON.parse(init.body),{items:originals});
-      return result({folder:"/approved",review:"r".repeat(43),items:originals});
+      if(batchAuth==="during")grant=grantB;
+      if(batchAuth==="refused-review")return result({code:"cloud_storage_unavailable"},404);
+      const reply=result({folder:"/approved",review:"r".repeat(43),items:originals});
+      if(batchAuth==="redirect-review")reply.redirected=true;
+      return reply;
+    }
     case "device-batch/commit":
       assert.equal(init.headers["X-Happy-Upload-Review"],"r".repeat(43));
       assert.equal(await init.body.text(),"firstother");
       acceptedBatch=true;
+      if(batchAuth)return result({stopped:false,grantExpired:false,rows:originals.map((item,i)=>({
+        name:item.name,status:"stored",sha256:item.sha256,id:String(91+i)}))});
       if(kind==="orphan-lost")throw Error("owned fixture lost the batch receipt");
       return result({rows:[{name:originals[0].name,status:"stored",id:"91",sha256:originals[0].sha256},
         {name:"different.txt",status:"not-attempted"}]});
@@ -871,7 +885,64 @@ async function scenario(kind){
     const posts=()=>traces.filter(([,m])=>m==="POST").map(([url])=>url.split("/baidu/")[1]);
     const files=["first","other"].map((bytes,i)=>new File([bytes],originals[i].name));
     await action("open").click();
-    pane.querySelector("[data-baidu-device-batch-files]").files=files;
+    const picker=pane.querySelector("[data-baidu-device-batch-files]");
+    picker.files=files;
+    if(batchAuth){
+      const preview=action("preview");
+      if(batchAuth==="before")grant=grantB;
+      if(batchAuth==="hash"){
+        const read=files[1].arrayBuffer.bind(files[1]);
+        files[1].arrayBuffer=async()=>{grant=grantB;return read();};
+      }
+      await preview.click();
+      const skipped=["before","hash"].includes(batchAuth);
+      const confirmed=!skipped&&!["during","redirect-review","refused-review"].includes(batchAuth);
+      const confirm=action("confirm");
+      assert.equal(!!confirm,confirmed,"review belongs to the grant displayed when choosing the files");
+      const expected=skipped?[]:["device-batch/preview"];
+      assert.deepEqual(posts(),expected);
+      if(confirm){
+        if(batchAuth==="current")await preview.listeners.click();
+        if(batchAuth==="replaced")grant=grantB;
+        if(batchAuth==="expired")grant=null;
+        if(batchAuth==="failed")failStatus=true;
+        if(batchAuth==="folder")setupFolder="/other";
+        if(batchAuth==="redirect-status")redirectStatus=true;
+        if(batchAuth==="blocked")batchWritable=false;
+        if(batchAuth==="late")holdFinishStatus=true;
+        const commit=confirm.click();
+        if(batchAuth==="late"){
+          await tick();
+          assert.equal(typeof releaseFinishStatus,"function");
+          await action("open").click();
+          releaseFinishStatus();
+        }
+        await commit;
+        await confirm.listeners.click();
+      }
+      if(batchAuth==="current"){
+        expected.push("device-batch/commit");
+        assert.equal(pane.querySelectorAll("[data-baidu-device-batch-status=stored]").length,2);
+      }else if(batchAuth==="late"){
+        assert.ok(pane.querySelector("[data-baidu-device-batch-files]"));
+        assert.equal(pane.querySelector("[data-baidu-device-batch-reload]"),null);
+      }else{
+        assert.equal(!!action("confirm"),false);
+        const reload=pane.querySelector("[data-baidu-device-batch-reload]");
+        assert.ok(reload?.isConnected);
+        grant=grantB;failStatus=false;redirectStatus=false;batchWritable=true;setupFolder="/approved";
+        await reload.click();
+        await tick();
+        await preview.listeners.click();
+        assert.ok(action("open")?.isConnected);
+        assert.equal(!!action("confirm"),false);
+        assert.equal(!!pane.querySelector("[data-baidu-device-batch-files]"),false,"fresh consent cannot inherit files");
+      }
+      assert.equal(acceptedBatch,batchAuth==="current");
+      assert.deepEqual(posts(),expected,"no body on displaced, detached or unverified consent");
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     await action("preview").click();
     const confirm=action("confirm");
     await confirm.click();
@@ -2261,3 +2332,6 @@ for(const phase of ["lost","wrong","order","count","completion","redirect","unkn
 for(const picker of ["first","edit","saved"])
   for(const reply of ["mounted","ordinary","unsupported","redirect","zero","late",...(picker==="saved"?[]:["read-only","root-profile"])])
     test("Baidu schedule location review "+picker+": "+reply,()=>scenario({picker,reply}));
+
+for(const phase of ["before","hash","during","redirect-review","refused-review","replaced","expired","failed","folder","redirect-status","blocked","late","current"])
+  test("Baidu device batch binds file selection to the current directory grant: "+phase,()=>scenario("device-grant-"+phase));
