@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { matchesPlannedCertificate, selectClientPlan } from "./frp-client-plan";
 import { managementHeaders } from "./api";
 import { messages } from "./locales";
 import { frpPeerCopy } from "./frp-peer-locales";
@@ -876,6 +877,56 @@ function resetSecrets() {
   visitorSecret.value = "";
   secondServiceSecret.value = "";
 }
+const planCopy: Record<Locale, readonly string[]> = {
+  "zh-Hans": ["在此粘贴已核对的 --client-plan JSON，仅填本角色的本机中继与服务名。不要粘贴凭据。", "计划不匹配，未填入配置。", "客户端证书 SHA-256", "请填入匹配的客户端证书。", "清空导入及凭据草稿", "本机端口不能与中继端口相同。"],
+  "zh-Hant": ["在此貼上已核對的 --client-plan JSON，僅填本角色的本機中繼與服務名稱。勿貼上憑證資料。", "計畫不符，未填入設定。", "用戶端憑證 SHA-256", "請填入相符的用戶端憑證。", "清空匯入及憑證草稿", "本機連接埠不可與中繼相同。"],
+  "lzh-Hant": ["貼已核之 --client-plan JSON，惟錄本機中繼與此職之役名。勿貼密鑰。", "所錄不合，未填。", "客端憑證 SHA-256", "請錄相符之客端憑證。", "清所錄及憑證草稿", "本機之埠不得與中繼同。"],
+  en: ["Paste reviewed --client-plan JSON here. Only this role’s loopback relay and service name are filled. No credentials.", "Plan mismatch. No fields changed.", "Client certificate SHA-256", "Enter the matching client certificate.", "Clear imported settings and credential draft", "Choose a local port different from the relay port."],
+  fr: ["Collez le JSON --client-plan vérifié, sans identifiants. Seuls le relais local et le nom du service de ce rôle seront saisis.", "Plan incompatible. Aucun champ modifié.", "SHA-256 du certificat client", "Saisissez le certificat client correspondant.", "Effacer l’import et les identifiants saisis", "Le port local doit être distinct de celui du relais."],
+  eo: ["Algluu kontrolitan JSON de --client-plan sen sekretoj. Nur la loka relajso kaj servonomo de tiu rolo estos plenigitaj.", "La plano ne kongruas. Neniu ŝanĝo.", "SHA-256 de la klienta atestilo", "Enigu la kongruan klientan atestilon.", "Forigi importon kaj malneton de akreditaĵoj", "Elektu lokan pordon malsaman al tiu de la relajso."],
+};
+const imported = ref<(NonNullable<ReturnType<typeof selectClientPlan>> & { revision: string })>();
+const planInvalid = ref(false);
+const planCertMatches = ref(false);
+const canPastePlan = computed(() =>
+  !isRelay.value && !editing.value && !busy.value && !outcome.value &&
+  view.value?.state === "unconfigured" && !imported.value &&
+  !relayIP.value && relayPort.value === defaultRelayPort.value &&
+  visitorPort.value === defaultLocalPort.value && !namedTLSHost.value &&
+  !serviceName.value && !probeSHA256.value && !ca.value && !certificate.value &&
+  !privateKey.value && !token.value && !visitorSecret.value && !approved.value,
+);
+function pasteClientPlan(event: ClipboardEvent) {
+  if (!canPastePlan.value || !observationIsCurrent() || !view.value) return;
+  const selected = selectClientPlan(event.clipboardData?.getData("text/plain") ?? "", role.value);
+  if (!selected) {
+    planInvalid.value = true;
+    return;
+  }
+  invalidateDecision();
+  planInvalid.value = false;
+  imported.value = { ...selected, revision: view.value.revision };
+  relayIP.value = selected.relayIP;
+  relayPort.value = selected.relayPort;
+  serviceName.value = selected.serviceName;
+}
+watch([imported, certificate], ([plan, pem], _, onCleanup) => {
+  planCertMatches.value = false;
+  if (!plan) return;
+  invalidate();
+  let current = true;
+  onCleanup(() => { current = false; });
+  void matchesPlannedCertificate(pem, plan.certificateSHA256).then((ok) => {
+    if (current) planCertMatches.value = ok;
+  });
+}, { flush: "sync" });
+const planReady = computed(() => {
+  const p = imported.value;
+  return !p || (planCertMatches.value && view.value?.state === "unconfigured" &&
+    view.value.revision === p.revision && p.serviceName === serviceName.value &&
+    p.relayIP === relayIP.value && p.relayPort === relayPort.value &&
+    p.relayPort !== visitorPort.value && !namedTLSHost.value);
+});
 // A retired relay slot keeps its ledger marker after a replacement profile
 // is removed. Its current bind candidates are not a saved listener.
 function clearedRole(v: View) {
@@ -888,6 +939,8 @@ function clearedRole(v: View) {
   );
 }
 function resetProfileDraft() {
+  imported.value = undefined;
+  planInvalid.value = false;
   relayIP.value = "";
   relayPort.value = defaultRelayPort.value;
   visitorPort.value = defaultLocalPort.value;
@@ -1016,6 +1069,8 @@ async function request(
   )
     throw Error("frp_stop_receipt_unconfirmed");
   if (view.value && !sameDecision(view.value, result)) invalidateDecision();
+  if (imported.value && (result.state !== "unconfigured" || result.revision !== imported.value.revision))
+    resetProfileDraft();
   if (
     !outcome.value &&
     clearedRole(result) &&
@@ -1184,7 +1239,7 @@ async function change(action: FRPOperatorAction) {
     outcome.value ||
     busy.value ||
     (action === "start" && savedRelayBindUnavailable.value) ||
-    (action === "save" && !approved.value) ||
+    (action === "save" && (!approved.value || !planReady.value)) ||
     (action !== "save" && pending.value !== action)
   )
     return;
@@ -1205,7 +1260,7 @@ async function change(action: FRPOperatorAction) {
       return;
     }
     if (action === "start" && savedRelayBindUnavailable.value) return;
-    if (action === "save" && (approval !== approvalEpoch || !approved.value))
+    if (action === "save" && (approval !== approvalEpoch || !approved.value || !planReady.value))
       return;
     if (action !== "save" && pending.value !== action) return;
     const command = {
@@ -1387,10 +1442,33 @@ async function change(action: FRPOperatorAction) {
         v-if="!outcome && showForm && !active"
         @submit.prevent="change('save')"
       >
+        <label v-if="canPastePlan">
+          {{ planCopy[locale][0] }}
+          <input
+            :id="prefix + '-plan'"
+            autocomplete="off"
+            spellcheck="false"
+            @beforeinput.prevent
+            @drop.prevent
+            @paste.prevent="pasteClientPlan"
+          />
+          <span v-if="planInvalid" :id="prefix + '-plan-invalid'" role="alert">
+            {{ planCopy[locale][1] }}
+          </span>
+        </label>
+        <div v-if="imported">
+          <p>{{ planCopy[locale][2] }}: <code class="client-pin">{{ imported.certificateSHA256 }}</code></p>
+          <p v-if="imported.relayPort === visitorPort" role="alert">{{ planCopy[locale][5] }}</p>
+          <p v-if="!planCertMatches" role="status">{{ planCopy[locale][3] }}</p>
+          <button :id="prefix + '-discard-plan'" type="button" :disabled="busy" @click="resetProfileDraft">
+            {{ planCopy[locale][4] }}
+          </button>
+        </div>
         <label
           >{{ t[2] }}
           <input
             :id="prefix + '-relay'"
+            :readonly="!!imported"
             :list="isRelay ? prefix + '-addresses' : undefined"
             :aria-describedby="isRelay ? prefix + '-bind-guidance' : undefined"
             v-model="relayIP"
@@ -1416,6 +1494,7 @@ async function change(action: FRPOperatorAction) {
           >{{ t[3] }}
           <input
             :id="prefix + '-relay-port'"
+            :readonly="!!imported"
             v-model.number="relayPort"
             type="number"
             min="1024"
@@ -1438,6 +1517,7 @@ async function change(action: FRPOperatorAction) {
           {{ namedTLSCopy[locale][0] }}
           <input
             :id="prefix + '-named-tls-host'"
+            :readonly="!!imported"
             v-model="namedTLSHost"
             maxlength="253"
             autocapitalize="none"
@@ -1536,6 +1616,7 @@ async function change(action: FRPOperatorAction) {
           {{ isRelay ? namedCopy[locale][5] : namedCopy[locale][1] }}
           <input
             :id="prefix + '-service'"
+            :readonly="!!imported"
             v-model="serviceName"
             :pattern="servicePattern"
             maxlength="32"
@@ -1579,14 +1660,14 @@ async function change(action: FRPOperatorAction) {
             :id="prefix + '-review'"
             v-model="approved"
             type="checkbox"
-            :disabled="busy"
+            :disabled="busy || !planReady"
           />
           {{ t[14] }}</label
         >
         <button
           :id="prefix + '-save'"
           type="submit"
-          :disabled="busy || !approved"
+          :disabled="busy || !approved || !planReady"
         >
           {{ t[10] }}
         </button>
@@ -1726,6 +1807,9 @@ async function change(action: FRPOperatorAction) {
 </template>
 
 <style scoped>
+.client-pin {
+  overflow-wrap: anywhere;
+}
 form {
   display: grid;
   gap: 0.65rem;

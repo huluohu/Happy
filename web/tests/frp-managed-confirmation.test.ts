@@ -8,6 +8,7 @@ import ts from "typescript";
 import { createRenderer, h, nextTick, ref, type Component } from "vue";
 import { messages } from "../src/locales.ts";
 import { frpPeerCopy } from "../src/frp-peer-locales.ts";
+import * as plans from "../src/frp-client-plan.ts";
 import * as frpOutcomes from "../src/frp-operator-outcome.ts";
 const { frpOutstanding } = frpOutcomes;
 
@@ -69,6 +70,7 @@ function mount(
         return { managementHeaders: () => ({ "X-Happy-Session": session }) };
       if (name === "./locales") return { messages };
       if (name === "./frp-peer-locales") return { frpPeerCopy };
+      if (name === "./frp-client-plan") return plans;
       if (name === "./frp-operator-outcome") return frpOutcomes;
       throw Error(name);
     },
@@ -1277,7 +1279,7 @@ function exactFRPConflict(code: string) {
   });
 }
 
-test("dedicated relay replacement distinguishes a retired grant and unavailable listener, then saves only newly approved inputs", async (t) => {
+function installModelRoots(t: import("node:test").TestContext) {
   for (const tag of ["Document", "ShadowRoot"]) {
     if (!(tag in globalThis)) {
       Object.defineProperty(globalThis, tag, {
@@ -1289,6 +1291,10 @@ test("dedicated relay replacement distinguishes a retired grant and unavailable 
       });
     }
   }
+}
+
+test("dedicated relay replacement distinguishes a retired grant and unavailable listener, then saves only newly approved inputs", async (t) => {
+  installModelRoots(t);
   const calls: string[] = [];
   const writes: Array<{
     action: string;
@@ -1899,4 +1905,167 @@ test("clearing a replacement relay preserves a prior revoked slot only on a fres
       }
     });
   }
+});
+
+function clientPlan() {
+  return {
+    clients: [
+      { certificateSHA256: "1".repeat(64), retirementTarget: false,
+        roles: ["connector", "visitor"], serviceName: "files", slot: "a" },
+      { certificateSHA256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+        retirementTarget: true, roles: ["connector-secondary", "visitor-secondary"],
+        serviceName: "photos", slot: "b" },
+    ],
+    format: "happy-managed-stcp-client-plan-v1",
+    namedTLSHost: "", relayIP: "127.0.0.1", relayPort: 19100,
+  };
+}
+
+function pastePlan(field: Node | undefined, source: string) {
+  assert.ok(field, "expected a local plan input");
+  (field.props.onPaste as (event: object) => void)({
+    preventDefault() {},
+    clipboardData: { getData: (kind: string) => kind === "text/plain" ? source : "" },
+  });
+}
+
+test("client plan imports only the current role and preserves its local port without any request", async (t) => {
+  installModelRoots(t);
+  for (const [role, local] of [["connector", 17443], ["visitor", 17444],
+    ["connector-secondary", 17446], ["visitor-secondary", 17447]] as const) {
+    const calls: string[] = [];
+    const ui = mount(role, async (_, init) => {
+      calls.push(init!.method!);
+      return Response.json({ state: "unconfigured", revision: rev1 });
+    }, "ca".repeat(32));
+    try {
+      await flush();
+      // Python producer's canonical, sorted JSON with ordinary spaces and newline.
+      pastePlan(ui.get("plan"), JSON.stringify(clientPlan()).replace(/[:,]/g, "$& ") + "\n");
+      await flush();
+      assert.equal(ui.get("service")?.value, role.endsWith("secondary") ? "photos" : "files");
+      assert.equal(ui.get("relay")?.value, "127.0.0.1");
+      assert.equal(Number(ui.get("relay-port")?.value), 19100);
+      assert.equal(Number(ui.get("local-port")?.value), local);
+      assert.equal(ui.get("named-tls-host")?.value, "");
+      assert.equal(ui.get("token")?.value, "");
+      assert.equal(ui.get("key")?.value, "");
+      assert.equal(ui.get("review")?.props.disabled, true);
+      assert.equal(ui.get("save")?.props.disabled, true);
+      assert.deepEqual(calls, ["GET"]);
+      await ui.click("discard-plan");
+      assert.equal(ui.get("service")?.value, "");
+      assert.equal(ui.get("relay")?.value, "");
+    } finally { ui.app.unmount(); }
+  }
+});
+
+test("wrong plans, undeclared fields, duplicate keys and occupied drafts are never imported", async (t) => {
+  installModelRoots(t);
+  const original = JSON.stringify(clientPlan());
+  const panel = mount("visitor", async () =>
+    Response.json({ state: "unconfigured", revision: rev1 }), "cb".repeat(32));
+  try {
+    await flush();
+    const input = panel.get("plan");
+    for (const invalid of [
+      "{}", original + " ".repeat(2049),
+      original.replace("127.0.0.1", "127.0.0.2"),
+      original.replace("19100", "1023"), original.replace("19100", "65536"),
+      original.replace("19100", '"19100"'),
+      original.replace("visitor-secondary", "visitor"),
+      original.replace('"b"', '"a"'), original.replace("files", "photos"),
+      original.replace("photos", "happy-peer-stcp"), original.replace("false", "true"),
+      original.replace("photos", "photos.test"), original.replace('Host":""', 'Host":"named.test"'),
+      original.replace("1".repeat(64), "0".repeat(64)),
+      original.replace("1".repeat(64), clientPlan().clients[1].certificateSHA256),
+      original.replace('"clients"', '"token":"redacted","clients"'),
+      original.replace('"slot"', '"privateKey":"redacted","slot"'),
+      original.replace('"slot"', '"slot":"b","slot"'),
+    ]) {
+      pastePlan(input, invalid);
+      await flush();
+      assert.ok(panel.get("plan-invalid"), invalid);
+      assert.equal(panel.get("relay")?.value, "");
+    }
+    const secret = panel.get("token")!;
+    (secret.props["onUpdate:modelValue"] as (v: string) => void)("old");
+    pastePlan(input, original);
+    await flush();
+    assert.equal(panel.get("relay")?.value, "");
+    assert.ok(!panel.get("plan"));
+  } finally { panel.app.unmount(); }
+});
+
+test("imported B binds the certificate bytes until manual save, never posts a plan or starts", async (t) => {
+  installModelRoots(t);
+  const writes: string[] = [];
+  const ui = mount("visitor-secondary", async (_, init) => {
+    if (init?.method === "POST") {
+      writes.push(String(init.body));
+      return Response.json({ state: "stopped", revision: rev2, relayIP: "127.0.0.1",
+        relayPort: 19100, serviceName: "photos", visitorPort: 17447 });
+    }
+    return Response.json({ state: "unconfigured", revision: rev1 });
+  }, "cc".repeat(32));
+  try {
+    await flush();
+    pastePlan(ui.get("plan"), JSON.stringify(clientPlan()));
+    await flush();
+    const set = (key: string, value: string | boolean) => {
+      const el = ui.get(key)!;
+      (el.props["onUpdate:modelValue"] as (v: unknown) => void)(value);
+      if (key !== "review") (el.props.onInput as () => void)();
+    };
+    const cert = (body: string) => "-----BEGIN CERTIFICATE-----\n" + body + "\n-----END CERTIFICATE-----\n";
+    set("cert", cert("BAUG"));
+    await flush();
+    assert.equal(ui.get("review")?.props.disabled, true);
+    set("cert", cert("AQID"));
+    for (const [k, v] of Object.entries({ ca: "fixture CA", key: "fixture key",
+      token: "b".repeat(64), secret: "d".repeat(64) })) set(k, v);
+    for (let i = 0; i < 40 && ui.get("review")?.props.disabled; i++)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(ui.get("review")?.props.disabled, false);
+    assert.deepEqual(writes, []);
+    set("review", true);
+    await flush();
+    await (ui.get("save")!.parent!.props.onSubmit as (e: object) => Promise<void>)({ preventDefault() {} });
+    await flush();
+    assert.equal(writes.length, 1);
+    const submitted = JSON.parse(writes[0]);
+    assert.equal(submitted.action, "save");
+    assert.equal(submitted.profile.serviceName, "photos");
+    assert.equal(submitted.profile.visitorPort, 17447);
+    assert.equal(submitted.profile.relayPort, 19100);
+    assert.equal(submitted.profile.namedTLSHost, undefined);
+    assert.doesNotMatch(writes[0], /certificateSHA256|retirementTarget|frp-peer|client-plan|roles/);
+    assert.ok(!ui.get("plan"));
+    await ui.click("edit");
+    assert.ok(!ui.get("plan"));
+  } finally { ui.app.unmount(); }
+});
+
+test("the imported relay never silently changes a conflicting local port or follows a new owner", async (t) => {
+  installModelRoots(t);
+  const ui = mount("visitor", async (_, init) => {
+    assert.equal(init?.method, "GET");
+    return Response.json({ state: "unconfigured", revision: rev1 });
+  }, "cd".repeat(32));
+  try {
+    await flush();
+    const plan = clientPlan();
+    plan.relayPort = 17444;
+    pastePlan(ui.get("plan"), JSON.stringify(plan));
+    await flush();
+    assert.equal(ui.get("service")?.value, "files");
+    assert.equal(Number(ui.get("local-port")?.value), 17444);
+    assert.equal(ui.get("review")?.props.disabled, true);
+    ui.currentActor.value = "ba".repeat(32);
+    await flush();
+    assert.ok(!ui.get("discard-plan"));
+    assert.ok(ui.get("plan"));
+    assert.equal(ui.get("relay")?.value, "");
+    assert.equal(ui.get("service")?.value, "");
+  } finally { ui.app.unmount(); }
 });
