@@ -956,3 +956,80 @@ test("expired STUN submissions allow a fresh review only after a definite reject
     }
   }
 });
+
+test("STUN shows an exact submitted receipt before history catches up, without launching another probe", async (t) => {
+  for (const outcome of ["succeeded", "timeout", "sessionStamp", "ownerStamp", "identityVersion"] as const) {
+    await t.test(outcome, async (t) => {
+      const original = { ...job, service: config.name };
+      const terminal = outcome !== "timeout"
+        ? original
+        : { ...original, status: "failed", code: "stun_timeout", stun: undefined };
+      const answers = [
+        { ...original, service: "not-the-approved-service" },
+        { ...original, operation: "ddns.fixture_sync" },
+        { ...original, planId: "other-plan" },
+        { ...original, status: "unknown", code: "interrupted", stun: undefined },
+        terminal,
+      ];
+      const calls: string[] = [];
+      const host = harness(async (path, body) => {
+        calls.push(path);
+        assert.equal(path, "stun/probe-result");
+        assert.equal(body.jobId, job.id);
+        return answers.shift();
+      }, undefined, { components: ["./ConfigurationReview.vue"] });
+      const mounted = host.mount("StunView.vue", {
+        locale: "en", active: true, blocked: false,
+        state: {
+          version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
+          sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
+          services: [config], jobs: [],
+        },
+        recovery: {
+          plan: { id: job.planId, operation: job.operation, version: 2,
+            before: null, after: config, expires: "2020-01-01T00:00:00Z" },
+          key: "owned-original", jobId: job.id,
+        },
+      });
+      t.after(() => mounted.app.unmount());
+      const rows = () => host.nodes().filter((n) => n.props["data-observation-id"] === job.id);
+      const shows = (text: string) => host.nodes().some((n) => n.text?.includes(text));
+      await flush();
+      for (let i = 0; i < 4; i++) {
+        await click(host.id("stun-receipt"));
+        assert.equal(rows().length, 0, "a mismatch or an unknown receipt cannot become a terminal result");
+        assert.equal(shows(job.stun.mapped), false);
+      }
+      await click(host.id("stun-receipt"));
+      const visible = () => {
+        assert.equal(rows().length, 1, "show the result even when the history request lags");
+        assert.equal(shows(job.stun.mapped), outcome !== "timeout");
+        assert.equal(shows(messages.en.stunTimeout), outcome === "timeout");
+        assert.equal(host.nodes().some((n) => n.props["data-stun-cancel"]), false);
+      };
+      visible();
+      if (outcome !== "succeeded" && outcome !== "timeout") {
+        mounted.props.state = {
+          ...mounted.props.state,
+          [outcome]: outcome === "identityVersion" ? 2 : "c".repeat(64),
+        };
+        await flush();
+        assert.equal(shows(job.stun.mapped), false);
+        assert.equal(rows().length, 0);
+        assert.deepEqual(calls, Array(5).fill("stun/probe-result"));
+        return;
+      }
+      mounted.props.state = { ...mounted.props.state, jobs: [{ ...original, status: "running", stun: undefined }] };
+      await flush();
+      visible();
+      mounted.props.state = { ...mounted.props.state, jobs: [terminal] };
+      await flush();
+      visible();
+      mounted.props.state = { ...mounted.props.state, jobs: [], sessionStamp: "c".repeat(64) };
+      await flush();
+      assert.equal(shows(job.stun.mapped), false);
+      assert.equal(rows().length, 0);
+      assert.deepEqual(calls, Array(5).fill("stun/probe-result"));
+    });
+  }
+});

@@ -61,7 +61,15 @@ const verifiedTerminalLimit = 128;
 const configs = computed(() =>
   props.state.services.filter((s) => s.kind === "stun"),
 );
-const observedJobs = computed(() => props.state.jobs.map(withVerifiedTerminal));
+// A submitted probe can settle before its first dashboard row arrives.
+// Keep only the latest such receipt; never recreate a running control here.
+const earlyTerminal = ref<Job | null>(null);
+const observedJobs = computed(() => {
+  const rows = props.state.jobs.map(withVerifiedTerminal);
+  const early = earlyTerminal.value;
+  if (early && !rows.some((j) => j.id === early.id)) rows.push(early);
+  return rows;
+});
 const historyService = ref(""),
   historyPage = ref(1);
 const history = computed(() =>
@@ -312,8 +320,19 @@ function accept(j: Job) {
     (approval.jobId && approval.jobId !== j.id)
   )
     return;
-  result.value = j;
   const reviewed = approval.plan.after;
+  if (
+    approval.submitted &&
+    reviewed.kind === "stun" &&
+    j.operation === "stun.binding" &&
+    (j.status === "succeeded" || j.status === "failed") &&
+    bindingKey(j) &&
+    !props.state.jobs.some((row) => row.id === j.id)
+  ) {
+    rememberVerifiedTerminal(j);
+    earlyTerminal.value = j;
+  }
+  result.value = j;
   if (approval.resolve(j)) {
     notice.value = status(j);
     error.value = j.code ?? "";
@@ -596,6 +615,7 @@ watch(
     // Presentation/configuration updates and partial history reads cannot
     // withdraw exact terminal evidence within the same authenticated scope.
     verifiedTerminals.value.clear();
+    earlyTerminal.value = null;
     historyService.value = "";
     historyPage.value = 1;
     if (notice.value === "stunCancelHelp") notice.value = null;
@@ -625,7 +645,9 @@ watch(
 );
 watch(
   () => props.state.jobs,
-  () => {
+  (rows) => {
+    if (rows.some((row) => row.id === earlyTerminal.value?.id))
+      earlyTerminal.value = null;
     reconcile();
     schedulePoll();
   },
