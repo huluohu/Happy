@@ -108,6 +108,147 @@ class Project(unittest.TestCase):
             with self.assertRaises(ValueError):
                 main("status")
 
+    def test_first_install_rejects_old_or_overlapping_roots_without_enabling_launch(self):
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
+        app, cfg = self.root / "var", self.root / "etc"
+        app.mkdir(mode=0o700)
+        cfg.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+
+        def refused():
+            try:
+                code = main("install_callback")
+            except (ValueError, OSError):
+                # The installed __main__ maps these errors to exit 1.
+                return
+            self.assertEqual(code, 1)
+
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            for name in ("launch-approval.json", "launch-review.json", "unrelated"):
+                record = cfg / name
+                record.write_bytes(b"preserve")
+                previous = record.stat()
+                refused()
+                self.assertEqual(list(app.iterdir()), [])
+                self.assertEqual(record.stat(), previous)
+                self.assertEqual(record.read_bytes(), b"preserve")
+                record.unlink()
+            link = self.root / "config-link"
+            link.symlink_to(cfg)
+            for alias in (app, link, self.root / "missing"):
+                with patch.dict(os.environ, TRIM_PKGETC=str(alias)):
+                    refused()
+                self.assertEqual(list(app.iterdir()), [])
+            cfg.chmod(0o755)
+            refused()
+            self.assertEqual(list(app.iterdir()), [])
+            cfg.chmod(0o700)
+            sync = os.fsync
+            for fail_at in (1, 2, 3):
+                calls = []
+                def fail_sync(fd):
+                    calls.append(fd)
+                    if len(calls) == fail_at:
+                        raise OSError("sync failed")
+                    sync(fd)
+                with patch("os.fsync", side_effect=fail_sync):
+                    refused()
+                self.assertEqual(len(calls), fail_at)
+                self.assertEqual(list(app.iterdir()), [])
+            stopped = app / "happy-lifecycle/worker.stopped"
+            def replaced(fd):
+                stopped.unlink()
+                stopped.write_bytes(b"foreign")
+                raise OSError("sync failed after replacement")
+            with patch("os.fsync", side_effect=replaced):
+                refused()
+            self.assertEqual(stopped.read_bytes(), b"foreign")
+            stopped.unlink()
+            stopped.parent.rmdir()
+            late = cfg / "launch-review.json"
+            def config_changed(fd):
+                sync(fd)
+                if not late.exists():
+                    late.write_bytes(b"later review")
+            with patch("os.fsync", side_effect=config_changed):
+                refused()
+            self.assertEqual(list(app.iterdir()), [])
+            self.assertEqual(late.read_bytes(), b"later review")
+            late.unlink()
+            self.assertEqual(main("install_callback"), 0)
+            before = stopped.stat()
+            expected = stopped.read_bytes()
+            order = [before.st_ino, stopped.parent.stat().st_ino, app.stat().st_ino]
+            for fail_at in (1, 2, 3, None):
+                calls = []
+                def retry_sync(fd):
+                    calls.append(os.fstat(fd).st_ino)
+                    if len(calls) == fail_at:
+                        raise OSError("retry sync failed")
+                    sync(fd)
+                with patch("os.fsync", side_effect=retry_sync):
+                    if fail_at:
+                        refused()
+                    else:
+                        self.assertEqual(main("install_callback"), 0)
+                self.assertEqual(calls, order[:fail_at])
+                self.assertTrue(os.path.samestat(stopped.stat(), before))
+                self.assertEqual(stopped.read_bytes(), expected)
+            with patch("os.fsync", side_effect=config_changed):
+                refused()
+            self.assertEqual(late.read_bytes(), b"later review")
+            self.assertTrue(os.path.samestat(stopped.stat(), before))
+            late.unlink()
+            old = self.root / "original-marker"
+            def swapped_marker(fd):
+                sync(fd)
+                if not old.exists():
+                    stopped.rename(old)
+                    stopped.write_bytes(expected)
+                    stopped.chmod(0o600)
+            with patch("os.fsync", side_effect=swapped_marker):
+                refused()
+            self.assertTrue(os.path.samestat(old.stat(), before))
+            self.assertFalse(os.path.samestat(stopped.stat(), before))
+            self.assertEqual(stopped.read_bytes(), expected)
+            stopped.unlink()
+            old.rename(stopped)
+            (app / "state").mkdir(mode=0o700)
+            refused()
+            self.assertTrue((app / "state").is_dir())
+            self.assertTrue(os.path.samestat(stopped.stat(), before))
+            self.assertEqual(main("upgrade_init"), 0)
+            self.assertEqual(main("uninstall_init"), 0)
+            # No custody if opening or locking a freshly named directory fails.
+            other = self.root / "other"
+            other.mkdir(mode=0o700)
+            opened, flock = os.open, fcntl.flock
+            def cannot_open(name, *args, **kwargs):
+                if name == "happy-lifecycle":
+                    raise PermissionError("open failed")
+                return opened(name, *args, **kwargs)
+            def cannot_lock(fd, mode):
+                if not os.path.samestat(os.fstat(fd), other.stat()):
+                    raise BlockingIOError("locked elsewhere")
+                return flock(fd, mode)
+            with patch.dict(os.environ, TRIM_PKGVAR=str(other)):
+                for failure in (patch("os.open", side_effect=cannot_open),
+                                patch("fcntl.flock", side_effect=cannot_lock)):
+                    with failure:
+                        refused()
+                    self.assertEqual(list((other / "happy-lifecycle").iterdir()), [])
+                    (other / "happy-lifecycle").rmdir()
+            process.assert_not_called()
+
     def test_approved_external_folder_registration_is_required_on_every_start(self):
         parent = os.environ.get("HAPPY_FNOS_TEST_FILES_PARENT")
         if not parent:
@@ -487,6 +628,8 @@ class Project(unittest.TestCase):
             self.assertEqual(main("upgrade_init"), 1)
             self.assertEqual(main("upgrade_callback"), 1)
             original = {path.name: path.read_bytes() for path in cfg.iterdir()}
+            self.assertEqual(main("install_callback"), 1)
+            self.assertEqual(original, {path.name: path.read_bytes() for path in cfg.iterdir()})
             sample = files / "untouched"
             sample.write_text("user content")
             state = app / "happy-lifecycle"

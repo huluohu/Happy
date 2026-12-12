@@ -124,13 +124,21 @@ def serve_one(conn, worker, ready=None):
 STOPPED = b"happy-fnos-stopped-v1\n"
 
 
-def record_stopped(directory):
+def create_stopped(directory):
     fd = os.open("worker.stopped", os.O_WRONLY | os.O_CREAT | os.O_EXCL |
                  os.O_CLOEXEC | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-    with os.fdopen(fd, "wb") as out:
-        out.write(STOPPED)
-        out.flush()
-        os.fsync(out.fileno())
+    return os.fdopen(fd, "wb")
+
+
+def write_stopped(out):
+    out.write(STOPPED)
+    out.flush()
+    os.fsync(out.fileno())
+
+
+def record_stopped(directory):
+    with create_stopped(directory) as out:
+        write_stopped(out)
     os.fsync(directory)
 
 

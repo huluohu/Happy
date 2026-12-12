@@ -72,8 +72,15 @@ Unix SOCK_SEQPACKET sockets. The package manager must supply canonical,
 non-symlink paths and the corresponding TRIM identity labels. This package
 does not create shares, add privileges or open an external management port.
 
-* `install_callback` initializes only a private stopped record under a fresh
-  empty `TRIM_PKGVAR`. No installation or configuration hook starts Happy.
+* `install_callback` requires separate empty private `TRIM_PKGVAR` and
+  `TRIM_PKGETC` directories. It writes only a stopped record under
+  `TRIM_PKGVAR/happy-lifecycle`. A retry accepts just this verified stopped
+  record and an empty configuration directory. A retry rechecks and syncs
+  the same marker, lifecycle directory and app directory before reporting
+  success. If a failure leaves an empty or ambiguous lifecycle directory,
+  keep the package stopped and reconcile it before retrying. Use the upgrade
+  path for an existing installation. No installation or configuration hook
+  starts Happy.
   Upgrade, configuration and pre-removal hooks require a known stopped state.
   They neither migrate data nor remove files. The manager's own retention
   policy remains a separate deployment decision.

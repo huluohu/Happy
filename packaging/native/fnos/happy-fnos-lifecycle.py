@@ -151,6 +151,89 @@ def enrolled(raw, preflight):
             and all(isinstance(x, str) for x in blockers) and sorted(blockers) == sorted(expected))
 
 
+def install_stopped(held, preflight, lifetime, edges, app_fd, app, cfg, uid, gid, flags):
+    # Match setup prepare-directories. This is not an upgrade or a way to
+    # take over an earlier installation. No grant or file-store access here.
+    app_parts, cfg_parts = preflight.components(app), preflight.components(cfg)
+    if app_parts[:len(cfg_parts)] == cfg_parts or cfg_parts[:len(app_parts)] == app_parts:
+        return 1
+    lock_transition(app_fd)
+    app_edge = len(edges) - 1
+    conf = preflight.held_path(held, cfg_parts, uid, edges)
+    private_dir(conf, uid, gid)
+    roles = ((app_parts, app_fd), (cfg_parts, conf))
+    backing = preflight.held_backing(roles)
+    entries = os.listdir(app_fd)
+    leaf = "happy-lifecycle"
+    if os.listdir(conf) or entries not in ([], [leaf]):
+        return 1
+    preflight.unchanged(edges)
+    fresh = not entries
+    if fresh:
+        os.mkdir(leaf, 0o700, dir_fd=app_fd)
+    original = os.stat(leaf, dir_fd=app_fd, follow_symlinks=False)
+    created = None
+    accepted = locked = False
+    marker = "worker.stopped"
+    try:
+        state = os.open(leaf, flags, dir_fd=app_fd)
+        held.callback(os.close, state)
+        if not os.path.samestat(original, os.fstat(state)):
+            return 1
+        private_dir(state, uid, gid)
+        lock_transition(state)
+        locked = True
+        if fresh:
+            # Only the app directory itself changed on mkdir. Keep its
+            # descriptor and verify its original name still resolves to it.
+            edges[app_edge] = (*edges[app_edge][:3], preflight.stamp(os.fstat(app_fd)))
+            private_dir(app_fd, uid, gid)
+            preflight.unchanged(edges)
+            created = held.enter_context(lifetime.create_stopped(state))
+            lifetime.write_stopped(created)
+            marker_fd = created.fileno()
+        else:
+            # Bytes visible after an interrupted install are not evidence
+            # that the file or its directory entries reached stable storage.
+            if os.listdir(state) != [marker]:
+                return 1
+            seen = os.stat(marker, dir_fd=state, follow_symlinks=False)
+            if not stat.S_ISREG(seen.st_mode):
+                return 1
+            marker_fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK |
+                                os.O_CLOEXEC, dir_fd=state)
+            held.callback(os.close, marker_fd)
+            info = os.fstat(marker_fd)
+            if (preflight.stamp(seen) != preflight.stamp(info) or info.st_nlink != 1 or
+                    (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, 0o600) or
+                    os.pread(marker_fd, 64, 0) != lifetime.STOPPED):
+                return 1
+        edges.append((app_fd, leaf, state, preflight.stamp(os.fstat(state))))
+        edges.append((state, marker, marker_fd, preflight.stamp(os.fstat(marker_fd))))
+        preflight.unchanged(edges)
+        if not fresh:
+            os.fsync(marker_fd)
+        os.fsync(state)
+        os.fsync(app_fd)
+        if (os.listdir(conf) or os.listdir(app_fd) != [leaf]
+                or preflight.held_backing(roles) != backing or not lifetime.confirmed_stopped(state)):
+            return 1
+        preflight.unchanged(edges)
+        accepted = True
+        return 0
+    finally:
+        # Never clean up a pre-existing marker, a replacement or a foreign
+        # entry. An interrupted callback cannot authorize a launch.
+        if fresh and locked and not accepted:
+            if (created is not None and marker in os.listdir(state)
+                    and os.path.samestat(os.fstat(created.fileno()),
+                                         os.stat(marker, dir_fd=state, follow_symlinks=False))):
+                os.unlink(marker, dir_fd=state)
+            if (not os.listdir(state) and os.path.samestat(
+                    os.fstat(state), os.stat(leaf, dir_fd=app_fd, follow_symlinks=False))):
+                os.rmdir(leaf, dir_fd=app_fd)
+
+
 def main(action):
     hooks = ("install_callback", "upgrade_init", "upgrade_callback",
              "config_init", "config_callback", "uninstall_init")
@@ -166,10 +249,8 @@ def main(action):
         edges = []
         app_fd = preflight.held_path(held, preflight.components(app), uid, edges)
         private_dir(app_fd, uid, gid)
-        fresh = action == "install_callback" and not os.listdir(app_fd)
-        if fresh:
-            os.mkdir("happy-lifecycle", 0o700, dir_fd=app_fd)
-            os.fsync(app_fd)
+        if action == "install_callback":
+            return install_stopped(held, preflight, lifetime, edges, app_fd, app, cfg, uid, gid, flags)
         state_dir = os.open("happy-lifecycle", flags, dir_fd=app_fd)
         held.callback(os.close, state_dir)
         private_dir(state_dir, uid, gid)
@@ -180,8 +261,6 @@ def main(action):
                 lock_transition(state_dir)
             except BlockingIOError:
                 return 1
-        if fresh:
-            lifetime.record_stopped(state_dir)
         if action in hooks:
             if not lifetime.confirmed_stopped(state_dir):
                 return 1
