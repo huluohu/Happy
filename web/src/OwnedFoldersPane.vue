@@ -529,6 +529,7 @@ let flight: AbortController | null = null;
 const cancelFolderDownload = shallowRef<(() => Promise<void>) | null>(null);
 
 function reset() {
+  clearMediaObservation();
   pendingTrashRead = null;
   requireMount.value = false;
   flight?.abort();
@@ -562,7 +563,10 @@ watch(
       ? !props.canCreate
       : props.trashReadback !== "available",
   (held) => {
-    if (held) pendingTrashRead = null;
+    if (held) {
+      pendingTrashRead = null;
+      clearMediaObservation();
+    }
   },
   { flush: "sync" },
 );
@@ -614,6 +618,9 @@ async function load(
   trashItem.value = null;
   clearRename();
   clearPayloadUI();
+  mediaObservation.value = null;
+  if (target.value !== id || saved || !pendingMedia?.uncertain)
+    pendingMedia = null;
   if (target.value !== id) pendingTrashRead = null;
   if (target.value !== id && !saved) name.value = "";
   target.value = id;
@@ -662,8 +669,10 @@ async function load(
                   : "uploadUnknown";
       needsRead.value = true;
     }
-    if (!saved) reconcileTrash(next);
-    else if (!needsRead.value) pendingTrashRead = null;
+    if (!saved) {
+      observeMedia(next);
+      reconcileTrash(next);
+    } else if (!needsRead.value) pendingTrashRead = null;
     if (
       picked.value &&
       (next.version !== picked.value.from.version ||
@@ -679,6 +688,7 @@ async function load(
   } catch (error) {
     if (current(run, scope)) {
       const problem = code(error);
+      if (problem !== "files_busy") pendingMedia = null;
       status.value =
         problem === "files_storage_read_only"
           ? "storageReadOnly"
@@ -982,13 +992,105 @@ async function confirmUpload() {
   if (stored && scope === props.scope && opened.value)
     await load(latest.current.id, false, "uploaded", stored);
 }
+// Keep only catalog evidence until the owner refreshes this folder. Neither
+// a lost reply nor an interrupted upload proves whether a file was published.
+let pendingMedia: {
+  folder: Folder;
+  version: number;
+  generation: number;
+  known: Set<string>;
+  name: string;
+  bytes: number;
+  sha256: string;
+  uncertain: boolean;
+} | null = null;
+const mediaObservation = ref<{ name: string; matches: boolean } | null>(null);
+function clearMediaObservation() {
+  pendingMedia = null;
+  mediaObservation.value = null;
+}
+function writeReviewedMedia(
+  review: MountedMediaReview,
+  file: File,
+  scope: string,
+  signal: AbortSignal,
+) {
+  const before = view.value;
+  const { upload, bytes, sha256 } = review.proposal;
+  if (
+    !props.mediaIntake ||
+    !before ||
+    !opened.value ||
+    !props.canCreate ||
+    props.trashReadback === "held" ||
+    working.value ||
+    needsRead.value ||
+    scope !== props.scope ||
+    signal.aborted ||
+    before.mountedMedia !== "mounted-media-v1" ||
+    before.current.id === "root" ||
+    upload.parent !== before.current.id ||
+    upload.parentRevision !== before.current.revision ||
+    upload.version !== before.version ||
+    upload.generation !== before.generation ||
+    review.destination.id !== before.current.id ||
+    review.destination.name !== before.current.name ||
+    review.destination.parent !== before.current.parent ||
+    review.destination.revision !== before.current.revision
+  )
+    throw Error("files_conflict");
+  mediaObservation.value = null;
+  pendingMedia = {
+    folder: { ...before.current },
+    version: before.version,
+    generation: before.generation,
+    known: new Set(
+      [...before.items, ...(before.trash ?? [])].map((row) => row.id),
+    ),
+    name: upload.name,
+    bytes,
+    sha256,
+    uncertain: false,
+  };
+  return props.mediaIntake.write(review, file, scope, signal);
+}
+function observeMedia(next: FolderView) {
+  const prior = pendingMedia;
+  pendingMedia = null;
+  if (!prior?.uncertain || !props.canCreate || props.trashReadback === "held")
+    return;
+  const rows = next.items.filter((row) => row.name === prior.name);
+  const row = rows[0];
+  const all = [...next.items, ...(next.trash ?? [])];
+  // Mounted upload publishes a stage, then an item: two generation changes,
+  // but exactly one folder and catalog revision. This is not a fresh disk hash.
+  const matches =
+    next.current.id === prior.folder.id &&
+    next.current.parent === prior.folder.parent &&
+    next.current.name === prior.folder.name &&
+    next.current.revision === prior.folder.revision + 1 &&
+    next.mountedMedia === "mounted-media-v1" &&
+    next.version === prior.version + 1 &&
+    next.generation === prior.generation + 2 &&
+    rows.length === 1 &&
+    !row.trashed &&
+    !prior.known.has(row.id) &&
+    all.length === prior.known.size + 1 &&
+    all.every((item) => item === row || prior.known.has(item.id)) &&
+    row.revision === 1 &&
+    row.bytes === prior.bytes &&
+    row.sha256 === prior.sha256;
+  mediaObservation.value = { name: prior.name, matches };
+}
 function mountedAdded(item: FileItem) {
+  clearMediaObservation();
   const live = view.value;
   if (live && opened.value && live.mountedMedia === "mounted-media-v1")
     void load(live.current.id, false, "uploaded", item);
 }
 function mountedUncertain() {
   if (!opened.value) return;
+  if (pendingMedia) pendingMedia.uncertain = true;
   needsRead.value = true;
   status.value = "uploadUnknown";
 }
@@ -1301,6 +1403,20 @@ async function prepareDownload(item: FileItem) {
     </button>
     <div v-if="opened" id="owned-folders-content" class="owned-folder-content">
       <p v-if="status" role="status" aria-live="polite">{{ copy[status] }}</p>
+      <p
+        v-if="mediaObservation"
+        id="owned-media-readback"
+        role="status"
+        :data-result="mediaObservation.matches ? 'matches' : 'different'"
+      >
+        <bdi>{{ mediaObservation.name }}</bdi>
+        ·
+        {{
+          mediaObservation.matches
+            ? mediaCopy.recordMatches
+            : mediaCopy.recordDiffers
+        }}
+      </p>
       <p v-if="mountedMoveExpired" role="status">{{ mediaCopy.expired }}</p>
       <button
         v-if="cancelFolderDownload"
@@ -1805,7 +1921,7 @@ async function prepareDownload(item: FileItem) {
             !!uploadFile
           "
           :preview="mediaIntake.preview"
-          :write="mediaIntake.write"
+          :write="writeReviewedMedia"
           :cancel="mediaIntake.cancel"
           @uploaded="mountedAdded"
           @uncertain="mountedUncertain"

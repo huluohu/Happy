@@ -18,6 +18,8 @@ const en = {
     "The upload result is not confirmed. Refresh the folder before trying again.",
   cancelOnly: "Upload approval withdrawn. Cancel this review or wait for it to expire before choosing again.",
   expired: "Review expired. Choose the file again.",
+  recordMatches: "The new catalog entry matches the reviewed file and SHA-256. The original upload is still unconfirmed.",
+  recordDiffers: "The catalog cannot confirm the reviewed file and SHA-256. The original upload is still unconfirmed.",
   preserveExtension: "Keep the original .wav or .mp4 extension.",
 };
 export const mountedMediaCopy: Record<Locale, typeof en> = {
@@ -38,6 +40,8 @@ export const mountedMediaCopy: Record<Locale, typeof en> = {
     unknown: "上传结果未确认。请先刷新目录，不要直接重试。",
     cancelOnly: "上传确认已失效。请取消本次核对或等它过期，再重新选文件。",
     expired: "确认已过期，请重新选择文件。",
+    recordMatches: "新登记的文件和 SHA-256 与审核时一致。原上传结果仍未确认。",
+    recordDiffers: "无法从登记记录核实原文件和 SHA-256。原上传结果仍未确认。",
     preserveExtension: "保留原来的 .wav 或 .mp4 扩展名。",
   },
   "zh-Hant": {
@@ -56,6 +60,8 @@ export const mountedMediaCopy: Record<Locale, typeof en> = {
     unknown: "未確認上傳結果。請先重新整理目錄，不要直接重試。",
     cancelOnly: "上傳確認已失效。請取消本次核對或等候逾期，再重新選擇檔案。",
     expired: "確認已過期，請再選擇檔案。",
+    recordMatches: "新登記的檔案與 SHA-256 符合審核內容。原上傳結果仍未確認。",
+    recordDiffers: "無法從登記紀錄核實原檔案與 SHA-256。原上傳結果仍未確認。",
     preserveExtension: "請保留原來的 .wav 或 .mp4 副檔名。",
   },
   "lzh-Hant": {
@@ -74,6 +80,8 @@ export const mountedMediaCopy: Record<Locale, typeof en> = {
     unknown: "納否未明，先更閱其目，勿遽重行。",
     cancelOnly: "上傳之允已止。請罷此驗，或俟期滿，再擇檔。",
     expired: "勘驗逾期，請復擇。",
+    recordMatches: "新錄之檔與 SHA-256 合於所審。前傳之果未明。",
+    recordDiffers: "未能據錄核實原檔與 SHA-256。前傳之果未明。",
     preserveExtension: "留原 .wav 或 .mp4 之尾綴。",
   },
   fr: {
@@ -94,6 +102,8 @@ export const mountedMediaCopy: Record<Locale, typeof en> = {
     unknown: "Envoi non confirmé. Actualisez le dossier avant de réessayer.",
     cancelOnly: "Confirmation d’envoi invalidée. Annulez cette vérification ou attendez son expiration avant de choisir à nouveau.",
     expired: "Vérification expirée. Choisissez à nouveau le fichier.",
+    recordMatches: "Le fichier inscrit et son SHA-256 correspondent au fichier approuvé. L’envoi initial reste non confirmé.",
+    recordDiffers: "Le registre ne confirme pas le fichier approuvé et son SHA-256. L’envoi initial reste non confirmé.",
     preserveExtension: "Conservez l’extension d’origine .wav ou .mp4.",
   },
   eo: {
@@ -113,6 +123,8 @@ export const mountedMediaCopy: Record<Locale, typeof en> = {
     unknown: "Alŝuto ne konfirmita. Reŝargu la dosierujon antaŭ ol reprovi.",
     cancelOnly: "La konfirmo de alŝuto ne plu validas. Nuligu la kontrolon aŭ atendu ĝian eksvalidiĝon antaŭ ol reelekti.",
     expired: "La kontrolo eksvalidiĝis. Reelektu la dosieron.",
+    recordMatches: "La nova registraĵo kaj ĝia SHA-256 kongruas kun la aprobita dosiero. La origina alŝuto restas nekonfirmita.",
+    recordDiffers: "La registro ne konfirmas la aprobitan dosieron kaj ĝian SHA-256. La origina alŝuto restas nekonfirmita.",
     preserveExtension: "Konservu la originalan sufikson .wav aŭ .mp4.",
   },
 };

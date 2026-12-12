@@ -1,4 +1,6 @@
 import test from "node:test";
+import { APIError } from "../src/api.ts";
+import { ownedFolderView } from "../src/owned-folders-model.ts";
 import assert from "node:assert/strict";
 import { harness, click, flush } from "./auth-static-harness.ts";
 
@@ -93,6 +95,191 @@ test("a placement hold cannot revive a mounted media upload approval", async (t)
       }
       assert.equal(has("cancel"), false);
       assert.equal(button("preview").props.disabled, true);
+    });
+  }
+});
+
+test("manual refresh compares only a lost mounted upload's original catalog transition", async (t) => {
+  for (const mode of [
+    "match",
+    "stop",
+    "digest",
+    "revision",
+    "generation",
+    "rename",
+    "reuse",
+    "replaced",
+    "retry",
+    "owner",
+    "hold",
+  ]) {
+    await t.test(mode, async (t) => {
+      const calls: string[] = [];
+      const h = harness(
+        async () => assert.fail("unexpected network"),
+        undefined,
+        {
+          components: ["./OwnedMountedMediaIntake.vue"],
+        },
+      );
+      const pending = Promise.withResolvers<void>();
+      const original = {
+        id: "f-" + "2".repeat(32),
+        name: "prior.wav",
+        revision: 1,
+        bytes: file.size,
+        sha256: "b".repeat(64),
+        trashed: false,
+      };
+      const added = {
+        ...original,
+        id: mode === "reuse" ? original.id : "f-" + "3".repeat(32),
+        name: file.name,
+        sha256: (mode === "digest" ? "d" : "e").repeat(64),
+        revision: mode === "revision" ? 2 : 1,
+      };
+      let reads = 0;
+      const list = async (target: string, scope: string) => {
+        calls.push("list:" + target + ":" + scope);
+        if (target === "root")
+          return ownedFolderView(
+            {
+              current: { id: "root", name: "root", parent: "", revision: 2 },
+              children: [folder],
+              version: 4,
+              generation: 6,
+            },
+            target,
+          );
+        reads++;
+        if (reads === 2 && mode === "retry") throw new APIError("files_busy");
+        const changed = reads > 1;
+        return ownedFolderView(
+          {
+            current: changed
+              ? {
+                  ...folder,
+                  revision: 3,
+                  name: mode === "rename" ? "Other" : folder.name,
+                }
+              : folder,
+            children: [],
+            version: changed ? 5 : 4,
+            generation: changed ? (mode === "generation" ? 9 : 8) : 6,
+            mountedMedia: "mounted-media-v1",
+            items: changed
+              ? mode === "reuse"
+                ? [added]
+                : mode === "replaced"
+                  ? [{ ...original, id: "f-" + "4".repeat(32) }, added]
+                  : [original, added]
+              : [original],
+          },
+          target,
+        );
+      };
+      const noWrite = () => assert.fail("unexpected extra mutation");
+      const view = h.mount("OwnedFoldersPane.vue", {
+        locale: "en",
+        scope: "owner-a",
+        canCreate: true,
+        trashReadback: "available",
+        list,
+        create: noWrite,
+        move: noWrite,
+        moveFile: noWrite,
+        renameFile: noWrite,
+        renameFolder: noWrite,
+        upload: noWrite,
+        download: noWrite,
+        mediaIntake: {
+          preview: async (upload: unknown) => {
+            calls.push("preview");
+            return {
+              id,
+              destination: folder,
+              expires: new Date(Date.now() + 60000).toISOString(),
+              proposal: { upload, bytes: file.size, sha256: "e".repeat(64) },
+            };
+          },
+          write: async () => {
+            calls.push("write");
+            await pending.promise;
+            throw Error("reply unavailable");
+          },
+          cancel: noWrite,
+        },
+      });
+      t.after(() => view.app.unmount());
+      const observed = () =>
+        h.nodes().find((n) => n.props.id === "owned-media-readback");
+      const refresh = () =>
+        click(
+          h
+            .nodes()
+            .find((n) => n.type === "button" && n.text === "Refresh folder")!,
+        );
+      await click(h.id("owned-folders-toggle"));
+      await click(
+        h.nodes().find((n) => n.type === "bdi" && n.text === folder.name)!
+          .parent!,
+      );
+      h.id("owned-media-file").props.onChange({
+        target: { files: [file], value: "" },
+      });
+      await flush();
+      await click(h.id("owned-media-preview"));
+      const submit = h.id("owned-media-confirm").props.onClick();
+      view.props.canCreate = false;
+      if (mode === "hold") view.props.trashReadback = "held";
+      await flush();
+      if (mode === "stop") await click(h.id("owned-media-stop"));
+      pending.resolve();
+      await submit;
+      view.props.canCreate = true;
+      view.props.trashReadback = "available";
+      await flush();
+      assert.deepEqual(calls, [
+        "list:root:owner-a",
+        "list:" + folder.id + ":owner-a",
+        "preview",
+        "write",
+      ]);
+      assert.ok(!observed());
+      if (mode === "owner") {
+        view.props.scope = "owner-b";
+        await flush();
+        assert.ok(!observed());
+        assert.equal(
+          h.nodes().some((n) => n.text === file.name),
+          false,
+        );
+        return;
+      }
+      await refresh();
+      if (mode === "retry") {
+        assert.ok(!observed());
+        await refresh();
+      }
+      if (mode === "hold") assert.ok(!observed());
+      else {
+        const matched = ["match", "retry", "stop"].includes(mode);
+        assert.equal(
+          observed()?.props["data-result"],
+          matched ? "matches" : "different",
+        );
+        assert.match(
+          h
+            .nodes()
+            .map((n) => n.text ?? "")
+            .join(" "),
+          /original upload is still unconfirmed/,
+        );
+      }
+      assert.deepEqual(
+        calls.slice(4),
+        Array(mode === "retry" ? 2 : 1).fill("list:" + folder.id + ":owner-a"),
+      );
     });
   }
 });
