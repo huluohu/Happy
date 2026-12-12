@@ -41,3 +41,42 @@ export function jobHistoryStatuses(
   if (selected) values.add(selected);
   return [...values];
 }
+
+// Rules refer to a specific operation. Never infer ownership from a shared
+// service name, and never let the terminal history filter hide a live control.
+export function observationHistoryPage<
+  T extends HistoryJob & { operation?: string; planId: string },
+>(
+  jobs: readonly T[],
+  operation: "stun.binding" | "ddns.fixture_sync",
+  service: string,
+  requested: number,
+  boundPlanId = "",
+) {
+  const pinned: T[] = [],
+    settled: T[] = [];
+  const services = new Set<string>();
+  for (const job of jobs) {
+    if (job.operation !== operation) continue;
+    if (
+      (job.status !== "succeeded" && job.status !== "failed") ||
+      (boundPlanId && job.planId === boundPlanId)
+    ) {
+      pinned.push(job);
+      continue;
+    }
+    settled.push(job);
+    if (job.service) services.add(job.service);
+  }
+  if (service) services.add(service);
+  return {
+    ...jobHistoryPage(
+      settled,
+      { service, status: "", idPrefix: "" },
+      requested,
+    ),
+    pinned: pinned.reverse(),
+    services: [...services].sort(),
+    available: settled.length,
+  };
+}

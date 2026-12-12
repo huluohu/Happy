@@ -214,15 +214,3 @@ const failures: Record<string, MessageKey> = {
 export function stunError(code: string): MessageKey {
   return Object.hasOwn(failures, code) ? failures[code]! : "stunFailed";
 }
-
-export function stunHistoryJobs(jobs: Job[], boundPlanId: string): Job[] {
-  const history = jobs
-    .filter((j) => j.operation === "stun.binding")
-    .slice()
-    .reverse();
-  const recent = history.slice(0, 20),
-    bound = history.find((j) => j.planId === boundPlanId);
-  return bound && !recent.some((j) => j.id === bound.id)
-    ? [...recent.slice(0, 19), bound]
-    : recent;
-}

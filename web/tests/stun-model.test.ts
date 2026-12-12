@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  stunHistoryJobs,
   stunDraft,
   stunPayload,
   stunField,
@@ -9,6 +8,7 @@ import {
   StunApproval,
 } from "../src/stun-model.ts";
 import { localeKeys, messages } from "../src/locales.ts";
+import { observationHistoryPage } from "../src/job-history-model.ts";
 import type { Plan, Job } from "../src/api.ts";
 test("passive STUN payload is exact, detached and disabled by default", () => {
   const d = stunDraft();
@@ -231,11 +231,15 @@ test("bound original interrupted receipt remains visible beyond the recent twent
         }) as Job,
     ),
   ];
-  const rows = stunHistoryJobs(history, "bound");
-  assert.equal(rows.length, 20);
-  assert.ok(rows.some((j) => j.id === "original"));
-  assert.equal(rows[0]?.id, "new-29");
-  assert.equal(stunHistoryJobs(history, "")[19]?.id, "new-10");
+  const page = observationHistoryPage(history, "stun.binding", "", 1, "bound");
+  assert.equal(page.rows.length, 20);
+  assert.deepEqual(page.pinned, [bound]);
+  assert.equal(page.rows[0]?.id, "new-29");
+  assert.equal(page.rows[19]?.id, "new-10");
+  const next = observationHistoryPage(history, "stun.binding", "", 2);
+  assert.deepEqual(next.pinned, [bound]);
+  assert.equal(next.rows.length, 10);
+  assert.equal(next.rows[9]?.id, "new-0");
 });
 
 test("TCP STUN is explicit and capped at one send without changing legacy UDP payload", () => {

@@ -18,6 +18,7 @@ let requestHandler: (...args: unknown[]) => Promise<unknown> = async () => {
 import { renderToString } from "@vue/server-renderer";
 import ts from "typescript";
 import * as poolModel from "../src/backend-pool-model.ts";
+import * as historyModel from "../src/job-history-model.ts";
 import * as model from "../src/stun-model.ts";
 import * as ddns from "../src/ddns-model.ts";
 import * as certificate from "../src/certificate-model.ts";
@@ -78,6 +79,9 @@ function component(file: string) {
           authenticationTransaction: (action: () => Promise<unknown>) =>
             action(),
         };
+      if (name === "./job-history-model") return historyModel;
+      if (name === "./ObservationHistoryControls.vue")
+        return { default: component("ObservationHistoryControls.vue") };
       if (name === "./stun-model") return model;
       if (name === "./ddns-model") return ddns;
       if (name === "./certificate-model") return certificate;

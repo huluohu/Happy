@@ -18,7 +18,6 @@ import {
   type State,
 } from "./api";
 import {
-  stunHistoryJobs,
   stunDraft,
   stunPayload,
   stunField,
@@ -26,6 +25,8 @@ import {
   StunApproval,
   type StunRecovery,
 } from "./stun-model";
+import { observationHistoryPage } from "./job-history-model";
+import ObservationHistoryControls from "./ObservationHistoryControls.vue";
 import { PreviewGate } from "./request-gate";
 import ConfigurationReview from "./ConfigurationReview.vue";
 import { messages, type MessageKey } from "./locales";
@@ -61,11 +62,24 @@ const configs = computed(() =>
   props.state.services.filter((s) => s.kind === "stun"),
 );
 const observedJobs = computed(() => props.state.jobs.map(withVerifiedTerminal));
-const jobs = computed(() =>
-  stunHistoryJobs(
+const historyService = ref(""),
+  historyPage = ref(1);
+const history = computed(() =>
+  observationHistoryPage(
     observedJobs.value,
+    "stun.binding",
+    historyService.value,
+    historyPage.value,
     approval.submitted ? (approval.plan?.id ?? "") : "",
   ),
+);
+const jobs = computed(() => [...history.value.pinned, ...history.value.rows]);
+watch(
+  historyService,
+  () => {
+    historyPage.value = 1;
+  },
+  { flush: "sync" },
 );
 const pending = computed(() =>
   observedJobs.value.some(
@@ -221,7 +235,11 @@ async function prepare(s?: Spec) {
     !pending.value &&
     sessionStamp === props.state.sessionStamp &&
     ownerStamp === props.state.ownerStamp &&
-    gate.accepts(token, props.state.version, props.state.identityVersion ?? 0) &&
+    gate.accepts(
+      token,
+      props.state.version,
+      props.state.identityVersion ?? 0,
+    ) &&
     (!s || (spec.enabled && configs.value.some(sameRule)));
   busy.value = true;
   error.value = "";
@@ -257,7 +275,8 @@ function accept(j: Job) {
     !j.id ||
     j.planId !== approval.plan.id ||
     j.operation !== approval.plan.operation ||
-    (j.operation === "stun.binding" && j.service !== approval.plan.after.name) ||
+    (j.operation === "stun.binding" &&
+      j.service !== approval.plan.after.name) ||
     (approval.jobId && approval.jobId !== j.id)
   )
     return;
@@ -518,6 +537,8 @@ watch(
     // Presentation/configuration updates and partial history reads cannot
     // withdraw exact terminal evidence within the same authenticated scope.
     verifiedTerminals.value.clear();
+    historyService.value = "";
+    historyPage.value = 1;
     if (notice.value === "stunCancelHelp") notice.value = null;
   },
   { flush: "sync" },
@@ -735,8 +756,22 @@ onUnmounted(() => {
       <button :disabled="reading || !active" @click="$emit('refresh')">
         {{ t("refresh") }}
       </button>
-      <p v-if="!jobs.length">{{ t("empty") }}</p>
-      <div v-for="job in jobs" :key="job.id" class="surface">
+      <ObservationHistoryControls
+        v-if="history.available || historyService"
+        module-id="stun"
+        :locale="locale"
+        :service="historyService"
+        :history="history"
+        @service="historyService = $event"
+        @page="historyPage = $event"
+      />
+      <p v-if="!jobs.length && !historyService">{{ t("empty") }}</p>
+      <div
+        v-for="job in jobs"
+        :key="job.id"
+        :data-observation-id="job.id"
+        class="surface"
+      >
         <p class="technical-wrap">
           <template v-if="job.service">
             <code>{{ job.service }}</code> ·

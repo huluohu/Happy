@@ -10,6 +10,8 @@ import {
 } from "./api";
 import { messages, type MessageKey } from "./locales";
 import type { Locale } from "./preferences";
+import { observationHistoryPage } from "./job-history-model";
+import ObservationHistoryControls from "./ObservationHistoryControls.vue";
 import { PreviewGate } from "./request-gate";
 import { resolveOutcome } from "./outcome";
 import {
@@ -55,6 +57,35 @@ const cloudflareConfigs = computed(() =>
   ),
 );
 const cloudflareText = computed(() => cloudflareDNSReadOnly[props.locale]);
+const historyService = ref(""),
+  historyPage = ref(1);
+const history = computed(() =>
+  observationHistoryPage(
+    props.state.jobs,
+    "ddns.fixture_sync",
+    historyService.value,
+    historyPage.value,
+  ),
+);
+watch(
+  historyService,
+  () => {
+    historyPage.value = 1;
+  },
+  { flush: "sync" },
+);
+watch(
+  [
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
+    () => props.state.identityVersion,
+  ],
+  () => {
+    historyService.value = "";
+    historyPage.value = 1;
+  },
+  { flush: "sync" },
+);
 const pending = computed(() => pendingFixtureJobs(props.state.jobs));
 const busy = ref(false),
   plan = ref<Plan | null>(null),
@@ -369,14 +400,46 @@ onUnmounted(() => {
     <section v-if="pending.length" class="surface" aria-live="polite">
       <h2>{{ t("ddnsUnresolved") }}</h2>
       <p>{{ t("ddnsVerifyBoundary") }}</p>
-      <div v-for="job in pending" :key="job.id" class="service-row">
-        <code>{{ job.id }}</code
+      <div
+        v-for="job in pending"
+        :key="job.id"
+        :data-observation-id="job.id"
+        class="service-row"
+      >
+        <code>{{ job.service ? job.service + " · " : "" }}{{ job.id }}</code
         ><button
           :disabled="busy || state.writeBlocked || state.canWrite !== true"
           @click="verify(job)"
         >
           {{ t("ddnsVerify") }}
         </button>
+      </div>
+    </section>
+    <section v-if="history.available || historyService" class="surface">
+      <h2>{{ t("ddnsFixtureHistory") }}</h2>
+      <ObservationHistoryControls
+        module-id="ddns"
+        :locale="locale"
+        :service="historyService"
+        :history="history"
+        @service="historyService = $event"
+        @page="historyPage = $event"
+      />
+      <div
+        v-for="job in history.rows"
+        :key="job.id"
+        :data-observation-id="job.id"
+        class="service-row"
+      >
+        <div class="technical-wrap">
+          <strong v-if="job.service">{{ job.service }} · </strong
+          ><code>{{ job.id }}</code>
+          <p>
+            <time :datetime="job.at">{{ job.at }}</time> ·
+            {{ t(fixtureOutcome(job)) }}
+          </p>
+          <code v-if="job.code" class="danger">{{ job.code }}</code>
+        </div>
       </div>
     </section>
     <section class="surface">
