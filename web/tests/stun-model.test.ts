@@ -271,3 +271,13 @@ test("unknown STUN history explains interruption and persistence uncertainty wit
   );
   assert.equal(stunError("unexpected-response"), "stunFailed");
 });
+
+test("an explicit UDP profile belongs only to its original service", () => {
+  const draft = { ...stunDraft(), name: "original" };
+  const saved = stunPayload(draft);
+  saved.stun!.transport = "udp";
+  assert.equal(stunPayload(draft, saved).stun?.transport, "udp");
+  assert.equal(stunPayload({ ...draft, name: "new" }, saved).stun?.transport, undefined);
+  assert.equal(stunPayload(draft).stun?.transport, undefined);
+  assert.equal(saved.stun!.transport, "udp");
+});

@@ -1033,3 +1033,53 @@ test("STUN shows an exact submitted receipt before history catches up, without l
     });
   }
 });
+
+test("STUN editing an IPv6 loopback timeout preserves the exact UDP profile under review", async (t) => {
+  for (const mode of ["explicit", "legacy", "changed reply", "copy", "switch to tcp"] as const) {
+    await t.test(mode, async (t) => {
+      const saved = {
+        ...config,
+        stun: {
+          ...config.stun,
+          server: "[::1]:16675",
+          ...(mode === "legacy" ? {} : { transport: "udp" }),
+        },
+      };
+      const calls: unknown[] = [];
+      const copy = mode === "copy";
+      const host = harness(async (path, body) => {
+        calls.push([path, structuredClone(body)]);
+        const after = structuredClone(body);
+        if (mode === "changed reply") delete after.stun.transport;
+        return {
+          id: "edit-udp", version: 2, identityVersion: 1, actor: "owner",
+          expires: "2099-01-01T00:00:00Z", cancelled: false, digest: "d".repeat(64),
+          before: copy ? null : saved, after,
+        };
+      }, undefined, { components: ["./ConfigurationReview.vue"] });
+      const mounted = host.mount("StunView.vue", {
+        locale: "en", active: true, blocked: false, recovery: null,
+        state: {
+          version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
+          sessionStamp: "a".repeat(64), ownerStamp: "b".repeat(64),
+          services: [saved], jobs: [],
+        },
+      });
+      t.after(() => mounted.app.unmount());
+      const label = copy ? messages.en.stunCopy : messages.en.stunEdit;
+      await click(host.nodes().find((n) => n.type === "button" && n.text?.trim() === label)!);
+      if (copy) await set(host.id("stun-name"), "second");
+      if (mode === "switch to tcp") await set(host.id("stun-transport"), "tcp");
+      await set(host.id("stun-timeoutMs"), 2100);
+      await host.nodes().find((n) => n.type === "form")!.props.onSubmit({ preventDefault() {} });
+      await flush();
+      const transport = mode === "switch to tcp" ? "tcp" : copy ? undefined : saved.stun.transport;
+      const expected = {
+        ...saved, name: copy ? "second" : saved.name, enabled: !copy,
+        stun: { ...config.stun, server: saved.stun.server, timeoutMs: 2100, ...(transport ? { transport } : {}) },
+      };
+      assert.deepEqual(JSON.parse(JSON.stringify(calls)), [["preview", expected]]);
+      assert.equal(host.nodes().some((n) => n.props.id === "stun-review"), mode !== "changed reply");
+    });
+  }
+});

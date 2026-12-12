@@ -15,7 +15,13 @@ export function stunDraft(): StunDraft {
     attempts: 1,
   };
 }
-export function stunPayload(d: StunDraft): Spec {
+export function stunPayload(d: StunDraft, selected?: Spec | null): Spec {
+  // Omitted and explicit UDP are both valid but have distinct state hashes.
+  const keepUDP =
+    d.transport === "udp" &&
+    selected?.kind === "stun" &&
+    selected.name === d.name &&
+    selected.stun?.transport === "udp";
   return {
     kind: "stun",
     name: d.name,
@@ -24,7 +30,7 @@ export function stunPayload(d: StunDraft): Spec {
       server: d.server,
       timeoutMs: d.timeoutMs,
       attempts: d.attempts,
-      ...(d.transport === "tcp" ? { transport: "tcp" } : {}),
+      ...(d.transport === "tcp" || keepUDP ? { transport: d.transport } : {}),
     },
   } as Spec;
 }

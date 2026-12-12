@@ -241,7 +241,7 @@ async function prepare(s?: Spec) {
       return;
     }
   }
-  const spec = s ? snapshot(s) : stunPayload(draft),
+  const spec = s ? snapshot(s) : stunPayload(draft, selected.value),
     before = s ? spec : selected.value,
     { version, sessionStamp, ownerStamp } = props.state,
     identity = props.state.identityVersion ?? 0;
