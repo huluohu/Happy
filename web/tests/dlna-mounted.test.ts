@@ -3115,3 +3115,116 @@ test("DLNA rechecks the loaded restart-locked folder before a new approval, neve
   assert.ok(text().includes(dlnaMessages.en.runtime_listening));
   assert.ok(!text().includes(extra.name));
 });
+
+test("DLNA re-reads after a write hold without resuming an old review or losing dispatched evidence", async (t) => {
+  let pause = false,
+    release: (() => void) | undefined;
+  const x = setup({
+    lost: true,
+    transaction: async (
+      action: () => Promise<unknown>,
+      current: () => boolean,
+    ) => {
+      if (pause) {
+        pause = false;
+        await new Promise<void>((r) => {
+          release = r;
+        });
+      }
+      if (current && !current()) throw Error("superseded");
+      return action();
+    },
+  });
+  t.after(() => x.view.app.unmount());
+  const access = async (allowed: boolean) => {
+    x.context.allowed = allowed;
+    x.view.props.state = { ...x.state, writeBlocked: !allowed };
+    await flush();
+  };
+  const count = (p: string) => x.calls.filter((c) => c.path === p).length;
+  const confirm = () =>
+    click(
+      x.host
+        .nodes()
+        .find(
+          (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+        )!,
+    );
+  await fill(x);
+  assert.ok(x.host.id("dlna-review"));
+  pause = true;
+  const queued = confirm();
+  await flush();
+  assert.ok(release);
+  await access(false);
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "dlna-review"));
+  const n = count("dlna/status");
+  await access(true);
+  release();
+  await queued;
+  await flush();
+  assert.equal(count("dlna/status"), n + 1);
+  assert.equal(count("dlna/preview"), 1);
+  assert.equal(count("dlna/execute"), 0);
+  assert.equal(count("dlna/cancel"), 0);
+  assert.ok(!x.host.id("dlna-prepare").props.disabled);
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(count("dlna/preview"), 2);
+  await confirm();
+  await flush();
+  assert.ok(x.host.id("dlna-check"));
+  await access(false);
+  assert.ok(x.host.id("dlna-check").props.disabled);
+  await access(true);
+  assert.equal(count("dlna/receipt"), 0);
+  await click(x.host.id("dlna-check"));
+  await flush();
+  assert.deepEqual(
+    x.calls.filter((c) => c.path === "dlna/receipt").map((c) => c.body),
+    [{ planId: x.review().id, digest: x.review().digest }],
+  );
+  assert.equal(count("dlna/execute"), 1);
+  assert.equal(count("dlna/cancel"), 0);
+});
+test("DLNA cannot dispatch a queued preview after a same-version permission round trip", async (t) => {
+  let pause = false,
+    release: (() => void) | undefined;
+  const x = setup({
+    transaction: async (
+      action: () => Promise<unknown>,
+      current: () => boolean,
+    ) => {
+      if (pause) {
+        pause = false;
+        await new Promise<void>((r) => {
+          release = r;
+        });
+      }
+      if (current && !current()) throw Error("superseded");
+      return action();
+    },
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await set(x.host.id("dlna-name"), "media");
+  await click(x.host.id("dlna-select-" + source.id));
+  pause = true;
+  const queued = x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.ok(release);
+  for (const canWrite of [false, true]) {
+    x.context.allowed = canWrite;
+    x.view.props.state = { ...x.state, canWrite };
+    await flush();
+  }
+  release();
+  await queued;
+  await flush();
+  assert.ok(!x.calls.some((c) => c.path === "dlna/preview"));
+  assert.ok(!x.host.id("dlna-prepare").props.disabled);
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(x.calls.filter((c) => c.path === "dlna/preview").length, 1);
+  assert.ok(x.host.id("dlna-review"));
+});

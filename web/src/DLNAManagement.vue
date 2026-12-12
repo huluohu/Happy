@@ -623,6 +623,7 @@ watch(
     () => props.state.identityVersion,
     () => props.active,
     () => props.readStatus,
+    baseAllowed,
   ],
   ([, , , status], [, , , previous]) => {
     const interrupted =
@@ -637,7 +638,9 @@ watch(
         : null;
     if (interruptedStart.value && !sameReviewScope(interruptedStart.value))
       interruptedStart.value = null;
-    invalidate();
+    // A write hold can change without a version bump. Discard unsent
+    // authority locally; leave any dispatched receipt intact.
+    invalidate(baseAllowed.value);
     if (interrupted) interruptedStart.value = interrupted;
     readGate.invalidate();
     readGeneration++;
@@ -1042,6 +1045,7 @@ async function prepare(stop?: DLNAService) {
       () =>
         current(origin) &&
         !props.blocked &&
+        epoch === generation &&
         gate.accepts(
           ticket,
           props.currentContext().version,
