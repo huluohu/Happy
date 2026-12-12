@@ -219,8 +219,8 @@ func validateRecord(name string, raw []byte) error {
 			return errors.New("invalid_installation_receipt")
 		}
 	case *BackupReceipt:
-		if !validID(v.ID) || !hashPattern.MatchString(v.InventorySHA256) || !hashPattern.MatchString(v.MetadataSHA256) || v.Bytes < 0 || v.Bytes > maxBackupBytes || v.EntryCount > maxBackupEntries {
-			return errors.New("invalid_backup_receipt")
+		if e := validateBackupReceipt(*v); e != nil {
+			return e
 		}
 	case *Transaction:
 		if !oneOf(v.TerminalStatus, "", "installed_initialization_required", "running_management_ready", "stopped_same_release", "installed_stopped", "aborted_before_candidate", "removed_data_retained") {
@@ -795,6 +795,16 @@ func establishPrivateDurability(fs fsAccess, target string, want []byte) error {
 	got, e = hashFile(f, initial.Size)
 	if e != nil || got != expected {
 		return errors.New("private_record_changed")
+	}
+	return nil
+}
+
+// validateBackupReceipt is shared by disjoint envelope/record types. It
+// validates receipt fields only, never the existence or bytes of a backup.
+func validateBackupReceipt(v BackupReceipt) error {
+	if !validID(v.ID) || !hashPattern.MatchString(v.InventorySHA256) ||
+		!hashPattern.MatchString(v.MetadataSHA256) || v.Bytes < 0 || v.Bytes > maxBackupBytes || v.EntryCount > maxBackupEntries {
+		return errors.New("invalid_backup_receipt")
 	}
 	return nil
 }

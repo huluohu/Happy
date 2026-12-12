@@ -29,6 +29,9 @@ func decodeAppBackupEnvelope(raw []byte) (appBackupEnvelope, error) {
 	if err := decodeClosed(raw, 16<<10, &envelope); err != nil || envelope.Scope != appBackupReceiptScope {
 		return envelope, errors.New("backup_scope_mismatch")
 	}
+	if err := validateBackupReceipt(envelope.Content); err != nil {
+		return appBackupEnvelope{}, err
+	}
 	return envelope, nil
 }
 
