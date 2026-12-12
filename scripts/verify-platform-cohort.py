@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-check one local Happy candidate cohort; QPKG inputs must use the reviewed held QDK layout. No installation."""
+"""Cross-check one local Happy candidate cohort; supports fresh native and held QDK layouts. No installation."""
 import argparse
 from hashlib import file_digest, sha256
 import io
@@ -10,6 +10,7 @@ import runpy
 import subprocess
 import sys
 import tarfile
+import zlib
 
 ROLES = {("docker", "amd64"), ("docker", "arm64"), ("linux", "amd64"), ("linux", "arm64"),
          ("openwrt", "amd64"), ("openwrt", "arm64"), ("dsm", "amd64"), ("qnap", "amd64"),
@@ -121,6 +122,58 @@ def verify_apk_dump(dump, architecture, wanted):
          "OpenWrt Happy binary identity differs")
 
 
+def qdk_native(path, arch, rev, tree, wanted):
+    # The whole artifact is independently pinned. Derive the payload span
+    # from qbuild's header, never a caller-selected offset into the wrapper.
+    # This checks native bytes, not installer behavior or release approval.
+    with path.open("rb") as stream:
+        prefix = stream.read(64 << 10)
+        lengths = re.search(rb"\nscript_len=([0-9]{1,5})\n", prefix)
+        need(lengths is not None, "missing native QDK header")
+        header_size = int(lengths[1])
+        header = prefix[:header_size]
+        cpu = {"amd64": b"x86_64", "arm64": b"aarch64"}[arch]
+        need(len(header) == header_size and header.startswith(b"#!/bin/sh\n")
+             and header.endswith(b"\nexit 1\n") and b"/bin/sh qinstall.sh " in header
+             and re.findall(rb'expr match "\$cpu_arch" "([^"]+)"', header) == [cpu]
+             and re.findall(rb"\nscript_len=([^\n]+)", header) == [lengths[1]],
+             "unexpected native QDK header or CPU")
+        sizes = re.findall(rb"\noffset=\$\(/usr/bin/expr \$(script_len|offset) \+ ([0-9]{1,10})\)", header)
+        need([name for name, _ in sizes] == [b"script_len", b"offset"], "invalid native QDK offsets")
+        control, data = (int(size) for _, size in sizes)
+        need(0 < control <= 1 << 20 and control % 512 == 0 and 0 < data <= 140 << 20
+             and header_size + control + data + 100 == path.stat().st_size, "invalid native QDK span")
+        stream.seek(header_size + control)
+        inflater = zlib.decompressobj(31)
+        try:
+            raw = inflater.decompress(stream.read(data), (132 << 20) + 1)
+        except zlib.error as error:
+            raise ValueError("invalid QDK compression") from error
+        need(inflater.eof and not inflater.unused_data and len(raw) <= 132 << 20, "unexpected QDK payload end")
+        need(re.fullmatch(rb" {40}[ 0-9]{10} {10}Happy {15}[0-9][0-9. ]{9}QNAPQPKG  ", stream.read(101)),
+             "invalid native QDK footer")
+    dirs = {"./bin", "./share", "./share/happy"}
+    base = dirs | {"./bin/happy", "./Happy.sh", "./share/source.json", "./share/happy/THIRD_PARTY_NOTICES.md"}
+    actor = {"./Happy-local-actor.sh", "./bin/happy-qnap-owned-start"}
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
+        seen, end = set(), 0
+        for member in tar:
+            name = member.name
+            mode = 0o755 if name in dirs or name.endswith(".sh") or name.startswith("./bin/") else 0o644
+            need(name in base | actor and name not in seen and member.mode == mode
+                 and not member.issparse() and not member.pax_headers and member.offset == end
+                 and member.offset_data == end + 512 and
+                 (member.isdir() and not member.size if name in dirs else member.isreg() and 0 < member.size <= 64 << 20),
+                 "unexpected native QDK member")
+            seen.add(name)
+            end = member.offset_data + ((member.size + 511) // 512) * 512
+        need(seen in (base, base | actor) and 1024 <= len(raw)-end <= 10240 and len(raw) % 512 == 0
+             and not any(raw[end:]), "incomplete native QDK roster or padding")
+        need(metadata(tar, "./share/source.json") == {"revision": rev, "tree": tree, "sha256": wanted},
+             "native QDK provenance differs")
+        binary(tar, "./bin/happy", arch, wanted)
+
+
 def qdk_held_shell(tar, arch, wanted):
     members = []
     end = 0
@@ -207,6 +260,8 @@ def artifact(row, rev, tree, wanted, apk_root):
     fields = {"platform", "architecture", "path", "sha256"}
     if platform == "openwrt":
         fields |= {"key", "key_sha256"}
+    elif platform == "qnap" and row.get("qdkFormat") == "native-fresh-v1":
+        fields.add("qdkFormat")
     elif platform == "qnap":
         fields |= {"dataOffset", "dataBytes", "payloadSHA256"}
         if "qdkFormat" in row:
@@ -219,6 +274,8 @@ def artifact(row, rev, tree, wanted, apk_root):
          "artifact digest or size differs")
     if platform == "openwrt":
         apk(path, row, wanted, apk_root)
+    elif platform == "qnap" and row.get("qdkFormat") == "native-fresh-v1":
+        qdk_native(path, arch, rev, tree, wanted)
     elif platform == "qnap":
         offset, size = row["dataOffset"], row["dataBytes"]
         need(type(offset) is int and type(size) is int and 0 < offset < 64 << 10
@@ -287,15 +344,52 @@ def artifact(row, rev, tree, wanted, apk_root):
     return {"platform":platform,"architecture":arch,"artifactSHA256":pinned,"happySHA256":wanted}
 
 
+def verify_fnos_receipt(cohort, pin):
+    """Bind the optional reviewed fnOS build record to this exact Linux archive."""
+    rows = {(row["platform"], row["architecture"]): row for row in cohort["artifacts"]}
+    linux = rows["linux", "amd64"]
+    fpk = rows["fnos", "amd64"]
+    package = Path(fpk["path"])
+
+    def read(name, expected, limit):
+        path = package.with_name(name)
+        need(H.fullmatch(expected) and path.is_absolute() and path == path.resolve(strict=True)
+             and path.is_file(), "invalid fnOS producer sidecar")
+        with path.open("rb") as f:
+            raw = f.read(limit+1)
+        need(0 < len(raw) <= limit and sha256(raw).hexdigest() == expected, "fnOS sidecar digest differs")
+        return obj(raw)
+
+    receipt = read("fnos.json", pin, 64 << 10)
+    builder = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/fnos/build-fpk.py"))
+    need(set(receipt) == {"source", "tree", "binaries", "artifacts", "fnpackSHA256", "lockSHA256",
+                          "nativeArchiveSHA256", "version", "signed"}
+         and receipt["source"] == cohort["source"] and receipt["tree"] == cohort["tree"]
+         and receipt["binaries"] == {"amd64": cohort["binaries"]["amd64"]}
+         and receipt["artifacts"] == [fpk] and receipt["signed"] is False
+         and receipt["fnpackSHA256"] == builder["FNPACK"]
+         and receipt["nativeArchiveSHA256"] == linux["sha256"], "fnOS producer or native archive differs")
+    lock = read("Happy.lock.json", receipt["lockSHA256"], 4 << 20)
+    need(set(lock) == {"format", "sourceCommit", "sourceTree", "archiveSHA256", "version", "members"}
+         and lock["format"] == "happy-fnos-project-v1" and lock["version"] == receipt["version"]
+         and lock["archiveSHA256"] == linux["sha256"], "fnOS project lock differs")
+    builder["match"](lock, {"sourceCommit": cohort["source"], "sourceTree": cohort["tree"]},
+                     {"sha256": cohort["binaries"]["amd64"]})
+    need(builder["verify"](package, lock) == fpk["sha256"], "fnOS package differs from build receipt")
+
+
 def main():
     p=argparse.ArgumentParser(
         description=__doc__, allow_abbrev=False,
         epilog="Receipt JSON: source/tree full Git SHAs, binaries mapping amd64/arm64 to SHA-256, "
         "artifacts array with platform/architecture/absolute path/sha256. OpenWrt adds key/key_sha256 "
-        "(one reviewed key in its directory); held QPKG adds dataOffset/dataBytes/payloadSHA256. "
+        "(one reviewed key in its directory). For build-qpkg.py outputs add only qdkFormat=native-fresh-v1; "
+        "the QDK header selects the payload. Held QPKG adds dataOffset/dataBytes/payloadSHA256. "
         "The two-member held marker layout requires explicit qdkFormat=held-shell-v1; "
         "legacy HELD.json receipts omit it. Verify the source-to-binary mapping and receipt SHA independently. "
-        "Results do not qualify runtime, package signatures outside the OpenWrt check, or release.")
+        "An additional dsm/arm64 row is supported alongside dsm/amd64. Optional top-level "
+        "fnosReceiptSHA256 pins the producer's fnos.json beside the FPK, binding Happy.lock.json "
+        "and the Linux amd64 archive. Results do not qualify runtime, package signatures outside the OpenWrt check, or release.")
     p.add_argument("--receipt", required=True, type=Path, help="independently reviewed candidate cohort JSON")
     p.add_argument("--receipt-sha256", required=True, help="separately trusted SHA-256 of the whole receipt")
     p.add_argument("--apk-root", type=Path, help="reviewed OpenWrt x86 verifier runtime root")
@@ -308,17 +402,21 @@ def main():
         need(0 < len(raw) <= 64 << 10 and sha256(raw).hexdigest() == a.receipt_sha256,
              "detached trusted receipt differs")
         c=obj(raw)
-        need(set(c) == {"source","tree","binaries","artifacts"} and REV.fullmatch(c["source"])
+        fields = {"source","tree","binaries","artifacts"}
+        need(set(c) in (fields, fields | {"fnosReceiptSHA256"}) and REV.fullmatch(c["source"])
              and REV.fullmatch(c["tree"]), "invalid source pins")
         need(set(c["binaries"]) == {"amd64","arm64"} and all(H.fullmatch(x) for x in c["binaries"].values()),
              "wrong native binary pins")
         rows=c["artifacts"]
-        need(len(rows)==len(ROLES) and {(r["platform"],r["architecture"]) for r in rows}==ROLES,
+        roles = {(r["platform"],r["architecture"]) for r in rows}
+        need(len(rows) == len(roles) and roles in (ROLES, ROLES | {("dsm","arm64")}),
              "incomplete, duplicate, or unsupported platform cohort")
         proof=[artifact(r,c["source"],c["tree"],c["binaries"][r["architecture"]],a.apk_root) for r in rows]
+        if "fnosReceiptSHA256" in c:
+            verify_fnos_receipt(c, c["fnosReceiptSHA256"])
         print(json.dumps({"status":"same-native-bytes-only","source":c["source"],"tree":c["tree"],"artifacts":proof,
                           "release":False,"runtimeVerified":False},sort_keys=True))
-    except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, EOFError, tarfile.TarError, subprocess.SubprocessError) as e:
         p.exit(1,"REFUSED: " + str(e) + "\n")
 
 

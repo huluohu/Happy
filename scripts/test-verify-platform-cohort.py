@@ -46,6 +46,121 @@ class Cohort(unittest.TestCase):
                   "artifacts":[{"platform":p,"architecture":a,"path":str(self.archive),"sha256":"0"*64}
                                for p,a in ROLES]}
 
+    def test_optional_arm64_dsm_does_not_replace_required_roles(self):
+        arm = dict(self.r["artifacts"][0], platform="dsm", architecture="arm64")
+        self.r["artifacts"].append(arm)
+        self.archive.write_bytes(b"not yet reviewed")
+        self.refuse("artifact digest or size differs")  # Passed role validation.
+        self.r["artifacts"] = [r for r in self.r["artifacts"]
+                               if (r["platform"], r["architecture"]) != ("dsm", "amd64")]
+        self.refuse("incomplete, duplicate")
+
+    def test_fnos_producer_receipt_matches_native_archive_and_embedded_hooks(self):
+        fnos = TOOL.parent.parent / "packaging/native/fnos"
+        fixture = runpy.run_path(str(fnos/"tests/test_stage_project.py"))["Project"]()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        producer = runpy.run_path(str(fnos/"build-fpk.py"))
+        fixture.stage(*fixture.args)
+        lock_file = fixture.out/"Happy.lock.json"
+        lock = json.loads(lock_file.read_bytes())
+        staged = fixture.out/"Happy"
+        app = io.BytesIO()
+        with tarfile.open(fileobj=app, mode="w:gz", format=tarfile.USTAR_FORMAT) as tar:
+            for item in sorted((staged/"app").iterdir()):
+                tar.add(item, arcname=item.name)
+        (staged/"app.tgz").write_bytes(app.getvalue())
+        checksum = hashlib.md5(app.getvalue(), usedforsecurity=False).hexdigest()
+        with (staged/"manifest").open("a") as out:
+            out.write("checksum="+checksum+"\n")
+        package = fixture.out/"Happy-1.2.3-x86-unsigned.fpk"
+
+        def write_fixture():
+            with tarfile.open(package, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
+                for item in sorted(staged.iterdir()):
+                    if item.name != "app":
+                        tar.add(item, arcname=item.name)
+            return h(package.read_bytes())
+
+        row = dict(platform="fnos", architecture="amd64", path=str(package), sha256=write_fixture())
+        linux = dict(platform="linux", architecture="amd64", path=str(fixture.args[0]),
+                     sha256=h(fixture.args[0].read_bytes()))
+        source, tree = lock["sourceCommit"], lock["sourceTree"]
+        binaries = {"amd64": h(fixture.elf)}
+        cohort = dict(source=source, tree=tree, binaries=binaries, artifacts=[linux, row])
+        receipt = dict(source=source, tree=tree, binaries=binaries, artifacts=[row],
+                       fnpackSHA256=producer["FNPACK"], lockSHA256=h(lock_file.read_bytes()),
+                       nativeArchiveSHA256=linux["sha256"], version=lock["version"], signed=False)
+        tool = runpy.run_path(str(TOOL))
+        for item in (linux, row):
+            tool["artifact"](item, source, tree, binaries["amd64"], None)
+
+        def check(**updates):
+            raw = json.dumps(dict(receipt, **updates)).encode()
+            (fixture.out/"fnos.json").write_bytes(raw)
+            tool["verify_fnos_receipt"](cohort, h(raw))
+
+        check()
+        for key in ("nativeArchiveSHA256", "lockSHA256", "fnpackSHA256", "tree", "source"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(**{key: "e"*len(receipt[key])})
+        (staged/"cmd/main").write_bytes(b"unreviewed")
+        row["sha256"] = write_fixture()
+        with self.assertRaisesRegex(ValueError, "reviewed project"):
+            check()
+
+    def test_qnap_native_fresh_receipt_uses_real_layout_and_native_pins(self):
+        verify = runpy.run_path(str(TOOL))["artifact"]
+        path = self.root/"native.qpkg"
+        for arch, cpu, machine in (("amd64", "x86_64", 62), ("arm64", "aarch64", 183)):
+            elf = b"\x7fELF\x02\x01"+bytes(12)+machine.to_bytes(2, "little")+b"product"
+            row = dict(platform="qnap", architecture=arch, path=str(path), qdkFormat="native-fresh-v1")
+            for case in ("valid", "actor", "missing-helper", "duplicate", "wrong-tree", "wrong-hash",
+                         "inert", "misrouted", "suffix", "manual-offset"):
+                with self.subTest(arch=arch, case=case):
+                    marker = dict(revision=SOURCE, tree="e"*40 if case == "wrong-tree" else TREE,
+                                  sha256=h(elf))
+                    contents = [("bin", None), ("share", None), ("share/happy", None),
+                                ("share/happy/THIRD_PARTY_NOTICES.md", b"fixture"),
+                                ("Happy.sh", b"fixture"), ("share/source.json", json.dumps(marker).encode()),
+                                ("bin/happy", elf+b"!" if case == "wrong-hash" else elf)]
+                    if case in ("actor", "missing-helper"):
+                        contents.append(("Happy-local-actor.sh", b"actor"))
+                    if case == "actor":
+                        contents.append(("bin/happy-qnap-owned-start", elf+b"helper"))
+                    if case == "duplicate":
+                        contents.append(("bin/happy", elf))
+                    stream = io.BytesIO()
+                    with tarfile.open(fileobj=stream, mode="w:gz", format=tarfile.USTAR_FORMAT) as tar:
+                        for name, body in contents:
+                            member = tarfile.TarInfo("./"+name)
+                            if body is None:
+                                member.type, member.mode = tarfile.DIRTYPE, 0o755
+                                tar.addfile(member)
+                            else:
+                                if name.endswith(".sh") or name.startswith("bin/") and case != "inert":
+                                    member.mode = 0o755
+                                member.size = len(body)
+                                tar.addfile(member, io.BytesIO(body))
+                    data = stream.getvalue()
+                    header = ('#!/bin/sh\n[ $(/usr/bin/expr match "$cpu_arch" "'+cpu+'") -ne 0 ] || return 1\n'
+                              'script_len=1024\noffset=$(/usr/bin/expr $script_len + 10240)\n'
+                              f'offset=$(/usr/bin/expr $offset + {len(data)})\n'
+                              '( cd $_EXTRACT_DIR && /bin/sh qinstall.sh || echo "Installation Abort." )\n')
+                    if case == "misrouted":
+                        header = header.replace(cpu, "wrong")
+                    footer = b" "*40+b"1234567890"+b" "*10+b"Happy".ljust(20)+b"1.0".ljust(10)+b"QNAPQPKG  "
+                    path.write_bytes(header.encode().ljust(1016)+b"\nexit 1\n"+bytes(10240)+data+footer
+                                     + (b"!" if case == "suffix" else b""))
+                    receipt = dict(row, sha256=h(path.read_bytes()))
+                    if case == "manual-offset":
+                        receipt["dataOffset"] = 11264
+                    if case in ("valid", "actor"):
+                        self.assertEqual(verify(receipt, SOURCE, TREE, h(elf), None)["happySHA256"], h(elf))
+                    else:
+                        with self.assertRaises(ValueError):
+                            verify(receipt, SOURCE, TREE, h(elf), None)
+
     def test_qnap_explicit_held_shell_layout(self):
         verify = runpy.run_path(str(TOOL))["artifact"]
         marker = (b'#!/bin/sh\nprintf "%s\\n" "Held Happy QDK fixture: disabled; '
