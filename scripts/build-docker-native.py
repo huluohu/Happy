@@ -193,7 +193,9 @@ def export_pair(output, revision, source, products, plan, *, publish=None):
     rows = []
     for arch, product in products.items():
         path = output / ('happy-linux-' + arch + '.tar')
-        with tempfile.TemporaryFile() as context:
+        # The ELF and immutable source archive can be much larger than a
+        # system tmpfs. Keep the anonymous context on the private output volume.
+        with tempfile.TemporaryFile(dir=output) as context:
             write_context(ROOT, revision, arch, product, context)
             with path.open('xb') as dest:
                 subprocess.run(build_argv(revision, plan['source'], arch, product),

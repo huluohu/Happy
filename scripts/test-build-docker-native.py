@@ -73,7 +73,7 @@ class NativeDistribution(unittest.TestCase):
                 self.assertFalse({'--load', '--push'} & set(argv))
 
     def export(self, source='https://github.com/example/happy', *, replace_amd64=False, oci=False,
-               damage=None, wrong_arch=False):
+               damage=None, wrong_arch=False, scratch_on_output=False):
         tool = runpy.run_path(str(TOOL))
         build = tool['build']
         build.__globals__['ROOT'] = self.root
@@ -132,7 +132,23 @@ class NativeDistribution(unittest.TestCase):
             self.assertFalse(calls)
             return self.products[arch]
 
-        with patch.dict(tool['NATIVE'], verified_program=product), patch.object(subprocess, 'run', builder):
+        anonymous_file = tempfile.TemporaryFile
+
+        def context_file(*args, **kwargs):
+            if scratch_on_output:
+                folder = kwargs.get('dir')
+                packages = self.root / 'bin/packages'
+                if (not isinstance(folder, Path)
+                        or (not oci and folder != packages / 'happy-docker-v1')
+                        or (oci and (folder.name != 'pair' or folder.parent.parent != packages
+                                    or not folder.parent.name.startswith('.happy-oci-')))):
+                    raise OSError('system temporary volume is full; only package volume has space')
+                self.assertEqual(folder.stat().st_mode & 0o077, 0)
+            return anonymous_file(*args, **kwargs)
+
+        with (patch.dict(tool['NATIVE'], verified_program=product),
+              patch.object(subprocess, 'run', builder),
+              patch.object(tempfile, 'TemporaryFile', context_file)):
             result = build('v1', self.rev, 'example/happy', oci_layout=oci)
         return result, calls
 
@@ -304,6 +320,26 @@ class NativeDistribution(unittest.TestCase):
         self.assertEqual(calls, ['amd64', 'arm64'])
         self.assertEqual(json.loads((out / 'docker-pair.json').read_bytes()), pair)
         self.assertFalse((out / 'oci').exists())
+
+    def test_build_succeeds_with_space_only_on_private_package_volume(self):
+        result, calls = self.export(scratch_on_output=True)
+        self.assertEqual(calls, ['amd64', 'arm64'])
+        output = self.root / 'bin/packages/happy-docker-v1'
+        self.assertEqual(set(p.name for p in output.iterdir()),
+                         {'happy-linux-amd64.tar', 'happy-linux-arm64.tar', 'docker-pair.json'})
+        self.assertEqual(output.stat().st_mode & 0o077, 0)
+        self.assertEqual(json.loads((output / 'docker-pair.json').read_text()), result)
+
+    def test_oci_build_also_uses_private_package_volume(self):
+        result, calls = self.export(oci=True, scratch_on_output=True)
+        self.assertEqual(calls, ['amd64', 'arm64'])
+        parent = self.root / 'bin/packages'
+        output = parent / 'happy-docker-v1'
+        self.assertFalse(list(parent.glob('.happy-oci-*')))
+        self.assertEqual(set(p.name for p in output.iterdir()),
+                         {'happy-linux-amd64.tar', 'happy-linux-arm64.tar', 'docker-pair.json',
+                          'oci', 'oci-receipt.json'})
+        self.assertEqual(json.loads((output / 'docker-pair.json').read_text()), result)
 
     def test_missing_image_source_refuses_pair(self):
         with self.assertRaisesRegex(ValueError, 'repository'):
