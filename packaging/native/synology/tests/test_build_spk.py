@@ -1,0 +1,159 @@
+"""Bounded synthetic SPK structure fixtures. No DSM, signing, or execution."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import zlib
+
+ENTRY = Path(__file__).resolve().parents[1] / "build-spk.py"
+HOOKS = ("preinst", "postinst", "preuninst", "postuninst", "preupgrade", "postupgrade", "start-stop-status")
+REV, TREE = "a"*40, "b"*40
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def image(size):
+    def chunk(name, raw):
+        return struct.pack(">I", len(raw)) + name + raw + struct.pack(">I", zlib.crc32(name + raw))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes((size + 1)*size))) + chunk(b"IEND", b""))
+
+
+class BuildSPK(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.stage = self.base/"stage"
+        self.stage.mkdir()
+        (self.stage/"conf").mkdir()
+        (self.stage/"scripts").mkdir()
+        self.out = self.base/"happy.spk"
+        self.review = self.base/"review.json"
+        self.put("INFO", b'package="Happy"\nversion="0.1.2-7"\narch="geminilake"\nos_min_ver="7.2-72806"\nmaintainer="Happy Team"\ndescription="Happy fixture"\n')
+        self.put("conf/privilege", b'{"defaults":{"run-as":"package"}}\n')
+        self.put("PACKAGE_ICON.PNG", image(64))
+        self.put("PACKAGE_ICON_256.PNG", image(256))
+        for hook in HOOKS:
+            data = b"#!/bin/sh\n# inert fixture, never execute\nexit 73\n"
+            if hook == "start-stop-status":
+                data = b'#!/bin/sh\ncase "$1" in\nstatus) exit 4;;\n*) exit 73;;\nesac\n'
+            self.put("scripts/"+hook, data, 0o755)
+        self.payload()
+
+    def put(self, path, data, mode=0o644):
+        f = self.stage/path
+        f.write_bytes(data)
+        f.chmod(mode)
+
+    def payload(self, machine=62, *, extra=None):
+        header = bytearray(b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHI", 2,machine,1) + bytes(40))
+        entry = 0x400078
+        struct.pack_into("<QQ", header, 24, entry, 64)
+        struct.pack_into("<HHH", header, 52, 64, 56, 1)
+        segment = b"synthetic non-running candidate"
+        self.program = bytes(header) + struct.pack("<IIQQQQQQ",1,5,120,entry,0,len(segment),len(segment),4096) + segment
+        files = [("bin/happy", self.program, 0o755),
+                 ("share/source.json", json.dumps(dict(revision=REV,tree=TREE,sha256=sha(self.program))).encode(), 0o644)]
+        if extra:
+            files.append(extra)
+        with tarfile.open(self.stage/"package.tgz", "w:gz", format=tarfile.USTAR_FORMAT) as tar:
+            for name, b, mode in files:
+                m = tarfile.TarInfo(name)
+                m.size,m.mode = len(b),mode
+                tar.addfile(m,io.BytesIO(b))
+
+    def pin(self):
+        files = {p.relative_to(self.stage).as_posix():sha(p.read_bytes())
+                 for p in self.stage.rglob("*") if p.is_file()}
+        raw = json.dumps(dict(format="happy-synology-spk-input-v1", package="Happy",version="0.1.2-7",
+                             dsmArch="geminilake",minimumDSM="7.2-72806",elfArch="amd64",
+                             revision=REV,tree=TREE,binarySHA256=sha(self.program),files=files)).encode()
+        self.review.write_bytes(raw)
+        return sha(raw)
+
+    def run_build(self, pin, *, output=None):
+        return subprocess.run([sys.executable,"-IB",str(ENTRY),"--stage",str(self.stage),
+                               "--review",str(self.review),"--review-sha256",pin,
+                               "--output",str(output or self.out)],capture_output=True,text=True,timeout=8)
+
+    def refused(self, pin, reason):
+        result = self.run_build(pin)
+        self.assertEqual((result.returncode,result.stdout),(1,""),result.stderr)
+        self.assertIn(reason,result.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_deterministic_full_archive_readback_and_unsigned_scope(self):
+        pin=self.pin()
+        result=self.run_build(pin)
+        self.assertEqual(result.returncode,0,result.stderr)
+        report=json.loads(result.stdout)
+        self.assertFalse(report["signed"])
+        self.assertFalse(report["installationVerified"])
+        self.assertEqual(report["sha256"],sha(self.out.read_bytes()))
+        with tarfile.open(self.out,"r:") as tar:
+            rows={m.name:m for m in tar}
+            self.assertEqual({n for n,m in rows.items() if m.isdir()},{"conf","scripts"})
+            for n,m in rows.items():
+                if not m.isdir():
+                    self.assertEqual(tar.extractfile(m).read(),(self.stage/n).read_bytes())
+                    self.assertEqual(m.mode,0o755 if n.startswith("scripts/") else 0o644)
+        again=self.base/"repeat.spk"
+        self.assertEqual(self.run_build(pin,output=again).returncode,0)
+        self.assertEqual(self.out.read_bytes(),again.read_bytes())
+
+    def test_missing_or_replaced_reviewed_hook_refuses(self):
+        pin=self.pin()
+        self.put("scripts/start-stop-status",b"#!/bin/sh\nexit 0\n",0o755)
+        self.refused(pin,"approved bytes")
+        self.refused(self.pin(),"placeholder")
+        (self.stage/"scripts/start-stop-status").unlink()
+        self.refused(self.pin(),"roster")
+
+    def test_invalid_payload_and_dsm_stage_metadata_refuse(self):
+        self.payload(183)
+        self.refused(self.pin(),"ELF")
+        self.payload(extra=("../not-owned",b"private",0o644))
+        self.refused(self.pin(),"unsafe payload member")
+        self.payload()
+        self.put("conf/privilege",b'{"defaults":{"run-as":"root"}}\n')
+        self.refused(self.pin(),"privilege_invalid")
+
+    def test_wrong_icon_and_unexpected_input_refuse(self):
+        self.put("PACKAGE_ICON.PNG",image(256))
+        self.refused(self.pin(),"icon")
+        self.put("PACKAGE_ICON.PNG",image(64))
+        self.put("scripts/not-a-dsm-hook",b"unexpected")
+        self.refused(self.pin(),"roster")
+
+    def test_does_not_follow_a_reviewed_hook_replaced_by_a_symlink_or_fifo(self):
+        pin = self.pin()
+        hook = self.stage/"scripts/postinst"
+        other = self.base/"same-bytes"
+        other.write_bytes(hook.read_bytes())
+        hook.unlink()
+        hook.symlink_to(other)
+        self.refused(pin,"unsafe_input")
+        hook.unlink()
+        os.mkfifo(hook, 0o755)
+        self.refused(pin,"unsafe_input")
+
+    def test_no_clobber_and_bad_review_pin(self):
+        pin=self.pin()
+        self.refused("0"*64,"review")
+        inside = self.stage/"inside.spk"
+        self.assertIn("outside the stage",self.run_build(pin,output=inside).stderr)
+        self.assertFalse(inside.exists())
+        self.out.write_bytes(b"already here")
+        got=self.run_build(pin)
+        self.assertNotEqual(got.returncode,0)
+        self.assertEqual(self.out.read_bytes(),b"already here")

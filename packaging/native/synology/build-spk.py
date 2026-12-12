@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Assemble an unsigned DSM 7 SPK from independently reviewed staging inputs."""
+import argparse
+import gzip
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import struct
+import tarfile
+import tempfile
+import zlib
+
+SPEC = importlib.util.spec_from_file_location("stage_metadata", Path(__file__).with_name("build-input-preflight.py"))
+META = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(META)
+HOOKS = {"preinst", "postinst", "preuninst", "postuninst", "preupgrade", "postupgrade", "start-stop-status"}
+ICONS = {"PACKAGE_ICON.PNG": 64, "PACKAGE_ICON_256.PNG": 256}
+TOP = {"INFO", "package.tgz", *ICONS}
+FILES = {*TOP, "conf/privilege", *("scripts/" + name for name in HOOKS)}
+FORMAT = "happy-synology-spk-input-v1"
+DIGEST = re.compile(r"[a-f0-9]{64}")
+GIT = re.compile(r"[a-f0-9]{40}")
+MACHINES = {"amd64": 62, "arm64": 183}
+MAX_TGZ = 96 << 20
+MAX_EXPANDED = 192 << 20
+CHUNK = 1 << 20
+
+
+def need(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def object_pairs(pairs):
+    obj = dict(pairs)
+    need(len(obj) == len(pairs), "duplicate JSON key")
+    return obj
+
+
+def pinned(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def valid(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def regular_at(name, directory, maximum, mode=None):
+    return META.read_bounded(directory, name, maximum=maximum, mode=mode)[0]
+
+
+def review_input(path, expected):
+    need(valid(DIGEST, expected), "invalid independent review digest")
+    raw = regular_at(path, None, META.MAX_INPUT)
+    need(pinned(raw) == expected, "review does not match approved digest")
+    r = json.loads(raw, object_pairs_hook=object_pairs)
+    need(type(r) is dict and set(r) == {
+        "format", "package", "version", "dsmArch", "minimumDSM", "elfArch", "revision", "tree", "binarySHA256", "files"
+    } and r["format"] == FORMAT and r["package"] == "Happy", "invalid review profile")
+    need(all(isinstance(r[k], str) for k in ("version", "dsmArch", "minimumDSM", "elfArch"))
+         and META.identifiers(r["package"], r["version"], r["dsmArch"], r["minimumDSM"])
+         and r["elfArch"] in MACHINES and META.PAYLOAD_MACHINE.get(r["dsmArch"]) == MACHINES[r["elfArch"]]
+         and valid(GIT, r["revision"]) and valid(GIT, r["tree"])
+         and valid(DIGEST, r["binarySHA256"]), "invalid review target/source")
+    need(type(r["files"]) is dict and set(r["files"]) == FILES
+         and all(valid(DIGEST, digest) for digest in r["files"].values()), "invalid review file roster")
+    return r
+
+
+def read_stage(path, r):
+    need(path.is_absolute() and path.resolve(strict=True) == path, "stage must be a canonical absolute path")
+    stage = META.open_directory(path)
+    folders = {"": stage}
+    try:
+        folders["conf"] = META.open_directory("conf", stage)
+        folders["scripts"] = META.open_directory("scripts", stage)
+        expected = {"": TOP | {"conf", "scripts"}, "conf": {"privilege"}, "scripts": HOOKS}
+        desc = {key: META.stamp(os.fstat(fd)) for key, fd in folders.items()}
+        need(all(set(os.listdir(fd)) == expected[key] for key, fd in folders.items()), "unexpected stage roster")
+        content = {}
+        for name in sorted(FILES):
+            folder, _, leaf = name.rpartition("/")
+            mode = 0o755 if folder == "scripts" else 0o644
+            limit = MAX_TGZ if name == "package.tgz" else CHUNK if name in ICONS else META.MAX_INPUT
+            raw = regular_at(leaf, folders[folder], limit, mode)
+            need(pinned(raw) == r["files"][name], "stage differs from approved bytes: " + name)
+            content[name] = (mode, raw)
+        need(all(desc[key] == META.stamp(os.fstat(fd)) for key, fd in folders.items())
+             and desc[""] == META.stamp(path.lstat())
+             and all(desc[key] == META.stamp(os.stat(key, dir_fd=stage, follow_symlinks=False))
+                     for key in ("conf", "scripts")), "stage changed during read")
+        return content
+    finally:
+        for fd in folders.values():
+            os.close(fd)
+
+
+def validate_stage(content, r):
+    info = META.decode_info(content["INFO"][1])
+    need(tuple(info[k] for k in ("package", "version", "arch", "os_min_ver"))
+         == tuple(r[k] for k in ("package", "version", "dsmArch", "minimumDSM")), "INFO target differs")
+    META.check_privilege(content["conf/privilege"][1])
+    for name, pixels in ICONS.items():
+        raw = content[name][1]
+        need(len(raw) >= 33 and raw[:16] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
+             and struct.unpack_from(">II", raw, 16) == (pixels, pixels), "invalid package icon: " + name)
+    for hook in HOOKS:
+        code = content["scripts/" + hook][1]
+        first, sep, rest = code.partition(b"\n")
+        need(first in (b"#!/bin/sh", b"#!/bin/bash") and sep and rest.strip() and b"\0" not in code,
+             "invalid reviewed lifecycle hook: " + hook)
+        if hook == "start-stop-status":
+            commands = [line.strip() for line in rest.splitlines()
+                        if line.strip() and not line.lstrip().startswith(b"#")]
+            need(commands and not all(line in (b":", b"true", b"exit 0") for line in commands),
+                 "start-stop-status must not be an unconditional-success placeholder")
+
+
+class Expanded:
+    def __init__(self, stream):
+        self.stream = stream
+        self.remaining = MAX_EXPANDED
+
+    def read(self, size):
+        block = self.stream.read(min(size, self.remaining + 1))
+        self.remaining -= len(block)
+        need(self.remaining >= 0, "payload expansion exceeds bound")
+        return block
+
+
+def payload_member(path):
+    name = path.removeprefix("./")
+    need(name and not name.startswith("/") and all(
+        part not in ("", ".", "..") and len(part.encode()) <= 255
+        and all(c.isprintable() and c != "\\" for c in part) for part in name.split("/"))
+        and len(name.encode()) <= 1024, "unsafe payload member")
+    return name
+
+
+def validate_payload(raw, r):
+    seen = {}
+    required = {"bin/happy", "share/source.json"}
+    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gzip_stream:
+        bounded = Expanded(gzip_stream)
+        with tarfile.open(fileobj=bounded, mode="r|", bufsize=CHUNK) as archive:
+            for count, member in enumerate(archive, 1):
+                need(count <= 4096, "payload roster exceeds bound")
+                name = "." if member.name == "." and member.isdir() else payload_member(member.name)
+                need(name not in seen and (member.isdir() or member.isreg()) and not member.issparse() and not member.pax_headers
+                     and member.mode in (0o644, 0o755) and (not member.isdir() or member.mode == 0o755),
+                     "unsafe payload member: " + name)
+                seen[name] = member.isdir()
+                if name not in required:
+                    continue
+                need(member.isreg() and 0 < member.size <= (64 << 20 if name == "bin/happy" else 4096),
+                     "invalid required payload member: " + name)
+                with archive.extractfile(member) as stream:
+                    if name == "bin/happy":
+                        binary = stream.read(member.size)
+                        head = binary[:64]
+                        need(len(binary) == member.size and len(head) == 64
+                             and head[:7] == b"\x7fELF\x02\x01\x01" and member.mode == 0o755
+                             and struct.unpack_from("<HHI", head, 16) == (2, MACHINES[r["elfArch"]], 1),
+                             "Happy ELF does not match the reviewed target")
+                        need(struct.unpack_from("<H", head, 52)[0] == len(head), "invalid Happy ELF header")
+                        META.check_loadable_entry(head, member.size, lambda n, offset: binary[offset:offset+n])
+                        need(pinned(binary) == r["binarySHA256"], "Happy bytes differ from approved SHA-256")
+                        del binary
+                    else:
+                        marker = json.loads(stream.read(), object_pairs_hook=object_pairs)
+                        need(marker == {"revision": r["revision"], "tree": r["tree"], "sha256": r["binarySHA256"]},
+                             "payload source marker differs from approved review")
+        while bounded.read(CHUNK):
+            pass  # Check gzip CRC and enforce total expansion through the final byte.
+    need(required <= seen.keys(), "missing Happy payload or source marker")
+    need(all(seen.get(str(parent), True) for name in seen for parent in PurePosixPath(name).parents),
+         "payload path descends through a file")
+
+
+def assemble(output, content):
+    need(output.is_absolute() and output.suffix == ".spk" and output.parent.resolve(strict=True) == output.parent,
+         "output must be an absolute .spk path in a canonical directory")
+    need(not output.exists() and not output.is_symlink(), "output already exists")
+    need(not output.parent.stat().st_mode & 0o022, "output parent is writable by other principals")
+    with tempfile.TemporaryDirectory(prefix=".happy-spk-", dir=output.parent) as work:
+        candidate = Path(work) / "candidate"
+        with tarfile.open(candidate, "w", format=tarfile.USTAR_FORMAT) as archive:
+            for name in ("conf", "scripts"):
+                info = tarfile.TarInfo(name)
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                archive.addfile(info)
+            for name, (mode, raw) in sorted(content.items()):
+                info = tarfile.TarInfo(name)
+                info.mode, info.size = mode, len(raw)
+                archive.addfile(info, io.BytesIO(raw))
+        with tarfile.open(candidate, "r:") as archive:
+            seen = set()
+            for member in archive:
+                name = member.name
+                need(name not in seen, "duplicate SPK member")
+                seen.add(name)
+                if name in ("conf", "scripts"):
+                    need(member.isdir() and member.mode == 0o755 and member.size == 0, "invalid SPK directory")
+                    continue
+                need(name in content and member.isreg() and not member.issparse(), "invalid SPK member")
+                mode, raw = content[name]
+                need(member.mode == mode and member.size == len(raw), "SPK member metadata differs: " + name)
+                with archive.extractfile(member) as stream:
+                    need(hashlib.file_digest(stream, "sha256").hexdigest() == pinned(raw),
+                         "SPK member readback differs: " + name)
+            need(seen == FILES | {"conf", "scripts"}, "SPK readback roster differs")
+        with candidate.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            os.fsync(stream.fileno())
+        candidate.chmod(0o600)
+        os.link(candidate, output)
+        return digest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--stage", type=Path, required=True)
+    parser.add_argument("--review", required=True)
+    parser.add_argument("--review-sha256", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        r = review_input(args.review, args.review_sha256)
+        need(not args.output.is_relative_to(args.stage), "output must be outside the stage")
+        content = read_stage(args.stage, r)
+        validate_stage(content, r)
+        validate_payload(content["package.tgz"][1], r)
+        digest = assemble(args.output, content)
+    except (OSError, ValueError, EOFError, tarfile.TarError, RecursionError, zlib.error) as error:
+        parser.exit(1, f"SPK assembly refused: {error}\n")
+    print(json.dumps({"status": "unsigned-spk-assembled-and-read-back", "sha256": digest,
+                      "signed": False, "installationVerified": False, "runtimeVerified": False,
+                      "dsmCompatibilityVerified": False}, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

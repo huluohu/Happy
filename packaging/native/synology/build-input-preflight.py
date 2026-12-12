@@ -113,7 +113,7 @@ def stamp(s):
     return s.st_dev, s.st_ino, s.st_size, s.st_mode, s.st_nlink, s.st_mtime_ns, s.st_ctime_ns
 
 
-def read_bounded(fd, name):
+def read_bounded(fd, name, *, maximum=MAX_INPUT, mode=None):
     # O_NONBLOCK alone doesn't keep an unexpected special file from being
     # opened for data. Inspect a path-only descriptor first, then read the
     # same inode through the kernel link without reopening its staging name.
@@ -121,12 +121,13 @@ def read_bounded(fd, name):
     try:
         state = os.fstat(handle)
         need(stat.S_ISREG(state.st_mode) and state.st_nlink == 1 and not state.st_mode & 0o022
-             and 0 < state.st_size <= MAX_INPUT, "unsafe_input")
+             and 0 < state.st_size <= maximum and (mode is None or stat.S_IMODE(state.st_mode) == mode),
+             "unsafe_input")
         original = stamp(state)
         flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
         with os.fdopen(os.open(f"/proc/self/fd/{handle}", flags), "rb") as stream:
             need(stamp(os.fstat(stream.fileno())) == original, "unsafe_input")
-            raw = stream.read(MAX_INPUT + 1)
+            raw = stream.read(state.st_size + 1)
             need(len(raw) == state.st_size and stamp(os.fstat(stream.fileno())) == original
                  and stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) == original, "unsafe_input")
         return raw, original
@@ -139,7 +140,7 @@ ELF_PROGRAM_HEADER = struct.Struct("<IIQQQQQQ")
 ELF_MAX_PROGRAM_HEADERS = 128
 
 
-def check_loadable_entry(stream, header, size):
+def check_loadable_entry(header, size, read_at):
     reason = "payload_elf_layout_invalid"
     entry, table_offset = struct.unpack_from("<QQ", header, 24)
     item_size, count = struct.unpack_from("<HH", header, 54)
@@ -147,7 +148,7 @@ def check_loadable_entry(stream, header, size):
          and table_offset >= len(header) and table_offset <= size - item_size * count,
          reason)
     wanted = item_size * count
-    table = os.pread(stream.fileno(), wanted, table_offset)
+    table = read_at(wanted, table_offset)
     need(len(table) == wanted, reason)
     executable = False
     for segment, flags, offset, vaddr, _, file_size, memory_size, align in ELF_PROGRAM_HEADER.iter_unpack(table):
@@ -192,7 +193,7 @@ def checked_payload(stack, stage, arch, digest):
              and struct.unpack_from("<HHI", header, 16) in {(2, machine, 1), (3, machine, 1)},
              "payload_arch_mismatch")
         need(struct.unpack_from("<H", header, 52)[0] == len(header), "payload_elf_layout_invalid")
-        check_loadable_entry(stream, header, state.st_size)
+        check_loadable_entry(header, state.st_size, lambda n, offset: os.pread(stream.fileno(), n, offset))
         h = hashlib.sha256(header)
         remaining = state.st_size - len(header)
         while remaining:
