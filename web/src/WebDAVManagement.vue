@@ -207,6 +207,32 @@ function writeCurrent(c: WebDAVContext) {
     !props.state.writeBlocked
   );
 }
+// Once an initialization review has been shown, leaving its authorized
+// context retires it. A later healthy read must not revive an old click
+// that is still waiting for the authentication lock.
+watch(
+  [
+    () => writeCurrent(context()),
+    () => props.state.version,
+    () => props.state.identityVersion,
+    () => ownedProof.value.length,
+    recoveryInvalid,
+  ],
+  () => {
+    const a = approval.value;
+    if (a?.kind !== "initialization" || dispatching.value) return;
+    if (
+      writeCurrent(a.context) &&
+      !staleReview.value &&
+      !ownedProof.value.length &&
+      !recoveryInvalid.value
+    )
+      return;
+    approval.value = null;
+    key = "";
+  },
+  { flush: "sync" },
+);
 function request(
   path: string,
   c: WebDAVContext,
@@ -474,7 +500,20 @@ async function execute() {
             "initialize/execute",
             c,
             { planId: a.plan.id, key: submittedKey, confirm: true },
-            dispatch,
+            () => {
+              if (
+                approval.value !== a ||
+                staleReview.value ||
+                Date.parse(a.plan.expiresAt) <= Date.now()
+              ) {
+                if (approval.value === a) {
+                  approval.value = null;
+                  key = "";
+                }
+                throw Error("webdav_review_interrupted");
+              }
+              dispatch();
+            },
           )
         : await authenticationTransaction(
             () => {
