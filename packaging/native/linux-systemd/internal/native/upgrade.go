@@ -30,7 +30,7 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 		out.BootEnabled = s.Unit.UnitFileState == "enabled"
 		return out, nil
 	}
-	if e = requireUpgradeSchemaObservation(ctx, h, old, receipt.Owner); e != nil {
+	if e = requireUpgradeSchemaObservation(ctx, h, old, next, receipt.Owner); e != nil {
 		out.Code = upgradeSchemaObservationCode(e)
 		return out, e
 	}
@@ -281,7 +281,8 @@ func preflightUpgrade(ctx context.Context, h ControllerHost, req InstallRequest)
 	if e = CheckUpgradeRelation(old.Manifest, req.Bundle); e != nil {
 		return out, e
 	}
-	if releaseIdentity(bundleRelease(req.Bundle)) != releaseIdentity(old) {
+	next := bundleRelease(req.Bundle)
+	if releaseIdentity(next) != releaseIdentity(old) {
 		var running ProcessTuple
 		if validateStoppedObservation(before) != nil {
 			running, e = observeManagementReady(ctx, h, old, o, before.Unit)
@@ -290,7 +291,7 @@ func preflightUpgrade(ctx context.Context, h ControllerHost, req InstallRequest)
 				return out, errUpgradeSchemaObservationUnknown
 			}
 		}
-		if e = requireUpgradeSchemaObservation(ctx, h, old, o); e != nil {
+		if e = requireUpgradeSchemaObservation(ctx, h, old, next, o); e != nil {
 			out.Code = upgradeSchemaObservationCode(e)
 			return out, e
 		}
@@ -324,10 +325,10 @@ func upgradeSchemaObservationCode(err error) string {
 	return errUpgradeSchemaObservationUnknown.Error()
 }
 
-// Only executes the verified installed old binary and only uses its shape to
-// refuse an unsupported schema or unknown status. No candidate execution,
-// journal, service stop or proof of cold upgrade admission occurs here.
-func requireUpgradeSchemaObservation(ctx context.Context, h ControllerHost, old Release, o Owner) error {
+// Only executes the verified installed old binary. Its report can reject an
+// unreadable schema for either artifact; it cannot authorize the candidate.
+// No candidate execution, journal, stop or cold upgrade proof occurs here.
+func requireUpgradeSchemaObservation(ctx context.Context, h ControllerHost, old, next Release, o Owner) error {
 	if err := ctx.Err(); err != nil {
 		return errors.Join(errUpgradeSchemaObservationUnknown, err)
 	}
@@ -339,6 +340,9 @@ func requireUpgradeSchemaObservation(ctx context.Context, h ControllerHost, old 
 		return errUpgradeSchemaObservationUnknown
 	}
 	err = AdmitReleaseInspection(old, seen, RestartAdmission)
+	if err == nil {
+		err = AdmitReleaseInspection(next, seen, RestartAdmission)
+	}
 	if errors.Is(err, errNativeStateSchemaUnqualified) {
 		return err
 	}
