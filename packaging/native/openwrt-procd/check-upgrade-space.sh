@@ -478,6 +478,8 @@ if [ "$resolve_offline" -eq 1 ]; then
 	recheck_stock_release
 	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
 	if [ -n "$prior_checksum" ]; then
+		final="$(snapshot_package_state)" && [ "$before" = "$final" ] ||
+			refuse 'installed APK state changed before the offline plan receipt; keep Happy running'
 		printf 'Happy APK offline plan verified and bound to the independently approved prior package: %s -> %s; no package operation applied\n' "$installed_version" "$candidate_version"
 	else
 		printf 'Happy APK offline plan verified: %s -> %s; prior package not independently bound; no package operation applied\n' "$installed_version" "$candidate_version"

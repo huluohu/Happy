@@ -47,6 +47,7 @@ class UpgradeSpaceTests(unittest.TestCase):
                             "coreutils-stat", "coreutils-timeout", "procd", "uci", "ucode", "ucode-mod-uci")),
                     "QA_NEXT_VERSION": "1.0.1-r0", "QA_INSTALLED_ROW": "happy-1.0.0-r0 x86_64 {happy} (LicenseRef-Happy) [installed]",
                     "QA_STOCK_WORLD": str(self.world), "QA_STOCK_ARCH": str(self.arch_config),
+                    "QA_STOCK_DB": str(self.installed_db),
                     "QA_RELEASE_FILE": str(self.release_file)}
         self.tool("id", 'printf "%s\\n" 0')
         self.tool("sha256sum", """
@@ -106,6 +107,10 @@ case "$1" in
   -fLc)
     echo capacity >> "$QA_LOG"
     : > "$QA_AFTER_CAPACITY"
+    if [ -n "${QA_LATE_PRIOR_DB:-}" ] && grep -Fxq add "$QA_LOG"; then
+      cp -- "$QA_LATE_PRIOR_DB" "$QA_STOCK_DB.late"
+      mv -- "$QA_STOCK_DB.late" "$QA_STOCK_DB"
+    fi
     if [ "${QA_CONFIG_AFTER_CAPACITY:-}" = replace ]; then
       cp -- "$QA_INSTALLED_CONFIG_PATH" "$QA_INSTALLED_CONFIG_PATH-new"
       mv -- "$QA_INSTALLED_CONFIG_PATH-new" "$QA_INSTALLED_CONFIG_PATH"
@@ -407,6 +412,38 @@ esac
         self.assertEqual(r.stdout, "")
         self.assertEqual(self.log.read_text().splitlines().count("add"), 1)
         self.assertEqual(self.arch_config.read_text(), "aarch64_generic\n")
+
+    def test_bound_offline_plan_rechecks_prior_id_at_receipt_after_capacity(self):
+        # The inode and prior Q1 change after the solver already reported
+        # the one approved upgrade; name, arch and version do not change.
+        for arch, embedded in (
+                ("x86_64", "bce622203d7c92b00f5056fb5f82382a8c01d594"),
+                ("aarch64_generic", "11dea0a38b6465f0e2a9b3814b33801419d821d1")):
+            approved = "Q1" + base64.b64encode(bytes.fromhex(embedded)).decode("ascii")
+            replacement = "Q1XaYv2TveCN4wru/qMaIoRVGI0O8="
+            late = self.root / "late-installed"
+            current = f"C:{approved}\nP:happy\nV:1.0.0-r0\nA:{arch}\n\n"
+            late.write_text(current.replace(approved, replacement))
+            self.world.write_text("happy\n")
+            self.arch_config.write_text(arch + "\n")
+            opts = dict(prior_checksum=approved, QA_SPACE="100000", QA_ARCH=arch,
+                        QA_COMPILED_ARCH="aarch64" if arch == "aarch64_generic" else "x86_64",
+                        QA_INSTALLED_ROW=f"happy-1.0.0-r0 {arch} {{happy}} (LicenseRef-Happy) [installed]")
+            for mutate in (False, True):
+                with self.subTest(arch=arch, mutate=mutate):
+                    self.installed_db.write_text(current)
+                    self.log.write_text("")
+                    receipt = self.invoke(**opts, QA_LATE_PRIOR_DB=str(late) if mutate else "")
+                    self.assertEqual(self.log.read_text().splitlines().count("add"), 1)
+                    self.assertEqual(self.log.read_text().splitlines().count("capacity"), 2)
+                    self.assertEqual(self.installed_db.read_text(), late.read_text() if mutate else current)
+                    if mutate:
+                        self.assertEqual(receipt.returncode, 1, receipt.stdout)
+                        self.assertEqual(receipt.stdout, "")
+                        self.assertIn("installed APK state changed before the offline plan receipt", receipt.stderr)
+                    else:
+                        self.assertEqual(receipt.returncode, 0, receipt.stderr)
+                        self.assertIn("bound to the independently approved prior package", receipt.stdout)
 
     def test_bound_offline_plan_does_not_return_a_stale_destination_or_capacity_pass(self):
         baseline = self.mountinfo.read_text()
