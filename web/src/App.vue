@@ -939,19 +939,28 @@ const canonicalDomainDraft = computed(() => {
     return "";
   }
 });
+// Explicit "inherit" still requests HTTPS. Only a choice created here from
+// absence can be undone. Loaded, copied and historical policies are not ours.
+const localPlaintext = shallowRef<Spec["httpPlaintext"]>();
+function choosePlaintext(policy: NonNullable<Spec["httpPlaintext"]>) {
+  const local =
+    !form.httpPlaintext || form.httpPlaintext === localPlaintext.value;
+  form.httpPlaintext = policy;
+  localPlaintext.value = local ? form.httpPlaintext : undefined;
+}
 const plaintextRouteMode = computed({
   get: () => form.httpPlaintext?.mode ?? "inherit",
   set: (mode: NonNullable<Spec["httpPlaintext"]>["mode"]) => {
-    form.httpPlaintext = {
+    choosePlaintext({
       mode,
       query: mode === "deny" ? "" : form.httpPlaintext?.query || "preserve",
-    };
+    });
   },
 });
 const plaintextRouteQuery = computed({
   get: () => form.httpPlaintext?.query || "preserve",
   set: (query: "preserve" | "drop") => {
-    form.httpPlaintext = { mode: form.httpPlaintext?.mode ?? "inherit", query };
+    choosePlaintext({ mode: form.httpPlaintext?.mode ?? "inherit", query });
   },
 });
 
@@ -5632,6 +5641,7 @@ function acceptServiceReceipt(jobs: Job[]) {
       if (live && assistantTCPIdleAllowed(live))
         form.tcpIdleSeconds = live.tcpIdleSeconds || 60;
     }
+    localPlaintext.value = undefined;
     editingName.value = receipt.service;
     serviceDraftSnapshot.value = null;
     cleanServiceDraft.value = serviceDraftFingerprint();
@@ -6688,6 +6698,45 @@ const poolOrderEditable = computed(
         serviceIntentSource(editingName.value)?.enabled === false &&
         state.value.runtime[editingName.value] === "stopped")),
 );
+function canUndoPlaintext(policy: Spec["httpPlaintext"]) {
+  const live = serviceIntentSource(form.name);
+  if (
+    !policy ||
+    policy !== localPlaintext.value ||
+    policy !== form.httpPlaintext ||
+    form.frontendProtocol ||
+    serviceDraftSnapshot.value !== null ||
+    (editingName.value ? !live || live.name !== editingName.value : !!live) ||
+    live?.httpPlaintext ||
+    live?.frontendProtocol ||
+    !authenticated.value ||
+    !serviceEditorVisible.value ||
+    !httpService.value ||
+    stateReadStatus.value !== "current" ||
+    !state.value.canManageAccounts ||
+    mutationHeld.value ||
+    networkLocked.value ||
+    backendDNSLocked.value ||
+    plan.value ||
+    rootReceipt.value ||
+    executingReceipt.value ||
+    assistantService.value
+  )
+    return false;
+  return true;
+}
+const undoPlaintext = computed(() => {
+  const policy = localPlaintext.value;
+  if (!canUndoPlaintext(policy)) return;
+  const ticket = workspace.ticket();
+  return () => {
+    if (!workspace.accepts(ticket) || !canUndoPlaintext(policy)) return;
+    localPlaintext.value = undefined;
+    form.httpPlaintext = undefined;
+    if (errorCode.value === "invalid_http_plaintext_policy")
+      errorCode.value = "";
+  };
+});
 function proxyRuntimePending(service: Spec) {
   return isHTTPProxy(service) && stateReadStatus.value !== "current";
 }
@@ -9597,6 +9646,14 @@ onUnmounted(() => {
                           {{ t("plaintextRedirect") }}
                         </option>
                       </select>
+                      <button
+                        v-if="undoPlaintext"
+                        id="http-plaintext-undo"
+                        type="button"
+                        @click="undoPlaintext"
+                      >
+                        {{ t("plaintextUndoDraft") }}
+                      </button>
                       <p
                         id="http-plaintext-help"
                         class="caption"

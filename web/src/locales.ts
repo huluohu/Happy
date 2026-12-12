@@ -1291,6 +1291,14 @@ const rows = {
     "Politique en clair de ce chemin",
     "Neĉifrita politiko por ĉi tiu vojo",
   ],
+  plaintextUndoDraft: [
+    "撤销本次明文策略选择，恢复为未设置",
+    "撤銷本次明文策略選擇，還原為未設定",
+    "撤此明文之選，復為未設",
+    "Undo this draft’s plaintext policy and leave it unset",
+    "Annuler ce choix de politique en clair et revenir à « non définie »",
+    "Malfari ĉi tiun elekton kaj lasi la neĉifritan politikon neagordita",
+  ],
   plaintextInherit: [
     "继承域名策略",
     "繼承網域策略",

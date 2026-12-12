@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { State } from "../src/api.ts";
 import { messages } from "../src/locales.ts";
-import { click, flush, harness, type N } from "./auth-static-harness.ts";
+import { click, flush, harness, set, type N } from "./auth-static-harness.ts";
 
 const text = (node: N): string =>
   (node.text ?? "") + node.children.map(text).join(" ");
@@ -181,4 +181,148 @@ test("owner can re-read a proxy in place without trusting stale runtime or chang
   assert.ok(!runtime().includes(m.proxyAppliedMismatch));
   assert.ok(!toggle().props.disabled);
   assert.deepEqual(calls, ["state", "state", "state"]);
+});
+
+function plaintextEditor(rule: State["services"][number]) {
+  const current = status(true);
+  current.services = [rule];
+  current.httpDiagnostics = {};
+  const previews: (typeof rule)[] = [];
+  const calls: string[] = [];
+  const host = harness(
+    async (path, body) => {
+      if (path === "auth/mode") return { kind: "local-account" };
+      if (path === "state") return structuredClone(current);
+      calls.push(path);
+      if (path !== "preview") return {};
+      const after = JSON.parse(JSON.stringify(body));
+      previews.push(after);
+      return {
+        id: "review-route",
+        actor: "owner",
+        before: structuredClone(rule),
+        after,
+        version: current.version,
+        digest: "d".repeat(64),
+        expires: "2099-01-01T00:00:00Z",
+        cancelled: false,
+      };
+    },
+    undefined,
+    { expose: ["refresh"] },
+  );
+  const view = host.mount("App.vue");
+  const undo = () =>
+    host.nodes().find((n) => n.props.id === "http-plaintext-undo");
+  const submit = async () => {
+    await host
+      .id("service-editor-form")
+      .props.onSubmit({ preventDefault() {} });
+    await flush();
+  };
+  return { host, view, current, previews, calls, undo, submit };
+}
+const hostless = {
+  name: "owned-proxy",
+  kind: "http" as const,
+  listen: "127.0.0.1:18080",
+  target: primary,
+  enabled: true,
+};
+test("stop a hostless proxy after explicitly undoing only its unsaved plaintext choice", async (t) => {
+  const x = plaintextEditor(hostless);
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await click(x.host.id("nav-web"));
+  await click(x.host.id("service-toggle-owned-proxy"));
+  x.calls.length = 0;
+  assert.ok(!x.undo());
+  await set(x.host.id("http-plaintext-mode"), "deny");
+  await set(x.host.id("http-plaintext-mode"), "inherit");
+  await set(x.host.id("http-upgrade-query"), "drop");
+  const undo = x.undo();
+  assert.ok(undo);
+  assert.equal(undo.props.type, "button");
+  await click(undo);
+  assert.ok(!x.undo());
+  assert.deepEqual(x.calls, []);
+  await x.submit();
+  assert.deepEqual(x.calls, ["preview"]);
+  assert.equal(x.previews[0]?.enabled, false);
+  assert.equal(x.previews[0]?.target, primary);
+  assert.ok(!Object.hasOwn(x.previews[0]!, "httpPlaintext"));
+  assert.ok(!Object.hasOwn(x.previews[0]!, "frontendProtocol"));
+  assert.equal(x.current.services[0]?.enabled, true);
+});
+test("a saved policy or HTTPS listener is not an undoable local plaintext draft", async () => {
+  for (const override of [
+    { httpPlaintext: { mode: "deny" as const, query: "" as const } },
+    { frontendProtocol: "https" as const },
+  ]) {
+    const x = plaintextEditor({
+      ...hostless,
+      httpHost: "app.test:18080",
+      ...override,
+    });
+    await flush();
+    await click(x.host.id("nav-web"));
+    await click(x.host.id("service-toggle-owned-proxy"));
+    await set(x.host.id("http-plaintext-mode"), "inherit");
+    assert.ok(!x.undo());
+    await x.submit();
+    assert.deepEqual(x.previews[0]?.httpPlaintext, {
+      mode: "inherit",
+      query: "preserve",
+    });
+    assert.equal(x.previews[0]?.frontendProtocol, override.frontendProtocol);
+    x.view.app.unmount();
+  }
+});
+test("late undo after another confirmed HTTPS change cannot clear the local policy", async (t) => {
+  const x = plaintextEditor({ ...hostless, httpHost: "app.test:18080" });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await click(x.host.id("nav-web"));
+  await click(x.host.id("service-edit-owned-proxy"));
+  await set(x.host.id("http-upgrade-query"), "drop");
+  const old = x.undo();
+  assert.ok(old);
+  x.current.version = x.current.appliedVersion = 4;
+  x.current.services[0]!.frontendProtocol = "https";
+  await x.view.exposed.value.testState.refresh();
+  await flush();
+  assert.ok(!x.undo());
+  await click(old);
+  await x.submit();
+  assert.deepEqual(x.previews[0]?.httpPlaintext, {
+    mode: "inherit",
+    query: "drop",
+  });
+  assert.ok(!x.calls.includes("execute"));
+});
+
+test("a stale undo click cannot invalidate live review or restart a pending stop", async (t) => {
+  const x = plaintextEditor({ ...hostless, httpHost: "app.test:18080" });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await click(x.host.id("nav-web"));
+  await click(x.host.id("service-toggle-owned-proxy"));
+  await set(x.host.id("http-plaintext-mode"), "deny");
+  const undo = x.undo();
+  assert.ok(undo);
+  x.calls.length = 0;
+  await x.submit();
+  const approved = () =>
+    x.host
+      .nodes()
+      .some(
+        (n) =>
+          n.type === "button" && n.text?.trim() === messages["zh-Hans"].execute,
+      );
+  assert.ok(approved());
+  assert.ok(!x.undo());
+  await click(undo);
+  assert.ok(approved());
+  assert.deepEqual(x.previews[0]?.httpPlaintext, { mode: "deny", query: "" });
+  assert.deepEqual(x.calls, ["preview"]);
 });
