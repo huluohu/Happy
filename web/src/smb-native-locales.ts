@@ -307,3 +307,12 @@ export const smbRetirementCopy: Record<Locale, RetireCopy> = {
     "La kontrolo malsukcesis. Neniu malkonekta peto estis sendita. Kontrolu la konton kaj reprovu.",
   ],
 };
+
+export const smbReceiptHistory: Record<Locale, string> = {
+  "zh-Hans": "本面板中确认过请求或查到回执的账号，不代表已断开。选择账号仅查询结果，关闭面板即清空列表。",
+  "zh-Hant": "本面板中確認過要求或查到回執的帳號，不代表已中斷。選擇帳號只查詢結果，關閉面板即清空清單。",
+  "lzh-Hant": "此處曾請斷或曾得報之戶，非謂皆已斷。擇戶惟查其果，閉則清其列。",
+  en: "Requests confirmed or receipts found in this dialog. This list does not prove disconnection. Choose an account to check only its result. Closing clears the list.",
+  fr: "Demandes confirmées ou reçus trouvés ici, sans garantie de déconnexion. Choisissez un compte pour consulter son résultat uniquement. La fermeture efface la liste.",
+  eo: "Petoj konfirmitaj aŭ kvitancoj trovitaj ĉi tie ne pruvas malkonekton. Elektu konton por nur kontroli ĝian rezulton. Fermo forigas la liston.",
+};

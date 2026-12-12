@@ -850,3 +850,109 @@ test("SMB unknown execution stays read-only through listener refresh and lost re
   );
   assert.deepEqual([writes, reviews, reads], [1, 2, 4]);
 });
+
+test("SMB keeps account-specific receipt access while switching targets in a single dialog", async (t) => {
+  const calls: string[] = [];
+  let retry = false;
+  const host = harness(
+    async () => assert.fail("unexpected transport"),
+    undefined,
+    {
+      imports: {
+        "./smb-native-api": {
+          readNativeSMBStatus: async () => ({ enabled: true, listening: true }),
+          reviewNativeSMBRetirement: async (_who: unknown, name: string) => {
+            calls.push("review:" + name);
+            return "review-" + name;
+          },
+          executeNativeSMBRetirement: async (
+            _who: unknown,
+            name: string,
+            review: string,
+          ) => {
+            assert.equal(review, "review-" + name);
+            calls.push("confirm:" + name);
+            if (name === "bob") throw Error("lost response");
+            return "pending";
+          },
+          readNativeSMBRetirement: async (_who: unknown, name: string) => {
+            calls.push("receipt:" + name);
+            return retry ? "retry" : "settled";
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("SMBNativePanel.vue", {
+    active: true,
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    locale: "en",
+  });
+  t.after(() => mounted.app.unmount());
+  const row = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+  const act = async (id: string) => {
+    const node = row(id);
+    assert.ok(node, id);
+    await node.props.onClick();
+    await flush();
+  };
+  const type = async (value: string) => {
+    row("account")!.props.onInput({ target: { value } });
+    await flush();
+  };
+  await act("read");
+  await act("retire");
+  await type("alice");
+  await act("review");
+  const staleConfirmation = row("confirm")!.props.onClick;
+  await act("confirm");
+  await type("bob");
+  await type("alice");
+  assert.ok(!row("review"), "return to pending must not offer another write");
+  await type("bob");
+  await act("review");
+  await staleConfirmation();
+  await flush();
+  assert.ok(row("confirm"), "an old confirmation cannot submit the new review");
+  await act("confirm");
+  await type("alice");
+  await type("bob");
+  assert.ok(!row("review"), "lost execution stays uncertain");
+  const receipts = () =>
+    host.nodes().filter((n) => n.props["data-testid"] === "native-smb-recheck");
+  assert.equal(receipts().length, 2);
+  const first = receipts()[0].props.onClick;
+  await first();
+  await flush();
+  assert.equal(row("account")!.props.value, "alice");
+  assert.ok(!row("review"));
+  assert.deepEqual(calls, [
+    "review:alice",
+    "confirm:alice",
+    "review:bob",
+    "confirm:bob",
+    "receipt:alice",
+  ]);
+  retry = true;
+  await receipts()[1].props.onClick();
+  await flush();
+  assert.equal(row("account")!.props.value, "bob");
+  assert.equal(calls.at(-1), "receipt:bob");
+  assert.ok(row("review"));
+  assert.ok(!row("confirm"));
+  await type("alice");
+  assert.ok(!row("review"));
+  await type("bob");
+  assert.ok(!row("review"), "leaving a retry offer requires a fresh receipt");
+  mounted.props.session = "c".repeat(64);
+  await flush();
+  assert.equal(receipts().length, 0);
+  await act("read");
+  await act("retire");
+  await first();
+  await flush();
+  assert.equal(row("account")!.props.value, "");
+  assert.equal(calls.length, 6);
+});

@@ -5,6 +5,7 @@ import {
   smbNativeCopy,
   smbNativeRecovery,
   smbRetirementCopy,
+  smbReceiptHistory,
 } from "./smb-native-locales";
 import { messages } from "./locales";
 import {
@@ -107,10 +108,11 @@ onUnmounted(() => {
 
 async function read() {
   if (!eligible.value || inFlight || isHidden() || action) return;
-  const preserve = dialog.value && !!outcome.value;
+  const receipt = !!outcome.value || targets.value.has(account.value);
+  const preserve = dialog.value && (receipt || targets.value.size > 0);
   if (preserve) {
     clearReview();
-    outcome.value = "unknown";
+    if (receipt) outcome.value = "unknown";
   } else dismiss();
   const op = new AbortController();
   inFlight = op;
@@ -167,6 +169,16 @@ async function read() {
 const dialog = ref(false);
 const account = ref("");
 const review = ref("");
+// Only names the operator has confirmed here or obtained an authorized receipt
+// for. This is neither a directory of accounts nor proof of a completed action.
+const targets = ref(new Set<string>());
+const reviewNumber = ref(0);
+const confirmReviewed = computed(() => {
+  const number = reviewNumber.value;
+  return () => {
+    if (number === reviewNumber.value) return act("confirm");
+  };
+});
 const outcome = ref<
   "pending" | "retry" | "settled" | "unknown" | "noReview" | ""
 >("");
@@ -208,11 +220,28 @@ function clearReview() {
 function dismiss() {
   clearReview();
   account.value = "";
+  targets.value.clear();
   dialog.value = false;
 }
 function edit(event: Event) {
+  if (action || pending.value) return;
   clearReview();
   account.value = (event.target as HTMLInputElement).value;
+  if (targets.value.has(account.value)) outcome.value = "unknown";
+}
+function recheck(name: string) {
+  if (
+    !eligible.value ||
+    !dialog.value ||
+    isHidden() ||
+    action ||
+    pending.value ||
+    !targets.value.has(name)
+  )
+    return;
+  clearReview();
+  account.value = name;
+  return act("receipt");
 }
 async function act(mode: "review" | "confirm" | "receipt") {
   if (
@@ -242,7 +271,10 @@ async function act(mode: "review" | "confirm" | "receipt") {
         account.value,
         op.signal,
       );
-      if (currentAction()) outcome.value = state;
+      if (currentAction()) {
+        targets.value.add(account.value);
+        outcome.value = state;
+      }
     } else if (mode === "review") {
       const token = await reviewNativeSMBRetirement(
         identity,
@@ -250,12 +282,15 @@ async function act(mode: "review" | "confirm" | "receipt") {
         op.signal,
       );
       if (currentAction()) {
+        reviewNumber.value++;
         review.value = token;
         expiry = setTimeout(() => {
           review.value = "";
         }, 55000);
       }
     } else {
+      // A lost response still needs readback, never a second implicit submit.
+      targets.value.add(account.value);
       const state = await executeNativeSMBRetirement(
         identity,
         account.value,
@@ -378,7 +413,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
           data-testid="native-smb-account"
           :value="account"
           maxlength="32"
-          :disabled="running"
+          :disabled="running || pending"
           autocomplete="off"
           spellcheck="false"
           autocapitalize="none"
@@ -399,7 +434,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
         type="button"
         data-testid="native-smb-confirm"
         :disabled="running"
-        @click="act('confirm')"
+        v-on="{ click: confirmReviewed }"
       >
         {{ retirementCopy[4] }} · <bdi>{{ account }}</bdi>
       </button>
@@ -413,7 +448,24 @@ async function act(mode: "review" | "confirm" | "receipt") {
       </button>
       <button type="button" @click="dismiss">{{ retirementCopy[5] }}</button>
       <p v-if="running" role="status">{{ common.pending }}</p>
-      <p v-if="resultCopy" role="status">{{ resultCopy }}</p>
+      <p v-if="resultCopy" role="status">
+        <bdi>{{ account }}</bdi> · {{ resultCopy }}
+      </p>
+      <div v-if="targets.size">
+        <p>{{ smbReceiptHistory[locale] }}</p>
+        <div class="actions">
+          <button
+            v-for="target in targets"
+            :key="target"
+            type="button"
+            data-testid="native-smb-recheck"
+            :disabled="pending || running"
+            @click="recheck(target)"
+          >
+            {{ retirementCopy[10] }} · <bdi>{{ target }}</bdi>
+          </button>
+        </div>
+      </div>
     </fieldset>
   </section>
 </template>
