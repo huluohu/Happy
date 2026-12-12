@@ -2848,3 +2848,76 @@ test("DLNA a late review cannot unlock the new preview or migrate to another own
   assert.ok(!x.events.some((e) => e.receipts?.length || e.settled));
   assert.ok(!x.calls.some((c) => /execute|receipt|cancel/.test(c.path)));
 });
+
+test("DLNA refresh retires a loaded side folder without replacing the selected media", async (t) => {
+  const a = {
+    id: "d-" + "4".repeat(32),
+    parent: "root",
+    name: "A",
+    revision: 5,
+  };
+  const b = {
+    id: "d-" + "6".repeat(32),
+    parent: "root",
+    name: "B",
+    revision: 6,
+  };
+  const removed = { ...source, id: "f-" + "e".repeat(32), name: "removed.wav" };
+  let withdrawn = false;
+  const x = setup({
+    folder: (id: string) => {
+      const root = id === "root";
+      const main = id === a.id;
+      return {
+        version: 7,
+        generation: 7,
+        current: root
+          ? { id: "root", parent: "", name: "root", revision: 3 }
+          : main
+            ? a
+            : { ...b, revision: withdrawn ? 7 : 6 },
+        children: root ? [a, b] : [],
+        items: root ? [] : main ? [source] : withdrawn ? [] : [removed],
+        excluded: 0,
+        overLimit: false,
+        ...(root ? {} : { mountedMedia: "mounted-media-v1" }),
+      };
+    },
+  });
+  t.after(() => x.view.app.unmount());
+  await flush();
+  await set(x.host.id("dlna-name"), "media");
+  await click(x.host.id("dlna-folder-root"));
+  await click(x.host.id("dlna-folder-open-" + a.id));
+  await click(x.host.id("dlna-folder-member-" + source.id));
+  await click(x.host.id("dlna-folder-root"));
+  await click(x.host.id("dlna-folder-open-" + b.id));
+  const side = () =>
+    x.host
+      .nodes()
+      .find((n) => n.props.id === "dlna-folder-member-" + removed.id);
+  assert.ok(side());
+  const oldSelect = x.host.id("dlna-folder-select").props.onClick;
+  withdrawn = true;
+  const before = x.calls.length;
+  await click(x.host.id("dlna-refresh"));
+  assert.ok(!side(), "an unrefreshed side folder must no longer be selectable");
+  assert.deepEqual(
+    x.calls
+      .slice(before)
+      .filter((call) => call.path === "dlna/folder")
+      .map((call) => call.body.id),
+    [a.id],
+  );
+  await oldSelect();
+  await flush();
+  assert.ok(!x.calls.some((call) => /preview|execute|cancel/.test(call.path)));
+  await x.host.id("dlna-form").props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.deepEqual(
+    x.review().selections.map((s: any) => s.fileId),
+    [source.id],
+  );
+  assert.equal(x.review().folderScope.folderId, a.id);
+  assert.ok(!x.calls.some((call) => call.path === "dlna/execute"));
+});

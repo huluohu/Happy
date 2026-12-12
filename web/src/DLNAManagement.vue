@@ -746,6 +746,13 @@ async function refresh() {
   folderLoading.value = false;
   folderError.value = false;
   if (selectedFolder) pickedFolder.value = null;
+  // Only the selected folder is checked below. A different, already
+  // displayed roster must not remain available to replace that selection.
+  if (selectedFolder && folderBrowseTarget && !reopenFolder) {
+    folderView.value = null;
+    folderBrowseTarget = null;
+    clearFolderFilter();
+  }
   if (reopenFolder) {
     folderView.value = null;
     folderLoading.value = true;
