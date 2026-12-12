@@ -131,6 +131,14 @@ option exists. The command rechecks the inputs, creates the two private
 records below without replacing an approval, then validates both with the
 launcher's own readers. It does not start Happy.
 
+Preview, approval, verification and stopped upgrade checks also compare
+the four installed `app/libexec` scripts to the independently reviewed lock.
+An old worker or mismatched setup script can prevent startup even when the
+Happy executable is unchanged. If the helpers differ, restore the complete
+reviewed package before enabling it. This check cannot establish the trust
+of the running setup script itself. It does not introduce a new condition
+for revocation.
+
 Use `setup_happy verify` for read-only verification of this generated pair.
 Verification does not attest account enrollment, TLS, platform identity
 or service health. If an interruption leaves only the exact reviewed file,

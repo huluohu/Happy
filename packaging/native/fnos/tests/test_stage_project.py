@@ -272,6 +272,34 @@ class Project(unittest.TestCase):
             with patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS=""):
                 with self.assertRaises(ValueError):
                     setup("preview", *args)
+            # A valid product alone is insufficient after a partial upgrade.
+            for name in ("happy-fnos-lifecycle.py", "owned-worker.py",
+                         "installer-input-preflight.py", "configure-launch.py"):
+                helper = target / "libexec" / name
+                original = helper.read_bytes()
+                helper.write_bytes(b"!" + original[1:])
+                with self.assertRaisesRegex(ValueError, "^installed launch helpers differ from release$"):
+                    setup("preview", *args)
+                helper.write_bytes(original)
+            helper = target / "libexec/configure-launch.py"
+            original = helper.read_bytes()
+            helper.unlink()
+            helper.symlink_to(lock)
+            with self.assertRaisesRegex(ValueError, "^installed launch helpers differ from release$"):
+                setup("preview", *args)
+            helper.unlink()
+            helper.write_bytes(original)
+            helper.chmod(0o644)
+
+            def change_mode(_):
+                helper.chmod(0o666)
+                return True
+
+            with patch.dict(setup.__globals__, confirm=change_mode):
+                with self.assertRaisesRegex(ValueError, "installed launch helpers"):
+                    setup("approve", *args)
+            self.assertEqual(list(cfg.iterdir()), [])
+            helper.chmod(0o644)
             draft = setup("preview", *args)
             self.assertFalse(draft["enabled"])
             self.assertEqual(draft["review"]["roots"]["files"]["ino"], files.stat().st_ino)
@@ -306,6 +334,11 @@ class Project(unittest.TestCase):
             self.assertEqual(pin, {"enabled": True, "reviewSHA256": sha(review.read_bytes()),
                                    "payloadBytes": len(self.elf), "payloadSHA256": sha(self.elf)})
             self.assertEqual(json.loads(review.read_bytes()), receipt["review"])
+            helper.unlink()
+            with self.assertRaisesRegex(ValueError, "^installed launch helpers differ from release$"):
+                setup("verify", *args)
+            helper.write_bytes(original)
+            helper.chmod(0o644)
             review.write_bytes(review.read_bytes() + b" ")
             with self.assertRaises(ValueError):
                 setup("verify", *args)
@@ -377,8 +410,15 @@ class Project(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         setup("revoke", *args)
                 self.assertEqual(original, {path.name: path.read_bytes() for path in cfg.iterdir()})
+                # A damaged worker must not lock an operator out of revocation.
+                worker_path = target / "libexec/owned-worker.py"
+                healthy = worker_path.read_bytes()
+                worker_path.write_bytes(healthy + b"# mixed release")
+                with self.assertRaisesRegex(ValueError, "installed launch helpers"):
+                    setup("verify", *args)
                 receipt = setup("revoke", *args)
                 self.assertFalse(receipt["enabled"])
+                worker_path.write_bytes(healthy)
                 archive = cfg / receipt["archive"]
                 self.assertEqual(list(cfg.iterdir()), [archive])
                 self.assertEqual(stat.S_IMODE(archive.stat().st_mode), 0o700)
@@ -455,6 +495,12 @@ class Project(unittest.TestCase):
             with self.assertRaises(ValueError):
                 setup(*check)
             leftover.unlink()
+            helper = target / "libexec/owned-worker.py"
+            original = helper.read_bytes()
+            helper.write_bytes(original + b"# prior version")
+            with self.assertRaisesRegex(ValueError, "installed launch helpers"):
+                setup(*check)
+            helper.write_bytes(original)
             response = setup(*check)
             self.assertTrue(response["stopped"])
             self.assertFalse(response["enabled"])

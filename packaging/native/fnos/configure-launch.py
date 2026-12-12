@@ -43,14 +43,51 @@ def release(lock, pin, uid):
     p.need(product["mode"] == 0o755 and type(product["bytes"]) is int
            and 64 <= product["bytes"] <= p.ELF_MAX_BYTES
            and re.fullmatch("[0-9a-f]{64}", product["sha256"]), "invalid Happy executable pin")
-    return data["version"], data["sourceCommit"], product["sha256"], product["bytes"]
+    return data["version"], data["sourceCommit"], product["sha256"], product["bytes"], data["members"]
+
+
+def installed_helpers(stack, edges, target, members, uid, gid):
+    # Detect mixed installations even when the native ELF did not change.
+    # This is a consistency check against a separately reviewed lock, not a
+    # trust assertion about the running Python interpreter or package manager.
+    message = "installed launch helpers differ from release"
+    try:
+        names = {"happy-fnos-lifecycle.py", "owned-worker.py", "installer-input-preflight.py",
+                 "configure-launch.py"}
+        p.need({k for k in members if k.startswith("app/libexec/")} ==
+               {"app/libexec/" + name for name in names}, message)
+        flags = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
+        directory = os.open("libexec", flags | os.O_DIRECTORY, dir_fd=target)
+        stack.callback(os.close, directory)
+        st = os.fstat(directory)
+        p.need((st.st_uid, st.st_gid) in {(uid, gid), (0, 0)}
+               and stat.S_IMODE(st.st_mode) in {0o700, 0o755}, message)
+        edges.append((target, "libexec", directory, p.stamp(st)))
+        for name in sorted(names):
+            row = members["app/libexec/" + name]
+            fd = os.open(name, flags, dir_fd=directory)
+            stack.callback(os.close, fd)
+            st = os.fstat(fd)
+            p.need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+                   and (st.st_uid, st.st_gid) in {(uid, gid), (0, 0)}
+                   and type(row["mode"]) is int and stat.S_IMODE(st.st_mode) == row["mode"] == 0o644
+                   and type(row["bytes"]) is int and 0 < st.st_size == row["bytes"] <= 1 << 20, message)
+            original = p.stamp(st)
+            edges.append((directory, name, fd, original))
+            with open(f"/proc/self/fd/{fd}", "rb") as source:
+                p.need(p.stamp(os.fstat(source.fileno())) == original, message)
+                data = source.read(st.st_size + 1)
+            p.need(len(data) == st.st_size and hashlib.sha256(data).hexdigest() == row["sha256"], message)
+        p.unchanged(edges)
+    except (OSError, ValueError, TypeError, KeyError):
+        raise ValueError(message) from None
 
 
 def proposal(files, lock, pin, *, revoking=False):
     env = os.environ
     uid, gid = p.actor()
     lifecycle["verify_package_labels"](env, uid, gid)
-    version, commit, digest, size = release(lock, pin, uid)
+    version, commit, digest, size, members = release(lock, pin, uid)
     review = {"format": p.FORMAT, "appname": "Happy", "uid": uid, "gid": gid, "roots": {}}
     # No mount discovery, no default file store. Require the operator's explicit
     # choice and a matching manager grant even if only one entry is available.
@@ -63,9 +100,13 @@ def proposal(files, lock, pin, *, revoking=False):
             fd = p.held_path(stack, p.components(path), uid, edges)
             st = os.fstat(fd)
             review["roots"][role] = {"path": path, "dev": st.st_dev, "ino": st.st_ino}
+            if role == "target":
+                target = fd
         raw = encode(review)
         review_pin = hashlib.sha256(raw).hexdigest()
         p.check_preview(raw, env, (digest, size, "x86_64"))
+        if not revoking:
+            installed_helpers(stack, edges, target, members, uid, gid)
         registration = None if revoking else lifecycle["media_registration"](stack, edges, p, review, uid, gid)
         p.unchanged(edges)
     result = {"enabled": False, "version": version, "sourceCommit": commit,
@@ -265,6 +306,8 @@ def cli(argv):
     try:
         result = setup(args.action, args.files, args.lock, args.lock_sha256,
                        args.archive, args.prior_review_sha256)
-    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+    except OSError:
+        parser.exit(1, "fnOS setup refused: check installed files and private record access.\n")
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
         parser.exit(1, f"fnOS setup refused: {exc}. Verify private records before retrying.\n")
     print(json.dumps(result, sort_keys=True, indent=2))
