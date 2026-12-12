@@ -162,10 +162,14 @@ class BuildInputTest(unittest.TestCase):
                     self.assertEqual(check(1, hashlib.sha256(invalid).hexdigest())["reason"],
                                      "payload_elf_layout_invalid")
                 binary.write_bytes(raw)
-                for mode in (0o4755, 0o2755):
-                    binary.chmod(mode)
-                    self.assertEqual(check(1, pin)["reason"], "unsafe_input")
-                binary.chmod(0o755)
+                for mode in (0o4755, 0o2755, 0o645, 0o650):
+                    with self.subTest(mode=oct(mode)):
+                        binary.chmod(mode)
+                        self.assertEqual(check(1, pin)["reason"], "unsafe_input")
+                for mode in (0o500, 0o700, 0o755):
+                    with self.subTest(mode=oct(mode)):
+                        binary.chmod(mode)
+                        self.assertEqual(check(0, pin)["payload"]["sha256"], pin)
                 other = 183 if machine == 62 else 62
                 swapped = raw[:18] + other.to_bytes(2, "little") + raw[20:]
                 binary.write_bytes(swapped)

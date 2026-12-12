@@ -176,9 +176,11 @@ def checked_payload(stack, stage, arch, digest):
     handle = os.open("happy", os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=bin_dir)
     stack.callback(os.close, handle)
     state = os.fstat(handle)
+    # DSM assigns this tree to the package account for run-as=package.
+    # That account selects the owner class; group/other execute is not enough.
     need(stat.S_ISREG(state.st_mode) and state.st_nlink == 1
          and not state.st_mode & (stat.S_ISUID | stat.S_ISGID | 0o022)
-         and state.st_mode & 0o111 and 64 <= state.st_size <= MAX_PAYLOAD, "unsafe_input")
+         and state.st_mode & stat.S_IXUSR and 64 <= state.st_size <= MAX_PAYLOAD, "unsafe_input")
     edges = [(stage, "package", package, stamp(os.fstat(package))),
              (package, "bin", bin_dir, stamp(os.fstat(bin_dir))),
              (bin_dir, "happy", handle, stamp(state))]
