@@ -2519,3 +2519,137 @@ test("retained file history follows the file ID across rename, trash and restore
     ),
   );
 });
+
+test("history reviews and restores the current recycled ID, never the reused historic name", async (t) => {
+  const { filePlanDigest } = await import("../src/file-browser-model.ts");
+  const first = { ...filePlan().after, name: "Archive.txt", revision: 1 };
+  const renamed = { ...first, name: "Original archive.txt", revision: 2 };
+  const trash = { ...renamed, revision: 3, trashed: true };
+  const other = { ...first, id: "f-" + "2".repeat(32) };
+  const otherTrash = { ...other, revision: 2, trashed: true };
+  const restored = { ...trash, revision: 4, trashed: false };
+  async function receipt(
+    n: number,
+    operation: "rename" | "trash" | "restore",
+    before: typeof first,
+    after: typeof first,
+  ) {
+    const bound = {
+      operation,
+      storeId: snapshot().storeId,
+      identityVersion: 7,
+      before,
+      after,
+      stageId: null,
+    };
+    return {
+      ...bound,
+      id: "r-" + String(n).repeat(32),
+      planId: "p-" + String(n).repeat(32),
+      planDigest: await filePlanDigest({ ...bound, version: n }, 2),
+      fileId: after.id,
+      baseVersion: n,
+      resultVersion: n + 1,
+      status: "committed",
+      recordedAt: "2026-12-13T00:00:00Z",
+    };
+  }
+  const receipts = [
+    await receipt(2, "rename", first, renamed),
+    await receipt(3, "trash", renamed, trash),
+    await receipt(5, "trash", other, otherTrash),
+  ];
+  const recovery = await receipt(6, "restore", trash, restored);
+  const catalog = {
+    ...snapshot(),
+    schema: 2,
+    version: 6,
+    items: [trash, otherTrash],
+    receipts,
+  };
+  const h = setup(t, (path) => {
+    if (path === "/api/files") return catalog;
+    if (path === "/api/files/preview")
+      return {
+        ...filePlan(),
+        id: recovery.planId,
+        operation: "restore",
+        version: 6,
+        stageId: null,
+        before: trash,
+        after: restored,
+        digest: recovery.planDigest,
+      };
+    if (path === "/api/files/execute") {
+      catalog.version = 7;
+      catalog.items = [restored, otherTrash];
+      catalog.receipts.push(recovery);
+      return recovery;
+    }
+    return undefined;
+  });
+  h.current.schema = 19;
+  h.current.fileBrowser.initialized = true;
+  await flush();
+  await click(h.id("nav-files"));
+  await set(h.id("top-locale"), "en");
+  const c = h.file().vm.c;
+  const loaded = async (version: number) => {
+    const deadline = Date.now() + 2000;
+    while (c.pending && Date.now() < deadline) await flush();
+    assert.equal(c.snapshot?.version, version);
+  };
+  await loaded(6);
+  const edits = () =>
+    h.calls.filter(
+      (x) => x.path === "/api/files/preview" || x.path === "/api/files/execute",
+    );
+  const review = () =>
+    h.nodes().find((n) => n.props.id === "file-history-restore");
+  await set(h.id("file-history-filter"), other.id);
+  const stale = review();
+  assert.ok(stale);
+  await set(h.id("file-history-filter"), first.id);
+  await stale.props.onClick({ currentTarget: stale });
+  await flush();
+  assert.equal(edits().length, 0);
+  const chosen = review()!;
+  await chosen.props.onClick({ currentTarget: chosen });
+  await flush();
+  assert.deepEqual(
+    edits().map((x) => x.body),
+    [{ operation: "restore", version: 6, fileId: first.id, revision: 3 }],
+  );
+  assert.equal(c.plan.before.name, renamed.name);
+  assert.equal(c.plan.after.name, renamed.name);
+  assert.equal(h.id("file-restore-id").text, first.id);
+  assert.equal(h.id("file-history-filter").props.disabled, true);
+  assert.equal(c.snapshot.items[0].trashed, true);
+  await click(h.button(messages.en.execute));
+  await loaded(7);
+  assert.equal(edits().length, 2);
+  assert.equal(edits()[1]?.body.planId, recovery.planId);
+  assert.deepEqual(
+    c.snapshot.items.map((x: typeof first) => [
+      x.id,
+      x.name,
+      x.trashed,
+      x.revision,
+    ]),
+    [
+      [first.id, renamed.name, false, 4],
+      [other.id, other.name, true, 2],
+    ],
+  );
+  assert.equal(h.id("file-history-revision").text, "4");
+  assert.ok(!review());
+  await chosen.props.onClick({ currentTarget: chosen });
+  assert.equal(edits().length, 2);
+  catalog.observation = "last_verified";
+  catalog.blocked = true;
+  await click(h.id("file-refresh"));
+  await loaded(7);
+  await set(h.id("file-history-filter"), other.id);
+  assert.ok(!review());
+  assert.equal(edits().length, 2);
+});

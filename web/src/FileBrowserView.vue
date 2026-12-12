@@ -83,6 +83,7 @@ const items = computed(() =>
   ),
 );
 const historyId = ref("");
+const historyRestore = ref<HTMLButtonElement>();
 watch(
   () => c.snapshot,
   () => {
@@ -559,11 +560,41 @@ function renameKeydown(event: KeyboardEvent) {
 async function approve() {
   if (renameComposing.value || composing.value) return;
   const plan = c.plan;
+  const fromHistory =
+    launch === "file-history-restore" && plan?.operation === "restore";
+  const owner = props.ownerStamp;
   const lease = focusLease();
   const review = document.getElementById("file-review");
   const owned =
     !!review && (lease.focused === review || review.contains(lease.focused));
   await c.approve();
+  // A successful receipt alone is not a fresh catalog. Keep this file
+  // selected only when the ordinary post-commit read contains both.
+  const observed = c.snapshot;
+  if (
+    fromHistory &&
+    plan &&
+    props.active &&
+    props.canManage &&
+    owner === props.ownerStamp &&
+    lease.stamp === props.sessionStamp &&
+    lease.identity === props.identityVersion &&
+    !historyId.value &&
+    !locked.value &&
+    !c.error &&
+    c.notice === "committed" &&
+    observed?.observation === "current" &&
+    observed.storeId === plan.storeId &&
+    observed.receipts.some(
+      (row) =>
+        row.planId === plan.id &&
+        row.planDigest === plan.digest &&
+        row.fileId === plan.after.id &&
+        row.status === "committed",
+    ) &&
+    observed.items.some((row) => sameCopyRow(row, plan.after))
+  )
+    historyId.value = plan.after.id;
   await nextTick();
   if (
     plan?.operation !== "rename" ||
@@ -583,9 +614,28 @@ async function approve() {
         : ["file-rename-" + plan.after.id, "file-refresh"]),
     );
 }
-async function preview(item?: FileItem) {
+// Receipts identify the file, never the version to restore. Only the
+// current recycled row is eligible for the ordinary approval workflow.
+async function previewHistoryRestore(event: Event) {
+  const item = historyRecord.value;
+  if (
+    !historyRestore.value ||
+    event.currentTarget !== historyRestore.value ||
+    historyRestore.value.value !== item?.id ||
+    !item?.trashed ||
+    !props.active ||
+    !props.canManage ||
+    !props.sessionStamp ||
+    c.snapshot?.observation !== "current" ||
+    locked.value ||
+    c.dirty
+  )
+    return;
+  await preview(item, "file-history-restore");
+}
+async function preview(item?: FileItem, from?: string) {
   if (composing.value) return;
-  launch = item ? "file-action-" + item.id : "file-publish";
+  launch = from ?? (item ? "file-action-" + item.id : "file-publish");
   const stamp = props.sessionStamp;
   if (item) {
     if (c.dirty) return;
@@ -1125,6 +1175,10 @@ defineExpose({ c, name, query, requestDiscard });
         ><p>
           {{ operationLabel(c.plan.operation) }}
         </p>
+        <p v-if="c.plan.operation === 'restore'" class="technical-wrap">
+          {{ t("historyFile") }}:
+          <code id="file-restore-id">{{ c.plan.after.id }}</code>
+        </p>
         <template v-if="c.plan.operation === 'rename'">
           <p v-if="!renameFresh" role="alert" data-orb-avoid>
             {{ t("renameStale") }}
@@ -1300,7 +1354,11 @@ defineExpose({ c, name, query, requestDiscard });
       <summary>{{ t("history") }}</summary>
       <p>{{ t("historyHelp") }}</p>
       <label for="file-history-filter">{{ t("historyFile") }}</label>
-      <select id="file-history-filter" v-model="historyId">
+      <select
+        id="file-history-filter"
+        v-model="historyId"
+        :disabled="c.pending || c.plan?.operation === 'restore'"
+      >
         <option value="">{{ t("historyAll") }}</option>
         <option v-for="file in historyFiles" :key="file.id" :value="file.id">
           {{ file.name ?? t("historyAbsent") }} · {{ file.id }}
@@ -1331,6 +1389,18 @@ defineExpose({ c, name, query, requestDiscard });
           </dd>
         </dl>
         <p v-else>{{ t("historyAbsent") }}</p>
+        <button
+          v-if="historyRecord?.trashed && c.snapshot.observation === 'current'"
+          :key="historyRecord.id"
+          ref="historyRestore"
+          id="file-history-restore"
+          type="button"
+          :value="historyRecord.id"
+          :disabled="locked || c.dirty"
+          @click="previewHistoryRestore"
+        >
+          {{ t("restore") }} · <bdi>{{ historyRecord.name }}</bdi>
+        </button>
       </section>
       <p
         v-if="historyRows.some((receipt) => receipt.operation === 'rename')"
