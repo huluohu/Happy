@@ -1061,12 +1061,12 @@
         });
       });
     };
-    const renderBaiduCompare = async (folder, write=false) => {
+    const renderBaiduCompare = async (folder, write=false, scope=null) => {
+      if(write&&(!scope||scope!==baiduManualFillScope))return;
       if (!/^(root|d-[a-f0-9]{32})$/.test(folder)) throw Error();
       const generation = ++folderLoad;
-      const scope=write?baiduManualFillScope:null;
-      const current = () => generation === folderLoad;
-      const again = () => renderBaiduCompare(folder,write);
+      const current = () => generation === folderLoad&&(!write||scope===baiduManualFillScope);
+      const again = () => renderBaiduCompare(folder,write,scope);
       const cancel = () => { folderLoad++; fill.replaceChildren(); };
       fill.replaceChildren();
       add(fill, "p", t("checking"));
@@ -1081,8 +1081,8 @@
       add(fill,"p",t("pickLocal")+" "+(dir.current.name||folder));
       const choices=add(fill,"div");
       choices.className="actions";
-      if(folder!=="root")button(choices,t("rootCompare"),()=>renderBaiduCompare("root",write));
-      for(const child of dir.children)button(choices,child.name,()=>renderBaiduCompare(child.id,write));
+      if(folder!=="root")button(choices,t("rootCompare"),()=>renderBaiduCompare("root",write,scope));
+      for(const child of dir.children)button(choices,child.name,()=>renderBaiduCompare(child.id,write,scope));
       button(choices,t("cancelFill"),cancel);
       const statuses=["equal","conflict","not-visible","unverified"];
       const receiptMap={"stored":"fill-verified","reserved":"fill-fenced","unknown":"fill-unknown","not-attempted":"fill-not-applied"};
@@ -1142,15 +1142,49 @@
         });
         check.dataset.baiduFillVerify="";
       };
-      button(choices,t(write?"preview":"baiduCompareRun"),async()=>{
+      const discard=()=>{
         if(!current())return;
-        const reply=await(await req(provider,write?"fill/preview":"compare",{folder})).json();
-        if(!current())return;
+        const retired=++folderLoad;
+        fill.replaceChildren();
+        add(fill,"p",t("baiduPairReviewChanged")).setAttribute("role","status");
+        const reload=button(fill,t("baiduSetupReload"),()=>{
+          if(retired===folderLoad&&reload.isConnected)return paint();
+        });
+        reload.dataset.baiduFillReload="";
+      };
+      const live=control=>current()&&control.isConnected;
+      const verifyFill=async(control)=>{
+        if(!live(control))return false;
+        try{
+          const response=await req(provider,"status");
+          const s=response.status===200&&!response.redirected&&await response.json();
+          if(s?.available===true&&s.authorized===true&&s.directory===true&&s.connected===true&&
+             s.baiduUpload===true&&s.baiduScheduleUpload===true&&s.folder===scope.folder&&
+             s.baiduDirectoryGrant===scope.grant)return live(control);
+        }catch{ /* Only a positive status can keep the selected destination. */ }
+        if(live(control))discard();
+        return false;
+      };
+      const preview=button(choices,t(write?"preview":"baiduCompareRun"),async()=>{
+        if(!live(preview))return;
+        if(write&&(!await verifyFill(preview)||!live(preview)))return;
+        const response=await req(provider,write?"fill/preview":"compare",{folder});
+        if(!live(preview))return;
+        if(write&&(response.status!==200||response.redirected))return discard();
+        const reply=await response.json();
+        if(!live(preview))return;
+        if(write){
+          if(reply?.source!==(dir.current.name||folder)||reply.destination!==scope.folder)return discard();
+          if(!await verifyFill(preview)||!live(preview))return;
+        }
         if(write&&(typeof reply.review!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(reply.review)))throw Error();
         draw(reply);
         if(write&&reply.rows.some(row=>row.result==="not-visible")){
+          let sent=false;
           const confirm=button(fill,t("confirmFill"),async()=>{
-            if(!current())return;
+            if(!live(confirm)||sent)return;
+            sent=true;
+            if(!await verifyFill(confirm)||!live(confirm))return;
             const waiting=++folderLoad;
             fill.replaceChildren();
             add(fill,"p",t("checking"));
@@ -1170,7 +1204,8 @@
         }
         button(fill,t("again"),again);
         button(fill,t("cancelFill"),cancel);
-      }).dataset.action=write?"baidu-fill-preview":"baidu-compare";
+      });
+      preview.dataset.action=write?"baidu-fill-preview":"baidu-compare";
     };
     const renderSingleImport = async (folder, lineage, file, listed) => {
       if (!/^(root|d-[a-f0-9]{32})$/.test(folder) || listed !== pageGeneration) return;
@@ -1861,7 +1896,7 @@
           if(s.directory&&s.baiduScheduleUpload) {
             const scope=baiduManualFillScope;
             if(scope)button(actions,t("baiduPair"),()=>renderBaiduPair("root",s.folder,s.folder,scope)).dataset.action="baidu-pair-open";
-            button(actions,t("baiduFill"),()=>renderBaiduCompare("root",true)).dataset.action="baidu-fill-open";
+            if(scope)button(actions,t("baiduFill"),()=>renderBaiduCompare("root",true,scope)).dataset.action="baidu-fill-open";
             button(actions,t("baiduDeviceBatchOpen"),()=>{
               const page=pageGeneration, generation=++importLoad;
               const current=()=>page===pageGeneration&&generation===importLoad;

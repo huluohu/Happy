@@ -78,6 +78,7 @@ async function scenario(kind){
   let presetReadIssue=kind==="preset-read-busy"?"busy":coldRead?"unavailable":"";
   const firstSave=kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
   const detachedFinish=kind==="cold-app-detached-finish";
+  const oneWay=typeof kind==="string"&&kind.startsWith("one-way-");
   const closedPair=typeof kind==="string"&&kind.startsWith("manual-pair-");
   let pairPreviews=0, finishPairCommit;
   const custody=typeof kind==="string"&&kind.startsWith("setup-");
@@ -197,6 +198,7 @@ async function scenario(kind){
       orphan&&["device-batch/preview","device-batch/commit","verify-file"].includes(route)||
       batch&&["batch/preview","batch/commit"].includes(route)||
       manualUpload&&["upload/preview","upload/commit","verify-file"].includes(route)||
+      oneWay&&["fill/preview","fill/commit"].includes(route)||
       closedPair&&["pair/preview","pair/commit"].includes(route))?"POST":"GET"))return reject("unexpected request method");
     switch(route){
     case "disconnect":
@@ -228,7 +230,7 @@ async function scenario(kind){
       if(failStatus)return result({code:"unavailable"},503);
       if(invalidGrant==="owner")return result({code:"cloud_storage_owner_required"},403);
       if(invalidGrant)return result({available:true,connected:true,authorized:true,directory:true,folder:"/approved"});
-      const response=result({available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||closedPair||orphan,
+      const response=result({available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
       if(holdFinishStatus){
@@ -254,6 +256,18 @@ async function scenario(kind){
       if(!finishBatch&&(committing||kind==="baidu-batch-delayed"))
         return new Promise(resolve=>{finishBatch=()=>resolve(reply);});
       return reply;
+    }
+    case "fill/preview":
+    case "fill/commit":{
+      assert.ok(oneWay);
+      const commit=route==="fill/commit";
+      const folder=kind==="one-way-child"?d:"root";
+      const review="F".repeat(43);
+      assert.deepEqual(JSON.parse(init.body),commit?{folder,review,confirm:true}:{folder});
+      if(kind==="one-way-during")grant=grantB;
+      return result({source:folder===d?child.name:kind==="one-way-renamed"?"renamed":"root",
+        destination:kind==="one-way-path"?"/changed":"/approved",...(commit?{}:{review}),
+        rows:[{name:"owned.txt",bytes:5,sha256:"b".repeat(64),result:commit?"stored":"not-visible"}]});
     }
     case "pair/preview":
       assert.ok(closedPair);
@@ -444,7 +458,7 @@ async function scenario(kind){
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
-  if(journalReceipt||reopening||verification||coldConsent||manualUpload||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
+  if(journalReceipt||reopening||verification||coldConsent||manualUpload||oneWay||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
@@ -803,6 +817,58 @@ async function scenario(kind){
     assert.equal(pane.querySelectorAll("[data-batch-status=stored]").length,expected.length,"retain the receipt for work already sent");
     await commit.listeners.click();
     assert.equal(commits.length,1);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
+  if(oneWay){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const action=id=>pane.querySelector("[data-action=baidu-"+id+"]");
+    const posts=()=>traces.filter(([,m])=>m==="POST").map(([url])=>url.split("/baidu/")[1]);
+    await action("fill-open").click();
+    if(kind==="one-way-child")
+      await action("fill-preview").parent.children.find(n=>n.textContent===child.name).click();
+    if(kind==="one-way-before")grant=grantB;
+    const preview=action("fill-preview");
+    await preview.click();
+    const confirm=action("fill-commit");
+    const success=kind==="one-way-child"||kind==="one-way-success";
+    if(success||kind.startsWith("one-way-confirm-")){
+      assert.ok(confirm);
+      if(kind==="one-way-confirm-change")grant=grantB;
+      if(kind==="one-way-confirm-lost")failStatus=true;
+      if(["one-way-confirm-pair","one-way-confirm-cancel"].includes(kind))holdFinishStatus=true;
+      const pending=confirm.click();
+      await confirm.listeners.click();
+      if(["one-way-confirm-pair","one-way-confirm-cancel"].includes(kind)){
+        assert.equal(typeof releaseFinishStatus,"function");
+        if(kind==="one-way-confirm-pair")await action("pair-open").click();
+        else await confirm.parent.children.find(n=>n.textContent===env.window.happyRegionalTranslate("cancelFill")).click();
+        releaseFinishStatus();
+      }
+      await pending;
+      await confirm.listeners.click();
+    }
+    await preview.listeners.click();
+    assert.equal(action("fill-commit"),null);
+    const expected=kind==="one-way-before"?[]:["fill/preview"];
+    if(success){
+      expected.push("fill/commit");
+      assert.ok(pane.querySelector("[data-baidu-fill-result=stored]"));
+    }else if(kind==="one-way-confirm-cancel"){
+      assert.equal(preview.isConnected,false);
+      assert.equal(confirm.isConnected,false);
+      assert.equal(pane.querySelector("[data-baidu-fill-reload]"),null);
+    }else if(kind==="one-way-confirm-pair"){
+      assert.ok(pane.querySelector("[data-pair-preview]"));
+    }else{
+      const reload=pane.querySelector("[data-baidu-fill-reload]");
+      assert.ok(reload);
+      failStatus=false;
+      await reload.click();
+      await tick();
+      assert.ok(action("fill-open"));
+    }
+    assert.deepEqual(posts(),expected);
     assert.deepEqual(unexpected,[]);
     return;
   }
@@ -1957,3 +2023,6 @@ for(const mode of ["restore","loss","flap","retry","stale","changed"])
 
 for(const mountReview of ["recovered","still","ordinary","changed-again","unrecognized","media","moved","replaced","account","expired","status-failed","pair-failed","busy","late","unknown","redirected"])
   test("Baidu saved pair rechecks exact read-only mount refusal without Start: "+mountReview,()=>scenario({reopen:"mount",mountReview}));
+
+for(const mode of ["before","during","renamed","path","confirm-change","confirm-lost","confirm-pair","confirm-cancel","success","child"])
+  test("Baidu one-way fill keeps the original authorization and folders: "+mode,()=>scenario("one-way-"+mode));
