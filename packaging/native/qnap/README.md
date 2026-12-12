@@ -249,3 +249,41 @@ remain unchanged. Stock QDK 2.5.4 is not known to supply the required actor
 or inherited descriptor to its independent callbacks; do not replace the
 vendor hook with the local actor script. No QPKG installation, QTS/QuTS
 lifecycle, or App Center compatibility is asserted by this profile.
+
+### Inherited manager channel for independent callbacks
+
+A separately reviewed, already non-root package-user manager may use the
+same optional project members without driving the interactive launcher.
+The manager must create a private anonymous Linux `AF_UNIX` /
+`SOCK_SEQPACKET` socketpair with close-on-exec. Start this direct child
+with only the server end inherited as descriptor 3:
+
+```sh
+"$PACKAGE_ROOT/bin/happy-qnap-owned-start" --qdk-serve-local-as \
+  "$ACTOR_FILE" "$APPROVED_ACTOR_SHA256" \
+  "$OWNER_REVIEW_FILE" "$APPROVED_OWNER_REVIEW_SHA256"
+```
+
+Close the manager's server copy. Wait for exactly `ready` on stdout before
+issuing any callback. This means the reviewed slot and control channel are
+available, not that Happy is running. The child checks the creator PID,
+package identity and both reviews; a named socket is not supported.
+
+Keep the client end private. Pass it as descriptor 3 to each serial
+`$PACKAGE_ROOT/Happy-local-actor.sh` invocation with one of `start`, `status`,
+`restart`, `stop`, `remove`. Supply the same four arguments above, in order,
+as `HAPPY_QDK_ACTOR_FILE`, `HAPPY_QDK_ACTOR_SHA256`, `HAPPY_QDK_OWNER_REVIEW`,
+`HAPPY_QDK_OWNER_REVIEW_SHA256` in the callback environment. Wait for each
+exit status before the next call. After stop and confirmed status 3, use
+the same client descriptor to end the session:
+
+```sh
+"$PACKAGE_ROOT/bin/happy-qnap-owned-start" --qdk-action-as "$PACKAGE_ROOT" \
+  "$ACTOR_FILE" "$APPROVED_ACTOR_SHA256" \
+  "$OWNER_REVIEW_FILE" "$APPROVED_OWNER_REVIEW_SHA256" quit
+```
+
+Require both the quit call and the serving child to exit successfully
+before treating the slot as released. An unexpected disconnect requires
+review. This protocol does not create a package user, switch identity,
+enable automatic startup or register an App Center hook.
