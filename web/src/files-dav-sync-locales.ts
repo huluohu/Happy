@@ -14,6 +14,9 @@ export const davSyncCopy: Record<
     | "treeStopped"
     | "intoSource"
     | "intoTarget"
+    | "reload"
+    | "choose"
+    | "previous"
     | "two"
     | "from"
     | "sourceFolder"
@@ -51,6 +54,9 @@ export const davSyncCopy: Record<
       "两边只补缺失文件，保留双方的同名文件，不删除、不覆盖，也不进入子目录。",
     title: "在 WebDAV 来源之间复制缺失文件",
     hint: "仅复制本层缺失文件，不会修改来源、覆盖目标或遍历子目录。先预览，再确认。",
+    reload: "重新读取来源并重置选择",
+    choose: "请选择来源",
+    previous: "上次复制结果",
     two: "选择两个不同的已登记来源。",
     from: "来源",
     sourceFolder: "源目录（留空为根目录）",
@@ -87,6 +93,9 @@ export const davSyncCopy: Record<
       "僅補兩側缺少的檔案；保留既有同名項目，不刪除、不覆蓋，也不進入子資料夾。",
     title: "在 WebDAV 來源之間複製缺少的檔案",
     hint: "只複製這一層的缺少檔案，不修改來源、不覆蓋目標，也不進入子資料夾。",
+    reload: "重新讀取來源並重設選擇",
+    choose: "請選擇來源",
+    previous: "上次複製結果",
     two: "請選擇兩個不同的已登記來源。",
     from: "來源",
     sourceFolder: "來源資料夾（留空為根目錄）",
@@ -121,6 +130,9 @@ export const davSyncCopy: Record<
     bothHint: "惟補二目所缺，同名者並存，不刪、不覆、不入下目。",
     title: "校補 WebDAV 二源之檔",
     hint: "惟補此目所缺，不易其源，不覆成檔，不入下目。先覽而後行。",
+    reload: "重覽諸源，清前選",
+    choose: "請擇源",
+    previous: "前次抄錄之果",
     two: "須擇已錄之異源二所。",
     from: "所取之源",
     sourceFolder: "所取之目（虛之則根目）",
@@ -157,6 +169,9 @@ export const davSyncCopy: Record<
       "Add missing files on both sides. Keep same-name items and skip subfolders. Nothing is deleted or overwritten.",
     title: "Copy missing files between WebDAV sources",
     hint: "Only direct missing files are copied. The source and existing destination items stay unchanged. Subfolders are excluded.",
+    reload: "Reload sources and reset selections",
+    choose: "Choose a source",
+    previous: "Last copy result",
     two: "Choose two different registered sources.",
     from: "Source",
     sourceFolder: "Source folder (blank for root)",
@@ -196,6 +211,9 @@ export const davSyncCopy: Record<
       "Copie seulement les fichiers manquants des deux côtés. Aucun remplacement ni suppression ; les sous-dossiers sont ignorés.",
     title: "Copier les fichiers manquants entre sources WebDAV",
     hint: "Seuls les fichiers manquants de ce dossier sont copiés, sans modifier la source ni remplacer les éléments existants. Les sous-dossiers sont exclus.",
+    reload: "Recharger les sources et réinitialiser la sélection",
+    choose: "Choisir une source",
+    previous: "Résultat de la dernière copie",
     two: "Choisissez deux sources enregistrées différentes.",
     from: "Source",
     sourceFolder: "Dossier source (vide pour la racine)",
@@ -234,6 +252,9 @@ export const davSyncCopy: Record<
       "Kopiu nur mankantajn dosierojn ambaŭflanke. Nenio estas forigita aŭ anstataŭigita; subdosierujoj estas preterlasitaj.",
     title: "Kopii mankantajn dosierojn inter WebDAV-fontoj",
     hint: "Nur rektaj mankantaj dosieroj estas kopiitaj. La fonto kaj ekzistantaj celeroj restas senŝanĝaj. Subdosierujoj ne estas inkluzivitaj.",
+    reload: "Relegi fontojn kaj nuligi elektojn",
+    choose: "Elektu fonton",
+    previous: "Rezulto de la lasta kopio",
     two: "Elektu du malsamajn registritajn fontojn.",
     from: "Fonto",
     sourceFolder: "Fonta dosierujo (malplena por radiko)",

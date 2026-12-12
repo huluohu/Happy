@@ -64,6 +64,7 @@ const conflictNames = () =>
 const plan = ref<DAVSyncPreview | null>(null);
 const receipt = ref<DAVSyncReceipt | null>(null);
 const error = ref("");
+const unconfirmed = ref(false);
 const busy = ref(false);
 let pending: AbortController | null = null;
 let selectionVersion = 0;
@@ -74,8 +75,9 @@ const sourceSegments = computed(() => parseDAVSyncFolder(sourceFolder.value));
 const targetSegments = computed(() => parseDAVSyncFolder(targetFolder.value));
 const valid = computed(
   () =>
-    !!from.value &&
-    !!to.value &&
+    !!choices.value &&
+    choices.value.some((item) => item.id === from.value) &&
+    choices.value.some((item) => item.id === to.value) &&
     from.value !== to.value &&
     sourceSegments.value !== null &&
     targetSegments.value !== null &&
@@ -89,6 +91,11 @@ function reset() {
   pending = null;
   busy.value = false;
   choices.value = null;
+  unconfirmed.value = false;
+  clearSelection();
+  receipt.value = null;
+}
+function clearSelection() {
   both.value = recursive.value = conflict.value = false;
   conflictName.value = conflictIntoTarget.value = conflictIntoSource.value = "";
   extraPairs.value = [];
@@ -98,7 +105,7 @@ function reset() {
     targetFolder.value =
     error.value =
       "";
-  plan.value = receipt.value = null;
+  plan.value = null;
 }
 watch(() => [props.active, props.session, props.owner], reset, {
   flush: "sync",
@@ -127,7 +134,7 @@ watch(
   ],
   () => {
     selectionVersion++;
-    plan.value = receipt.value = null;
+    plan.value = null;
     error.value = "";
   },
   { flush: "sync" },
@@ -156,7 +163,7 @@ async function run(
           "dav_source_access_denied",
         ].includes(code)
       )
-        error.value = "unconfirmed";
+        unconfirmed.value = true;
       else if (code === "dav_sync_disabled") error.value = "disabled";
       else if (code === "dav_source_revision_changed") error.value = "changed";
       else error.value = "denied";
@@ -171,18 +178,33 @@ async function run(
 const getActor = () => ({ owner: props.owner, session: props.session });
 function open() {
   return run(async (signal, current) => {
+    const reload = choices.value !== null;
+    if (reload) {
+      choices.value = [];
+      clearSelection();
+    }
     const actor = getActor();
     await probeDAVSync(actor, signal);
+    if (!current()) return;
     const list = await loadDAVCatalog(actor, signal);
     if (!current()) return;
     choices.value = list.sources;
+    if (reload) return;
     from.value = list.active;
     to.value = list.sources.find((s) => s.id !== list.active)?.id ?? "";
   });
 }
 function preview() {
-  if (!valid.value || !sourceSegments.value || !targetSegments.value) return;
-  plan.value = receipt.value = null;
+  if (
+    busy.value ||
+    !valid.value ||
+    !sourceSegments.value ||
+    !targetSegments.value
+  )
+    return;
+  unconfirmed.value = false;
+  receipt.value = null;
+  plan.value = null;
   const selection = {
     from: from.value,
     to: to.value,
@@ -222,7 +244,7 @@ function apply() {
     busy.value
   )
     return;
-  plan.value = receipt.value = null;
+  plan.value = null;
   return run(async (signal, current) => {
     const returned = await applyDAVSync(approved, getActor(), signal);
     if (current()) receipt.value = returned;
@@ -243,6 +265,14 @@ function apply() {
     </button>
     <template v-else>
       <h3>{{ labels.title }}</h3>
+      <button
+        type="button"
+        data-testid="dav-sync-reload"
+        :disabled="busy"
+        @click="open"
+      >
+        {{ labels.reload }}
+      </button>
       <p>
         {{
           conflictMode
@@ -258,11 +288,14 @@ function apply() {
                 : labels.hint
         }}
       </p>
-      <p v-if="choices.length < 2" role="status">{{ labels.two }}</p>
-      <div v-else>
+      <p v-if="choices.length < 2 && !busy && !error" role="status">
+        {{ labels.two }}
+      </p>
+      <div v-if="choices.length >= 2">
         <label
           >{{ labels.from }}
           <select v-model="from" :disabled="busy" data-testid="dav-sync-from">
+            <option value="" disabled>{{ labels.choose }}</option>
             <option v-for="item in choices" :key="item.id" :value="item.id">
               {{ item.collection }}
             </option>
@@ -280,6 +313,7 @@ function apply() {
         <label
           >{{ labels.to }}
           <select v-model="to" :disabled="busy" data-testid="dav-sync-to">
+            <option value="" disabled>{{ labels.choose }}</option>
             <option v-for="item in choices" :key="item.id" :value="item.id">
               {{ item.collection }}
             </option>
@@ -526,7 +560,9 @@ function apply() {
       </button>
       <button type="button" @click="plan = null">{{ labels.cancel }}</button>
     </section>
+    <p v-if="unconfirmed" role="alert">{{ labels.unconfirmed }}</p>
     <section v-if="receipt" role="status">
+      <h4>{{ labels.previous }}</h4>
       <p>
         {{
           receipt.state === "stopped" && receipt.createdDirectories
@@ -565,13 +601,11 @@ function apply() {
           ? labels.disabled
           : error === "changed"
             ? labels.changed
-            : error === "unconfirmed"
-              ? labels.unconfirmed
-              : conflictMode
-                ? extraPairs.length
-                  ? batchLabels.denied
-                  : conflictLabels.denied
-                : labels.denied
+            : conflictMode
+              ? extraPairs.length
+                ? batchLabels.denied
+                : conflictLabels.denied
+              : labels.denied
       }}
     </p>
   </section>

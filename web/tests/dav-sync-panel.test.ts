@@ -957,3 +957,157 @@ test("batch conflict preview binds each receipt to that file's approved opposite
     setExpectedSession("");
   }
 });
+
+test("recheck a new WebDAV destination without remounting or replaying a copy", async () => {
+  const actor = { owner: "e".repeat(64), session: "d".repeat(64) };
+  const row = (letter: string) => ({
+    id: "dav-" + letter.repeat(32),
+    collection: "https://" + letter + ".example/",
+    caSha256: letter.repeat(64),
+    privateLan: false,
+  });
+  const a = row("a"),
+    b = row("b");
+  const id = () => reads.toString().repeat(48);
+  const digest = "f".repeat(64);
+  const file = "report.txt";
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  let reads = 0;
+  const host = harness(async () => {
+    throw Error("unexpected transport");
+  });
+  const mounted = host.mount("DAVSyncPanel.vue", {
+    locale: "zh-Hans",
+    active: true,
+    ...actor,
+  });
+  const node = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "dav-sync-" + id);
+  const text = () =>
+    host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  async function click(id: string) {
+    const action = node(id);
+    assert.ok(action, id);
+    assert.notEqual(action.props.disabled, true);
+    await action.props.onClick();
+    await flush();
+  }
+  async function choose() {
+    node("from")?.props["onUpdate:modelValue"](a.id);
+    node("to")?.props["onUpdate:modelValue"](b.id);
+    await flush();
+    await click("preview");
+  }
+  setExpectedSession(actor.session);
+  globalThis.fetch = async (url, init) => {
+    const route = String(url).slice("/api/files/dav-source/".length);
+    calls.push(init?.method + " " + route);
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("X-Happy-Session"), actor.session);
+    assert.equal(headers.get("X-Happy-Owner"), actor.owner);
+    function json(value: unknown, status = 200) {
+      const body = JSON.stringify(value);
+      return new Response(body, {
+        status,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+      });
+    }
+    if (route === "sync") return json({ ready: true });
+    if (route === "registry/catalog") {
+      reads++;
+      if (reads === 3) return json({}, 403);
+      return json({
+        active: a.id,
+        editable: true,
+        revision: reads,
+        sources: reads === 1 ? [a] : [a, b],
+      });
+    }
+    if (route === "sync/preview") {
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        from: a.id,
+        to: b.id,
+        sourceFolder: [],
+        targetFolder: [],
+      });
+      return json({
+        id: id(),
+        plan: {
+          digest,
+          missing: [{ name: file, directory: false, etag: '"abc"' }],
+          occupied: [],
+          subdirectories: 0,
+        },
+      });
+    }
+    assert.equal(route, "sync/apply");
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      planId: id(),
+      confirm: true,
+    });
+    if (reads === 5) throw Error("response lost");
+    return json({
+      state: "completed",
+      copied: [{ name: file, sha256: digest }],
+    });
+  };
+  try {
+    await click("open");
+    assert.equal(node("preview"), undefined);
+    await click("reload");
+    assert.deepEqual(calls, [
+      "GET sync",
+      "GET registry/catalog",
+      "GET sync",
+      "GET registry/catalog",
+    ]);
+    assert.equal(node("preview")?.props.disabled, true);
+    await choose();
+    const approval = node("apply");
+    assert.ok(approval);
+    await click("reload");
+    assert.equal(node("apply"), undefined);
+    assert.equal(node("preview"), undefined);
+    await approval.props.onClick();
+    await click("reload");
+    assert.equal(node("preview")?.props.disabled, true);
+    await choose();
+    await click("apply");
+    assert.match(text(), /已验证复制完成/);
+    await click("reload");
+    assert.match(text(), /已验证复制完成/);
+    assert.match(text(), /report.txt/);
+    await choose();
+    await click("apply");
+    assert.match(text(), /结果未完全确认/);
+    await click("reload");
+    assert.match(text(), /结果未完全确认/);
+    assert.doesNotMatch(text(), /已验证复制完成/);
+    mounted.props.owner = "f".repeat(64);
+    await flush();
+    assert.doesNotMatch(text(), /结果未完全确认/);
+    assert.equal(node("preview"), undefined);
+    assert.ok(node("open"));
+    assert.deepEqual(
+      calls.filter((c) => c.startsWith("POST")),
+      [
+        "POST sync/preview",
+        "POST sync/preview",
+        "POST sync/apply",
+        "POST sync/preview",
+        "POST sync/apply",
+      ],
+    );
+  } finally {
+    globalThis.fetch = original;
+    setExpectedSession("");
+    mounted.app.unmount();
+  }
+});
