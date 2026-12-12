@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import type { Locale } from "./preferences";
 import {
   smbNativeCopy,
@@ -7,6 +7,7 @@ import {
   smbRetirementCopy,
   smbReceiptHistory,
   smbAccountFormat,
+  smbLastCheck,
 } from "./smb-native-locales";
 import { messages } from "./locales";
 import {
@@ -109,6 +110,7 @@ onUnmounted(() => {
 
 async function read() {
   if (!eligible.value || inFlight || isHidden() || action) return;
+  checked.clear();
   const receipt = !!outcome.value || targets.value.has(account.value);
   const preserve = dialog.value && (receipt || targets.value.size > 0);
   if (preserve) {
@@ -189,6 +191,13 @@ const review = ref("");
 // Only names the operator has confirmed here or obtained an authorized receipt
 // for. This is neither a directory of accounts nor proof of a completed action.
 const targets = ref(new Set<string>());
+// Display only: a previous observation never authorizes an action.
+type Receipt = Awaited<ReturnType<typeof readNativeSMBRetirement>> | "unknown";
+const checked = reactive(new Map<string, Receipt>());
+function lastCheck(name: string) {
+  const state = checked.get(name);
+  return state ? smbLastCheck[props.locale][state] : "";
+}
 const reviewNumber = ref(0);
 const confirmReviewed = computed(() => {
   const number = reviewNumber.value;
@@ -250,6 +259,7 @@ function clearReview() {
 function dismiss() {
   clearReview();
   account.value = "";
+  checked.clear();
   targets.value.clear();
   dialog.value = false;
 }
@@ -312,6 +322,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
   try {
     if (mode === "receipt") {
       dropToken();
+      checked.delete(account.value);
       const state = await readNativeSMBRetirement(
         identity,
         account.value,
@@ -319,9 +330,11 @@ async function act(mode: "review" | "confirm" | "receipt") {
       );
       if (currentAction()) {
         targets.value.add(account.value);
+        checked.set(account.value, state);
         outcome.value = state;
       }
     } else if (mode === "review") {
+      checked.clear();
       const started = readTime();
       const token = await reviewNativeSMBRetirement(
         identity,
@@ -369,6 +382,8 @@ async function act(mode: "review" | "confirm" | "receipt") {
         return;
       }
       dropToken();
+      if (mode === "receipt" && targets.value.has(account.value))
+        checked.set(account.value, "unknown");
       outcome.value = mode === "review" ? "noReview" : "unknown";
     }
   } finally {
@@ -516,6 +531,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
       </p>
       <div v-if="targets.size">
         <p>{{ smbReceiptHistory[locale] }}</p>
+        <p v-if="checked.size">{{ smbLastCheck[locale].heading }}</p>
         <div class="actions">
           <button
             v-for="target in targets"
@@ -526,6 +542,9 @@ async function act(mode: "review" | "confirm" | "receipt") {
             @click="recheck(target)"
           >
             {{ retirementCopy[10] }} · <bdi>{{ target }}</bdi>
+            <template v-if="checked.has(target)">
+              · <span data-testid="native-smb-last-check">{{ lastCheck(target) }}</span>
+            </template>
           </button>
         </div>
       </div>

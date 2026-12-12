@@ -341,3 +341,58 @@ export const smbAccountFormat: Record<Locale, string> = {
   fr: "De 1 à 32 caractères. Commencez par a–z ou _ ; les chiffres et - sont ensuite permis. Sauf root, nobody et guest.",
   eo: "Uzu 1–32 signojn. Komencu per a–z aŭ _; poste ankaŭ ciferoj kaj - estas permesataj. Ne uzu root, nobody aŭ guest.",
 };
+
+export const smbLastCheck: Record<
+  Locale,
+  {
+    heading: string;
+    pending: string;
+    settled: string;
+    retry: string;
+    unknown: string;
+  }
+> = {
+  "zh-Hans": {
+    heading: "各账号上次手动查询的回执，非实时状态。",
+    pending: "仍在等待",
+    settled: "会话已结束",
+    retry: "需要重试",
+    unknown: "未核实",
+  },
+  "zh-Hant": {
+    heading: "各帳號上次手動查詢的回執，非即時狀態。",
+    pending: "仍在等待",
+    settled: "工作階段已結束",
+    retry: "需要重試",
+    unknown: "未核實",
+  },
+  "lzh-Hant": {
+    heading: "各戶之報，乃前次手查所得，非即時之狀。",
+    pending: "尚待",
+    settled: "連已斷",
+    retry: "須再試",
+    unknown: "未核",
+  },
+  en: {
+    heading: "Last manual receipt check per account, not live status.",
+    pending: "Pending",
+    settled: "Sessions ended",
+    retry: "Retry required",
+    unknown: "Unverified",
+  },
+  fr: {
+    heading:
+      "Dernier reçu vérifié manuellement par compte, sans suivi en direct.",
+    pending: "En attente",
+    settled: "Sessions terminées",
+    retry: "Nouvel essai requis",
+    unknown: "Non vérifié",
+  },
+  eo: {
+    heading: "Lasta mana kontrolo de kvitanco por ĉiu konto, ne nuna stato.",
+    pending: "Atendata",
+    settled: "Seancoj finiĝis",
+    retry: "Reprovo necesas",
+    unknown: "Nekontrolita",
+  },
+};

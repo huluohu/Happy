@@ -1337,3 +1337,111 @@ test("SMB pasted account must remain exact before review, confirmation and recei
       .some((n) => n.text?.includes("all sessions for this account had ended")),
   );
 });
+
+test("SMB remembers only each target’s last explicit receipt, never a retry permission", async (t) => {
+  const calls: string[] = [];
+  let later = false,
+    resolve: () => void = () => {};
+  const host = harness(
+    async () => assert.fail("unexpected request"),
+    undefined,
+    {
+      imports: {
+        "./smb-native-api": {
+          readNativeSMBStatus: async () => ({ enabled: true, listening: true }),
+          reviewNativeSMBRetirement: async (_: unknown, name: string) => {
+            calls.push("review:" + name);
+            return "new";
+          },
+          readNativeSMBRetirement: async (_: unknown, name: string) => {
+            calls.push(name);
+            if (later)
+              return new Promise<string>((ok, fail) => {
+                resolve = () =>
+                  name === "alice"
+                    ? fail(Error("lost response"))
+                    : ok("settled");
+              });
+            if (name === "absent") throw Error("unverified");
+            return name === "alice"
+              ? "settled"
+              : name === "bob"
+                ? "retry"
+                : "pending";
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("SMBNativePanel.vue", {
+    active: true,
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    locale: "en",
+  });
+  t.after(() => mounted.app.unmount());
+  const rows = (id: string) =>
+    host.nodes().filter((n) => n.props["data-testid"] === "native-smb-" + id);
+  const click = async (id: string) => {
+    assert.ok(rows(id).length, id);
+    await rows(id)[0].props.onClick();
+    await flush();
+  };
+  const type = async (value: string) => {
+    rows("account")[0].props.onInput({ target: { value } });
+    await flush();
+  };
+  const results = () => rows("last-check").map((n) => n.text);
+  await click("read");
+  await click("retire");
+  for (const account of ["alice", "bob", "claire", "absent"]) {
+    await type(account);
+    await click("receipt");
+  }
+  assert.deepEqual(results(), ["Sessions ended", "Retry required", "Pending"]);
+  assert.equal(rows("recheck").length, 3);
+  assert.deepEqual(calls, ["alice", "bob", "claire", "absent"]);
+  await type("bob");
+  assert.equal(rows("review").length, 0);
+  later = true;
+  const check = rows("recheck")[0].props.onClick();
+  await flush();
+  assert.deepEqual(results(), ["Retry required", "Pending"]);
+  resolve();
+  await check;
+  await flush();
+  assert.deepEqual(results(), ["Unverified", "Retry required", "Pending"]);
+  await click("read");
+  assert.deepEqual(results(), []);
+  later = false;
+  await type("bob");
+  await click("receipt");
+  await click("review");
+  assert.deepEqual(results(), []);
+  await type("alice");
+  await click("receipt");
+  assert.deepEqual(results(), ["Sessions ended"]);
+  later = true;
+  const stale = rows("recheck")[1].props.onClick();
+  await flush();
+  mounted.props.session = "d".repeat(64);
+  await flush();
+  await click("read");
+  await click("retire");
+  resolve();
+  await stale;
+  await flush();
+  assert.deepEqual(results(), []);
+  assert.equal(rows("recheck").length, 0);
+  assert.deepEqual(calls, [
+    "alice",
+    "bob",
+    "claire",
+    "absent",
+    "alice",
+    "bob",
+    "review:bob",
+    "alice",
+    "bob",
+  ]);
+});
