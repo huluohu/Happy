@@ -1,0 +1,168 @@
+"""Synthetic checker contracts only. No listener, CA keys, or actual Happy state."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parents[1]
+COMMAND = HERE/"import-management-tls.py"
+CA, TLS = "management-ca.pem", "management-tls.json"
+PENDING = ".initial-management-tls.pending"
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+class InitialTLS(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.var, target, self.source = root/"var", root/"payload", root/"inputs"
+        self.app = self.var/"happy"
+        self.app.mkdir(mode=0o700, parents=True)
+        self.source.mkdir(mode=0o700)
+        self.payload = {CA:b"synthetic-anchor", TLS:b"synthetic-bundle"}
+        self.state = {"state.json.lock":b"", "state.json.identity-required":b"happy-identity-required-v1\n",
+                      "state.json":b"synthetic-state", "password-policy.json":b"synthetic-policy"}
+        for folder, files in ((self.source, self.payload), (self.app, self.state)):
+            for name, data in files.items():
+                (folder/name).write_bytes(data)
+                (folder/name).chmod(0o600)
+        self.env = dict(SYNOPKG_PKGNAME="Happy", SYNOPKG_PKGVAR=str(self.var), SYNOPKG_PKGDEST=str(target))
+        self.exe = target/"bin"/"happy"
+        self.exe.parent.mkdir(parents=True)
+        self.command = root/COMMAND.name
+        code = COMMAND.read_text().replace('pwd.getpwnam("Happy")', 'pwd.getpwuid(os.getuid())')
+        code = code.replace('r"/volume[1-9][0-9]*/@appstore/Happy"', repr(str(target)))
+        code = code.replace('r"/volume[1-9][0-9]*/@appdata/Happy"', repr(str(self.var)))
+        self.command.write_text(code)
+        (root/"lifecycle.py").write_bytes((HERE/"lifecycle.py").read_bytes())
+        self.checker()
+
+    def checker(self, tls_action=":", **changes):
+        summary = dict(format="enrolled", schema=3, services=0, enabledServices=0, unresolvedJobs=0)
+        summary.update(changes.pop("counts", {}))
+        report = dict(mode="read-only", source=summary, candidate=summary, enrolledFence=True, pendingJournal=False,
+                      disposition="enrolled_backup_untrusted", blockers=["independent_authorization_required",
+                          "qualified_apply_unavailable", "candidate_identity_not_authority"],
+                      grantIssued=False, applyAvailable=False)
+        report.update(changes)
+        self.exe.write_text(f"""#!/bin/sh
+if [ "$#" = 4 ] && [ "$1" = -data ] && [ "$3" = -recovery-inspect ] && [ "$4" = "$2/state.json" ]; then
+    echo '{json.dumps(report, separators=(',', ':'))}'
+    exit 0
+fi
+[ "$#" = 3 ] && [ "$1" = management-tls-check ] && [ "$3" = --listen=127.0.0.1:16666 ] || exit 41
+dir=${{2#--data=}}
+[ "$(cat "$dir/management-ca.pem")" = synthetic-anchor ] || exit 42
+[ "$(cat "$dir/management-tls.json")" = synthetic-bundle ] || exit 43
+{tls_action}
+""")
+        self.exe.chmod(0o755)
+        self.args = ["--binary-sha256", sha(self.exe.read_bytes()), "--input", str(self.source),
+                     "--ca-sha256", sha(self.payload[CA]), "--tls-sha256", sha(self.payload[TLS]),
+                     "--confirm", "import-initial-tls"]
+
+    def call(self, *args, tool=None, **env):
+        result = subprocess.run([sys.executable, "-IBS", str(tool or self.command), *(args or self.args)],
+                                env=dict(self.env, **env), capture_output=True, timeout=6)
+        for part in [b"synthetic", b"enrolled_backup", str(self.source).encode(), self.args[7].encode()]:
+            self.assertNotIn(part, result.stdout+result.stderr)
+        return result.returncode
+
+    def snapshot(self):
+        return {p.name:p.read_bytes() for p in self.app.iterdir()}
+
+    def test_install_on_stopped_enrolled_package_only_once(self):
+        self.assertNotEqual(self.call(tool=COMMAND), 0)
+        self.assertEqual(self.call(), 0)
+        self.assertEqual(self.snapshot(), {**self.state, **self.payload})
+        for name in self.payload:
+            info = (self.app/name).stat()
+            self.assertEqual(info.st_mode & 0o777, 0o600)
+            self.assertEqual(info.st_nlink, 1)
+            self.assertFalse(os.path.samestat(info, (self.source/name).stat()))
+        self.assertNotEqual(self.call(), 0)
+
+    def test_profile_inspection_rejects_unknown_or_active_state(self):
+        for changes in (dict(mode="other"), dict(pendingJournal=True), dict(enrolledFence=False),
+                        dict(counts={"schema":4}), dict(counts={"services":1,"enabledServices":1}),
+                        dict(counts={"unresolvedJobs":1}), dict(grantIssued=True), dict(blockers=[]), dict(candidate={"format":"invalid"}),
+                        dict(source={"format":"enrolled","enabledServices":1,"unresolvedJobs":1})):
+            self.checker(**changes)
+            self.assertNotEqual(self.call(), 0)
+        self.checker()
+        for name in ("enable", "active", "state.json.identity-pending", "access-token"):
+            (self.app/name).touch()
+            self.assertNotEqual(self.call(), 0)
+            (self.app/name).unlink()
+        self.assertNotEqual(self.call(SYNOPKG_PKG_STATUS="UPGRADE"), 0)
+        self.assertEqual(self.snapshot(), self.state)
+
+    def test_unapproved_material_or_failed_check_does_not_publish(self):
+        for i in (1, 5, 7):
+            self.assertNotEqual(self.call(*self.args[:i], "0"*64, *self.args[i+1:]), 0)
+        for cmd in ("exit 1", "echo synthetic-bundle >&2", "echo synthetic-anchor"):
+            self.checker(cmd)
+            self.assertNotEqual(self.call(), 0)
+        self.checker()
+        (self.source/TLS).chmod(0o644)
+        self.assertNotEqual(self.call(), 0)
+        self.assertEqual(self.snapshot(), self.state)
+
+    def test_explicit_resume_requires_exact_retained_stage(self):
+        normal = self.command.read_text()
+        self.command.write_text(normal.replace("            publish(TLS_PENDING, TLS)",
+                                              "            os._exit(45)"))
+        self.assertEqual(self.call(), 45)
+        self.command.write_text(normal)
+        self.assertEqual(self.snapshot(), {**self.state, CA:self.payload[CA], PENDING:self.payload[TLS]})
+        self.assertNotEqual(self.call(), 0)
+        self.args[-1] = "complete-initial-tls"
+        (self.app/PENDING).write_bytes(b"changed")
+        self.assertNotEqual(self.call(), 0)
+        (self.app/PENDING).write_bytes(self.payload[TLS])
+        self.assertEqual(self.call(), 0)
+        self.assertEqual(self.snapshot(), {**self.state, **self.payload})
+
+    def test_partial_unrelated_files_never_adopted(self):
+        for name in (CA,TLS):
+            (self.app/name).write_bytes(self.payload[name])
+            (self.app/name).chmod(0o600)
+            before = (self.app/name).stat()
+            self.assertNotEqual(self.call(), 0)
+            self.assertNotEqual(self.call(*self.args[:-1], "complete-initial-tls"), 0)
+            self.assertTrue(os.path.samestat(before, (self.app/name).stat()))
+            (self.app/name).unlink()
+
+    def test_admission_locks_existing_approval_and_same_name_arrival(self):
+        for path in (self.var, self.app, self.app/"state.json.lock"):
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.assertNotEqual(self.call(), 0)
+            finally:
+                os.close(fd)
+        self.assertEqual(self.snapshot(), self.state)
+        self.command.write_text(self.command.read_text().replace(
+            "            publish(TLS_PENDING, TLS)",
+            "            (app/TLS).write_bytes(b'unrelated')\n            publish(TLS_PENDING, TLS)"))
+        self.assertNotEqual(self.call(), 0)
+        self.assertEqual(self.snapshot(), {**self.state, CA:self.payload[CA], PENDING:self.payload[TLS], TLS:b"unrelated"})
+
+    def test_recheck_rejects_swapped_source_or_unsafe_input(self):
+        self.checker('echo other > "$dir/management-ca.pem"')
+        self.assertNotEqual(self.call(), 0)
+        self.assertEqual(self.snapshot(), self.state)
+        self.checker()
+        (self.source/CA).write_bytes(self.payload[CA])
+        backup = self.source.parent/"copy"
+        (self.source/TLS).rename(backup)
+        (self.source/TLS).symlink_to(backup)
+        self.assertNotEqual(self.call(), 0)
+        self.assertEqual(self.snapshot(), self.state)
