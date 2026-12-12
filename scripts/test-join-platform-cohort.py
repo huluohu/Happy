@@ -218,6 +218,33 @@ class Join(unittest.TestCase):
             self.join(self.a)
         self.assertFalse(self.a.output.exists())
 
+    def test_independent_verifier_reads_spk_identity_without_join(self):
+        self.join(self.a)
+        cohort = json.loads(self.a.output.read_bytes())
+        verify = self.check["verify_candidate"]
+        arm = next(r for r in cohort["artifacts"] if (r["platform"], r["architecture"]) == ("dsm", "arm64"))
+        path = Path(arm["path"])
+        with tarfile.open(path, "r:") as spk:
+            payload = spk.extractfile("package.tgz").read()
+            info = spk.extractfile("INFO").read()
+        for label, changed in (("version", info.replace(b"1.2-7", b"1.2-8")),
+                               ("target", info.replace(b"rtd1619b", b"x86_64")),
+                               ("package", info.replace(b'package="Happy"', b'package="Other"')),
+                               ("missing", None)):
+            with self.subTest(label=label):
+                members = {"package.tgz":payload}
+                if changed is not None:
+                    members["INFO"] = changed
+                raw = archive(members, mode="w:")
+                path.write_bytes(raw)
+                arm["sha256"] = digest(raw)
+                with self.assertRaisesRegex(ValueError, "DSM|INFO"):
+                    verify(cohort, None)
+        cohort["artifacts"].remove(arm)
+        proof = verify(cohort, None)
+        self.assertEqual([set(item) for item in proof if item["platform"] == "dsm"],
+                         [{"platform","architecture","artifactSHA256","happySHA256"}])
+
     def test_spk_info_must_agree_even_with_exact_elf_and_new_outer_digest(self):
         package, receipt = self.a.dsm_arm64
         original = package.read_bytes()

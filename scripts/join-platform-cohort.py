@@ -69,17 +69,7 @@ def dsm_rows(args, cohort):
     else:
         need(args.dsm_amd64, "DSM amd64 or pair required")
         rows = [nas_row(getattr(args,"dsm_"+a), "dsm", a) for a in ARCHES if getattr(args,"dsm_"+a)]
-    meta = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/synology/build-input-preflight.py"))
-    versions = set()
-    for row in rows:
-        path = Path(row["path"])
-        need(path.stat().st_size <= 384 << 20 and check["sha"](path) == row["sha256"], "DSM digest differs")
-        with tarfile.open(path, "r:") as archive, check["select"](archive,"INFO",meta["MAX_INPUT"]) as stream:
-            info = meta["decode_info"](stream.read())
-        need(info["package"] == "Happy" and meta["PAYLOAD_MACHINE"].get(info["arch"])
-             == {"amd64":62,"arm64":183}[row["architecture"]], "DSM INFO target differs")
-        versions.add(info["version"])
-    need(len(versions) == 1, "DSM package versions differ")
+    # The common verifier reads INFO and the payload from the same pinned SPK.
     return rows
 
 

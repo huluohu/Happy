@@ -379,6 +379,15 @@ def docker_layer_chain(archive, layers, config_name, config_bytes, cfg, *, tags,
     return members[layers[-1]]
 
 
+def dsm_version(archive, arch):
+    meta = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/synology/build-input-preflight.py"))
+    with select(archive, "INFO", meta["MAX_INPUT"]) as stream:
+        info = meta["decode_info"](stream.read())
+    need(info["package"] == "Happy" and meta["PAYLOAD_MACHINE"].get(info["arch"])
+         == {"amd64":62,"arm64":183}[arch], "DSM INFO target differs")
+    return info["version"]
+
+
 def artifact(row, rev, tree, wanted, apk_root, *, docker_source=None):
     platform, arch = row["platform"], row["architecture"]
     native_qnap = platform == "qnap" and row.get("qdkFormat") in ("native-fresh-v1","native-fresh-pair-v1")
@@ -431,7 +440,7 @@ def artifact(row, rev, tree, wanted, apk_root, *, docker_source=None):
                      (rev, wanted, {"amd64":"x86_64","arm64":"arm_64"}[arch]), "QDK payload provenance differs")
                 binary(tar, "happy", arch, wanted)
     else:
-        with tarfile.open(path) as outer:
+        with tarfile.open(path, "r:" if platform == "dsm" else "r:*") as outer:
             if platform == "linux":
                 doc = metadata(outer, "manifest.json")
                 need((doc["sourceCommit"],doc["sourceTree"],doc["arch"]) == (rev,tree,arch),
@@ -465,6 +474,8 @@ def artifact(row, rev, tree, wanted, apk_root, *, docker_source=None):
                 with outer.extractfile(top) as f, tarfile.open(fileobj=f) as tar:
                     binary(tar,"usr/local/bin/happy",arch,wanted,docker_executable=True)
             else:
+                if platform == "dsm":
+                    evidence["dsmVersion"] = dsm_version(outer, arch)
                 name = "package.tgz" if platform == "dsm" else "app.tgz"
                 with select(outer, name, 64 << 20) as f, tarfile.open(fileobj=f) as tar:
                     if platform == "dsm":
@@ -524,6 +535,8 @@ def verify_candidate(c, apk_root):
     # Compare verified package metadata, never a filename or caller-supplied version.
     versions = [item.pop("apkVersion", None) for item in proof if item["platform"] == "openwrt"]
     need(len(versions) == 2 and all(versions) and versions[0] == versions[1], "OpenWrt package versions differ")
+    dsm_versions = {item.pop("dsmVersion") for item in proof if item["platform"] == "dsm"}
+    need(len(dsm_versions) == 1, "DSM package versions differ")
     qdk_pair(proof)
     need(len({"nativeInventorySHA256" in r for r in rows if r["platform"] == "linux"}) == 1,
          "incomplete Linux inventory pair")

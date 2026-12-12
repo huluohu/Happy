@@ -57,6 +57,8 @@ class OpenWrtPair(unittest.TestCase):
             return tool["verify_apk_dump"](dump, arch, wanted)
 
         def read(row, *args):
+            if row["platform"] == "dsm":
+                return dict(row, dsmVersion="1.2-7")
             return tool["artifact"](row, *args) if row["platform"] == "openwrt" else row
 
         with patch.dict(verify.__globals__, apk=package, artifact=read):
