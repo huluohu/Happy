@@ -10,6 +10,7 @@ import { messages } from "./locales";
 import {
   readNativeSMBStatus,
   reviewNativeSMBRetirement,
+  readNativeSMBRetirement,
   executeNativeSMBRetirement,
   type NativeSMBStatus,
 } from "./smb-native-api";
@@ -105,8 +106,12 @@ onUnmounted(() => {
 });
 
 async function read() {
-  if (!eligible.value || inFlight || isHidden()) return;
-  dismiss();
+  if (!eligible.value || inFlight || isHidden() || action) return;
+  const preserve = dialog.value && !!outcome.value;
+  if (preserve) {
+    clearReview();
+    outcome.value = "unknown";
+  } else dismiss();
   const op = new AbortController();
   inFlight = op;
   pending.value = true;
@@ -128,6 +133,7 @@ async function read() {
       }
       observedAt = started;
       current.value = status;
+      if (!status.listening) dismiss();
       lastObservedAt.value = started.wall;
       showRecoveryGuide.value = status.enabled && !status.listening;
       expiryTimer = setTimeout(() => {
@@ -146,6 +152,7 @@ async function read() {
         unavailable.value === "smb_native_forbidden" ||
         unavailable.value === "smb_native_not_enabled"
       ) {
+        dismiss();
         showRecoveryGuide.value = false;
         lastObservedAt.value = undefined;
       }
@@ -191,14 +198,19 @@ function edit(event: Event) {
   clearReview();
   account.value = (event.target as HTMLInputElement).value;
 }
-async function act(confirm: boolean) {
+async function act(mode: "review" | "confirm" | "receipt") {
   if (
     !eligible.value ||
     !dialog.value ||
     isHidden() ||
     action ||
     !account.value ||
-    confirm !== !!review.value
+    pending.value ||
+    (mode === "confirm" && !review.value) ||
+    (mode === "review" &&
+      (!!review.value ||
+        outcome.value === "pending" ||
+        outcome.value === "settled"))
   )
     return;
   const identity = { owner: props.owner, session: props.session };
@@ -209,7 +221,16 @@ async function act(confirm: boolean) {
   const currentAction = () =>
     action === op && !op.signal.aborted && !isHidden() && eligible.value;
   try {
-    if (!confirm) {
+    if (mode === "receipt") {
+      clearTimeout(expiry);
+      review.value = "";
+      const state = await readNativeSMBRetirement(
+        identity,
+        account.value,
+        op.signal,
+      );
+      if (currentAction()) outcome.value = state;
+    } else if (mode === "review") {
       const token = await reviewNativeSMBRetirement(
         identity,
         account.value,
@@ -230,7 +251,8 @@ async function act(confirm: boolean) {
       );
       if (currentAction()) {
         outcome.value = state;
-        if (state === "settled") review.value = "";
+        clearTimeout(expiry);
+        review.value = "";
       }
     }
   } catch {
@@ -253,7 +275,7 @@ async function act(confirm: boolean) {
     <p>{{ copy[7] }}</p>
     <button
       type="button"
-      :disabled="pending"
+      :disabled="pending || running"
       data-testid="native-smb-read"
       @click="read"
     >
@@ -338,11 +360,11 @@ async function act(confirm: boolean) {
         />
       </label>
       <button
-        v-if="!review && outcome !== 'settled'"
+        v-if="!review && outcome !== 'settled' && outcome !== 'pending'"
         type="button"
         data-testid="native-smb-review"
-        :disabled="running || !account"
-        @click="act(false)"
+        :disabled="pending || running || !account"
+        @click="act('review')"
       >
         {{ retirementCopy[3] }}
       </button>
@@ -351,9 +373,17 @@ async function act(confirm: boolean) {
         type="button"
         data-testid="native-smb-confirm"
         :disabled="running"
-        @click="act(true)"
+        @click="act('confirm')"
       >
         {{ retirementCopy[4] }} · <bdi>{{ account }}</bdi>
+      </button>
+      <button
+        type="button"
+        data-testid="native-smb-receipt"
+        :disabled="pending || running || !account"
+        @click="act('receipt')"
+      >
+        {{ retirementCopy[10] }}
       </button>
       <button type="button" @click="dismiss">{{ retirementCopy[5] }}</button>
       <p v-if="running" role="status">{{ common.pending }}</p>

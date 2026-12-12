@@ -190,7 +190,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveNativeFRPLocalStatus(w, r)
 		return
 	}
-	if r.URL.Path == smbRetirePreview || r.URL.Path == smbRetireExecute {
+	if r.URL.Path == smbRetirePreview || r.URL.Path == smbRetireExecute || r.URL.Path == smbRetireReceipt {
 		s.serveSMBRetirement(w, r)
 		return
 	}

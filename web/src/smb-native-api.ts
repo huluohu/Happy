@@ -191,6 +191,19 @@ export async function reviewNativeSMBRetirement(
     throw unusable();
   return data.review;
 }
+export async function readNativeSMBRetirement(
+  identity: Authority,
+  account: string,
+  lifetime: AbortSignal,
+) {
+  const { code, data } = await requestSMB(
+    identity,
+    lifetime,
+    "smb-local/retire/receipt",
+    { account },
+  );
+  return decodeSMBRetirement(code, data);
+}
 export async function executeNativeSMBRetirement(
   identity: Authority,
   account: string,
@@ -211,6 +224,7 @@ async function requestSMB(
   route:
     | "smb-local/status"
     | "smb-local/retire/preview"
+    | "smb-local/retire/receipt"
     | "smb-local/retire/execute",
   body?: Record<string, unknown>,
 ) {
@@ -249,7 +263,11 @@ async function requestSMB(
     const raw = res.headers.get("Content-Length") ?? "";
     if (
       (res.status !== 200 &&
-        !(res.status === 202 && route === "smb-local/retire/execute")) ||
+        !(
+          res.status === 202 &&
+          (route === "smb-local/retire/execute" ||
+            route === "smb-local/retire/receipt")
+        )) ||
       res.headers.get("Content-Type") !== "application/json" ||
       !/^[1-9][0-9]{0,2}$/.test(raw) ||
       Number(raw) > 512 ||

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-filesystems/smb"
@@ -17,22 +18,28 @@ import (
 )
 
 const (
+	smbRetireReceipt = "/api/smb-local/retire/receipt"
 	smbRetirePreview = "/api/smb-local/retire/preview"
 	smbRetireExecute = "/api/smb-local/retire/execute"
 )
 
 type nativeSMBControl struct {
-	retire func(string) (smb.LocalAccountRetirementState, error)
+	retire  func(string) (smb.LocalAccountRetirementState, error)
+	observe func(string) (smb.LocalAccountRetirementState, error)
+	mu      sync.Mutex
+	// Only a successful admission gets a receipt. At most one binding per
+	// registered local account, private to the owner of its latest request.
+	owner  map[string]string
 	budget chan struct{}
 }
 
 // Configured once, before serving, only alongside a managed TLS listener.
 // Standalone SMB and status-only installations do not gain a write surface.
-func (s *Server) ConfigureNativeSMBRetirement(retire func(string) (smb.LocalAccountRetirementState, error)) error {
-	if !s.requireTLS || retire == nil || s.nativeSMBStatus == nil || s.smbControl != nil {
+func (s *Server) ConfigureNativeSMBRetirement(retire, observe func(string) (smb.LocalAccountRetirementState, error)) error {
+	if !s.requireTLS || retire == nil || observe == nil || s.nativeSMBStatus == nil || s.smbControl != nil {
 		return errors.New("smb_native_profile_invalid")
 	}
-	s.smbControl = &nativeSMBControl{retire: retire, budget: make(chan struct{}, 2)}
+	s.smbControl = &nativeSMBControl{retire: retire, observe: observe, owner: make(map[string]string), budget: make(chan struct{}, 2)}
 	return nil
 }
 
@@ -110,12 +117,22 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().Unix()
-	if r.URL.Path == smbRetirePreview {
+	if r.URL.Path == smbRetirePreview || r.URL.Path == smbRetireReceipt {
 		var input struct {
 			Account string `json:"account"`
 		}
 		if !decodeWebDAVControl(raw, &input) || !core.ValidNativeSMBAccount(input.Account) {
 			reject(400)
+			return
+		}
+		if r.URL.Path == smbRetireReceipt {
+			// No fallthrough to preview or execute, including on unknown outcome.
+			state, err := c.receipt(input.Account, s.ownerStamp(p))
+			if err != nil {
+				reject(409)
+				return
+			}
+			writeRetirementState(w, state, false)
 			return
 		}
 		fileServerJSON(w, 200, map[string]string{"review": s.smbReview(p, input.Account, strconv.FormatInt(now+60, 10))})
@@ -140,12 +157,35 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 		reject(409)
 		return
 	}
-	state, err := c.retire(input.Account)
+	state, err := c.submit(input.Account, s.ownerStamp(p))
 	if err != nil {
 		slog.Warn("smb.account.retirement", "state", "unavailable")
 		reject(409)
 		return
 	}
+	writeRetirementState(w, state, true)
+}
+
+func (c *nativeSMBControl) submit(account, owner string) (smb.LocalAccountRetirementState, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	state, err := c.retire(account)
+	if err == nil {
+		c.owner[account] = owner
+	}
+	return state, err
+}
+
+func (c *nativeSMBControl) receipt(account, owner string) (smb.LocalAccountRetirementState, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if owner == "" || c.owner[account] != owner {
+		return 0, smb.ErrLocalRetirementUnavailable
+	}
+	return c.observe(account)
+}
+
+func writeRetirementState(w http.ResponseWriter, state smb.LocalAccountRetirementState, submitted bool) {
 	code, word := 202, "pending"
 	switch state {
 	case smb.LocalAccountRetirementPending:
@@ -154,11 +194,13 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 	case smb.LocalAccountRetirementSettled:
 		code, word = 200, "settled"
 	default:
-		reject(503)
+		fileServerProblem(w, 503, "smb_retirement_unavailable")
 		return
 	}
 	// Never log account names, review material or credential paths.
-	slog.Info("smb.account.retirement", "state", word, "scope", "until-restart")
+	if submitted {
+		slog.Info("smb.account.retirement", "state", word, "scope", "until-restart")
+	}
 	fileServerJSON(w, code, struct {
 		State        string `json:"state"`
 		UntilRestart bool   `json:"untilRestart"`

@@ -1323,7 +1323,7 @@ func run() error {
 		if err = h.ConfigureNativeSMBStatus(share.Status); err != nil {
 			return err
 		}
-		if err = h.ConfigureNativeSMBRetirement(share.retireLocalAccount); err != nil {
+		if err = h.ConfigureNativeSMBRetirement(share.retireLocalAccount, share.observeRetirement); err != nil {
 			return err
 		}
 	}

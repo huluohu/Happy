@@ -135,3 +135,44 @@ test("SMB retirement does not interpret pending, malformed or mismatched replies
     assert.throws(() => decodeSMBRetirement(code === 200 ? 202 : 200, result));
   }
 });
+
+test("SMB receipt requests send only the exact account, never confirm or retry a retirement", async (t) => {
+  const { setExpectedSession } = await import("../src/api.ts");
+  const { readNativeSMBRetirement } = await import("../src/smb-native-api.ts");
+  const who = { owner: "a".repeat(64), session: "b".repeat(64) };
+  const lifetime = new AbortController();
+  setExpectedSession(who.session);
+  t.after(() => setExpectedSession(""));
+  const seen: string[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (path: string, init: RequestInit) => {
+      seen.push(path);
+      assert.equal(init.method, "POST");
+      assert.equal(init.cache, "no-store");
+      assert.equal(init.redirect, "error");
+      const h = new Headers(init.headers);
+      assert.equal(h.get("X-Happy-Session"), who.session);
+      assert.equal(h.get("X-Happy-Owner"), who.owner);
+      assert.deepEqual(JSON.parse(String(init.body)), { account: "alice" });
+      const raw = JSON.stringify({ state: "retry", untilRestart: true });
+      return new Response(raw, {
+        status: seen.length === 1 ? 202 : 409,
+        headers: {
+          "Content-Length": String(raw.length),
+          "Content-Type": "application/json",
+        },
+      });
+    },
+  );
+  const read = () => readNativeSMBRetirement(who, "alice", lifetime.signal);
+  assert.equal(await read(), "retry");
+  await assert.rejects(read);
+  setExpectedSession("c".repeat(64));
+  await assert.rejects(read);
+  assert.deepEqual(seen, [
+    "/api/smb-local/retire/receipt",
+    "/api/smb-local/retire/receipt",
+  ]);
+});

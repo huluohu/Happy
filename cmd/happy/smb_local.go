@@ -202,6 +202,7 @@ func runSMBLocal(ctx context.Context, args []string, out io.Writer) error {
 
 type localSMBRuntime struct {
 	retireLocalAccount func(string) (smb.LocalAccountRetirementState, error)
+	observeRetirement  func(string) (smb.LocalAccountRetirementState, error)
 	address            string
 	encryptionRequired bool
 	additionalNames    []string
@@ -549,6 +550,7 @@ func startProfileSMB(ctx context.Context, f filesystem.Filesystem, readers []loc
 	}
 	r := &localSMBRuntime{address: address, encryptionRequired: lan != nil, additionalNames: names, writableWorkspace: workspaceName, done: make(chan struct{}), release: func() { _ = l.Close(); _ = s.Close(); workspace.close() }}
 	r.retireLocalAccount = s.RetireLocalAccount
+	r.observeRetirement = s.LocalAccountRetirementStatus
 	r.ready.Store(true)
 	r.stopContext = context.AfterFunc(ctx, r.shutdown)
 	go func() {

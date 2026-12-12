@@ -223,10 +223,10 @@ index 357666836..490a39e37 100644
 +	})
 diff --git a/retire_local.go b/retire_local.go
 new file mode 100644
-index 000000000..7124ef42f
+index 000000000..85f1bf658
 --- /dev/null
 +++ b/retire_local.go
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,98 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +
 +package smb
@@ -303,6 +303,27 @@ index 000000000..7124ef42f
 +		}
 +	}
 +	return outcome, nil
++}
++
++// LocalAccountRetirementStatus observes a previously requested retirement.
++// It never fences a login, dispatches an owner ticket, or retries a mailbox.
++// Unregistered and unretired accounts have the same unavailable response.
++func (s *Server) LocalAccountRetirementStatus(user string) (LocalAccountRetirementState, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	record := s.retiredLocal[user]
++	if s.closed || record == nil || s.Kerberos != nil || s.DisableNTLM {
++		return 0, ErrLocalRetirementUnavailable
++	}
++	if record.remaining == 0 {
++		return LocalAccountRetirementSettled, nil
++	}
++	for c := range s.conns {
++		if ticket := c.retirementTickets[user]; ticket != nil && ticket.record == record && !ticket.queued {
++			return LocalAccountRetirementRetryRequired, nil
++		}
++	}
++	return LocalAccountRetirementPending, nil
 +}
 diff --git a/server.go b/server.go
 index e816c6428..882187631 100644

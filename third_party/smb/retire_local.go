@@ -75,3 +75,24 @@ func (s *Server) RetireLocalAccount(user string) (LocalAccountRetirementState, e
 	}
 	return outcome, nil
 }
+
+// LocalAccountRetirementStatus observes a previously requested retirement.
+// It never fences a login, dispatches an owner ticket, or retries a mailbox.
+// Unregistered and unretired accounts have the same unavailable response.
+func (s *Server) LocalAccountRetirementStatus(user string) (LocalAccountRetirementState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record := s.retiredLocal[user]
+	if s.closed || record == nil || s.Kerberos != nil || s.DisableNTLM {
+		return 0, ErrLocalRetirementUnavailable
+	}
+	if record.remaining == 0 {
+		return LocalAccountRetirementSettled, nil
+	}
+	for c := range s.conns {
+		if ticket := c.retirementTickets[user]; ticket != nil && ticket.record == record && !ticket.queued {
+			return LocalAccountRetirementRetryRequired, nil
+		}
+	}
+	return LocalAccountRetirementPending, nil
+}

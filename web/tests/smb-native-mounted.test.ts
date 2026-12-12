@@ -668,3 +668,96 @@ test("SMB temporary retirement requires a fresh review, survives pending without
     mounted.app.unmount();
   }
 });
+
+test("pending and settled use a read-only receipt, not another execute, across status refresh and fresh login", async () => {
+  let writes = 0,
+    reads = 0,
+    reviews = 0;
+  const host = harness(
+    async () => {
+      throw Error("unexpected ambient request");
+    },
+    undefined,
+    {
+      imports: {
+        "./smb-native-api": {
+          readNativeSMBStatus: async () => ({ enabled: true, listening: true }),
+          reviewNativeSMBRetirement: async () => {
+            reviews++;
+            return "review";
+          },
+          executeNativeSMBRetirement: async () => {
+            writes++;
+            return "pending";
+          },
+          readNativeSMBRetirement: async (
+            identity: { session: string },
+            account: string,
+          ) => {
+            assert.equal(account, "alice");
+            reads++;
+            if (reads === 1) return "pending";
+            if (reads === 2) return "settled";
+            assert.equal(identity.session, "c".repeat(64));
+            return "retry";
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("SMBNativePanel.vue", {
+    active: true,
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    locale: "zh-Hans",
+  });
+  const row = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+  const click = async (id: string) => {
+    const n = row(id);
+    assert.ok(n, id);
+    await n.props.onClick();
+    await flush();
+  };
+  const enter = async () => {
+    row("account")!.props.onInput({ target: { value: "alice" } });
+    await flush();
+  };
+  const content = () =>
+    host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  try {
+    await click("read");
+    await click("retire");
+    await enter();
+    await click("review");
+    await click("confirm");
+    assert.ok(!row("confirm"), "pending must not offer a second execution");
+    assert.ok(!row("review"), "pending is a read-only receipt");
+    assert.match(content(), /等待/);
+    await click("receipt");
+    assert.match(content(), /等待/);
+    assert.equal(writes, 1);
+    await click("read");
+    assert.equal(row("account")?.props.value, "alice");
+    await click("receipt");
+    assert.match(content(), /全部断开/);
+    assert.ok(!row("confirm"), "pending must not offer a second execution");
+    mounted.props.session = "c".repeat(64);
+    await flush();
+    assert.equal(row("account"), undefined);
+    await click("read");
+    await click("retire");
+    assert.equal(row("account")?.props.value, "");
+    await enter();
+    await click("receipt");
+    assert.match(content(), /重试/);
+    assert.ok(row("review"));
+    assert.ok(!row("confirm"), "pending must not offer a second execution");
+    assert.deepEqual([writes, reviews, reads], [1, 1, 3]);
+  } finally {
+    mounted.app.unmount();
+  }
+});
