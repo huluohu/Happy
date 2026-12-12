@@ -932,3 +932,116 @@ test("Rclone a different outstanding copy cannot inherit a displayed or late com
   assert.deepEqual(x.events.at(-1), [a]);
   assert.equal(x.settled.length, 0);
 });
+
+test("local source search narrows the owned catalog without selecting or changing the copy filter", async (t) => {
+  const other = { ...file, id: "f-" + "1".repeat(32), name: "plan&Résumé.txt" };
+  const excluded = { ...file, id: "f-" + "2".repeat(32), name: "-source.txt" };
+  let loads = 0;
+  const x = setup(t, {
+    loadFiles: async () => {
+      loads++;
+      return {
+        schema: 2,
+        storeId: "fs-" + "c".repeat(32),
+        version: 1,
+        blocked: false,
+        observation: "current",
+        items: [file, other, excluded],
+        stages: [],
+        receipts: [],
+        limits: FILE_LIMITS,
+      };
+    },
+  });
+  const choices = () =>
+    x.h
+      .nodes()
+      .filter((n) => n.type === "option" && n.props.value)
+      .map((n) => n.props.value);
+  await until(() => choices().length === 2);
+  const find = (q: string) => set(x.h.id("rclone-find-source"), q);
+  const submit = () =>
+    x.h
+      .nodes()
+      .find((n) => n.type === "form")!
+      .props.onSubmit({ preventDefault() {} });
+  assert.ok(x.has("rclone-find-source"));
+  await set(x.h.id("rclone-source"), other.id);
+  await find("re\u0301SUME\u0301");
+  assert.deepEqual(choices(), [other.id]);
+  assert.equal(x.h.id("rclone-source").value, other.id);
+  await find("*.txt");
+  assert.deepEqual(choices(), []);
+  assert.equal(x.has("rclone-source-readiness"), false);
+  await find("SOURCE&文");
+  assert.deepEqual(choices(), [file.id]);
+  assert.equal(x.h.id("rclone-source").value, "");
+  await submit();
+  await flush();
+  assert.equal(loads, 1);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["capability"],
+  );
+  await find("");
+  assert.deepEqual(choices(), [file.id, other.id]);
+  await find("文件");
+  for (const locale of locales) {
+    x.v.props.locale = locale;
+    await flush();
+    assert.ok(
+      x.h
+        .nodes()
+        .some(
+          (n) =>
+            n.type === "label" &&
+            text(n).trim() === rcloneMessages[locale].findSource,
+        ),
+    );
+  }
+  x.v.props.locale = "en";
+  await flush();
+  await x.prepare();
+  assert.equal(loads, 1);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["capability", "preview"],
+  );
+  assert.deepEqual(x.calls[1]!.body, {
+    version: 2,
+    file: { fileId: file.id, revision: file.revision, sha256: file.sha256 },
+    filter: {},
+  });
+  await click(x.reviewButton("execute"));
+  await until(() => x.has("rclone-job-status"));
+  assert.equal(x.calls.filter((c) => c.action === "execute").length, 1);
+});
+test("source search is forgotten when the exact selection or owner authority changes", async (t) => {
+  const x = setup(t);
+  await until(() =>
+    x.h.nodes().some((n) => n.type === "option" && n.props.value === file.id),
+  );
+  const field = () => x.h.id("rclone-find-source");
+  assert.ok(x.has("rclone-find-source"));
+  await set(field(), "文件");
+  await set(x.h.id("rclone-source"), file.id);
+  const original = x.v.props.loadFiles;
+  x.v.props.loadFiles = async () => ({
+    ...(await original()),
+    version: 2,
+    items: [{ ...file, revision: 2, name: "renamed.txt" }],
+  });
+  await click(x.h.id("rclone-refresh"));
+  await until(() => x.has("rclone-source-reselect"));
+  assert.equal(field().value, "");
+  assert.equal(x.h.id("rclone-source").value, "");
+  await set(field(), "renamed");
+  x.v.props.canManage = false;
+  await flush();
+  x.v.props.canManage = true;
+  await until(() =>
+    x.h.nodes().some((n) => n.type === "option" && n.props.value === file.id),
+  );
+  assert.equal(field().value, "");
+  assert.ok(x.calls.every((c) => c.action === "capability"));
+});

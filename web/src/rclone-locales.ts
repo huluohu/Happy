@@ -11,6 +11,7 @@ const en = {
   boundary:
     "External providers, FUSE mounts and a production credential vault are unavailable. No account password is requested here.",
   source: "Private source file",
+  findSource: "Find a source by name",
   sourceReselect:
     "That selected source is no longer the same current revision. Choose the source again before review.",
   empty: "Publish an active private file first.",
@@ -85,6 +86,7 @@ export const rcloneMessages: Record<
     boundary:
       "外部存储后端、FUSE 挂载与生产凭据保险库不可用。此处不索取账户密码。",
     source: "私有源文件",
+    findSource: "按文件名查找来源",
     sourceReselect: "所选来源已不是当前同一版本。请重新选择来源后再审阅。",
     empty: "请先发布一个有效的私有文件。",
     openFiles: "打开私有文件",
@@ -143,6 +145,7 @@ export const rcloneMessages: Record<
     boundary:
       "外部儲存後端、FUSE 掛載與正式憑證保管庫不可用。此處不索取帳戶密碼。",
     source: "私有來源檔案",
+    findSource: "依檔名尋找來源",
     sourceReselect: "所選來源已不是目前同一版本。請重新選擇來源後再審閱。",
     empty: "請先發佈一個有效的私有檔案。",
     openFiles: "開啟私有檔案",
@@ -200,6 +203,7 @@ export const rcloneMessages: Record<
     missing: "本機管理者尚未備妥已核之元件。",
     boundary: "外部儲存、FUSE 掛載及正式憑證庫皆未啟用；此處不索帳戶密碼。",
     source: "私有原檔",
+    findSource: "以檔名尋原檔",
     sourceReselect: "所選來源已非同版；請另選而後審之。",
     empty: "請先刊布有效之私有檔案。",
     openFiles: "開私有檔案",
@@ -259,6 +263,7 @@ export const rcloneMessages: Record<
     boundary:
       "Les fournisseurs externes, montages FUSE et coffre de secrets de production sont indisponibles. Aucun mot de passe de compte n’est demandé.",
     source: "Fichier privé source",
+    findSource: "Rechercher la source par nom",
     sourceReselect:
       "La source sélectionnée n’est plus à la même révision. Sélectionnez-la de nouveau avant la relecture.",
     empty: "Publiez d’abord un fichier privé actif.",
@@ -327,6 +332,7 @@ export const rcloneMessages: Record<
     boundary:
       "Eksteraj provizantoj, FUSE-muntoj kaj produkta sekretaĵujo ne disponeblas. Ĉi tie oni ne petas kontan pasvorton.",
     source: "Privata fontdosiero",
+    findSource: "Serĉi la fonton laŭ nomo",
     sourceReselect:
       "La elektita fonto ne plu estas je la sama revizio. Reelektu ĝin antaŭ revizio.",
     empty: "Unue publikigu aktivan privatan dosieron.",

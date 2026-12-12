@@ -126,6 +126,28 @@ const held = computed(
     records.value.length > 0 ||
     !!review.value,
 );
+const sourceSearch = ref("");
+const visibleSources = computed(() => {
+  const query = sourceSearch.value.trim().normalize("NFC").toLowerCase();
+  return query
+    ? files.value.filter((file) =>
+        file.name.normalize("NFC").toLowerCase().includes(query),
+      )
+    : files.value;
+});
+// Filtering never appoints a substitute or changes the copy rules.
+watch(
+  sourceSearch,
+  (query) => {
+    if (
+      query.trim() &&
+      selected.value &&
+      !visibleSources.value.some((file) => file.id === selected.value)
+    )
+      selected.value = "";
+  },
+  { flush: "sync" },
+);
 const source = computed(() => {
   const chosen = selectedSource.value;
   return (
@@ -294,6 +316,7 @@ async function refresh() {
     if (!current(epoch, c)) return;
     capability.value = cap;
     if (!cap.available || !props.filesInitialized) {
+      sourceSearch.value = "";
       files.value = [];
       return;
     }
@@ -312,12 +335,14 @@ async function refresh() {
         !f.name.startsWith("-"),
     );
     if (selected.value && !source.value) {
+      sourceSearch.value = "";
       selected.value = "";
       sourceReselect.value = true;
     }
     adoptJobs();
   } catch (e) {
     if (current(epoch, c)) {
+      sourceSearch.value = "";
       files.value = [];
       report(e, "readFailed", c);
     }
@@ -952,6 +977,7 @@ watch(
     capability.value = null;
     catalogOwner.value = "";
     catalogIDs.value = [];
+    sourceSearch.value = "";
     files.value = [];
     progress.value = null;
     observation.value = null;
@@ -1004,6 +1030,21 @@ onUnmounted(() => {
     <form novalidate @submit.prevent="prepare">
       <fieldset :disabled="held">
         <legend>{{ t("source") }}</legend>
+        <template v-if="files.length">
+          <label for="rclone-find-source">{{ t("findSource") }}</label>
+          <input
+            id="rclone-find-source"
+            v-model="sourceSearch"
+            type="search"
+            maxlength="200"
+            autocomplete="off"
+            aria-controls="rclone-source"
+            @keydown.enter.prevent
+          />
+          <p v-if="sourceSearch" role="status" class="muted">
+            {{ number(visibleSources.length) }} / {{ number(files.length) }}
+          </p>
+        </template>
         <label for="rclone-source">{{ t("source") }}</label
         ><select
           id="rclone-source"
@@ -1012,7 +1053,7 @@ onUnmounted(() => {
           :aria-describedby="tried && !source ? 'rclone-error' : undefined"
         >
           <option value="">{{ t("chooseSource") }}</option>
-          <option v-for="f in files" :key="f.id" :value="f.id">
+          <option v-for="f in visibleSources" :key="f.id" :value="f.id">
             {{ f.name }} · {{ number(f.bytes) }}
           </option>
         </select>
