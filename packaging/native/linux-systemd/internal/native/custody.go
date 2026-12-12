@@ -222,6 +222,12 @@ func validateRecord(name string, raw []byte) error {
 		if e := validateBackupReceipt(*v); e != nil {
 			return e
 		}
+		// Only the exact managed rollback receipt belongs under this
+		// transaction's deterministic name; caller-chosen copies cannot
+		// become a different transaction's verified backup identity.
+		if name != path.Join("backups", v.ID, "verified.json") {
+			return errors.New("backup_receipt_name_mismatch")
+		}
 	case *Transaction:
 		if !oneOf(v.TerminalStatus, "", "installed_initialization_required", "running_management_ready", "stopped_same_release", "installed_stopped", "aborted_before_candidate", "removed_data_retained") {
 			return errors.New("invalid_transaction_terminal_status")
