@@ -8,14 +8,19 @@ umask 077
 
 refuse() { printf 'Happy boot registration check refused: %s\n' "$1" >&2; exit 1; }
 mode=boot
-if [ "${1:-}" = --maintenance ]; then
-    mode=maintenance
-    shift
+if [ "${1:-}" = --after-removal ]; then
+    [ "$#" -eq 1 ] || refuse 'expected --after-removal alone'
+    mode=removed
+else
+    if [ "${1:-}" = --maintenance ]; then
+        mode=maintenance
+        shift
+    fi
+    [ "$#" -eq 1 ] || refuse 'expected [--maintenance] APPROVED_INIT_SHA256'
+    approved=$1
+    case "$approved" in *[!0-9a-f]*) refuse 'invalid approved init SHA-256';; esac
+    [ "${#approved}" -eq 64 ] || refuse 'invalid approved init SHA-256'
 fi
-[ "$#" -eq 1 ] || refuse 'expected [--maintenance] APPROVED_INIT_SHA256'
-approved=$1
-case "$approved" in *[!0-9a-f]*) refuse 'invalid approved init SHA-256';; esac
-[ "${#approved}" -eq 64 ] || refuse 'invalid approved init SHA-256'
 
 start=/etc/rc.d/S95happy
 stop=/etc/rc.d/K10happy
@@ -67,6 +72,33 @@ manager_clear() {
     reply=$(timeout -k 1 3 ubus call service list '{"name":"happy"}') || return 1
     [ "$(printf '%s' "$reply" | tr -d ' \t\n\r')" = '{}' ]
 }
+
+absent() {
+    [ ! -e "$1" ] && [ ! -L "$1" ]
+}
+
+removed_snapshot() {
+    local usr=/usr
+    protected_dir /etc && protected_dir /etc/rc.d && protected_dir /etc/init.d || return 1
+    protected_dir "$usr" && protected_dir "$usr/sbin" || return 1
+    unique_happy_aliases && absent "$init" && absent "$usr/sbin/happy" || return 1
+    # Package managers may remove now-empty helper directories. Never follow
+    # a leftover link or infer absence through an untrusted parent.
+    absent "$usr/libexec" && return 0
+    protected_dir "$usr/libexec" || return 1
+    absent "$usr/libexec/happy" && return 0
+    protected_dir "$usr/libexec/happy" && absent "$usr/libexec/happy/openwrt-split-uci.uc"
+}
+
+if [ "$mode" = removed ]; then
+    before=$(removed_snapshot) || refuse 'check remaining Happy entry points, boot aliases and protected directories'
+    manager_clear && sleep 1 && manager_clear ||
+        refuse 'cannot confirm removal of the Happy procd registration'
+    after=$(removed_snapshot) && [ "$before" = "$after" ] ||
+        refuse 'installation paths changed during observation'
+    printf '%s\n' 'No standard Happy startup files, boot aliases or procd entry observed (package database and process exit not verified).'
+    exit 0
+fi
 
 before=$(snapshot) || refuse "check protected init and boot aliases for $mode mode"
 approved_target_stamp=$(printf '%s\n' "$before" | sed -n '4p')
