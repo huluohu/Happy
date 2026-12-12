@@ -822,6 +822,14 @@ test("SMB unknown execution stays read-only through listener refresh and lost re
   const oldReview = row("review")!;
   await click("review");
   assert.ok(row("review"), "a failed preview is safe to retry");
+  await click("read");
+  assert.ok(row("review"), "refresh cannot invent a disconnect receipt");
+  assert.equal(row("account")!.props.value, "alice");
+  assert.ok(!row("recheck"));
+  assert.ok(
+    host.nodes().some((n) => n.text?.includes("No disconnect request was sent")),
+  );
+  assert.deepEqual([writes, reviews, reads], [0, 1, 0]);
   await click("review");
   await click("confirm");
   assert.ok(
@@ -863,6 +871,7 @@ test("SMB keeps account-specific receipt access while switching targets in a sin
           readNativeSMBStatus: async () => ({ enabled: true, listening: true }),
           reviewNativeSMBRetirement: async (_who: unknown, name: string) => {
             calls.push("review:" + name);
+            if (retry) throw Error("lost retry preview");
             return "review-" + name;
           },
           executeNativeSMBRetirement: async (
@@ -946,6 +955,12 @@ test("SMB keeps account-specific receipt access while switching targets in a sin
   assert.ok(!row("review"));
   await type("bob");
   assert.ok(!row("review"), "leaving a retry offer requires a fresh receipt");
+  await act("receipt");
+  await act("review");
+  assert.ok(row("review"));
+  await act("read");
+  assert.ok(!row("review"), "a prior submission still needs a fresh receipt");
+  assert.deepEqual(calls.slice(6), ["receipt:bob", "review:bob"]);
   mounted.props.session = "c".repeat(64);
   await flush();
   assert.equal(receipts().length, 0);
@@ -954,7 +969,7 @@ test("SMB keeps account-specific receipt access while switching targets in a sin
   await first();
   await flush();
   assert.equal(row("account")!.props.value, "");
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 8);
 });
 
 test("SMB explains shared encrypted transport before confirmation and after lost or settled receipts", async (t) => {

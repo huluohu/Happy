@@ -111,8 +111,13 @@ async function read() {
   const receipt = !!outcome.value || targets.value.has(account.value);
   const preserve = dialog.value && (receipt || targets.value.size > 0);
   if (preserve) {
+    // A failed first preview never sent a disconnect. Keep it retryable,
+    // but a previously submitted target still needs its own receipt.
+    const previewOnly =
+      outcome.value === "noReview" && !targets.value.has(account.value);
     clearReview();
-    if (receipt) outcome.value = "unknown";
+    if (previewOnly) outcome.value = "noReview";
+    else if (receipt) outcome.value = "unknown";
   } else dismiss();
   const op = new AbortController();
   inFlight = op;
