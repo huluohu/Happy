@@ -20,19 +20,21 @@ case "$version" in *[!A-Za-z0-9._-]*|'') printf '%s\n' 'Invalid package version'
 set -- linux/amd64 linux/arm64
 if [ "$linux_only" = no ]; then
   set -- "$@" darwin/amd64 darwin/arm64
-else
-  # Downstream builders require canonical output without group/other writes.
-  # Check each component before descending; never chmod an existing path.
-  python3 -IB - "$version" <<'PY'
+fi
+# Check the exact set that will be archived before touching any product.
+python3 -IB - "$version" "$linux_only" "$@" <<'PY'
 import os
 import stat
 import sys
 from contextlib import contextmanager
 
+version, mode, *targets = sys.argv[1:]
+linux_only = mode == "yes"
+
 def check(name, parent, expected):
     info = os.lstat(name, dir_fd=parent)
     if (not os.path.samestat(info, expected) or not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != os.geteuid() or info.st_mode & 0o722 != 0o700):
+            or (linux_only and (info.st_uid != os.geteuid() or info.st_mode & 0o722 != 0o700))):
         raise ValueError("directory changed or unsafe")
 
 @contextmanager
@@ -57,23 +59,31 @@ def directory(name, parent=None, *, create=True):
     finally:
         os.close(fd)
 
-try:
-    with directory("bin") as base, directory("packages", base) as packages:
-        # tar packs the entire product directory. Never mix leftovers from a
-        # failed run into either Linux archive or clean them up on the user's behalf.
-        for arch in ("amd64", "arm64"):
-            name = f"happy-{sys.argv[1]}-linux-{arch}"
-            try:
-                with directory(name, packages, create=False) as stage:
-                    if stage is not None and os.listdir(stage):
-                        raise ValueError("nonempty product stage")
-            except (OSError, ValueError):
-                sys.exit(f"Unsafe or nonempty bin/packages/{name}. Use a fresh VERSION or clean private checkout.")
-except (OSError, ValueError):
-    sys.exit("Unsafe or inaccessible bin/ or bin/packages/. Use a clean private checkout "
-             "with owned directories, owner rwx, no symlinks or group/other writes.")
+def check_stages(packages):
+    # tar packs the entire product directory. Never mix leftovers from a
+    # failed run into a new archive or clean them up on the user's behalf.
+    for target in targets:
+        name = f"happy-{version}-{target.replace('/', '-')}"
+        path = "bin/packages/" + name
+        try:
+            with directory(path if packages is None else name, packages, create=False) as stage:
+                if stage is not None and os.listdir(stage):
+                    raise ValueError("nonempty product stage")
+        except (OSError, ValueError):
+            sys.exit(f"Unsafe or nonempty {path}. Use a fresh VERSION or clean private checkout.")
+
+if linux_only:
+    # Downstream builders require owned parent directories without group/other writes.
+    try:
+        with directory("bin") as base, directory("packages", base) as packages:
+            check_stages(packages)
+    except (OSError, ValueError):
+        sys.exit("Unsafe or inaccessible bin/ or bin/packages/. Use a clean private checkout "
+                 "with owned directories, owner rwx, no symlinks or group/other writes.")
+else:
+    # Keep ordinary builds' existing directory creation and permission policy.
+    check_stages(None)
 PY
-fi
 # Refuse before writing any archive: native packaging cannot replace an
 # existing candidate, and a failed rerun must not replace portable siblings.
 refuse_occupied() {
@@ -99,9 +109,6 @@ for target in "$@"; do
   name="happy-$version-$target_os-$target_arch"
   directory="bin/packages/$name"
   mkdir -p "$directory/licenses" "$directory/docs"
-  # These three generated files moved to docs/. Repeated local packaging must
-  # not retain obsolete copies from a prior build of the same candidate.
-  rm -f "$directory/rollback.md" "$directory/local-identity.md" "$directory/password-policy.md"
   python3 scripts/native-packages.py product "$version" "$directory/happy" "$target_os" "$target_arch"
   cp README.md THIRD_PARTY_NOTICES.md "$directory/"
   cp docs/rollback.md docs/local-identity.md docs/password-policy.md "$directory/docs/"

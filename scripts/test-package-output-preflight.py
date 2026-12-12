@@ -87,6 +87,50 @@ class PackageOutputPreflight(unittest.TestCase):
         self.assertTrue(self.marker.is_file())
         self.assertEqual(self.sums.read_bytes(), b"previous candidate manifest\n")
 
+    def test_default_refuses_all_four_stale_stages_before_touching_any_target(self):
+        for number, name in enumerate(TARGETS[:4]):
+            with self.subTest(name=name):
+                version = f"candidate-{number}"
+                stage = self.packages / name.removesuffix(".tar.gz").replace("fixture", version)
+                stage.mkdir()
+                old = stage / "rollback.md"
+                old.write_bytes(b"previous rollback instructions")
+                before = set(self.packages.iterdir())
+                result = self.invoke(version)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(stage.name, result.stderr)
+                self.assertIn("fresh VERSION", result.stderr)
+                self.assertFalse(self.marker.exists())
+                self.assertEqual(set(self.packages.iterdir()), before)
+                self.assertEqual(self.sums.read_bytes(), b"previous candidate manifest\n")
+                self.assertEqual(old.read_bytes(), b"previous rollback instructions")
+
+    def test_implicit_default_version_checks_darwin_without_following_stage_link(self):
+        stage = self.packages / "happy-candidate-local-darwin-arm64"
+        stage.symlink_to(self.root / "absent")
+        result = subprocess.run(["sh", str(ENTRY.resolve())], cwd=self.root,
+                                env=self.env, capture_output=True, text=True, timeout=4)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(stage.name, result.stderr)
+        self.assertTrue(stage.is_symlink())
+        self.assertFalse(self.marker.exists())
+
+    def test_default_keeps_normal_permissions_and_ignores_unrelated_stages(self):
+        for name in TARGETS[:4]:
+            stage = self.packages / name.removesuffix(".tar.gz")
+            stage.mkdir()
+            stage.chmod(0o770)
+        self.packages.chmod(0o770)
+        for name in ("happy-previous-linux-amd64", "happy-fixture-freebsd-arm64"):
+            (self.packages / name).mkdir()
+            (self.packages / name / "old").touch()
+        self.assertEqual(self.invoke("fixture").returncode, 17)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(self.packages.stat().st_mode & 0o777, 0o770)
+        for name in TARGETS[:4]:
+            stage = self.packages / name.removesuffix(".tar.gz")
+            self.assertEqual(stage.stat().st_mode & 0o777, 0o770)
+
     def test_linux_only_refuses_stale_product_stages_before_either_build(self):
         other = self.root / "unrelated"
         other.mkdir()
@@ -177,7 +221,7 @@ def swap(event, args):
 sys.addaudithook(swap)
 exec(sys.stdin.read())
 """)
-        (self.tools / "python3").write_text(self.wrapper.replace('"$@"', '-IB race.py "$3"')
+        (self.tools / "python3").write_text(self.wrapper.replace('exec "$TEST_PYTHON" "$@"', 'shift 2; exec "$TEST_PYTHON" -IB race.py "$@"')
                                            + ': > "$MARKER"\nexit 17\n')
         result = self.invoke("--linux-only", "fixture")
         self.assertTrue((self.root / "bin").is_symlink())
