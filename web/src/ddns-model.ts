@@ -1,6 +1,7 @@
 import type { Spec } from "./api.ts";
 export interface FixtureDraft {
   name: string;
+  initiallyEnabled?: boolean;
   endpoint: string;
   domain: string;
   ipv4: string;
@@ -23,7 +24,7 @@ export function fixturePayload(
   return {
     kind: "ddns",
     name: draft.name,
-    enabled: current?.enabled ?? true,
+    enabled: current?.enabled ?? draft.initiallyEnabled ?? true,
     listen: "",
     target: "",
     ddns: {

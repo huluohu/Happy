@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Actual compiled DDNS component with controlled HTTP calls, no provider execution. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { harness, flush, click } from "./auth-static-harness.ts";
+import { harness, flush, click, set } from "./auth-static-harness.ts";
 const cf = {
   kind: "ddns",
   name: "cf-a",
@@ -359,4 +359,66 @@ test("DDNS rows share one review and timer without losing per-record status", as
       assert.equal(calls.filter((x) => x.startsWith("prepare:")).length, 2);
     });
   }
+});
+
+test("a new IPv6-only fixture can be reviewed disabled without changing a saved row", async (t) => {
+  const calls: any[] = [];
+  const h = harness(async (path, body) => {
+    calls.push({ path, body });
+    throw Error("controlled refusal");
+  });
+  const saved = {
+    name: "saved",
+    enabled: true,
+    kind: "ddns",
+    listen: "",
+    target: "",
+    ddns: {
+      provider: "fixture-v1",
+      endpoint: "127.0.0.1:16674",
+      domain: "saved.example.test",
+      ipv4: "192.0.2.8",
+      ipv6: "",
+      ttl: 300,
+    },
+  };
+  const m = h.mount("DDNSView.vue", {
+    locale: "en",
+    blocked: false,
+    state: {
+      version: 4,
+      identityVersion: 2,
+      services: [saved],
+      jobs: [],
+      writeBlocked: false,
+      canWrite: true,
+    },
+  });
+  t.after(() => m.app.unmount());
+  await flush();
+  const field = (id: string) => h.nodes().find((n) => n.props.id === id);
+  const submit = async () => {
+    await h.nodes().find((n) => n.type === "form")!.props.onSubmit({
+      preventDefault() {},
+    });
+    await flush();
+  };
+  await set(field("ddns-name")!, "new-v6");
+  await set(field("ddns-domain")!, "new.example.test");
+  await set(field("ddns-ipv6")!, "2001:db8::8");
+  assert.ok(field("ddns-initial-enabled"));
+  await set(field("ddns-initial-enabled")!, false);
+  assert.equal(calls.length, 0);
+  await submit();
+  assert.equal(calls[0].path, "preview");
+  assert.equal(calls[0].body.enabled, false);
+  assert.equal(calls[0].body.ddns.ipv4, "");
+  assert.equal(calls[0].body.ddns.ipv6, "2001:db8::8");
+  assert.equal(Object.hasOwn(calls[0].body, "initiallyEnabled"), false);
+  await set(field("ddns-name")!, "saved");
+  assert.equal(field("ddns-initial-enabled"), undefined);
+  await submit();
+  assert.equal(calls[1].path, "preview");
+  assert.equal(calls[1].body.enabled, true);
+  assert.equal(calls.length, 2);
 });

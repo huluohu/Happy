@@ -37,6 +37,7 @@ const emit = defineEmits<{
 const t = (key: MessageKey) => messages[props.locale][key];
 const draft = reactive({
   name: "",
+  initiallyEnabled: true,
   endpoint: "127.0.0.1:16674",
   domain: "",
   ipv4: "",
@@ -512,6 +513,17 @@ onUnmounted(() => {
                 autocomplete="off"
             /></label>
           </div>
+          <label
+            v-if="!state.services.some((s) => s.name === draft.name)"
+            for="ddns-initial-enabled"
+          >
+            <input
+              id="ddns-initial-enabled"
+              v-model="draft.initiallyEnabled"
+              type="checkbox"
+            />
+            {{ t("enabled") }}
+          </label>
           <p class="muted">{{ t("ddnsInputHelp") }}</p>
           <button class="primary" type="submit">
             {{ busy ? t("pending") : t("preview") }}
