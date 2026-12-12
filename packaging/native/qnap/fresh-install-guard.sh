@@ -16,10 +16,17 @@ happy_qdk_check_fresh_target() (
     # when the selected destination is absent. An unreadable/missing or empty
     # registry is not evidence of a fresh NAS. Use the same stock awk as QDK.
     LC_ALL=C /bin/awk '
+        # A byte-order mark can hide the first section from the anchored
+        # check. Do not assume the package manager interprets it as we do.
+        NR == 1 && /^\357\273\277/ {
+            print "Happy QPKG refused: registry starts with a UTF-8 BOM; verify registration before installing."
+            found = 1
+            exit
+        }
         /^[[:space:]]*\[[[:space:]]*[Hh][Aa][Pp][Pp][Yy][[:space:]]*\]/ { found = 1 }
         /^[[:space:]]*\[[^]]+\][[:space:]]*$/ { sections++ }
         END { exit (!sections || found) }
-    ' "$registry" || exit 1
+    ' "$registry" >&2 || exit 1
     [ ! -e "$target" ] && [ ! -L "$target" ]
 )
 

@@ -10,6 +10,33 @@ QNAP = Path(__file__).resolve().parents[1]
 
 
 class FreshGuard(unittest.TestCase):
+    def test_fresh_target_rejects_ambiguous_registry_bom_without_changes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            registry = root / "qpkg.conf"
+            target = root / "Happy"
+            for raw in (b"\xef\xbb\xbf[Happy]\r\nEnable = FALSE\r\n[Other]\r\n",
+                        b"\xef\xbb\xbf[Other]\n[Unrelated]\n",
+                        b"[Other]\r\n[Unrelated]\r\n"):
+                with self.subTest(raw=raw):
+                    registry.write_bytes(raw)
+                    result = subprocess.run(
+                        ["/bin/sh", "-c", '. "$1"; happy_qdk_require_fresh_target',
+                         "test", str(QNAP / "fresh-install-guard.sh")],
+                        env={"QPKG_NAME": "Happy", "SYS_QPKG_INSTALL_PATH": str(root),
+                             "SYS_QPKG_DIR": str(target), "SYS_QPKG_CONFIG_FILE": str(registry)},
+                        capture_output=True, timeout=3)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertEqual(registry.read_bytes(), raw)
+                    self.assertFalse(os.path.lexists(target))
+                    if raw.startswith(b"\xef\xbb\xbf"):
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(b"UTF-8 BOM", result.stderr)
+                        self.assertNotIn(b"Enable", result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stderr, b"")
+
     def test_only_unregistered_absent_target_is_admissible(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
