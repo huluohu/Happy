@@ -36,11 +36,15 @@ ARM64 参考平台（OpenWrt `armsr/armv8`）使用 `--target linux-arm64`、ARM
 
 若已用 `sh scripts/package.sh --linux-only "$NATIVE_VERSION"` 构建同一干净提交的两个 Linux 程序，
 无需另编 Happy。为两种架构分别指定已验证的 ImageBuilder；私钥不要放在公钥目录。
-公钥目录只能有这一个 `.pem` 或 `.pub` 信任文件。使用独立核对的提交号和公钥摘要：
+公钥目录只能有这一个 `.pem` 或 `.pub` 信任文件。除提交号和公钥摘要外，还须提供
+两份独立批准的 Linux `happy` 程序 SHA-256（小写十六进制）。旧命令请补上
+`--amd64-sha256` 和 `--arm64-sha256`；任何一项缺失或不符均不签名。
+不要从本次待签的构建记录自动填入，也不要使用 tar.gz 或安装包的摘要：
 
 ```sh
 python3 -B packaging/native/openwrt-procd/build-native-apks.py \
   --native-version "$NATIVE_VERSION" --revision "$APPROVED_COMMIT" --version 1.0.0-r0 \
+  --amd64-sha256 "$APPROVED_AMD64_ELF_SHA256" --arm64-sha256 "$APPROVED_ARM64_ELF_SHA256" \
   --amd64-host /private/x86/staging_dir/host --arm64-host /private/arm/staging_dir/host \
   --signing-key /private/signing/happy.pem --public-key /private/trust/operator.pem \
   --public-key-sha256 "$APPROVED_PUBLIC_SHA256" --output /private/output/openwrt-pair
@@ -60,7 +64,7 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py \
 ```
 
 使用独立核验的 24.10 ImageBuilder 和 usign 密钥，不能拿 APK 密钥代替。
-`opkg-24.10/` 子目录内的签名源复用 x86-64 APK 的同一份原生程序；
+`opkg-24.10/` 子目录内的签名源复用 x86-64 APK 的同一份原生程序及其已批准的 `--amd64-sha256`；
 工具先回读签名索引和包内程序，再输出原有双 APK 回执。IPK 的独立清单是
 `opkg-24.10/manifest.json`，不增加第三条 APK 记录。若命令失败或缺少最终回执，
 不要使用残留文件。设备安装仍按下文 24.10 离线签名源步骤执行。

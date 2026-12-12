@@ -1,5 +1,7 @@
 """Real native evidence, ELF and receipt; no key, Go invocation or signing tool."""
 import importlib.util
+import io
+import sys
 import json
 from pathlib import Path
 import tempfile
@@ -48,6 +50,7 @@ class NativeAPKs(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(record))
             self.records[arch] = p
+            self.options[arch + "_sha256"] = record["sha256"]
         self.patch(pair.native.subprocess, "check_output", side_effect=lambda argv, **kw: metadata[argv[-1]])
         self.builder = self.patch(pair.apk, "build", side_effect=self.package)
 
@@ -83,6 +86,51 @@ class NativeAPKs(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             pair.build(**self.options)
         self.assertEqual(self.builder.call_count, 2)
+
+    def test_missing_elf_approval_never_starts_a_subprocess(self):
+        for absent in ("amd64_sha256", "arm64_sha256"):
+            argv = [str(path)]
+            for name, value in self.options.items():
+                if name != absent:
+                    argv.extend(["--" + name.replace("_", "-"), str(value)])
+            with self.subTest(absent=absent), patch.object(sys, "argv", argv), \
+                    patch.object(sys, "stderr", new_callable=io.StringIO) as error, \
+                    patch.object(pair.subprocess, "Popen") as child:
+                with self.assertRaises(SystemExit) as caught:
+                    pair.main()
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn("--" + absent.replace("_", "-"), error.getvalue())
+                child.assert_not_called()
+        pair.native.subprocess.check_output.assert_not_called()
+        self.identity.assert_not_called()
+        self.builder.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_invalid_approvals_fail_before_metadata_or_packaging(self):
+        for value in ("", "A"*64, self.options["arm64_sha256"]):
+            with self.subTest(pin=value), self.assertRaisesRegex(ValueError, "distinct approved"):
+                pair.build(**{**self.options, "amd64_sha256": value})
+        pair.native.subprocess.check_output.assert_not_called()
+        self.identity.assert_not_called()
+        self.builder.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_updated_elf_and_matching_record_still_need_independent_approval(self):
+        feed = self.feed_options()
+        for arch, record in self.records.items():
+            spec = json.loads(record.read_bytes())
+            program = Path(spec["path"])
+            raw = program.read_bytes()
+            program.write_bytes(raw[:-1] + b"\x02")
+            record.write_text(json.dumps({**spec, "sha256": pair.native.digest(program)}))
+            with self.subTest(arch=arch), patch.object(pair.subprocess, "run") as tool:
+                with self.assertRaisesRegex(ValueError, arch + " product differs from approved"):
+                    pair.build(**self.options, **feed)
+                tool.assert_not_called()
+            program.write_bytes(raw)
+            record.write_text(json.dumps(spec))
+        self.builder.assert_not_called()
+        self.assertFalse(self.output.exists())
 
     def test_mixed_source_or_wrong_machine_blocks_both_before_signing(self):
         record = self.records["arm64"]
@@ -186,6 +234,7 @@ class NativeAPKs(unittest.TestCase):
         self.assertEqual({p.name for p in out.iterdir()}, {name, "Packages.gz", "Packages.sig", "manifest.json"})
         self.assertEqual([call.args[0][1] for call in tool.call_args_list], ["-S", "-V", "-V"])
         verified = original(out, options["ipk_host"], options["ipk_public_key"], options["ipk_public_key_sha256"])
+        self.assertEqual(verified["binarySha256"], self.options["amd64_sha256"])
         self.assertEqual(verified["binarySha256"], receipt["binaries"]["amd64"])
         self.assertNotEqual(verified["binarySha256"], receipt["binaries"]["arm64"])
         self.assertEqual(verified["packageSha256"], pair.native.digest(out / name))

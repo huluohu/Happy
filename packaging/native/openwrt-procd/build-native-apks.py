@@ -35,7 +35,7 @@ def trusted_public(path, digest):
     return data
 
 
-def build(*, native_version, version, revision, amd64_host, arm64_host,
+def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sha256, arm64_sha256,
           signing_key, public_key, public_key_sha256, output, ipk_host=None,
           ipk_signing_key=None, ipk_public_key=None, ipk_public_key_sha256=None):
     if os.path.lexists(output):
@@ -45,12 +45,17 @@ def build(*, native_version, version, revision, amd64_host, arm64_host,
                    stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.geteuid(),
                    "Use a new output directory under a private canonical 0700 parent")
     native.require(apk.VERSION.fullmatch(version), "Expected OpenWrt package version X.Y.Z-rN")
+    approved = {"amd64": amd64_sha256, "arm64": arm64_sha256}
+    native.require(all(apk.STAGE.SHA256.fullmatch(pin) for pin in approved.values())
+                   and amd64_sha256 != arm64_sha256, "Expected distinct approved native ELF SHA-256 values")
     source = native.source_identity(ROOT)
     native.require(source["sourceCommit"] == revision, "Checkout differs from the approved revision")
     hosts = {"amd64": amd64_host, "arm64": arm64_host}
     # Require both matching product records before either signing request.
     products = {arch: native.verified_program(ROOT, native_version, arch, "product", source)
                 for arch in hosts}
+    for arch, product in products.items():
+        native.require(product["sha256"] == approved[arch], arch + " product differs from approved ELF digest")
     public = trusted_public(public_key, public_key_sha256)
     feed_inputs = (ipk_host, ipk_signing_key, ipk_public_key, ipk_public_key_sha256)
     ipk = None
@@ -69,7 +74,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host,
         for arch, host in hosts.items():
             product = products[arch]
             name = f"happy-{version}-{apk.APK_ARCH['linux-' + arch]}.apk"
-            digest = apk.build(Path(product["path"]), product["sha256"], version, host,
+            digest = apk.build(Path(product["path"]), approved[arch], version, host,
                                signing_key, pinned, work / name, "linux-" + arch)
             rows.append(dict(platform="openwrt", architecture=arch, path=str(output / name),
                              sha256=digest, key=str(public_key), key_sha256=public_key_sha256))
@@ -78,7 +83,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host,
             feed = work / "opkg-24.10"
             opkg_pub = work / "opkg.pub"
             opkg_pub.write_bytes(feed_public)
-            package_hash = ipk.build(Path(program["path"]), program["sha256"], version,
+            package_hash = ipk.build(Path(program["path"]), approved["amd64"], version,
                                      ipk_host, ipk_signing_key, opkg_pub, feed)
         receipt = dict(source=revision, tree=source["sourceTree"], artifacts=rows,
                        binaries={arch: product["sha256"] for arch, product in products.items()})
@@ -118,6 +123,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("native-version", "version", "revision", "public-key-sha256"):
         parser.add_argument("--" + name, required=True)
+    for arch in ("amd64", "arm64"):
+        parser.add_argument("--" + arch + "-sha256", required=True, help="independently approved Linux Happy ELF SHA-256")
     for name in ("amd64-host", "arm64-host", "signing-key", "public-key", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
     for name in ("ipk-host", "ipk-signing-key", "ipk-public-key"):
