@@ -94,6 +94,20 @@ def check_members(archive, pins, special, extra_dirs=()):
                      and hashlib.file_digest(member, "sha256").hexdigest() == pin["sha256"],
                      "packed member differs from the reviewed project: " + name)
     need(seen == known, "incomplete FPK member roster")
+    # TarFile can stop at one zero block (or an invalid header) before
+    # gzip checks its trailer. Validate both the FPK and nested app.tgz
+    # through EOF without buffering the remainder or accepting extra files.
+    end = archive.offset
+    need(0 < end <= LIMIT - 1024, "missing space for FPK archive terminator")
+    archive.fileobj.seek(end)
+    size = end
+    while True:
+        block = archive.fileobj.read(min(64 << 10, LIMIT - size + 1))
+        if not block:
+            break
+        size += len(block)
+        need(size <= LIMIT and not block.strip(b"\0"), "invalid FPK trailing data")
+    need(size - end >= 1024 and size % 512 == 0, "incomplete FPK archive terminator")
     return result
 
 

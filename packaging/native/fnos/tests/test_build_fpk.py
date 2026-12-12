@@ -1,4 +1,5 @@
 """Exercise the real native project path without invoking a vendor tool."""
+import gzip
 import hashlib
 import io
 import tarfile
@@ -13,6 +14,38 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parents[1]
 fixture = runpy.run_path(str(HERE / "tests/test_stage_project.py"))
+
+
+class ArchiveTail(unittest.TestCase):
+    def test_readback_requires_full_gzip_and_tar_end(self):
+        check = runpy.run_path(str(HERE / "build-fpk.py"))["check_members"]
+        # Both layers pass through this reader. Keep every reviewed member
+        # byte-identical; only damage bytes past the final member.
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:", format=tarfile.USTAR_FORMAT) as tar:
+            item = tarfile.TarInfo("manifest")
+            item.size = 1
+            tar.addfile(item, io.BytesIO(b"x"))
+        body = buf.getvalue()[:1024]
+        valid = gzip.compress(body + bytes(1024))
+
+        def read(data):
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+                return check(archive, {}, {"manifest": 64})
+
+        for raw in (valid, gzip.compress(buf.getvalue())):
+            self.assertEqual(read(raw), {"manifest": b"x"})
+        for label, raw in (
+            ("truncated gzip", valid[:-8]),
+            ("wrong gzip CRC", valid[:-8] + bytes([valid[-8] ^ 1]) + valid[-7:]),
+            ("missing tar end", gzip.compress(body)),
+            ("one zero block", gzip.compress(body + bytes(512))),
+            ("partial padding", gzip.compress(body + bytes(1025))),
+            ("garbage after members", gzip.compress(body + b"x" + bytes(1023))),
+            ("trailing data", valid + gzip.compress(b"unexpected")),
+        ):
+            with self.subTest(label=label), self.assertRaises((OSError, EOFError, ValueError, tarfile.TarError)):
+                read(raw)
 
 
 class BuildFPK(unittest.TestCase):
