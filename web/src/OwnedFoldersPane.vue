@@ -40,6 +40,7 @@ const props = defineProps<{
   locale: Locale;
   scope: string;
   canCreate: boolean;
+  trashReadback?: "available" | "held";
   list: (id: string, scope: string, signal: AbortSignal) => Promise<FolderView>;
   create: (
     input: FolderCreate,
@@ -553,10 +554,21 @@ watch(
   },
   { flush: "sync" },
 );
+// The app locks every writer during our own POST. Retain the snapshot for
+// a manual read, unless a separate hold intervened even during that POST.
+watch(
+  () =>
+    props.trashReadback === undefined
+      ? !props.canCreate
+      : props.trashReadback !== "available",
+  (held) => {
+    if (held) pendingTrashRead = null;
+  },
+  { flush: "sync" },
+);
 watch(
   () => props.canCreate,
   (allowed) => {
-    if (!allowed) pendingTrashRead = null;
     if (!allowed && !working.value) trashItem.value = null;
     if (!allowed && requireMount.value) {
       placementEpoch++;

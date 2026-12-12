@@ -1472,10 +1472,9 @@ const modulePending = computed(() => mutations.pending),
   moduleUnknown = computed(() => mutations.unknown),
   moduleAwaiting = computed(() => mutations.awaiting);
 const ownedFolderPending = ref<symbol | null>(null);
-const mutationBlocked = computed(
+const otherMutationBlocked = computed(
   () =>
     busy.value ||
-    !!ownedFolderPending.value ||
     modulePending.value ||
     moduleUnknown.value ||
     !!mutations.modules.grpc?.awaiting ||
@@ -1497,6 +1496,9 @@ const mutationBlocked = computed(
     !!uncertainPlan.value ||
     state.value.writeBlocked ||
     state.value.canWrite !== true,
+);
+const mutationBlocked = computed(
+  () => !!ownedFolderPending.value || otherMutationBlocked.value,
 );
 const mutationHeld = computed(
   () => mutationBlocked.value || !!serviceReplacement.value,
@@ -10680,6 +10682,9 @@ onUnmounted(() => {
             :scope="ownedFoldersScope()"
             :locale="prefs.locale"
             :can-create="!mutationHeld"
+            :trash-readback="
+              otherMutationBlocked || serviceReplacement ? 'held' : 'available'
+            "
             :list="listOwnedFolders"
             :create="createOwnedFolder"
             :move="moveOwnedFolder"

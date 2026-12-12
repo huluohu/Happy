@@ -1925,6 +1925,117 @@ test("mounted Files renames only after explicit submit and confirms the renamed 
   );
 });
 
+for (const operation of ["trash", "restore", "overlapping hold"]) {
+  const restore = operation !== "trash",
+    held = operation === "overlapping hold";
+  test(
+    "mounted Files checks the original record after a lost reply: " + operation,
+    async (t) => {
+      const item = {
+        id: "f-" + "2".repeat(32),
+        name: "合同.bin",
+        bytes: 5,
+        sha256: "b".repeat(64),
+        revision: 1,
+        trashed: restore,
+      };
+      const reply = deferred();
+      let writes = 0,
+        reads = 0;
+      const h = setup(
+        t,
+        (path) => {
+          if (path === "/api/files/folders?parent=root") {
+            reads++;
+            const row = writes
+              ? { ...item, trashed: !restore, revision: 2 }
+              : item;
+            return {
+              version: 2 + writes,
+              generation: 2 + writes,
+              current: {
+                id: "root",
+                name: "root",
+                parent: "",
+                revision: 2 + writes,
+              },
+              children: [],
+              ...(row.trashed ? { trash: [row] } : { items: [row] }),
+            };
+          }
+          if (
+            path ===
+            "/api/files/folders/" + (restore ? "restore-file" : "trash-file")
+          ) {
+            writes++;
+            return reply.promise;
+          }
+        },
+        ["./OwnedFoldersPane.vue"],
+      );
+      await flush();
+      await click(h.id("nav-files"));
+      await click(h.id("owned-folders-toggle"));
+      await click(
+        h.id(
+          (restore
+            ? "owned-folder-restore-file-"
+            : "owned-folder-trash-file-") + item.id,
+        ),
+      );
+      const submit = h.id("owned-folder-trash-confirm").props.onSubmit;
+      const pending = submit({ preventDefault() {} });
+      await flush();
+      assert.equal(writes, 1);
+      assert.equal(
+        h.componentView("OwnedFoldersPane.vue").props.canCreate,
+        false,
+      );
+      if (held) {
+        // Both transitions happen while the folder mutation keeps canCreate false.
+        for (const pending of [true, false]) {
+          h.file().emit("state", {
+            pending,
+            unknown: false,
+            awaiting: false,
+            recovery: null,
+            dirty: false,
+          });
+          await flush();
+          assert.equal(
+            h.componentView("OwnedFoldersPane.vue").props.canCreate,
+            false,
+          );
+        }
+      }
+      reply.reject(Error("lost reply"));
+      await pending;
+      await flush();
+      assert.equal(reads, 1);
+      assert.equal(
+        h.componentView("OwnedFoldersPane.vue").props.canCreate,
+        true,
+      );
+      const shown = (text: string) =>
+        h.nodes().some((n) => n.props.role === "status" && n.text === text);
+      assert.ok(shown("无法确认操作结果。请刷新目录查看。"));
+      await click(h.button("刷新目录"));
+      await flush();
+      assert.equal(reads, 2);
+      assert.equal(
+        shown(
+          restore
+            ? "已核对目录记录：原文件现位于此目录。"
+            : "已核对目录记录：原文件现位于回收站。",
+        ),
+        !held,
+      );
+      await submit({ preventDefault() {} });
+      assert.equal(writes, 1);
+    },
+  );
+}
+
 test("mounted Files moves a file to recycle bin only after confirmation, then restores it", async (t) => {
   const item = {
     id: "f-" + "2".repeat(32),
