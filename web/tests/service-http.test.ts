@@ -46,3 +46,15 @@ test("plaintext transport refusal uses safe keyed diagnostic", () => {
   for (const code of ["plaintext_not_approved", "wss_required"])
     assert.equal(diagnosticMessage(code), "proxyRequestRejected");
 });
+
+test("proxy 503 causes distinguish a stopped pool from a stopped listener", () => {
+  assert.equal(
+    diagnosticMessage("backend_pool_unavailable"),
+    "proxyPoolUnavailable",
+  );
+  assert.equal(diagnosticMessage("backend_pool_stopped"), "proxyPoolStopped");
+  assert.equal(
+    diagnosticMessage("backend_dns_requires_stop"),
+    "backend_dns_requires_stop",
+  );
+});

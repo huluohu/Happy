@@ -13,6 +13,11 @@ export function httpPathValid(prefix: string, strip: boolean): boolean {
 }
 export function diagnosticMessage(code: string) {
   switch (code) {
+    case "backend_pool_unavailable":
+      return "proxyPoolUnavailable";
+    case "backend_pool_stopped":
+      return "proxyPoolStopped";
+    case "backend_dns_requires_stop":
     case "http_transfer_policy_invalid":
     case "http_transfer_unavailable":
     case "http_transfer_total_timeout":

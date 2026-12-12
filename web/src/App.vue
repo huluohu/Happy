@@ -6580,7 +6580,11 @@ function discardServiceDraft() {
   const intent = serviceReplacement.value;
   if (intent) applyServiceEditor(intent);
 }
+function proxyRuntimePending(service: Spec) {
+  return isHTTPProxy(service) && stateReadStatus.value !== "current";
+}
 function prepareServiceEnabled(service: Spec) {
+  if (proxyRuntimePending(service)) return;
   requestServiceEditor(
     "enabled",
     service.name,
@@ -8098,6 +8102,15 @@ onUnmounted(() => {
                           class="caption"
                         >
                           <summary>{{ t("proxyDiagnostics") }}</summary>
+                          <button
+                            v-if="isHTTPProxy(s)"
+                            :id="`proxy-reread-${s.name}`"
+                            type="button"
+                            :disabled="busy || stateReadStatus === 'reading'"
+                            @click="refresh"
+                          >
+                            {{ t("refresh") }}
+                          </button>
                           <p>
                             {{
                               t(
@@ -8311,11 +8324,32 @@ onUnmounted(() => {
                       </div>
                     </div>
                     <span
+                      :id="`service-runtime-${s.name}`"
                       :class="
-                        state.runtime[s.name] === 'failed' ? 'danger' : 'muted'
+                        !proxyRuntimePending(s) &&
+                        state.runtime[s.name] === 'failed'
+                          ? 'danger'
+                          : 'muted'
                       "
                       >{{ t("servicesRuntime") }}:
-                      {{ status(state.runtime[s.name] ?? "unknown") }}</span
+                      {{
+                        status(
+                          proxyRuntimePending(s)
+                            ? "unknown"
+                            : (state.runtime[s.name] ?? "unknown"),
+                        )
+                      }}
+                      <template
+                        v-if="
+                          isHTTPProxy(s) &&
+                          stateReadStatus === 'current' &&
+                          state.appliedVersion !== state.version
+                        "
+                      >
+                        · {{ t("proxyAppliedMismatch") }} {{ t("version") }}:
+                        {{ state.version }} · {{ t("applied") }}:
+                        {{ state.appliedVersion }}
+                      </template></span
                     ><button
                       :id="`service-inspect-${s.name}`"
                       type="button"
@@ -8344,7 +8378,7 @@ onUnmounted(() => {
                     </button>
                     <button
                       :id="`service-toggle-${s.name}`"
-                      :disabled="mutationHeld"
+                      :disabled="mutationHeld || proxyRuntimePending(s)"
                       @click="prepareServiceEnabled(s)"
                     >
                       {{
