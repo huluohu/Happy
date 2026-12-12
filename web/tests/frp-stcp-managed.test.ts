@@ -13,6 +13,15 @@ const approved = {
 };
 const token = "P".repeat(26);
 
+function reply(body: string) {
+  return new Response(body, {
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Length": String(Buffer.byteLength(body)),
+    },
+  });
+}
+
 function setup(
   t: TestContext,
   status: string,
@@ -21,6 +30,7 @@ function setup(
   override: Partial<
     Record<"GET" | "preview" | "receipt", Record<string, unknown>>
   > = {},
+  pending?: Promise<Response>,
 ) {
   const calls: RequestInit[] = [];
   const h = harness(
@@ -50,10 +60,27 @@ function setup(
                 : { ...approved, status: "preview", preview: token, service };
           const phase =
             r.method === "GET" ? "GET" : body.confirm ? "receipt" : "preview";
-          return {
-            ok: true,
-            json: async () => ({ ...value, ...override[phase] }),
-          };
+          if (phase === "receipt" && pending) return pending;
+          const {
+            status: nextStatus,
+            service: target,
+            otherService,
+            digest,
+            version,
+            port,
+            ...extra
+          } = { ...value, ...override[phase] };
+          return reply(
+            JSON.stringify({
+              status: nextStatus,
+              service: target,
+              otherService,
+              digest,
+              version,
+              port,
+              ...extra,
+            }),
+          );
         },
       },
     },
@@ -206,4 +233,125 @@ for (const [status, receipt, version, more] of [
         assert.match(h.id("stcp-result").text ?? "", /recorded/i);
     },
   );
+}
+
+const exact = JSON.stringify({
+  status: "retired",
+  service: approved.service,
+  otherService: approved.otherService,
+  digest: approved.digest,
+  version: 2,
+  port: approved.port,
+});
+for (const when of ["before", "during", "after"]) {
+  test(
+    "retirement reply " +
+      when +
+      " backgrounding survives only a matching foreground read",
+    async (t) => {
+      const read: Record<string, unknown> = {};
+      const pending = Promise.withResolvers<Response>();
+      const { h, calls, has } = setup(
+        t,
+        "bound",
+        undefined,
+        undefined,
+        { GET: read },
+        pending.promise,
+      );
+      await flush();
+      await click(h.id("stcp-review"));
+      const finished = click(h.id("stcp-confirm"));
+      await flush();
+      if (when === "before") {
+        pending.resolve(reply(exact));
+        await finished;
+        assert.match(
+          h.id("stcp-result").text!,
+          /^Service retired and its old connections closed/,
+        );
+      }
+      Object.assign(read, { status: "recorded", version: 2 });
+      h.setVisibility("hidden");
+      await flush();
+      assert.equal(has("stcp-target"), false);
+      if (when !== "before") assert.equal(calls[2]?.signal?.aborted, false);
+      if (when === "after") h.setVisibility("visible");
+      assert.equal(calls.length, 3);
+      if (when !== "before") {
+        pending.resolve(reply(exact));
+        await finished;
+      }
+      if (when !== "after") h.setVisibility("visible");
+      await flush();
+      assert.deepEqual(
+        calls.map((r) => r.method),
+        ["GET", "POST", "POST", "GET"],
+      );
+      assert.equal(has("stcp-review"), false);
+      assert.match(
+        h.id("stcp-result").text!,
+        /^Service retired and its old connections closed/,
+      );
+      await click(h.id("stcp-read"));
+      assert.match(
+        h.id("stcp-result").text!,
+        /^Service retired and its old connections closed/,
+      );
+      read.digest = "e".repeat(64);
+      await click(h.id("stcp-read"));
+      assert.doesNotMatch(
+        h.id("stcp-result").text!,
+        /^Service retired and its old connections closed/,
+      );
+    },
+  );
+}
+for (const scenario of ["version", "pair", "not-exact", "session", "failed"]) {
+  test("foreground cannot infer a drain receipt: " + scenario, async (t) => {
+    const read: Record<string, unknown> = {};
+    const pending = Promise.withResolvers<Response>();
+    const { h, calls, has, props } = setup(
+      t,
+      "bound",
+      undefined,
+      undefined,
+      { GET: read },
+      pending.promise,
+    );
+    await flush();
+    await click(h.id("stcp-review"));
+    const finished = click(h.id("stcp-confirm"));
+    await flush();
+    h.setVisibility("hidden");
+    Object.assign(read, {
+      status: "recorded",
+      version: scenario === "version" ? 3 : 2,
+    });
+    if (scenario === "pair") read.otherService = "replacement";
+    if (scenario === "session") {
+      props.session = "c".repeat(64);
+      await flush();
+      assert.equal(calls[2]?.signal?.aborted, true);
+      props.session = session;
+    }
+    if (scenario === "failed") pending.reject(Error("reply lost"));
+    else
+      pending.resolve(
+        reply(
+          scenario === "not-exact"
+            ? exact.replace("{", '{"status":"unconfirmed",')
+            : exact,
+        ),
+      );
+    await finished;
+    h.setVisibility("visible");
+    await flush();
+    assert.equal(has("stcp-review"), false);
+    assert.match(h.id("stcp-result").text!, /recorded/i);
+    assert.deepEqual(
+      calls.map((r) => r.method),
+      ["GET", "POST", "POST", "GET"],
+    );
+  });
 }

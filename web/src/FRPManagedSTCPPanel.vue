@@ -173,11 +173,18 @@ function dismiss() {
   clearTimeout(timer);
   review.value = undefined;
 }
+// The exact retirement response is unique. A later GET only describes
+// the ledger. Keep the response in memory for this mounted owner session.
+let retired: State | undefined;
+let receiving = false;
+let refreshAfterReceipt = false;
 function valid(c: AbortController) {
+  return document.visibilityState !== "hidden" && sameOwner(c);
+}
+function sameOwner(c: AbortController) {
   return (
     c === scope &&
     !c.signal.aborted &&
-    document.visibilityState !== "hidden" &&
     /^https:\/\/127\.0\.0\.1:\d+$/.test(window.location.origin) &&
     /^[a-f0-9]{64}$/.test(props.owner) &&
     /^[a-f0-9]{64}$/.test(props.session) &&
@@ -218,6 +225,36 @@ function fresh(plan: NonNullable<typeof review.value>) {
     mono = performance.now() - plan.mono;
   return wall >= 0 && mono >= 0 && Math.max(wall, mono) < 55000;
 }
+async function retirementReceipt(
+  response: Response,
+  before: State,
+): Promise<State> {
+  // Match fileServerJSON's complete ManagedSTCPResult, including Go's
+  // string escaping. A generic OK or a ledger snapshot cannot prove closure.
+  const { service, otherService, digest, port } = before;
+  const expected = {
+    status: "retired",
+    service,
+    otherService,
+    digest,
+    version: before.version + 1,
+    port,
+  };
+  const wire = JSON.stringify(expected).replace(
+    /[&<>\u2028\u2029]/g,
+    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
+  if (
+    !shape(expected) ||
+    response.status !== 200 ||
+    response.headers.get("Content-Type") !== "application/json" ||
+    response.headers.get("Content-Length") !==
+      String(new TextEncoder().encode(wire).length) ||
+    (await response.text()) !== wire
+  )
+    throw Error();
+  return expected;
+}
 async function send(kind: "read" | "review" | "confirm") {
   const c = scope,
     before = state.value,
@@ -246,16 +283,22 @@ async function send(kind: "read" | "review" | "confirm") {
               ? { confirm: true, preview: plan!.token }
               : {}),
           });
+    const retiring = kind === "confirm" && selected === "retire";
+    if (retiring) {
+      receiving = true;
+      retired = undefined;
+    }
+    const signal = AbortSignal.any([
+      c.signal,
+      AbortSignal.timeout(kind === "confirm" ? 48000 : 10000),
+    ]);
     const response = await fetch("/api/" + route, {
       method: body ? "POST" : "GET",
       body,
       credentials: "same-origin",
       redirect: "error",
       cache: "no-store",
-      signal: AbortSignal.any([
-        c.signal,
-        AbortSignal.timeout(kind === "confirm" ? 48000 : 10000),
-      ]),
+      signal,
       headers: {
         ...managementHeaders(route),
         "X-Happy-Owner": props.owner,
@@ -263,7 +306,12 @@ async function send(kind: "read" | "review" | "confirm") {
       },
     });
     if (!response.ok) throw Error();
-    const result = await response.json();
+    const result = retiring
+      ? await retirementReceipt(response, before!)
+      : await response.json();
+    if (signal.aborted) throw Error();
+    if (retiring && sameOwner(c)) retired = result;
+    if (retiring && refreshAfterReceipt) return;
     if (!valid(c)) return;
     if (kind === "read") {
       if (result.status === "prepare" || result.status === "prepared") {
@@ -286,6 +334,7 @@ async function send(kind: "read" | "review" | "confirm") {
         )
           throw Error();
         state.value = undefined;
+        retired = undefined;
         setup.value = {
           pins: result.pins,
           saved: result.status === "prepared" ? result.digest : undefined,
@@ -305,9 +354,17 @@ async function send(kind: "read" | "review" | "confirm") {
         ].includes(result.status)
       )
         throw Error();
+      if (
+        retired &&
+        (result.status !== "recorded" ||
+          result.version !== retired.version ||
+          !sameScope(result, retired))
+      )
+        retired = undefined;
       state.value = result;
-      message.value =
-        result.status === "bound"
+      message.value = retired
+        ? 11
+        : result.status === "bound"
           ? 9
           : result.status === "recorded" || result.status === "resume"
             ? 10
@@ -365,7 +422,14 @@ async function send(kind: "read" | "review" | "confirm") {
       message.value = 12;
     }
   } finally {
-    if (c === scope) busy.value = false;
+    if (c === scope) {
+      busy.value = false;
+      receiving = false;
+      if (refreshAfterReceipt) {
+        refreshAfterReceipt = false;
+        reset();
+      }
+    }
   }
 }
 function reset() {
@@ -378,13 +442,32 @@ function reset() {
   message.value = undefined;
   if (valid(scope)) void send("read");
 }
-watch(() => [props.owner, props.session], reset, { flush: "sync" });
+function visibilityChanged() {
+  if (!receiving) return reset();
+  // Backgrounding expires controls and snapshots, not a dispatched retirement.
+  // Wait for it before issuing a single foreground GET; never replay the POST.
+  dismiss();
+  state.value = undefined;
+  message.value = undefined;
+  refreshAfterReceipt = true;
+}
+watch(
+  () => [props.owner, props.session],
+  () => {
+    receiving = refreshAfterReceipt = false;
+    retired = undefined;
+    reset();
+  },
+  { flush: "sync" },
+);
 onMounted(() => {
-  document.addEventListener("visibilitychange", reset);
+  document.addEventListener("visibilitychange", visibilityChanged);
   reset();
 });
 onUnmounted(() => {
-  document.removeEventListener("visibilitychange", reset);
+  document.removeEventListener("visibilitychange", visibilityChanged);
+  receiving = refreshAfterReceipt = false;
+  retired = undefined;
   scope.abort();
   dismiss();
 });
