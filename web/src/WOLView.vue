@@ -389,7 +389,12 @@ async function prepare(s?: Spec, send = false) {
       send
         ? {
             name: s!.name,
-            ...(ack.value ? { acknowledgmentId: ack.value.id } : {}),
+            // The unknown-result frontier follows the MAC, not the profile name.
+            ...(ack.value &&
+            s!.wol &&
+            approval.context?.review.target.config.mac === s!.wol.mac
+              ? { acknowledgmentId: ack.value.id }
+              : {}),
           }
         : (s ?? wolPayload(draft)),
     );

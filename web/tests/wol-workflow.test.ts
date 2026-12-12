@@ -1442,3 +1442,67 @@ test("a confirmed WoL group save becomes the baseline for the next draft edit", 
   assert.deepEqual(calls.map((c) => c.path), ["preview", "execute", "preview"]);
   assert.equal(calls.at(-1)?.body.wol.group, "Workshop");
 });
+
+for (const name of ["other", "synthetic"]) {
+  test("WoL unknown acknowledgement stays with its MAC when previewing " + name, async () => {
+    const base = plan();
+    const other = { ...config, mac: "02:11:22:33:44:66" };
+    const device = { ...base.after, name, wol: other };
+    const otherPlan = {
+      ...base,
+      id: "f".repeat(48),
+      before: device,
+      after: device,
+      wol: { ...base.wol, target: { ...base.wol.target, config: other } },
+    };
+    const { h, v, calls } = setup((path, body) => {
+      if (path !== "wol/send-preview") return;
+      // No unknown result belongs to this MAC. The gateway rejects a foreign ack.
+      if (body.acknowledgmentId) throw new Error("wol_ack_stale");
+      return otherPlan;
+    });
+    v.props.state.services = [device];
+    v.props.state.jobs = [job("unknown", "interrupted")];
+    await flush();
+    await h.id("wol-read-" + jobId).props.onClick();
+    await flush();
+    await h.id("wol-acknowledge").props.onClick();
+    await flush();
+    await h.id("wol-send-" + name).props.onClick();
+    await flush();
+    assert.equal(calls.at(-1)?.path, "wol/send-preview");
+    assert.deepEqual({ ...calls.at(-1)?.body }, { name });
+    assert.ok(h.id("wol-review"));
+    await h.nodes().find((n) => n.type === "button" && n.text === messages.en.cancel)!.props.onClick();
+    await flush();
+    assert.deepEqual({ ...calls.at(-1)?.body }, { planId: otherPlan.id });
+    assert.deepEqual(calls.map((c) => c.path), [
+      "wol/send-result", "wol/unknown-acknowledge", "wol/send-preview", "cancel",
+    ]);
+    assert.equal(v.props.state.jobs[0].status, "unknown");
+  });
+}
+
+test("WoL rejected unrelated preview leaves the acknowledged MAC available for explicit review", async () => {
+  const { h, v, calls } = setup((path, body) => {
+    if (path === "wol/send-preview" && body.name === "other")
+      throw new Error("wol_ack_required");
+  });
+  v.props.state.services.push({
+    ...plan().after, name: "other", wol: { ...config, mac: "02:11:22:33:44:66" },
+  });
+  v.props.state.jobs = [job("unknown", "interrupted")];
+  await flush();
+  await h.id("wol-read-" + jobId).props.onClick();
+  await flush();
+  await h.id("wol-acknowledge").props.onClick();
+  await flush();
+  await h.id("wol-send-other").props.onClick();
+  await flush();
+  assert.deepEqual({ ...calls.at(-1)?.body }, { name: "other" });
+  assert.equal(h.nodes().some((n) => n.props.id === "wol-review"), false);
+  await h.id("wol-send-synthetic").props.onClick();
+  await flush();
+  assert.deepEqual({ ...calls.at(-1)?.body }, { name: "synthetic", acknowledgmentId: "e".repeat(48) });
+  assert.equal(calls.filter((c) => c.path === "wol/send-execute").length, 0);
+});
