@@ -761,3 +761,92 @@ test("pending and settled use a read-only receipt, not another execute, across s
     mounted.app.unmount();
   }
 });
+
+test("SMB unknown execution stays read-only through listener refresh and lost receipt; refusal clears owner data", async (t) => {
+  let writes = 0,
+    reviews = 0,
+    reads = 0;
+  const host = harness(
+    async () => {
+      throw Error("ambient request");
+    },
+    undefined,
+    {
+      imports: {
+        "./smb-native-api": {
+          readNativeSMBStatus: async () => ({
+            enabled: true,
+            listening: true,
+            share: "team",
+            address: "127.0.0.1:14445",
+          }),
+          reviewNativeSMBRetirement: async () => {
+            reviews++;
+            if (reviews === 1) throw Error("lost preview");
+            return "token";
+          },
+          executeNativeSMBRetirement: async () => {
+            writes++;
+            throw Error("lost execution");
+          },
+          readNativeSMBRetirement: async () => {
+            reads++;
+            if (reads === 1) return "pending";
+            if (reads === 2) throw Error("lost read");
+            if (reads === 3) return "settled";
+            throw Error("smb_native_forbidden");
+          },
+        },
+      },
+    },
+  );
+  const mounted = host.mount("SMBNativePanel.vue", {
+    active: true,
+    owner: "a".repeat(64),
+    session: "b".repeat(64),
+    locale: "en",
+  });
+  t.after(() => mounted.app.unmount());
+  const row = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+  const click = async (id: string) => {
+    const n = row(id);
+    assert.ok(n, id);
+    await n.props.onClick();
+    await flush();
+  };
+  await click("read");
+  await click("retire");
+  row("account")!.props.onInput({ target: { value: "alice" } });
+  await flush();
+  const oldReview = row("review")!;
+  await click("review");
+  assert.ok(row("review"), "a failed preview is safe to retry");
+  await click("review");
+  await click("confirm");
+  assert.ok(
+    !row("review"),
+    "a missing execution result is not a retry instruction",
+  );
+  await oldReview.props.onClick();
+  await flush();
+  assert.equal(reviews, 2);
+  await click("receipt");
+  await click("read");
+  assert.ok(!row("review"), "listener status is not a retirement receipt");
+  await click("receipt");
+  assert.ok(!row("review"), "a lost receipt cannot re-arm the operation");
+  await click("receipt");
+  assert.ok(!row("review"));
+  await click("receipt");
+  assert.ok(!row("account"));
+  assert.ok(!row("retire"));
+  assert.doesNotMatch(
+    host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" "),
+    /14445/,
+  );
+  assert.deepEqual([writes, reviews, reads], [1, 2, 4]);
+});

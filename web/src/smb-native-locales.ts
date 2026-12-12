@@ -111,7 +111,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     impact:
       "凭据变更或无法读取，SMB 已停止。此监听器上配置的 {count} 个账号均暂时无法连接。",
     consequence:
-      "撤销正在使用的账号会断开此监听器上的所有共享，不会只断开该账号。放回原凭据也不会自动恢复。",
+      "临时断开只针对所选账号。若宿主机上正在使用的凭据发生变化或无法读取，整个 SMB 监听器会停止，所有共享都会断开。放回原凭据也不会自动恢复。",
     revise:
       "若因撤销账号而停服，请在宿主机的私有启动配置中删掉该账号的凭据引用，不要恢复已撤销的凭据。",
     checkBefore: "在宿主机运行 ",
@@ -127,7 +127,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     impact:
       "憑證變更或無法讀取，SMB 已停止。此接聽器上設定的 {count} 個帳號均暫時無法連線。",
     consequence:
-      "撤銷使用中的帳號會中斷此接聽器上的所有共用，不會只中斷該帳號。放回原憑證也不會自動恢復。",
+      "暫時中斷只針對所選帳號。若主機使用中的憑證變更或無法讀取，整個 SMB 接聽器會停止，所有共用都會中斷。放回原憑證也不會自動恢復。",
     revise:
       "若因撤銷帳號而停用，請從主機的私有啟動設定移除該帳號的憑證參照，不要恢復已撤銷的憑證。",
     checkBefore: "在主機執行 ",
@@ -142,7 +142,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     title: "安復 SMB",
     impact: "憑據有異或不可讀，SMB 遂止。此聽候所置之 {count} 號，皆暫不得連。",
     consequence:
-      "撤在用之帳號，則此聽候所司共用皆斷，非獨斷一人。還其舊憑，亦不自復。",
+      "暫斷惟及所選之戶。主機所用憑據有異或不可讀，則 SMB 之聽候止，諸共用皆斷。還其舊憑，亦不自復。",
     revise: "若因撤號而止，當於主機私置之啟動設定去其憑據之引，勿還已撤之憑。",
     checkBefore: "於主機行 ",
     checkAfter: " 以驗新置，此舉不啟其役。",
@@ -156,7 +156,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     impact:
       "SMB stopped because a credential changed or became unreadable. The {count} configured accounts on this listener cannot connect.",
     consequence:
-      "Revoking an active account disconnects every share on this listener, not just that account. Putting its old credential back does not reopen the listener.",
+      "Temporary disconnection targets one account. Changing a credential in use or making it unreadable on the host disconnects every share on this listener. Restoring the credential does not restart SMB.",
     revise:
       "If this shutdown followed a revocation, remove that account’s credential reference from the private startup profile on the host. Do not restore the revoked credential.",
     checkBefore: "Run ",
@@ -174,7 +174,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     impact:
       "SMB s’est arrêté après la modification d’un identifiant ou l’impossibilité de le lire. Les {count} comptes configurés sur ce service ne peuvent pas se connecter.",
     consequence:
-      "Révoquer un compte actif déconnecte tous les partages de ce service SMB, pas seulement ce compte. Remettre son ancien identifiant en place ne relance pas l’écoute.",
+      "La déconnexion temporaire cible un compte. Si un identifiant utilisé sur l’hôte change ou devient illisible, tous les partages de ce service SMB sont déconnectés. Le rétablir ne relance pas le service.",
     revise:
       "Si l’arrêt suit une révocation, retirez du profil de démarrage privé sur l’hôte la référence aux identifiants de ce compte. Ne rétablissez pas les identifiants révoqués.",
     checkBefore: "Exécutez ",
@@ -192,7 +192,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     impact:
       "SMB ĉesis, ĉar akreditaĵo ŝanĝiĝis aŭ ne plu legeblis. La {count} agorditaj kontoj de ĉi tiu aŭskultilo ne povas konektiĝi.",
     consequence:
-      "Revoko de aktiva konto malkonektas ĉiujn kunhavigojn de ĉi tiu aŭskultilo, ne nur tiun konton. Remeto de la malnova akreditaĵo ne remalfermas la aŭskultilon.",
+      "Provizora malkonekto koncernas unu konton. Se uzata akreditaĵo ĉe la gastiganto ŝanĝiĝas aŭ fariĝas nelegebla, ĉiuj kunhavigoj de ĉi tiu aŭskultilo malkonektiĝas. Remeto de la akreditaĵo ne rekomencas SMB.",
     revise:
       "Se la ĉesigo sekvis revokon, forigu la referencon al la akreditaĵo de tiu konto el la privata startprofilo ĉe la gastiganto. Ne restarigu la revokitan akreditaĵon.",
     checkBefore: "Rulu ",
@@ -219,6 +219,7 @@ type RetireCopy = readonly [
   settled: string,
   unknown: string,
   receipt: string,
+  noReview: string,
 ];
 export const smbRetirementCopy: Record<Locale, RetireCopy> = {
   "zh-Hans": [
@@ -230,9 +231,10 @@ export const smbRetirementCopy: Record<Locale, RetireCopy> = {
     "关闭",
     "已阻止新登录，正在等待旧会话结束。请查询断开结果。",
     "仍有连接未收到清退请求，请重新核对后确认重试。",
-    "本次会话已全部断开。服务重启后按原配置恢复。",
-    "本次运行中未能核实结果。查询不会重新断开账号。",
+    "核对时，该账号的会话已全部断开。重启后按启动配置决定能否登录。",
+    "本次运行中未能核实结果。请查询断开结果，不要重复提交。",
     "查询断开结果",
+    "核对失败，未发送断开请求。请检查账号后重试。",
   ],
   "zh-Hant": [
     "暫時中斷帳號",
@@ -246,6 +248,7 @@ export const smbRetirementCopy: Record<Locale, RetireCopy> = {
     "工作階段已全部中斷。重新啟動後依原設定恢復。",
     "本次執行中未能核實結果。查詢不會再次中斷帳號。",
     "查詢中斷結果",
+    "核對失敗，未送出中斷要求。請檢查帳號後重試。",
   ],
   "lzh-Hant": [
     "暫斷此戶",
@@ -259,6 +262,7 @@ export const smbRetirementCopy: Record<Locale, RetireCopy> = {
     "諸連已斷。重啟則依舊制。",
     "未得其果。查而不再斷。",
     "查斷戶之果",
+    "戶名未核，暫斷之請未發。請核名再試。",
   ],
   en: [
     "Disconnect an account temporarily",
@@ -269,9 +273,10 @@ export const smbRetirementCopy: Record<Locale, RetireCopy> = {
     "Close",
     "New logins blocked. Waiting for sessions to end. Check the result without resending.",
     "Some connections have not received the request. Review and confirm to retry.",
-    "All sessions ended. The original configuration applies on restart.",
+    "At last check, all sessions for this account had ended. The startup profile controls access after restart.",
     "No verified result for this run. Checking never disconnects an account.",
     "Check disconnect result",
+    "Review failed. No disconnect request was sent. Check the account and try again.",
   ],
   fr: [
     "Déconnecter temporairement un compte",
@@ -285,6 +290,7 @@ export const smbRetirementCopy: Record<Locale, RetireCopy> = {
     "Sessions fermées. La configuration initiale s’appliquera au redémarrage.",
     "Aucun résultat vérifié pour cette exécution. La consultation ne déconnecte personne.",
     "Consulter le résultat",
+    "Échec de la vérification. Aucune demande de déconnexion envoyée. Vérifiez le compte et réessayez.",
   ],
   eo: [
     "Provizore malkonekti konton",
@@ -298,5 +304,6 @@ export const smbRetirementCopy: Record<Locale, RetireCopy> = {
     "Ĉiuj seancoj finiĝis. Post rekomenco validos la origina agordo.",
     "Neniu kontrolita rezulto por ĉi tiu rulo. Kontrolo ne malkonektas konton.",
     "Kontroli la rezulton",
+    "La kontrolo malsukcesis. Neniu malkonekta peto estis sendita. Kontrolu la konton kaj reprovu.",
   ],
 };

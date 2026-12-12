@@ -167,15 +167,31 @@ async function read() {
 const dialog = ref(false);
 const account = ref("");
 const review = ref("");
-const outcome = ref<"pending" | "retry" | "settled" | "unknown" | "">("");
+const outcome = ref<
+  "pending" | "retry" | "settled" | "unknown" | "noReview" | ""
+>("");
+// A listener check or an absent receipt never authorizes resubmission.
+// Only an explicit retry result enables review again for this selection.
+const receiptOnly = computed(
+  () =>
+    outcome.value === "pending" ||
+    outcome.value === "settled" ||
+    outcome.value === "unknown",
+);
 const running = ref(false);
 const retirementCopy = computed(() => smbRetirementCopy[props.locale]);
 const resultCopy = computed(() =>
   outcome.value
     ? retirementCopy.value[
-        ({ pending: 6, retry: 7, settled: 8, unknown: 9 } as const)[
-          outcome.value
-        ]
+        (
+          {
+            pending: 6,
+            retry: 7,
+            settled: 8,
+            unknown: 9,
+            noReview: 11,
+          } as const
+        )[outcome.value]
       ]
     : "",
 );
@@ -207,10 +223,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
     !account.value ||
     pending.value ||
     (mode === "confirm" && !review.value) ||
-    (mode === "review" &&
-      (!!review.value ||
-        outcome.value === "pending" ||
-        outcome.value === "settled"))
+    (mode === "review" && (!!review.value || receiptOnly.value))
   )
     return;
   const identity = { owner: props.owner, session: props.session };
@@ -255,10 +268,23 @@ async function act(mode: "review" | "confirm" | "receipt") {
         review.value = "";
       }
     }
-  } catch {
+  } catch (error) {
     if (currentAction()) {
+      const reason =
+        error && typeof error === "object" && "message" in error
+          ? error.message
+          : "";
+      if (
+        reason === "smb_native_forbidden" ||
+        reason === "smb_native_not_enabled"
+      ) {
+        reset();
+        unavailable.value = reason;
+        return;
+      }
+      clearTimeout(expiry);
       review.value = "";
-      outcome.value = "unknown";
+      outcome.value = mode === "review" ? "noReview" : "unknown";
     }
   } finally {
     if (action === op) {
@@ -360,7 +386,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
         />
       </label>
       <button
-        v-if="!review && outcome !== 'settled' && outcome !== 'pending'"
+        v-if="!review && !receiptOnly && !running"
         type="button"
         data-testid="native-smb-review"
         :disabled="pending || running || !account"
