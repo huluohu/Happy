@@ -2,17 +2,20 @@
 import { computed, onUnmounted, ref, watch } from "vue";
 import { api, APIError, authenticationTransaction } from "./api";
 import type { FrontendPairRenewal } from "./frontend-tls-model";
-import type { Locale } from "./preferences";
+import { formatLocale, type Locale } from "./preferences";
+import { messages } from "./locales";
 
 const props = defineProps<{
   pair: FrontendPairRenewal;
   active: boolean;
+  authority: string;
   blocked: boolean;
   locale: Locale;
 }>();
 const emit = defineEmits<{ changed: []; unauthorized: [] }>();
 type Review = {
   token: string;
+  expires: string;
   directory: string;
   remove: boolean;
   leafSHA256: string;
@@ -103,74 +106,127 @@ const name = ref("");
 const review = ref<Review>();
 const busy = ref(false);
 const problem = ref(false);
+const expired = ref(false);
 let epoch = 0;
+let attached = true;
 function clearLocal() {
   ++epoch;
   busy.value = false;
   review.value = undefined;
-  problem.value = false;
+  problem.value = expired.value = false;
+  name.value = "";
 }
-watch(
-  () => [
-    props.pair.binding,
-    props.pair.revision,
-    props.pair.activeLeafSHA256,
-    props.pair.mappingEditable,
-    props.active,
-    props.blocked,
-  ],
-  clearLocal,
-  { flush: "sync" },
-);
-onUnmounted(clearLocal);
+const scope = computed(() => JSON.stringify([
+  props.authority, props.active, props.blocked, props.pair.listen, props.pair.hosts,
+  props.pair.binding, props.pair.revision, props.pair.activeLeafSHA256,
+  props.pair.mappingEditable, props.pair.mappingDirectory, props.pair.enabled, props.pair.phase,
+]));
+watch(scope, clearLocal, { flush: "sync" });
+onUnmounted(() => {
+  attached = false;
+  clearLocal();
+});
+function usable() {
+  const p = props.pair;
+  return attached && !!props.authority && props.active && !props.blocked &&
+    /^[0-9a-f]{64}$/.test(p.binding) && Number.isSafeInteger(p.revision) &&
+    p.revision >= 0 && p.revision < Number.MAX_SAFE_INTEGER &&
+    p.mappingEditable === true && p.phase === "paused" && p.enabled === false;
+}
+function withinWindow(value: Review) {
+  return Date.parse(value.expires) > Date.now();
+}
+watch(review, (value, _, cleanup) => {
+  if (!value) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => clearTimeout(timer));
+  const check = () => {
+    if (review.value !== value) return;
+    const remaining = Date.parse(value.expires) - Date.now();
+    if (!(remaining > 0)) {
+      review.value = undefined;
+      expired.value = true;
+      return;
+    }
+    timer = setTimeout(check, Math.min(remaining, 2147483647));
+  };
+  check();
+}, { flush: "sync" });
+function checkedPreview(reply: Reply, remove: boolean, folder: string) {
+  const p = props.pair, r = reply.renewal, v = reply.review;
+  if (!v || !r || r.enabled !== false || r.phase !== "paused" || !r.mappingEditable ||
+      r.binding !== p.binding || r.revision !== p.revision || r.listen !== p.listen ||
+      JSON.stringify(r.hosts) !== JSON.stringify(p.hosts) ||
+      r.mappingDirectory !== p.mappingDirectory || r.activeLeafSHA256 !== p.activeLeafSHA256 ||
+      !/^[a-f0-9]{64}$/.test(p.activeLeafSHA256) || v.leafSHA256 !== p.activeLeafSHA256 ||
+      !/^[a-f0-9]{48}$/.test(v.token) || v.remove !== remove || typeof v.expires !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(v.expires) ||
+      typeof v.directory !== "string" || !v.directory.startsWith("/") ||
+      v.directory.slice(1).split("/").some((part) => !part || part === "." || part === "..") ||
+      (remove ? v.directory !== p.mappingDirectory :
+        !!p.mappingDirectory || !v.directory.endsWith("/certificate-exports/" + folder)))
+    throw Error("mapping_review_mismatch");
+  return v;
+}
+function reviewedAction(action: "install" | "cancel") {
+  const shown = review.value;
+  return () => {
+    if (shown && shown === review.value) return command(action);
+  };
+}
 async function command(
   action: "preview" | "preview-remove" | "install" | "cancel",
 ) {
-  if (
-    !props.active ||
-    props.blocked ||
-    busy.value ||
-    !props.pair.mappingEditable
-  )
-    return;
+  if (!usable() || busy.value) return;
+  const approved = review.value;
+  if ((action === "install" || action === "cancel") !== !!approved) return;
   const stamp = ++epoch;
-  const current = () =>
-    stamp === epoch &&
-    props.active &&
-    !props.blocked &&
-    props.pair.mappingEditable === true;
-  let body: Record<string, unknown> = {
+  const authority = props.authority;
+  const current = () => stamp === epoch && usable();
+  const dispatchable = () => current() && (!approved ||
+    (approved === review.value && withinWindow(approved)));
+  const folder = name.value.trim();
+  if (action === "preview" && !/^[a-z0-9]([a-z0-9-]{0,46}[a-z0-9])?$/.test(folder)) {
+    problem.value = true;
+    return;
+  }
+  const body = {
     action,
     revision: props.pair.revision,
     binding: props.pair.binding,
+    ...(action === "preview" ? { name: folder } : {}),
+    ...(approved ? { review: approved.token } : {}),
+    ...(action === "install" ? { confirm: true } : {}),
   };
-  if (action === "preview") body.name = name.value.trim();
-  if (action === "install" || action === "cancel") {
-    if (!review.value) return;
-    body.review = review.value.token;
-    if (action === "install") body.confirm = true;
-  }
   busy.value = true;
-  problem.value = false;
+  problem.value = expired.value = false;
+  let sent = false;
   try {
-    const result = await authenticationTransaction(
-      () => api<Reply>("http/tls/compose-pair-mapping", body),
-      current,
-    );
-    if (!current()) return;
-    review.value = result.review;
-    if (action === "install") {
-      name.value = "";
-      emit("changed");
-    }
+    const result = await authenticationTransaction(() => {
+      sent = true;
+      if (approved) review.value = undefined;
+      return api<Reply>("http/tls/compose-pair-mapping", body);
+    }, dispatchable);
+    if (!current() || !sent || approved) return;
+    review.value = checkedPreview(result, action === "preview-remove", folder);
   } catch (e) {
     if (!current()) return;
     review.value = undefined;
     if (e instanceof APIError && e.code === "unauthorized")
       emit("unauthorized");
+    else if (!sent && approved && !withinWindow(approved)) expired.value = true;
     else problem.value = true;
   } finally {
-    if (current()) busy.value = false;
+    if (current()) {
+      busy.value = false;
+      if (!sent && approved && !withinWindow(approved)) {
+        review.value = undefined;
+        expired.value = true;
+      }
+    }
+    // A missing response is not a retry authorization. Read the live mapping.
+    if (sent && action === "install" && attached && props.active && authority === props.authority)
+      emit("changed");
   }
 }
 </script>
@@ -187,20 +243,22 @@ async function command(
         {{ review.remove ? t[9] : t[8] }}
         <bdi>{{ review.directory }}</bdi
         ><br />
-        TLS SHA-256: <code>{{ review.leafSHA256 }}</code>
+        TLS SHA-256: <code>{{ review.leafSHA256 }}</code><br />
+        {{ messages[locale].expires }}:
+        <time :datetime="review.expires">{{ new Date(review.expires).toLocaleString(formatLocale(locale)) }}</time>
       </p>
       <button
         id="compose-mapping-install"
         type="button"
         :disabled="blocked || busy"
-        @click="command('install')"
+        :onClick="reviewedAction('install')"
       >
         {{ review.remove ? t[6] : t[5] }}
       </button>
       <button
         type="button"
         :disabled="blocked || busy"
-        @click="command('cancel')"
+        :onClick="reviewedAction('cancel')"
       >
         {{ t[7] }}
       </button>
@@ -228,6 +286,7 @@ async function command(
         <button id="compose-mapping-preview" type="submit">{{ t[3] }}</button>
       </fieldset>
     </form>
-    <p v-if="problem" role="alert">{{ t[10] }}</p>
+    <p v-if="expired" role="alert">{{ messages[locale].approval_expired }}</p>
+    <p v-else-if="problem" role="alert">{{ t[10] }}</p>
   </section>
 </template>

@@ -1077,6 +1077,7 @@ onUnmounted(() => {
       @unauthorized="emit('unauthorized')"
     />
     <ComposePairMapping
+        :authority="state.sessionStamp && state.ownerStamp && state.identityVersion ? operatorAuthority : ''"
         v-if="pair.mappingEditable"
         :active="active"
         :blocked="held || !!approval.plan || !!pairReview"
