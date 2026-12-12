@@ -379,9 +379,20 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None):
             p.need(worker.confirmed_stopped(state), "package status changed")
             p.need(proposal(files, lock, pin) == draft, "folder registration or release changed")
             write_new(fd, APPROVAL, encode(approved))
+        if action == "verify":
+            # Verification may run while the supervisor owns the lifecycle
+            # lease. Observe both names without blocking a concurrent revoke.
+            for name in (APPROVAL, REVIEW):
+                held = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+                stack.callback(os.close, held)
+                info = os.fstat(held)
+                p.need(stat.S_ISREG(info.st_mode), "expected private launch records")
+                edges.append((fd, name, held, p.stamp(info)))
         # Use the same readers as cmd/main, not a separate looser parser.
         p.need(lifecycle["approval"](fd, p, uid, gid) == approved, "approval readback mismatch")
         p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
+        if action == "verify":
+            p.unchanged(edges)
     return dict(draft, enabled=True)
 
 
