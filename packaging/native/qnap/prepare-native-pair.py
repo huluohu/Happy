@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Prepare two unapproved QDK inputs. No qbuild, installation, secrets or actor invocation."""
+"""Prepare two unapproved QDK inputs. Requires Linux renameat2(RENAME_NOREPLACE).
+
+No qbuild, installation, secrets or actor invocation."""
 import argparse
+import ctypes
 import importlib.util
 import os
 from pathlib import Path
@@ -39,6 +42,17 @@ def helper(path, arch, source):
          "helper must be the clean production package actor from this exact source")
 
 
+def publish_pair(staged, output):
+    try:
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except AttributeError:
+        raise OSError("QDK review pair requires Linux renameat2(RENAME_NOREPLACE)") from None
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(-100, os.fsencode(staged), -100, os.fsencode(output), 1) != 0:
+        raise OSError(ctypes.get_errno(), "QDK review pair requires a new destination and renameat2(RENAME_NOREPLACE)")
+
+
 def prepare(args):
     native.package_request([args.native_version])
     qdk.output_path(args.output)
@@ -62,8 +76,11 @@ def prepare(args):
         need(product["sha256"] == getattr(args, target), "native product differs from approved pin")
         products[target] = Path(product["path"])
     with tempfile.TemporaryDirectory(dir=args.output.parent, prefix=".happy-qdk-input-") as tmp:
+        ready = Path(tmp)/"pair"
+        ready.mkdir(mode=0o700)
+        proposals = {}
         for target, arch in TARGETS.items():
-            directory = Path(tmp)/target
+            directory = ready/target
             stage = directory/"input"
             stage.mkdir(parents=True, mode=0o700)
             for name, raw in shared.items():
@@ -82,17 +99,25 @@ def prepare(args):
                                                      for name in qdk.member_limits(profile)})
             # Validate the roster, but never turn a locally computed digest
             # into approval or submit either package for building.
-            qdk.approved_inputs(stage, review)
+            need(review["files"]["happy"] == getattr(args, target)
+                 and all(review["files"][name] == qdk.digest(raw) for name, raw in shared.items()),
+                 "staged product or shared input differs")
+            proposals[target] = review
             proposal = directory/"review.json"
             proposal.write_bytes(native.json_bytes(review))
             proposal.chmod(0o600)
+        # Check both complete proposals after the last write, before either
+        # is visible. Never merge into or replace a competing directory.
+        for target, review in proposals.items():
+            directory = ready/target
+            need(qdk.read_regular(directory/"review.json", None, 65536) == native.json_bytes(review),
+                 "staged review differs")
+            qdk.approved_inputs(directory/"input", review)
         need(native.source_identity() == source, "source changed during staging")
-        args.output.mkdir(mode=0o700)
-        for target in TARGETS:
-            (Path(tmp)/target).rename(args.output/target)
+        publish_pair(ready, args.output)
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("version","native-version","minimum-qts"):
         parser.add_argument("--"+name, required=True)
@@ -102,7 +127,12 @@ if __name__ == "__main__":
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--with-local-actor", action="store_true", help="also build the separate local actor; not a QTS bridge")
     try:
-        prepare(parser.parse_args())
+        prepare(parser.parse_args(argv))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
-        parser.exit(1, "QDK input preparation refused: check source, tools, approved products, vendor files and output\n")
+        parser.exit(1, "QDK input preparation refused: check source, tools, approved products, "
+                       "vendor files and new output on Linux with renameat2(RENAME_NOREPLACE)\n")
     print("Unapproved QDK inputs: x86_64 and arm_64. Independently review both rosters before qbuild.")
+
+
+if __name__ == "__main__":
+    main()

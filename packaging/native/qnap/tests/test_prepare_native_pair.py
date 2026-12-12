@@ -247,11 +247,71 @@ class NativePair(unittest.TestCase):
             join.join(join.a)
         self.assertFalse(join.a.output.exists())
 
+    def test_publication_failure_leaves_neither_review_and_retry_works(self):
+        output = self.args.output
+        rename = Path.rename
+
+        def fail_second(path, dest):
+            if dest == output/"arm_64":
+                raise OSError("second publication failed")
+            return rename(path, dest)
+
+        # Inject the corresponding failure on the old per-target and new
+        # whole-directory publication paths; never fail private staging.
+        with patch.object(Path, "rename", fail_second), patch("ctypes.CDLL") as libc:
+            libc.return_value.renameat2.return_value = -1
+            with self.assertRaises(OSError):
+                pair.prepare(self.args)
+        self.assertFalse(output.exists())
+        self.assertFalse(list(output.parent.glob(".happy-qdk-input-*")))
+        pair.prepare(self.args)
+        self.assertEqual(set(output.iterdir()), {output/t for t in pair.TARGETS})
+
+    def test_review_changed_during_second_target_preparation_is_not_published(self):
+        write = Path.write_bytes
+
+        def changed(path, raw):
+            if path.name == "review.json" and path.parent.name == "arm_64":
+                write(path.parent.parent/"x86_64/review.json", b"{}")
+            return write(path, raw)
+
+        with patch.object(Path, "write_bytes", changed), self.assertRaises(ValueError):
+            pair.prepare(self.args)
+        self.assertFalse(self.args.output.exists())
+
+    def test_racing_empty_directory_is_not_replaced(self):
+        output = self.args.output
+        saved = []
+
+        def identity():
+            if self.identity.call_count == 2:
+                output.mkdir()
+                saved.append(output.stat().st_ino)
+            return self.source
+
+        self.identity.side_effect = identity
+        with self.assertRaises(OSError):
+            pair.prepare(self.args)
+        self.assertEqual(saved, [output.stat().st_ino])
+        self.assertEqual(list(output.iterdir()), [])
+        self.assertFalse(list(output.parent.glob(".happy-qdk-input-*")))
+
+    def test_no_renameat2_never_falls_back_to_unprotected_rename(self):
+        with patch("ctypes.CDLL", return_value=object()), self.assertRaisesRegex(OSError, "renameat2"):
+            pair.prepare(self.args)
+        self.assertFalse(self.args.output.exists())
+
     def test_explicit_actor_and_default_enter_real_project_tool(self):
         for actor in (False, True):
             self.args.with_local_actor = actor
             out = self.args.output = self.f.root/("local" if actor else "ordinary")
-            pair.prepare(self.args)
+            argv = ["--version", self.args.version, "--native-version", self.args.native_version,
+                    "--minimum-qts", self.args.minimum_qts, "--vendor-dir", str(self.args.vendor_dir),
+                    "--x86_64-sha256", self.args.x86_64, "--arm_64-sha256", self.args.arm_64,
+                    "--output", str(out)]
+            with patch("sys.stdout", new=io.StringIO()) as notice:
+                pair.main(argv + (["--with-local-actor"] if actor else []))
+                self.assertIn("Unapproved QDK inputs: x86_64 and arm_64", notice.getvalue())
             self.assertEqual(self.compile.call_count, 2 if actor else 0)
             for target in ("x86_64","arm_64"):
                 proposed = out/target/"review.json"
