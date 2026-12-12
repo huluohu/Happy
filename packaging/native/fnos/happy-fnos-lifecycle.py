@@ -264,22 +264,22 @@ def main(action):
         if action in hooks:
             if not lifetime.confirmed_stopped(state_dir):
                 return 1
-            if action in ("upgrade_init", "upgrade_callback", "uninstall_init"):
-                # Stopping a process does not revoke future starts. Require
-                # explicit revocation while the installed helper still exists.
-                app_parts, cfg_parts = preflight.components(app), preflight.components(cfg)
-                if app_parts[:len(cfg_parts)] == cfg_parts or cfg_parts[:len(app_parts)] == app_parts:
-                    return 1
-                edges.append((app_fd, "happy-lifecycle", state_dir, preflight.stamp(os.fstat(state_dir))))
-                conf = preflight.held_path(held, cfg_parts, uid, edges)
-                private_dir(conf, uid, gid)
-                roles = ((app_parts, app_fd), (cfg_parts, conf))
-                backing = preflight.held_backing(roles)
-                if {"launch-approval.json", "launch-review.json"}.intersection(os.listdir(conf)):
-                    return 1
-                if not lifetime.confirmed_stopped(state_dir) or preflight.held_backing(roles) != backing:
-                    return 1
-                preflight.unchanged(edges)
+            app_parts, cfg_parts = preflight.components(app), preflight.components(cfg)
+            if app_parts[:len(cfg_parts)] == cfg_parts or cfg_parts[:len(app_parts)] == app_parts:
+                return 1
+            edges.append((app_fd, "happy-lifecycle", state_dir, preflight.stamp(os.fstat(state_dir))))
+            conf = preflight.held_path(held, cfg_parts, uid, edges)
+            private_dir(conf, uid, gid)
+            roles = ((app_parts, app_fd), (cfg_parts, conf))
+            backing = preflight.held_backing(roles)
+            # Only upgrade/removal requires explicit revocation. Normal
+            # configuration checks root identity without reading its entries.
+            if (action in ("upgrade_init", "upgrade_callback", "uninstall_init")
+                    and {"launch-approval.json", "launch-review.json"}.intersection(os.listdir(conf))):
+                return 1
+            if not lifetime.confirmed_stopped(state_dir) or preflight.held_backing(roles) != backing:
+                return 1
+            preflight.unchanged(edges)
             return 0
         if action != "start":
             return lifetime.lifetime_request(state_dir, action)

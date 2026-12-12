@@ -630,6 +630,24 @@ class Project(unittest.TestCase):
             self.assertEqual(main("upgrade_init"), 1)
             self.assertEqual(main("upgrade_callback"), 1)
             original = {path.name: path.read_bytes() for path in cfg.iterdir()}
+            # Configuration requires the same separate private roots, but
+            # unlike an upgrade must not revoke or inspect an existing grant.
+            entry = str(target / "libexec/happy-fnos-lifecycle.py")
+            link = self.root / "etc-link"
+            link.symlink_to(cfg)
+            shared = self.root / "shared"
+            shared.mkdir()
+            shared.chmod(0o755)
+            for hook in ("config_init", "config_callback"):
+                for root in (cfg, app, app / "happy-lifecycle", link, self.root / "missing", shared):
+                    with self.subTest(hook=hook, root=root.name), patch.dict(os.environ, TRIM_PKGETC=str(root)), \
+                            patch("sys.argv", [entry, hook]):
+                        with self.assertRaises(SystemExit) as result:
+                            runpy.run_path(entry, run_name="__main__")
+                        self.assertEqual(result.exception.code, 0 if root == cfg else 1)
+            self.assertEqual(original, {path.name: path.read_bytes() for path in cfg.iterdir()})
+            self.assertFalse((self.root / "missing").exists())
+            self.assertEqual(list(files.iterdir()), [])
             # A stopped worker does not revoke permission for future starts.
             self.assertEqual(main("stop"), 0)
             self.assertEqual(main("status"), 3)
