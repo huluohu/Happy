@@ -101,3 +101,84 @@ normalize the inner exit status; do not interpret the wrapper's exit code as
 proof of registration or of refusal. Device and manager behavior remain
 unverified. In any package readback, independently verify the exact guarded
 installer bytes; a project-preparation receipt alone is not sufficient.
+
+## Check the explicitly approved package actor
+
+QDK's service template does not establish a dedicated application account.
+Run this check only via a separately trusted local launcher that has already
+set the exact non-root UID and GID, removed unapproved groups and
+capabilities, and enabled Linux `no_new_privs`. There is no root fallback
+and no authority derived from App Center's enabled flag.
+
+Store the independently reviewed actor record as one compact JSON line
+terminated by LF in a `0600` file, under an actor-owned `0700` directory.
+In field order, the record contains `format` (literal
+`happy-qnap-package-actor-v1`), `uid`, `gid`, and `reviewSHA256` (the
+SHA-256 of the existing exact owner/start review record). Obtain both SHA-256
+pins separately from the approving operator; do not compute substitute pins
+from unexpected files when verification refuses.
+
+```sh
+happy-qnap-owned-start --check-start-as "$ACTOR_FILE" "$APPROVED_ACTOR_SHA256" \
+  "$OWNER_REVIEW_FILE" "$APPROVED_OWNER_REVIEW_SHA256"
+```
+
+This first checks the actual kernel credentials and binds the private actor
+record to that exact owner review, then invokes the existing read-only
+start-precondition check. Success is not service startup and does not
+approve package installation, attach either persistent root, activate a
+worker, or establish vendor-to-package-user delegation. The installed
+QTS/QuTS caller, account setup and App Center callbacks remain unverified.
+## Native service control boundary
+
+The QNAP owned-start helper includes a retained, package-owned Linux child
+controller. Start obtains a pidfd at child creation. Stop sends TERM to that
+descriptor, never to a rediscovered PID or a process group, and reports
+success only after reaping the exact child. Lost custody is not a stopped
+service. A timed-out stop may wait on the same child again without replaying
+the signal. Restart requires confirmed stop; remove only settles process
+custody and never deletes either persistent root.
+
+The stock service template uses `start`, `stop`, `restart`, and `remove`.
+The additional Happy `status` operation distinguishes running (0), confirmed
+stopped (3) and unknown (1); this is not an asserted QTS status API. Child
+liveness is not application readiness. The retained controller is available through the explicitly approved local
+entry below, not as a stock `Happy.sh`. A separately verified
+vendor-to-package-user adapter is still required for App Center integration. Do not substitute an arbitrary command or
+create a fresh stopped slot after a supervisor loses its state.
+
+### Local retained supervisor
+
+Use the same independently approved actor and owner/start review, from an
+already constrained package-user process. Only a trusted local caller may
+supply the supervisor's standard input and read its standard output. Do not
+attach this stream to a network listener or a vendor callback without a
+separately reviewed caller-identity bridge.
+
+```sh
+happy-qnap-owned-start --supervise-local-as "$ACTOR_FILE" "$APPROVED_ACTOR_SHA256" \
+  "$OWNER_REVIEW_FILE" "$APPROVED_OWNER_REVIEW_SHA256"
+```
+
+The supervisor writes `ready` after taking an exclusive, durable worker slot
+in the reviewed application-state directory. This means the local protocol
+is ready, not Happy. Send one exact newline-terminated command at a time:
+`start`, `status`, `stop`, `restart`, `remove`, or `quit`. Lifecycle
+commands reply with `0` on success or `1` on refusal; for `status`, `0`
+means its retained child is running, `3` means the supervised slot is confirmed
+stopped, and `1` means unknown. The status is process-only, not HTTPS readiness
+or a search for arbitrary processes. Only the approved Happy executable with
+its private state, password policy and loopback HTTPS profile is selected;
+there is no command or port override in the protocol.
+
+After confirming stop, send `quit`; success releases that session's slot
+without altering user files. Lost receipts, denied authorization, and
+abnormal transport termination never allow another supervisor to assume the
+old worker stopped. On failed transport the supervisor attempts bounded
+cleanup only of its retained child and keeps the slot for review. Do not
+delete a stale slot or start a parallel process over the same state as a
+workaround. A later start rechecks the current approved owner state.
+
+This entry has only a local ordinary Linux child-protocol witness. It is not
+a QTS or QuTS install, lifecycle, boot, actor-switching, or vendor-compatibility
+acceptance result.

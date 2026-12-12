@@ -450,6 +450,9 @@ func checkStart(p plan) error {
 	return nil
 }
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "--supervise-local-as" {
+		return runQNAPLocalSupervisor(args[1:], os.Stdin, os.Stdout)
+	}
 	return runWithReview(args, os.Stdout, checkStart)
 }
 
@@ -463,6 +466,8 @@ func runWithReview(args []string, stdout io.Writer, inspect func(plan) error) er
 			return err
 		}
 		return json.NewEncoder(stdout).Encode(out)
+	case len(args) == 5 && args[0] == "--check-start-as":
+		return checkWithApprovedPackageActor(args[1], args[2], args[3], args[4], stdout, inspect)
 	case len(args) == 3 && args[0] == "--check-start":
 		cfgPath, pin := args[1], args[2]
 		if !canonical(cfgPath) || !shaRE.MatchString(pin) {
@@ -503,7 +508,7 @@ func runWithReview(args []string, stdout io.Writer, inspect func(plan) error) er
 		}
 		return nil
 	default:
-		return errors.New("usage: --observe PACKAGE APP USERFILES | --check-start REVIEW SHA256")
+		return errors.New("usage: --observe PACKAGE APP USERFILES | --check-start REVIEW SHA256 | --check-start-as ACTOR ACTOR_SHA256 REVIEW REVIEW_SHA256")
 	}
 }
 func main() {
