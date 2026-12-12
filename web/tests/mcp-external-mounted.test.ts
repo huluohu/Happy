@@ -1709,3 +1709,154 @@ test("a local MCP status read cannot cross a management hold", async (t) => {
   assert.ok(button("list"));
   assert.equal(reads, 2);
 });
+
+test("only manual MCP status refresh can restore resource actions after interruption", async (t) => {
+  for (const phase of [
+    "refresh",
+    "authorization",
+    "readback",
+    "error",
+    "readback-error",
+    "close-authorization",
+    "close-readback",
+    "close-refresh",
+    "close-refresh-error",
+    "close-readback-error",
+    "uninterrupted",
+  ] as const) {
+    await t.test(phase, async (t) => {
+      const ctx = {
+        owner: "a".repeat(64),
+        session: "b".repeat(64),
+        configVersion: 2,
+        identityVersion: 2,
+      };
+      const endpoint = "https://owned.example.invalid:8443/mcp";
+      const connected = { state: "connected", endpoint, resourceNames: true };
+      const calls: string[] = [];
+      const closes = phase.startsWith("close-");
+      const approving = !phase.includes("refresh") && phase !== "error";
+      const awaitingAuthorization = phase.endsWith("authorization");
+      let resume!: () => void;
+      let inFlight!: AbortSignal;
+      const wait = async (signal: AbortSignal) => {
+        inFlight = signal;
+        await new Promise<void>((resolve) => {
+          resume = resolve;
+        });
+      };
+      const host = harness(
+        async () => assert.fail("no ambient requests"),
+        undefined,
+        {
+          imports: {
+            "./mcp-external-api": {
+              readExternalMCP: async (_: unknown, signal: AbortSignal) => {
+                calls.push("status");
+                if (calls.length === 1)
+                  return approving
+                    ? { state: "approval_required", endpoint }
+                    : connected;
+                if (!awaitingAuthorization && !inFlight) {
+                  await wait(signal);
+                  if (phase.endsWith("error"))
+                    throw Error("mcp_external_review_required");
+                  if (phase === "refresh") return { state: "disconnected" };
+                }
+                return connected;
+              },
+              previewExternalMCP: async (action: string) => {
+                calls.push("preview " + action);
+                return {
+                  id: "f".repeat(32),
+                  action,
+                  target: endpoint,
+                  expires: "2030-01-01T00:00:00Z",
+                };
+              },
+              executeExternalMCP: async (
+                review: { action: string },
+                _: unknown,
+                signal: AbortSignal,
+              ) => {
+                calls.push("execute " + review.action);
+                if (awaitingAuthorization) await wait(signal);
+                return { state: "authorized" };
+              },
+            },
+          },
+        },
+      );
+      const view = host.mount("ExternalMCPPanel.vue", {
+        assistantMode: closes ? "resource" : null,
+        active: true,
+        blocked: false,
+        locale: "en",
+        context: ctx,
+        current: () => ctx,
+      });
+      t.after(() => view.app.unmount());
+      const button = (id: string) =>
+        host
+          .nodes()
+          .find((n) => n.props["data-testid"] === "external-mcp-" + id);
+      const check = button("check")!.props.onClick;
+      await check();
+      await flush();
+      let flight;
+      if (approving) {
+        await button("authorize")!.props.onClick();
+        await flush();
+        const approve = host
+          .nodes()
+          .find(
+            (n) =>
+              n.type === "button" &&
+              n.props.class === "danger" &&
+              n.text === "Authorize this provider",
+          );
+        assert.ok(approve);
+        flight = approve.props.onClick();
+      } else {
+        assert.ok(button("resources"));
+        flight = check();
+      }
+      await flush();
+      assert.ok(resume);
+      const expected = ["status"];
+      if (approving) expected.push("preview authorize", "execute authorize");
+      if (!awaitingAuthorization) expected.push("status");
+      assert.deepEqual(calls, expected);
+      if (closes) {
+        // Closing the orb does not leave the MCP tab or replace the owner.
+        view.props.assistantMode = null;
+        await flush();
+      } else if (phase !== "uninterrupted") {
+        view.props.blocked = true;
+        await flush();
+        view.props.blocked = false;
+        await flush();
+      }
+      resume();
+      await flight;
+      await flush();
+      assert.equal(inFlight.aborted, false);
+      assert.deepEqual(calls, expected);
+      if (phase === "uninterrupted") {
+        assert.equal(button("resources")!.props.disabled, false);
+        return;
+      }
+      assert.ok(!button("resources") && !button("authorize"));
+      assert.ok(
+        !host
+          .nodes()
+          .some((n) => n.props.role === "alert" || n.text === endpoint),
+      );
+      assert.equal(button("check")!.props.disabled, false);
+      await check();
+      await flush();
+      assert.deepEqual(calls, [...expected, "status"]);
+      assert.equal(button("resources")!.props.disabled, false);
+    });
+  }
+});

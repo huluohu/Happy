@@ -60,6 +60,7 @@ const notice = ref("");
 const statusButton = ref<HTMLButtonElement | null>(null);
 let pending: AbortController | null = null;
 let reviewFence = 0;
+let statusVisit = 0;
 // Only provider payloads belong to this view. Clearing them must not dismiss
 // a disconnect receipt, an uncertain outcome, or a pending approval.
 function isProviderOutput(r: ExternalResult | null) {
@@ -232,6 +233,12 @@ function start() {
 function live(op: AbortController) {
   return pending === op && !op.signal.aborted && active.value;
 }
+function statusObservation(op: AbortController) {
+  const visit = statusVisit;
+  const fence = reviewFence;
+  return () =>
+    live(op) && visit === statusVisit && fence === reviewFence && !props.blocked;
+}
 function finish(op: AbortController) {
   if (pending !== op) return;
   pending = null;
@@ -265,20 +272,27 @@ function retainExpiredConnection(error: string) {
 }
 async function check() {
   if (props.blocked || review.value) return;
-  const fence = reviewFence;
   const op = start();
   if (!op) return;
+  const currentStatus = statusObservation(op);
   // Connection status is not a receipt for an earlier external operation.
   checkedAfterUncertainty.value = false;
   review.value = result.value = null;
+  // A superseded refresh must not silently restore the previous resource
+  // actions. Keep any separate browser authorization workflow mounted.
+  if (
+    state.value?.state === "approval_required" ||
+    (state.value?.state === "connected" && !state.value.browserReauthorize)
+  )
+    state.value = null;
   try {
     const r = await readExternalMCP(props.context, op.signal);
-    if (live(op) && fence === reviewFence && !props.blocked) {
+    if (currentStatus()) {
       state.value = r;
       checkedAfterUncertainty.value = uncertain.value;
     }
   } catch (error) {
-    if (live(op)) {
+    if (currentStatus()) {
       state.value = null;
       notice.value = code(error);
     }
@@ -392,10 +406,13 @@ async function execute() {
   if (!op) return;
   const originMode = props.assistantMode;
   const fence = reviewFence;
+  const currentStatus = statusObservation(op);
   result.value = null;
   try {
     const r = await executeExternalMCP(approved, props.context, op.signal);
     if (live(op)) {
+      // Even when the orb closed, a consumed authorization is not reusable.
+      if (r.state === "authorized") state.value = null;
       if (originMode && props.assistantMode !== originMode) {
         // Metadata approval can create a second, still-unused local approval
         // after the assistant is closed. Retire it too. Do not surface results
@@ -406,9 +423,19 @@ async function execute() {
         return;
       }
       if (r.state === "authorized") {
-        const next = await readExternalMCP(props.context, op.signal);
-        if (live(op) && next.state === "connected") state.value = next;
-        else if (live(op)) throw Error("mcp_external_review_required");
+        // A hold or visit change requires a new manual status check.
+        if (!currentStatus()) return;
+        let next: ExternalState;
+        try {
+          next = await readExternalMCP(props.context, op.signal);
+        } catch (error) {
+          if (!currentStatus()) return;
+          throw error;
+        }
+        if (!currentStatus()) return;
+        if (next.state !== "connected")
+          throw Error("mcp_external_review_required");
+        state.value = next;
         return;
       }
       if (r.state === "resource_review") {
@@ -511,6 +538,8 @@ defineExpose({ prepareAssistantRead });
 watch(
   () => props.assistantMode,
   (mode, previousMode) => {
+    // Closing the orb can leave the same owner and MCP tab active.
+    statusVisit++;
     if (previousMode && mode !== previousMode) {
       result.value = null;
       if (review.value && !busy.value) void cancelReview();
