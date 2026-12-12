@@ -6580,6 +6580,17 @@ function discardServiceDraft() {
   const intent = serviceReplacement.value;
   if (intent) applyServiceEditor(intent);
 }
+const poolOrderEditable = computed(
+  () =>
+    serviceEditorVisible.value &&
+    !mutationHeld.value &&
+    !networkLocked.value &&
+    stateReadStatus.value === "current" &&
+    (!editingName.value ||
+      (state.value.version === state.value.appliedVersion &&
+        serviceIntentSource(editingName.value)?.enabled === false &&
+        state.value.runtime[editingName.value] === "stopped")),
+);
 function proxyRuntimePending(service: Spec) {
   return isHTTPProxy(service) && stateReadStatus.value !== "current";
 }
@@ -8699,6 +8710,7 @@ onUnmounted(() => {
                         @update:draft="Object.assign(form, $event)"
                         :locale="prefs.locale"
                         :disabled="!state.canConfigureBackendDNS"
+                        :can-reorder="poolOrderEditable"
                       />
                       <template v-if="backendDNSActive && form.backendDNS">
                         <label for="backend-dns-family">{{

@@ -1,10 +1,49 @@
 <script setup lang="ts">
-import type { Spec } from "./api";
+import type { BackendTarget, Spec } from "./api";
 import { messages } from "./locales";
 import type { Locale } from "./preferences";
-const props = defineProps<{ locale: Locale; disabled: boolean }>();
+const props = defineProps<{
+  locale: Locale;
+  disabled: boolean;
+  canReorder?: boolean;
+}>();
 const draft = defineModel<Spec>("draft", { required: true });
 const t = (key: keyof typeof messages.en) => messages[props.locale][key];
+function reorder(
+  member: BackendTarget,
+  index: number,
+  action: "up" | "down" | "promote",
+) {
+  const source = draft.value;
+  const pool = source.backendPool;
+  if (
+    props.disabled ||
+    !props.canReorder ||
+    !pool ||
+    pool.targets[index] !== member
+  )
+    return;
+  const targets = [...pool.targets];
+  if (action === "promote") {
+    // The primary lives on the route, not in pool.targets. Move only its
+    // endpoint identity; route-wide TLS roots, headers and policy stay put.
+    const { target, backendDNS, tlsServerName } = source;
+    targets[index] = { target, backendDNS, tlsServerName };
+    draft.value = {
+      ...source,
+      target: member.target,
+      backendDNS: member.backendDNS,
+      tlsServerName: member.tlsServerName,
+      backendPool: { ...pool, targets },
+    };
+    return;
+  }
+  const to = index + (action === "up" ? -1 : 1);
+  if (!targets[to]) return;
+  targets[index] = targets[to];
+  targets[to] = member;
+  draft.value = { ...source, backendPool: { ...pool, targets } };
+}
 function toggle(value: boolean) {
   draft.value.backendPool = value
     ? {
@@ -63,6 +102,7 @@ function toggle(value: boolean) {
         max="1000"
         step="1"
       />
+      <p class="muted">{{ t("poolOrderHelp") }}</p>
       <fieldset
         v-for="(member, index) in draft.backendPool.targets"
         :key="index"
@@ -132,13 +172,45 @@ function toggle(value: boolean) {
           ><label :for="`pool-tls-${index}`">{{ t("tlsServerName") }}</label
           ><input :id="`pool-tls-${index}`" v-model="member.tlsServerName"
         /></template>
-        <button
-          type="button"
-          :disabled="draft.backendPool.targets.length <= 1"
-          @click="draft.backendPool.targets.splice(index, 1)"
-        >
-          {{ t("poolRemove") }}
-        </button>
+        <div class="actions">
+          <button
+            :id="`pool-promote-${index}`"
+            type="button"
+            :disabled="disabled || !canReorder"
+            @click="reorder(member, index, 'promote')"
+          >
+            {{ t("poolSwapPrimary") }}
+          </button>
+          <template v-if="draft.backendPool.targets.length > 1">
+            <button
+              :id="`pool-up-${index}`"
+              type="button"
+              :disabled="disabled || !canReorder || index === 0"
+              @click="reorder(member, index, 'up')"
+            >
+              {{ t("poolMoveUp") }}
+            </button>
+            <button
+              :id="`pool-down-${index}`"
+              type="button"
+              :disabled="
+                disabled ||
+                !canReorder ||
+                index === draft.backendPool.targets.length - 1
+              "
+              @click="reorder(member, index, 'down')"
+            >
+              {{ t("poolMoveDown") }}
+            </button>
+          </template>
+          <button
+            type="button"
+            :disabled="draft.backendPool.targets.length <= 1"
+            @click="draft.backendPool.targets.splice(index, 1)"
+          >
+            {{ t("poolRemove") }}
+          </button>
+        </div>
       </fieldset>
       <button
         type="button"
