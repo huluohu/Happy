@@ -65,6 +65,7 @@ func parseCommand(args []string) (command, error) {
 	default:
 		return c, bad
 	}
+	f.VisitAll(func(option *flag.Flag) { option.Value = &singleOption{Value: option.Value} })
 	if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 {
 		return c, bad
 	}
@@ -155,6 +156,9 @@ func unavailable(w io.Writer, operation string) int {
 	return emitOutcome(w, native.Outcome{Operation: operation, Status: "refused", Code: "operation_not_implemented", AllowedActions: []native.SettlementAction{}}, native.ErrUnavailable)
 }
 func run(args []string, out io.Writer) int {
+	if code, handled := showHelp(args, out); handled {
+		return code
+	}
 	c, e := parseCommand(args)
 	if e != nil {
 		return 2
