@@ -123,6 +123,59 @@ shift
 
 
 class ProcdContract(unittest.TestCase):
+    def test_stop_checks_procd_without_changing_boot_intent(self):
+        # Both stock rc.common dispatchers call service_stopped after procd_kill.
+        shell = SCRIPT.read_text() + r"""
+initscript=/etc/init.d/happy
+action=$1
+shift
+procd_lock() { :; }
+stop_service() { :; }
+procd_kill() { echo "delete $*"; return 1; }
+stop() {
+    procd_lock
+    stop_service "$@"
+    procd_kill "$(basename $initscript)" "$1"
+    if eval "type service_stopped" 2>/dev/null >/dev/null; then
+        service_stopped
+    fi
+}
+sleep() { echo "wait $1"; sample=$((sample+1)); }
+timeout() {
+    [ "$*" = '-k 1 3 ubus call service list {"name":"happy"}' ] || return 99
+    case "$sample" in
+        1) printf '%s\n' "$FIRST"; return "$CODE" ;;
+        2) printf '%s\n' "$SECOND"; return "$LATE" ;;
+        *) return 99 ;;
+    esac
+}
+stop
+"""
+        empty = "{\n}\n"
+        exiting = '{"happy":{"instances":{"instance1":{"running":false}}}}'
+        new = '{"happy":{"instances":{"instance1":{"running":true,"pid":42}}}}'
+        for action, first, code, second, late, expected, waits in (
+            ("stop", empty, 0, "{}", 0, 0, 2),
+            ("stop", "{}", 6, "{}", 0, 1, 1),
+            ("stop", "", 124, "{}", 0, 1, 1),
+            ("stop", "", 0, "{}", 0, 1, 1),
+            ("stop", "[]", 0, "{}", 0, 1, 1),
+            ("stop", '{"happy":{}}', 0, "{}", 0, 1, 1),
+            ("stop", exiting, 0, "{}", 0, 1, 1),
+            ("stop", new, 0, "{}", 0, 1, 1),
+            ("stop", "{}", 0, new, 0, 1, 2),
+            ("stop", "{}", 0, "{}", 124, 1, 2),
+            ("shutdown", "", 124, "", 124, 0, 0),
+            ("restart", "", 124, "", 124, 0, 0),
+        ):
+            with self.subTest(action=action, first=first, code=code, second=second, late=late):
+                result = subprocess.run(
+                    ["sh", "-c", shell, "fixture", action], text=True, capture_output=True,
+                    env={"PATH": "/bin:/usr/bin", "FIRST": first, "SECOND": second,
+                         "CODE": str(code), "LATE": str(late)})
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), ["delete happy "] + ["wait 1"] * waits)
+
     def test_default_status_requires_the_named_instance(self):
         # OpenWrt v24.10.8 and v25.12.6 package/base-files/files/etc/rc.common:168-174.
         # Only the dispatcher is stock; fixture responses replace procd, never ubus.
