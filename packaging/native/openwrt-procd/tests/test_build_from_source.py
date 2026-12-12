@@ -1,4 +1,9 @@
 import importlib.util
+import json
+import runpy
+import sys
+import tarfile
+import tempfile
 from pathlib import Path
 import subprocess
 import unittest
@@ -70,3 +75,115 @@ class SourceBuild(unittest.TestCase):
         self.run.assert_not_called()
         self.tmp.assert_not_called()
         self.publish.assert_not_called()
+
+
+class NativeHandoff(unittest.TestCase):
+    """Use genuine record verification and archive staging; only Git and Go metadata are synthetic."""
+
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.output = Path(directory) / "candidate.tar.gz"
+        self.root = Path(directory) / "checkout"
+        self.enterContext(mock.patch.object(entry, "ROOT", self.root))
+        self.source = dict(sourceCommit="a"*40, sourceTree="b"*40, sourceDateEpoch=123)
+        self.read = self.enterContext(mock.patch.object(entry.native, "source_identity", return_value=self.source))
+        self.run = self.enterContext(mock.patch.object(subprocess, "run", side_effect=AssertionError("unexpected build")))
+        self.metadata = self.enterContext(mock.patch.object(subprocess, "check_output"))
+        self.executable = runpy.run_path(str(entry_path.parent/"tests/test_stage.py"))["executable"]
+
+    def product(self, arch, machine=None):
+        native = entry.native
+        binary = self.root / f"bin/packages/happy-v1-linux-{arch}/happy"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_bytes(self.executable(machine or entry.stage.MACHINES["linux-"+arch]))
+        binary.chmod(0o755)
+        compiler = "go"+(native.ROOT/".go-version").read_text().strip()
+        settings = {"GOOS": "linux", "GOARCH": arch, "CGO_ENABLED": "0", "vcs": "git",
+                    "vcs.modified": "false", "vcs.revision": self.source["sourceCommit"]}
+        settings.update({"GOAMD64": "v1"} if arch == "amd64" else {"GOARM64": "v8.0"})
+        self.metadata.return_value = (f"happy: {compiler}\n\tpath\thappy.local/happy/cmd/happy\n" +
+                                      "".join(f"\tbuild\t{k}={v}\n" for k, v in settings.items()))
+        digest = native.digest(binary)
+        self.record = native.record_path(self.root, "v1", arch, "product")
+        self.record.parent.mkdir(parents=True, exist_ok=True)
+        self.record.write_text(json.dumps(dict(format="happy-native-build-verification-v1",
+            kind="product", scope="compile-and-metadata-only", **self.source, path=str(binary),
+            sha256=digest, size=binary.stat().st_size, goVersion=compiler, buildSettings=settings,
+            command=["fixture"], environment=native.target_environment("linux", arch), exit=0)))
+        self.options = dict(native_version="v1", revision=self.source["sourceCommit"], sha256=digest)
+        return binary
+
+    def test_reuse_cli_reads_real_archive_for_each_target_without_recompiling(self):
+        for arch in ("amd64", "arm64"):
+            binary = self.product(arch)
+            output = self.output.with_name(arch + ".tar.gz")
+            args = [str(entry_path), "--target", "linux-"+arch, "--output", str(output),
+                    "--native-version", "v1", "--revision", self.options["revision"],
+                    "--sha256", self.options["sha256"]]
+            with mock.patch.object(sys, "argv", args):
+                entry.main()
+            self.metadata.assert_called_with(["sh", "scripts/go.sh", "version", "-m", str(binary)],
+                                             cwd=entry.native.ROOT, text=True)
+            with tarfile.open(output) as archive:
+                self.assertEqual(archive.extractfile("usr/sbin/happy").read(), binary.read_bytes())
+                manifest = json.load(archive.extractfile("manifest.json"))
+                self.assertEqual(manifest["target"], "linux-"+arch)
+                self.assertEqual(manifest["deviceQualification"], "not-run")
+                self.assertEqual(archive.extractfile("etc/config/happy").read(),
+                                 (entry_path.parent/"files/happy.config").read_bytes())
+            with self.assertRaises(FileExistsError):
+                entry.build("linux-"+arch, output, **self.options)
+        self.run.assert_not_called()
+
+    def test_partial_inputs_wrong_revision_pin_or_missing_record_never_rebuild(self):
+        self.product("amd64")
+        for key in self.options:
+            partial = dict(self.options)
+            partial.pop(key)
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                entry.build("linux-amd64", self.output, **partial)
+        for changes in (dict(revision="c"*40), dict(sha256="c"*64), dict(native_version="")):
+            with self.subTest(change=changes), self.assertRaises(ValueError):
+                entry.build("linux-amd64", self.output, **(self.options | changes))
+        self.record.unlink()
+        with self.assertRaises(FileNotFoundError):
+            entry.build("linux-amd64", self.output, **self.options)
+        self.run.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_partial_cli_or_conflicting_pins_do_not_select_another_mode(self):
+        self.product("amd64")
+        args = [str(entry_path), "--target", "linux-amd64", "--output", str(self.output),
+                "--native-version", "v1", "--revision", self.options["revision"]]
+        for extra in ([], ["--sha256", "0"*64, "--sha256", self.options["sha256"]]):
+            with self.subTest(extra=extra), mock.patch.object(sys, "argv", args+extra), mock.patch("sys.stderr"):
+                with self.assertRaises(SystemExit) as refused:
+                    entry.main()
+                self.assertNotEqual(refused.exception.code, 0)
+                self.assertFalse(self.output.exists())
+        self.run.assert_not_called()
+
+    def test_mixed_source_wrong_role_isa_or_replaced_binary_refused(self):
+        binary = self.product("arm64")
+        data = json.loads(self.record.read_text())
+        for changes in (dict(sourceTree="f"*40), dict(kind="helper"), dict(sourceCommit="e"*40)):
+            self.record.write_text(json.dumps(data | changes))
+            with self.subTest(change=changes), self.assertRaises(ValueError):
+                entry.build("linux-arm64", self.output, **self.options)
+        self.record.write_text(json.dumps(data))
+        binary.write_bytes(binary.read_bytes() + b"changed")
+        with self.assertRaises(ValueError):
+            entry.build("linux-arm64", self.output, **self.options)
+        self.product("arm64", machine=62)
+        with self.assertRaises(ValueError):
+            entry.build("linux-arm64", self.output, **self.options)
+        self.product("arm64")
+        self.metadata.return_value = self.metadata.return_value.replace("GOARM64=v8.0", "GOARM64=v8.5")
+        with self.assertRaisesRegex(ValueError, "ISA"):
+            entry.build("linux-arm64", self.output, **self.options)
+        self.product("arm64")
+        self.read.side_effect = [self.source, dict(self.source, sourceTree="d"*40)]
+        with self.assertRaisesRegex(ValueError, "Source changed"):
+            entry.build("linux-arm64", self.output, **self.options)
+        self.assertFalse(self.output.exists())
+        self.run.assert_not_called()

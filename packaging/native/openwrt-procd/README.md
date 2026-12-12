@@ -278,6 +278,21 @@ python3 packaging/native/openwrt-procd/build-from-source.py \
 
 两条命令在同一检出中顺序执行；如果并行，请各用一个独立的 Git worktree，
 避免同时更新该检出的前端依赖和构建目录。构建不会覆盖已有输出。
+
+如果已在同一干净检出中运行过 `sh scripts/package.sh --linux-only "$NATIVE_VERSION"`，
+可直接复用该架构的 Linux 原生程序和构建记录。以下三项要同时提供：原生版本标签、
+独立核准的完整提交号、该架构 **Happy 可执行文件**的 SHA-256（不是压缩包摘要）。
+
+```sh
+python3 packaging/native/openwrt-procd/build-from-source.py \
+  --target linux-arm64 --output /private/happy-openwrt-arm64.tar.gz \
+  --native-version "$NATIVE_VERSION" --revision "$APPROVED_COMMIT" --sha256 "$APPROVED_ARM64_ELF_SHA256"
+```
+
+改用 `linux-amd64` 时也要换用对应的摘要和新输出路径。此模式仍需项目指定的 Go
+读取编译信息，不执行目标程序、不重编、不调用签名工具。记录缺失或不匹配时直接失败，
+不会改用源码重建。输出仍是未签名的暂存归档，不是 APK 或 IPK。
+
 已有独立核准的目标二进制时，可以直接使用原暂存入口：
 
 ```sh
