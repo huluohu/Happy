@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setExpectedSession } from "../src/api.ts";
 import { flush, harness } from "./auth-static-harness.ts";
 
 for (const named of [false, true]) {
@@ -184,4 +185,127 @@ test("an unconfirmed DAV write offers only a status read and never resends the a
   } finally {
     mounted.app.unmount();
   }
+});
+
+test("WebDAV registry reload retires old approval, recovers unsent fields, and only reads back an unknown commit", async (t) => {
+  const session = "1".repeat(64);
+  const old = globalThis.fetch;
+  const seen: string[] = [];
+  const collection = "https://127.0.0.1:18443/private/";
+  const caSha256 = "b".repeat(64);
+  const saved = { configured: true, privateLan: false, collection, caSha256 };
+  const blank = { configured: false, privateLan: false };
+  let status = 200,
+    configured = false;
+  let plan = 0;
+  const host = harness(async () => {
+    throw Error("unexpected ambient call");
+  });
+  const mounted = host.mount("DAVRegistrationPanel.vue", {
+    active: true,
+    session,
+    locale: "zh-Hans",
+  });
+  setExpectedSession(session);
+  t.after(() => {
+    mounted.app.unmount();
+    globalThis.fetch = old;
+    setExpectedSession("");
+  });
+  globalThis.fetch = async (url, init) => {
+    const route = String(url).slice("/api/files/dav-source/registry".length);
+    seen.push(init?.method + route);
+    assert.equal(new Headers(init?.headers).get("X-Happy-Session"), session);
+    function json(value: unknown, code = 200) {
+      const body = JSON.stringify(value);
+      return new Response(body, {
+        status: code,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+      });
+    }
+    if (!route) return json(configured ? saved : blank, status);
+    if (route === "/preview") {
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        collection,
+        caPEM: "owned CA",
+        privateLan: false,
+      });
+      return json({
+        ...saved,
+        configured: false,
+        id: String(++plan).repeat(48),
+        expires: new Date(Date.now() + 120000).toISOString(),
+      });
+    }
+    assert.equal(route, "/commit");
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      planId: "2".repeat(48),
+      confirm: true,
+    });
+    return json({}, 503);
+  };
+  const node = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "dav-registry-" + id);
+  const text = () =>
+    host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  const confirm = () =>
+    host
+      .nodes()
+      .find((n) => n.type === "button" && n.text?.includes("确认登记"));
+  async function read(code: number) {
+    status = code;
+    await (node("reload") ?? node("open"))!.props.onClick();
+    await flush();
+  }
+  async function preview() {
+    await node("form")!.props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.ok(confirm());
+  }
+  await read(200);
+  node("collection")!.props["onUpdate:modelValue"](collection);
+  node("ca")!.props["onUpdate:modelValue"]("owned CA");
+  await preview();
+  const prior = confirm()!;
+  await read(503);
+  assert.ok(!confirm(), "stale approval should be retired");
+  assert.ok(!node("form"));
+  assert.ok(!text().includes(caSha256));
+  await prior.props.onClick();
+  assert.deepEqual(seen, ["GET", "POST/preview", "GET"]);
+  await read(200);
+  assert.equal(node("collection")!.value, collection);
+  assert.equal(node("ca")!.value, "owned CA");
+  await preview();
+  await confirm()!.props.onClick();
+  await flush();
+  assert.match(text(), /不要直接重试/);
+  await read(503);
+  assert.match(text(), /不要直接重试/);
+  assert.ok(!node("form"));
+  configured = true;
+  await read(200);
+  assert.ok(text().includes(caSha256));
+  assert.ok(text().includes(collection));
+  await read(403);
+  assert.ok(!text().includes(collection));
+  assert.ok(!text().includes(caSha256));
+  configured = false;
+  await read(200);
+  node("collection")!.props["onUpdate:modelValue"](collection);
+  node("ca")!.props["onUpdate:modelValue"]("owned CA");
+  await read(403);
+  await read(200);
+  assert.equal(node("collection")!.value, "");
+  assert.equal(node("ca")!.value, "");
+  assert.deepEqual(
+    seen.filter((s) => s.startsWith("POST")),
+    ["POST/preview", "POST/preview", "POST/commit"],
+  );
 });

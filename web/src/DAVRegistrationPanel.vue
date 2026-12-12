@@ -36,14 +36,18 @@ const reviewButton = ref<HTMLButtonElement | null>(null);
 const savedStatus = ref<HTMLElement | null>(null);
 const invalidField = ref<"" | "collection" | "ca">("");
 let pending: AbortController | null = null;
+function clearDraft() {
+  collection.value = caPEM.value = privateIP.value = "";
+  privateLan.value = false;
+  invalidField.value = "";
+}
 function reset() {
   pending?.abort();
   pending = null;
   opened.value = busy.value = uncertain.value = false;
-  collection.value = caPEM.value = privateIP.value = knownError.value = "";
-  privateLan.value = false;
+  knownError.value = "";
   state.value = review.value = null;
-  invalidField.value = "";
+  clearDraft();
 }
 watch(() => [props.active, props.session], reset, { flush: "sync" });
 onUnmounted(reset);
@@ -92,21 +96,31 @@ function label(value: string) {
       return copy.value.unavailable;
   }
 }
+function failed(reason: string) {
+  knownError.value = reason;
+  if (reason === "files_forbidden" || reason === "dav_registry_not_enabled") {
+    state.value = review.value = null;
+    clearDraft();
+  } else if (reason === "dav_registry_conflict") {
+    state.value = review.value = null;
+  }
+}
 async function check() {
   const req = start();
   if (!req) return;
   opened.value = true;
+  // A new read supersedes the old approval even if no reply arrives.
+  // Keep any unknown commit unresolved until a current status is read.
+  state.value = review.value = null;
   try {
     const saved = await davRegistryStatus(props.session, req.signal);
     if (live(req)) {
       state.value = saved;
-      review.value = null;
       uncertain.value = false;
-      if (saved.configured)
-        collection.value = caPEM.value = privateIP.value = "";
+      if (saved.configured) clearDraft();
     }
   } catch (e) {
-    if (live(req)) knownError.value = errorCode(e);
+    if (live(req)) failed(errorCode(e));
   } finally {
     done(req);
   }
@@ -163,7 +177,7 @@ async function preview() {
       });
     }
   } catch (e) {
-    if (live(req)) knownError.value = errorCode(e);
+    if (live(req)) failed(errorCode(e));
   } finally {
     done(req);
   }
@@ -198,7 +212,7 @@ async function register() {
       ?.contains(document.activeElement);
     state.value = stored;
     review.value = null;
-    collection.value = caPEM.value = privateIP.value = "";
+    clearDraft();
     if (held)
       void nextTick(() => {
         if (
@@ -211,16 +225,16 @@ async function register() {
       });
   } catch (e) {
     if (live(req)) {
+      review.value = null;
       const value = errorCode(e);
       if (
         value === "dav_registry_conflict" ||
         value === "dav_registry_invalid" ||
         value === "files_forbidden"
       ) {
-        review.value = null;
-        if (value === "dav_registry_conflict") state.value = null;
-        knownError.value = value;
+        failed(value);
       } else {
+        if (value === "dav_registry_not_enabled") failed(value);
         uncertain.value = true;
       }
     }
