@@ -10,6 +10,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+from contextlib import contextmanager
 
 sys.dont_write_bytecode = True
 import web_build_sbom
@@ -58,10 +59,42 @@ def verify_checksums(packages, names, native_names=()):
     return entries
 
 
-def verify_legacy(path):
+@contextmanager
+def checked_legacy_archive(path, candidate_checksum):
+    def identity(s):
+        return (s.st_dev, s.st_ino, s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+    # Inspect the named type before reading, then retain one data descriptor
+    # for compressed SHA and tar readback. Do not reopen the package by name.
+    named = path.lstat()
+    require(stat.S_ISREG(named.st_mode), 'Legacy compressed archive must be regular')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as contents:
+        before = os.fstat(contents.fileno())
+        require(identity(before) == identity(named),
+                'Legacy archive changed before verification')
+        require(0 < before.st_size <= 1 << 30, 'Legacy compressed archive limit')
+        if candidate_checksum is not None:
+            remaining = before.st_size
+            h = hashlib.sha256()
+            while remaining:
+                data = contents.read(min(remaining, 1 << 20))
+                require(data, 'Legacy archive changed while hashing')
+                h.update(data)
+                remaining -= len(data)
+            require(identity(os.fstat(contents.fileno())) == identity(before) and
+                    h.hexdigest() == candidate_checksum,
+                    'Legacy archive checksum changed during verification')
+            contents.seek(0)
+        yield contents
+        require(identity(before) == identity(os.fstat(contents.fileno())) == identity(path.lstat()),
+                'Legacy archive changed during verification')
+
+
+def verify_legacy(path, candidate_checksum=None):
     expected_go = 'go' + (build.ROOT / '.go-version').read_text().strip()
     prefix = path.name.removesuffix('.tar.gz') + '/'
-    with tarfile.open(path) as archive:
+    with checked_legacy_archive(path, candidate_checksum) as contents, tarfile.open(fileobj=contents) as archive:
         members = archive.getmembers()
         seen = set()
         files = {}
@@ -195,7 +228,7 @@ def main():
     checksums = verify_checksums(packages, legacy + native, native)
     source = build.source_identity(root)
     for name in legacy:
-        hashes = verify_legacy(packages / name)
+        hashes = verify_legacy(packages / name, checksums[name])
         if name.endswith('-linux-amd64.tar.gz') or name.endswith('-linux-arm64.tar.gz'):
             arch = 'amd64' if name.endswith('-amd64.tar.gz') else 'arm64'
             native_name = 'happy-native-' + version + '-linux-' + arch + '.tar.gz'

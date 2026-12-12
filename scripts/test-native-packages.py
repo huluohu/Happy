@@ -58,6 +58,34 @@ def make_legacy(root, web=None, guide_replacement=None):
     return packages
 
 
+class LegacyArchiveIdentity(unittest.TestCase):
+    def test_reviewed_legacy_bytes_are_bound_to_the_parser(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            packages = make_legacy(pathlib.Path(tmp))
+            path = packages / LEGACY[0]
+            approved = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertIn("happy", verify.verify_legacy(path, approved))
+            with patch.object(verify.tarfile, "open", side_effect=AssertionError("tar parsed before SHA")):
+                with self.assertRaisesRegex(ValueError, "Legacy archive checksum changed"):
+                    verify.verify_legacy(path, "0" * 64)
+
+    def test_readback_refuses_same_bytes_replaced_on_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            packages = make_legacy(pathlib.Path(tmp))
+            path = packages / LEGACY[0]
+            replacement = path.with_name("benign-local-copy")
+            shutil.copyfile(path, replacement)
+            open_tar = tarfile.open
+
+            def replace_during_readback(*args, **kwargs):
+                os.replace(replacement, path)
+                return open_tar(*args, **kwargs)
+
+            with patch.object(verify.tarfile, "open", side_effect=replace_during_readback):
+                with self.assertRaisesRegex(ValueError, "Legacy archive changed during verification"):
+                    verify.verify_legacy(path)
+
+
 class PackageContractTests(unittest.TestCase):
     def test_four_legacy_alone_cannot_claim_native_integration(self):
         with tempfile.TemporaryDirectory() as temporary:
