@@ -2525,3 +2525,125 @@ test("DLNA lets the owner advance only the folder revision while keeping exact s
   );
   assert.equal(locked.host.id("dlna-prepare").props.disabled, true);
 });
+
+test("DLNA checks a running share's folder without loading its policy or changing the draft", async (t) => {
+  const initial = setup();
+  await fill(initial);
+  const reviewed = structuredClone(initial.review());
+  initial.view.app.unmount();
+  const id = "d-" + "6".repeat(32);
+  const saved = {
+    name: reviewed.name,
+    revision: 1,
+    enabled: true,
+    runtime: "listening",
+    digest: "2".repeat(64),
+    config: reviewed.config,
+    selections: [{ ...reviewed.selections[0], folderId: id }],
+    folderScope: { mode: "exact-members", folderId: id, folderRevision: 4 },
+  };
+  const extra = {
+    ...source,
+    id: "f-" + "8".repeat(32),
+    name: "private-extra.wav",
+  };
+  let rows = [source],
+    revision = 4,
+    mounted = true;
+  let pending = false,
+    release!: () => void;
+  const x = setup({
+    filesUnavailable: () => true,
+    folder: async (target: string) => {
+      assert.equal(target, id);
+      if (pending)
+        await new Promise<void>((r) => {
+          release = r;
+        });
+      return {
+        version: 7,
+        generation: 7,
+        excluded: 0,
+        overLimit: false,
+        current: { id, name: "Private album", parent: "root", revision },
+        children: [],
+        items: rows,
+        ...(mounted ? { mountedMedia: "mounted-media-v1" } : {}),
+      };
+    },
+  });
+  t.after(() => x.view.app.unmount());
+  x.setModule({ version: 1, services: [saved] });
+  await flush();
+  await click(x.host.id("dlna-refresh"));
+  await set(x.host.id("dlna-name"), "unsaved");
+  assert.equal(x.host.id("dlna-load-media").props.disabled, true);
+  const check = () => click(x.host.id("dlna-folder-check-media"));
+  const summary = () =>
+    x.host.nodes().find((n) => n.props.id === "dlna-folder-result-media")?.text;
+  const labels = () =>
+    x.host
+      .nodes()
+      .filter((n) => x.host.id("dlna-saved-sources-media").contains(n))
+      .map((n) => n.text)
+      .join(" ");
+  const n = x.calls.length;
+  await check();
+  assert.deepEqual(
+    x.calls.slice(n).map((c) => c.path),
+    ["dlna/status", "dlna/folder"],
+  );
+  assert.equal(summary(), dlnaMessages.en.savedFolderMatches);
+  assert.ok(labels().includes(dlnaMessages.en.savedSourceMatches));
+  rows = [extra, source];
+  revision++;
+  await check();
+  assert.equal(summary(), dlnaMessages.en.savedFolderChanged);
+  assert.ok(labels().includes(dlnaMessages.en.savedSourceMatches));
+  assert.ok(!labels().includes(extra.name));
+  rows = [{ ...source, name: "now-renamed.wav" }];
+  await check();
+  assert.ok(labels().includes(dlnaMessages.en.savedSourceChanged));
+  rows = [extra];
+  await check();
+  assert.ok(labels().includes(dlnaMessages.en.savedSourceAbsent));
+  rows = [source];
+  mounted = false;
+  await check();
+  assert.equal(summary(), dlnaMessages.en.savedSourceUnavailable);
+  assert.ok(!labels().includes(dlnaMessages.en.savedSourceMatches));
+  pending = true;
+  mounted = true;
+  const late = check();
+  await flush();
+  x.view.props.blocked = true;
+  await flush();
+  x.view.props.blocked = false;
+  await flush();
+  release();
+  await late;
+  await flush();
+  assert.equal(summary(), undefined);
+  pending = false;
+  x.setModule({
+    version: 2,
+    services: [{ ...saved, revision: 2, digest: "3".repeat(64) }],
+  });
+  const before = x.calls.length;
+  await check();
+  assert.deepEqual(
+    x.calls.slice(before).map((c) => c.path),
+    ["dlna/status"],
+  );
+  assert.equal(summary(), dlnaMessages.en.savedSourceUnavailable);
+  const whole = { ...saved } as Partial<typeof saved>;
+  delete whole.folderScope;
+  x.setModule({ version: 2, services: [{ ...whole, revision: 2 }] });
+  rows = [source, extra];
+  await click(x.host.id("dlna-refresh"));
+  assert.equal(summary(), undefined);
+  await check();
+  assert.equal(summary(), dlnaMessages.en.savedFolderChanged);
+  assert.equal(x.host.id("dlna-name").value, "unsaved");
+  assert.ok(!x.calls.some((c) => /preview|execute|cancel/.test(c.path)));
+});

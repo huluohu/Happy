@@ -3,6 +3,7 @@ import {
   computed,
   reactive,
   ref,
+  shallowRef,
   watch,
   onMounted,
   onUnmounted,
@@ -250,7 +251,15 @@ const showCatalog = computed(
     catalogCurrent.value &&
     !folderSelected.value,
 );
-function sourceFreshness(selection: DLNASelection) {
+function sourceFreshness(service: DLNAService, selection: DLNASelection) {
+  if (selection.folderId) {
+    if (held.value) return t("savedSourceUnavailable");
+    if (folderCheck.value?.service === service)
+      return t(
+        folderCheck.value.rows.get(selection.fileId) ??
+          "savedSourceUnavailable",
+      );
+  }
   const freshness = dlnaSavedSourceFreshness(
     selection,
     selection.folderId
@@ -285,6 +294,111 @@ const held = computed(
     evidence.value.length > 0 ||
     recoveryInvalid.value,
 );
+// Independent of pickedFolder: checking a running share must never replace
+// an editable draft's roster, or keep the names of unapproved files.
+const folderCheck = shallowRef<{
+  service: DLNAService;
+  summary: DLNAMessageKey;
+  rows: Map<string, DLNAMessageKey>;
+} | null>(null);
+const checkingFolder = shallowRef<AbortController | null>(null);
+const checkHeld = computed(
+  () => held.value || !!plan.value || folderLoading.value,
+);
+function clearFolderCheck() {
+  checkingFolder.value?.abort();
+  checkingFolder.value = null;
+  folderCheck.value = null;
+}
+watch([checkHeld, data], clearFolderCheck, { flush: "sync" });
+onUnmounted(clearFolderCheck);
+async function checkSavedFolder(service: DLNAService) {
+  const id = service.selections[0]?.folderId;
+  const origin = { ...props.currentContext() };
+  if (
+    !id ||
+    checkingFolder.value ||
+    checkHeld.value ||
+    !data.value?.services.includes(service) ||
+    !current(origin) ||
+    origin.blocked
+  )
+    return;
+  const controller = new AbortController();
+  const { signal } = controller;
+  checkingFolder.value = controller;
+  const publish = (
+    summary: DLNAMessageKey,
+    rows = new Map<string, DLNAMessageKey>(),
+  ) => {
+    folderCheck.value = { service, summary, rows };
+  };
+  const live = () =>
+    checkingFolder.value === controller &&
+    !signal.aborted &&
+    !checkHeld.value &&
+    !props.currentContext().blocked &&
+    current(origin) &&
+    data.value?.services.includes(service) === true;
+  publish("reading");
+  try {
+    const view = await authenticationTransaction(async () => {
+      const latest = decodeDLNAState(
+        await api<unknown>("dlna/status", undefined, signal),
+      );
+      if (!live()) return null;
+      const row = latest?.services.find((s) => s.name === service.name);
+      if (
+        !row ||
+        latest?.version !== data.value?.version ||
+        row.revision !== service.revision ||
+        row.digest !== service.digest ||
+        row.enabled !== service.enabled ||
+        row.runtime !== service.runtime ||
+        JSON.stringify(row.selections) !== JSON.stringify(service.selections) ||
+        JSON.stringify(row.folderScope) !== JSON.stringify(service.folderScope)
+      )
+        return null;
+      return decodeDLNAFolder(
+        await api<unknown>("dlna/folder", { id }, signal),
+        id,
+      );
+    }, live);
+    if (!live()) return;
+    const scope = service.folderScope;
+    if (!view || (scope && view.mountedMedia !== "mounted-media-v1")) {
+      publish("savedSourceUnavailable");
+      return;
+    }
+    const rows = new Map<string, DLNAMessageKey>();
+    for (const s of service.selections) {
+      const item = view.items.find((i) => i.id === s.fileId);
+      rows.set(
+        s.fileId,
+        !item
+          ? "savedSourceAbsent"
+          : item.name === s.title &&
+              dlnaGuessMIME(item.name) === s.mime &&
+              dlnaSavedSourceFreshness(s, view.items) === "matches"
+            ? "savedSourceMatches"
+            : "savedSourceChanged",
+      );
+    }
+    const unchanged =
+      (scope
+        ? scope.folderRevision === view.current.revision
+        : !view.overLimit && service.selections.length === view.items.length) &&
+      [...rows.values()].every((status) => status === "savedSourceMatches");
+    publish(unchanged ? "savedFolderMatches" : "savedFolderChanged", rows);
+  } catch (e) {
+    if (!live()) return;
+    publish("savedSourceUnavailable");
+    if (e instanceof APIError && e.code === "unauthorized")
+      emit("unauthorized");
+  } finally {
+    if (checkingFolder.value === controller) checkingFolder.value = null;
+  }
+}
 const policyReadOnly = computed(() => !!loaded.value?.enabled);
 const editingHeld = computed(
   () => held.value || !!plan.value || policyReadOnly.value,
@@ -2161,6 +2275,23 @@ onUnmounted(() => {
                     {{ t("savedSources") }} · {{ service.selections.length }}
                   </summary>
                   <p class="muted">{{ t("savedSourcesHelp") }}</p>
+                  <template v-if="service.selections[0]?.folderId">
+                    <button
+                      type="button"
+                      :id="'dlna-folder-check-' + service.name"
+                      :disabled="checkHeld || !!checkingFolder"
+                      @click="checkSavedFolder(service)"
+                    >
+                      {{ t("checkSavedFolder") }}
+                    </button>
+                    <p
+                      v-if="folderCheck?.service === service"
+                      :id="'dlna-folder-result-' + service.name"
+                      role="status"
+                    >
+                      {{ t(folderCheck.summary) }}
+                    </p>
+                  </template>
                   <ul>
                     <li
                       v-for="selection in service.selections"
@@ -2171,7 +2302,7 @@ onUnmounted(() => {
                       {{ selection.mime }}
                       <p>
                         {{ t("sourceRevision") }} {{ selection.revision }} ·
-                        {{ sourceFreshness(selection) }}
+                        {{ sourceFreshness(service, selection) }}
                       </p>
                     </li>
                   </ul>

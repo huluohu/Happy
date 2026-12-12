@@ -40,6 +40,10 @@ const en = {
   savedSources: "Approved source files",
   savedSourcesHelp:
     "Compares saved metadata with the current owned file list. It does not check playback or change the share.",
+  checkSavedFolder: "Check approved folder",
+  savedFolderMatches: "Folder selection matches the saved metadata.",
+  savedFolderChanged:
+    "Folder revision or eligible files changed. The saved selection has not changed.",
   savedSourceMatches: "Matches approved revision",
   savedSourceChanged: "Current metadata differs",
   savedSourceAbsent: "Not in the active catalog",
@@ -211,6 +215,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     savedSources: "已批准的源文件",
     savedSourcesHelp:
       "仅比较已保存的元数据和当前自有文件列表，不检查播放，也不更改共享。",
+    checkSavedFolder: "核对已批准的目录",
+    savedFolderMatches: "目录选择与已保存的记录一致。",
+    savedFolderChanged:
+      "目录版本或可共享文件已变化，原共享选择未改动。",
     savedSourceMatches: "与已批准版本一致",
     savedSourceChanged: "当前元数据不同",
     savedSourceAbsent: "不在当前活动目录",
@@ -369,6 +377,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     savedSources: "已核准的來源檔案",
     savedSourcesHelp:
       "僅比較已儲存的中繼資料與目前自有檔案清單，不檢查播放，也不變更分享。",
+    checkSavedFolder: "核對已核准的目錄",
+    savedFolderMatches: "目錄選擇與已儲存的記錄一致。",
+    savedFolderChanged:
+      "目錄版本或可共享檔案已變更，原共享選擇未改動。",
     savedSourceMatches: "與已核准版本一致",
     savedSourceChanged: "目前中繼資料不同",
     savedSourceAbsent: "不在目前作用中的目錄",
@@ -523,6 +535,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     resources: "自有資源",
     savedSources: "所允源檔",
     savedSourcesHelp: "惟較已存之資料與今自有檔錄；不驗播映，亦不易共享。",
+    checkSavedFolder: "核已准之目",
+    savedFolderMatches: "所選與所存相符。",
+    savedFolderChanged:
+      "目版或可共之檔已易，原選未改。",
     savedSourceMatches: "與所允版同",
     savedSourceChanged: "今資料異",
     savedSourceAbsent: "不見於今用之錄",
@@ -674,6 +690,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     savedSources: "Fichiers sources approuvés",
     savedSourcesHelp:
       "Compare les métadonnées enregistrées à la liste actuelle. Ne vérifie pas la lecture et ne modifie pas le partage.",
+    checkSavedFolder: "Vérifier le dossier approuvé",
+    savedFolderMatches: "La sélection du dossier correspond aux métadonnées enregistrées.",
+    savedFolderChanged:
+      "Révision du dossier ou fichiers admissibles modifiés. La sélection enregistrée reste inchangée.",
     savedSourceMatches: "Conforme à la révision approuvée",
     savedSourceChanged: "Les métadonnées actuelles diffèrent",
     savedSourceAbsent: "Absent du catalogue actif",
@@ -847,6 +867,10 @@ export const dlnaMessages: Record<Locale, Record<DLNAMessageKey, string>> = {
     savedSources: "Aprobitaj fontdosieroj",
     savedSourcesHelp:
       "Komparas konservitajn metadatumojn kun la aktuala propra dosierlisto. Tio nek kontrolas ludadon nek ŝanĝas kundividon.",
+    checkSavedFolder: "Kontroli la aprobitan dosierujon",
+    savedFolderMatches: "La elekto kongruas kun la konservitaj metadatumoj.",
+    savedFolderChanged:
+      "La dosieruja revizio aŭ elekteblaj dosieroj ŝanĝiĝis. La konservita elekto restas sama.",
     savedSourceMatches: "Kongruas kun la aprobita revizio",
     savedSourceChanged: "La aktualaj metadatumoj malsamas",
     savedSourceAbsent: "Ne en la aktiva katalogo",
