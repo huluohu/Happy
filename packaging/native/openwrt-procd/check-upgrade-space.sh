@@ -202,12 +202,17 @@ candidate_metadata="$(
 		# Stock ADB3 YAML nests named protected files under their directory.
 		# Check only the incoming install entries, not the currently installed bytes.
 		paths && /^  - / {
+			if (need_size) invalid = 1
 			dir = ""; owned = ""
 			if ($0 ~ /^  - name: [A-Za-z0-9_./-]+$/) dir = $3
 			next
 		}
 		paths && /^    [^ ]/ { owned = "" }
+		# Match the mkpkg installed-size contract for every regular member,
+		# including notices and configuration records outside the boot set.
 		paths && /^      - / {
+			if (need_size) invalid = 1
+			need_size = 1
 			owned = ""
 			if ($0 ~ /^      - name: [A-Za-z0-9_.-]+$/ &&
 			    (dir "/" $3) in mode) {
@@ -215,6 +220,11 @@ candidate_metadata="$(
 				member[owned]++
 			}
 			next
+		}
+		paths && /^        size:/ {
+			if (!need_size || $0 !~ /^        size: [1-9][0-9]*$/ || $2 > 83886080) invalid = 1
+			need_size = 0
+			total += $2
 		}
 		paths && owned != "" && /^(#|[[:space:]]*$)/ { next }
 		paths && owned != "" {
@@ -234,7 +244,7 @@ candidate_metadata="$(
 				    time[f] > 1 || digest[f] != 1) invalid = 1
 			}
 			if (schema != 1 || info != 1 || paths != 1 || invalid ||
-			    dep_sections != 1 || deps != 6 ||
+			    need_size || total != size || dep_sections != 1 || deps != 6 ||
 			    names != 1 || versions != 1 || arches != 1 || sizes != 1 || name_fields != 2 ||
 			    version_fields != 2 || version !~ /^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$/ || length(version)>32 ||
 			    arch_fields != 2 || size_fields != 2 ||

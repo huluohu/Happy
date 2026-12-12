@@ -141,7 +141,7 @@ info:
   name: $QA_PACKAGE
   version: $QA_NEXT_VERSION
   arch: $QA_ARCH
-  installed-size: 41171334
+  installed-size: ${QA_INSTALLED_SIZE:-41803636}
 ${QA_APK_DEPS}
   ${QA_DUPLICATE:-}
 ${QA_APK_PATHS}
@@ -489,6 +489,37 @@ esac
         self.assertNotEqual(low.returncode, 0)
         self.assertIn("insufficient", low.stderr)
         self.assertNotIn("add", self.log.read_text().splitlines())
+
+    def test_installed_size_covers_every_member_before_capacity_and_resolution(self):
+        # A package with this understated total used to pass at 49,000 KiB,
+        # although even its four required files plus the reserve do not fit.
+        low = self.invoke(QA_SPACE="49000")
+        self.assertNotEqual(low.returncode, 0)
+        self.assertIn("insufficient", low.stderr)
+        paths = self.package_paths().replace("paths: # 4 items", "paths: # 5 items") + (
+            "\n  - name: usr/share/doc/happy\n    files: # 2 items"
+            "\n      - name: manifest.json\n        size: 123"
+            "\n      - name: xterm-LICENSE.txt\n        size: 456")
+        full = 41803636 + 123 + 456
+        ok = self.invoke(QA_SPACE="100000", QA_APK_PATHS=paths, QA_INSTALLED_SIZE=str(full))
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertIn(f"required={full + (8 << 20)} bytes", ok.stdout)
+        cases = (
+            (self.package_paths(), 41171334, "49000"),
+            (paths, 41803636, "100000"),
+            (paths, full + 1, "100000"),
+            (paths.replace("        size: 456", ""), full - 456, "100000"),
+            (paths.replace("size: 123", "size: 123\n        size: 1"), full + 1, "100000"),
+        )
+        for body, reported, space in cases:
+            with self.subTest(reported=reported):
+                self.log.write_text("")
+                result = self.invoke(QA_SPACE=space, QA_INSTALLED_SIZE=str(reported),
+                                     QA_APK_PATHS=body, resolve_offline=True)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("unsupported signed Happy APK metadata", result.stderr)
+                self.assertEqual(self.log.read_text().splitlines(), ["verify", "adbdump"])
 
     def test_newer_version_is_required_before_applying_capacity_checks(self):
         for version, order in (("1.0.0-r0", "="), ("0.9.9-r9", ">")):
