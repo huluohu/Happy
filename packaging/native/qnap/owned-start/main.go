@@ -450,13 +450,19 @@ func checkStart(p plan) error {
 	return nil
 }
 func run(args []string) error {
+	return runWithReview(args, os.Stdout, checkStart)
+}
+
+const ownerPreconditionReceipt = "reviewed_owner_start_precondition_verified_no_service_started\n"
+
+func runWithReview(args []string, stdout io.Writer, inspect func(plan) error) error {
 	switch {
 	case len(args) == 4 && args[0] == "--observe":
 		out, err := identity([3]string{args[1], args[2], args[3]})
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(os.Stdout).Encode(out)
+		return json.NewEncoder(stdout).Encode(out)
 	case len(args) == 3 && args[0] == "--check-start":
 		cfgPath, pin := args[1], args[2]
 		if !canonical(cfgPath) || !shaRE.MatchString(pin) {
@@ -485,10 +491,16 @@ func run(args []string) error {
 		if !bytes.Equal(b, append(canonicalBytes, '\n')) {
 			return errors.New("noncanonical review")
 		}
-		if err := checkStart(plan); err != nil {
+		if err := inspect(plan); err != nil {
 			return err
 		}
-		fmt.Println("reviewed_owner_start_precondition_verified_no_service_started")
+		n, err := io.WriteString(stdout, ownerPreconditionReceipt)
+		if err == nil && n != len(ownerPreconditionReceipt) {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			return fmt.Errorf("owner precondition receipt unavailable: %w", err)
+		}
 		return nil
 	default:
 		return errors.New("usage: --observe PACKAGE APP USERFILES | --check-start REVIEW SHA256")
