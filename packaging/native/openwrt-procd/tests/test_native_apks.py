@@ -117,6 +117,37 @@ class NativeAPKs(unittest.TestCase):
         dest.write_bytes(b"local fixture " + binary.read_bytes())
         return pair.native.digest(dest)
 
+    def test_default_umask_pair_matches_private_cohort_receiver(self):
+        import os
+        import runpy
+        receive = runpy.run_path(str(path.parents[3]/"scripts/verify-platform-cohort.py"))["received_openwrt"]
+
+        def packaged(*args):
+            digest = self.package(*args)
+            # Match verify_signed_fd's existing producer-only APK mode.
+            args[-2].chmod(0o600)
+            return digest
+
+        self.builder.side_effect = packaged
+        previous = os.umask(0o022)
+        try:
+            result = pair.build(**self.options)
+        finally:
+            self.assertEqual(os.umask(previous), 0o022)
+        receipt = self.output/"openwrt-pair.json"
+        trust = result.apk_pin, self.public, self.options["public_key_sha256"]
+        rows, version, _ = receive(receipt, trust, result)
+        self.assertEqual(version, self.options["version"])
+        self.assertEqual(rows, result["artifacts"])
+        self.assertEqual({p.stat().st_mode & 0o777 for p in self.output.iterdir()}, {0o600})
+        # No adoption or permission repair of a pre-existing package.
+        receipt.chmod(0o644)
+        with self.assertRaises(FileExistsError):
+            pair.build(**self.options)
+        self.assertEqual(receipt.stat().st_mode & 0o777, 0o644)
+        with self.assertRaises(ValueError):
+            receive(receipt, trust, result)
+
     def test_exact_pair_and_non_overwrite(self):
         receipt = pair.build(**self.options)
         self.assertEqual(receipt, json.loads((self.output/"openwrt-pair.json").read_bytes()))

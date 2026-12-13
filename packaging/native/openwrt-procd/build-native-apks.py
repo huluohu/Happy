@@ -228,6 +228,9 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
         record = ready / "openwrt-pair.json"
         data = native.json_bytes(receipt)
         with record.open("xb") as stream:
+            # Match both builder-owned APKs and the private cohort handoff
+            # independently of the caller's umask. Never reopen an old name.
+            os.fchmod(stream.fileno(), 0o600)
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
