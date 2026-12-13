@@ -21,6 +21,10 @@ def archive(files, mode="w:gz", *, modes=None):
     with tarfile.open(fileobj=output, mode=mode) as tar:
         for name, data in files.items():
             entry = tarfile.TarInfo(name)
+            if data is None:
+                entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(entry)
+                continue
             if name in ("happy", "happy-native"):
                 entry.mode = 0o755
             if modes and name in modes:
@@ -28,6 +32,33 @@ def archive(files, mode="w:gz", *, modes=None):
             entry.size = len(data)
             tar.addfile(entry, io.BytesIO(data))
     return output.getvalue()
+
+
+def single_qpkg(arch, product, *, changed=None):
+    """Synthetic bytes only. The joined QNAP rows use the real archive readers."""
+    project = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/qnap/prepare-qdk-project.py"))
+    minimum = "5.2.0" if changed == "minimum" else "5.1.0"
+    cfg = project["config_bytes"](dict(version="1.0", minimumQTS=minimum))
+    controls = {".":None, "built_info":b"time = 20261201\n", "qpkg.cfg":cfg,
+                "package_routines":b"routines", "qinstall.sh":b"installer"}
+    if changed in ("package_routines", "qinstall.sh"):
+        controls[changed] += b" other"
+    if changed == "missing":
+        del controls["package_routines"]
+    wrapper = archive({"control.tar.gz":archive(controls, modes={"qinstall.sh":0o755})}, "w:")
+    marker = dict(revision="a"*40, tree="b"*40, sha256=digest(product))
+    members = {"./bin":None, "./share":None, "./share/happy":None, "./bin/happy":product,
+               "./share/source.json":json.dumps(marker).encode(), "./Happy.sh":b"service",
+               "./share/happy/THIRD_PARTY_NOTICES.md":b"notices"}
+    if changed in ("./Happy.sh", "./share/happy/THIRD_PARTY_NOTICES.md"):
+        members[changed] += b" other"
+    payload = archive(members, modes={"./bin/happy":0o755,"./Happy.sh":0o755})
+    cpu = {"amd64":"x86_64", "arm64":"aarch64"}[arch]
+    header = (f'#!/bin/sh\n[ $(/usr/bin/expr match "$cpu_arch" "{cpu}") -ne 0 ] || return 1\n'
+              f'script_len=1024\noffset=$(/usr/bin/expr $script_len + {len(wrapper)})\n'
+              f'offset=$(/usr/bin/expr $offset + {len(payload)})\n/bin/sh qinstall.sh || exit 1\n')
+    footer = b" "*40+b"1234567890"+b" "*10+b"Happy".ljust(20)+b"1.0".ljust(10)+b"QNAPQPKG  "
+    return header.encode().ljust(1016)+b"\nexit 1\n"+wrapper+payload+footer
 
 
 class Join(unittest.TestCase):
@@ -43,6 +74,7 @@ class Join(unittest.TestCase):
         source, tree = "a"*40, "b"*40
         products = getattr(self, "native_products", None) or {a: b"\x7fELF\x02\x01"+bytes(12)+m.to_bytes(2, "little")+b"owned"
                     for a,m in (("amd64",62),("arm64",183))}
+        self.products = products
         records = []
         self.evidence = root/"native-evidence/happy-v1"
         self.evidence.mkdir(parents=True)
@@ -120,7 +152,11 @@ class Join(unittest.TestCase):
                                                     and getattr(self, "native_products", None)):
                 return verify(row,*args)
             if row["platform"] == "qnap":
-                return dict(row, qpkgVersion=self.qpkg_versions[row["architecture"]])
+                if getattr(self, "real_singles", False):
+                    return verify(row,*args)
+                return dict(row, qpkgVersion=self.qpkg_versions[row["architecture"]], minimumQTS="5.1.0",
+                            installerSHA256="1"*64, routinesSHA256="2"*64, serviceSHA256="3"*64,
+                            noticesSHA256="4"*64)
             if row["platform"] == "openwrt":
                 return dict(row, apkVersion="1.0.0-r1")
             return row
@@ -138,7 +174,7 @@ class Join(unittest.TestCase):
         self.assertEqual(len(result["artifacts"]),11)
         for r in result["artifacts"]:
             if r["platform"] == "qnap":
-                self.assertEqual(r["qdkFormat"],"native-fresh-v1")
+                self.assertEqual(r["qdkFormat"],"native-fresh-singles-v1")
         with self.assertRaises(FileExistsError):
             self.join(self.a)
         self.assertEqual(data,self.a.output.read_bytes())
@@ -240,6 +276,42 @@ class Join(unittest.TestCase):
             with self.subTest(file=file), self.assertRaisesRegex(ValueError, "native build evidence differs"):
                 self.check["verify_candidate"](cohort, self.a.apk_root)
             path.write_bytes(raw)
+
+    def test_two_single_qpkg_receipts_require_same_controls_and_service(self):
+        self.real_singles = True
+        def install(arch, mismatch=None):
+            package, receipt = getattr(self.a, "qnap_"+arch)
+            raw = single_qpkg(arch, self.products[arch], changed=mismatch)
+            package.write_bytes(raw)
+            result = json.loads(receipt.read_bytes())
+            result["sha256"] = digest(raw)
+            receipt.write_text(json.dumps(result))
+
+        install("amd64")
+        for changed in ("minimum", "package_routines", "qinstall.sh", "./Happy.sh",
+                        "./share/happy/THIRD_PARTY_NOTICES.md", "missing"):
+            install("arm64", changed)
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.join(self.a)
+            self.assertFalse(self.a.output.exists())
+        install("amd64", "missing")  # missing controls on both sides are not equivalent
+        with self.assertRaises(ValueError):
+            self.join(self.a)
+        self.assertFalse(self.a.output.exists())
+        install("amd64")
+        install("arm64")
+        self.join(self.a)
+        draft = json.loads(self.a.output.read_bytes())
+        rows = [r for r in draft["artifacts"] if r["platform"] == "qnap"]
+        self.assertEqual([r["qdkFormat"] for r in rows], ["native-fresh-singles-v1"]*2)
+        self.check["verify_candidate"](draft, None)
+        for kind in ("native-fresh-v1", "native-fresh-pair-v1"):
+            rows[0]["qdkFormat"] = kind
+            with self.assertRaises(ValueError):
+                self.check["verify_candidate"](draft, None)
+        for row in rows:
+            row["qdkFormat"] = "native-fresh-v1"
+        self.check["verify_candidate"](draft, None)  # previously retained independent profile
 
     def test_pair_or_two_single_qpkgs_not_both(self):
         root = self.a.output.parent

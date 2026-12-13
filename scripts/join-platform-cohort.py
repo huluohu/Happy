@@ -49,7 +49,9 @@ def nas_row(pair, platform, arch):
     else:
         expected = dict(status="unsigned-fresh-qpkg-read-back", installed=False, qdkVersion="2.5.4",
                         qdkArch={"amd64":"x86_64", "arm64":"arm_64"}[arch])
-        row["qdkFormat"] = "native-fresh-v1"
+        # These two receipts have no common pair builder. Require control
+        # and shared-payload checks here and again on the retained draft.
+        row["qdkFormat"] = "native-fresh-singles-v1"
     expected.update(sha256=pin, signed=False, runtimeVerified=False)
     need(result.keys() == expected.keys() and all(type(result[k]) is type(v) and result[k] == v
          for k,v in expected.items()), "unexpected "+platform+" producer receipt")

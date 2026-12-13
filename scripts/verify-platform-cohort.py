@@ -437,7 +437,8 @@ def dsm_version(archive, arch):
 
 def artifact(row, rev, tree, wanted, apk_root, *, docker_source=None):
     platform, arch = row["platform"], row["architecture"]
-    native_qnap = platform == "qnap" and row.get("qdkFormat") in ("native-fresh-v1","native-fresh-pair-v1")
+    native_qnap = platform == "qnap" and row.get("qdkFormat") in ("native-fresh-v1", "native-fresh-pair-v1",
+                                                                    "native-fresh-singles-v1")
     evidence = {}
     fields = {"platform", "architecture", "path", "sha256"}
     if platform == "linux" and "nativeInventorySHA256" in row:
@@ -459,7 +460,7 @@ def artifact(row, rev, tree, wanted, apk_root, *, docker_source=None):
     if platform == "openwrt":
         evidence["apkVersion"] = apk(path, row, wanted, apk_root)
     elif native_qnap:
-        evidence = qdk_native(path, arch, rev, tree, wanted, paired=row["qdkFormat"]=="native-fresh-pair-v1")
+        evidence = qdk_native(path, arch, rev, tree, wanted, paired=row["qdkFormat"] != "native-fresh-v1")
     elif platform == "qnap":
         offset, size = row["dataOffset"], row["dataBytes"]
         need(type(offset) is int and type(size) is int and 0 < offset < 64 << 10
@@ -617,6 +618,15 @@ def verify_candidate(c, apk_root, *, fnos_pin=None):
     need(len(versions) == 2 and all(versions) and versions[0] == versions[1], "OpenWrt package versions differ")
     dsm_versions = {item.pop("dsmVersion") for item in proof if item["platform"] == "dsm"}
     need(len(dsm_versions) == 1, "DSM package versions differ")
+    # Individual producer receipts cannot inherit a pair's build-time
+    # checks. Both must supply the full verified set; absent fields are not
+    # evidence of equality. Keep the historical detached format distinct.
+    singles = sum(r["platform"] == "qnap" and r.get("qdkFormat") == "native-fresh-singles-v1" for r in rows)
+    if singles:
+        required = ("minimumQTS", "routinesSHA256", "installerSHA256", "serviceSHA256", "noticesSHA256")
+        packages = [p for p in proof if p["platform"] == "qnap"]
+        need(singles == len(packages) == 2 and all(p.get(k) for p in packages for k in required),
+             "incomplete independent native QPKG pair")
     qdk_pair(proof)
     need(len({"nativeInventorySHA256" in r for r in rows if r["platform"] == "linux"}) == 1,
          "incomplete Linux inventory pair")
