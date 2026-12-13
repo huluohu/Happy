@@ -317,3 +317,25 @@ class NativeHandoff(unittest.TestCase):
                 self.assertEqual(self.output.read_bytes(), b"occupied")
             else:
                 self.assertFalse(self.output.exists())
+
+    def test_upgrade_refuses_substituted_or_shared_writer_before_self_digest(self):
+        self.product("amd64")
+        old = self.predecessor("amd64")
+        original = entry.stage.build
+        for fault in ("copy", "alias", "mode"):
+            def substitute(binary, approved, target, archive, **options):
+                written = original(binary, approved, target, archive, **options)
+                other = archive.with_name("other")
+                if fault == "copy":
+                    other.write_bytes(archive.read_bytes())
+                    other.replace(archive)
+                elif fault == "mode":
+                    archive.chmod(0o644)
+                else:
+                    other.hardlink_to(archive)
+                return written
+
+            with self.subTest(fault=fault), mock.patch.object(entry.stage, "build", side_effect=substitute):
+                with self.assertRaises(ValueError):
+                    entry.build("linux-amd64", self.output.with_name(fault), **self.options, **old)
+                self.assertFalse(self.output.with_name(fault).exists())

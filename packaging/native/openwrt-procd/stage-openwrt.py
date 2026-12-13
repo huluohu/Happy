@@ -164,28 +164,33 @@ def verify_upgrade(archive, approved_archive, target, installed_binary, installe
     block = tarfile.BLOCKSIZE
     cursor = 0
 
-    def member(stream, name, mode, limit):
+    def member(name, mode, limit):
         nonlocal cursor
-        header = stream.read(block)
+        header = bytes(unpacked[cursor:cursor + block])
         item = tarfile.TarInfo.frombuf(header, "utf-8", "strict")
         if (not 0 < item.size <= limit
                 or header != archive_member(name, mode, item.size).tobuf(format=tarfile.USTAR_FORMAT)):
             raise ValueError("archive member does not match the permitted upgrade layout")
-        body = stream.read(item.size)
-        padding = (-item.size) % block
-        if len(body) != item.size or stream.read(padding) != bytes(padding):
+        start = cursor + block
+        stop = start + item.size
+        cursor = stop + (-item.size) % block
+        if cursor > len(unpacked) or any(unpacked[stop:cursor]):
             raise ValueError("archive member is truncated or malformed")
-        cursor += block + item.size + padding
-        return body
+        return unpacked[start:stop]
 
     try:
-        with gzip.GzipFile(fileobj=io.BytesIO(packed), mode="rb") as stream:
-            payload = member(stream, "payload/happy", 0o755, MAX_BINARY)
-            raw = member(stream, "manifest.json", 0o644, MAX_MANIFEST)
-            end = 2 * block + (-(cursor + 2 * block)) % tarfile.RECORDSIZE
-            if stream.read(end + 1) != bytes(end):
-                raise ValueError("archive has extra members or an invalid terminator")
-    except (tarfile.TarError, EOFError, gzip.BadGzipFile, zlib.error) as error:
+        # gzip.GzipFile silently joins members and skips zero trailers.
+        # As with fresh staging, require exactly one bounded stream.
+        decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        unpacked = memoryview(decoder.decompress(packed, MAX_ARCHIVE + 1))
+        if not decoder.eof or decoder.unused_data or len(unpacked) > MAX_ARCHIVE:
+            raise ValueError("expected one bounded upgrade stream")
+        payload = member("payload/happy", 0o755, MAX_BINARY)
+        raw = bytes(member("manifest.json", 0o644, MAX_MANIFEST))
+        end = 2 * block + (-(cursor + 2 * block)) % tarfile.RECORDSIZE
+        if len(unpacked) != cursor + end or any(unpacked[cursor:]):
+            raise ValueError("archive has extra members or an invalid terminator")
+    except (tarfile.TarError, zlib.error) as error:
         raise ValueError("invalid OpenWrt upgrade archive") from error
 
     try:
@@ -268,15 +273,22 @@ def build(binary, approved, target, output, *, upgrade_from=None):
         return written
 
 
+class SingleInput(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            raise argparse.ArgumentError(self, "provide each staging input only once")
+        setattr(namespace, self.dest, values)
+
+
 def verify_main(argv):
     parser = argparse.ArgumentParser(description="Verify an OpenWrt upgrade and copied installed files without extracting.",
-                                     prog="stage-openwrt.py --verify-upgrade")
-    parser.add_argument("--archive", required=True, type=Path)
-    parser.add_argument("--archive-sha256", required=True)
-    parser.add_argument("--target", required=True, choices=sorted(MACHINES))
-    parser.add_argument("--installed-binary", required=True, type=Path)
-    parser.add_argument("--installed-init", required=True, type=Path)
-    parser.add_argument("--installed-split-reader", required=True, type=Path)
+                                     prog="stage-openwrt.py --verify-upgrade", allow_abbrev=False)
+    parser.add_argument("--archive", action=SingleInput, required=True, type=Path)
+    parser.add_argument("--archive-sha256", action=SingleInput, required=True)
+    parser.add_argument("--target", action=SingleInput, required=True, choices=sorted(MACHINES))
+    parser.add_argument("--installed-binary", action=SingleInput, required=True, type=Path)
+    parser.add_argument("--installed-init", action=SingleInput, required=True, type=Path)
+    parser.add_argument("--installed-split-reader", action=SingleInput, required=True, type=Path)
     args = parser.parse_args(argv)
     try:
         result = verify_upgrade(args.archive, args.archive_sha256, args.target, args.installed_binary, args.installed_init, args.installed_split_reader)
@@ -291,12 +303,12 @@ def main():
         verify_main(sys.argv[2:])
         return
 
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", required=True, type=Path)
-    parser.add_argument("--sha256", required=True)
-    parser.add_argument("--target", required=True, choices=sorted(MACHINES))
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--upgrade-from", metavar="INSTALLED_BINARY_SHA256",
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--binary", action=SingleInput, required=True, type=Path)
+    parser.add_argument("--sha256", action=SingleInput, required=True)
+    parser.add_argument("--target", action=SingleInput, required=True, choices=sorted(MACHINES))
+    parser.add_argument("--output", action=SingleInput, required=True, type=Path)
+    parser.add_argument("--upgrade-from", action=SingleInput, metavar="INSTALLED_BINARY_SHA256",
                         help="stage only the replacement binary for this already approved installed binary")
     args = parser.parse_args()
     try:

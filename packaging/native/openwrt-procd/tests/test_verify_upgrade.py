@@ -157,3 +157,47 @@ class UpgradeVerification(unittest.TestCase):
                 self.archive.write_bytes(gzip.compress(body))
                 with self.assertRaises(ValueError):
                     self.verify(approved=digest(self.archive.read_bytes()))
+
+    def test_requires_one_complete_gzip_stream_with_no_padding(self):
+        original = self.archive.read_bytes()
+        body = gzip.decompress(original)
+        with self.subTest(limit="inflated"), mock.patch.object(stage, "MAX_ARCHIVE", len(body)-1), \
+                self.assertRaises(ValueError):
+            self.verify()
+        for packed in (original + gzip.compress(b""), original + b"\0",
+                       gzip.compress(body[:512]) + gzip.compress(body[512:])):
+            self.archive.write_bytes(packed)
+            with self.subTest(length=len(packed)), self.assertRaises(ValueError):
+                self.verify(approved=digest(packed))
+
+    def test_cli_refuses_duplicate_or_abbreviated_verification_inputs(self):
+        import contextlib
+        import io
+        flags = ["--archive", str(self.archive), "--archive-sha256", self.approved,
+                 "--target", "linux-amd64", "--installed-binary", str(self.installed),
+                 "--installed-init", str(self.init), "--installed-split-reader", str(self.reader)]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            stage.verify_main(flags)
+        self.assertIn(self.approved, output.getvalue())
+        for extra in (["--target", "linux-arm64"], ["--archive-sha256", "a"*64],
+                      ["--installed-init", "another"], ["--tar", "linux-amd64"]):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as refusal:
+                    stage.verify_main(extra + flags)
+                self.assertEqual(refusal.exception.code, 2)
+
+    def test_manual_upgrade_rejects_ambiguous_staging_flags_before_build(self):
+        import contextlib
+        import io
+        import sys
+        flags = ["stage-openwrt.py", "--binary", str(self.candidate),
+                 "--sha256", digest(self.candidate.read_bytes()), "--target", "linux-amd64",
+                 "--output", str(self.root/"different"), "--upgrade-from", digest(self.installed.read_bytes())]
+        for extra in (["--upgrade-from", "a"*64], ["--target", "linux-arm64"], ["--out", "other"]):
+            with self.subTest(extra=extra), mock.patch.object(sys, "argv", flags + extra), \
+                    mock.patch.object(stage, "build") as build, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as refusal:
+                    stage.main()
+                self.assertEqual(refusal.exception.code, 2)
+                build.assert_not_called()

@@ -28,15 +28,21 @@ native = load("happy_native_packages", ROOT / "scripts" / "native-packages.py")
 stage = load("happy_openwrt_stage", HERE / "stage-openwrt.py")
 
 
+def original_archive(archive, expected):
+    saved = archive.lstat()
+    native.require(os.path.samestat(expected, saved) and saved.st_nlink == 1
+                   and (saved.st_mode, saved.st_uid, saved.st_gid) == (expected.st_mode, expected.st_uid, expected.st_gid)
+                   and saved.st_size == expected.st_size and saved.st_mtime_ns == expected.st_mtime_ns,
+                   "Archive changed before readback")
+    return stage.input_stamp(saved)
+
+
 def verify_fresh(archive, expected, target, approved, pins):
     # Use the same bounded, read-only consumer as the IPK/APK handoff.
     package = load("happy_openwrt_input", HERE / "prepare-package-input.py")
-    saved = archive.lstat()
-    native.require(os.path.samestat(expected, saved) and saved.st_nlink == 1
-                   and saved.st_size == expected.st_size and saved.st_mtime_ns == expected.st_mtime_ns,
-                   "Fresh archive changed before readback")
+    stamp = original_archive(archive, expected)
     packed = stage.read_input(archive, stage.MAX_ARCHIVE, observed=pins)
-    native.require(pins[-1][1] == stage.input_stamp(saved), "Fresh archive changed during readback")
+    native.require(pins[-1][1] == stamp, "Fresh archive changed during readback")
     try:
         package.binary_from_stage(packed, target, approved)
     except (zlib.error, tarfile.TarError) as exc:
@@ -99,9 +105,9 @@ def build(target, output, *, native_version=None, revision=None, sha256=None,
         pins = []
         if upgrade:
             check_predecessor(target, upgrade_from, copies, pins)
-            stage.build(binary, approved, target, archive, upgrade_from=upgrade_from)
+            expected = stage.build(binary, approved, target, archive, upgrade_from=upgrade_from)
             # Self-digest for immediate readback only, not independent approval to deploy.
-            pins.append((archive, stage.input_stamp(archive.lstat())))
+            pins.append((archive, original_archive(archive, expected)))
             result = stage.verify_upgrade(archive, native.digest(archive), target, *copies)
             native.require(result["installedBinarySha256"] == upgrade_from and
                            result["replacementBinarySha256"] == approved,
