@@ -151,9 +151,15 @@ def verify_legacy(path, candidate_checksum=None):
             require(name in files and files[name].mode == 0o644 and files[name].size == len(layout)
                     and not files[name].issparse() and hashes[name] == hashlib.sha256(layout).hexdigest(),
                     'Missing or stale Linux storage checker')
+            name = 'scripts/' + build.LEAF_CHECKER
+            leaf = build.tracked_linux_checker(build.LEAF_CHECKER, 'HEAD')
+            require(name in files and files[name].mode == 0o644 and files[name].size == len(leaf)
+                    and not files[name].issparse() and hashes[name] == hashlib.sha256(leaf).hexdigest(),
+                    'Missing or stale Linux ACME public leaf checker')
         else:
             require(build.MCP_CHECKER not in files, 'Unexpected Linux MCP checker')
             require('scripts/' + build.STORAGE_CHECKER not in files, 'Unexpected Linux storage checker')
+            require('scripts/' + build.LEAF_CHECKER not in files, 'Unexpected Linux ACME public leaf checker')
         return hashes
 
 

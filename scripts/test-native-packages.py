@@ -35,7 +35,7 @@ OPERATOR_GUIDES = ('docs/native-operator-guide.md', 'docs/mcp/external-managemen
                    'docs/cloud-storage/alipan-official-qualification.md')
 
 
-def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644, *, happy_mode=0o755):
+def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644, *, happy_mode=0o755, leaf_mode=0o644):
     packages = root / 'bin/packages'
     packages.mkdir(parents=True)
     (root / '.go-version').write_text(GO_VERSION + '\n')
@@ -48,6 +48,8 @@ def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644, *, ha
         members.update({'docs/'+name:b'doc' for name in ['rollback.md','local-identity.md','password-policy.md']})
         if archive_name.endswith(('-linux-amd64.tar.gz', '-linux-arm64.tar.gz')):
             members['happy-mcp-read-check.py'] = (REPO / 'scripts/happy-mcp-read-check.py').read_bytes()
+            if leaf_mode is not None:
+                members['scripts/acme-public-leaf.py'] = (REPO / 'scripts/acme-public-leaf.py').read_bytes()
             if layout_mode is not None:
                 members['scripts/check-native-storage-layout.py'] = (REPO / 'scripts/check-native-storage-layout.py').read_bytes()
         for name in OPERATOR_GUIDES:
@@ -60,6 +62,8 @@ def make_legacy(root, web=None, guide_replacement=None, layout_mode=0o644, *, ha
                 member=tarfile.TarInfo(prefix+'/'+name);member.size=len(data);member.mode=happy_mode if name=='happy' else 0o644
                 if name == 'scripts/check-native-storage-layout.py':
                     member.mode = layout_mode
+                if name == 'scripts/acme-public-leaf.py':
+                    member.mode = leaf_mode
                 archive.addfile(member,io.BytesIO(data))
     (packages/'SHA256SUMS').write_text(''.join(hashlib.sha256((packages/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in LEGACY))
     return packages
@@ -403,7 +407,8 @@ def owned_package(helper_dependencies=None, *, arch=ARCH):
                               'cgoEnabled': False, 'verificationSHA256': '1' * 64}
         raw_index = (REPO / RETAINED / 'inventory.json').read_bytes()
         tracked_template = (REPO / UNIT_TEMPLATE).read_bytes()
-        tracked_layout = (REPO / 'scripts/check-native-storage-layout.py').read_bytes()
+        tracked_scripts = {name: (REPO / 'scripts' / name).read_bytes() for name in
+                           ('check-native-storage-layout.py', 'acme-public-leaf.py', 'happy-mcp-read-check.py')}
         original = json.loads(raw_index)
         dependencies = {module: record['version'] for module, record in original['modules'].items()}
 
@@ -415,9 +420,8 @@ def owned_package(helper_dependencies=None, *, arch=ARCH):
                 commit = NOTICE_SOURCE['sourceCommit']
                 if command == ['rev-parse', commit + '^{tree}'] and kwargs['cwd'] == build.ROOT:
                     return (NOTICE_SOURCE['sourceTree'] + '\n').encode()
-                if command[-1] in (commit + ':scripts/happy-mcp-read-check.py',
-                                    commit + ':scripts/check-native-storage-layout.py') and kwargs['cwd'] == build.ROOT:
-                    script = tracked_layout if command[-1].endswith('check-native-storage-layout.py') else checker
+                if command[-1] in {commit + ':scripts/' + name for name in tracked_scripts} and kwargs['cwd'] == build.ROOT:
+                    script = tracked_scripts[command[-1].split('/')[-1]]
                     if command[:-1] == ['cat-file', '-s']:
                         return f'{len(script)}\n'.encode()
                     if command[:-1] == ['cat-file', 'blob']:
@@ -460,6 +464,27 @@ class NativeOfflineHelp(unittest.TestCase):
             with patch.object(build, 'tracked_linux_checker', side_effect=altered):
                 with self.assertRaisesRegex(ValueError, 'storage checker differs'):
                     build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+
+    def test_public_leaf_tool_binds_exact_source_for_both_linux_targets(self):
+        name = 'scripts/acme-public-leaf.py'
+        raw = (REPO / name).read_bytes()
+        for arch in ('amd64', 'arm64'):
+            with self.subTest(arch=arch), owned_package(arch=arch) as (root, _, _):
+                inv = build.inventory(root, NOTICE_VERSION, arch, NOTICE_SOURCE)
+                rows = {r['path']: r for r in inv['payloadFiles']}
+                self.assertIn(name, rows)
+                row = rows[name]
+                self.assertEqual((row['size'], row['sha256'], row['mode']),
+                                 (len(raw), hashlib.sha256(raw).hexdigest(), 0o644))
+                for guide in ('docs/acme/native-renewal-preflight.md', 'docs/acme/native-resumed-controller.md'):
+                    self.assertIn('python3 -I -B '+name+' --host ', (REPO/guide).read_text())
+                    self.assertIn(guide, rows)
+                tracked = build.tracked_linux_checker
+                def altered(key, commit):
+                    return b'different' if key == 'acme-public-leaf.py' else tracked(key, commit)
+                with patch.object(build, 'tracked_linux_checker', side_effect=altered):
+                    with self.assertRaisesRegex(ValueError, 'ACME public leaf'):
+                        build.inventory(root, NOTICE_VERSION, arch, NOTICE_SOURCE)
 
     def test_native_help_includes_recovery_commands_for_both_architectures(self):
         prefix = 'packaging/native/openwrt-procd/'
@@ -522,8 +547,11 @@ class NativeMCPChecker(unittest.TestCase):
             self.assertEqual(build.tracked_mcp_checker(), raw)
             layout = (REPO / 'scripts' / build.STORAGE_CHECKER).read_bytes()
             self.assertEqual(build.tracked_linux_checker(build.STORAGE_CHECKER, 'HEAD'), layout)
+            self.assertEqual(build.tracked_linux_checker('acme-public-leaf.py', 'HEAD'),
+                             (REPO / 'scripts/acme-public-leaf.py').read_bytes())
             with patch.object(build, 'ROOT', root), patch.object(build, 'tracked_mcp_checker', return_value=raw), \
-                    patch.object(build, 'tracked_linux_checker', return_value=layout) as read_storage:
+                    patch.object(build, 'tracked_linux_checker', side_effect=lambda key, commit:
+                                 (REPO / 'scripts' / key).read_bytes()) as read_storage:
                 for package in LEGACY:
                     directory = root / 'bin/packages' / package.removesuffix('.tar.gz')
                     directory.mkdir(parents=True)
@@ -539,8 +567,15 @@ class NativeMCPChecker(unittest.TestCase):
                         self.assertEqual(script.stat().st_mode & 0o7777, 0o644)
                     else:
                         self.assertFalse(script.exists())
-                self.assertEqual(read_storage.call_count, 2)
-                read_storage.assert_called_with(build.STORAGE_CHECKER, 'HEAD')
+                    leaf = directory / 'scripts/acme-public-leaf.py'
+                    if '-linux-' in package:
+                        self.assertEqual(leaf.read_bytes(), (REPO / 'scripts/acme-public-leaf.py').read_bytes())
+                        self.assertEqual(leaf.stat().st_mode & 0o7777, 0o644)
+                    else:
+                        self.assertFalse(leaf.exists())
+                self.assertEqual(read_storage.call_count, 4)
+                read_storage.assert_any_call(build.STORAGE_CHECKER, 'HEAD')
+                read_storage.assert_any_call('acme-public-leaf.py', 'HEAD')
         with owned_package() as (root, _, package):
             (package / name).write_bytes(raw + b'# changed')
             with self.assertRaisesRegex(ValueError, 'MCP checker differs'):
@@ -553,6 +588,22 @@ class NativeMCPChecker(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Linux storage checker'):
                     verify.verify_legacy(packages / LEGACY[0])
 
+    def test_portable_public_leaf_checker_is_exact_non_executable_data(self):
+        for mode in (None, 0o755, 0o644):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                packages = make_legacy(pathlib.Path(tmp), leaf_mode=mode)
+                for archive in LEGACY[:2]:
+                    if mode == 0o644:
+                        tracked = build.tracked_linux_checker
+                        def altered(key, commit):
+                            return b'altered' if key == 'acme-public-leaf.py' else tracked(key, commit)
+                        with patch.object(verify.build, 'tracked_linux_checker', side_effect=altered):
+                            with self.assertRaisesRegex(ValueError, 'ACME public leaf'):
+                                verify.verify_legacy(packages / archive)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'ACME public leaf'):
+                            verify.verify_legacy(packages / archive)
+
     def test_portable_member_matches_tracked_checker(self):
         with tempfile.TemporaryDirectory() as tmp:
             packages = make_legacy(pathlib.Path(tmp))
@@ -560,6 +611,7 @@ class NativeMCPChecker(unittest.TestCase):
                 hashes = verify.verify_legacy(packages / package)
                 self.assertEqual('happy-mcp-read-check.py' in hashes, '-linux-' in package)
                 self.assertEqual('scripts/check-native-storage-layout.py' in hashes, '-linux-' in package)
+                self.assertEqual('scripts/acme-public-leaf.py' in hashes, '-linux-' in package)
             with patch.object(build, 'tracked_mcp_checker', return_value=build.tracked_mcp_checker()), \
                     patch.object(build, 'tracked_linux_checker', return_value=b'changed'):
                 with self.assertRaisesRegex(ValueError, 'Linux storage checker'):
@@ -723,6 +775,8 @@ class NativeRuntimeNotices(unittest.TestCase):
             (help_member, 'member-and-manifest', 'Native offline help member missing'),
             (help_member, 'changed-member', 'Native offline help bytes or metadata differ'),
             (help_member, 'stale-sidecar', 'Native inventory source/binary/payload/evidence differs'),
+            ('scripts/acme-public-leaf.py', 'member-and-manifest', 'Native offline help member missing'),
+            ('scripts/acme-public-leaf.py', 'changed-member', 'Native offline help bytes or metadata differ'),
             ('scripts/check-native-storage-layout.py', 'member-and-manifest', 'Native offline help member missing'),
             ('scripts/check-native-storage-layout.py', 'changed-member', 'Native offline help bytes or metadata differ'),
             ('scripts/check-native-storage-layout.py', 'stale-sidecar', 'Native inventory source/binary/payload/evidence differs'),

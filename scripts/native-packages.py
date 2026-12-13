@@ -34,6 +34,7 @@ NATIVE_OFFLINE_HELP = (
     'docs/platform-installation-matrix.md',
     'docs/files/owned-folders.md',
     'scripts/check-native-storage-layout.py',
+    'scripts/acme-public-leaf.py',
     'packaging/native/openwrt-procd/README.md',
     'packaging/native/openwrt-procd/check-first-install.sh',
     'packaging/native/openwrt-procd/check-upgrade-space.sh',
@@ -290,6 +291,7 @@ OPERATOR_GUIDES = ('docs/native-operator-guide.md', 'docs/mcp/external-managemen
 
 MCP_CHECKER = 'happy-mcp-read-check.py'
 STORAGE_CHECKER = 'check-native-storage-layout.py'
+LEAF_CHECKER = 'acme-public-leaf.py'
 
 
 def tracked_mcp_checker(commit='HEAD'):
@@ -299,7 +301,7 @@ def tracked_mcp_checker(commit='HEAD'):
 def tracked_linux_checker(name, commit):
     # Read the reviewed source blob, not an independently editable helper
     # in the product directory. Do not download missing objects.
-    require(name in (MCP_CHECKER, STORAGE_CHECKER) and
+    require(name in (MCP_CHECKER, STORAGE_CHECKER, LEAF_CHECKER) and
             (commit == 'HEAD' or re.fullmatch(r'[0-9a-f]{40}', commit)), 'Invalid Linux checker source')
     git = ['git', '--no-optional-locks', '--no-replace-objects']
     env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
@@ -327,11 +329,13 @@ def copy_operator_guides(directory):
     if directory.name.endswith(('-linux-amd64', '-linux-arm64')):
         mcp = tracked_mcp_checker()
         layout = tracked_linux_checker(STORAGE_CHECKER, 'HEAD')
-        # Keep the native member paths so the archive comparison covers
-        # both helpers. Never run either during packaging or service startup.
+        leaf = tracked_linux_checker(LEAF_CHECKER, 'HEAD')
+        # Match native member paths. Do not run tools or import optional
+        # operator dependencies during packaging or service startup.
         scripts = directory / 'scripts'
         scripts.mkdir(mode=0o755)
-        for path, raw in ((directory / MCP_CHECKER, mcp), (scripts / STORAGE_CHECKER, layout)):
+        for path, raw in ((directory / MCP_CHECKER, mcp), (scripts / STORAGE_CHECKER, layout),
+                          (scripts / LEAF_CHECKER, leaf)):
             with path.open('xb') as file:
                 file.write(raw)
                 os.fchmod(file.fileno(), 0o644)
@@ -511,6 +515,10 @@ def inventory(root, version, arch, source):
     raw = tracked_linux_checker(STORAGE_CHECKER, source['sourceCommit'])
     require(layout['size'] == len(raw) and layout['sha256'] == hashlib.sha256(raw).hexdigest(),
             'Linux storage checker differs from exact source commit')
+    leaf, = (item for item in payload if item['path'] == 'scripts/' + LEAF_CHECKER)
+    raw = tracked_linux_checker(LEAF_CHECKER, source['sourceCommit'])
+    require(leaf['size'] == len(raw) and leaf['sha256'] == hashlib.sha256(raw).hexdigest(),
+            'Linux ACME public leaf checker differs from exact source commit')
     payload.extend(native_runtime_notices(root, source, product, helper))
     require(len({item['path'] for item in payload}) == len(payload), 'Duplicate native payload path')
     payload.sort(key=lambda item: item['path'])
