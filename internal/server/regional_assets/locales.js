@@ -303,6 +303,13 @@ translations["lzh-Hant"].push("未啟：原盤掛載之獨識未可驗。請核�
 translations.en.push("Not started: the original mount could not be identified. Check the volume and system support for unique mount IDs.","Stopped: the original mount could not be verified. Check the volume and both folders. Completed writes have not been undone.");
 translations.fr.push("Non démarré : impossible de vérifier le montage initial. Vérifiez le volume et la prise en charge des identifiants de montage uniques.","Arrêt : impossible de vérifier le montage initial. Vérifiez le volume et les deux dossiers. Les écritures terminées sont conservées.");
 translations.eo.push("Ne komencita: ne eblis kontroli la originan muntadon. Kontrolu la diskon kaj la sisteman subtenon por unikaj muntaj identigiloj.","Haltigita: ne eblis kontroli la originan muntadon. Kontrolu la diskon kaj ambaŭ dosierujojn. Finitaj skriboj restas.");
+keys.push("baiduSchedule-upload-account-changed");
+translations["zh-Hans"].push("上次定时上传已停止：网盘账号与启动时不同。请确认连接的是原账号，再重新选择目录并手动启动。");
+translations["zh-Hant"].push("上次定時上傳已停止：網盤帳號與啟動時不同。請確認連線的是原帳號，再重新選擇目錄並手動啟動。");
+translations["lzh-Hant"].push("前次定時上傳已止：所連雲帳非初啟之帳。請先核原帳，復擇其錄而手啟之。");
+translations.en.push("The last scheduled upload stopped because the drive account changed. Check that the original account is connected, then select the folder again and start manually.");
+translations.fr.push("Le dernier envoi planifié s’est arrêté après un changement de compte. Vérifiez que le compte d’origine est connecté, puis sélectionnez à nouveau le dossier et démarrez manuellement.");
+translations.eo.push("La lasta planita alŝuto haltis pro ŝanĝo de konto. Kontrolu la konekton al la origina konto, reelektu la dosierujon kaj lanĉu permane.");
 keys.push("baiduSchedule-pair-account-changed");
 translations["zh-Hans"].push("上次同步已停止：当时的网盘账号与保存配对时不同。需要继续时，请确认已连接原账号，再手动启动。");
 translations["zh-Hant"].push("上次同步已停止：當時的網盤帳號與儲存配對時不同。若要繼續，請確認已連線原帳號，再手動啟動。");

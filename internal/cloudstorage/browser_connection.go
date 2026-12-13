@@ -94,6 +94,7 @@ type browserLease struct {
 	directoryPending       *baiduDirectorySession
 	directoryBusy          bool
 	baiduDirectoryGrant    string
+	baiduScheduledAccount  atomic.Pointer[string]
 	pending                *regionalConsent
 	expires                time.Time
 	ctx                    context.Context

@@ -48,6 +48,24 @@ func (s *BaiduScheduledSource) WithVerifiedPairAccount(binding string) (*BaiduSc
 	return &pinned, nil
 }
 
+// AdmitWriteAccount is called only at publication, after validating the
+// reviewed grant, local folder and any saved pair. The first admitted write
+// job fixes the provider-derived comparison hash for this lease. A later
+// Start, even in the other direction, may not silently adopt a new account.
+// No request-supplied binding or provider lookup is accepted here.
+func (s *BaiduScheduledSource) AdmitWriteAccount() bool {
+	if s == nil || s.lease == nil || s.lease.ctx == nil || len(s.writeAccount) != 2*sha256.Size || s.lease.ctx.Err() != nil {
+		return false
+	}
+	account := s.writeAccount
+	pin := &s.lease.baiduScheduledAccount
+	if pin.CompareAndSwap(nil, &account) {
+		return true
+	}
+	fixed := pin.Load()
+	return fixed != nil && *fixed == account
+}
+
 func (s *BaiduScheduledSource) verifyWriteAccount(ctx context.Context) error {
 	if !s.c.baiduBatchWritable() {
 		return ErrScope

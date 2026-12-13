@@ -604,6 +604,14 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			problem(w, 409, "cloud_storage_disconnected")
 			return
 		}
+		if provider == baiduUploadSchedule || provider == baiduPairSchedule {
+			bound, ok := source.(*cloudstorage.BaiduScheduledSource)
+			if !ok || !bound.AdmitWriteAccount() {
+				s.storageScheduleMu.Unlock()
+				problem(w, 409, "baidu_schedule_account_changed")
+				return
+			}
+		}
 		ends := time.Now().Add(storageScheduleLifetime)
 		if bounded, ok := source.(interface{ Deadline() time.Time }); ok && bounded.Deadline().Before(ends) {
 			ends = bounded.Deadline()
@@ -840,6 +848,10 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 		}
 		if (j.provider == baiduPairSchedule || j.provider == baiduUploadSchedule) && errors.Is(e, errBaiduPairMedia) {
 			set("pair-media-unavailable", false, nil, &result)
+			return
+		}
+		if j.provider == baiduUploadSchedule && errors.Is(e, cloudstorage.ErrBaiduPairAccountChanged) {
+			set("upload-account-changed", false, nil, &result)
 			return
 		}
 		if j.provider == baiduPairSchedule && errors.Is(e, cloudstorage.ErrBaiduPairAccountChanged) {

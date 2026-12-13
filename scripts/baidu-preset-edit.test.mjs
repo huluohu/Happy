@@ -872,7 +872,7 @@ async function scenario(kind){
       // A different tab can run this same schedule while a review is open.
       const running=kind.endsWith("-running");
       if(running)await poll("waiting");
-      const terminal=running?"stopped":kind.includes("-remote")?"check-remote":kind.includes("-prior")?"check-prior":kind.includes("-mount")?"pair-media-unavailable":"check-local";
+      const terminal=running?"stopped":kind.includes("-remote")?"check-remote":kind.includes("-prior")?"check-prior":kind.includes("-account")?"upload-account-changed":kind.includes("-mount")?"pair-media-unavailable":"check-local";
       await poll(terminal);
       if(pending){digestGate();await pending;}
       await start.listeners.click();
@@ -2236,7 +2236,7 @@ async function scenario(kind){
         const basePosts=postRoutes();
         const poll=async()=>{for(const refresh of intervals)await refresh();await tick();};
         let hashing;
-        if(kind==="cold-media-stop-hashing"){
+        if(kind==="cold-media-stop-hashing"||kind==="cold-media-stop-account-hashing"){
           pauseDigest=1;
           const gate=new Promise(resolve=>{digestReached=resolve;});
           hashing=start.click();
@@ -2244,7 +2244,7 @@ async function scenario(kind){
           assert.equal(typeof digestGate,"function");
         }
         // Another page ran and stopped the same owner's pair between idle polls.
-        pairReceipt={...completedPair,state:"pair-media-unavailable",windowEnds:"2026-12-13T10:00:00Z"};
+        pairReceipt={...completedPair,state:kind.includes("-account")?"pair-account-changed":"pair-media-unavailable",windowEnds:"2026-12-13T10:00:00Z"};
         await poll();
         if(hashing){digestGate();await hashing;}
         await start.listeners.click();
@@ -3249,7 +3249,7 @@ for(const mode of ["before","during","renamed","path","confirm-change","confirm-
 test("Baidu saved pair retires its confirmation when the mount identity cannot be verified",()=>scenario({verify:"equal",rejectedStart:"mount-proof"}));
 test("Baidu mounted pair stop retains prior totals and never auto-restarts",()=>scenario({initial:{...completedPair,state:"pair-media-unavailable",uploaded:0,imported:0,totalUploaded:2,totalImported:1}}));
 
-for(const phase of ["idle","hashing","again"])
+for(const phase of ["idle","hashing","again","account","account-hashing"])
   test("Baidu newly observed media stop requires a new folder review: "+phase,()=>scenario("cold-media-stop-"+phase));
 
 for(const phase of ["lost","wrong","order","count","completion","redirect","unknown","local","absent","ambiguous","missing","expired","replaced","late"])
@@ -3292,7 +3292,7 @@ for(const state of ["before","after","unavailable","current","prior","no-revisio
   test("Baidu stopped upload: read-only comparison and separate restart decision "+state,()=>scenario("direct-outbound-recovery-"+state));
 }
 
-for(const phase of ["idle","hashing","running","remote","remote-hashing","remote-unnamed","prior","prior-hashing","mount","mount-hashing","remote-expired","auth-expired"]){
+for(const phase of ["idle","hashing","running","remote","remote-hashing","remote-unnamed","prior","prior-hashing","mount","mount-hashing","account","account-hashing","remote-expired","auth-expired"]){
   test("Baidu upload retires a prior local review after another job or media stop: "+phase,()=>scenario("direct-outbound-retire-"+phase));
 }
 

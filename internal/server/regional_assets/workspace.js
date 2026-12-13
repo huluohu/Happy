@@ -730,7 +730,7 @@
             // grant is being hashed. Repeated polls must not undo a fresh
             // choice. These fields signal a change, not permission to retry.
             if(baiduOutbound){
-              const issue=["check-local","check-remote","check-prior","auth-failed","pair-media-unavailable"].includes(result.state)?
+              const issue=["check-local","check-remote","check-prior","auth-failed","pair-media-unavailable","upload-account-changed"].includes(result.state)?
                 JSON.stringify([result.state,result.source,result.destination,result.checkUploadName,result.checkUploadReceiptRevision]):null;
               if((result.active===true&&!scheduleActive)||(issue!==null&&issue!==lastUploadIssue)){
                 schedulePick++;
@@ -742,7 +742,7 @@
             // Retire an older review (even mid-digest) on new uncertainty.
             // A repeated receipt must leave a fresh manual choice usable.
             if(baiduPair){
-              const issue=["check-remote","pair-local-record-unverified","pair-media-unavailable"].includes(result.state)?
+              const issue=["check-remote","pair-local-record-unverified","pair-media-unavailable","pair-account-changed"].includes(result.state)?
                 JSON.stringify([result.state,result.windowEnds,result.source,result.destination,
                   result.checkUploadName,result.checkUploadReceiptRevision]):null;
               if(issue!==null&&issue!==lastUploadIssue){
