@@ -260,6 +260,69 @@ class Cohort(unittest.TestCase):
         self.assertEqual(self.calls, ['amd64', 'arm64'])
         self.assertFalse(self.dest.exists())
 
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_standalone_review_requires_exact_requested_supplements(self):
+        self.stage_script()
+        inputs = []
+        for arch in cohort.ARCHES:
+            path = self.root / arch
+            path.write_bytes(arch.encode())
+            inputs.append(path)
+        pins = [sha256(path.read_bytes()).hexdigest() for path in inputs]
+        def verified(arch, raw):
+            self.assertEqual(raw, arch.encode())
+            return {'frpc': raw, 'frps': b'server', 'LICENSE': b'notice'}
+        with patch.dict(cohort.supplement, {'checked_members': verified}):
+            previous = os.umask(0o002)
+            try:
+                self.invoke(inputs, checker=True)
+            finally:
+                os.umask(previous)
+            receipt = self.dest/'cohort.json'
+            pin = sha256(receipt.read_bytes()).hexdigest()
+            def review(archives=inputs, approved=pins, digest=pin):
+                return cohort.verify_service(self.dest, self.commit, digest, archives, approved)
+            with patch.object(cohort.subprocess, 'run', side_effect=AssertionError), \
+                 patch.object(cohort.subprocess, 'check_output', side_effect=AssertionError):
+                self.assertIsNone(review())
+                for archives, approved in ((None, None), (inputs, None), (None, pins),
+                                           (inputs[::-1], pins), (inputs, pins[::-1])):
+                    with self.assertRaises(ValueError):
+                        review(archives, approved)
+                target = self.dest/'frpc-arm64.tar'
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+                target.write_bytes((self.dest/'frpc-amd64.tar').read_bytes())
+                with self.assertRaises(ValueError):
+                    review()
+                # Even an updated receipt cannot substitute a role or architecture.
+                report = json.loads(receipt.read_bytes())
+                report['clientSupplements']['arm64']['sha256'] = sha256(target.read_bytes()).hexdigest()
+                receipt.write_text(json.dumps(report))
+                with self.assertRaises(ValueError):
+                    review(digest=sha256(receipt.read_bytes()).hexdigest())
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux renameat2')
+    def test_standalone_review_without_supplements(self):
+        self.stage_script()
+        self.invoke(checker=True)
+        pin = sha256((self.dest/'cohort.json').read_bytes()).hexdigest()
+        self.assertIsNone(cohort.verify_service(self.dest, self.commit, pin))
+        with self.assertRaises(ValueError):
+            cohort.verify_service(self.dest, '3'*40, pin)
+        with self.assertRaises(ValueError):
+            cohort.verify_service(self.dest, self.commit, '4'*64)
+        with self.assertRaises(ValueError):
+            cohort.verify_service(self.dest, self.commit, pin, [self.root]*2, ['5'*64]*2)
+        extra = self.dest/'frpc-arm64.tar'
+        extra.write_bytes(b'not selected')
+        with self.assertRaises(ValueError):
+            cohort.verify_service(self.dest, self.commit, pin)
+        extra.unlink()
+        helper = self.dest/'arm64/happy-frp-managed-helper'
+        helper.write_bytes(helper.read_bytes() + b'changed')
+        with self.assertRaises(ValueError):
+            cohort.verify_service(self.dest, self.commit, pin)
+
     def test_client_only_payload_is_bound_to_the_same_arch_and_outside_approval(self):
         archives = []
         for arch in ('amd64', 'arm64'):

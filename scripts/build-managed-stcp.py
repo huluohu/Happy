@@ -104,6 +104,7 @@ def check_file(directory, name, pin, arch):
     binary = name in ('happy', HELPER)
     limit = {'happy': 128 << 20, HELPER: 96 << 20, 'FRP-LICENSE': 1 << 20,
              'managed-stcp.json': 4096, 'approved.json': 96 << 10,
+             'frpc-amd64.tar': 34 << 20, 'frpc-arm64.tar': 34 << 20,
              'build-managed-stcp.py': 256 << 10, 'cohort.json': 8192, 'docker-pair.json': 64 << 10}[name]
     original = os.stat(name, dir_fd=directory, follow_symlinks=False)
     if not stat.S_ISREG(original.st_mode):

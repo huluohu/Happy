@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import runpy
 import subprocess
+import sys
 import tempfile
 import tarfile
 
@@ -167,7 +168,89 @@ def frontend(web):
     return {'node': node, 'npm': npm, 'lockSHA256': sha256(lock).hexdigest()}
 
 
-def client_payloads(stage, clients):
+class PayloadDigest:
+    def __init__(self):
+        self.hash = sha256()
+
+    def write(self, data):
+        self.hash.update(data)
+        return len(data)
+
+
+def client_receipt(arch, archive, approved):
+    # The external archive pin and the project's locked upstream verification
+    # are both mandatory. Recreate only the canonical client tar's digest.
+    raw = supplement['read_archive'](archive)
+    need(sha256(raw).hexdigest() == pair['reviewed_pin'](approved), 'wrong release archive')
+    files = supplement['checked_members'](arch, raw)
+    output = PayloadDigest()
+    supplement['emit_payload'](output, files, client_only=True)
+    return {'file': 'frpc-' + arch + '.tar', 'sha256': output.hash.hexdigest(),
+            'version': supplement['VERSION'], 'frpcSHA256': sha256(files['frpc']).hexdigest()}
+
+
+def verify_service(directory, commit, receipt, clients=None, pins=None):
+    # Read only local delivery bytes. The pinned statement, not embedded
+    # Git metadata or a live service, is the authority for the source commit.
+    with pair['reviewed_directory'](directory) as fd:
+        report = pair['check_file'](fd, 'cohort.json', receipt, None)
+        fields = {'format', 'sourceCommit', 'sourceTree', 'frontend', 'webSHA256',
+                  'bundles', 'systemdChecker'}
+        names = {'cohort.json', 'build-managed-stcp.py', *ARCHES}
+        extras = 'clientSupplements' in report
+        if extras:
+            fields.add('clientSupplements')
+            names.update('frpc-' + arch + '.tar' for arch in ARCHES)
+        need(set(report) == fields and set(os.listdir(fd)) == names and
+             report['format'] == 'happy-managed-stcp-cohort-v3' and
+             re.fullmatch('[0-9a-f]{40}', commit) and commit != '0'*40 and
+             report['sourceCommit'] == commit and re.fullmatch('[0-9a-f]{40}', report['sourceTree']) and
+             isinstance(report['bundles'], dict) and set(report['bundles']) == set(ARCHES),
+             'wrong dedicated service cohort')
+        web = report['frontend']
+        need(report['sourceTree'] != '0'*40 and isinstance(web, dict) and
+             set(web) == {'node', 'npm', 'lockSHA256'} and web['npm'] == sbom['PINNED_NPM'] and
+             re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+', web['node']), 'invalid source receipt')
+        pair['reviewed_pin'](report['webSHA256'])
+        pair['reviewed_pin'](web['lockSHA256'])
+        if not extras:
+            need(clients is None and pins is None, 'unexpected client inputs')
+        else:
+            rows = report['clientSupplements']
+            need(isinstance(rows, dict) and set(rows) == set(ARCHES) and clients and pins and
+                 len(clients) == len(pins) == len(ARCHES) and 'v'+supplement['VERSION'] == pair['VERSION'],
+                 'both client releases and pins required')
+            for arch, archive, pin in zip(ARCHES, clients, pins):
+                expected = client_receipt(arch, archive, pin)
+                need(rows[arch] == expected, 'unexpected client supplement')
+                pair['check_file'](fd, expected['file'], expected['sha256'], None)
+        for arch in ARCHES:
+            pair['checked_bundle'](directory/arch, arch, report['bundles'][arch])
+        pair['check_systemd_export'](fd, report['systemdChecker'])
+
+
+def verify_cli(argv):
+    parser = argparse.ArgumentParser(allow_abbrev=False,
+        description='Check a dedicated v3 cohort against an approved receipt and commit. '
+                    'For included clients also provide the release archives and their separate SHA-256 pins.')
+    parser.add_argument('--directory', type=Path, required=True)
+    parser.add_argument('--source-commit', required=True)
+    parser.add_argument('--cohort-sha256', required=True)
+    parser.add_argument('--frpc-archives', nargs=2, type=Path, metavar=('AMD64','ARM64'))
+    parser.add_argument('--frpc-archive-sha256', nargs=2, metavar=('AMD64','ARM64'))
+    options = [arg.partition('=')[0] for arg in argv if arg.startswith('--')]
+    if len(set(options)) != len(options):
+        parser.error('supply each option once')
+    args = parser.parse_args(argv)
+    try:
+        verify_service(args.directory, args.source_commit, args.cohort_sha256,
+                       args.frpc_archives, args.frpc_archive_sha256)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, OverflowError, tarfile.TarError):
+        parser.error('dedicated cohort verification failed')
+    print('Dedicated service delivery matches the approved receipt; nothing installed or started.')
+
+
+def client_payloads(stage, clients, *, private=False):
     # Separate installation payloads: never place an extra binary or digest
     # inside an approved owner directory. Both upstream archives are pinned.
     need(len(clients) == len(ARCHES) and 'v' + supplement['VERSION'] == pair['VERSION'],
@@ -178,6 +261,8 @@ def client_payloads(stage, clients):
         output = stage / ('frpc-' + arch + '.tar')
         with output.open('xb') as stream:
             supplement['emit_payload'](stream, files, client_only=True)
+            if private:
+                os.fchmod(stream.fileno(), 0o600)
         receipts[arch] = {'file': output.name, 'sha256': digest(output),
                           'version': supplement['VERSION'], 'frpcSHA256': sha256(files['frpc']).hexdigest()}
     return receipts
@@ -209,7 +294,7 @@ def assemble(archive, commit, dest, *, clients=None, systemd_checker=False):
         stage = Path(tmp) / 'cohort'
         stage.mkdir(mode=0o700)
         checker = stage_checker(stage, commit) if systemd_checker else None
-        extras = client_payloads(stage, clients) if clients is not None else {}
+        extras = client_payloads(stage, clients, private=systemd_checker) if clients is not None else {}
         inputs = frontend(ROOT / 'web')
         web = web_digest(dist)
         for arch in ARCHES:
@@ -244,6 +329,8 @@ def assemble(archive, commit, dest, *, clients=None, systemd_checker=False):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['verify-service']:
+        sys.exit(verify_cli(sys.argv[2:]))
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--frp-zip', type=Path, required=True)
     parser.add_argument('--source-commit', required=True)

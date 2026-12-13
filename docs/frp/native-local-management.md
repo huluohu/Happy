@@ -180,6 +180,21 @@ python3 scripts/build-managed-stcp.py review --bundle /opt/happy-kit-amd64 \
 中的 `systemdChecker` 核对文件名和 SHA-256，不要直接运行收到的脚本。安装时仍需
 独立取得脚本、包清单和配置三项批准摘要。
 
+在**受信任的同版源码**中可独立核对这套交付，不需要 Docker。请把独立取得的
+`cohort.json` SHA-256 和完整提交号分别赋给 `COHORT_SHA`、`COMMIT`；
+`OUT` 为收到的完整套件绝对路径。若包含客户端，使用两份原版发布归档和
+各自独立核准的归档 SHA-256，顺序均为 amd64、arm64：
+
+```sh
+python3 scripts/build-managed-stcp-cohort.py verify-service \
+  --directory "$OUT" --source-commit "$COMMIT" --cohort-sha256 "$COHORT_SHA" \
+  --frpc-archives "$FRPC_AMD64_TAR_GZ" "$FRPC_ARM64_TAR_GZ" \
+  --frpc-archive-sha256 "$AMD64_ARCHIVE_SHA" "$ARM64_ARCHIVE_SHA"
+```
+
+若未打包客户端，去掉最后两个选项及其值。命令只核对收据声明的提交、双架构
+程序包、服务脚本和已选客户端；不证明编译来源，不安装或启动程序。
+
 请管理员预置以下路径。程序、脚本、unit 及它们的父目录由 root 持有，组和其他用户
 均不可写，不使用符号链接或硬链接。用专门的无特权本机账号运行，UID、主 GID
 固定在 1 至 65533，不与其他服务共用。
