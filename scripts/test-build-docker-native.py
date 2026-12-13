@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -104,7 +105,9 @@ class NativeDistribution(unittest.TestCase):
                     self.assertEqual([s for s in tar.getnames() if 'happy-native/' in s], [path])
                     self.assertEqual(tar.extractfile(path).read(), Path(product['path']).read_bytes())
                     self.assertEqual(tar.extractfile('Dockerfile').read(), (ROOT / 'Dockerfile').read_bytes())
-                argv = tool['build_argv'](self.rev, 'https://github.com/example/happy', arch, product)
+                argv = tool['build_argv'](self.rev, 'https://github.com/example/happy', arch, product,
+                                          source_epoch=0)
+                self.assertIn('SOURCE_DATE_EPOCH=0', argv)
                 self.assertIn('linux/' + arch, argv)
                 self.assertIn('HAPPY_PRODUCT_STAGE=native-product', argv)
                 self.assertIn('HAPPY_NATIVE_SHA256=' + product['sha256'], argv)
@@ -125,6 +128,7 @@ class NativeDistribution(unittest.TestCase):
 
             build.__globals__['verify_layout'] = tampered
         run = subprocess.run
+        epoch = self.git('show', '-s', '--format=%ct', self.rev)
         calls = []
 
         def tar(stream, members):
@@ -139,6 +143,9 @@ class NativeDistribution(unittest.TestCase):
                 return run(argv, **kwargs)
             arch = argv[argv.index('--platform') + 1].split('/')[1]
             calls.append(arch)
+            stamps = [argv[i + 1] for i, flag in enumerate(argv)
+                      if flag == '--build-arg' and argv[i + 1].split('=', 1)[0] == 'SOURCE_DATE_EPOCH']
+            self.assertEqual(stamps, ['SOURCE_DATE_EPOCH=' + epoch])
             if replace_amd64 and arch == 'arm64':
                 (self.root/'bin/packages/happy-docker-v1/happy-linux-amd64.tar').write_bytes(b'changed')
             self.assertIn('org.opencontainers.image.source=https://github.com/example/happy', argv)
@@ -448,6 +455,13 @@ class NativeDistribution(unittest.TestCase):
         arm = directory / 'happy-linux-arm64.tar'
         arm.write_bytes(arm.read_bytes() + b'changed')
         cli('amd64', ids['amd64'])
+
+    def test_native_epoch_wins_over_unrelated_buildx_environment(self):
+        ambient = str(int(self.git('show', '-s', '--format=%ct', self.rev)) + 42)
+        with patch.dict(os.environ, SOURCE_DATE_EPOCH=ambient):
+            _, calls = self.export()
+            self.assertEqual(calls, ['amd64', 'arm64'])
+            self.assertEqual(os.environ['SOURCE_DATE_EPOCH'], ambient)
 
     def test_pair_export_uses_both_verified_inputs_and_checks_last_layer(self):
         result, calls = self.export()

@@ -74,13 +74,18 @@ def write_context(root, revision, arch, product, context, *, frp=None):
     context.seek(0)
 
 
-def build_argv(revision, source, arch, product, *, bundled=False):
+def build_argv(revision, source, arch, product, *, source_epoch, bundled=False):
+    # Buildx otherwise inherits SOURCE_DATE_EPOCH from the invoking host.
+    # Bind generated image metadata to the verified native source, without
+    # requesting layer timestamp rewriting from the Docker exporter.
+    require(type(source_epoch) is int and 0 <= source_epoch < (1 << 33), 'invalid native source epoch')
     stage = 'native-frp-product' if bundled else 'native-product'
     network = ['--network', 'none'] if bundled else []
     return ['docker', 'buildx', 'build', '--file', 'Dockerfile', '--platform', 'linux/' + arch,
             '--label', 'org.opencontainers.image.revision=' + revision,
             '--label', 'org.opencontainers.image.source=' + source,
-            *network, '--build-arg', 'HAPPY_PRODUCT_STAGE=' + stage,
+            *network, '--build-arg', 'SOURCE_DATE_EPOCH=' + str(source_epoch),
+            '--build-arg', 'HAPPY_PRODUCT_STAGE=' + stage,
             '--build-arg', 'HAPPY_NATIVE_SHA256=' + product['sha256'],
             '--output', 'type=docker,dest=-', '-']
 
@@ -245,7 +250,8 @@ def export_pair(output, revision, source, products, plan, *, publish=None, archi
             write_context(ROOT, revision, arch, product, context,
                           frp=archives[arch] if archives is not None else None)
             with path.open('xb') as dest:
-                subprocess.run(build_argv(revision, plan['source'], arch, product, bundled=archives is not None),
+                subprocess.run(build_argv(revision, plan['source'], arch, product,
+                                          source_epoch=source['sourceDateEpoch'], bundled=archives is not None),
                                cwd=ROOT, stdin=context, stdout=dest, check=True)
         row = dict(platform='docker', architecture=arch, path=str(path), sha256=COHORT['sha'](path))
         COHORT['artifact'](row, revision, source['sourceTree'], product['sha256'], None)
