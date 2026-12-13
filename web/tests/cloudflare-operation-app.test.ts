@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Actual compiled App, controlled typed operation transport and captured core DTO. */
 import test from "node:test";
 import { APIError, setExpectedSession } from "../src/api.ts";
+import { authenticationRequest } from "../src/auth-transport.ts";
 import { cloudflareRequest } from "../src/cloudflare-operation-api.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "./captured-wire.ts";
@@ -103,6 +104,8 @@ for (const outcome of [
   "wrong-status",
   "new-key",
   "other-session",
+  "left-before-dispatch",
+  "lock-unavailable",
 ]) {
   test(
     "App preserves the right Cloudflare recovery after navigation: " + outcome,
@@ -125,6 +128,10 @@ for (const outcome of [
       let observed: any;
       let replacement: any;
       let retained: any;
+      let queue = false, entered = 0;
+      const lock = Promise.withResolvers<void>();
+      const cancelled = outcome === "left-before-dispatch" || outcome === "lock-unavailable";
+      const queued = cancelled || outcome === "lost";
       t.mock.method(globalThis, "fetch", async (url, init) => {
         const action = String(url).split("/").pop()!;
         calls.push(action);
@@ -180,7 +187,23 @@ for (const outcome of [
           if (path === "cancel") return { cancelled: true };
           throw Error(path);
         },
-        undefined,
+        queued
+          ? (action, current) =>
+              authenticationRequest(
+                {
+                  async request(_name, enter) {
+                    if (queue) {
+                      entered++;
+                      await lock.promise;
+                      if (outcome === "lock-unavailable") throw Error("no lock");
+                    }
+                    return enter();
+                  },
+                },
+                action,
+                current,
+              )
+          : undefined,
         {
           api: { APIError },
           components: ["./CloudflareOperation.vue", "./ApprovalReview.vue"],
@@ -206,14 +229,43 @@ for (const outcome of [
         await flush();
       };
       await prepare();
-      await click(
+      queue = queued;
+      const submitting = click(
         h
           .nodes()
           .find(
             (n) => n.type === "button" && n.text === "Confirm one DNS PATCH",
           )!,
       );
+      if (queued) {
+        await flush();
+        const premature = !!retained.value[state.ownerStamp];
+        const phantom = h.nodes().some((n) => n.props.id === "cf-operation-recover");
+        if (outcome === "left-before-dispatch") {
+          view.navigate("overview");
+          await flush();
+        }
+        queue = false;
+        lock.resolve();
+        assert.equal(entered, 1);
+        assert.equal(premature, false);
+        assert.equal(phantom, false);
+      }
+      await submitting;
       await flush();
+      if (cancelled) {
+        view.navigate("overview");
+        await flush();
+        view.navigate("ddns");
+        await flush();
+        assert.deepEqual(calls, ["descriptor", "preview"]);
+        assert.ok(!retained.value[state.ownerStamp]);
+        assert.ok(h.nodes().every((n) => n.props.id !== "cf-operation-recover"));
+        await prepare();
+        assert.ok(h.id("cf-operation-review"));
+        assert.deepEqual(calls, ["descriptor", "preview", "descriptor", "preview"]);
+        return;
+      }
       assert.equal(observed.saved.key, observed.body.key);
       assert.equal(observed.saved.review.id, observed.body.planId);
       assert.equal(observed.saved.dispatched, true);

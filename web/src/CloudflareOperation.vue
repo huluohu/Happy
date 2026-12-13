@@ -73,7 +73,9 @@ const controller = new CloudflareController(
   () => {
     revision.value++;
     const owner = controller.flow?.context.owner ?? props.context?.owner;
-    if (owner)
+    // A queued confirmation has no server receipt. Retain its exact tuple
+    // only once the transport enters dispatch, before awaiting any reply.
+    if (owner && (!controller.flow || controller.flow.dispatched))
       emit("retain", {
         owner,
         flow: controller.flow ? copyCloudflareFlow(controller.flow) : null,
@@ -91,7 +93,8 @@ const model = computed(() => {
   return {
     review: controller.review,
     flow:
-      props.context?.owner === controller.flow?.context.owner
+      controller.flow?.dispatched &&
+      props.context?.owner === controller.flow.context.owner
         ? controller.flow
         : null,
     observation:
