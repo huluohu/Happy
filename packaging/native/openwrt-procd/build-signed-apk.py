@@ -498,6 +498,15 @@ def verify_local_apk(args):
 
 def retain_local_apk(args):
     """Keep a reviewed local-file APK and its exact native ELF together. No signing or installation."""
+    return _retain_apk(args, repository=False)
+
+
+def retain_repository_apk(args):
+    """Keep the original signed repository index, signed APK and exact ELF together. No keys copied."""
+    return _retain_apk(args, repository=True)
+
+
+def _retain_apk(args, *, repository):
     import ctypes
 
     output = args.output
@@ -515,19 +524,25 @@ def retain_local_apk(args):
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
     pins = {}
-    for source in (args.apk, args.binary, args.public_key, args.imagebuilder_host/"bin/apk"):
+    verify = verify_repository_apk if repository else verify_local_apk
+    inputs = [args.apk, args.binary, args.public_key, args.imagebuilder_host/"bin/apk"]
+    copies = [("happy.apk", args.apk, MAX_APK-1, args.apk_sha256),
+              ("happy", args.binary, STAGE.MAX_BINARY, args.sha256)]
+    if repository:
+        inputs.extend((args.index, args.index_public_key))
+        copies.append(("packages.adb", args.index, 8 << 20, args.index_sha256))
+    for source in inputs:
         if not source.is_absolute() or source.resolve(strict=True) != source:
             raise ValueError("canonical retention inputs required")
         st = source.lstat()
         if not stat.S_ISREG(st.st_mode):
             raise ValueError("regular retention inputs required")
         pins[source] = inode_pin(st)
-    receipt = verify_local_apk(args)
+    receipt = verify(args)
     with tempfile.TemporaryDirectory(prefix=".happy-retain-", dir=parent) as tmp:
         pair = Path(tmp)/"pair"
         pair.mkdir(mode=0o700)
-        for name, source, limit, expected in (("happy.apk", args.apk, MAX_APK-1, args.apk_sha256),
-                                               ("happy", args.binary, STAGE.MAX_BINARY, args.sha256)):
+        for name, source, limit, expected in copies:
             data = STAGE.read_input(source, limit)
             if hashlib.sha256(data).hexdigest() != expected:
                 raise ValueError("retention bytes changed")
@@ -542,12 +557,14 @@ def retain_local_apk(args):
                     raise ValueError("unexpected retained file")
                 pins[path] = inode_pin(st)
             del data
-        if stat.S_IMODE(pair.lstat().st_mode) != 0o700 or set(os.listdir(pair)) != {"happy.apk", "happy"}:
+        if stat.S_IMODE(pair.lstat().st_mode) != 0o700 or set(os.listdir(pair)) != {row[0] for row in copies}:
             raise ValueError("unexpected retention layout")
         pins[pair] = inode_pin(pair.lstat())
         copied = argparse.Namespace(**vars(args))
         copied.apk, copied.binary = pair/"happy.apk", pair/"happy"
-        if verify_local_apk(copied) != receipt:
+        if repository:
+            copied.index = pair/"packages.adb"
+        if verify(copied) != receipt:
             raise ValueError("retained local APK readback differs")
         directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         fd = os.open(pair, directory)
@@ -675,7 +692,7 @@ def verify_repository_apk(args, *, exact_spec=None):
 def verify_local_main(argv, *, retain=False, repository=False):
     operation = retain_local_apk if retain else verify_local_apk
     if repository:
-        operation = verify_repository_apk
+        operation = retain_repository_apk if retain else verify_repository_apk
     parser = argparse.ArgumentParser(description=operation.__doc__, allow_abbrev=False)
     if repository:
         for option in ("index", "index-public-key"):
@@ -696,6 +713,8 @@ def verify_local_main(argv, *, retain=False, repository=False):
     try:
         receipt = operation(args)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
+        if repository and retain:
+            parser.exit(1, "Repository APK retention refused or unconfirmed; inspect the destination separately.\n")
         if repository:
             parser.exit(1, "Retained OpenWrt repository identity unconfirmed.\n")
         if retain:
@@ -705,6 +724,8 @@ def verify_local_main(argv, *, retain=False, repository=False):
 
 
 def main():
+    if sys.argv[1:2] == ["--retain-repository-apk"]:
+        return verify_local_main(sys.argv[2:], retain=True, repository=True)
     if sys.argv[1:2] == ["--verify-repository-apk"]:
         return verify_local_main(sys.argv[2:], repository=True)
     if sys.argv[1:2] == ["--retain-local-apk"]:

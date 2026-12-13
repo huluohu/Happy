@@ -68,7 +68,7 @@ class LocalAPKReceipt(unittest.TestCase):
                     self.assertEqual(argv[-2], "verify")
                     self.assertEqual([x.read_bytes() for x in keys.iterdir()], [repo_key.read_bytes()])
                     calls.append("index")
-                    if fault == "index-signature":
+                    if fault == "index-signature" or (fault == "second-index" and len(seen) == 2):
                         raise subprocess.CalledProcessError(1, argv)
                     return
                 self.assertEqual(argv[-2], "verify")
@@ -90,8 +90,24 @@ class LocalAPKReceipt(unittest.TestCase):
                     if Path(argv[-1]).read_bytes() == b"private comparison":
                         calls.append("compare")
                         return json.dumps({"packages": [row]}).encode()
-                    self.assertEqual(calls, ["index"])
-                    self.assertEqual(Path(argv[-1]).read_bytes(), index.read_bytes())
+                    self.assertEqual(calls, ["index", "regenerate", "compare"] * (len(seen)-1) + ["index"])
+                    if retain and len(seen) == 2:
+                        if fault == "raced":
+                            self.assertEqual(list(destination.iterdir()), [])
+                        else:
+                            self.assertFalse(destination.exists())
+                        copied, = root.glob(".happy-retain-*/pair/packages.adb")
+                        self.assertTrue(Path(argv[-1]).samefile(copied))
+                        if fault == "late-index":
+                            copied.write_bytes(b"changed")
+                        if fault == "late-original":
+                            index.rename(root / "old-index")
+                            index.write_bytes((root / "old-index").read_bytes())
+                        if fault == "late-index-key":
+                            repo_key.rename(root / "old-key")
+                            repo_key.write_bytes((root / "old-key").read_bytes())
+                    if fault != "late-index":
+                        self.assertEqual(Path(argv[-1]).read_bytes(), index.read_bytes())
                     if fault == "index-swap":
                         index.rename(root / "saved")
                         index.write_bytes((root / "saved").read_bytes())
@@ -140,7 +156,7 @@ class LocalAPKReceipt(unittest.TestCase):
                 if fault == "repeat":
                     argv.extend(["--index", str(index)])
             if retain:
-                argv[1] = "--retain-local-apk"
+                argv[1] = "--retain-repository-apk" if repository else "--retain-local-apk"
                 argv.extend(["--output", str(destination)])
                 if fault == "repeat":
                     argv.extend(["--target", target])
@@ -155,6 +171,14 @@ class LocalAPKReceipt(unittest.TestCase):
                     self.assertEqual(result.exception.code, 2 if fault == "repeat" else 1)
                     self.assertEqual(out.getvalue(), "")
                     if repository:
+                        if retain:
+                            if fault in {"occupied", "raced"}:
+                                self.assertEqual(list(destination.iterdir()), [])
+                            else:
+                                self.assertFalse(destination.exists())
+                            if fault in {"late-original", "late-index", "late-index-key", "second-index"}:
+                                self.assertEqual(len(seen), 2)
+                                self.assertEqual(calls.count("index"), 2)
                         if fault in ("index-pin", "key-pin", "index-signature", "signature", "repeat"):
                             self.assertNotIn("regenerate", calls)
                         if fault in ("suffix", "scope", "origin"):
@@ -171,8 +195,10 @@ class LocalAPKReceipt(unittest.TestCase):
             if retain:
                 self.assertEqual(len(seen), 2)
                 self.assertEqual(destination.stat().st_mode & 0o777, 0o700)
-                self.assertEqual({p.name:p.read_bytes() for p in destination.iterdir()},
-                                 {"happy.apk":package.read_bytes(), "happy":binary.read_bytes()})
+                expected = {"happy.apk":package.read_bytes(), "happy":binary.read_bytes()}
+                if repository:
+                    expected["packages.adb"] = index.read_bytes()
+                self.assertEqual({p.name:p.read_bytes() for p in destination.iterdir()}, expected)
                 for p in destination.iterdir():
                     self.assertEqual(p.stat().st_mode & 0o777, 0o600)
                     self.assertEqual(p.stat().st_nlink, 1)
@@ -183,7 +209,23 @@ class LocalAPKReceipt(unittest.TestCase):
                 self.assertEqual(receipt["indexSha256"], digest(index))
                 self.assertEqual(receipt["packageSha256"], approved)
                 self.assertEqual(receipt["indexPublicKeySha256"], digest(repo_key))
-                self.assertEqual(calls, ["index", "regenerate", "compare"])
+                self.assertEqual(calls, ["index", "regenerate", "compare"] * (2 if retain else 1))
+                if retain:
+                    for p in (index, package, binary):
+                        p.rename(root / ("old-" + p.name))
+                    index, package, binary = (destination / name for name in ("packages.adb", "happy.apk", "happy"))
+                    replay = argv[:-2]
+                    replay[1] = "--verify-repository-apk"
+                    for option, path in (("--index", index), ("--apk", package), ("--binary", binary)):
+                        replay[replay.index(option)+1] = str(path)
+                    recorded = io.StringIO()
+                    with mock.patch.object(sys, "argv", replay), mock.patch.object(apk.subprocess, "run", side_effect=verify), \
+                         mock.patch.object(apk, "bounded_adbdump", side_effect=dump), \
+                         mock.patch.object(apk, "read_signing_key", side_effect=AssertionError("no signing")), \
+                         contextlib.redirect_stdout(recorded):
+                        apk.main()
+                    self.assertEqual(json.loads(recorded.getvalue()), receipt)
+                    self.assertEqual(calls, ["index", "regenerate", "compare"] * 3)
                 return
             self.assertEqual(receipt["localFileQ1"], "Q1qqqqqqqqqqqqqqqqqqqqqqqqqqo=")
             self.assertEqual(receipt["initSha256"], digest(apk.ROOT / "files/happy.init"))
@@ -236,6 +278,17 @@ class LocalAPKReceipt(unittest.TestCase):
         for target in apk.APK_ARCH:
             with self.subTest(target=target):
                 self.run_case(target, repository=True)
+
+    def test_retain_repository_before_maintenance(self):
+        for target in apk.APK_ARCH:
+            with self.subTest(target=target):
+                self.run_case(target, retain=True, repository=True)
+
+    def test_retention_requires_stable_original_and_staged_repository(self):
+        for fault in ("repeat", "index-pin", "key-pin", "signature", "index-signature", "suffix", "second-index",
+                      "late-index", "late-original", "late-index-key", "occupied", "unsafe", "raced", "second", "source"):
+            with self.subTest(fault=fault):
+                self.run_case("linux-arm64", fault, retain=True, repository=True)
 
     def test_repository_mismatch_never_returns_local_identity(self):
         for fault in ("repeat", "index-pin", "key-pin", "signature", "index-signature", "index-swap", "late-package",
