@@ -41,7 +41,7 @@ def stamp(st):
             st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def check_status_credentials(path, uid, gid):
+def check_status_credentials(path, uid, gid, groups):
     limit = 32 << 10
     with open(path, "rb") as status:
         raw = status.read(limit + 1)
@@ -50,6 +50,7 @@ def check_status_credentials(path, uid, gid):
     expected = {
         b"Uid": [str(uid).encode()] * 4,
         b"Gid": [str(gid).encode()] * 4,
+        b"Groups": [str(group).encode() for group in groups],
         **dict.fromkeys((b"CapInh", b"CapPrm", b"CapEff", b"CapAmb"), [zero]),
     }
     seen = set()
@@ -65,14 +66,15 @@ def check_status_credentials(path, uid, gid):
 def actor():
     need(sys.platform == "linux", "Linux host-side preflight required")
     uid, gid = os.geteuid(), os.getegid()
+    groups = os.getgroups()
     need(uid > 0 and gid > 0 and os.getresuid() == (uid,) * 3
-         and os.getresgid() == (gid,) * 3 and set(os.getgroups()) <= {gid},
+         and os.getresgid() == (gid,) * 3 and set(groups) <= {gid},
          "expected exact non-root process credentials")
-    # The fourth UID/GID columns govern filesystem access. Check the
-    # calling thread as well as the process leader and reject capabilities
+    # The fourth UID/GID columns govern filesystem access. Compare both
+    # tasks with the same observed supplementary groups and reject capabilities
     # that can be used or made effective. CapBnd alone grants none.
-    check_status_credentials("/proc/self/status", uid, gid)
-    check_status_credentials("/proc/thread-self/status", uid, gid)
+    check_status_credentials("/proc/self/status", uid, gid, groups)
+    check_status_credentials("/proc/thread-self/status", uid, gid, groups)
     return uid, gid
 
 

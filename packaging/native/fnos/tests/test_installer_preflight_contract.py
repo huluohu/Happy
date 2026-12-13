@@ -86,6 +86,7 @@ class InstallerInputPreflight(unittest.TestCase):
         clean = {
             b"Uid": b" ".join([str(uid).encode()] * 4),
             b"Gid": b" ".join([str(gid).encode()] * 4),
+            b"Groups": b" ".join(str(group).encode() for group in os.getgroups()),
             **dict.fromkeys((b"CapInh", b"CapPrm", b"CapEff", b"CapAmb"), zero),
         }
 
@@ -93,7 +94,18 @@ class InstallerInputPreflight(unittest.TestCase):
             return b"".join(key + b":\t" + value + b"\n" for key, value in values.items())
 
         normal = encode(clean)
+        for groups in ([], [gid]):
+            with self.subTest(groups=groups):
+                data = encode({**clean, b"Groups": b" ".join(str(g).encode() for g in groups)})
+                with patch.object(os, "getgroups", return_value=groups), \
+                        patch("builtins.open", side_effect=lambda *args: io.BytesIO(data)):
+                    self.assertEqual(actor(), (uid, gid))
+        alternate = b"" if clean[b"Groups"] else str(gid).encode()
         negatives = {
+            "leader_extra_group": ("process", encode({**clean, b"Groups": str(gid + 1).encode()})),
+            "thread_group_mismatch": ("thread", encode({**clean, b"Groups": alternate})),
+            "duplicate_groups": ("process", normal + b"Groups:\t" + clean[b"Groups"] + b"\n"),
+            "missing_groups": ("thread", encode({k: v for k, v in clean.items() if k != b"Groups"})),
             "process_fsuid": ("process", encode({**clean, b"Uid": clean[b"Uid"].rsplit(b" ", 1)[0] +
                                                 b" " + str(uid + 1).encode()})),
             "thread_fsgid": ("thread", encode({**clean, b"Gid": clean[b"Gid"].rsplit(b" ", 1)[0] +
