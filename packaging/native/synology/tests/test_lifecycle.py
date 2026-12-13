@@ -688,6 +688,61 @@ exec /bin/sleep 40
         self.registration()  # Legacy single-volume install.
         self.assertEqual(self.invoke("preuninst", "UPGRADE"), 0)
 
+    def test_upgrade_protects_legacy_external_root_without_large_profile(self):
+        self.install()
+        self.enroll()
+        root = self.base/"legacy disk"
+        manifest = self.registration()
+        binding = json.loads(manifest.read_bytes())
+        binding["mediaRoot"] = str(root)
+        raw = json.dumps(binding, separators=(",", ":")).encode()
+        manifest.write_bytes(raw)
+        grant = self.app/"enable"
+        lock = self.app/"state.json.lock"
+        reply = self.base/"upgrade-check"
+
+        def outgoing(expected):
+            before = {p: p.read_bytes() for p in self.app.iterdir()}
+            self.assertEqual(self.invoke("preuninst", "UPGRADE"), expected)
+            self.assertEqual({p: p.read_bytes() for p in self.app.iterdir()}, before)
+            self.assertEqual(grant.read_text(), self.digest+"\n")
+            self.assertFalse((self.app/"worker-started").exists())
+
+        lock.touch(mode=0o600)
+        outgoing(4)
+        self.assertFalse(root.exists())
+        self.assertEqual(self.invoke("preuninst", "UNINSTALL"), 0)
+        root.mkdir(mode=0o700)
+        store = root/"private-files-v1"
+        store.mkdir(mode=0o700)
+        index = store/"index.json"
+        index.write_bytes(b"legacy")
+        index.chmod(0o600)
+        reply.write_bytes(b'{"status":"verified","receipt":"' + b"1"*64 + b'"}\n')
+        outgoing(4)  # An ordinary local directory is not the enrolled mount.
+        script = self.scripts/"preuninst"
+        point = "    check_media_mount(app, root)\n"
+        source = script.read_text()
+        self.assertEqual(source.count(point), 1)
+        script.write_text(source.replace(point, "    assert root.name == 'legacy disk'\n"))
+        outgoing(0)
+        with lock.open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            outgoing(4)
+        for bad in (raw+b"\n", raw.replace(b'"mediaRoot":', b'"mediaRoot":"/","mediaRoot":'),
+                    raw.replace(b'"owner":', b'"unrecognized":')):
+            manifest.write_bytes(bad)
+            outgoing(4)
+        manifest.write_bytes(raw)
+        reply.write_bytes(b'{"status":"media_unverified"}\n')
+        outgoing(4)
+        lock.unlink()
+        outgoing(4)
+        self.assertFalse(lock.exists())
+        self.registration()
+        outgoing(0)  # An existing single-volume registration needs neither check.
+        self.assertEqual(index.read_bytes(), b"legacy")
+
     def test_mounted_catalog_and_exact_launch_argument(self):
         self.install()
         self.enroll()

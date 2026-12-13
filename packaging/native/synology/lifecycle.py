@@ -97,7 +97,7 @@ def check_media_mount(app, root):
     require(found)
 
 
-def enrolled_media(app, target, exe):
+def enrolled_media(app, target, exe, *, expected=None):
     manifest = app/"file-folders-enrolled-v1.json"
     try:
         manifest.lstat()
@@ -105,6 +105,7 @@ def enrolled_media(app, target, exe):
         return []
     with regular(manifest, {os.getuid()}, 0o600, 4096) as stream:
         raw = stream.read(4097)
+    require(expected is None or raw == expected)
     registration = json.loads(raw)
     binding = {key: registration[key] for key in ("store", "owner", "epoch")}
     require(re.fullmatch("fs-[0-9a-f]{32}", binding["store"])
@@ -416,10 +417,12 @@ def check_outgoing_media(app, target, pin, state):
         raw = source.read(4097)
         registration = json.loads(raw)
         require(type(registration) is dict)
-        if "largeMediaProfile" in registration:
-            require(registration["largeMediaProfile"] == "mounted-media-v1" and state is not None)
+        # mediaRoot also exists on legacy external libraries. The profile
+        # selects larger file limits, not whether the disk must be present.
+        if "mediaRoot" in registration or "largeMediaProfile" in registration:
+            require("mediaRoot" in registration and state is not None)
             with product(target, pin) as exe:
-                require(enrolled_media(app, target, exe))
+                require(enrolled_media(app, target, exe, expected=raw))
                 fd = exe.fileno()
                 result = subprocess.run(
                     [f"/proc/self/fd/{fd}", "folders-upgrade-media-check", "--data", str(app),
