@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+# Runtime helpers must be traversable by Happy and not group-writable.
+umask 022
 arch=$1
 variant=$2
 dest=$3
@@ -29,8 +31,16 @@ esac
 printf '%s  %s\n' "$sum" "$archive" | sha256sum -c -
 tar -xzf "$archive" -C "$work" "$name/frpc" "$name/frps" "$name/LICENSE"
 for binary in frpc frps; do
-  install -m 0755 "$work/$name/$binary" "$dest/usr/local/libexec/happy/$binary"
-  sha256sum "$work/$name/$binary" | cut -d ' ' -f 1 > "$dest/usr/local/libexec/happy/$binary.sha256"
-  chmod 0644 "$dest/usr/local/libexec/happy/$binary.sha256"
+  # A failing producer in a pipeline would otherwise leave an empty digest.
+  source_sum=$(sha256sum < "$work/$name/$binary")
+  target="$dest/usr/local/libexec/happy/$binary"
+  install -m 0755 "$work/$name/$binary" "$target"
+  installed_sum=$(sha256sum < "$target")
+  test "$installed_sum" = "$source_sum"
+  digest=${source_sum%% *}
+  test "${#digest}" -eq 64
+  case "$digest" in *[!0-9a-f]*) exit 1 ;; esac
+  printf '%s\n' "$digest" > "$target.sha256"
+  chmod 0644 "$target.sha256"
 done
 install -m 0644 "$work/$name/LICENSE" "$dest/usr/share/doc/happy/licenses/frp-Apache-2.0.txt"

@@ -343,15 +343,19 @@ class NativeDistribution(unittest.TestCase):
             # Exercise the installer, substituting only this synthetic archive's digest.
             command = 'curl() { echo unexpected-download >&2; exit 90; }\n' + helper.replace(
                 pin, hashlib.sha256(raw).hexdigest())
+
+            def invoke(dest, prefix=''):
+                return subprocess.run(['/bin/sh', '-c', prefix + '\n' + command, 'sh', arch, '', str(dest)],
+                                      cwd=self.root, capture_output=True, timeout=5,
+                                      env={'PATH': '/usr/bin:/bin', 'HAPPY_FRP_INPUT': 'local',
+                                           'TMPDIR': str(self.root)})
+
             dest = self.root / arch
             for supplied in (None, raw + b'changed', raw):
                 path.unlink(missing_ok=True)
                 if supplied is not None:
                     path.write_bytes(supplied)
-                result = subprocess.run(['/bin/sh', '-c', command, 'sh', arch, '', str(dest)],
-                                        cwd=self.root, capture_output=True, timeout=5,
-                                        env={'PATH': '/usr/bin:/bin', 'HAPPY_FRP_INPUT': 'local',
-                                             'TMPDIR': str(self.root)})
+                result = invoke(dest)
                 self.assertNotIn(b'unexpected-download', result.stderr)
                 self.assertEqual(result.returncode == 0, supplied == raw, result.stderr)
                 for name in ('frpc', 'frps'):
@@ -360,6 +364,35 @@ class NativeDistribution(unittest.TestCase):
                         self.assertEqual(installed.read_bytes(), payload[name])
                     else:
                         self.assertFalse(installed.exists())
+
+            # The native process runs as a non-root UID. Group-writable
+            # parents are refused and mode 0700 would make them inaccessible.
+            for mask in ('0002', '0077'):
+                dest = self.root / (arch + '-' + mask)
+                result = invoke(dest, 'umask ' + mask)
+                with self.subTest(arch=arch, mask=mask):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    for directory in ('usr', 'usr/local', 'usr/local/libexec', 'usr/local/libexec/happy'):
+                        self.assertEqual((dest / directory).stat().st_mode & 0o777, 0o755)
+                    for name in ('frpc', 'frps'):
+                        installed = dest / 'usr/local/libexec/happy' / name
+                        proof = installed.with_suffix('.sha256')
+                        self.assertEqual(installed.stat().st_mode & 0o777, 0o755)
+                        self.assertEqual(proof.stat().st_mode & 0o777, 0o644)
+                        self.assertEqual(proof.read_bytes(), (hashlib.sha256(payload[name]).hexdigest() + '\n').encode())
+
+            # Preserve the real archive authentication. Fail a later helper
+            # read, or emulate an install that produced different bytes.
+            for label, fault in (
+                ('read', 'sha256sum() { if [ "${1-}" = "-c" ]; then command sha256sum "$@"; else return 77; fi; }'),
+                ('copy', 'install() { command install "$@" || exit 91; printf x >> "$4"; }'),
+            ):
+                dest = self.root / (arch + '-' + label)
+                result = invoke(dest, fault)
+                with self.subTest(arch=arch, fault=label):
+                    self.assertNotIn(b'unexpected-download', result.stderr)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse((dest / 'usr/local/libexec/happy/frpc.sha256').exists())
 
     def test_recheck_actual_second_context_before_buildx(self):
         with self.assertRaisesRegex(ValueError, 'archive omitted tracked source'):
