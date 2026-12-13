@@ -241,6 +241,8 @@ python3 packaging/native/openwrt-procd/build-signed-ipk-feed.py \
   --output /private/out/happy-feed
 ```
 
+在 Linux 上使用当前用户所有、权限为 0700 的父目录。构建器先在私有暂存目录回读文件、复验签名，
+再用 `renameat2(RENAME_NOREPLACE)` 整体发布；不支持该操作时不覆盖或逐个写入目标目录。
 在一个新的目录中输出 IPK、`Packages.gz`、`Packages.sig` 和校验清单，不输出私钥。
 签名保护源索引，索引绑定 IPK 的长度和 SHA-256；**不能用 `opkg install ./happy.ipk`
 代替从签名源安装**。在工具所在的本机先独立核对发布方公钥摘要和包：

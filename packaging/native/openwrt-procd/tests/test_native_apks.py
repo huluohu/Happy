@@ -294,7 +294,8 @@ class NativeAPKs(unittest.TestCase):
         out = self.output / "opkg-24.10"
         name = "happy_1.2.3-r1_x86_64.ipk"
         self.assertEqual({p.name for p in out.iterdir()}, {name, "Packages.gz", "Packages.sig", "manifest.json"})
-        self.assertEqual([call.args[0][1] for call in tool.call_args_list], ["-S", "-V", "-V"])
+        # Sign, verify, reread the private feed, then check again at the pair boundary.
+        self.assertEqual([call.args[0][1] for call in tool.call_args_list], ["-S", "-V", "-V", "-V"])
         verified = original(out, options["ipk_host"], options["ipk_public_key"], options["ipk_public_key_sha256"])
         self.assertEqual(verified["binarySha256"], self.options["amd64_sha256"])
         self.assertEqual(verified["binarySha256"], receipt["binaries"]["amd64"])

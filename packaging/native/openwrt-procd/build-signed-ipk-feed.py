@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build one offline, signed OpenWrt 24.10 x86-64 opkg feed. Never installs."""
 import argparse
+import ctypes
 import gzip
 import hashlib
 import importlib.util
@@ -9,7 +10,6 @@ import json
 import os
 import re
 from pathlib import Path
-import shutil
 import stat
 import subprocess
 import sys
@@ -29,7 +29,7 @@ PAYLOAD_FORMAT = "happy-openwrt-24.10-ipk-payload-v1"
 
 def tar_bytes(rows):
     result = io.BytesIO()
-    with gzip.GzipFile(fileobj=result, filename="", mode="wb", mtime=0) as zipped:
+    with gzip.GzipFile(fileobj=result, filename="", mode="wb", compresslevel=9, mtime=0) as zipped:
         with tarfile.open(fileobj=zipped, mode="w|", format=tarfile.USTAR_FORMAT) as out:
             for name, perms, data in rows:
                 out.addfile(STAGE.archive_member("./" + name, perms, len(data)), io.BytesIO(data))
@@ -238,15 +238,12 @@ def verify(feed, host, pub, public_digest, *, retained=None, restore_to=None):
     if restore_to is not None:
         if feed in restore_to.parents or host in restore_to.parents:
             raise ValueError("use an output area outside the source feed and ImageBuilder")
-        restore_feed(restore_to, {filename: package, "Packages.gz": compressed, "Packages.sig": signed},
+        publish_feed(restore_to, {filename: package, "Packages.gz": compressed, "Packages.sig": signed},
                      receipt, observed, host, pub, public_digest)
     return receipt
 
 
-def restore_feed(output, artifacts, receipt, observed, host, pub, public_digest):
-    """Reassemble the three original opkg files; never replace an existing directory."""
-    import ctypes
-
+def publication_target(output):
     parent = output.parent
     if (sys.platform != "linux" or not output.is_absolute() or output.name in ("", ".", "..")
             or parent.resolve(strict=True) != parent or os.path.lexists(output)):
@@ -260,6 +257,15 @@ def restore_feed(output, artifacts, receipt, observed, host, pub, public_digest)
         raise ValueError("atomic no-replace rename unavailable")
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
+    return info, rename
+
+
+def publish_feed(output, artifacts, receipt, observed, host, pub, public_digest, *, original_parent=None):
+    """Publish a checked new or retained feed without replacing any existing directory."""
+    parent = output.parent
+    info, rename = publication_target(output)
+    if original_parent is not None and not os.path.samestat(original_parent, info):
+        raise ValueError("feed parent changed during signing")
     with tempfile.TemporaryDirectory(prefix=".happy-opkg-", dir=parent) as scratch:
         staged = Path(scratch) / "feed"
         staged.mkdir(mode=0o700)
@@ -278,10 +284,16 @@ def restore_feed(output, artifacts, receipt, observed, host, pub, public_digest)
         if stat.S_IMODE(staged.lstat().st_mode) != 0o700 or {p.name for p in staged.iterdir()} != set(artifacts):
             raise ValueError("unexpected staged directory")
         pins.append((staged, STAGE.input_stamp(staged.lstat())))
+        # verify() checks the selected IPK digest and signed, decompressed
+        # index. Also compare the exact metadata bytes, including the
+        # optional build manifest which opkg itself does not consume.
+        for name, data in artifacts.items():
+            if name != receipt["package"] and STAGE.read_input(staged/name, len(data)) != data:
+                raise ValueError("staged feed metadata differs")
         checked = verify(staged, host, pub, public_digest)
         if checked != {key: receipt[key] for key in
                        ("package", "packageSha256", "operatorPublicKeySha256", "binarySha256")}:
-            raise ValueError("restored feed does not match the approved original")
+            raise ValueError("staged feed does not match the approved package")
         directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         fd = os.open(staged, directory)
         try:
@@ -293,10 +305,10 @@ def restore_feed(output, artifacts, receipt, observed, host, pub, public_digest)
             if (not os.path.samestat(info, os.fstat(fd))
                     or stat.S_IMODE(os.fstat(fd).st_mode) != 0o700
                     or any(STAGE.input_stamp(path.lstat()) != stamp for path, stamp in pins)):
-                raise ValueError("source or restored feed changed")
+                raise ValueError("source or staged feed changed")
             # Both names are relative to the same verified parent; RENAME_NOREPLACE.
             if rename(fd, os.fsencode(staged.relative_to(parent)), fd, os.fsencode(output.name), 1):
-                raise OSError(ctypes.get_errno(), "cannot publish restored feed")
+                raise OSError(ctypes.get_errno(), "cannot publish staged feed")
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -305,17 +317,12 @@ def restore_feed(output, artifacts, receipt, observed, host, pub, public_digest)
 def build(binary, approved, version, host, key, pub, output):
     usign = host_usign(host)
     parent = output.parent
-    if not output.is_absolute() or parent.resolve(strict=True) != parent or output.name in ("", ".", ".."):
-        raise ValueError("output must be an absolute new feed directory")
-    info = parent.stat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-        raise ValueError("output parent must be owned with mode 0700")
-    if os.path.lexists(output):
-        raise FileExistsError("output already exists")
+    info, _ = publication_target(output)
     package, index = make_ipk(binary, approved, version)
     if verify_split_reader_member(package, index) != approved:
         raise ValueError("IPK embedded binary differs from the approved input")
-    public = STAGE.read_input(pub, 4096)
+    observed = []
+    public = STAGE.read_input(pub, 4096, observed=observed)
     filename = f"happy_{version}_{ARCH}.ipk"
     with tempfile.TemporaryDirectory(prefix=".happy-ipk-", dir=parent) as scratch_name:
         scratch = Path(scratch_name)
@@ -334,9 +341,13 @@ def build(binary, approved, version, host, key, pub, output):
         private.unlink()
         # The feed does not import a key or connect to a target. The operator
         # must verify and provision the public key through a separate channel.
+        # gzip.compress(mtime=0) on Python 3.11/3.12 can embed the host OS.
+        compressed = io.BytesIO()
+        with gzip.GzipFile(fileobj=compressed, filename="", mode="wb", compresslevel=9, mtime=0) as stream:
+            stream.write(index)
         artifacts = {
             filename: package,
-            "Packages.gz": gzip.compress(index, compresslevel=9, mtime=0),
+            "Packages.gz": compressed.getvalue(),
             "Packages.sig": STAGE.read_input(signature, 4096),
         }
         digests = {name: hashlib.sha256(data).hexdigest() for name, data in artifacts.items()}
@@ -345,23 +356,10 @@ def build(binary, approved, version, host, key, pub, output):
             "binarySha256": approved, "operatorPublicKeySha256": hashlib.sha256(public).hexdigest(),
             "deviceQualification": "not-run", "artifacts": digests,
         }, sort_keys=True, indent=2) + "\n").encode()
-        output.mkdir(mode=0o700)
-        try:
-            for name, data in artifacts.items():
-                fd = os.open(output / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, "wb") as entry:
-                    entry.write(data)
-                    entry.flush()
-                    os.fsync(entry.fileno())
-            for path in (output, parent):
-                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-        except BaseException:
-            shutil.rmtree(output)
-            raise
+    public_digest = hashlib.sha256(public).hexdigest()
+    receipt = {"package": filename, "packageSha256": digests[filename],
+               "operatorPublicKeySha256": public_digest, "binarySha256": approved}
+    publish_feed(output, artifacts, receipt, observed, host, pub, public_digest, original_parent=info)
     return digests[filename]
 
 
@@ -414,7 +412,7 @@ def main():
     try:
         digest = build(args.binary, args.sha256, args.version, args.imagebuilder_host,
                        args.signing_key, args.public_key, args.output)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, EOFError, zlib.error, subprocess.SubprocessError) as error:
         parser.exit(1, f"OpenWrt IPK feed build refused or unconfirmed ({type(error).__name__}); verify output.\n")
     print(f"verified_ipk_sha256 {digest}")
 
