@@ -1,3 +1,4 @@
+import { authenticationRequest } from "../src/auth-transport.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { harness, flush, click, set } from "./auth-static-harness.ts";
@@ -141,6 +142,7 @@ test("output-folder review cannot survive a management hold or dispatch from its
 for (const example of [
   "show expiry", "expired in queue", "one ms before expiry", "already expired", "wrong binding",
   "wrong directory", "wrong leaf", "different owner", "already enabled", "remove", "wrong removal", "lost reply",
+  "owner returned", "page returned", "binding returned",
 ] as const) {
   test("certificate output review: " + example, async (t) => {
     const remove = example === "remove" || example === "wrong removal";
@@ -157,6 +159,7 @@ for (const example of [
     let tick: (() => void) | undefined;
     let release: (() => void) | undefined;
     let queue = false, changes = 0;
+    let respond: (() => void) | undefined;
     const calls: string[] = [];
     const h = harness(async (path, body) => {
       assert.equal(path, "http/tls/compose-pair-mapping");
@@ -171,6 +174,8 @@ for (const example of [
       };
       assert.equal(body.confirm, true);
       assert.equal(body.review, "d".repeat(48));
+      if (example.endsWith(" returned"))
+        await new Promise<void>((resolve) => { respond = resolve; });
       if (example === "lost reply") throw Error("connection_unknown");
       return { renewal: { ...pair, revision: 3, mappingDirectory: remove ? undefined : directory } };
     }, async (action, current) => {
@@ -229,6 +234,22 @@ for (const example of [
     if (example === "already enabled") view.props.pair = { ...pair, enabled: true };
     await flush();
     release();
+    if (example.endsWith(" returned")) {
+      await flush();
+      assert.ok(respond);
+      if (example === "owner returned") view.props.authority = "second";
+      if (example === "page returned") view.props.active = false;
+      if (example === "binding returned") view.props.pair = { ...pair, binding: "9".repeat(64) };
+      await flush();
+      Object.assign(view.props, { authority: "first", active: true, pair });
+      await flush();
+      respond();
+      await confirm;
+      assert.deepEqual(calls, [initial, "install"]);
+      assert.equal(changes, 0, "do not refresh another visit after an old install settles");
+      assert.equal(h.id("compose-mapping-preview").parent!.props.disabled, false);
+      return;
+    }
     await confirm;
     const dispatched = ["one ms before expiry", "remove", "lost reply"].includes(example);
     assert.deepEqual(calls, dispatched ? [initial, "install"] : [initial]);
@@ -282,3 +303,154 @@ test("TLS page reads back the paused output after a lost response without publis
   assert.ok(h.id("frontend-pair-mapping-state").children.some((n) => n.text === directory));
   assert.ok(h.id("compose-mapping-remove"));
 });
+
+for (const remove of [false, true]) {
+  test(
+    "pending mapping " +
+      (remove ? "removal" : "installation") +
+      " stays held through opening and cancelling the separate renewal review",
+    async (t) => {
+      const directory = "/data/certificate-exports/consumer";
+      const pair: FrontendPairRenewal = {
+        listen: "127.0.0.1:18443",
+        hosts: ["owned.test", "edge.owned.test"],
+        binding: "a".repeat(64),
+        revision: 0,
+        phase: "paused",
+        enabled: false,
+        mappingEditable: true,
+        activeLeafSHA256: "b".repeat(64),
+        ...(remove
+          ? { mappingDirectory: directory, mappingPhase: "paused" as const }
+          : {}),
+      };
+      const calls: string[] = [];
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      let locks = 0,
+        tail = Promise.resolve();
+      const h = harness(
+        async (path, body) => {
+          if (path === "http/tls") {
+            calls.push("read");
+            return {
+              mode: "short-term-sealed-memory",
+              version: 9,
+              canManage: true,
+              privateKeyMaxBytes: 4096,
+              items: [],
+              pairRenewal:
+                calls.length === 1
+                  ? pair
+                  : {
+                      ...pair,
+                      revision: 1,
+                      mappingDirectory: remove ? undefined : directory,
+                      mappingPhase: remove ? undefined : "paused",
+                    },
+            };
+          }
+          assert.equal(path, "http/tls/compose-pair-mapping");
+          calls.push(body.action);
+          if (body.action === (remove ? "preview-remove" : "preview"))
+            return {
+              renewal: pair,
+              review: {
+                directory,
+                remove,
+                token: "e".repeat(48),
+                leafSHA256: pair.activeLeafSHA256,
+                expires: new Date(Date.now() + 180000).toISOString(),
+              },
+            };
+          assert.equal(body.action, "install");
+          await pending;
+          throw Error("missing response");
+        },
+        (action, current) =>
+          authenticationRequest(
+            {
+              request(_name, run) {
+                locks++;
+                const started = tail.then(run);
+                tail = started.then(
+                  () => {},
+                  () => {},
+                );
+                return started;
+              },
+            },
+            action,
+            current,
+          ),
+        { components: ["./ComposePairMapping.vue"] },
+      );
+      const view = h.mount("FrontendTLSView.vue", {
+        active: true,
+        blocked: false,
+        locale: "en",
+        recovery: null,
+        state: {
+          version: 9,
+          identityVersion: 2,
+          sessionStamp: "owner-session",
+          ownerStamp: "owner",
+          canManageAccounts: true,
+          writeBlocked: false,
+          jobs: [],
+          services: [],
+        },
+      });
+      t.after(() => view.app.unmount());
+      const control = () =>
+        remove
+          ? h.id("compose-mapping-remove")
+          : h.id("compose-mapping-preview").parent!;
+      const preview = async () => {
+        if (remove) {
+          await click(control());
+          return;
+        }
+        await set(h.id("compose-mapping-name"), "consumer");
+        await control().parent!.props.onSubmit({ preventDefault() {} });
+        await flush();
+      };
+      await flush();
+      await preview();
+      const install = click(h.id("compose-mapping-install"));
+      await flush();
+      assert.equal(control().props.disabled, true);
+      await click(h.id("frontend-pair-renewal-action"));
+      const cancel = h
+        .id("frontend-pair-renewal-apply")
+        .parent!.children.find((n) => n.type === "button" && !n.props.id)!;
+      await click(cancel);
+      const stillHeld = control().props.disabled;
+      const before = locks;
+      const second = !stillHeld ? preview() : undefined;
+      await flush();
+      const queued = locks - before;
+      finish();
+      await install;
+      await second;
+      await flush();
+      assert.deepEqual(calls, [
+        "read",
+        remove ? "preview-remove" : "preview",
+        "install",
+        "read",
+      ]);
+      assert.ok(
+        h.id(remove ? "compose-mapping-preview" : "compose-mapping-remove"),
+      );
+      assert.equal(
+        queued,
+        0,
+        "no second preview queued and discarded while the opposite folder action settles",
+      );
+      assert.equal(stillHeld, true);
+    },
+  );
+}

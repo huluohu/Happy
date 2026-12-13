@@ -109,9 +109,14 @@ const problem = ref(false);
 const expired = ref(false);
 let epoch = 0;
 let attached = true;
+// A separate renewal review can hold the form but cannot unsend a mapping.
+// Keep only the dispatch identity; never retain the approval for reuse.
+let installing: { stamp: number; authority: string; binding: string } | undefined;
 function clearLocal() {
+  if (!attached || !props.active || !installing || installing.authority !== props.authority ||
+      installing.binding !== props.pair.binding) installing = undefined;
   ++epoch;
-  busy.value = false;
+  busy.value = installing !== undefined;
   review.value = undefined;
   problem.value = expired.value = false;
   name.value = "";
@@ -181,7 +186,6 @@ async function command(
   const approved = review.value;
   if ((action === "install" || action === "cancel") !== !!approved) return;
   const stamp = ++epoch;
-  const authority = props.authority;
   const current = () => stamp === epoch && usable();
   const dispatchable = () => current() && (!approved ||
     (approved === review.value && withinWindow(approved)));
@@ -204,6 +208,8 @@ async function command(
   try {
     const result = await authenticationTransaction(() => {
       sent = true;
+      if (action === "install")
+        installing = { stamp, authority: props.authority, binding: body.binding };
       if (approved) review.value = undefined;
       return api<Reply>("http/tls/compose-pair-mapping", body);
     }, dispatchable);
@@ -225,8 +231,11 @@ async function command(
       }
     }
     // A missing response is not a retry authorization. Read the live mapping.
-    if (sent && action === "install" && attached && props.active && authority === props.authority)
+    if (installing?.stamp === stamp) {
+      installing = undefined;
+      busy.value = false;
       emit("changed");
+    }
   }
 }
 </script>
