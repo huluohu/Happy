@@ -206,6 +206,15 @@ The guarded installer requires a successful System Version read before QDK's
 minimum firmware check. QDK compares the first three numeric components;
 additional dotted numeric components do not change that comparison.
 
+For a new ordinary build, `qpkg.cfg` binds the reviewed architecture,
+Happy binary, source marker and vendor service. The fresh installer checks
+their installed bytes, ownership and modes before linking the service and
+again after the post-install hook before activation. Do not modify these
+files in the hook. If a check fails, inspect the partial installation
+before retrying. A previously prepared ordinary project with the exact
+old configuration and matching approved files can still be rebuilt; the
+new configuration is generated privately without changing that archive.
+
 For an ordinary fresh install, the guarded installer reads back Happy's name,
 version, minimum firmware, install path, service path and priority before the post-install
 hook and again before setting the enabled flag. Startup also requires a

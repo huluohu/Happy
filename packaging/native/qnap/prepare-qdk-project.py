@@ -170,6 +170,12 @@ def actor_config(selector, product, marker, service, hook, helper):
     return f'happy_actor_v1="{selector}:{product}:{marker}:{service}:{hook}:{helper}"\n'.encode()
 
 
+def vendor_config(selector, product, marker, service):
+    need(selector in MACHINES and all(match(HASH, x) for x in (product, marker, service)),
+         "invalid package vendor marker")
+    return f'happy_vendor_v1="{selector}:{product}:{marker}:{service}"\n'.encode()
+
+
 def config_bytes(r):
     base = ('QPKG_NAME="Happy"\nQPKG_DISPLAY_NAME="Happy"\n'
             f'QPKG_VER="{r["version"]}"\nQPKG_AUTHOR="Happy"\nQPKG_RC_NUM="101"\n'
@@ -178,6 +184,8 @@ def config_bytes(r):
         files = r["files"]
         base += actor_config(r["qdkArch"], files["happy"], digest(source_marker(r)),
                              files["Happy.sh"], files[ACTOR_HOOK], files[ACTOR_HELPER])
+    elif r.get("format") == FORMAT:
+        base += vendor_config(r["qdkArch"], r["files"]["happy"], digest(source_marker(r)), r["files"]["Happy.sh"])
     return base
 
 

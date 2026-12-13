@@ -293,8 +293,9 @@ def guard_unregistration(vendor):
 # staged local actor into an ordinary auto-start installation.
 LOCAL_CONTROL = rb"""
 happy_actor_v1=
+happy_vendor_v1=
 . qpkg.cfg
-readonly happy_actor_v1
+readonly happy_actor_v1 happy_vendor_v1
 
 happy_qdk_profile_matches() (
     root=$SYS_QPKG_DIR
@@ -302,16 +303,20 @@ happy_qdk_profile_matches() (
         for item in "$root/Happy-local-actor.sh" "$root/bin/happy-qnap-owned-start"; do
             [ ! -e "$item" ] && [ ! -L "$item" ] || exit 1
         done
-        exit 0
+        expected=$happy_vendor_v1
+        set -- bin/happy share/source.json Happy.sh
+    else
+        [ -z "$happy_vendor_v1" ] && [ "$SYS_QPKG_SERVICE_ENABLED" = FALSE ] || exit 1
+        expected=$happy_actor_v1
+        set -- bin/happy share/source.json Happy.sh Happy-local-actor.sh bin/happy-qnap-owned-start
     fi
-    [ "$SYS_QPKG_SERVICE_ENABLED" = FALSE ] &&
-        [ "$root" = "$SYS_QPKG_INSTALL_PATH/Happy" ] || exit 1
+    [ "$root" = "$SYS_QPKG_INSTALL_PATH/Happy" ] || exit 1
     for dir in "$root" "$root/bin" "$root/share"; do
         [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(cd -P "$dir" && pwd -P)" = "$dir" ] || exit 1
         case "$(/bin/stat -c '%u:%a' "$dir")" in 0:755|0:750|0:700) ;; *) exit 1 ;; esac
     done
     observed=$SYS_CPU_ARCH
-    for name in bin/happy share/source.json Happy.sh Happy-local-actor.sh bin/happy-qnap-owned-start; do
+    for name in "$@"; do
         file=$root/$name
         mode=755
         [ "$name" != share/source.json ] || mode=644
@@ -320,7 +325,7 @@ happy_qdk_profile_matches() (
         digest=$(PATH=/bin:/usr/bin sha256sum < "$file") || exit 1
         observed=$observed:${digest%% *}
     done
-    [ "$observed" = "$happy_actor_v1" ]
+    [ "$observed" = "$expected" ]
 )
 """
 LOCAL_LINKS = rb"""

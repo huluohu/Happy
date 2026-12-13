@@ -326,13 +326,15 @@ def qdk_native(path, arch, rev, tree, wanted, *, paired=False):
             need(evidence["actorHelperSHA256"] != wanted, "local actor helper must be distinct from Happy")
             with select(tar, "./Happy-local-actor.sh", project["LIMITS"]["Happy.sh"]) as stream:
                 evidence["actorHookSHA256"] = file_digest(stream, "sha256").hexdigest()
-            if paired:
-                with select(tar, "./share/source.json", 1 << 20) as stream:
-                    marker = file_digest(stream, "sha256").hexdigest()
-                expected_cfg += project["actor_config"](
-                    {"amd64":"x86_64", "arm64":"arm_64"}[arch], wanted, marker,
-                    evidence["serviceSHA256"], evidence["actorHookSHA256"], evidence["actorHelperSHA256"])
         if paired:
+            with select(tar, "./share/source.json", 1 << 20) as stream:
+                marker = file_digest(stream, "sha256").hexdigest()
+            common = ({"amd64":"x86_64", "arm64":"arm_64"}[arch], wanted, marker, evidence["serviceSHA256"])
+            if actor <= seen:
+                expected_cfg += project["actor_config"](*common, evidence["actorHookSHA256"], evidence["actorHelperSHA256"])
+            elif b"happy_vendor_v1" in controls["qinstall.sh"] or controls["qpkg.cfg"] != expected_cfg:
+                # A historical installer and its exact previous config remain readable.
+                expected_cfg += project["vendor_config"](*common)
             need(controls["qpkg.cfg"] == expected_cfg, "unexpected QDK configuration")
     return evidence
 

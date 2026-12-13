@@ -145,7 +145,12 @@ def stage_project(flat, prepared, review, work):
     roster = qdk.write_project(project, out, stage, files, review)
     del files
     # Always regenerate the configuration and source marker in private.
-    need(expected is None or expected == roster, "prepared controls differ from reviewed project")
+    if expected is not None and expected != roster:
+        # Older ordinary projects lack the installed-payload pin. Only the
+        # exact former template is valid; never copy its cfg into the build.
+        legacy = qdk.config_bytes(dict(version=review["version"], minimumQTS=review["minimumQTS"]))
+        need(review["format"] == qdk.FORMAT and expected == (roster | {"qpkg.cfg": qdk.digest(legacy)}),
+             "prepared controls differ from reviewed project")
     return project, out, roster
 
 

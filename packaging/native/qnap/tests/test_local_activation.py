@@ -77,6 +77,9 @@ register_qpkg(){
 pkg_post_install(){
     echo post
     case "$FAULT" in
+        binary-post) printf x >> "$SYS_QPKG_DIR/bin/happy" ;;
+        source-post) printf x >> "$SYS_QPKG_DIR/share/source.json" ;;
+        service-post) printf x >> "$SYS_QPKG_DIR/Happy.sh" ;;
         stale-post) actual=TRUE ;;
         flag-post) SYS_QPKG_SERVICE_ENABLED=TRUE ;;
         mode-post) chmod 777 "$SYS_QPKG_DIR/Happy-local-actor.sh" ;;
@@ -87,10 +90,33 @@ start_service(){ echo start; }
 """ + code, capture_output=True, timeout=4, env={
                         "PATH": "/bin:/usr/bin", "SYS_QPKG_DIR": str(home), "SYS_QPKG_INSTALL_PATH": str(f.root),
                         "SYS_CPU_ARCH": selector if fault != "machine" else "wrong",
-                        "happy_actor_v1": "inherited", "SYS_QPKG_SERVICE_ENABLED": "TRUE", "FAULT": fault})
+                        "happy_actor_v1": "inherited", "happy_vendor_v1": "inherited", "SYS_QPKG_SERVICE_ENABLED": "TRUE", "FAULT": fault})
                     self.assertEqual((result.returncode, result.stdout), (rc, expected), result.stderr)
                 if not actor:
                     run(expected=b"vendor\nlink\nregister\npost\nenable\nstart\ninstalled\n", rc=0)
+                    original = cfg
+                    cfg = original.split(b"happy_vendor_v1=")[0]
+                    run(expected=b"vendor\n")
+                    cfg = original
+                    for fault in ("machine", "owner"):
+                        with self.subTest(selector=selector, fault=fault):
+                            run(fault, b"vendor\n")
+                    for fault, name in (("binary-post", "bin/happy"), ("source-post", "share/source.json"),
+                                        ("service-post", "Happy.sh")):
+                        item = home / name
+                        old, mode = item.read_bytes(), item.stat().st_mode
+                        with self.subTest(selector=selector, missing=name):
+                            item.unlink()
+                            run(expected=b"vendor\n")
+                        item.write_bytes(old)
+                        item.chmod(mode)
+                        with self.subTest(selector=selector, changed=name):
+                            item.chmod(0o777)
+                            run(expected=b"vendor\n")
+                        item.chmod(mode)
+                        with self.subTest(selector=selector, post=fault):
+                            run(fault, b"vendor\nlink\nregister\npost\n")
+                        item.write_bytes(old)
                     (home / project.ACTOR_HOOK).write_bytes(b"unreviewed")
                     run(expected=b"vendor\n")
                     continue
@@ -117,6 +143,27 @@ start_service(){ echo start; }
                 for fault in ("stale-post", "flag-post", "mode-post"):
                     run(fault, b"disable\nlink\nregister\npost\n")
 
+    def test_archived_ordinary_project_is_rebuilt_without_touching_original(self):
+        for selector in ("x86_64", "arm_64"):
+            f, _ = self.stage(selector, False)
+            cfg = f.project / "qpkg.cfg"
+            current = cfg.read_bytes()
+            legacy = current.split(b"happy_vendor_v1=")[0]
+            review = json.loads(f.review.read_bytes())
+            for index, raw in enumerate((legacy, legacy + b"# altered\n")):
+                cfg.write_bytes(raw)
+                work = f.root / str(index)
+                work.mkdir()
+                if index:
+                    with self.assertRaisesRegex(ValueError, "prepared controls"):
+                        builder.stage_project(None, f.project, review, work)
+                else:
+                    dest, _, roster = builder.stage_project(None, f.project, review, work)
+                    self.assertEqual((dest / "qpkg.cfg").read_bytes(), current)
+                    self.assertIn(b"happy_vendor_v1=", current)
+                    self.assertEqual(roster["qpkg.cfg"], fixtures.digest(current))
+                self.assertEqual(cfg.read_bytes(), raw)
+
     def test_pair_consumer_binds_marker_to_actual_actor_files(self):
         check = runpy.run_path(str(HERE.parents[2] / "scripts/verify-platform-cohort.py"))["qdk_native"]
 
@@ -140,16 +187,19 @@ start_service(){ echo start; }
                 data = (f.root / "payload").read_bytes()
                 package = f.root / "fixture.qpkg"
                 cfg = (f.project / "qpkg.cfg").read_bytes()
-                for changed in ("", "profile", "digest") if actor else ("", "profile"):
+                for changed in ("", "profile", "digest") if actor else ("", "profile", "digest", "missing", "legacy"):
                     candidate = cfg
                     if changed == "profile":
                         candidate = (cfg.split(b"happy_actor_v1=")[0] if actor
                                      else cfg + b'happy_actor_v1="unreviewed"\n')
                     if changed == "digest":
                         candidate = cfg.replace(roster[selector + "/share/source.json"].encode(), b"e"*64)
+                    if changed in ("missing", "legacy"):
+                        candidate = cfg.split(b"happy_vendor_v1=")[0]
+                    installer = guard.LOCAL_CONTROL if changed != "legacy" else b"inert"
                     raw = pack({".": b"", "built_info": b"time = 20250612\n",
                                 "qpkg.cfg": candidate, "package_routines": f.routines,
-                                "qinstall.sh": b"inert"}, "w:gz")
+                                "qinstall.sh": installer}, "w:gz")
                     controls = pack({"control.tar.gz": raw}, "w:")
                     header = (f'#!/bin/sh\nexpr match "$cpu_arch" "{cpu}"\nscript_len=1024\n'
                               f'offset=$(/usr/bin/expr $script_len + {len(controls)})\n'
@@ -157,7 +207,7 @@ start_service(){ echo start; }
                     footer = b" "*40 + b"1234567890" + b" "*10 + b"Happy".ljust(20) + b"0.1.2".ljust(10) + b"QNAPQPKG  "
                     package.write_bytes(header.encode().ljust(1016) + b"\nexit 1\n" + controls + data + footer)
                     args = (package, arch, fixtures.REV, fixtures.TREE, roster[selector + "/bin/happy"])
-                    if changed:
+                    if changed not in ("", "legacy"):
                         with self.assertRaisesRegex(ValueError, "configuration"):
                             check(*args, paired=True)
                     else:
