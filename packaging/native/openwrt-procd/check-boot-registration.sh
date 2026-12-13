@@ -1,5 +1,10 @@
 #!/bin/sh
 # Explicit, read-only comparison with the approved installed init entry.
+# After deliberate activation and boot registration, for split HTTPS only:
+# sh ./check-boot-registration.sh --activated-split "$INIT_SHA256" \
+#     "$ENABLED_CONFIG_SHA256" "$PORT" "$APP_UUID" "$FILES_UUID"
+# Use independent pins for the approved package init and exact enabled
+# /etc/config/happy bytes, never derive approval from the inspected files.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
@@ -8,6 +13,23 @@ umask 077
 
 refuse() { printf 'Happy boot registration check refused: %s\n' "$1" >&2; exit 1; }
 mode=boot
+activated=no
+if [ "${1:-}" = --activated-split ]; then
+    [ "$#" -eq 6 ] || refuse 'expected --activated-split INIT_SHA256 CONFIG_SHA256 PORT APP_UUID FILES_UUID'
+    activated=yes
+    config_pin=$3 port=$4
+    case "$config_pin" in *[!0-9a-f]*) refuse 'invalid approved config SHA-256';; esac
+    [ "${#config_pin}" -eq 64 ] || refuse 'invalid approved config SHA-256'
+    case "$port" in ''|0*|*[!0-9]*) refuse 'invalid port';; esac
+    [ "${#port}" -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || refuse 'invalid port'
+    # The trusted reader emits only distinct, nonzero lowercase UUIDs.
+    for role in "$5" "$6"; do
+        case "$role" in *[!0-9a-fA-F-]*) refuse 'invalid UUID';; esac
+        [ "${#role}" -eq 36 ] || refuse 'invalid UUID'
+    done
+    required=$(printf 'split %s %s' "$5" "$6" | tr 'A-F' 'a-f') || refuse 'invalid UUID'
+    set -- "$2"
+fi
 if [ "${1:-}" = --after-removal ]; then
     [ "$#" -eq 1 ] || refuse 'expected --after-removal alone'
     mode=removed
@@ -69,6 +91,35 @@ unique_happy_aliases() {
     done
 }
 
+# Hold the approved bytes for the same committed/effective view used by
+# happy.init. Do not run the installed service, or expose UCI diagnostics.
+activated_snapshot() (
+    local usr=/usr config=/etc/config/happy helper=/usr/libexec/happy/openwrt-split-uci.uc
+    local dir c h value view
+    for dir in "$usr" "$usr/libexec" "$usr/libexec/happy" /etc/config; do
+        [ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+        value=$(stat -c "$fmt" "$dir") || exit 1
+        case "$value" in 0:0:700:*|0:0:711:*|0:0:750:*|0:0:755:*) printf '%s\n' "$value";; *) exit 1;; esac
+    done
+    [ -f "$config" ] && [ ! -L "$config" ] && [ -f "$helper" ] && [ ! -L "$helper" ] || exit 1
+    c=$(stat -c "$fmt" "$config") && h=$(stat -c "$fmt" "$helper") || exit 1
+    case "$c" in 0:0:600:1:*|0:0:644:1:*) ;; *) exit 1;; esac
+    case "$h" in 0:0:644:1:*) ;; *) exit 1;; esac
+    [ "$(stat -c %s "$config")" -le 4096 ] && [ "$(stat -c %s "$helper")" -le 8192 ] || exit 1
+    exec 3<"$config" 4<"$helper" || exit 1
+    [ "$(stat -Lc "$fmt" /proc/self/fd/3)" = "$c" ] &&
+        [ "$(stat -Lc "$fmt" /proc/self/fd/4)" = "$h" ] || exit 1
+    value=$(sha256sum /proc/self/fd/3) && [ "${value%% *}" = "$config_pin" ] || exit 1
+    value=$(sha256sum /proc/self/fd/4) &&
+        [ "${value%% *}" = 096d0a52cdcbd70367c2c94836b7b62a06ac563e13f9f427490fc2e337e0dcdc ] || exit 1
+    view=$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HAPPY_OPENWRT_REQUIRE_ENABLED=1 \
+        HAPPY_OPENWRT_ENDPOINT="$port:https" /usr/bin/ucode - <&4 2>/dev/null) || exit 1
+    value=$(sha256sum /proc/self/fd/3) && [ "${value%% *}" = "$config_pin" ] || exit 1
+    [ "$view" = "$required" ] && [ "$(stat -c "$fmt" "$config")" = "$c" ] &&
+        [ "$(stat -c "$fmt" "$helper")" = "$h" ] || exit 1
+    printf '%s\n' "$c" "$h"
+)
+
 snapshot() {
     protected_dir /etc && protected_dir /etc/rc.d && protected_dir /etc/init.d || return 1
     unique_happy_aliases || return 1
@@ -124,7 +175,10 @@ hash=$(
     printf '%s\n' "${value%% *}"
 ) 3<"$init" || refuse 'cannot pin or hash canonical init'
 [ "$hash" = "$approved" ] || refuse 'canonical init differs from approved package'
-if [ "$mode" = maintenance ]; then
+if [ "$activated" = yes ]; then
+    first=$(activated_snapshot) && last=$(activated_snapshot) && [ "$first" = "$last" ] ||
+        refuse 'check approved enabled split HTTPS configuration and reader'
+elif [ "$mode" = maintenance ]; then
     manager_clear && sleep 1 && manager_clear ||
         refuse 'cannot confirm removal of the Happy procd registration; do not replace the package'
 fi
@@ -132,6 +186,8 @@ after=$(snapshot) || refuse 'registration changed during observation'
 [ "$before" = "$after" ] || refuse 'registration changed during observation'
 if [ "$mode" = maintenance ]; then
     printf '%s\n' 'No standard Happy boot aliases or procd entry observed (registration only; process exit not verified).'
+elif [ "$activated" = yes ]; then
+    printf '%s\n' 'Happy boot aliases and enabled split HTTPS configuration match (mounts, process and actual boot not verified).'
 else
     printf '%s\n' 'Happy boot aliases match the approved init (registration only).'
 fi

@@ -145,6 +145,84 @@ printf '{\n}\n'
                     if case in ("wrong-init", "start", "stop", "dangling", "legacy"):
                         self.assertFalse(trace.exists())
 
+    def test_activated_split_is_an_explicit_joint_observation(self):
+        app = "80dc07a4-b8e9-4d0c-91ef-1cb709a8d956"
+        files = "31cc1034-7667-4a23-81e6-cd8fbbd36510"
+        reader = (SCRIPT.parent / "files/openwrt-split-uci.uc").read_bytes()
+        for case in ("ok", "disabled", "effective", "wrong-port", "swapped", "wrong-config",
+                     "wrong-init", "same", "helper", "symlink", "changed", "relinked", "late-relink", "missing"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                etc, usr = root / "etc", root / "usr"
+                for folder in (etc, etc / "init.d", etc / "config", etc / "rc.d",
+                               usr, usr / "libexec", usr / "libexec/happy"):
+                    folder.mkdir()
+                    folder.chmod(0o755)
+                init = etc / "init.d/happy"
+                init.write_bytes(b"never run\n")
+                init.chmod(0o755)
+                start = etc / "rc.d/S95happy"
+                start.symlink_to("../init.d/happy")
+                (etc / "rc.d/K10happy").symlink_to("../init.d/happy")
+                config, helper = etc / "config/happy", usr / "libexec/happy/openwrt-split-uci.uc"
+                helper.write_bytes(reader if case != "helper" else b"other")
+                helper.chmod(0o644)
+                config.write_text("disabled" if case == "disabled" else "approved")
+                config.chmod(0o600)
+                if case == "symlink":
+                    config.rename(etc / "config/copy")
+                    config.symlink_to("copy")
+                # Only the ucode interpreter is simulated. Check its inherited
+                # descriptors, activation contract and endpoint without a router.
+                stub = root / "reader"
+                stub.write_text(f"""#!/bin/sh
+set -eu
+[ "$1" = - ] && [ "$HAPPY_OPENWRT_REQUIRE_ENABLED" = 1 ] || exit 1
+[ "$HAPPY_OPENWRT_ENDPOINT" = 16666:https ] || exit 1
+cmp - '{helper}' || exit 1
+[ "$(cat <&3)" = approved ] || exit 1
+echo private-reader-diagnostic >&2
+case '{case}' in
+    effective) exit 1 ;;
+    changed) cp '{config}' '{config}.tmp'; mv '{config}.tmp' '{config}' ;;
+    late-relink) if [ -f '{root}/once' ]; then ln -sfn '../init.d/other' '{start}'; else : > '{root}/once'; fi ;;
+    relinked) ln -sfn '../init.d/other' '{start}' ;;
+esac
+echo 'split {app} {files}'
+""")
+                stub.chmod(0o700)
+                args = ["--activated-split", hashlib.sha256(init.read_bytes()).hexdigest(),
+                        hashlib.sha256(config.read_bytes()).hexdigest(), "16666", app.upper(), files]
+                if case == "wrong-config":
+                    args[2] = "0" * 64
+                if case == "wrong-init":
+                    args[1] = "0" * 64
+                if case == "wrong-port":
+                    args[3] = "16667"
+                if case == "same":
+                    args[5] = app
+                if case == "swapped":
+                    args[4:6] = files, app
+                if case == "missing":
+                    args.pop()
+                source = SCRIPT.read_text().replace("/usr/bin/ucode", str(stub)).replace(
+                    "/etc", str(etc)).replace("/usr/libexec", str(usr / "libexec")).replace(
+                    "usr=/usr", "usr=" + str(usr)).replace("0:0:", f"{os.geteuid()}:{os.getegid()}:")
+                paths = tuple(root.rglob("*"))
+                before = self.shape(paths)
+                result = subprocess.run(["/bin/sh", "-s", "--", *args], input=source, text=True,
+                                        capture_output=True, timeout=4)
+                self.assertNotIn("private-reader-diagnostic", result.stderr)
+                if case not in ("changed", "relinked", "late-relink"):
+                    self.assertEqual(before, self.shape(paths))
+                if case == "ok":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("not verified", result.stdout)
+                else:
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    if case in ("changed", "relinked", "late-relink"):
+                        self.assertNotEqual(before, self.shape(paths))
+
     @staticmethod
     def shape(paths):
         snapshots = {}
