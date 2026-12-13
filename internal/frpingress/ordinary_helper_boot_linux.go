@@ -112,12 +112,37 @@ func managedHelperRoot(fd int) (*os.Root, error) {
 	return os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", fd))
 }
 
+// Inherited v3 boot framing: a required mode byte followed by the unchanged
+// reviewed JSON. Neither old raw JSON nor a missing mode selects a default.
+func writeManagedLaunch(w io.Writer, mode managedStartMode, raw []byte) error {
+	if !mode.valid() || len(raw) == 0 || len(raw) > managedHelperInputLimit {
+		return ErrRetirementUnavailable
+	}
+	if n, err := w.Write([]byte{byte(mode)}); err != nil || n != 1 {
+		return ErrRetirementUnavailable
+	}
+	if n, err := w.Write(raw); err != nil || n != len(raw) {
+		return ErrRetirementUnavailable
+	}
+	return nil
+}
+
+func readManagedLaunch(r io.Reader) (managedStartMode, managedHelperBoot, error) {
+	var prefix [1]byte
+	if _, err := io.ReadFull(r, prefix[:]); err != nil || !managedStartMode(prefix[0]).valid() {
+		return 0, managedHelperBoot{}, ErrRetirementUnavailable
+	}
+	b, err := parseManagedHelperBoot(r)
+	return managedStartMode(prefix[0]), b, err
+}
+
 // The owner reads the complete listener notice before it can submit any
 // action. This separate domain cannot be mistaken for a retirement receipt.
-func managedBoundNotice(scope ordinaryScope, b managedHelperBoot) [32]byte {
+func managedBoundNotice(scope ordinaryScope, b managedHelperBoot, mode managedStartMode) [32]byte {
 	seal := ordinaryPipeSeal(scope, ordinaryService(b.Retire.Service), b.Retire.Version, b.Retire.Request)
 	h := sha256.New()
-	h.Write([]byte("happy:managed-stcp:loopback-bound:v1\x00"))
+	h.Write([]byte("happy:managed-stcp:loopback-bound:v3\x00"))
+	h.Write([]byte{byte(mode)})
 	h.Write(seal[:])
 	h.Write(b.Manifest[:])
 	h.Write(b.Installation[:])

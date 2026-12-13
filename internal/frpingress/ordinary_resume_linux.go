@@ -29,3 +29,31 @@ func approvedStartRecord(p ordinaryProfile, r ordinaryRecord, target ordinarySer
 	}
 	return false, false
 }
+
+// This decision belongs to one reviewed launch, not to reusable approved.json.
+// Zero is not a default. Neither mode may follow a different ledger at startup.
+type managedStartMode byte
+
+const (
+	startEnrolled managedStartMode = 1
+	startResume   managedStartMode = 2
+)
+
+func reviewedStartMode(status string) managedStartMode {
+	switch status {
+	case "enrolled":
+		return startEnrolled
+	case "resume":
+		return startResume
+	}
+	return 0
+}
+
+func (mode managedStartMode) valid() bool {
+	return mode == startEnrolled || mode == startResume
+}
+
+func (mode managedStartMode) accepts(p ordinaryProfile, r ordinaryRecord, target ordinaryService, request [32]byte, version uint64) bool {
+	used, ok := approvedStartRecord(p, r, target, request, version)
+	return ok && mode.valid() && used == (mode == startResume)
+}

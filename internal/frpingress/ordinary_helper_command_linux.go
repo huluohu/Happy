@@ -86,7 +86,7 @@ func RunManagedFRPHelper(ctx context.Context) error {
 	if boot.SetReadDeadline(time.Now().Add(5*time.Second)) != nil {
 		return ErrRetirementUnavailable
 	}
-	b, err := parseManagedHelperBoot(boot)
+	mode, b, err := readManagedLaunch(boot)
 	if err != nil {
 		return err
 	}
@@ -146,14 +146,13 @@ func RunManagedFRPHelper(ctx context.Context) error {
 		return err
 	}
 	// Re-check under the manager lock after opening the actual ledger.
-	used, allowed := approvedStartRecord(profile, manager.current, ordinaryService(b.Retire.Service), b.Retire.Request, b.Retire.Version)
-	if !allowed {
+	if !mode.accepts(profile, manager.current, ordinaryService(b.Retire.Service), b.Retire.Request, b.Retire.Version) {
 		_ = manager.close(live)
 		return ErrRetirementStale
 	}
 	bound := make(chan struct{})
 	sendBound := func() error {
-		notice := managedBoundNotice(scope, b)
+		notice := managedBoundNotice(scope, b, mode)
 		if live.Err() != nil || out.SetWriteDeadline(time.Now().Add(2*time.Second)) != nil {
 			return ErrRetirementUnavailable
 		}
@@ -171,38 +170,13 @@ func RunManagedFRPHelper(ctx context.Context) error {
 			actionDone <- ErrRetirementUnavailable
 			return
 		}
-		if used {
+		if mode == startResume {
 			_ = out.Close()
 			actionDone <- nil
 			return
 		}
-		// Bound the transaction, not the lifetime of an idle listener.
-		// Closing in on service shutdown wakes the blocked read below.
-		poll := []unix.PollFd{{Fd: 4, Events: unix.POLLIN}}
-		for {
-			n, err := unix.Poll(poll, 500)
-			if errors.Is(err, unix.EINTR) {
-				continue
-			}
-			if err != nil || live.Err() != nil || (n > 0 && poll[0].Revents&unix.POLLIN == 0) {
-				actionDone <- ErrRetirementUnavailable
-				return
-			}
-			if n > 0 {
-				break
-			}
-		}
-		one, stop := context.WithTimeout(live, 45*time.Second)
-		defer stop()
 		defer out.Close()
-		manager.mu.Lock()
-		registered := manager.authority != nil
-		manager.mu.Unlock()
-		if !registered {
-			actionDone <- ErrRetirementUnavailable
-			return
-		}
-		actionDone <- serveOrdinaryRetirePipe(one, manager, scope, ordinaryService(b.Retire.Service), b.Retire.Version, b.Retire.Request, in, out)
+		actionDone <- serveManagedReviewPipe(live, manager, scope, ordinaryService(b.Retire.Service), b.Retire.Version, b.Retire.Request, in, out)
 	}()
 	runErr := runOrdinaryManagedHelper(live, cfg, manager, pins, pins, manifest, sendBound)
 	cancel()

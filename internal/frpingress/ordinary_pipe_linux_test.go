@@ -15,6 +15,41 @@ import (
 	"time"
 )
 
+// Single-frame harness for the low-level lease tests only. The actual
+// managed helper exclusively uses serveManagedReviewPipe.
+func serveOrdinaryRetirePipe(ctx context.Context, m *ordinaryManager, s ordinaryScope, service ordinaryService, version uint64, request [32]byte, in, out *os.File) error {
+	if ctx == nil || m == nil || in == nil || out == nil || ctx.Err() != nil {
+		return ErrRetirementUnavailable
+	}
+	deadline, bounded := ctx.Deadline()
+	if !bounded {
+		return ErrRetirementUnavailable
+	}
+	i, ie := in.Stat()
+	o, oe := out.Stat()
+	if ie != nil || oe != nil || i.Mode()&os.ModeNamedPipe == 0 || o.Mode()&os.ModeNamedPipe == 0 || os.SameFile(i, o) ||
+		in.SetReadDeadline(deadline) != nil || out.SetWriteDeadline(deadline) != nil {
+		return ErrRetirementUnavailable
+	}
+	expected := ordinaryPipeSeal(s, service, version, request)
+	var frame [33]byte
+	n, e := io.ReadFull(in, frame[:])
+	if n != len(expected) || e != io.ErrUnexpectedEOF || [32]byte(frame[:32]) != expected || ctx.Err() != nil {
+		return ErrRetirementUnavailable
+	}
+	m.mu.Lock()
+	a := m.authority
+	m.mu.Unlock()
+	var review *ordinaryGenerationReview
+	if a != nil {
+		review, e = a.reviewPipeTarget(service, version, request)
+		if e != nil {
+			return e
+		}
+	}
+	return completeOrdinaryPipe(ctx, m, s, service, version, request, review, expected, out)
+}
+
 func TestOrdinaryPrivatePipePreservesOriginalSibling(t *testing.T) { testPrivatePipe(t, false) }
 func TestOrdinaryPrivatePipeUsesRegisteredSibling(t *testing.T)    { testPrivatePipe(t, true) }
 func testPrivatePipe(t *testing.T, managed bool) {

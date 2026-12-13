@@ -355,3 +355,60 @@ for (const scenario of ["version", "pair", "not-exact", "session", "failed"]) {
     );
   });
 }
+
+for (const scenario of [
+  "lost",
+  "reload",
+  "other",
+  "revision",
+  "extra",
+  "ledger",
+  "resume",
+]) {
+  test("same-run retirement receipt readback: " + scenario, async (t) => {
+    const read: Record<string, unknown> = {};
+    const pending = Promise.withResolvers<Response>();
+    const receipt = JSON.parse(exact);
+    if (scenario === "other") receipt.otherService = "new-B";
+    if (scenario === "revision") receipt.version++;
+    if (scenario === "extra") receipt.preview = token;
+    const snapshot = {
+      status: scenario === "resume" ? "resume" : "recorded",
+      version: 2,
+      ...(scenario === "ledger" ? {} : { receipt }),
+    };
+    if (scenario !== "lost") Object.assign(read, snapshot);
+    const { h, calls, has } = setup(
+      t,
+      "bound",
+      undefined,
+      undefined,
+      { GET: read },
+      pending.promise,
+    );
+    if (scenario === "lost") {
+      await flush();
+      await click(h.id("stcp-review"));
+      const done = click(h.id("stcp-confirm"));
+      await flush();
+      pending.reject(Error("HTTP response lost"));
+      await done;
+      assert.match(h.id("stcp-result").text!, /unconfirmed/i);
+    }
+    if (scenario === "lost") Object.assign(read, snapshot);
+    if (scenario === "lost") await click(h.id("stcp-read"));
+    await flush();
+    assert.equal(
+      has("stcp-result") &&
+        /^Service retired and its old connections closed/.test(
+          h.id("stcp-result").text!,
+        ),
+      scenario === "lost" || scenario === "reload",
+    );
+    assert.equal(has("stcp-confirm"), false);
+    assert.deepEqual(
+      calls.map((r) => r.method),
+      scenario === "lost" ? ["GET", "POST", "POST", "GET"] : ["GET"],
+    );
+  });
+}

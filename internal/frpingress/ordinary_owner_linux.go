@@ -34,16 +34,27 @@ type ManagedSTCPOwner struct {
 	run                        *OwnerManagedFRPRun
 	cancel                     context.CancelFunc
 	closed, used               bool
+	confirmed                  *managedDrainReceipt
+}
+
+// Only a complete helper response can create this process-local witness.
+// Never reconstruct it from a surviving ledger or expose private run IDs.
+type managedDrainReceipt struct {
+	run     *OwnerManagedFRPRun
+	session string
+	request [32]byte
+	result  ManagedSTCPResult
 }
 
 type ManagedSTCPResult struct {
-	Status       string `json:"status"`
-	Preview      string `json:"preview,omitempty"`
-	Service      string `json:"service,omitempty"`
-	OtherService string `json:"otherService,omitempty"`
-	Digest       string `json:"digest,omitempty"`
-	Version      uint64 `json:"version,omitempty"`
-	Port         int    `json:"port,omitempty"`
+	Status       string             `json:"status"`
+	Preview      string             `json:"preview,omitempty"`
+	Service      string             `json:"service,omitempty"`
+	OtherService string             `json:"otherService,omitempty"`
+	Digest       string             `json:"digest,omitempty"`
+	Version      uint64             `json:"version,omitempty"`
+	Port         int                `json:"port,omitempty"`
+	Receipt      *ManagedSTCPResult `json:"receipt,omitempty"`
 }
 
 func OpenManagedSTCPOwner(ctx context.Context, directory, digest string) (*ManagedSTCPOwner, error) {
@@ -175,8 +186,15 @@ func (m *ManagedSTCPOwner) Control(ctx context.Context, actor, epoch, session, a
 		if preview != "" {
 			return bad
 		}
+		// Issuing a new preview invalidates the previous HTTP approval even
+		// when the helper no longer sees a live, joined sibling.
+		m.challenge = ""
+		expiry := time.Now().Add(time.Minute)
+		if action == "retire" && (m.run.previewRetirement(ctx, m.request) != nil || !live() || ctx.Err() != nil) {
+			return bad
+		}
 		m.reviewedState = v.Status
-		m.session, m.action, m.challenge, m.expires = session, action, rand.Text(), time.Now().Add(time.Minute)
+		m.session, m.action, m.challenge, m.expires = session, action, rand.Text(), expiry
 		v.Status, v.Preview = "preview", m.challenge
 		return v
 	}
@@ -213,17 +231,19 @@ func (m *ManagedSTCPOwner) Control(ctx context.Context, actor, epoch, session, a
 			return bad
 		}
 		record, e := readOrdinary(root, binding, len(m.profile.services))
-		used, allowed := approvedStartRecord(m.profile, record, m.targetID, m.request, m.version)
-		if e != nil || !allowed || !ordinaryPendingAbsent(root) {
+		mode := reviewedStartMode(m.reviewedState)
+		if e != nil || !mode.accepts(m.profile, record, m.targetID, m.request, m.version) || !ordinaryPendingAbsent(root) {
 			return bad
 		}
 		life, cancel := context.WithCancel(m.ctx)
-		run, e := StartReviewedOwnerManagedFRP(life, live, m.approval)
+		approval := m.approval
+		approval.mode = mode
+		run, e := StartReviewedOwnerManagedFRP(life, live, approval)
 		if e != nil {
 			cancel()
 			return bad
 		}
-		m.run, m.cancel, m.used = run, cancel, used
+		m.run, m.cancel, m.used = run, cancel, mode == startResume
 		go func() {
 			defer cancel()
 			ticker := time.NewTicker(time.Second)
@@ -249,6 +269,7 @@ func (m *ManagedSTCPOwner) Control(ctx context.Context, actor, epoch, session, a
 			return ManagedSTCPResult{Status: "unconfirmed"}
 		}
 		v.Status, v.Version = "retired", m.version+1
+		m.confirmed = &managedDrainReceipt{m.run, session, m.request, v}
 		return v
 	}
 	return bad
@@ -285,6 +306,13 @@ func (m *ManagedSTCPOwner) viewLocked(session string) ManagedSTCPResult {
 		}
 		if !m.used {
 			v.Status = "bound"
+			m.run.mu.Lock()
+			if m.run.used {
+				// A preview exchange failed before any retirement request.
+				// The listener still runs but its action pipe is unavailable.
+				v.Status = "unconfirmed"
+			}
+			m.run.mu.Unlock()
 			return v
 		}
 	}
@@ -326,6 +354,17 @@ func (m *ManagedSTCPOwner) viewLocked(session string) ManagedSTCPResult {
 	} else if used {
 		v.Status = "recorded"
 		v.Version = record.Version
+		// Re-read the matching request and revision above first. The nested
+		// receipt is historical, not a new assertion of sibling liveness.
+		if c := m.confirmed; c != nil && c.run == m.run && c.session == session &&
+			c.request == m.request && m.run.request == m.request &&
+			m.run.service == m.targetID && m.run.version == m.version {
+			exact := v
+			exact.Status = "retired"
+			if exact == c.result {
+				v.Receipt = &exact
+			}
+		}
 	} else {
 		v.Status = "unconfirmed"
 	}

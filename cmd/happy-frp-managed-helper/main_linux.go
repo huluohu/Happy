@@ -13,7 +13,7 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 2 || os.Args[1] != "serve-inherited-owner-v1" {
+	if len(os.Args) != 2 || os.Args[1] != "serve-inherited-owner-v3" {
 		fmt.Fprintln(os.Stderr, "managed FRP helper requires approved inherited control")
 		os.Exit(2)
 	}

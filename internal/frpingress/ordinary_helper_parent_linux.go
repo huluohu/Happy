@@ -26,6 +26,7 @@ type OwnerManagedFRPApproval struct {
 	Bootstrap      []byte
 	Digest         [32]byte
 	Helper, Policy *os.File
+	mode           managedStartMode
 }
 
 type OwnerManagedFRPRun struct {
@@ -41,6 +42,9 @@ type OwnerManagedFRPRun struct {
 	mu      sync.Mutex
 	used    bool
 	waitErr error
+
+	previewSequence uint64
+	previewExpiry   time.Time
 }
 
 // copyApprovedFRPExecutable stages exact executable bytes in a private
@@ -79,7 +83,7 @@ func copyApprovedFRPExecutable(source *os.File, expected [32]byte) (*os.File, er
 
 func managedOwnerCommand(bootRead, actionRead, receiptWrite, policy, helper *os.File) *exec.Cmd {
 	const executive = "/proc/self/fd/7"
-	cmd := exec.Command(executive, "serve-inherited-owner-v1")
+	cmd := exec.Command(executive, "serve-inherited-owner-v3")
 	cmd.Env = []string{"LANG=C"}
 	cmd.ExtraFiles = []*os.File{bootRead, actionRead, receiptWrite, policy, helper}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
@@ -90,7 +94,7 @@ func managedOwnerCommand(bootRead, actionRead, receiptWrite, policy, helper *os.
 // checked the exact owner and retained its lifetime; this checks it again at
 // launch. A successful result means loopback bound, not proxy available.
 func StartReviewedOwnerManagedFRP(owner context.Context, live func() bool, approved OwnerManagedFRPApproval) (*OwnerManagedFRPRun, error) {
-	if owner == nil || owner.Err() != nil || live == nil || !live() || approved.Policy == nil || len(approved.Bootstrap) > managedHelperInputLimit {
+	if !approved.mode.valid() || owner == nil || owner.Err() != nil || live == nil || !live() || approved.Policy == nil || len(approved.Bootstrap) > managedHelperInputLimit {
 		return nil, ErrRetirementUnavailable
 	}
 	raw := bytes.Clone(approved.Bootstrap)
@@ -178,7 +182,7 @@ func StartReviewedOwnerManagedFRP(owner context.Context, live func() bool, appro
 	if owner.Err() != nil || !live() || bootWrite.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
 		return nil, ErrRetirementUnavailable
 	}
-	if n, err := bootWrite.Write(raw); err != nil || n != len(raw) {
+	if err := writeManagedLaunch(bootWrite, approved.mode, raw); err != nil {
 		return nil, ErrRetirementUnavailable
 	}
 	if err := bootWrite.Close(); err != nil {
@@ -188,7 +192,7 @@ func StartReviewedOwnerManagedFRP(owner context.Context, live func() bool, appro
 		return nil, ErrRetirementUnavailable
 	}
 	var notice [32]byte
-	if _, err = io.ReadFull(receiptRead, notice[:]); err != nil || notice != managedBoundNotice(run.scope, b) || owner.Err() != nil || !live() || receiptRead.SetReadDeadline(time.Time{}) != nil {
+	if _, err = io.ReadFull(receiptRead, notice[:]); err != nil || notice != managedBoundNotice(run.scope, b, approved.mode) || owner.Err() != nil || !live() || receiptRead.SetReadDeadline(time.Time{}) != nil {
 		return nil, ErrRetirementUnavailable
 	}
 	select {
@@ -208,7 +212,7 @@ func (r *OwnerManagedFRPRun) ConfirmRetirement(ctx context.Context, request [32]
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.used || ctx.Err() != nil || r.owner.Err() != nil || !r.live() {
+	if r.used || !time.Now().Before(r.previewExpiry) || ctx.Err() != nil || r.owner.Err() != nil || !r.live() {
 		return ErrRetirementStale
 	}
 	select {
@@ -223,19 +227,36 @@ func (r *OwnerManagedFRPRun) ConfirmRetirement(ctx context.Context, request [32]
 	defer cancel()
 	stop := context.AfterFunc(r.owner, cancel)
 	defer stop()
-	wake := context.AfterFunc(operation, func() { r.in.Close(); r.out.Close() })
-	defer wake()
+	// The request owns the only write. Cancellation before dispatch must
+	// still interrupt it; no second command can be sent on these pipes.
+	wakeWrite := context.AfterFunc(operation, func() { _ = r.in.Close() })
+	defer wakeWrite()
 	deadline, _ := operation.Deadline()
 	if r.in.SetWriteDeadline(deadline) != nil || r.out.SetReadDeadline(deadline) != nil {
 		return ErrRetirementUnconfirmed
 	}
-	seal := ordinaryPipeSeal(r.scope, r.service, r.version, r.request)
+	base := ordinaryPipeSeal(r.scope, r.service, r.version, r.request)
+	seal := managedReviewFrame(base, r.previewSequence, managedConfirm)
+	if !r.live() || r.owner.Err() != nil || operation.Err() != nil || !time.Now().Before(deadline) {
+		return ErrRetirementUnconfirmed
+	}
 	if n, err := r.in.Write(seal[:]); err != nil || n != len(seal) || r.in.Close() != nil {
+		return ErrRetirementUnconfirmed
+	}
+	// Full confirmation and EOF are irreversible. Losing only the HTTP
+	// client now must not discard an exact receipt for the same owner's
+	// later GET. Keep the original absolute deadline and owner lifetime.
+	wakeRead := context.AfterFunc(r.owner, func() { _ = r.out.Close() })
+	defer wakeRead()
+	current := func() bool {
+		return r.live() && r.owner.Err() == nil && time.Now().Before(deadline)
+	}
+	if !current() {
 		return ErrRetirementUnconfirmed
 	}
 	want := ordinaryPipeReceipt(seal, r.version+1)
 	raw, err := io.ReadAll(io.LimitReader(r.out, int64(len(want)+1)))
-	if err != nil || !bytes.Equal(raw, want[:]) || operation.Err() != nil || !r.live() {
+	if err != nil || !bytes.Equal(raw, want[:]) || !current() {
 		return ErrRetirementUnconfirmed
 	}
 	return nil

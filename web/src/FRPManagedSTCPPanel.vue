@@ -174,8 +174,8 @@ function dismiss() {
   clearTimeout(timer);
   review.value = undefined;
 }
-// The exact retirement response is unique. A later GET only describes
-// the ledger. Keep the response in memory for this mounted owner session.
+// Keep the exact POST response for this mounted owner session. After a
+// lost reply only a full, same-run receipt can supplement the ledger.
 let retired: State | undefined;
 let receiving = false;
 let refreshAfterReceipt = false;
@@ -241,6 +241,14 @@ async function retirementReceipt(
     version: before.version + 1,
     port,
   };
+  exactReceiptWire(response, expected, await response.text());
+  return expected;
+}
+function exactReceiptWire(
+  response: Response,
+  expected: State & { receipt?: State },
+  raw: string,
+) {
   const wire = JSON.stringify(expected).replace(
     /[&<>\u2028\u2029]/g,
     (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
@@ -251,10 +259,29 @@ async function retirementReceipt(
     response.headers.get("Content-Type") !== "application/json" ||
     response.headers.get("Content-Length") !==
       String(new TextEncoder().encode(wire).length) ||
-    (await response.text()) !== wire
+    raw !== wire
   )
     throw Error();
-  return expected;
+}
+async function readManagedState(response: Response) {
+  const raw = await response.text();
+  const result = JSON.parse(raw);
+  if (result && Object.hasOwn(result, "receipt")) {
+    if (!shape(result) || result.status !== "recorded" || result.version < 2)
+      throw Error();
+    const { service, otherService, digest, version, port } = result;
+    const pair = { service, otherService, digest, version, port };
+    exactReceiptWire(
+      response,
+      {
+        status: "recorded",
+        ...pair,
+        receipt: { status: "retired", ...pair },
+      },
+      raw,
+    );
+  }
+  return result;
 }
 async function send(kind: "read" | "review" | "confirm") {
   const c = scope,
@@ -309,7 +336,9 @@ async function send(kind: "read" | "review" | "confirm") {
     if (!response.ok) throw Error();
     const result = retiring
       ? await retirementReceipt(response, before!)
-      : await response.json();
+      : kind === "read"
+        ? await readManagedState(response)
+        : await response.json();
     if (signal.aborted) throw Error();
     if (retiring && sameOwner(c)) retired = result;
     if (retiring && refreshAfterReceipt) return;
@@ -363,17 +392,18 @@ async function send(kind: "read" | "review" | "confirm") {
       )
         retired = undefined;
       state.value = result;
-      message.value = retired
-        ? 11
-        : result.status === "bound"
-          ? 9
-          : result.status === "recorded" || result.status === "resume"
-            ? 10
-            : result.status === "unconfirmed"
-              ? 12
-              : result.status === "stopped"
-                ? 13
-                : undefined;
+      message.value =
+        retired || result.receipt
+          ? 11
+          : result.status === "bound"
+            ? 9
+            : result.status === "recorded" || result.status === "resume"
+              ? 10
+              : result.status === "unconfirmed"
+                ? 12
+                : result.status === "stopped"
+                  ? 13
+                  : undefined;
     } else if (kind === "review") {
       if (
         !sameScope(result, before!) ||

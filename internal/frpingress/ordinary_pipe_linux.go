@@ -8,7 +8,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"golang.org/x/sys/unix"
-	"io"
 	"os"
 )
 
@@ -59,41 +58,7 @@ func ordinaryInheritedPipe(fd int, writing bool) (*os.File, error) {
 	return os.NewFile(uintptr(fd), "happy-retire-private"), nil
 }
 
-// Serve one already-authorized retirement over two private inherited pipe ends.
-// The process creator owns the capability; the seal only prevents accidental
-// cross-wiring and is not proof of authority on a discoverable endpoint. The
-// trusted local manager, scope, service, revision and request are never taken
-// from the wire. Parent closes its writer to complete the frame.
-func serveOrdinaryRetirePipe(ctx context.Context, m *ordinaryManager, s ordinaryScope, service ordinaryService, version uint64, request [32]byte, in, out *os.File) error {
-	if ctx == nil || m == nil || in == nil || out == nil || ctx.Err() != nil {
-		return ErrRetirementUnavailable
-	}
-	deadline, bounded := ctx.Deadline()
-	if !bounded {
-		return ErrRetirementUnavailable
-	}
-	i, ie := in.Stat()
-	o, oe := out.Stat()
-	if ie != nil || oe != nil || i.Mode()&os.ModeNamedPipe == 0 || o.Mode()&os.ModeNamedPipe == 0 || os.SameFile(i, o) ||
-		in.SetReadDeadline(deadline) != nil || out.SetWriteDeadline(deadline) != nil {
-		return ErrRetirementUnavailable
-	}
-	expected := ordinaryPipeSeal(s, service, version, request)
-	var frame [33]byte
-	n, e := io.ReadFull(in, frame[:])
-	if n != len(expected) || e != io.ErrUnexpectedEOF || [32]byte(frame[:32]) != expected || ctx.Err() != nil {
-		return ErrRetirementUnavailable
-	}
-	m.mu.Lock()
-	a := m.authority
-	m.mu.Unlock()
-	var review *ordinaryGenerationReview
-	if a != nil {
-		review, e = a.reviewPipeTarget(service, version, request)
-		if e != nil {
-			return e
-		}
-	}
+func completeOrdinaryPipe(ctx context.Context, m *ordinaryManager, s ordinaryScope, service ordinaryService, version uint64, request [32]byte, review *ordinaryGenerationReview, expected [32]byte, out *os.File) error {
 	receipt, drain, e := m.beginReviewedRetire(ctx, s, service, version, request, review)
 	if e != nil {
 		return e
@@ -109,7 +74,7 @@ func serveOrdinaryRetirePipe(ctx context.Context, m *ordinaryManager, s ordinary
 		return ErrRetirementUnconfirmed
 	}
 	response := ordinaryPipeReceipt(expected, received.version)
-	n, e = out.Write(response[:])
+	n, e := out.Write(response[:])
 	if e != nil || n != len(response) {
 		return errors.Join(ErrRetirementUnconfirmed, e)
 	}

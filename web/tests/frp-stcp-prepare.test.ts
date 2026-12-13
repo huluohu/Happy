@@ -31,10 +31,7 @@ function fixture(
           if (r.method === "GET") {
             reads.push(r);
             if (recover && reads.length > 1) return recover();
-            return {
-              ok: true,
-              json: async () => ({ status: "prepare", pins }),
-            };
+            return Response.json({ status: "prepare", pins });
           }
           const q = JSON.parse(String(r.body));
           calls.push(q);

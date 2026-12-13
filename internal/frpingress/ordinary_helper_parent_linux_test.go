@@ -29,7 +29,7 @@ func TestManagedOwnerHelperCommandPinsOnlyFixedArgumentsAndFDs(t *testing.T) {
 	defer policy.Close()
 	cmd := managedOwnerCommand(a, c, d, policy, b)
 	if cmd.Path != "/proc/self/fd/7" ||
-		!reflect.DeepEqual(cmd.Args, []string{"/proc/self/fd/7", "serve-inherited-owner-v1"}) ||
+		!reflect.DeepEqual(cmd.Args, []string{"/proc/self/fd/7", "serve-inherited-owner-v3"}) ||
 		!reflect.DeepEqual(cmd.Env, []string{"LANG=C"}) ||
 		!reflect.DeepEqual(cmd.ExtraFiles, []*os.File{a, c, d, policy, b}) ||
 		cmd.SysProcAttr == nil || cmd.SysProcAttr.Pdeathsig != syscall.SIGKILL {

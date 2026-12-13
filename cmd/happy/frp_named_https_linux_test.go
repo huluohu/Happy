@@ -30,6 +30,16 @@ func newNamedHTTPAttestedServer(t *testing.T) *server.Server {
 
 func newNamedHTTPAttestedServerAt(t *testing.T, origin string) *server.Server {
 	t.Helper()
+	g := newOwnedFRPHTTPFixtureGateway(t)
+	s, e := server.NewWithOrigin(g, "unused", origin, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return s
+}
+
+func newOwnedFRPHTTPFixtureGateway(t *testing.T) *core.Gateway {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "state.json")
 	first, e := core.Open(path)
 	if e != nil {
@@ -81,11 +91,7 @@ func newNamedHTTPAttestedServerAt(t *testing.T, origin string) *server.Server {
 		t.Fatal(e)
 	}
 	t.Cleanup(g.Close)
-	s, e := server.NewWithOrigin(g, "unused", origin, nil)
-	if e != nil {
-		t.Fatal(e)
-	}
-	return s
+	return g
 }
 
 type namedHTTPActor struct {
