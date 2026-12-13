@@ -285,11 +285,13 @@ export class CloudflareController {
     } catch (failure) {
       // The exact typed refusal is emitted before the server admits a worker.
       // Lost responses and post-admission expiry must retain the original tuple.
-      if (
-        f.dispatched &&
-        !(failure instanceof APIError && failure.code === "approval_stale")
-      )
-        f.uncertain = true;
+      // The target fence belongs to an earlier operation. This execute
+      // was rejected before registration; never discard an observed job.
+      const refused = failure instanceof APIError &&
+        (failure.code === "approval_stale" ||
+          (failure.code === "cloudflare_dns_unknown_fenced" &&
+            !f.job && this.valid(c, e)));
+      if (f.dispatched && !refused) f.uncertain = true;
       else if (this.flow === f) this.flow = null;
       if (this.valid(c, e)) this.error = "request_failed";
     } finally {

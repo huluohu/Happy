@@ -119,6 +119,9 @@ test("retirement suppresses late review without publishing or allowing PATCH", a
 test("typed stale execute needs a fresh explicit review; ambiguous execute stays fenced", async (t) => {
   for (const response of [
     "approval_stale",
+    "cloudflare_dns_unknown_fenced",
+    "wrong-fence-status",
+    "outcome_unknown",
     "cloudflare_dns_request_expired",
     "lost",
     "wrong-status",
@@ -144,11 +147,13 @@ test("typed stale execute needs a fresh explicit review; ambiguous execute stays
             status =
               response === "cloudflare_dns_request_expired"
                 ? 408
-                : response === "wrong-status"
+                : response === "wrong-status" || response === "wrong-fence-status"
                   ? 503
                   : 409;
             value = {
-              code: response === "wrong-status" ? "approval_stale" : response,
+              code: response === "wrong-status" ? "approval_stale"
+                : response === "wrong-fence-status" ? "cloudflare_dns_unknown_fenced"
+                : response,
             };
           }
           return new Response(JSON.stringify(value), {
@@ -178,11 +183,11 @@ test("typed stale execute needs a fresh explicit review; ambiguous execute stays
           null,
           "must never reuse the consumed UI review",
         );
-        if (response === "approval_stale") {
+        if (response === "approval_stale" || response === "cloudflare_dns_unknown_fenced") {
           assert.equal(
             controller.flow,
             null,
-            "known pre-admission stale refusal",
+            "known pre-admission refusal",
           );
           await controller.execute();
           assert.equal(executes, 1);

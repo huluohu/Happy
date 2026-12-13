@@ -99,6 +99,10 @@ test("actual App offers provider review separate from passive config and confirm
 
 for (const outcome of [
   "approval_stale",
+  "cloudflare_dns_unknown_fenced",
+  "wrong-fence-status",
+  "fenced-new-key",
+  "fenced-other-session",
   "other-409",
   "lost",
   "wrong-status",
@@ -152,24 +156,28 @@ for (const outcome of [
           const body = JSON.parse(String(init?.body));
           observed = { saved, body };
           if (outcome === "lost") throw Error("lost");
-          if (outcome === "new-key" || outcome === "other-session") {
+          if (outcome.endsWith("new-key") || outcome.endsWith("other-session")) {
             replacement = {
               ...saved,
-              key: outcome === "new-key" ? "other-pending-key" : saved.key,
+              key: outcome.endsWith("new-key") ? "other-pending-key" : saved.key,
               context: {
                 ...saved.context,
                 session:
-                  outcome === "other-session"
+                  outcome.endsWith("other-session")
                     ? "f".repeat(64)
                     : saved.context.session,
               },
             };
             retained.value = { [state.ownerStamp]: replacement };
           }
-          status = outcome === "wrong-status" ? 503 : 409;
+          status = outcome === "wrong-status" || outcome === "wrong-fence-status" ? 503 : 409;
           raw = {
             code:
-              outcome === "other-409" ? "outcome_unknown" : "approval_stale",
+              outcome === "other-409" ? "outcome_unknown"
+                : outcome.startsWith("fenced-") || outcome === "wrong-fence-status" ||
+                    outcome === "cloudflare_dns_unknown_fenced"
+                  ? "cloudflare_dns_unknown_fenced"
+                  : "approval_stale",
           };
         } else throw Error(action);
         return new Response(JSON.stringify(raw), {
@@ -278,7 +286,7 @@ for (const outcome of [
         .nodes()
         .some((n) => n.props.id === "cf-operation-recover");
       assert.deepEqual(calls, ["descriptor", "preview", "execute"]);
-      if (outcome === "approval_stale") {
+      if (outcome === "approval_stale" || outcome === "cloudflare_dns_unknown_fenced") {
         assert.equal(recover, false);
         assert.equal(retained.value[state.ownerStamp], undefined);
         await prepare();

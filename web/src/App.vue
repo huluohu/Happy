@@ -3205,7 +3205,8 @@ const cloudflareOperationTransport: typeof sendCloudflareRequest = async (
       // retire the recovery copy. A lost reply still needs its original key.
       if (
         e instanceof APIError &&
-        e.code === "approval_stale" &&
+        (e.code === "approval_stale" ||
+          e.code === "cloudflare_dns_unknown_fenced") &&
         current() &&
         submitted?.dispatched &&
         submitted.uncertain &&
