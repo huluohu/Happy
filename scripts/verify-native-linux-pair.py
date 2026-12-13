@@ -33,18 +33,22 @@ class Once(argparse.Action):
         setattr(namespace, self.dest, value)
 
 
-def parse(argv=None):
-    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+def add_inputs(p):
     p.add_argument("--directory", type=Path, required=True, action=Once)
     for name in ("version", "revision", "tree"):
         p.add_argument("--"+name, required=True, action=Once)
     for arch in ARCHES:
         for role in ROLES:
             p.add_argument(f"--{arch}-{role}-sha256", required=True, action=Once)
+
+
+def parse(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    add_inputs(p)
     return p.parse_args(argv)
 
 
-def verify(args):
+def inputs(args):
     native = runpy.run_path(str(Path(__file__).with_name("native-packages.py")))
     version, _ = native["package_request"]([args.version])
     need(all(cohort["REV"].fullmatch(x) for x in (args.revision, args.tree)), "invalid source")
@@ -54,6 +58,13 @@ def verify(args):
     root = args.directory
     evidence = root/"native-evidence"/("happy-"+version)
     archives = {a:root/f"happy-native-{version}-linux-{a}.tar.gz" for a in ARCHES}
+
+    return version, pins, root, evidence, archives
+
+
+def verify(args):
+    native = runpy.run_path(str(Path(__file__).with_name("native-packages.py")))
+    _, pins, root, evidence, archives = inputs(args)
 
     def snapshot():
         need(root.is_absolute() and root.resolve(strict=True) == root, "noncanonical directory")

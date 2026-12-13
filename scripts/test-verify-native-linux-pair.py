@@ -139,6 +139,92 @@ for arch in (["amd64"] if "--linux-amd64" in sys.argv else ["amd64","arm64"]):
                 for member in (*evidence.iterdir(), *(out/f"happy-native-v1-linux-{a}.tar.gz" for a in arches)):
                     self.assertEqual(member.stat().st_mode & 0o777, 0o666 & ~expected)
 
+    def stage(self, dest, arch, *extra, success=False):
+        args = ["--"+k+"="+v for k,v in self.args.items()]
+        result = subprocess.run([sys.executable, "-IBS", HERE/"receive-native-helper.py", "from-pair",
+                                 *args, "--arch", arch, "--helper-directory", dest, *extra],
+                                cwd=self.root, capture_output=True, timeout=12, env={"PATH":"/nonexistent"})
+        if not success:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            return
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row = json.loads(result.stdout)
+        self.assertEqual(row["status"], "helper_staged_not_executed")
+        self.assertEqual(row["architecture"], arch)
+        self.assertEqual(row["bundleSHA256"], self.args[arch+"-archive-sha256"])
+        self.assertEqual(row["helperSHA256"], self.args[arch+"-helper-sha256"])
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux helper staging")
+    def test_from_pair_stages_only_selected_helper(self):
+        before = {p:p.stat().st_ctime_ns for p in self.root.rglob("*")}
+        for arch in ("amd64","arm64"):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp).resolve()
+                self.stage(dest, arch, success=True)
+                helper = dest/"happy-native"
+                self.assertEqual(list(dest.iterdir()), [helper])
+                self.assertEqual(helper.stat().st_mode & 0o777, 0o500)
+                self.assertEqual(digest(helper.read_bytes()), self.args[arch+"-helper-sha256"])
+                inode = helper.stat().st_ino
+                self.stage(dest, arch)
+                self.assertEqual(helper.stat().st_ino, inode)
+        self.assertEqual(before, {p:p.stat().st_ctime_ns for p in self.root.rglob("*")})
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux helper staging")
+    def test_from_pair_requires_both_inputs_and_separate_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp).resolve()
+            inner = self.root/"empty"
+            inner.mkdir(mode=0o700)
+            self.stage(inner, "amd64")
+            self.assertEqual(list(inner.iterdir()), [])
+            for option in ("--arch=arm64", "--arm64-product-sha256=" + self.args["arm64-product-sha256"],
+                           "--helper-directory="+str(dest), "--bundle=/unused"):
+                self.stage(dest, "amd64", option)
+            for key in ("amd64-helper-sha256", "arm64-inventory-sha256", "revision", "tree"):
+                with patch.dict(self.args, {key:"0"*len(self.args[key])}):
+                    self.stage(dest, "amd64")
+            with patch.dict(self.args):
+                del self.args["arm64-helper-sha256"]
+                self.stage(dest, "amd64")
+            # Even with matching outer bytes, the unselected archive must
+            # pass the actual receiver, not just the general tar reader.
+            other = self.root/"happy-native-v1-linux-arm64.tar.gz"
+            original = other.read_bytes()
+            other.write_bytes(original + original)
+            with patch.dict(self.args, {"arm64-archive-sha256":digest(original + original)}):
+                self.stage(dest, "amd64")
+            other.write_bytes(original)
+            (self.evidence/"arm64-product.json").write_bytes(b"{}")
+            self.stage(dest, "amd64")
+            self.assertEqual(list(dest.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux helper staging")
+    def test_from_pair_other_arch_replacement_before_or_after_link(self):
+        main = runpy.run_path(str(HERE/"receive-native-helper.py"))["main"]
+        other = self.evidence/"arm64-helper.json"
+        def replace():
+            candidate = other.with_suffix(".copy")
+            candidate.write_bytes(other.read_bytes())
+            candidate.replace(other)
+        real_sync, real_link = os.fsync, os.link
+        def changed_on_flush(fd):
+            real_sync(fd)
+            replace()
+        def changed_on_link(*args, **kwargs):
+            real_link(*args, **kwargs)
+            replace()
+        for method, action in (("fsync", changed_on_flush), ("link", changed_on_link)):
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp).resolve()
+                args = ["from-pair", *("--"+k+"="+v for k,v in self.args.items()),
+                        "--arch", "amd64", "--helper-directory", str(dest)]
+                with patch.object(os, method, side_effect=action) as operation, patch("builtins.print"):
+                    self.assertEqual(main(args), 1)
+                    operation.assert_called_once()
+                self.assertEqual(list(dest.iterdir()), [dest/"happy-native"] if method == "link" else [])
+
     def test_relocated_pair_without_producer_or_engine(self):
         report = self.invoke(success=True)
         self.assertEqual(report["status"], "linux-pair-content-only")

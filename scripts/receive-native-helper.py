@@ -88,17 +88,74 @@ def read_helper(stream, arch, archive_pin, helper_pin):
     return raw
 
 
+def hold_pair(stack, args):
+    """Retain the original eight inputs through the last publication check."""
+    pair = runpy.run_path(str(Path(__file__).with_name("verify-native-linux-pair.py")))
+    _, pins, root, evidence, archives = pair["inputs"](args)
+    dest = args.helper_directory
+    need(root != dest and root not in dest.parents and dest not in root.parents, "overlap")
+    target = held(stack, dest, True)
+    base = held(stack, root, True)
+    need(not os.listdir(target) and (os.fstat(target).st_dev != os.fstat(base).st_dev
+         or mount_id(target) == mount_id(base)), "occupied or ambiguous destination")
+    originals = {root:base}
+    for path in (evidence.parent, evidence):
+        fd = os.open(path.name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=originals[path.parent])
+        stack.callback(os.close, fd)
+        originals[path] = fd
+    for arch in pair["ARCHES"]:
+        for role in pair["ROLES"]:
+            path = archives[arch] if role == "archive" else evidence/f"{arch}-{role}.json"
+            originals[path] = held(stack, path, False)
+    tokens = {path:identity(fd) for path,fd in originals.items()}
+    need(all(token[-1] == tokens[root][-1] for token in tokens.values()), "mixed transfer mounts")
+    destination = identity(target)
+
+    def unchanged():
+        with ExitStack() as again:
+            directories = {root:held(again, root, True)}
+            for path, fd in originals.items():
+                if path in (evidence.parent, evidence):
+                    current = os.open(path.name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW,
+                                      dir_fd=directories[path.parent])
+                    again.callback(os.close, current)
+                    directories[path] = current
+                else:
+                    current = directories[root] if path == root else held(again, path, False)
+                need(identity(fd) == tokens[path] == identity(current), "changed transfer")
+
+    pair["verify"](args)
+    # The general pair reader need not support extraction. Both archives
+    # must also pass the receiver's stricter USTAR rules for this mode.
+    for arch in pair["ARCHES"]:
+        if arch != args.arch:
+            with os.fdopen(os.dup(originals[archives[arch]]), "rb") as stream:
+                read_helper(stream, arch, pins[arch]["archive"], pins[arch]["helper"])
+    unchanged()
+    need(identity(target) == destination, "destination changed")
+    selection = argparse.Namespace(bundle=archives[args.arch], directory=dest, arch=args.arch,
+                                   bundle_sha256=pins[args.arch]["archive"],
+                                   helper_sha256=pins[args.arch]["helper"])
+    return selection, originals[selection.bundle], target, unchanged
+
+
 def receive(args):
     need(sys.platform == "linux" and hasattr(os, "O_TMPFILE"), "unsupported host")
     with ExitStack() as stack:
-        source = held(stack, args.bundle, False)
-        dest = held(stack, args.directory, True)
+        if hasattr(args, "helper_directory"):
+            args, source, dest, unchanged = hold_pair(stack, args)
+        else:
+            source = held(stack, args.bundle, False)
+            dest = held(stack, args.directory, True)
+            unchanged = None
         before, target = identity(source), identity(dest)
         need(not os.listdir(dest), "destination occupied")
         with os.fdopen(os.dup(source), "rb") as stream:
             raw = read_helper(stream, args.arch, args.bundle_sha256, args.helper_sha256)
 
         def recheck():
+            if unchanged is not None:
+                unchanged()
             with ExitStack() as again:
                 need(identity(source) == before == identity(held(again, args.bundle, False))
                      and identity(dest) == target == identity(held(again, args.directory, True))
@@ -126,6 +183,8 @@ def receive(args):
                      and stat.S_IMODE(final.st_mode) == 0o500
                      and os.path.samestat(final, os.stat(NAME, dir_fd=current, follow_symlinks=False)),
                      "publication uncertain")
+            if unchanged is not None:
+                unchanged()
     return dict(architecture=args.arch, helperSHA256=args.helper_sha256, bundleSHA256=args.bundle_sha256,
                 status="helper_staged_not_executed")
 
@@ -137,22 +196,42 @@ class Once(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def main(argv=None):
+def parse(argv):
+    if argv and argv[0] == "from-pair":
+        pair = runpy.run_path(str(Path(__file__).with_name("verify-native-linux-pair.py")))
+        parser = argparse.ArgumentParser(prog="receive-native-helper.py from-pair", allow_abbrev=False,
+            description="Verify both transferred fresh ABI1 bundles and stage one helper without executing it.",
+            epilog="Use the eight independently approved SHA-256 values, revision and tree from "
+                   "verify-native-linux-pair.py. Never trust pins supplied with the transfer. "
+                   "No signature, installation, service or upgrade authorization.")
+        pair["add_inputs"](parser)
+        parser.add_argument("--arch", required=True, choices=pair["ARCHES"], action=Once)
+        parser.add_argument("--helper-directory", required=True, type=Path, action=Once,
+                            help="existing empty owned 0700 directory outside --directory on Linux with "
+                                 "procfs and O_TMPFILE; keep both directories exclusive through publication")
+        return parser.parse_args(argv[1:])
+
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
         epilog="Use an exclusive private Linux directory supporting O_TMPFILE and procfs. "
                "Both SHA-256 values must come from independently trusted records, not the received archive. "
                "This does not replace the controller's full bundle verification or authorize install.")
+    parser.epilog += " For a transferred pair see: receive-native-helper.py from-pair --help."
     parser.add_argument("--arch", required=True, choices=("amd64", "arm64"), action=Once)
     parser.add_argument("--bundle", required=True, type=Path, action=Once)
     parser.add_argument("--bundle-sha256", required=True, action=Once)
     parser.add_argument("--helper-sha256", required=True, action=Once)
     parser.add_argument("--directory", required=True, type=Path, action=Once,
                         help="absolute existing empty owned 0700 directory for happy-native (0500)")
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
     try:
+        args = parse(sys.argv[1:] if argv is None else argv)
         print(json.dumps(receive(args), sort_keys=True))
         return 0
-    except (OSError, ValueError, KeyError, TypeError, RecursionError, tarfile.TarError, EOFError, zlib.error):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, IndexError,
+            OverflowError, tarfile.TarError, EOFError, zlib.error):
         print("Helper handoff refused or unconfirmed; inspect the destination before retrying.", file=sys.stderr)
         return 1
 
