@@ -10,6 +10,7 @@ function fixture(
   recover?: () => Promise<Response>,
   savedRead?: () => Promise<Response>,
   initiallySaved = false,
+  refused = false,
 ) {
   const reads: RequestInit[] = [];
   const calls: Record<string, unknown>[] = [];
@@ -39,6 +40,7 @@ function fixture(
           }
           const q = JSON.parse(String(r.body));
           calls.push(q);
+          if (refused && q.confirm) return new Response(null, { status: 409 });
           if (recover && q.confirm) throw Error("lost reply");
           const view = {
             pins,
@@ -284,4 +286,74 @@ test("a late plan cannot cross a hidden page or owner change", async (t) => {
     assert.equal(f.exists("stcp-plan-json"), false);
     assert.equal(f.calls.length, 2);
   }
+});
+
+function preparing(changes: Record<string, unknown> = {}) {
+  const body = JSON.stringify({ status: "prepare", pins, ...changes });
+  return new Response(body, { headers: {
+    "Content-Type": "application/json", "Content-Length": String(body.length),
+  } });
+}
+
+test("an exact empty preparation lets the owner leave the old receipt locally and review again", async (t) => {
+  const f = fixture(t, false, async () => preparing(), undefined, false, true);
+  await f.fill();
+  await click(f.h.id("stcp-prepare-confirm"));
+  assert.equal(f.exists("stcp-prepare-forget"), false);
+  await click(f.h.id("stcp-prepare-check"));
+  assert.equal(f.exists("stcp-prepare-review"), false);
+  assert.equal(f.exists("stcp-prepare-digest"), false);
+  const requests = [f.reads.length, f.calls.length];
+  await click(f.h.id("stcp-prepare-forget"));
+  assert.deepEqual([f.reads.length, f.calls.length], requests);
+  assert.equal(f.exists("stcp-prepare-check"), false);
+  assert.equal(f.exists("stcp-prepare-confirm"), false);
+  assert.equal(f.h.id("stcp-prepare-review").props.disabled, true);
+  await click(f.h.id("stcp-choose-a"));
+  await set(f.h.id("stcp-first"), "gamma");
+  await click(f.h.id("stcp-prepare-review"));
+  assert.deepEqual(f.calls[2], {
+    action: "prepare", first: "gamma", second: "beta", target: "a", port: 18443,
+  });
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.exists("stcp-prepare-confirm"), true);
+});
+
+test("changed, ambiguous or superseded snapshots never unlock the old receipt", async (t) => {
+  let response = () => preparing();
+  const f = fixture(t, false, async () => response());
+  await f.fill();
+  await click(f.h.id("stcp-prepare-confirm"));
+  await click(f.h.id("stcp-prepare-check"));
+  const old = f.h.id("stcp-prepare-forget");
+  for (response of [
+    () => preparing({ pins: [...pins].reverse() }),
+    () => preparing({ digest: "" }),
+    () => receipt({ status: "prepare" }),
+    () => Response.json({ status: "prepare", pins }),
+    () => new Response(null, { status: 409 }),
+  ]) {
+    await click(f.h.id("stcp-prepare-check"));
+    assert.equal(f.exists("stcp-prepare-forget"), false);
+    await click(old);
+    assert.equal(f.exists("stcp-prepare-review"), false);
+  }
+  response = () => receipt();
+  await click(f.h.id("stcp-prepare-check"));
+  assert.equal(f.exists("stcp-prepare-digest"), true);
+  assert.equal(f.calls.length, 2);
+});
+
+test("changing the original owner session removes the local release choice", async (t) => {
+  const f = fixture(t, false, async () => preparing());
+  await f.fill();
+  await click(f.h.id("stcp-prepare-confirm"));
+  await click(f.h.id("stcp-prepare-check"));
+  const old = f.h.id("stcp-prepare-forget");
+  f.props.session = "e".repeat(64);
+  await flush();
+  await click(old);
+  assert.equal(f.exists("stcp-prepare-forget"), false);
+  assert.equal(f.exists("stcp-prepare-review"), false);
+  assert.equal(f.calls.length, 2);
 });

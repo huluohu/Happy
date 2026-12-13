@@ -116,6 +116,14 @@ const planLabels: Record<Locale, readonly string[]> = {
   fr: ["Vérifier et afficher les réglages client", "Masquer", "Copiez le JSON dans un formulaire local vierge de connecteur ou de visiteur. Seuls le nom du service, l’empreinte du certificat et le relais sont fournis. Aucun secret ni démarrage automatique."],
   eo: ["Kontroli kaj montri klientajn agordojn", "Kaŝi", "Kopiu la JSON en malplenan lokan formularon de konektilo aŭ vizitanto. Nur servonomo, atestila fingrospuro kaj relajsa adreso estas inkluzivitaj. Sen sekretoj aŭ aŭtomata lanĉo."],
 };
+const leaveLabels: Record<Locale, [string, string]> = {
+  "zh-Hans": ["服务端仍显示准备页面。返回仅结束本页的回执核对，不撤销服务器上的保存。请重新选择服务并审核。", "结束核对，返回修改"],
+  "zh-Hant": ["伺服器仍顯示準備頁面。返回只結束本頁的回執核對，不撤銷伺服器上的儲存。請重新選擇服務並審核。", "結束核對，返回修改"],
+  "lzh-Hant": ["主機猶示備簿。返改惟止此頁核據，不撤已存之簿。須重擇其役而審之。", "止核返改"],
+  en: ["The server still shows preparation. Leaving this check does not undo a server save. Select the service again for a new review.", "Leave receipt check and edit"],
+  fr: ["Le serveur indique la préparation. Quitter la vérification locale n’annule aucun enregistrement. Sélectionnez à nouveau le service pour un nouvel examen.", "Quitter la vérification et modifier"],
+  eo: ["La servilo ankoraŭ montras preparadon. Fini la lokan kontrolon ne malfaras konservon en la servilo. Reelektu la servon por nova revizio.", "Fini kontrolon kaj redakti"],
+};
 const t = computed(() => copy[props.locale]);
 const first = ref(""),
   second = ref(""),
@@ -209,6 +217,22 @@ function elapsed(at: number, mono: number) {
     b = performance.now() - mono;
   return a < 0 || b < 0 ? Infinity : Math.max(a, b);
 }
+// A preparation snapshot is not proof that no file was written. Only
+// abandon the local wait; neither reuse the preview nor replay a request.
+const leaveCheck = ref<SavedReview>();
+function samePins(expected: SavedReview) {
+  return JSON.stringify(JSON.parse(expected.wire).pins) === JSON.stringify(props.pins);
+}
+function leaveReceipt() {
+  const expected = leaveCheck.value;
+  if (!expected || !current() || busy.value || pending.value !== expected ||
+      digest.value || !samePins(expected)) return;
+  leaveCheck.value = undefined;
+  pending.value = undefined;
+  notice.value = undefined;
+  target.value = undefined;
+  edit();
+}
 async function checkReceipt(showPlan = false) {
   if (showPlan && plan.value) {
     plan.value = "";
@@ -218,6 +242,7 @@ async function checkReceipt(showPlan = false) {
   const expected = source.value;
   if (!expected || !current() || busy.value ||
       (showPlan ? digest.value !== expected.digest : !!digest.value)) return;
+  leaveCheck.value = undefined;
   busy.value = true;
   const signal = AbortSignal.any([
     controller.signal,
@@ -234,15 +259,25 @@ async function checkReceipt(showPlan = false) {
     });
     // The canonical STCPPrepareResult contains only ASCII names, pins and
     // numbers. Require the exact original receipt, not merely "prepared".
+    const open = JSON.stringify({ status: "prepare", pins: props.pins });
+    const length = r.headers.get("Content-Length");
     if (
       r.status !== 200 ||
       r.headers.get("Content-Type") !== "application/json" ||
-      r.headers.get("Content-Length") !== String(expected.wire.length) ||
-      (await r.text()) !== expected.wire ||
-      signal.aborted
+      (length !== String(expected.wire.length) &&
+        (showPlan || length !== String(open.length)))
     )
       throw Error();
+    const wire = await r.text();
     if (!current() || source.value !== expected) return;
+    if (signal.aborted || length !== String(wire.length) || !samePins(expected))
+      throw Error();
+    if (!showPlan && wire === open) {
+      notice.value = 13;
+      leaveCheck.value = expected;
+      return;
+    }
+    if (wire !== expected.wire) throw Error();
     if (showPlan) {
       plan.value = clientDefaults(expected.wire);
       if (!plan.value) throw Error();
@@ -470,7 +505,13 @@ onUnmounted(() => {
       >
         {{ t[12] }}
       </button>
-      <template v-else-if="review">
+      <template v-if="leaveCheck && pending && samePins(leaveCheck)">
+        <p>{{ leaveLabels[locale][0] }}</p>
+        <button id="stcp-prepare-forget" type="button" :disabled="busy" @click="leaveReceipt">
+          {{ leaveLabels[locale][1] }}
+        </button>
+      </template>
+      <template v-if="!pending && review">
         <p>
           Manifest SHA-256: <code>{{ review.manifest }}</code>
         </p>
@@ -492,7 +533,7 @@ onUnmounted(() => {
       </template>
       <button
         id="stcp-prepare-review"
-        v-else
+        v-else-if="!pending"
         type="button"
         :disabled="busy || !ready"
         @click="submit(false)"
