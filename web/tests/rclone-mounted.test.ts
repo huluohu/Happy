@@ -1133,3 +1133,123 @@ test("an Rclone receipt retired by a different source stays retired on return", 
     x.calls.every(({ action }) => ["receipt", "capability"].includes(action)),
   );
 });
+for (const mode of [
+  "offline",
+  "unavailable",
+  "missing",
+  "store",
+  "absent",
+  "same",
+] as const) {
+  test(
+    "Rclone owner catalog refresh requalifies copies: " + mode,
+    async (t) => {
+      const plan = await fixture();
+      const result = receipt(plan);
+      let downloads = 0;
+      const x = setup(t, {
+        jobs: [result],
+        download: async () => {
+          downloads++;
+          throw new Error("stop at controlled download boundary");
+        },
+      });
+      const rows = () => x.h.nodes().filter((row) => row.type === "li");
+      const history = () =>
+        rows()[0]!.children.find((node) => node.type === "button")!;
+      await until(() => rows().length === 1);
+      x.respond(async (action) => {
+        if (action === "capability") {
+          if (mode === "offline") throw Error("offline");
+          if (mode === "unavailable")
+            return {
+              ...capability,
+              available: false,
+              component: {
+                ...capability.component,
+                version: "",
+                sha256: "",
+                backends: null,
+              },
+            };
+          return structuredClone(capability);
+        }
+        if (action === "receipt") return result;
+        throw Error("unexpected action");
+      });
+      await set(x.h.id("rclone-source"), file.id);
+      await click(history());
+      await until(() => x.has("rclone-download"));
+      const staleDownload = x.h.id("rclone-download").props.onClick;
+      const staleHistory = history().props.onClick;
+      const load = x.v.props.loadFiles;
+      x.v.props.loadFiles = async () => {
+        if (mode === "missing") throw new Error("catalog unavailable");
+        const snapshot = await load();
+        return {
+          ...snapshot,
+          ...(mode === "store" ? { storeId: "fs-" + "d".repeat(32) } : {}),
+          ...(mode === "absent" ? { items: [] } : {}),
+        };
+      };
+      await click(x.h.id("rclone-refresh"));
+      await flush();
+      if (mode === "same") {
+        assert.equal(x.h.id("rclone-source").value, file.id);
+        assert.equal(rows().length, 1);
+        await staleDownload();
+        assert.equal(downloads, 0);
+        await click(x.h.id("rclone-download"));
+        assert.equal(downloads, 1);
+        return;
+      }
+      if (mode !== "store") assert.equal(rows().length, 0);
+      assert.ok(!x.has("rclone-download"));
+      assert.ok(!x.has("rclone-source-readiness"));
+      await staleDownload();
+      await staleHistory();
+      await flush();
+      assert.equal(downloads, 0);
+      assert.equal(x.calls.filter((c) => c.action === "receipt").length, 1);
+      x.v.props.loadFiles = load;
+      x.respond(async (action) =>
+        action === "capability" ? structuredClone(capability) : result,
+      );
+      await click(x.h.id("rclone-refresh"));
+      await until(() => rows().length === 1);
+      assert.equal(x.h.id("rclone-source").value, "");
+      assert.ok(!x.has("rclone-download"));
+      await click(history());
+      await until(() => x.has("rclone-download"));
+      await staleDownload();
+      assert.equal(downloads, 0);
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["capability", "receipt", "capability", "capability", "receipt"],
+      );
+    },
+  );
+}
+
+test("a failed catalog refresh cannot discard a pending original or reissue it", async (t) => {
+  const plan = await fixture(),
+    original = {
+      ...recoveryFromReview(plan, "b".repeat(64)),
+      jobId: receipt(plan).id,
+    };
+  const x = setup(t, { recoveries: [original] });
+  await until(
+    () => x.has("rclone-result") && !x.h.id("rclone-result").props.disabled,
+  );
+  x.v.props.loadFiles = async () => {
+    throw Error("unavailable");
+  };
+  await click(x.h.id("rclone-refresh"));
+  await flush();
+  assert.deepEqual(x.events.at(-1), [original]);
+  assert.ok(x.has("rclone-result"));
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["capability", "capability"],
+  );
+});

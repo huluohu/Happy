@@ -58,10 +58,9 @@ const emit = defineEmits<{
 const t = (key: RcloneMessageKey) => rcloneMessages[props.locale][key];
 const capability = ref<RcloneCapability | null>(null),
   files = ref<FileItem[]>([]),
-  catalogOwner = ref(""),
-  catalogIDs = ref<string[]>([]),
+  catalog = ref<{ owner: string; storeId: string; ids: Set<string> }>(),
   selected = ref(""),
-  selectedSource = ref<FileItem>(),
+  selectedSource = ref<{ storeId: string; file: FileItem }>(),
   sourceReselect = ref(false),
   excluded = ref(""),
   bandwidth = ref(""),
@@ -171,8 +170,9 @@ const source = computed(() => {
   const chosen = selectedSource.value;
   return (
     chosen &&
+    chosen.storeId === catalog.value?.storeId &&
     files.value.find(
-      (row) => row.id === selected.value && sameRcloneSource(row, chosen),
+      (row) => row.id === selected.value && sameRcloneSource(row, chosen.file),
     )
   );
 });
@@ -180,17 +180,20 @@ watch(
   selected,
   (id) => {
     const current = files.value.find((row) => row.id === id);
-    selectedSource.value = current ? { ...current } : undefined;
+    selectedSource.value =
+      current && catalog.value
+        ? { storeId: catalog.value.storeId, file: { ...current } }
+        : undefined;
     if (current) sourceReselect.value = false;
   },
   { flush: "sync" },
 );
 const history = computed(() =>
-  (catalogOwner.value === props.ownerStamp ? props.jobs : [])
+  (catalog.value?.owner === props.ownerStamp ? props.jobs : [])
     .flatMap((v) => {
       try {
         const j = decodeRcloneJob(v);
-        return catalogIDs.value.includes(j.rclone.source.id) ? [j] : [];
+        return catalog.value?.ids.has(j.rclone.source.id) ? [j] : [];
       } catch {
         return [];
       }
@@ -319,8 +322,22 @@ async function restoreFocus(lease: ReturnType<typeof focusLease>, id: string) {
   )
     document.getElementById(id)?.focus();
 }
+function clearSource() {
+  sourceSearch.value = "";
+  if (selected.value) {
+    selected.value = "";
+    sourceReselect.value = true;
+  }
+}
 async function refresh() {
-  if (!readable.value || reading.value || busy.value) return;
+  if (!readable.value || reading.value || busy.value || review.value) return;
+  // The catalog qualifies displayed history and downloads, not the independent
+  // ledger of dispatched copies. Never settle or replay a pending original here.
+  const previous = catalog.value;
+  catalog.value = undefined;
+  files.value = [];
+  capability.value = null;
+  clearDownloadLinks();
   const epoch = ++generation,
     c = context();
   aborter?.abort();
@@ -335,8 +352,7 @@ async function refresh() {
     if (!current(epoch, c)) return;
     capability.value = cap;
     if (!cap.available || !props.filesInitialized) {
-      sourceSearch.value = "";
-      files.value = [];
+      clearSource();
       return;
     }
     const raw = await props.loadFiles(signal);
@@ -345,28 +361,42 @@ async function refresh() {
     const snapshot = raw as FileSnapshot;
     if (snapshot.observation !== "current" || snapshot.blocked)
       throw Error("stale");
-    catalogOwner.value = c.owner;
-    catalogIDs.value = snapshot.items.map((f) => f.id);
+    catalog.value = {
+      owner: c.owner,
+      storeId: snapshot.storeId,
+      ids: new Set(snapshot.items.map((f) => f.id)),
+    };
     files.value = snapshot.items.filter(
       (f) =>
         !f.trashed &&
         new TextEncoder().encode(f.name).length <= 200 &&
         !f.name.startsWith("-"),
     );
-    if (selected.value && !source.value) {
-      sourceSearch.value = "";
-      selected.value = "";
-      sourceReselect.value = true;
-    }
+    if (selected.value && !source.value) clearSource();
     adoptJobs();
   } catch (e) {
     if (current(epoch, c)) {
-      sourceSearch.value = "";
+      catalog.value = undefined;
       files.value = [];
+      clearSource();
       report(e, "readFailed", c);
     }
   } finally {
-    if (current(epoch, c)) reading.value = false;
+    if (current(epoch, c)) {
+      const next = catalog.value;
+      if (
+        job.value?.status === "succeeded" &&
+        (!next ||
+          previous?.storeId !== next.storeId ||
+          !next.ids.has(job.value.rclone.source.id))
+      ) {
+        job.value = recovery.value = null;
+        progress.value = observation.value = null;
+        notice.value = null;
+        uncertain.value = false;
+      }
+      reading.value = false;
+    }
   }
 }
 async function prepare() {
@@ -731,21 +761,30 @@ async function readOriginal() {
     if (current(epoch, c)) reading.value = false;
   }
 }
-async function downloadCopy() {
+const downloadable = computed(() => {
   const receipt = job.value,
-    download = props.download;
+    proof = catalog.value;
+  return proof?.owner === props.ownerStamp &&
+    receipt?.status === "succeeded" &&
+    receipt.rclone.resultVerified &&
+    proof.ids.has(receipt.rclone.source.id) &&
+    ownRecovery.value &&
+    selectionMatches.value &&
+    !unknown.value
+    ? { receipt, proof }
+    : null;
+});
+async function downloadCopy(target: NonNullable<typeof downloadable.value>) {
+  const download = props.download;
   if (
     !download ||
-    !receipt ||
+    downloadable.value !== target ||
     !readable.value ||
-    !ownRecovery.value ||
     busy.value ||
-    reading.value ||
-    uncertain.value ||
-    receipt.status !== "succeeded" ||
-    !receipt.rclone.resultVerified
+    reading.value
   )
     return;
+  const { receipt } = target;
   const c = context(),
     epoch = generation;
   const request = new AbortController();
@@ -758,7 +797,7 @@ async function downloadCopy() {
     if (
       request.signal.aborted ||
       !current(epoch, c) ||
-      job.value?.id !== receipt.id
+      downloadable.value !== target
     )
       return;
     const url = URL.createObjectURL(blob);
@@ -1006,8 +1045,7 @@ watch(
     previousSession = props.sessionStamp;
     previousIdentity = props.identityVersion;
     capability.value = null;
-    catalogOwner.value = "";
-    catalogIDs.value = [];
+    catalog.value = undefined;
     sourceSearch.value = "";
     files.value = [];
     progress.value = null;
@@ -1253,15 +1291,11 @@ onUnmounted(() => {
         </p>
         <div class="actions">
           <button
-            v-if="
-              download &&
-              !unknown &&
-              job?.status === 'succeeded' &&
-              job.rclone.resultVerified
-            "
+            v-for="target in download && downloadable ? [downloadable] : []"
+            :key="target.receipt.id"
             id="rclone-download"
             :disabled="busy || reading || !readable"
-            @click="downloadCopy"
+            @click="downloadCopy(target)"
           >
             {{ t("downloadCopy") }}
           </button>
