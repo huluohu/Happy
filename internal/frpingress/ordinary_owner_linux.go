@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"golang.org/x/sys/unix"
 	"io"
 	"os"
@@ -31,6 +32,7 @@ type ManagedSTCPOwner struct {
 	request                    [32]byte
 	challenge, action, session string
 	reviewedState              string
+	resumePin                  string
 	reviewSession              string
 	launchAuthVersion          uint64
 	reapedAt                   time.Time
@@ -94,17 +96,7 @@ func OpenManagedSTCPOwner(ctx context.Context, directory, digest string) (*Manag
 		return nil, bad
 	}
 	defer root.Close()
-	fd, e := unix.Openat(int(dir.Fd()), "approved.json", unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
-	if e != nil {
-		return nil, bad
-	}
-	f := os.NewFile(uintptr(fd), "approved.json")
-	defer f.Close()
-	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&07777 != 0600 || st.Nlink != 1 || st.Uid != uint32(os.Geteuid()) {
-		return nil, bad
-	}
-	raw, e := io.ReadAll(io.LimitReader(f, managedHelperInputLimit+1))
+	raw, e := readManagedOwnerApproval(dir)
 	m.approval.Bootstrap = raw
 	sum := sha256.Sum256(raw)
 	if e != nil || hex.EncodeToString(sum[:]) != digest {
@@ -145,6 +137,71 @@ func OpenManagedSTCPOwner(ctx context.Context, directory, digest string) (*Manag
 	helper.Close()
 	success = true
 	return m, nil
+}
+
+func readManagedOwnerApproval(dir *os.File) ([]byte, error) {
+	bad := ErrRetirementUnavailable
+	fd, e := unix.Openat(int(dir.Fd()), "approved.json", unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if e != nil {
+		return nil, bad
+	}
+	f := os.NewFile(uintptr(fd), "approved.json")
+	defer f.Close()
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&07777 != 0600 || st.Nlink != 1 || st.Uid != uint32(os.Geteuid()) {
+		return nil, bad
+	}
+	raw, e := io.ReadAll(io.LimitReader(f, managedHelperInputLimit+1))
+	return raw, e
+}
+
+// OpenManagedSTCPResume additionally requires an independent pin of the
+// original post-retirement ledger. No value is learned from the restore.
+func OpenManagedSTCPResume(ctx context.Context, directory, digest, ledger string) (*ManagedSTCPOwner, error) {
+	m, e := OpenManagedSTCPOwner(ctx, directory, digest)
+	if e != nil {
+		return nil, e
+	}
+	if !m.pinColdResume(ledger) {
+		m.Close()
+		return nil, ErrRetirementUnavailable
+	}
+	return m, nil
+}
+
+// Called only before the owner can be published to the management router.
+func (m *ManagedSTCPOwner) pinColdResume(pin string) bool {
+	if len(pin) != 64 || m.resumePin != "" || m.version != 1 || m.run != nil || len(m.profile.services) != 2 {
+		return false
+	}
+	m.resumePin = pin
+	return m.viewLocked("", 0, nil).Status == "resume"
+}
+
+// readOrdinary requires canonical bytes. At version two, exactly one
+// target and its original request uniquely determine all retirement entries.
+// The child repeats mode.accepts under the actual ledger lock.
+func (m *ManagedSTCPOwner) pinnedRecord(r ordinaryRecord) bool {
+	if m.resumePin == "" {
+		return true
+	}
+	raw, e := json.Marshal(r)
+	sum := sha256.Sum256(raw)
+	return e == nil && r.Version == 2 && hex.EncodeToString(sum[:]) == m.resumePin
+}
+
+func (m *ManagedSTCPOwner) pinnedPolicyCurrent() bool {
+	held, e := m.approval.Policy.Stat()
+	if e != nil {
+		return false
+	}
+	current, e := os.Lstat(m.approval.Policy.Name())
+	if e != nil || !os.SameFile(held, current) {
+		return false
+	}
+	raw, e := readManagedOwnerApproval(m.approval.Policy)
+	defer clear(raw)
+	return e == nil && bytes.Equal(raw, m.approval.Bootstrap)
 }
 
 func (m *ManagedSTCPOwner) Close() {
@@ -247,7 +304,7 @@ func (m *ManagedSTCPOwner) ControlLogin(ctx context.Context, actor, epoch, sessi
 		}
 		record, e := readOrdinary(root, binding, len(m.profile.services))
 		mode := reviewedStartMode(m.reviewedState)
-		if e != nil || !mode.accepts(m.profile, record, m.targetID, m.request, m.version) || !ordinaryPendingAbsent(root) {
+		if e != nil || !mode.accepts(m.profile, record, m.targetID, m.request, m.version) || !m.pinnedRecord(record) || !ordinaryPendingAbsent(root) {
 			return bad
 		}
 		approval := m.approval
@@ -337,8 +394,20 @@ func (m *ManagedSTCPOwner) ViewLogin(ctx context.Context, actor, epoch, session 
 	}
 	return m.viewLocked(session, authVersion, fresh)
 }
-func (m *ManagedSTCPOwner) viewLocked(session string, authVersion uint64, fresh func(time.Time) bool) ManagedSTCPResult {
+func (m *ManagedSTCPOwner) viewLocked(session string, authVersion uint64, fresh func(time.Time) bool) (result ManagedSTCPResult) {
 	bad := ManagedSTCPResult{Status: "refused"}
+	if m.resumePin != "" {
+		// A changed read also invalidates any unconsumed review. Seeing
+		// the old bytes again must never revive a previous challenge.
+		defer func() {
+			if result.Status == "refused" {
+				m.challenge = ""
+			}
+		}()
+		if !m.pinnedPolicyCurrent() {
+			return bad
+		}
+	}
 	// Scope is fixed by the reviewed bootstrap, never inferred from live
 	// proxy names. It does not attest to either service's reachability.
 	v := ManagedSTCPResult{
@@ -381,9 +450,20 @@ func (m *ManagedSTCPOwner) viewLocked(session string, authVersion uint64, fresh 
 	if !ordinaryPendingAbsent(root) {
 		return bad
 	}
+	if m.resumePin != "" {
+		// Verify the empty lock's metadata without acquiring it from a live helper.
+		lock, e := checkedRetirementFile(root, ordinaryLock, os.O_RDONLY)
+		if e != nil {
+			return bad
+		}
+		st, e := lock.Stat()
+		if err := lock.Close(); err != nil || e != nil || st.Size() != 0 {
+			return bad
+		}
+	}
 	_, a := root.Lstat(ordinaryLock)
 	_, b := root.Lstat(ordinaryFile)
-	if os.IsNotExist(a) && os.IsNotExist(b) && m.version == 1 && m.run == nil {
+	if os.IsNotExist(a) && os.IsNotExist(b) && m.version == 1 && m.run == nil && m.resumePin == "" {
 		v.Status = "new"
 		return v
 	}
@@ -399,7 +479,7 @@ func (m *ManagedSTCPOwner) viewLocked(session string, authVersion uint64, fresh 
 		return bad
 	}
 	used, ok := approvedStartRecord(m.profile, record, m.targetID, m.request, m.version)
-	if !ok {
+	if !ok || !m.pinnedRecord(record) || (m.resumePin != "" && !used) {
 		return bad
 	}
 	if recovering {

@@ -222,6 +222,15 @@ python3 scripts/build-managed-stcp-cohort.py verify-service \
 均检查 `/usr/local/libexec/happy/frpc`、相邻的 `frpc.sha256` 及安装路径。
 这不会安装或启动客户端，也不证明已建立连接。省略此选项时，不要求安装客户端。
 
+若本次**只能恢复仍获准的服务**，在原机由原所有者确认指定服务已撤销、核对原回执、
+停妥原实例后，将原私有目录内 `frp-ordinary-stcp-retirement-v1.json` 的 SHA-256
+与原批准摘要分开保管。不要用待恢复副本生成可信摘要，也不要公开文件内容。
+在 `service` 和 `service-check` 都加上 `--resume-ledger-sha256 "$LEDGER_SHA"`，
+或在专用原生主程序原激活参数后加 `--frp-managed-stcp-resume-sha256="$LEDGER_SHA"`。
+这只适用于原两项服务从第 1 版到第 2 版的一次撤销。脚本将摘要固定到服务文件；
+Happy 打开时核对原记录，禁止改为重新初始化或全新启动。仍须原所有者登录后重新预览、
+确认恢复；不自动启动，不补发旧回执。若没有独立可信的原摘要，不要用旧备份代替。
+
 请管理员独立核对全部输出、服务账号、路径和摘要，不要直接将账号可写的文件作为
 系统服务。核对无误后原样安装到 `/etc/systemd/system/happy-managed-stcp.service`。
 将命令中的 `service` 改为 `service-check` 可只读复查已安装文件。这个检查不代替

@@ -447,9 +447,11 @@ def service(argv, *, check):
     for name in ('script', 'bundle', 'approved'):
         parser.add_argument('--' + name + '-sha256', required=True)
     parser.add_argument('--frpc-sha256', help='also require the reviewed native client at every service start')
+    parser.add_argument('--resume-ledger-sha256', help='require original post-retirement ledger at owner startup and resume')
     args = parser.parse_args(argv)
     try:
-        if sum(word.startswith('--') for word in argv) != 3 + (args.frpc_sha256 is not None):
+        count = 3 + (args.frpc_sha256 is not None) + (args.resume_ledger_sha256 is not None)
+        if sum(word.startswith('--') for word in argv) != count:
             raise ValueError
         script, bundle, approved = map(reviewed_pin, (args.script_sha256, args.bundle_sha256, args.approved_sha256))
         uid, gid = os.geteuid(), os.getegid()
@@ -462,6 +464,13 @@ def service(argv, *, check):
         if args.frpc_sha256 is not None:
             service_client(arch, args.frpc_sha256)
             client_check = ' --frpc-sha256 ' + args.frpc_sha256
+        resume = ''
+        if args.resume_ledger_sha256 is not None:
+            # The reviewed pin must come from outside the restored directory.
+            # Happy itself checks the live owner's canonical ledger.
+            ledger = reviewed_pin(args.resume_ledger_sha256)
+            client_check += ' --resume-ledger-sha256 ' + ledger
+            resume = ' --frp-managed-stcp-resume-sha256=' + ledger
         owner = KIT / arch / 'happy'
         data = STATE / 'data'
         common = f'--listen=127.0.0.1:16666 --data={data}'
@@ -478,7 +487,7 @@ WorkingDirectory={data}
 NoNewPrivileges=yes
 ExecStartPre=/usr/bin/python3 -I -B -S {KIT}/build-managed-stcp.py service-check --script-sha256 {script} --bundle-sha256 {bundle} --approved-sha256 {approved}{client_check}
 ExecStartPre={owner} management-tls-check {common}
-ExecStart={owner} {common} --password-policy={data}/password-policy.json --management-origin=https://127.0.0.1:16666 --management-tls-input={data}/management-tls.json --management-trust-ca --frp-managed-stcp-dir={STATE}/profile --frp-managed-stcp-sha256={approved}
+ExecStart={owner} {common} --password-policy={data}/password-policy.json --management-origin=https://127.0.0.1:16666 --management-tls-input={data}/management-tls.json --management-trust-ca --frp-managed-stcp-dir={STATE}/profile --frp-managed-stcp-sha256={approved}{resume}
 Restart=no
 KillMode=control-group
 KillSignal=SIGTERM

@@ -155,6 +155,37 @@ class DedicatedService(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     managed.service(pins, check=True)
 
+    def test_cold_resume_remains_bound_to_an_independent_ledger_pin(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        pins = ['--script-sha256', '1'*64, '--bundle-sha256', '2'*64, '--approved-sha256', '3'*64]
+        resume = ['--resume-ledger-sha256', '4'*64]
+        for client in ([], ['--frpc-sha256', '5'*64]):
+            with self.subTest(local=bool(client)), patch.object(managed.os, 'uname') as host, \
+                 patch.object(managed.os, 'geteuid', return_value=1201), \
+                 patch.object(managed.os, 'getegid', return_value=1202), \
+                 patch.object(managed, 'service_inputs'), patch.object(managed, 'service_client'), \
+                 patch.object(managed, 'root_file') as installed, patch('sys.stderr', StringIO()):
+                host.return_value.sysname, host.return_value.machine = 'Linux', 'x86_64'
+                output = StringIO()
+                with redirect_stdout(output):
+                    managed.service(pins + client + resume, check=False)
+                unit = output.getvalue()
+                installed.return_value = unit.encode()
+                commands = [line.split() for line in unit.splitlines() if line.startswith('Exec')]
+                self.assertEqual(commands[0][6:], pins + client + resume)
+                self.assertNotIn('resume', ' '.join(commands[1]))
+                self.assertEqual(commands[2][-1], '--frp-managed-stcp-resume-sha256=' + '4'*64)
+                self.assertIn('--frp-managed-stcp-sha256=' + '3'*64, commands[2])
+                managed.service(commands[0][6:], check=True)
+                for change in ([], ['--resume-ledger-sha256', '6'*64]):
+                    with self.assertRaises(SystemExit):
+                        managed.service(pins + client + change, check=True)
+                for wrong in (resume * 2, ['--resume-ledger-sha256', '0'*64],
+                              ['--resume-ledger-sha256', 'invalid']):
+                    with self.assertRaises(SystemExit):
+                        managed.service(pins + client + wrong, check=False)
+
     def test_install_authority_requires_root_and_fixed_unaliased_paths(self):
         import stat
         from types import SimpleNamespace
