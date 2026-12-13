@@ -118,6 +118,12 @@ class FinishRevocation(unittest.TestCase):
             self.assertEqual(pins, {record.name: module["p"].stamp(record.stat()) for record in records})
 
     def test_finish_revoke_after_approved_upgrade_on_distinct_mounts(self):
+        self.exercise_retained_upgrade(False)
+
+    def test_withdraw_only_interrupted_upgrade_review(self):
+        self.exercise_retained_upgrade(True)
+
+    def exercise_retained_upgrade(self, withdraw):
         parent = os.environ.get("HAPPY_FNOS_TEST_FILES_PARENT")
         if not parent:
             self.skipTest("set HAPPY_FNOS_TEST_FILES_PARENT to a second owned test mount")
@@ -150,6 +156,8 @@ class FinishRevocation(unittest.TestCase):
             args = (*args[:2], fixture["sha"](lock.read_bytes()))
             self.assertEqual(main("upgrade_callback"), 0)
             pins = (first, previous["reviewSHA256"], previous["approvalSHA256"])
+            if withdraw:
+                return self.withdraw_interrupted(setup, main, args, cfg, pins, registration, sentinel)
             active = setup("approve-upgrade", *args, *pins)
             self.assertNotEqual(active["approvalSHA256"], previous["approvalSHA256"])
             ns = setup.__globals__
@@ -179,6 +187,66 @@ class FinishRevocation(unittest.TestCase):
             self.assertFalse((cfg / ns["APPROVAL"]).exists())
             self.assertEqual(main("upgrade_init"), 0)
             self.assertEqual(main("status"), 3)
+
+    def withdraw_interrupted(self, setup, main, args, cfg, pins, registration, sentinel):
+        ns = setup.__globals__
+        checked = setup("check-upgrade", *args, *pins)
+        archive, prior, approved = pins
+        files = [*list((cfg / archive).iterdir()), registration, sentinel]
+        before = [(f.stat().st_ino, f.read_bytes()) for f in files]
+        review, grant, destination = [cfg / ns[k] for k in ("REVIEW", "APPROVAL", "WITHDRAWN")]
+        publish = ns["write_new"]
+
+        def interrupt(fd, name, data):
+            if name == grant.name:
+                raise InterruptedError
+            publish(fd, name, data)
+
+        with patch.dict(ns, write_new=interrupt), self.assertRaises(InterruptedError):
+            setup("approve-upgrade", *args, *pins)
+        original = review.stat(), review.read_bytes()
+        self.assertFalse(grant.exists())
+        self.assertEqual(main("upgrade_init"), 1)
+        self.assertEqual(main("uninstall_init"), 1)
+        argv = ["withdraw-upgrade-review", "--files", args[0], "--lock", args[1],
+                "--lock-sha256", args[2], "--archive", archive, "--prior-review-sha256", prior,
+                "--prior-approval-sha256", approved, "--new-review-sha256", checked["reviewSHA256"]]
+
+        def refuse(command):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                ns["cli"](command)
+            self.assertTrue(os.path.samestat(review.stat(), original[0]))
+            self.assertFalse(grant.exists())
+
+        for flag in ("--lock-sha256", "--prior-review-sha256", "--prior-approval-sha256", "--new-review-sha256"):
+            changed = list(argv)
+            changed[changed.index(flag) + 1] = "0"*64
+            refuse(changed)
+        refuse(argv[:-2])
+        destination.write_bytes(b"keep")
+        refuse(argv)
+        self.assertEqual(destination.read_bytes(), b"keep")
+        destination.unlink()
+        with patch.dict(ns, confirm=lambda _: False):
+            refuse(argv)
+        previous = ns["retained_mounts"]
+        with patch.dict(ns, retained_mounts=lambda *a: previous(*a)[::-1] if drift else previous(*a)):
+            drift = []
+            with patch.dict(ns, confirm=lambda _: drift.append(True) or True):
+                refuse(argv)
+        shown, out = [], io.StringIO()
+        with contextlib.redirect_stdout(out), patch.dict(ns, confirm=lambda r: shown.append(r) or True):
+            ns["cli"](argv)
+        self.assertEqual(shown[0]["action"], argv[0])
+        self.assertEqual(shown[0]["priorApprovalSHA256"], approved)
+        self.assertFalse(json.loads(out.getvalue())["enabled"])
+        self.assertTrue(os.path.samestat(original[0], destination.stat()))
+        self.assertEqual(original[1], destination.read_bytes())
+        self.assertEqual(before, [(f.stat().st_ino, f.read_bytes()) for f in files])
+        self.assertFalse(grant.exists() or review.exists())
+        self.assertEqual(main("upgrade_init"), 0)
+        self.assertEqual(main("uninstall_init"), 0)
+        self.assertEqual(main("status"), 3)
 
     @staticmethod
     def interrupt_review(move):

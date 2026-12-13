@@ -462,6 +462,23 @@ only the matching review, repeat the full approval with the original pins
 and grant. Never substitute a fresh approval for a failed retention check.
 This path is not for first installation or moving data to another directory.
 
+### Abandon an interrupted upgrade approval
+
+Before approving, retain the new `reviewSHA256` from `check-upgrade` with the
+new release lock digest. If only the new review was written, you can abandon
+approval **without enabling the service**. Keep the installation stopped;
+repeat the exact `check-upgrade` command above, replacing `check-upgrade` with
+`withdraw-upgrade-review` and adding
+`--new-review-sha256 "$NEW_REVIEW_SHA256"`. Keep both old pins and the original
+archive name. Do not infer a missing pin from a file left on the machine.
+
+Review the proposed identities and type `WITHDRAW UPGRADE REVIEW Happy …`
+on the controlling terminal. This requires exactly one complete earlier
+archive, a distinct prior approval, and the unchanged grant and mounts.
+It moves only the current review to `withdrawn-review.json` without
+replacement; no account, data, authorization or package version is restored.
+If the result is uncertain, leave stopped and reconcile the records.
+
 ## Private inputs, never inside the FPK
 
 Use the manager's dedicated private directories (0700), with regular,

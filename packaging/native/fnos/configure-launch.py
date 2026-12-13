@@ -21,7 +21,7 @@ WITHDRAWN = "withdrawn-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories", "complete-directories")
 ACTIONS = ("preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
-           "approve-upgrade", "withdraw-review", *DIRECTORY_ACTIONS)
+           "approve-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS)
 
 
 def encode(value):
@@ -153,6 +153,9 @@ def confirm(draft):
     if draft.get("action") == "withdraw-review":
         code = "WITHDRAW REVIEW Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Retain this incomplete initial review under a disabled name? No approval will be created."
+    if draft.get("action") == "withdraw-upgrade-review":
+        code = "WITHDRAW UPGRADE REVIEW Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+        question = "Set aside only the unfinished upgrade review? Launch will remain disabled."
     if draft.get("action") == "complete-directories":
         code = "COMPLETE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Create only the missing private configuration directory? No approval will be written."
@@ -484,27 +487,48 @@ def move_record(directory, archive, member, *, withdraw=False):
     rename_new(directory, member, archive, WITHDRAWN if withdraw else member)
 
 
-def withdraw_review(stack, edges, state, cfg, draft, prior_pin, inputs):
-    # Never substitute this for revocation. Only the isolated review from
-    # first setup is eligible, never an approval or an interrupted archive.
+def withdraw_review(stack, edges, state, cfg, draft, prior_pin, inputs, *, upgrade=None):
+    # Never move an approval or adopt a partially revoked archive.
     review = draft["review"]
     uid, gid = review["uid"], review["gid"]
     base = review["roots"]["etc"]["path"]
     p.need(prior_pin == draft["reviewSHA256"], "original preview changed")
 
+    request = dict(draft, action="withdraw-review", withdrawnReview=WITHDRAWN)
+    allowed = set()
+    if upgrade:
+        archive, previous_review, previous_approval = upgrade
+        allowed.add(archive)
+        request.update(action="withdraw-upgrade-review", archive=archive,
+                       priorReviewSHA256=previous_review, priorApprovalSHA256=previous_approval)
+
     def check(name):
-        p.need(set(os.listdir(cfg)) in ({name}, {name, "happy"}), "ambiguous launch records")
+        expected = allowed | {name}
+        p.need(set(os.listdir(cfg)) in (expected, expected | {"happy"}), "ambiguous launch records")
         p.need(stopped_in_app(edges, state), "package status changed")
         return p.stamp(os.stat(name, dir_fd=cfg, follow_symlinks=False))
 
     original = check(REVIEW)
+    if upgrade:
+        def history():
+            first = len(edges)
+            mounts = retained_storage(stack, edges, review, archive, previous_review, uid, gid,
+                                      draft.get("mediaRegistrationSHA256"), previous_approval)
+            for _, role, held, _ in edges[first:]:
+                if role in (archive, APPROVAL, REVIEW):
+                    p.need(p.fd_mount_id(held) == p.fd_mount_id(cfg), "unexpected archive mount")
+            return mounts
+
+        observed = history()
     p.need(p.read_review(base + "/" + REVIEW, prior_pin, uid, gid, stack, edges) == encode(review),
            "review differs from original preview")
     p.components(base + "/" + WITHDRAWN)
     p.unchanged(edges)
-    p.need(confirm(dict(draft, action="withdraw-review", withdrawnReview=WITHDRAWN)),
+    p.need(confirm(request),
            "withdrawal cancelled")
     p.need(proposal(*inputs) == draft, "installed inputs changed")
+    if upgrade:
+        p.need(history() == observed, "retained storage mounts changed")
     p.need(check(REVIEW) == original, "review changed")
     p.unchanged(edges)
     move_record(cfg, cfg, REVIEW, withdraw=True)
@@ -670,15 +694,21 @@ def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid
 
 
 def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None, state_id=None, proof=None,
-          retained_pairs=()):
+          retained_pairs=(), new_review=None):
     p.need(action in ACTIONS, "unknown setup command")
     p.need(not retained_pairs or (action == "finish-revoke" and len(retained_pairs) <= 8),
            "up to eight --retained-pair records only for finish-revoke")
-    if action in ("finish-revoke", "approve-upgrade") or (action == "check-upgrade" and approval_pin is not None):
+    withdrawing_upgrade = action == "withdraw-upgrade-review"
+    if withdrawing_upgrade:
+        p.need(isinstance(new_review, str) and re.fullmatch("[a-f0-9]{64}", new_review),
+               "original --new-review-sha256 from check-upgrade required")
+    else:
+        p.need(new_review is None, "--new-review-sha256 is only for withdraw-upgrade-review")
+    if withdrawing_upgrade or action in ("finish-revoke", "approve-upgrade") or (action == "check-upgrade" and approval_pin is not None):
         p.need(isinstance(approval_pin, str) and re.fullmatch("[a-f0-9]{64}", approval_pin),
                "original --prior-approval-sha256 required")
     else:
-        p.need(approval_pin is None, "approval digest is only for finish-revoke, check-upgrade or approve-upgrade")
+        p.need(approval_pin is None, "approval digest is only for finish-revoke, check-upgrade, approve-upgrade or withdraw-upgrade-review")
     if action == "complete-directories":
         p.need(isinstance(state_id, str) and re.fullmatch("[0-9]{1,20}:[1-9][0-9]{0,19}", state_id)
                and isinstance(proof, str) and re.fullmatch("[a-f0-9]{64}", proof),
@@ -688,18 +718,18 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
     if action in ("withdraw-review", "complete-directories"):
         p.need(archive is None and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
                "supply --prior-review-sha256 from the original preview without --archive")
-    elif action in ("check-upgrade", "finish-revoke", "approve-upgrade"):
+    elif withdrawing_upgrade or action in ("check-upgrade", "finish-revoke", "approve-upgrade"):
         p.need(isinstance(archive, str) and re.fullmatch("revoked-[a-f0-9]{32}", archive)
                and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
                "use --archive and --prior-review-sha256 from the independent review")
     else:
-        p.need(archive is None and prior_pin is None, "archive options are only for check-upgrade, approve-upgrade or finish-revoke")
+        p.need(archive is None and prior_pin is None, "archive options require check-upgrade, approve-upgrade, withdraw-upgrade-review or finish-revoke")
     with ExitStack() as stack:
         edges = []
         launch = {}
         draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in DIRECTORY_ACTIONS,
                          verification=(stack, edges, launch) if action in
-                         ("verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review") else None)
+                         ("verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
         if action == "preview":
             return draft
         if action == "approve":
@@ -718,7 +748,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (cfg["dev"], cfg["ino"]), "configuration root changed")
-        if action in ("approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "withdraw-review", *DIRECTORY_ACTIONS):
+        if action in ("approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS):
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
@@ -729,6 +759,11 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             if action in DIRECTORY_ACTIONS:
                 return prepare_directories(stack, edges, state, fd, draft, files, lock, pin, action,
                                            prior_pin, state_id, proof)
+            if withdrawing_upgrade:
+                p.need(hashlib.sha256(encode(approved)).hexdigest() != approval_pin,
+                       "previous approval matches current release; ambiguous upgrade")
+                return withdraw_review(stack, edges, state, fd, draft, new_review, (files, lock, pin),
+                                       upgrade=(archive, prior_pin, approval_pin))
             if action == "withdraw-review":
                 return withdraw_review(stack, edges, state, fd, draft, prior_pin, (files, lock, pin))
             if action == "finish-revoke":
@@ -876,6 +911,8 @@ def cli(argv):
                         help="independently retained reviewSHA256 from the original preview or revocation")
     parser.add_argument("--prior-approval-sha256", action=p.StoreOnce,
                         help="independently retained approval SHA-256 for finish-revoke, approve-upgrade or registered media check-upgrade")
+    parser.add_argument("--new-review-sha256", dest="new_review", action=p.StoreOnce,
+                        help="withdraw-upgrade-review only: retained check-upgrade reviewSHA256")
     parser.add_argument("--retained-pair", action="append", default=[],
                         help="finish-revoke only: earlier complete archive:reviewSHA256:approvalSHA256 (repeat per archive)")
     parser.add_argument("--state-id", action=p.StoreOnce, help="original interrupted setup DEV:INO")
@@ -884,7 +921,7 @@ def cli(argv):
     try:
         result = setup(args.action, args.files, args.lock, args.lock_sha256,
                        args.archive, args.prior_review_sha256, args.prior_approval_sha256,
-                       args.state_id, args.preparation_sha256, args.retained_pair)
+                       args.state_id, args.preparation_sha256, args.retained_pair, args.new_review)
     except OSError:
         parser.exit(1, "fnOS setup refused: check installed files and private record access.\n")
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
