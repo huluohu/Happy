@@ -1322,6 +1322,16 @@
         button(pick,t("cancelFill"),()=>{schedulePick++;pick.replaceChildren()});
       }
       if(provider==="baidu" || (open115&&!pair&&!outbound) || quark || ((ref115||ali)&&pair))window.setInterval(()=>showScheduledImport().catch(()=>{}),1500);
+      scheduleView.retireBaiduChoice=()=>{
+        // A new cloud listing invalidates the folder review, even if the
+        // listing fails. Leave a dispatched mutation and its receipt alone.
+        if(provider!=="baidu"||scheduleMutation||baiduEditFenced())return;
+        const pick=schedulePanel.querySelector("[data-schedule-target]");
+        if(!pick?.children.length)return;
+        schedulePick++;
+        baiduEditing=false;
+        pick.replaceChildren();
+      };
       scheduleView.selectRemote=(selection,path)=>{
         if(!ali||!pair)return;
         // A new listing invalidates the prior button before the next local job poll.
@@ -3189,6 +3199,9 @@
           if (quark) report("");
           const nested = ali && s.alipanQR;
           const generation = ++pageGeneration;
+          if(provider==="baidu"){
+            for(const view of [scheduleView,uploadScheduleView,pairScheduleView])view.retireBaiduChoice();
+          }
           importLoad++;
           importPanel.replaceChildren();
           rows.replaceChildren();

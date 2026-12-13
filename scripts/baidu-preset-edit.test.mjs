@@ -147,6 +147,10 @@ async function scenario(kind){
   let uploadReceipt, localReceiptOffline=false;
   const direction=directSchedule?kind.split("-")[1]:null;
   const directRoute=direction==="pair"?"pair-schedule/start":"upload-schedule/start";
+  const navigation=directSchedule&&kind.includes("-browse-")?kind.split("-browse-")[1]:"";
+  let releaseNavigation, notifyHeld;
+  const navigationHeld=new Promise(resolve=>{notifyHeld=resolve;});
+  const holdNavigation=reply=>new Promise(resolve=>{releaseNavigation=()=>resolve(reply);notifyHeld();});
   const directStarts=[],directReviews=[];
   const reviewTicket="b".repeat(48);
   const inboundRequests=[];
@@ -190,6 +194,7 @@ async function scenario(kind){
     if(init?.headers?.["X-Happy-Session"]!=="local-fixture")return reject("unexpected session");
     if(method==="GET"&&(url==="/api/files/folders?parent=root"||url==="/api/files/folders?parent="+d)){
       folderReads++;
+      if(navigation==="folder"&&folderReads===1)return holdNavigation(result({current:rootFolder,children:[child],version:3,generation:1}));
       if(save)return result({current:url.endsWith("root")?rootFolder:child,children:url.endsWith("root")?[child]:[],
         mountedMedia:"mounted-media-v1",version:3,generation:1,items:[],trash:[]});
       if(pickerMode&&(url.endsWith(d)||pickerReply==="root-profile")){
@@ -316,6 +321,7 @@ async function scenario(kind){
     }
     if(directSchedule&&route===directRoute.replace("/start","/review")&&method==="POST"){
       directReviews.push(JSON.parse(init.body));
+      if(navigation==="review"&&directReviews.length===1)return holdNavigation(result({accountReview:reviewTicket}));
       if(kind.endsWith("-review-denied"))return result({code:"baidu_schedule_account_changed"},409);
       if(kind.endsWith("-review-lost"))throw Error("lost review");
       if(kind.endsWith("-review-invalid"))return result({accountReview:"bad"});
@@ -324,6 +330,7 @@ async function scenario(kind){
     }
     if(directSchedule&&route===directRoute&&method==="POST"){
       directStarts.push(JSON.parse(init.body));
+      if(navigation==="sent")return holdNavigation(result({active:true,state:"waiting"}));
       if(kind.endsWith("-media"))return result({code:direction==="pair"?"baidu_pair_media_unavailable":"files_storage_unavailable"},503);
       if(kind.endsWith("-lost"))throw Error("no reply");
       if(kind.endsWith("-replaced"))return result({code:"baidu_schedule_review_changed"},409);
@@ -419,6 +426,7 @@ async function scenario(kind){
       return response;
     }
     case "list":
+      if(navigation)return navigation==="refused"?result({code:"cloud_storage_operation_refused"},409):result({coverage:"authorized-subset",entries:[]});
       if(kind==="preset-read-navigation")return result({coverage:"authorized-subset",entries:[]});
       if(!batch&&!handoff)return reject("unplanned browse");
       return result({coverage:"authorized-subset",entries});
@@ -811,6 +819,72 @@ async function scenario(kind){
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(navigation){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const mode=navigation==="inbound"?"inbound":direction;
+    const zone=pane.querySelector("[data-schedule-direction="+mode+"]");
+    const target=zone.querySelector("[data-schedule-target]");
+    const choose=zone.querySelector("[data-schedule-choose]");
+    const receipt=zone.querySelector("[data-schedule-receipt]");
+    const browse=()=>pane.querySelector("[data-action=baidu-browse]").click();
+    const action=()=>target.querySelector(mode==="inbound"?"[data-schedule-start]":"[data-baidu-schedule-review]");
+    assert.ok(choose.isConnected&&!choose.hidden);
+    const opened=choose.click();
+    if(navigation!=="folder")await opened;
+    const launch=action();
+    if(navigation!=="folder")assert.ok(launch?.isConnected);
+    let pending;
+    if(navigation==="review"||navigation==="approved"||navigation==="sent"){
+      pending=launch.click();
+      if(navigation==="review")await Promise.race([navigationHeld,pending]);
+      else await pending;
+    }
+    const original=target.querySelector("[data-schedule-start]")||launch;
+    if(navigation==="sent"){
+      pending=original.click();
+      await Promise.race([navigationHeld,pending]);
+    }
+    await browse();
+    if(navigation==="away"){setHidden(true);setHidden(false);await browse();}
+    assert.equal(receipt.isConnected,true);
+    if(navigation==="sent"){
+      assert.equal(original.isConnected,true,"an in-flight submission remains with its own receipt");
+      assert.equal(directStarts.length,1);
+      const waiting={active:true,state:"waiting",stopJob:observed,source:"root",destination:"/approved"};
+      if(mode==="pair")pairReceipt=waiting;else uploadReceipt=waiting;
+      releaseNavigation();
+      await pending;
+      assert.equal(receipt.dataset.state,"waiting");
+      assert.equal(original.isConnected,false);
+      assert.equal(directStarts.length,1);
+      assert.equal(receipt.isConnected,true);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
+    const before=traces.length;
+    if(original)await original.click();
+    assert.equal(traces.length,before,"retired launch may not request or post");
+    assert.equal(target.children.length,0,"browse left an inert choice or checking indicator");
+    assert.ok(choose.isConnected&&!choose.hidden);
+    await choose.click();
+    const fresh=action();
+    assert.ok(fresh?.isConnected);
+    if(navigation==="folder"||navigation==="review"){
+      releaseNavigation();
+      await (pending||opened);
+      assert.equal(action(),fresh,"late old selection must not replace the new review");
+    }
+    if(mode!=="inbound"){
+      await fresh.click();
+      assert.ok(target.querySelector("[data-schedule-start]")?.isConnected);
+      assert.equal(directReviews.length,["review","approved"].includes(navigation)?2:1);
+      assert.equal(directReviews.at(-1).localSource.parent,"root");
+      assert.equal(directReviews.at(-1).remoteFolder,"/approved");
+    }
+    assert.deepEqual(directStarts,[]);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(firstView){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const retry=()=>pane.querySelector("[data-baidu-setup-refresh]");
@@ -3699,6 +3773,10 @@ for(const mode of ["unavailable","empty","active","retry","grant","late","absent
 
 for(const mode of ["current","reference","changed-before","changed-after","retired","expired","other","redirect","unavailable","incomplete"])
   test("Baidu compare source pins the reviewed directory: "+mode,()=>scenario("compare-source-"+mode));
+
+for(const direction of ["pair","outbound"])
+  for(const mode of ["browse","refused","away","folder","review","approved","sent",...(direction==="pair"?["inbound"]:[])])
+    test("Baidu "+direction+" retires the old schedule choice after browsing: "+mode,()=>scenario("direct-"+direction+"-browse-"+mode));
 
 for(const direction of ["pair","outbound"])
   for(const mode of ["fresh","replaced","lost","hidden","missing","media","reselect","review-lost","review-invalid","review-redirect","review-denied"])
