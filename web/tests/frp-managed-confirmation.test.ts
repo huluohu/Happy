@@ -2107,3 +2107,108 @@ test("cold resume imports only the surviving connector and visitor, never the re
     }
   }
 });
+
+test("imported service B saves acknowledge only the reviewed client endpoint", async (t) => {
+  installModelRoots(t);
+  const actor = "cf".repeat(32);
+  const probe = "d".repeat(64);
+  for (const role of ["connector-secondary", "visitor-secondary"] as const) {
+    const visitor = role === "visitor-secondary";
+    const exact = {
+      revision: rev2, state: "stopped", relayIP: "127.0.0.1",
+      relayPort: 19100, serviceName: "photos",
+      ...(visitor
+        ? { visitorPort: 17447, probeSHA256: probe, readiness: "unverified" }
+        : { targetPort: 17446 }),
+    };
+    for (const [scenario, change] of [
+      ["exact", {}],
+      ["changed owner", {}],
+      ["old revision", { revision: rev1 }],
+      ["other service", { serviceName: "files" }],
+      ["other listener", { relayPort: 19101 }],
+      ["other local port", visitor ? { visitorPort: 17448 } : { targetPort: 17449 }],
+      ["other role", visitor ? { targetPort: 17447 } : { visitorPort: 17446 }],
+      ["wrong probe", { probeSHA256: "f".repeat(64) }],
+      ["not stopped", { state: "running" }],
+      ["stop receipt", { stoppedFromRevision: rev1 }],
+    ] as const) {
+      await t.test(role + ": " + scenario, async () => {
+        const methods: string[] = [];
+        const held = Promise.withResolvers<void>();
+        const ui = mount(role, async (url, init) => {
+          assert.equal(url, "/api/frp-peer/" + role);
+          methods.push(init!.method!);
+          if (init?.method === "POST") {
+            const command = JSON.parse(String(init.body));
+            assert.equal(command.action, "save");
+            assert.equal(command.revision, rev1);
+            assert.equal(command.profile.serviceName, "photos");
+            assert.equal(command.profile.probeSHA256, visitor ? probe : undefined);
+            await held.promise;
+            return Response.json({ ...exact, ...change });
+          }
+          return Response.json(methods.includes("POST") && scenario !== "changed owner"
+            ? exact : { state: "unconfigured", revision: rev1 });
+        }, actor);
+        try {
+          await flush();
+          const plan = clientPlan();
+          if (visitor) {
+            plan.format = "happy-managed-stcp-client-plan-v2";
+            plan.clients = [{ ...plan.clients[1], retirementTarget: false }];
+          }
+          pastePlan(ui.get("plan"), JSON.stringify(plan));
+          await flush();
+          const inputs = {
+            cert: "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n",
+            ca: "fixture CA", key: "fixture key", token: "b".repeat(64), secret: "c".repeat(64),
+            ...(visitor ? { "probe-sha256": probe } : {}),
+          };
+          for (const [key, value] of Object.entries(inputs)) {
+            const field = ui.get(key)!;
+            (field.props["onUpdate:modelValue"] as (v: unknown) => void)(value);
+            (field.props.onInput as () => void)();
+          }
+          for (let i = 0; i < 40 && ui.get("review")?.props.disabled; i++)
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          assert.equal(ui.get("review")?.props.disabled, false);
+          (ui.get("review")!.props["onUpdate:modelValue"] as (v: boolean) => void)(true);
+          await flush();
+          const saving = (ui.get("save")!.parent!.props.onSubmit as (e: object) => Promise<void>)({ preventDefault() {} });
+          await flush();
+          assert.deepEqual(methods, ["GET", "GET", "POST"]);
+          if (scenario === "changed owner") {
+            ui.currentActor.value = "e2".repeat(32);
+          }
+          await flush();
+          held.resolve();
+          await saving;
+          await flush();
+          if (scenario === "changed owner") {
+            assert.ok(ui.get("plan"));
+            assert.ok(!ui.get("outcome") && !ui.get("start"));
+            assert.equal(ui.get("service")?.value, "");
+            assert.deepEqual(methods, ["GET", "GET", "POST", "GET"]);
+            return;
+          }
+          if (scenario !== "exact") {
+            assert.equal(ui.get("outcome")?.props["data-action"], "save");
+            assert.ok(!ui.get("start"));
+            assert.equal(ui.get("review-outcome")?.props.disabled, true);
+            await ui.click("retry-state");
+            await ui.click("review-outcome");
+          }
+          assert.ok(!ui.get("outcome"));
+          assert.ok(ui.get("start"));
+          assert.deepEqual(methods, scenario === "exact"
+            ? ["GET", "GET", "POST"]
+            : ["GET", "GET", "POST", "GET", "GET"]);
+        } finally {
+          ui.app.unmount();
+          frpOutstanding(actor, session).delete(role);
+        }
+      });
+    }
+  }
+});

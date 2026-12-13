@@ -976,6 +976,19 @@ async function request(
   command?: { action: FRPOperatorAction; revision: string },
 ) {
   const reviewed = view.value;
+  // Freeze only the public endpoint when submitting an imported plan.
+  // The role's AbortController fences a replaced owner, session or slot.
+  const plan = command?.action === "save" ? imported.value : undefined;
+  const plannedSave: View | undefined = plan && {
+    revision: plan.revision,
+    state: "stopped",
+    relayIP: plan.relayIP,
+    relayPort: plan.relayPort,
+    serviceName: plan.serviceName,
+    ...(isConnector.value
+      ? { targetPort: visitorPort.value }
+      : { visitorPort: visitorPort.value, probeSHA256: probeSHA256.value || undefined }),
+  };
   const ongoing = ++sequence;
   const started = readClocks();
   const headers = managementHeaders(route.value);
@@ -1028,6 +1041,16 @@ async function request(
     !/^[a-f0-9]{32}$/.test(result.revision)
   )
     throw Error("frp_visitor_unavailable");
+  if (
+    plannedSave &&
+    (command?.revision !== plannedSave.revision ||
+      result.revision === plannedSave.revision ||
+      result.state !== plannedSave.state ||
+      result.stoppedFromRevision !== undefined ||
+      !sameEndpoint(plannedSave, result) ||
+      result.probeSHA256 !== plannedSave.probeSHA256)
+  )
+    throw Error("frp_client_save_unconfirmed");
   if (result.state === "unconfigured" && !clearedRole(result))
     throw Error("frp_client_scope_unconfirmed");
   if (
