@@ -266,16 +266,41 @@ result names only the roles `state` and `config`:
 
 * Both `missing`: verify the initial grant, available space and permissions
   before repeating the interactive preparation.
-* One `empty-private`, one `missing`: do not repeat preparation. Have the
-  administrator identify the retained directory from the original install,
-  reconcile the failed filesystem or permission check and provision **only**
-  the missing private directory through the authorized package environment.
-  Repeat inspection. Do not switch users or replace an existing directory.
+* One `empty-private`, one `missing`: do not repeat preparation. Use the
+  limited completion below only with the original failure receipt. Otherwise
+  have the administrator identify the retained directory from the original
+  install and provision **only** the missing directory through the authorized
+  package environment. Repeat inspection. Do not switch users or replace
+  an existing directory.
 * Both `empty-private`: this checks shape, not provenance. Continue with
   first enrollment only after independently establishing that both belong
   to this new installation.
 * Any `conflict` or refusal: leave all contents untouched. Have the package
   administrator reconcile ownership, mounts and installation history first.
+
+For `state: empty-private` and `config: missing` only, a new preparation
+failure may report `--state-id DEV:INO --preparation-sha256 SHA256` after
+the first directory was synced but the second mkdir was denied or out of
+space. Independently retain that original failure output and the initial
+preview's `reviewSHA256`. Have the administrator verify the first directory
+and resolve the underlying failure without replacing or editing either root.
+Use that exact actor, package lock, storage grant and original receipt:
+
+```sh
+/usr/bin/python3 -IB "$TRIM_APPDEST/libexec/installer-input-preflight.py" \
+  setup complete-directories --files "$AUTHORIZED_FILES" \
+  --lock "$REVIEWED_LOCK" --lock-sha256 "$TRUSTED_LOCK_SHA256" \
+  --prior-review-sha256 "$ORIGINAL_PREVIEW_SHA256" \
+  --state-id "$ORIGINAL_STATE_ID" --preparation-sha256 "$ORIGINAL_PREPARATION_SHA256"
+```
+
+Review the paths, then type `COMPLETE Happy …` on the controlling terminal.
+This creates only the missing empty configuration directory, not an owner
+or launch approval. Repeat inspection before proceeding. The receipt binds
+observed identities, mount IDs and timestamps; it is not a signature or a
+history of filesystem activity. For old or missing receipts, changed paths,
+uncertain history or an unconfirmed result, keep stopped and reconcile
+manually. Never derive a replacement receipt from the remaining directories.
 
 Provision the password policy privately in the indicated location and follow
 [local first enrollment](../../../docs/local-identity.md) and the

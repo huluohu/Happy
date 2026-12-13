@@ -559,6 +559,147 @@ class Project(unittest.TestCase):
             with patch.dict(setup.__globals__, confirm=lambda _: True):
                 self.assertFalse(setup("revoke", *args)["enabled"])
 
+    def test_complete_only_new_interrupted_preparation(self):
+        self.exercise_completion("normal")
+
+    def test_completion_refuses_cleared_state(self):
+        self.exercise_completion("cleared")
+
+    def test_completion_refuses_exchanged_state(self):
+        self.exercise_completion("swapped")
+
+    def test_completion_refuses_existing_config(self):
+        self.exercise_completion("collision")
+
+    def test_completion_refuses_exchanged_parent(self):
+        self.exercise_completion("parent")
+
+    def exercise_completion(self, case):
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        lock = self.out / "Happy.lock.json"
+        app, cfg, files = (self.root / role for role in ("app", "config", "files"))
+        for directory in (app, cfg, files):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix + "UID": str(os.getuid()), prefix + "GID": str(os.getgid()),
+                        prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
+        main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
+        setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        args = ("prepare-directories", str(files), str(lock), sha(lock.read_bytes()))
+        state, config = app / "state", cfg / "happy"
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+                patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            import contextlib
+            import re
+            ns = setup.__globals__
+            preview = setup("preview", *args[1:])["reviewSHA256"]
+            mkdir = os.mkdir
+
+            def fail_second(name, *values, **kwargs):
+                if name == "happy":
+                    raise PermissionError(13, "private-path")
+                return mkdir(name, *values, **kwargs)
+
+            with patch.dict(ns, confirm=lambda _: True), patch("os.mkdir", side_effect=fail_second), \
+                    self.assertRaisesRegex(ValueError, "state created") as error:
+                setup(*args)
+            original = state.stat()
+            self.assertFalse(config.exists())
+            self.assertNotIn("private-path", str(error.exception))
+            self.assertNotIn(str(app), str(error.exception))
+            proof = re.search(r"--state-id ([0-9]+:[0-9]+) --preparation-sha256 ([a-f0-9]{64})", str(error.exception))
+            self.assertIsNotNone(proof)
+            self.assertEqual(proof[1], f"{original.st_dev}:{original.st_ino}")
+            command = ["complete-directories", "--files", args[1], "--lock", args[2], "--lock-sha256", args[3],
+                       "--prior-review-sha256", preview, "--state-id", proof[1], "--preparation-sha256", proof[2]]
+
+            def refused(argv):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                    ns["cli"](argv)
+                self.assertEqual(result.exception.code, 1)
+                self.assertEqual(list(cfg.iterdir()), [])
+
+            with patch.dict(ns, confirm=lambda _: False):
+                refused(command)
+            with patch.dict(ns, confirm=lambda _: True):
+                refused(command[:-2])
+                for index in (6, 8, 10, 12):
+                    wrong = list(command)
+                    wrong[index] = "0:1" if index == 10 else "0" * 64
+                    refused(wrong)
+                with patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS=""):
+                    refused(command)
+                held = os.open(app / "happy-lifecycle", os.O_DIRECTORY)
+                try:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    refused(command)
+                finally:
+                    os.close(held)
+
+                mount = ns["p"].fd_mount_id
+                with patch.object(ns["p"], "fd_mount_id", side_effect=lambda fd:
+                                  b"999999" if os.path.samestat(os.fstat(fd), original) else mount(fd)):
+                    refused(command)
+
+                if case == "cleared":
+                    mark = state / "existing"
+                    mark.write_text("private")
+                    refused(command)
+                    self.assertEqual(mark.read_text(), "private")
+                    mark.unlink()
+                    self.assertNotEqual(original.st_ctime_ns, state.stat().st_ctime_ns)
+                    refused(command)
+                    return
+                if case == "swapped":
+                    def swap(_):
+                        state.rename(app / "former")
+                        state.mkdir(mode=0o700)
+                        return True
+                    with patch.dict(ns, confirm=swap):
+                        refused(command)
+                    self.assertTrue(os.path.samestat(original, (app / "former").stat()))
+                    return
+                if case == "parent":
+                    cfg.rename(cfg.parent / "former")
+                    cfg.mkdir(mode=0o700)
+                    refused(command)
+                    return
+                if case == "collision":
+                    config.mkdir(mode=0o700)
+                    other = config / "existing"
+                    other.write_text("keep")
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        ns["cli"](command)
+                    self.assertEqual(other.read_text(), "keep")
+                    return
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    ns["cli"](command)
+                result = json.loads(output.getvalue())
+                self.assertFalse(result["enabled"])
+                self.assertTrue(result["stopped"])
+                self.assertEqual(result["action"], command[0])
+                self.assertEqual(result["stateId"], proof[1])
+                self.assertEqual(list(cfg.iterdir()), [config])
+                self.assertEqual(list(config.iterdir()), [])
+                self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o700)
+                self.assertTrue(os.path.samestat(original, state.stat()))
+                self.assertEqual(list(state.iterdir()), [])
+                created = config.stat()
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    ns["cli"](command)
+                self.assertTrue(os.path.samestat(created, config.stat()))
+            self.assertEqual(main("status"), 3)
+            self.assertEqual(main("start"), 1)
+            self.assertEqual(list(files.iterdir()), [])
+            process.assert_not_called()
+
     def test_prepare_directories_only_on_explicit_stopped_fresh_setup(self):
         self.stage(*self.args)
         target = self.out / "Happy/app"

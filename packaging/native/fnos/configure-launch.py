@@ -1,6 +1,7 @@
 """Prepare, explicitly approve, revoke, or verify an installed fnOS launch configuration."""
 
 import argparse
+import errno
 from contextlib import ExitStack
 import hashlib
 import json
@@ -18,7 +19,7 @@ worker = lifecycle["load"]("owned-worker")
 REVIEW = "launch-review.json"
 WITHDRAWN = "withdrawn-review.json"
 APPROVAL = "launch-approval.json"
-DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories")
+DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories", "complete-directories")
 ACTIONS = ("preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
            "approve-upgrade", "withdraw-review", *DIRECTORY_ACTIONS)
 
@@ -152,6 +153,9 @@ def confirm(draft):
     if draft.get("action") == "withdraw-review":
         code = "WITHDRAW REVIEW Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Retain this incomplete initial review under a disabled name? No approval will be created."
+    if draft.get("action") == "complete-directories":
+        code = "COMPLETE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+        question = "Create only the missing private configuration directory? No approval will be written."
     if draft.get("action") == "finish-revoke":
         code = "FINISH REVOKE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Move only the remaining review into this archive? Launch will stay disabled."
@@ -298,7 +302,7 @@ def directory_status(stack, edges, parent, name, uid, gid):
     return "empty-private"
 
 
-def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, action):
+def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, action, prior_pin, state_id, proof):
     review = draft["review"]
     uid, gid = review["uid"], review["gid"]
     roots = review["roots"]
@@ -326,6 +330,54 @@ def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, actio
         check_roots()
         return dict(action=action, stopped=True, enabled=False, directories=result)
 
+    def snapshot(child, *, completed=False):
+        # A receipt binds the exact post-mkdir state, not just an empty
+        # directory currently bearing the same name. Never reconstruct one
+        # during inspection or completion.
+        p.need(worker.confirmed_stopped(state) and os.listdir(cfg) == (["happy"] if completed else [])
+               and set(os.listdir(app)) == {"happy-lifecycle", "state"}
+               and not os.listdir(child), "not an isolated partial setup")
+        observed = {}
+        seen = []
+        for role, path, fd in (("app", roots["app"]["path"], app), ("etc", roots["etc"]["path"], cfg),
+                               ("state", paths["state"], child),
+                               ("lifecycle", roots["app"]["path"] + "/happy-lifecycle", state)):
+            current = p.held_path(stack, p.components(path), uid, seen)
+            lifecycle["private_dir"](current, uid, gid)
+            p.need(os.path.samestat(os.fstat(current), os.fstat(fd)) and
+                   p.fd_mount_id(current) == p.fd_mount_id(fd), "private root changed")
+            observed[role] = (p.stamp(os.fstat(current)), p.fd_mount_id(current).decode("ascii"))
+        p.need(observed["app"][1] == observed["state"][1], "state mount changed")
+        if completed:
+            p.need(directory_status(stack, seen, cfg, "happy", uid, gid) == "empty-private",
+                   "configuration directory changed")
+        p.unchanged(seen)
+        identity = "%d:%d" % observed["state"][0][:2]
+        digest = hashlib.sha256(encode({"firstState": observed, "proposal": draft})).hexdigest()
+        return identity, digest
+
+    if action == "complete-directories":
+        check_roots()
+        p.need(prior_pin == draft["reviewSHA256"] and
+               directory_status(stack, edges, app, "state", uid, gid) == "empty-private",
+               "original review or state differs")
+        child = edges[-1][2]
+        p.need(snapshot(child) == (state_id, proof), "original preparation receipt required")
+        request = dict(draft, action=action, directories=paths, stateId=state_id, preparationSHA256=proof)
+        p.need(confirm(request), "completion cancelled")
+        p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
+        check_roots()
+        p.need(snapshot(child) == (state_id, proof), "partial installation changed")
+        try:
+            create_empty_pair(stack, edges, parents[1:], [], uid, gid, app, cfg, state)
+            p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
+            snapshot(child, completed=True)
+            p.unchanged([edge for edge in edges if edge[2] != cfg])
+            p.need(not os.listdir(child) and worker.confirmed_stopped(state), "partial installation changed")
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            raise ValueError("completion unconfirmed; keep stopped and preserve both paths") from None
+        return dict(request, stopped=True)
+
     def fresh():
         check_roots()
         p.need(set(os.listdir(app)) == {"happy-lifecycle"} and not os.listdir(cfg),
@@ -337,22 +389,43 @@ def prepare_directories(stack, edges, state, cfg, draft, files, lock, pin, actio
     p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
     fresh()
     created = []
+    receipt = []
+
+    def observe(child, failed):
+        try:
+            stamp = snapshot(child)
+            if failed:
+                if receipt == [stamp]:
+                    receipt.append(stamp)
+            else:
+                receipt.append(stamp)
+        except (OSError, ValueError):
+            receipt.clear()
+
     try:
-        create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state)
+        create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state, observe)
         p.need(proposal(files, lock, pin, preparing=True) == draft, "reviewed inputs changed")
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         step = ("no directory confirmed", "state created; directory pair incomplete",
                 "state and config created; final checks incomplete")[len(created)]
+        if len(receipt) == 2:
+            step += "; original receipt: --state-id %s --preparation-sha256 %s" % receipt[0]
         raise ValueError(step + "; keep stopped and preserve both paths; use setup inspect-directories") from None
     return dict(request, stopped=True)
 
 
-def create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state):
+def create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state, observe=None):
     # Exclusive mkdir under held parents. Do not adopt, repair or remove
     # anything if interrupted between filesystems. No grants are created.
     children = []
     for fd, name, _ in parents:
-        os.mkdir(name, 0o700, dir_fd=fd)
+        try:
+            os.mkdir(name, 0o700, dir_fd=fd)
+        except OSError as exc:
+            if (observe and name == "happy" and children
+                    and exc.errno in (errno.EACCES, errno.ENOSPC, errno.EDQUOT)):
+                observe(children[0][2], True)
+            raise
         created.append(name)
         child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
         stack.callback(os.close, child)
@@ -362,6 +435,8 @@ def create_empty_pair(stack, edges, parents, created, uid, gid, app, cfg, state)
         children.append((fd, name, child, p.stamp(os.fstat(child))))
         os.fsync(child)
         os.fsync(fd)
+        if observe and name == "state":
+            observe(child, False)
     # mkdir changes the parent stamps. Rewalk the same approved identities
     # and check each new leaf and the original locked lifecycle descriptor.
     p.need(set(os.listdir(app)) == {"happy-lifecycle", "state"} and os.listdir(cfg) == ["happy"]
@@ -537,16 +612,22 @@ def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid
     return result.stdout[:-1].decode("ascii")
 
 
-def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None):
+def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None, state_id=None, proof=None):
     p.need(action in ACTIONS, "unknown setup command")
     if action in ("finish-revoke", "approve-upgrade") or (action == "check-upgrade" and approval_pin is not None):
         p.need(isinstance(approval_pin, str) and re.fullmatch("[a-f0-9]{64}", approval_pin),
                "original --prior-approval-sha256 required")
     else:
         p.need(approval_pin is None, "approval digest is only for finish-revoke, check-upgrade or approve-upgrade")
-    if action == "withdraw-review":
+    if action == "complete-directories":
+        p.need(isinstance(state_id, str) and re.fullmatch("[0-9]{1,20}:[1-9][0-9]{0,19}", state_id)
+               and isinstance(proof, str) and re.fullmatch("[a-f0-9]{64}", proof),
+               "original --state-id and --preparation-sha256 required")
+    else:
+        p.need(state_id is None and proof is None, "preparation receipt is only for complete-directories")
+    if action in ("withdraw-review", "complete-directories"):
         p.need(archive is None and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
-               "supply only --prior-review-sha256 from the original preview")
+               "supply --prior-review-sha256 from the original preview without --archive")
     elif action in ("check-upgrade", "finish-revoke", "approve-upgrade"):
         p.need(isinstance(archive, str) and re.fullmatch("revoked-[a-f0-9]{32}", archive)
                and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
@@ -585,7 +666,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             p.need(worker.confirmed_stopped(state), "a confirmed stopped package is required")
             p.unchanged(edges)
             if action in DIRECTORY_ACTIONS:
-                return prepare_directories(stack, edges, state, fd, draft, files, lock, pin, action)
+                return prepare_directories(stack, edges, state, fd, draft, files, lock, pin, action,
+                                           prior_pin, state_id, proof)
             if action == "withdraw-review":
                 return withdraw_review(stack, edges, state, fd, draft, prior_pin, (files, lock, pin))
             if action == "finish-revoke":
@@ -730,10 +812,13 @@ def cli(argv):
                         help="independently retained reviewSHA256 from the original preview or revocation")
     parser.add_argument("--prior-approval-sha256", action=p.StoreOnce,
                         help="independently retained approval SHA-256 for finish-revoke, approve-upgrade or registered media check-upgrade")
+    parser.add_argument("--state-id", action=p.StoreOnce, help="original interrupted setup DEV:INO")
+    parser.add_argument("--preparation-sha256", action=p.StoreOnce, help="original interrupted setup digest")
     args = parser.parse_args(argv)
     try:
         result = setup(args.action, args.files, args.lock, args.lock_sha256,
-                       args.archive, args.prior_review_sha256, args.prior_approval_sha256)
+                       args.archive, args.prior_review_sha256, args.prior_approval_sha256,
+                       args.state_id, args.preparation_sha256)
     except OSError:
         parser.exit(1, "fnOS setup refused: check installed files and private record access.\n")
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
