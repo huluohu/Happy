@@ -118,7 +118,10 @@ async function read() {
   if (!eligible.value || inFlight || isHidden() || action) return;
   checked.clear();
   const receipt = !!outcome.value || targets.value.has(account.value);
-  const preserve = dialog.value && (receipt || targets.value.size > 0);
+  // The first account draft can outlive a listener observation, never its
+  // approval. Keep it hidden until the same listener scope is confirmed.
+  const preserve =
+    dialog.value && (receipt || targets.value.size > 0 || accountValid.value);
   if (preserve) {
     dialogGeneration.value++;
     // A failed first preview never sent a disconnect. Keep it retryable,

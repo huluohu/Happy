@@ -2160,3 +2160,150 @@ for (const change of [
     },
   );
 }
+
+for (const refresh of [
+  "typed",
+  "reviewed",
+  "pause",
+  "failed",
+  "slow",
+  "scope",
+  "session",
+  "hidden",
+  "invalid",
+]) {
+  test(
+    "SMB keeps only an unsent account on a matching refresh: " + refresh,
+    async (t) => {
+      const pause = refresh === "pause";
+      const prefix = pause ? "data-" : "";
+      let clock = 0;
+      let expire!: () => void;
+      let complete!: () => void;
+      let refreshed = false;
+      const calls: string[] = [];
+      const review = async (_: unknown, name: string) => {
+        calls.push("review:" + name);
+        return "approved-" + calls.length;
+      };
+      const execute = async (_: unknown, name: string, proof: string) => {
+        calls.push("execute:" + name + ":" + proof);
+        return "pending";
+      };
+      const host = harness(
+        async () => assert.fail("unexpected transport"),
+        undefined,
+        {
+          globals: {
+            performance: { now: () => clock },
+            setTimeout(fn: () => void, ms: number) {
+              if (ms <= 3000) expire = fn;
+              return 1;
+            },
+            clearTimeout() {},
+          },
+          imports: {
+            "./smb-native-api": {
+              readNativeSMBStatus: async () => {
+                if (refreshed) {
+                  await new Promise<void>((resolve) => {
+                    complete = resolve;
+                  });
+                  if (refresh === "failed")
+                    throw Error("smb_native_unavailable");
+                  if (refresh === "slow") clock += 3000;
+                }
+                return {
+                  enabled: true,
+                  listening: true,
+                  address: "127.0.0.1:14445",
+                  share: "happy",
+                  readOnly: true,
+                  signingRequired: true,
+                  additionalShares: [
+                    refreshed && refresh === "scope" ? "other" : "team",
+                  ],
+                  revokeDataAccess: true,
+                  ...(pause ? {} : { dedicatedAccountTransports: true }),
+                };
+              },
+              ...(pause
+                ? {
+                    reviewNativeSMBDataAccess: review,
+                    executeNativeSMBDataAccess: execute,
+                  }
+                : {
+                    reviewNativeSMBRetirement: review,
+                    executeNativeSMBRetirement: execute,
+                  }),
+            },
+          },
+        },
+      );
+      const m = host.mount("SMBNativePanel.vue", {
+        active: true,
+        owner: "a".repeat(64),
+        session: "b".repeat(64),
+        locale: "en",
+      });
+      t.after(() => m.app.unmount());
+      const row = (key: string) =>
+        host
+          .nodes()
+          .find((n) => n.props["data-testid"] === "native-smb-" + key);
+      const click = async (key: string) => {
+        assert.ok(row(key), key);
+        await row(key)!.props.onClick();
+        await flush();
+      };
+      await click("read");
+      await click(pause ? "data-open" : "retire");
+      row(prefix + "account")!.props.onInput({
+        target: { value: refresh === "invalid" ? "bad name" : "alice" },
+      });
+      await flush();
+      const previousReview = row(prefix + "review")!.props.onClick;
+      if (refresh !== "typed" && refresh !== "invalid")
+        await click(prefix + "review");
+      const oldConfirm = row(prefix + "confirm")?.props.onClick;
+      const before = calls.slice();
+      clock += 3000;
+      expire();
+      await flush();
+      assert.ok(row("expired"));
+      refreshed = true;
+      const pending = click("read");
+      await flush();
+      assert.ok(!row(prefix + "account"));
+      await oldConfirm?.();
+      if (refresh === "session") m.props.session = "c".repeat(64);
+      if (refresh === "hidden") {
+        host.setVisibility("hidden");
+        host.setVisibility("visible");
+      }
+      await flush();
+      complete();
+      await pending;
+      await previousReview();
+      await oldConfirm?.();
+      await flush();
+      assert.deepEqual(calls, before);
+      assert.ok(!row(prefix + "recheck") && !row(prefix + "confirm"));
+      if (!["typed", "reviewed", "pause"].includes(refresh)) {
+        assert.ok(!row(prefix + "account"));
+        return;
+      }
+      assert.equal(row(prefix + "account")?.props.value, "alice");
+      await click(prefix + "review");
+      await oldConfirm?.();
+      await flush();
+      assert.deepEqual(calls, [...before, "review:alice"]);
+      await click(prefix + "confirm");
+      assert.deepEqual(calls, [
+        ...before,
+        "review:alice",
+        "execute:alice:approved-" + (before.length + 1),
+      ]);
+    },
+  );
+}
