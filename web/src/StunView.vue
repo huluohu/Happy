@@ -18,6 +18,7 @@ import {
   type State,
 } from "./api";
 import {
+  stunComparison,
   stunDraft,
   stunPayload,
   stunField,
@@ -264,6 +265,57 @@ function routeMatches(name: string, before: Spec | null) {
     ? matches.length === 1 && sameRule(matches[0]!, before)
     : matches.length === 0;
 }
+// The panel holds an exact profile selection, never a second mapping cache.
+// No timer or network request is associated with opening or closing it.
+const comparisonRoute = ref<Spec | null>(null);
+function compareProfile(service: Spec) {
+  if (
+    !props.active ||
+    !owner.value ||
+    !service.enabled ||
+    !routeMatches(service.name, service)
+  )
+    return;
+  comparisonRoute.value =
+    comparisonRoute.value?.name === service.name ? null : snapshot(service);
+}
+watch(
+  [
+    () => props.active,
+    () => props.state.sessionStamp,
+    () => props.state.ownerStamp,
+    () => props.state.identityVersion,
+    () => props.state.version,
+    owner,
+  ],
+  () => {
+    comparisonRoute.value = null;
+  },
+  { flush: "sync" },
+);
+watch(
+  () =>
+    !comparisonRoute.value ||
+    routeMatches(comparisonRoute.value.name, comparisonRoute.value),
+  (valid) => {
+    if (!valid) comparisonRoute.value = null;
+  },
+  { flush: "sync" },
+);
+const comparison = computed(() => {
+  const s = comparisonRoute.value;
+  if (!s || !props.active || !owner.value || !routeMatches(s.name, s)) return;
+  if (approval.submitted && approval.plan?.after.name === s.name)
+    return {
+      label:
+        result.value?.planId === approval.plan.id &&
+        result.value.status === "running"
+          ? ("stunRunning" as const)
+          : ("stunRecovery" as const),
+      rows: [],
+    };
+  return stunComparison(s, props.state.version, observedJobs.value);
+});
 function formMatches(plan: Plan) {
   return (
     (plan.before ? sameRule(selected.value, plan.before) : !selected.value) &&
@@ -828,7 +880,37 @@ onUnmounted(() => {
           >
             {{ t("stunProbe") }}
           </button>
+          <button
+            v-if="s.enabled"
+            :id="'stun-compare-' + s.name"
+            :aria-expanded="comparisonRoute?.name === s.name"
+            type="button"
+            @click="compareProfile(s)"
+          >
+            {{ t("stunCompare") }}
+          </button>
         </div>
+        <section
+          v-if="comparison && comparisonRoute?.name === s.name"
+          id="stun-comparison"
+          :aria-labelledby="'stun-compare-' + s.name"
+        >
+          <p class="caption">{{ t("stunCompareHelp") }}</p>
+          <strong role="status">{{ t(comparison.label) }}</strong>
+          <ol v-if="comparison.rows.length">
+            <li v-for="row in comparison.rows" :key="row.id" class="technical-wrap">
+              <time :datetime="row.stun!.observedAt">{{ date(row.stun!.observedAt) }}</time>
+              · {{ t("stunMapped") }}: <code>{{ row.stun!.mapped }}</code>
+            </li>
+          </ol>
+          <button
+            id="stun-comparison-close"
+            type="button"
+            @click="comparisonRoute = null"
+          >
+            {{ t("close") }}
+          </button>
+        </section>
       </div>
     </section>
     <section v-if="owner" class="surface">

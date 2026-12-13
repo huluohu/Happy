@@ -220,3 +220,72 @@ const failures: Record<string, MessageKey> = {
 export function stunError(code: string): MessageKey {
   return Object.hasOwn(failures, code) ? failures[code]! : "stunFailed";
 }
+
+// Jobs are in admission order. Only compare adjacent attempts on one
+// current profile: never skip an intervening failure or revive an older
+// success when a later observation is unavailable.
+export function stunComparison(
+  service: Spec,
+  version: number,
+  jobs: readonly Job[],
+): { label: MessageKey; rows: Job[] } {
+  const unavailable = { label: "stunCompareEmpty" as const, rows: [] };
+  const profile = service.stun;
+  if (
+    !profile ||
+    service.kind !== "stun" ||
+    !service.enabled ||
+    !Number.isSafeInteger(version) ||
+    version < 0
+  )
+    return unavailable;
+  const attempts = jobs.filter(
+    (j) => j.operation === "stun.binding" && j.service === service.name,
+  );
+  const latest = attempts.at(-1),
+    previous = attempts.at(-2);
+  const matches = (j: Job) =>
+    j.version === version &&
+    /^[0-9a-f]{48}$/.test(j.id) &&
+    /^[0-9a-f]{48}$/.test(j.planId) &&
+    /^[0-9a-f]{64}$/.test(j.digest);
+  const observed = (j: Job) =>
+    j.status === "succeeded" &&
+    j.stun?.scope === "loopback-only" &&
+    j.stun.server === profile.server &&
+    j.stun.transport === profile.transport &&
+    j.stun.attempts >= 1 &&
+    j.stun.attempts <= profile.attempts &&
+    !!j.stun.mapped &&
+    Number.isFinite(Date.parse(j.stun.observedAt));
+  if (!latest || !matches(latest)) return unavailable;
+  if (latest.status !== "succeeded")
+    return {
+      label:
+        latest.status === "running"
+          ? "stunRunning"
+          : latest.status === "failed"
+            ? stunError(latest.code ?? "")
+            : "unknown",
+      rows: [],
+    };
+  if (!observed(latest)) return unavailable;
+  if (
+    !previous ||
+    !matches(previous) ||
+    !observed(previous) ||
+    previous.id === latest.id ||
+    previous.planId === latest.planId ||
+    previous.digest !== latest.digest ||
+    Date.parse(previous.stun!.observedAt) > Date.parse(latest.stun!.observedAt)
+  ) {
+    return { label: "stunCompareOne", rows: [latest] };
+  }
+  return {
+    label:
+      previous.stun!.mapped === latest.stun!.mapped
+        ? "stunCompareSame"
+        : "stunCompareChanged",
+    rows: [previous, latest],
+  };
+}

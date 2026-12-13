@@ -1488,3 +1488,218 @@ test("STUN configuration must still match its reviewed route when an owner save 
     });
   }
 });
+
+test("STUN setup saves independently, then the owner compares two explicit Binding observations without a third request", async (t) => {
+  const paths: string[] = [];
+  let profile = structuredClone(config);
+  let index = 0;
+  const host = harness(
+    async (path, body) => {
+      paths.push(path);
+      if (path === "preview") {
+        profile = structuredClone(body) as typeof config;
+        return {
+          version: 2,
+          identityVersion: 1,
+          id: "save",
+          actor: "owner",
+          before: null,
+          after: profile,
+          digest: "d".repeat(64),
+          expires: "2099-01-01T00:00:00Z",
+        };
+      }
+      if (path === "execute")
+        return { id: "saved", planId: "save", version: 3, status: "succeeded" };
+      if (path === "stun/probe-preview") {
+        index++;
+        return {
+          version: 3,
+          identityVersion: 1,
+          id: String(index).repeat(48),
+          actor: "owner",
+          operation: job.operation,
+          before: profile,
+          after: profile,
+          digest: "d".repeat(64),
+          expires: "2099-01-01T00:00:00Z",
+        };
+      }
+      if (path === "stun/probe-execute")
+        return {
+          ...job,
+          id: String(index + 2).repeat(48),
+          planId: String(index).repeat(48),
+          digest: "d".repeat(64),
+          version: 3,
+          service: profile.name,
+          stun: {
+            ...job.stun,
+            server: profile.stun.server,
+            mapped: "127.0.0.1:" + (23455 + index),
+            observedAt: "2026-11-01T00:00:0" + index + "Z",
+          },
+        };
+      assert.fail(path);
+    },
+    undefined,
+    { components: ["./ConfigurationReview.vue"] },
+  );
+  const m = host.mount("StunView.vue", {
+    locale: "en",
+    active: true,
+    blocked: false,
+    recovery: null,
+    state: {
+      version: 2,
+      identityVersion: 1,
+      canWrite: true,
+      writeBlocked: false,
+      sessionStamp: "a".repeat(64),
+      ownerStamp: "b".repeat(64),
+      services: [],
+      jobs: [],
+    },
+  });
+  t.after(() => m.app.unmount());
+  const approve = async () =>
+    click(
+      host
+        .nodes()
+        .find(
+          (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+        )!,
+    );
+  await set(host.id("stun-name"), config.name);
+  await set(host.id("stun-enabled"), true);
+  await host
+    .nodes()
+    .find((n) => n.type === "form")!
+    .props.onSubmit({ preventDefault() {} });
+  await flush();
+  await approve();
+  assert.deepEqual(paths, ["preview", "execute"]);
+  m.props.state.version = 3;
+  m.props.state.services = [profile];
+  await flush();
+  await click(host.id("stun-compare-" + profile.name));
+  const read = () =>
+    host
+      .nodes()
+      .filter((n) => host.id("stun-comparison").contains(n))
+      .map((n) => n.text ?? "")
+      .join(" ");
+  assert.ok(read().includes(messages.en.stunCompareEmpty));
+  const probe = async () => {
+    await click(host.id("stun-probe-" + profile.name));
+    await approve();
+    await flush();
+  };
+  await probe();
+  assert.ok(read().includes("127.0.0.1:23456"));
+  m.props.state.jobs = [
+    {
+      ...job,
+      id: "3".repeat(48),
+      planId: "1".repeat(48),
+      digest: "d".repeat(64),
+      version: 3,
+      service: profile.name,
+      stun: { ...job.stun, observedAt: "2026-11-01T00:00:01Z" },
+    },
+  ];
+  await flush();
+  await probe();
+  assert.ok(read().includes(messages.en.stunCompareChanged));
+  assert.ok(read().includes("127.0.0.1:23456"));
+  assert.ok(read().includes("127.0.0.1:23457"));
+  for (const locale of preferences.locales) {
+    m.props.locale = locale;
+    await flush();
+    assert.ok(read().includes(messages[locale].stunCompareChanged));
+    assert.ok(read().includes(messages[locale].stunCompareHelp));
+  }
+  await click(host.id("stun-comparison-close"));
+  assert.ok(!host.nodes().some((n) => n.props.id === "stun-comparison"));
+  assert.deepEqual(paths, [
+    "preview",
+    "execute",
+    "stun/probe-preview",
+    "stun/probe-execute",
+    "stun/probe-preview",
+    "stun/probe-execute",
+  ]);
+});
+
+test("STUN profile comparison never skips a more recent failure, changed route or withdrawn owner scope", async (t) => {
+  const a = {
+    ...job,
+    version: 2,
+    service: config.name,
+    id: "1".repeat(48),
+    planId: "2".repeat(48),
+    digest: "a".repeat(64),
+  };
+  const b = {
+    ...a,
+    id: "3".repeat(48),
+    planId: "4".repeat(48),
+    stun: { ...job.stun, observedAt: "2026-11-01T00:00:02Z" },
+  };
+  const host = harness(async (path) => assert.fail(path), undefined, {
+    components: ["./ConfigurationReview.vue"],
+  });
+  const m = host.mount("StunView.vue", {
+    locale: "en",
+    active: true,
+    blocked: false,
+    recovery: null,
+    state: {
+      version: 2,
+      identityVersion: 1,
+      canWrite: true,
+      writeBlocked: false,
+      sessionStamp: "a".repeat(64),
+      ownerStamp: "b".repeat(64),
+      services: [structuredClone(config)],
+      jobs: [a, b],
+    },
+  });
+  t.after(() => m.app.unmount());
+  const toggle = () => click(host.id("stun-compare-" + config.name));
+  const read = () =>
+    host
+      .nodes()
+      .filter((n) => host.id("stun-comparison").contains(n))
+      .map((n) => n.text ?? "")
+      .join(" ");
+  await toggle();
+  assert.ok(read().includes(messages.en.stunCompareSame));
+  for (const patch of [
+    { status: "failed" },
+    { status: "running" },
+    { status: "unknown" },
+    { version: 1 },
+    { stun: { ...b.stun, transport: "tcp" } },
+    { stun: { ...b.stun, server: "127.0.0.1:16677" } },
+  ]) {
+    m.props.state.jobs = [a, { ...b, ...patch }];
+    await flush();
+    assert.ok(!read().includes(job.stun.mapped));
+  }
+  m.props.state.jobs = [a, { ...b, digest: "b".repeat(64) }];
+  await flush();
+  assert.ok(!read().includes(messages.en.stunCompareSame));
+  m.props.state.services[0].stun.timeoutMs++;
+  await flush();
+  assert.ok(!host.nodes().some((n) => n.props.id === "stun-comparison"));
+  await toggle();
+  m.props.state.sessionStamp = "e".repeat(64);
+  await flush();
+  assert.ok(!host.nodes().some((n) => n.props.id === "stun-comparison"));
+  m.props.state.canWrite = false;
+  await flush();
+  assert.ok(
+    !host.nodes().some((n) => n.props.id === "stun-compare-" + config.name),
+  );
+});
