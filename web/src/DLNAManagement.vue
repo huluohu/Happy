@@ -259,6 +259,18 @@ const showCatalog = computed(
     catalogCurrent.value &&
     !folderSelected.value,
 );
+function savedFolderMember(
+  selection: DLNASelection,
+  view: DLNAFolderView,
+): DLNAMessageKey {
+  const item = view.items.find((i) => i.id === selection.fileId);
+  if (!item) return "savedSourceAbsent";
+  return item.name === selection.title &&
+    dlnaGuessMIME(item.name) === selection.mime &&
+    dlnaSavedSourceFreshness(selection, view.items) === "matches"
+    ? "savedSourceMatches"
+    : "savedSourceChanged";
+}
 function sourceFreshness(service: DLNAService, selection: DLNASelection) {
   if (selection.folderId) {
     if (held.value) return t("savedSourceUnavailable");
@@ -267,17 +279,18 @@ function sourceFreshness(service: DLNAService, selection: DLNASelection) {
         folderCheck.value.rows.get(selection.fileId) ??
           "savedSourceUnavailable",
       );
+    const view = pickedFolder.value;
+    if (
+      !readCurrent.value ||
+      view?.current.id !== selection.folderId ||
+      (service.folderScope && view.mountedMedia !== "mounted-media-v1")
+    )
+      return t("savedSourceUnavailable");
+    return t(savedFolderMember(selection, view));
   }
   const freshness = dlnaSavedSourceFreshness(
     selection,
-    selection.folderId
-      ? pickedFolder.value?.current.id === selection.folderId &&
-        readCurrent.value
-        ? pickedFolder.value.items
-        : null
-      : catalogCurrent.value && readCurrent.value
-        ? items.value
-        : null,
+    catalogCurrent.value && readCurrent.value ? items.value : null,
   );
   return t(
     {
@@ -389,19 +402,8 @@ async function checkSavedFolder(service: DLNAService) {
       return;
     }
     const rows = new Map<string, DLNAMessageKey>();
-    for (const s of service.selections) {
-      const item = view.items.find((i) => i.id === s.fileId);
-      rows.set(
-        s.fileId,
-        !item
-          ? "savedSourceAbsent"
-          : item.name === s.title &&
-              dlnaGuessMIME(item.name) === s.mime &&
-              dlnaSavedSourceFreshness(s, view.items) === "matches"
-            ? "savedSourceMatches"
-            : "savedSourceChanged",
-      );
-    }
+    for (const s of service.selections)
+      rows.set(s.fileId, savedFolderMember(s, view));
     const unchanged =
       (scope
         ? scope.folderRevision === view.current.revision

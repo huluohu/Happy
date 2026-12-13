@@ -2528,6 +2528,78 @@ test("DLNA lets the owner advance only the folder revision while keeping exact s
   assert.equal(locked.host.id("dlna-prepare").props.disabled, true);
 });
 
+test("DLNA refreshed saved members require the approved mount and title outside explicit checks", async (t) => {
+  const seed = setup();
+  await fill(seed);
+  const review = structuredClone(seed.review());
+  seed.view.app.unmount();
+  const id = "d-" + "6".repeat(32);
+  const saved = {
+    name: review.name,
+    revision: 1,
+    enabled: false,
+    runtime: "stopped",
+    digest: "2".repeat(64),
+    config: review.config,
+    selections: [{ ...review.selections[0], folderId: id }],
+  };
+  let mounted = true;
+  let title = source.name;
+  const x = setup({
+    folder: (requested: string) => {
+      assert.equal(requested, id);
+      return {
+        version: 7,
+        generation: 7,
+        excluded: 0,
+        overLimit: false,
+        current: { id, name: "Album", parent: "root", revision: 4 },
+        children: [],
+        items: [{ ...source, name: title }],
+        ...(mounted ? { mountedMedia: "mounted-media-v1" } : {}),
+      };
+    },
+  });
+  t.after(() => x.view.app.unmount());
+  const refresh = () => click(x.host.id("dlna-refresh"));
+  const labels = () =>
+    x.host
+      .nodes()
+      .filter((n) => x.host.id("dlna-saved-sources-media").contains(n))
+      .map((n) => n.text)
+      .join(" ");
+  const exact = {
+    ...saved,
+    folderScope: { mode: "exact-members", folderId: id, folderRevision: 4 },
+  };
+  x.setModule({ version: 1, services: [exact] });
+  await flush();
+  await refresh();
+  await click(x.host.id("dlna-load-media"));
+  await refresh();
+  assert.ok(labels().includes(dlnaMessages.en.savedSourceMatches));
+  mounted = false;
+  await refresh();
+  assert.ok(labels().includes(dlnaMessages.en.savedSourceUnavailable));
+  assert.ok(!labels().includes(dlnaMessages.en.savedSourceMatches));
+  mounted = true;
+  title = "renamed.wav";
+  await refresh();
+  assert.ok(labels().includes(dlnaMessages.en.savedSourceChanged));
+  assert.ok(!labels().includes(title));
+  title = source.name;
+  await refresh();
+  assert.ok(labels().includes(dlnaMessages.en.savedSourceMatches));
+
+  mounted = false;
+  x.setModule({ version: 2, services: [{ ...saved, revision: 2 }] });
+  await refresh();
+  await click(x.host.id("dlna-load-media"));
+  await refresh();
+  assert.ok(labels().includes(dlnaMessages.en.savedSourceMatches));
+  assert.ok(!x.calls.some((c) => /preview|execute|cancel/.test(c.path)));
+});
+
 test("DLNA checks a running share's folder without loading its policy or changing the draft", async (t) => {
   const initial = setup();
   await fill(initial);
