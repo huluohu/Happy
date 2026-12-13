@@ -338,6 +338,7 @@ async function scenario(kind){
       return result({active:true,state:"waiting"});
     }
     if(method!==((disconnecting&&route==="disconnect"||route==="pair-preset/save"||journalReceipt?.stopWhileReading&&route==="pair-schedule/stop"||verification&&["verify-pair-receipt","pair-schedule/start"].includes(route)||
+      journalReceipt?.partialRestart&&route==="pair-schedule/start"||
       inbound&&route==="schedule/start"||
       localJob&&route==="pair-schedule/local-stop"||
       coldConsent&&["begin","directory/finish","directory/cancel"].includes(route)||
@@ -737,7 +738,7 @@ async function scenario(kind){
       record=null;
       return result({preset:null});
     case "pair-schedule/start":{
-      assert.ok((verification==="equal"||savedRestart)&&permitStart,"receipt alone must not start a round");
+      assert.ok((verification==="equal"||savedRestart||journalReceipt?.partialRestart)&&permitStart,"receipt alone must not start a round");
       if(terminal.startsWith("post-window-")&&JSON.parse(init.body).reviewedGrant!==reviewFingerprint(grant))
         return result({code:"baidu_preset_unavailable"},409);
       assert.deepEqual(JSON.parse(init.body),{confirm:true,remoteFolder:"/approved",localSource:{parent:"root",parentRevision:1,version:3,generation:1},presetId:a,reviewedGrant:reviewFingerprint(grant)});
@@ -3363,6 +3364,18 @@ async function scenario(kind){
       assert.ok(fresh);
       await poll();
       assert.equal(button("start"),fresh,"an unchanged receipt must not invalidate a fresh review");
+      if(journalReceipt.partialRestart){
+        assert.equal(receipt().dataset.state,journalReceipt.after.state);
+        assert.equal(folderReads,2,"the new confirmation needs its own current folder");
+        assert.deepEqual(traces.filter(([,method])=>method==="POST"),[]);
+        permitStart=true;
+        await fresh.click();
+        await fresh.listeners.click();
+        await poll();
+        assert.equal(receipt().dataset.state,"waiting");
+        assert.equal(fresh.isConnected,false);
+        assert.deepEqual(traces.filter(([,method])=>method==="POST"),[["/api/cloud-storage/baidu/pair-schedule/start","POST"]]);
+      }
       assert.deepEqual(unexpected,[]);
       return;
     }
@@ -3894,6 +3907,18 @@ for(const state of ["delayed-revision","delayed-name","delayed-state","delayed-s
 for(const phase of ["idle","hashing","running","remote","remote-hashing","remote-unnamed","prior","prior-hashing","mount","mount-hashing","account","account-hashing","remote-expired","auth-expired"]){
   test("Baidu upload retires a prior local review after another job or media stop: "+phase,()=>scenario("direct-outbound-retire-"+phase));
 }
+
+for(const hashing of [false,true])for(const state of ["pair-stopped","pair-round-limit"])
+  test(`Baidu saved pair: ${state} retires ${hashing?"pending digest":"old Start"} before explicit restart`,()=>scenario({
+    changedJob:true,partialRestart:true,hashing,
+    initial:{active:false,state:"idle",rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0},
+    after:{...completedPair,state,windowEnds:"2026-12-13T21:34:15Z",rounds:2,kept:0,skipped:0,
+      uploaded:state==="pair-stopped"?1:0,imported:0,totalUploaded:2,totalImported:1,
+      ...(state==="pair-stopped"?{pairRows:[
+        {name:"verified-remote.txt",direction:"upload",state:"verified"},
+        {name:"pending-local.txt",direction:"import",state:"not-started"},
+      ]}:{})},
+  }));
 
 for(const hashing of [false,true])for(const prior of ["completed","same-name","unverified"])
   test(`Baidu pair: new uncertain job retires ${hashing?"pending digest":"old Start"} (${prior})`,()=>scenario({

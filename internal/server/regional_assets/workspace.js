@@ -772,7 +772,8 @@
             // Retire an older review (even mid-digest) on new uncertainty.
             // A repeated receipt must leave a fresh manual choice usable.
             if(baiduPair){
-              const issue=["check-remote","pair-local-record-unverified","pair-media-unavailable","pair-account-changed"].includes(result.state)?
+              const issue=["check-remote","pair-local-record-unverified","pair-media-unavailable","pair-account-changed",
+                "pair-stopped","pair-round-limit"].includes(result.state)?
                 JSON.stringify([result.state,result.windowEnds,result.source,result.destination,
                   result.checkUploadName,result.checkUploadReceiptRevision]):null;
               if(issue!==null&&issue!==lastUploadIssue){
