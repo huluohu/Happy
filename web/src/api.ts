@@ -1895,6 +1895,21 @@ async function ordinaryJSON<T>(
           managementErrorCode(value, response.status, strictProfile),
           response.status,
         );
+      // For STUN only this exact rejection proves the cancelled plan
+      // never became a job. Other envelopes do not settle a submission.
+      if (path === "stun/probe-execute" && value.code === "cancelled") {
+        if (
+          response.status !== 400 ||
+          response.redirected ||
+          response.headers.has("Content-Range") ||
+          response.headers.get("Content-Type")?.split(";")[0]?.trim() !== "application/json" ||
+          Object.keys(value).length !== 1 ||
+          !expectedSessionStamp ||
+          (ownedHeaders as Record<string, string>)["X-Happy-Session"] !== expectedSessionStamp
+        )
+          throw new APIError("connection_unknown");
+        parseWOLJSON(content, 128); // Reject duplicate JSON fields as well.
+      }
       // A rejected check can expire the active console. A conflicting
       // response, redirect or another session's denial cannot do that.
       if (

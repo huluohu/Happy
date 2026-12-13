@@ -1,3 +1,4 @@
+import { api as liveAPI, APIError, setExpectedSession } from "../src/api.ts";
 import { cloudflareConfigText } from "../src/cloudflare-config-locales.ts";
 import * as staticSitePolicy from "../src/static-site-policy.ts";
 import { grpcMessages } from "../src/grpc-locales.ts";
@@ -1951,6 +1952,95 @@ test("STUN cancels only the original unsent review and can leave a missing previ
       const before = calls.slice();
       await click(cancel);
       assert.deepEqual(calls, before);
+    });
+  }
+});
+
+test("STUN cancelled probe rejection requires exact admission evidence", async (t) => {
+  for (const scenario of [
+    "cancelled", "wrong status", "redirected", "extra field", "duplicate", "mime",
+    "session", "owner", "identity", "changed service", "lost", "consumed",
+    "job cancellation", "already seen", "late scope", "other job",
+  ]) {
+    await t.test(scenario, async (t) => {
+      const paths: string[] = [];
+      const original = "a".repeat(64);
+      setExpectedSession(original);
+      t.after(() => setExpectedSession(""));
+      const reply = Promise.withResolvers<void>();
+      const plan = {
+        id: "1".repeat(48), digest: "d".repeat(64), version: 2,
+        identityVersion: 1, actor: "owner", before: config, after: config,
+        operation: "stun.binding", expires: "2099-01-01T00:00:00Z",
+      };
+      t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+        paths.push(url);
+        const payload = JSON.parse(init.body as string);
+        if (url === "/api/stun/probe-preview")
+          return Response.json({ ...plan, id: paths.length === 1 ? plan.id : "2".repeat(48) });
+        assert.equal(payload.planId, plan.id);
+        if (url === "/api/cancel") throw Error("cancel reply lost");
+        assert.equal(url, "/api/stun/probe-execute");
+        await reply.promise;
+        if (scenario === "lost") throw Error("execute reply lost");
+        const code = scenario === "job cancellation" ? "stun_cancelled"
+          : scenario === "consumed" ? "approval_consumed" : "cancelled";
+        const body = scenario === "duplicate" ? '{"code":"other","code":"cancelled"}'
+          : JSON.stringify(scenario === "extra field" ? { code, extra: true } : { code });
+        const response = new Response(body, {
+          status: ["consumed", "wrong status"].includes(scenario) ? 409 : 400,
+          headers: { "Content-Type": scenario === "mime" ? "text/plain" : "application/json" },
+        });
+        if (scenario === "redirected") Object.defineProperty(response, "redirected", { value: true });
+        return response;
+      });
+      const host = harness(liveAPI, undefined, {
+        components: ["./ConfigurationReview.vue"], globals: { Error }, api: { APIError },
+      });
+      const m = host.mount("StunView.vue", {
+        active: true, blocked: false, recovery: null, locale: "en",
+        state: {
+          version: 2, identityVersion: 1, canWrite: true, writeBlocked: false,
+          sessionStamp: original, ownerStamp: "b".repeat(64),
+          services: [structuredClone(config)], jobs: [],
+        },
+      });
+      t.after(() => m.app.unmount());
+      const button = (text: string) =>
+        host.nodes().find((n) => n.type === "button" && n.text?.trim() === text)!;
+      const preview = () => click(host.id("stun-probe-" + config.name));
+      await preview();
+      await click(button(messages.en.cancel));
+      assert.ok(host.id("stun-review"));
+      assert.deepEqual(paths, ["/api/stun/probe-preview", "/api/cancel"]);
+      // A lost cancellation alone cannot free the review. This is a
+      // separate operator click, never a recovery action or a retry.
+      await click(button(messages.en.execute));
+      const state = m.props.state;
+      if (scenario === "owner") state.ownerStamp = "f".repeat(64);
+      if (scenario === "session") state.sessionStamp = "f".repeat(64);
+      if (scenario === "late scope") setExpectedSession("f".repeat(64));
+      if (scenario === "identity") state.identityVersion++;
+      if (scenario === "changed service") state.services[0].stun.timeoutMs++;
+      if (scenario === "already seen" || scenario === "other job")
+        state.jobs = [{
+          ...job, planId: plan.id, status: "running", stun: undefined,
+          service: scenario === "already seen" ? config.name : "other",
+        }];
+      await flush();
+      reply.resolve();
+      await flush();
+      assert.deepEqual(paths, ["/api/stun/probe-preview", "/api/cancel", "/api/stun/probe-execute"]);
+      if (scenario !== "cancelled") {
+        assert.ok(host.id("stun-receipt"));
+        return;
+      }
+      assert.ok(!host.nodes().some((n) => n.props.id === "stun-receipt"));
+      assert.equal(host.id("stun-error").text, messages.en.wolNotAdmitted);
+      await preview();
+      assert.ok(host.id("stun-review"));
+      assert.equal(paths.length, 4);
+      assert.equal(paths.at(-1), "/api/stun/probe-preview");
     });
   }
 });

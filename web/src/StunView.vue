@@ -556,6 +556,22 @@ async function execute() {
     // creating a job. Never release an already observed receipt or infer
     // expiry from a lost response, consumed approval or elapsed time.
     if (code === "approval_expired" && approval.jobId) return;
+    // The server checks existing jobs before rejecting a cancelled probe.
+    // A lost cancellation reply by itself is never this evidence.
+    if (probe && code === "cancelled") {
+      if (
+        enteredAPI && props.active && owner.value &&
+        gate.accepts(queued, props.state.version, identityVersion ?? 0) &&
+        routeMatches(plan.after.name, plan.after) &&
+        !approval.jobId &&
+        !observedJobs.value.some((row) => row.planId === plan.id)
+      ) {
+        submittedHere = undefined;
+        clear();
+        error.value = "wolNotAdmitted";
+      }
+      return;
+    }
     if (
       [
         "forbidden",
