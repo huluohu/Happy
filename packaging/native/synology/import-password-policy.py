@@ -3,7 +3,10 @@
 
 As the stopped Happy package user outside package callbacks, run with -IBS.
 Use independently reviewed SHA-256 pins and a 0600 policy in a private 0700
-directory outside the package. Use --policy only with import-first-policy.
+directory outside the package. Use --policy for import-first-policy.
+If interrupted with exactly one complete .policy-<32 hex> file, use the
+original arguments with --confirm finish-staged-policy instead, adding
+--staged-policy-id DEV:INO for that independently approved regular file.
 For enroll-first-owner, use the same pins on a dedicated local package-user
 terminal after import. Happy prompts and requires its own plan confirmation;
 no file-based credential input, recovery, service start or launch grant.
@@ -67,7 +70,9 @@ def enroll(app, target, binary_pin, policy_pin, lock, directory, fresh):
         raise ValueError("handoff failed")
 
 
-def install(binary_pin, source, policy_pin, *, interactive=False):
+def install(binary_pin, source, policy_pin, *, interactive=False, staged_id=None):
+    finish = staged_id is not None
+    require(not finish or not interactive and re.fullmatch(r"(?:0|[1-9][0-9]*):[1-9][0-9]*", staged_id))
     require(all(re.fullmatch("[0-9a-f]{64}", pin) for pin in (binary_pin, policy_pin)))
     actor = pwd.getpwnam("Happy")
     require(os.getuid() == os.geteuid() == actor.pw_uid > 0
@@ -103,21 +108,40 @@ def install(binary_pin, source, policy_pin, *, interactive=False):
         if interactive:
             return enroll(app, target, binary_pin, policy_pin, lock, directory, fresh)
 
-        # A fresh install has no owner, pending setup, grant or worker marker.
-        fresh([])
+        # Only an explicitly reviewed, otherwise empty interrupted install
+        # may resume. No owner, launch grant or other setup can be present.
+        if finish:
+            name, = os.listdir(directory)
+            require(re.fullmatch(r"\.policy-[0-9a-f]{32}", name))
+            fresh([name])
+        else:
+            fresh([])
         exe = stack.enter_context(hooks["product"](target, binary_pin))
         hooks["folder"](source.parent, owners, 0o700)
         with hooks["regular"](source, owners, 0o600, LIMIT) as policy:
             data = policy.read(LIMIT+1)
             require(0 < len(data) <= LIMIT and hashlib.sha256(data).hexdigest() == policy_pin)
-        name = ".policy-"+secrets.token_hex(16)
-        raw = os.open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-        pending = stack.enter_context(os.fdopen(raw, "w+b"))
-        try:
-            pending.write(data)
-            pending.flush()
-            os.fsync(raw)
+        if finish:
+            pending = stack.enter_context(hooks["regular"](app/name, owners, 0o600, LIMIT))
+            raw = pending.fileno()
             before = os.fstat(raw)
+            require(f"{before.st_dev}:{before.st_ino}" == staged_id
+                    and before.st_dev == os.fstat(directory).st_dev and pending.read(LIMIT+1) == data)
+            fresh([name])
+        else:
+            name = ".policy-"+secrets.token_hex(16)
+            raw = os.open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            pending = stack.enter_context(os.fdopen(raw, "w+b"))
+        try:
+            if not finish:
+                pending.write(data)
+                pending.flush()
+            os.fsync(raw)
+            if finish:
+                seen = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                require(os.path.samestat(before, seen) and before.st_ctime_ns == seen.st_ctime_ns)
+            else:
+                before = os.fstat(raw)
             fd = exe.fileno()
             check = subprocess.run(
                 [f"/proc/self/fd/{fd}", "password-policy-check", "--file", str(app/name)],
@@ -141,13 +165,14 @@ def install(binary_pin, source, policy_pin, *, interactive=False):
             fresh([DEST])
             require(os.path.samestat(before, os.stat(DEST, dir_fd=directory, follow_symlinks=False)))
         finally:
-            try:
-                seen = os.stat(name, dir_fd=directory, follow_symlinks=False)
-            except FileNotFoundError:
-                pass
-            else:
-                if os.path.samestat(os.fstat(raw), seen):
-                    os.unlink(name, dir_fd=directory)
+            if not finish:
+                try:
+                    seen = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    if os.path.samestat(os.fstat(raw), seen):
+                        os.unlink(name, dir_fd=directory)
 
 
 def main():
@@ -155,14 +180,19 @@ def main():
     parser.add_argument("--binary-sha256", action="append", required=True)
     parser.add_argument("--policy", type=Path, action="append", default=[], help="absolute policy path, up to 2 MiB")
     parser.add_argument("--policy-sha256", action="append", required=True)
-    parser.add_argument("--confirm", choices=["import-first-policy", "enroll-first-owner"], action="append", required=True)
+    parser.add_argument("--staged-policy-id", action="append", default=[], metavar="DEV:INO")
+    parser.add_argument("--confirm", choices=["import-first-policy", "finish-staged-policy", "enroll-first-owner"],
+                        action="append", required=True)
     args = parser.parse_args()
     interactive = args.confirm == ["enroll-first-owner"]
-    if len(args.policy) != int(not interactive) or any(len(v) != 1 for v in (args.binary_sha256, args.policy_sha256, args.confirm)):
+    finish = args.confirm == ["finish-staged-policy"]
+    if (len(args.policy) != int(not interactive) or len(args.staged_policy_id) != int(finish)
+            or any(len(v) != 1 for v in (args.binary_sha256, args.policy_sha256, args.confirm))):
         parser.error("supply each argument exactly once")
     try:
         install(args.binary_sha256[0], None if interactive else args.policy[0],
-                args.policy_sha256[0], interactive=interactive)
+                args.policy_sha256[0], interactive=interactive,
+                staged_id=args.staged_policy_id[0] if finish else None)
     except (OSError, KeyError, ValueError, subprocess.SubprocessError):
         if interactive:
             parser.exit(1, "Cannot hand off first owner setup. Check the private terminal, pins and stopped first-install state.\n")

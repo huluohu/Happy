@@ -122,6 +122,91 @@ class FirstPolicy(unittest.TestCase):
         preserved, = self.app.iterdir()
         self.assertEqual(preserved.read_text(), "unrelated\n")
 
+    def interrupt(self):
+        script = self.command.with_suffix(".interrupted.py")
+        step = "            fresh([name])\n            seen = os.stat(name, dir_fd=directory, follow_symlinks=False)"
+        source = self.command.read_text()
+        self.assertEqual(source.count(step), 1)
+        script.write_text(source.replace(step, "            os._exit(79)\n"+step))
+        self.assertEqual(self.call(tool=script).returncode, 79)
+        staged, = self.app.iterdir()
+        self.assertRegex(staged.name, r"^\.policy-[a-f0-9]{32}$")
+        self.assertEqual(staged.read_bytes(), POLICY)
+        st = staged.stat()
+        return staged, [*self.args[:-1], "finish-staged-policy", "--staged-policy-id", f"{st.st_dev}:{st.st_ino}"]
+
+    def test_finish_staged_policy_only_on_explicit_approved_inode(self):
+        staged, args = self.interrupt()
+        before = staged.stat()
+        self.assertNotEqual(self.call().returncode, 0)
+        for bad in (args[:-2], args+args[-2:], self.args+args[-2:], args[:-1]+["1:1"]):
+            self.assertNotEqual(self.call(*bad).returncode, 0)
+        for index in (1, 5):
+            bad = args.copy()
+            bad[index] = "0"*64
+            self.assertNotEqual(self.call(*bad).returncode, 0)
+        self.assertNotEqual(self.call(*args, SYNOPKG_PKG_STATUS="UPGRADE").returncode, 0)
+        for directory in (self.app, self.var):
+            fd = os.open(directory, os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.assertNotEqual(self.call(*args).returncode, 0)
+            finally:
+                os.close(fd)
+        self.source.write_bytes(b"changed")
+        self.assertNotEqual(self.call(*args).returncode, 0)
+        self.source.write_bytes(POLICY)
+        self.assertTrue(os.path.samestat(before, staged.stat()))
+        self.assertEqual(self.call(*args).returncode, 0)
+        self.assertTrue(os.path.samestat(before, self.destination.stat()))
+        self.assertEqual(list(self.app.iterdir()), [self.destination])
+        self.assertEqual(self.destination.read_bytes(), POLICY)
+        self.assertNotEqual(self.call(*args).returncode, 0)
+
+    def test_finish_refuses_change_unrelated_files_and_identical_replacement(self):
+        staged, args = self.interrupt()
+        for name in ("enable", "active", "state.json", ".policy-"+"z"*32):
+            extra = self.app/name
+            extra.write_bytes(b"foreign")
+            self.assertNotEqual(self.call(*args).returncode, 0)
+            self.assertEqual(extra.read_bytes(), b"foreign")
+            extra.unlink()
+        staged.chmod(0o644)
+        self.assertNotEqual(self.call(*args).returncode, 0)
+        staged.chmod(0o600)
+        staged.write_bytes(b"incomplete")
+        self.assertNotEqual(self.call(*args).returncode, 0)
+        self.assertEqual(staged.read_bytes(), b"incomplete")
+        saved = staged.rename(self.app.parent/"original")
+        saved.write_bytes(POLICY)
+        staged.symlink_to(saved)
+        self.assertNotEqual(self.call(*args).returncode, 0)
+        self.assertTrue(staged.is_symlink())
+        staged.unlink()
+        staged.write_bytes(POLICY)
+        staged.chmod(0o600)
+        self.assertNotEqual(self.call(*args).returncode, 0)
+        self.assertFalse(self.destination.exists())
+        self.assertEqual(staged.read_bytes(), POLICY)
+
+    def test_finish_rechecks_policy_and_preserves_late_destination(self):
+        self.check(b"""flag=${3%/*}/../interrupt
+if [ -e "$flag" ]; then
+    if [ "$(cat "$flag")" = reject ]; then echo '{}'; exit 0; fi
+    echo other > "${3%/*}/password-policy.json"
+fi
+echo '{"status":"valid","entryCount":1}'""")
+        staged, args = self.interrupt()
+        flag = self.app.parent/"interrupt"
+        flag.write_text("reject")
+        self.assertNotEqual(self.call(*args).returncode, 0)
+        self.assertEqual(staged.read_bytes(), POLICY)
+        self.assertFalse(self.destination.exists())
+        flag.write_text("competing")
+        self.assertNotEqual(self.call(*args).returncode, 0)
+        self.assertEqual(staged.read_bytes(), POLICY)
+        self.assertEqual(self.destination.read_bytes(), b"other\n")
+
     def interactive(self, status=73):
         self.assertEqual(self.call().returncode, 0)
         # This executable examines only its argv, I/O, and inherited locks.

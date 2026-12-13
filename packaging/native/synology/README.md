@@ -242,6 +242,15 @@ owner enrollment and `import-management-tls.py --help` immediately after
 enrollment, before configuring services. Invoke each with `/usr/bin/python3
 -IBS`, using independently approved input hashes. Neither grants launch.
 
+If the first import stopped before publication and the only file in the
+app directory is a complete private `.policy-<32 lowercase hex digits>`,
+review that file independently. Reuse the original external policy file
+and both approved hashes. Replace `--confirm import-first-policy` with
+`--confirm finish-staged-policy --staged-policy-id "$APPROVED_DEV_INO"`
+using the reviewed decimal device and inode (`stat -c '%d:%i'`). This
+rechecks and renames the same file without replacing an installed policy.
+If the file is partial or there are other entries, stop and preserve them.
+
 After importing the first password policy, **before importing TLS**, use
 a private foreground terminal owned by the Happy package account. Reuse
 the two approved hashes, without `--policy`:
