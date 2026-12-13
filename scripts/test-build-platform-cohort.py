@@ -294,6 +294,35 @@ class Parallel(unittest.TestCase):
         self.assertEqual(doc["binaries"], self.cohort["binaries"])
         self.assertEqual(set(self.calls), {"qnap","fnos"})
 
+    def test_archive_indexes_stay_pinned_in_build_and_resume(self):
+        self.products = {arch:(self.packages/f"happy-v1-linux-{arch}/happy").read_bytes()
+                         for arch in ("amd64","arm64")}
+        base = runpy.run_path(str(HERE/"test-join-platform-cohort.py"))["Join"]
+        inputs = base.received_indexes(self, archives=True)
+        self.args.extend(inputs)
+        bad = self.args.copy()
+        bad[bad.index("--openwrt-index-arm64-apk-sha256")+1] = "0"*64
+        with self.assertRaises(SystemExit):
+            self.main(bad)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.out.exists())
+        self.interrupt()
+        self.assertNotIn(b"happy-ib-", self.record.read_bytes())
+        archive = Path(inputs[-1])
+        saved = archive.read_bytes()
+        archive.write_bytes(b"changed")
+        with self.assertRaises(SystemExit):
+            self.main(self.args)
+        self.assertFalse(self.calls)
+        archive.write_bytes(saved)
+        self.main(self.args)
+        self.assertEqual(set(self.calls), {"qnap","fnos"})
+        doc = json.loads((self.out/"candidate.json").read_bytes())
+        for arch, (_, pin) in self.official.items():
+            self.assertEqual(doc["openwrtAPKIndexSHA256"][arch+"-imagebuilder"], pin)
+        self.assertTrue(self.projections)
+        self.assertTrue(all(not p.exists() for p in self.projections))
+
     def test_reviewed_indexes_before_dispatch_and_in_join(self):
         self.products = {arch:(self.packages/f"happy-v1-linux-{arch}/happy").read_bytes()
                          for arch in ("amd64","arm64")}

@@ -5,7 +5,7 @@ pair preparation, fnOS staging and OpenWrt signing. Use one exclusive clean
 checkout with installed tools. No signing, registry push, load or deployment.
 """
 import argparse
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 import io
 import json
 import tempfile
@@ -96,6 +96,11 @@ def archived_qnap(a, reviews):
 
 
 def commands(a):
+    with ExitStack() as held:
+        return _commands(a, held)
+
+
+def _commands(a, held):
     check = JOIN["check"]
     need = check["need"]
     out = a.output
@@ -104,7 +109,7 @@ def commands(a):
          and (a.resume_sha256 or not os.path.lexists(out)), "choose a new directory outside checkout under a private parent")
     rows, cohort, source = JOIN["linux_build"](a.version, a.revision, out)
     hashes = cohort["binaries"]
-    trust = check["openwrt_trust"](a)
+    trust = check["openwrt_trust"](a, held)
     need(trust is not None and not out.is_relative_to(a.openwrt.parent), "separate signed APK pair required")
     reports = check["docker_source_trust"](a)
     if reports is not None:
@@ -308,7 +313,7 @@ def branch_stamps(paths):
     return result
 
 
-def check_draft(a, paths, initial, draft, proof):
+def check_draft(a, paths, initial, draft, proof, held):
     check = JOIN["check"]
     need = check["need"]
     _, linux, cohort = proof
@@ -335,16 +340,24 @@ def check_draft(a, paths, initial, draft, proof):
                  and check["sha"](member) == row["sha256"], "local artifact differs from draft")
             files.add(member)
         need(set(receipt.parent.iterdir()) == files, "unexpected local artifacts")
-    evidence = check["verify_candidate"](draft,a.apk_root,openwrt=check["openwrt_trust"](a),
+    trust = check["openwrt_trust"](a, held)
+    if check["has_archives"](trust):
+        stamps = check["received_openwrt"](a.openwrt, trust, cohort)[2]
+    evidence = check["verify_candidate"](draft,a.apk_root,openwrt=trust,
                                          source_trust=check["docker_source_trust"](a))
     reviewed_qnap(a, cohort, evidence)
     need(branch_stamps(paths) == initial, "producer changed during final verification")
+    if check["has_archives"](trust):
+        def recheck():
+            need(check["received_openwrt"](a.openwrt, trust, cohort)[2] == stamps,
+                 "OpenWrt archive or projected tools changed during resume")
+        return recheck
 
 
 def checked_join(a, args, paths, doc):
     # Original paths, not relocated handoff aliases. The normal join validates
     # all products first; do not expose a draft before the final recheck.
-    with tempfile.TemporaryDirectory(dir=a.output) as temp:
+    with ExitStack() as held, tempfile.TemporaryDirectory(dir=a.output) as temp:
         candidate = Path(temp)/"draft"
         reports = JOIN["check"]["docker_source_trust"](a)
         if reports is not None:
@@ -362,12 +375,14 @@ def checked_join(a, args, paths, doc):
         for role, record in doc["completed"].items():
             JOIN["need"]({r["architecture"]:r["sha256"] for r in draft["artifacts"]
                           if r["platform"] == role} == record["artifacts"], "draft differs from retained evidence")
-        check_draft(a,paths,initial,draft,proof)
+        check_archives = check_draft(a,paths,initial,draft,proof,held)
         JOIN["need"](JOIN["read"](candidate) == raw and binding(a,*proof) == doc["binding"]
                      and review(a.output/"partial.json",a.resume_sha256) == doc, "draft or binding changed")
         if reports is not None:
             JOIN["need"](JOIN["check"]["source_snapshot"](reports) == initial_reports,
                          "Docker source reports changed during resumed assembly")
+        if check_archives:
+            check_archives()
         os.link(candidate,a.output/"candidate.json",follow_symlinks=False)
     print("Candidate written for independent review only. No release or runtime approval.")
 

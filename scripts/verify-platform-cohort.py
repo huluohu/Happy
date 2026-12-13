@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Cross-check one local Happy candidate cohort; supports fresh native and held QDK layouts. No installation."""
 import argparse
+from contextlib import ExitStack
 from hashlib import file_digest, sha256
 import io
 import json
@@ -711,20 +712,67 @@ INDEX_OPTIONS = ("repositories", "key", "key-sha256", "amd64-host", "arm64-host"
                  "amd64-sha256", "arm64-sha256")
 
 
+class IndexArchives(dict):
+    """Forward only the original approvals, never ephemeral ImageBuilder paths."""
+    def __init__(self, selection, held):
+        super().__init__(selection)
+        need(held is not None, "archive verification scope required")
+        self.held = held
+        self.module = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+                                         "packaging/native/openwrt-procd/build-native-apks.py"))
+        self.hosts = {}
+        self.pins = {arch:self.module["OFFICIAL"][arch][1] for arch in ("amd64","arm64")}
+
+    def observe(self, observe, roots):
+        for arch in self.pins:
+            path = self[arch+"-imagebuilder"]
+            need(path.is_absolute() and all(not path.is_relative_to(root) for root in roots)
+                 and 0 < observe(path, external=True) <= 48 << 20,
+                 "independent ImageBuilder archives required")
+        if not self.hosts:
+            # The original projector checks both fixed archive names and
+            # SHA-256s before extracting any selected launcher or library.
+            selection = dict(imagebuilder_release=self["imagebuilder-release"])
+            for arch in self.pins:
+                selection[arch+"_host"] = None
+                selection[arch+"_imagebuilder"] = self[arch+"-imagebuilder"]
+            self.module["_official_hosts"](selection, self.held)
+            self.hosts = {arch:selection[arch+"_host"] for arch in self.pins}
+        for host in self.hosts.values():
+            observe(host, True, external=True)
+            for sub in ("bin", "lib"):
+                folder = host/sub
+                observe(folder, True, external=True)
+                for member in folder.iterdir():
+                    observe(member, external=True)
+
+
+def has_archives(trust):
+    return trust is not None and len(trust) == 4 and isinstance(trust[3], IndexArchives)
+
+
+def index_host(opts, arch):
+    return opts.hosts[arch] if isinstance(opts, IndexArchives) else opts[arch+"-host"]
+
+
 def has_indexes(trust):
     return len(trust) == 4 and "repositories" in trust[3]
 
 
 def index_pins(trust):
     opts = trust[3]
-    return {k:opts[k+"-sha256"] for k in ("key", "amd64", "arm64")}
+    values = {k:opts[k+"-sha256"] for k in ("key", "amd64", "arm64")}
+    if has_archives(trust):
+        values.update({arch+"-imagebuilder":pin for arch,pin in opts.pins.items()})
+        values.update({arch+"-apk":opts[arch+"-apk-sha256"] for arch in opts.pins})
+    return values
 
 
 def verify_indexes(sidecar, trust, cohort, version, stamps):
     """Only CLI approvals select the local verifier, index key, repositories and native files."""
     opts = trust[3]
-    pair = runpy.run_path(str(Path(__file__).resolve().parents[1] /
-                              "packaging/native/openwrt-procd/build-native-apks.py"))
+    pair = opts.module if has_archives(trust) else runpy.run_path(str(
+        Path(__file__).resolve().parents[1] / "packaging/native/openwrt-procd/build-native-apks.py"))
     need(received_openwrt(sidecar, trust, cohort)[2] == stamps, "OpenWrt inputs changed before verification")
     pin, key, key_pin = trust[:3]
     args = argparse.Namespace(
@@ -733,7 +781,7 @@ def verify_indexes(sidecar, trust, cohort, version, stamps):
         repositories=opts["repositories"], index_public_key=opts["key"],
         index_public_key_sha256=opts["key-sha256"])
     for arch in ("amd64", "arm64"):
-        setattr(args, arch+"_host", opts[arch+"-host"])
+        setattr(args, arch+"_host", index_host(opts, arch))
         setattr(args, arch+"_binary", opts[arch+"-binary"])
         setattr(args, arch+"_sha256", cohort["binaries"][arch])
         setattr(args, arch+"_index_sha256", opts[arch+"-sha256"])
@@ -743,10 +791,16 @@ def verify_indexes(sidecar, trust, cohort, version, stamps):
 
 
 def openwrt_options(parser):
+    parser.add_argument("--openwrt-index-imagebuilder-release", choices=("25.12.6",), action=IPKPath,
+                        default=argparse.SUPPRESS, help="use both official archives instead of index hosts; "
+                        "Linux x86-64 and Python 3.14+ zstd required; retain both launcher pins and --apk-root")
+    for arch in ("amd64","arm64"):
+        parser.add_argument("--openwrt-index-"+arch+"-imagebuilder", type=Path, action=IPKPath,
+                            default=argparse.SUPPRESS, help="original local 25.12.6 ImageBuilder archive")
     for name in INDEX_OPTIONS:
         option = {"action":HandoffPin} if name.endswith("sha256") else {"type":Path, "action":IPKPath}
         parser.add_argument("--openwrt-index-"+name, **option, default=argparse.SUPPRESS,
-                            help="25.12 only: supply all eleven with APK pins and no 24.10 subtree; "
+                            help="25.12 only: supply all index inputs with APK pins and no 24.10 subtree; "
                                  "ARCH-sha256 pins packages.adb; ARCH-apk-sha256 pins HOST/bin/apk")
     for name in IPK_OPTIONS:
         option = {"action":HandoffPin} if name.endswith("sha256") else {"type":Path,"action":IPKPath}
@@ -758,11 +812,20 @@ def openwrt_options(parser):
     parser.add_argument("--openwrt-key-sha256", action=HandoffPin, help="independent SHA-256 of that public key")
 
 
-def openwrt_trust(args):
+def openwrt_trust(args, held=None):
     pin, keys, digest = (getattr(args, name, None) for name in
                          ("openwrt_pair_sha256", "openwrt_key", "openwrt_key_sha256"))
     companion = {k:getattr(args, "openwrt_ipk_"+k.replace("-", "_"), None) for k in IPK_OPTIONS}
     indexes = {k:getattr(args, "openwrt_index_"+k.replace("-", "_"), None) for k in INDEX_OPTIONS}
+    archives = {k:getattr(args,"openwrt_index_"+k.replace("-", "_"), None) for k in
+                ("imagebuilder-release","amd64-imagebuilder","arm64-imagebuilder")}
+    if any(archives.values()):
+        need(archives["imagebuilder-release"] == "25.12.6" and all(archives.values())
+             and indexes["amd64-host"] is indexes["arm64-host"] is None
+             and archives["amd64-imagebuilder"] != archives["arm64-imagebuilder"],
+             "supply both official archives instead of index hosts")
+        del indexes["amd64-host"], indexes["arm64-host"]
+        indexes.update(archives)
     if pin is keys is digest is None and not any(companion.values()) and not any(indexes.values()):
         return None
     need(pin and keys and len(keys) == 1 and digest, "provide all three OpenWrt handoff inputs once")
@@ -770,8 +833,11 @@ def openwrt_trust(args):
         # This verifier consumes the exact three-file 25.12 pair, not
         # the distinct archival handoff with an extra 24.10 subtree.
         need(not any(companion.values()) and all(indexes.values()) and indexes["key-sha256"] != digest and
-             indexes["amd64-sha256"] != indexes["arm64-sha256"] and indexes["amd64-host"] != indexes["arm64-host"],
+             indexes["amd64-sha256"] != indexes["arm64-sha256"] and
+             (all(archives.values()) or indexes["amd64-host"] != indexes["arm64-host"]),
              "require both independent 25.12 indexes without IPK options")
+        if all(archives.values()):
+            indexes = IndexArchives(indexes, held)
         return pin, keys[0], digest, indexes
     if not any(companion.values()):
         return pin, keys[0], digest
@@ -862,12 +928,17 @@ def received_openwrt(sidecar, trust, cohort):
         need(index_key.is_absolute() and not index_key.is_relative_to(repos)
              and 0 < observe(index_key, external=True) <= 65536 and sha(index_key) == opts["key-sha256"],
              "independent repository key differs")
+        if has_archives(trust):
+            try:
+                opts.observe(observe, (root, repos))
+            except OSError:
+                raise ValueError("Unable to read both approved archives and projected tools") from None
         for arch, cpu in labels:
             folder = repos/cpu
             observe(folder, True, external=True)
             observe(folder/"packages.adb", external=True)
             observe(folder/f"happy-{version}-{cpu}.apk", external=True)
-            host = opts[arch+"-host"]
+            host = index_host(opts, arch)
             tool = host/"bin/apk"
             need(host.is_absolute() and all(not host.is_relative_to(p) and not p.is_relative_to(host)
                                            for p in (repos, root))
@@ -1248,12 +1319,13 @@ def main():
         need(0 < len(raw) <= 64 << 10 and sha256(raw).hexdigest() == a.receipt_sha256,
              "detached trusted receipt differs")
         c=obj(raw)
-        proof=verify_candidate(c, a.apk_root, fnos_pin=a.fnos_receipt_sha256, qnap_pin=a.qnap_pair_sha256,
-                               dsm_pin=a.dsm_pair_sha256, openwrt=openwrt_trust(a), docker=docker_trust(a),
-                               source_trust=docker_source_trust(a))
-        extra = {"dockerSourceEvidence":c["dockerSourceEvidence"]} if "dockerSourceEvidence" in c else {}
-        print(json.dumps({"status":"same-native-bytes-only","source":c["source"],"tree":c["tree"],"artifacts":proof,
-                          "release":False,"runtimeVerified":False, **extra},sort_keys=True))
+        with ExitStack() as held:
+            proof=verify_candidate(c, a.apk_root, fnos_pin=a.fnos_receipt_sha256, qnap_pin=a.qnap_pair_sha256,
+                                   dsm_pin=a.dsm_pair_sha256, openwrt=openwrt_trust(a, held), docker=docker_trust(a),
+                                   source_trust=docker_source_trust(a))
+            extra = {"dockerSourceEvidence":c["dockerSourceEvidence"]} if "dockerSourceEvidence" in c else {}
+            print(json.dumps({"status":"same-native-bytes-only","source":c["source"],"tree":c["tree"],"artifacts":proof,
+                              "release":False,"runtimeVerified":False, **extra},sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, EOFError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as e:
         p.exit(1,"REFUSED: " + str(e) + "\n")
 

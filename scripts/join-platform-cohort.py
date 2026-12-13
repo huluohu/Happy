@@ -148,7 +148,7 @@ def _join(args, held, *, before_publish=None):
         rows = linux_rows(args.native_checksums, args.version)
         cohort = {}
     docker = check["docker_trust"](args)
-    openwrt = check["openwrt_trust"](args)
+    openwrt = check["openwrt_trust"](args, held)
     source_trust = check["docker_source_trust"](args)
     if source_trust is not None:
         need(not out.is_relative_to(source_trust[0]), "write outside Docker source reports")
@@ -265,6 +265,9 @@ def _join(args, held, *, before_publish=None):
             fnos_check()
         if before_publish is not None:
             before_publish(evidence)
+        if check["has_archives"](openwrt):
+            need(check["received_openwrt"](args.openwrt, openwrt, cohort)[2] == apk_initial,
+                 "OpenWrt archive or projected tools changed before publication")
         os.link(candidate, out, follow_symlinks=False)
 
 
