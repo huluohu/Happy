@@ -75,7 +75,7 @@ async function scenario(kind){
   let finishDisconnect, invalidGrant=false;
   const revisionA="1".repeat(64), revisionB="2".repeat(64);
   let connectionRevision=kind==="disconnect-legacy"?undefined:revisionA;
-  const handoff=typeof kind==="string"&&kind.startsWith("handoff-")?kind.slice(8):"";
+  const handoff=kind?.importHandoff||(typeof kind==="string"&&kind.startsWith("handoff-")?kind.slice(8):"");
   const savedNames=[];
   const compare=typeof kind==="string"&&kind.startsWith("compare-source-")?kind.slice("compare-source-".length):"";
   const plainBaidu=compare==="reference"||kind==="disconnect-readonly"||handoff.startsWith("plain-");
@@ -226,7 +226,7 @@ async function scenario(kind){
     }
     if(method==="GET"&&(url==="/api/files/folders?parent=root"||url==="/api/files/folders?parent="+d)){
       folderReads++;
-      if(navigation==="folder"&&folderReads===1)return holdNavigation(result({current:rootFolder,children:[child],version:3,generation:1}));
+      if((navigation==="folder"||kind?.latePicker)&&folderReads===1)return holdNavigation(result({current:rootFolder,children:[child],version:3,generation:1}));
       if(save)return result({current:url.endsWith("root")?rootFolder:child,children:url.endsWith("root")?[child]:[],
         ...(url.endsWith("root")?{}:{mountedMedia:"mounted-media-v1"}),version:3,generation:1,items:[],trash:[]});
       if(pickerMode&&(url.endsWith(d)||pickerReply==="root-profile")){
@@ -1450,6 +1450,71 @@ async function scenario(kind){
     const original=zip?all(pane).find(n=>n.tag==="button"&&n.textContent===env.window.happyRegionalTranslate("export")+" (2)"):
       pane.querySelector("[data-action=baidu-download]");
     assert.ok(original);
+    if(kind.importHandoff){
+      const txt=key=>env.window.happyRegionalTranslate(key);
+      const button=key=>all(pane).find(n=>n.tag==="button"&&n.textContent.startsWith(txt(key)));
+      const choose=pane.querySelector("[data-action=baidu-import-choose]");
+      const oldBrowse=pane.querySelector("[data-action=baidu-browse]");
+      let opener=choose, confirm, pending, loading;
+      if(kind.batchAck){
+        for(const box of all(pane).filter(x=>x.type==="checkbox")){
+          box.checked=true;box.listeners.change();
+        }
+        opener=button("batchOpen");
+      }
+      if(kind.latePicker){
+        loading=opener.click();
+        await navigationHeld;
+      }else{
+        await opener.click();
+        await all(pane).find(n=>n.tag==="button"&&n.textContent===child.name).click();
+        if(kind.batchAck)await button("batchPreview").click();
+        confirm=kind.batchAck?button("batchCommit"):pane.querySelector("[data-action=baidu-import-confirm]");
+        assert.ok(confirm?.isConnected);
+        if(kind.sent)pending=confirm.click();
+      }
+      const trace=traces.length;
+      if(handoff.endsWith("-before"))connectionRevision=revisionB;
+      if(handoff.endsWith("-before-grant"))grant=grantB;
+      await original.click();
+      const valid=handoff.endsWith("-ok");
+      if(kind.latePicker){releaseNavigation();await loading;}
+      if(valid){
+        assert.ok(confirm.isConnected);
+        pending=confirm.click();
+      }else{
+        if(confirm){
+          const stale=confirm.listeners.click();
+          assert.ok(!traces.slice(trace).some(([url])=>url.endsWith("/import")||url.endsWith("/batch/commit")),
+            "the old selection dispatched after the same list was retired");
+          await stale;
+        }
+        assert.ok(!button("batchCommit")&&!button("batchPreview")&&!pane.querySelector("[data-action=baidu-import-confirm]"));
+        await opener.listeners.click();
+        await oldBrowse.listeners.click();
+        assert.ok(pane.querySelector("[data-baidu-attachment-reload]"));
+      }
+      if(pending){
+        if(kind.batchAck)deliver[0]();else finishSave();
+        await pending;
+        const lines=all(pane).map(n=>n.textContent||"").join(" ");
+        assert.ok(lines.includes("root / new folder"));
+        if(kind.save==="lost"||kind.batchAck==="lost")assert.ok(lines.includes(txt("importCheck")));
+        else assert.ok(lines.includes(createHash("sha256").update(kind.batchAck?"keep.txt":"keep").digest("hex")));
+      }
+      const wanted=handoff.includes("-before")?["status"]:handoff.endsWith("-expired")?["status","download"]:["status","download","status"];
+      if(valid)wanted.push(kind.batchAck?"batch/commit":"import");
+      assert.deepEqual(traces.slice(trace).map(([url])=>url.split("/baidu/")[1]),wanted);
+      if(!valid&&!handoff.endsWith("-expired")){
+        await pane.querySelector("[data-baidu-attachment-reload]").click();
+        await browse();
+        await pane.querySelector("[data-action=baidu-import-choose]").click();
+        assert.ok(pane.querySelector("[data-action=baidu-import-confirm]"));
+        assert.deepEqual(traces.slice(trace).filter(([,m])=>m==="POST").map(([url])=>url.split("/baidu/")[1]),wanted.filter(x=>x==="download"));
+      }
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(handoff.endsWith("-before"))connectionRevision=revisionB;
     if(handoff.endsWith("-before-grant"))grant=grantB;
     if(handoff.endsWith("-before-move"))setupFolder="/else";
@@ -4155,6 +4220,14 @@ for(const direction of ["pair","outbound"])
 for(const direction of ["pair","outbound"])
   for(const mode of ["fresh","replaced","lost","hidden","missing","media","reselect","review-lost","review-invalid","review-redirect","review-denied"])
     test("Baidu direct "+direction+" start binds its own reviewed grant: "+mode,()=>scenario("direct-"+direction+"-"+mode));
+
+for(const multi of [false,true])for(const mode of ["ok","before","before-grant","expired","late-picker","sent","sent-lost"]){
+  const state=["late-picker","sent","sent-lost"].includes(mode)?"before-grant":mode;
+  test("Baidu retired listing local import "+(multi?"batch":"single")+": "+mode,()=>scenario({
+    importHandoff:"directory-download-"+state,[multi?"batchAck":"save"]:mode==="sent-lost"?"lost":"ok",
+    sent:mode.startsWith("sent"),latePicker:mode==="late-picker"
+  }));
+}
 
 for(const mode of ["plain","directory"])for(const action of ["download","export"]){
   for(const state of ["ok","before","after","expired","late","before-failure","after-failure",
