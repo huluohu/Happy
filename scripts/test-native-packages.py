@@ -334,6 +334,7 @@ class NativeOfflineHelp(unittest.TestCase):
             'packaging/native/openwrt-procd/README.md',
             'packaging/native/openwrt-procd/check-first-install.sh',
             'packaging/native/openwrt-procd/check-upgrade-space.sh',
+            'packaging/native/openwrt-procd/check-boot-registration.sh',
             'packaging/native/openwrt-procd/verify-mounted-procd-registration.py',
             'docs/files/owned-folders.md',
         )

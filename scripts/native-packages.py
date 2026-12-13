@@ -28,6 +28,7 @@ NATIVE_OFFLINE_HELP = (
     'packaging/native/openwrt-procd/README.md',
     'packaging/native/openwrt-procd/check-first-install.sh',
     'packaging/native/openwrt-procd/check-upgrade-space.sh',
+    'packaging/native/openwrt-procd/check-boot-registration.sh',
     'packaging/native/openwrt-procd/verify-mounted-procd-registration.py',
 )
 MODULE_PATH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*')
