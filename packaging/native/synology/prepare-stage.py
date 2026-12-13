@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate private, deterministic DSM 7 inputs and an UNAPPROVED review."""
 import argparse
+import ctypes
 import gzip
 import importlib.util
 import io
@@ -8,11 +9,24 @@ import json
 import os
 from pathlib import Path
 import tarfile
+import tempfile
 
 SPEC = importlib.util.spec_from_file_location("spk", Path(__file__).with_name("build-spk.py"))
 SPK = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SPK)
 need = SPK.need
+
+
+def publish(stage, output):
+    # On the Linux build host publish the complete directory and receipt
+    # together. Never replace a concurrent publisher, even an empty directory.
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    need(rename is not None, "DSM output requires renameat2(RENAME_NOREPLACE)")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    at_fdcwd, no_replace = -100, 1
+    if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(output), no_replace):
+        raise OSError(ctypes.get_errno(), "could not publish DSM output without replacement")
 
 
 def encode(obj):
@@ -74,16 +88,34 @@ def prepare(args):
             os.fchmod(stream.fileno(), mode)
     need(SPK.read_stage(stage, review) == content, "stage readback differs")
     with (args.output/"review.json").open("xb") as stream:
+        os.fchmod(stream.fileno(), 0o600)
         stream.write(encode(review))
+    return review
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("binary", "icons", "output"):
         parser.add_argument("--"+key, type=Path, required=True)
     for key in ("binary-sha256", "revision", "tree", "minimum-dsm", "version", "dsm-arch"):
         parser.add_argument("--"+key, required=True)
     try:
-        prepare(parser.parse_args())
+        args = parser.parse_args(argv)
+        output = args.output
+        need(output.is_absolute() and not os.path.lexists(output)
+             and output.parent.resolve(strict=True) == output.parent
+             and not output.parent.stat().st_mode & 0o022, "new private absolute destination required")
+        with tempfile.TemporaryDirectory(prefix=".happy-dsm-stage-", dir=output.parent) as tmp:
+            args.output = Path(tmp)/"proposal"
+            review = prepare(args)
+            # Read back the unapproved roster alongside its complete stage.
+            # This does not grant approval or compute a substitute review pin.
+            need(SPK.regular_at(args.output/"review.json", None, SPK.META.MAX_INPUT)
+                 == encode(review), "review readback differs")
+            publish(args.output, output)
     except (ValueError, OSError, tarfile.TarError) as error:
         parser.exit(1, f"stage refused: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

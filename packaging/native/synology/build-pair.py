@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Package both verified native Linux products as independently reviewed unsigned DSM SPKs."""
 import argparse
-import ctypes
 import importlib.util
 import json
 import os
@@ -17,18 +16,7 @@ builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
 check = runpy.run_path(str(builder.ROOT/"scripts/verify-platform-cohort.py"))
 need = builder.spk.need
-
-
-def publish(stage, output):
-    # On the Linux build host publish both architectures and their receipt
-    # together. Never replace a concurrent publisher, even an empty directory.
-    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
-    need(rename is not None, "DSM pair output requires renameat2(RENAME_NOREPLACE)")
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
-    at_fdcwd, no_replace = -100, 1
-    if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(output), no_replace):
-        raise OSError(ctypes.get_errno(), "could not publish DSM pair without replacement")
+publish = builder.stage.publish
 
 
 def build(args):

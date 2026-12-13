@@ -1,5 +1,7 @@
 """Bounded synthetic SPK structure fixtures. No DSM, signing, or execution."""
+import contextlib
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -10,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
 ENTRY = Path(__file__).resolve().parents[1] / "build-spk.py"
@@ -185,3 +188,54 @@ class BuildSPK(unittest.TestCase):
         got=self.run_build(pin)
         self.assertNotEqual(got.returncode,0)
         self.assertEqual(self.out.read_bytes(),b"already here")
+
+    def test_single_stage_publication_and_retry_after_readback_failure(self):
+        spec = importlib.util.spec_from_file_location("single_stage", ENTRY.with_name("prepare-stage.py"))
+        stage = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stage)
+        output = self.base/"proposal"
+        binary = self.base/"happy"
+        binary.write_bytes(self.program)
+        binary.chmod(0o755)
+        args = ["--binary", str(binary), "--binary-sha256", sha(self.program),
+                "--revision", REV, "--tree", TREE, "--icons", str(self.stage),
+                "--version", "0.1.2-7", "--dsm-arch", "geminilake",
+                "--minimum-dsm", "7.2-72806", "--output", str(output)]
+
+        def refuse():
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+                stage.main(args)
+            self.assertEqual(failure.exception.code, 1)
+
+        with patch.object(stage.SPK, "read_stage", side_effect=OSError("readback failed")) as read:
+            refuse()
+            read.assert_called_once()
+        self.assertFalse(output.exists())
+        original = stage.SPK.regular_at
+
+        def short_review(name, *rest):
+            return b"{" if Path(name).name == "review.json" else original(name, *rest)
+
+        with patch.object(stage.SPK, "regular_at", side_effect=short_review):
+            refuse()
+        self.assertFalse(output.exists())
+        self.assertFalse(list(self.base.glob(".happy-dsm-stage-*")))
+        stage.main(args)
+        raw = (output/"review.json").read_bytes()
+        stage.SPK.read_stage(output/"stage", json.loads(raw))
+        refuse()
+        self.assertEqual((output/"review.json").read_bytes(), raw)
+
+        other = self.base/"other"
+        args[-1] = str(other)
+        publish = stage.publish
+
+        def competing_output(proposal, destination):
+            self.assertFalse(destination.exists())
+            destination.mkdir()
+            publish(proposal, destination)
+
+        with patch.object(stage, "publish", side_effect=competing_output) as race:
+            refuse()
+            race.assert_called_once()
+        self.assertEqual(list(other.iterdir()), [])
