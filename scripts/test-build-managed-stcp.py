@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name('build-managed-stcp.py').resolve()
 spec = importlib.util.spec_from_file_location('managed', SCRIPT)
@@ -17,6 +18,52 @@ spec.loader.exec_module(managed)
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+class OfflineInputs(unittest.TestCase):
+    def test_module_policy_is_local_for_checks_and_both_pair_members(self):
+        inherited = dict(GOPRIVATE='github.com', GONOPROXY='*', GONOSUMDB='*',
+                         GOINSECURE='*', GOVCS='*:all', GOPROXY='direct',
+                         GOSUMDB='sum.golang.org https://example.invalid', GOAUTH='netrc',
+                         GOMODCACHE='/approved/go-modules')
+        expected = dict(GOPRIVATE='', GONOPROXY='', GONOSUMDB='', GOINSECURE='',
+                        GOVCS='*:off', GOPROXY='off', GOAUTH='off',
+                        GOSUMDB='sum.golang.org file:///dev/null',
+                        GOMODCACHE='/approved/go-modules')
+        class EndOfBuild(Exception):
+            pass
+
+        def record(argv, **kw):
+            self.assertEqual(argv[0], 'go')
+            env = kw['env']
+            self.assertEqual(env['GOARCH'], arch)
+            self.assertEqual({k: env[k] for k in expected}, expected)
+            calls.append(argv[1])
+            if argv[1] == 'env':
+                return b'go1.27.4'
+            self.assertIn('-mod=readonly', argv)
+            if argv[-1] == './cmd/happy':
+                raise EndOfBuild
+
+        with patch.dict(managed.os.environ, inherited), \
+             patch.object(managed.tempfile, 'TemporaryDirectory') as tmp, \
+             patch.object(managed, 'stage', return_value=(Path('helper'), Path('vendor'))), \
+             patch.object(Path, 'mkdir'), patch.object(Path, 'chmod'), \
+             patch.object(managed.subprocess, 'check_output', record), \
+             patch.object(managed.subprocess, 'run', record):
+            tmp.return_value.__enter__.return_value = 'stage'
+            for arch in ('amd64', 'arm64'):
+                for check in (True, False):
+                    with self.subTest(arch=arch, check_inputs=check):
+                        calls = []
+                        if check:
+                            with patch('builtins.print'):
+                                managed.build_pair(Path('source.zip'), arch, None, check_inputs=True)
+                        else:
+                            with self.assertRaises(EndOfBuild):
+                                managed.build_pair(Path('source.zip'), arch, None, stamp_owner=True)
+                        self.assertEqual(calls, ['env', 'list'] + ([] if check else ['build', 'build']))
+            self.assertEqual({k: managed.os.environ[k] for k in inherited}, inherited)
 
 
 class Review(unittest.TestCase):

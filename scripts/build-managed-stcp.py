@@ -358,6 +358,12 @@ def main():
 def build_pair(archive, arch, output, *, check_inputs=False, stamp_owner=False):
     env = dict(os.environ, GOENV='off', GOWORK='off', GOFLAGS='', GOTOOLCHAIN='local',
                GOOS='linux', GOARCH=arch, CGO_ENABLED='0', GOPROXY='off',
+               # Go tries inherited GONOPROXY (default GOPRIVATE) before
+               # GOPROXY=off. A sumdb cache miss also falls back to direct
+               # access unless an explicit endpoint is set. Keep the public
+               # verification key and cached proofs; fail local misses closed.
+               GOPRIVATE='', GONOPROXY='', GONOSUMDB='', GOINSECURE='',
+               GOVCS='*:off', GOAUTH='off', GOSUMDB='sum.golang.org file:///dev/null',
                GOTELEMETRY='off')
     if stamp_owner:
         env.update(GOAMD64='v1', GOARM64='v8.0')
