@@ -77,6 +77,123 @@ class APKPairCLI(unittest.TestCase):
                 with self.assertRaises(Admitted):
                     dispatch(parent / "rebuilt")
 
+    def image_tar(self, arch, *, link="libfakeroot.so.0", other=None, omit=None):
+        import tarfile
+        base = pair.OFFICIAL[arch][0].removesuffix(".tar.zst") + "/staging_dir/host/"
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w:") as tar:
+            def put(name, data=b"x", kind=tarfile.REGTYPE, dest=""):
+                row = tarfile.TarInfo(base + name)
+                row.mode, row.type, row.linkname, row.size = 0o755, kind, dest, len(data)
+                tar.addfile(row, io.BytesIO(data))
+            for name in ("apk","fakeroot","faked"):
+                put("bin/"+name, b"launcher /."+name.encode()+b".bin")
+                if name != omit:
+                    put("bin/."+name+".bin", arch.encode())
+            put("lib/libfakeroot.so.0", b"library")
+            put("lib/libfakeroot.so", b"", tarfile.SYMTYPE, link)
+            put("lib/alias", b"", tarfile.LNKTYPE, base+"lib/libfakeroot.so.0")
+            put("lib/runas.so")
+            put("lib/ld-linux-x86-64.so.2")
+            put("bin/unrelated")
+            if other:
+                other(put)
+        return stream.getvalue()
+
+    def test_imagebuilder_zstd_round_trip_without_executing_tools(self):
+        try:
+            from compression import zstd
+        except ImportError:
+            self.skipTest("requires Python 3.14+ compression.zstd")
+        with tempfile.TemporaryDirectory() as tmp, pair.ExitStack() as scope:
+            root = Path(tmp).resolve()
+            selection = dict(imagebuilder_release="25.12.6", amd64_host=None, arm64_host=None)
+            official = {}
+            for arch, (name, _) in pair.OFFICIAL.items():
+                raw = zstd.compress(self.image_tar(arch))
+                (root/name).write_bytes(raw)
+                official[arch] = name, hashlib.sha256(raw).hexdigest()
+                selection[arch+"_imagebuilder"] = root/name
+            with patch.dict(pair.OFFICIAL, official):
+                pair._official_hosts(selection, scope)
+            for arch in official:
+                self.assertEqual((selection[arch+"_host"]/"bin/.apk.bin").read_bytes(), arch.encode())
+
+    def test_select_official_archives_before_existing_build_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            options = dict(self.required, imagebuilder_release="25.12.6")
+            official = {}
+            for arch in ("amd64","arm64"):
+                del options[arch+"_host"]
+                name = pair.OFFICIAL[arch][0]
+                source = root/name
+                source.write_bytes(self.image_tar(arch))
+                official[arch] = name, hashlib.sha256(source.read_bytes()).hexdigest()
+                options[arch+"_imagebuilder"] = source
+            def consume(**selected):
+                for arch in official:
+                    host = selected.pop(arch+"_host")
+                    pair.apk.packaging_tools(host)
+                    self.assertEqual((host/"bin/.apk.bin").read_bytes(), arch.encode())
+                    self.assertEqual((host/"bin/apk").read_bytes(), b"launcher /.apk.bin")
+                    self.assertEqual((host/"lib/libfakeroot.so").read_bytes(), b"library")
+                    self.assertEqual((host/"lib/alias").read_bytes(), b"library")
+                    self.assertFalse(any(p.is_symlink() for p in host.rglob("*")))
+                    self.assertFalse((host/"bin/unrelated").exists())
+                self.assertEqual(selected["version"], self.required["version"])
+                self.assertNotIn("imagebuilder_release", selected)
+                return pair.BuiltPair({}, "f"*64, None)
+            def dispatch(values):
+                with patch.object(sys, "argv", self.argv(values)), patch.object(sys, "stdout", io.StringIO()), \
+                        patch.object(sys, "stderr", io.StringIO()):
+                    pair.main()
+            with patch.object(pair, "build", side_effect=consume) as launch, \
+                    patch.object(pair, "_zstd_reader", side_effect=io.BytesIO) as decoder:
+                # Real built-in pins reject unsigned fixture data before decompressing.
+                with self.assertRaises(SystemExit):
+                    dispatch(options)
+                decoder.assert_not_called()
+                with patch.dict(pair.OFFICIAL, official):
+                    for change in ({"amd64_host":root}, {"imagebuilder_release":"24.10"},
+                                   {"arm64_imagebuilder":options["amd64_imagebuilder"]}):
+                        with self.assertRaises(SystemExit):
+                            dispatch(dict(options, **change))
+                    broken = options["arm64_imagebuilder"]
+                    other = broken.with_name("renamed")
+                    broken.rename(other)
+                    broken.symlink_to(other)
+                    with self.assertRaises(SystemExit):
+                        dispatch(options)
+                    broken.unlink()
+                    other.rename(broken)
+                    partial = options.copy()
+                    del partial["arm64_imagebuilder"]
+                    with self.assertRaises(SystemExit):
+                        dispatch(partial)
+                    launch.assert_not_called()
+                    dispatch(options)
+                    launch.assert_called_once()
+                    self.assertFalse(launch.call_args.kwargs["amd64_host"].exists())
+                    options["arm64_imagebuilder"].write_bytes(b"different")
+                    with self.assertRaises(SystemExit):
+                        dispatch(options)
+                    launch.assert_called_once()
+
+    def test_private_imagebuilder_projection_refuses_nonlocal_or_ambiguous_members(self):
+        import tarfile
+        for raw in (self.image_tar("amd64", omit="apk"),
+                    self.image_tar("amd64", link="libfakeroot.so"),
+                    self.image_tar("amd64", link="../bin/unrelated"),
+                    self.image_tar("amd64", link="/other"),
+                    self.image_tar("amd64", link="../outside/tool"),
+                    self.image_tar("amd64", other=lambda put: put("bin/apk")),
+                    self.image_tar("amd64", other=lambda put: put("lib/special", b"", tarfile.FIFOTYPE)),
+                    self.image_tar("amd64", other=lambda put: put("bin/apk/child")),
+                    self.image_tar("arm64")):
+            with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+                pair._project_tools(io.BytesIO(raw), "amd64", Path(tmp)/"host")
+
     def test_dispatch_preserves_reviewed_inputs(self):
         for extra in ({}, self.feed, dict(self.feed, ipk_target="linux-arm64")):
             options = dict(self.required, **extra)
@@ -986,6 +1103,54 @@ class NativeAPKs(unittest.TestCase):
         self.index_checks.clear()
         return options
 
+    def test_readonly_archive_selection_reuses_exact_pair_and_indexes(self):
+        opts = self.retained_indexes()
+        select = dict(opts, imagebuilder_release="25.12.6")
+        pins = {}
+        for arch, (name, _) in pair.OFFICIAL.items():
+            del select[arch+"_host"]
+            data = APKPairCLI().image_tar(arch)
+            source = self.root/name
+            source.write_bytes(data)
+            pins[arch] = name, hashlib.sha256(data).hexdigest()
+            select[arch+"_imagebuilder"] = source
+        pair_only = {k:v for k,v in select.items() if k != "repositories" and "index" not in k}
+        seen = []
+        project = pair._official_hosts
+
+        def capture(selected, scope):
+            project(selected, scope)
+            # Existing synthetic apk/adbdump callbacks associate the exact
+            # expected host path with each arch; never invoke a binary.
+            for arch in pins:
+                host = selected[arch+"_host"]
+                self.assertEqual((host/"bin/.apk.bin").read_bytes(), arch.encode())
+                opts[arch+"_host"] = host
+                seen.append(host)
+
+        with patch.object(pair, "_zstd_reader", side_effect=io.BytesIO) as decode, \
+                patch.object(pair, "_official_hosts", side_effect=capture):
+            self.index_cli(select, mode="--verify-apk-indexes", reject=True)
+            decode.assert_not_called()
+            with patch.dict(pair.OFFICIAL, pins):
+                for wrong in (dict(select, receipt_sha256="e"*64), dict(select, amd64_host=self.root),
+                              {k:v for k,v in select.items() if k != "arm64_imagebuilder"}):
+                    self.index_cli(wrong, mode="--verify-apk-indexes", reject=True)
+                for mode in ("--verify", "--build-apk-indexes", "--build-indexes"):
+                    self.index_cli(opts, "--imagebuilder-release", "25.12.6", mode=mode, reject=True)
+                decode.assert_not_called()
+                self.assertEqual(self.index_cli(pair_only, mode="--verify-apks").split(),
+                                 ["verified_openwrt_pair_sha256", opts["receipt_sha256"]])
+                result = self.index_cli(select, mode="--verify-apk-indexes")
+                self.assertIn("x86_64 "+opts["amd64_index_sha256"], result)
+                self.assertIn("aarch64_generic "+opts["arm64_index_sha256"], result)
+                self.assertEqual(len(set(self.index_checks)), 2)
+                self.index_cli(dict(select, arm64_index_sha256="f"*64),
+                               mode="--verify-apk-indexes", reject=True)
+        self.assertEqual(len(seen), 6)
+        self.assertTrue(all(not p.exists() for p in seen))
+        self.assertFalse(self.signs)
+
     def test_verify_apk_indexes_from_relocated_signed_pair_no_signing(self):
         opts = self.retained_indexes()
         root = opts["repositories"]
@@ -1098,6 +1263,19 @@ class NativeAPKs(unittest.TestCase):
             self.assertEqual({p.name for p in folder.iterdir()}, {"packages.adb", name})
             self.assertEqual((folder/name).read_bytes(), (self.output/name).read_bytes())
             self.assertIn(label+" "+pair.native.digest(folder/"packages.adb"), result)
+
+    def test_apk_index_key_must_be_acceptable_to_receiver_before_build(self):
+        opts = self.indexes(apks_only=True)
+        alias = self.root/"second-index-key-name.pem"
+        alias.hardlink_to(opts["index_public_key"])
+        self.index_cli(opts, mode="--build-apk-indexes", reject=True)
+        self.assertFalse(self.signs)
+        self.assertFalse(self.index_checks)
+        self.assertFalse(opts["output"].exists())
+        alias.unlink()
+        self.index_cli(opts, mode="--build-apk-indexes")
+        self.assertEqual(len(self.signs), 2)
+        self.assertEqual(len(set(self.index_checks)), 2)
 
     def test_default_apk_indexes_no_partial_result_on_second_leg_refusal(self):
         opts = self.indexes(apks_only=True)

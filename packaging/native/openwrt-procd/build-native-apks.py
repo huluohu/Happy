@@ -440,9 +440,11 @@ def build_indexes(args, *, apks_only=False):
                    "Expected explicit private operator path")
     pins = {signing: stage.input_stamp(info)}
     index_key = args.index_public_key
-    pins[index_key] = stage.input_stamp(index_key.lstat())
-    native.require(index_key.resolve(strict=True) == index_key and
-                   hashlib.sha256(stage.read_input(index_key, 65536)).hexdigest() == args.index_public_key_sha256
+    index_info = index_key.lstat()
+    pins[index_key] = stage.input_stamp(index_info)
+    native.require(index_key.resolve(strict=True) == index_key and stat.S_ISREG(index_info.st_mode)
+                   and index_info.st_nlink == 1
+                   and hashlib.sha256(stage.read_input(index_key, 65536)).hexdigest() == args.index_public_key_sha256
                    and args.index_public_key_sha256 not in (args.public_key_sha256, args.ipk_public_key_sha256),
                    "Separate reviewed index key required")
     rows = []
@@ -604,27 +606,195 @@ def verify_main(argv, *, indexes=False, apks_only=False, repositories=False):
         paths.extend(("ipk-amd64-host", "ipk-arm64-host", "ipk-public-key"))
     for name in values:
         parser.add_argument("--"+name, action=apk.STAGE.SingleInput, required=True, type=nonempty)
+    archive_reader = apks_only and not indexes
+    if archive_reader:
+        parser.add_argument("--imagebuilder-release", choices=("25.12.6",), action=apk.STAGE.SingleInput,
+                            help="use both official --ARCH-imagebuilder archives instead of --ARCH-host "
+                                 "(Linux x86-64, Python 3.14+ compression.zstd, executable /tmp)")
+        paths.extend(("amd64-imagebuilder", "arm64-imagebuilder"))
     for name in paths:
-        parser.add_argument("--"+name, action=apk.STAGE.SingleInput, required=True,
+        optional = archive_reader and name.endswith(("-host", "-imagebuilder"))
+        parser.add_argument("--"+name, action=apk.STAGE.SingleInput, required=not optional,
                             type=lambda value: Path(nonempty(value)))
     args = parser.parse_args(argv)
     try:
-        if repositories:
-            receipt, hashes = verify_indexes(args)
-            print("verified_openwrt_pair_sha256", receipt)
-            for label, digest in hashes.items():
-                print("verified_openwrt_index_sha256", label, digest)
-            return
         if indexes:
             for label, digest in build_indexes(args, apks_only=apks_only).items():
                 print("openwrt_index_sha256", label, digest)
             return
-        apk_pin, ipk_pin = verify(args, apks_only=apks_only)
+        with ExitStack() as scope:
+            if archive_reader:
+                if args.imagebuilder_release or args.amd64_imagebuilder or args.arm64_imagebuilder:
+                    # Reject a different handoff before projecting the tools. The
+                    # full reader below independently pins and rechecks the pair.
+                    record = args.pair/"openwrt-pair.json"
+                    native.require(record.is_absolute() and record.resolve(strict=True) == record
+                                   and record.lstat().st_nlink == 1 and apk.STAGE.SHA256.fullmatch(args.receipt_sha256)
+                                   and hashlib.sha256(apk.STAGE.read_input(record, 32768)).hexdigest()
+                                   == args.receipt_sha256, "APK receipt differs")
+                elif not args.amd64_host or not args.arm64_host:
+                    parser.error("provide two hosts or select both official archives")
+                _official_hosts(vars(args), scope)
+            if repositories:
+                apk_pin, hashes = verify_indexes(args)
+            else:
+                apk_pin, ipk_pin = verify(args, apks_only=apks_only)
         print("verified_openwrt_pair_sha256", apk_pin)
-        if not apks_only:
+        if repositories:
+            for label, digest in hashes.items():
+                print("verified_openwrt_index_sha256", label, digest)
+        elif not apks_only:
             print("verified_openwrt_ipk_pair_sha256", ipk_pin)
     except (ValueError, OSError, EOFError, RecursionError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"OpenWrt verification refused ({type(exc).__name__}).\n")
+
+
+# Published SHA-256s from https://downloads.openwrt.org/releases/25.12.6/targets/
+# x86/64 and armsr/armv8. These are host tools, not firmware or Happy signing keys.
+OFFICIAL = {
+    "amd64": ("openwrt-imagebuilder-25.12.6-x86-64.Linux-x86_64.tar.zst",
+              "a792e29bd2233cda67a0823030bfb53c0b61fbb3836b2063e88adf89730d563b"),
+    "arm64": ("openwrt-imagebuilder-25.12.6-armsr-armv8.Linux-x86_64.tar.zst",
+              "3d0128148395314c510fe7adfc5996cecec51f3011ea2acc560a9c21772301cf"),
+}
+
+
+def _zstd_reader(data):
+    import io
+    try:
+        from compression import zstd
+    except ImportError:
+        raise SystemExit("Explicit ImageBuilder archives require Python 3.14+ with compression.zstd") from None
+    from contextlib import contextmanager
+    @contextmanager
+    def stream():
+        try:
+            with zstd.ZstdFile(io.BytesIO(data), "rb") as src:
+                yield src
+        except zstd.ZstdError:
+            raise ValueError("Cannot decompress the selected ImageBuilder") from None
+    return stream()
+
+
+def _project_tools(stream, arch, host):
+    # No extract()/extractall(): only the APK/fakeroot launchers, their hidden
+    # executable counterparts and direct host libraries. Other ImageBuilder
+    # paths, in particular target tools and firmware, never become executable.
+    import tarfile
+    top = OFFICIAL[arch][0].removesuffix(".tar.zst")
+    prefix = top+"/staging_dir/host/"
+    tools = {"apk","fakeroot","faked","fakeroot-tcp","faked-tcp"}
+    names = tools | {"."+name+".bin" for name in tools}
+    entries = {}
+    def selected(name):
+        if not name.startswith(prefix):
+            return False
+        parts = name[len(prefix):].split("/")
+        return len(parts) == 2 and (parts[0] == "lib" or parts[0] == "bin" and parts[1] in names)
+    with tarfile.open(fileobj=stream, mode="r:") as tar:
+        for count, row in enumerate(tar, 1):
+            name = row.name
+            native.require(count <= 65536 and len(name) <= 1024 and name.split("/")[0] == top
+                           and all(p not in ("", ".", "..") for p in name.split("/"))
+                           and name.count("/") <= 48 and name not in entries and "\\" not in name
+                           and row.type in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE,
+                                            tarfile.LNKTYPE, tarfile.SYMTYPE)
+                           and row.sparse is None and 0 <= row.size <= 96 << 20
+                           and (row.isfile() or row.size == 0), "Invalid ImageBuilder member")
+            entries[name] = row
+        for name in entries:
+            parent = name
+            while "/" in parent:
+                parent = parent.rsplit("/",1)[0]
+                native.require(parent not in entries or entries[parent].isdir(), "Mixed ImageBuilder file types")
+        def regular(name):
+            seen = set()
+            while True:
+                native.require(selected(name) and name in entries and name not in seen and len(seen) <= 8,
+                               "Unexpected ImageBuilder tool reference")
+                seen.add(name)
+                row = entries[name]
+                if row.isfile():
+                    return row
+                link = row.linkname
+                native.require((row.issym() or row.islnk()) and link and not link.startswith("/")
+                               and "\\" not in link and len(link) <= 1024, "Invalid ImageBuilder tool link")
+                if row.islnk():
+                    name = link
+                else:
+                    parts = name[len(prefix):].split("/")[:-1]
+                    for part in link.split("/"):
+                        if part == "..":
+                            native.require(parts, "ImageBuilder tool link leaves host")
+                            parts.pop()
+                        elif part != ".":
+                            native.require(part, "Empty tool link component")
+                            parts.append(part)
+                    name = prefix+"/".join(parts)
+        host.mkdir(mode=0o700)
+        for kind in ("bin","lib"):
+            (host/kind).mkdir(mode=0o700)
+        total = 0
+        for name, entry in entries.items():
+            if not selected(name) or entry.isdir():
+                continue
+            member = regular(name)
+            total += member.size
+            native.require(0 < member.size and total <= 192 << 20, "Oversized tool projection")
+            with tar.extractfile(member) as src:
+                data = src.read(member.size+1)
+            dest = host/name[len(prefix):]
+            native.require(stat.S_ISDIR(host.lstat().st_mode) and stat.S_ISDIR(dest.parent.lstat().st_mode)
+                           and dest.parent.resolve(strict=True) == dest.parent, "Changed private tool directory")
+            native.require(len(data) == member.size, "Incomplete ImageBuilder tool")
+            with dest.open("xb") as out:
+                out.write(data)
+            dest.chmod(0o700 if member.mode & 0o111 else 0o600)
+            native.require(apk.STAGE.read_input(dest, member.size) == data, "ImageBuilder readback differs")
+        apk.packaging_tools(host)
+        for name in tools:
+            exe = host/"bin"/name
+            if exe.exists() and b"/."+name.encode()+b".bin" in apk.STAGE.read_input(exe, 96 << 20):
+                native.require(os.access(host/"bin"/("."+name+".bin"), os.X_OK)
+                               and (host/"lib/runas.so").is_file()
+                               and any(os.access(p, os.X_OK) for p in (host/"lib").glob("ld-*.so*")),
+                               "Incomplete ImageBuilder launcher")
+
+
+def _official_hosts(args, scope):
+    import tarfile
+    release = args.pop("imagebuilder_release")
+    paths = {arch:args.pop(arch+"_imagebuilder") for arch in OFFICIAL}
+    if release is None and not any(paths.values()):
+        native.require(args["amd64_host"] and args["arm64_host"], "Two reviewed hosts required")
+        return
+    native.require(release == "25.12.6" and all(paths.values()) and not args["amd64_host"]
+                   and not args["arm64_host"] and sys.platform == "linux" and os.uname().machine == "x86_64",
+                   "Select exactly two official archives on a Linux x86-64 build host")
+    inputs = {}
+    for arch, path in paths.items():
+        filename, digest = OFFICIAL[arch]
+        native.require(path.is_absolute() and path.name == filename and path.resolve(strict=True) == path
+                       and path.lstat().st_nlink == 1, "Use the canonical ImageBuilder archive")
+        data = apk.STAGE.read_input(path, 48 << 20)
+        native.require(hashlib.sha256(data).hexdigest() == digest, "ImageBuilder SHA-256 differs")
+        inputs[arch] = data
+    # Use independent private scratch, never a received directory or an
+    # archive-selected extraction path. Keep the tools until build returns.
+    native.require(Path("/tmp").resolve(strict=True) == Path("/tmp"), "Use canonical /tmp for the private tools")
+    scratch = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="happy-ib-", dir="/tmp")))
+    for arch in OFFICIAL:
+        host = scratch/arch
+        with tempfile.TemporaryFile(dir=scratch) as raw, _zstd_reader(inputs.pop(arch)) as stream:
+            while block := stream.read(1 << 20):
+                native.require(raw.tell()+len(block) <= 512 << 20, "ImageBuilder tar exceeds limit")
+                raw.write(block)
+            raw.seek(0)
+            try:
+                _project_tools(raw, arch, host)
+            except tarfile.TarError:
+                raise ValueError("Invalid ImageBuilder archive") from None
+        args[arch+"_host"] = host
 
 
 def main():
@@ -647,16 +817,26 @@ def main():
         option(name, required=True)
     for arch in ("amd64", "arm64"):
         option(arch + "-sha256", required=True, help="independently approved Linux Happy ELF SHA-256")
-    for name in ("amd64-host", "arm64-host", "signing-key", "public-key", "output"):
+    for name in ("signing-key", "public-key", "output"):
         option(name, required=True, path=True)
+    for name in ("amd64-host", "arm64-host", "amd64-imagebuilder", "arm64-imagebuilder"):
+        option(name, path=True)
+    option("imagebuilder-release", choices=("25.12.6",),
+           help="instead of two --ARCH-host paths, supply both official --ARCH-imagebuilder archives; "
+                "Linux x86-64, Python 3.14+ with compression.zstd, executable /tmp and trusted base tools")
     for name in ("ipk-host", "ipk-signing-key", "ipk-public-key", "ipk-amd64-host", "ipk-arm64-host"):
         option(name, path=True)
     option("ipk-public-key-sha256")
     option("ipk-target", choices=("linux-amd64", "linux-arm64"),
            help="Select one optional 24.10 feed (default linux-amd64); requires all IPK options")
     args = parser.parse_args()
+    if args.imagebuilder_release is None and not args.amd64_imagebuilder and not args.arm64_imagebuilder:
+        if not args.amd64_host or not args.arm64_host:
+            parser.error("provide --amd64-host and --arm64-host or select both official archives")
     try:
-        result = build(**vars(args))
+        with ExitStack() as scope:
+            _official_hosts(vars(args), scope)
+            result = build(**vars(args))
         print("openwrt_pair_sha256", result.apk_pin)
         if args.ipk_amd64_host:
             print("openwrt_ipk_pair_sha256", result.ipk_pin)

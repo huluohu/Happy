@@ -52,6 +52,22 @@ python3 -B packaging/native/openwrt-procd/build-native-apks.py \
   --public-key-sha256 "$APPROVED_PUBLIC_SHA256" --output "$OPENWRT_PAIR_OUTPUT"
 ```
 
+如需固定 **25.12.6** 的构建工具，在 Linux x86-64 上用有 `compression.zstd` 的 Python 3.14+，
+将上例的 `--amd64-host`、`--arm64-host` 一行替换为以下三项（不是追加到原来的 host 参数后）：
+
+```sh
+  --imagebuilder-release 25.12.6 \
+  --amd64-imagebuilder "$X86_DIR/openwrt-imagebuilder-25.12.6-x86-64.Linux-x86_64.tar.zst" \
+  --arm64-imagebuilder "$ARM_DIR/openwrt-imagebuilder-25.12.6-armsr-armv8.Linux-x86_64.tar.zst" \
+```
+
+分别从 [x86/64](https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/) 和
+[armsr/armv8](https://downloads.openwrt.org/releases/25.12.6/targets/armsr/armv8/) 取得并独立验签，
+使用保留原名的绝对路径。命令不会下载；两份原包必须都匹配固定摘要。只从核过的字节还原
+打包工具和库到新建的私有临时目录，要求 `/tmp` 可执行、空间充足和可信的系统 shell 与基础工具。
+缺少解码支持或核对失败时不会改用外部 host。原有签名、公钥、ELF 和提交核准仍不可省略；
+此选择只用于生成两份 APK，不设置目标设备固件、不代替设备验收、不改变可选 24.10 工具路径。
+
 输出目录须不存在，父目录权限为 0700。工具先核对两份 Linux 构建记录，再逐个签名、验签、
 回读，最后生成 `openwrt-pair.json`。两份 APK、回执和可选的 opkg 源在同一私有目录内备齐后，
 通过 Linux 的 `renameat2(RENAME_NOREPLACE)` 一次发布。构建或暂存失败不会留下半套成品，
