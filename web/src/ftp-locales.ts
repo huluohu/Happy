@@ -17,6 +17,9 @@ const en = {
   prepare: "Review start / unlock",
   stop: "Review exact stop",
   check: "Check original receipt",
+  stopUnconfirmed: "Stop not confirmed. Check the original receipt.",
+  stopChanged:
+    "The selected service changed. Review the current entry before stopping it.",
   saved: "Saved services",
   scope: "Find a username across saved services",
   chooseSubject: "Select an exact username",
@@ -121,6 +124,9 @@ const translations: Record<
     prepare: "审阅启动 / 解锁",
     stop: "审阅精确停止",
     check: "核对原回执",
+    stopUnconfirmed: "停止结果待核对，请查看原回执。",
+    stopChanged:
+      "目标服务已变更，请核对当前记录后重新审阅停止操作。",
     saved: "已存服务",
     scope: "跨服务核对已存用户名",
     chooseSubject: "选择完整用户名（区分大小写）",
@@ -206,6 +212,9 @@ const translations: Record<
     prepare: "審閱啟動 / 解鎖",
     stop: "審閱精確停止",
     check: "核對原回執",
+    stopUnconfirmed: "停止結果待核對，請查看原回執。",
+    stopChanged:
+      "目標服務已變更，請核對目前記錄後重新審閱停止操作。",
     saved: "已存服務",
     scope: "跨服務核對已存使用者名稱",
     chooseSubject: "選擇完整名稱（區分大小寫）",
@@ -289,6 +298,9 @@ const translations: Record<
     prepare: "審啟動 / 解鎖",
     stop: "審精確停止",
     check: "核原回執",
+    stopUnconfirmed: "停否未明，請核原回執。",
+    stopChanged:
+      "所選之役已易，請核今錄，復審其停。",
     saved: "已存服務",
     scope: "按名查諸已存服務",
     chooseSubject: "擇其全名，別大小寫",
@@ -370,6 +382,9 @@ const translations: Record<
     prepare: "Examiner le démarrage / déverrouillage",
     stop: "Examiner l’arrêt exact",
     check: "Vérifier le reçu original",
+    stopUnconfirmed: "Arrêt non confirmé. Vérifiez le reçu initial.",
+    stopChanged:
+      "Le service a changé. Vérifiez la fiche actuelle avant de confirmer un nouvel arrêt.",
     saved: "Services enregistrés",
     scope: "Rechercher un nom dans les services enregistrés",
     chooseSubject: "Choisir le nom exact",
@@ -468,6 +483,9 @@ const translations: Record<
     prepare: "Revizii starton / malŝloson",
     stop: "Revizii precizan haltigon",
     check: "Kontroli originalan kvitancon",
+    stopUnconfirmed: "Haltigo ne konfirmita. Kontrolu la originan kvitancon.",
+    stopChanged:
+      "La servo ŝanĝiĝis. Kontrolu la nunan registron antaŭ nova haltigo.",
     saved: "Konservitaj servoj",
     scope: "Serĉi uzantnomon en konservitaj servoj",
     chooseSubject: "Elektu la ĝustan uzantnomon",

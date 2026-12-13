@@ -481,7 +481,10 @@ async function read() {
     data.value = status;
     page.value = Math.min(page.value, pages.value);
     fresh.value = true;
-    if (plan.value && plan.value.version !== status.version) clearPlan();
+    if (plan.value?.operation === "ftp.stop" && !currentStop(plan.value.record)) {
+      clearPlan();
+      notice.value = "stopChanged";
+    } else if (plan.value && plan.value.version !== status.version) clearPlan();
     const previous = loaded.value;
     const saved = status.services.find(
       (s) => s.name === (previous?.name ?? draft.name),
@@ -803,7 +806,25 @@ function stopEligible(service: FTPService) {
     (service.enabled || service.runtime !== "stopped")
   );
 }
-function currentStop(service: FTPService) {
+function stopNotice(service: FTPService): FTPMessageKey | null {
+  if (
+    evidence.value.some(
+      (r) =>
+        r.operation === "ftp.stop" &&
+        r.name === service.name &&
+        r.resourceId === service.resourceId &&
+        r.actor === service.ownerId,
+    )
+  )
+    return "stopUnconfirmed";
+  const last = result.value;
+  return !fresh.value &&
+    last?.operation === "ftp.stop" &&
+    last.service === service.name
+    ? "stale"
+    : null;
+}
+function currentStop(service: FTPRecord) {
   const current = data.value?.services.find((item) => item.name === service.name);
   return (
     !!current &&
@@ -1392,7 +1413,10 @@ onUnmounted(() => {
       <button type="button" @click="emit('open-certificates')">
         {{ t("openCertificates") }}
       </button>
-      <p v-if="loaded?.runtime === 'restart_locked'" data-orb-avoid>
+      <p
+        v-if="loaded?.runtime === 'restart_locked' && !stopNotice(loaded)"
+        data-orb-avoid
+      >
         {{ t("restartLocked") }}
       </p>
       <p v-if="loaded?.phase === 'initializing'" class="danger" role="alert">
@@ -1634,8 +1658,11 @@ onUnmounted(() => {
           <tbody>
             <tr v-for="s in rows" :key="s.name">
               <td class="technical-wrap">{{ s.name }}</td>
-              <td>{{ String(s.enabled) }}</td>
-              <td class="technical-wrap">
+              <td v-if="stopNotice(s)" colspan="2">
+                <span role="status">{{ t(stopNotice(s) ?? "stale") }}</span>
+              </td>
+              <td v-else>{{ String(s.enabled) }}</td>
+              <td v-if="!stopNotice(s)" class="technical-wrap">
                 {{ s.runtime }}
                 <div v-if="fresh && s.occupancy" class="caption">
                   <dl>
@@ -1679,7 +1706,7 @@ onUnmounted(() => {
                     {{ t("stop") }}
                   </button>
                 </div>
-                <details class="service-published">
+                <details v-if="!stopNotice(s)" class="service-published">
                   <summary>{{ t("policy") }}</summary>
                   <pre class="technical-wrap">{{ displayedPolicy(s) }}</pre>
                 </details>

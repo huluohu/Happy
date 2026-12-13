@@ -1908,3 +1908,109 @@ test("FTPS a refresh finding the draft name retires both stages and a stale load
   assert.equal(x.host.id("ftp-password-0").value, "");
   assert.ok(x.calls.slice(before).every((c) => c.path === "ftp/status"));
 });
+
+for (const change of [
+  "TLS",
+  "resource",
+  "subjects",
+  "stopped",
+  "occupancy",
+] as const) {
+  test(
+    "FTPS refresh checks an open Stop against the exact saved record: " +
+      change,
+    async (t) => {
+      const { x, row } = await guardedStop(t);
+      await set(x.host.id("ftp-stop-if-idle"), false);
+      const apply = x.host
+        .nodes()
+        .find(
+          (n) => n.type === "button" && n.text?.trim() === messages.en.execute,
+        );
+      assert.ok(apply);
+      const snapshot = structuredClone(row);
+      if (change === "TLS") {
+        snapshot.leafSHA256 = "9".repeat(64);
+      } else if (change === "resource") {
+        snapshot.resourceId = "ftp-" + "8".repeat(32);
+        snapshot.config.ServiceID = snapshot.resourceId;
+      } else if (change === "subjects") {
+        snapshot.subjects[0].subjectId = "ftpsub-" + "f".repeat(32);
+      } else if (change === "stopped") {
+        delete snapshot.address;
+        delete snapshot.occupancy;
+        snapshot.enabled = false;
+        snapshot.runtime = "stopped";
+      } else snapshot.occupancy.controlConnections = 1;
+      const after = x.calls.length;
+      x.setModule(savedStatus(snapshot));
+      await click(x.host.id("ftp-refresh"));
+      assert.equal(
+        x.host.nodes().some((n) => n.props.id === "ftp-review"),
+        change === "occupancy",
+      );
+      if (change !== "occupancy") {
+        assert.ok(
+          x.host.nodes().some((n) => n.text === ftpMessages.en.stopChanged),
+        );
+        await apply.props.onClick();
+        await flush();
+        assert.deepEqual(
+          x.calls.slice(after).map((c) => c.path),
+          ["ftp/status"],
+        );
+        assert.equal(
+          x.host.id("ftp-stop-owned-ftps").props.disabled,
+          change === "stopped",
+        );
+      } else {
+        await click(apply);
+        assert.equal(x.calls.filter((c) => c.path === "ftp/execute").length, 2);
+      }
+    },
+  );
+}
+test("FTPS lost Stop masks its old listener and occupancy until the original receipt is checked", async (t) => {
+  let unavailable = false;
+  const options = {
+    lost: false,
+    request: (path: string) => {
+      if (path === "ftp/status" && unavailable)
+        throw Error("status unavailable");
+    },
+  };
+  const { x, row, apply } = await guardedStop(t, options);
+  const visible = (s: string) =>
+    x.host.nodes().some((n) => n.text?.trim() === s);
+  assert.ok(visible("listening"));
+  assert.ok(visible(ftpMessages.en.controlOccupancy));
+  options.lost = true;
+  const after = x.calls.length;
+  await apply();
+  await flush();
+  assert.ok(!visible("listening"));
+  assert.ok(!visible(ftpMessages.en.controlOccupancy));
+  assert.ok(!visible("stopped"));
+  assert.ok(visible(ftpMessages.en.unknown));
+  assert.ok(visible(ftpMessages.en.stopUnconfirmed));
+  assert.ok(!x.host.nodes().some((n) => n.text?.includes('"address":')));
+  assert.equal(x.host.id("ftp-stop-owned-ftps").props.disabled, true);
+  const stopped = { ...row, enabled: false, runtime: "stopped", revision: 2 };
+  delete stopped.address;
+  delete stopped.occupancy;
+  x.setModule(savedStatus(stopped));
+  unavailable = true;
+  await click(x.host.id("ftp-check-" + x.review().id));
+  await flush();
+  assert.ok(!visible("listening"));
+  assert.ok(!visible("stopped"));
+  assert.ok(!visible(ftpMessages.en.stopUnconfirmed));
+  unavailable = false;
+  await click(x.host.id("ftp-refresh"));
+  assert.ok(visible("stopped"));
+  assert.ok(!visible(ftpMessages.en.unknown));
+  assert.deepEqual(
+    x.calls.slice(after).map((c) => c.path),
+    ["ftp/status", "ftp/execute", "ftp/receipt", "ftp/status", "ftp/status"],
+  );
+});
