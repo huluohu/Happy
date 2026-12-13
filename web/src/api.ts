@@ -2,6 +2,7 @@ import { fileSHA256, type FileItem } from "./file-browser-model.ts";
 import {
   createFileTransport,
   createMountedMediaDownload,
+  folderDownloadSessionEnded,
 } from "./file-browser-api.ts";
 import {
   folderID,
@@ -1357,19 +1358,23 @@ export function ownedFoldersDownload(
       throw new APIError("connection_unknown");
     return current;
   };
+  const refused = (error: unknown): never => {
+    if (!signal.aborted && folderDownloadSessionEnded(error))
+      throw new ManagementAPIError("unauthorized", 401);
+    throw error;
+  };
   if (file.bytes > MAX_FOLDER_UPLOAD_BYTES) {
     const item = ownedMountedMediaSelection(mountedView, parent, file);
     return createMountedMediaDownload(
       fileManagementRequest,
       headers,
       parent,
-    )(item, signal);
+    )(item, signal).catch(refused);
   }
   const item = ownedFolderItem(file);
-  return createFileTransport(fileManagementRequest, headers, parent).download(
-    item,
-    signal,
-  );
+  return createFileTransport(fileManagementRequest, headers, parent)
+    .download(item, signal)
+    .catch(refused);
 }
 /** Dedicated candidate read. Not admitted by generic api() or the legacy file request surface. */
 export async function folderReadManagementRequest(

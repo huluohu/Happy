@@ -11,6 +11,13 @@ import {
   type FileTransport,
 } from "./file-browser-model.ts";
 import { ownedMountedMediaItem } from "./owned-folders-model.ts";
+// Only this transport may attest a decoded, same-origin folder refusal.
+// A rejection thrown by fetch is not an authenticated server decision.
+class FolderSessionEnded extends Error {}
+export function folderDownloadSessionEnded(error: unknown): boolean {
+  return error instanceof FolderSessionEnded;
+}
+
 function requireDownloadEnvelope(h: Headers, bytes: number) {
   if (
     h.get("Content-Type") !== "application/octet-stream" ||
@@ -205,6 +212,7 @@ function scopedFileTransport(
       r: ReadableStreamDefaultReader<Uint8Array> | ReadableStream<Uint8Array>,
     ) => void,
     selection?: FileItem,
+    range = false,
   ): Promise<void> {
     if (response.redirected || response.headers.has("Content-Encoding"))
       throw Error("files_invalid");
@@ -221,6 +229,20 @@ function scopedFileTransport(
       const result = (await decodeFileRecord("error", raw)) as { code: string };
       if (!validFileErrorStatus(result.code, response.status))
         throw Error("files_invalid");
+      if (
+        selection &&
+        folderDownload &&
+        response instanceof Response &&
+        response.status === 401 &&
+        result.code === "unauthorized" &&
+        response.type === "basic" &&
+        response.headers.get("Cache-Control") === "no-store" &&
+        typeof location !== "undefined" &&
+        location.protocol === "https:" &&
+        response.url ===
+          location.origin + "/api/files/folders/download" + (range ? "-range" : "")
+      )
+        throw new FolderSessionEnded(result.code);
       // Only the decoded refusal of this exact directory read invalidates
       // its listing. A rejected fetch with a similar message is not proof.
       if (
@@ -455,11 +477,12 @@ function scopedFileTransport(
           // Between the first response and its range the volume can go
           // away or the selected revision can move out of this directory.
           if (
+            resume.status === 401 ||
             resume.status === 404 ||
             resume.status === 409 ||
             resume.status === 503
           )
-            await checked(resume, wait, own, item);
+            await checked(resume, wait, own, item, true);
           // Do not append a complete 200, unknown/stale ETag or offset.
           if (
             resume.redirected ||

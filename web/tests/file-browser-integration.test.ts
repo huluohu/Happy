@@ -3479,3 +3479,148 @@ for (const mode of [
     assert.equal(reads, 2);
   });
 }
+
+for (const mode of [
+  "initial",
+  "range",
+  "forbidden",
+  "409",
+  "403",
+  "not-json",
+  "redirect",
+  "other-origin",
+  "cacheable",
+  "wrong path",
+  "malformed",
+  "network",
+  "old visit",
+  "changed owner",
+]) {
+  test(
+    "owner folder download retires only the exact expired session: " + mode,
+    async (t) => {
+      const origin = "https://management.test";
+      const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+      Object.defineProperty(globalThis, "location", {
+        value: new URL(origin),
+        configurable: true,
+      });
+      t.after(() => {
+        if (prior) Object.defineProperty(globalThis, "location", prior);
+        else Reflect.deleteProperty(globalThis, "location");
+      });
+      const item = {
+        id: "f-" + "a".repeat(32),
+        name: "original.bin",
+        bytes: 3,
+        sha256: "b".repeat(64),
+        revision: 1,
+        trashed: false,
+      };
+      const url = "/api/files/folders/download";
+      const requests: string[] = [];
+      const delayed = deferred<void>();
+      const late = mode === "old visit" || mode === "changed owner";
+      const h = setup(
+        t,
+        (path, _body, init) => {
+          if (path === "/api/files/folders?parent=root")
+            return {
+              version: 4,
+              generation: 5,
+              children: [],
+              items: [item],
+              current: { id: "root", name: "root", parent: "", revision: 3 },
+            };
+          if (path !== url && path !== url + "-range") return;
+          requests.push(path);
+          assert.equal(init.mode, "same-origin");
+          assert.equal(init.redirect, "error");
+          if (mode === "range" && path === url)
+            return new Response(new Uint8Array([1]), {
+              headers: {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": "3",
+                "Content-Disposition": "attachment",
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "X-Happy-Folder-Validator": '"' + "a".repeat(64) + '"',
+              },
+            });
+          if (mode === "network")
+            throw Object.assign(new TypeError("unauthorized"), {
+              code: "unauthorized",
+              status: 401,
+            });
+          const raw =
+            mode === "malformed"
+              ? '{"code":"unauthorized","code":"unauthorized"}'
+              : JSON.stringify({
+                  code:
+                    mode === "forbidden" ? "files_forbidden" : "unauthorized",
+                });
+          const reply = new Response(raw, {
+            status:
+              mode === "403" || mode === "forbidden"
+                ? 403
+                : mode === "409"
+                  ? 409
+                  : 401,
+            headers: {
+              "Content-Type":
+                mode === "not-json" ? "text/plain" : "application/json",
+              "Content-Length": String(raw.length),
+              "Cache-Control": mode === "cacheable" ? "public" : "no-store",
+              "X-Content-Type-Options": "nosniff",
+              "Referrer-Policy": "no-referrer",
+              "Content-Security-Policy": "default-src 'none'; sandbox",
+            },
+          });
+          Object.defineProperties(reply, {
+            url: {
+              value:
+                (mode === "other-origin" ? "https://else.test" : origin) +
+                (mode === "wrong path" ? url + "-range" : path),
+            },
+            type: { value: "basic" },
+            redirected: { value: mode === "redirect" },
+          });
+          return late ? delayed.promise.then(() => reply) : reply;
+        },
+        ["./OwnedFoldersPane.vue"],
+      );
+      await flush();
+      await click(h.id("nav-files"));
+      await click(h.id("owned-folders-toggle"));
+      const start = "owned-folder-download-" + item.id;
+      const pending = click(h.id(start));
+      await flush();
+      if (late) {
+        assert.deepEqual(requests, [url]);
+        if (mode === "old visit") {
+          await click(h.id("nav-overview"));
+          await click(h.id("nav-files"));
+        } else {
+          h.current.ownerStamp = "e".repeat(64);
+          await h.refresh();
+        }
+        await click(h.id("owned-folders-toggle"));
+        delayed.resolve();
+      }
+      await pending;
+      await flush();
+      assert.deepEqual(
+        requests,
+        mode === "range" ? [url, url + "-range"] : [url],
+      );
+      const active = mode !== "initial" && mode !== "range";
+      const has = (id: string) => h.nodes().some((n) => n.props.id === id);
+      assert.equal(has("owned-folder-save"), false);
+      assert.equal(has(start), active);
+      assert.equal(has("owned-folders-toggle"), active);
+      assert.equal(has("login-username"), !active);
+    },
+  );
+}
