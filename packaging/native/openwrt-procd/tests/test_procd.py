@@ -169,6 +169,7 @@ stop() {
     echo stop
     case "$TEST_HEALTH_MODE" in
         stop-failed) return 1;;
+        stop-lost-timeout) TEST_HEALTH_MODE=no-timeout;;
         stop-tls) TEST_TLS_PREFLIGHT=1;;
         stop-disabled) TEST_ENABLED=0;;
         stop-enabled) TEST_ENABLED=1;;
@@ -230,6 +231,7 @@ stop() {
 }
 sleep() { echo "wait $1"; sample=$((sample+1)); }
 timeout() {
+    [ "$*" != '-k 1 1 /bin/sh -c :' ] || return "${PROBE:-0}"
     [ "$*" = '-k 1 3 ubus call service list {"name":"happy"}' ] || return 99
     case "$sample" in
         1) printf '%s\n' "$FIRST"; return "$CODE" ;;
@@ -276,6 +278,15 @@ fi
                     trace.append("start ")
                 self.assertEqual(result.stdout.splitlines(), trace)
 
+        # A rejected restart must not even dispatch procd_kill. A separate
+        # stop is still permitted to request deletion and check its result.
+        for action, code, calls in (("restart", 1, []), ("stop", 0, ["delete happy ", "wait 1", "wait 1"])):
+            result = subprocess.run(
+                ["sh", "-c", shell, "fixture", action], text=True, capture_output=True,
+                env={"PATH": "/bin:/usr/bin", "FIRST": empty, "SECOND": empty,
+                     "CODE": "0", "LATE": "0", "PROBE": "125", "START_CODE": "0"})
+            self.assertEqual((result.returncode, result.stdout.splitlines()), (code, calls), result.stderr)
+
         # Preserve the request argument and surface a failed subsequent start.
         result = subprocess.run(
             ["sh", "-c", shell, "fixture", "restart", "instance1"], text=True, capture_output=True,
@@ -284,6 +295,27 @@ fi
         self.assertEqual(result.returncode, 9, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
             "delete happy instance1", "wait 1", "wait 1", "start instance1"])
+
+    def test_restart_requires_working_timeout_before_stop_and_again_at_start(self):
+        for protocol in ("http", "https"):
+            for storage in ("overlay", "mounted"):
+                with self.subTest(protocol=protocol, storage=storage):
+                    def restart(mode):
+                        return invoke("1", "16666", transport=protocol, storage=storage,
+                                      action="restart", health_mode=mode)
+
+                    # stop() emits a trace on entry, even if deletion later fails.
+                    refused = restart("no-timeout")
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""), refused.stderr)
+                    self.assertIn("timeout", refused.stderr)
+                    changed = restart("stop-lost-timeout")
+                    self.assertEqual((changed.returncode, changed.stdout), (1, "stop\n"), changed.stderr)
+                    self.assertIn("timeout", changed.stderr)
+                    good = restart("")
+                    self.assertEqual(good.returncode, 0, good.stderr)
+                    self.assertTrue(good.stdout.startswith("stop\nopen\n"))
+                    self.assertEqual(good.stdout.splitlines().count("stop"), 1)
+                    self.assertEqual(good.stdout.splitlines().count("close"), 1)
 
     def test_restart_keeps_the_pre_stop_plan_or_refuses_without_replacement(self):
         self.assertLessEqual(SCRIPT.stat().st_size, 16384)
