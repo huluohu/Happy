@@ -1,6 +1,10 @@
 """No target mounts or accounts: exact owned-start wire records only."""
 import io
 import json
+import os
+import stat
+import subprocess
+import sys
 from pathlib import Path
 import runpy
 import unittest
@@ -114,6 +118,103 @@ class StartReview(unittest.TestCase):
         for args in (["actor", *self.common], ["owner", *self.common, "--uid", "123"]):
             with patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit):
                 self.render(args)
+
+    def approved_pair(self):
+        owner = self.render(["owner", *self.common])
+        self.owner.write_bytes(owner)
+        owner_args = ["--owner-review", str(self.owner), "--owner-review-sha256", fixture.digest(owner)]
+        actor = self.render(["actor", *self.common, *owner_args])
+        self.actor = self.owner.with_name("reviewed-actor")
+        self.actor.write_bytes(actor)
+        for path in (self.owner, self.actor):
+            path.chmod(0o600)
+        self.out = self.owner.with_name("approved-release")
+        return ["handoff", *self.common, *owner_args, "--actor-review", str(self.actor),
+                "--actor-review-sha256", fixture.digest(actor), "--output", str(self.out)]
+
+    def test_handoff_stages_unchanged_approved_launcher_inputs_together(self):
+        args = self.approved_pair()
+        got = subprocess.run([sys.executable, "-IB", str(TOOL), *args], capture_output=True, timeout=5)
+        self.assertEqual((got.returncode, got.stdout), (0, b""), got.stderr)
+        self.assertEqual(stat.S_IMODE(self.out.stat().st_mode), 0o700)
+        self.assertEqual(set(p.name for p in self.out.iterdir()), {"owner.json", "actor.json"})
+        for src, name in ((self.actor, "actor.json"), (self.owner, "owner.json")):
+            copy = self.out/name
+            self.assertFalse(src.samefile(copy))
+            self.assertEqual(stat.S_IMODE(copy.stat().st_mode), 0o600)
+            self.assertEqual(copy.read_bytes(), src.read_bytes())
+        # Same two independent pins and record paths consumed by --check-start-as.
+        actor = json.loads((self.out/"actor.json").read_bytes())
+        self.assertEqual(actor["reviewSHA256"], fixture.digest((self.out/"owner.json").read_bytes()))
+        self.assertEqual(actor["reviewSHA256"], args[args.index("--owner-review-sha256")+1])
+        self.assertEqual(fixture.digest((self.out/"actor.json").read_bytes()), args[-3])
+        with self.assertRaises((OSError, ValueError)):
+            self.render(args)
+
+    def test_handoff_refuses_mix_even_with_both_independent_file_pins(self):
+        args = self.approved_pair()
+        for flag in ("--actor-review-sha256", "--owner-review-sha256", "--state-sha256"):
+            wrong = args.copy()
+            wrong[wrong.index(flag)+1] = "f"*64
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                self.render(wrong)
+        other = self.actor.read_bytes().replace(fixture.digest(self.owner.read_bytes()).encode(), b"a"*64)
+        self.actor.write_bytes(other)
+        args[-3] = fixture.digest(other)
+        with self.assertRaises(ValueError):
+            self.render(args)
+        self.assertFalse(self.out.exists())
+
+    def test_handoff_refuses_partial_or_concurrent_publication(self):
+        args = self.approved_pair()
+        with patch.object(os, "fsync", side_effect=OSError("no sync")), self.assertRaises(OSError):
+            self.render(args)
+        self.assertFalse(self.out.exists())
+        real = os.fsync
+        def race(fd):
+            real(fd)
+            if stat.S_ISDIR(os.fstat(fd).st_mode) and not self.out.exists():
+                self.out.mkdir(mode=0o700)
+                (self.out/"keep").write_bytes(b"not this pair")
+        with patch.object(os, "fsync", side_effect=race), self.assertRaises((ValueError, OSError)):
+            self.render(args)
+        self.assertEqual([p.name for p in self.out.iterdir()], ["keep"])
+        self.assertEqual((self.out/"keep").read_bytes(), b"not this pair")
+
+    def test_handoff_detects_review_replacement_before_rename(self):
+        args = self.approved_pair()
+        real = os.fsync
+        def change(fd):
+            real(fd)
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                old = self.actor.rename(self.actor.with_name("old"))
+                self.actor.write_bytes(old.read_bytes())
+                self.actor.chmod(0o600)
+        with patch.object(os, "fsync", side_effect=change), self.assertRaises(ValueError):
+            self.render(args)
+        self.assertFalse(self.out.exists())
+
+    def test_handoff_detects_changed_published_actor_without_cleanup(self):
+        args = self.approved_pair()
+        real = os.fsync
+        def change(fd):
+            real(fd)
+            if self.out.exists():
+                (self.out/"actor.json").write_bytes(b"changed")
+        with patch.object(os, "fsync", side_effect=change), self.assertRaises(ValueError):
+            self.render(args)
+        self.assertEqual((self.out/"actor.json").read_bytes(), b"changed")
+
+    def test_handoff_rejects_aliased_parent_and_exposed_record(self):
+        args = self.approved_pair()
+        link = self.owner.with_name("link")
+        link.symlink_to(self.out.parent)
+        with self.assertRaises(ValueError):
+            self.render(args[:-1]+[str(link/self.out.name)])
+        self.actor.chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.render(args)
+        self.assertFalse(self.out.exists())
 
     def reboot_inputs(self):
         owner = self.render(["owner", *self.common])

@@ -374,6 +374,45 @@ opens the specified target roots, grants authority or starts Happy. It
 cannot establish current target identity; any changed boot, roots, account
 or owner state requires fresh observation and review.
 
+### Keep the two approved records together
+
+For a local actor, avoid mixing records from separate reviews when moving
+them to the approved account. After **both** approvals, on a private Linux
+workstation, reuse the original `"$@"` inputs above. Store the reviewed
+files as 0600. Use a new directory name under an existing 0700 parent,
+all owned by your current workstation user and primary group:
+
+```sh
+python3 -IB packaging/native/qnap/prepare-start-review.py handoff "$@" \
+  --owner-review "$OWNER_REVIEW_FILE" --owner-review-sha256 "$APPROVED_OWNER_REVIEW_SHA256" \
+  --actor-review "$ACTOR_FILE" --actor-review-sha256 "$APPROVED_ACTOR_SHA256" \
+  --output "$NEW_PRIVATE_PAIR"
+```
+
+Success is exit 0, with no stdout. Keep previous directories intact. On
+failure do not use pending or unconfirmed output. The command copies only
+the original approved bytes as `actor.json` and `owner.json`, never the
+application or user files. Do not place the pair under any target root.
+Keep the approval hashes separately; this does not issue new approvals.
+
+After separately authorized private transfer, use a **new** 0700 directory
+owned by the package account and group with both files 0600 under that same
+identity. Do not change files used by an existing launcher. Set these paths
+for the existing check and, only after successful checks and separate
+authorization, the foreground launcher below:
+
+```sh
+ACTOR_FILE="$RECEIVED_PRIVATE_PAIR/actor.json"
+OWNER_REVIEW_FILE="$RECEIVED_PRIVATE_PAIR/owner.json"
+"$PACKAGE_ROOT/bin/happy-qnap-owned-start" --check-start-as \
+  "$ACTOR_FILE" "$APPROVED_ACTOR_SHA256" \
+  "$OWNER_REVIEW_FILE" "$APPROVED_OWNER_REVIEW_SHA256"
+```
+
+This does not transfer account authority or establish a stopped worker,
+current mounts, installation, upgrade or recovery. If any input changed,
+do not reuse a previous pair to start the service.
+
 ### Review an unchanged installation after a reboot
 
 An old owner review contains the previous boot identity. Do not reuse it to

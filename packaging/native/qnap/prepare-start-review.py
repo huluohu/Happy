@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""Render one unapproved QNAP owner or actor candidate to stdout, offline."""
+"""Render unapproved QNAP start records or stage an independently approved pair offline."""
 import argparse
+from contextlib import ExitStack
+import ctypes
+import os
+import secrets
+import stat
 import json
 from pathlib import Path, PurePosixPath
 import runpy
@@ -94,12 +99,83 @@ def check_reboot(args, obs, candidate):
     need(wire(old) == candidate, "deployment changed; perform a new full review")
 
 
+def handoff(args, owner, actor):
+    """Copy just the two preapproved records. Never replace a previous generation."""
+    output = args.output
+    need(sys.platform == "linux" and canonical(str(output)) and output != Path("/")
+         and all(not overlap(str(output), path) for path in (args.package, args.app, args.user_files)),
+         "separate canonical Linux workstation destination required")
+    need(pinned(args.actor_review, args.actor_review_sha256) == actor,
+         "approved actor does not identify this exact owner review")
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    need(rename is not None, "atomic no-replace handoff required")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+
+    def private(st, mode):
+        need((st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (os.geteuid(), os.getegid(), mode),
+             "private workstation ownership required")
+
+    files = {"owner.json": (args.owner_review, owner), "actor.json": (args.actor_review, actor)}
+    sources = {}
+    for source, data in files.values():
+        info = source.lstat()
+        private(info, 0o600)
+        sources[source] = qdk["stamp"](info)
+        need(qdk["read_regular"](source, None, 16384) == data, "review changed")
+    base = output.parent
+    need(base.resolve(strict=True) == base and not os.path.lexists(output), "new destination required")
+    with ExitStack() as stack:
+        def directory(name, parent=None):
+            fd = os.open(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+            stack.callback(os.close, fd)
+            private(os.fstat(fd), 0o700)
+            return fd
+
+        parent = directory(base)
+        pending = ".pending-" + secrets.token_hex(16)
+        os.mkdir(pending, 0o700, dir_fd=parent)
+        stage = directory(pending, parent)
+        stamps = {}
+        for name, (_, data) in files.items():
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=stage)
+            with os.fdopen(fd, "wb") as f:
+                need(f.write(data) == len(data), "incomplete handoff")
+                f.flush()
+                os.fsync(fd)
+                private(os.fstat(fd), 0o600)
+                stamps[name] = qdk["stamp"](os.fstat(fd))
+        os.fsync(stage)
+
+        def check(label):
+            for name, (source, data) in files.items():
+                need(qdk["read_regular"](name, stage, 16384) == data and
+                     qdk["stamp"](os.stat(name, dir_fd=stage, follow_symlinks=False)) == stamps[name]
+                     and source.resolve(strict=True) == source and qdk["stamp"](source.lstat()) == sources[source],
+                     "review or private copy changed")
+            private(os.fstat(parent), 0o700)
+            private(os.fstat(stage), 0o700)
+            need(set(os.listdir(stage)) == set(files) and base.resolve(strict=True) == base
+                 and os.path.samestat(base.lstat(), os.fstat(parent))
+                 and os.path.samestat(os.stat(label, dir_fd=parent, follow_symlinks=False), os.fstat(stage)),
+                 "handoff directory changed")
+
+        check(pending)
+        if rename(parent, os.fsencode(pending), parent, os.fsencode(output.name), 1):
+            raise OSError(ctypes.get_errno(), "handoff refused")
+        os.fsync(parent)
+        check(output.name)
+
+
 def render(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="kind", required=True)
     for command, extra in (("owner", ()), ("actor", ("owner-review",)),
-                           ("after-reboot", ("prior-owner", "prior-actor"))):
+                           ("after-reboot", ("prior-owner", "prior-actor")),
+                           ("handoff", ("owner-review", "actor-review"))):
         sub = commands.add_parser(command, allow_abbrev=False)
+        if command == "handoff":
+            sub.add_argument("--output", required=True, type=Path, action=Once)
         for name in ("observation", "project-review", "source-marker") + extra:
             sub.add_argument("--"+name, required=True, type=Path, action=Once)
             sub.add_argument("--"+name+"-sha256", required=True, action=Once)
@@ -129,12 +205,17 @@ def render(argv):
         return owner
     need(pinned(args.owner_review, args.owner_review_sha256) == owner,
          "approved owner review differs from these exact inputs")
-    return actor_record(obs, args.owner_review_sha256)
+    actor = actor_record(obs, args.owner_review_sha256)
+    if args.kind == "handoff":
+        return handoff(args, owner, actor)
+    return actor
 
 
 if __name__ == "__main__":
     try:
         record = render(sys.argv[1:])
+        if record is None:  # Handoff never prints credentials or inferred approval pins.
+            raise SystemExit(0)
         if sys.stdout.buffer.write(record) != len(record):
             raise OSError("short output")
         sys.stdout.buffer.flush()
