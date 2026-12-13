@@ -2705,8 +2705,8 @@
             const scope=baiduManualFillScope;
             if(scope)button(actions,t("baiduPair"),()=>renderBaiduPair("root",s.folder,s.folder,scope)).dataset.action="baidu-pair-open";
             if(scope)button(actions,t("baiduFill"),()=>renderBaiduCompare("root",true,scope)).dataset.action="baidu-fill-open";
-            if(scope)button(actions,t("baiduDeviceBatchOpen"),()=>{
-              if(scope!==baiduManualFillScope||!importPanel.isConnected)return;
+            const openDeviceBatch=scope&&button(actions,t("baiduDeviceBatchOpen"),()=>{
+              if(openDeviceBatch.hidden||!openDeviceBatch.isConnected||scope!==baiduManualFillScope||!importPanel.isConnected)return;
               const page=pageGeneration, generation=++importLoad;
               const current=()=>page===pageGeneration&&generation===importLoad&&
                 scope===baiduManualFillScope&&importPanel.isConnected;
@@ -2833,22 +2833,31 @@
                 add(importPanel,"p",t("baiduDeviceBatchBoundary"));
                 const entries=add(importPanel,"ol");
                 for(const item of items)add(entries,"li",item.name+" · "+item.size+" B · SHA-256 "+item.sha256);
-                const cancel=button(importPanel,t("cancelFill"),()=>{if(current()){importLoad++;importPanel.replaceChildren()}});
+                let sent=false;
+                const cancel=button(importPanel,t("cancelFill"),()=>{
+                  if(!current()||!cancel.isConnected||sent)return;
+                  importLoad++;importPanel.replaceChildren();
+                });
                 let dispatched=false;
                 button(importPanel,t("baiduDeviceBatchConfirm"),async()=>{
                   if(!stillSelected()||dispatched)return;
                   dispatched=true;
                   const reviewing=()=>stillSelected()&&cancel.isConnected;
                   if(!await verifyGrant(reviewing)||!reviewing())return;
+                  // Keep the draft replaceable through the local grant check,
+                  // but never replace an already submitted batch with a new picker.
                   cancel.disabled=true;
+                  sent=true;
+                  openDeviceBatch.hidden=true;
                   let result;
                   try{
                     const response=await fetch("/api/cloud-storage/baidu/device-batch/commit",{...base,method:"POST",
                       headers:{"X-Happy-Session":stamp,"Content-Type":"application/octet-stream","X-Happy-Upload-Review":prepared.review},
                       body:new Blob(files)});
                     if(!current())return;
+                    if(response.redirected)throw Error();
                     if(response.status===410){await refreshExpired({rows:[],grantExpired:true});return}
-                    if(!response.ok)throw Error();
+                    if(response.status!==200)throw Error();
                     result=await response.json();
                     if(!result||!Array.isArray(result.rows)||result.rows.length!==items.length||
                       Object.hasOwn(result,"grantExpired")&&typeof result.grantExpired!=="boolean"||
@@ -2860,13 +2869,16 @@
                   } catch {
                     if(current())showReceipt(null,false,items);
                     return;
+                  } finally {
+                    openDeviceBatch.hidden=false;
                   }
                   if(!current())return;
                   if(result.grantExpired)await refreshExpired(result);
                   else showReceipt(result);
                 }).dataset.action="baidu-device-batch-confirm";
               }).dataset.action="baidu-device-batch-preview";
-            }).dataset.action="baidu-device-batch-open";
+            });
+            if(openDeviceBatch)openDeviceBatch.dataset.action="baidu-device-batch-open";
           }
           const openUpload=button(actions,t("baiduUploadOpen"),()=>{
             if(!openUpload.isConnected||openUpload.hidden)return;

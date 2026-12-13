@@ -88,8 +88,9 @@ async function scenario(kind){
   const holdOriginal=direct==="stale-status";
   const batchAuth=typeof kind==="string"&&kind.startsWith("device-grant-")?kind.slice("device-grant-".length):"";
   let redirectStatus=false, batchWritable=true;
-  const orphan=kind==="orphan-swapped"||!!batchAuth||kind==="orphan-lost"||kind==="orphan-mismatch";
-  let acceptedBatch=false;
+  const orphan=!!kind?.settling||kind==="orphan-swapped"||!!batchAuth||kind==="orphan-lost"||kind==="orphan-mismatch";
+  const settling=kind?.settling;
+  let acceptedBatch=false,finishDeviceBatch;
   const originals=orphan||direct?["first","other"].map((data,i)=>({name:"part"+i+".txt",size:data.length,
     sha256:createHash("sha256").update(data).digest("hex")})):[];
   const coldRead=typeof kind==="string"&&kind.startsWith("preset-read-");
@@ -516,6 +517,15 @@ async function scenario(kind){
       assert.equal(init.headers["X-Happy-Upload-Review"],"r".repeat(43));
       assert.equal(await init.body.text(),"firstother");
       acceptedBatch=true;
+      if(settling)return new Promise((resolve,reject)=>{finishDeviceBatch=()=>{
+        if(settling==="lost")return reject(Error("owned response lost"));
+        const reply=result({rows:originals.map((item,i)=>({name:item.name,status:"stored",sha256:item.sha256,id:String(91+i)}))});
+        if(settling==="accepted")reply.status=202;
+        if(settling==="redirected")reply.redirected=true;
+        if(settling==="partial")return resolve(result({stopped:true,rows:[
+          {name:originals[0].name,status:"unknown"},{name:originals[1].name,status:"not-attempted"}]}));
+        resolve(reply);
+      };});
       if(batchAuth)return result({stopped:false,grantExpired:false,rows:originals.map((item,i)=>({
         name:item.name,status:"stored",sha256:item.sha256,id:String(91+i)}))});
       if(kind==="orphan-lost"||kind==="orphan-swapped")throw Error("owned fixture lost the batch receipt");
@@ -1729,6 +1739,50 @@ async function scenario(kind){
     }
     await action("preview").click();
     const confirm=action("confirm");
+    if(settling){
+      const open=action("open");
+      const cancel=confirm.parent.children.find(n=>n.tag==="button"&&n!==confirm);
+      const routes=["device-batch/preview"];
+      if(settling==="draft"||settling==="checking"){
+        holdFinishStatus=settling==="checking";
+        const pending=holdFinishStatus?confirm.click():null;
+        await tick();
+        await cancel.click();
+        if(pending){releaseFinishStatus();await pending;}
+        assert.equal(action("confirm"),null);
+        await confirm.listeners.click();
+      }else{
+        const sent=confirm.click();
+        await tick();
+        assert.equal(typeof finishDeviceBatch,"function");
+        routes.push("device-batch/commit");
+        if(settling==="cancel")await cancel.listeners.click();
+        else if(!["accepted","redirected"].includes(settling))await open.click();
+        assert.equal(confirm.isConnected,true,"submitted batch must keep its receipt panel");
+        await confirm.listeners.click();
+        finishDeviceBatch();
+        await sent;
+        assert.ok(!open.hidden&&!open.disabled);
+        const rows=pane.querySelectorAll("[data-baidu-device-batch-status]");
+        const lost=["lost","accepted","redirected"].includes(settling);
+        assert.deepEqual(rows.map(row=>row.dataset.baiduDeviceBatchStatus),lost?["unknown","unknown"]:
+          settling==="partial"?["unknown","not-attempted"]:["stored","stored"]);
+        for(const [i,row] of rows.entries()){
+          assert.ok(row.textContent.includes(originals[i].name));
+          if(settling!=="partial")assert.ok(row.children.some(n=>n.textContent?.includes(originals[i].sha256)));
+          if(lost)assert.ok(row.querySelector("[data-baidu-device-batch-recovery]"));
+        }
+        if(settling==="partial")assert.ok(pane.querySelector("[data-baidu-device-batch-verify]"));
+      }
+      await open.click();
+      assert.ok(pane.querySelector("[data-baidu-device-batch-files]"));
+      await confirm.listeners.click();
+      await cancel.listeners.click();
+      assert.ok(pane.querySelector("[data-baidu-device-batch-files]"));
+      assert.deepEqual(posts(),routes);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     await confirm.click();
     await confirm.listeners.click();
     assert.equal(acceptedBatch,true,"the upload reached the transport with the original bytes and review");
@@ -3621,3 +3675,6 @@ for(const firstView of ["offline",503,401,403])
 
 for(const singleReceipt of ["stored","lost","reserved","conflict","cancel","draft","accepted","missing-id"])
   test("Baidu single upload keeps the original review through settlement: "+singleReceipt,()=>scenario({singleReceipt}));
+
+for(const settling of ["stored","lost","cancel","partial","accepted","redirected","draft","checking"])
+  test("Baidu device upload keeps the dispatched batch until settlement: "+settling,()=>scenario({settling}));
