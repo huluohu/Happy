@@ -789,8 +789,8 @@ def build_pair(archive, arch, output, *, check_inputs=False, stamp_owner=False, 
                GOPRIVATE='', GONOPROXY='', GONOSUMDB='', GOINSECURE='',
                GOVCS='*:off', GOAUTH='off', GOSUMDB='sum.golang.org file:///dev/null',
                GOTELEMETRY='off')
-    if stamp_owner:
-        env.update(GOAMD64='v1', GOARM64='v8.0')
+    # The CPU baseline is a target property, independent of owner VCS stamping.
+    env.update(GOAMD64='v1', GOARM64='v8.0')
     if subprocess.check_output(['go', 'env', 'GOVERSION'], env=env).strip() != b'go1.27.4':
         raise ValueError('requires Go 1.27.4')
     dest = output.absolute() if output else None
