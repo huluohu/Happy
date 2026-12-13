@@ -187,8 +187,23 @@ ARM64 请用 `--target linux-arm64`。工具仅在临时目录重建预期文件
 `initSha256` 对应下文的 `APPROVED_INSTALLED_INIT_SHA256`。这不证明设备实际装的是该包。
 软件源安装**不能使用** `localFileQ1`。若旧包与当前校验器的文件布局不同，保留旧服务，按对应版的核验流程处理。
 
+**仅当已独立确认是软件源安装时**，使用当时的原始签名索引和旧 APK。将上面命令的
+`--verify-local-apk` 换为 `--verify-repository-apk`，保留包、程序和包公钥的全部批准参数，
+再追加以下独立核准的索引和索引公钥。全部使用规范绝对路径。原始索引须为本人所有、无链接的常规文件。
+
+```sh
+  --index "$RETAINED_PACKAGES_ADB" --index-sha256 "$APPROVED_INDEX_SHA256" \
+  --index-public-key "$INDEX_PUBLIC_KEY" --index-public-key-sha256 "$APPROVED_INDEX_KEY_SHA256"
+```
+
+工具分别离线验签，使用原厂 `apk mkndx --hash sha256` 在私有临时目录从旧包重算单条记录，
+要求原索引里对应包名、架构和版本只有一条，所有字段及完整 32 字节标识均相同。
+只接受原索引及解析后 JSON 各不超过 8 MiB 的 ADB 索引。成功后使用 `repositoryQ1`
+作为 `APPROVED_PRIOR_APK_Q1`。不重签、不改软件源或设备，不证明实际选包；不能取得
+原始可信材料或核验失败时保留原服务，不要改用本地安装值。
+
 **维护前留存本地安装材料**：单独备份 APK 不足以重做上述核验，需同时保留完全匹配的原生程序。
-在原件仍可用时，把上面命令的 `--verify-local-apk` 改成 `--retain-local-apk`，其余参数保持不变，
+在原件仍可用时，把前文的 `--verify-local-apk` 改成 `--retain-local-apk`，其余参数保持不变，
 并追加 `--output "$NEW_PRIVATE_PAIR"`。使用 Linux 上的绝对路径，目标须为当前用户所有、权限 0700
 的父目录中的新目录，位于源码和 ImageBuilder 之外，文件系统支持 `renameat2(RENAME_NOREPLACE)`。
 

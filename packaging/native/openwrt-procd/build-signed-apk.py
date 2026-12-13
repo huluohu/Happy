@@ -163,7 +163,7 @@ def bounded_adbdump(argv, env, fd, *, timeout=25, limit=MAX_ADBDUMP):
     return bytes(data)
 
 
-def verify_current_metadata(raw, version, target, expected_members, staged_sizes):
+def stock_json(raw, limit):
     def unique(pairs):
         result = {}
         for key, value in pairs:
@@ -172,18 +172,22 @@ def verify_current_metadata(raw, version, target, expected_members, staged_sizes
             result[key] = value
         return result
 
-    def segment(name):
-        return isinstance(name, str) and name not in (".", "..") and PATH_SEGMENT.fullmatch(name)
-
-    if not 0 < len(raw) <= MAX_ADBDUMP:
+    if not 0 < len(raw) <= limit:
         raise ValueError("invalid stock APK metadata size")
     def reject_constant(_):
         raise ValueError("non-JSON value in stock APK metadata")
 
     try:
-        parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant)
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant)
     except (ValueError, RecursionError) as error:
         raise ValueError("invalid stock APK metadata") from error
+
+
+def verify_current_metadata(raw, version, target, expected_members, staged_sizes):
+    def segment(name):
+        return isinstance(name, str) and name not in (".", "..") and PATH_SEGMENT.fullmatch(name)
+
+    parsed = stock_json(raw, MAX_ADBDUMP)
     if not isinstance(parsed, dict) or set(parsed) != {"info", "paths"}:
         raise ValueError("unexpected stock APK envelope")
     info = parsed["info"]
@@ -513,9 +517,114 @@ def retain_local_apk(args):
     return receipt
 
 
-def verify_local_main(argv, *, retain=False):
-    parser = argparse.ArgumentParser(description=(retain_local_apk if retain else verify_local_apk).__doc__,
-                                     allow_abbrev=False)
+def repository_row(raw, args, *, regenerated=False):
+    index = stock_json(raw, 8 << 20)
+    if (not isinstance(index, dict) or not set(index) <= {"description", "pkgname-spec", "packages"}
+            or not isinstance(index.get("packages"), list)
+            or not all(isinstance(index[k], str) for k in index if k != "packages")):
+        raise ValueError("expected a stock ADB index")
+    rows = index["packages"]
+    if (regenerated and len(rows) != 1) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("invalid repository package set")
+    matches = [row for row in rows if (row.get("name"), row.get("version"), row.get("arch")) ==
+               ("happy", args.version, APK_ARCH[args.target])]
+    if (len(matches) != 1 or not isinstance(matches[0].get("hashes"), str)
+            or not STAGE.SHA256.fullmatch(matches[0]["hashes"])
+            or type(matches[0].get("file-size")) is not int
+            or matches[0]["file-size"] != args.apk.stat().st_size):
+        raise ValueError("expected exactly one matching SHA-256 package identity")
+    return matches[0]
+
+
+def verify_repository_apk(args):
+    """Bind a retained signed repository index to a separately verified APK, offline."""
+    tool = args.imagebuilder_host / "bin/apk"
+    inputs = (tool, args.apk, args.binary, args.public_key, args.index, args.index_public_key)
+    if any(not path.is_absolute() or path.resolve(strict=True) != path for path in inputs):
+        raise ValueError("expected canonical retained paths")
+    pins = {path: inode_pin(path.lstat()) for path in inputs}
+
+    def stable():
+        if any(path.resolve(strict=True) != path or inode_pin(path.lstat()) != pin
+               for path, pin in pins.items()):
+            raise ValueError("retained inputs changed")
+
+    public = STAGE.read_input(args.index_public_key, 65536)
+    if hashlib.sha256(public).hexdigest() != args.index_public_key_sha256:
+        raise ValueError("index key differs")
+    # This performs the complete package signature and payload check. Its
+    # local-file identity is never a substitute for the repository identity.
+    receipt = verify_local_apk(args)
+    del receipt["localFileQ1"]
+    stable()
+    with tempfile.TemporaryDirectory(prefix="happy-openwrt-index-") as work:
+        scratch = Path(work)
+        env = {"PATH": str(tool.parent) + ":/usr/bin:/bin", "STAGING_DIR_HOST": str(args.imagebuilder_host),
+               "HOME": work, "LANG": "C", "TZ": "UTC", "SOURCE_DATE_EPOCH": "0"}
+
+        def offline(name, key):
+            keys = scratch / name
+            keys.mkdir(mode=0o700)
+            (keys / "operator.pem").write_bytes(key)
+            return [str(tool), "--no-network", "--no-cache", "--no-logfile",
+                    "--repositories-file", "/dev/null", "--keys-dir", str(keys)]
+
+        def run(base, fd, *command):
+            stable()
+            subprocess.run([*base, *command, f"/proc/self/fd/{fd}"], env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+                           timeout=60, pass_fds=(fd,))
+            stable()
+
+        def dump(base, fd):
+            return bounded_adbdump([*base, "adbdump", "--format", "json", f"/proc/self/fd/{fd}"],
+                                   env, fd, limit=8 << 20)
+
+        index_cmd = offline("repository", public)
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(args.index, flags), "rb", buffering=0) as stream:
+            fd = stream.fileno()
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid()
+                    or info.st_size > 8 << 20 or inode_pin(info) != pins[args.index]
+                    or bounded_fd_sha256(stream, info.st_size) != args.index_sha256):
+                raise ValueError("retained index differs")
+            # adbdump alone accepts untrusted input. Always verify separately.
+            run(index_cmd, fd, "verify")
+            original = repository_row(dump(index_cmd, fd), args)
+            if bounded_fd_sha256(stream, info.st_size) != args.index_sha256:
+                raise ValueError("index changed")
+
+        # apk-tools 3.0.5 mkndx generates identity from ADB metadata, not
+        # the APK file digest. Never use --index, a signing key or a network.
+        key = STAGE.read_input(args.public_key, 65536)
+        if hashlib.sha256(key).hexdigest() != args.public_key_sha256:
+            raise ValueError("package key differs")
+        package_cmd = offline("package", key)
+        comparison = scratch / "comparison.adb"
+        with os.fdopen(os.open(args.apk, flags), "rb", buffering=0) as package:
+            if inode_pin(os.fstat(package.fileno())) != pins[args.apk]:
+                raise ValueError("package changed")
+            run(package_cmd, package.fileno(), "mkndx", "--hash", "sha256", "--output", str(comparison))
+        with os.fdopen(os.open(comparison, flags), "rb") as generated:
+            expected = repository_row(dump(package_cmd, generated.fileno()), args, regenerated=True)
+        if json.dumps(original, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise ValueError("approved repository row does not match signed APK")
+        stable()
+    q1 = "Q1" + base64.b64encode(bytes.fromhex(original["hashes"])[:20]).decode("ascii")
+    return dict(receipt, repositoryQ1=q1, repositoryIdentity=original["hashes"],
+                indexSha256=args.index_sha256, indexPublicKeySha256=args.index_public_key_sha256)
+
+
+def verify_local_main(argv, *, retain=False, repository=False):
+    operation = retain_local_apk if retain else verify_local_apk
+    if repository:
+        operation = verify_repository_apk
+    parser = argparse.ArgumentParser(description=operation.__doc__, allow_abbrev=False)
+    if repository:
+        for option in ("index", "index-public-key"):
+            parser.add_argument("--" + option, type=Path, required=True, action="append")
+            parser.add_argument("--" + option + "-sha256", required=True, action="append")
     if retain:
         parser.add_argument("--output", type=Path, required=True, action="append")
     for name in ("apk", "binary", "imagebuilder-host", "public-key"):
@@ -529,8 +638,10 @@ def verify_local_main(argv, *, retain=False):
             parser.error("supply each path and approval exactly once")
         setattr(args, name, values[0])
     try:
-        receipt = retain_local_apk(args) if retain else verify_local_apk(args)
+        receipt = operation(args)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
+        if repository:
+            parser.exit(1, "Retained OpenWrt repository identity unconfirmed.\n")
         if retain:
             parser.exit(1, "Local APK retention refused or unconfirmed; inspect the destination separately.\n")
         parser.exit(1, f"Retained OpenWrt local APK refused ({type(error).__name__}).\n")
@@ -538,6 +649,8 @@ def verify_local_main(argv, *, retain=False):
 
 
 def main():
+    if sys.argv[1:2] == ["--verify-repository-apk"]:
+        return verify_local_main(sys.argv[2:], repository=True)
     if sys.argv[1:2] == ["--retain-local-apk"]:
         return verify_local_main(sys.argv[2:], retain=True)
     if sys.argv[1:2] == ["--verify-local-apk"]:
