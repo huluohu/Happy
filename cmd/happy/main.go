@@ -28,11 +28,6 @@ import (
 	"time"
 )
 
-type frpNamedStartupOptions struct {
-	enabled  bool
-	reserved []int
-}
-
 func validManagementAddress(s string) bool {
 	h, p, e := net.SplitHostPort(s)
 	n, err := strconv.Atoi(p)
@@ -1357,7 +1352,7 @@ func run() error {
 		if acmeAutoRequested {
 			_, raw, _ := net.SplitHostPort(*managementACMEAuto)
 			if p, e := strconv.Atoi(raw); e == nil {
-				named.reserved = append(named.reserved, p)
+				named.reserveHTTP01(p)
 			}
 		}
 		closeVisitor := configureManagedFRPVisitor(ctx, h, *data, port, named)

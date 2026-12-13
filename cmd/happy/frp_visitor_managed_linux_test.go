@@ -204,3 +204,33 @@ func TestManagedFRPWaitDistinguishesExitStopAndRevocation(t *testing.T) {
 		})
 	}
 }
+
+// These checks precede certificate validation, interface discovery and binding.
+// No credential, endpoint or process is used.
+func TestManagedFRPVisitorChecksHTTP01OnSaveAndRestart(t *testing.T) {
+	const a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	p := server.FRPVisitorProfile{RelayIP: "127.0.0.1", RelayPort: 18481, VisitorPort: 18480, Token: a, VisitorSecret: b}
+	m := &managedFRPVisitor{role: "visitor", binary: "/trusted/frpc", digest: a, managementPort: 16666,
+		ctx: context.Background(), revision: "original", state: "stopped", profile: &p, http01: 18480}
+	if err := m.validate(p, false); err != nil {
+		t.Fatal("saved profile must remain readable", err)
+	}
+	for _, action := range []string{"save", "start"} {
+		v, err := m.Change(server.FRPVisitorCommand{Action: action, Confirm: true, Revision: "original", Profile: p})
+		if err == nil || err.Error() != "frp_visitor_port_in_use" || v.Revision != "original" || m.profile != &p || m.active != nil {
+			t.Fatalf("%s changed a reserved profile: %v", action, err)
+		}
+	}
+	m.role = "relay"
+	p.RelayPort, p.VisitorPort = 18480, 0
+	if err := m.validate(p, true); err == nil || err.Error() != "frp_visitor_port_in_use" {
+		t.Fatalf("relay reservation: %v", err)
+	}
+	for _, ip := range []string{"0.0.0.0", "::", "::1", "::ffff:127.0.0.1"} {
+		p.RelayIP = ip
+		if err := m.validate(p, false); err == nil || err.Error() != "frp_visitor_invalid" {
+			t.Fatalf("invalid relay address accepted: %s", ip)
+		}
+	}
+}
