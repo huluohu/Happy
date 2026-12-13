@@ -636,3 +636,200 @@ for (const boundary of ["backup", "owner", "blocked", "unmount"]) {
     assert.equal(requests, 2);
   });
 }
+
+test("one owner's local backup IDs survive source selection but restore approval and late reads do not", async (t) => {
+  const a = "dav-" + "a".repeat(32),
+    b = "dav-" + "b".repeat(32);
+  const backup = (n: number) => String(n).repeat(64);
+  let source = a,
+    deleted = 0;
+  const calls: string[] = [];
+  let wait = false,
+    release: (() => void) | undefined,
+    inFlight: AbortSignal | undefined;
+  const h = harness(
+    async () => {
+      throw Error("unexpected transport");
+    },
+    undefined,
+    {
+      components: ["./DAVRecoveryPanel.vue", "./DAVCatalogPanel.vue"],
+      imports: {
+        "./files-dav-catalog-api": {
+          loadDAVCatalog: async () => ({
+            editable: false,
+            sources: source
+              ? [a, b].map((id, index) => ({
+                  id,
+                  collection: "https://localhost:1947" + index + "/same/",
+                  caSha256: id.slice(-1).repeat(64),
+                  privateLan: false,
+                }))
+              : [],
+            active: source,
+            revision: source ? 4 : 0,
+          }),
+        },
+        "./files-dav-api": {
+          davFolderSegment: (name: string) => !!name,
+          listFilesDAV: async (
+            _s: string,
+            _signal: AbortSignal,
+            _f: string[],
+            _id: string,
+            observe: (id: string) => void,
+          ) => {
+            calls.push("list");
+            observe(a);
+            return [
+              {
+                name: "copy" + (deleted + 1),
+                directory: false,
+                etag: '"version"',
+              },
+            ];
+          },
+        },
+        "./files-dav-write-api": {
+          loadDAVDelete: async () => a,
+          deleteDAVFile: async () => {
+            calls.push("delete");
+            return backup(++deleted);
+          },
+        },
+        "./files-dav-recovery-api": {
+          validDAVBackupId: (id: string) =>
+            id === backup(1) || id === backup(2),
+          previewDAVRecovery: async (
+            _auth: unknown,
+            signal: AbortSignal,
+            id: string,
+          ) => {
+            calls.push("preview " + id[0]);
+            if (wait) {
+              inFlight = signal;
+              await new Promise<void>((resolve) => {
+                release = resolve;
+              });
+            }
+            return {
+              backupId: id,
+              sourceId: a,
+              name: "copy" + id[0],
+              folder: [],
+              etag: '"version"',
+              bytes: 3,
+              sha256: "c".repeat(64),
+              canRestore: true,
+            };
+          },
+          restoreDAVRecovery: async () => {
+            calls.push("restore");
+            throw Error("dav_restore_unconfirmed");
+          },
+          verifyDAVRestoreTarget: async () => {
+            calls.push("verify");
+            return true;
+          },
+        },
+      },
+    },
+  );
+  const view = h.mount("FileBrowserDAVPane.vue", {
+    active: true,
+    authorized: true,
+    session: "3".repeat(64),
+    owner: "4".repeat(64),
+    locale: "en",
+  });
+  t.after(() => view.app.unmount());
+  const node = (id: string) =>
+    h.nodes().find((n) => n.props["data-testid"] === "dav-" + id);
+  async function click(id: string) {
+    const button = node(id);
+    assert.ok(button, id);
+    assert.notEqual(button.props.disabled, true, id);
+    await button.props.onClick();
+    await flush();
+  }
+  async function ack(id: string) {
+    node(id)!.props["onUpdate:modelValue"](true);
+    await flush();
+  }
+  await click("files-refresh");
+  for (let i = 0; i < 2; i++) {
+    await click("delete-open");
+    await ack("delete-ack");
+    await click("delete-confirm");
+  }
+  await click("recovery-recent-1");
+  await click("recovery-preview");
+  await ack("restore-ack");
+  const old = node("restore-confirm")!.props.onClick;
+  await click("catalog-check");
+  assert.ok(
+    node("recovery-recent-0"),
+    "same source first catalog read lost earlier receipts",
+  );
+  assert.equal(node("restore-confirm")?.props.disabled, false);
+  source = b;
+  await click("catalog-check");
+  assert.equal(node("recovery-reviewed"), undefined);
+  await old();
+  await flush();
+  assert.deepEqual(calls, [
+    "list",
+    "delete",
+    "list",
+    "delete",
+    "list",
+    "preview 1",
+  ]);
+  await click("recovery-preview");
+  assert.ok(node("recovery-download"), "local copy remains accessible");
+  assert.equal(
+    node("restore-confirm"),
+    undefined,
+    "source B cannot restore to A",
+  );
+  source = a;
+  await click("catalog-check");
+  assert.equal(node("restore-confirm"), undefined);
+  await click("recovery-preview");
+  assert.equal(node("restore-confirm")!.props.disabled, true);
+  await ack("restore-ack");
+  await click("restore-confirm");
+  assert.ok(node("restore-unknown"));
+  await ack("restore-verify-ack");
+  const verify = node("restore-verify")!.props.onClick;
+  source = "";
+  await click("catalog-check");
+  assert.ok(node("restore-unknown"));
+  await verify();
+  await flush();
+  assert.equal(node("restore-verify"), undefined);
+  source = a;
+  await click("catalog-check");
+  assert.equal(node("restore-verify")!.props.disabled, true);
+  await click("recovery-recent-0");
+  wait = true;
+  const pending = click("recovery-preview");
+  source = b;
+  await click("catalog-check");
+  assert.equal(inFlight?.aborted, true);
+  release!();
+  await pending;
+  assert.equal(node("recovery-reviewed"), undefined);
+  assert.ok(node("restore-reopen-0"));
+  assert.deepEqual(calls.slice(6), [
+    "preview 1",
+    "preview 1",
+    "restore",
+    "preview 2",
+  ]);
+  view.props.session = "5".repeat(64);
+  await flush();
+  assert.ok(!node("restore-reopen-0") && !node("recovery-recent-0"));
+  assert.equal(node("recovery-id")!.value, "");
+  assert.deepEqual(h.storage, []);
+});

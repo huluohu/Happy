@@ -24,6 +24,7 @@ const props = defineProps<{
   owner: string;
   locale: Locale;
   blocked?: boolean;
+  currentSource?: string | null;
   receipt?: string;
   recent?: readonly BackupLabel[];
 }>();
@@ -72,6 +73,11 @@ function chooseBackup(item: BackupLabel) {
   key.value = item.backupId;
 }
 const uncertain = computed(() => unresolved.value.get(key.value));
+// A standalone recovery may have only the server's current authorization.
+// A known different or unresolved source always vetoes upstream operations.
+function permitsSource(id: string) {
+  return props.currentSource === undefined || props.currentSource === id;
+}
 const verifyAck = ref(false);
 const verified = ref<"match" | "different" | "unavailable" | "">("");
 function clearVerification() {
@@ -228,6 +234,13 @@ watch(
   },
   { immediate: true, flush: "sync" },
 );
+// Retire the old confirmation and any in-flight read but keep this owner's
+// local backup selection and unresolved writes, even through a null selection.
+watch(
+  () => props.currentSource,
+  () => clear(false),
+  { flush: "sync" },
+);
 watch(key, () => clear(false), { flush: "sync" });
 watch(
   copyName,
@@ -324,6 +337,7 @@ async function confirmRestore() {
     !restoreAck.value ||
     !validTarget.value ||
     !reviewed?.canRestore ||
+    !permitsSource(reviewed.sourceId) ||
     reviewed.backupId !== key.value ||
     unresolved.value.has(key.value) ||
     restoreDone.value
@@ -377,6 +391,7 @@ async function verifyTarget() {
     pending ||
     !verifyAck.value ||
     !record ||
+    !permitsSource(record.reviewed.sourceId) ||
     record.reviewed.backupId !== key.value
   )
     return;
@@ -492,6 +507,7 @@ async function verifyTarget() {
     </div>
     <div v-if="preview" data-testid="dav-recovery-reviewed">
       <p>
+        <bdi class="technical-wrap">{{ preview.sourceId }}</bdi> /
         <bdi v-if="preview.folder.length" class="technical-wrap">{{
           preview.folder.join(" / ")
         }}</bdi>
@@ -531,7 +547,7 @@ async function verifyTarget() {
         </p>
       </fieldset>
     </div>
-    <div v-if="preview?.canRestore">
+    <div v-if="preview?.canRestore && permitsSource(preview.sourceId)">
       <p>{{ labels.restoreHint }}</p>
       <label>
         {{ labels.copyName }}
@@ -588,30 +604,32 @@ async function verifyTarget() {
           [...uncertain.reviewed.folder, uncertain.target].join(" / ")
         }}</bdi>
       </p>
-      <label class="dav-restore-approval">
-        <input
-          type="checkbox"
-          v-model="verifyAck"
-          :disabled="busy"
-          data-testid="dav-restore-verify-ack"
-        />
-        <span>{{ labels.verifyAck }}</span>
-      </label>
-      <button
-        type="button"
-        data-testid="dav-restore-verify"
-        :disabled="busy || !verifyAck"
-        @click="verifyTarget"
-      >
-        {{ labels.verify }}
-      </button>
-      <p
-        v-if="verified"
-        role="status"
-        :data-testid="'dav-restore-verify-' + verified"
-      >
-        {{ labels[verified] }}
-      </p>
+      <template v-if="permitsSource(uncertain.reviewed.sourceId)">
+        <label class="dav-restore-approval">
+          <input
+            type="checkbox"
+            v-model="verifyAck"
+            :disabled="busy"
+            data-testid="dav-restore-verify-ack"
+          />
+          <span>{{ labels.verifyAck }}</span>
+        </label>
+        <button
+          type="button"
+          data-testid="dav-restore-verify"
+          :disabled="busy || !verifyAck"
+          @click="verifyTarget"
+        >
+          {{ labels.verify }}
+        </button>
+        <p
+          v-if="verified"
+          role="status"
+          :data-testid="'dav-restore-verify-' + verified"
+        >
+          {{ labels[verified] }}
+        </p>
+      </template>
     </div>
     <p v-if="busy" role="status">{{ common.pending }}</p>
     <p v-if="handedOff" role="status">{{ common.handedOff }}</p>

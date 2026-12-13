@@ -73,6 +73,9 @@ const entries = ref<DAVFile[] | null>(null);
 const folder = ref<string[]>([]);
 const source = ref<string | null | undefined>();
 const listedSource = ref<string>();
+// Preserve the latest observed identity across a same-source list refresh.
+// This can restrict a recovery, never grant it. Null means a lost selection.
+const recoverySource = ref<string | null | undefined>();
 // A listing can identify the active source before the catalog is opened.
 // Do not fall back to an unbound create after losing that view.
 const needsCreateListing = ref(false);
@@ -266,7 +269,6 @@ function reset() {
   clearRename();
   clearDelete();
   deleteWarning.value = deleteInFlight = null;
-  recentBackups.value = [];
   renameUnconfirmed.value = renameInFlight = null;
   mkdirUnconfirmed.value = mkdirInFlight = null;
   uploadUnconfirmed.value = uploadInFlight = null;
@@ -286,14 +288,20 @@ function reset() {
   links.clear();
 }
 function resetAuthority() {
+  recentBackups.value = [];
+  recoverySource.value = undefined;
   source.value = undefined;
   reset();
 }
 function setSource(id: string | null) {
   const next = id === "" ? undefined : id;
-  if (source.value === next) return;
+  if (source.value === next) {
+    recoverySource.value = next ?? null;
+    return;
+  }
   reset();
   source.value = next;
+  recoverySource.value = next ?? null;
   needsCreateListing.value = !!next;
 }
 watch(
@@ -303,7 +311,7 @@ watch(
     flush: "sync",
   },
 );
-onUnmounted(reset);
+onUnmounted(resetAuthority);
 function begin(
   next:
     | "list"
@@ -400,6 +408,10 @@ async function refresh(to: string[] = folder.value) {
     );
     if (live(request)) {
       listedSource.value = observed;
+      recoverySource.value =
+        observed ??
+        source.value ??
+        (recoverySource.value === undefined ? undefined : null);
       if (observed) needsCreateListing.value = false;
       entries.value = items;
       if (
@@ -1567,6 +1579,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
     <p v-else-if="deleteError" role="alert">{{ deleteMessage(deleteError) }}</p>
     <p v-if="deleteReceipt" role="status" data-testid="dav-delete-receipt">
       <span v-if="deleteReceipt.deleted">{{ deleteLabels[4] }} </span>
+      <bdi class="technical-wrap">{{ deleteReceipt.sourceId }}</bdi> /
       <bdi class="technical-wrap">{{ deleteReceipt.name }}</bdi> ·
       {{ deleteLabels[5] }}:
       <code class="technical-wrap">{{ deleteReceipt.backupId }}</code>
@@ -1578,6 +1591,7 @@ async function download(entry: DAVFile, event?: MouseEvent) {
       :owner="owner"
       :locale="locale"
       :blocked="blocked"
+      :current-source="recoverySource"
       :receipt="deleteReceipt?.backupId"
       :recent="recentBackups"
     />
