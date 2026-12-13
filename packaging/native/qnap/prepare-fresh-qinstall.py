@@ -100,7 +100,18 @@ happy_qdk_require_unused_links() (
     [ "$QPKG_NAME" = Happy ] && [ "$QPKG_RC_NUM" = 101 ] &&
         [ "$QPKG_SERVICE_PROGRAM" = Happy.sh ] || exit 1
     for dir in "$SYS_INIT_DIR" "$SYS_STARTUP_DIR" "$SYS_SHUTDOWN_DIR"; do
-        [ -d "$dir" ] && [ -x "$dir" ] && [ -w "$dir" ] || exit 1
+        [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] && [ -w "$dir" ] || exit 1
+    done
+    # A retained numeric-priority alias may become active again when the
+    # new service is registered. Do not adopt or unlink such an alias.
+    set +f
+    for entry in "$SYS_STARTUP_DIR"/QS*Happy "$SYS_SHUTDOWN_DIR"/QK*Happy; do
+        [ -L "$entry" ] || [ -e "$entry" ] || continue
+        number=${entry##*/}
+        number=${number#??}
+        case "${number%Happy}" in ''|*[!0-9]*) continue ;; esac
+        printf '%s\n' 'Happy QPKG refused: existing service priority entry; check prior registration.' >&2
+        exit 1
     done
     for file in "$SYS_INIT_DIR/Happy.sh" "$SYS_STARTUP_DIR/QS101Happy" "$SYS_SHUTDOWN_DIR/QK899Happy"; do
         [ ! -e "$file" ] && [ ! -L "$file" ] || exit 1
@@ -208,9 +219,53 @@ def guard_callback_results(vendor):
     return vendor
 
 
+# Only our exact registration belongs to this package. QDK's recursive
+# suffix match can also select another application's QS101OtherHappy.
+CLEANUP_HEADER = b"# Remove QPKG directory, init-scripts, and icons.\n"
+REMOVE_LINKS = rb"""$CMD_RM -f "$SYS_INIT_DIR/$QPKG_SERVICE_PROGRAM"
+$CMD_FIND $SYS_STARTUP_DIR -type l -name 'QS*${QPKG_NAME}' | $CMD_XARGS $CMD_RM -f
+$CMD_FIND $SYS_SHUTDOWN_DIR -type l -name 'QK*${QPKG_NAME}' | $CMD_XARGS $CMD_RM -f
+"""
+# As for the callback guards, defer the checks to uninstall time.
+LINK_CHECKS = rb"""
+happy_qdk_link_matches() (
+    [ -L "\$1" ] || exit 1
+    actual=\$(PATH=/bin:/usr/bin readlink "\$1" && printf '.') || exit 1
+    [ "\$actual" = "\$(printf '%s\n.' "\$2")" ]
+)
+happy_qdk_links_match() (
+    happy_qdk_link_matches "$SYS_INIT_DIR/Happy.sh" "$SYS_QPKG_DIR/Happy.sh" &&
+    happy_qdk_link_matches "$SYS_STARTUP_DIR/QS101Happy" "$SYS_INIT_DIR/Happy.sh" &&
+    happy_qdk_link_matches "$SYS_SHUTDOWN_DIR/QK899Happy" "$SYS_INIT_DIR/Happy.sh"
+)
+"""
+EXACT_REMOVAL = rb"""
+happy_qdk_links_match || exit 1
+$CMD_RM -f "$SYS_STARTUP_DIR/QS101Happy" || exit 1
+$CMD_RM -f "$SYS_SHUTDOWN_DIR/QK899Happy" || exit 1
+$CMD_RM -f "$SYS_INIT_DIR/Happy.sh" || exit 1
+"""
+
+
+def guard_unregistration(vendor):
+    loop = b"for action in stop remove; do\n"
+    QDK.need(CHECKED_CALLBACKS.count(loop) == 1, "missing uninstall callback loop")
+    callbacks = CHECKED_CALLBACKS.replace(
+        loop,
+        b"for action in stop remove; do\n        happy_qdk_links_match || exit 1\n")
+    for old, new in (
+        (CHECKED_CALLBACKS, LINK_CHECKS + callbacks),
+        (CLEANUP_HEADER, b"happy_qdk_links_match || exit 1\n" + CLEANUP_HEADER),
+        (REMOVE_LINKS, EXACT_REMOVAL),
+    ):
+        QDK.need(vendor.count(old) == 1, "unexpected vendor uninstall structure")
+        vendor = vendor.replace(old, new, 1)
+    return vendor
+
+
 def patch_approved(vendor, guard):
     QDK.need(QDK.digest(vendor) == INSTALLER_SHA256, "vendor installer is not the exact QDK 2.5.4 input")
-    return guard_callback_results(guard_registration(insert_guard(vendor, guard)))
+    return guard_unregistration(guard_callback_results(guard_registration(insert_guard(vendor, guard))))
 
 
 def write_output(output, raw):

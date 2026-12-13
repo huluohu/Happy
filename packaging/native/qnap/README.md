@@ -186,10 +186,18 @@ a reason to create, adopt, or repermission a share. Leave both persistent
 roots untouched during routine package removal. A separate approved operation
 is required for any data deletion.
 
-The guarded QDK 2.5.4 uninstaller requires the service link to resolve to
-the executable Happy script in this package. A missing or mismatched hook,
-a failed stop, or a failed remove returns nonzero before package cleanup.
-Keep the package and both data roots intact while investigating the failure.
+Fresh installation refuses retained numeric Happy startup or shutdown
+entries, even if the priority has changed. Do not remove another package's
+entries to force an installation.
+
+The guarded QDK 2.5.4 uninstaller requires the exact service, startup and
+shutdown links registered by this build. Before each service callback and
+before package cleanup it checks those link targets. A missing or changed
+link, failed stop or failed remove blocks cleanup. Service deregistration
+addresses only `QS101Happy`, `QK899Happy` and `Happy.sh`, not other
+packages with a similar suffix. This requires exclusive maintenance;
+it is not a transaction or protection against concurrent changes. On
+failure preserve the remaining installation and both persistent roots.
 
 The storage review value records that this layout is required. It is not
 evidence that a particular QTS/QuTS installation exposes the roots, that a
