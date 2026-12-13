@@ -12,6 +12,7 @@ function fixture(t: test.TestContext) {
   let queueNext = false;
   let release: (() => void) | undefined;
   let changes = 0;
+  let pending: Promise<void> | undefined;
   const calls: Record<string, unknown>[] = [];
   const stamp = (time: number) => new Date(time).toISOString();
   const token = "d".repeat(48);
@@ -45,6 +46,7 @@ function fixture(t: test.TestContext) {
         };
       }
       assert.equal(body.action, "extend-confirm");
+      if (pending) await pending;
       return { ...pair, revision: pair.revision + 1, grantExpires: proposed };
     },
     async (action, current) => {
@@ -96,6 +98,7 @@ function fixture(t: test.TestContext) {
     host: h,
     configure: (value: boolean) => (mismatch = value),
     hold: () => (queueNext = true),
+    delayConfirmation: (reply: Promise<void>) => { pending = reply; },
     release: () => {
       assert.ok(release, "request never entered the deferred queue");
       release();
@@ -202,3 +205,39 @@ test("an expired renewal extension no longer offers confirmation and preserves i
   assert.equal(s.changes(), 0);
   assert.equal(s.cleared(), 1);
 });
+
+for (const scenario of ["saved", "unknown", "same snapshot", "other owner", "away and back", "other binding"] as const) {
+  test(`extension dispatched before an approval hold: ${scenario}`, async (t) => {
+    const s = fixture(t);
+    const reply = Promise.withResolvers<void>();
+    s.delayConfirmation(reply.promise);
+    await s.review();
+    const sent = s.confirm();
+    await flush();
+    assert.deepEqual(s.calls.map((c) => c.action), ["extend-preview", "extend-confirm"]);
+    s.view.props.blocked = true;
+    await flush();
+    assert.ok(!s.exists("compose-grant-extension-review"));
+    if (scenario === "same snapshot") s.view.props.pair = { ...s.pair };
+    if (scenario === "other owner") s.view.props.authority = "other";
+    if (scenario === "other binding") s.view.props.pair = { ...s.pair, binding: "e".repeat(64) };
+    if (scenario === "away and back") {
+      s.view.props.active = false;
+      await flush();
+      s.view.props.active = true;
+    }
+    s.view.props.blocked = false;
+    await flush();
+    const same = scenario === "saved" || scenario === "unknown" || scenario === "same snapshot";
+    const held = s.host.id("compose-grant-extend-review").props.disabled;
+    assert.equal(s.changes(), 0);
+    if (scenario === "unknown") reply.reject(Error("response unavailable"));
+    else reply.resolve();
+    await sent;
+    assert.equal(s.changes(), same ? 1 : 0);
+    assert.equal(held, same);
+    assert.equal(s.calls.length, 2);
+    assert.ok(!s.exists("compose-grant-extension-review"));
+    assert.equal(s.host.id("compose-grant-extend-review").props.disabled, false);
+  });
+}

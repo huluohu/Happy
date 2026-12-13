@@ -21,10 +21,18 @@ const days=ref<number|string>("");
 const review=ref<Review>();
 const busy=ref(false), problem=ref(false);
 let epoch = 0;
+// A local hold clears the review, not the fact a confirmation was sent.
+// Only the same continuously active owner and pair may request its readback.
+let confirming: number | undefined;
+watch(
+  [() => props.active, () => props.authority, () => props.pair.binding],
+  () => { confirming = undefined; },
+  { flush: "sync" },
+);
 function clear() {
   ++epoch;
   review.value = undefined;
-  busy.value = false;
+  busy.value = confirming !== undefined;
   problem.value = false;
   days.value = "";
 }
@@ -34,7 +42,10 @@ const scope = computed(() => JSON.stringify([
   props.pair.grantExtendable, props.active, props.blocked, props.authority,
 ]));
 watch(scope, clear, { flush: "sync" });
-onUnmounted(clear);
+onUnmounted(() => {
+  confirming = undefined;
+  clear();
+});
 // Expire the displayed review too, not only the dispatch permission.
 watch(
   review,
@@ -94,10 +105,10 @@ async function act(action: Action) {
   };
   busy.value = true;
   problem.value = false;
-  let entered = false;
+  let denied = false;
   try {
     const result = await authenticationTransaction(() => {
-      entered = true;
+      if (action === "extend-confirm") confirming = started;
       return api<FrontendPairRenewal>("http/tls/pair-renewal", data);
     }, dispatchable);
     if (!current()) return;
@@ -115,16 +126,19 @@ async function act(action: Action) {
       }
       review.value = undefined;
       days.value = "";
-      emit("changed");
     } else review.value = undefined;
   } catch (e) {
-    if (!current()) return;
+    denied = e instanceof APIError && e.code === "unauthorized";
+    if (!current() && confirming !== started) return;
     review.value = undefined;
-    if (e instanceof APIError && e.code === "unauthorized") emit("unauthorized");
-    else problem.value = true;
-    if (entered && action === "extend-confirm") emit("changed");
+    if (denied) emit("unauthorized");
+    else if (current()) problem.value = true;
   } finally {
-    if (started === epoch) busy.value = false;
+    if (confirming === started) {
+      confirming = undefined;
+      busy.value = false;
+      if (!denied && props.active && props.authority) emit("changed");
+    } else if (started === epoch) busy.value = false;
   }
 }
 </script>
