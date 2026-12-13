@@ -93,15 +93,15 @@ happy_block_reports_uuid() {
 }
 
 happy_block_mount_stamp() {
-	local stamp reported major minor node_dev node_inode
+	local stamp reported major minor dev ino
 	stamp="$(stat -c '%t:%T:%d:%i' "$1" 2>/dev/null)" || return 1
 	reported="${stamp%:*:*}"
-	node_dev="${stamp#*:*:}"
-	node_dev="${node_dev%:*}"
-	node_inode="${stamp##*:}"
-	case "$node_dev" in ''|*[!0-9]*) return 1 ;; esac
-	case "$node_inode" in ''|0|*[!0-9]*) return 1 ;; esac
-	[ "$stamp" = "$reported:$node_dev:$node_inode" ] || return 1
+	dev="${stamp#*:*:}"
+	dev="${dev%:*}"
+	ino="${stamp##*:}"
+	case "$dev" in ''|*[!0-9]*) return 1 ;; esac
+	case "$ino" in ''|0|*[!0-9]*) return 1 ;; esac
+	[ "$stamp" = "$reported:$dev:$ino" ] || return 1
 	major="${reported%:*}"
 	minor="${reported#*:}"
 	[ "$reported" = "$major:$minor" ] || return 1
@@ -207,7 +207,7 @@ happy_service_custody() {
 	[ "$(happy_mode "$data")" = "$uid:$gid:700" ] || return 1
 
 	mark="$data/state.json.identity-required"
-	for file in "$data/state.json" "$mark" "$data/password-policy.json"; do
+	for file in "$data/state.json" "$mark" "$data/password-policy.json" ${files_uuid:+"$data/file-folders-enrolled-v1.json"}; do
 		happy_private_regular "$file" "$uid" "$gid" || return 1
 	done
 	[ "$(stat -c '%s' "$mark" 2>/dev/null)" = 27 ] || return 1

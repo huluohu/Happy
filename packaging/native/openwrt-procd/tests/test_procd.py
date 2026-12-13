@@ -378,6 +378,89 @@ fi
                     self.assertEqual((refused.returncode, refused.stdout), (1, ""), refused.stderr)
                     self.assertIn("HTTPS restart plan changed", refused.stderr)
 
+    def test_restart_split_requires_registration_before_stopping(self):
+        # Only the dedicated account, mounted disk identity and procd are stand-ins.
+        # Run actual custody checks against disposable files, not production paths.
+        source = SCRIPT.read_text().replace("/usr/sbin/happy", "$root/program")
+        source = source.replace("/mnt/happy-data", "$root")
+        shell = r"""
+root=$1
+files=$2
+id() { [ "$*" = "-gn happy" ] && echo happy; }
+happy_ids() { uid=230; gid=231; }
+happy_account_ids_are_dedicated() { return 0; }
+happy_mode() {
+    case "$1" in
+        "$root/program"|"$root") echo 0:0:755 ;;
+        "$root/state") echo 230:231:700 ;;
+        *) return 1 ;;
+    esac
+}
+stat() {
+    if [ "$2" = '%u:%g:%a:%h' ]; then
+        command stat -c '230:231:%a:%h' "$3"
+    else
+        command stat "$@"
+    fi
+}
+happy_config_custody() { return 0; }
+config_load() { return 0; }
+config_get() {
+    case "$1" in
+        enabled) enabled=1 ;;
+        port) port=16666 ;;
+        management_transport) management_transport=http ;;
+        storage) storage=mounted ;;
+        mount_uuid) mount_uuid="$app" ;;
+        files_uuid) files_uuid="$files" ;;
+        *) return 1 ;;
+    esac
+}
+happy_split_uci() {
+    if [ -n "$files" ]; then echo "split $app $files"
+    else echo "legacy mounted $app"; fi
+}
+happy_mounted_custody() { echo '31 8:1 /dev/vda'; }
+happy_user_disk_custody() { echo '32 8:2 /dev/vdb'; }
+happy_timeout() { return 0; }
+stop() { echo stop; }
+start() { echo start; }
+app=$3
+restart
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "program").touch()
+            (root / "program").chmod(0o755)
+            state = root / "state"
+            state.mkdir()
+            for name in ("state.json", "password-policy.json", "state.json.identity-required"):
+                path = state / name
+                path.write_bytes(b"happy-identity-required-v1\n" if name.endswith("required") else b"{}")
+                path.chmod(0o600)
+
+            def check(want, files="cce37de5-d7af-43c4-a847-bd50537e242d"):
+                got = subprocess.run(["sh", "-c", source + shell, "fixture", directory, files, UUID],
+                                     text=True, capture_output=True, timeout=5)
+                self.assertEqual((got.returncode, got.stdout), (0, "stop\nstart\n") if want else (1, ""),
+                                 got.stderr)
+
+            registration = state / "file-folders-enrolled-v1.json"
+            check(True, "")  # Legacy mounted deployment has no split requirement.
+            with self.subTest(reason="missing"):
+                check(False)
+            self.assertFalse(registration.exists())
+            registration.symlink_to(state / "state.json")
+            with self.subTest(reason="link"):
+                check(False)
+            registration.unlink()
+            registration.write_bytes(b"opaque registration; daemon checks contents")
+            registration.chmod(0o644)
+            with self.subTest(reason="mode"):
+                check(False)
+            registration.chmod(0o600)
+            check(True)
+
     def test_restart_uuid_shape_stays_strict(self):
         for value, expected in ((UUID, 0), (UUID.upper(), 0), ("0"*8 + "-0000-0000-0000-" + "0"*12, 1),
                                 (UUID[1:] + "\n", 1), ("-" + UUID[1:], 1), ("g" + UUID[1:], 1),
