@@ -2,6 +2,7 @@ package core
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"os"
 	"path/filepath"
@@ -76,6 +77,13 @@ func OpenNativeSMBStartup(path, data, managementPort string) (NativeSMBProfile, 
 		return bad()
 	}
 	return p, s, nil
+}
+
+// MatchesProfileSHA256 checks the exact bytes accepted by this still-open
+// startup, not a fresh read, a decoded profile or its referenced credentials.
+// Current must still verify identity at final admission.
+func (s *NativeSMBStartup) MatchesProfileSHA256(expected string) bool {
+	return s != nil && s.parent != nil && s.file != nil && hex.EncodeToString(s.digest[:]) == expected
 }
 
 // Current reopens through the original validation boundary without adopting

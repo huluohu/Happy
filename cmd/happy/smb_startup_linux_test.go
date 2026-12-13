@@ -3,11 +3,18 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"happy.local/happy/internal/core"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // The actual final preparation gate, with no listener or management login.
@@ -124,6 +131,86 @@ func TestNativeSMBStartupRequiresOriginalApproval(t *testing.T) {
 			}
 			if again, e := prepareApprovedNativeSMB(t.Context(), p, binding); again != nil || e == nil {
 				t.Fatal("reused admission")
+			}
+		})
+	}
+}
+
+// A deliberately incomplete subsequent feature stops main before it opens
+// identity, TLS or sockets. Reaching that error proves SMB admission passed.
+func TestNativeSMBProfilePinCLI(t *testing.T) {
+	base := t.TempDir()
+	data, source, custody := filepath.Join(base, "data"), filepath.Join(base, "shared"), filepath.Join(base, "custody")
+	for _, dir := range []string{data, source, custody} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile := filepath.Join(custody, "profile.json")
+	key := filepath.Join(custody, "owner")
+	reader := filepath.Join(custody, "reader")
+	put := func(path string, body []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(key, []byte(`{"username":"first","password":"private-test-password-only-0123456789"}`))
+	put(reader, []byte(`{"username":"second","password":"other-test-password-only-0123456789"}`))
+	p := core.NativeSMBProfile{Version: 2, Port: 14445, Directory: source, CredentialFile: key, ReaderCredentialFiles: []string{reader}, DedicatedAccountTransports: true, SuspendedAccounts: []string{"first"}}
+	approved, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Version, p.DedicatedAccountTransports, p.SuspendedAccounts = 1, false, nil
+	fallback, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const option = "--smb-native-profile-sha256="
+	path := "--smb-native-profile=" + profile
+	pin := fmt.Sprintf("%x", sha256.Sum256(approved))
+	for _, tc := range []struct {
+		name string
+		body []byte
+		args []string
+		pass bool
+	}{
+		{"legacy", fallback, []string{path}, true},
+		{"reviewed", approved, []string{path, option + pin}, true},
+		{"separate", approved, []string{"-smb-native-profile-sha256", pin, path}, true},
+		{"changed-to-v1", fallback, []string{path, option + pin}, false},
+		{"same-json-new-bytes", append(append([]byte{}, approved...), '\n'), []string{path, option + pin}, false},
+		{"empty", approved, []string{path, option}, false},
+		{"wrong", approved, []string{path, option + strings.Repeat("0", 64)}, false},
+		{"short", approved, []string{path, option + pin[:63]}, false},
+		{"uppercase", approved, []string{path, option + strings.ToUpper(pin)}, false},
+		{"duplicate", approved, []string{path, option + pin, option + pin}, false},
+		{"duplicate-path", approved, []string{path, path, option + pin}, false},
+		{"orphan", approved, []string{option + pin}, false},
+		{"trailing", approved, []string{"--", option + pin}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			put(profile, tc.body)
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			args := []string{"-test.run=^TestRcloneCLIHelperProcess$", "--", "--data=" + data, "--listen=127.0.0.1:16666", "--management-origin=https://localhost:16666", "--management-tls-input=" + filepath.Join(custody, "unused"), "--frp-native-local-profile="}
+			cmd := exec.CommandContext(ctx, os.Args[0], append(args, tc.args...)...)
+			cmd.Env = append(os.Environ(), "HAPPY_TEST_RCLONE_CLI=1")
+			cmd.Dir = base
+			got, err := cmd.CombinedOutput()
+			want := "smb_native_profile_invalid"
+			if tc.pass {
+				want = "frp_native_local_profile_invalid"
+			}
+			if err == nil || ctx.Err() != nil || string(got) != want {
+				t.Fatalf("unexpected admission: %v, want %s, received %d bytes", err, want, len(got))
+			}
+			if raw, e := os.ReadFile(profile); e != nil || !bytes.Equal(raw, tc.body) {
+				t.Fatal("profile was modified")
+			}
+			if items, e := os.ReadDir(data); e != nil || len(items) != 0 {
+				t.Fatal("unexpected state initialization")
 			}
 		})
 	}

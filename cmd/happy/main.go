@@ -95,6 +95,26 @@ func bootstrapCredentialMode(mode, directory string) (string, string, error) {
 	return token, credential, nil
 }
 
+// Flag parsing normally accepts repeated options and stops at "--" or a
+// positional argument. An explicit pin must never silently be ignored or
+// applied to a replacement profile option. Unpinned deployments are unchanged.
+func nativeSMBPinArgsValid(args []string, profile, pin string) bool {
+	paths, pins := 0, 0
+	for _, arg := range args {
+		name, _, _ := strings.Cut(arg, "=")
+		switch name {
+		case "-smb-native-profile", "--smb-native-profile":
+			paths++
+		case "-smb-native-profile-sha256", "--smb-native-profile-sha256":
+			pins++
+		}
+	}
+	if pins == 0 {
+		return pin == ""
+	}
+	return pins == 1 && paths == 1 && profile != "" && len(pin) == 64
+}
+
 func run() error {
 	if slices.Contains(os.Args[1:], "--native-restart-inspect-v2") {
 		if len(os.Args) != 2 {
@@ -496,6 +516,7 @@ func run() error {
 	frpPeerStatusDir := flag.String("frp-peer-status-dir", "", "opt-in same-host read-only STCP role status directory for enrolled Linux HTTPS management")
 	frpNativeLocalPath := flag.String("frp-native-local-profile", "", "owner-private profile for the native signed loopback FRP supervisor")
 	smbNativeProfile := flag.String("smb-native-profile", "", "owner-private profile for native localhost-only signed read-only SMB")
+	smbNativePin := flag.String("smb-native-profile-sha256", "", "optional lowercase SHA256 of the reviewed native SMB profile bytes")
 	mcpExternalTool := flag.String("mcp-external-approved-tool", "", "one explicitly enrolled zero-argument tool for HTTPS external MCP, optional")
 	mcpExternalInput := flag.String("mcp-external-input", "", "opt-in owner-private external MCP connection for native HTTPS management")
 	davFilesCollection := flag.String("files-dav-collection", "", "opt-in fixed loopback HTTPS WebDAV collection for enrolled native Files")
@@ -563,6 +584,9 @@ func run() error {
 		}
 	} else {
 		flag.Parse()
+	}
+	if !nativeSMBPinArgsValid(os.Args[1:], *smbNativeProfile, *smbNativePin) {
+		return fmt.Errorf("smb_native_profile_invalid")
 	}
 	if *alipanReadProfile != "" && *alipanWriteProfile != "" {
 		return fmt.Errorf("alipan read and write profiles are exclusive")
@@ -808,6 +832,10 @@ func run() error {
 		selected, approval, err := core.OpenNativeSMBStartup(*smbNativeProfile, *data, port)
 		if err != nil {
 			return err
+		}
+		if *smbNativePin != "" && !approval.MatchesProfileSHA256(*smbNativePin) {
+			approval.Close()
+			return fmt.Errorf("smb_native_profile_invalid")
 		}
 		smbProfile, smbStartup = selected, approval
 		defer smbStartup.Close()
