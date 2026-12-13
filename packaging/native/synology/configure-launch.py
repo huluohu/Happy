@@ -191,7 +191,7 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False):
                     inputs = PendingInputs(app, pending)
                 snapshot = hooks["private_inputs"](inputs, pin)
                 hooks["check_start_inputs"](app, exe)
-                observed = {"registration": hooks["launch_registration"](app)} if resume else None
+                observed = {"registration": hooks["launch_registration"](app)}
                 hooks["enrolled_media"](app, target, exe, observed=observed)
 
                 def reviewed():
@@ -202,10 +202,12 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False):
                     if resume:
                         require(entry("enable") is None and entry(pending.name) == staged
                                 and [n for n in os.listdir(directory) if n.startswith(".launch-")] == candidates)
-                        require(hooks["launch_registration"](app) == observed["registration"])
-                        if "store" in observed:
-                            root, prior = observed["store"]
-                            require(hooks["launch_store"](app, root) == prior)
+                    # Every authorization depends on the same registered disk
+                    # and catalog that passed the pinned product's checks.
+                    require(hooks["launch_registration"](app) == observed["registration"])
+                    if "store" in observed:
+                        root, prior = observed["store"]
+                        require(hooks["launch_store"](app, root) == prior)
                     if finish:
                         require(entry("enable") == existing)
                     unchanged()

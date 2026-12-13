@@ -331,6 +331,69 @@ class ConfigureLaunch(unittest.TestCase):
         self.command.write_text(source)
         self.assertEqual(self.call(*self.args).returncode, 0)
 
+    def check_authorized_store(self, *, finish):
+        f = self.f
+        (f.app/"state.json.lock").touch(mode=0o600)
+        disk = f.base/"user disk"
+        disk.mkdir(mode=0o700)
+        registration = f.registration(disk)
+        raw = registration.read_bytes()
+        store = disk/"private-files-v1"
+        store.mkdir(mode=0o700)
+        index = store/"index.json"
+        index.write_bytes(b"fs-"+b"a"*32)
+        index.chmod(0o600)
+        self.assertEqual(self.call(*self.args).returncode, 1)  # Local directory is not a mounted disk.
+        self.assertFalse(self.grant.exists())
+        lifecycle = f.base/"lifecycle.py"
+        point = "    check_media_mount(app, root)\n"
+        source = lifecycle.read_text()
+        self.assertEqual(source.count(point), 1)
+        # Substitute the mount observation in this disposable fixture only.
+        source = source.replace(point, "    assert root == Path("+repr(str(disk))+")\n")
+        lifecycle.write_text(source)
+        args = self.args
+        if finish:
+            self.assertEqual(self.call(*args).returncode, 0)
+            granted = self.grant.stat()
+            args = [*args[:-1], "finish-manual-start", "--grant-id", f"{granted.st_dev}:{granted.st_ino}"]
+        point = '    return ["--require-enrolled-media-root="+path]\n'
+        self.assertEqual(source.count(point), 1)
+        replace = ('    (store/"replacement").replace(store/"index.json")\n' if finish else
+                   '    root.rename(root.with_name("checked"))\n'
+                   '    root.with_name("replacement").rename(root)\n')
+        if finish:
+            candidate = store/"replacement"
+        else:
+            alternate = disk.with_name("replacement")
+            alternate.mkdir(mode=0o700)
+            (alternate/store.name).mkdir(mode=0o700)
+            candidate = alternate/store.name/index.name
+        candidate.write_bytes(index.read_bytes())
+        candidate.chmod(0o600)
+        replaced = candidate.stat()
+        lifecycle.write_text(source.replace(point, replace+point))
+        proc = self.call(*args)
+        self.assertTrue(os.path.samestat(replaced, index.stat()))
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stdout, b"")
+        self.assertEqual(registration.read_bytes(), raw)
+        if finish:
+            self.assertTrue(os.path.samestat(granted, self.grant.stat()))
+        else:
+            self.assertFalse(self.grant.exists())
+            self.assertFalse(list(f.app.glob(".launch-*")))
+        lifecycle.write_text(source)
+        self.assertEqual(self.call(*args).returncode, 0)
+        self.assertEqual(self.grant.read_text(), f.digest+"\n")
+        self.assertFalse((f.app/"worker-started").exists())
+
+    def test_authorized_store_must_still_be_present_before_first_grant(self):
+        self.check_authorized_store(finish=False)
+
+    def test_authorized_store_must_keep_checked_index_through_finish(self):
+        self.check_authorized_store(finish=True)
+
     def test_finish_rejects_replaced_grant_and_busy_state(self):
         f = self.f
         lock = f.app/"state.json.lock"
