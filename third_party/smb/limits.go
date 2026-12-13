@@ -193,6 +193,16 @@ func (s *Server) logAcceptError(err error, wait time.Duration) {
 func (s *Server) release(c *conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if r := c.dedicatedExit; s.dedicatedLocal && r.ticket != nil && !s.closed &&
+		c.panicked == nil && !c.dedicatedFailed && c.localPrincipal == r.user &&
+		c.retirementTickets[r.user] == r.ticket && r.ticket.record == s.retiredLocal[r.user] {
+		if _, original := s.conns[c]; original && r.ticket.record.remaining > 0 {
+			// Only the original connection owner's terminal release can
+			// acknowledge its ticket. A vanished connection is not proof.
+			r.ticket.record.remaining--
+			delete(c.retirementTickets, r.user)
+		}
+	}
 	delete(s.conns, c)
 	if c.counted.CompareAndSwap(true, false) {
 		s.preAuth--

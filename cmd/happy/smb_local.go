@@ -201,22 +201,23 @@ func runSMBLocal(ctx context.Context, args []string, out io.Writer) error {
 }
 
 type localSMBRuntime struct {
-	retireLocalAccount func(string) (smb.LocalAccountRetirementState, error)
-	observeRetirement  func(string) (smb.LocalAccountRetirementState, error)
-	freezeAccountData  func(string) (smb.LocalDataFreezeState, error)
-	observeDataFreeze  func(string) (smb.LocalDataFreezeState, error)
-	address            string
-	encryptionRequired bool
-	additionalNames    []string
-	writableWorkspace  string
-	ready              atomic.Bool
-	credentialsRevoked atomic.Bool
-	accountCount       int // immutable once the managed runtime is exposed
-	resources          sync.Once
-	release            func()
-	stopContext        func() bool
-	done               chan struct{}
-	err                error
+	dedicatedAccountTransports bool
+	retireLocalAccount         func(string) (smb.LocalAccountRetirementState, error)
+	observeRetirement          func(string) (smb.LocalAccountRetirementState, error)
+	freezeAccountData          func(string) (smb.LocalDataFreezeState, error)
+	observeDataFreeze          func(string) (smb.LocalDataFreezeState, error)
+	address                    string
+	encryptionRequired         bool
+	additionalNames            []string
+	writableWorkspace          string
+	ready                      atomic.Bool
+	credentialsRevoked         atomic.Bool
+	accountCount               int // immutable once the managed runtime is exposed
+	resources                  sync.Once
+	release                    func()
+	stopContext                func() bool
+	done                       chan struct{}
+	err                        error
 }
 
 func (r *localSMBRuntime) Close() {
@@ -230,6 +231,7 @@ func (r *localSMBRuntime) shutdown() {
 }
 func (r *localSMBRuntime) Status() core.NativeSMBStatus {
 	status := core.NativeSMBStatus{Enabled: true, Listening: r.ready.Load(), Address: r.address, Share: "happy", AdditionalShares: append([]string(nil), r.additionalNames...), WritableWorkspace: r.writableWorkspace, ReadOnly: true, SigningRequired: true, EncryptionRequired: r.encryptionRequired}
+	status.DedicatedAccountTransports = status.Listening && r.dedicatedAccountTransports
 	if !status.Listening && r.credentialsRevoked.Load() {
 		select {
 		case <-r.done:
@@ -369,12 +371,33 @@ func prepareManagedNativeSMB(ctx context.Context, p core.NativeSMBProfile) (*pre
 	}, nil
 }
 
-func startManagedNativeSMB(ctx context.Context, p core.NativeSMBProfile) (*localSMBRuntime, error) {
+func prepareApprovedNativeSMB(ctx context.Context, p core.NativeSMBProfile, startup *core.NativeSMBStartup) (*preparedNativeSMB, error) {
+	defer startup.Close()
+	if ctx == nil || ctx.Err() != nil || !startup.Current(p) {
+		return nil, errors.New("smb_native_profile_invalid")
+	}
 	ready, err := prepareManagedNativeSMB(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	runtime, err := startProfileSMB(ctx, ready.defaultShare, ready.defaultReaders, ready.extraShares, ready.user, ready.password, p.Port, p.PrivateLAN, ready.workspace, &ready.admission)
+	return finishApprovedNativeSMB(ctx, p, startup, ready)
+}
+
+func finishApprovedNativeSMB(ctx context.Context, p core.NativeSMBProfile, startup *core.NativeSMBStartup, ready *preparedNativeSMB) (*preparedNativeSMB, error) {
+	if !ready.watch.current(ctx) || !startup.Current(p) || ctx.Err() != nil {
+		clear(ready.watch.key[:])
+		ready.workspace.close()
+		return nil, errors.New("smb_native_profile_invalid")
+	}
+	return ready, nil
+}
+
+func startManagedNativeSMB(ctx context.Context, p core.NativeSMBProfile, startup *core.NativeSMBStartup) (*localSMBRuntime, error) {
+	ready, err := prepareApprovedNativeSMB(ctx, p, startup)
+	if err != nil {
+		return nil, err
+	}
+	runtime, err := startProfileSMB(ctx, ready.defaultShare, ready.defaultReaders, ready.extraShares, ready.user, ready.password, p.Port, p.PrivateLAN, ready.workspace, &ready.admission, p.DedicatedAccountTransports)
 	if err != nil {
 		clear(ready.watch.key[:])
 		ready.workspace.close()
@@ -432,7 +455,7 @@ func (l *smbPrivateListener) Accept() (net.Conn, error) {
 }
 
 func startLocalSMB(ctx context.Context, f filesystem.Filesystem, readers []localSMBReader, extras []localSMBExtraShare, user, password string, port int) (*localSMBRuntime, error) {
-	return startProfileSMB(ctx, f, readers, extras, user, password, port, nil, nil, nil)
+	return startProfileSMB(ctx, f, readers, extras, user, password, port, nil, nil, nil, false)
 }
 
 // Standalone smb-local retains its explicit one-account startup. Native
@@ -444,7 +467,10 @@ func smbProfileRegistration(s *smb.Server, admission *core.NativeSMBAdmission) f
 	return func(name, secret string) { admission.Register(s.AddUser, name, secret) }
 }
 
-func startProfileSMB(ctx context.Context, f filesystem.Filesystem, readers []localSMBReader, extras []localSMBExtraShare, user, password string, port int, lan *core.NativeSMBPrivateLAN, workspace *localSMBWorkspace, admission *core.NativeSMBAdmission) (*localSMBRuntime, error) {
+func startProfileSMB(ctx context.Context, f filesystem.Filesystem, readers []localSMBReader, extras []localSMBExtraShare, user, password string, port int, lan *core.NativeSMBPrivateLAN, workspace *localSMBWorkspace, admission *core.NativeSMBAdmission, dedicated bool) (*localSMBRuntime, error) {
+	if dedicated && admission == nil {
+		return nil, errors.New("smb_native_profile_invalid")
+	}
 	if ctx == nil || ctx.Err() != nil || port < 1024 || port > 65535 {
 		return nil, errors.New("smb_local_input_unavailable")
 	}
@@ -461,7 +487,11 @@ func startProfileSMB(ctx context.Context, f filesystem.Filesystem, readers []loc
 			}
 		}
 	}
-	s := smb.New()
+	newServer := smb.New
+	if dedicated {
+		newServer = smb.NewDedicatedLocalServer
+	}
+	s := newServer()
 	s.SetName("HAPPY")
 	s.RequireSigning = true
 	s.EncryptData = lan != nil
@@ -567,9 +597,18 @@ func startProfileSMB(ctx context.Context, f filesystem.Filesystem, readers []loc
 	if lan != nil {
 		l = &smbPrivateListener{Listener: l, local: local, peer: peer}
 	}
-	r := &localSMBRuntime{address: address, encryptionRequired: lan != nil, additionalNames: names, writableWorkspace: workspaceName, done: make(chan struct{}), release: func() { _ = l.Close(); _ = s.Close(); workspace.close() }}
-	r.retireLocalAccount = s.RetireLocalAccount
-	r.observeRetirement = s.LocalAccountRetirementStatus
+	r := &localSMBRuntime{dedicatedAccountTransports: dedicated, address: address, encryptionRequired: lan != nil, additionalNames: names, writableWorkspace: workspaceName, done: make(chan struct{}), release: func() { _ = l.Close(); _ = s.Close(); workspace.close() }}
+	if dedicated {
+		r.retireLocalAccount = s.RetireLocalAccount
+		r.observeRetirement = s.LocalAccountRetirementStatus
+	} else {
+		// The separate data freeze uses this same management controller.
+		// Do not give it a hard-retirement callback for shared transports.
+		deny := func(string) (smb.LocalAccountRetirementState, error) {
+			return 0, smb.ErrLocalRetirementUnavailable
+		}
+		r.retireLocalAccount, r.observeRetirement = deny, deny
+	}
 	r.freezeAccountData = s.FreezeLocalAccountData
 	r.observeDataFreeze = s.LocalAccountDataFreezeStatus
 	r.ready.Store(true)

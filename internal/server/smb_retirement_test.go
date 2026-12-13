@@ -20,11 +20,13 @@ func TestSMBRetirementOwnerReviewAndLocalReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	native := smb.New()
+	native := smb.NewDedicatedLocalServer()
 	defer native.Close()
 	native.AddUser("alice", "synthetic-a")
 	native.AddUser("bob", "synthetic-b")
-	if err = s.ConfigureNativeSMBStatus(func() core.NativeSMBStatus { return core.NativeSMBStatus{Enabled: true, Listening: true} }); err != nil {
+	if err = s.ConfigureNativeSMBStatus(func() core.NativeSMBStatus {
+		return core.NativeSMBStatus{Enabled: true, Listening: true, DedicatedAccountTransports: true}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.ConfigureNativeSMBRetirement(native.RetireLocalAccount, native.LocalAccountRetirementStatus); err != nil {
@@ -112,11 +114,13 @@ func TestSMBDataFreezeOwnerAndOperationBinding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			native := smb.New()
+			native := smb.NewDedicatedLocalServer()
 			defer native.Close()
 			native.AddUser("alice", "synthetic-a")
 			native.AddUser("bob", "synthetic-b")
-			if err = s.ConfigureNativeSMBStatus(func() core.NativeSMBStatus { return core.NativeSMBStatus{Enabled: true, Listening: true} }); err != nil {
+			if err = s.ConfigureNativeSMBStatus(func() core.NativeSMBStatus {
+				return core.NativeSMBStatus{Enabled: true, Listening: true, DedicatedAccountTransports: true}
+			}); err != nil {
 				t.Fatal(err)
 			}
 			if err = s.ConfigureNativeSMBRetirement(native.RetireLocalAccount, native.LocalAccountRetirementStatus); err != nil {
@@ -192,5 +196,55 @@ func TestSMBDataFreezeOwnerAndOperationBinding(t *testing.T) {
 			check(smbDataReceipt, body, 403)
 			check(smbDataPreview, body, 403)
 		})
+	}
+}
+
+func TestSMBSharedTransportOnlyAllowsDataFreeze(t *testing.T) {
+	base := enrolledFixture(t)
+	ts := httptest.NewUnstartedServer(nil)
+	s, err := NewWithOrigin(base.gateway, "unused", "https://"+ts.Listener.Addr().String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := smb.New()
+	defer native.Close()
+	native.AddUser("alice", "synthetic-a")
+	if err = s.ConfigureNativeSMBStatus(func() core.NativeSMBStatus { return core.NativeSMBStatus{Enabled: true, Listening: true} }); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfigureNativeSMBRetirement(native.RetireLocalAccount, native.LocalAccountRetirementStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfigureNativeSMBDataFreeze(native.FreezeLocalAccountData, native.LocalAccountDataFreezeStatus); err != nil {
+		t.Fatal(err)
+	}
+	ts.Config.Handler = s
+	ts.StartTLS()
+	defer ts.Close()
+	f := &acmeHTTPFixture{fileServerFixture: &fileServerFixture{s: s, ts: ts}}
+	f.login(t, "fixture-owner")
+	status := f.command(t, managedSMBStatusPath, "", func(r *http.Request) { r.Method = http.MethodGet })
+	if status.status != 200 || strings.Contains(string(status.body), "dedicatedAccountTransports") || !strings.Contains(string(status.body), `"revokeDataAccess":true`) {
+		t.Fatal("wrong shared status", status.status)
+	}
+	const body = `{"account":"alice"}`
+	for _, path := range []string{smbRetirePreview, smbRetireReceipt, smbRetireExecute} {
+		if got := f.command(t, path, body, nil); got.status != 409 {
+			t.Fatal("shared hard path not gated", path, got.status)
+		}
+	}
+	var stamp struct {
+		Review string `json:"review"`
+	}
+	res := f.command(t, smbDataPreview, body, nil)
+	if res.status != 200 || json.Unmarshal(res.body, &stamp) != nil || stamp.Review == "" {
+		t.Fatal("shared data review", res.status)
+	}
+	execute := fmt.Sprintf(`{"account":"alice","review":%q,"confirmDataOnlyUntilRestart":true}`, stamp.Review)
+	if res := f.command(t, smbDataExecute, execute, nil); res.status != 202 {
+		t.Fatal("shared data freeze", res.status)
+	}
+	if res := f.command(t, smbDataReceipt, body, nil); res.status != 200 {
+		t.Fatal("shared data status", res.status)
 	}
 }

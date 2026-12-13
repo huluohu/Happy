@@ -1,18 +1,20 @@
 # SMB：本机签名只读共享
 
+示例中的大写占位符需要先换成你自己的目录、文件或地址；文档不提供真实环境的路径或凭据。
+
 `happy smb-local` 在一个明确的本机回环高位端口上，共享由本机操作员选择的文件或目录快照，不依赖 Samba 守护进程。这是早期受限运行模式，不是图形化 SMB 全模块。
 
 - 使用两个分开的 0700 本机目录。放在其中的共享源文件、凭据文件须是当前进程所有者的常规私有文件（0600），禁止符号链接和多硬链接。
 - 共享源只取启动时的内容。文件模式上限 4 MiB，仅共享指定文件；目录模式包含子目录，最多 64 项、8 层、总计 16 MiB，单文件仍不超过 4 MiB。目录下拒绝符号链接、硬链接、非私有文件、大小写重名及设备保留名；目录内的名称支持常用及扩展 A 区汉字、英数字、常见西欧拉丁重音字母和有限分隔符。可含中间的普通空格（如 `团队 文件/季度 报告.bin`）。支持组合和分解写法（如 `Équipe privée/Résumé.bin`），目录只列规范化后的名称；同一目录中的等价名称或大小写重名都拒绝。不是通用 Unicode 支持。不接受尾部空格或点、Windows 保留名、表情或控制字符。同属当前用户的常规 `.DS_Store` 文件不公开、不读取，仍计入扫描上限；该名称的链接或目录仍拒绝。单文件模式和配置中的宿主路径规则不变。始终拒绝写入、删除和重命名。
 - 凭据文件为精确 JSON：`username` 和 `password`。请用独立、随机、至少 32 字符的安全值，不要复用 Happy、系统或其他服务密码，不要把口令放在命令参数。实例运行时会将必要凭据留在进程内存，直到停止。
-- 强制 SMB 消息签名，不支持匿名或访客。监听固定 `127.0.0.1`，不打开公网/局域网；SIGTERM 停止服务。不要把这个回环模式通过其他工具暴露到公网。
+- 强制 SMB 消息签名，不支持匿名或访客。监听固定 本机回环地址，不打开公网/局域网；SIGTERM 停止服务。不要把这个回环模式通过其他工具暴露到公网。
 
 ```sh
-happy smb-local --file=/private/share/example.bin \
-  --credentials=/private/credentials/smb.json --port=14445
+happy smb-local --file="$SMB_SOURCE_FILE" \
+  --credentials="$SMB_CREDENTIAL_INPUT" --port=14445
 ```
 
-目录模式将第一行的 `--file=/private/share/example.bin` 替换为 `--directory=/private/share`。凭据必须放在所选目录之外；只选存有待共享文件的目录，并在启动取快照期间停止修改。
+目录模式将第一行的 `--file="$SMB_SOURCE_FILE"` 替换为 `--directory="$SMB_SHARE_DIR"`。凭据必须放在所选目录之外；只选存有待共享文件的目录，并在启动取快照期间停止修改。
 
 使用实际独立 Go SMB 客户端验证本地 SMB 3.1.1 签名登录、线上的签名读请求及响应、精确字节、写保护及错误凭据拒绝。Linux Samba 4.22.11 自带客户端也已在回环验证签名登录、只读快照精确读回与写入拒绝，以及专用工作区内改名。Windows/Finder、普通共享的写入权限、局域网与 NAS 仍需单独验收。这里也不代表上游库只提供 SMB 3.1.1。
 
@@ -20,16 +22,16 @@ happy smb-local --file=/private/share/example.bin \
 
 ## 放在大喜原生管理进程中运行（Linux）
 
-管理员可在已初始化的原生 HTTPS 部署上加 `--smb-native-profile=/absolute/private/profile.json`。
+管理员可在已初始化的原生 HTTPS 部署上加 `--smb-native-profile="$SMB_PROFILE"`。
 这是默认关闭的本机只读共享，不接受由网页传入的文件位置。启动配置文件须为当前用户所
 拥有的 0600 JSON，且与认证文件都在大喜数据和共享目录之外；共享目录不得等于、包含或
 位于大喜数据目录内。配置文件示例如下，用户名和密码仍放在独立的 (0600) 凭据文件里：
 
 ```json
-{"version":1,"directory":"/private/share","credentialFile":"/private/credentials/smb.json","port":14445}
+{"version":1,"directory":"<SMB_SHARE_DIR>","credentialFile":"<SMB_CREDENTIAL_INPUT>","port":14445}
 ```
 
-功能开启后，监听严格限于 `127.0.0.1`，不能使用管理端口，也不能使用已占用的端口。
+功能开启后，监听严格限于 本机回环地址，不能使用管理端口，也不能使用已占用的端口。
 管理员管理页可读取实际监听状态，不显示源路径、账号或凭据。服务启动时取只读快照，
 退出大喜会同时关闭 SMB 监听。沿用消息签名、拒绝访客和所有写动作的原有约束。
 
@@ -42,8 +44,8 @@ happy smb-local --file=/private/share/example.bin \
 更新私有配置、重新启动服务之前，可以用原部署的数据目录和管理监听地址检查：
 
 ```sh
-happy smb-profile-check --profile=/private/smb/profile.json \
-  --data=/private/happy-data --management-listen=127.0.0.1:16666
+happy smb-profile-check --profile="$SMB_PROFILE" \
+  --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"
 ```
 
 该命令复用启动时的共享快照与账号检查，能发现共享目录不合规、文件权限不安全、
@@ -60,12 +62,12 @@ happy smb-profile-check --profile=/private/smb/profile.json \
 ```json
 {
   "version": 1,
-  "directory": "/private/share-default",
-  "credentialFile": "/private/smb/credential.json",
+  "directory": "<SMB_EXAMPLE_SHARE_DEFAULT>",
+  "credentialFile": "<SMB_EXAMPLE_CREDENTIAL_JSON>",
   "port": 14445,
   "additionalShares": [
-    {"name": "team-files", "directory": "/private/share-team"},
-    {"name": "archive", "directory": "/private/share-archive"}
+    {"name": "team-files", "directory": "<SMB_EXAMPLE_SHARE_TEAM>"},
+    {"name": "archive", "directory": "<SMB_EXAMPLE_SHARE_ARCHIVE>"}
   ]
 }
 ```
@@ -77,7 +79,7 @@ happy smb-profile-check --profile=/private/smb/profile.json \
 总大小 16 MiB 的限制，一次最多四份。不要在取快照阶段改源文件。
 
 未单独指定凭据的附加共享使用默认 SMB 账号。若某个附加共享只应由另一人读取，
-为它加上可选的 `"credentialFile": "/private/smb/team-credential.json"`。
+为它加上可选的 `"credentialFile": "<SMB_EXAMPLE_TEAM_CREDENTIAL_JSON>"`。
 每个独立文件须是专用的 0600 私有文件，放在所有共享与大喜数据目录之外；
 每个独立共享必须使用不同的用户名，建议使用不同的随机密码。密码为 32 至 128 个
 英数字、连字符或下划线。
@@ -94,9 +96,9 @@ happy smb-profile-check --profile=/private/smb/profile.json \
 ```json
 {
   "name": "team-files",
-  "directory": "/private/share-team",
-  "credentialFile": "/private/smb/team-owner.json",
-  "readerCredentialFiles": ["/private/smb/team-reviewer.json"]
+  "directory": "<SMB_EXAMPLE_SHARE_TEAM>",
+  "credentialFile": "<SMB_EXAMPLE_TEAM_OWNER_JSON>",
+  "readerCredentialFiles": ["<SMB_EXAMPLE_TEAM_REVIEWER_JSON>"]
 }
 ```
 
@@ -106,7 +108,7 @@ happy smb-profile-check --profile=/private/smb/profile.json \
 的所有权及 0600 权限检查。任何一个协作者配置无效时，整个 SMB 监听都不会打开。
 
 默认 `happy` 共享也支持一至两名额外读者：在启动配置 JSON 的顶层添加
-`"readerCredentialFiles": ["/private/smb/default-reviewer.json"]`。顶层新增的读者只读
+`"readerCredentialFiles": ["<SMB_EXAMPLE_DEFAULT_REVIEWER_JSON>"]`。顶层新增的读者只读
 `happy`，不会自动获得附加共享权限，即使附加共享省略了 `credentialFile` 并沿用原默认账号。
 他们与附加共享的凭据文件和用户名也不能重复。
 
@@ -119,9 +121,9 @@ happy smb-profile-check --profile=/private/smb/profile.json \
 ```json
 {
   "version": 2,
-  "directory": "/private/share",
-  "credentialFile": "/private/smb/main.json",
-  "readerCredentialFiles": ["/private/smb/backup.json"],
+  "directory": "<SMB_SHARE_DIR>",
+  "credentialFile": "<SMB_EXAMPLE_MAIN_JSON>",
+  "readerCredentialFiles": ["<SMB_EXAMPLE_BACKUP_JSON>"],
   "port": 14445,
   "suspendedAccounts": ["main-reader"]
 }
@@ -146,8 +148,22 @@ A 也不能重新登录；同一条 TCP 连接上的 B 仍可用原句柄读写�
 查询原账号的暂停结果。正在监听不代表暂停成功；系统不会自动重试，只有明确提示重试
 时才重新核对、确认。暂停仅持续到本次 SMB 服务进程重启，重启后按启动配置授权。
 
-「临时断开账号」则会结束该账号的会话，可能中断共用连接的其他账号。两种操作的
-回执不能互换，同一账号在本次运行中不能从一种操作切换到另一种。
+### 只断开一个账号的连接（Linux 原生，可选）
+
+默认允许多个账号共用 TCP 连接，只能暂停数据访问，不能单独强制断开其中一个账号。
+如需单独断开，先停服，在原私有 SMB 启动配置（版本 1 或 2）顶层加入
+`"dedicatedAccountTransports": true`，运行 `smb-profile-check` 核对后按原路径启动。
+无需更改 Compose、挂载或端口。恢复默认方式时，停服、删除该字段、重新检查并启动。
+
+停服会关闭所有旧连接，不会把共享连接自动拆开。请让每个账号分别建立新的 TCP 连接；
+同一账号可在自己的连接上打开多个会话。即使退出全部会话，也不能在原连接上换账号，
+必须新建连接。若客户端只能复用同一连接，请保留默认模式。
+
+在「本机 SMB 共享」查看监听状态，选择「临时断开账号」，核对账号后确认。断开 A
+会关闭 A 的所有专用连接，原句柄失效，A 在本次服务重启前不能重新登录；B 可继续
+使用自己的原连接和句柄。回执只证明本机处理结果，不保证远端已收到通知。结果未知时
+先查询原操作，不要重复提交。断开和暂停的回执不能互换，同一账号在本次运行中
+不能从一种操作切换到另一种。
 
 如需永久移除账号，请修改启动配置。**移走凭据文件会影响整个监听器**：主程序每隔约半秒
 复核启动时接纳的凭据。发现缺失、内容改变或权限检查不再通过后，会关闭整个
@@ -162,7 +178,7 @@ SMB 回环监听并断开已连接的客户端；大喜 HTTPS 管理仍可用。
 
 ```sh
 happy smb-local --scratch=volatile \
-  --credentials=/private/credentials/smb-scratch.json --port=14445
+  --credentials="$SMB_TEMP_CREDENTIAL_INPUT" --port=14445
 ```
 
 客户端挂载 `happy-scratch`，不是原有的 `happy`。它只接受一个专用账号，固定在本机高位
@@ -180,8 +196,8 @@ IPv4 回环端口，仍强制 SMB 签名，拒绝访客。可创建、顺序写�
 先建立一个**新的空目录**（仅运行 Happy 的账号拥有，权限 0700），并在另一个私有目录准备专用凭据。启动时显式选择它：
 
 ```sh
-happy smb-local --scratch-store=/private/smb-workbench \
-  --credentials=/private/credentials/smb-workbench.json --port=14445
+happy smb-local --scratch-store="$SMB_WORKSPACE" \
+  --credentials="$SMB_WORKSPACE_CREDENTIAL_INPUT" --port=14445
 ```
 
 客户端挂载 `happy-workbench`。仍只监听本机回环、强制签名、仅接受一个专用账号，沿用临时
@@ -202,8 +218,8 @@ happy smb-local --scratch-store=/private/smb-workbench \
 只读审阅、普通目录共享或 HTTPS 管理配置：
 
 ```sh
-happy smb-local --scratch-store=/private/smb-workbench --workbench-rename=on \
-  --credentials=/private/credentials/smb-workbench.json --port=14445
+happy smb-local --scratch-store="$SMB_WORKSPACE" --workbench-rename=on \
+  --credentials="$SMB_WORKSPACE_CREDENTIAL_INPUT" --port=14445
 ```
 
 `happy-workbench` 仍只在本机回环开放、强制消息签名。该模式同一时间只接纳一条
@@ -222,7 +238,7 @@ Windows、Finder、Samba 客户端、NAS、局域网和多用户写入权限仍�
 退出源工作区进程后，建立另一处专用的 0700 空目录，然后执行：
 
 ```sh
-happy smb-workbench-copy --source=/private/smb-workbench --destination=/private/smb-workbench-copy
+happy smb-workbench-copy --source="$SMB_WORKSPACE" --destination="$SMB_WORKSPACE_COPY"
 ```
 
 命令只复制经过校验的已提交快照，拒绝仍运行的源、存在未完成暂存文件的源和已经有内容的目标。
@@ -238,8 +254,8 @@ SHA-256。可用原启动方式将 `--scratch-store` 指向副本，另行指定
 0700 空目录：
 
 ```sh
-happy smb-workbench-copy --source=/private/smb-workbench \
-  --destination=/private/smb-recovered --salvage-confirmed \
+happy smb-workbench-copy --source="$SMB_WORKSPACE" \
+  --destination="$SMB_RECOVERY_COPY" --salvage-confirmed \
   --expect-sha256="$TRUSTED_WORKBENCH_SHA256"
 ```
 
@@ -262,8 +278,8 @@ happy smb-workbench-copy --source=/private/smb-workbench \
 `happy-workbench-review`，而不是原可写共享：
 
 ```sh
-happy smb-local --workbench-review=/private/smb-workbench-copy \
-  --credentials=/private/credentials/smb-review.json --port=14446
+happy smb-local --workbench-review="$SMB_WORKSPACE_COPY" \
+  --credentials="$SMB_REVIEW_CREDENTIAL_INPUT" --port=14446
 ```
 
 仅 Linux 本机回环、强制签名、一个专用账号。该模式拒绝覆写、创建、删除和重命名，
@@ -282,9 +298,9 @@ happy smb-local --workbench-review=/private/smb-workbench-copy \
 停止副本的读写或审阅进程。用另行保管的冷复制回执摘要和一个独立的 0700 输出目录：
 
 ```sh
-happy smb-workbench-export --source=/private/smb-workbench-copy \
+happy smb-workbench-export --source="$SMB_WORKSPACE_COPY" \
   --expect-sha256="$TRUSTED_WORKBENCH_SHA256" --file=report.bin \
-  --output=/private/restored-files/report.bin
+  --output="$SMB_EXPORTED_FILE"
 ```
 
 这条 Linux 本机命令不会开监听、不需要 SMB 凭据、不改副本，也不会覆盖已有目标。
@@ -303,8 +319,8 @@ happy smb-workbench-export --source=/private/smb-workbench-copy \
 把一份专为共享准备的本机文件加入另一处专用的 0700 空目录：
 
 ```sh
-happy smb-workbench-import --source=/private/smb-workbench \
-  --destination=/private/smb-imported --input=/private/share-input/review.bin \
+happy smb-workbench-import --source="$SMB_WORKSPACE" \
+  --destination="$SMB_IMPORT_COPY" --input="$SMB_IMPORT_FILE" \
   --name='审计 Q4.bin' --expect-sha256="$TRUSTED_WORKBENCH_SHA256" \
   --input-sha256="$TRUSTED_FILE_SHA256"
 ```
@@ -319,12 +335,12 @@ happy smb-workbench-import --source=/private/smb-workbench \
 
 ## 原生 Linux：限定一台内网客户端的加密只读共享
 
-默认仍只绑定 `127.0.0.1`。只有在已有管理员登记、管理口仍为本机 HTTPS 的原生
+默认仍只绑定 本机回环地址。只有在已有管理员登记、管理口仍为本机 HTTPS 的原生
 Linux 部署中，才可在原生 SMB 启动配置加入下面这个字段。保留现有目录、专用凭据和
 `port` 设置；用实际地址替换示例：
 
 ```json
-"privateLAN": {"address":"192.168.57.10","client":"192.168.57.21"}
+"privateLAN": {"address":"<SMB_LAN_LISTEN_ADDRESS>","client":"<SMB_LAN_CLIENT_ADDRESS>"}
 ```
 
 服务器只绑定配置的专用 RFC1918 IPv4 和已有高位端口。只允许指定的 TCP 套接字对端；
@@ -350,14 +366,14 @@ Windows 桌面、Finder、NAS 和 Docker 不由本功能的独立 Linux 验证�
 ```json
 {
   "version": 1,
-  "directory": "/private/published-snapshot",
-  "credentialFile": "/private/smb/snapshot-reader.json",
+  "directory": "<SMB_EXAMPLE_PUBLISHED_SNAPSHOT>",
+  "credentialFile": "<SMB_EXAMPLE_SNAPSHOT_READER_JSON>",
   "port": 14445,
   "persistentWorkspace": {
     "name": "project-files",
-    "directory": "/private/project-workspace",
-    "writerCredentialFile": "/private/smb/project-writer.json",
-    "readerCredentialFiles": ["/private/smb/project-reviewer.json"]
+    "directory": "<SMB_EXAMPLE_PROJECT_WORKSPACE>",
+    "writerCredentialFile": "<SMB_EXAMPLE_PROJECT_WRITER_JSON>",
+    "readerCredentialFiles": ["<SMB_EXAMPLE_PROJECT_REVIEWER_JSON>"]
   }
 }
 ```
@@ -365,7 +381,7 @@ Windows 桌面、Finder、NAS 和 Docker 不由本功能的独立 Linux 验证�
 1. 为工作区创建一份全新的专用空目录（当前进程用户所有，权限 0700），或选择同一版本已创建且停止使用的工作区。它不得与任何快照、凭据、配置或大喜数据目录交叠；也不接受符号链接或普通的现有文件目录。不要手工编辑内部持久快照。
 2. 为写入者和一至两名只读者分别设置独立的 0600 凭据文件，所有用户名和文件在这一份配置中必须唯一。写入者可更新工作区文件；只读者可读同一个工作区但不能上传、改名或删除。原共享用户无法访问工作区，工作区用户也不会获得原共享权限。
 3. 停止实例后可以用上面的 `smb-profile-check` 检查，工作区会被短暂锁定但不会写入。以同一份 `--smb-native-profile` 启动后，通过原生 HTTPS 管理页查看工作区标签和监听地址。客户端始终要求签名、不接纳访客；本功能不能与 `privateLAN` 合用。不要把该回环口转发到外部。
-4. 在独立客户端通过 `//127.0.0.1/project-files` 及配置的高位端口登录。重启后用同一账号和工作区读取持久数据。写操作相互串行，工作区仅支持有界平铺文件：至多 32 项，总计 8 MiB，单文件 1 MiB；改名不会替换另一个同名对象。普通大容量目录、多写入者、树形编辑和 Windows/Finder/NAS 未验收。
+4. 在独立客户端通过 `//<SMB_LOOPBACK_HOST>/project-files` 及配置的高位端口登录。重启后用同一账号和工作区读取持久数据。写操作相互串行，工作区仅支持有界平铺文件：至多 32 项，总计 8 MiB，单文件 1 MiB；改名不会替换另一个同名对象。普通大容量目录、多写入者、树形编辑和 Windows/Finder/NAS 未验收。
 5. 如果一个启动时批准的凭据文件被移走、替换或权限不再合规，当前实现会关闭整个 SMB 监听和现有连接，HTTPS 管理保留。不做动态授予，也不会自动恢复；修订私有配置后从停服状态重新检查并启动。
 
 隔离 Linux 原生进程上，用 Samba 原版客户端做签名读写测试，另用独立客户端持有已认证的只读连接；该证据不等于生产网络、其他平台或 SMB 全模块验收。
@@ -377,7 +393,7 @@ Windows 桌面、Finder、NAS 和 Docker 不由本功能的独立 Linux 验证�
 
 ```json
 "backend": "directory",
-"additionalWriterCredentialFiles": ["/private/smb/second-writer.json"]
+"additionalWriterCredentialFiles": ["<SMB_EXAMPLE_SECOND_WRITER_JSON>"]
 ```
 
 不设 `backend` 时原有小型工作区不变。升级到普通目录模式时要选一个新的专用目录，迁移时
@@ -401,12 +417,12 @@ Windows 桌面、Finder、NAS 和 Docker 不由本功能的独立 Linux 验证�
 
 ```json
 {
-  "privateLAN": {"address": "192.168.57.10", "client": "192.168.57.21"},
+  "privateLAN": {"address": "<SMB_LAN_LISTEN_ADDRESS>", "client": "<SMB_LAN_CLIENT_ADDRESS>"},
   "persistentWorkspace": {
     "name": "project-files",
-    "directory": "/private/project-directory",
-    "writerCredentialFile": "/private/smb/project-writer.json",
-    "readerCredentialFiles": ["/private/smb/project-reviewer.json"],
+    "directory": "<SMB_EXAMPLE_PROJECT_DIRECTORY>",
+    "writerCredentialFile": "<SMB_EXAMPLE_PROJECT_WRITER_JSON>",
+    "readerCredentialFiles": ["<SMB_EXAMPLE_PROJECT_REVIEWER_JSON>"],
     "backend": "directory",
     "privateLANWritable": true
   }

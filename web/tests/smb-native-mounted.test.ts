@@ -601,7 +601,12 @@ test("SMB temporary retirement requires a fresh review, survives pending without
     {
       imports: {
         "./smb-native-api": {
-          readNativeSMBStatus: async () => ({ enabled: true, listening: true }),
+          readNativeSMBStatus: async () => ({
+            enabled: true,
+            listening: true,
+            dedicatedAccountTransports: true,
+            dedicatedAccountTransports: true,
+          }),
           reviewNativeSMBRetirement: async (_who: unknown, account: string) => {
             calls.push(["review", account]);
             return "token";
@@ -682,7 +687,12 @@ test("pending and settled use a read-only receipt, not another execute, across s
     {
       imports: {
         "./smb-native-api": {
-          readNativeSMBStatus: async () => ({ enabled: true, listening: true }),
+          readNativeSMBStatus: async () => ({
+            enabled: true,
+            listening: true,
+            dedicatedAccountTransports: true,
+            dedicatedAccountTransports: true,
+          }),
           reviewNativeSMBRetirement: async () => {
             reviews++;
             return "review";
@@ -778,6 +788,7 @@ test("SMB unknown execution stays read-only through listener refresh and lost re
           readNativeSMBStatus: async () => ({
             enabled: true,
             listening: true,
+            dedicatedAccountTransports: true,
             share: "team",
             address: "127.0.0.1:14445",
           }),
@@ -869,7 +880,12 @@ test("SMB keeps account-specific receipt access while switching targets in a sin
     {
       imports: {
         "./smb-native-api": {
-          readNativeSMBStatus: async () => ({ enabled: true, listening: true }),
+          readNativeSMBStatus: async () => ({
+            enabled: true,
+            listening: true,
+            dedicatedAccountTransports: true,
+            dedicatedAccountTransports: true,
+          }),
           reviewNativeSMBRetirement: async (_who: unknown, name: string) => {
             calls.push("review:" + name);
             if (retry) throw Error("lost retry preview");
@@ -973,7 +989,7 @@ test("SMB keeps account-specific receipt access while switching targets in a sin
   assert.equal(calls.length, 8);
 });
 
-test("SMB explains shared encrypted transport before confirmation and after lost or settled receipts", async (t) => {
+test("SMB explains dedicated account transport before confirmation and after lost or settled receipts", async (t) => {
   let expire!: () => void;
   const calls: string[] = [];
   const host = harness(
@@ -994,6 +1010,7 @@ test("SMB explains shared encrypted transport before confirmation and after lost
           readNativeSMBStatus: async () => ({
             enabled: true,
             listening: true,
+            dedicatedAccountTransports: true,
             encryptionRequired: true,
             share: "team",
             address: "192.168.1.2:14445",
@@ -1041,18 +1058,11 @@ test("SMB explains shared encrypted transport before confirmation and after lost
   assert.ok(row("expired"));
   const id = "native-smb-shared-impact";
   const impact = () => host.id(id).text ?? "";
-  for (const [locale, phrase] of [
-    ["zh-Hans", "加密连接"],
-    ["zh-Hant", "加密連線"],
-    ["lzh-Hant", "加密連線"],
-    ["fr", "connexion chiffrée"],
-    ["eo", "ĉifritan konekton"],
-    ["en", "encrypted connection"],
-  ] as const) {
+  for (const locale of ["zh-Hans", "zh-Hant", "lzh-Hant", "fr", "eo", "en"]) {
     view.props.locale = locale;
     await flush();
     assert.equal(row("confirm")!.props["aria-describedby"], id);
-    assert.ok(impact().includes(phrase));
+    assert.match(impact(), /TCP/);
   }
   assert.deepEqual(calls, ["review"]);
   await click("confirm");
@@ -1062,7 +1072,7 @@ test("SMB explains shared encrypted transport before confirmation and after lost
       .map((n) => n.text ?? "")
       .join(" ");
   assert.match(content(), /No verified result/);
-  assert.match(impact(), /may need to reconnect/);
+  assert.match(impact(), /separate TCP connection/);
   assert.ok(!row("confirm") && !row("review"));
   await click("receipt");
   assert.match(content(), /all sessions for this account had ended/);
@@ -1093,7 +1103,12 @@ test("SMB checks the age of the unsent review on click, not just on timer delive
       },
       imports: {
         "./smb-native-api": {
-          readNativeSMBStatus: async () => ({ enabled: true, listening: true }),
+          readNativeSMBStatus: async () => ({
+            enabled: true,
+            listening: true,
+            dedicatedAccountTransports: true,
+            dedicatedAccountTransports: true,
+          }),
           reviewNativeSMBRetirement: async () => {
             previews++;
             if (previews === 1) wall += 7000;
@@ -1236,6 +1251,7 @@ test("SMB pasted account must remain exact before review, confirmation and recei
       return json({
         enabled: true,
         listening: true,
+        dedicatedAccountTransports: true,
         readOnly: true,
         signingRequired: true,
         share: "happy",
@@ -1348,7 +1364,12 @@ test("SMB remembers only each target’s last explicit receipt, never a retry pe
     {
       imports: {
         "./smb-native-api": {
-          readNativeSMBStatus: async () => ({ enabled: true, listening: true }),
+          readNativeSMBStatus: async () => ({
+            enabled: true,
+            listening: true,
+            dedicatedAccountTransports: true,
+            dedicatedAccountTransports: true,
+          }),
           reviewNativeSMBRetirement: async (_: unknown, name: string) => {
             calls.push("review:" + name);
             return "new";
@@ -1507,6 +1528,7 @@ test("SMB data pause uses its own review, confirm and receipts, never a hard dis
       return json({
         enabled: true,
         listening: true,
+        dedicatedAccountTransports: true,
         readOnly: true,
         signingRequired: true,
         address: "192.168.1.4:1445",
@@ -1634,6 +1656,7 @@ test("SMB data-only pending receipt cannot enter a new owner or the hard dialog"
           readNativeSMBStatus: async () => ({
             enabled: true,
             listening: true,
+            dedicatedAccountTransports: true,
             revokeDataAccess: true,
           }),
           readNativeSMBDataAccess: async (
@@ -1730,6 +1753,7 @@ for (const interruption of [
                 return {
                   enabled: true,
                   listening: mode !== "stopped",
+                  dedicatedAccountTransports: mode !== "stopped",
                   revokeDataAccess: mode !== "capability",
                 };
               },
@@ -1858,3 +1882,146 @@ for (const interruption of [
     },
   );
 }
+
+test("SMB dedicated account transport follows the owner status without changing the retirement operation", async (t) => {
+  const session = "1".repeat(64),
+    owner = "2".repeat(64);
+  const original = globalThis.fetch;
+  const host = harness(async () => {
+    throw Error("unexpected request");
+  });
+  const mounted = host.mount("SMBNativePanel.vue", {
+    active: true,
+    session,
+    owner,
+    locale: "en",
+  });
+  t.after(() => {
+    mounted.app.unmount();
+    globalThis.fetch = original;
+    setExpectedSession("");
+  });
+  setExpectedSession(session);
+  const calls: string[] = [];
+  const user = "_" + "a".repeat(28) + "1-_";
+  const review = "1900000000." + "3".repeat(64);
+  let dedicated = false;
+  let offline = false;
+  globalThis.fetch = async (url, init) => {
+    const route = String(url).split("/").at(-1)!;
+    calls.push(route);
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("X-Happy-Session"), session);
+    assert.equal(headers.get("X-Happy-Owner"), owner);
+    function json(value: unknown, status = 200) {
+      const body = JSON.stringify(value);
+      return new Response(body, {
+        status,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+      });
+    }
+    if (route === "status" && offline) throw Error("offline");
+    if (route === "status")
+      return json({
+        enabled: true,
+        listening: true,
+        readOnly: true,
+        signingRequired: true,
+        share: "happy",
+        address: "192.168.1.4:1445",
+        encryptionRequired: true,
+        revokeDataAccess: true,
+        ...(dedicated ? { dedicatedAccountTransports: true } : {}),
+      });
+    assert.equal(String(url), "/api/smb-local/retire/" + route);
+    assert.deepEqual(
+      JSON.parse(String(init?.body)),
+      route === "execute"
+        ? { account: user, review, confirmUntilRestart: true }
+        : { account: user },
+    );
+    if (route === "preview") return json({ review });
+    return route === "execute"
+      ? json({ state: "pending", untilRestart: true }, 202)
+      : json({ state: "settled", untilRestart: true });
+  };
+  const node = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+  async function click(id: string) {
+    assert.ok(node(id), id);
+    await node(id)!.props.onClick();
+    await flush();
+  }
+  await click("read");
+  assert.ok(!node("retire") && node("shared"));
+  await click("data-open");
+  const impact = () => host.id("native-smb-shared-impact").text ?? "";
+  assert.match(impact(), /not forcibly closed/);
+  await click("data-close");
+  dedicated = true;
+  await click("read");
+  assert.ok(node("dedicated"));
+  const oldOpen = node("retire")!.props.onClick;
+  await click("retire");
+  node("account")!.props.onInput({ target: { value: user } });
+  await flush();
+  await click("review");
+  for (const locale of ["zh-Hans", "zh-Hant", "lzh-Hant", "fr", "eo", "en"]) {
+    mounted.props.locale = locale;
+    await flush();
+    assert.match(impact(), /TCP/);
+    assert.equal(
+      node("confirm")!.props["aria-describedby"],
+      "native-smb-shared-impact",
+    );
+  }
+  assert.match(impact(), /separate TCP connection/);
+  assert.deepEqual(calls.splice(0), ["status", "status", "preview"]);
+  const oldConfirm = node("confirm")!.props.onClick;
+  dedicated = false;
+  await click("read");
+  await oldOpen();
+  await oldConfirm();
+  await flush();
+  assert.ok(!node("retire") && !node("account") && node("data-open"));
+  assert.deepEqual(calls.splice(0), ["status"]);
+  dedicated = true;
+  await click("read");
+  await click("retire");
+  node("account")!.props.onInput({ target: { value: user } });
+  await flush();
+  await click("review");
+  await oldConfirm();
+  assert.deepEqual(calls, ["status", "preview"]);
+  await click("confirm");
+  const stale = node("recheck")!.props.onClick;
+  offline = true;
+  await click("read");
+  await stale();
+  assert.ok(!node("account"));
+  offline = false;
+  await click("read");
+  assert.ok(!node("review") && node("account")!.props.disabled);
+  await click("receipt");
+  assert.match(impact(), /not split/);
+  assert.deepEqual(calls.splice(0), [
+    "status",
+    "preview",
+    "execute",
+    "status",
+    "status",
+    "receipt",
+  ]);
+  dedicated = false;
+  await click("read");
+  assert.ok(!node("dedicated"));
+  await stale();
+  assert.ok(!node("account") && !node("retire") && node("data-open"));
+  assert.deepEqual(calls, ["status"]);
+  mounted.props.owner = "f".repeat(64);
+  await flush();
+  assert.ok(!node("account"));
+});

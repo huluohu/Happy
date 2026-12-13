@@ -143,7 +143,10 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 		reject(403)
 		return
 	}
-	if status := s.nativeSMBStatus(); !status.Enabled || !status.Listening {
+	// An encrypted late frame after session removal can disconnect a
+	// shared transport. Hard retirement requires a reviewed dedicated
+	// runtime at every step, including execution of an earlier review.
+	if status := s.nativeSMBStatus(); !status.Enabled || !status.Listening || (!dataOnly && !status.DedicatedAccountTransports) {
 		reject(409)
 		return
 	}

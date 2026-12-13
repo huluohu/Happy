@@ -31,7 +31,9 @@ var (
 
 // RetireLocalAccount accepts an exact registered local NTLM account from a
 // trusted administrator of this Server. It never authenticates the caller,
-// disconnects a transport, or persists a retirement across process restart.
+// persists a retirement across process restart, or deliberately closes a
+// shared transport. NewDedicatedLocalServer disconnects only the original
+// account's exclusively bound transports.
 // The earliest result is pending, and is not a session settlement receipt.
 func (s *Server) RetireLocalAccount(user string) (LocalAccountRetirementState, error) {
 	return s.submitLocalRetirement(user, false)
@@ -54,6 +56,18 @@ func (s *Server) submitLocalRetirement(user string, dataOnly bool) (LocalAccount
 		if _, registered := s.users[user]; !registered {
 			return 0, ErrLocalRetirementNotRegistered
 		}
+		if s.dedicatedLocal && !dataOnly {
+			if !validDataAccount(user) {
+				return 0, ErrLocalRetirementUnavailable
+			}
+			// Check the entire set before changing admission or posting a
+			// ticket. Never infer ownership from one session in a mixed set.
+			for c := range s.conns {
+				if !c.validDedicatedBinding() {
+					return 0, ErrLocalRetirementUnavailable
+				}
+			}
+		}
 		if s.retiredLocal == nil {
 			s.retiredLocal = make(map[string]*retirementRecord)
 		}
@@ -62,6 +76,12 @@ func (s *Server) submitLocalRetirement(user string, dataOnly bool) (LocalAccount
 		delete(s.users, user)
 		for c := range s.conns {
 			expected := 0
+			if s.dedicatedLocal && !dataOnly {
+				if c.localPrincipal != user {
+					continue
+				}
+				c.freezeAccountLocked(user)
+			}
 			if dataOnly {
 				expected = c.freezeAccountLocked(user)
 				if expected == 0 {

@@ -799,16 +799,18 @@ func run() error {
 		return fmt.Errorf("oidc_credentials_lifecycle_conflict")
 	}
 	var smbProfile core.NativeSMBProfile
+	var smbStartup *core.NativeSMBStartup
 	if smbNativeRequested {
 		if *smbNativeProfile == "" || identityRequested || flag.NArg() != 0 || *managementOrigin == "" || *managementTLSInput == "" || dockerContainerRequested || !validManagementAddress(*listen) {
 			return fmt.Errorf("smb_native_profile_invalid")
 		}
 		_, port, _ := net.SplitHostPort(*listen)
-		selected, err := core.LoadNativeSMBProfile(*smbNativeProfile, *data, port)
+		selected, approval, err := core.OpenNativeSMBStartup(*smbNativeProfile, *data, port)
 		if err != nil {
 			return err
 		}
-		smbProfile = selected
+		smbProfile, smbStartup = selected, approval
+		defer smbStartup.Close()
 	}
 	var frpNativeProfile core.NativeFRPLocalProfile
 	if frpNativeRequested {
@@ -1316,7 +1318,7 @@ func run() error {
 		if managementTLS == nil || g.AuthenticationMode() != "local-account" || !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
 			return fmt.Errorf("smb_native_requires_enrolled_https")
 		}
-		share, err := startManagedNativeSMB(ctx, smbProfile)
+		share, err := startManagedNativeSMB(ctx, smbProfile, smbStartup)
 		if err != nil {
 			return err
 		}

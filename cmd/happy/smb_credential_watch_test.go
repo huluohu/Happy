@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -71,7 +72,7 @@ func TestManagedSMBCredentialInvalidationClosesListenerAndConnections(t *testing
 			profile := core.NativeSMBProfile{Version: 1, Directory: source, CredentialFile: primary, Port: port,
 				AdditionalShares: []core.NativeSMBShare{{Name: "team-files", Directory: team,
 					ReaderCredentialFiles: []string{reviewer}}}}
-			rt, err := startManagedNativeSMB(t.Context(), profile)
+			rt, err := startManagedCredentialFixture(t, profile)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,7 +154,7 @@ func TestManagedSMBDefaultReaderCannotReplaceAnExistingPrincipal(t *testing.T) {
 	address := rawFreeTCP4Address(t)
 	_, portText, _ := net.SplitHostPort(address)
 	port, _ := strconv.Atoi(portText)
-	r, e := startManagedNativeSMB(t.Context(), core.NativeSMBProfile{
+	r, e := startManagedCredentialFixture(t, core.NativeSMBProfile{
 		Version: 1, Directory: shared, CredentialFile: primary, Port: port, ReaderCredentialFiles: []string{duplicate},
 	})
 	if r != nil {
@@ -167,4 +168,30 @@ func TestManagedSMBDefaultReaderCannotReplaceAnExistingPrincipal(t *testing.T) {
 		connection.Close()
 		t.Fatal("duplicate-identity profile admitted a connection")
 	}
+}
+
+func startManagedCredentialFixture(t *testing.T, p core.NativeSMBProfile) (*localSMBRuntime, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if e := os.Chmod(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	data := filepath.Join(dir, "data")
+	if e := os.Mkdir(data, 0700); e != nil {
+		t.Fatal(e)
+	}
+	profile := filepath.Join(dir, "profile")
+	raw, e := json.Marshal(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(profile, raw, 0600); e != nil {
+		t.Fatal(e)
+	}
+	current, binding, e := core.OpenNativeSMBStartup(profile, data, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer binding.Close()
+	return startManagedNativeSMB(t.Context(), current, binding)
 }

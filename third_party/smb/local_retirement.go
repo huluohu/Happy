@@ -82,6 +82,11 @@ func (c *conn) applyLocalRetirements(next localRetirement, waitFrames func()) {
 			}
 		}
 		c.mu.Unlock()
+		dedicated := c.srv.dedicatedLocal && next.ticket != nil && !next.ticket.record.dataOnly
+		if dedicated && !c.matchesDedicatedOwner(next) {
+			c.completeRetirementTicket(next, drainUnconfirmed)
+			return
+		}
 		outcome := drainJoined
 		if next.ticket != nil && next.ticket.record.dataOnly {
 			outcome = c.drainAccountData(ids, next.ticket.expected)
@@ -95,6 +100,15 @@ func (c *conn) applyLocalRetirements(next localRetirement, waitFrames func()) {
 				// endSession joined this session's final protected writes.
 				sess.wipe()
 			}
+		}
+		if dedicated {
+			// The reader owns the session teardown. Close this one socket
+			// outside both locks; serve must still join its frame reader.
+			c.dedicatedExit = next
+			if err := c.nc.Close(); err != nil || outcome != drainJoined || c.frameFailed {
+				c.dedicatedFailed = true
+			}
+			return
 		}
 		c.completeRetirementTicket(next, outcome)
 		if i+1 == maxLocalRetirementPending {

@@ -7,6 +7,7 @@ import {
   smbRetirementCopy,
   smbDataAccessCopy,
   smbDataAccessImpact,
+  smbDedicatedImpact,
   smbReceiptHistory,
   smbAccountFormat,
   smbLastCheck,
@@ -143,27 +144,18 @@ async function read() {
     if (active()) {
       const remaining = OBSERVATION_MS - elapsed(started);
       if (remaining <= 0 || isHidden()) {
-        if (dataOnly.value) {
-          if (
-            isHidden() ||
-            !status.listening ||
-            status.revokeDataAccess !== true
-          )
-            dismiss();
-          else suspendDataReceipts();
+        if (dialog.value) {
+          if (isHidden() || !permits(status, dataOnly.value)) dismiss();
+          else suspendReceipts();
         }
         expireObservation();
         return;
       }
       observedAt = started;
       current.value = status;
-      if (
-        !status.listening ||
-        (dataOnly.value && status.revokeDataAccess !== true)
-      )
-        dismiss();
-      else if (dataRecovery.value === "offline")
-        dataRecovery.value = "receipts";
+      if (dialog.value && !permits(status, dataOnly.value)) dismiss();
+      else if (receiptRecovery.value === "offline")
+        receiptRecovery.value = "receipts";
       lastObservedAt.value = started.wall;
       showRecoveryGuide.value = status.enabled && !status.listening;
       expiryTimer = setTimeout(() => {
@@ -185,7 +177,7 @@ async function read() {
         dismiss();
         showRecoveryGuide.value = false;
         lastObservedAt.value = undefined;
-      } else if (dataOnly.value) suspendDataReceipts();
+      } else if (dialog.value) suspendReceipts();
     }
   } finally {
     if (inFlight === op) {
@@ -198,16 +190,25 @@ const dialog = ref(false);
 const dataOnly = ref(false);
 const dialogGeneration = ref(0);
 // A failed listener read is neither a process restart nor proof the
-// previous pause is still active. Keep only the account names in memory.
-const dataRecovery = ref<"" | "offline" | "receipts">("");
-function suspendDataReceipts() {
+// previous action is still in effect. Keep only the account names in memory.
+const receiptRecovery = ref<"" | "offline" | "receipts">("");
+function suspendReceipts() {
   if (isHidden() || !targets.value.size) return dismiss();
   dialogGeneration.value++;
   clearReview();
   checked.clear();
   if (!targets.value.has(account.value)) account.value = [...targets.value][0]!;
   outcome.value = "unknown";
-  dataRecovery.value = "offline";
+  receiptRecovery.value = "offline";
+}
+function permits(status: NativeSMBStatus, data: boolean) {
+  return (
+    status.enabled &&
+    status.listening &&
+    (data
+      ? status.revokeDataAccess === true
+      : status.dedicatedAccountTransports === true)
+  );
 }
 function openDialog(data: boolean) {
   const status = current.value;
@@ -217,10 +218,10 @@ function openDialog(data: boolean) {
     pending.value ||
     action ||
     isHidden() ||
-    !status?.listening ||
+    !status ||
+    !permits(status, data) ||
     !observedAt ||
-    elapsed(observedAt) >= OBSERVATION_MS ||
-    (data && status.revokeDataAccess !== true)
+    elapsed(observedAt) >= OBSERVATION_MS
   )
     return;
   dataOnly.value = data;
@@ -344,7 +345,7 @@ function clearReview() {
 function dismiss() {
   dialogGeneration.value++;
   dataOnly.value = false;
-  dataRecovery.value = "";
+  receiptRecovery.value = "";
   clearReview();
   account.value = "";
   checked.clear();
@@ -356,13 +357,13 @@ function pasteAccount(event: ClipboardEvent) {
   const pasted = event.clipboardData?.getData("text/plain");
   if (pasted !== undefined && !/[\r\n]/.test(pasted)) return;
   event.preventDefault();
-  if (action || pending.value || dataRecovery.value) return;
+  if (action || pending.value || receiptRecovery.value) return;
   clearReview();
   account.value = "";
   rejectedPaste.value = true;
 }
 function edit(event: Event) {
-  if (action || pending.value || dataRecovery.value) return;
+  if (action || pending.value || receiptRecovery.value) return;
   clearReview();
   account.value = (event.target as HTMLInputElement).value;
   if (targets.value.has(account.value)) outcome.value = "unknown";
@@ -389,8 +390,8 @@ async function act(mode: "review" | "confirm" | "receipt") {
     action ||
     !accountValid.value ||
     pending.value ||
-    dataRecovery.value === "offline" ||
-    (dataRecovery.value === "receipts" && mode !== "receipt") ||
+    receiptRecovery.value === "offline" ||
+    (receiptRecovery.value === "receipts" && mode !== "receipt") ||
     (mode === "confirm" && !review.value) ||
     (mode === "review" && (!!review.value || receiptOnly.value))
   )
@@ -427,7 +428,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
       if (currentAction()) {
         targets.value.add(account.value);
         checked.set(account.value, state);
-        if (data && state === "retry") dataRecovery.value = "";
+        if (state === "retry") receiptRecovery.value = "";
         outcome.value = state;
       }
     } else if (mode === "review") {
@@ -553,8 +554,22 @@ async function act(mode: "review" | "confirm" | "receipt") {
         <p>{{ current.encryptionRequired ? copy[10] : copy[9] }}</p>
       </div>
     </template>
-    <button
+    <p
       v-if="current?.listening && !dialog"
+      :data-testid="
+        current.dedicatedAccountTransports
+          ? 'native-smb-dedicated'
+          : 'native-smb-shared'
+      "
+    >
+      {{
+        current.dedicatedAccountTransports
+          ? smbDedicatedImpact[locale]
+          : recovery.sharedConnection
+      }}
+    </p>
+    <button
+      v-if="current && permits(current, false) && !dialog"
       type="button"
       data-testid="native-smb-retire"
       @click="openDialog(false)"
@@ -562,7 +577,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
       {{ retirementCopy[0] }}
     </button>
     <button
-      v-if="current?.listening && current.revokeDataAccess === true && !dialog"
+      v-if="current && permits(current, true) && !dialog"
       type="button"
       data-testid="native-smb-data-open"
       @click="openDialog(true)"
@@ -570,13 +585,15 @@ async function act(mode: "review" | "confirm" | "receipt") {
       {{ smbDataAccessCopy[locale][0] }}
     </button>
     <fieldset
-      v-if="dialog && dataRecovery !== 'offline'"
+      v-if="dialog && receiptRecovery !== 'offline'"
       :key="dialogGeneration"
     >
       <legend>{{ retirementCopy[0] }}</legend>
       <p>{{ retirementCopy[1] }}</p>
       <p id="native-smb-shared-impact" class="caption">
-        {{ dataOnly ? smbDataAccessImpact[locale] : recovery.sharedConnection }}
+        {{
+          dataOnly ? smbDataAccessImpact[locale] : smbDedicatedImpact[locale]
+        }}
       </p>
       <label
         >{{ retirementCopy[2] }}
@@ -585,7 +602,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
           :value="account"
           :aria-invalid="invalidAccount"
           :aria-describedby="invalidAccount ? 'native-smb-format' : undefined"
-          :disabled="running || pending || !!dataRecovery"
+          :disabled="running || pending || !!receiptRecovery"
           autocomplete="off"
           spellcheck="false"
           autocapitalize="none"
@@ -596,7 +613,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
         {{ smbAccountFormat[locale] }}
       </p>
       <button
-        v-if="!review && !receiptOnly && !running && !dataRecovery"
+        v-if="!review && !receiptOnly && !running && !receiptRecovery"
         type="button"
         :data-testid="fieldID('review')"
         :disabled="pending || running || !accountValid"

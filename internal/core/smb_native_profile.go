@@ -13,15 +13,16 @@ import (
 // NativeSMBProfile is read only at startup. Paths are private configuration
 // and must not be returned by the management endpoint.
 type NativeSMBProfile struct {
-	SuspendedAccounts     []string                      `json:"suspendedAccounts,omitempty"`
-	Version               int                           `json:"version"`
-	Directory             string                        `json:"directory"`
-	CredentialFile        string                        `json:"credentialFile"`
-	Port                  int                           `json:"port"`
-	AdditionalShares      []NativeSMBShare              `json:"additionalShares,omitempty"`
-	ReaderCredentialFiles []string                      `json:"readerCredentialFiles,omitempty"`
-	PrivateLAN            *NativeSMBPrivateLAN          `json:"privateLAN,omitempty"`
-	PersistentWorkspace   *NativeSMBPersistentWorkspace `json:"persistentWorkspace,omitempty"`
+	DedicatedAccountTransports bool                          `json:"dedicatedAccountTransports,omitempty"`
+	SuspendedAccounts          []string                      `json:"suspendedAccounts,omitempty"`
+	Version                    int                           `json:"version"`
+	Directory                  string                        `json:"directory"`
+	CredentialFile             string                        `json:"credentialFile"`
+	Port                       int                           `json:"port"`
+	AdditionalShares           []NativeSMBShare              `json:"additionalShares,omitempty"`
+	ReaderCredentialFiles      []string                      `json:"readerCredentialFiles,omitempty"`
+	PrivateLAN                 *NativeSMBPrivateLAN          `json:"privateLAN,omitempty"`
+	PersistentWorkspace        *NativeSMBPersistentWorkspace `json:"persistentWorkspace,omitempty"`
 }
 
 // NativeSMBPrivateLAN is one explicit listening address and one socket peer;
@@ -127,6 +128,7 @@ func ValidNativeSMBAdditionalName(name string) bool {
 }
 
 type NativeSMBStatus struct {
+	DedicatedAccountTransports bool     `json:"dedicatedAccountTransports,omitempty"`
 	Enabled                    bool     `json:"enabled"`
 	Listening                  bool     `json:"listening"`
 	Address                    string   `json:"address,omitempty"`
@@ -151,13 +153,19 @@ func LoadNativeSMBProfile(path, data, managementPort string) (NativeSMBProfile, 
 		return failProfile()
 	}
 	defer clear(raw)
+	return decodeNativeSMBProfile(raw, path, data, managementPort)
+}
+
+func decodeNativeSMBProfile(raw []byte, path, data, managementPort string) (NativeSMBProfile, error) {
+	failProfile := func() (NativeSMBProfile, error) { return NativeSMBProfile{}, fail("smb_native_profile_invalid") }
 	var profile NativeSMBProfile
 	var rawFields map[string]json.RawMessage
-	if strictObject(raw, map[string]bool{"version": true, "suspendedAccounts": true, "directory": true, "credentialFile": true, "port": true, "additionalShares": true, "readerCredentialFiles": true, "privateLAN": true, "persistentWorkspace": true}, &profile) != nil || json.Unmarshal(raw, &rawFields) != nil ||
+	if strictObject(raw, map[string]bool{"version": true, "dedicatedAccountTransports": true, "suspendedAccounts": true, "directory": true, "credentialFile": true, "port": true, "additionalShares": true, "readerCredentialFiles": true, "privateLAN": true, "persistentWorkspace": true}, &profile) != nil || json.Unmarshal(raw, &rawFields) != nil ||
 		(rawFields["additionalShares"] != nil && (len(profile.AdditionalShares) == 0 || len(profile.AdditionalShares) > 3)) ||
 		(rawFields["readerCredentialFiles"] != nil && (len(profile.ReaderCredentialFiles) == 0 || len(profile.ReaderCredentialFiles) > NativeSMBReaderLimit)) ||
 		(rawFields["privateLAN"] != nil && profile.PrivateLAN == nil) ||
 		(rawFields["persistentWorkspace"] != nil && (profile.PersistentWorkspace == nil || !profile.PersistentWorkspace.AdmitsTransport(profile.PrivateLAN))) ||
+		(rawFields["dedicatedAccountTransports"] != nil && !profile.DedicatedAccountTransports) ||
 		(profile.Version == 1 && rawFields["suspendedAccounts"] != nil) ||
 		!validNativeSMBSuspension(profile.Version, profile.SuspendedAccounts) || profile.Port < 1024 || profile.Port > 65535 || strconv.Itoa(profile.Port) == managementPort ||
 		!smbPreviewPath.MatchString(profile.Directory) || !smbPreviewPath.MatchString(profile.CredentialFile) ||

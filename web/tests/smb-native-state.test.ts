@@ -215,3 +215,35 @@ test("SMB data-only access requires an explicit live capability and a distinct e
     assert.throws(() => decodeSMBDataAccess(code === 200 ? 202 : 200, data));
   }
 });
+
+test("SMB dedicated account transports require an explicit live listener independent of data-only control", () => {
+  const live = {
+    enabled: true,
+    listening: true,
+    readOnly: true,
+    signingRequired: true,
+    address: "127.0.0.1:1445",
+    share: "happy",
+    dedicatedAccountTransports: true,
+  };
+  for (const status of [
+    live,
+    {
+      ...live,
+      address: "192.168.1.4:1445",
+      encryptionRequired: true,
+      revokeDataAccess: true,
+    },
+  ])
+    assert.deepEqual(decodeNativeSMBStatus(status), status);
+  for (const bad of [
+    { ...live, listening: false },
+    { ...live, enabled: false },
+    { ...live, revocationAffectedAccounts: 2 },
+    { ...live, unknown: true },
+    ...[false, null, 0, 1, "true", undefined].map(
+      (dedicatedAccountTransports) => ({ ...live, dedicatedAccountTransports }),
+    ),
+  ])
+    assert.throws(() => decodeNativeSMBStatus(bad));
+});

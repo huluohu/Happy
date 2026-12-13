@@ -137,10 +137,10 @@ index 000000000..53923824a
 +}
 diff --git a/local_retirement.go b/local_retirement.go
 new file mode 100644
-index 000000000..7af86f620
+index 000000000..5d08909a6
 --- /dev/null
 +++ b/local_retirement.go
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,123 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +
 +package smb
@@ -225,6 +225,11 @@ index 000000000..7af86f620
 +			}
 +		}
 +		c.mu.Unlock()
++		dedicated := c.srv.dedicatedLocal && next.ticket != nil && !next.ticket.record.dataOnly
++		if dedicated && !c.matchesDedicatedOwner(next) {
++			c.completeRetirementTicket(next, drainUnconfirmed)
++			return
++		}
 +		outcome := drainJoined
 +		if next.ticket != nil && next.ticket.record.dataOnly {
 +			outcome = c.drainAccountData(ids, next.ticket.expected)
@@ -238,6 +243,15 @@ index 000000000..7af86f620
 +				// endSession joined this session's final protected writes.
 +				sess.wipe()
 +			}
++		}
++		if dedicated {
++			// The reader owns the session teardown. Close this one socket
++			// outside both locks; serve must still join its frame reader.
++			c.dedicatedExit = next
++			if err := c.nc.Close(); err != nil || outcome != drainJoined || c.frameFailed {
++				c.dedicatedFailed = true
++			}
++			return
 +		}
 +		c.completeRetirementTicket(next, outcome)
 +		if i+1 == maxLocalRetirementPending {
@@ -272,10 +286,10 @@ index 357666836..490a39e37 100644
 +	})
 diff --git a/retire_local.go b/retire_local.go
 new file mode 100644
-index 000000000..9db67646e
+index 000000000..f3819246c
 --- /dev/null
 +++ b/retire_local.go
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,152 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +
 +package smb
@@ -309,7 +323,9 @@ index 000000000..9db67646e
 +
 +// RetireLocalAccount accepts an exact registered local NTLM account from a
 +// trusted administrator of this Server. It never authenticates the caller,
-+// disconnects a transport, or persists a retirement across process restart.
++// persists a retirement across process restart, or deliberately closes a
++// shared transport. NewDedicatedLocalServer disconnects only the original
++// account's exclusively bound transports.
 +// The earliest result is pending, and is not a session settlement receipt.
 +func (s *Server) RetireLocalAccount(user string) (LocalAccountRetirementState, error) {
 +	return s.submitLocalRetirement(user, false)
@@ -332,6 +348,18 @@ index 000000000..9db67646e
 +		if _, registered := s.users[user]; !registered {
 +			return 0, ErrLocalRetirementNotRegistered
 +		}
++		if s.dedicatedLocal && !dataOnly {
++			if !validDataAccount(user) {
++				return 0, ErrLocalRetirementUnavailable
++			}
++			// Check the entire set before changing admission or posting a
++			// ticket. Never infer ownership from one session in a mixed set.
++			for c := range s.conns {
++				if !c.validDedicatedBinding() {
++					return 0, ErrLocalRetirementUnavailable
++				}
++			}
++		}
 +		if s.retiredLocal == nil {
 +			s.retiredLocal = make(map[string]*retirementRecord)
 +		}
@@ -340,6 +368,12 @@ index 000000000..9db67646e
 +		delete(s.users, user)
 +		for c := range s.conns {
 +			expected := 0
++			if s.dedicatedLocal && !dataOnly {
++				if c.localPrincipal != user {
++					continue
++				}
++				c.freezeAccountLocked(user)
++			}
 +			if dataOnly {
 +				expected = c.freezeAccountLocked(user)
 +				if expected == 0 {
@@ -409,14 +443,14 @@ index 000000000..9db67646e
 +	return LocalAccountRetirementPending, nil
 +}
 diff --git a/server.go b/server.go
-index e816c6428..bfde018fc 100644
+index e816c6428..71530fae0 100644
 --- a/server.go
 +++ b/server.go
 @@ -10 +9,0 @@
 -	"io"
 @@ -14,0 +14 @@
 +	"sync/atomic"
-@@ -35,8 +35,9 @@
+@@ -35,8 +35,10 @@
 -	mu     sync.Mutex
 -	shares map[string]*share
 -	users  map[string]credential // user name (as sent) -> what proves them
@@ -425,20 +459,38 @@ index e816c6428..bfde018fc 100644
 -	lns    []net.Listener
 -	conns  map[*conn]struct{}
 -	closed bool
-+	mu           sync.Mutex
-+	shares       map[string]*share
-+	users        map[string]credential // user name (as sent) -> what proves them
-+	retiredLocal map[string]*retirementRecord
-+	name         string
-+	guid         [16]byte
-+	lns          []net.Listener
-+	conns        map[*conn]struct{}
-+	closed       bool
-@@ -378,0 +380,3 @@
++	dedicatedLocal bool // immutable constructor policy, not a runtime switch
++	mu             sync.Mutex
++	shares         map[string]*share
++	users          map[string]credential // user name (as sent) -> what proves them
++	retiredLocal   map[string]*retirementRecord
++	name           string
++	guid           [16]byte
++	lns            []net.Listener
++	conns          map[*conn]struct{}
++	closed         bool
+@@ -378,0 +381,3 @@
 +	if _, retired := s.retiredLocal[user]; retired {
 +		return credential{}, false
 +	}
-@@ -535,4 +539,8 @@
+@@ -390,0 +396,3 @@
++	if s.dedicatedLocal && (s.DisableNTLM || s.Kerberos != nil) {
++		return ErrLocalRetirementUnavailable
++	}
+@@ -432,0 +441,4 @@
++		if !c.acceptsLocalTransport() {
++			_ = nc.Close()
++			continue
++		}
+@@ -483,2 +495,5 @@
+-	srv *Server
+-	nc  net.Conn
++	localPrincipal  string          // first verified account; write under Server.mu + conn.mu, never cleared
++	dedicatedFailed bool            // connection owner: sticky local cleanup uncertainty
++	dedicatedExit   localRetirement // connection owner, consumed only after serve returns
++	srv             *Server
++	nc              net.Conn
+@@ -535,4 +550,8 @@
 -	wmu       sync.Mutex // one writer at a time
 -	mu        sync.Mutex // guards waiting and nextAsync
 -	waiting   map[uint64]*pendingOp
@@ -451,7 +503,7 @@ index e816c6428..bfde018fc 100644
 +	frameFailed       bool                    // connection owner, after the ordinary frame barrier
 +	retirementTickets map[string]*localTicket // guarded by srv.mu
 +	localRetirements  chan localRetirement    // writes enqueue only; connection reader owns cleanup
-@@ -548,5 +556,6 @@
+@@ -548,5 +567,6 @@
 -		sessions: map[uint64]*session{},
 -		trees:    map[uint32]*treeConn{},
 -		files:    map[[16]byte]*openFile{},
@@ -463,7 +515,7 @@ index e816c6428..bfde018fc 100644
 +		searches:         map[[16]byte]*search{},
 +		waiting:          map[uint64]*pendingOp{},
 +		localRetirements: make(chan localRetirement, maxLocalRetirementPending),
-@@ -557,0 +567,7 @@
+@@ -557,0 +578,7 @@
 +	incompleteClose bool // connection owner: cannot certify all close effects
 +	dataFrozen      bool // protected by the owning conn.mu; never reset in place
 +	// Sticky for this session only. Never retain errors or reply contents.
@@ -471,19 +523,19 @@ index e816c6428..bfde018fc 100644
 +	// Registered by the ordinary request owner, joined only after that
 +	// session can no longer submit work. Other sessions keep their workers.
 +	workers    sync.WaitGroup
-@@ -625,2 +641,3 @@
+@@ -625,2 +652,3 @@
 -	// Registered last so that it runs first: requests in flight are answered
 -	// (or fail on the closing stream) before the handles they use are closed.
 +	reads := startFrameReader(c.nc, c.srv.recordTimeout())
 +	defer reads.close(c.nc)
 +	// Before releasing the socket reader or any owned state, join submitted frames.
-@@ -628 +645,4 @@
+@@ -628 +656,4 @@
 -	pr := &prefixed{}
 +	waitFrames := func() {
 +		cn.Wait()
 +		c.frameFailed = cn.Err() != nil
 +	}
-@@ -633,5 +653,8 @@
+@@ -633,5 +664,11 @@
 -		// Wait for the next frame to begin BEFORE taking a slot and a token: a
 -		// connection with nothing to say holds nothing of the server's budget.
 -		var first [1]byte
@@ -492,12 +544,15 @@ index e816c6428..bfde018fc 100644
 +		select {
 +		case retirement := <-c.localRetirements:
 +			c.applyLocalRetirements(retirement, waitFrames)
++			if c.dedicatedExit.ticket != nil {
++				return
++			}
 +			continue
 +		case err := <-reads.first:
 +			if err != nil {
 +				return
 +			}
-@@ -643,13 +666,5 @@
+@@ -643,13 +680,5 @@
 -		// The slot and the token are held while the rest of the frame arrives,
 -		// so the time that takes is bounded: a client that sends half a frame
 -		// and stops must not hold the server's budget. The deadline is lifted
@@ -516,9 +571,13 @@ index e816c6428..bfde018fc 100644
 +		reads.grant <- struct{}{}
 +		result := <-reads.frame
 +		msg, err := result.msg, result.err
-@@ -659,0 +675 @@
+@@ -656,0 +686,5 @@
++			cn.Abandon(sl)
++			return
++		}
 +		c.drainLocalRetirements(waitFrames)
-@@ -1075,0 +1092,23 @@
++		if c.dedicatedExit.ticket != nil {
+@@ -1075,0 +1110,23 @@
 +// Each dispatched command already owns a frame slot. This check and the
 +// freeze serialize on c.mu, after compound inheritance and protection checks.
 +// If the command wins, the owner must still wait for the frame barrier and
@@ -542,12 +601,12 @@ index e816c6428..bfde018fc 100644
 +	return sess != nil && sess.dataFrozen
 +}
 +
-@@ -1099,0 +1139,3 @@
+@@ -1099,0 +1157,3 @@
 +	}
 +	if c.sessionDataFrozen(h) {
 +		return errorResponse(h, statusAccessDenied), nil
 diff --git a/session.go b/session.go
-index a948c9b0c..eb62f3272 100644
+index a948c9b0c..9a7cd0b7e 100644
 --- a/session.go
 +++ b/session.go
 @@ -210,0 +211,8 @@
@@ -559,9 +618,24 @@ index a948c9b0c..eb62f3272 100644
 +		sess.wipe()
 +		return errorResponse(h, statusLogonFailure), nil
 +	}
-@@ -213,0 +222 @@
+@@ -211,0 +220,14 @@
++	if c.srv.dedicatedLocal {
++		// Only a successful local authentication can claim a transport.
++		// A LOGOFF must not make the connection shareable.
++		if !validDataAccount(user) || c.srv.Kerberos != nil || c.srv.DisableNTLM ||
++			(c.localPrincipal != "" && c.localPrincipal != user) {
++			c.mu.Unlock()
++			c.srv.mu.Unlock()
++			sess.wipe()
++			return errorResponse(h, statusLogonFailure), nil
++		}
++		if c.localPrincipal == "" {
++			c.localPrincipal = user
++		}
++	}
+@@ -213,0 +236 @@
 +	c.srv.mu.Unlock()
-@@ -268,12 +277,8 @@
+@@ -268,12 +291,8 @@
 -	sid := h.sessionID
 -	for _, of := range c.files {
 -		if of.session == sid {
@@ -582,7 +656,7 @@ index a948c9b0c..eb62f3272 100644
 +// session's opens. The serialized dispatcher holds c.mu and has stopped
 +// admitting work for this session. Claiming is not completion.
 +func (c *conn) claimSessionWaitsLocked(sid uint64) []*pendingOp {
-@@ -286,0 +292,45 @@
+@@ -286,0 +306,45 @@
 +	return ended
 +}
 +
@@ -628,20 +702,25 @@ index a948c9b0c..eb62f3272 100644
 +	if sess != nil {
 +		c.endingUser = sess.user
 +	}
-@@ -290,2 +340,10 @@
+@@ -290,2 +354,15 @@
 -	for _, op := range ended {
 -		op.stop()
 +	outcome := stopAndJoinSessionWork(sess, ended)
++	if c.srv != nil && c.srv.dedicatedLocal && (outcome != drainJoined || sess == nil || sess.incompleteClose) {
++		c.dedicatedFailed = true
++	}
 +	for _, of := range c.files {
 +		if of.session == sid {
-+			c.closeOpen(of)
++			if !c.closeOpen(of) && c.srv != nil && c.srv.dedicatedLocal {
++				c.dedicatedFailed = true
++			}
 +		}
 +	}
 +	for id, t := range c.trees {
 +		if t.session == sid {
 +			delete(c.trees, id)
 +		}
-@@ -299 +357,4 @@
+@@ -299 +376,4 @@
 -	return simpleResponse(h, statusSuccess, 4)
 +	c.mu.Lock()
 +	c.endingUser = ""
@@ -862,4 +941,71 @@ index 1dc36e3cb..130f5455f 100644
 +		return setter.Chtimes(of.path, t[0], t[1]) == nil
 +	}
 +	return true
++}
+diff --git a/limits.go b/limits.go
+index ccd3b4b58..35c4b8cc7 100644
+--- a/limits.go
++++ b/limits.go
+@@ -195,0 +196,10 @@
++	if r := c.dedicatedExit; s.dedicatedLocal && r.ticket != nil && !s.closed &&
++		c.panicked == nil && !c.dedicatedFailed && c.localPrincipal == r.user &&
++		c.retirementTickets[r.user] == r.ticket && r.ticket.record == s.retiredLocal[r.user] {
++		if _, original := s.conns[c]; original && r.ticket.record.remaining > 0 {
++			// Only the original connection owner's terminal release can
++			// acknowledge its ticket. A vanished connection is not proof.
++			r.ticket.record.remaining--
++			delete(c.retirementTickets, r.user)
++		}
++	}
+diff --git a/dedicated_local.go b/dedicated_local.go
+new file mode 100644
+index 000000000..78422d61e
+--- /dev/null
++++ b/dedicated_local.go
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++package smb
++
++// NewDedicatedLocalServer opts into one authenticated local account per
++// transport for the entire server lifetime. Use separate client connections;
++// sharing different accounts on the same socket is not supported in this
++// mode. New retains the standard shared transport policy.
++func NewDedicatedLocalServer() *Server {
++	s := New()
++	s.dedicatedLocal = true
++	return s
++}
++
++// Caller holds Server.mu. A still unauthenticated socket is unowned.
++func (c *conn) validDedicatedBinding() bool {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if !c.acceptsLocalTransport() || c.localPrincipal != "" && !validDataAccount(c.localPrincipal) ||
++		c.endingUser != "" && c.endingUser != c.localPrincipal {
++		return false
++	}
++	for _, sess := range c.sessions {
++		if c.localPrincipal == "" || sess == nil || sess.user != c.localPrincipal {
++			return false
++		}
++	}
++	return true
++}
++
++func (c *conn) matchesDedicatedOwner(r localRetirement) bool {
++	s := c.srv
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	_, original := s.conns[c]
++	return original && !s.closed && c.localPrincipal == r.user && validDataAccount(r.user) &&
++		c.retirementTickets[r.user] == r.ticket && s.retiredLocal[r.user] == r.ticket.record &&
++		c.validDedicatedBinding()
++}
++
++// Happy's native listener accepts direct TCP. In particular the optional
++// QUIC adapter can return from Close before its connection closes; that is
++// not the transport settlement contract of the dedicated mode.
++func (c *conn) acceptsLocalTransport() bool {
++	return !c.srv.dedicatedLocal || c.transport == "tcp"
 +}

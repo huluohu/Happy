@@ -13,6 +13,7 @@ export type NativeSMBStatus = {
   writableWorkspace?: string;
   revocationAffectedAccounts?: number;
   revokeDataAccess?: true;
+  dedicatedAccountTransports?: true;
 };
 
 const stamp = /^[a-f0-9]{64}$/;
@@ -49,6 +50,16 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
     row.enabled === true && Object.hasOwn(row, "writableWorkspace");
   const hasRevocation =
     row.enabled === true && Object.hasOwn(row, "revocationAffectedAccounts");
+  const dedicated = Object.hasOwn(row, "dedicatedAccountTransports");
+  if (dedicated) {
+    if (
+      row.enabled !== true ||
+      row.listening !== true ||
+      row.dedicatedAccountTransports !== true
+    )
+      throw unusable();
+    keys.push("dedicatedAccountTransports");
+  }
   const hasDataAccess = Object.hasOwn(row, "revokeDataAccess");
   if (hasDataAccess) {
     if (
@@ -145,6 +156,7 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
     signingRequired: true,
     address: row.address,
     share: "happy",
+    ...(dedicated ? { dedicatedAccountTransports: true as const } : {}),
     ...(hasDataAccess ? { revokeDataAccess: true as const } : {}),
     ...(hasRevocation && typeof affected === "number"
       ? { revocationAffectedAccounts: affected }

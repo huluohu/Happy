@@ -19,3 +19,10 @@ mailboxes, bounded socket read coordination and per-session asynchronous worker
 joins. RetireLocalAccount reports a local completion only after all connection
 owners admitted before the fence have acknowledged the cleanup. It does not
 modify any credential files or persist a ban across a service restart.
+
+NewDedicatedLocalServer is an explicit local NTLM policy, not a change
+to New. Each transport stays bound to its first authenticated account.
+Hard retirement closes only the original account's dedicated transports,
+and waits for their owner releases before reporting local completion.
+A mixed or unproven binding cannot authorize that disconnect. The separate
+data-only operation retains the original sessions and transport.

@@ -217,6 +217,20 @@ func (c *conn) establishSession(h header, user string, key, fullKey, preauth []b
 		return errorResponse(h, statusLogonFailure), nil
 	}
 	c.mu.Lock() // the goroutines that answer later read this table
+	if c.srv.dedicatedLocal {
+		// Only a successful local authentication can claim a transport.
+		// A LOGOFF must not make the connection shareable.
+		if !validDataAccount(user) || c.srv.Kerberos != nil || c.srv.DisableNTLM ||
+			(c.localPrincipal != "" && c.localPrincipal != user) {
+			c.mu.Unlock()
+			c.srv.mu.Unlock()
+			sess.wipe()
+			return errorResponse(h, statusLogonFailure), nil
+		}
+		if c.localPrincipal == "" {
+			c.localPrincipal = user
+		}
+	}
 	c.sessions[h.sessionID] = sess
 	c.mu.Unlock()
 	c.srv.mu.Unlock()
@@ -338,9 +352,14 @@ func (c *conn) endSession(sid uint64) sessionDrain {
 	last := len(c.sessions) == 0
 	c.mu.Unlock()
 	outcome := stopAndJoinSessionWork(sess, ended)
+	if c.srv != nil && c.srv.dedicatedLocal && (outcome != drainJoined || sess == nil || sess.incompleteClose) {
+		c.dedicatedFailed = true
+	}
 	for _, of := range c.files {
 		if of.session == sid {
-			c.closeOpen(of)
+			if !c.closeOpen(of) && c.srv != nil && c.srv.dedicatedLocal {
+				c.dedicatedFailed = true
+			}
 		}
 	}
 	for id, t := range c.trees {

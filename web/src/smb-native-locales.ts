@@ -112,7 +112,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     impact:
       "凭据变更或无法读取，SMB 已停止。此监听器上配置的 {count} 个账号均暂时无法连接。",
     sharedConnection:
-      "只清退所选账号。若多个账号共用一条加密连接，其他账号可能也要重新连接。回执只说明所选账号的处理结果。",
+      "此监听器未提供按账号强制断开。暂停数据访问不会拆分共享连接，也不表示任何账号已断开。",
     consequence:
       "若宿主机上正在使用的凭据发生变化或无法读取，整个 SMB 监听器会停止，所有共享都会断开。放回原凭据也不会自动恢复。",
     revise:
@@ -130,7 +130,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     impact:
       "憑證變更或無法讀取，SMB 已停止。此接聽器上設定的 {count} 個帳號均暫時無法連線。",
     sharedConnection:
-      "僅清退所選帳號。若多個帳號共用同一條加密連線，其他帳號可能也要重新連線。回執僅說明所選帳號的處理結果。",
+      "此接聽端未提供按帳號強制中斷。暫停資料存取不會拆分共用連線，也不表示任何帳號已中斷。",
     consequence:
       "若主機使用中的憑證變更或無法讀取，整個 SMB 接聽器會停止，所有共用都會中斷。放回原憑證也不會自動恢復。",
     revise:
@@ -147,7 +147,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     title: "安復 SMB",
     impact: "憑據有異或不可讀，SMB 遂止。此聽候所置之 {count} 號，皆暫不得連。",
     sharedConnection:
-      "所退者惟所選之戶。諸戶若共用一加密連線，餘戶或須重連。回執惟載所選之戶之事。",
+      "此處不可按戶強斷。暫停存取不析共用之連，亦非謂已有戶斷。",
     consequence:
       "主機所用憑據有異或不可讀，則 SMB 之聽候止，諸共用皆斷。還其舊憑，亦不自復。",
     revise: "若因撤號而止，當於主機私置之啟動設定去其憑據之引，勿還已撤之憑。",
@@ -163,7 +163,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     impact:
       "SMB stopped because a credential changed or became unreadable. The {count} configured accounts on this listener cannot connect.",
     sharedConnection:
-      "This request targets only the selected account. Other accounts sharing the same encrypted connection may need to reconnect. The receipt covers only the selected account.",
+      "Forced disconnect by account is unavailable here. Pausing data access does not split a shared connection or mean that any account disconnected.",
     consequence:
       "Changing a credential in use or making it unreadable on the host disconnects every share on this listener. Restoring the credential does not restart SMB.",
     revise:
@@ -183,7 +183,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     impact:
       "SMB s’est arrêté après la modification d’un identifiant ou l’impossibilité de le lire. Les {count} comptes configurés sur ce service ne peuvent pas se connecter.",
     sharedConnection:
-      "Cette demande ne vise que le compte sélectionné. Les autres comptes utilisant la même connexion chiffrée devront peut-être se reconnecter. Le reçu concerne uniquement le compte sélectionné.",
+      "La déconnexion forcée par compte est indisponible ici. Suspendre l’accès aux données ne sépare pas une connexion partagée et ne signifie pas qu’un compte a été déconnecté.",
     consequence:
       "Si un identifiant utilisé sur l’hôte change ou devient illisible, tous les partages de ce service SMB sont déconnectés. Le rétablir ne relance pas le service.",
     revise:
@@ -203,7 +203,7 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     impact:
       "SMB ĉesis, ĉar akreditaĵo ŝanĝiĝis aŭ ne plu legeblis. La {count} agorditaj kontoj de ĉi tiu aŭskultilo ne povas konektiĝi.",
     sharedConnection:
-      "Ĉi tiu peto celas nur la elektitan konton. Aliaj kontoj uzantaj la saman ĉifritan konekton eble devos rekonektiĝi. La kvitanco rilatas nur al la elektita konto.",
+      "Deviga malkonekto laŭ konto ne disponeblas ĉi tie. Paŭzigi datumaliron ne disigas komunan konekton kaj ne signifas, ke iu konto malkonektiĝis.",
     consequence:
       "Se uzata akreditaĵo ĉe la gastiganto ŝanĝiĝas aŭ fariĝas nelegebla, ĉiuj kunhavigoj de ĉi tiu aŭskultilo malkonektiĝas. Remeto de la akreditaĵo ne rekomencas SMB.",
     revise:
@@ -492,4 +492,16 @@ export const smbDataAccessImpact: Record<Locale, string> = {
   en: "Operations already allowed may finish. Sessions are not forcibly closed, and a receipt does not prove client notification.",
   fr: "Les opérations déjà autorisées peuvent aboutir. La fermeture des sessions n’est pas forcée. Le reçu ne prouve pas que le client a été averti.",
   eo: "Jam permesitaj operacioj povas finiĝi. Seancoj ne estas devige fermitaj. Kvitanco ne pruvas, ke la kliento ricevis sciigon.",
+};
+
+export const smbDedicatedImpact: Record<Locale, string> = {
+  "zh-Hans":
+    "每个账号都要单独建立 TCP 连接。已有共享连接不会被拆分。断开回执只核对所选账号在本机的会话，不代表其他账号已断开或客户端已收到通知。",
+  "zh-Hant":
+    "每個帳號都須各自建立 TCP 連線。既有共用連線不會被拆分。中斷回執只核對所選帳號在本機的工作階段，不表示其他帳號已中斷或用戶端已收到通知。",
+  "lzh-Hant":
+    "各戶須各建 TCP 連線，舊有共用之連不析。回報惟核所選之戶於本機之會話，非謂他戶已斷，亦非謂彼端已聞。",
+  en: "Use a separate TCP connection for each account. Existing shared connections are not split. A disconnect receipt covers only the selected account’s local sessions. It does not show that other accounts disconnected or that the client was notified.",
+  fr: "Utilisez une connexion TCP distincte par compte. Les connexions partagées existantes ne sont pas scindées. Le reçu ne concerne que les sessions locales du compte choisi. Il ne confirme ni la déconnexion des autres comptes ni la notification du client.",
+  eo: "Uzu apartan TCP-konekton por ĉiu konto. Jamaj komunaj konektoj ne estas disigataj. La kvitanco rilatas nur al la lokaj seancoj de la elektita konto. Ĝi ne pruvas, ke aliaj kontoj malkonektiĝis aŭ ke la kliento ricevis sciigon.",
 };

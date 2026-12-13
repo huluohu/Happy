@@ -32,15 +32,16 @@ import (
 // Port 445 is the one clients dial without being told; it needs privilege on
 // every OS, so the examples use a high port and the mount command names it.
 type Server struct {
-	mu           sync.Mutex
-	shares       map[string]*share
-	users        map[string]credential // user name (as sent) -> what proves them
-	retiredLocal map[string]*retirementRecord
-	name         string
-	guid         [16]byte
-	lns          []net.Listener
-	conns        map[*conn]struct{}
-	closed       bool
+	dedicatedLocal bool // immutable constructor policy, not a runtime switch
+	mu             sync.Mutex
+	shares         map[string]*share
+	users          map[string]credential // user name (as sent) -> what proves them
+	retiredLocal   map[string]*retirementRecord
+	name           string
+	guid           [16]byte
+	lns            []net.Listener
+	conns          map[*conn]struct{}
+	closed         bool
 
 	// MaxInFlight is how many requests one connection may have in progress at
 	// once. Zero means [DefaultMaxInFlight]; a negative value means 1, the
@@ -392,6 +393,9 @@ func (s *Server) serverName() string {
 
 // Serve accepts connections until the listener is closed.
 func (s *Server) Serve(ln net.Listener) error {
+	if s.dedicatedLocal && (s.DisableNTLM || s.Kerberos != nil) {
+		return ErrLocalRetirementUnavailable
+	}
 	if s.DisableNTLM && s.Kerberos == nil {
 		return ErrNeedKerberos
 	}
@@ -434,6 +438,10 @@ func (s *Server) Serve(ln net.Listener) error {
 		}
 		backoff = 0
 		c := newConn(s, nc)
+		if !c.acceptsLocalTransport() {
+			_ = nc.Close()
+			continue
+		}
 		c.counted.Store(true)
 		if !s.admit(c) {
 			// Over a limit: closed here, before a goroutine or a buffer is spent.
@@ -484,8 +492,11 @@ func (s *Server) Close() error {
 
 // A conn is one client, and everything it has opened.
 type conn struct {
-	srv *Server
-	nc  net.Conn
+	localPrincipal  string          // first verified account; write under Server.mu + conn.mu, never cleared
+	dedicatedFailed bool            // connection owner: sticky local cleanup uncertainty
+	dedicatedExit   localRetirement // connection owner, consumed only after serve returns
+	srv             *Server
+	nc              net.Conn
 
 	dialect            uint16
 	clientSecurityMode uint16
@@ -653,6 +664,9 @@ func (c *conn) serve() {
 		select {
 		case retirement := <-c.localRetirements:
 			c.applyLocalRetirements(retirement, waitFrames)
+			if c.dedicatedExit.ticket != nil {
+				return
+			}
 			continue
 		case err := <-reads.first:
 			if err != nil {
@@ -673,6 +687,10 @@ func (c *conn) serve() {
 			return
 		}
 		c.drainLocalRetirements(waitFrames)
+		if c.dedicatedExit.ticket != nil {
+			cn.Abandon(sl)
+			return
+		}
 		c.touch() // the idle clock counts from the last request
 		if span, ok := c.readSpan(msg); ok {
 			cn.Go(sl, span, c.runner(msg))
