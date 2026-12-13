@@ -146,6 +146,71 @@ class Export(unittest.TestCase):
         self.assertEqual([self.dest], list(self.out.iterdir()))
         self.assertEqual((self.dest / "external").read_bytes(), b"untouched")
 
+    def inject_rename(self, change, error=OSError):
+        original = entry["publish"]
+        invoked = []
+        def inject(args, rename):
+            def observed(*params):
+                invoked.append(True)
+                return change(rename, *params)
+            return original(args, observed)
+        with patch.dict(cli.__globals__, publish=inject), self.assertRaises(error):
+            cli(self.args)
+        self.assertEqual(invoked, [True])
+
+    def intact(self, folder):
+        self.assertEqual(set(p.name for p in folder.iterdir()), set(self.members) | {"verified.json"})
+        for name, expected in self.members.items():
+            self.assertEqual((folder / name).read_bytes(), expected)
+        self.assertEqual(digest((folder / "verified.json").read_bytes()), self.receipt)
+
+    def test_rename_reply_lost_preserves_final(self):
+        def lost(rename, *params):
+            self.assertEqual(rename(*params), 0)
+            raise InterruptedError("lost reply")
+        self.inject_rename(lost)
+        self.intact(self.dest)
+        self.assertEqual([self.dest], list(self.out.iterdir()))
+
+    def test_rename_reply_lost_and_replacement(self):
+        moved = self.base / "retained"
+        def lost(rename, *params):
+            self.assertEqual(rename(*params), 0)
+            self.dest.rename(moved)
+            self.dest.mkdir(mode=0o700)
+            (self.dest / "keep").write_bytes(b"unrelated")
+            raise KeyboardInterrupt()
+        self.inject_rename(lost, KeyboardInterrupt)
+        self.assertEqual((self.dest / "keep").read_bytes(), b"unrelated")
+        self.intact(moved)
+
+    def test_rename_parent_replaced_before_failure(self):
+        moved = self.base / "old-parent"
+        def uncertain(*args):
+            self.out.rename(moved)
+            self.out.mkdir(mode=0o700)
+            (self.out / "keep").write_bytes(b"unrelated")
+            raise InterruptedError("parent changed")
+        self.inject_rename(uncertain)
+        self.assertEqual((self.out / "keep").read_bytes(), b"unrelated")
+        pending, = moved.iterdir()
+        self.intact(pending / self.id)
+
+    def test_rename_staged_inode_changed_before_collision(self):
+        moved = self.base / "held"
+        def collision(rename, *params):
+            pending, = self.out.iterdir()
+            child = pending / self.id
+            child.rename(moved)
+            child.mkdir(mode=0o700)
+            (child / "keep").write_bytes(b"unrelated")
+            self.dest.mkdir(mode=0o700)
+            return rename(*params)
+        self.inject_rename(collision)
+        self.intact(moved)
+        pending, = self.out.glob(".metadata-*")
+        self.assertEqual((pending / self.id / "keep").read_bytes(), b"unrelated")
+
     def test_source_swapped_or_changed_after_review(self):
         original = entry["forward"]["reviewed_predecessor"]
         def replace(*args):

@@ -12,6 +12,7 @@ install a release or authorize recovery. Never grant builders backup access.
 import argparse
 from contextlib import ExitStack
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -120,7 +121,21 @@ def publish(args, rename):
         os.mkdir(key, 0o700, dir_fd=tmp)
         stage = directory(stack, key, tmp)
         created = {}
-        published = False
+        unpublished = True
+
+        def matches(parent, name, original):
+            try:
+                return os.path.samestat(original, os.stat(name, dir_fd=parent, follow_symlinks=False))
+            except OSError:
+                return False
+
+        def owns_pending():
+            return (dest.resolve() == dest and matches(None, dest, os.fstat(out))
+                    and matches(out, pending, os.fstat(tmp)))
+
+        def owns_stage():
+            return owns_pending() and matches(tmp, key, os.fstat(stage))
+
         try:
             for name, data in raw.items():
                 fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=stage)
@@ -140,20 +155,26 @@ def publish(args, rename):
             require(os.path.samestat(os.fstat(out), dest.lstat()) and dest.resolve() == dest
                     and source.resolve() == source, "Directory changed")
             check(roots + inputs + records)
+            # From dispatch onward a lost reply cannot authorize unlinking
+            # through stage: it may already refer to the published directory.
+            unpublished = False
             if rename(tmp, key.encode(), out, key.encode(), 1) != 0:  # RENAME_NOREPLACE
-                raise OSError(ctypes.get_errno(), "Metadata publication refused")
-            published = True
+                code = ctypes.get_errno()
+                unpublished = code == errno.EEXIST
+                raise OSError(code, "Metadata publication refused")
             os.fsync(tmp)
             os.fsync(out)
         finally:
-            # No recursive cleanup. A foreign replacement is never ours.
-            if not published:
+            # Only remove a positively identified unpublished staging set.
+            if (unpublished and owns_stage() and set(os.listdir(stage)) == set(created)
+                    and all(matches(stage, name, s) for name, s in created.items())):
                 for name, s in created.items():
-                    if os.path.samestat(s, os.stat(name, dir_fd=stage, follow_symlinks=False)):
-                        os.unlink(name, dir_fd=stage)
-                if os.path.samestat(os.fstat(stage), os.stat(key, dir_fd=tmp, follow_symlinks=False)):
+                    if not owns_stage() or not matches(stage, name, s):
+                        break
+                    os.unlink(name, dir_fd=stage)
+                if owns_stage() and not os.listdir(stage):
                     os.rmdir(key, dir_fd=tmp)
-            if os.path.samestat(os.fstat(tmp), os.stat(pending, dir_fd=out, follow_symlinks=False)):
+            if owns_pending() and not os.listdir(tmp):
                 os.rmdir(pending, dir_fd=out)
         # The rename changes the directory ctime. Keep the original directory
         # open and recheck through that descriptor, never through a replacement.
