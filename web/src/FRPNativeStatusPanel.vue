@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, shallowRef, watch } from "vue";
+import { computed, onMounted, onUnmounted, shallowRef, watch } from "vue";
 import { readFRPNativeStatus, type FRPNativeStatus } from "./frp-peer-api";
 import type { Locale } from "./preferences";
 import { messages } from "./locales";
@@ -76,6 +76,7 @@ function reset(next: "unavailable" | "stale" = "unavailable") {
   operationState.value = next;
 }
 async function refresh() {
+  if (typeof document === "undefined" || document.visibilityState === "hidden") return reset("stale");
   reset();
   if (!props.owner || !props.session) return;
   const owner = props.owner,
@@ -100,7 +101,16 @@ watch(() => [props.owner, props.session], refresh, {
   immediate: true,
   flush: "sync",
 });
-onUnmounted(reset);
+// Unlike role polling, refreshing a local process after returning to the
+// foreground requires the operator's existing manual refresh action.
+function visibilityChanged() {
+  if (document.visibilityState === "hidden") reset("stale");
+}
+onMounted(() => document.addEventListener("visibilitychange", visibilityChanged));
+onUnmounted(() => {
+  document.removeEventListener("visibilitychange", visibilityChanged);
+  reset();
+});
 </script>
 
 <template>

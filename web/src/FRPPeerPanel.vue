@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import type { Locale } from "./preferences";
 import FRPNativeStatusPanel from "./FRPNativeStatusPanel.vue";
 import { frpPeerCopy } from "./frp-peer-locales";
@@ -27,14 +27,19 @@ function reset() {
   view.value = undefined;
   failed.value = false;
 }
+const visible = ref(typeof document !== "undefined" && document.visibilityState !== "hidden");
+function visibilityChanged() {
+  visible.value = document.visibilityState !== "hidden";
+}
 watch(
-  () => [props.owner, props.session],
+  [() => props.owner, () => props.session, visible],
   () => {
     reset();
-    if (!props.owner || !props.session) return;
+    if (!visible.value || !props.owner || !props.session) return;
     const operation = new AbortController();
     running = operation;
     async function check() {
+      if (operation.signal.aborted) return;
       try {
         const next = await readFRPPeerStatus(
           props.owner,
@@ -47,6 +52,7 @@ watch(
         failed.value = false;
         if (next.enabled)
           expires = setTimeout(() => {
+            if (operation.signal.aborted) return;
             view.value = undefined;
             failed.value = true;
           }, 2400);
@@ -64,7 +70,11 @@ watch(
   },
   { immediate: true, flush: "sync" },
 );
-onUnmounted(reset);
+onMounted(() => document.addEventListener("visibilitychange", visibilityChanged));
+onUnmounted(() => {
+  document.removeEventListener("visibilitychange", visibilityChanged);
+  reset();
+});
 </script>
 
 <template>
