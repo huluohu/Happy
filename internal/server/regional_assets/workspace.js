@@ -545,7 +545,7 @@
         reload.dataset.baiduPresetReload="";
       }
 
-      async function showScheduledImport() {
+      async function showScheduledImport(refreshBinding=null) {
         if(!scheduleEnabled||scheduleStatusRead||scheduleMutation||document.hidden||(baiduPair&&pendingLocalStop))return;
         // A Baidu pair mutation retires the pending read. Its late response
         // must neither restore old controls nor release a newer read's slot.
@@ -659,6 +659,7 @@
               }
             }
           }
+          let restoreCheck;
           if(baiduPair||baiduOutbound){
             const entry=schedulePanel.querySelector("[data-baidu-scheduled-recovery]");
             const comparable=(baiduPair&&result.state==="check-remote"&&result.presetLocked!==true)||
@@ -673,24 +674,38 @@
             const source=typeof result.source==="string"?result.source:"";
             const target=typeof result.destination==="string"?result.destination:"";
             const state=result.state;
-            if(entry&&(name?scheduledCheck?.name!==name||scheduledCheck.source!==source||
-                scheduledCheck.target!==target||scheduledCheck.state!==state||scheduledCheck.receiptRevision!==receiptRevision:scheduledCheck!==null)){
+            const changed=name?scheduledCheck?.name!==name||scheduledCheck.source!==source||
+              scheduledCheck.target!==target||scheduledCheck.state!==state||scheduledCheck.receiptRevision!==receiptRevision:scheduledCheck!==null;
+            const displayCheck=()=>{
               const binding=name?{name,source,target,state,receiptRevision}:null;
               scheduledCheck=binding;
               entry.replaceChildren();
               if(name){
                 const check=button(entry,t("baiduVerifyFileOpen")+" · "+name,()=>{
-                  if(!current())return;
+                  if(!current()||!check.isConnected)return;
                   check.remove();
                   const review=add(entry,"section");
                   review.dataset.baiduScheduledVerifier="";
-                  opener(review,()=>current()&&review.isConnected,name,mode,receiptRevision,showScheduledImport);
+                  opener(review,()=>current()&&review.isConnected,name,mode,receiptRevision,()=>showScheduledImport(binding));
                   if(baiduPair&&current())review.querySelector("[data-baidu-verify-file-input]")?.focus({preventScroll:true});
                 });
                 const current=()=>generation===pageGeneration&&scheduledCheck===binding&&!scheduleMutation&&!baiduEditFenced()&&openBaiduScheduleCheck===opener&&entry.isConnected;
                 check.dataset.baiduScheduledCheck="";
               }
-            }
+            };
+            // A failed read may have been transient. Only the owner's explicit
+            // refresh can replace a spent verifier for the same exact receipt.
+            if(entry&&baiduPair&&refreshBinding&&scheduledCheck===refreshBinding&&name){
+              if(statusReply.status!==200||statusReply.redirected||result.active!==false)return;
+              // A different revision can only offer a separate, blank check.
+              // The same revision cannot change its scope in place.
+              if(refreshBinding.receiptRevision===receiptRevision&&changed){
+                retirePairReview();
+                offerPairReload();
+                return;
+              }
+              restoreCheck=displayCheck;
+            }else if(entry&&changed)displayCheck();
           }
           const before=scheduleActive;
           scheduleActive=!!result.active||(baiduPair&&result.presetLocked===true);
@@ -726,6 +741,19 @@
             const view=paintRequest;
             const authorityReply=await req(provider,"status");
             const authority=await authorityReply.json();
+            if(restoreCheck){
+              if(!currentRead()||view!==paintRequest||baiduDisconnect||scheduleMutation||baiduEditFenced()||
+                 refreshBinding!==scheduledCheck||!schedulePanel.isConnected)return;
+              if(authorityReply.status===200&&!authorityReply.redirected&&authority?.available===true&&
+                 authority.authorized===true&&authority.connected===true&&authority.directory===true&&
+                 authority.folder===scheduleFolder&&authority.baiduDirectoryGrant===scheduleGrant){
+                restoreCheck();
+              }else{
+                retirePairReview();
+                offerPairReload();
+              }
+              return;
+            }
             // A manual pair can have a durable receipt but no saved preset.
             // A matching name and receipt cannot carry the old comparison
             // across a known directory-lease change at the same path.
