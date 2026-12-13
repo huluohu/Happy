@@ -985,6 +985,74 @@ else:
         for path in (self.f.worker.parents[1], self.f.var, self.media):
             self.assertFalse(os.path.lexists(path))
 
+    def check_inactive_bytes(self, ok=False, *, targets=None, pins=None):
+        def snapshot():
+            return {p: (p.stat().st_ino, p.stat().st_ctime_ns, p.stat().st_size)
+                    for root in (self.dest, *self.targets) for p in (root, *root.rglob("*"))}
+        before = snapshot()
+        result = subprocess.run([sys.executable, "-IBS", str(self.offline), "verify-cold-v2",
+                                 *(self.cold_args if pins is None else pins),
+                                 *(self.target_args if targets is None else targets)],
+                                env={}, capture_output=True, timeout=10)
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(result.returncode, 0 if ok else 1, (result.stdout, result.stderr))
+        self.assertEqual(result.stdout, b"inactive-v2-bytes-only\n" if ok else b"")
+        for secret in (DATA, BLOB.encode(), self.registration["owner"].encode(), str(self.f.base).encode()):
+            self.assertNotIn(secret, result.stdout+result.stderr)
+
+    def test_cold_bytes_only_without_journal_or_executable(self):
+        def fixture(s):
+            return s.replace("def main():", """def main():
+    if sys.argv[1] == "verify-cold-v2":
+        def unexpected(*args, **kwargs): raise AssertionError("write or product call")
+        globals().update(materialize=unexpected, publish=unexpected, catalog=unexpected,
+                         verify_inactive_catalog=unexpected)
+        os.mkdir = os.fsync = unexpected""")
+        self.cold_destinations(transform=fixture)
+        self.check_inactive_bytes()
+        self.cold_prepare(ok=True)
+        self.cold(ok=True)
+        self.check_inactive_bytes(ok=True)
+        self.check_inactive_bytes(ok=True)
+        self.cold_prepare()
+        for path in (self.f.worker.parents[1], self.f.var, self.media):
+            self.assertFalse(os.path.lexists(path))
+
+    def test_cold_bytes_only_binds_source_and_both_independent_targets(self):
+        self.cold_destinations()
+        self.cold_prepare(ok=True)
+        self.check_inactive_bytes(ok=True)
+        for i in range(0, 8, 2):
+            self.check_inactive_bytes(targets=self.target_args[:i]+self.target_args[i+2:])
+        for i in (3, 7):
+            args = self.target_args.copy()
+            args[i] = "0:0"
+            self.check_inactive_bytes(targets=args)
+        args = self.target_args.copy()
+        args[1], args[5], args[3], args[7] = args[5], args[1], args[7], args[3]
+        self.check_inactive_bytes(targets=args)
+        self.check_inactive_bytes(targets=self.target_args+["--confirm", "prepare-inactive-cold-v2"])
+        self.check_inactive_bytes(pins=self.cold_args[:-1]+["a"*64])
+        (self.pair/"app.tar").unlink()
+        self.check_inactive_bytes()
+
+    def test_cold_bytes_only_rechecks_both_contents_and_final_names(self):
+        self.cold_destinations()
+        self.cold_prepare(ok=True)
+        self.check_inactive_bytes(ok=True)
+        for root, leaf in ((self.targets[0]/"happy-app.inactive", "state.json.inactive"),
+                           (self.targets[1]/"happy-store.inactive", BLOB+".inactive")):
+            member = root/leaf
+            data = member.read_bytes()
+            member.write_bytes(b"X"*len(data))
+            self.check_inactive_bytes()
+            member.write_bytes(data)
+            partial = root.with_name(".partial")
+            root.rename(partial)
+            self.check_inactive_bytes()
+            partial.rename(root)
+            self.check_inactive_bytes(ok=True)
+
     def test_cold_prepare_rejects_bad_inputs_before_any_output(self):
         self.cold_destinations()
         self.cold_prepare(confirm="private-plaintext")

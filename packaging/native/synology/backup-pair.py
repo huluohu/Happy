@@ -27,6 +27,11 @@ retain the pre-change digest independently for --upgrade-sha256 on the
 second command. This read-only check does not authorize a version change.
 verify-cold-v2 uses compare arguments with an independently approved retained
 copy of the tool and --tool-sha256 only (no --lifecycle-sha256).
+To recheck both final inactive copies byte-for-byte without a journal, add
+--candidate-app DIR --candidate-app-id DEV:INO --candidate-store DIR
+--candidate-store-id DEV:INO to verify-cold-v2. Supply both original private
+parent directories and independently retained IDs. This does not run Happy
+or verify the catalog, ownership authority, upgrade suitability or readiness.
 prepare-cold-v2 adds both candidate paths and IDs to verify-cold-v2 and
 requires --confirm prepare-inactive-cold-v2. No live directory is switched.
 For original V1 pairs only, prepare-cold-v1 uses the same independent pins and
@@ -365,7 +370,8 @@ def verify_cold(args, candidates=None, journal=None, *, product=None, export_med
                                          pair=seen[output][:2], files={n:seen[output/n] for n in names})))
             journal = (*journal, custody)
         return prepare_cold(record, sha(raw), candidates, original, output, base, seen, device, check, stack, journal,
-                            product=product, inspect=args.mode == "inspect-inactive-v2", emit=bool(args.emit_pending_review),
+                            product=product, bytes_only=args.mode == "verify-cold-v2",
+                            inspect=args.mode == "inspect-inactive-v2", emit=bool(args.emit_pending_review),
                             review=(args.pending_id[0], args.pending_review_sha256[0]) if args.pending_id else None)
 
 
@@ -450,7 +456,7 @@ def verify_inactive_catalog(product, excluded, binding, record, store, members, 
         need(check() == measured)
 
 
-def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False, emit=False, review=None, product=None):
+def prepare_cold(record, pin, candidates, original, output, base, seen, device, stable, stack, journal, *, inspect=False, emit=False, review=None, product=None, bytes_only=False):
     # Read only the original media name, never inspect or follow it.
     binding = json.loads(original)
     need(type(binding) is dict and binding.get("largeMediaProfile") == "mounted-media-v1")
@@ -502,7 +508,7 @@ def prepare_cold(record, pin, candidates, original, output, base, seen, device, 
                                       {"folder": folder, "regular": regular}, hold, stack,
                                       check, pin, cold_device=device, journal=journal, inspect=inspect,
                                       emit=emit, review=review, legacy=record["format"] != V2,
-                                      audit=check_catalog if product is not None else None)
+                                      audit=check_catalog if product is not None else None, bytes_only=bytes_only)
     verify()
     return result
 
@@ -688,7 +694,9 @@ def checkpoint(log_fd, expected, digest, parents, staged, source_id, *, emit=Fal
 
 
 def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, check, digest, *,
-                     cold_device=None, journal=None, inspect=False, emit=False, review=None, legacy=False, audit=None):
+                     cold_device=None, journal=None, inspect=False, emit=False, review=None, legacy=False, audit=None, bytes_only=False):
+    need(not bytes_only or (cold_device is not None and journal is None and audit is None and not legacy))
+    reviewing = audit is not None or bytes_only
     need(audit is None or (cold_device is not None and journal is None))
     need(not legacy or (cold_device is not None and journal is None))
     # The two volumes have no shared transaction. Neither pending nor final
@@ -696,7 +704,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
     parents = {}
     owners = {os.getuid()}
     resuming = journal is not None and (journal[2] is not None or review is not None)
-    existing = resuming or audit is not None
+    existing = resuming or reviewing
     need(not emit or journal is not None and not resuming)
     need(review is None or resuming and journal[2] is None and not inspect)
     need(not inspect or (resuming and cold_device is not None))
@@ -726,7 +734,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
         fd = hold(parent)
         st = os.fstat(fd)
         need(identity == f"{st.st_dev}:{st.st_ino}" and (existing or not os.listdir(fd))
-             and (inspect or audit is not None or not os.fstatvfs(fd).f_flag & os.ST_RDONLY))
+             and (inspect or reviewing or not os.fstatvfs(fd).f_flag & os.ST_RDONLY))
         devices.add(st.st_dev)
         parents[role] = parent, fd
     if cold_device is None:
@@ -740,7 +748,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
     staged = {}
     for role, (parent, parent_fd) in parents.items():
         name = ".happy-"+role+".incomplete"
-        if audit is not None:
+        if reviewing:
             name = "happy-"+role+".inactive"
             need(os.listdir(parent_fd) == [name])
         elif resuming:
@@ -787,6 +795,8 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
             need(all(stamp((root/n).lstat()) == s for n, s in created.items()))
 
     verify(True)
+    if bytes_only:
+        return lambda: verify(False), None
     if audit is not None:
         audit(Path(f"/proc/self/fd/{staged['store'][1]}"), lambda: verify(False))
         return lambda: verify(False), None
@@ -1124,7 +1134,8 @@ def main():
             journal = (Path(args.journal_dir[0]), args.journal_id[0], args.journal_sha256[0] if resume else None)
         options = (args.candidate_app, args.candidate_store, args.candidate_app_id, args.candidate_store_id)
         candidates = None
-        if preparing:
+        bytes_only = args.mode == "verify-cold-v2" and any(options)
+        if preparing or bytes_only:
             need(all(len(x) == 1 for x in options))
             candidates = {"app": (Path(args.candidate_app[0]), args.candidate_app_id[0]),
                           "store": (Path(args.candidate_store[0]), args.candidate_store_id[0])}
@@ -1163,6 +1174,10 @@ def main():
         if offline:
             print("staged-inactive-v2" if staging or recovery else "prepared-inactive-cold-v2",
                   verify_cold(args, candidates, journal))
+            return
+        if bytes_only:
+            verify_cold(args, candidates)
+            print("inactive-v2-bytes-only")
             return
         if args.mode == "verify-cold-v2":
             print("cold-verified-v2", verify_cold(args))
