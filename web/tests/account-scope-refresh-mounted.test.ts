@@ -27,11 +27,13 @@ const target = {
 
 async function setup(t: test.TestContext) {
   const requestedScopes: string[][] = [];
+  const requestedRestrictions: boolean[] = [];
   let canonical = target;
   let revision = 3;
   let holding = false;
   let release!: () => void;
   let executionCount = 0;
+  let previewHold: Promise<void> | undefined;
   let executionHold: Promise<void> | undefined;
   let reviewed: typeof target | undefined;
   const host = harness(
@@ -63,6 +65,8 @@ async function setup(t: test.TestContext) {
       }
       assert.equal(path, "account/scope-preview");
       requestedScopes.push([...body.serviceNames]);
+      requestedRestrictions.push(body.scoped);
+      await previewHold;
       reviewed = {
         ...canonical,
         serviceNames: [...body.serviceNames],
@@ -146,11 +150,19 @@ async function setup(t: test.TestContext) {
     host,
     view,
     requestedScopes,
+    requestedRestrictions,
     chooseScope,
     submit,
     change,
     confirm,
     executions: () => executionCount,
+    pausePreview: () => {
+      let resume!: () => void;
+      previewHold = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      return resume;
+    },
     pauseExecution: () => {
       let resume!: () => void;
       executionHold = new Promise<void>((resolve) => (resume = resolve));
@@ -279,4 +291,107 @@ test("the previous session's delayed receipt stays out of the refreshed account 
     false,
   );
   assert.equal(x.executions(), 1);
+});
+
+test("an empty catalogue permits explicit removal of obsolete selections without widening or applying access", async (t) => {
+  const x = await setup(t);
+  await set(x.host.id("access-password"), "local synthetic proof");
+  x.view.props.state.services = [];
+  await flush();
+  const clear = x.host.id("access-clear-removed");
+  assert.equal(x.host.id("access-password").value, "");
+  await x.submit();
+  assert.deepEqual(x.requestedScopes, []);
+  await click(clear);
+  assert.equal(x.host.id("access-password").value, "");
+  assert.equal(x.executions(), 0);
+  assert.deepEqual(x.requestedScopes, []);
+  assert.ok(
+    x.host
+      .nodes()
+      .some((n) => n.type === "td" && n.text === "owned-keep, owned-removed"),
+  );
+  await x.submit();
+  assert.deepEqual(x.requestedScopes, [[]]);
+  assert.deepEqual(x.requestedRestrictions, [true]);
+  assert.equal(x.executions(), 0);
+  const review = x.host.id("access-review");
+  assert.ok(
+    x.host
+      .nodes()
+      .some(
+        (n) =>
+          review.contains(n) && n.text === messages.en.accountAccessNoServices,
+      ),
+  );
+});
+
+test("a returning service cannot revive an existing-account draft or approval", async (t) => {
+  const x = await setup(t);
+  await x.chooseScope(["owned-keep", "owned-new"]);
+  await x.submit();
+  assert.ok(x.host.id("access-review"));
+  const original = x.view.props.state.services;
+  x.view.props.state.services = [
+    { name: "owned-keep" },
+    { name: "owned-removed" },
+  ];
+  await flush();
+  assert.equal(
+    x.host.nodes().some((n) => n.props.id === "access-review"),
+    false,
+  );
+  x.view.props.state.services = original;
+  await flush();
+  await x.submit();
+  assert.equal(x.requestedScopes.length, 1);
+  await click(x.host.id("access-clear-removed"));
+  await x.submit();
+  assert.deepEqual(x.requestedScopes, [
+    ["owned-keep", "owned-new"],
+    ["owned-keep"],
+  ]);
+  assert.deepEqual(x.requestedRestrictions, [true, true]);
+  assert.equal(x.executions(), 0);
+});
+test("catalogue changes during an approved edit preserve its original decision", async (t) => {
+  const x = await setup(t);
+  await x.chooseScope(["owned-new"]);
+  await x.submit();
+  const resume = x.pauseExecution();
+  const dispatched = x.confirm();
+  await flush();
+  x.view.props.state.services = [];
+  await flush();
+  assert.ok(x.host.id("access-review"));
+  resume();
+  await dispatched;
+  await flush();
+  assert.equal(x.host.id("access-audit-receipt").text, "2".repeat(48));
+  assert.equal(x.executions(), 1);
+});
+
+test("late scope preview cannot revive a withdrawn service or clear newly removed names", async (t) => {
+  const x = await setup(t);
+  await x.chooseScope(["owned-keep", "owned-new"]);
+  const resume = x.pausePreview();
+  const pending = x.submit();
+  await flush();
+  assert.equal(x.requestedScopes.length, 1);
+  x.view.props.state.services = [{ name: "owned-keep" }];
+  await flush();
+  resume();
+  await pending;
+  await flush();
+  assert.equal(
+    x.host.nodes().some((n) => n.props.id === "access-review"),
+    false,
+  );
+  const old = x.host.id("access-clear-removed").props.onClick;
+  x.view.props.state.services = [];
+  await flush();
+  await old();
+  await flush();
+  assert.ok(x.host.id("access-clear-removed"));
+  assert.equal(x.executions(), 0);
 });

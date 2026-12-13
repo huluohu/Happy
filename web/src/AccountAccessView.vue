@@ -18,7 +18,10 @@ import {
 import ApprovalReview from "./ApprovalReview.vue";
 import AccountCredentialView from "./AccountCredentialView.vue";
 import { accountEditReceiptCopy } from "./account-edit-receipt-locales";
-import { accountScopeRefreshCopy } from "./account-scope-refresh-locales";
+import {
+  accountScopeRefreshCopy,
+  creationScopeCopy,
+} from "./account-scope-refresh-locales";
 import { messages, type MessageKey } from "./locales";
 import type { Locale } from "./preferences";
 const props = defineProps<{
@@ -54,6 +57,13 @@ const data = ref<AccountsState | null>(null),
 const editMode = ref<"access" | "scope" | "create" | "password">("access");
 const scoped = ref(false),
   serviceNames = ref<string[]>([]);
+const removedServices = ref<string[]>([]);
+const needsScopeReview = computed(
+  () =>
+    editMode.value === "scope" &&
+    scoped.value &&
+    removedServices.value.length > 0,
+);
 const credentialPending = ref(false),
   credentialUnknown = ref(false),
   credentialAwaiting = ref(false);
@@ -165,11 +175,53 @@ function sameNames(left: string[], right: string[]) {
     left.length === right.length && left.every((name, i) => name === right[i])
   );
 }
+function missingNames(names: string[]) {
+  const available = new Set(props.state.services.map((s) => s.name));
+  return names.filter((name) => !available.has(name));
+}
+// A service which disappears and later returns under the same name is not
+// a selection the operator has made again. Retain that fact for this draft.
+watch(
+  () => props.state.services.map((s) => s.name),
+  () => {
+    const missing = missingNames(serviceNames.value);
+    if (!missing.length) return;
+    removedServices.value = [
+      ...new Set([...removedServices.value, ...missing]),
+    ];
+    if (needsScopeReview.value) {
+      password.value = "";
+      showPassword.value = false;
+      invalidate();
+    }
+  },
+  { flush: "sync" },
+);
+const clearRemoved = computed(() => {
+  const displayed = removedServices.value;
+  return () => {
+    if (
+      displayed !== removedServices.value ||
+      held.value ||
+      plan.value ||
+      !needsScopeReview.value
+    )
+      return;
+    serviceNames.value = serviceNames.value.filter(
+      (name) => !displayed.includes(name),
+    );
+    removedServices.value = [];
+    password.value = "";
+    showPassword.value = false;
+    invalidate();
+  };
+});
 function syncAuthorityDraft(a: ProfileAccount) {
   role.value = a.role;
   disabled.value = a.disabled;
   scoped.value = a.scoped;
   serviceNames.value = [...a.serviceNames];
+  removedServices.value = missingNames(serviceNames.value);
   password.value = "";
   showPassword.value = false;
 }
@@ -244,7 +296,7 @@ async function refresh() {
   await read();
 }
 async function preview() {
-  if (held.value || !current.value) return;
+  if (held.value || !current.value || needsScopeReview.value) return;
   error.value = notice.value = auditReceipt.value = "";
   let payload:
     | ReturnType<typeof accessPayload>
@@ -410,7 +462,7 @@ function managementLease() {
     props.state.ownerStamp === ownerStamp;
 }
 async function execute() {
-  if (held.value || !plan.value) return;
+  if (held.value || !plan.value || needsScopeReview.value) return;
   const approval = plan.value,
     lease = focusLease(),
     currentManagement = managementLease();
@@ -524,6 +576,8 @@ watch(
     if (submitted || uncertain.value) emit("receipt", "");
     data.value = null;
     selected.value = "";
+    serviceNames.value = [];
+    removedServices.value = [];
     editMode.value = "access";
     plan.value = null;
     password.value = "";
@@ -734,16 +788,33 @@ onUnmounted(() => {
             >
           </template>
           <template v-else>
+            <div v-if="needsScopeReview && !plan" role="status">
+              <p>{{ scopeCopy.removed }}</p>
+              <p class="technical-wrap">
+                <bdi>{{ removedServices.join(", ") }}</bdi>
+              </p>
+              <button
+                id="access-clear-removed"
+                type="button"
+                :disabled="held"
+                :onClick="clearRemoved"
+              >
+                {{ creationScopeCopy[locale].clear }}
+              </button>
+            </div>
             <label class="check"
-              ><input id="access-scoped" v-model="scoped" type="checkbox" />{{
-                t("credentialScoped")
-              }}</label
+              ><input
+                id="access-scoped"
+                v-model="scoped"
+                type="checkbox"
+                :disabled="needsScopeReview"
+              />{{ t("credentialScoped") }}</label
             >
-            <label v-if="scoped" for="access-services">{{
+            <label v-if="scoped && !needsScopeReview" for="access-services">{{
               t("accountAccessScope")
             }}</label>
             <select
-              v-if="scoped"
+              v-if="scoped && !needsScopeReview"
               id="access-services"
               v-model="serviceNames"
               multiple
@@ -774,7 +845,7 @@ onUnmounted(() => {
             v-model="password"
             :type="showPassword ? 'text' : 'password'"
             autocomplete="current-password"
-            :disabled="held"
+            :disabled="held || needsScopeReview"
             maxlength="1024"
           />
           <label class="check"
@@ -782,7 +853,10 @@ onUnmounted(() => {
               t("authShowPassword")
             }}</label
           >
-          <button class="primary" :disabled="held || !!plan">
+          <button
+            class="primary"
+            :disabled="held || !!plan || needsScopeReview"
+          >
             {{ t("preview") }}
           </button>
         </fieldset>
