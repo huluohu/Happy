@@ -144,6 +144,9 @@ case "$*" in
     esac
     echo happy ;;
   '-q changes happy')
+    if [ "${QA_WORLD_DURING_FINAL_UCI:-}" = changed ] && grep -Fxq add "$QA_LOG"; then
+      echo busybox > "$QA_STOCK_WORLD"
+    fi
     case "${QA_UCI:-}" in
       error) echo private-detail >&2; exit 1 ;;
       dirty) echo happy.main.port=private-detail ;;
@@ -545,6 +548,43 @@ esac
                     else:
                         self.assertEqual(receipt.returncode, 0, receipt.stderr)
                         self.assertIn("bound to the independently approved prior package", receipt.stdout)
+
+    def test_both_offline_receipts_recheck_installed_state_after_final_reads(self):
+        for arch in ("x86_64", "aarch64_generic"):
+            approved = "Q167dpK29gm1eWn1TR2/37lRJZRqc="
+            self.arch_config.write_text(arch + "\n")
+            current = f"C:{approved}\nP:happy\nV:1.0.0-r0\nA:{arch}\n\n"
+            next_db = self.root / "already-upgraded"
+            next_db.write_text(current.replace("1.0.0-r0", "1.0.1-r0").replace(
+                approved, "Q1XaYv2TveCN4wru/qMaIoRVGI0O8="))
+            for bound in (True, False):
+                for change in ("none", "installed", "world"):
+                    with self.subTest(arch=arch, bound=bound, change=change):
+                        self.log.write_text("")
+                        self.world.write_text("busybox\nhappy\n")
+                        self.installed_db.write_text(current)
+                        result = self.invoke(
+                            prior_checksum=approved if bound else None, resolve_offline=True,
+                            QA_ARCH=arch, QA_SPACE="100000",
+                            QA_COMPILED_ARCH="aarch64" if arch == "aarch64_generic" else "x86_64",
+                            QA_INSTALLED_ROW=f"happy-1.0.0-r0 {arch} {{happy}} (LicenseRef-Happy) [installed]",
+                            QA_LATE_PRIOR_DB=str(next_db) if change == "installed" else "",
+                            QA_WORLD_DURING_FINAL_UCI="changed" if change == "world" else "")
+                        self.assertEqual(self.log.read_text().splitlines().count("add"), 1)
+                        self.assertEqual(self.log.read_text().splitlines().count("capacity"), 2)
+                        self.assertEqual(self.installed_db.read_text(),
+                                         next_db.read_text() if change == "installed" else current)
+                        self.assertEqual(self.world.read_text(),
+                                         "busybox\n" if change == "world" else "busybox\nhappy\n")
+                        if change == "none":
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            self.assertIn("1.0.0-r0 -> 1.0.1-r0", result.stdout)
+                            self.assertIn("bound to the independently approved prior package" if bound
+                                          else "prior package not independently bound", result.stdout)
+                        else:
+                            self.assertEqual(result.returncode, 1, result.stdout)
+                            self.assertEqual(result.stdout, "")
+                            self.assertIn("installed APK state changed before the offline plan receipt", result.stderr)
 
     def test_bound_offline_plan_does_not_return_a_stale_destination_or_capacity_pass(self):
         baseline = self.mountinfo.read_text()

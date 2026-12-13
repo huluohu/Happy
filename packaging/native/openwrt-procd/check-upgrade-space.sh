@@ -535,15 +535,20 @@ if [ "$resolve_offline" -eq 1 ]; then
 	report="$(read_package_capacity)" || exit 1
 	recheck_candidate || refuse 'approved APK pathname or bytes changed during inspection'
 	recheck_stock_release
-	if [ -n "$prior_checksum" ]; then
+	recheck_package_state() {
+		local final
 		final="$(snapshot_package_state)" && [ "$before" = "$final" ] ||
 			refuse 'installed APK state changed before the offline plan receipt; keep Happy running'
-		check_pending_merges
-		recheck_installed_config
+	}
+	# Keep the bound check before the final UCI read. Neither plan may
+	# reuse the solver's result if world or installed changed meanwhile.
+	if [ -n "$prior_checksum" ]; then recheck_package_state; fi
+	check_pending_merges
+	recheck_installed_config
+	recheck_package_state
+	if [ -n "$prior_checksum" ]; then
 		printf 'Happy APK offline plan verified and bound to the independently approved prior package: %s -> %s; no package operation applied\n' "$installed_version" "$candidate_version"
 	else
-		check_pending_merges
-		recheck_installed_config
 		printf 'Happy APK offline plan verified: %s -> %s; prior package not independently bound; no package operation applied\n' "$installed_version" "$candidate_version"
 	fi
 else
