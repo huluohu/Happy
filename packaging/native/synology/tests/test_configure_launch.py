@@ -1,5 +1,6 @@
 """Synthetic package-user layout; only the owned CLI fixture runs its preflight commands."""
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import runpy
@@ -595,6 +596,91 @@ class ConfigureLaunch(unittest.TestCase):
         self.assertFalse(self.grant.exists())
         self.command.write_text(source)
         self.assertEqual(self.call(*self.args).returncode, 0)
+
+    def stopped_library(self):
+        f = self.f
+        disk = f.base/"user disk"
+        disk.mkdir(mode=0o700)
+        store = disk/"private-files-v1"
+        store.mkdir(mode=0o700)
+        index = store/"index.json"
+        index.write_bytes(b"fs-"+b"a"*32)
+        index.chmod(0o600)
+        registration = f.registration(disk)
+        lock = f.app/"state.json.lock"
+        lock.touch(mode=0o600)
+        args = [*self.args[:-1], "inspect-stopped-library", "--registration-sha256",
+                hashlib.sha256(registration.read_bytes()).hexdigest()]
+        reply = f.base/"upgrade-check"
+        reply.write_bytes(b'{"status":"verified","receipt":"' + b"1"*64 + b'"}\n')
+        self.assertEqual(self.call(*args).returncode, 1)  # Not actually mounted.
+        lifecycle = f.base/"lifecycle.py"
+        source = lifecycle.read_text()
+        point = "    check_media_mount(app, root)\n"
+        self.assertEqual(source.count(point), 1)
+        lifecycle.write_text(source.replace(point, "    assert root == Path("+repr(str(disk))+")\n"))
+        return args, lock, reply, index
+
+    def test_inspect_stopped_library_only_for_approved_registration(self):
+        args, lock, reply, index = self.stopped_library()
+        f = self.f
+
+        def snapshot():
+            return {p: (p.stat().st_ino, p.stat().st_ctime_ns, p.read_bytes())
+                    for p in [*f.app.iterdir(), index]}
+
+        before = snapshot()
+        for _ in range(2):
+            result = self.call(*args)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            self.assertEqual(result.stdout, b"stopped-library-inventory "+b"1"*64+b"\n")
+        for invalid in (args[:-2], args+args[-2:], args[:-1]+["0"*64], self.args+args[-2:],
+                        args+["--grant-id","1:2"], args[:1]+["0"*64]+args[2:]):
+            result = self.call(*invalid)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+        for invalid in (b"", b'{"status":"media_unverified"}\n',
+                        b'{"status":"verified","receipt":"short"}\n', reply.read_bytes()*2):
+            reply.write_bytes(invalid)
+            result = self.call(*args)
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertEqual(before, snapshot())
+
+    def test_inspect_stopped_library_refuses_busy_or_changed_inputs(self):
+        args, lock, reply, index = self.stopped_library()
+        f = self.f
+
+        def refused():
+            result = self.call(*args)
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+            self.assertFalse((f.app/"worker-started").exists())
+
+        with lock.open("rb") as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+            refused()
+        lock.unlink()
+        refused()
+        self.assertFalse(lock.exists())
+        lock.touch(mode=0o600)
+        for path in (self.grant, f.app/".launch-12345678", f.app/"active"):
+            path.write_bytes((f.digest+"\n").encode())
+            refused()
+            self.assertEqual(path.read_bytes(), (f.digest+"\n").encode())
+            path.unlink()
+        self.assertEqual(self.call(*args).returncode, 0)
+        source = self.command.read_text()
+        point = '                    receipt = inspect_inventory(exe, app, registration_pin)\n'
+        self.assertEqual(source.count(point), 1)
+        for path in (index, f.app/"file-folders-enrolled-v1.json", f.app/"state.json"):
+            replacement = f.base/"replacement"
+            replacement.write_bytes(path.read_bytes())
+            replacement.chmod(0o600)
+            identity = replacement.stat()
+            self.command.write_text(source.replace(point, point+
+                f'                    Path({str(replacement)!r}).replace({str(path)!r})\n'))
+            refused()
+            self.assertTrue(os.path.samestat(identity, path.stat()))
+            self.assertFalse(self.grant.exists())
 
     def check_authorized_store(self, *, finish):
         f = self.f

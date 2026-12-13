@@ -107,7 +107,24 @@ def status_reply(target, app, lock, directory, pin, check_identity, approved):
         return hooks["retire_status_receipt"](marker, lock, review=review, approved=approved)
 
 
-def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, approved=None):
+def inspect_inventory(exe, app, registration_pin):
+    # Same read-only operation as preuninst UPGRADE, not a service action.
+    fd = exe.fileno()
+    result = subprocess.run(
+        [f"/proc/self/fd/{fd}", "folders-upgrade-media-check", "--data", str(app),
+         "--registration-sha256", registration_pin],
+        stdin=subprocess.DEVNULL, capture_output=True, check=True, pass_fds=(fd,),
+        cwd="/", timeout=20, env={"LANG": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
+    match = re.fullmatch(rb'\{"status":"verified","receipt":"([a-f0-9]{64})"\}\n', result.stdout)
+    require(match and not result.stderr)
+    return match[1].decode("ascii")
+
+
+def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, approved=None,
+              registration_pin=None):
+    if registration_pin is not None:
+        require(not (revoke or grant_id or resume or reply or approved)
+                and re.fullmatch("[a-f0-9]{64}", registration_pin))
     require(not reply or not (revoke or grant_id or resume))
     require(approved is None or reply and re.fullmatch("[a-f0-9]{64}", approved))
     finish = grant_id is not None and not resume
@@ -196,6 +213,27 @@ def configure(pin, *, revoke=False, grant_id=None, resume=False, reply=False, ap
                 unchanged()
                 exe = scope.enter_context(hooks["product"](target, pin))
                 binary = stamp(os.fstat(exe.fileno()))
+                if registration_pin is not None:
+                    require(state is not None and registration is not None)
+
+                    def same_source():
+                        unchanged()
+                        check_fresh_slot(directory)
+                        require(entry("enable") is None and entry("state.json.lock") == stamp(os.fstat(fd))
+                                and stamp((target/"bin"/"happy").lstat()) == binary == stamp(os.fstat(exe.fileno())))
+                        return (hooks["launch_registration"](app), entry("state.json"),
+                                entry("state.json.identity-required"))
+
+                    binding, current, marker = same_source()
+                    require(binding and binding[0] == registration and binding[1].hex() == registration_pin
+                            and current and marker)
+                    observed = {"registration": binding}
+                    require(hooks["enrolled_media"](app, target, exe, observed=observed))
+                    root, prior = observed["store"]
+                    receipt = inspect_inventory(exe, app, registration_pin)
+                    require(hooks["launch_store"](app, root) == prior
+                            and same_source() == (binding, current, marker))
+                    return receipt
                 dispatched = False
                 if resume:
                     # No credential on disk is itself approval. Accept only
@@ -299,7 +337,12 @@ def main(argv=None):
     parser.add_argument("--binary-sha256", action="append", required=True, help="approved installed Happy ELF digest")
     parser.add_argument("--confirm", action="append", choices=["allow-manual-start", "revoke-manual-start",
                                                              "finish-manual-start", "finish-staged-manual-start",
-                                                             "inspect-status-reply", "retire-status-reply"], required=True)
+                                                             "inspect-status-reply", "retire-status-reply",
+                                                             "inspect-stopped-library"], required=True)
+    parser.add_argument("--registration-sha256", action="append",
+                        help="inspect-stopped-library only: independently approved current external registration; "
+                             "no grant or pending permission. Verifies index and inventory, not file content, "
+                             "an empty library or permission to restore.")
     parser.add_argument("--status-sha256", action="append", help="reviewed interrupted status reply; retire only")
     parser.add_argument("--grant-id", action="append", help="reviewed enable or sole staged .launch-* DEV:INO; finish actions only")
     args = parser.parse_args(argv)
@@ -313,6 +356,16 @@ def main(argv=None):
     retire = args.confirm[0] == "retire-status-reply"
     if len(args.status_sha256 or []) != int(retire):
         parser.error("only retire-status-reply requires one --status-sha256")
+    inspect = args.confirm[0] == "inspect-stopped-library"
+    if len(args.registration_sha256 or []) != int(inspect):
+        parser.error("only inspect-stopped-library requires one --registration-sha256")
+    if inspect:
+        try:
+            digest = configure(args.binary_sha256[0], registration_pin=args.registration_sha256[0])
+        except (OSError, KeyError, ValueError, TypeError, RecursionError, subprocess.SubprocessError):
+            parser.exit(1, "Current stopped library not confirmed. Keep Happy stopped.\n")
+        print("stopped-library-inventory "+digest)
+        return
     if retire or args.confirm[0] == "inspect-status-reply":
         try:
             digest = configure(args.binary_sha256[0], reply=True, approved=args.status_sha256[0] if retire else None)
