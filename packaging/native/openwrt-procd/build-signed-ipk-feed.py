@@ -190,6 +190,14 @@ def verify_split_reader_member(package, index, target=TARGET):
     return verified_payload(package, index, target)["usr/sbin/happy"][2]
 
 
+def feed_manifest(arch, version, approved, public_digest, digests):
+    return (json.dumps({
+        "format": "happy-openwrt-24.10-signed-opkg-feed-v1", "architecture": arch, "version": version,
+        "binarySha256": approved, "operatorPublicKeySha256": public_digest,
+        "deviceQualification": "not-run", "artifacts": digests,
+    }, sort_keys=True, indent=2) + "\n").encode()
+
+
 def verify(feed, host, pub, public_digest, *, target=TARGET, retained=None, restore_to=None):
     arch = opkg_arch(target)
     if restore_to is not None and retained is None:
@@ -250,8 +258,20 @@ def verify(feed, host, pub, public_digest, *, target=TARGET, retained=None, rest
     if restore_to is not None:
         if feed in restore_to.parents or host in restore_to.parents:
             raise ValueError("use an output area outside the source feed and ImageBuilder")
-        publish_feed(restore_to, {filename: package, "Packages.gz": compressed, "Packages.sig": signed},
-                     receipt, observed, host, pub, public_digest, target=target)
+        artifacts = {filename: package, "Packages.gz": compressed, "Packages.sig": signed}
+        pin = getattr(retained, "manifest_sha256", None)
+        if pin is not None:
+            if not STAGE.SHA256.fullmatch(pin):
+                raise ValueError("independent original build manifest SHA-256 required")
+            original = STAGE.read_input(feed / "manifest.json", 4096, observed=observed)
+            # Only replay the original bytes. A valid signed index by itself
+            # cannot establish the compressed bytes used by a historical feed.
+            digests = {name: hashlib.sha256(data).hexdigest() for name, data in artifacts.items()}
+            if ((feed / "manifest.json").lstat().st_nlink != 1 or hashlib.sha256(original).hexdigest() != pin
+                    or original != feed_manifest(arch, retained.version, binary_digest, public_digest, digests)):
+                raise ValueError("original feed manifest does not match the retained release")
+            artifacts["manifest.json"] = original
+        publish_feed(restore_to, artifacts, receipt, observed, host, pub, public_digest, target=target)
     return receipt
 
 
@@ -364,11 +384,7 @@ def build(binary, approved, version, host, key, pub, output, target=TARGET):
             "Packages.sig": STAGE.read_input(signature, 4096),
         }
         digests = {name: hashlib.sha256(data).hexdigest() for name, data in artifacts.items()}
-        artifacts["manifest.json"] = (json.dumps({
-            "format": "happy-openwrt-24.10-signed-opkg-feed-v1", "architecture": arch, "version": version,
-            "binarySha256": approved, "operatorPublicKeySha256": hashlib.sha256(public).hexdigest(),
-            "deviceQualification": "not-run", "artifacts": digests,
-        }, sort_keys=True, indent=2) + "\n").encode()
+        artifacts["manifest.json"] = feed_manifest(arch, version, approved, hashlib.sha256(public).hexdigest(), digests)
     public_digest = hashlib.sha256(public).hexdigest()
     receipt = {"package": filename, "packageSha256": digests[filename],
                "operatorPublicKeySha256": public_digest, "binarySha256": approved}
@@ -394,6 +410,10 @@ def verify_main(argv, *, retained=False, restore=False):
     if restore:
         parser.add_argument("--output", type=Path, required=True, **single,
                             help="New absolute directory under a private 0700 parent; no overwrite.")
+        parser.add_argument("--manifest-sha256", **single,
+                            help="Also replay the original manifest.json beside Packages.gz using its independent "
+                                 "SHA-256. Original pair receipt and independent approvals still required "
+                                 "for native pair verification.")
     if retained:
         parser.add_argument("--ipk", type=Path, required=True, **single)
         for name in ("ipk-sha256", "binary-sha256", "version"):
