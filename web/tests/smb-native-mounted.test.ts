@@ -2307,3 +2307,250 @@ for (const refresh of [
     },
   );
 }
+
+test("SMB paused dedicated account requires an explicit new disconnect confirmation", async (t) => {
+  const session = "1".repeat(64),
+    owner = "2".repeat(64);
+  const original = globalThis.fetch;
+  const host = harness(async () => {
+    throw Error("unexpected request");
+  });
+  const mounted = host.mount("SMBNativePanel.vue", {
+    active: true,
+    session,
+    owner,
+    locale: "en",
+  });
+  t.after(() => {
+    mounted.app.unmount();
+    globalThis.fetch = original;
+    setExpectedSession("");
+  });
+  setExpectedSession(session);
+  const calls: string[] = [];
+  const user = "_" + "a".repeat(28) + "1-_";
+  const review = "after-pause.1900000000." + "3".repeat(64);
+  let dedicated = true;
+  globalThis.fetch = async (url, init) => {
+    const route = String(url).split("/").at(-1)!;
+    calls.push(route);
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("X-Happy-Session"), session);
+    assert.equal(headers.get("X-Happy-Owner"), owner);
+    function json(value: unknown, status = 200) {
+      const body = JSON.stringify(value);
+      return new Response(body, {
+        status,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(body)),
+        },
+      });
+    }
+    if (route === "status")
+      return json({
+        enabled: true,
+        listening: true,
+        readOnly: true,
+        signingRequired: true,
+        share: "happy",
+        address: "192.168.1.4:1445",
+        encryptionRequired: true,
+        revokeDataAccess: true,
+        ...(dedicated ? { dedicatedAccountTransports: true } : {}),
+      });
+    if (String(url).includes("/revoke-data-access/")) return json({ review });
+    assert.equal(String(url), "/api/smb-local/retire/" + route);
+    assert.deepEqual(
+      JSON.parse(String(init?.body)),
+      route === "execute"
+        ? { account: user, review, confirmAfterPauseUntilRestart: true }
+        : { account: user },
+    );
+    if (route === "preview") return json({ review });
+    return route === "execute"
+      ? json({ state: "pending", untilRestart: true }, 202)
+      : json({ state: "settled", untilRestart: true });
+  };
+  const node = (id: string) =>
+    host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+  async function click(id: string) {
+    assert.ok(node(id), id);
+    await node(id)!.props.onClick();
+    await flush();
+  }
+  await click("read");
+  await click("data-open");
+  node("data-account")!.props.onInput({ target: { value: user } });
+  await flush();
+  await click("data-review");
+  assert.ok(!node("data-confirm"));
+  await click("data-close");
+  await click("retire");
+  node("account")!.props.onInput({ target: { value: user } });
+  await flush();
+  await click("review");
+  assert.ok(node("confirm"));
+  const label = () =>
+    node("confirm")!
+      .children.map((child) => child.text)
+      .join("");
+  assert.match(label(), /Already paused/);
+  mounted.props.locale = "zh-Hans";
+  await flush();
+  assert.match(label(), /已暂停/);
+  const stale = node("confirm")!.props.onClick;
+  dedicated = false;
+  await click("read");
+  await stale();
+  assert.ok(!node("confirm") && !node("retire"));
+  dedicated = true;
+  await click("read");
+  await click("retire");
+  node("account")!.props.onInput({ target: { value: user } });
+  await flush();
+  await click("review");
+  await stale();
+  assert.ok(!calls.includes("execute"));
+  await click("confirm");
+  assert.ok(node("receipt") && !node("confirm"));
+  await click("receipt");
+  assert.deepEqual(calls, [
+    "status",
+    "preview",
+    "preview",
+    "status",
+    "status",
+    "preview",
+    "execute",
+    "receipt",
+  ]);
+});
+
+for (const mode of [
+  "paused",
+  "generic",
+  "lost",
+  "ambiguous",
+  "already-upgrading",
+  "previous-receipt",
+]) {
+  test("SMB overlapping pause and disconnect: " + mode, async (t) => {
+    const session = "1".repeat(64),
+      owner = "2".repeat(64);
+    const original = globalThis.fetch;
+    const host = harness(async () => {
+      throw Error("unexpected request");
+    });
+    const mounted = host.mount("SMBNativePanel.vue", {
+      active: true,
+      session,
+      owner,
+      locale: "en",
+    });
+    t.after(() => {
+      mounted.app.unmount();
+      globalThis.fetch = original;
+      setExpectedSession("");
+    });
+    setExpectedSession(session);
+    const stamp = "1900000000." + "4".repeat(64);
+    const upgrade = "after-pause." + stamp;
+    const calls: string[] = [];
+    const bodies: unknown[] = [];
+    globalThis.fetch = async (url, init) => {
+      const route = String(url).split("/").at(-1)!;
+      calls.push(route);
+      function json(value: unknown, status = 200) {
+        const body = JSON.stringify(value);
+        return new Response(body, {
+          status,
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": String(Buffer.byteLength(body)),
+          },
+        });
+      }
+      if (route === "status")
+        return json({
+          enabled: true,
+          listening: true,
+          readOnly: true,
+          signingRequired: true,
+          share: "happy",
+          address: "192.168.1.4:1445",
+          encryptionRequired: true,
+          revokeDataAccess: true,
+          dedicatedAccountTransports: true,
+        });
+      if (route === "receipt" && mode === "previous-receipt")
+        return json({ state: "retry", untilRestart: true }, 202);
+      if (route === "preview")
+        return json({
+          review:
+            mode === "already-upgrading" || bodies.length ? upgrade : stamp,
+        });
+      if (route !== "execute") throw Error("unexpected route");
+      bodies.push(JSON.parse(String(init?.body)));
+      if (bodies.length === 2)
+        return json({ state: "pending", untilRestart: true }, 202);
+      if (mode === "lost") throw Error("no response");
+      return json(
+        {
+          code:
+            mode === "generic"
+              ? "smb_retirement_unavailable"
+              : "smb_retirement_pause_review_required",
+          ...(mode === "ambiguous" ? { state: "pending" } : {}),
+        },
+        409,
+      );
+    };
+    const node = (id: string) =>
+      host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+    async function click(id: string) {
+      assert.ok(node(id), id);
+      await node(id)!.props.onClick();
+      await flush();
+    }
+    await click("read");
+    await click("retire");
+    node("account")!.props.onInput({ target: { value: "alice" } });
+    await flush();
+    if (mode === "previous-receipt") {
+      await click("receipt");
+      assert.ok(node("recheck"));
+      assert.deepEqual(calls.pop(), "receipt");
+    }
+    await click("review");
+    const stale = node("confirm")!.props.onClick;
+    await click("confirm");
+    await stale();
+    await flush();
+    assert.deepEqual(calls, ["status", "preview", "execute"]);
+    if (mode !== "paused") {
+      assert.ok(node("recheck") && !node("review") && !node("confirm"));
+      return;
+    }
+    assert.ok(node("review") && !node("recheck") && !node("confirm"));
+    assert.ok(
+      host.nodes().some((n) => n.text?.includes("paused after review")),
+    );
+    await click("read");
+    assert.ok(node("review") && !node("recheck"));
+    await click("review");
+    await stale();
+    await flush();
+    assert.equal(bodies.length, 1);
+    await click("confirm");
+    assert.deepEqual(bodies, [
+      { account: "alice", review: stamp, confirmUntilRestart: true },
+      {
+        account: "alice",
+        review: upgrade,
+        confirmAfterPauseUntilRestart: true,
+      },
+    ]);
+    assert.ok(!node("review") && node("recheck"));
+  });
+}

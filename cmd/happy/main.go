@@ -1332,6 +1332,11 @@ func run() error {
 		if err = h.ConfigureNativeSMBDataFreeze(share.freezeAccountData, share.observeDataFreeze); err != nil {
 			return err
 		}
+		if share.retireAfterPause != nil {
+			if err = h.ConfigureNativeSMBAfterPause(share.retireAfterPause); err != nil {
+				return err
+			}
+		}
 	}
 
 	closeOwnerSTCP, stcpErr := configureOwnerSTCP(ctx, h, *data, managementTLS != nil && g.AuthenticationMode() == "local-account" && admission == nil && !identityRequested && !dockerContainerRequested && mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork))

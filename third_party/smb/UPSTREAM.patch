@@ -137,10 +137,10 @@ index 000000000..53923824a
 +}
 diff --git a/local_retirement.go b/local_retirement.go
 new file mode 100644
-index 000000000..5d08909a6
+index 000000000..5c32914a4
 --- /dev/null
 +++ b/local_retirement.go
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,126 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +
 +package smb
@@ -159,6 +159,9 @@ index 000000000..5d08909a6
 +type retirementRecord struct {
 +	remaining int
 +	dataOnly  bool
++	// An upgrade preserves only the original, already settled data record.
++	// No connection, session or secret is retained by either record.
++	priorFreeze *retirementRecord
 +}
 +type localTicket struct {
 +	record   *retirementRecord
@@ -286,10 +289,10 @@ index 357666836..490a39e37 100644
 +	})
 diff --git a/retire_local.go b/retire_local.go
 new file mode 100644
-index 000000000..f3819246c
+index 000000000..ad9b128c6
 --- /dev/null
 +++ b/retire_local.go
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,179 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +
 +package smb
@@ -331,7 +334,18 @@ index 000000000..f3819246c
 +	return s.submitLocalRetirement(user, false)
 +}
 +
++// RetireFrozenDedicatedAccount requires a separate trusted administrator
++// approval. A data-only ticket cannot be repurposed as a disconnect.
++// Only a fully acknowledged freeze can precede this dedicated operation.
++func (s *Server) RetireFrozenDedicatedAccount(user string) (LocalAccountRetirementState, error) {
++	return s.submitRetirementMode(user, false, true)
++}
++
 +func (s *Server) submitLocalRetirement(user string, dataOnly bool) (LocalAccountRetirementState, error) {
++	return s.submitRetirementMode(user, dataOnly, false)
++}
++
++func (s *Server) submitRetirementMode(user string, dataOnly, afterPause bool) (LocalAccountRetirementState, error) {
 +	s.mu.Lock()
 +	defer s.mu.Unlock()
 +	if s.closed {
@@ -341,11 +355,24 @@ index 000000000..f3819246c
 +		return 0, ErrLocalRetirementUnavailable
 +	}
 +	record, retired := s.retiredLocal[user]
-+	if retired && record.dataOnly != dataOnly {
++	var prior *retirementRecord
++	if afterPause {
++		if dataOnly || !s.dedicatedLocal || !validDataAccount(user) || !retired || record == nil {
++			return 0, ErrLocalRetirementUnavailable
++		}
++		if record.dataOnly {
++			if record.remaining != 0 || record.priorFreeze != nil {
++				return 0, ErrLocalRetirementUnavailable
++			}
++			prior = record
++		} else if record.priorFreeze == nil {
++			return 0, ErrLocalRetirementUnavailable
++		}
++	} else if retired && (record.dataOnly != dataOnly || record.priorFreeze != nil) {
 +		return 0, ErrLocalRetirementUnavailable
 +	}
-+	if !retired {
-+		if _, registered := s.users[user]; !registered {
++	if !retired || prior != nil {
++		if _, registered := s.users[user]; !retired && !registered {
 +			return 0, ErrLocalRetirementNotRegistered
 +		}
 +		if s.dedicatedLocal && !dataOnly {
@@ -355,7 +382,7 @@ index 000000000..f3819246c
 +			// Check the entire set before changing admission or posting a
 +			// ticket. Never infer ownership from one session in a mixed set.
 +			for c := range s.conns {
-+				if !c.validDedicatedBinding() {
++				if !c.validDedicatedBinding() || c.retirementTickets[user] != nil {
 +					return 0, ErrLocalRetirementUnavailable
 +				}
 +			}
@@ -363,7 +390,7 @@ index 000000000..f3819246c
 +		if s.retiredLocal == nil {
 +			s.retiredLocal = make(map[string]*retirementRecord)
 +		}
-+		record = &retirementRecord{dataOnly: dataOnly}
++		record = &retirementRecord{dataOnly: dataOnly, priorFreeze: prior}
 +		s.retiredLocal[user] = record
 +		delete(s.users, user)
 +		for c := range s.conns {
@@ -412,6 +439,9 @@ index 000000000..f3819246c
 +	s.mu.Lock()
 +	defer s.mu.Unlock()
 +	record := s.retiredLocal[user]
++	if dataOnly && record != nil && record.priorFreeze != nil {
++		record = record.priorFreeze
++	}
 +	if s.closed || record == nil || record.dataOnly != dataOnly || s.Kerberos != nil || s.DisableNTLM {
 +		return 0, ErrLocalRetirementUnavailable
 +	}

@@ -96,4 +96,64 @@ func TestNativeSMBProfileCheckOfflineAdmission(t *testing.T) {
 			}
 		})
 	}
+	t.Run("explicit dedicated transport", func(t *testing.T) {
+		const flag = "--require-dedicated-account-transports"
+		const legacy = "smb_profile_snapshot_verified shares=1 accounts=2 listeners_not_checked"
+		const dedicated = "smb_profile_snapshot_verified shares=1 accounts=2 dedicated_account_transports=true listeners_not_checked"
+		preflight := func(want string, success bool, argv ...string) {
+			t.Helper()
+			before, err := os.ReadFile(profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestRcloneCLIHelperProcess$", "--"}, argv...)...)
+			cmd.Env = append(os.Environ(), "HAPPY_TEST_RCLONE_CLI=1")
+			if bin := os.Getenv("HAPPY_NATIVE_SMB_WITNESS_BINARY"); bin != "" {
+				cmd = exec.CommandContext(ctx, bin, argv...)
+			}
+			cmd.Dir = root
+			out, err := cmd.CombinedOutput()
+			if success {
+				if err != nil || string(out) != want+"\n" {
+					t.Fatal("unexpected dedicated preflight result")
+				}
+			} else if err == nil || !bytes.HasSuffix(bytes.TrimSpace(out), []byte(want)) || bytes.Contains(out, []byte("snapshot_verified")) {
+				t.Fatal("wrong refusal", want)
+			}
+			for _, hidden := range []string{root, privateValue, "team-reviewer", "owner-reader"} {
+				if bytes.Contains(out, []byte(hidden)) {
+					t.Fatal("private preflight input disclosed")
+				}
+			}
+			if after, err := os.ReadFile(profile); err != nil || !bytes.Equal(before, after) {
+				t.Fatal("profile modified")
+			}
+			if entries, err := os.ReadDir(data); err != nil || len(entries) != 0 {
+				t.Fatal("application state modified")
+			}
+		}
+		body := map[string]any{"version": 1, "port": smbPort, "directory": shared, "credentialFile": primary, "readerCredentialFiles": []string{reader}}
+		write(profile, body)
+		strict := append([]string{args[0], flag}, args[1:]...)
+		preflight(legacy, true, args...)
+		preflight("smb_native_profile_invalid", false, strict...)
+		body["dedicatedAccountTransports"] = true
+		write(profile, body)
+		preflight(legacy, true, args...)
+		preflight(dedicated, true, strict...)
+		preflight(dedicated, true, append(args, flag)...)
+		preflight("smb_profile_check_usage", false, append(strict, flag)...)
+		preflight("smb_profile_check_usage", false, append(args, flag+"=false")...)
+		preflight("smb_profile_check_usage", false, args[0], flag, args[2], args[3])
+		body["version"] = 2
+		body["suspendedAccounts"] = []string{"team-reviewer"}
+		write(profile, body)
+		preflight("smb_profile_snapshot_verified shares=1 accounts=1 suspended=1 dedicated_account_transports=true listeners_not_checked", true, strict...)
+		preflight("smb_profile_snapshot_verified shares=1 accounts=1 suspended=1 listeners_not_checked", true, args...)
+		delete(body, "dedicatedAccountTransports")
+		write(profile, body)
+		preflight("smb_native_profile_invalid", false, strict...)
+	})
 }

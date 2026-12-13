@@ -322,8 +322,10 @@ export const smbRetirementCopy: Record<Locale, RetireCopy> = {
 };
 
 export const smbReceiptHistory: Record<Locale, string> = {
-  "zh-Hans": "本面板中确认过请求或查到回执的账号，不代表已断开。选择账号仅查询结果，关闭面板即清空列表。",
-  "zh-Hant": "本面板中確認過要求或查到回執的帳號，不代表已中斷。選擇帳號只查詢結果，關閉面板即清空清單。",
+  "zh-Hans":
+    "本面板中确认过请求或查到回执的账号，不代表已断开。选择账号仅查询结果，关闭面板即清空列表。",
+  "zh-Hant":
+    "本面板中確認過要求或查到回執的帳號，不代表已中斷。選擇帳號只查詢結果，關閉面板即清空清單。",
   "lzh-Hant": "此處曾請斷或曾得報之戶，非謂皆已斷。擇戶惟查其果，閉則清其列。",
   en: "Requests confirmed or receipts found in this dialog. This list does not prove disconnection. Choose an account to check only its result. Closing clears the list.",
   fr: "Demandes confirmées ou reçus trouvés ici, sans garantie de déconnexion. Choisissez un compte pour consulter son résultat uniquement. La fermeture efface la liste.",
@@ -504,4 +506,22 @@ export const smbDedicatedImpact: Record<Locale, string> = {
   en: "Use a separate TCP connection for each account. Existing shared connections are not split. A disconnect receipt covers only the selected account’s local sessions. It does not show that other accounts disconnected or that the client was notified.",
   fr: "Utilisez une connexion TCP distincte par compte. Les connexions partagées existantes ne sont pas scindées. Le reçu ne concerne que les sessions locales du compte choisi. Il ne confirme ni la déconnexion des autres comptes ni la notification du client.",
   eo: "Uzu apartan TCP-konekton por ĉiu konto. Jamaj komunaj konektoj ne estas disigataj. La kvitanco rilatas nur al la lokaj seancoj de la elektita konto. Ĝi ne pruvas, ke aliaj kontoj malkonektiĝis aŭ ke la kliento ricevis sciigon.",
+};
+
+export const smbAfterPause: Record<Locale, string> = {
+  "zh-Hans": "读写已暂停，确认断开此账号的全部专属连接",
+  "zh-Hant": "讀寫已暫停，確認中斷此帳號的所有專屬連線",
+  "lzh-Hant": "讀寫已止，確斷此戶之專線",
+  en: "Already paused. Confirm disconnecting all dedicated connections for this account",
+  fr: "Accès déjà suspendu. Confirmer la fermeture de toutes les connexions dédiées à ce compte",
+  eo: "Aliro jam paŭzigita. Konfirmu malkonekton de ĉiuj dediĉitaj konektoj de ĉi tiu konto",
+};
+
+export const smbPauseReviewRequired: Record<Locale, string> = {
+  "zh-Hans": "核对后该账号的读写已暂停。本次未执行断开，请重新核对后再确认。",
+  "zh-Hant": "核對後此帳號的讀寫已暫停。本次未中斷連線，請重新核對後再確認。",
+  "lzh-Hant": "核後讀寫已止，此請未斷其連。當重核而後定。",
+  en: "Data access was paused after review. This request did not disconnect the account. Review again before confirming.",
+  fr: "Accès suspendu après la vérification. Cette demande n’a pas déconnecté le compte. Vérifiez à nouveau avant de confirmer.",
+  eo: "Aliro estis paŭzigita post la kontrolo. Ĉi tiu peto ne malkonektis la konton. Kontrolu denove antaŭ konfirmo.",
 };

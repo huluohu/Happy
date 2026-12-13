@@ -3,6 +3,8 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import type { Locale } from "./preferences";
 import {
   smbNativeCopy,
+  smbAfterPause,
+  smbPauseReviewRequired,
   smbNativeRecovery,
   smbRetirementCopy,
   smbDataAccessCopy,
@@ -183,12 +185,14 @@ async function read() {
     dialog.value && (receipt || targets.value.size > 0 || accountValid.value);
   if (preserve) {
     dialogGeneration.value++;
-    // A failed first preview never sent a disconnect. Keep it retryable,
-    // but a previously submitted target still needs its own receipt.
+    // A failed preview or an explicit refusal before dispatch can be
+    // reviewed again. Previously submitted targets need their own receipts.
+    const unsent = outcome.value;
     const previewOnly =
-      outcome.value === "noReview" && !targets.value.has(account.value);
+      (unsent === "noReview" || unsent === "pauseReview") &&
+      !targets.value.has(account.value);
     clearReview();
-    if (previewOnly) outcome.value = "noReview";
+    if (previewOnly) outcome.value = unsent;
     else if (receipt) outcome.value = "unknown";
   } else dismiss();
   const op = new AbortController();
@@ -276,6 +280,7 @@ function permits(status: NativeSMBStatus, data: boolean) {
 // This snapshot identifies the visible scope, not a running process. Even
 // when it matches, only a fresh per-account receipt can establish an outcome.
 let dialogScope = "";
+let allowUpgrade = false;
 function listenerScope(status: NativeSMBStatus) {
   return JSON.stringify([
     status.address,
@@ -309,6 +314,8 @@ function openDialog(data: boolean) {
   )
     return;
   dialogScope = listenerScope(status);
+  allowUpgrade =
+    !data && !!status.dedicatedAccountTransports && !!status.revokeDataAccess;
   dataOnly.value = data;
   dialog.value = true;
 }
@@ -353,6 +360,7 @@ const invalidAccount = computed(
   () => rejectedPaste.value || (!!account.value && !accountValid.value),
 );
 const review = ref("");
+const afterPause = computed(() => review.value.startsWith("after-pause."));
 // Only names the operator has confirmed here or obtained an authorized receipt
 // for. This is neither a directory of accounts nor proof of a completed action.
 const targets = ref(new Set<string>());
@@ -373,7 +381,7 @@ const confirmReviewed = computed(() => {
   };
 });
 const outcome = ref<
-  "pending" | "retry" | "settled" | "unknown" | "noReview" | ""
+  "pending" | "retry" | "settled" | "unknown" | "noReview" | "pauseReview" | ""
 >("");
 // A listener check or an absent receipt never authorizes resubmission.
 // Only an explicit retry result enables review again for this selection.
@@ -390,19 +398,21 @@ const retirementCopy = computed(() =>
     : smbRetirementCopy[props.locale],
 );
 const resultCopy = computed(() =>
-  outcome.value
-    ? retirementCopy.value[
-        (
-          {
-            pending: 6,
-            retry: 7,
-            settled: 8,
-            unknown: 9,
-            noReview: 11,
-          } as const
-        )[outcome.value]
-      ]
-    : "",
+  outcome.value === "pauseReview"
+    ? smbPauseReviewRequired[props.locale]
+    : outcome.value
+      ? retirementCopy.value[
+          (
+            {
+              pending: 6,
+              retry: 7,
+              settled: 8,
+              unknown: 9,
+              noReview: 11,
+            } as const
+          )[outcome.value]
+        ]
+      : "",
 );
 let action: AbortController | null = null;
 let expiry: ReturnType<typeof setTimeout> | undefined;
@@ -429,6 +439,7 @@ function clearReview() {
 }
 function dismiss() {
   dialogScope = "";
+  allowUpgrade = false;
   dialogGeneration.value++;
   dataOnly.value = false;
   receiptRecovery.value = "";
@@ -525,7 +536,10 @@ async function act(mode: "review" | "confirm" | "receipt") {
       )(identity, account.value, op.signal);
       if (currentAction()) {
         const remaining = REVIEW_MS - elapsed(started);
-        if (remaining <= 0) {
+        if (
+          remaining <= 0 ||
+          (!allowUpgrade && token.startsWith("after-pause."))
+        ) {
           expireUnsent();
           return;
         }
@@ -539,12 +553,32 @@ async function act(mode: "review" | "confirm" | "receipt") {
     } else {
       // A lost response still needs readback, never a second implicit submit.
       const token = review.value;
+      const upgrade = afterPause.value;
+      const previous = targets.value.has(target);
       dropToken();
       targets.value.add(account.value);
-      const state = await (
-        data ? executeNativeSMBDataAccess : executeNativeSMBRetirement
-      )(identity, account.value, token, op.signal);
-      if (currentAction()) outcome.value = state;
+      const state = data
+        ? await executeNativeSMBDataAccess(
+            identity,
+            account.value,
+            token,
+            op.signal,
+          )
+        : await executeNativeSMBRetirement(
+            identity,
+            account.value,
+            token,
+            op.signal,
+            upgrade,
+          );
+      if (currentAction()) {
+        if (state === "pauseReview") {
+          if (!data && !upgrade && allowUpgrade && !previous) {
+            targets.value.delete(target);
+            outcome.value = "pauseReview";
+          } else outcome.value = "unknown";
+        } else outcome.value = state;
+      }
     }
   } catch (error) {
     if (currentAction()) {
@@ -661,7 +695,8 @@ async function act(mode: "review" | "confirm" | "receipt") {
         ><code data-testid="native-smb-setup-output">{{ setup.output }}</code></pre>
         <p>{{ setupCopy[9] }}</p>
         <code class="technical-wrap" data-testid="native-smb-setup-check"
-          >happy smb-profile-check --profile="$SMB_PROFILE"
+          >happy smb-profile-check --require-dedicated-account-transports
+          --profile="$SMB_PROFILE"
           --data="$HAPPY_APP_DATA"
           --management-listen="$HAPPY_HTTPS_LISTEN"</code
         >
@@ -788,7 +823,8 @@ async function act(mode: "review" | "confirm" | "receipt") {
         :disabled="running"
         v-on="{ click: confirmReviewed }"
       >
-        {{ retirementCopy[4] }} · <bdi>{{ account }}</bdi>
+        {{ afterPause ? smbAfterPause[locale] : retirementCopy[4] }} ·
+        <bdi>{{ account }}</bdi>
       </button>
       <button
         type="button"

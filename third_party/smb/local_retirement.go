@@ -16,6 +16,9 @@ type localRetirement struct {
 type retirementRecord struct {
 	remaining int
 	dataOnly  bool
+	// An upgrade preserves only the original, already settled data record.
+	// No connection, session or secret is retained by either record.
+	priorFreeze *retirementRecord
 }
 type localTicket struct {
 	record   *retirementRecord

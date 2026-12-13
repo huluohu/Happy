@@ -143,3 +143,117 @@ func TestDedicatedLocalTCPOnly(t *testing.T) {
 		t.Fatal("wrong dedicated transport policy")
 	}
 }
+
+func TestDedicatedFrozenAccountRequiresSeparateRetirement(t *testing.T) {
+	for _, mode := range []string{"clean", "lost", "close-failed", "shared", "mixed", "pending", "retry", "no-prior-pause"} {
+		t.Run(mode, func(t *testing.T) {
+			s := NewDedicatedLocalServer()
+			if mode == "shared" {
+				s = New()
+			}
+			s.users["alice"], s.users["bob"] = credential{}, credential{}
+			t1, t2, tb := &dedicatedTestTransport{}, &dedicatedTestTransport{fail: mode == "close-failed"}, &dedicatedTestTransport{}
+			a1, a2, b := newConn(s, t1), newConn(s, t2), newConn(s, tb)
+			a1.localPrincipal, a2.localPrincipal, b.localPrincipal = "alice", "alice", "bob"
+			s.conns[a1], s.conns[a2], s.conns[b] = struct{}{}, struct{}{}, struct{}{}
+			a1.sessions[1], a1.sessions[2], a2.sessions[3] = &session{user: "alice"}, &session{user: "alice"}, &session{user: "alice"}
+			sibling := &session{user: "bob"}
+			b.sessions[4] = sibling
+			defer func() {
+				if _, ok := s.credentialFor("bob"); !ok || tb.closes != 0 || b.sessions[4] != sibling || sibling.dataFrozen || len(b.localRetirements) != 0 {
+					t.Fatal("sibling changed")
+				}
+			}()
+			if mode == "no-prior-pause" {
+				if _, err := s.RetireFrozenDedicatedAccount("alice"); err == nil {
+					t.Fatal("missing pause accepted")
+				}
+				if _, ok := s.credentialFor("alice"); !ok {
+					t.Fatal("unapproved admission change")
+				}
+				return
+			}
+			if st, err := s.FreezeLocalAccountData("alice"); err != nil || st != LocalDataFreezePending {
+				t.Fatal(st, err)
+			}
+			if mode == "pending" {
+				if _, err := s.RetireFrozenDedicatedAccount("alice"); err == nil {
+					t.Fatal("advanced before freeze settled")
+				}
+			}
+			a1.drainLocalRetirements(func() {})
+			a2.drainLocalRetirements(func() {})
+			if st, err := s.LocalAccountDataFreezeStatus("alice"); err != nil || st != LocalDataFreezeSettled {
+				t.Fatal(st, err)
+			}
+			if _, err := s.RetireLocalAccount("alice"); err == nil {
+				t.Fatal("ordinary approval upgraded pause")
+			}
+			if t1.closes+t2.closes != 0 || len(a1.sessions) != 2 || len(a2.sessions) != 1 {
+				t.Fatal("pause closed an original session")
+			}
+			if mode == "mixed" {
+				a2.sessions[9] = &session{user: "bob"}
+			}
+			if mode == "retry" {
+				for i := 0; i < cap(a1.localRetirements); i++ {
+					a1.localRetirements <- localRetirement{user: "unused"}
+				}
+			}
+			st, err := s.RetireFrozenDedicatedAccount("alice")
+			if mode == "shared" || mode == "mixed" {
+				if err == nil || st != 0 || len(a1.localRetirements)+len(a2.localRetirements) != 0 {
+					t.Fatal("unproved binding accepted")
+				}
+				if state, e := s.LocalAccountDataFreezeStatus("alice"); e != nil || state != LocalDataFreezeSettled {
+					t.Fatal("original receipt lost")
+				}
+				return
+			}
+			if mode == "retry" {
+				if st != LocalAccountRetirementRetryRequired || err != nil {
+					t.Fatal(st, err)
+				}
+				a1.drainLocalRetirements(func() {})
+				if _, err := s.RetireLocalAccount("alice"); err == nil {
+					t.Fatal("ordinary retry accepted")
+				}
+				st, err = s.RetireFrozenDedicatedAccount("alice")
+			}
+			if st != LocalAccountRetirementPending || err != nil {
+				t.Fatal(st, err)
+			}
+			if _, ok := s.credentialFor("alice"); ok {
+				t.Fatal("login fence lifted")
+			}
+			if _, err := s.FreezeLocalAccountData("alice"); err == nil {
+				t.Fatal("downgraded to pause")
+			}
+			a1.drainLocalRetirements(func() {})
+			s.release(a1)
+			if st, err = s.LocalAccountRetirementStatus("alice"); err != nil || st != LocalAccountRetirementPending {
+				t.Fatal("sibling ticket skipped", st, err)
+			}
+			if mode != "lost" {
+				a2.drainLocalRetirements(func() {})
+			}
+			s.release(a2)
+			if state, e := s.LocalAccountDataFreezeStatus("alice"); e != nil || state != LocalDataFreezeSettled {
+				t.Fatal("original pause receipt replaced")
+			}
+			st, err = s.LocalAccountRetirementStatus("alice")
+			if mode == "lost" || mode == "close-failed" {
+				if err == nil || st != 0 {
+					t.Fatal("uncertain release marked settled")
+				}
+				return
+			}
+			if err != nil || st != LocalAccountRetirementSettled || len(a1.sessions)+len(a2.sessions) != 0 || t1.closes != 1 || t2.closes != 1 {
+				t.Fatal("retirement incomplete", st, err)
+			}
+			if again, e := s.RetireFrozenDedicatedAccount("alice"); e != nil || again != st || t1.closes != 1 || t2.closes != 1 {
+				t.Fatal("repeated approval re-executed")
+			}
+		})
+	}
+}

@@ -204,16 +204,20 @@ export async function reviewNativeSMBRetirement(
     "smb-local/retire/preview",
     { account },
   );
-  return decodeReview(data);
+  return decodeReview(data, true);
 }
-function decodeReview(data: unknown) {
+function decodeReview(data: unknown, allowAfterPause = false) {
   if (
     !data ||
     typeof data !== "object" ||
     Object.keys(data).length !== 1 ||
     !("review" in data) ||
     typeof data.review !== "string" ||
-    !/^[0-9]{10}\.[a-f0-9]{64}$/.test(data.review)
+    (!/^[0-9]{10}\.[a-f0-9]{64}$/.test(data.review) &&
+      !(
+        allowAfterPause &&
+        /^after-pause\.[0-9]{10}\.[a-f0-9]{64}$/.test(data.review)
+      ))
   )
     throw unusable();
   return data.review;
@@ -236,13 +240,28 @@ export async function executeNativeSMBRetirement(
   account: string,
   review: string,
   lifetime: AbortSignal,
+  afterPause = false,
 ) {
+  if (afterPause !== review.startsWith("after-pause.")) throw unusable();
   const { code, data } = await requestSMB(
     identity,
     lifetime,
     "smb-local/retire/execute",
-    { account, review, confirmUntilRestart: true },
+    afterPause
+      ? { account, review, confirmAfterPauseUntilRestart: true }
+      : { account, review, confirmUntilRestart: true },
   );
+  if (
+    !afterPause &&
+    code === 409 &&
+    data &&
+    typeof data === "object" &&
+    Object.keys(data).length === 1 &&
+    "code" in data &&
+    Object.hasOwn(data, "code") &&
+    data.code === "smb_retirement_pause_review_required"
+  )
+    return "pauseReview" as const;
   return decodeSMBRetirement(code, data);
 }
 // Never treat a hard disconnect receipt as a data-only result or vice versa.
@@ -354,6 +373,7 @@ async function requestSMB(
     if (
       res.redirected ||
       (res.status !== 200 &&
+        !(res.status === 409 && route === "smb-local/retire/execute") &&
         !(
           res.status === 202 &&
           (route === "smb-local/retire/execute" ||

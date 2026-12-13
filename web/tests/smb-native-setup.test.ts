@@ -153,7 +153,7 @@ for (const mode of [
     assert.equal(calls.length, 1);
     assert.equal(
       node("setup-check")!.text?.replace(/\s+/g, " "),
-      'happy smb-profile-check --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"',
+      'happy smb-profile-check --require-dedicated-account-transports --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"',
     );
     assert.ok(!node("dedicated") && !node("retire"));
     status = mode === "forbidden" ? "forbidden" : "dedicated";

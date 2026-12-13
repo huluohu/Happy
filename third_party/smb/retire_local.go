@@ -39,7 +39,18 @@ func (s *Server) RetireLocalAccount(user string) (LocalAccountRetirementState, e
 	return s.submitLocalRetirement(user, false)
 }
 
+// RetireFrozenDedicatedAccount requires a separate trusted administrator
+// approval. A data-only ticket cannot be repurposed as a disconnect.
+// Only a fully acknowledged freeze can precede this dedicated operation.
+func (s *Server) RetireFrozenDedicatedAccount(user string) (LocalAccountRetirementState, error) {
+	return s.submitRetirementMode(user, false, true)
+}
+
 func (s *Server) submitLocalRetirement(user string, dataOnly bool) (LocalAccountRetirementState, error) {
+	return s.submitRetirementMode(user, dataOnly, false)
+}
+
+func (s *Server) submitRetirementMode(user string, dataOnly, afterPause bool) (LocalAccountRetirementState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -49,11 +60,24 @@ func (s *Server) submitLocalRetirement(user string, dataOnly bool) (LocalAccount
 		return 0, ErrLocalRetirementUnavailable
 	}
 	record, retired := s.retiredLocal[user]
-	if retired && record.dataOnly != dataOnly {
+	var prior *retirementRecord
+	if afterPause {
+		if dataOnly || !s.dedicatedLocal || !validDataAccount(user) || !retired || record == nil {
+			return 0, ErrLocalRetirementUnavailable
+		}
+		if record.dataOnly {
+			if record.remaining != 0 || record.priorFreeze != nil {
+				return 0, ErrLocalRetirementUnavailable
+			}
+			prior = record
+		} else if record.priorFreeze == nil {
+			return 0, ErrLocalRetirementUnavailable
+		}
+	} else if retired && (record.dataOnly != dataOnly || record.priorFreeze != nil) {
 		return 0, ErrLocalRetirementUnavailable
 	}
-	if !retired {
-		if _, registered := s.users[user]; !registered {
+	if !retired || prior != nil {
+		if _, registered := s.users[user]; !retired && !registered {
 			return 0, ErrLocalRetirementNotRegistered
 		}
 		if s.dedicatedLocal && !dataOnly {
@@ -63,7 +87,7 @@ func (s *Server) submitLocalRetirement(user string, dataOnly bool) (LocalAccount
 			// Check the entire set before changing admission or posting a
 			// ticket. Never infer ownership from one session in a mixed set.
 			for c := range s.conns {
-				if !c.validDedicatedBinding() {
+				if !c.validDedicatedBinding() || c.retirementTickets[user] != nil {
 					return 0, ErrLocalRetirementUnavailable
 				}
 			}
@@ -71,7 +95,7 @@ func (s *Server) submitLocalRetirement(user string, dataOnly bool) (LocalAccount
 		if s.retiredLocal == nil {
 			s.retiredLocal = make(map[string]*retirementRecord)
 		}
-		record = &retirementRecord{dataOnly: dataOnly}
+		record = &retirementRecord{dataOnly: dataOnly, priorFreeze: prior}
 		s.retiredLocal[user] = record
 		delete(s.users, user)
 		for c := range s.conns {
@@ -120,6 +144,9 @@ func (s *Server) localRetirementStatus(user string, dataOnly bool) (LocalAccount
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record := s.retiredLocal[user]
+	if dataOnly && record != nil && record.priorFreeze != nil {
+		record = record.priorFreeze
+	}
 	if s.closed || record == nil || record.dataOnly != dataOnly || s.Kerberos != nil || s.DisableNTLM {
 		return 0, ErrLocalRetirementUnavailable
 	}

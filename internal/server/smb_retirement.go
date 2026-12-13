@@ -49,10 +49,11 @@ func (s *Server) ConfigureNativeSMBDataFreeze(freeze, observe func(string) (smb.
 }
 
 type nativeSMBControl struct {
-	data    *nativeSMBDataFreeze
-	retire  func(string) (smb.LocalAccountRetirementState, error)
-	observe func(string) (smb.LocalAccountRetirementState, error)
-	mu      sync.Mutex
+	data       *nativeSMBDataFreeze
+	afterPause func(string) (smb.LocalAccountRetirementState, error)
+	retire     func(string) (smb.LocalAccountRetirementState, error)
+	observe    func(string) (smb.LocalAccountRetirementState, error)
+	mu         sync.Mutex
 	// Only a successful admission gets a receipt. At most one binding per
 	// registered local account, private to the owner of its latest request.
 	owner  map[string]string
@@ -69,6 +70,27 @@ func (s *Server) ConfigureNativeSMBRetirement(retire, observe func(string) (smb.
 	return nil
 }
 
+// ConfigureNativeSMBAfterPause is wired only for the same dedicated
+// server that owns both the pause and ordinary retirement callbacks.
+func (s *Server) ConfigureNativeSMBAfterPause(retire func(string) (smb.LocalAccountRetirementState, error)) error {
+	c := s.smbControl
+	if !s.requireTLS || c == nil || c.data == nil || c.afterPause != nil || retire == nil {
+		return errors.New("smb_native_profile_invalid")
+	}
+	c.afterPause = retire
+	return nil
+}
+
+// Caller holds c.mu. Do not discover pauses submitted by another owner.
+// The server checks its own admission fence again at actual submission.
+func (c *nativeSMBControl) pausedLocked(account, owner string) bool {
+	if c.afterPause == nil || c.data == nil || owner == "" || c.data.owner[account] != owner {
+		return false
+	}
+	state, err := c.data.observe(account)
+	return err == nil && state == smb.LocalDataFreezeSettled
+}
+
 func (s *Server) smbRetirementOwner(r *http.Request) (core.Principal, bool) {
 	p, ok := s.webdavManagementPrincipal(r)
 	return p, ok && p.Role == "owner" && !p.Scoped && writeCapability(p) && s.gateway.CheckMCPGrantOwner(p) == nil
@@ -76,11 +98,13 @@ func (s *Server) smbRetirementOwner(r *http.Request) (core.Principal, bool) {
 
 // No account registry or credentials are returned. A review is scoped to a
 // single running management instance, enrolled owner, login and exact name.
-func (s *Server) smbReview(p core.Principal, account, expiry string, dataOnly bool) string {
+func (s *Server) smbReview(p core.Principal, account, expiry string, dataOnly, afterPause bool) string {
 	mac := hmac.New(sha256.New, s.stampKey[:])
 	scope := "smb-retire-until-restart-v1:"
 	if dataOnly {
 		scope = "smb-revoke-data-until-restart-v1:"
+	} else if afterPause {
+		scope = "smb-retire-after-pause-until-restart-v1:"
 	}
 	io.WriteString(mac, scope+s.ownerStamp(p)+":"+s.sessionStamp(p)+":"+account+":"+expiry)
 	return expiry + "." + hex.EncodeToString(mac.Sum(nil))
@@ -173,9 +197,21 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 			writeRetirementState(w, state, false)
 			return
 		}
-		fileServerJSON(w, 200, map[string]string{"review": s.smbReview(p, input.Account, strconv.FormatInt(now+60, 10), dataOnly)})
+		afterPause := false
+		if !dataOnly && c.afterPause != nil {
+			owner := s.ownerStamp(p)
+			c.mu.Lock()
+			afterPause = c.pausedLocked(input.Account, owner)
+			c.mu.Unlock()
+		}
+		review := s.smbReview(p, input.Account, strconv.FormatInt(now+60, 10), dataOnly, afterPause)
+		if afterPause {
+			review = "after-pause." + review
+		}
+		fileServerJSON(w, 200, map[string]string{"review": review})
 		return
 	}
+	afterPause := false
 	var input struct {
 		Account             string `json:"account"`
 		Review              string `json:"review"`
@@ -192,13 +228,29 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		input.Account, input.Review = selected.Account, selected.Review
-	} else if r.URL.Path != smbRetireExecute || !decodeWebDAVControl(raw, &input) || !input.ConfirmUntilRestart || !core.ValidNativeSMBAccount(input.Account) {
+	} else if r.URL.Path != smbRetireExecute {
+		reject(400)
+		return
+	} else if !decodeWebDAVControl(raw, &input) {
+		var upgraded struct {
+			Account string `json:"account"`
+			Review  string `json:"review"`
+			Confirm bool   `json:"confirmAfterPauseUntilRestart"`
+		}
+		if !decodeWebDAVControl(raw, &upgraded) || !upgraded.Confirm || !core.ValidNativeSMBAccount(upgraded.Account) || !strings.HasPrefix(upgraded.Review, "after-pause.") {
+			reject(400)
+			return
+		}
+		input.Account = upgraded.Account
+		input.Review = strings.TrimPrefix(upgraded.Review, "after-pause.")
+		afterPause = true
+	} else if !input.ConfirmUntilRestart || !core.ValidNativeSMBAccount(input.Account) {
 		reject(400)
 		return
 	}
 	expiry, _, found := strings.Cut(input.Review, ".")
 	until, err := strconv.ParseInt(expiry, 10, 64)
-	if !found || err != nil || until <= now || until > now+60 || !hmac.Equal([]byte(input.Review), []byte(s.smbReview(p, input.Account, expiry, dataOnly))) {
+	if !found || err != nil || until <= now || until > now+60 || !hmac.Equal([]byte(input.Review), []byte(s.smbReview(p, input.Account, expiry, dataOnly, afterPause))) {
 		reject(400)
 		return
 	}
@@ -210,7 +262,11 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 		c.dataResult(w, input.Account, s.ownerStamp(p), true)
 		return
 	}
-	state, err := c.submit(input.Account, s.ownerStamp(p))
+	state, err := c.submit(input.Account, s.ownerStamp(p), afterPause)
+	if err == errSMBPauseReviewRequired {
+		fileServerProblem(w, 409, "smb_retirement_pause_review_required")
+		return
+	}
 	if err != nil {
 		slog.Warn("smb.account.retirement", "state", "unavailable")
 		reject(409)
@@ -219,10 +275,25 @@ func (s *Server) serveSMBRetirement(w http.ResponseWriter, r *http.Request) {
 	writeRetirementState(w, state, true)
 }
 
-func (c *nativeSMBControl) submit(account, owner string) (smb.LocalAccountRetirementState, error) {
+var errSMBPauseReviewRequired = errors.New("smb_retirement_pause_review_required")
+
+func (c *nativeSMBControl) submit(account, owner string, afterPause bool) (smb.LocalAccountRetirementState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	state, err := c.retire(account)
+	// A different tab may have finished pausing this account after
+	// ordinary review. Only identify a refusal before the first hard
+	// submission. A previous admission still requires its own receipt.
+	if !afterPause && c.owner[account] == "" && c.pausedLocked(account, owner) {
+		return 0, errSMBPauseReviewRequired
+	}
+	submit := c.retire
+	if afterPause {
+		if !c.pausedLocked(account, owner) {
+			return 0, smb.ErrLocalRetirementUnavailable
+		}
+		submit = c.afterPause
+	}
+	state, err := submit(account)
 	if err == nil {
 		c.owner[account] = owner
 	}
@@ -267,7 +338,11 @@ func (c *nativeSMBControl) dataResult(w http.ResponseWriter, account, owner stri
 	d := c.data
 	var state smb.LocalDataFreezeState
 	var err error
-	if submit {
+	if submit && c.afterPause != nil && d.owner[account] != "" && d.owner[account] != owner {
+		// Re-submitting an already fenced account cannot transfer the
+		// original owner's eligibility for a different operation.
+		err = smb.ErrLocalRetirementUnavailable
+	} else if submit {
 		state, err = d.freeze(account)
 		if err == nil {
 			d.owner[account] = owner

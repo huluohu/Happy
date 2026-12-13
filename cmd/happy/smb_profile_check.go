@@ -19,11 +19,19 @@ var errSMBProfileCheckUsage = errors.New("smb_profile_check_usage")
 // runSMBProfileCheck uses the same admission as native startup, without
 // touching identity state, binding a port or enrolling any live account.
 func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error {
-	if len(args) != 3 {
+	if len(args) != 3 && len(args) != 4 {
 		return errSMBProfileCheckUsage
 	}
-	values := make(map[string]string, len(args))
+	requireDedicated := false
+	values := make(map[string]string, 3)
 	for _, arg := range args {
+		if arg == "--require-dedicated-account-transports" {
+			if requireDedicated {
+				return errSMBProfileCheckUsage
+			}
+			requireDedicated = true
+			continue
+		}
 		name, value, ok := strings.Cut(arg, "=")
 		if !ok || value == "" || values[name] != "" {
 			return errSMBProfileCheckUsage
@@ -36,15 +44,35 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 		}
 	}
 	data, address := values["--data"], values["--management-listen"]
-	if !filepath.IsAbs(data) || filepath.Clean(data) != data || !validManagementAddress(address) {
+	if len(values) != 3 || !filepath.IsAbs(data) || filepath.Clean(data) != data || !validManagementAddress(address) {
 		return errSMBProfileCheckUsage
 	}
 	_, port, _ := net.SplitHostPort(address)
-	profile, err := core.LoadNativeSMBProfile(values["--profile"], data, port)
-	if err != nil {
-		return err
+	var profile core.NativeSMBProfile
+	var ready *preparedNativeSMB
+	var err error
+	transport := ""
+	if requireDedicated {
+		// Use the startup identity, not a second unbound path lookup.
+		// This checks the private snapshot only, never an active listener.
+		var startup *core.NativeSMBStartup
+		profile, startup, err = core.OpenNativeSMBStartup(values["--profile"], data, port)
+		if err != nil {
+			return err
+		}
+		if !profile.DedicatedAccountTransports {
+			startup.Close()
+			return errors.New("smb_native_profile_invalid")
+		}
+		ready, err = prepareApprovedNativeSMB(ctx, profile, startup)
+		transport = " dedicated_account_transports=true"
+	} else {
+		profile, err = core.LoadNativeSMBProfile(values["--profile"], data, port)
+		if err != nil {
+			return err
+		}
+		ready, err = prepareManagedNativeSMB(ctx, profile)
 	}
-	ready, err := prepareManagedNativeSMB(ctx, profile)
 	if err != nil {
 		return err
 	}
@@ -55,10 +83,10 @@ func runSMBProfileCheck(ctx context.Context, args []string, out io.Writer) error
 		shares++
 	}
 	if len(profile.SuspendedAccounts) > 0 {
-		_, err = fmt.Fprintf(out, "smb_profile_snapshot_verified shares=%d accounts=%d suspended=%d listeners_not_checked\n", shares, ready.accountCount, len(profile.SuspendedAccounts))
+		_, err = fmt.Fprintf(out, "smb_profile_snapshot_verified shares=%d accounts=%d suspended=%d%s listeners_not_checked\n", shares, ready.accountCount, len(profile.SuspendedAccounts), transport)
 		return err
 	}
-	_, err = fmt.Fprintf(out, "smb_profile_snapshot_verified shares=%d accounts=%d listeners_not_checked\n",
-		shares, ready.accountCount)
+	_, err = fmt.Fprintf(out, "smb_profile_snapshot_verified shares=%d accounts=%d%s listeners_not_checked\n",
+		shares, ready.accountCount, transport)
 	return err
 }

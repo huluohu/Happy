@@ -248,3 +248,111 @@ func TestSMBSharedTransportOnlyAllowsDataFreeze(t *testing.T) {
 		t.Fatal("shared data status", res.status)
 	}
 }
+
+func TestSMBExplicitDedicatedDisconnectAfterPause(t *testing.T) {
+	base := enrolledFixture(t, identity.Account{Username: "second-owner", DisplayName: "Second", Role: "owner"})
+	ts := httptest.NewUnstartedServer(nil)
+	s, err := NewWithOrigin(base.gateway, "unused", "https://"+ts.Listener.Addr().String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := smb.NewDedicatedLocalServer()
+	defer native.Close()
+	native.AddUser("alice", "synthetic-a")
+	native.AddUser("bob", "synthetic-b")
+	dedicated := true
+	if err = s.ConfigureNativeSMBStatus(func() core.NativeSMBStatus {
+		return core.NativeSMBStatus{Enabled: true, Listening: true, DedicatedAccountTransports: dedicated}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfigureNativeSMBRetirement(native.RetireLocalAccount, native.LocalAccountRetirementStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfigureNativeSMBDataFreeze(native.FreezeLocalAccountData, native.LocalAccountDataFreezeStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfigureNativeSMBAfterPause(native.RetireFrozenDedicatedAccount); err != nil {
+		t.Fatal(err)
+	}
+	ts.Config.Handler = s
+	ts.StartTLS()
+	defer ts.Close()
+	f := &acmeHTTPFixture{fileServerFixture: &fileServerFixture{s: s, ts: ts}}
+	f.login(t, "fixture-owner")
+	const a = `{"account":"alice"}`
+	call := func(path, input string, code int) string {
+		t.Helper()
+		reply := f.command(t, path, input, nil)
+		if reply.status != code || strings.Contains(string(reply.body), "alice") {
+			t.Fatal(path, code, reply.status)
+		}
+		return string(reply.body)
+	}
+	review := func(path string) string {
+		t.Helper()
+		var stamp struct {
+			Review string `json:"review"`
+		}
+		if json.Unmarshal([]byte(call(path, a, 200)), &stamp) != nil || stamp.Review == "" {
+			t.Fatal("no review")
+		}
+		return stamp.Review
+	}
+	submit := func(token, flag string) string {
+		return fmt.Sprintf(`{"account":"alice","review":%q,%q:true}`, token, flag)
+	}
+	const ordinary = "confirmUntilRestart"
+	const upgrade = "confirmAfterPauseUntilRestart"
+	old := review(smbRetirePreview)
+	pause := review(smbDataPreview)
+	call(smbDataExecute, submit(pause, "confirmDataOnlyUntilRestart"), 202)
+	const blocked = `{"code":"smb_retirement_pause_review_required"}`
+	if got := call(smbRetireExecute, submit(old, ordinary), 409); got != blocked {
+		t.Fatal("missing explicit non-submission", got)
+	}
+	call(smbRetireReceipt, a, 409)
+	call(smbRetireExecute, submit(pause, upgrade), 400)
+	before := call(smbDataReceipt, a, 200)
+	promoted := review(smbRetirePreview)
+	if !strings.HasPrefix(promoted, "after-pause.") {
+		t.Fatal("missing explicit transition")
+	}
+	call(smbRetireExecute, submit(promoted, ordinary), 400)
+	call(smbRetireExecute, submit(old, upgrade), 400)
+	call(smbRetireExecute, strings.Replace(submit(promoted, upgrade), "alice", "bob", 1), 400)
+	dedicated = false
+	call(smbRetireExecute, submit(promoted, upgrade), 409)
+	dedicated = true
+	f.login(t, "second-owner")
+	call(smbRetireExecute, submit(promoted, upgrade), 400)
+	if strings.HasPrefix(review(smbRetirePreview), "after-pause.") {
+		t.Fatal("foreign pause disclosed")
+	}
+	if got := call(smbRetireExecute, submit(review(smbRetirePreview), ordinary), 409); got == blocked {
+		t.Fatal("foreign pause disclosed on submit")
+	}
+	call(smbDataReceipt, a, 409)
+	f.login(t, "fixture-owner")
+	call(smbRetireExecute, submit(promoted, upgrade), 400)
+	call(smbRetireReceipt, a, 409)
+	promoted = review(smbRetirePreview)
+	if got := call(smbRetireExecute, submit(promoted, upgrade), 202); got != `{"state":"pending","untilRestart":true}` {
+		t.Fatal(got)
+	}
+	if got := call(smbRetireReceipt, a, 200); got != `{"state":"settled","untilRestart":true}` {
+		t.Fatal(got)
+	}
+	s.smbControl.mu.Lock()
+	originalOwner := s.smbControl.owner["alice"]
+	s.smbControl.mu.Unlock()
+	if _, err := s.smbControl.submit("alice", originalOwner, false); originalOwner == "" || err != smb.ErrLocalRetirementUnavailable {
+		t.Fatal("previous hard receipt must not authorize another review", err)
+	}
+	if call(smbDataReceipt, a, 200) != before {
+		t.Fatal("original pause receipt lost")
+	}
+	if _, e := native.RetireLocalAccount("bob"); e != nil {
+		t.Fatal(e)
+	}
+}
