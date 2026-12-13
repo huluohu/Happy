@@ -413,6 +413,44 @@ This does not transfer account authority or establish a stopped worker,
 current mounts, installation, upgrade or recovery. If any input changed,
 do not reuse a previous pair to start the service.
 
+### Stage just the offline file library
+
+Use this only on a separate non-root Linux workstation **without the NAS
+mounts**, after explicit permission to inspect the private offline files.
+Neither start approval grants that permission. This does not create a
+backup, inspect a live worker, restore application state or migrate an
+owner. Keep the original installation and both backups.
+
+Reuse the original `"$@"` inputs from the owner review and the untouched
+private pair above. The separate 0700 copy directory must contain just
+the approved `file-folders-enrolled-v1.json` and `media.tgz` for the
+original mounted-media-v1 library, as specified in
+[the native copy verifier](../../../scripts/verify-native-folder-copy.py).
+Obtain both digests independently. The explicit executable reader is a
+separate trusted offline copy of the exact reviewed Happy product; use a
+matching CPU. It will run only the existing sealed catalog check. Keep all
+inputs quiescent. Reserve an empty, separate, encrypted 0700 destination
+parent owned by your workstation account; approve its decimal device and
+inode (`stat -c '%d:%i'`) independently.
+
+```sh
+python3 -IB packaging/native/qnap/prepare-start-review.py stage-media "$@" \
+  --owner-review "$NEW_PRIVATE_PAIR/owner.json" --owner-review-sha256 "$APPROVED_OWNER_REVIEW_SHA256" \
+  --actor-review "$NEW_PRIVATE_PAIR/actor.json" --actor-review-sha256 "$APPROVED_ACTOR_SHA256" \
+  --copy "$OFFLINE_COPY" --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --media-sha256 "$APPROVED_MEDIA_ARCHIVE_SHA256" --reader "$REVIEWED_LOCAL_READER" \
+  --reader-sha256 "$APPROVED_READER_SHA256" --private-parent "$NEW_PRIVATE_PARENT" \
+  --private-parent-id "$APPROVED_PARENT_ID"
+```
+
+The original files path comes from the verified third role; the old
+paths are labels, not inputs to open. Require exit 0 and
+`offline_media_staged` with the new `stagedMediaId` after readback.
+Only `staged-media/private-files-v1` is staged. A failure may leave an
+unconfirmed directory; do not activate, overwrite or rely on it.
+Matching catalog bytes do not prove freshness, physical disk identity
+or permission to attach the copy to a new installation.
+
 ### Review an unchanged installation after a reboot
 
 An old owner review contains the previous boot identity. Do not reuse it to

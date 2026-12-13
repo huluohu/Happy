@@ -6,6 +6,7 @@ import ctypes
 import os
 import secrets
 import stat
+import subprocess
 import json
 from pathlib import Path, PurePosixPath
 import runpy
@@ -167,13 +168,85 @@ def handoff(args, owner, actor):
         check(output.name)
 
 
+def offline_inputs(args, tool):
+    """Take names and stamps, never dereference the observed installation paths."""
+    roles = (args.package, args.app, args.user_files)
+    pair = args.owner_review.parent
+    copy, destination = Path(args.copy), Path(args.private_parent)
+    reviews = (args.owner_review, args.actor_review, args.observation, args.project_review, args.source_marker)
+    need(sys.platform == "linux" and os.geteuid() != 0 and args.owner_review == pair/"owner.json"
+         and args.actor_review == pair/"actor.json", "expected private approved pair")
+    for name in (*map(str, reviews), args.copy, args.reader, args.private_parent):
+        need(canonical(name) and name != "/" and all(not overlap(name, role) for role in roles),
+             "use independent offline locations")
+    for directory in (pair, copy, destination):
+        need(all(not overlap(str(directory), str(path))
+                 for path in (*reviews[2:], Path(args.reader), pair, copy, destination) if path != directory),
+             "separate offline locations required")
+    need(len({pair, copy, destination}) == 3, "distinct directories required")
+
+    def snapshot(*, media=False):
+        result = {}
+        def observe(path, directory=False):
+            with tool["verify"].open_parent("/", path.parts[1:-1]) as fd:
+                info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+                need(stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+                     and info.st_nlink == 1, "not an independent offline input")
+                result[path] = qdk["stamp"](info)
+                return info
+
+        for item in (pair, *reviews):
+            info = observe(item, item == pair)
+            if item in (pair, *reviews[:2]):
+                need((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) ==
+                     (os.geteuid(), os.getegid(), 0o700 if item == pair else 0o600),
+                     "private approved records required")
+        need(set(pair.iterdir()) == set(reviews[:2]), "unexpected approval directory")
+        if media:
+            observe(copy, True)
+            members = {copy/"file-folders-enrolled-v1.json", copy/"media.tgz"}
+            need(set(copy.iterdir()) == members, "expected isolated media files")
+            for item in (*members, Path(args.reader)):
+                observe(item)
+        return result
+
+    return snapshot
+
+
+def stage_media(args, actor, product, tool, snapshot, before):
+    need(pinned(args.actor_review, args.actor_review_sha256) == actor and product == args.reader_sha256,
+         "expected approved actor and matching approved product reader")
+    need(snapshot() == before, "review inputs changed")
+    inputs = snapshot(media=True)
+    need(all(inputs[k] == v for k,v in before.items()), "review inputs changed")
+
+    def current():
+        need(snapshot(media=True) == inputs, "offline inputs changed")
+
+    current()
+    args.original_media_root = args.user_files
+    result = tool["stage"](args, before_publish=current)
+    current()
+    # Read the published directory through the existing catalog verifier too.
+    args.staged_media = str(Path(args.private_parent)/tool["FINAL"])
+    need(tool["copy"].check(args) == dict(status="staged_media_matches_copy", files=result["files"],
+                                          bytes=result["bytes"]), "published media differs")
+    current()
+    return wire(result)
+
+
 def render(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="kind", required=True)
     for command, extra in (("owner", ()), ("actor", ("owner-review",)),
                            ("after-reboot", ("prior-owner", "prior-actor")),
-                           ("handoff", ("owner-review", "actor-review"))):
+                           ("handoff", ("owner-review", "actor-review")),
+                           ("stage-media", ("owner-review", "actor-review"))):
         sub = commands.add_parser(command, allow_abbrev=False)
+        if command == "stage-media":
+            for name in ("copy", "reader", "reader-sha256", "registration-sha256", "media-sha256",
+                         "private-parent", "private-parent-id"):
+                sub.add_argument("--"+name, required=True, action=Once)
         if command == "handoff":
             sub.add_argument("--output", required=True, type=Path, action=Once)
         for name in ("observation", "project-review", "source-marker") + extra:
@@ -183,6 +256,10 @@ def render(argv):
                      "policy-sha256", "state-sha256", "marker-sha256"):
             sub.add_argument("--"+name, required=True, action=Once)
     args = parser.parse_args(argv)
+    if args.kind == "stage-media":
+        tool = runpy.run_path(str(Path(__file__).resolve().parents[3]/"scripts/stage-native-folder-copy.py"))
+        snapshot = offline_inputs(args, tool)
+        before = snapshot()
     path = args.project_review
     need(path.is_absolute() and path.resolve(strict=True) == path, "canonical project review required")
     project = qdk["review"](path, args.project_review_sha256)
@@ -206,6 +283,8 @@ def render(argv):
     need(pinned(args.owner_review, args.owner_review_sha256) == owner,
          "approved owner review differs from these exact inputs")
     actor = actor_record(obs, args.owner_review_sha256)
+    if args.kind == "stage-media":
+        return stage_media(args, actor, project["files"]["happy"], tool, snapshot, before)
     if args.kind == "handoff":
         return handoff(args, owner, actor)
     return actor
@@ -219,5 +298,6 @@ if __name__ == "__main__":
         if sys.stdout.buffer.write(record) != len(record):
             raise OSError("short output")
         sys.stdout.buffer.flush()
-    except (OSError, ValueError, RecursionError, RuntimeError):
+    except (OSError, ValueError, RecursionError, RuntimeError, IndexError, KeyError, TypeError,
+            AttributeError, subprocess.SubprocessError):
         raise SystemExit("QNAP candidate refused or output incomplete; do not use the result.") from None

@@ -53,7 +53,7 @@ def same(directory, name, fd):
         return False
 
 
-def stage(args):
+def stage(args, *, before_publish=None):
     path = Path(args.private_parent)
     need(sys.platform == "linux" and os.geteuid() != 0 and path.anchor == "/" and path.name
          and str(path) == args.private_parent and ".." not in path.parts and str(path).isprintable())
@@ -132,6 +132,8 @@ def stage(args):
             directories = {fd: verify.fingerprint(os.fstat(fd)) for fd in (store, child)}
             actual = copy.check(args)
             need(actual == dict(report, status="staged_media_matches_copy"))
+            if before_publish is not None:
+                before_publish()
             recheck({name})
             copy.exact_names(child, {STORE})
             copy.exact_names(store, records)
