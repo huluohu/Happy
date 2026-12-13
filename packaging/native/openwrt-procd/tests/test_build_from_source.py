@@ -187,3 +187,81 @@ class NativeHandoff(unittest.TestCase):
             entry.build("linux-arm64", self.output, **self.options)
         self.assertFalse(self.output.exists())
         self.run.assert_not_called()
+
+    def predecessor(self, arch):
+        old = self.output.with_name(arch + "-prior")
+        old.write_bytes(self.executable(entry.stage.MACHINES["linux-"+arch])[:-1] + b"\x02")
+        init = self.output.with_name("old.init")
+        init.write_bytes((entry_path.parent/"files/happy.init").read_bytes())
+        helper = self.output.with_name("old.uc")
+        helper.write_bytes(entry.stage.UCI_HELPER_SOURCE.read_bytes())
+        return dict(upgrade_from=entry.native.digest(old), installed_binary=old,
+                    installed_init=init, installed_split_reader=helper)
+
+    def test_reviewed_native_upgrade_only_publishes_verified_replacement(self):
+        for arch in ("amd64", "arm64"):
+            binary = self.product(arch)
+            old = self.predecessor(arch)
+            output = self.output.with_name(arch+"-upgrade.tar.gz")
+            args = [str(entry_path), "--target", "linux-"+arch, "--output", str(output)]
+            for key, value in (self.options | old).items():
+                args.extend(("--" + key.replace("_", "-"), str(value)))
+            with mock.patch.object(sys, "argv", args):
+                entry.main()
+            with tarfile.open(output) as archive:
+                self.assertEqual(archive.getnames(), ["payload/happy", "manifest.json"])
+                self.assertEqual(archive.extractfile("payload/happy").read(), binary.read_bytes())
+            result = entry.stage.verify_upgrade(output, entry.native.digest(output), "linux-"+arch,
+                old["installed_binary"], old["installed_init"], old["installed_split_reader"])
+            self.assertEqual(result["installedBinarySha256"], old["upgrade_from"])
+            self.assertEqual(result["replacementBinarySha256"], self.options["sha256"])
+            self.assertEqual(result["deviceQualification"], "not-run")
+        self.run.assert_not_called()
+
+    def test_upgrade_cannot_fall_back_or_stage_against_wrong_predecessor(self):
+        self.product("amd64")
+        old = self.predecessor("amd64")
+        all_inputs = self.options | old
+        with mock.patch.object(entry.stage, "build", side_effect=AssertionError("staged prematurely")):
+            for missing in all_inputs:
+                bad = all_inputs.copy()
+                bad.pop(missing)
+                with self.subTest(missing=missing), self.assertRaises(ValueError):
+                    entry.build("linux-amd64", self.output, **bad)
+            for key in ("installed_binary", "installed_init", "installed_split_reader"):
+                saved = old[key].read_bytes()
+                old[key].write_bytes(saved + b"changed")
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    entry.build("linux-amd64", self.output, **all_inputs)
+                old[key].write_bytes(saved)
+            wrong = self.predecessor("arm64")
+            with self.assertRaises(ValueError):
+                entry.build("linux-amd64", self.output, **self.options, **wrong)
+        self.run.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_upgrade_rechecks_archive_and_copied_material_before_link(self):
+        self.product("amd64")
+        verify = entry.stage.verify_upgrade
+        for fault in ("verify", "archive", "predecessor", "output"):
+            old = self.predecessor("amd64")
+            def change(archive, *args):
+                if fault == "verify":
+                    raise ValueError("readback refused")
+                result = verify(archive, *args)
+                if fault == "archive":
+                    archive.write_bytes(b"changed")
+                elif fault == "predecessor":
+                    replacement = self.output.with_name("replaced.init")
+                    replacement.write_bytes(old["installed_init"].read_bytes())
+                    replacement.replace(old["installed_init"])
+                else:
+                    self.output.write_bytes(b"occupied")
+                return result
+            with self.subTest(fault=fault), mock.patch.object(entry.stage, "verify_upgrade", side_effect=change), \
+                    self.assertRaises((ValueError, FileExistsError)):
+                entry.build("linux-amd64", self.output, **self.options, **old)
+            if fault == "output":
+                self.assertEqual(self.output.read_bytes(), b"occupied")
+            else:
+                self.assertFalse(self.output.exists())

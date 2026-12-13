@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a local unsigned OpenWrt staging archive from clean Happy source."""
 import argparse
+import hashlib
 import importlib.util
 import os
 import re
@@ -25,7 +26,29 @@ native = load("happy_native_packages", ROOT / "scripts" / "native-packages.py")
 stage = load("happy_openwrt_stage", HERE / "stage-openwrt.py")
 
 
-def build(target, output, *, native_version=None, revision=None, sha256=None):
+def check_predecessor(target, approved, copies, pins):
+    binary, init, reader = copies
+    for path in copies:
+        native.require(path.is_absolute() and path.resolve(strict=True) == path,
+                       "Use canonical absolute copies of the installed files")
+    previous = stage.read_input(binary, stage.MAX_BINARY, observed=pins)
+    native.require(hashlib.sha256(previous).hexdigest() == approved, "Installed ELF differs from approval")
+    stage.check_elf(previous, target)
+    reviewed_init = stage.read_input(HERE / "files/happy.init", stage.MAX_INIT, observed=pins)
+    reviewed_reader = stage.split_reader(reviewed_init)
+    native.require(stage.read_input(init, stage.MAX_INIT, observed=pins) == reviewed_init and
+                   stage.read_input(reader, stage.MAX_UCI_HELPER, observed=pins) == reviewed_reader,
+                   "Installed init or UCI reader differs; use a reviewed full package instead")
+
+
+def build(target, output, *, native_version=None, revision=None, sha256=None,
+          upgrade_from=None, installed_binary=None, installed_init=None, installed_split_reader=None):
+    copies = installed_binary, installed_init, installed_split_reader
+    upgrade = any(value is not None for value in (upgrade_from, *copies))
+    if upgrade:
+        native.require(native_version and revision and sha256 and all(copies) and upgrade_from
+                       and stage.SHA256.fullmatch(upgrade_from) and upgrade_from != sha256,
+                       "An upgrade requires the verified native build, distinct old ELF SHA-256 and all three copies")
     reuse = any(value is not None for value in (native_version, revision, sha256))
     if reuse:
         native.require(native_version and revision and sha256,
@@ -56,8 +79,22 @@ def build(target, output, *, native_version=None, revision=None, sha256=None):
                            cwd=ROOT, env=environment, check=True)
             approved = native.digest(binary)
             native.build_metadata(binary, "linux", arch, source, "product")
-        stage.build(binary, approved, target, archive)
+        if upgrade:
+            pins = []
+            check_predecessor(target, upgrade_from, copies, pins)
+            stage.build(binary, approved, target, archive, upgrade_from=upgrade_from)
+            # Self-digest for immediate readback only, not independent approval to deploy.
+            pins.append((archive, stage.input_stamp(archive.lstat())))
+            result = stage.verify_upgrade(archive, native.digest(archive), target, *copies)
+            native.require(result["installedBinarySha256"] == upgrade_from and
+                           result["replacementBinarySha256"] == approved,
+                           "Upgrade archive differs from the requested program pair")
+        else:
+            stage.build(binary, approved, target, archive)
         native.require(native.source_identity() == source, "Source changed during OpenWrt build")
+        if upgrade:
+            native.require(all(path.resolve(strict=True) == path and stage.input_stamp(path.lstat()) == pin
+                               for path, pin in pins), "Upgrade material changed during verification")
         # The staging command already flushed the archive; never replace a
         # concurrent output pathname or make an unchecked archive visible.
         os.link(archive, output)
@@ -78,6 +115,12 @@ def main():
     group.add_argument("--native-version", action=NativeInput, help="Version label passed to scripts/package.sh")
     group.add_argument("--revision", action=NativeInput, help="Independently reviewed full Git commit")
     group.add_argument("--sha256", action=NativeInput, help="Approved SHA-256 of the selected architecture's Happy ELF")
+    upgrade = parser.add_argument_group(
+        "Unsigned program-only upgrade (requires all native options and all four inputs; does not install)")
+    upgrade.add_argument("--upgrade-from", action=NativeInput, help="Independently approved installed Happy ELF SHA-256")
+    for name in ("binary", "init", "split-reader"):
+        upgrade.add_argument("--installed-" + name, type=Path, action=NativeInput,
+                             help="Absolute path to the existing installation's copied " + name)
     args = parser.parse_args()
     try:
         build(**vars(args))
