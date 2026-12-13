@@ -137,7 +137,7 @@ func prepareQNAPLocalWorker(p plan) (*exec.Cmd, func(), error) {
 	if err := checkStart(p); err != nil {
 		return nil, nil, err
 	}
-	pkg, app := p.Identity.Roots[0], p.Identity.Roots[1]
+	pkg := p.Identity.Roots[0]
 	dir, err := openDir(filepath.Join(pkg.Path, "bin"))
 	if err != nil {
 		return nil, nil, err
@@ -158,14 +158,22 @@ func prepareQNAPLocalWorker(p plan) (*exec.Cmd, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	return qnapWorkerCommand(p, exact), func() { exact.Close() }, nil
+}
+
+// Only the service start binds folder enrollment. The offline owner
+// inspection is a separate non-serving product mode.
+func qnapWorkerCommand(p plan, exact *os.File) *exec.Cmd {
+	app, files := p.Identity.Roots[1], p.Identity.Roots[2]
 	cmd := exec.Command("/proc/self/fd/3", "-data", app.Path, "-listen", "127.0.0.1:16666",
 		"-password-policy", filepath.Join(app.Path, "password-policy.json"),
 		"-management-origin", "https://127.0.0.1:16666",
-		"-management-tls-input", filepath.Join(app.Path, "management-tls.json"), "-management-trust-ca")
+		"-management-tls-input", filepath.Join(app.Path, "management-tls.json"), "-management-trust-ca",
+		"--require-enrolled-media-root="+files.Path)
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "HOME=/nonexistent"}
 	cmd.ExtraFiles = []*os.File{exact}
-	return cmd, func() { exact.Close() }, nil
+	return cmd
 }
 
 func runQNAPLocalSupervisor(args []string, input io.Reader, output io.Writer) error {

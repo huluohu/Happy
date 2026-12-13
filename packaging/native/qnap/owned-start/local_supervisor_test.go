@@ -12,6 +12,44 @@ import (
 	"testing"
 )
 
+func TestQNAPLocalWorkerBindsReviewedFilesRoot(t *testing.T) {
+	// The child only echoes its exact argv, without opening any role path.
+	fixture := filepath.Join(t.TempDir(), "echo-argv")
+	if err := os.WriteFile(fixture, []byte("#!/bin/sh\nprintf '%s\\000' \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	image, err := os.Open(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer image.Close()
+	var p plan
+	p.Identity.Roots[0].Path = "/private/package"
+	p.Identity.Roots[1].Path = "/private/app data"
+	t.Setenv("HAPPY_MEDIA_ROOT", "/unreviewed")
+	for _, files := range []string{"/private/approved files=one", "/private/review two"} {
+		p.Identity.Roots[2].Path = files
+		cmd := qnapWorkerCommand(p, image)
+		if cmd.Path != "/proc/self/fd/3" || len(cmd.ExtraFiles) != 1 || cmd.ExtraFiles[0] != image {
+			t.Fatal("worker did not retain the selected descriptor")
+		}
+		got, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"-data", "/private/app data", "-listen", "127.0.0.1:16666",
+			"-password-policy", "/private/app data/password-policy.json",
+			"-management-origin", "https://127.0.0.1:16666",
+			"-management-tls-input", "/private/app data/management-tls.json", "-management-trust-ca",
+			"--require-enrolled-media-root=" + files,
+		}
+		if string(got) != strings.Join(want, "\x00")+"\x00" {
+			t.Fatalf("wrong split-storage worker arguments: %q", got)
+		}
+	}
+}
+
 func TestQNAPLocalSupervisorRunsOwnChildThroughSamePinnedActor(t *testing.T) {
 	uid, gid := os.Geteuid(), os.Getegid()
 	if liveCustody(uid, gid) != nil {

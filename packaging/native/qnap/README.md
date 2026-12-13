@@ -363,6 +363,37 @@ entry below, not as a stock `Happy.sh`. A separately verified
 vendor-to-package-user adapter is still required for App Center integration. Do not substitute an arbitrary command or
 create a fresh stopped slot after a supervisor loses its state.
 
+### Folder enrollment for reviewed local starts
+
+The local supervisor and local actor now require Happy's existing folder
+enrollment to name **the exact user-files root** from the approved review.
+On every start or restart the helper passes that path as
+`--require-enrolled-media-root` to the pinned Happy service. This does not
+change the ordinary QDK service or the offline recovery inspection.
+A successful owner check or child launch is not proof of folder readiness.
+
+**Compatibility:** a local deployment with no folder enrollment, a legacy
+library without a separate media root, or a different registered path will
+not serve. Before switching helpers, verify the registration and the two
+approved mounts. Do not re-enroll an existing library, edit the registration
+or point it at an empty disk to bypass a refusal. Retain the old installation
+and backups until any migration is separately approved.
+
+For a confirmed new, empty library only, after owner setup and with Happy
+stopped, use the existing interactive command as the dedicated package user.
+Use independently mounted application and file storage on different devices,
+check both paths, and keep the owner input private. The command requires
+terminal confirmation; it does not import existing files.
+
+```sh
+"$PACKAGE_ROOT/bin/happy" folders-enroll --data="$APP_ROOT" \
+  --media-root="$FILES_ROOT" --media-profile=mounted-media-v1 \
+  --owner-input="$OWNER_INPUT"
+```
+
+Complete the owner and actor reviews against the resulting state before
+starting. The supervisor itself never enrolls, moves files or mounts disks.
+
 ### Local retained supervisor
 
 Use the same independently approved actor and owner/start review, from an
