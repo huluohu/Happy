@@ -106,7 +106,8 @@ async function scenario(kind){
   let presetReadIssue=kind==="preset-read-busy"?"busy":coldRead||kind?.receiptWithoutPreset==="unavailable"?"unavailable":"";
   const pickerMode=kind?.picker;
   let pickerReply=kind?.reply;
-  const firstSave=pickerMode==="first"||kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
+  const saveReply=typeof kind==="string"&&kind.match(/^(first|edit)-reply-(.+)$/)?.[2];
+  const firstSave=!!saveReply&&kind.startsWith("first-")||pickerMode==="first"||kind==="first-save"||kind==="first-save-durability-unknown"||kind==="first-save-unrelated-receipt";
   const detachedFinish=kind==="cold-app-detached-finish";
   const fillLost=typeof kind==="string"&&kind.startsWith("one-way-receipt-")?kind.slice("one-way-receipt-".length):"";
   const fillPlan=["equal","not-visible","conflict","not-visible"].map((result,i)=>({
@@ -873,9 +874,17 @@ async function scenario(kind){
     case "pair-preset/save":{
       signalSave();
       assert.equal(init.method,"POST");
+      const savedReply=receipt=>{
+        if(saveReply==="superseded")record={...receipt,id:c};
+        if(saveReply==="redirect")return {...result({preset:receipt}),redirected:true};
+        if(saveReply==="accepted")return {...result({preset:receipt},202),ok:true};
+        if(saveReply==="extra")return result({preset:receipt,code:"unknown"});
+        return result({preset:receipt});
+      };
       if(firstSave){
         assert.deepEqual(JSON.parse(init.body),{id:"",local:{parent:"root",parentRevision:1,version:3,generation:1},reviewedGrant:savedReviewFingerprint(grantA)});
         record=original;
+        if(saveReply)return savedReply(record);
         if(kind==="first-save-durability-unknown")return result({code:"baidu_preset_save_outcome_unknown"},503);
         if(kind==="first-save-unrelated-receipt")return result({preset:updated});
         return result({preset:record});
@@ -883,6 +892,7 @@ async function scenario(kind){
       assert.deepEqual(JSON.parse(init.body),{id:a,local:{parent:d,parentRevision:2,version:3,generation:1},reviewedGrant:savedReviewFingerprint(grantA)});
       if(kind==="denied")return result({},409);
       if(kind!=="lost-before-commit")record=kind==="raced"?{...updated,id:c}:updated;
+      if(saveReply)return savedReply(updated);
       if(kind==="ack")return result({preset:updated});
       if(kind==="durability-unknown"){
         readbackBlocked=true;
@@ -4048,7 +4058,12 @@ async function scenario(kind){
   await tick();
   assertNoOtherPosts();
   assert.equal(button("start"),null);
-  switch(kind){
+  if(saveReply){
+    assert.equal(feedback.textContent,"baiduPresetEditUnconfirmed");
+    assert.match(button("paused").textContent,/new folder/);
+    for(const refresh of intervals)await refresh();
+    assert.equal(button("start"),null);
+  }else switch(kind){
   case "ack":
     assert.equal(feedback.textContent,"baiduPresetSaved");
     assert.match(button("paused").textContent,/new folder/);
@@ -4193,6 +4208,8 @@ test("Baidu saved review confirms non-start when local media check is uncertain"
 test("Baidu saved review keeps an unrecognized 503 start outcome uncertain",()=>scenario({verify:"equal",rejectedStart:"untyped-503"}));
 test("Baidu saved review keeps a redirected 503 start outcome uncertain",()=>scenario({verify:"equal",rejectedStart:"redirected-storage"}));
 
+for(const first of [true,false])for(const saveReply of ["accepted","redirect","extra","superseded"])
+  test(`Baidu ${first?"first":"edited"} pair: ${saveReply} is not a current save receipt`,()=>scenario((first?"first":"edit")+"-reply-"+saveReply));
 test("Baidu first saved pair uses the exact reviewed grant without starting",()=>scenario("first-save"));
 
 test("a new local source with the same unresolved filename retires the previous result",()=>scenario({verify:"not-visible",changeSource:true}));

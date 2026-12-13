@@ -271,6 +271,11 @@
       const sameBaiduFolder=(a,b)=>a.id===b.id&&a.name===b.name&&a.parent===b.parent&&a.revision===b.revision;
       const sameBaiduPreset=(a,b)=>validBaiduPreset(a)&&validBaiduPreset(b)&&
         a.id===b.id&&a.remote===b.remote&&sameBaiduFolder(a.local,b.local);
+      const readBaiduSaveReceipt=async response=>{
+        if(response.status!==200||response.redirected)return null;
+        const wire=await response.json();
+        return wire&&Object.keys(wire).length===1&&validBaiduPreset(wire.preset)?wire.preset:null;
+      };
       const clearBaiduScheduleCheck=()=>{
         scheduledCheck=null;
         schedulePanel.querySelector("[data-baidu-scheduled-recovery]")?.replaceChildren();
@@ -1122,8 +1127,8 @@
               report(t("baiduPresetEditChecking"));
               try{
                 const local={parent:id,parentRevision:f.current.revision,version:f.version,generation:f.generation};
-                const ack=(await(await req(provider,"pair-preset/save",{id:edit.id,local,reviewedGrant})).json())?.preset;
-                if(validBaiduPreset(ack)&&ack.id!==edit.id&&ack.remote===edit.remote&&sameBaiduFolder(ack.local,pending.requested))pending.ack=ack;
+                const ack=await readBaiduSaveReceipt(await req(provider,"pair-preset/save",{id:edit.id,local,reviewedGrant}));
+                if(ack&&ack.id!==edit.id&&ack.remote===edit.remote&&sameBaiduFolder(ack.local,pending.requested))pending.ack=ack;
               }catch(e){
                 pending.denied=e.status===409;
               }finally{
@@ -1145,13 +1150,12 @@
             },async(reviewedGrant)=>{
               const page=pageGeneration, remote=scheduleFolder;
               const currentPicker=()=>pick.isConnected&&pick===schedulePanel.querySelector("[data-schedule-target]");
-              let acknowledged=false, refused=false;
+              let receipt=null, refused=false, readback;
               scheduleMutation=true;
               schedulePick++;
               pick.replaceChildren();
               try{
-                const receipt=(await(await req(provider,"pair-preset/save",{id:"",local,reviewedGrant})).json())?.preset;
-                acknowledged=validBaiduPreset(receipt)&&receipt.remote===remote&&sameBaiduFolder(receipt.local,f.current);
+                receipt=await readBaiduSaveReceipt(await req(provider,"pair-preset/save",{id:"",local,reviewedGrant}));
               }catch(e){
                 // Visibility on readback alone is not proof of a durable save.
                 // Never retry or start when the original receipt is missing.
@@ -1160,11 +1164,14 @@
                 scheduleMutation=false;
                 // Browsing may advance the page generation without replacing this picker.
                 if(currentPicker()){
-                  await paintPreset().catch(()=>{});
+                  readback=await paintPreset().catch(()=>{});
                   await showScheduledImport().catch(()=>{});
                 }
               }
               if(page===pageGeneration&&editGrant===scheduleGrant&&currentPicker()){
+                // Another page can replace the saved pair before this view reads it back.
+                const acknowledged=receipt&&receipt.remote===remote&&sameBaiduFolder(receipt.local,f.current)&&
+                  sameBaiduPreset(receipt,readback?.preset)&&sameBaiduPreset(receipt,preset);
                 report(t(acknowledged?"baiduPresetSaved":refused?"fail":"baiduPresetFirstSaveUnconfirmed"));
               }
             });
